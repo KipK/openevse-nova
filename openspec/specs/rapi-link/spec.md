@@ -209,7 +209,7 @@ The core SHALL refresh its target at least once per 1000 ms, even when unchanged
 - **THEN** the target is ignored and no control frame is sent for it
 
 ### Requirement: Boot lock is released last
-When `$GS` shows the boot-lock flag 0x4000, Nova SHALL send `$SB` only after the heartbeat is available, the voltage is set, and a run target of the current generation that does not hold the controller has been applied. Without such a target, `$SB` SHALL NOT be sent. After an `$AT 00` with the boot-lock flag, Nova SHALL NOT send `$SB` until that reboot is handled (`$AB`, or a lost reboot detected, a `$GS` or `$GG` answered after the `$AT 00` included) and the resync has run. After a `$SB` without an answer (timeout or bare `$NK`), Nova SHALL send `$SB` again only after a `$GS` answered since.
+When `$GS` shows the boot-lock flag 0x4000, Nova SHALL send `$SB` only after the heartbeat is available, the voltage is set, and a run target of the current generation that does not hold the controller has been applied. Without such a target, `$SB` SHALL NOT be sent.
 
 #### Scenario: Controller rebooted mid-session
 - **WHEN** the controller reboots during a charge, the resync after `$AB` shows boot lock, and the core target is "run at 16 A" of the current generation with hold (its minimum off time), then without hold 30000 ms after the reboot
@@ -230,6 +230,9 @@ When `$GS` shows the boot-lock flag 0x4000, Nova SHALL send `$SB` only after the
 #### Scenario: Hold lifted
 - **WHEN** the target then changes from "run at 16 A" with hold to "run at 16 A" with wake
 - **THEN** `$SB` is sent
+
+### Requirement: Boot lock release is not sent into a booting controller
+After an `$AT 00` with the boot-lock flag, Nova SHALL NOT send `$SB` until that reboot is handled (`$AB`, or a lost reboot detected, a `$GS` or `$GG` answered after the `$AT 00` included) and the resync has run. After a `$SB` without an answer (timeout or bare `$NK`), Nova SHALL send `$SB` again only after a `$GS` answered since.
 
 #### Scenario: No boot lock release during the controller POST
 - **WHEN** the link is synced with an unlock run target over an unlocked controller, the controller reboots from state A and reports `$AT 00` with flag 0x4000, then sends `$AB` after its POST
@@ -345,7 +348,7 @@ While the target is a pause (pause, Off or a closed gate), Nova SHALL send `$SC 
 - **THEN** `$SC 10 V` is the next command sent, ahead of polls and a due pulse; a cap of 0 A gives `$SC 6 V`, and a cap raised back to 16 A sends nothing while paused
 
 ### Requirement: Run state reconciliation
-Nova SHALL pause with `$FS` to match a pause target, re-sent at most once per 1000 ms while the controller is observed active after it. Nova SHALL resume with `$FE` only for a run target marked wake, once its current is applied and the boot lock released, while the controller sleeps (0xFE) or was paused by Nova. After a `$FE` gets a final answer (`$OK` or `$NK`) with no active state received since, Nova SHALL NOT send another `$FE`, across resyncs too, until a target not marked wake was set. Nova SHALL send neither `$FS` nor `$FE` to a disabled (0xFF) or faulted controller, SHALL NOT send `$FD`, and SHALL NOT attempt to clear a fault.
+Nova SHALL pause with `$FS` to match a pause target, re-sent at most once per 1000 ms while the controller is observed active after it. Nova SHALL resume with `$FE` only for a run target marked wake, once its current is applied and the boot lock released, while the controller sleeps (0xFE) or was paused by Nova. Nova SHALL send neither `$FS` nor `$FE` to a disabled (0xFF) or faulted controller, SHALL NOT send `$FD`, and SHALL NOT attempt to clear a fault.
 
 #### Scenario: Pause requested
 - **WHEN** the target becomes "pause" and the controller state is 0x03
@@ -375,6 +378,13 @@ Nova SHALL pause with `$FS` to match a pause target, re-sent at most once per 10
 - **WHEN** the controller was running under a run target of the current generation, then reports state 0xFE on its own, and the target becomes "run at 16 A" with wake
 - **THEN** `$FE` is sent once in the same generation
 
+#### Scenario: Disabled controller is left alone
+- **WHEN** the controller reports state 0xFF and the target is "pause", then "run at 16 A" with wake
+- **THEN** neither `$FS` nor `$FE` is sent
+
+### Requirement: A resume with a final answer is not repeated
+After a `$FE` gets a final answer (`$OK` or `$NK`) with no active state received since, Nova SHALL NOT send another `$FE`, across resyncs too, until a target not marked wake was set.
+
 #### Scenario: Resume accepted but controller still asleep
 - **WHEN** the target is "run at 16 A" with wake and `$FE` is answered `$OK` while the controller keeps reporting state 0xFE
 - **THEN** no other `$FE` is sent, and one more is sent only after the target changed to a run target without wake and back to wake
@@ -382,10 +392,6 @@ Nova SHALL pause with `$FS` to match a pause target, re-sent at most once per 10
 #### Scenario: Refused resume not repeated after a resync
 - **WHEN** `$FE` is answered `$NK` with the matching sequence id, then the link goes down and resyncs with the same wake target
 - **THEN** no other `$FE` is sent
-
-#### Scenario: Disabled controller is left alone
-- **WHEN** the controller reports state 0xFF and the target is "pause", then "run at 16 A" with wake
-- **THEN** neither `$FS` nor `$FE` is sent
 
 ### Requirement: Polling schedule
 While synced, Nova SHALL poll `$GG` every 1000 ms, `$GS` every 5000 ms, `$GP` every 30000 ms, and `$GC` every 5000 ms in states 0x02/0x03 and every 30000 ms otherwise, plus on every state change between unplugged and plugged. Polls SHALL yield to every other command.
@@ -413,11 +419,18 @@ The link SHALL offer no operation that emits persistent `$SC <n>`, `$SC <n> M`, 
 - **THEN** no emitted frame body starts with `SC` and ends with `M`, and no `SC <n>` frame without `V` is emitted
 
 ### Requirement: Link output invariants
-For any sequence of inputs, every `$SC <n> V` SHALL have n ≤ the target current in force when sent; no `$FE` SHALL be sent unless the target in force is a fresh current-generation run target marked wake; no `$SB` SHALL be sent while the target is pause, hold, absent or of another generation, after a received `$AT 00` with the boot-lock flag until that reboot is handled, or as a retry into a booting controller without a `$GS` answered since the unanswered `$SB`; no `$FS` SHALL be sent from another generation's target (except the immediate re-send after `$AB`); every `$SY a b` SHALL have a = configured interval and b = 6.
+For any sequence of inputs, every `$SC <n> V` SHALL have n ≤ the target current in force when sent; no `$FE` SHALL be sent unless the target in force is a fresh current-generation run target marked wake; no `$FS` SHALL be sent from another generation's target (except the immediate re-send after `$AB`); every `$SY a b` SHALL have a = configured interval and b = 6.
 
 #### Scenario: Random operation sequences
 - **WHEN** random byte streams, ticks, targets (hold, plain, wake), generations, feature requests and controller boots (also split: serial port open, `$AT 00`, `$AB`, with frames buffered until `$AB`) are applied
 - **THEN** every invariant holds, no pulse is sent while down or with a stale target, and no `$SY 165`, `$SY 0 x` or `$FD` is ever emitted
+
+### Requirement: Link output invariants for the boot lock release
+For any sequence of inputs, no `$SB` SHALL be sent while the target is pause, hold, absent or of another generation, after a received `$AT 00` with the boot-lock flag until that reboot is handled, or as a retry into a booting controller without a `$GS` answered since the unanswered `$SB`.
+
+#### Scenario: Random operation sequences for the boot lock release
+- **WHEN** random byte streams, ticks, targets (hold, plain, wake), generations, feature requests and controller boots (also split: serial port open, `$AT 00`, `$AB`, with frames buffered until `$AB`) are applied
+- **THEN** this invariant holds
 
 ### Requirement: Robustness to hostile or broken input
 The link SHALL never panic and SHALL use bounded memory for any received byte sequence and any order of core requests and timer ticks. Corrupt, unchecked and unsolicited frames SHALL be counted and dropped.

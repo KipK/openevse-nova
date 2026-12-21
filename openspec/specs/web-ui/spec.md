@@ -305,7 +305,7 @@ Before sending the first installer maximum, the UI SHALL show that a plugged-in 
 - **THEN** the emphasised warning is visible and nothing is sent before the user confirms
 
 ### Requirement: The Wi-Fi section scans and accepts a hidden network
-The Wi-Fi section SHALL show the current network status, list scanned networks by signal with their open or secured mark, allow a manual SSID for a hidden network, and apply the choice with the installer session through a Wi-Fi join, on the access point and through the station alike, showing the join's outcome. It SHALL show a Wi-Fi change as applied only on the join's own `joined` outcome, the join's own number being the one that follows the number shown before the request when the reply was lost, or, when Nova reports no join, when `info.network.station` names the chosen SSID with an address and that SSID differs from the one before the request; it SHALL never show a failure without an answer from Nova. SSIDs SHALL be rendered as plain text.
+The Wi-Fi section SHALL show the current network status, list scanned networks by signal with their open or secured mark, allow a manual SSID for a hidden network, and apply the choice with the installer session through a Wi-Fi join, on the access point and through the station alike, showing the join's outcome. SSIDs SHALL be rendered as plain text.
 
 #### Scenario: Scan busy
 - **WHEN** a scan answers 503 `busy`
@@ -323,6 +323,13 @@ The Wi-Fi section SHALL show the current network status, list scanned networks b
 - **WHEN** the installer picks another network in the Wi-Fi section opened at Nova's station address
 - **THEN** before sending, the UI says Nova leaves the network for a few seconds and names `http://<hostname>.local` for the case where the page loses Nova; it then sends `POST /api/v1/installer/wifi-join`, shows "Connecting…", and once Nova answers again shows the join's outcome, with no "applies at the next restart" notice
 
+#### Scenario: Join while Nova is busy
+- **WHEN** a join request answers 503 `busy`
+- **THEN** the UI says Nova is busy, sends the same request again every 3 s for at most 30 s, one request at a time, and then offers "Try again"
+
+### Requirement: The Wi-Fi section shows a change as applied only when Nova confirms it
+The Wi-Fi section SHALL show a Wi-Fi change as applied only on the join's own `joined` outcome, the join's own number being the one that follows the number shown before the request when the reply was lost, or, when Nova reports no join, when `info.network.station` names the chosen SSID with an address and that SSID differs from the one before the request; it SHALL never show a failure without an answer from Nova.
+
 #### Scenario: Join reply lost through the station
 - **WHEN** the join request fails on a network error and Nova answers again with a join number above the one shown before the request
 - **THEN** the UI shows that join's outcome as its own
@@ -334,10 +341,6 @@ The Wi-Fi section SHALL show the current network status, list scanned networks b
 #### Scenario: Nova gone after a join on the access point
 - **WHEN** a join was sent through the access point and Nova has not answered at 192.168.4.1 for 60 s, without a join outcome
 - **THEN** the UI shows how to reach Nova on the chosen network, with `http://<hostname>.local`, keeps checking, and shows no failure
-
-#### Scenario: Join while Nova is busy
-- **WHEN** a join request answers 503 `busy`
-- **THEN** the UI says Nova is busy, sends the same request again every 3 s for at most 30 s, one request at a time, and then offers "Try again"
 
 #### Scenario: Nova not back after a change through the station
 - **WHEN** Nova has not answered 60 s after a join request sent through the station
@@ -462,7 +465,14 @@ A mode Off SHALL be shown as confirmed only when a state shows mode `off` with t
 - **THEN** the command is not shown as confirmed until a state shows `paused_by: user_pause`
 
 ### Requirement: Credentials do not linger in the browser
-A PIN, a new or current PIN, a Wi-Fi password or an access-point password SHALL never appear in a URL, in browser storage or in the browser console, and its field SHALL be cleared once its request is sent. Credential forms SHALL be posted by script only (`method="post"`, default submission prevented). The Wi-Fi password SHALL be sent only in a Wi-Fi join request: left out only when the chosen network is the stored one and the user typed no new password, sent empty for an open network, and otherwise sent as typed.
+A PIN, a new or current PIN, a Wi-Fi password or an access-point password SHALL never appear in a URL, in browser storage or in the browser console, and its field SHALL be cleared once its request is sent. Credential forms SHALL be posted by script only (`method="post"`, default submission prevented).
+
+#### Scenario: Login fields after sending
+- **WHEN** a login request has been sent, whatever its answer
+- **THEN** the PIN field is empty and no URL, storage area or console line holds the PIN
+
+### Requirement: The Wi-Fi password is sent only in a Wi-Fi join
+The Wi-Fi password SHALL be sent only in a Wi-Fi join request: left out only when the chosen network is the stored one and the user typed no new password, sent empty for an open network, and otherwise sent as typed.
 
 #### Scenario: Stored network joined again without a new password
 - **WHEN** the installer joins the stored network again and leaves the password field empty
@@ -479,10 +489,6 @@ A PIN, a new or current PIN, a Wi-Fi password or an access-point password SHALL 
 #### Scenario: System form carries no Wi-Fi field
 - **WHEN** the installer saves the system form
 - **THEN** the system PUT carries neither `wifi_ssid` nor `wifi_psk`
-
-#### Scenario: Login fields after sending
-- **WHEN** a login request has been sent, whatever its answer
-- **THEN** the PIN field is empty and no URL, storage area or console line holds the PIN
 
 ### Requirement: The portal window offers the real browser
 When the UI is opened at `http://192.168.4.1/?portal` without the marker `from` (on Android, in an Android System WebView only), the first page SHALL offer, before any login, "Open in browser" where the system allows it (primary), "Continue here" (secondary, with a note that Android may close the window during the join), and the address with a copy action and the `.local` name. The page SHALL read the hostname with `GET /api/v1/info` on the access point, not only from the stream.

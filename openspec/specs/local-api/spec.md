@@ -116,7 +116,7 @@ The API SHALL refuse with 403 any request whose Host, compared case-insensitivel
 - **THEN** the response is 403
 
 ### Requirement: Allowed host names
-The allowed host names SHALL be exactly: the current IPv4 address of the network interface the request came through, the device's hostname, hostname.local, and the installer's extra host names, each matched exactly. No name SHALL be taken from the DHCP lease. The same names SHALL apply on both network interfaces, to Host and Origin, on every route and on the WebSocket upgrade; the station's address SHALL not be allowed through the provisioning access point, nor the access point's address through the station. The 64-byte name bound SHALL apply after the port is stripped. IPv6 literals SHALL be refused.
+The allowed host names SHALL be exactly: the current IPv4 address of the network interface the request came through, the device's hostname, hostname.local, and the installer's extra host names, each matched exactly. No name SHALL be taken from the DHCP lease. The 64-byte name bound SHALL apply after the port is stripped. IPv6 literals SHALL be refused.
 
 #### Scenario: Installer extra host name
 - **WHEN** the stored extra host names contain "evse.example.org", Nova has restarted, and a request arrives with Host "evse.example.org" and Origin "https://evse.example.org"
@@ -137,6 +137,9 @@ The allowed host names SHALL be exactly: the current IPv4 address of the network
 #### Scenario: IPv6 literal
 - **WHEN** a request arrives with Host "[fe80::1]"
 - **THEN** the response is 403
+
+### Requirement: Allowed host names apply on every interface and route
+The same allowed host names SHALL apply on both network interfaces, to Host and Origin, on every route and on the WebSocket upgrade; the station's address SHALL not be allowed through the provisioning access point, nor the access point's address through the station.
 
 #### Scenario: Access point address through the station
 - **WHEN** the provisioning access point is up beside a connected station and a request arrives through the station with Host "192.168.4.1"
@@ -230,11 +233,7 @@ With an installer session, PUT /api/v1/installer/limits SHALL validate and store
 - **THEN** once the loop resumes the charger ends at 16000 mA and never stays at 32000 mA
 
 ### Requirement: Installer system resource applies at restart
-With an installer session, GET /api/v1/installer/system SHALL return voltage, hostname, extra host names, the stored Wi-Fi SSID with its password reported only as set or not, and SNTP settings. PUT SHALL validate and store voltage, hostname, extra host names and SNTP settings in one write, keep the extra host names when their field is absent, keep the stored Wi-Fi network, and report that a restart is required. A PUT document SHALL carry no Wi-Fi field: one that carries `wifi_ssid` or `wifi_psk` SHALL be refused with 400 "invalid_body", like any unknown field, and nothing SHALL be stored. The station network SHALL be set only through the Wi-Fi join.
-
-#### Scenario: Wi-Fi fields refused
-- **WHEN** an installer session PUTs a system document that carries `wifi_ssid` or `wifi_psk`
-- **THEN** the response is 400 with code "invalid_body", the response contains no password, and nothing is stored
+With an installer session, GET /api/v1/installer/system SHALL return voltage, hostname, extra host names, the stored Wi-Fi SSID with its password reported only as set or not, and SNTP settings. PUT SHALL validate and store voltage, hostname, extra host names and SNTP settings in one write, keep the extra host names when their field is absent, keep the stored Wi-Fi network, and report that a restart is required.
 
 #### Scenario: Wi-Fi password kept
 - **WHEN** an installer session PUTs a system document with another hostname
@@ -247,6 +246,13 @@ With an installer session, GET /api/v1/installer/system SHALL return voltage, ho
 #### Scenario: PUT and join in either order
 - **WHEN** a system PUT of another hostname and a successful Wi-Fi join are stored one after the other, in either order
 - **THEN** the stored record holds the PUT's hostname and the join's SSID and password
+
+### Requirement: The installer system PUT carries no Wi-Fi field
+A PUT document to /api/v1/installer/system SHALL carry no Wi-Fi field: one that carries `wifi_ssid` or `wifi_psk` SHALL be refused with 400 "invalid_body", like any unknown field, and nothing SHALL be stored. The station network SHALL be set only through the Wi-Fi join.
+
+#### Scenario: Wi-Fi fields refused
+- **WHEN** an installer session PUTs a system document that carries `wifi_ssid` or `wifi_psk`
+- **THEN** the response is 400 with code "invalid_body", the response contains no password, and nothing is stored
 
 ### Requirement: Extra host names are validated
 PUT /api/v1/installer/system SHALL refuse with 400 more than 4 extra host names or one over 64 bytes, and with 422 "invalid_field" and field "extra_host_names" a well-typed name outside the configuration rule, storing nothing.

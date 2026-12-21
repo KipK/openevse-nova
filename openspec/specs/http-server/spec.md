@@ -41,7 +41,7 @@ Every connection SHALL be closed when request headers and body are not received 
 - **THEN** its session is closed within 2 s of the first blocked frame (4 s if that message is over 1 KB) and its client slot is freed
 
 ### Requirement: Embedded UI assets carry security and cache headers
-Static UI assets SHALL be served from the firmware image, pre-compressed, with `Content-Encoding: gzip`. Every UI response SHALL carry `Content-Security-Policy: frame-ancestors 'none'`. Every asset SHALL be served with `Cache-Control: no-cache` and an `ETag` derived from its content, and SHALL answer 304 to a matching `If-None-Match`. UI routes SHALL apply the same Host check as the API, except that a GET or HEAD received through the provisioning access point with a Host that is not allowed is answered as a captive portal (requirement "The access point sends foreign hosts to the setup page").
+Static UI assets SHALL be served from the firmware image, pre-compressed, with `Content-Encoding: gzip`. Every UI response SHALL carry `Content-Security-Policy: frame-ancestors 'none'`. Every asset SHALL be served with `Cache-Control: no-cache` and an `ETag` derived from its content, and SHALL answer 304 to a matching `If-None-Match`.
 
 #### Scenario: UI shell
 - **WHEN** a browser requests `/` under an allowed host name
@@ -50,6 +50,9 @@ Static UI assets SHALL be served from the firmware image, pre-compressed, with `
 #### Scenario: Revalidation
 - **WHEN** the browser requests `/` again with the `ETag` it received
 - **THEN** the answer is 304 without a body
+
+### Requirement: Embedded UI routes apply the API host check
+UI routes SHALL apply the same Host check as the API, except that a GET or HEAD received through the provisioning access point with a Host that is not allowed is answered as a captive portal (requirement "The access point sends foreign hosts to the setup page").
 
 #### Scenario: Rebinding host on the UI
 - **WHEN** `/` is requested through the station interface with a Host header that is not an allowed name
