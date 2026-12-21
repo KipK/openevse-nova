@@ -10,19 +10,11 @@ exclude = ["spikes", "firmware"]
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
-# The PIN tests run thousands of PBKDF2 iterations per proptest case. The HMAC and digest code
-# is generic, so it is compiled into `api` itself: unoptimised, the `api` suite takes minutes
-# instead of seconds. Debug assertions and overflow checks stay on; release builds are unaffected.
-[profile.dev.package.api]
+# The property tests and the power-cut replays dominate the host suite: unoptimised it runs for
+# 14 minutes in CI, at level 2 for about one, for a similar rebuild time after an edit
+# (2026-12-22). Debug assertions and overflow checks stay on; release builds are unaffected.
+[profile.dev]
 opt-level = 2
 
 [profile.dev.package.sha2]
 opt-level = 3
-
-# The nvs-map power-cut tests replay a store or a garbage collection once per byte it writes
-# or erases (tens of thousands of map operations).
-[profile.dev.package.nvs-map]
-opt-level = 2
-
-[profile.dev.package.sequential-storage]
-opt-level = 2

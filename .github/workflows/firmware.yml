@@ -7,6 +7,7 @@
 # The whole suite runs in nightly.yml. The long soaks (NOVA_L2_SOAK, NOVA_L2_WEAR) run in no workflow, ever
 # (owner decision 2026-12-11; tests/l2/check-no-soak.sh, run by ci.yml, enforces it).
 # L2 evidence only, never hardware (tests/l2/README.md). Separate from ci.yml so host CI stays fast.
+# tools/check.sh runs the same steps locally: change them together.
 # The Xtensa pins mirror spikes/TOOLCHAIN.md, l2.yml and nightly.yml (same tool cache key): change them together.
 name: firmware
 on:
@@ -15,6 +16,7 @@ on:
     paths:
       - "firmware/**"
       - "crates/**"
+      - "!crates/*/tests/**" # host tests, not compiled into the firmware
       - "tests/l2/**"
       - "tools/nova-rapi-relay/**"
       - "tools/nova-nvs/**"

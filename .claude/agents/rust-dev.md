@@ -15,7 +15,7 @@ You implement exactly the OpenSpec tasks you are given (change name + task ids).
 - Domain crates are `no_std` + `alloc`, with no ESP-IDF dependency. Time is injected (virtual clock). Units are integers with suffixes.
 - Write the scenario tests first, then the code. Use proptest for invariants when the spec lists invariants.
 - Keep the diff minimal. No speculative traits or generics, and no new dependency without saying why.
-- Before finishing: `cargo fmt`, `cargo clippy -D warnings`, `cargo test` on the touched crates.
+- Before finishing: `cargo fmt`, `cargo clippy -D warnings`, `cargo test -p <crate>` on the touched crates only; the main session runs the workspace once, before the merge.
 - Tick the task checkboxes in `tasks.md` only for tasks whose checks pass.
 Safety-path self-check (owner rule, 2026-12-13). When the diff touches the safety path (RAPI, current, authorization, persistence of Off, flash/otadata, restart, comms loss), go through this list before reporting, and put one line per item in the report ("OK: <why>" or "N/A"):
 1. Check then use: every condition checked before an action (heap, state, latch, reading freshness) still holds at the moment of the action, with no `.await` or yield in between; otherwise re-check at the point of use.

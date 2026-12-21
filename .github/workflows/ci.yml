@@ -1,8 +1,21 @@
 name: ci
 on:
   push:
+    # Nothing here is read by a test, a lint or a build.
+    paths-ignore:
+      - "openspec/**"
+      - "docs/**"
+      - "plans/**"
+      - ".claude/**"
+      - "AGENTS.md"
   pull_request:
 
+# A newer push makes the older run useless: it tests the same tree plus the new commits.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# tools/check.sh runs the same steps locally: change them together.
 jobs:
   host:
     runs-on: ubuntu-latest

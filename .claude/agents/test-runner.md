@@ -17,6 +17,8 @@ Default sequence, from the workspace root, stopping at the first failing stage u
 3. `cargo test --workspace` (host crates)
 4. Only if asked: the firmware build, the image size report, or L2 emulator scenarios (see the `nova-testing` skill).
 
+Asked for everything a push needs: run `tools/check.sh` instead (it picks the CI jobs the change concerns; logs in `target/check/`).
+
 The report is at most 20 lines:
 - status per stage;
 - for each failure: test or lint name, file:line, and the shortest relevant error excerpt;

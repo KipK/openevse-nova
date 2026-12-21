@@ -43,6 +43,13 @@ Main session (Opus) talks with the user, drives OpenSpec, coordinates agents and
   - *Code review*: a read-only `rust-dev` (sonnet) reviews each implemented task group by default, a read-only `senior-dev` only for safety-path state machines (RAPI link manager, constraint resolver, comms loss) and concurrency, before it is committed as done: spec conformance, test oracles that really assert their scenario, panics/overflow on embedded, API shape, simplicity, `nova-rust` conventions.
   - *Safety review*: `safety-reviewer` on designs and diffs touching RAPI, current, authorization, energy.
 - Give agents a narrow brief: the OpenSpec change name, task ids, files. Don't paste docs; point to sections.
+- **Tests: each level once** (owner, 2026-12-22):
+  - an implementer runs fmt, clippy and the tests of the crates it touched, not the workspace;
+  - a reviewer runs only the tests its question needs (a mutation, a scenario), never the full suite;
+  - the coordinator runs `tools/check.sh` once per merge to main, on the merged tree, before the push. It picks the CI jobs the change concerns, firmware link and L2 smoke included;
+  - after the push, go on with the next task while CI runs, and read its result when it ends. Never push over a red `main` without the fix.
+- **One review round per task group**, not per task: one code review, plus `safety-reviewer` when the group touches RAPI, current, authorization or energy. The implementer checks the fixes; a second round only for a high finding.
+- **An agent silent for 45 min gets a look**: its worktree, its processes, a message; stop it if it is stuck.
 - Escalate to the Opus agents only when it pays: `senior-dev` for subtle or safety-path code and for a second attempt after a sonnet agent failed; `architect` for decisions that span crates or milestones. Routine tasks stay on `rust-dev` / `esp-firmware-dev`.
 - Don't delegate a lookup you can do in 1–2 tool calls.
 - Shell output is compressed by RTK (global hook). Use `rtk gain` to check savings.
@@ -55,6 +62,7 @@ Run from `openevse-nova/`. Host commands need `source ~/.cargo/env`; firmware co
 | What | Command |
 |---|---|
 | Host format / lint / tests / docs (L1; what the `host` job of `ci.yml` runs) | `cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps` |
+| **Before a push**: the CI jobs that the changed files concern, run locally (`--list` shows them, `--all` takes every one, or name areas: `soak host api relay ui firmware l2`); logs in `target/check/` | `tools/check.sh` |
 | Installer-only commands (`InstallerCommand` + `InstallerGrant`, no cargo feature) and the workspace `unsafe_code` policy (L1; part of the host tests). Any line naming `unsafe_code` in a member `.rs` file outside the test's allowlist fails, comments included | `cargo test -p rapi --test unsafe_policy` |
 | Web UI (L1: svelte-check, lints, contrast, tests; what the `ui` job of `ci.yml` runs). `build` rewrites the committed `firmware/esp32/ui/` and prints the zlib-9 size line; `git diff --exit-code firmware/esp32/ui` must stay clean | `cd web-ui && npm ci && npm run check && npm test && npm run build` |
 | Relay tests (L1) | `cd tools/nova-rapi-relay && .venv/bin/pytest -q` (create the venv per its README) |

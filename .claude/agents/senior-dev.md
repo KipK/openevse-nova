@@ -19,7 +19,7 @@ You implement exactly the OpenSpec tasks or bug you are given (change name + tas
 - Tests first for scenarios; proptest for invariants; a regression test for every bug fixed. State the verification level (L1/L2; never claim L3).
 - Firmware builds: `source ~/.cargo/env && . ~/export-esp.sh`; spikes/firmware have their own toolchain file. Never flash hardware unless the brief says so, and never the production EmonEVSE.
 - Keep the diff minimal and reviewable. New dependency only with a one-line justification (size, `no_std`, licence GPL-compatible).
-- Before finishing: `cargo fmt`, `cargo clippy -D warnings`, tests of touched crates (and the firmware build if touched).
+- Before finishing: `cargo fmt`, `cargo clippy -D warnings`, tests of the touched crates only (and the firmware build if touched); the main session runs the workspace once, before the merge.
 - Don't commit and don't tick `tasks.md`; the main session verifies and does both.
 
 Safety-path self-check (owner rule, 2026-12-13). When the diff touches the safety path (RAPI, current, authorization, persistence of Off, flash/otadata, restart, comms loss), go through this list before reporting, and put one line per item in the report ("OK: <why>" or "N/A"):
