@@ -20,6 +20,10 @@ on the host (`mqtt_support.Broker`, a container pinned by digest). The unit reac
   every read shows the reading absent or marked retained, never the old live value). "Retained after a live value in the
   same session" (I13) stays L1: the broker sends a retained replay at the subscription, so a retained message cannot be
   placed after a live one of the same session here.
+- m2-grid-voltage 3.2 `test_scenario_measured_voltage_follows_the_mqtt_reading` (grid-measurement "Live reading", "Payload
+  error after a usable reading", "Out-of-range value" after a usable reading, "MQTT settings changed", "MQTT disabled",
+  "Retained replay ignored") and 3.2b `test_scenario_controller_follows_the_voltage_and_a_lost_reboot_is_seen` (rapi-link
+  "The controller voltage follows the effective voltage", "Reboot after a voltage change"; the relay's `reboot nolock no-ab`).
 - 6.6 `test_scenario_readings_write_nothing_to_flash` (a short run here; the 10 minute run is a manual soak,
   `NOVA_L2_SOAK=1`).
 - Final safety review: `test_scenario_settings_change_cuts_a_pending_connect` (N1: a settings change during CONNECT cuts
@@ -58,6 +62,7 @@ from mqtt_support import (BASE, GATEWAY, QUANTITIES, STACK_BOUND, TOPICS, Broker
                           wait_reading, wait_state)
 from test_http import http_request, wait_until
 from test_reset import BANNER, CHARGE_WAIT_S, REBOOT_WAIT_S, RESTART, chain_unit
+from test_smoke_chain import _control
 from console_support import wait_kind
 
 pytestmark = [
@@ -799,3 +804,156 @@ def test_scenario_main_stack_after_connect_and_settings_put(chain):
         top = main_stack_high_water(unit["emu_log"], after_ms=stats(unit)["uptime_ms"])
     _figures("main stack high-water", {"bytes": top})
     assert top <= STACK_BOUND, f"main stack high-water {top} B"
+
+
+# ---- m2-grid-voltage 3.2 and 3.2b -----------------------------------------------------------------------------------
+
+def _voltage(unit) -> tuple[int, str, dict]:
+    """The state's effective voltage: value in mV, source, and the measurement document."""
+    m = try_state(unit)["measurements"]
+    return m["voltage_mv"]["value"], m["voltage_source"], m["voltage_mv"]
+
+
+def _wait_voltage(unit, value: int, source: str, timeout_s: float = 30) -> dict:
+    last: list = [None]
+
+    def ready():
+        v = _voltage(unit)
+        last[0] = v[:2]
+        return v[2] if v[:2] == (value, source) else None
+
+    try:
+        return wait_until(ready, timeout_s=timeout_s, what=f"voltage {value} {source}", step_s=0.5)
+    except AssertionError as e:
+        raise AssertionError(f"{e}; last seen {last[0]}") from None
+
+
+def _stays_voltage(unit, value: int, source: str, seconds: float = 6) -> None:
+    """The effective voltage is `value` and `source` at every read for `seconds` (a control turn is about 1 s)."""
+    end = time.monotonic() + seconds
+    while True:
+        assert _voltage(unit)[:2] == (value, source), f"the effective voltage moved: {_voltage(unit)[:2]}"
+        if time.monotonic() > end:
+            return
+        time.sleep(0.5)
+
+
+def test_scenario_measured_voltage_follows_the_mqtt_reading(chain):
+    """m2-grid-voltage task 3.2 (spec `grid-measurement`, `local-api` "Measured voltage" and "Nominal voltage"): a live 236.4 on
+    the voltage topic makes `measurements.voltage_mv.value` 236400 with `voltage_source` `measured` (no age limit: `stale`
+    false); `unavailable` and then 500 (500000 mV, above the range) leave it unchanged; storing new MQTT settings gives
+    back the nominal voltage; a new live 236.4 and then disabling MQTT gives the nominal voltage again (A23); with "use
+    retained values" on, a retained 241 at the subscription changes nothing (the status shows it as a retained reading)."""
+    unit = chain
+    with _connected(unit, use_retained=False) as (broker, _):
+        nominal, source, doc = _voltage(unit)
+        assert source == "nominal" and doc["age_ms"] == 0 and doc["stale"] is False, (nominal, source, doc)
+        assert nominal != 236_400
+        # "Live reading".
+        broker.publish(VOLT, "236.4")
+        doc = _wait_voltage(unit, 236_400, "measured")
+        assert doc["stale"] is False and 0 <= doc["age_ms"] < 15_000, doc
+        # "Payload error after a usable reading" and "Out-of-range value": seen by the client, not used.
+        broker.publish(VOLT, "unavailable")
+        wait_reading(unit, "grid_voltage", lambda r: r is not None and r.get("error") == "not_a_number")
+        _stays_voltage(unit, 236_400, "measured")
+        broker.publish(VOLT, "500")
+        wait_reading(unit, "grid_voltage", lambda r: r is not None and r.get("value_milli") == 500_000)
+        _stays_voltage(unit, 236_400, "measured")
+        # "MQTT settings changed": any store of the MQTT settings (a topic moved here) gives back the nominal voltage.
+        put(unit, settings(broker, use_retained=False, grid_current_l1_topic="nova/meter/grid_current_l1_c"))
+        wait_state(unit, "connected", 60)
+        _wait_voltage(unit, nominal, "nominal")
+        # "MQTT disabled".
+        broker.publish(VOLT, "236.4")
+        _wait_voltage(unit, 236_400, "measured")
+        put(unit, settings(broker, enabled=False))
+        _wait_voltage(unit, nominal, "nominal")
+        _stays_voltage(unit, nominal, "nominal")
+    # "Retained replay ignored": option on, a retained 241 at the subscription, no live reading yet.
+    with _connected(unit, use_retained=True, pre=lambda b: b.publish(VOLT, "241", retain=True)) as (broker, _):
+        r = wait_reading(unit, "grid_voltage", lambda r: r is not None)
+        assert r["value_milli"] == 241_000 and r["retained"] is True, r
+        _stays_voltage(unit, nominal, "nominal")
+        _figures("grid voltage", {"nominal_mv": nominal, "measured_mv": 236_400})
+    _on_home(unit)
+
+
+_RAPI_LINE = re.compile(r"^\s*(\d+) INFO +rapi: \d+ (TX|RX) (\$\S.*)$", re.M)
+_REBOOT_EVENT = re.compile(r"charger: event \d+ ControllerRebooted \{ lost_notice: (true|false) \}")
+
+
+def _relay_voltage(unit) -> str:
+    """The `voltage_mv=` of the relay's `state` (the relay's model of the controller, A15): a number or `-` once forgotten."""
+    reply = _control(unit["relay_ctl"], "state")
+    assert reply.startswith("ok "), reply
+    return dict(kv.split("=", 1) for kv in reply[3:].split())["voltage_mv"]
+
+
+def _gg_voltages(console: str) -> list[tuple[int, int]]:
+    """(device ms, mV) of every `$GG` reply in `console`: the `$OK <ma> <mv>` that follows a `$GG` frame."""
+    out, asked = [], False
+    for m in _RAPI_LINE.finditer(console):
+        ms, direction, text = int(m.group(1)), m.group(2), m.group(3)
+        if direction == "TX":
+            asked = text.startswith("$GG")
+        elif asked and text.startswith("$OK"):
+            asked = False
+            out.append((ms, int(text.split()[2].split("^")[0].split("*")[0])))
+    return out
+
+
+def _sv_frames(console: str) -> list[tuple[int, int]]:
+    return [(int(m.group(1)), int(m.group(2))) for m in re.finditer(r"^\s*(\d+) INFO +rapi: \d+ TX \$SV (\d+)", console, re.M)]
+
+
+def test_scenario_controller_follows_the_voltage_and_a_lost_reboot_is_seen(chain):
+    """m2-grid-voltage task 3.2b (spec `rapi-link` "The controller voltage follows the effective voltage" and "Reboot after
+    a voltage change"). The relay (`--augment`) answers `$SV` itself and rewrites the `$GG` voltage to it. With the boot
+    lock disabled (`reboot nolock`), so that the voltage check is the only detector: a measured 236.4 V makes Nova send
+    `$SV 236400`, and the relay's `$GG` reads 236400 mV; then `reboot nolock no-ab` (the relay forgets the voltage, sends
+    no `$AB`) is noticed by the next `$GG` (the simulator's own voltage, not the reference): the event
+    `ControllerRebooted { lost_notice: true }` is logged and the resync sends `$SV 236400` again. The relay is restored
+    with `reboot lock` at the end. The real controller's `$GG` is L3 (task 5.1)."""
+    unit = chain
+    relay = unit["relay_ctl"]
+    _on_home(unit)
+    broker = unit["broker"]
+    try:
+        assert _control(relay, "reboot nolock") == "ok"
+        wait_kind(unit, "charging", CHARGE_WAIT_S, "the charge after the reboot")
+        wait_until(lambda: _relay_voltage(unit) != "-", timeout_s=60, what="the resync `$SV` after the reboot", step_s=1)
+        start = len(emu_log(unit))
+        broker.publish(VOLT, "236.4")
+        _wait_voltage(unit, 236_400, "measured")
+        # The 30 s spacing after the resync `$SV` and the `$GG` window delay the frame: wait for it, then for the reply.
+        wait_until(lambda: (236_400 in [mv for _, mv in _sv_frames(emu_log(unit)[start:])]) or None, timeout_s=120,
+                   what="`$SV 236400` on the console", step_s=1)
+        sv_ms = next(ms for ms, mv in _sv_frames(emu_log(unit)[start:]) if mv == 236_400)
+        wait_until(lambda: any(ms > sv_ms and mv == 236_400 for ms, mv in _gg_voltages(emu_log(unit)[start:])),
+                   timeout_s=60, what="a `$GG` reply of 236400 mV after the `$SV`", step_s=1)
+        assert _relay_voltage(unit) == "236400", _relay_voltage(unit)
+        before = [mv for ms, mv in _gg_voltages(emu_log(unit)[start:]) if ms > sv_ms]
+        assert set(before) == {236_400}, f"`$GG` voltages after the `$SV`: {before}"
+        # The reboot without `$AB` and with the lock still off: only the voltage check can see it.
+        start = len(emu_log(unit))
+        assert _control(relay, "reboot nolock no-ab") == "ok"
+        assert _relay_voltage(unit) == "-"
+        text = wait_until(lambda: _REBOOT_EVENT.search(emu_log(unit)[start:]) and emu_log(unit)[start:], timeout_s=60,
+                          what="the lost reboot event", step_s=0.5)
+        events = _REBOOT_EVENT.findall(text)
+        assert events == ["true"], f"reboot events after the relay's `reboot nolock no-ab`: {events}"
+        assert "RX $AB" not in text.split("ControllerRebooted")[0], "an `$AB` reached Nova"
+        wait_until(lambda: any(mv == 236_400 for _, mv in _sv_frames(emu_log(unit)[start:])) or None, timeout_s=60,
+                   what="`$SV 236400` in the resync", step_s=0.5)
+        text = emu_log(unit)[start:]
+        gg = _gg_voltages(text)
+        first_sv = min(ms for ms, mv in _sv_frames(text) if mv == 236_400)
+        assert gg and gg[0][1] != 236_400, f"the `$GG` after the reboot read the reference: {gg}"
+        wait_until(lambda: _relay_voltage(unit) == "236400", timeout_s=30, what="the relay holding 236400 again", step_s=1)
+        wait_kind(unit, "charging", CHARGE_WAIT_S, "the charge after the lost reboot")
+        _figures("lost reboot voltage", {"gg_after_reboot_mv": [mv for ms, mv in gg if ms < first_sv],
+                                         "sv_frames": [mv for _, mv in _sv_frames(text)]})
+    finally:
+        assert _control(relay, "reboot lock") == "ok"
+        wait_kind(unit, "charging", CHARGE_WAIT_S, "the charge after the relay is restored")
