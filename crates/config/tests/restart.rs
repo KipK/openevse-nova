@@ -19,6 +19,12 @@
 //! gives exactly a record that was written (or the disabled defaults), and a completed reset
 //! leaves no MQTT record.
 //!
+//! The load shedding settings (in the installer record, change `m2-load-shedding` task 2.3) run
+//! alongside: a boot gives exactly those of the record ("enabled with no limit" when it is
+//! unreadable), every installer record written holds the settings in force or the staged ones, so
+//! no limits write drops them, and before the mark a record is never written in another version
+//! than the one read (v1 when absent), nor at all over an unreadable one.
+//!
 //! Oracles never use the crate's decoder: an own v1 parser (`common` CRC, own varints, own
 //! D3 ranges and D4 table) checks every boot, every operation when it starts, and the
 //! flash after every step. A coverage table asserts that cuts hit every kind of operation
@@ -28,10 +34,10 @@ mod common;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use common::{crc32, energy_value, mqtt_host, Core1};
+use common::{crc32, energy_value, mqtt_host, Core1, SheddingFields};
 use config::{
-    validate_mqtt, validate_system, Completion, ConfigManager, Credentials, MqttInput, Op,
-    PinRecord, PinStatus, RecordKey, Step, SystemInput, RESET_ORDER,
+    validate_mqtt, validate_shedding, validate_system, Completion, ConfigManager, Credentials,
+    MqttInput, Op, PinRecord, PinStatus, RecordKey, SheddingInput, Step, SystemInput, RESET_ORDER,
 };
 use evse_core::charger::{Charger, Command, Mode, TemporarySetting, UserSettings};
 use evse_core::constraints::Gate;
@@ -80,6 +86,8 @@ enum Action {
     EnergyImport(u64),
     /// Stage MQTT settings for this broker host.
     Mqtt(usize),
+    /// Stage shedding settings with this power limit, W; 0: disabled.
+    Shedding(u32),
 }
 
 fn action() -> impl Strategy<Value = Action> {
@@ -107,6 +115,7 @@ fn action() -> impl Strategy<Value = Action> {
         2 => Just(Action::EnergyReset),
         1 => (1u64..=500_000).prop_map(Action::EnergyImport),
         2 => (0..HOSTS.len()).prop_map(Action::Mqtt),
+        3 => prop_oneof![Just(0u32), 1_000u32..=500_000].prop_map(Action::Shedding),
     ]
 }
 
@@ -158,15 +167,48 @@ fn parse<T>(flash: &Flash, key: u8, f: impl Fn(&[u8]) -> Option<T>) -> Parsed<T>
     }
 }
 
-/// The maximum of a v1 record, or of a single-phase v2 record (written after the image mark;
-/// this model stages one phase only).
-fn installer_value(bytes: &[u8]) -> Option<u32> {
+/// A single-phase installer record of any version (this model stages one phase only).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct InstallerFields {
+    version: u8,
+    max_ma: u32,
+    /// The phase count reads as defaulted.
+    defaulted: bool,
+    shedding: SheddingFields,
+}
+
+fn installer_fields(bytes: &[u8]) -> Option<InstallerFields> {
     let (version, mut p) = payload_any(2, bytes)?;
-    let ma = take_varint(&mut p).filter(|ma| limit_ok(*ma))?;
-    match (version, p) {
-        (1, []) | (2, [1]) => Some(ma as u32),
-        _ => None,
-    }
+    let max_ma = take_varint(&mut p).filter(|ma| limit_ok(*ma))? as u32;
+    let mut shedding = SheddingFields::OFF;
+    let defaulted = match (version, p) {
+        (1, []) => true,
+        (2, [1]) => false,
+        (3, [1, defaulted @ (0 | 1), enabled @ (0 | 1), rest @ ..]) => {
+            p = rest;
+            shedding.enabled = *enabled == 1;
+            shedding.power_limit_w = u32::try_from(take_varint(&mut p)?).ok()?;
+            shedding.current_limit_ma = u32::try_from(take_varint(&mut p)?).ok()?;
+            shedding.refresh_delay_s = u16::try_from(take_varint(&mut p)?).ok()?;
+            shedding.fallback = u8::try_from(take_varint(&mut p)?).ok()?;
+            shedding.rise_filter_s = u16::try_from(take_varint(&mut p)?).ok()?;
+            if !p.is_empty() {
+                return None;
+            }
+            *defaulted == 1
+        }
+        _ => return None,
+    };
+    Some(InstallerFields {
+        version,
+        max_ma,
+        defaulted,
+        shedding,
+    })
+}
+
+fn installer_value(bytes: &[u8]) -> Option<u32> {
+    installer_fields(bytes).map(|i| i.max_ma)
 }
 
 fn user_value(bytes: &[u8]) -> Option<UserSettings> {
@@ -271,6 +313,11 @@ struct Sim {
     core1: Core1,
     /// The image was marked in this boot.
     marked: bool,
+    /// The installer record at boot.
+    installer_at_boot: Parsed<InstallerFields>,
+    /// The shedding settings that must be in force, and the ones staged.
+    shedding: SheddingFields,
+    shedding_staged: Option<SheddingFields>,
 }
 
 fn boot(flash: Flash, now: u64, allowed: &mut Allowed) -> Sim {
@@ -285,7 +332,22 @@ fn boot(flash: Flash, now: u64, allowed: &mut Allowed) -> Sim {
     if let Parsed::Valid(u) = parse(&flash, 1, user_value) {
         allowed.users_written.push(u);
     }
+    let installer_at_boot = parse(&flash, 2, installer_fields);
+    let shedding = match installer_at_boot {
+        Parsed::Valid(i) => i.shedding,
+        Parsed::Unreadable => SheddingFields::LOST,
+        Parsed::Absent => SheddingFields::OFF,
+    };
+    assert_eq!(SheddingFields::from(m.shedding()), shedding);
+    let defaulted = match installer_at_boot {
+        Parsed::Valid(i) => i.defaulted,
+        other => other == Parsed::Unreadable,
+    };
+    assert_eq!(m.installer_phases_defaulted(), defaulted);
     Sim {
+        installer_at_boot,
+        shedding,
+        shedding_staged: None,
         flash,
         m,
         ch,
@@ -472,6 +534,21 @@ impl Sim {
             Completion::InstallerUnsaved { max_ma, phases, .. } => {
                 self.ch.set_installer(self.now, max_ma, phases)
             }
+            Completion::SheddingStored => {
+                assert!(!self.m.is_resetting(), "shedding applied during a reset");
+                self.shedding = self.shedding_staged.take().expect("one completion per job");
+                // The write carried the accepted maximum: nothing is left unsaved.
+                assert!(!self.m.warnings().installer_not_saved);
+                allowed
+                    .installer_stored
+                    .insert(self.m.accepted_installer_max_ma());
+            }
+            Completion::SheddingRefused => {
+                assert!(
+                    self.shedding_staged.take().is_some(),
+                    "one completion per job"
+                );
+            }
             Completion::MqttStored => {
                 assert!(
                     !self.m.is_resetting(),
@@ -511,6 +588,24 @@ impl Sim {
             RecordKey::Installer => {
                 let ma = installer_value(bytes).expect("valid installer record");
                 assert!(allowed.installer_staged.contains(&ma), "{ma} never staged");
+                let i = installer_fields(bytes).expect("valid installer record");
+                if i.shedding != self.shedding {
+                    assert_eq!(
+                        Some(i.shedding),
+                        self.shedding_staged,
+                        "shedding overwritten"
+                    );
+                    assert_eq!(ma, self.m.accepted_installer_max_ma());
+                    assert_eq!(i.defaulted, self.m.installer_phases_defaulted());
+                }
+                if !self.marked {
+                    let version = match self.installer_at_boot {
+                        Parsed::Valid(read) => read.version,
+                        Parsed::Absent => 1,
+                        Parsed::Unreadable => panic!("written over damage before the mark"),
+                    };
+                    assert_eq!(i.version, version, "version changed before the mark");
+                }
             }
             RecordKey::User => {
                 let u = user_value(bytes).expect("valid user record");
@@ -609,6 +704,7 @@ impl Sim {
             self.observe(allowed);
         }
         check_flash(&self.flash);
+        assert_eq!(SheddingFields::from(self.m.shedding()), self.shedding);
         assert!(!(self.m.is_commissioned() && self.m.pin_status() == PinStatus::Unclaimed));
         self.m.reset_complete()
     }
@@ -708,6 +804,7 @@ fn mqtt_input() -> MqttInput<'static> {
         grid_current_l3_topic: f.topics[3],
         grid_voltage_topic: f.topics[4],
         use_retained: f.use_retained,
+        grid_power_limit_topic: f.limit_topic,
     }
 }
 
@@ -721,6 +818,11 @@ fn start_flash(start: u8) -> Flash {
         flash.insert(2, common::installer_bytes(32_000));
     }
     if start >= 3 {
+        let limit = SheddingFields {
+            power_limit_w: 9_000,
+            ..SheddingFields::LOST
+        };
+        flash.insert(2, common::installer_v3_bytes(32_000, 1, false, &limit));
         flash.insert(6, common::energy_bytes(1_235_000_000, 0, 0, true, false));
         flash.insert(7, common::mqtt_bytes(&common::MqttFields::BASIC));
     }
@@ -833,6 +935,22 @@ fn run_case(start: u8, actions: &[Action], coverage: &RefCell<Coverage>) {
                     if sim.m.stage_mqtt(s).is_ok() {
                         allowed.mqtt_hosts.insert(HOSTS[i].to_string());
                     }
+                }
+                sim.write(0, &mut allowed)
+            }
+            Action::Shedding(w) => {
+                let s = validate_shedding(&SheddingInput {
+                    enabled: w > 0,
+                    power_limit_w: (w > 0).then_some(w),
+                    current_limit_ma: None,
+                    refresh_delay_s: 60,
+                    fallback: "stop",
+                    rise_filter_s: 60,
+                })
+                .expect("valid");
+                if sim.m.stage_shedding(s).is_ok() {
+                    assert!(sim.marked && sim.shedding_staged.is_none());
+                    sim.shedding_staged = Some(s.into());
                 }
                 sim.write(0, &mut allowed)
             }

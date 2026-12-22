@@ -455,6 +455,7 @@ pub(crate) fn stage_error(e: StageError) -> ApiError {
         StageError::Busy | StageError::Resetting => ApiError::Busy,
         // A three-phase PUT before the image mark (m2-phases-energy-meter D9): nothing queued.
         StageError::ImageNotConfirmed => ApiError::ImageNotConfirmed,
+        StageError::LimitsNotSet => ApiError::LimitsNotSet,
     }
 }
 

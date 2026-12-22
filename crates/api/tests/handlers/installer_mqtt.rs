@@ -771,3 +771,24 @@ fn a_kept_password_without_a_user_is_refused_after_the_other_refusals() {
     let ex = put(&mut fresh, &no_user, true, &mut debug);
     assert_eq!(ex.body, r#"{"error":{"code":"image_not_confirmed"}}"#);
 }
+
+/// m2-load-shedding D9: the PUT does not carry the dynamic power limit topic yet (task 4.2), and a
+/// client that does not know it never removes a stored one. The documents are unchanged.
+#[test]
+fn a_put_without_the_dynamic_limit_topic_keeps_the_stored_one() {
+    let mut rig = rig();
+    let mut settings = rig.config.mqtt().clone();
+    settings
+        .grid_power_limit_topic
+        .push_str("meter/limit")
+        .expect("fits");
+    rig.config.stage_mqtt(settings).expect("staged");
+    rig.flash_all(true);
+    let mut debug = Vec::new();
+    let ex = put(&mut rig, &doc(""), true, &mut debug);
+    assert_eq!(ex.status, 200, "{}", ex.body);
+    assert!(!ex.body.contains("limit"), "{}", ex.body);
+    let after = stored(&rig);
+    assert_eq!(after.host.as_str(), "broker.lan");
+    assert_eq!(after.grid_power_limit_topic.as_str(), "meter/limit");
+}

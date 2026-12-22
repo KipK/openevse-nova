@@ -20,11 +20,13 @@ use std::task::{Context, Poll, Waker};
 use std::{format, vec};
 
 use config::{
-    encode, encode_version, validate_ap_psk, validate_installer, validate_mqtt, validate_system,
-    validate_user, Credentials, EnergyRecord, MqttInput, Provisioning, Record, RecordKey, Secret,
-    SystemInput, DEFAULT_NOMINAL_VOLTAGE_MV,
+    encode, encode_version, validate_ap_psk, validate_installer, validate_mqtt, validate_shedding,
+    validate_system, validate_user, Credentials, EnergyRecord, Installer, MqttInput, Provisioning,
+    Record, RecordKey, Secret, SheddingInput, SystemInput, DEFAULT_NOMINAL_VOLTAGE_MV,
 };
 use evse_core::charger::{Mode, UserSettings};
+use evse_core::measurement::Quantity;
+use evse_core::shedding::Settings;
 use nvs_map::{RamFlash, RecordMap, FLASH_SECTOR};
 
 pub mod cli;
@@ -69,8 +71,9 @@ pub struct MqttSpec {
     pub user: String,
     pub password: String,
     pub base_topic: String,
-    /// Grid power, current L1, L2, L3, voltage; empty = not subscribed.
-    pub topics: [String; 5],
+    /// Grid power, current L1, L2, L3, voltage, dynamic power limit (`Quantity` order); empty =
+    /// not subscribed.
+    pub topics: [String; Quantity::COUNT],
     /// Accept retained messages as marked readings (D11); off by default.
     pub use_retained: bool,
 }
@@ -91,6 +94,31 @@ impl MqttSpec {
     }
 }
 
+/// The load shedding settings of the installer record (m2-load-shedding D8), with the defaults of a
+/// unit where they were never set, but enabled.
+pub struct SheddingSpec {
+    pub enabled: bool,
+    pub power_limit_w: Option<u32>,
+    pub current_limit_ma: Option<u32>,
+    pub refresh_delay_s: u32,
+    /// `"stop"` or `"min"`.
+    pub fallback: String,
+    pub rise_filter_s: u32,
+}
+
+impl Default for SheddingSpec {
+    fn default() -> SheddingSpec {
+        SheddingSpec {
+            enabled: true,
+            power_limit_w: None,
+            current_limit_ma: None,
+            refresh_delay_s: Settings::DISABLED.refresh_delay_s.into(),
+            fallback: "stop".into(),
+            rise_filter_s: Settings::DISABLED.rise_filter_s.into(),
+        }
+    }
+}
+
 /// What to put in the image. Every record is optional. No `Debug`: it holds secrets.
 #[derive(Default)]
 pub struct Spec {
@@ -103,6 +131,9 @@ pub struct Spec {
     /// record, single-phase and read as defaulted, as on a unit from before the phase count
     /// (m2-phases-energy-meter D9).
     pub installer_phases: Option<u8>,
+    /// Load shedding settings: the installer record is written in v3 (needs `installer_phases`).
+    /// `None`: v1 or v2, a record from before these settings.
+    pub shedding: Option<SheddingSpec>,
     pub user_off: bool,
     pub user_limit_ma: Option<u32>,
     pub installer_pin: Option<String>,
@@ -158,8 +189,7 @@ pub fn build_image(spec: &Spec, size: u32) -> Result<Vec<u8>, String> {
         }
     }
     if let Some(ma) = spec.aged_for_installer_ma {
-        let installer = validate_installer(ma, spec.installer_phases.unwrap_or(1))
-            .map_err(|e| format!("installer: {e:?}"))?;
+        let installer = installer_of(spec, ma)?;
         let installer = encode_record(spec, &Record::Installer(installer))
             .map_err(|e| format!("installer: {e:?}"))?;
         let user = user.as_ref().ok_or("aging needs a user record")?;
@@ -192,11 +222,12 @@ pub fn build_image(spec: &Spec, size: u32) -> Result<Vec<u8>, String> {
     Ok(flash.into_inner())
 }
 
-/// The installer record in v1 without [`Spec::installer_phases`]; every record else in its
-/// current version.
+/// The installer record in v1 without [`Spec::installer_phases`], in v2 without
+/// [`Spec::shedding`]; every other record in its current version.
 fn encode_record(spec: &Spec, record: &Record) -> Result<config::RecordBytes, config::FieldError> {
     match record {
         Record::Installer(_) if spec.installer_phases.is_none() => encode_version(record, 1),
+        Record::Installer(_) if spec.shedding.is_none() => encode_version(record, 2),
         _ => encode(record),
     }
 }
@@ -221,14 +252,34 @@ fn store_collects(image: &[u8], key: RecordKey, bytes: &[u8]) -> Result<bool, St
     Ok(store_loaded(&mut RamFlash::new(image.to_vec()), key, bytes)? > 0)
 }
 
+/// The installer record of `spec` with the maximum `ma`.
+fn installer_of(spec: &Spec, ma: u32) -> Result<Installer, String> {
+    let installer = validate_installer(ma, spec.installer_phases.unwrap_or(1))
+        .map_err(|e| format!("installer: {e:?}"))?;
+    let Some(s) = &spec.shedding else {
+        return Ok(installer);
+    };
+    if spec.installer_phases.is_none() {
+        return Err("the --shedding options need --phases".into());
+    }
+    let shedding = validate_shedding(&SheddingInput {
+        enabled: s.enabled,
+        power_limit_w: s.power_limit_w,
+        current_limit_ma: s.current_limit_ma,
+        refresh_delay_s: s.refresh_delay_s,
+        fallback: &s.fallback,
+        rise_filter_s: s.rise_filter_s,
+    })
+    .map_err(|e| format!("shedding: {e:?}"))?;
+    Ok(installer.with_shedding(shedding))
+}
+
 fn records(spec: &Spec) -> Result<Vec<Record>, String> {
     let mut out = Vec::new();
     if let Some(ma) = spec.installer_max_ma {
-        let installer = validate_installer(ma, spec.installer_phases.unwrap_or(1))
-            .map_err(|e| format!("installer: {e:?}"))?;
-        out.push(Record::Installer(installer));
-    } else if spec.installer_phases.is_some() {
-        return Err("--phases needs --installer-max-ma".into());
+        out.push(Record::Installer(installer_of(spec, ma)?));
+    } else if spec.installer_phases.is_some() || spec.shedding.is_some() {
+        return Err("--phases and the --shedding options need --installer-max-ma".into());
     }
     if spec.user_off || spec.user_limit_ma.is_some() {
         // Without a limit the user record follows the installer maximum, as
@@ -265,7 +316,7 @@ fn records(spec: &Spec) -> Result<Vec<Record>, String> {
         if m.client_id.is_empty() || m.base_topic.is_empty() {
             return Err("mqtt: --mqtt-client-id and --mqtt-base-topic are required".into());
         }
-        let [power, l1, l2, l3, voltage] = &m.topics;
+        let [power, l1, l2, l3, voltage, power_limit] = &m.topics;
         let mqtt = validate_mqtt(
             &MqttInput {
                 enabled: true,
@@ -282,6 +333,7 @@ fn records(spec: &Spec) -> Result<Vec<Record>, String> {
                 grid_current_l3_topic: l3,
                 grid_voltage_topic: voltage,
                 use_retained: m.use_retained,
+                grid_power_limit_topic: power_limit,
             },
             [0; 3],
         )
@@ -343,15 +395,16 @@ pub fn ap_psk_matches(image: &[u8], ap_psk: &str) -> Result<Option<bool>, String
         .map(|p| p.ap_psk.expose() == ap_psk.as_bytes()))
 }
 
-/// One line per record of an image, without any secret: the key and whether it decodes.
+/// One line per record of an image, without any secret: the key, whether it decodes and, when it
+/// does, its version.
 pub fn inspect_image(image: &[u8]) -> Result<Vec<String>, String> {
     let mut lines: Vec<String> = load_records(image)?
         .iter()
         .map(|(key, bytes)| {
-            let state = if config::decode(*key, bytes).is_ok() {
-                "ok"
-            } else {
-                "unreadable"
+            // The version byte follows the key; it means something only once the record decoded.
+            let state = match (config::decode(*key, bytes), bytes.get(1)) {
+                (Ok(_), Some(version)) => format!("ok, v{version}"),
+                _ => "unreadable".into(),
             };
             format!("{key:?}: {state} ({} B)", bytes.len())
         })

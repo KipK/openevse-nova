@@ -3,7 +3,9 @@ use std::format;
 use std::io::Read;
 use std::prelude::v1::*;
 
-use crate::{ap_psk_matches, build_image, inspect_image, table, MqttSpec, Spec, SystemSpec};
+use crate::{
+    ap_psk_matches, build_image, inspect_image, table, MqttSpec, SheddingSpec, Spec, SystemSpec,
+};
 
 const USAGE: &str = "usage:
   nova-nvs provision --out FILE (--size BYTES | --partition-table FILE) [options]
@@ -16,6 +18,11 @@ options:
   --installer-max-ma N        installer record (commissions the unit)
   --phases 1|3                phase count of the installer record (v2); without it the record
                               is v1, single-phase and read as defaulted
+  --shedding-power-limit-w N --shedding-current-limit-ma N
+  --shedding-refresh-delay-s N --shedding-fallback stop|min --shedding-rise-filter-s N
+  --shedding-disabled         load shedding settings of the installer record (v3; needs --phases);
+                              any of them enables shedding, except with --shedding-disabled, and
+                              the others keep their defaults
   --user-off | --user-limit-ma N   user record (mode Off / permanent limit)
   --aged-for-installer-ma N   store the user record again until the next store of an
                               installer maximum of N mA collects garbage (L2 tests)
@@ -29,6 +36,7 @@ options:
   --mqtt-client-id ID --mqtt-base-topic T
   --mqtt-grid-power-topic T --mqtt-grid-current-l1-topic T --mqtt-grid-current-l2-topic T
   --mqtt-grid-current-l3-topic T --mqtt-grid-voltage-topic T
+  --mqtt-topic grid_power_limit=T
                               measurement topics, at most 52 bytes, empty = not subscribed
   --mqtt-use-retained         accept retained messages as marked readings (default off)
   --secrets FILE|-            lines key=value, keys: ap_psk, wifi_psk, installer_pin, mqtt_password
@@ -109,12 +117,33 @@ fn provision(args: &[String], stdin: &mut dyn Read) -> Result<String, String> {
             "--mqtt-grid-current-l2-topic" => mqtt.topics[2] = value()?,
             "--mqtt-grid-current-l3-topic" => mqtt.topics[3] = value()?,
             "--mqtt-grid-voltage-topic" => mqtt.topics[4] = value()?,
+            "--mqtt-topic" => {
+                let v = value()?;
+                let Some(topic) = v.strip_prefix("grid_power_limit=") else {
+                    return Err("--mqtt-topic: grid_power_limit=<topic>".into());
+                };
+                mqtt.topics[5] = topic.into();
+            }
             "--mqtt-use-retained" => mqtt.use_retained = true,
             "--installer-max-ma" => spec.installer_max_ma = Some(number(&value()?)?),
             "--phases" => {
                 let phases = number(&value()?)?;
                 spec.installer_phases =
                     Some(u8::try_from(phases).map_err(|_| format!("--phases {phases}: 1 or 3"))?);
+            }
+            "--shedding-disabled" => shedding(&mut spec).enabled = false,
+            "--shedding-power-limit-w" => {
+                shedding(&mut spec).power_limit_w = Some(number(&value()?)?);
+            }
+            "--shedding-current-limit-ma" => {
+                shedding(&mut spec).current_limit_ma = Some(number(&value()?)?);
+            }
+            "--shedding-refresh-delay-s" => {
+                shedding(&mut spec).refresh_delay_s = number(&value()?)?;
+            }
+            "--shedding-fallback" => shedding(&mut spec).fallback = value()?,
+            "--shedding-rise-filter-s" => {
+                shedding(&mut spec).rise_filter_s = number(&value()?)?;
             }
             "--user-limit-ma" => spec.user_limit_ma = Some(number(&value()?)?),
             "--with-energy" => spec.with_energy = true,
@@ -174,6 +203,10 @@ fn provision(args: &[String], stdin: &mut dyn Read) -> Result<String, String> {
     Ok(format!(
         "wrote {out} ({size} B)\nflash: espflash write-bin --chip <esp32|esp32s3> {at} {out}\n"
     ))
+}
+
+fn shedding(spec: &mut Spec) -> &mut SheddingSpec {
+    spec.shedding.get_or_insert_default()
 }
 
 fn number(s: &str) -> Result<u32, String> {

@@ -1025,7 +1025,8 @@ fn a_failed_guard_with_a_store_that_does_not_read_back_is_corrupted() {
 #[cfg_attr(feature = "crate-cache-asserts", ignore = "fault injection")]
 fn a_collection_that_leaves_the_map_unsound_is_corrupted() {
     let step = Step::Store(RecordKey::Installer, body(200, 0x21));
-    for seed in 0..6 {
+    let mut cases = 0;
+    for seed in 0..40 {
         let image = before_collection(seed, &step);
         let calls = outcome(&mut map_on(image.clone(), false), &step).calls;
         let Some((_, last)) = last_copy(&calls, RecordKey::Installer) else {
@@ -1040,6 +1041,14 @@ fn a_collection_that_leaves_the_map_unsound_is_corrupted() {
         if first == last.start {
             continue;
         }
+        // The crate then stores its item in the hole: smaller than that item, the two overlap
+        // (the guard finds a changed map, the same latch); large enough, a gap stays.
+        let at = |i: u32| match &calls[i as usize] {
+            Call::Write(at, _) | Call::Erase(at, _) => *at,
+        };
+        if at(last.start) - at(first) <= 8 + 208 {
+            continue;
+        }
         for key_cache in [true, false] {
             let mut map = map_on(image.clone(), key_cache);
             map.flash().ram.drop_calls = first..last.start;
@@ -1049,9 +1058,9 @@ fn a_collection_that_leaves_the_map_unsound_is_corrupted() {
             assert!(o.read_only && o.fault, "{at}");
             assert_eq!(boot(o.image, key_cache).0, None, "{at}");
         }
-        return;
+        cases += 1;
     }
-    panic!("no collection made two copies");
+    assert!(cases > 0, "no collection made two copies");
 }
 
 /// Design D17 (a read refused during the guard, the firmware's `ParkedFlash` timeout, design

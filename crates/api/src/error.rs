@@ -87,6 +87,8 @@ pub enum ApiError {
     UpdateInProgress,
     /// 409: the running image is not confirmed yet.
     ImageNotConfirmed,
+    /// 409: shedding settings while no installer maximum is set (`m2-load-shedding` D8).
+    LimitsNotSet,
     /// 409: the charger is charging on a fresh reading (`m2-ota-not-while-charging` D1).
     ChargeInProgress,
     /// 409: a foreign image without `confirm=foreign-image`.
@@ -140,6 +142,7 @@ impl ApiError {
             | Self::OtaUnavailable
             | Self::UpdateInProgress
             | Self::ImageNotConfirmed
+            | Self::LimitsNotSet
             | Self::ChargeInProgress
             | Self::ConfirmationRequired
             | Self::VehicleConnected
@@ -203,6 +206,7 @@ impl ApiError {
             Self::OtaUnavailable => "ota_unavailable",
             Self::UpdateInProgress => "update_in_progress",
             Self::ImageNotConfirmed => "image_not_confirmed",
+            Self::LimitsNotSet => "limits_not_set",
             Self::ChargeInProgress => "charge_in_progress",
             Self::ConfirmationRequired => "confirmation_required",
             Self::VehicleConnected => "vehicle_connected",

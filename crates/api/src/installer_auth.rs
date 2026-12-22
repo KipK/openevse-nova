@@ -295,10 +295,11 @@ fn stage_error(e: StageError) -> ApiError {
         StageError::RecoveryRequired => ApiError::RecoveryRequired,
         StageError::Busy | StageError::Resetting => ApiError::Busy,
         // Unreachable: the hasher builds a record the validator accepts, credentials need no
-        // claim, and only an installer v2 write waits for the image mark (`ImageNotConfirmed`).
-        StageError::Invalid(_) | StageError::NotClaimed | StageError::ImageNotConfirmed => {
-            ApiError::StorageError
-        }
+        // claim, and only installer and MQTT writes wait for the image mark or for the limits.
+        StageError::Invalid(_)
+        | StageError::NotClaimed
+        | StageError::ImageNotConfirmed
+        | StageError::LimitsNotSet => ApiError::StorageError,
     }
 }
 

@@ -590,6 +590,8 @@ fn parse_mqtt(body: &[u8]) -> Result<MqttUpdate, ApiError> {
             grid_current_l3_topic: &r.grid_current_l3_topic,
             grid_voltage_topic: &r.grid_voltage_topic,
             use_retained: r.use_retained,
+            // Not in the PUT yet (m2-load-shedding task 4.2): `stage_mqtt` keeps the stored one.
+            grid_power_limit_topic: "",
         },
         [0; 3],
     )

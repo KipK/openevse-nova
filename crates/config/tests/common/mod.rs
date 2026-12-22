@@ -77,6 +77,64 @@ pub fn installer_v2_bytes(max_ma: u32, phases: u8) -> Vec<u8> {
     envelope(2, 2, &p)
 }
 
+/// The shedding settings of a v3 installer record, in postcard order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SheddingFields {
+    pub enabled: bool,
+    pub power_limit_w: u32,
+    pub current_limit_ma: u32,
+    pub refresh_delay_s: u16,
+    /// 0 = stop, 1 = min; larger is unknown.
+    pub fallback: u8,
+    pub rise_filter_s: u16,
+}
+
+impl SheddingFields {
+    /// Never set: the delays are the defaults of `evse-core`.
+    pub const OFF: SheddingFields = SheddingFields {
+        enabled: false,
+        power_limit_w: 0,
+        current_limit_ma: 0,
+        refresh_delay_s: evse_core::shedding::Settings::DISABLED.refresh_delay_s,
+        fallback: 0,
+        rise_filter_s: evse_core::shedding::Settings::DISABLED.rise_filter_s,
+    };
+    /// Lost with an unreadable record: enabled, no limit, stop.
+    pub const LOST: SheddingFields = SheddingFields {
+        enabled: true,
+        ..SheddingFields::OFF
+    };
+}
+
+impl From<evse_core::shedding::Settings> for SheddingFields {
+    fn from(s: evse_core::shedding::Settings) -> SheddingFields {
+        SheddingFields {
+            enabled: s.enabled,
+            power_limit_w: s.power_limit_w,
+            current_limit_ma: s.current_limit_ma,
+            refresh_delay_s: s.refresh_delay_s,
+            fallback: match s.fallback {
+                evse_core::shedding::Fallback::Stop => 0,
+                evse_core::shedding::Fallback::Min => 1,
+            },
+            rise_filter_s: s.rise_filter_s,
+        }
+    }
+}
+
+/// v3 installer record (m2-load-shedding D8): the v2 fields, the mark of a defaulted phase count,
+/// then the shedding settings.
+pub fn installer_v3_bytes(max_ma: u32, phases: u8, defaulted: bool, s: &SheddingFields) -> Vec<u8> {
+    let mut p = varint(u64::from(max_ma));
+    p.extend([phases, u8::from(defaulted), u8::from(s.enabled)]);
+    p.extend(varint(u64::from(s.power_limit_w)));
+    p.extend(varint(u64::from(s.current_limit_ma)));
+    p.extend(varint(u64::from(s.refresh_delay_s)));
+    p.push(s.fallback);
+    p.extend(varint(u64::from(s.rise_filter_s)));
+    envelope(2, 3, &p)
+}
+
 /// v1 credentials record: alg 1, 10000 iterations, the given salt and hash bytes.
 pub fn credentials_bytes(salt: u8, hash: u8) -> Vec<u8> {
     let mut p = vec![1u8];
@@ -207,7 +265,7 @@ impl Core1 {
 }
 
 /// The fields of an MQTT record (m2-mqtt-client D7, D11), in postcard order. `use_retained` is
-/// the byte only v2 carries.
+/// carried from v2 on, `limit_topic` from v3 on.
 #[derive(Clone, Copy)]
 pub struct MqttFields<'a> {
     pub enabled: bool,
@@ -222,6 +280,8 @@ pub struct MqttFields<'a> {
     /// Grid power, current L1, L2, L3, voltage.
     pub topics: [&'a str; 5],
     pub use_retained: bool,
+    /// The dynamic power limit (m2-load-shedding D9).
+    pub limit_topic: &'a str,
 }
 
 impl MqttFields<'static> {
@@ -243,6 +303,7 @@ impl MqttFields<'static> {
             "nova/meter/grid_voltage",
         ],
         use_retained: false,
+        limit_topic: "",
     };
 }
 
@@ -267,21 +328,32 @@ pub fn mqtt_v1_bytes(f: &MqttFields<'_>) -> Vec<u8> {
     envelope(7, 1, &mqtt_v1_payload(f))
 }
 
-/// v2 MQTT record, what the encoder writes: the v1 fields, then the option's byte.
-pub fn mqtt_bytes(f: &MqttFields<'_>) -> Vec<u8> {
+fn mqtt_v2_payload(f: &MqttFields<'_>) -> Vec<u8> {
     let mut p = mqtt_v1_payload(f);
     p.push(u8::from(f.use_retained));
-    envelope(7, 2, &p)
+    p
 }
 
-/// The broker host (second field) of a v1 or v2 MQTT record, parsed without the crate's decoder;
+/// v2 MQTT record: the v1 fields, then the option's byte; `limit_topic` is not part of it.
+pub fn mqtt_v2_bytes(f: &MqttFields<'_>) -> Vec<u8> {
+    envelope(7, 2, &mqtt_v2_payload(f))
+}
+
+/// v3 MQTT record, what the encoder writes: the v2 fields, then the dynamic limit's topic.
+pub fn mqtt_bytes(f: &MqttFields<'_>) -> Vec<u8> {
+    let mut p = mqtt_v2_payload(f);
+    p.extend(string(f.limit_topic));
+    envelope(7, 3, &p)
+}
+
+/// The broker host (second field) of an MQTT record of any version, parsed without the crate's decoder;
 /// `None` when the CRC, key or version is wrong.
 pub fn mqtt_host(bytes: &[u8]) -> Option<String> {
     if bytes.len() < 6 {
         return None;
     }
     let (body, crc) = bytes.split_at(bytes.len() - 4);
-    if crc32(body).to_le_bytes() != crc || body[0] != 7 || !matches!(body[1], 1 | 2) {
+    if crc32(body).to_le_bytes() != crc || body[0] != 7 || !matches!(body[1], 1..=3) {
         return None;
     }
     let p = &body[2..];

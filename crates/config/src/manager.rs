@@ -23,6 +23,13 @@
 //! Every staged installer, system or credentials job ends with exactly one completion,
 //! through `done` or a [`Step::Report`]; retries carry no ticket.
 //!
+//! The installer record also holds the load shedding settings (m2-load-shedding D8), which have
+//! their own job ([`ConfigManager::stage_shedding`]). A requested limits write and a shedding write
+//! never wait or run together (`Busy`), and each one is built when it starts from the values in
+//! force, so neither overwrites what the other stored. An unreadable record reads as "enabled
+//! with no limit" ([`Shedding::UNREADABLE`]), kept across limits writes until the installer stores
+//! shedding settings.
+//!
 //! The manager also owns core 0's energy [`Meter`] (m2-phases-energy-meter D1, D5, D7): the
 //! `config` task feeds it each snapshot's counters ([`ConfigManager::observe_energy`]), and the
 //! manager stores it, lowest priority, every [`ENERGY_SAVE_PERIOD_MS`] while it changes, at once
@@ -32,6 +39,7 @@
 //! mark, whether a record exists or not (D4).
 use evse_core::charger::{ChargerConfig, EnergyCounters, Mode, UserSettings, MIN_LIMIT_MA};
 use evse_core::energy::{self, Meter, Observation, Saved};
+use evse_core::shedding::Settings as Shedding;
 use heapless::Deque;
 
 use crate::error::{DecodeError, FieldError};
@@ -39,11 +47,11 @@ use crate::formats::{FormatGate, RecordFormat, ROLLBACK_SAFE};
 use crate::record::{
     charger_config, current_version, decode_credentials, decode_energy, decode_installer,
     decode_mqtt, decode_provisioning, decode_system_report, decode_user, encode, encode_version,
-    envelope_version, Credentials, EnergyBoot, EnergyRecord, MqttSettings, Provisioning, Record,
-    RecordBytes, RecordKey, SystemConfig,
+    envelope_version, Credentials, EnergyBoot, EnergyRecord, Installer, MqttSettings, Provisioning,
+    Record, RecordBytes, RecordKey, SystemConfig,
 };
 use crate::secret::Secret;
-use crate::validate::validate_installer;
+use crate::validate::{validate_installer, validate_new_shedding};
 
 /// An Off is written at once; a Normal at once, but at most once per this period.
 pub const NORMAL_WRITE_PERIOD_MS: u64 = 10_000;
@@ -223,6 +231,11 @@ pub enum Completion {
         ticket: InstallerTicket,
         max_ma: u32,
     },
+    /// The shedding settings are stored: hand [`ConfigManager::shedding`] to core 1
+    /// (m2-load-shedding D8). An unsaved installer decrease was stored with them.
+    SheddingStored,
+    /// Not stored, or dropped by a factory reset: nothing applies; report a storage error.
+    SheddingRefused,
     /// Applies at the next restart.
     SystemStored,
     SystemRefused,
@@ -260,10 +273,14 @@ pub enum StageError {
     Busy,
     /// A factory reset is running.
     Resetting,
-    /// The record this needs (installer v2, three-phase) cannot be written before the image
-    /// mark (m2-phases-energy-meter D9). Nothing was queued; the API answers 409
+    /// The record this needs cannot be written before the image mark: installer v2 for
+    /// three-phase (m2-phases-energy-meter D9), v3 for shedding settings, or for limits over an
+    /// unreadable record (m2-load-shedding D8). Nothing was queued; the API answers 409
     /// `image_not_confirmed`.
     ImageNotConfirmed,
+    /// Shedding settings while no installer maximum is accepted (m2-load-shedding D8): 409
+    /// `limits_not_set`. Nothing was queued.
+    LimitsNotSet,
 }
 
 /// Why a meter reset or import was not staged (m2-phases-energy-meter D7). Nothing was queued
@@ -319,6 +336,8 @@ enum InFlight {
         /// The record version written (D9).
         version: u8,
     },
+    /// The installer record with these shedding settings and the limits in force.
+    Shedding(Shedding),
     System(SystemConfig),
     Credentials(Credentials),
     Provisioning(Provisioning),
@@ -337,7 +356,7 @@ impl InFlight {
     fn key(&self) -> RecordKey {
         match self {
             InFlight::User { .. } | InFlight::ResetOff => RecordKey::User,
-            InFlight::Installer { .. } => RecordKey::Installer,
+            InFlight::Installer { .. } | InFlight::Shedding(_) => RecordKey::Installer,
             InFlight::System(_) => RecordKey::System,
             InFlight::Credentials(_) => RecordKey::Credentials,
             InFlight::Provisioning(_) => RecordKey::Provisioning,
@@ -441,9 +460,14 @@ struct InstallerState {
     /// The stored phase count (D9): 1 when the record is absent or unreadable. Never part of
     /// an unsaved decrease.
     phases: u8,
-    /// The stored record is version 1, which predates the phase count (D9).
+    /// The stored phase count was never chosen: it comes from a version-1 record (D9).
     phases_defaulted: bool,
+    /// The shedding settings in force (m2-load-shedding D8): the stored ones, disabled without
+    /// them, [`Shedding::UNREADABLE`] when the record is unreadable. Never unsaved.
+    shedding: Shedding,
     job: Option<InstallerJob>,
+    /// The staged shedding settings. Never queued with a `job` that carries a ticket.
+    shedding_job: Option<Shedding>,
     next_ticket: u32,
 }
 
@@ -672,12 +696,18 @@ impl ConfigManager {
         }
 
         let present = installer.is_some();
-        let (accepted_ma, phases, phases_defaulted) = match &installer {
-            Some(Ok(i)) => (i.max_current_ma(), i.phases(), i.phases_defaulted()),
-            // Unreadable: the count is unknown, so it is shown as defaulted (D9). Absent: a
-            // fresh unit, nothing to confirm yet.
-            Some(Err(_)) => (0, 1, true),
-            None => (0, 1, false),
+        let (accepted_ma, phases, phases_defaulted, shedding) = match &installer {
+            Some(Ok(i)) => (
+                i.max_current_ma(),
+                i.phases(),
+                i.phases_defaulted(),
+                i.shedding(),
+            ),
+            // Unreadable: the count is unknown, so it is shown as defaulted (D9), and the
+            // shedding settings are lost, which is never the same as disabled. Absent: a fresh
+            // unit, nothing to confirm yet.
+            Some(Err(_)) => (0, 1, true, Shedding::UNREADABLE),
+            None => (0, 1, false, Shedding::DISABLED),
         };
         let (boot, stored_user, user_lost) = match (user, present) {
             (Some(Ok(u)), _) => (u, Some(u), false),
@@ -717,7 +747,9 @@ impl ConfigManager {
                 saved: true,
                 phases,
                 phases_defaulted,
+                shedding,
                 job: None,
+                shedding_job: None,
                 next_ticket: 0,
             },
             user: UserWriter {
@@ -783,7 +815,7 @@ impl ConfigManager {
         let waits = |queued: bool, key| queued && self.write_version(key).is_none();
         self.installer
             .job
-            .is_some_and(|j| self.job_version(&j).is_none())
+            .is_some_and(|j| self.job_record(&j).is_none())
             || waits(self.credentials_job.is_some(), RecordKey::Credentials)
             || waits(self.system_job.is_some(), RecordKey::System)
             || waits(self.provisioning_job.is_some(), RecordKey::Provisioning)
@@ -794,29 +826,53 @@ impl ConfigManager {
         self.formats.write_version(key, current_version(key))
     }
 
-    /// The installer record's version depends on the job (D9): v2 when the gate allows it,
-    /// otherwise v1 for a single phase (rewritten in the version read, or created in a
-    /// rollback-safe format). `None`: wait for the image mark.
-    fn installer_version(&self, phases: u8) -> Option<u8> {
-        let key = RecordKey::Installer;
-        let current = current_version(key);
-        if self.formats.may_write(key, current) {
-            Some(current)
-        } else {
-            (phases == 1 && self.formats.may_write(key, 1)).then_some(1)
-        }
+    /// The installer record's version depends on the value (D9): the newest one that the gate
+    /// allows (before the mark: the version read, or a rollback-safe one) and that holds the
+    /// whole value. `None`: wait for the image mark.
+    fn installer_version(&self, value: &Installer) -> Option<u8> {
+        (1..=current_version(RecordKey::Installer))
+            .rev()
+            .find(|v| self.formats.may_write(RecordKey::Installer, *v) && value.fits(*v))
     }
 
-    /// The version a queued installer job is written in. The retry of an unsaved decrease (no
-    /// ticket) carries the stored phase count, so it keeps the stored provenance: over a v1
-    /// record it is written in v1 again, and the phase count stays defaulted (D9: only a PUT
-    /// writes an explicit one).
-    fn job_version(&self, job: &InstallerJob) -> Option<u8> {
-        let keep_v1 = job.ticket.is_none() && self.installer.phases_defaulted && job.phases == 1;
-        if keep_v1 && self.formats.may_write(RecordKey::Installer, 1) {
-            return Some(1);
-        }
-        self.installer_version(job.phases)
+    /// What a limits job writes: its maximum and phase count, with the shedding settings in
+    /// force. The retry of an unsaved decrease (no ticket) keeps the mark of a defaulted phase
+    /// count: only a PUT writes an explicit one (D9).
+    fn limits_record(&self, max_ma: u32, phases: u8, retry: bool) -> Result<Installer, FieldError> {
+        let mut value = validate_installer(max_ma, phases)?.with_shedding(self.installer.shedding);
+        value.phases_defaulted = retry && self.installer.phases_defaulted;
+        Ok(value)
+    }
+
+    /// The record of a queued limits job and the version it is written in. The retry of an
+    /// unsaved decrease over a v1 record is written in v1 again.
+    fn job_record(&self, job: &InstallerJob) -> Option<(Installer, u8)> {
+        let value = self
+            .limits_record(job.max_ma, job.phases, job.ticket.is_none())
+            .ok()?;
+        let version = if value.phases_defaulted
+            && value.fits(1)
+            && self.formats.may_write(RecordKey::Installer, 1)
+        {
+            1
+        } else {
+            self.installer_version(&value)?
+        };
+        Some((value, version))
+    }
+
+    /// A requested write of the installer record (limits or shedding) waits or runs. The retry of
+    /// an unsaved decrease is not one: the next write carries its value.
+    fn installer_busy(&self) -> bool {
+        let in_flight = match &self.in_flight {
+            Some(InFlight::Installer { job, .. }) => job.ticket.is_some(),
+            Some(InFlight::User { commissioning, .. }) => commissioning.is_some(),
+            Some(InFlight::Shedding(_)) => true,
+            _ => false,
+        };
+        in_flight
+            || self.installer.job.is_some_and(|j| j.ticket.is_some())
+            || self.installer.shedding_job.is_some()
     }
 
     /// The user record is never deferred: it carries the Off (m1-config D6), and a deferred
@@ -925,11 +981,20 @@ impl ConfigManager {
         self.installer.phases
     }
 
-    /// The stored installer record is version 1, which predates the phase count: the phase
-    /// count reads as 1 and the installer is asked to confirm it (D9). Stays true after a
-    /// single-phase write before the image mark, which is stored in v1 again.
+    /// The stored phase count was read from a version-1 installer record, which predates it: it
+    /// reads as 1 and the installer is asked to confirm it (D9). Stays true after a single-phase
+    /// write before the image mark, which is stored in v1 again, and after a store of shedding
+    /// settings, which chooses no phase count.
     pub fn installer_phases_defaulted(&self) -> bool {
         self.installer.phases_defaulted
+    }
+
+    /// The load shedding settings in force (m2-load-shedding D8): the stored ones; disabled when
+    /// never set; [`Shedding::UNREADABLE`] after an unreadable installer record, until the
+    /// installer stores some. They change only when a store completes
+    /// ([`Completion::SheddingStored`]).
+    pub fn shedding(&self) -> Shedding {
+        self.installer.shedding
     }
 
     /// A user-settings write is in flight, or a change of mode is due (an Off always, a
@@ -1128,7 +1193,9 @@ impl ConfigManager {
     /// mark, over a v1, absent or unreadable record) is refused with
     /// [`StageError::ImageNotConfirmed`] and never queued: a queued job would hold back a
     /// decrease until the mark (D9, safety review B1). The gate only opens later in a boot
-    /// (a factory reset's erase drops every job), so a staged job always has a version.
+    /// (a factory reset's erase drops every job), so a staged job always has a version. The same
+    /// holds for any limits over an unreadable record: no older format can say that the shedding
+    /// settings were lost (m2-load-shedding D8).
     pub fn stage_installer(
         &mut self,
         now_ms: u64,
@@ -1141,17 +1208,15 @@ impl ConfigManager {
         if self.pin != PinStatus::Claimed {
             return Err(StageError::NotClaimed);
         }
-        let installer = validate_installer(max_ma, phases).map_err(StageError::Invalid)?;
-        if phases != 1 && self.installer_version(phases).is_none() {
+        let value = self
+            .limits_record(max_ma, phases, false)
+            .map_err(StageError::Invalid)?;
+        // A value that v1 holds may wait for the mark instead (a fresh unit whose rollback-safe
+        // set has no installer record).
+        if !value.fits(1) && self.installer_version(&value).is_none() {
             return Err(StageError::ImageNotConfirmed);
         }
-        let max_ma = installer.max_current_ma();
-        let ticketed_in_flight = match &self.in_flight {
-            Some(InFlight::Installer { job, .. }) => job.ticket.is_some(),
-            Some(InFlight::User { commissioning, .. }) => commissioning.is_some(),
-            _ => false,
-        };
-        if ticketed_in_flight || self.installer.job.is_some_and(|j| j.ticket.is_some()) {
+        if self.installer_busy() {
             return Err(StageError::Busy);
         }
         let ticket = InstallerTicket(self.installer.next_ticket);
@@ -1164,6 +1229,33 @@ impl ConfigManager {
             user_written: false,
         });
         Ok(ticket)
+    }
+
+    /// Stage load shedding settings (m2-load-shedding D8): one write of the installer record,
+    /// which keeps the accepted maximum and the phase count (and so saves an unsaved decrease).
+    /// They apply on [`Completion::SheddingStored`]. Refused, with nothing queued: during a
+    /// factory reset, on an unclaimed unit, when invalid ("enabled with no limit" included),
+    /// before the image mark, while no installer maximum is accepted (that write would be a
+    /// commissioning), and while another requested write of the record waits or runs.
+    pub fn stage_shedding(&mut self, settings: Shedding) -> Result<(), StageError> {
+        if self.reset.is_some() {
+            return Err(StageError::Resetting);
+        }
+        if self.pin != PinStatus::Claimed {
+            return Err(StageError::NotClaimed);
+        }
+        validate_new_shedding(&settings).map_err(StageError::Invalid)?;
+        if !self.formats.is_confirmed() {
+            return Err(StageError::ImageNotConfirmed);
+        }
+        if self.installer.accepted_ma < MIN_LIMIT_MA {
+            return Err(StageError::LimitsNotSet);
+        }
+        if self.installer_busy() {
+            return Err(StageError::Busy);
+        }
+        self.installer.shedding_job = Some(settings);
+        Ok(())
     }
 
     /// Stage system settings: persist; they apply at the next restart.
@@ -1254,6 +1346,10 @@ impl ConfigManager {
                     max_ma: j.max_ma,
                 })
             }),
+            self.installer
+                .shedding_job
+                .take()
+                .map(|_| Completion::SheddingRefused),
             self.system_job.take().map(|_| Completion::SystemRefused),
             self.credentials_job
                 .take()
@@ -1265,7 +1361,8 @@ impl ConfigManager {
             self.energy_job_dropped(),
         ];
         for c in dropped.into_iter().flatten() {
-            // Cannot fail: one job per kind, and staging is refused from now on.
+            // Cannot fail: one job per kind (a requested limits job and a shedding job never
+            // wait together), and staging is refused from now on.
             let _ = self.reports.push_back(c);
         }
         let live = self.user.observed.unwrap_or(self.user.boot);
@@ -1350,13 +1447,14 @@ impl ConfigManager {
             || due(self.system_job.is_some(), RecordKey::System)
             || due(self.provisioning_job.is_some(), RecordKey::Provisioning)
             || due(self.mqtt_job.is_some(), RecordKey::Mqtt)
+            || self.installer.shedding_job.is_some()
         {
             return Some(0);
         }
         let installer = self
             .installer
             .job
-            .filter(|j| self.job_version(j).is_some())
+            .filter(|j| self.job_record(j).is_some())
             .map(|j| j.not_before_ms);
         [installer, self.user.due_ms(), self.energy_due_ms()]
             .into_iter()
@@ -1393,6 +1491,17 @@ impl ConfigManager {
                 commissioning,
                 version,
             } => Some(self.installer_done(now_ms, job, commissioning, version, ok)),
+            // As for the MQTT settings, a store that ends after a reset began is not applied.
+            InFlight::Shedding(settings) => Some(if ok && self.reset.is_none() {
+                let s = &mut self.installer;
+                s.shedding = settings;
+                // The write carried the accepted maximum: no retry of a decrease is left to do.
+                s.saved = true;
+                s.job = None;
+                Completion::SheddingStored
+            } else {
+                Completion::SheddingRefused
+            }),
             InFlight::System(s) => Some(if ok {
                 self.system = s;
                 self.warnings.system_unreadable = false;
@@ -1519,11 +1628,14 @@ impl ConfigManager {
             }
         }
         // Jobs whose record waits for the image mark (m1-ota D7) stay queued. The installer
-        // version depends on the job's phase count (D9).
+        // version depends on the job's value (D9).
         if let Some(job) = self.installer.job.filter(|j| j.not_before_ms <= now_ms) {
-            if let Some(version) = self.job_version(&job) {
-                return self.installer_op(now_ms, job, version);
+            if let Some((value, version)) = self.job_record(&job) {
+                return self.installer_op(now_ms, job, value, version);
             }
+        }
+        if let Some(settings) = self.installer.shedding_job.take() {
+            return Some(self.shedding_op(settings));
         }
         if let Some(version) = self.write_version(RecordKey::Credentials) {
             if let Some(c) = self.credentials_job.take() {
@@ -1608,6 +1720,7 @@ impl ConfigManager {
         &mut self,
         now_ms: u64,
         job: InstallerJob,
+        value: Installer,
         version: u8,
     ) -> Option<Result<(InFlight, Op), Completion>> {
         // A retry (no ticket) only exists while a decrease runs unsaved, so never here.
@@ -1629,10 +1742,7 @@ impl ConfigManager {
             return refused.map(Err);
         }
         self.installer.job = None;
-        let op = validate_installer(job.max_ma, job.phases)
-            .ok()
-            .and_then(|i| write(&Record::Installer(i), version));
-        match op {
+        match write(&Record::Installer(value), version) {
             Some(op) => Some(Ok((
                 InFlight::Installer {
                     job,
@@ -1643,6 +1753,21 @@ impl ConfigManager {
             ))),
             None => refused.map(Err),
         }
+    }
+
+    /// The installer record with new shedding settings and the limits in force: the accepted
+    /// maximum, the stored phase count and its provenance. Staged only after the image mark, so
+    /// always in the current version.
+    fn shedding_op(&self, settings: Shedding) -> Result<(InFlight, Op), Completion> {
+        let s = &self.installer;
+        self.limits_record(s.accepted_ma, s.phases, true)
+            .ok()
+            .and_then(|limits| {
+                let record = Record::Installer(limits.with_shedding(settings));
+                write(&record, current_version(RecordKey::Installer))
+            })
+            .map(|op| (InFlight::Shedding(settings), op))
+            .ok_or(Completion::SheddingRefused)
     }
 
     fn user_op(
@@ -1733,7 +1858,10 @@ impl ConfigManager {
             s.accepted_ma = max_ma;
             s.saved = true;
             s.phases = job.phases;
-            s.phases_defaulted = version == 1;
+            // A PUT chose the count, but v1 does not hold it. A retry keeps the mark.
+            if ticket.is_some() {
+                s.phases_defaulted = version == 1;
+            }
             self.warnings.installer_unreadable = false;
             Completion::InstallerStored {
                 ticket,

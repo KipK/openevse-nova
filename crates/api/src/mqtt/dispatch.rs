@@ -258,10 +258,11 @@ mod tests {
     use evse_core::measurement::PayloadError;
     use proptest::prelude::*;
 
-    const TOPICS: [(&str, Quantity); 3] = [
+    const TOPICS: [(&str, Quantity); 4] = [
         ("meter/power", Quantity::GridPower),
         ("meter/l1", Quantity::GridCurrentL1),
         ("meter/volts", Quantity::GridVoltage),
+        ("meter/limit", Quantity::GridPowerLimit),
     ];
 
     const LIMIT: [(&str, Quantity); 1] = [("meter/limit", Quantity::GridPowerLimit)];
@@ -571,7 +572,8 @@ mod tests {
         /// - no reading received before the last change is ever reported, and every snapshot's
         ///   readings were received under its rev;
         /// - a stored reading's kind equals the flag of the message that stored it;
-        /// - with the option off, no retained message changes a cell;
+        /// - with the option off, no retained message changes a cell, except the dynamic power
+        ///   limit's;
         /// - no retained message changes a cell after a live one of the same session;
         /// - a retained store never changes `live_stored`;
         /// - the receive time of a quantity never decreases.
@@ -627,16 +629,17 @@ mod tests {
                             let stored = matches!(out, Dispatched::Stored(_));
                             // The converse of I1 and I13: a message of the current rev that no rule
                             // drops is stored (a live one always, a retained one with the option on
-                            // and no live one of its session before it).
+                            // or for the dynamic limit, and no live one of its session before it).
                             let session = &sessions[m.session];
+                            let accepts_retained = session.use_retained || q == Quantity::GridPowerLimit;
                             if session.rev == before.rev
-                                && (!m.retain || (session.use_retained && !live_stored_by[m.session][q.index()]))
+                                && (!m.retain || (accepts_retained && !live_stored_by[m.session][q.index()]))
                             {
                                 prop_assert!(stored, "a message no rule drops was not stored: {out:?}");
                             }
                             if m.retain {
                                 prop_assert_eq!(c2.live_stored, counters.live_stored, "S2");
-                                if !sessions[m.session].use_retained || live_stored_by[m.session][q.index()] {
+                                if !accepts_retained || live_stored_by[m.session][q.index()] {
                                     prop_assert_eq!(after, before, "I1 and I13: a retained message changed a cell");
                                     prop_assert!(!stored);
                                 }
@@ -718,20 +721,24 @@ mod tests {
         );
     }
 
-    /// MQTT on, with a power and an L3 topic.
+    /// MQTT on, with a power, an L3 and a dynamic power limit topic.
     fn mqtt_settings() -> MqttSettings {
         let mut s = MqttSettings::fail_safe([1, 2, 3]);
         s.enabled = true;
         s.grid_power_topic.push_str("meter/power").unwrap();
         s.grid_current_l3_topic.push_str("meter/l3").unwrap();
+        s.grid_power_limit_topic.push_str("meter/limit").unwrap();
         s
     }
 
     #[test]
     fn the_configured_bits_follow_the_topics_and_are_0_while_disabled() {
         let mut settings = mqtt_settings();
-        let expected = 1 << Quantity::GridPower.index() | 1 << Quantity::GridCurrentL3.index();
-        assert_eq!(configured_bits(&settings), expected);
+        let limit = 1 << Quantity::GridPowerLimit.index();
+        let others = 1 << Quantity::GridPower.index() | 1 << Quantity::GridCurrentL3.index();
+        assert_eq!(configured_bits(&settings), others | limit);
+        settings.grid_power_limit_topic.clear();
+        assert_eq!(configured_bits(&settings), others);
         settings.enabled = false;
         assert_eq!(configured_bits(&settings), 0);
     }

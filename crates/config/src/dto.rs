@@ -37,6 +37,28 @@ pub(crate) struct InstallerV2 {
     pub phases: u8,
 }
 
+/// The load shedding settings (m2-load-shedding D8); a limit of 0 is none.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct SheddingV1 {
+    pub enabled: bool,
+    pub power_limit_w: u32,
+    pub current_limit_ma: u32,
+    pub refresh_delay_s: u16,
+    /// 0 = stop, 1 = min.
+    pub fallback: u8,
+    pub rise_filter_s: u16,
+}
+
+/// v2 plus the shedding settings (m2-load-shedding D8). A store of these settings over a v1 record
+/// also writes the phase count, which the installer never chose: `phases_defaulted` keeps that
+/// mark (m2-phases-energy-meter D9).
+#[derive(Serialize, Deserialize)]
+pub(crate) struct InstallerV3 {
+    pub v2: InstallerV2,
+    pub phases_defaulted: bool,
+    pub shedding: SheddingV1,
+}
+
 #[derive(Serialize, Deserialize)]
 pub(crate) struct SystemV1 {
     pub nominal_voltage_mv: u32,
@@ -77,7 +99,7 @@ pub(crate) enum MqttProtocolV1 {
 }
 
 /// The MQTT client settings (m2-mqtt-client D7). Largest record: 490 B payload, 496 B with the
-/// envelope, which is why a measurement topic is bounded at 52 bytes (design review 0.6).
+/// envelope.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct MqttV1 {
     pub enabled: bool,
@@ -101,4 +123,12 @@ pub(crate) struct MqttV1 {
 pub(crate) struct MqttV2 {
     pub v1: MqttV1,
     pub use_retained: bool,
+}
+
+/// Record v3 (m2-load-shedding D9): the v2 payload, then the topic of the dynamic power limit.
+/// Largest record: 550 B with the envelope, which is why a topic is bounded at 52 bytes.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct MqttV3 {
+    pub v2: MqttV2,
+    pub grid_power_limit_topic: String<52>,
 }

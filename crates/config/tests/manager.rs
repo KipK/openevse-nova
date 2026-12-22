@@ -1224,13 +1224,15 @@ fn fresh_boot_writes_no_user_record() {
     );
 }
 
-/// S4: an unreadable installer record is replaced as a commissioning: user record first.
+/// S4: an unreadable installer record is replaced as a commissioning: user record first. The
+/// shedding settings stay lost (m2-load-shedding D8).
 #[test]
 fn scenario_unreadable_installer_record_replaced() {
     let mut flash = commissioned(32_000, 16_000);
     flash.insert(2, corrupt(installer_bytes(32_000)));
     let mut n = Nova::boot(flash, connected());
     n.advance(1_000);
+    n.m.image_confirmed();
     let from = n.attempts.len();
     n.stage_installer(20_000);
     let order: Vec<_> = n.attempts[from..]
@@ -1241,7 +1243,10 @@ fn scenario_unreadable_installer_record_replaced() {
         order,
         [
             (RecordKey::User, Some(user_bytes(false, 20_000, None))),
-            (RecordKey::Installer, Some(installer_bytes(20_000)))
+            (
+                RecordKey::Installer,
+                Some(installer_v3_bytes(20_000, 1, false, &SheddingFields::LOST))
+            )
         ]
     );
     assert!(!n.closed(Gate::InstallerConfigInvalid));
@@ -1735,6 +1740,11 @@ fn commissioned_v2(max_ma: u32, phases: u8) -> Flash {
     ])
 }
 
+/// What a limits store writes after the image mark: v3, shedding never set.
+fn v3_bytes(max_ma: u32, phases: u8) -> Vec<u8> {
+    installer_v3_bytes(max_ma, phases, false, &SheddingFields::OFF)
+}
+
 /// A commissioned, claimed unit whose installer record does not decode.
 fn installer_unreadable() -> Flash {
     let mut flash = commissioned(32_000, 32_000);
@@ -1791,10 +1801,7 @@ fn scenario_commissioning_stores_the_phase_count() {
             commissioning: true,
         })
     );
-    assert_eq!(
-        n.stored(RecordKey::Installer),
-        Some(&installer_v2_bytes(32_000, 3))
-    );
+    assert_eq!(n.stored(RecordKey::Installer), Some(&v3_bytes(32_000, 3)));
     assert!(!n.closed(Gate::InstallerConfigInvalid), "the gate opens");
     assert_eq!(n.h.ch.config().installer_max_ma, 32_000);
     assert_eq!(n.h.ch.config().installer_phases, 3);
@@ -1837,7 +1844,7 @@ fn single_phase_commissioning_before_the_mark_is_stored_in_v1() {
 }
 
 /// D9: the installer write version is chosen per job. Before the mark, v1 for a single phase
-/// over a v1 record, v2 over a v2 record; after the mark, v2.
+/// over a v1 record, v2 over a v2 record; after the mark, v3.
 #[test]
 fn installer_write_version_follows_the_job() {
     let mut n = Nova::boot(commissioned(32_000, 32_000), FakeController::idle_v9());
@@ -1852,15 +1859,12 @@ fn installer_write_version_follows_the_job() {
     n.stage_installer(20_000);
     assert_eq!(
         n.stored(RecordKey::Installer),
-        Some(&installer_v2_bytes(20_000, 1)),
-        "v2 after the mark, single-phase included"
+        Some(&v3_bytes(20_000, 1)),
+        "v3 after the mark, single-phase included"
     );
     assert!(!n.m.installer_phases_defaulted());
     n.stage_installer_phases(20_000, 3);
-    assert_eq!(
-        n.stored(RecordKey::Installer),
-        Some(&installer_v2_bytes(20_000, 3))
-    );
+    assert_eq!(n.stored(RecordKey::Installer), Some(&v3_bytes(20_000, 3)));
     assert_eq!(n.h.ch.config().installer_phases, 3, "stored, then applied");
 
     // A v2 record before the mark is rewritten in v2, three-phase included.
@@ -1885,15 +1889,14 @@ fn installer_write_version_follows_the_job() {
     assert_eq!(n.h.ch.config().installer_phases, 3);
 }
 
-/// Spec "Three-phase before the image mark", manager half (D9, safety review B1): with a v1,
-/// absent or unreadable record, a three-phase stage is refused and never queued, so a
+/// Spec "Three-phase before the image mark", manager half (D9, safety review B1): with a v1 or
+/// absent record (over an unreadable one every limits write is refused, `tests/shedding.rs`), a three-phase stage is refused and never queued, so a
 /// following single-phase decrease applies at once.
 #[test]
 fn scenario_three_phase_before_the_image_mark() {
     let cases = [
         ("v1", commissioned(32_000, 32_000), false),
         ("absent", claimed_fresh(), true),
-        ("unreadable", installer_unreadable(), true),
     ];
     for (name, flash, commissioning) in cases {
         let mut n = Nova::boot(flash, connected());
@@ -1933,7 +1936,7 @@ fn scenario_three_phase_before_the_image_mark() {
         n.stage_installer_phases(16_000, 3);
         assert_eq!(
             n.stored(RecordKey::Installer),
-            Some(&installer_v2_bytes(16_000, 3)),
+            Some(&v3_bytes(16_000, 3)),
             "{name}"
         );
         assert_eq!(n.h.ch.config().installer_phases, 3, "{name}");

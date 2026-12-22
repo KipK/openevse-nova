@@ -11,7 +11,7 @@ use core::task::{Context, Poll, Waker};
 
 use config::{
     classify_nvs, encode, validate_installer, ConfigManager, Credentials, NvsContent, PinRecord,
-    PinStatus, Record, RecordKey, RecordStatus, Step, NVS_SECTOR_SIZE,
+    PinStatus, Record, RecordKey, RecordStatus, Step, MAX_RECORD_LEN, NVS_SECTOR_SIZE,
 };
 use nvs_map::{
     map_code, BootContent, BootScan, CacheAdmit, FlashStats, MapError, RamFlash, RecordMap,
@@ -141,8 +141,11 @@ fn records_round_trip_and_erase_reads_absent() {
     let mut map = commissioned();
     assert_eq!(fetch(&mut map, RecordKey::Installer), Some(vec![0x22; 40]));
     assert_eq!(fetch(&mut map, RecordKey::System), None);
-    store(&mut map, RecordKey::User, &[0x12; 512]).unwrap();
-    assert_eq!(fetch(&mut map, RecordKey::User), Some(vec![0x12; 512]));
+    store(&mut map, RecordKey::User, &[0x12; MAX_RECORD_LEN]).unwrap();
+    assert_eq!(
+        fetch(&mut map, RecordKey::User),
+        Some(vec![0x12; MAX_RECORD_LEN])
+    );
     block_on(map.erase(RecordKey::User)).unwrap();
     assert_eq!(fetch(&mut map, RecordKey::User), None);
     assert_eq!(
@@ -162,7 +165,7 @@ fn records_round_trip_and_erase_reads_absent() {
 #[test]
 fn records_that_are_empty_or_too_long_never_reach_the_flash() {
     let mut map = blank();
-    for bad in [&[][..], &[0u8; 513][..]] {
+    for bad in [&[][..], &[0u8; MAX_RECORD_LEN + 1][..]] {
         assert_eq!(
             store(&mut map, RecordKey::User, bad),
             Err(MapError::BadRecord)
@@ -230,7 +233,7 @@ fn the_crate_alone_would_erase_records_on_that_damage_marked() {
         MapConfig::new(0..LEN as u32),
         Cache::new_uncached(),
     );
-    let mut buf = [0u8; 520];
+    let mut buf = [0u8; DATA_BUFFER_LEN];
     let user = map_code(RecordKey::User);
     block_on(raw.store_item(&mut buf, &user, &&[0x10u8; 30][..])).unwrap();
     assert!(raw.flash().stats().erases > 0);
@@ -344,7 +347,7 @@ fn a_damaged_item_before_an_intact_one_latches_before_any_write() {
 fn a_damaged_item_on_a_closed_page_latches_at_boot() {
     let mut map = commissioned();
     for i in 1..9u8 {
-        store(&mut map, RecordKey::User, &[i; 512]).unwrap();
+        store(&mut map, RecordKey::User, &[i; MAX_RECORD_LEN]).unwrap();
     }
     let page0_end = &map.flash().bytes()[NVS_SECTOR_SIZE - 4..NVS_SECTOR_SIZE];
     assert_ne!(page0_end, [0xFF; 4], "page 0 is closed");
@@ -538,7 +541,7 @@ fn garbage_collection_keeps_the_newest_records() {
     let mut last: [Option<Vec<u8>>; RecordKey::ALL.len()] = Default::default();
     for i in 0..3000usize {
         let key = RecordKey::ALL[i % RecordKey::ALL.len()];
-        let len = 1 + (i * 37) % 512;
+        let len = 1 + (i * 37) % MAX_RECORD_LEN;
         let value = vec![(i % 251) as u8 + 1; len];
         store(&mut map, key, &value).unwrap();
         last[i % RecordKey::ALL.len()] = Some(value);
@@ -663,7 +666,7 @@ fn damage_longer_than_a_header_at_the_tail_latches() {
 #[test]
 fn scenario_power_cut_during_a_store_then_more_stores_never_latch() {
     let base = bytes(&mut commissioned());
-    for len in [1usize, 2, 3, 4, 5, 188, 511, 512] {
+    for len in [1usize, 2, 3, 4, 5, 188, 511, 512, 550, 559, MAX_RECORD_LEN] {
         let value = vec![0x5A; len];
         let total = bytes_written(&base, RecordKey::User, &value);
         for cut in 0..total {
@@ -681,7 +684,7 @@ fn scenario_power_cut_during_a_store_then_more_stores_never_latch() {
 fn a_power_cut_while_neutralizing_a_torn_item_never_latches() {
     let base = bytes(&mut commissioned());
     let next = [0x61u8; 17];
-    for len in [1usize, 4, 5, 188, 512] {
+    for len in [1usize, 4, 5, 188, 512, 550, MAX_RECORD_LEN] {
         let value = vec![0x5A; len];
         let total = bytes_written(&base, RecordKey::User, &value);
         for cut in 0..total {
@@ -710,7 +713,7 @@ fn a_neutralized_item_goes_through_garbage_collection() {
     let mut last: [Option<Vec<u8>>; RecordKey::ALL.len()] = Default::default();
     for i in 0..1500usize {
         let key = RecordKey::ALL[i % RecordKey::ALL.len()];
-        let value = vec![(i % 251) as u8 + 1; 1 + (i * 37) % 512];
+        let value = vec![(i % 251) as u8 + 1; 1 + (i * 37) % MAX_RECORD_LEN];
         store(&mut map, key, &value).unwrap();
         last[i % RecordKey::ALL.len()] = Some(value);
     }
@@ -760,7 +763,7 @@ fn before_gc() -> (Vec<u8>, RecordKey, Vec<u8>, Seen) {
         let image = bytes(&mut map);
         let erases = stats(&mut map).erases;
         let key = [RecordKey::User, RecordKey::System, RecordKey::Credentials][i % 3];
-        let value = vec![(i % 251) as u8 + 1; 1 + (i * 37) % 512];
+        let value = vec![(i % 251) as u8 + 1; 1 + (i * 37) % MAX_RECORD_LEN];
         store(&mut map, key, &value).unwrap();
         if stats(&mut map).erases > erases {
             let (_, seen) = boot(image.clone(), "before");
@@ -1026,6 +1029,64 @@ fn installer_at_boot(image: Vec<u8>) -> (u32, RecordStatus) {
     )
 }
 
+/// Design m2-load-shedding D8, T5: a power cut at any byte of the first store of shedding settings
+/// (v3 over a v2 record), collecting or not, boots with the whole old record or the whole new one:
+/// never "settings lost", never the new limits without the settings.
+#[test]
+fn a_power_cut_while_storing_shedding_settings_keeps_the_old_or_the_new_record() {
+    let v2 = config::validate_installer(32_000, 3).unwrap();
+    let limit = config::validate_shedding(&config::SheddingInput {
+        enabled: true,
+        power_limit_w: Some(9_000),
+        current_limit_ma: None,
+        refresh_delay_s: 60,
+        fallback: "stop",
+        rise_filter_s: 60,
+    })
+    .unwrap();
+    // An unsaved decrease is stored with them.
+    let v3 = config::validate_installer(16_000, 3)
+        .unwrap()
+        .with_shedding(limit);
+    let old = config::encode_version(&Record::Installer(v2), 2).unwrap();
+    let new = encode(&Record::Installer(v3)).unwrap();
+    let mut map = blank();
+    store(&mut map, RecordKey::Installer, &old).unwrap();
+    let plain = bytes(&mut map);
+    let collecting = (0..1_000u32)
+        .find_map(|i| {
+            let image = bytes(&mut map);
+            let mut probe = map_on(image.clone());
+            store(&mut probe, RecordKey::Installer, &new).unwrap();
+            let filler = vec![0x33; 1 + (i as usize * 37) % 200];
+            store(&mut map, RecordKey::System, &filler).unwrap();
+            (stats(&mut probe).erases > 0).then_some(image)
+        })
+        .expect("a store that collects");
+    for (what, image) in [("plain", plain), ("collecting", collecting)] {
+        let total = bytes_written(&image, RecordKey::Installer, &new);
+        let mut seen_both = [false; 2];
+        for cut in 0..total {
+            let mut map = map_on(image.clone());
+            map.flash().cut_after = Some(cut);
+            assert!(store(&mut map, RecordKey::Installer, &new).is_err());
+            let (_, seen) = boot(bytes(&mut map), what);
+            let stored: Vec<(RecordKey, &[u8])> =
+                seen.iter().map(|(k, b)| (*k, b.as_slice())).collect();
+            let config = ConfigManager::load(&stored, [1, 2, 3]);
+            let at_boot = (config.accepted_installer_max_ma(), config.shedding());
+            let is_new = at_boot == (16_000, limit);
+            assert!(
+                is_new || at_boot == (32_000, evse_core::shedding::Settings::DISABLED),
+                "{what}, cut {cut}/{total}: {at_boot:?}"
+            );
+            assert_eq!(config.installer_phases(), 3);
+            seen_both[usize::from(is_new)] = true;
+        }
+        assert!(seen_both[0], "{what}: no cut kept the old record");
+    }
+}
+
 type Damage = fn(&mut [u8]);
 
 /// Spec (m1-config: no stored bytes raise the current): the installer maximum lowered from
@@ -1081,7 +1142,7 @@ fn scenario_installer_max_lowered_then_damaged_never_reads_the_higher_value() {
             store(
                 &mut map,
                 key,
-                &vec![(i % 251) as u8 + 1; 1 + (i * 37) % 512],
+                &vec![(i % 251) as u8 + 1; 1 + (i * 37) % MAX_RECORD_LEN],
             )
             .unwrap();
         }
@@ -1123,8 +1184,8 @@ fn records() -> [(RecordKey, Vec<u8>); 7] {
         ),
         (RecordKey::Provisioning, vec![0x50; 20]),
         (RecordKey::Energy, vec![0x60; 33]),
-        // The largest MQTT record (496 B): the longest frame the map stores.
-        (RecordKey::Mqtt, vec![0x70; 496]),
+        // The largest MQTT record (550 B): the longest frame the map stores.
+        (RecordKey::Mqtt, vec![0x70; 550]),
     ]
 }
 
@@ -1388,7 +1449,7 @@ fn new_records() -> [(RecordKey, Vec<u8>); 7] {
         ),
         (RecordKey::Provisioning, vec![0x51; 25]),
         (RecordKey::Energy, vec![0x61; 33]),
-        (RecordKey::Mqtt, vec![0x71; 496]),
+        (RecordKey::Mqtt, vec![0x71; 550]),
     ]
 }
 
@@ -1604,7 +1665,7 @@ fn used_map() -> Vec<u8> {
         store(
             &mut map,
             key,
-            &vec![(i % 251) as u8 + 1; 1 + (i * 37) % 512],
+            &vec![(i % 251) as u8 + 1; 1 + (i * 37) % MAX_RECORD_LEN],
         )
         .unwrap();
     }
@@ -1873,7 +1934,7 @@ proptest! {
     /// NVS, so the first-boot rule never formats Nova's own data.
     #[test]
     fn nova_map_sectors_never_classify_as_upstream(
-        writes in prop::collection::vec((0..RecordKey::ALL.len(), prop::collection::vec(any::<u8>(), 1..=512)), 1..120)
+        writes in prop::collection::vec((0..RecordKey::ALL.len(), prop::collection::vec(any::<u8>(), 1..=MAX_RECORD_LEN)), 1..120)
     ) {
         let mut map = blank();
         let mut stored = false;
@@ -1897,7 +1958,7 @@ proptest! {
     #[test]
     fn a_header_cut_with_any_bits_programmed_never_latches(
         mask in prop::array::uniform8(any::<u8>()),
-        len in prop::sample::select(vec![1usize, 5, 188, 512]),
+        len in prop::sample::select(vec![1usize, 5, 188, 512, 550, MAX_RECORD_LEN]),
     ) {
         let base = bytes(&mut commissioned());
         let value = vec![0x5A; len];
@@ -2065,7 +2126,7 @@ fn before_the_mark_no_store_or_erase_writes_a_key_7_item() {
 /// tombstone (it has an item); the map never latches.
 #[test]
 fn a_key_7_record_already_on_flash_is_read_and_copied_before_the_mark() {
-    let mqtt = vec![0x77; 496];
+    let mqtt = vec![0x77; 550];
     let mut map = blank();
     map.keep_every_kind();
     store(&mut map, RecordKey::Mqtt, &mqtt).unwrap();
@@ -2079,7 +2140,7 @@ fn a_key_7_record_already_on_flash_is_read_and_copied_before_the_mark() {
         store(
             &mut map,
             key,
-            &vec![(i % 251) as u8 + 1; 1 + (i * 37) % 512],
+            &vec![(i % 251) as u8 + 1; 1 + (i * 37) % MAX_RECORD_LEN],
         )
         .unwrap();
     }
@@ -2189,9 +2250,9 @@ enum TrialStep {
 fn trial_steps() -> impl Strategy<Value = Vec<TrialStep>> {
     let kind = 0..config::ROLLBACK_KINDS.len();
     let step = prop_oneof![
-        8 => (kind.clone(), 1usize..513).prop_map(|(k, n)| TrialStep::Store(k, n)),
+        8 => (kind.clone(), 1..=MAX_RECORD_LEN).prop_map(|(k, n)| TrialStep::Store(k, n)),
         2 => (0..RecordKey::ALL.len()).prop_map(TrialStep::Erase),
-        2 => (kind, 1usize..513, 0usize..4400).prop_map(|(k, n, c)| TrialStep::CutStore(k, n, c)),
+        2 => (kind, 1..=MAX_RECORD_LEN, 0usize..9000).prop_map(|(k, n, c)| TrialStep::CutStore(k, n, c)),
         1 => Just(TrialStep::Reboot),
     ];
     prop::collection::vec(step, 1..120)
@@ -2250,7 +2311,7 @@ fn trial_boot_collection() -> (Vec<u8>, RecordKey, Vec<u8>, Seen) {
         let image = bytes(&mut map);
         let erases = stats(&mut map).erases;
         let key = [RecordKey::User, RecordKey::System, RecordKey::Credentials][i % 3];
-        let value = vec![(i % 251) as u8 + 1; 1 + (i * 37) % 512];
+        let value = vec![(i % 251) as u8 + 1; 1 + (i * 37) % MAX_RECORD_LEN];
         store(&mut map, key, &value).unwrap();
         if stats(&mut map).erases > erases {
             let (_, seen) = boot_older(image.clone());
@@ -2451,7 +2512,7 @@ fn an_intact_source_holding_the_only_mqtt_item_is_migrated_never_erased() {
             let image = bytes(&mut map);
             let erases = stats(&mut map).erases;
             let key = [RecordKey::User, RecordKey::System, RecordKey::Credentials][i % 3];
-            let value = vec![(i % 251) as u8 + 1; 1 + (i * 37) % 512];
+            let value = vec![(i % 251) as u8 + 1; 1 + (i * 37) % MAX_RECORD_LEN];
             store(&mut map, key, &value).unwrap();
             (stats(&mut map).erases > erases).then_some((image, key, value))
         })
@@ -2528,7 +2589,7 @@ fn a_damaged_source_with_a_damaged_mqtt_item_off_it_latches() {
     let (image, key, value) = (0..)
         .find_map(|i: usize| {
             let key = [RecordKey::User, RecordKey::System, RecordKey::Credentials][i % 3];
-            let value = vec![(i % 251) as u8 + 1; 1 + (i * 37) % 512];
+            let value = vec![(i % 251) as u8 + 1; 1 + (i * 37) % MAX_RECORD_LEN];
             let mut probe = map_on(bytes(&mut map));
             store(&mut probe, RecordKey::Mqtt, &mqtt).unwrap();
             let image = bytes(&mut probe);
@@ -2574,7 +2635,7 @@ fn an_intact_source_whose_erased_item_names_mqtt_is_not_erased_at_boot() {
             let image = bytes(&mut map);
             let erases = stats(&mut map).erases;
             let key = [RecordKey::User, RecordKey::System, RecordKey::Credentials][i % 3];
-            let value = vec![(i % 251) as u8 + 1; 1 + (i * 37) % 512];
+            let value = vec![(i % 251) as u8 + 1; 1 + (i * 37) % MAX_RECORD_LEN];
             store(&mut map, key, &value).unwrap();
             (stats(&mut map).erases > erases).then_some((image, key, value))
         })
@@ -2625,7 +2686,7 @@ fn before_the_mark_a_damaged_mqtt_record_with_an_older_version_is_poisoned() {
         store(
             &mut map,
             key,
-            &vec![(i % 251) as u8 + 1; 1 + (i * 37) % 512],
+            &vec![(i % 251) as u8 + 1; 1 + (i * 37) % MAX_RECORD_LEN],
         )
         .unwrap();
         if i == 0 {

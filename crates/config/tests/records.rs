@@ -4,7 +4,7 @@ use common::*;
 use config::{
     charger_config, decode, decode_credentials, decode_installer, decode_system, decode_user,
     encode, encode_version, validate_installer, Bounds, Credentials, DecodeError, FieldError,
-    PinRecord, Record, RecordKey, Secret, SystemConfig, SystemInput, SystemView,
+    PinRecord, Record, RecordKey, Secret, SystemConfig, SystemInput, SystemView, MAX_RECORD_LEN,
 };
 use evse_core::charger::{Mode, TemporarySetting, UserSettings};
 
@@ -94,7 +94,7 @@ fn golden_records_are_the_current_encoding() {
     let cases: [(&str, RecordKey); 5] = [
         ("user_v1_off_12000.bin", RecordKey::User),
         ("user_v1_temporary.bin", RecordKey::User),
-        ("installer_v2_32000_3.bin", RecordKey::Installer),
+        ("installer_v3_largest.bin", RecordKey::Installer),
         ("system_v1.bin", RecordKey::System),
         ("credentials_v1.bin", RecordKey::Credentials),
     ];
@@ -116,14 +116,22 @@ fn scenario_record_from_before_the_phase_count() {
     assert!(i.phases_defaulted());
     let rec = Record::Installer(i);
     assert_eq!(encode_version(&rec, 1).unwrap().as_slice(), &v1[..]);
-    // The current encoding is v2, with an explicit phase count.
-    let v2 = encode(&rec).unwrap();
+    // The current encoding is v3, which keeps the mark; a chosen count is explicit.
+    let v3 = encode(&rec).unwrap();
+    assert_eq!(
+        v3.as_slice(),
+        &installer_v3_bytes(32_000, 1, true, &SheddingFields::OFF)[..]
+    );
+    assert!(decode_installer(&v3).unwrap().phases_defaulted());
+    let chosen = Record::Installer(validate_installer(32_000, 1).unwrap());
+    let v2 = encode_version(&chosen, 2).unwrap();
     assert_eq!(v2.as_slice(), &installer_v2_bytes(32_000, 1)[..]);
     let back = decode_installer(&v2).unwrap();
     assert_eq!((back.phases(), back.phases_defaulted()), (1, false));
 }
 
-/// Only a single-phase record has a v1 encoding; a v2 record holds 1 or 3.
+/// Only a single-phase record has a v1 encoding; a v2 record holds 1 or 3. Shedding settings need
+/// v3 (`tests/shedding.rs`).
 #[test]
 fn installer_versions_and_phase_counts() {
     let three = Record::Installer(validate_installer(32_000, 3).unwrap());
@@ -131,9 +139,9 @@ fn installer_versions_and_phase_counts() {
         encode_version(&three, 1).is_err(),
         "v1 cannot hold 3 phases"
     );
-    assert!(encode_version(&three, 3).is_err(), "no v3");
+    assert!(encode_version(&three, 4).is_err(), "no v4");
     assert_eq!(
-        encode(&three).unwrap().as_slice(),
+        encode_version(&three, 2).unwrap().as_slice(),
         &golden("installer_v2_32000_3.bin")[..]
     );
     for phases in [0u8, 2, 4, 255] {
@@ -213,7 +221,10 @@ fn trailing_payload_bytes_are_unreadable() {
 fn short_and_long_inputs() {
     assert_eq!(decode_user(&[]).err(), Some(DecodeError::TooShort));
     assert_eq!(decode_user(&[0; 5]).err(), Some(DecodeError::TooShort));
-    assert_eq!(decode_user(&[0; 513]).err(), Some(DecodeError::TooLong));
+    assert_eq!(
+        decode_user(&[0; MAX_RECORD_LEN + 1]).err(),
+        Some(DecodeError::TooLong)
+    );
 }
 
 #[test]
@@ -748,7 +759,7 @@ fn fail_safe_has_no_extra_host_names() {
 }
 
 #[test]
-fn worst_case_system_record_fits_in_512_bytes() {
+fn worst_case_system_record_fits_in_the_limit() {
     let names = ["a", "b", "c", "d"].map(|c| format!("{}.{}", c.repeat(30), "z".repeat(33)));
     assert!(names.iter().all(|n| n.len() == 64));
     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -765,8 +776,8 @@ fn worst_case_system_record_fits_in_512_bytes() {
     })
     .unwrap();
     let bytes = encode(&Record::System(sys)).unwrap();
-    assert_eq!(config::MAX_RECORD_LEN, 512);
-    assert!(bytes.len() <= 512, "{}", bytes.len());
+    assert_eq!(MAX_RECORD_LEN, 560);
+    assert!(bytes.len() <= MAX_RECORD_LEN, "{}", bytes.len());
     assert!(bytes.len() > 256, "the old bound would have refused it");
 }
 

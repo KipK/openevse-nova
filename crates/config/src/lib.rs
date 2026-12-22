@@ -38,8 +38,8 @@ pub use record::{
 pub use secret::Secret;
 pub use validate::{
     is_valid_host_name, validate_ap_psk, validate_installer, validate_mqtt,
-    validate_nominal_voltage, validate_pin_record, validate_system, validate_user,
-    validate_wifi_join, MqttInput, SystemInput, BUILD_FLOOR_UNIX_S, EXTRA_HOST_NAMES_MAX,
-    HOST_NAME_MAX_LEN, INSTALLER_MAX_MA_RANGE, INSTALLER_PHASES, USER_LIMIT_MA_RANGE,
-    VOLTAGE_MV_RANGE,
+    validate_nominal_voltage, validate_pin_record, validate_shedding, validate_system,
+    validate_user, validate_wifi_join, MqttInput, SheddingInput, SystemInput, BUILD_FLOOR_UNIX_S,
+    EXTRA_HOST_NAMES_MAX, HOST_NAME_MAX_LEN, INSTALLER_MAX_MA_RANGE, INSTALLER_PHASES,
+    USER_LIMIT_MA_RANGE, VOLTAGE_MV_RANGE,
 };

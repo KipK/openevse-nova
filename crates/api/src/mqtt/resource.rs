@@ -136,6 +136,10 @@ pub fn stage_mqtt(
         // staged.
         settings.password = config.mqtt().password.clone();
     }
+    // The PUT does not carry this topic yet: absent keeps the stored one (m2-load-shedding D9).
+    settings
+        .grid_power_limit_topic
+        .clone_from(&config.mqtt().grid_power_limit_topic);
     config.stage_mqtt(settings).map_err(stage_error)
 }
 

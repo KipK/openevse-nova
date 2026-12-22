@@ -74,14 +74,14 @@ fn step(damage: u32) -> impl Strategy<Value = Step> {
         40 => (0..RecordKey::ALL.len(), value()).prop_map(|(k, v)| Step::Store(k, v)),
         4 => (0..RecordKey::ALL.len()).prop_map(Step::Erase),
         damage => (0..LEN, 1u8..=255).prop_map(|(at, m)| Step::Damage(at, m)),
-        2 => (0..RecordKey::ALL.len(), value(), 0usize..4200).prop_map(|(k, v, n)| Step::CutStore(k, v, n)),
+        2 => (0..RecordKey::ALL.len(), value(), 0usize..9000).prop_map(|(k, v, n)| Step::CutStore(k, v, n)),
         4 => Just(Step::Load),
     ]
 }
 
 /// A record body: never empty, never starting with a zero byte (a record envelope).
 fn value() -> impl Strategy<Value = Vec<u8>> {
-    prop::collection::vec(1u8..=255, 1..=512)
+    prop::collection::vec(1u8..=255, 1..=config::MAX_RECORD_LEN)
 }
 
 /// Every call's outcome, every record a load gave, and the flash at the end.

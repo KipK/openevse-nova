@@ -4,6 +4,7 @@
 use core::ops::RangeInclusive;
 
 use evse_core::charger::{UserSettings, MIN_LIMIT_MA, TEMPORARY_MAX_S, TEMPORARY_MIN_S};
+use evse_core::shedding::{Fallback, Settings as Shedding};
 
 use heapless::{String, Vec};
 
@@ -46,7 +47,106 @@ pub fn validate_installer(max_current_ma: u32, phases: u8) -> Result<Installer, 
         max_current_ma,
         phases,
         phases_defaulted: false,
+        shedding: Shedding::DISABLED,
     })
+}
+
+// The bounds of m2-load-shedding ("Defaults and bounds").
+const POWER_LIMIT_W_RANGE: RangeInclusive<u32> = 1_000..=500_000;
+const CURRENT_LIMIT_MA_RANGE: RangeInclusive<u32> = MIN_LIMIT_MA..=1_000_000;
+const REFRESH_DELAY_S_RANGE: RangeInclusive<u32> = 5..=600;
+const RISE_FILTER_S_RANGE: RangeInclusive<u32> = 0..=900;
+
+/// Unvalidated load shedding settings as submitted by a client (m2-load-shedding D8).
+#[derive(Clone, Copy, Debug)]
+pub struct SheddingInput<'a> {
+    pub enabled: bool,
+    /// `None`: no power limit. `Some(0)` is refused.
+    pub power_limit_w: Option<u32>,
+    /// Per phase. `None`: no current limit. `Some(0)` is refused.
+    pub current_limit_ma: Option<u32>,
+    pub refresh_delay_s: u32,
+    /// `"stop"` or `"min"`.
+    pub fallback: &'a str,
+    pub rise_filter_s: u32,
+}
+
+/// The shedding rules of m2-load-shedding. Total: any input yields `Ok` or the first broken field.
+pub fn validate_shedding(i: &SheddingInput<'_>) -> Result<Shedding, FieldError> {
+    let limit = |field, value: Option<u32>, range| match value {
+        None => Ok(0),
+        Some(v) => range_u32(field, v, range).map(|()| v),
+    };
+    // Saturated, a value is still over every range: refused below.
+    let seconds = |v: u32| u16::try_from(v).unwrap_or(u16::MAX);
+    let settings = Shedding {
+        enabled: i.enabled,
+        power_limit_w: limit("power_limit_w", i.power_limit_w, &POWER_LIMIT_W_RANGE)?,
+        current_limit_ma: limit(
+            "current_limit_ma",
+            i.current_limit_ma,
+            &CURRENT_LIMIT_MA_RANGE,
+        )?,
+        refresh_delay_s: seconds(i.refresh_delay_s),
+        fallback: match i.fallback {
+            "stop" => Fallback::Stop,
+            "min" => Fallback::Min,
+            _ => return Err(FieldError::format("fallback", "\"stop\" or \"min\"")),
+        },
+        rise_filter_s: seconds(i.rise_filter_s),
+    };
+    validate_new_shedding(&settings)?;
+    Ok(settings)
+}
+
+/// The rules of [`validate_shedding`] on a built value, for a store asked by the installer: the
+/// fields are public.
+pub(crate) fn validate_new_shedding(s: &Shedding) -> Result<(), FieldError> {
+    if enabled_without_limit(s) {
+        return Err(no_limit_error());
+    }
+    validate_stored_shedding(s)
+}
+
+/// What an installer record may hold, on write and on read: the rules of [`validate_shedding`],
+/// and also "enabled with no limit" with the fallback `stop`, which means "settings lost" and is
+/// written when the limits are stored again after an unreadable record (m2-load-shedding D8).
+pub(crate) fn validate_stored_shedding(s: &Shedding) -> Result<(), FieldError> {
+    if enabled_without_limit(s) && s.fallback != Fallback::Stop {
+        return Err(no_limit_error());
+    }
+    if s.power_limit_w != 0 {
+        range_u32("power_limit_w", s.power_limit_w, &POWER_LIMIT_W_RANGE)?;
+    }
+    if s.current_limit_ma != 0 {
+        range_u32(
+            "current_limit_ma",
+            s.current_limit_ma,
+            &CURRENT_LIMIT_MA_RANGE,
+        )?;
+    }
+    range_u32(
+        "refresh_delay_s",
+        u32::from(s.refresh_delay_s),
+        &REFRESH_DELAY_S_RANGE,
+    )?;
+    range_u32(
+        "rise_filter_s",
+        u32::from(s.rise_filter_s),
+        &RISE_FILTER_S_RANGE,
+    )
+}
+
+fn enabled_without_limit(s: &Shedding) -> bool {
+    s.enabled && s.power_limit_w == 0 && s.current_limit_ma == 0
+}
+
+fn no_limit_error() -> FieldError {
+    FieldError::range(
+        "power_limit_w",
+        u64::from(*POWER_LIMIT_W_RANGE.start()),
+        u64::from(*POWER_LIMIT_W_RANGE.end()),
+    )
 }
 
 pub fn validate_nominal_voltage(nominal_voltage_mv: u32) -> Result<u32, FieldError> {
@@ -310,6 +410,8 @@ pub struct MqttInput<'a> {
     pub grid_voltage_topic: &'a str,
     /// Accept retained messages (D11).
     pub use_retained: bool,
+    /// The dynamic power limit (m2-load-shedding D9).
+    pub grid_power_limit_topic: &'a str,
 }
 
 fn bounded<const N: usize>(
@@ -348,6 +450,7 @@ pub fn validate_mqtt(i: &MqttInput<'_>, device_id: [u8; 3]) -> Result<MqttSettin
         grid_current_l3_topic: bounded("grid_current_l3_topic", i.grid_current_l3_topic, 0)?,
         grid_voltage_topic: bounded("grid_voltage_topic", i.grid_voltage_topic, 0)?,
         use_retained: i.use_retained,
+        grid_power_limit_topic: bounded("grid_power_limit_topic", i.grid_power_limit_topic, 0)?,
     };
     validate_mqtt_fields(&settings)?;
     Ok(settings)

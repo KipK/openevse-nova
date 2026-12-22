@@ -2,6 +2,7 @@
 //! `ConfigManager::load`, exactly as the firmware boot does.
 use config::{classify_nvs, ConfigManager, NvsContent, PinStatus, RecordKey, NVS_SECTOR_SIZE};
 use evse_core::charger::Mode;
+use evse_core::shedding::{Fallback, Settings};
 use nova_nvs::{build_image, cli, inspect_image, load_records, Spec, SystemSpec};
 
 /// The `nvs` partition of `partitions/min_spiffs.csv`.
@@ -317,6 +318,90 @@ fn phases_option_writes_an_installer_v2_record() {
     assert!(build_image(&no_installer, SIZE).is_err());
 }
 
+/// m2-load-shedding task 2.5: the `--shedding-*` flags write an installer record in v3, which a
+/// boot reads back; `inspect` names the version of each installer record the tool can write.
+#[test]
+fn shedding_options_write_an_installer_v3_record() {
+    let out = temp("shedding.bin");
+    let provision = |extra: &[&str]| {
+        let mut args = vec!["provision", "--out", &out, "--size", "0x5000"];
+        args.extend_from_slice(extra);
+        run(&args, "")?;
+        let image = std::fs::read(&out).unwrap();
+        Ok::<_, String>((manager(&image), inspect_image(&image).unwrap().join("\n")))
+    };
+    let limits = ["--installer-max-ma", "32000", "--phases", "3"];
+    let with = |extra: &[&'static str]| [&limits[..], extra].concat();
+
+    let (m, lines) = provision(&with(&[
+        "--shedding-power-limit-w",
+        "9000",
+        "--shedding-current-limit-ma",
+        "25000",
+        "--shedding-refresh-delay-s",
+        "20",
+        "--shedding-fallback",
+        "min",
+        "--shedding-rise-filter-s",
+        "0",
+    ]))
+    .expect("valid");
+    let set = Settings {
+        enabled: true,
+        power_limit_w: 9_000,
+        current_limit_ma: 25_000,
+        refresh_delay_s: 20,
+        fallback: Fallback::Min,
+        rise_filter_s: 0,
+    };
+    assert_eq!(m.shedding(), set);
+    assert_eq!(m.accepted_installer_max_ma(), 32_000);
+    assert_eq!(m.installer_phases(), 3);
+    assert!(!m.installer_phases_defaulted());
+    assert!(lines.contains("Installer: ok, v3"), "{lines}");
+
+    // One option is enough; the others keep their defaults.
+    let (m, _) = provision(&with(&["--shedding-power-limit-w", "9000"])).expect("valid");
+    let defaults = Settings {
+        enabled: true,
+        power_limit_w: 9_000,
+        ..Settings::DISABLED
+    };
+    assert_eq!(m.shedding(), defaults);
+    let (m, lines) = provision(&with(&["--shedding-disabled"])).expect("valid");
+    assert_eq!(m.shedding(), Settings::DISABLED);
+    assert!(lines.contains("Installer: ok, v3"), "{lines}");
+
+    // Without them, the records from before these settings.
+    for (args, version) in [(&limits[..], "v2"), (&limits[..2], "v1")] {
+        let (m, lines) = provision(args).expect("valid");
+        assert_eq!(m.shedding(), Settings::DISABLED);
+        let expected = format!("Installer: ok, {version}");
+        assert!(lines.contains(&expected), "{lines}");
+    }
+
+    for (args, names) in [
+        (with(&["--shedding-rise-filter-s", "10"]), "power_limit_w"),
+        (
+            with(&[
+                "--shedding-power-limit-w",
+                "9000",
+                "--shedding-refresh-delay-s",
+                "2",
+            ]),
+            "refresh_delay_s",
+        ),
+        (
+            vec!["--installer-max-ma", "32000", "--shedding-disabled"],
+            "--phases",
+        ),
+        (vec!["--shedding-disabled"], "--installer-max-ma"),
+    ] {
+        let err = provision(&args).expect_err("refused");
+        assert!(err.contains(names), "{err}");
+    }
+}
+
 // ---- m2-mqtt-client task 2.6 ----
 
 const MQTT_ARGS: [&str; 18] = [
@@ -356,6 +441,8 @@ fn scenario_mqtt_record_from_flags_and_a_password_on_stdin() {
     let password = "broker-pass-9";
     let mut args = MQTT_ARGS.to_vec();
     args.extend([
+        "--mqtt-topic",
+        "grid_power_limit=linky/limit",
         "--mqtt-port",
         "8883",
         "--mqtt-protocol",
@@ -380,7 +467,14 @@ fn scenario_mqtt_record_from_flags_and_a_password_on_stdin() {
     let topics: Vec<&str> = mqtt.topics().iter().map(|(_, t)| *t).collect();
     assert_eq!(
         topics,
-        ["linky/power", "linky/i1", "linky/i2", "linky/i3", "linky/u"]
+        [
+            "linky/power",
+            "linky/i1",
+            "linky/i2",
+            "linky/i3",
+            "linky/u",
+            "linky/limit"
+        ]
     );
     assert!(!m.warnings().mqtt_config_unreadable);
 }
@@ -440,6 +534,10 @@ fn scenario_mqtt_refusals_name_the_field_never_the_password() {
     assert!(err.contains("--mqtt-client-id"), "{err}");
     let err = provision_mqtt(&["--mqtt-user", "nova"], "").unwrap_err();
     assert!(err.contains("--mqtt-host"), "{err}");
+    let mut args = MQTT_ARGS.to_vec();
+    args.extend(["--mqtt-topic", "grid_powr_limit=a/b"]);
+    let err = provision_mqtt(&args, "").unwrap_err();
+    assert!(err.contains("grid_power_limit=<topic>"), "{err}");
     let long = "t".repeat(53);
     let mut args = MQTT_ARGS.to_vec();
     args.extend(["--mqtt-grid-voltage-topic", &long]);
@@ -455,7 +553,7 @@ fn scenario_inspect_reports_whether_the_mqtt_record_decodes_never_a_value() {
     let (_, out) = provision_mqtt(&args, &format!("mqtt_password={pw}\n")).unwrap();
     let image = std::fs::read(&out).unwrap();
     let lines = inspect_image(&image).unwrap().join("\n");
-    assert!(lines.contains("Mqtt: ok"), "{lines}");
+    assert!(lines.contains("Mqtt: ok, v3"), "{lines}");
     assert!(!lines.contains(pw) && !lines.contains("192.168") && !lines.contains("linky"));
     // A damaged record reads as unreadable, still without a value.
     let mut damaged = image.clone();
