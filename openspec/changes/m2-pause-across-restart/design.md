@@ -12,10 +12,10 @@ Levels: L1 source or host, L2 esp-emu, L3 hardware. "Unverified" rows that a dec
 
 | # | Fact the design relies on | Evidence |
 |---|---|---|
-| A1 | A first 0xFE reading of a new `Charger` latches an external stop. With a start hint it becomes Nova's gate pause instead, if it is received with the link up, within 15,000 ms of the creation, and with no controller reboot seen before it. The hint is used by the first observation only | `crates/evse-core/src/charger/run_state.rs:198`, `:300`; `charger/mod.rs:822-895`, `:260`; `types.rs:30` |
+| A1 | A first 0xFE reading of a new `Charger` latches an external stop. With a start hint it becomes Nova's gate pause instead, if it is received with the link up, within 15,000 ms of the creation, and with no controller reboot seen before it. The hint is used by the first observation only. Today it does **not** look at the boot lock: D2 adds that | `crates/evse-core/src/charger/run_state.rs:198`, `:300`; `charger/mod.rs:822-895`, `:260`; `types.rs:30` |
 | A2 | Off, a user pause and an external stop come before "gate" in `paused_by`, in every combination: external first, then Off, user pause, gate. The status reads "gate" while a gate is closed and during the dwell after it | `charger/mod.rs:1255-1296` |
 | A3 | `pause_confirmed_at_ms` is set only by a reading of 0xFE received after the controller accepted Nova's latest run command, a `$FS`. Any new run command or answer clears it | `charger/mod.rs:845-880` |
-| A4 | The control loop changes the charger only through input calls (bytes, tick, command, installer settings, console), and `Turn::transmit` follows each of them with no `.await` in between. `poll_transmit` observes and updates once more, then hands out one frame, which is written after it returns | `firmware/esp32/src/control.rs:121-137`, `:227-300`, `:206-224`; `charger/mod.rs:617-660` |
+| A4 | The control loop changes the charger only through input calls, and `Turn::transmit` follows each of them: `handle_bytes`, `handle_tick`, `command` (through `Slots::run`), installer settings (`doorbell`), `set_wall_clock`, `console_submit`, `hold_for_update` and `hold_local_resume`. `observe_grid` and `set_shedding` act at the next input call. `request_energy_read`, `take_energy_read` and `request_status_*` change no latch. One exception to the order: `doorbell()` wakes the waiting handler **before** `transmit` (fixed by D3). `poll_transmit` observes and updates once more, then hands out one frame, which is written after it returns | `firmware/esp32/src/control.rs:121-137`, `:206-307`; `charger/mod.rs:617-660` |
 | A5 | A command is one slot of `Slots`: `submit` opens it on core 0, `run` applies it on core 1 inside the same critical section, and it is not free or done before that. There are two submit sites: `command_path.rs` and, for the factory reset's Off, `reset_path.rs`. Both then call `CMD.try_send` | `crates/api/src/queue.rs` `submit`, `submit_exclusive`, `run`; `firmware/esp32/src/command_path.rs:52-61`; `reset_path.rs:157-178` |
 | A6 | A handler can answer a command that core 1 has applied before the snapshot with it is published | `command_path.rs:73-78`; `queue.rs` `runs_published` |
 | A7 | `[AtomicU32; 3]` in `#[ram(unstable(rtc_slow, persistent))]`, alone at `0x5000_0000`, checked by `build.sh`. esp-hal zeroes it only when the reset cause is power-on or unknown | esp-hal 1.3.0 `src/soc/mod.rs:228-233`; `firmware/esp32/build.sh:119-143`; `m2-ota-not-while-charging` A17, A18 |
@@ -25,19 +25,25 @@ Levels: L1 source or host, L2 esp-emu, L3 hardware. "Unverified" rows that a dec
 | A11 | The words survive the watchdog's reset (cause 7). esp-hal's own names call it a reset of the digital core, and keep "digital core and rtc module" for causes 0x10, 0x12 and 0x13 | esp-hal `src/rtc_cntl/rtc/esp32.rs:16-52`, `esp32s3.rs:28-75`. **Unverified on hardware: probe 0.2** |
 | A12 | Core 1 can load and store RTC slow memory on both chips. ESP-IDF's guide limits RTC **fast** memory to the PRO CPU on the classic chip and says nothing of the kind for slow memory. Probe 0.1b ran on core 0 only | ESP-IDF "Memory Types" (stable, esp32). **Unverified: probes 0.1, 0.2** |
 | A13 | A load or store there costs a few µs at most (the memory runs on a slow bus) | **Unverified: probe 0.2**, bound in D3 |
-| A14 | `own_seq` is the sequence of the `otadata` entry the image booted from. It is `None` with a blank `otadata` (USB flash), when no entry selects the running slot, and when `otadata` cannot be read. `Standing::no_entry` tells the first case from the others | `firmware/esp32/src/validity.rs:538-600`; `crates/nvs-map/src/otadata.rs:311-371`, `:408-425` |
+| A14 | `own_seq` is the sequence of the `otadata` entry the image booted from. It is `None` in three cases: `otadata` cannot be read; the bootloader accepts an entry but none selects the running slot; and **no usable entry**: no entry that the bootloader accepts, and none for the running slot (blank after a USB flash, or torn). `Standing::no_entry` is exactly the last one | `firmware/esp32/src/validity.rs:538-600`; `crates/nvs-map/src/otadata.rs:311-371`, `:408-425` |
 | A15 | A switch writes a sequence above every entry with a good CRC, never 0 and never `0xFFFFFFFF`. The image's mark never changes a sequence | `otadata.rs:523-553`; `validity.rs:563-600` |
 | A16 | `begin_switch` marks the slots `switched` before the first `otadata` erase. The sequence is 0 for a switch without a hold | `firmware/esp32/src/ota.rs:748-760`; `queue.rs` `enter_switched` |
 | A17 | A new image invalidates its own entry at boot until it marks itself, so a crash before the mark boots the previous image, by another entry | `validity.rs:526-600`; `m1-ota` D7 |
 | A18 | With a gate closed at boot, the link sends `$FS` even to a sleeping controller, since no run command was answered in this generation. With every gate open and the pause in its dwell it sends none | `crates/rapi/src/link/reconcile.rs:158-171`, `:205-207` |
 | A19 | After a restart every shedding input is waiting: the cap is 0 with fallback `stop`, 6 A with fallback `min`, and a first live reading can still lower it. Two live readings of each needed input end the fallback | `openspec/specs/load-shedding/spec.md:196-230`; L3 `m2-load-shedding` 9.4, 9.5 |
 | A20 | While Nova owns the button (`$FF B 0`, in the controller's EEPROM), a press only sends `$AN`: it neither wakes the controller nor puts it to sleep. During a gate pause a short press asks for a resume and a long one is only reported, so no press asks for a stop | `../open_evse/firmware/open_evse/main.cpp:2174-2189`; `charger/mod.rs:1111-1136` |
-| A21 | The controller's sleep is RAM state. A controller that reboots comes back awake (0x00 or A), unless its delay timer is on: then it sleeps at boot, and wakes again within about 1 s inside the timer's window. Outside the window it goes back to sleep within about 1 s of any wake that no one made at its button | `J1772EvseController.cpp:1384-1388`; `main.cpp:2330-2372` |
+| A21 | The controller's sleep is RAM state. A controller that reboots comes back awake (0x00 or A), unless its delay timer is **on**: then it sleeps at boot. The timer then acts only if it is also **valid**: it wakes the controller inside its window, and outside it puts it back to sleep within about 1 s of any wake that no one made at its button. A timer that is on but not valid (start equal to stop, which `$ST` accepts) sleeps the controller at boot and never again, so a `$FE` would let the charge go on | `J1772EvseController.cpp:1384-1388`; `main.cpp:2330-2372`; `open_evse.h:1274`; `rapi_proc.cpp:584-601` |
 | A22 | From a Nova boot to the first `$GS` reading: 94 ms on the test charger (L3), 33 ms in esp-emu (L2) | `m2-ota-not-while-charging` 9.1, 6.6 |
 | A23 | Installer and shedding settings are stored before they are applied and answered. User limits and the mode are applied first and stored right after | `m2-load-shedding` D8; `openspec/specs/config/spec.md` |
 | A24 | Budgets: `release esp32` 1,242,912 B (gate 1,372,864 B); classic main-stack margin 1,056 B (floor 1,000 B) | `m2-load-shedding` D12 |
 | A25 | `Enable()` passes 0x00 for 250 ms before the relay closes with a vehicle. The status poll is 5,000 ms | `run_state.rs:153-156`; `crates/rapi/src/link/config.rs:25` |
-| A26 | After `$FE` is answered, a 0x00 reading clears `wake_unconfirmed`, and `pause_sent` with a last state of 0x00 then does not start the off time | `run_state.rs:215-222`, `:377-381` |
+| A26 | After `$FE` is answered, a 0x00 reading clears `wake_unconfirmed`, and `pause_sent` with a last state of 0x00 then does not start the off time. Nor does a 0xFE reading when the reading before the `$FE` was 0xFE too: the window needs a change of state | `run_state.rs:215-222`, `:241-248`, `:377-381` |
+| A27 | The controller sets its boot lock at **every** boot, before any sleep of its delay timer, and only `$SB` clears it. vflag 0x4000 shows it. PlatformIO builds have it (`-D BOOTLOCK`), although `open_evse.h:84` has it commented out; `$FF L 0` disables it. The test charger has it | `J1772EvseController.cpp:1308-1311`; `rapi_proc.cpp:490-502`; `platformio.ini:32` |
+| A28 | `$GS` and `$AT` give the state and the vflags in the same line, and the charger observes one line at a time: the first state comes with its lock bit | `crates/rapi/src/link/replies.rs:82-84`, `:532-533` |
+| A29 | Nova sends `$SB` only for a run target with no pause held. After a controller boot during which a gate stayed closed, the lock is shown until the first resume | `crates/rapi/src/link/mod.rs:862-888` |
+| A30 | Neither Nova nor esp-hal 1.3.0 arms a brownout reset on these two chips. A supply dip gives a power-on reset (words zeroed), or a crash with cause 3 or 7, or nothing | esp-hal `src/rtc_cntl/mod.rs:131`; no brownout code in `firmware/esp32/src` |
+| A31 | Between `esp_hal::init` and `storage::boot`, which gives `own_seq`, several steps can crash. A test image can panic there (`--fail-boot-early`) | `firmware/esp32/src/main.rs:151-214`; `fail_boot.rs` `before_self_mark` |
+| A32 | A power limit received on its topic is not stored. After a restart Nova uses the configured limit until a message comes. A limit published retained comes back at the broker connection, even with "use retained values" off | `docs/mqtt-meter-recipe.md` section 5; `crates/evse-core/src/shedding/shedder.rs:465` |
 
 ## Goals / Non-Goals
 
@@ -61,11 +67,16 @@ b is safe enough to prefer over a. The controller side of a lag is judged by the
 
 ### D2. When a pause may be handed over
 
-New method `Charger::own_pause_to_hand_over(&self) -> bool`, the rules 3 to 6 of the old `handover_verdict` moved to the charger, plus the latch itself. All must hold at the last input's time:
+New method `Charger::own_pause_to_hand_over(&self) -> bool`, the rules 3 to 6 of the old `handover_verdict` moved to the charger, plus the latch itself and the boot lock. All must hold at the last input's time:
 1. link up, and status `Paused { by: Nova(Gate) }`: excludes an external stop, Off, a user pause, a pending resume, a `$FE` in flight, a stale reading and a fault (A2);
 2. `run.nova_paused` and no `external_stop`: the exact latches that the takeover sets again;
 3. `button_owned` (A20);
-4. `pause_confirmed_at_ms.is_some()` (A3).
+4. `pause_confirmed_at_ms.is_some()` (A3);
+5. the latest vflags are known and show the boot lock released (A27).
+
+**The takeover checks the lock too.** A first reading that shows the lock, or whose vflags are unknown, drops the hint: external stop. A released lock proves that the controller has not rebooted since a `$SB`; rule 5 proves that this `$SB` came before the note. So a controller that rebooted while Nova was down, delay timer included, is never taken for a sleep of Nova's. The limits of this proof are R1.
+
+**What it costs.** After a power cut or a controller reboot, the lock stays until the first resume (A29). A Nova restart in that first pause, an update included, needs a **Resume**. Today an update there resumes by itself.
 
 The short states "minimum off time" and "resuming" (milliseconds before the `$FE` in practice) are not covered: external stop, the safe side.
 
@@ -79,7 +90,7 @@ The short states "minimum off time" and "resuming" (milliseconds before the `$FE
 loop { let frame = charger.poll_transmit(now); keep_note(); let Some(frame) = frame else break; ... write ... }
 ```
 
-`keep_note` computes `charger.own_pause_to_hand_over()`, then, inside one `Slots` critical section, reads the view `{ entry, no_slot_open }` and compares the RTC words with what they should be. It writes only on a difference and logs a change (`control: hand-over note set (entry N)` or `clear`). By A4 it runs after every change of the charger and before anything leaves the core: a frame, a published snapshot, the wake of a waiting handler.
+`keep_note` computes `charger.own_pause_to_hand_over()`, then, inside one `Slots` critical section, reads the view (D5) and compares the RTC words with what they should be, and writes on a difference only. The log line of a change (`control: hand-over note set (entry N)` or `clear`) comes **after** the critical section, which core 0 also waits for. By A4 it runs after every change of the charger and before anything leaves the core: a frame, a published snapshot, the wake of a waiting handler. For the last one, `doorbell()` swaps its last two lines: `transmit` first, then `SUBMIT_WAKE`. An answer to an installer's settings then waits for the frames of that turn, a few milliseconds.
 
 - **Order of the stores.** To clear: the magic word first; one store is enough to void the note. To set: check word, number, magic last. A reset between two stores leaves no valid note, or the old one with every word intact.
 - **Cost.** Usually one or two loads per call. Bound: 20 µs worst per call, measured in the test image (`WORST_NOTE_US`), against a control turn that already writes UART frames of 3.5 ms. If probe 0.2 is above it, keep a copy of the state in the `Turn` and touch RTC memory only on a change or after a clear by core 0.
@@ -89,7 +100,9 @@ loop { let frame = charger.poll_transmit(now); keep_note(); let Some(frame) = fr
 
 ### D4. A command on its way clears the note
 
-Both submit sites (A5) call `handover_note::clear()` after `submit` has opened the slot and before `CMD.try_send`. Core 1 sets the note only with no slot open, read in the critical section of its write. So, whatever the order:
+**One function queues a command**: it calls `handover_note::clear()`, then `CMD.try_send`. Both submit sites (A5) call it after `submit` has opened the slot. The sending side of `CMD` is private to its module, so a later command path (OCPP, a schedule) cannot queue without the clear.
+
+Core 1 sets the note only with no slot open, read in the critical section of its write. So, whatever the order:
 - core 1 wrote before the slot opened: core 0's clear comes after it;
 - core 1 looks after the slot opened: it sees the slot and clears.
 
@@ -97,68 +110,81 @@ From before the command is queued until the charger holds it, there is no note. 
 
 A crash before the clear means that the command was never queued and never answered: the client sees a broken connection, as with a power cut.
 
+**Rejected: the control loop as the only writer.** It is simpler, but a hung loop would keep its note: the user presses Off, gets a 504, the watchdog resets the unit, Off was never stored, and the new boot resumes the charge of a user who asked for Off.
+
 ### D5. What the note names
 
-The words stay `[NOTE_MAGIC, n, !(NOTE_MAGIC ^ n)]`. Only the meaning of `n` widens: the `otadata` entry that **the next boot will come from**.
+The words stay `[NOTE_MAGIC, n, !(NOTE_MAGIC ^ n)]`. Only the meaning of `n` widens. It names **the `otadata` entry that the bootloader will boot next if no image fails before that**: the running image's own entry or, after a held update's switch, the entry that the switch writes.
 
 | State | `n` |
 |---|---|
 | Normal run, booted from an entry | its sequence (A14) |
-| Booted with a blank `otadata` (`Standing::no_entry`) | `0xFFFFFFFF`, never a sequence (A15) |
+| No usable entry: no entry that the bootloader accepts, and none for the running slot (`Standing::no_entry`) | `0xFFFFFFFF`, never a sequence (A15) |
 | After a held update's switch | the new entry's sequence, as today |
-| After a switch without a hold; no own entry; `otadata` unreadable | none, so no note |
+| After a switch without a hold; `otadata` unreadable; an accepted entry but none for the running slot | none, so no note |
 
-`Slots` gains one `u32`, set at boot before core 1 starts, and its view returns this number. `begin_switch` calls `clear()` right after `Upload::switch` succeeds and before the first `otadata` erase (A16). From then on core 1 only writes the new number.
+The running image's own number is a static of `handover_note.rs`, set at boot before core 1 starts. `Slots` does not know it: its view gives `switched`, the sequence of the switch and "no slot open", and `keep` picks the number.
+
+`begin_switch` calls `clear()` right after `Upload::switch` succeeds and before the first `otadata` erase (A16). From then on core 1 only writes the new number.
+
+**Rejected: no clear at the switch**, on the ground that core 1 rewrites the note anyway. It does not after a switch without a hold, nor if it is hung or the unit resets first. A note that names the old entry could then wait through the whole life of an image that never clears it, a user pause included, and be accepted after its rollback.
 
 Why keep the binding (I13 of `m2-ota-not-while-charging`):
 - **Crash without a switch:** same entry, accepted.
-- **Rollback:** the previous image boots from another entry: not accepted. Without the clear at the switch, a note naming the old entry could wait through the new image's whole life, a user pause included, and be accepted after its rollback.
+- **Rollback:** the previous image boots from another entry: not accepted.
 - **Downgrade to an image that ignores the note:** the note names that image's entry and stays in memory. A later switch writes a higher sequence: not accepted.
 - **Downgrade to an image with the old note code:** it accepts a note only for its own entry, clears it at boot and writes only at a switch: same meaning.
 - **Garbage:** magic and check word (2 × 32 bits), and D6.
 
 `0xFFFFFFFF` is included because it costs one `match` arm, serves units installed over USB, and lets the L2 suite test crashes without an update first. Rejected: a fourth word with the time (RTC clock) to age the note. The first reading already judges the controller, and the binding judges the image.
 
-### D6. Which resets keep a note
+### D6. Reading the note at boot
 
-`boot_hint` accepts the words only if the reset cause is 3 (software: restart or panic) or 7 (Nova's TIMG0 watchdog), and clears them in every case, as today. `esp_hal::system::reset_reason()` is already read at boot.
+**Read and clear first, judge later.** `handover_note::take()` runs right after `esp_hal::init`: it reads the words and the reset cause, clears the words (magic first) and returns both. They stay in RAM. `judge(taken, own)` runs once `storage::boot` has given `own_seq`, before the `Charger` exists. Today both happen at the second point, so a boot that crashes in between (A31) leaves the note for a later boot, by which time the controller may have been stopped by someone else.
+
+`judge` accepts the words only if the reset cause is 3 (software: restart or panic) or 7 (Nova's TIMG0 watchdog).
 
 | Reset | Cause | Memory | Result |
 |---|---|---|---|
 | Restart, panic | 3 | kept (A8, L3) | note accepted |
 | Core 0 or control loop hung | 7 | kept (A11, probe 0.2) | note accepted |
-| Brownout | 15 | may be kept or damaged | refused: the dip can have rebooted the controller into its delay timer's sleep |
-| Bootloader's RTC watchdog, others | 9, 16, ... | unknown | refused |
+| Bootloader's RTC watchdog, any other | 9, 15, 16, ... | unknown | refused |
 | Power-on, reset button (EN) | 1 | zeroed by esp-hal | none |
 
-A brownout is the one reset that a controller reboot can share a cause with, which is why the cause is checked and not only the words.
+**The cause is a filter, not a proof.** It keeps out resets that Nova does not make. It says nothing about the supply: no brownout reset is armed (A30), so a dip that also rebooted the controller can end in cause 3 or 7. The boot lock (D2) covers that case.
 
-The log line becomes `boot: hand-over note <valid|none|stale|cause>`.
+The log line becomes `boot: hand-over note <valid|none|stale|cause>`. Test images also log, right after the logger starts, whether `take` found words (`boot: hand-over words <N|none>`): an image that crashes before `judge` has no other trace.
 
 ### D7. The off time after a wake whose closure was not seen
 
-`wake_unconfirmed` stops at the first reading after the answer, 0x00 included (A26). Between that 0x00 and the next poll, up to 5 s later, the relay may close with its `$AT 03` lost. A `$FS` in that time does not start the off time: 25.0 to 29.75 s of open relay instead of 30 s (L1).
+`wake_unconfirmed` stops at the first reading after the answer, 0x00 included (A26). Two holes follow, when the `$AT 03` of the relay closure is lost:
+- **a pause after a 0x00 reading.** Between that 0x00 and the next poll, up to 5 s later, the relay may close. A `$FS` in that time does not start the off time: 25.0 to 29.75 s of open relay instead of 30 s (L1);
+- **0xFE before and after the wake.** The relay closed and opened again between two readings that both show 0xFE. With no change of state, nothing starts the off time.
 
-Fix, as sketched in `m2-load-shedding` and checked against the code: a second flag `closure_unseen` in `RunLatches`.
-- Set in `wake_sent` (Nova's `$FE` or `$SB`, a console `$FE`).
-- Cleared by `controller_rebooted`, and by a reading other than 0x00 with no `$FE` pending.
-- Read by `pause_sent` and by a change into 0xFE in `on_state` (before it is cleared), next to `wake_unconfirmed`.
+Fix: a second flag `closure_unseen` in `RunLatches`.
+- **Set** in `wake_sent` (Nova's `$FE` or `$SB`, a console `$FE`).
+- **Used** by `pause_sent`, and by any 0xFE reading with no `$FE` pending, whatever the state before it: both start the off time.
+- **Cleared** only by a reading of 0x01 to 0x03, by a 0xFE reading once it has used it (both with no `$FE` pending), and by `controller_rebooted`. Not by 0x00, a fault or an unknown state, nor by a `$FS`, whose sleep is still to be read.
 
-It is **not** read by the 0x00 branch of `on_state`. That is why `wake_unconfirmed` cannot simply live longer: that branch starts the off time at each 0x00 reading, so a controller that stays boot-locked after a `$SB` would be held for ever. A reboot from 0x00 already starts the off time.
+A refused `$FE` closes no relay and needs no window. Starting one after it is allowed, since it only adds waiting.
 
-One byte in a static `Charger`. Residual: the flag is lost at a Nova restart. If Nova crashes in the 250 ms after its `$FE` and the closure's report is lost again, the off time can still be up to 5 s short, once. Accepted.
+The flag is **not** read by the 0x00 branch of `on_state`. That is why `wake_unconfirmed` cannot simply live longer: that branch starts the off time at each 0x00 reading, so a controller that stays boot-locked after a `$SB` would be held for ever. A reboot from 0x00 already starts the off time.
+
+One byte in a static `Charger`. Residual: the flag is lost at a Nova restart, but no `$FE` goes out within 30 s of a start. If Nova crashes in the 250 ms after its `$FE` and the closure's report is lost again, the off time can still be up to 5 s short, once. Accepted.
 
 ### D8. After the restart
 
 - **Off time and dwell.** The off time starts at Nova's start and the dwell once every gate is open, as today. So no `$FE` within 30 s of any boot, and crash loops cannot cycle the relay faster than that.
 - **Load shedding, fallback `stop`:** the gate stays closed until two live readings of each input, then the dwell.
-- **Load shedding, fallback `min`:** the cap is 6 A until readings come, even if the last cap before the crash was 0. If no reading arrives within 30 s of the boot, the charge resumes at 6 A until the first one, which lowers the cap at once if the house uses too much. The installer accepted 6 A without readings by choosing `min` (Q1).
+- **Load shedding, fallback `min`:** the cap is 6 A until readings come, even if the last cap before the crash was 0. If no reading arrives within 30 s of the boot, the charge resumes at 6 A. The first reading lowers the cap at once if the house uses too much. This is an exception to "a shedding pause ends only when every needed input is live", hence the `load-shedding` delta. The owner accepted it (Q1), with two consequences to state plainly:
+  1. **If no meter value ever comes, the car charges at 6 A with no time limit.** That is what this fallback means everywhere else.
+  2. **A stop made through the power limit topic (0 W, for example) is forgotten until a value arrives on it** (A32). Published retained, as the guide asks, it comes back at the broker connection. This one also holds with the fallback `stop`: once the meter is live again, the configured limit applies.
 
 ### D9. Code placement and budgets
 
-- `evse-core`: `own_pause_to_hand_over`, `closure_unseen`; `StartHint::UpdateHandover` is renamed `OwnPause`.
-- `api`: `handover.rs` keeps the words and `note_read`, loses `handover_verdict` and `NoNote`, gains the pure decision "words to keep" from the offer and the view; `queue.rs` gains the boot entry and the view.
-- `firmware/esp32`: `handover_note.rs` (`keep`, `clear`, `boot_hint` with the cause), one line each in `command_path.rs`, `reset_path.rs`, `ota.rs`; `restart.rs` loses its part; `validity.rs` returns the number for a blank `otadata`.
+- `evse-core`: `own_pause_to_hand_over`, the lock check of the takeover, `closure_unseen`; `StartHint::UpdateHandover` is renamed `OwnPause`.
+- `api`: `handover.rs` keeps the words and `note_read` (now with the cause), loses `handover_verdict` and `NoNote`, gains the pure decision "words to keep" from the offer, the view and the own number; `queue.rs` gains the view only.
+- `firmware/esp32`: `handover_note.rs` (`take`, `judge`, `keep`, `clear`, the own number); the clear-and-queue function, called by `command_path.rs` and `reset_path.rs`; one line in `ota.rs`; two calls in `main.rs`; `restart.rs` loses its part; `validity.rs` returns the number for "no usable entry". The `no-handover-note` test image neither reads, sets nor clears.
 
 | Item | Bound |
 |---|---|
@@ -172,7 +198,7 @@ Later work is not blocked: TLS, OCPP and TFT do not use this memory. An OCPP rem
 
 ## Failure modes
 
-Steps: N1 core 1 sets the note; N2 core 1 clears it; N3 core 0 clears it before a command; N4 core 0 clears it at a switch; N5 the reset; N6 the boot reads and clears; N7 the first reading decides; N8 Nova's `$FE`.
+Steps: N1 core 1 sets the note; N2 core 1 clears it; N3 core 0 clears it before a command; N4 core 0 clears it at a switch; N5 the reset; N6 the boot reads and clears; N7 the first reading decides; N8 Nova's `$FE`; W1 any wake (`$FE`, `$SB`) whose closure is not seen; W2 the pause or sleep after it (D7).
 
 | Step | Error | Power cut, reset in the middle | Restart request | Concurrent request | Client gone, cancelled | Stale or reordered input |
 |---|---|---|---|---|---|---|
@@ -180,10 +206,12 @@ Steps: N1 core 1 sets the note; N2 core 1 clears it; N3 core 0 clears it before 
 | N2 | Cannot fail | Magic first: one store voids it. A reset before that store: the input was not acted on, no frame or answer left | As N1 | The command's own slot already cleared it (N3) | n/a | A late `$AT FE` latches the external stop, then N2, in one step |
 | N3 | Queue full: the note is cleared for nothing, core 1 sets it again at its next call | Reset before the clear: the command was never queued. After it: no note | Planned restart with the command queued: no note | Two commands: each clears; core 1 waits until no slot is open | Handler dropped: slot freed, core 1 sets the note again | Core 1 hung: the clear stands until the watchdog's reset |
 | N4 | Switch fails and is restored: the number is the own entry's again, core 1 rewrites | Reset before the first erase: no note, external stop. Between: a note for the new entry is not accepted by the old image | Restart after the switch: the note names the new entry | Factory reset is refused after the switch (existing) | The config task owns it | A second switch names a higher sequence |
-| N5 | Core 1 hung for up to 15 s: the note is that old. Commands cleared it (N3); controller changes are judged by N7 | Power-on: zeroed. Brownout: refused (D6) | Installer restart and unattended restart: same path | n/a | n/a | A second reset before N6: the note is still there, same entry, no frame sent in between |
-| N6 | Unreadable `otadata`: no number, not accepted | Reset during the clear: magic is cleared first. Reset after it: no note, external stop | Restart within seconds of a boot: no note yet (D2), external stop | Core 1 is not started yet | n/a | Words of an older switch: `stale`. Garbage: `none` |
-| N7 | No reading within 15 s: hint dropped, external stop | As N6 | As N6 | A pause or Off accepted before the first reading stays in force over the takeover | Same | Controller awake, rebooted (seen), or a sleep reported with the link down: hint dropped. Not seen: R1 |
+| N5 | Core 1 hung for up to 15 s: the note is that old. Commands cleared it (N3); controller changes are judged by N7 | Power-on: zeroed. A supply dip that ends in cause 3 or 7: judged by the boot lock at N7 | Installer restart and unattended restart: same path | n/a | n/a | A second reset before N6: only the bootloader and `esp_hal::init` ran, the note is still there, no frame sent |
+| N6 | Crash after the read and before `own_seq` is known: the words are already cleared, the next boot finds none. Unreadable `otadata`: no number, not accepted | Reset during the clear: magic is cleared first. Reset after it: no note, external stop | Restart within seconds of a boot: no note yet (D2), external stop | Core 1 is not started yet | n/a | Words of an older switch: `stale`. Garbage: `none` |
+| N7 | No reading within 15 s: hint dropped, external stop | As N6 | As N6 | A pause or Off accepted before the first reading stays in force over the takeover | Same | Controller awake, rebooted (seen, or shown by its boot lock), vflags unknown, or a sleep reported with the link down: hint dropped. Without a boot lock: R1 |
 | N8 | `$FE` refused or lost: existing rules, one `$FE` per decision, else external stop | The note was cleared before the frame was written. The first reading decides | Same | A pause or a closing gate cancels it (existing) | n/a | Existing rules |
+| W1 | Answer lost: `closure_unseen` is set when the frame is taken, whatever the answer. Refused: at most a longer wait | Nova: the flag is lost, but no `$FE` for 30 s after its start. Controller: the reboot starts the off time | As a Nova reset | A second wake sets the same flag | n/a | `$AT 03` lost, or a late 0x00: the flag stays. A 0xFE read while the `$FE` is pending is from before it: neither used nor cleared |
+| W2 | `$FS` refused or lost: the off time has started at its send, the re-send starts it again | As W1 | As W1 | Gate, Off or user pause: same `pause_sent` | n/a | 0xFE with no change of state: starts the off time. Repeated 0x00: neither starts it nor clears the flag (P10) |
 
 **Cases asked for:**
 
@@ -196,28 +224,30 @@ Steps: N1 core 1 sets the note; N2 core 1 clears it; N3 core 0 clears it before 
 | External stop before or during the pause | Status "external", no note | D2 rules 1 and 2, `m2-cancelled-wake-keeps-external-stop` |
 | Button press not yet read | No press asks for a stop while the controller sleeps; the button must be owned | A20 |
 | Controller woken by someone between the crash and the first reading | First reading not 0xFE: hint dropped | A1 |
-| Controller rebooted in between | It comes back awake: same as above. Under its delay timer: R1 | A21 |
-| Fast crash loop | First boot consumes the note; without a confirmation, the second finds none | D2, D6 |
+| Controller rebooted in between | Awake: same as above. Asleep under its delay timer: it shows the boot lock, hint dropped. Without a boot lock: R1 | A21, A27 |
+| Restart or update in the first pause after a power cut | The lock is still shown: no note, external stop, a **Resume** is needed | D2 rule 5 |
+| Fast crash loop | First boot consumes the note, even if it crashes before judging it; without a confirmation, the second finds none | D2, D6 |
 | Slow crash loop during a stop | Each boot takes over, confirms, sets a new note. No `$FE` within 30 s of a boot | D8 |
 | Crash loop caused by charging | As today: shedding pauses and resumes at each boot, at most one closure per 30 s | Not made worse |
 
 ### Invariants
 
-- **P1.** The note is set only in a critical section where the charger offers its pause (D2) and no command is queued. [L1 1.3, 2.1]
-- **P2.** After an input that ends the offer, the note is clear before any frame, snapshot or answer leaves the control core, and before Nova's `$FE` is written. [L1 1.3, L2 5.2]
-- **P3.** From before a command is queued until the charger holds it, the note is clear. [L1 2.1, L2 5.2]
-- **P4.** Only the control core sets the note. [L1 3.2, code search in the review]
-- **P5.** A note is accepted only by a boot from the entry it names, after a reset of cause 3 or 7. [L1 2.2, L2 5.3]
-- **P6.** Over any sequence of inputs, crashes and restarts, no `$FE` and no `$SB` that ends a pause is sent during a user pause or Off, or against an external stop without a later resume decision. [L1 1.4]
-- **P7.** No `$FE` within 30,000 ms of a Nova start. [L1 1.4, L2 5.1]
-- **P8.** A note is used by one boot only. [L2 5.3]
-- **P9.** Whatever reports are lost after a wake, the relay is open for at least 30,000 ms between Nova's pause and Nova's next wake, within one Nova run. [L1 4.1, 4.3]
-- **P10.** A controller that stays in 0x00 after a `$SB` is not held for ever. [L1 4.2]
+- **P1.** The note is set only in a critical section where the charger offers its pause (D2) and no command is queued. [L1 1.1, 2.1]
+- **P2.** After an input that ends the offer, the note is clear before any frame, snapshot or answer leaves the control core, and before Nova's `$FE` is written. [L1 1.1, L2 5.2]
+- **P3.** From before a command is queued until the charger holds it, the note is clear. There is one way to queue a command. [L1 2.1, L2 5.2]
+- **P4.** Only the control core sets the note. [review 3.1]
+- **P5.** A note is accepted only by a boot from the entry it names, after a reset of cause 3 or 7. [L1 2.1, L2 5.4]
+- **P6.** Over any sequence of inputs, crashes, restarts and controller reboots (delay timer included, boot lock built in and enabled), no `$FE` and no `$SB` that ends a pause is sent during a user pause or Off, or against an external stop without a later resume decision. [L1 1.2]
+- **P7.** No `$FE` within 30,000 ms of a Nova start. [L1 1.2, L2 5.1]
+- **P8.** A note is read by one boot only, even one that crashes before it judges the note. [L2 5.3]
+- **P9.** Whatever reports are lost after a wake, the relay is open for at least 30,000 ms between Nova's pause, or a sleep that Nova reads, and Nova's next wake, within one Nova run. [L1 4.1, 1.2]
+- **P10.** A controller that stays in 0x00 after a `$SB` is not held for ever. [L1 4.1]
+- **P11.** A first reading that shows the boot lock, or no vflags, never becomes Nova's pause. [L1 1.1, 1.2]
 
 ## Risks / Trade-offs
 
-- **R1. A controller reboot under its own delay timer, unseen, in the crash window.** The controller would sleep by its timer and Nova would take that sleep for its own. It needs a delay timer that is on (Nova never sets it), a controller reboot that does not reset the ESP32's power, and a crash of Nova within the same seconds. The likely common cause, a supply dip, is refused (D6). If it happens, Nova's `$FE` comes 30 s later at the earliest, the timer puts the controller back to sleep within about 1 s, and Nova latches that as an external stop: one relay cycle. The same residual was accepted for updates. Accepted, for `safety-reviewer`.
-- **R2. Fallback `min`** can resume at 6 A before the first reading (D8, Q1).
+- **R1. A controller that slept by itself while Nova was down, without showing it.** Two cases remain. (a) Its boot lock is disabled (`$FF L 0`) or not built in, its delay timer is on, and it rebooted in the seconds of Nova's crash. (b) Without any reboot, its delay timer woke it and put it back to sleep in those seconds. Nova would take that sleep for its own and send one `$FE`, 30 s later at the earliest. With a valid timer the controller goes back to sleep within about 1 s, which Nova latches as an external stop: one relay cycle. In (a) with a timer that is on but not valid (A21), **the charge would go on**. Nova never sets the timer and never disables the lock. Accepted by the safety review in this reduced form.
+- **R2. Fallback `min`** can resume at 6 A before the first reading, with no time limit if none comes, and a limit sent by topic is forgotten until its next message (D8, Q1).
 - **R3. A second crash soon after the first** (before the confirmation, or within the dwell with every gate open) still needs a user. Safe side.
 - **R4. A new image that crashes and is rolled back** still needs a user. Safe side; the user has just started an update.
 - **R5. The mark's rewrite of `otadata`** (one erase, then a write) cut by a panic leaves the sequence free to be written again by a later switch. A wrong acceptance needs, on top, an older image that never clears the note and no power cycle. Same residual as "Erased `otadata`" in `m2-ota-not-while-charging` D5. Accepted.
@@ -229,8 +259,24 @@ None: no stored data. An update from today's release writes the note as before a
 
 ## Open questions for the owner
 
-- **Q1. Fallback "Charge at 6 A" and a restart.** Today the guide says that charging stays paused if the last values left no room for the car. After a restart Nova has forgotten those values, so with "Charge at 6 A" the car may charge at 6 A until the first meter value, usually for a few seconds (30 s between two values, and the resume waits 30 s). With "Pause charging", the default, nothing changes. *Recommendation:* accept it and say so in the guide. The alternative is to wait for a first value after each restart, which would leave the car uncharged if the meter is also down. **Owner (2026-12-22): accepted, with the sentence in the guide.**
+- **Q1. Fallback "Charge at 6 A" and a restart.** Today the guide says that charging stays paused if the last values left no room for the car. After a restart Nova has forgotten those values, so with "Charge at 6 A" the car may charge at 6 A until the first meter value, usually for a few seconds (30 s between two values, and the resume waits 30 s). With "Pause charging", the default, nothing changes. *Recommendation:* accept it and say so in the guide. The alternative is to wait for a first value after each restart, which would leave the car uncharged if the meter is also down. **Owner (2026-12-22): accepted, with the sentence in the guide.** The safety review asked to state the two consequences listed in D8; the sentence in the guide covers both (task 6.1).
 
 ## Reviews
 
-Filled in by tasks 0.3 and 0.4.
+**Safety review (0.4, 2026-12-22): gate passes with F1 to F4 folded.**
+- F1, R1 was wrong ("one relay cycle"): the boot lock shows a controller reboot. D2 rule 5 and the takeover check, A1, A21, A27 to A29, P11, R1.
+- F2, the note outlived early failed boots: read and clear first, judge later. D6, N6, P8.
+- F3, contradiction with "A shedding pause resumes by Nova's resume rules": `load-shedding` delta, D8.
+- F4, two holes in D7: 0xFE with no change of state, and what clears `closure_unseen`. D7, W1, W2, P9.
+- F5, one definition of "no usable entry". A14, D5, the `firmware-update` delta.
+- F6, one function clears the note and queues the command. D4, P3.
+
+**Design review (0.3, 2026-12-22).**
+- H2, no brownout reset is armed: the cause is a filter only. A30, D6, R1.
+- M2, the own number lives in `handover_note.rs`, not in `Slots`. D5, D9.
+- M4, wording of the entry that the note names. D5.
+- M5, `doorbell()` order and the full list of inputs. A4, D3.
+- Low: the log line of D3 goes outside the critical section.
+- Rejected, for safety: the control loop as the only writer (D4), and no clear at the switch (D5).
+
+**Found while folding.** The second consequence of Q1 does not depend on the fallback (D8). The emulated controller starts boot-locked, so the hand-over tests must see a `$SB` before the pause (from the relay's code, not run; tasks 5.1, 5.4).

@@ -8,7 +8,7 @@
 ## ADDED Requirements
 
 ### Requirement: Only a confirmed gate pause may be handed over
-Nova's charging core SHALL offer its pause for a hand-over only while the link is up, a fresh reading shows the controller sleeping, Nova itself paused it for a closed gate (the dwell after it included), Nova owns the controller button, and a state reading received after the controller accepted Nova's latest `$FS` showed it sleeping. It SHALL NOT offer it during an external stop, a user pause, mode Off or a pending resume.
+Nova's charging core SHALL offer its pause for a hand-over only while the link is up, a fresh reading shows the controller sleeping with its boot lock released, Nova itself paused it for a closed gate (the dwell after it included), Nova owns the button, and a state reading received after the controller accepted Nova's latest `$FS` showed it sleeping. It SHALL NOT offer it during an external stop, a user pause, mode Off or a pending resume.
 
 #### Scenario: External stop latched before the gate closed
 - **WHEN** the controller was stopped locally, a gate then closes, and Nova's `$FS` is accepted by the sleeping controller
@@ -18,8 +18,12 @@ Nova's charging core SHALL offer its pause for a hand-over only while the link i
 - **WHEN** Nova took over a pause from the previous run and the controller has not yet accepted a `$FS` of this run
 - **THEN** the pause is not offered for a hand-over
 
+#### Scenario: Pause before the boot lock is released
+- **WHEN** the controller rebooted, a gate has stayed closed since, and Nova's `$FS` is accepted and confirmed while the readings still show the boot lock
+- **THEN** the pause is not offered for a hand-over
+
 #### Scenario: Restart ends nothing that Nova would not have ended
-- **WHEN** random sequences of controller bytes, commands, presses, gates, controller reboots and Nova restarts are applied, each restart given the hint only if the pause was offered at that moment
+- **WHEN** random sequences of controller bytes, commands, presses, gates, controller reboots (some into the sleep of a delay timer, with the boot lock enabled) and Nova restarts are applied, each restart given the hint only if the pause was offered at that moment
 - **THEN** no `$FE` and no `$SB` that ends a pause is sent during a user pause or mode Off, or against an external stop without a resume decision made after it
 
 ### Requirement: The offer ends with its cause
@@ -34,7 +38,7 @@ The offer of a pause for a hand-over SHALL end in the same step as the input tha
 - **THEN** the offer has ended before that `$FE` is written
 
 ### Requirement: A wake counts as charging until its outcome is seen
-For the off time, a `$FE` or `$SB` not yet followed by a state reading other than 0x00 SHALL count as state 0x03, until a controller reboot: the relay closes up to 250 ms after a 0x00 reading, and its report can be lost. Repeated 0x00 readings SHALL NOT restart the off time.
+After an accepted or unanswered `$FE` or `$SB`, a `$FS` of Nova's, or a 0xFE reading even with no change of state, SHALL start the off time. This SHALL last until a reading of 0x01 to 0x03, a 0xFE reading that started the off time, or a controller reboot: the relay closes up to 250 ms after a 0x00 reading, and its report can be lost. Repeated 0x00 readings SHALL NOT restart the off time.
 
 #### Scenario: Pause after a wake whose relay closure was not seen
 - **WHEN** Nova's `$FE` is answered `$OK` at t = 60000 ms, the next reading is 0x00, the `$AT 03` of the relay closure is lost, and Nova sends `$FS` for a closed gate at t = 64900 ms, before the next `$GS`
@@ -43,6 +47,14 @@ For the off time, a `$FE` or `$SB` not yet followed by a state reading other tha
 #### Scenario: Sleep after a wake whose relay closure was not seen
 - **WHEN** Nova's `$FE` is answered `$OK`, the next reading is 0x00, the `$AT 03` is lost, and the next reading at t = 64900 ms shows state 0xFE
 - **THEN** a resume command at t = 70000 ms is refused as too soon
+
+#### Scenario: Asleep before and after a wake
+- **WHEN** the controller sleeps, Nova's `$FE` is accepted or gets no answer, every report of the relay closing and opening is lost, and the next reading at t = 64900 ms shows state 0xFE again
+- **THEN** neither `$FE` nor `$SB` is sent before t = 94900 ms
+
+#### Scenario: Only an outcome ends the watch on a wake
+- **WHEN** Nova's `$FE` is answered `$OK`, several readings show state 0x00, the `$AT 03` is lost, and Nova then sends `$FS` for a closed gate
+- **THEN** that `$FS` starts the off time, and after a reading of state 0x01 to 0x03 only the ordinary rules start it
 
 #### Scenario: Controller that stays in state 0x00 after the boot lock release
 - **WHEN** Nova's `$SB` is answered and every later reading shows state 0x00, with every gate open
@@ -129,7 +141,7 @@ A transition into sleeping (0xFE) SHALL latch an external stop unless the latest
 - **THEN** the status is "charging" and a later local stop is again respected
 
 ### Requirement: A pause handed over by the previous run is Nova's
-When Nova starts with a hand-over hint, whether after an update, a planned restart, a panic or a watchdog reset, a first state observation that is a reading received with the link up and shows the controller sleeping SHALL be Nova's own gate pause, not an external stop. That pause SHALL end only by the resume rules: after the minimum off time from Nova's start, and after every gate has stayed open for the resume dwell.
+When Nova starts with a hand-over hint, whether after an update, a planned restart, a panic or a watchdog reset, a first state observation received with the link up that shows the controller sleeping and its boot lock released SHALL be Nova's own gate pause; with the lock shown or unknown it SHALL be an external stop. Nova's pause SHALL end only by the resume rules: after the minimum off time from Nova's start and the resume dwell with every gate open.
 
 #### Scenario: Sleeping controller after an update hand-over
 - **WHEN** Nova starts with the hint in mode Normal and the resync finds the controller in state 0xFE with a vehicle connected
@@ -150,3 +162,7 @@ When Nova starts with a hand-over hint, whether after an update, a planned resta
 #### Scenario: User pause before the first reading
 - **WHEN** Nova starts with the hint, a pause command is accepted before the first state reading, and that reading shows state 0xFE
 - **THEN** no `$FE` is sent until a resume
+
+#### Scenario: Controller rebooted while Nova was down
+- **WHEN** Nova starts with the hint, and the controller rebooted in the meantime into the sleep of its delay timer, so that the first reading shows state 0xFE with the boot lock (vflag 0x4000)
+- **THEN** the status is "paused externally", and neither `$FE` nor `$SB` is sent until a resume

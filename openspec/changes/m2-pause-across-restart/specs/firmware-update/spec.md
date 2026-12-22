@@ -14,7 +14,7 @@
 ## ADDED Requirements
 
 ### Requirement: No hand-over note for an unknown entry
-There SHALL be no hand-over note when `otadata` cannot be read, when it is not blank and no entry of it selects the running slot, nor after a switch that took no hold. At every switch the note SHALL be cleared before `otadata` is written.
+There SHALL be no hand-over note when `otadata` cannot be read, when the bootloader accepts an entry of it but none selects the running slot, nor after a switch that took no hold. At every switch the note SHALL be cleared before `otadata` is written.
 
 #### Scenario: New image rolled back
 - **WHEN** a new image that booted from the sequence 7 crashes before its mark, and the bootloader boots the previous image from the sequence 6
@@ -89,7 +89,7 @@ The hand-over note SHALL be set only once a state reading of the sleeping contro
 - **THEN** the next boot finds no note and reports "paused externally"
 
 ### Requirement: The hand-over note names the entry of the next boot
-The hand-over note SHALL be three words: a fixed magic, a number that names the `otadata` entry the next boot will come from, and the complement of the magic XOR that number. The number SHALL be the sequence of the entry the running image booted from or, once an update that held the charger switches, the sequence that switch writes. With a blank `otadata` it SHALL be `0xFFFFFFFF`, which is never a sequence.
+The hand-over note SHALL be three words: a fixed magic, a number, and the complement of the magic XOR that number. The number SHALL be the sequence of the `otadata` entry the running image booted from or, once an update that held the charger switches, the sequence that switch writes. With no usable entry (no entry that the bootloader accepts, and none for the running slot) it SHALL be `0xFFFFFFFF`, which is never a sequence.
 
 #### Scenario: Note written after a held update
 - **WHEN** a held Nova upload's switch wrote the `otadata` sequence 7 and the pause is still offered
@@ -100,11 +100,11 @@ The hand-over note SHALL be three words: a fixed magic, a number that names the 
 - **THEN** the note names 6
 
 #### Scenario: Unit flashed over USB
-- **WHEN** an image that booted with a blank `otadata` panics during a confirmed gate pause
-- **THEN** the next boot, still with a blank `otadata`, finds a valid note
+- **WHEN** an image that booted with no usable `otadata` entry (blank after a USB flash, or torn) panics during a confirmed gate pause
+- **THEN** the next boot, still with no usable entry, finds a valid note
 
 ### Requirement: No hand-over note while a command is on its way
-The network core SHALL clear the hand-over note before it hands any command to the control core. The control core SHALL set the note only when no command is queued and not yet applied, read in the same critical section as its write.
+The network core SHALL clear the hand-over note before it hands any command to the control core, and SHALL have a single way to do both. The control core SHALL set the note only when no command is queued and not yet applied, read in the same critical section as its write.
 
 #### Scenario: Restart that gives up with a command not yet published
 - **WHEN** a restart gives up at its bound while a pause command that the charging core applied is not yet in a published snapshot
@@ -119,7 +119,7 @@ The network core SHALL clear the hand-over note before it hands any command to t
 - **THEN** the next boot finds no note and sends no `$FE` until a resume
 
 ### Requirement: Every boot reads and clears the hand-over note
-At every boot the firmware SHALL read the hand-over note and clear it before the charging core is created and before the RAPI link can send a frame. A note SHALL be valid only if the last reset was a software reset or a reset by Nova's own watchdog, its magic and its check word match, and it names the `otadata` entry this boot came from. A valid note SHALL be passed to the charging core as its start hint.
+At every boot the firmware SHALL read the hand-over note and the reset cause and clear the note right after the chip's initialisation, before any other step. A note SHALL be valid only if the last reset was a software reset or a reset by Nova's own watchdog, its magic and its check word match, and it names the entry this boot came from. A valid note SHALL be passed to the charging core as its start hint, before the RAPI link can send a frame.
 
 #### Scenario: Power-on
 - **WHEN** the unit is powered on
@@ -129,10 +129,14 @@ At every boot the firmware SHALL read the hand-over note and clear it before the
 - **WHEN** a boot found a valid note and the unit resets again before the control core set a new one
 - **THEN** the next boot finds no valid note
 
+#### Scenario: Crash before the note is judged
+- **WHEN** a boot finds a correct note and crashes before it knows which `otadata` entry it came from
+- **THEN** the next boot finds no note, and a sleeping controller is "paused externally"
+
 #### Scenario: Stale note after a downgrade
 - **WHEN** a held Nova upload installs an older Nova image that neither reads nor clears the note, the user later pauses the charge, and an update back to a Nova image with the hand-over switches with no power cycle in between
 - **THEN** the new image finds the note's sequence different from its own `otadata` entry, treats the sleeping controller as "paused externally", and sends no `$FE` until a resume
 
-#### Scenario: Brownout
-- **WHEN** the supply dips, the reset cause is a brownout, and the words still hold a correct note
+#### Scenario: Another reset cause
+- **WHEN** the reset cause is neither a software reset nor Nova's own watchdog, and the words still hold a correct note
 - **THEN** the note is not accepted, and a sleeping controller is "paused externally"
