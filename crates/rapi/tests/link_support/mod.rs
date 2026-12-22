@@ -205,8 +205,12 @@ pub struct FakeController {
     /// is not a lower bound (safety re-pass of the L3 fix).
     pub immediate_wake: bool,
     /// What `$GG` tells instead of the capacity while charging, mA (change
-    /// `m2-load-shedding`): a vehicle of its own, negative = no value.
+    /// `m2-load-shedding`): a vehicle of its own, negative = no value in any state.
     pub gg_ma: Option<i32>,
+    /// The last current measured in state C. The controller measures only there and
+    /// `chargingOff()` zeroes it (`J1772EvseController.cpp` l.520, l.2040): it stays after a
+    /// `Sleep()` until the relay opens, 3 s later at most (l.1502).
+    gg_measured_ma: i32,
 }
 
 impl FakeController {
@@ -261,6 +265,7 @@ impl FakeController {
             drop_next_at: false,
             immediate_wake: false,
             gg_ma: None,
+            gg_measured_ma: 0,
         }
     }
 
@@ -717,6 +722,24 @@ impl FakeController {
         reply(ok, &data, seq)
     }
 
+    /// `GetChargingCurrent()` (see `gg_measured_ma`).
+    fn charging_current(&mut self, now_ms: u64) -> i32 {
+        if let Some(none) = self.gg_ma.filter(|ma| *ma < 0) {
+            return none;
+        }
+        let relay_still_closed = self.state == 0xFE
+            && self
+                .transitions
+                .last()
+                .is_some_and(|t| t.from == 0x03 && now_ms.saturating_sub(t.at_ms) < 3_000);
+        if self.state == 0x03 {
+            self.gg_measured_ma = self.gg_ma.unwrap_or(i32::from(self.capacity_a) * 1000);
+        } else if !relay_still_closed {
+            self.gg_measured_ma = 0;
+        }
+        self.gg_measured_ma
+    }
+
     /// Who causes a state change made by the command being executed.
     fn command_cause(&self) -> Cause {
         if self.from_console {
@@ -773,11 +796,7 @@ impl FakeController {
                 } else {
                     self.voltage_mv
                 };
-                let ma = match self.gg_ma {
-                    Some(ma) => ma,
-                    None if self.state == 0x03 => i32::from(self.capacity_a) * 1000,
-                    None => 0,
-                };
+                let ma = self.charging_current(now_ms);
                 (true, format!("{ma} {mv}"))
             }
             ["GU"] => (true, "3600 12".to_string()),

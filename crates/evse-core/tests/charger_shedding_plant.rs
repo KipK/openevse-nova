@@ -49,6 +49,11 @@ struct Plant {
     vehicle_max_ma: i64,
     /// From the closed relay to the first current.
     start_delay_ms: u64,
+    /// While it does not want to draw, the vehicle holds the controller in state B, relay open;
+    /// else it stays in C at 0 A.
+    waits_in_b: bool,
+    /// The `$AT` of each change between B and C is lost: Nova learns it from the next `$GS`.
+    at_lost: bool,
     react_ms: u64,
     /// mA per second on the way up; on the way down at least 6 A per second.
     ramp: i64,
@@ -79,6 +84,8 @@ impl Plant {
             by_current: false,
             vehicle_max_ma: 32_000,
             start_delay_ms: 2_000,
+            waits_in_b: false,
+            at_lost: false,
             react_ms: 500,
             ramp: 1_000_000,
             above_pilot_ma: 0,
@@ -149,7 +156,8 @@ struct Sim {
     started: Option<u64>,
     /// (time, pilot) for the reaction time.
     pilots: VecDeque<(u64, i64)>,
-    relay_closed_at: Option<u64>,
+    /// Since when the controller lets the vehicle draw (B or C).
+    awake_at: Option<u64>,
     ev_ma: i64,
     block_ma_ms: i64,
     gg_ma: i32,
@@ -181,7 +189,7 @@ impl Sim {
             h,
             started: None,
             pilots: VecDeque::new(),
-            relay_closed_at: None,
+            awake_at: None,
             ev_ma: 0,
             block_ma_ms: 0,
             gg_ma: 0,
@@ -198,6 +206,24 @@ impl Sim {
 
     fn vehicle(&mut self) {
         let now = self.h.now;
+        let awake = matches!(self.h.ctl.state, 0x02 | 0x03);
+        self.awake_at = self.awake_at.filter(|_| awake).or(awake.then_some(now));
+        let (from, to) = self.plant.vehicle_off;
+        let wants = self
+            .awake_at
+            .is_some_and(|at| now >= at + self.plant.start_delay_ms)
+            && !(from..to).contains(&self.since_start());
+        if self.plant.waits_in_b {
+            let pilot_state = if wants { 0x03 } else { 0x02 };
+            self.h.ctl.awake_state = pilot_state;
+            if awake && self.h.ctl.state != pilot_state {
+                self.h.ctl.state = pilot_state;
+                let line = self.h.ctl.at_line();
+                if !self.plant.at_lost {
+                    self.h.inject(&line);
+                }
+            }
+        }
         let closed = self.h.ctl.state == 0x03;
         let pilot = if closed {
             i64::from(self.h.ctl.capacity_a) * 1_000
@@ -209,17 +235,11 @@ impl Sim {
             self.pilots.pop_front();
         }
         if !closed {
-            self.relay_closed_at = None;
             self.ev_ma = 0;
             return;
         }
-        let closed_at = *self.relay_closed_at.get_or_insert(now);
-        if now < closed_at + self.plant.start_delay_ms {
-            return;
-        }
         let seen = self.pilots[0].1;
-        let (from, to) = self.plant.vehicle_off;
-        let wanted = if seen == 0 || (from..to).contains(&self.since_start()) {
+        let wanted = if seen == 0 || !wants {
             0
         } else {
             (seen + self.plant.above_pilot_ma).min(self.plant.vehicle_max_ma)
@@ -359,6 +379,8 @@ prop_compose! {
         start_delay in 0u64..=80,
         react in 2u64..=30,
         ramp in prop_oneof![500i64..3_000, 3_000i64..10_000, Just(1_000_000)],
+        waits_in_b in any::<bool>(),
+        at_lost in any::<bool>(),
         vehicle_max_ma in prop_oneof![2 => Just(32_000i64), 1 => 6_000i64..32_000],
         gg in prop_oneof![2 => Just((1_000i64, 0i64)), 1 => Just((1_100, 0)), 1 => Just((1_000, 600))],
     ) -> Plant {
@@ -370,6 +392,8 @@ prop_compose! {
             report,
             meter_delay_ms: meter_delay * 100,
             start_delay_ms: start_delay * 100,
+            waits_in_b,
+            at_lost,
             react_ms: react * 100,
             ramp,
             vehicle_max_ma,
@@ -744,6 +768,7 @@ impl Rng {
             react_ms: 200 + 100 * self.below(29),
             ramp: [500, 1_000, 3_000, 10_000, 1_000_000][self.below(5) as usize],
             start_delay_ms: 100 * self.below(80),
+            waits_in_b: true,
             ..Plant::new(house)
         }
     }

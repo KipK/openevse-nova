@@ -13,7 +13,7 @@ use evse_core::constraints::{CapSource, CapState, ControllerTarget, Gate, Gates}
 use evse_core::measurement::{PayloadError, Quantity, RawReading};
 use evse_core::shedding::shedder::{Reason, SheddingState};
 use evse_core::shedding::{Fallback, Settings};
-use link_support::{Cause, FakeController};
+use link_support::{Cause, FakeController, Override};
 use proptest::prelude::*;
 use Quantity::{
     GridCurrentL1, GridCurrentL2, GridCurrentL3, GridPower, GridPowerLimit, GridVoltage,
@@ -262,6 +262,111 @@ fn a_reading_within_its_limits_lowers_at_once_during_the_dwell() {
     put(&mut h, GridPower, 7_000);
     h.advance(500);
     assert_eq!(h.shedding_cap_ma(), Some(8_695));
+}
+
+/// A boot-locked controller in 0x00 draws nothing either.
+#[test]
+fn a_reading_within_its_limits_lowers_at_once_on_a_controller_held_at_boot() {
+    let mut h = charging(16, Fallback::Min, 3_680);
+    let bytes = h.ctl.boot(h.now, false);
+    h.inject(&bytes);
+    // The current of before the reboot leaves the 7 s window.
+    h.advance(12_000);
+    assert_eq!(h.ctl.state, 0x00);
+    let before = h.shedding_cap_ma().unwrap();
+    put(&mut h, GridPower, 7_000);
+    h.advance(500);
+    assert!(before > 8_695);
+    assert_eq!(h.shedding_cap_ma(), Some(8_695));
+}
+
+/// A user pause counts from its command, not from the controller's sleep.
+#[test]
+fn a_reading_within_its_limits_lowers_at_once_from_the_users_pause() {
+    let mut h = charging(16, Fallback::Min, 3_680);
+    h.advance(1);
+    let before = h.shedding_cap_ma().unwrap();
+    h.ctl.override_next("FS", Override::Mute);
+    h.command(Command::Pause).unwrap();
+    assert_eq!(h.ctl.state, 0x03, "the $FS is lost");
+    // 16 A drawn and 1,000 W left: 20,347 mA.
+    put(&mut h, GridPower, 8_000);
+    h.advance(100);
+    assert_eq!(h.ctl.state, 0x03);
+    assert!(before > 20_347);
+    assert_eq!(h.shedding_cap_ma(), Some(20_347));
+}
+
+/// The charger with its vehicle in state B: plugged in, drawing nothing.
+fn vehicle_waits(h: &mut ChargerHarness) {
+    h.ctl.state = 0x02;
+    h.ctl.awake_state = 0x02;
+    let line = h.ctl.at_line();
+    h.inject(&line);
+}
+
+/// Safety review 3.13, H1 (a): the vehicle does not start again after a pause. The readings show
+/// the house alone, 16 A of room: the vehicle's last current must not be added to it.
+#[test]
+fn a_vehicle_that_waits_in_b_after_a_pause_gives_no_room() {
+    for rise_filter_s in [0, 60] {
+        let mut h = charging(32, Fallback::Stop, 5_320);
+        h.grid.as_mut().unwrap().settings.rise_filter_s = rise_filter_s;
+        put(&mut h, GridPower, 9_000);
+        h.ctl.gg_ma = Some(16_000);
+        feed(&mut h, GridPower, 9_000, 20_000);
+        h.command(Command::Pause).unwrap();
+        feed(&mut h, GridPower, 5_320, 40_000);
+        h.command(Command::Resume).unwrap();
+        h.ctl.awake_state = 0x02;
+        for _ in 0..40 {
+            feed(&mut h, GridPower, 5_320, 5_000);
+            assert!(
+                h.shedding_cap_ma().unwrap() <= 16_000,
+                "{:?}",
+                h.shedding_cap_ma()
+            );
+        }
+        assert_eq!(h.ctl.state, 0x02);
+    }
+}
+
+/// H1 (b): the vehicle stops by itself at 26 A, then the house rises to 8,000 W.
+#[test]
+fn a_vehicle_that_stops_by_itself_gives_no_room() {
+    let mut h = charging(32, Fallback::Min, 3_000);
+    h.ctl.gg_ma = Some(26_000);
+    feed(&mut h, GridPower, 8_980, 20_000);
+    vehicle_waits(&mut h);
+    feed(&mut h, GridPower, 3_000, 15_000);
+    feed(&mut h, GridPower, 8_000, 15_000);
+    assert_eq!(h.shedding_cap_ma(), Some(4_347));
+}
+
+/// The current and the power shown go to 0 with the relay.
+#[test]
+fn the_state_shows_no_current_after_a_pause_and_after_an_unplug() {
+    let shown = |h: &ChargerHarness| {
+        let s = h.ch.state(h.now);
+        (
+            s.measured_current_ma.unwrap().value,
+            s.power_w.unwrap().value,
+        )
+    };
+    let mut h = charging(16, Fallback::Stop, 3_680);
+    assert_eq!(shown(&h), (16_000, 3_680));
+    h.command(Command::Pause).unwrap();
+    // 3 s for the relay, 1 s for the poll.
+    h.advance(4_500);
+    assert_eq!(shown(&h), (0, 0));
+
+    let mut h = charging(16, Fallback::Stop, 3_680);
+    h.ctl.state = 0x01;
+    h.ctl.awake_state = 0x01;
+    let line = h.ctl.at_line();
+    h.inject(&line);
+    h.advance(1_500);
+    assert_eq!(shown(&h), (0, 0));
 }
 
 #[test]
@@ -601,13 +706,11 @@ fn settings() -> impl Strategy<Value = Settings> {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(10_000))]
 
-    /// INV2, "Mixed live and retained inputs", as far as it holds on the whole charger: until the
-    /// run with the retained readings pauses and the other one does not. From there the vehicle
-    /// draws in one run only, so the same live readings no longer mean the same house: see
-    /// `after_a_pause_of_its_own_the_run_with_retained_readings_can_be_higher`. With the same
-    /// vehicle current INV2 holds at every turn (`shedding_cap_properties.rs`).
+    /// INV2 is about the same controller and commanded currents: `shedding_cap_properties.rs` has
+    /// that scenario. Here the vehicle follows, so the two runs part once only the one with the
+    /// retained readings pauses (`after_a_pause_of_its_own_…`); until then it is never higher.
     #[test]
-    fn scenario_mixed_live_and_retained_inputs(
+    fn property_retained_readings_only_lower_until_they_pause(
         steps in proptest::collection::vec(grid_step(), 1..40),
         settings in settings(),
     ) {
@@ -649,7 +752,7 @@ proptest! {
     }
 }
 
-/// Where INV2 stops on the closed loop. A retained reading lowers the command, the vehicle
+/// A pause that a retained reading causes can change what follows (INV2). A retained reading lowers the command, the vehicle
 /// follows, and the next live reading, the same in both runs, is a house without room in one of
 /// them only: that run pauses, and a shedding stop ends without the rise filter (D6, owner Q9).
 /// Its cap is right for what its vehicle draws, but higher than the other run's.

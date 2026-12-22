@@ -241,15 +241,18 @@ While the shedding cap is below 6000 mA, Nova SHALL send neither `$FE` nor `$SB`
 - **THEN** no `$FE` and no `$SB` is sent until the cap is 6000 mA or more
 
 ### Requirement: Shedding never raises the current
-With shedding enabled, whatever the grid readings, the voltage included, the permitted current SHALL be at most the one with shedding disabled. At every control turn, a retained reading SHALL never give a higher current than the same sequence of inputs with every retained reading treated as absent.
-
-#### Scenario: Mixed live and retained inputs
-- **WHEN** the charger is run on random sequences of live, retained and absent readings of every grid quantity, with any rise filter
-- **THEN** at every turn the permitted current is at most the one of the same sequence with the retained readings removed
+With shedding enabled, whatever the grid readings, the voltage included, the permitted current SHALL be at most the one with shedding disabled.
 
 #### Scenario: Shedding enabled
 - **WHEN** an installer enables shedding during a charge at 16 A and the computed cap is 32000 mA
 - **THEN** the permitted current stays 16000 mA
+
+### Requirement: The same run without retained readings is never lower
+At every control turn, for the same live readings, controller current readings, commanded currents, voltage and settings, the shedding cap with retained readings SHALL be at most the cap with every retained reading treated as absent. A retained reading SHALL never enter the cap in force, the rise filter or an input's status. A pause it causes can change what follows: a later shedding stop then ends as any other, at the cap that live readings alone allow.
+
+#### Scenario: Mixed live and retained inputs
+- **WHEN** load shedding is run on random sequences of live, retained and absent readings of every grid quantity, with any rise filter
+- **THEN** at every turn the shedding cap is at most the one of the same sequence, with the same commanded and controller currents, without the retained readings
 
 ### Requirement: Retained readings may only lower the shedding cap
 Each needed input with a retained value SHALL give its own cap, computed with that value and the highest EV current of the 7 s before its receipt, and the shedding cap SHALL be at most that cap, in the control turn that reads it, fallback included. The cap from live readings, the rise filter and the fallback value SHALL NOT depend on a retained value. A retained value SHALL never raise the shedding cap, end a fallback or end a pause.

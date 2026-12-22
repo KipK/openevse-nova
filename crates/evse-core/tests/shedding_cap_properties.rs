@@ -362,7 +362,7 @@ proptest! {
     /// is at most the one of the same sequence without the retained readings, for any filter and
     /// fallback; and what the readings and the rise filter give next does not depend on them.
     #[test]
-    fn property_a_retained_reading_never_raises_the_cap(
+    fn scenario_mixed_live_and_retained_inputs(
         steps in proptest::collection::vec(
             (step(), 0usize..4, 0u8..10, 0i32..=1_000, 0u64..6_000), 1..80),
         power in any::<bool>(),
