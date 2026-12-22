@@ -78,6 +78,10 @@ When load shedding binds or pauses the charge, the banner SHALL name load sheddi
 - **WHEN** `binding` is `load_shedding` at 4000 mA and `shedding.state` is `active`
 - **THEN** the banner says charging is paused because the house uses too much, and that it resumes by itself
 
+#### Scenario: Paused in the 6 A fallback
+- **WHEN** `shedding.fallback` is `min` and `binding` is `load_shedding` below 6000 mA
+- **THEN** the banner says that the last meter values left no room for the car and that charging waits for new ones
+
 #### Scenario: Paused by the fallback
 - **WHEN** `binding` is `load_shedding` at 0 mA and `shedding.reason` is `input_stale`
 - **THEN** the banner says charging is paused because the meter has not sent a recent value

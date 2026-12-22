@@ -40,7 +40,14 @@ For a grid power reading and an EV current, the power cap SHALL be the EV curren
 - **THEN** the power cap is 23391 mA
 
 ### Requirement: The EV current of a reading is a range
-Nova SHALL record at each control turn the lower of the controller current reading and the commanded current, 0 mA during a pause. When no controller current value was received in the last 2500 ms, it SHALL record 0 mA as the lowest and the commanded current as the highest. A grid reading's lowest EV current SHALL cover the time from 10 s before its receipt to the next reading, and its highest from 7 s before its receipt to the next reading.
+Nova SHALL record at each control turn the lower of the controller current reading and the commanded current, 0 mA during a pause. A grid reading's lowest EV current SHALL cover the time from 10 s before its receipt to the next reading, and its highest from 7 s before its receipt to the next reading.
+
+#### Scenario: Controller current reads too high
+- **WHEN** the commanded current is 16000 mA, the controller current reads 17600 mA and the grid power is steadily over the power limit
+- **THEN** each new reading lowers the commanded current by at least 1 A until the grid power is under the limit
+
+### Requirement: A silent controller current never hides a load
+When no controller current value was received in the last 2500 ms, Nova SHALL record 0 mA as the lowest EV current, and as the highest the lower of the last value received and the commanded current, 0 mA if none was ever received. Meanwhile a reading within its limits SHALL NOT lower the cap below the commanded current.
 
 #### Scenario: Controller current lost for a few seconds
 - **WHEN** no controller current reading arrives for 6000 ms during a steady charge at 16000 mA, and a grid power reading that leaves the cap unchanged arrives in that gap
@@ -50,12 +57,12 @@ Nova SHALL record at each control turn the lower of the controller current readi
 - **WHEN** the vehicle draws 26000 mA, the controller reboots, no controller current value arrives for 12 s, and grid power readings without the vehicle's current arrive in that time
 - **THEN** the cap does not rise above the one computed with an EV current of 0 mA
 
-#### Scenario: Controller current reads too high
-- **WHEN** the commanded current is 16000 mA, the controller current reads 17600 mA and the grid power is steadily over the power limit
-- **THEN** each new reading lowers the commanded current by at least 1 A until the grid power is under the limit
+#### Scenario: Vehicle under its pilot while the controller current is lost
+- **WHEN** the vehicle draws a steady 10000 mA under a commanded 32000 mA, no controller current value arrives any more, and a grid power reading 900 W over the limit arrives on a single-phase charger at 230000 mV
+- **THEN** the cap is 6086 mA in the turn that reads it
 
-### Requirement: The cap falls at once and rises when the readings agree
-While a needed input's newest live reading is over its limit, the cap SHALL be at most the one computed with that reading's highest EV current. Otherwise the cap SHALL fall to the highest value computed with the highest EV currents over the last 7 s. It SHALL rise only while every needed input is live, to the lowest value computed with the lowest EV currents over the rise filter time, and at least 7 s. It SHALL otherwise stay, across a fallback and an MQTT settings change too.
+### Requirement: The cap falls as far as the readings prove
+While a needed input's newest live reading is over its limit, the cap SHALL be at most the one computed with that reading's highest EV current. Otherwise the cap SHALL fall to the highest value computed with the highest EV currents over the last 7 s, or at once while Nova holds the charge paused. It SHALL otherwise stay, unless the next requirement lets it rise.
 
 #### Scenario: Vehicle starts at its cap
 - **WHEN** the house draws a constant 5500 W of a 9000 W limit at 230000 mV single-phase, the charge starts with a cap of 15217 mA, and grid power readings go from 5500 to 8950 W while the controller current readings follow 3 s later
@@ -69,13 +76,16 @@ While a needed input's newest live reading is over its limit, the cap SHALL be a
 - **WHEN** the power limit is 9000 W at 230000 mV single-phase, the cap in force 10000 mA, and a grid power reading of 10680 W arrives with an EV current that went from 16000 down to 8000 mA in the 7 s before
 - **THEN** the cap is 8695 mA in the turn that reads it
 
-#### Scenario: EV ramping up before a rise
-- **WHEN** a reading would allow a higher cap and the EV current went from 6000 mA to 16000 mA in the 10 s before it
-- **THEN** the cap rises at most to the one computed with 6000 mA
-
 #### Scenario: One appliance during a steady charge
 - **WHEN** the vehicle is steady, one appliance takes the grid over the limit and leaves room for 7000 mA or more, and the meter reports it P s later with a delay of D s
 - **THEN** the grid power is under the limit within P + D + 1 s plus the time the vehicle takes to follow the pilot
+
+### Requirement: The cap rises only when the readings agree
+The cap SHALL rise only while every needed input is live, to the lowest value computed with the lowest EV currents over the rise filter time, and at least 7 s. A fallback or an MQTT settings change SHALL NOT raise it. The one other rise is from the 0 mA of the fallback `stop` when the installer changes it to `min`.
+
+#### Scenario: EV ramping up before a rise
+- **WHEN** a reading would allow a higher cap and the EV current went from 6000 mA to 16000 mA in the 10 s before it
+- **THEN** the cap rises at most to the one computed with 6000 mA
 
 ### Requirement: The voltage only scales the power headroom
 The power cap SHALL use the effective grid voltage in force in the control turn, whatever its value within 80000 to 480000 mV and whatever its source, and SHALL NOT apply the fallback because of it. A change of the voltage between two grid power readings SHALL NOT scale the EV current part of the cap. The current cap SHALL NOT depend on the voltage.
@@ -179,11 +189,15 @@ When an active limit needs an input that is not live, or shedding is enabled wit
 - **THEN** the next turn computes the cap from the kept readings with the new values, and no input loses its status
 
 ### Requirement: A fallback only lowers the cap
-During a fallback the shedding cap SHALL NOT rise, and live readings of an input that is still waiting SHALL still lower it. An MQTT settings change SHALL NOT raise the cap in force.
+During a fallback the shedding cap SHALL NOT rise, unless the installer changes `stop` to `min`, and live readings of an input that is still waiting SHALL still lower it. An MQTT settings change SHALL NOT raise the cap in force.
 
 #### Scenario: First live reading as high as the retained one
 - **WHEN** the fallback is `min`, a retained grid power of 8000 W holds a pause at 4347 mA, and the first live reading is also 8000 W
-- **THEN** the shedding cap is back at 4347 mA within 9000 ms, and the charge does not resume
+- **THEN** the shedding cap stays 4347 mA in every turn, and a resume command is refused
+
+#### Scenario: Fallback stop changed to min with a dead meter
+- **WHEN** the fallback `stop` holds, no reading arrives, and the installer stores the fallback `min`
+- **THEN** the shedding cap goes from 0 to 6000 mA, or to the cap in force before the stop when that was lower
 
 #### Scenario: MQTT settings saved during a low cap
 - **WHEN** the shedding cap is 3000 mA, the fallback is `min` and the installer stores new MQTT settings

@@ -52,7 +52,7 @@ After a restart of Nova, a settings revision change, or a period stale or in err
 - **THEN** grid power stays stale until a new valid live reading, and becomes live only with a second one at least 5000 ms after it
 
 ### Requirement: Retained grid power and currents never count as fresh
-A grid power or grid current reading stored from a retained message SHALL NOT make the quantity live, SHALL NOT refresh it and SHALL NOT count toward the two readings that make it live again. It SHALL be kept as the quantity's retained value, for lowering only, until a live reading of that quantity, a settings revision change or a restart. The last live value SHALL keep its own receive time.
+A grid power or grid current reading stored from a retained message SHALL NOT make the quantity live, SHALL NOT refresh it and SHALL NOT count toward the two readings that make it live again. It SHALL be kept as the quantity's retained value, for lowering only, until a valid live reading of that quantity, a settings revision change or a restart. The last live value SHALL keep its own receive time.
 
 #### Scenario: Boot with only retained readings
 - **WHEN** "use retained values" is on and Nova starts with only retained grid power and current readings
