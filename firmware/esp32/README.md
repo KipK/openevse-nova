@@ -89,7 +89,7 @@ NOVA_LINT=1 firmware/esp32/build.sh <kind> <chip>   # clippy -D warnings for tha
 (`m1-web-ui` design D13): 1,372,864 B for `release` (the 1,572,864 B bound minus the 200,000 B kept for TLS 1.3
 only with `embedded-tls`, `m2-mqtt-client` D2, lowered from 400,000 B on 2026-12-19; the TLS images of M6 get 1,572,864 B, for that kind only), 1,572,864 B for `test` and `emu`, which
 are never shipped and carry no TLS; `NOVA_SIZE_GATE` overrides the gate of any kind (to lower it). `build.rs`
-also fails when the embedded UI (`ui/*`, zopfli gzip, `ui_pack.rs`) exceeds 92,160 B and prints its size; the
+also fails when the embedded UI (`ui/*`, zopfli gzip, `ui_pack.rs`) exceeds 102,400 B and prints its size; the
 same file is included by the host test `crates/api/tests/ui_budget.rs`. On esp32 `build.sh` sets `ESP_HAL_CONFIG_MIN_CHIP_REVISION=100` so the image
 header accepts first-generation boards (ESP32 v1.0, esp-hal defaults to v3.0); not on esp32s3 (task 1.6).
 `.cargo/esp-config.toml` makes the linker refuse a core-0 stack below 32 KB. On esp32 that stack is what DRAM leaves after

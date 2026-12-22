@@ -19,7 +19,7 @@
 #         slot, minus the 200,000 B kept for TLS 1.3 only with `embedded-tls`; spec firmware-runtime, M6), 1,572,864 B for `test` and `emu`, which
 #         never ship and never carry TLS (`m1-web-ui` design D13). NOVA_SIZE_GATE overrides the gate of any kind
 #         (to lower it, for the "Oversized image" check). build.rs also fails when the embedded UI exceeds
-#         92,160 B gzipped.
+#         102,400 B gzipped.
 # Every build also checks the hand-over note's address (`.rtc_slow.persistent` = the note alone, 12 B, at
 #         `_rtc_slow_persistent_start`; needs `xtensa-esp32-elf-nm`, or NOVA_NM).
 # NOVA_SIZE_REPORT=<file> appends one line per build (kind, chip, size, gate, headroom, extra cargo args) to <file>.
@@ -72,7 +72,7 @@ cd "$(dirname "$0")"
 # minus the 200,000 B kept free for TLS (`m1-firmware-integration` D14 had 400,000 B; lowered by the owner
 # on 2026-12-19, `m2-mqtt-client` D2/A7: TLS 1.3 only, `embedded-tls`, in M6). `test` and `emu`
 # images are never shipped and never carry TLS, so they are gated at 1,572,864 B, which leaves room
-# for the 90 KB UI that every kind embeds. There is no TLS image kind yet; the M6 one is gated at
+# for the UI that every kind embeds (at most 100 KB). There is no TLS image kind yet; the M6 one is gated at
 # 1,572,864 B, for that kind only. NOVA_SIZE_GATE overrides the gate of any kind (to lower it).
 case "$kind" in
   release) gate=${NOVA_SIZE_GATE:-1372864} ;;
