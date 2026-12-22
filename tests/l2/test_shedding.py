@@ -11,8 +11,8 @@ broker's receive time of the reading. Host durations are turned into guest (devi
 (`Pace`, which fails outside 0.8 to 1.25 guest seconds per host second).
 
 L2 evidence only: esp-emu's clock and network, a simulated controller and vehicle, Mosquitto in Docker. Real meters,
-vehicle ramps and controller timing are L3 (group 9). Switched on as test_mqtt.py (NOVA_L2_MQTT=1). About 20 minutes,
-10 of them in the last scenario. Logs and `figures.txt` in `artifacts/shedding/`.
+vehicle ramps and controller timing are L3 (group 9). Switched on as test_mqtt.py (NOVA_L2_MQTT=1). About 22 minutes,
+11 of them in the last scenario. Logs and `figures.txt` in `artifacts/shedding/`.
 """
 import json
 import os
@@ -25,7 +25,7 @@ from pathlib import Path
 import pytest
 
 from console_support import api, emu_log, pytest_missing, relay_text, stats, try_state
-from mqtt_support import (CLIENT_ID, STACK_BOUND, Broker, main_stack_high_water, nvs_args, put, settings,
+from mqtt_support import (BASE, CLIENT_ID, STACK_BOUND, Broker, main_stack_high_water, nvs_args, put, settings,
                           status_of, wait_reading, wait_state)
 from ota_chain import NOTE_BOOT, ChainEmu, login_token, sim_state, wait_confirmed
 from shedding_support import (L1, L2, L3, LIMIT, LIMIT_W, METER, POWER, VOLT, VOLTS, Pace, Plant, Pub, Relay, brief,
@@ -94,7 +94,17 @@ def _shedding(**over) -> dict:
 
 
 def _put_mqtt(unit, **over) -> None:
-    put(unit, settings(unit["broker"], grid_power_limit_topic=LIMIT, **{"use_retained": False, **over}))
+    """New MQTT settings (a new session even when nothing changed). With MQTT enabled, returns once that session is
+    subscribed, so a message published next is not lost (`wait_state`)."""
+    doc = settings(unit["broker"], grid_power_limit_topic=LIMIT, **{"use_retained": False, **over})
+    availability = f"{BASE}/availability"
+    with unit["broker"].subscribe(availability) as sub:
+        put(unit, doc)
+        if not doc["enabled"]:
+            return
+        wait_until(lambda: any(m.payload == "online" and not m.retain for m in sub.since(0, availability)),
+                   timeout_s=MQTT_UP_S, what="the new session's `online`", step_s=0.1)
+    wait_state(unit, "connected", MQTT_UP_S)
 
 
 def _cap(house_w: int) -> int:
@@ -372,7 +382,6 @@ def test_scenario_topic_changed_during_a_charge(unit):
     assert s["shedding"]["reason"] == "waiting_readings" and _input(s)["status"] == "waiting", brief(s)
     assert _input(s)["value_milli"] is None and cap_of(s) == 6000, brief(s)
     relay.wait("SC 6 V", mark, 10)
-    wait_state(unit, "connected", MQTT_UP_S)
     seen = samples(unit, 8)  # the plant still reports on the old topic
     assert all(_input(s)["value_milli"] is None and _input(s)["status"] == "waiting" and cap_of(s) == 6000
                for s in seen), [brief(s) for s in seen][-3:]
@@ -632,7 +641,6 @@ def test_scenario_no_source_then_a_missing_phase(unit):
     _put_limits(unit, 3)
     put_shedding(unit, _shedding(power_limit_w=None, current_limit_ma=32_000))
     _put_mqtt(unit, grid_current_l3_topic="")
-    wait_state(unit, "connected", MQTT_UP_S)
 
     def report():
         pub.send(L1, "10")

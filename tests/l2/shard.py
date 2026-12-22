@@ -13,6 +13,7 @@ DEFAULT_S = 120
 # Seconds on a GitHub runner (run 51042380680, 2026-12-22), only used to balance the shards. Each shard writes its real
 # figures to `artifacts/junit.xml`: update the table when one shard takes much longer than the others.
 SECONDS = {
+    "test_shedding": 1330,  # measured on a developer host, 2026-12-22
     "test_ota_timing": 1900, "test_ota_hold": 1010, "test_ota_handover": 790, "test_mqtt": 770, "test_image_validity": 690,
     "test_ota_hooks": 620, "test_ota_rollback": 550, "test_ota_refusals": 460, "test_stream_heap": 410,
     "test_wifi_scan": 370, "test_network": 350, "test_energy_meter": 330, "test_console_chain": 300, "test_scenarios": 290,

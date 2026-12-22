@@ -325,7 +325,12 @@ def status_of(unit) -> dict:
 
 
 def wait_state(unit, state: str, timeout_s: float, step_s: float = 0.5) -> dict:
-    """Wait for the connection state; returns the status document."""
+    """Wait for the connection state; returns the status document.
+
+    Right after a `PUT installer/mqtt` on a connected unit the status can still show the OLD session's `connected`, and
+    a message published then reaches the broker before Nova's new SUBSCRIBE and is lost. After such a PUT: wait for the
+    new session's `online` at an observer (a live one, not the retained copy), then `wait_state(connected)`, then
+    publish (`test_mqtt_yield.py::test_scenario_low_heap`)."""
     last: list = [None]
 
     def ready():
