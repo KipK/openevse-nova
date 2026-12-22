@@ -15,6 +15,8 @@ unsafe_code = "forbid"
 # (2026-12-22). Debug assertions and overflow checks stay on; release builds are unaffected.
 [profile.dev]
 opt-level = 2
+# Backtraces keep their lines; full debug info made each worktree's target several GB.
+debug = "line-tables-only"
 
 [profile.dev.package.sha2]
 opt-level = 3
