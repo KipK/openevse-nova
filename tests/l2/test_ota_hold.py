@@ -119,8 +119,9 @@ def test_scenario_vehicle_connected_but_not_charging(unit, images):
     print(f"6.2 control frames during the upload: {frames}")
     assert frames and frames[0][1] == "FS" and [b for _, b in frames].count("FS") == 1, frames
     assert not [f for f in frames if f[1] in ("FE", "SB")], frames
-    proven = HOLD_PROVEN.search(text)
-    assert proven and proven.group(3) == "proven, held", text[-800:]
+    # The upload reads the snapshot every 250 ms: its line can follow the state's `paused` by that much.
+    proven = wait_log(unit, HOLD_PROVEN, start, timeout_s=30)
+    assert proven.group(3) == "proven, held", proven.group(0)
     _wait_ended(result)
     assert (result["status"], result["code"]) == (422, "invalid_image"), result
 
@@ -444,20 +445,21 @@ def test_scenario_hold_proven_with_the_controller_already_paused_by_nova(unit, i
 
 
 def test_scenario_held_upload_keeps_its_reserve_at_its_first_sector(unit, images):
-    """3 streams, nothing else in flight, the hold proven: the free heap sits between the held need (49,485 B) and the
-    full need (61,773 B), so the upload passes `Block::take` with the held reserve and must pass `ota::start` with the
+    """3 streams, nothing else in flight, the hold proven: the free heap sits between the held need (49,256 B) and the
+    full need (61,544 B), so the upload passes `Block::take` with the held reserve and must pass `ota::start` with the
     same one: it writes its first sector and runs to its end (422 `sha256`), never 503 `busy` (design D7, I11)."""
-    from test_stream_heap import _connect, _stats
+    from test_stream_heap import FULL_NEED, HELD_NEED, _connect, _stats
     from ota_chain import STATION_HOST
     _ready(unit, plugged=False)
     streams = [_connect(unit.port, STATION_HOST) for _ in range(3)]
     try:
+        token = login_token(unit)  # before the settle: a login just closed still holds its request buffer at the admission
         time.sleep(7)
         heap = _stats(unit.port, STATION_HOST)["heap"]
         print(f"6.5 3 streams, held upload: free {heap['free']} B, min_free {heap['min_free']} B")
-        assert 49_485 <= heap["free"] < 61_773, f"free heap {heap['free']} B is not between the two figures"
+        assert HELD_NEED <= heap["free"] < FULL_NEED, f"free heap {heap['free']} B is not between the two figures"
         start = len(_log(unit))
-        result = run_upload(unit, _bad(unit, images), login_token(unit))
+        result = run_upload(unit, _bad(unit, images), token)
         hold_in_state(unit)
         proven = wait_log(unit, HOLD_PROVEN, start, timeout_s=30)
         assert proven.group(3) == "proven, held", proven.group(0)

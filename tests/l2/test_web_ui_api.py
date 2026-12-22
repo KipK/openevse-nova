@@ -87,7 +87,7 @@ def _stats(port: int) -> dict:
 def test_scenario_new_state_and_info_fields(unit):
     """Design D9 A1-A6 (revised by m2-phases-energy-meter): the state carries Nova's own `energy` object
     (`session_wh`, `session_charge_time_s`, `session_open`, `total_wh`) and `measurements.power_w` (the old
-    `charge_time_s`, `lifetime_energy_wh` and `session_energy_wh` are gone), `vehicle_connected`, the five
+    `charge_time_s`, `lifetime_energy_wh` and `session_energy_wh` are gone), `vehicle_connected`, the six
     `limits.caps` members and both installer revisions; the info carries the controller's `$GV` strings and the
     network (the station's SSID, address and signal, no access point on this station-only unit), never a password."""
     port = unit["port"]
@@ -108,7 +108,8 @@ def test_scenario_new_state_and_info_fields(unit):
     first = wait_until(lambda: (v := charge_time()) is not None and v + 1, timeout_s=60, what="a charge time") - 1
     wait_until(lambda: (now := charge_time()) is not None and now > first, timeout_s=60,
                what=f"the charge time rising above {first} s")
-    assert set(state["limits"]["caps"]) == {"comms_loss", "cable", "controller_max", "installer", "user"}, state["limits"]
+    assert set(state["limits"]["caps"]) == {"comms_loss", "cable", "controller_max", "installer", "user",
+                                           "load_shedding"}, state["limits"]
     # The installer cap is the stored maximum, whatever test ran before (the unit is commissioned at 16 A).
     status, _, stored = http_request(port, "GET", LIMITS, headers=unit["auth"])
     assert status == 200, (status, stored)
