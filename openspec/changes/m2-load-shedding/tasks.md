@@ -100,7 +100,7 @@ Order of groups 1 to 4: group 1 first, alone. Then in parallel, each in its own 
 - [x] 5.7a A whole charge at the limit: constant house load, the vehicle's true cap 7 to 10 A, 10 minutes from the plug-in. Verify: no `$FS` after the charge has started and no `load_shedding` cap below 6000 mA (INV16 end to end; the plant's meter follows the simulator's current with 0 and 3 s of delay; `$GG` gaps stay at L1, the relay drops replies by count, not by command) [L2]
 - [x] 5.8 Flood and wear with six topics: the m2-mqtt-client I6 flood bounds still hold; 10 minutes of readings every second and a cap changing every minute leave the `nvs` erase count unchanged (INV9, "One hour of shedding" shortened); main-stack high-water read. Verify: the bounds asserted; figures recorded in D12 [L2]
 - [x] 5.9 Shedding enabled with MQTT disabled, then with a missing L3 topic on a three-phase unit. Verify: reasons `no_source` and `input_missing`, fallback applied [L2]
-- [ ] 5.10 Code review of the L2 tests by a read-only `rust-dev` (oracles really assert their scenario). Verify: findings fixed, then committed
+- [x] 5.10 Code review of the L2 tests by a read-only `rust-dev` (oracles really assert their scenario). Verify: findings fixed, then committed
 
 ## 6. Web UI (`web-ui-dev`)
 
