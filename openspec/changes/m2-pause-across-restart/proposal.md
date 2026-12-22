@@ -8,10 +8,10 @@
 
 ## What Changes
 
-- The control core keeps the hand-over note up to date while a confirmed gate pause lasts. It clears it as soon as the pause is no longer only Nova's. This covers panics, watchdog resets and planned restarts.
-- Only the control core sets the note; the network core only clears it.
+- The control loop keeps the hand-over note up to date while a confirmed gate pause lasts. It clears it as soon as the pause is no longer only Nova's. This covers panics, watchdog resets and planned restarts.
+- Only the control loop sets the note; the network side only clears it.
 - The note names the `otadata` entry of the next boot; "no usable entry" (USB flash) has a value of its own.
-- Every boot reads and clears the note first. It accepts it only after a software or Nova watchdog reset, and only if the controller's boot lock shows no reboot.
+- Every boot reads and clears the note first. It accepts it only after a software or watchdog reset, and only if the controller's boot lock shows no reboot.
 - A wake whose outcome was not read starts the off time at the next pause or sleep.
 - **Behaviour change:** until the first resume after a power cut or controller reboot, a restart, an update included, needs a Resume.
 

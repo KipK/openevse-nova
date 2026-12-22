@@ -16,14 +16,15 @@ Levels: L1 source or host, L2 esp-emu, L3 hardware. "Unverified" rows that a dec
 | A2 | Off, a user pause and an external stop come before "gate" in `paused_by`, in every combination: external first, then Off, user pause, gate. The status reads "gate" while a gate is closed and during the dwell after it | `charger/mod.rs:1255-1296` |
 | A3 | `pause_confirmed_at_ms` is set only by a reading of 0xFE received after the controller accepted Nova's latest run command, a `$FS`. Any new run command or answer clears it | `charger/mod.rs:845-880` |
 | A4 | The control loop changes the charger only through input calls, and `Turn::transmit` follows each of them: `handle_bytes`, `handle_tick`, `command` (through `Slots::run`), installer settings (`doorbell`), `set_wall_clock`, `console_submit`, `hold_for_update` and `hold_local_resume`. `observe_grid` and `set_shedding` act at the next input call. `request_energy_read`, `take_energy_read` and `request_status_*` change no latch. One exception to the order: `doorbell()` wakes the waiting handler **before** `transmit` (fixed by D3). `poll_transmit` observes and updates once more, then hands out one frame, which is written after it returns | `firmware/esp32/src/control.rs:121-137`, `:206-307`; `charger/mod.rs:617-660` |
-| A5 | A command is one slot of `Slots`: `submit` opens it on core 0, `run` applies it on core 1 inside the same critical section, and it is not free or done before that. There are two submit sites: `command_path.rs` and, for the factory reset's Off, `reset_path.rs`. Both then call `CMD.try_send` | `crates/api/src/queue.rs` `submit`, `submit_exclusive`, `run`; `firmware/esp32/src/command_path.rs:52-61`; `reset_path.rs:157-178` |
-| A6 | A handler can answer a command that core 1 has applied before the snapshot with it is published | `command_path.rs:73-78`; `queue.rs` `runs_published` |
+| A5 | A command is one slot of `Slots`: `submit` opens it on core 0, `run` applies it in the control loop inside the same critical section, and it is not free or done before that. There are two submit sites: `command_path.rs` and, for the factory reset's Off, `reset_path.rs`. Both then call `CMD.try_send` | `crates/api/src/queue.rs` `submit`, `submit_exclusive`, `run`; `firmware/esp32/src/command_path.rs:52-61`; `reset_path.rs:157-178` |
+| A6 | A handler can answer a command that the control loop has applied before the snapshot with it is published | `command_path.rs:73-78`; `queue.rs` `runs_published` |
 | A7 | `[AtomicU32; 3]` in `#[ram(unstable(rtc_slow, persistent))]`, alone at `0x5000_0000`, checked by `build.sh`. esp-hal zeroes it only when the reset cause is power-on or unknown | esp-hal 1.3.0 `src/soc/mod.rs:228-233`; `firmware/esp32/build.sh:119-143`; `m2-ota-not-while-charging` A17, A18 |
 | A8 | The words survive `software_reset()`: L3 on the 4 MB v1.0 board and on the test charger (classic ESP32, upstream bootloaders), L2 on ESP32-S3. After an owner power cycle they read zero (L3) | `m2-ota-not-while-charging` A18 (probe 0.1b), task 9.1 |
 | A9 | A panic ends in the same `software_reset()`, cause 3 on both chips | `firmware/esp32/src/main.rs:96-101`; `watchdog.rs:38-48` |
 | A10 | A hung core ends in the TIMG0 watchdog's system reset, cause 7: 5 s after core 0 hangs, at most 15 s after the control loop hangs. esp-hal disables the RTC watchdogs at start | `watchdog.rs:1-20`, `:65-68`; esp-hal `src/lib.rs:843-848`; L2 `test_hooks.py:427-482` |
 | A11 | The words survive the watchdog's reset (cause 7). esp-hal's own names call it a reset of the digital core, and keep "digital core and rtc module" for causes 0x10, 0x12 and 0x13 | esp-hal `src/rtc_cntl/rtc/esp32.rs:16-52`, `esp32s3.rs:28-75`. **Unverified on hardware: probe 0.2** |
-| A12 | Core 1 can load and store RTC slow memory on both chips. ESP-IDF's guide limits RTC **fast** memory to the PRO CPU on the classic chip and says nothing of the kind for slow memory. Probe 0.1b ran on core 0 only | ESP-IDF "Memory Types" (stable, esp32). **Unverified: probes 0.1, 0.2** |
+| A12 | Either CPU can load and store RTC slow memory on the classic chip (RTC **fast** memory is for the PRO CPU only). The S3 page gives the same bus access without naming a CPU | https://developer.espressif.com/blog/2024/08/esp32-memory-map-101/ ("can be accessed by either CPU"); probe 0.1 covers the S3 [L2] |
+| A33 | The control loop runs on core 1, or on core 0 on classic chips below v3.0. The network side is always core 0. This design holds for both: it relies on the critical section and on the order of the steps, not on the core | `firmware/esp32/src/cores.rs:1-22` |
 | A13 | A load or store there costs a few µs at most (the memory runs on a slow bus) | **Unverified: probe 0.2**, bound in D3 |
 | A14 | `own_seq` is the sequence of the `otadata` entry the image booted from. It is `None` in three cases: `otadata` cannot be read; the bootloader accepts an entry but none selects the running slot; and **no usable entry**: no entry that the bootloader accepts, and none for the running slot (blank after a USB flash, or torn). `Standing::no_entry` is exactly the last one | `firmware/esp32/src/validity.rs:538-600`; `crates/nvs-map/src/otadata.rs:311-371`, `:408-425` |
 | A15 | A switch writes a sequence above every entry with a good CRC, never 0 and never `0xFFFFFFFF`. The image's mark never changes a sequence | `otadata.rs:523-553`; `validity.rs:563-600` |
@@ -58,29 +59,30 @@ Levels: L1 source or host, L2 esp-emu, L3 hardware. "Unverified" rows that a dec
 | Option | Covers | Cost | Risk |
 |---|---|---|---|
 | a. Also write at the last check of an ordinary restart | Installer and unattended restarts | Smallest | Does not cover a crash, which is the owner's case |
-| **b. Core 1 keeps the note up to date during the pause (chosen)** | a, plus panics and watchdog resets | One predicate, one call in the control loop, three clears on core 0; the restart's own write goes away | The note can lag behind the truth: closed by D2 to D5 |
+| **b. The control loop keeps the note up to date during the pause (chosen)** | a, plus panics and watchdog resets | One predicate, one call in the control loop, three clears on the network side; the restart's own write goes away | The note can lag behind the truth: closed by D2 to D5 |
 | c. Record the pause in flash | b, plus power cuts | A flash write per pause and per resume | A power cut also reboots the controller, which wakes: nothing gained |
 
-b is safe enough to prefer over a. The controller side of a lag is judged by the first reading, whatever the note says. The Nova side has no lag at all: the note is cleared in the same step as the change (D3), and before a command even reaches the control core (D4). What remains is R1. It exists in option a too.
+b is safe enough to prefer over a. The controller side of a lag is judged by the first reading, whatever the note says. The Nova side has no lag at all: the note is cleared in the same step as the change (D3), and before a command even reaches the control loop (D4). What remains is R1. It exists in option a too.
 
 **The principle.** The note never says "resume". It says "this sleep is Nova's gate pause". The new boot then applies the ordinary rules: every gate open for the dwell, 30 s of off time, no user pause, mode Normal. So Nova ends after the restart only what it would have ended without it.
 
 ### D2. When a pause may be handed over
 
-New method `Charger::own_pause_to_hand_over(&self) -> bool`, the rules 3 to 6 of the old `handover_verdict` moved to the charger, plus the latch itself and the boot lock. All must hold at the last input's time:
+New method `Charger::own_pause_to_hand_over(&self) -> bool`, the rules 3 to 6 of the old `handover_verdict` moved to the charger, plus the boot lock. All must hold at the last input's time:
 1. link up, and status `Paused { by: Nova(Gate) }`: excludes an external stop, Off, a user pause, a pending resume, a `$FE` in flight, a stale reading and a fault (A2);
-2. `run.nova_paused` and no `external_stop`: the exact latches that the takeover sets again;
-3. `button_owned` (A20);
-4. `pause_confirmed_at_ms.is_some()` (A3);
-5. the latest vflags are known and show the boot lock released (A27).
+2. `button_owned` (A20);
+3. `pause_confirmed_at_ms.is_some()` (A3);
+4. the latest vflags are known and show the boot lock released (A27).
 
-**The takeover checks the lock too.** A first reading that shows the lock, or whose vflags are unknown, drops the hint: external stop. A released lock proves that the controller has not rebooted since a `$SB`; rule 5 proves that this `$SB` came before the note. So a controller that rebooted while Nova was down, delay timer included, is never taken for a sleep of Nova's. The limits of this proof are R1.
+The latches that the takeover sets again (`nova_paused`, no `external_stop`) follow from rules 1 and 3 together, so they are a `debug_assert`, not a rule. Rule 1 alone does not give `nova_paused`: a closed gate reads "gate" without it. But a `$FS` accepted and then confirmed always leaves `nova_paused` or an external stop (`run_state.rs:241-259`, `:310-314`), rule 1 excludes the second, and whatever clears `nova_paused` also voids the confirmation (by reading the code).
+
+**The takeover checks the lock too.** A first reading that shows the lock, or whose vflags are unknown, drops the hint: external stop. A released lock proves that the controller has not rebooted since a `$SB`; rule 4 proves that this `$SB` came before the note. So a controller that rebooted while Nova was down, delay timer included, is never taken for a sleep of Nova's. The limits of this proof are R1.
 
 **What it costs.** After a power cut or a controller reboot, the lock stays until the first resume (A29). A Nova restart in that first pause, an update included, needs a **Resume**. Today an update there resumes by itself.
 
 The short states "minimum off time" and "resuming" (milliseconds before the `$FE` in practice) are not covered: external stop, the safe side.
 
-**A taken-over pause is not confirmed until this boot's own `$FS` is accepted and read back** (rule 4). With a gate closed at boot, the case of load shedding, that takes at most about one status poll (A18, A25). With every gate already open, no `$FS` goes out, and a second crash within the 30 s dwell gives an external stop. This is intended: a crash loop faster than one confirmation ends in an external stop.
+**A taken-over pause is not confirmed until this boot's own `$FS` is accepted and read back** (rule 3). With a gate closed at boot, the case of load shedding, that takes at most about one status poll (A18, A25). With every gate already open, no `$FS` goes out, and a second crash within the 30 s dwell gives an external stop. This is intended: a crash loop faster than one confirmation ends in an external stop.
 
 ### D3. One writer, in the control loop
 
@@ -90,23 +92,23 @@ The short states "minimum off time" and "resuming" (milliseconds before the `$FE
 loop { let frame = charger.poll_transmit(now); keep_note(); let Some(frame) = frame else break; ... write ... }
 ```
 
-`keep_note` computes `charger.own_pause_to_hand_over()`, then, inside one `Slots` critical section, reads the view (D5) and compares the RTC words with what they should be, and writes on a difference only. The log line of a change (`control: hand-over note set (entry N)` or `clear`) comes **after** the critical section, which core 0 also waits for. By A4 it runs after every change of the charger and before anything leaves the core: a frame, a published snapshot, the wake of a waiting handler. For the last one, `doorbell()` swaps its last two lines: `transmit` first, then `SUBMIT_WAKE`. An answer to an installer's settings then waits for the frames of that turn, a few milliseconds.
+`keep_note` computes `charger.own_pause_to_hand_over()`, then, inside one `Slots` critical section, reads the view (D5) and compares the RTC words with what they should be, and writes on a difference only. The log line of a change (`control: hand-over note set (entry N)` or `clear`) comes **after** the critical section, which the network side also waits for. By A4 it runs after every change of the charger and before anything leaves the core: a frame, a published snapshot, the wake of a waiting handler. For the last one, `doorbell()` swaps its last two lines: `transmit` first, then `SUBMIT_WAKE`. An answer to an installer's settings then waits for the frames of that turn, a few milliseconds.
 
 - **Order of the stores.** To clear: the magic word first; one store is enough to void the note. To set: check word, number, magic last. A reset between two stores leaves no valid note, or the old one with every word intact.
-- **Cost.** Usually one or two loads per call. Bound: 20 µs worst per call, measured in the test image (`WORST_NOTE_US`), against a control turn that already writes UART frames of 3.5 ms. If probe 0.2 is above it, keep a copy of the state in the `Turn` and touch RTC memory only on a change or after a clear by core 0.
+- **Cost.** Usually one or two loads per call. Bound: 20 µs worst per call, against a control turn that already writes UART frames of 3.5 ms. Measured once, by probes 0.1 and 0.2; above the bound, D3 is reopened before 2.2.
 - **Plain loads and stores only**, never a read-modify-write (existing rule of `handover_note.rs`).
 - No flash access and no lock other than the critical section that the loop already takes several times per turn.
-- **The restart writes nothing any more.** `decide_note`, its two calls and `handover_verdict` go away. The control loop is at least as fresh as the snapshot they used. Keeping a second setter on core 0 would be a hazard: it decides on a snapshot up to 1,000 ms old and could set the note again right after core 1 cleared it. Rule: **core 1 sets and clears, core 0 only clears.**
+- **The restart writes nothing any more.** `decide_note`, its two calls and `handover_verdict` go away. The control loop is at least as fresh as the snapshot they used. Keeping a second setter on the network side would be a hazard: it decides on a snapshot up to 1,000 ms old and could set the note again right after the control loop cleared it. Rule: **the control loop sets and clears, the network side only clears.**
 
 ### D4. A command on its way clears the note
 
 **One function queues a command**: it calls `handover_note::clear()`, then `CMD.try_send`. Both submit sites (A5) call it after `submit` has opened the slot. The sending side of `CMD` is private to its module, so a later command path (OCPP, a schedule) cannot queue without the clear.
 
-Core 1 sets the note only with no slot open, read in the critical section of its write. So, whatever the order:
-- core 1 wrote before the slot opened: core 0's clear comes after it;
-- core 1 looks after the slot opened: it sees the slot and clears.
+The control loop sets the note only with no slot open, read in the critical section of its write. So, whatever the order:
+- the control loop wrote before the slot opened: the network side's clear comes after it;
+- the control loop looks after the slot opened: it sees the slot and clears.
 
-From before the command is queued until the charger holds it, there is no note. This covers an answer sent before the snapshot is published (A6), a command sent to a hung control core, and a planned restart that gives up on one. A command that does not end the pause (a limit) costs a few milliseconds without a note.
+From before the command is queued until the charger holds it, there is no note. This covers an answer sent before the snapshot is published (A6), a command sent to a hung control loop, and a planned restart that gives up on one. A command that does not end the pause (a limit) costs a few milliseconds without a note.
 
 A crash before the clear means that the command was never queued and never answered: the client sees a broken connection, as with a power cut.
 
@@ -123,11 +125,11 @@ The words stay `[NOTE_MAGIC, n, !(NOTE_MAGIC ^ n)]`. Only the meaning of `n` wid
 | After a held update's switch | the new entry's sequence, as today |
 | After a switch without a hold; `otadata` unreadable; an accepted entry but none for the running slot | none, so no note |
 
-The running image's own number is a static of `handover_note.rs`, set at boot before core 1 starts. `Slots` does not know it: its view gives `switched`, the sequence of the switch and "no slot open", and `keep` picks the number.
+The running image's own number is a static of `handover_note.rs`, set at boot before the control loop starts. `Slots` does not know it: its view gives `switched`, the sequence of the switch and "no slot open", and `keep` picks the number.
 
-`begin_switch` calls `clear()` right after `Upload::switch` succeeds and before the first `otadata` erase (A16). From then on core 1 only writes the new number.
+`begin_switch` calls `clear()` right after `Upload::switch` succeeds and before the first `otadata` erase (A16). From then on the control loop only writes the new number.
 
-**Rejected: no clear at the switch**, on the ground that core 1 rewrites the note anyway. It does not after a switch without a hold, nor if it is hung or the unit resets first. A note that names the old entry could then wait through the whole life of an image that never clears it, a user pause included, and be accepted after its rollback.
+**Rejected: no clear at the switch**, on the ground that the control loop rewrites the note anyway. It does not after a switch without a hold, nor if it is hung or the unit resets first. A note that names the old entry could then wait through the whole life of an image that never clears it, a user pause included, and be accepted after its rollback.
 
 Why keep the binding (I13 of `m2-ota-not-while-charging`):
 - **Crash without a switch:** same entry, accepted.
@@ -142,18 +144,18 @@ Why keep the binding (I13 of `m2-ota-not-while-charging`):
 
 **Read and clear first, judge later.** `handover_note::take()` runs right after `esp_hal::init`: it reads the words and the reset cause, clears the words (magic first) and returns both. They stay in RAM. `judge(taken, own)` runs once `storage::boot` has given `own_seq`, before the `Charger` exists. Today both happen at the second point, so a boot that crashes in between (A31) leaves the note for a later boot, by which time the controller may have been stopped by someone else.
 
-`judge` accepts the words only if the reset cause is 3 (software: restart or panic) or 7 (Nova's TIMG0 watchdog).
+`judge` accepts the words only if the reset cause is 3 (software: restart or panic) or 7 (Nova's TIMG0 watchdog). For any other cause it passes `None` as the own entry to `note_read`, which then never answers `valid`. This filter is a pure function in `api`, tested on the host.
 
 | Reset | Cause | Memory | Result |
 |---|---|---|---|
 | Restart, panic | 3 | kept (A8, L3) | note accepted |
 | Core 0 or control loop hung | 7 | kept (A11, probe 0.2) | note accepted |
-| Bootloader's RTC watchdog, any other | 9, 15, 16, ... | unknown | refused |
+| Bootloader's RTC watchdog, any other | 9, 15, 16, ... | unknown | `stale` or `none` |
 | Power-on, reset button (EN) | 1 | zeroed by esp-hal | none |
 
 **The cause is a filter, not a proof.** It keeps out resets that Nova does not make. It says nothing about the supply: no brownout reset is armed (A30), so a dip that also rebooted the controller can end in cause 3 or 7. The boot lock (D2) covers that case.
 
-The log line becomes `boot: hand-over note <valid|none|stale|cause>`. Test images also log, right after the logger starts, whether `take` found words (`boot: hand-over words <N|none>`): an image that crashes before `judge` has no other trace.
+The log line stays `boot: hand-over note <valid|none|stale>`; the boot already logs the reset cause. Test images also log, right after the logger starts, whether `take` found words (`boot: hand-over words <N|none>`): an image that crashes before `judge` has no other trace.
 
 ### D7. The off time after a wake whose closure was not seen
 
@@ -183,7 +185,7 @@ One byte in a static `Charger`. Residual: the flag is lost at a Nova restart, bu
 ### D9. Code placement and budgets
 
 - `evse-core`: `own_pause_to_hand_over`, the lock check of the takeover, `closure_unseen`; `StartHint::UpdateHandover` is renamed `OwnPause`.
-- `api`: `handover.rs` keeps the words and `note_read` (now with the cause), loses `handover_verdict` and `NoNote`, gains the pure decision "words to keep" from the offer, the view and the own number; `queue.rs` gains the view only.
+- `api`: `handover.rs` keeps the words and `note_read` (unchanged) with the cause filter in front of it, loses `handover_verdict` and `NoNote`, gains the pure decision "words to keep" from the offer, the view and the own number; `queue.rs` gains the view only.
 - `firmware/esp32`: `handover_note.rs` (`take`, `judge`, `keep`, `clear`, the own number); the clear-and-queue function, called by `command_path.rs` and `reset_path.rs`; one line in `ota.rs`; two calls in `main.rs`; `restart.rs` loses its part; `validity.rs` returns the number for "no usable entry". The `no-handover-note` test image neither reads, sets nor clears.
 
 | Item | Bound |
@@ -198,16 +200,16 @@ Later work is not blocked: TLS, OCPP and TFT do not use this memory. An OCPP rem
 
 ## Failure modes
 
-Steps: N1 core 1 sets the note; N2 core 1 clears it; N3 core 0 clears it before a command; N4 core 0 clears it at a switch; N5 the reset; N6 the boot reads and clears; N7 the first reading decides; N8 Nova's `$FE`; W1 any wake (`$FE`, `$SB`) whose closure is not seen; W2 the pause or sleep after it (D7).
+Steps: N1 the control loop sets the note; N2 the control loop clears it; N3 the network side clears it before a command; N4 the network side clears it at a switch; N5 the reset; N6 the boot reads and clears; N7 the first reading decides; N8 Nova's `$FE`; W1 any wake (`$FE`, `$SB`) whose closure is not seen; W2 the pause or sleep after it (D7).
 
 | Step | Error | Power cut, reset in the middle | Restart request | Concurrent request | Client gone, cancelled | Stale or reordered input |
 |---|---|---|---|---|---|---|
-| N1 | Cannot fail (RAM) | Words incomplete: no note. Same entry written again: every word intact | Restart waits as today; the note is already there | A slot open or a switch in the same critical section: not set (D4, D5) | A freed slot counts as closed: the command will never be applied | Rule 4 needs a reading received after the accepted `$FS`; a stale reading (15 s) or a link down reads "unknown": cleared |
+| N1 | Cannot fail (RAM) | Words incomplete: no note. Same entry written again: every word intact | Restart waits as today; the note is already there | A slot open or a switch in the same critical section: not set (D4, D5) | A freed slot counts as closed: the command will never be applied | Rule 3 needs a reading received after the accepted `$FS`; a stale reading (15 s) or a link down reads "unknown": cleared |
 | N2 | Cannot fail | Magic first: one store voids it. A reset before that store: the input was not acted on, no frame or answer left | As N1 | The command's own slot already cleared it (N3) | n/a | A late `$AT FE` latches the external stop, then N2, in one step |
-| N3 | Queue full: the note is cleared for nothing, core 1 sets it again at its next call | Reset before the clear: the command was never queued. After it: no note | Planned restart with the command queued: no note | Two commands: each clears; core 1 waits until no slot is open | Handler dropped: slot freed, core 1 sets the note again | Core 1 hung: the clear stands until the watchdog's reset |
-| N4 | Switch fails and is restored: the number is the own entry's again, core 1 rewrites | Reset before the first erase: no note, external stop. Between: a note for the new entry is not accepted by the old image | Restart after the switch: the note names the new entry | Factory reset is refused after the switch (existing) | The config task owns it | A second switch names a higher sequence |
-| N5 | Core 1 hung for up to 15 s: the note is that old. Commands cleared it (N3); controller changes are judged by N7 | Power-on: zeroed. A supply dip that ends in cause 3 or 7: judged by the boot lock at N7 | Installer restart and unattended restart: same path | n/a | n/a | A second reset before N6: only the bootloader and `esp_hal::init` ran, the note is still there, no frame sent |
-| N6 | Crash after the read and before `own_seq` is known: the words are already cleared, the next boot finds none. Unreadable `otadata`: no number, not accepted | Reset during the clear: magic is cleared first. Reset after it: no note, external stop | Restart within seconds of a boot: no note yet (D2), external stop | Core 1 is not started yet | n/a | Words of an older switch: `stale`. Garbage: `none` |
+| N3 | Queue full: the note is cleared for nothing, the control loop sets it again at its next call | Reset before the clear: the command was never queued. After it: no note | Planned restart with the command queued: no note | Two commands: each clears; the control loop waits until no slot is open | Handler dropped: slot freed, the control loop sets the note again | The control loop hung: the clear stands until the watchdog's reset |
+| N4 | Switch fails and is restored: the number is the own entry's again, the control loop rewrites | Reset before the first erase: no note, external stop. Between: a note for the new entry is not accepted by the old image | Restart after the switch: the note names the new entry | Factory reset is refused after the switch (existing) | The config task owns it | A second switch names a higher sequence |
+| N5 | The control loop hung for up to 15 s: the note is that old. Commands cleared it (N3); controller changes are judged by N7 | Power-on: zeroed. A supply dip that ends in cause 3 or 7: judged by the boot lock at N7 | Installer restart and unattended restart: same path | n/a | n/a | A second reset before N6: only the bootloader and `esp_hal::init` ran, the note is still there, no frame sent |
+| N6 | Crash after the read and before `own_seq` is known: the words are already cleared, the next boot finds none. Unreadable `otadata`: no number, not accepted | Reset during the clear: magic is cleared first. Reset after it: no note, external stop | Restart within seconds of a boot: no note yet (D2), external stop | The control loop is not started yet | n/a | Words of an older switch: `stale`. Garbage: `none` |
 | N7 | No reading within 15 s: hint dropped, external stop | As N6 | As N6 | A pause or Off accepted before the first reading stays in force over the takeover | Same | Controller awake, rebooted (seen, or shown by its boot lock), vflags unknown, or a sleep reported with the link down: hint dropped. Without a boot lock: R1 |
 | N8 | `$FE` refused or lost: existing rules, one `$FE` per decision, else external stop | The note was cleared before the frame was written. The first reading decides | Same | A pause or a closing gate cancels it (existing) | n/a | Existing rules |
 | W1 | Answer lost: `closure_unseen` is set when the frame is taken, whatever the answer. Refused: at most a longer wait | Nova: the flag is lost, but no `$FE` for 30 s after its start. Controller: the reboot starts the off time | As a Nova reset | A second wake sets the same flag | n/a | `$AT 03` lost, or a late 0x00: the flag stays. A 0xFE read while the `$FE` is pending is from before it: neither used nor cleared |
@@ -221,11 +223,11 @@ Steps: N1 core 1 sets the note; N2 core 1 clears it; N3 core 0 clears it before 
 | Off accepted, crash before it is stored | Boots in Normal, no note, external stop | D4 |
 | Off then Normal during a stop, crash before Normal is stored | Boots in Off, no `$FE` | Mode gate |
 | Installer or user lowers a limit, crash | Installer limits are stored before the answer. A user limit not stored yet is lost, as at a power cut: the charge may resume at the stored one | A23; not a stop |
-| External stop before or during the pause | Status "external", no note | D2 rules 1 and 2, `m2-cancelled-wake-keeps-external-stop` |
+| External stop before or during the pause | Status "external", no note | D2 rule 1, `m2-cancelled-wake-keeps-external-stop` |
 | Button press not yet read | No press asks for a stop while the controller sleeps; the button must be owned | A20 |
 | Controller woken by someone between the crash and the first reading | First reading not 0xFE: hint dropped | A1 |
 | Controller rebooted in between | Awake: same as above. Asleep under its delay timer: it shows the boot lock, hint dropped. Without a boot lock: R1 | A21, A27 |
-| Restart or update in the first pause after a power cut | The lock is still shown: no note, external stop, a **Resume** is needed | D2 rule 5 |
+| Restart or update in the first pause after a power cut | The lock is still shown: no note, external stop, a **Resume** is needed | D2 rule 4 |
 | Fast crash loop | First boot consumes the note, even if it crashes before judging it; without a confirmation, the second finds none | D2, D6 |
 | Slow crash loop during a stop | Each boot takes over, confirms, sets a new note. No `$FE` within 30 s of a boot | D8 |
 | Crash loop caused by charging | As today: shedding pauses and resumes at each boot, at most one closure per 30 s | Not made worse |
@@ -233,9 +235,9 @@ Steps: N1 core 1 sets the note; N2 core 1 clears it; N3 core 0 clears it before 
 ### Invariants
 
 - **P1.** The note is set only in a critical section where the charger offers its pause (D2) and no command is queued. [L1 1.1, 2.1]
-- **P2.** After an input that ends the offer, the note is clear before any frame, snapshot or answer leaves the control core, and before Nova's `$FE` is written. [L1 1.1, L2 5.2]
+- **P2.** After an input that ends the offer, the note is clear before any frame, snapshot or answer leaves the control loop, and before Nova's `$FE` is written. [L1 1.1, L2 5.2]
 - **P3.** From before a command is queued until the charger holds it, the note is clear. There is one way to queue a command. [L1 2.1, L2 5.2]
-- **P4.** Only the control core sets the note. [review 3.1]
+- **P4.** Only the control loop sets the note. [review 3.1]
 - **P5.** A note is accepted only by a boot from the entry it names, after a reset of cause 3 or 7. [L1 2.1, L2 5.4]
 - **P6.** Over any sequence of inputs, crashes, restarts and controller reboots (delay timer included, boot lock built in and enabled), no `$FE` and no `$SB` that ends a pause is sent during a user pause or Off, or against an external stop without a later resume decision. [L1 1.2]
 - **P7.** No `$FE` within 30,000 ms of a Nova start. [L1 1.2, L2 5.1]
@@ -264,7 +266,7 @@ None: no stored data. An update from today's release writes the note as before a
 ## Reviews
 
 **Safety review (0.4, 2026-12-22): gate passes with F1 to F4 folded.**
-- F1, R1 was wrong ("one relay cycle"): the boot lock shows a controller reboot. D2 rule 5 and the takeover check, A1, A21, A27 to A29, P11, R1.
+- F1, R1 was wrong ("one relay cycle"): the boot lock shows a controller reboot. D2 rule 4 and the takeover check, A1, A21, A27 to A29, P11, R1.
 - F2, the note outlived early failed boots: read and clear first, judge later. D6, N6, P8.
 - F3, contradiction with "A shedding pause resumes by Nova's resume rules": `load-shedding` delta, D8.
 - F4, two holes in D7: 0xFE with no change of state, and what clears `closure_unseen`. D7, W1, W2, P9.
@@ -276,7 +278,7 @@ None: no stored data. An update from today's release writes the note as before a
 - M2, the own number lives in `handover_note.rs`, not in `Slots`. D5, D9.
 - M4, wording of the entry that the note names. D5.
 - M5, `doorbell()` order and the full list of inputs. A4, D3.
-- Low: the log line of D3 goes outside the critical section.
+- Low, folded: the log line of D3 outside the critical section; A12 documented and "control loop" instead of "core 1" (A33); no log word nor variant for the cause (D6); the latches of D2 as a `debug_assert`; no copy in the `Turn` and no permanent timing figure (D3); implementation and test wording out of the deltas.
 - Rejected, for safety: the control loop as the only writer (D4), and no clear at the switch (D5).
 
 **Found while folding.** The second consequence of Q1 does not depend on the fallback (D8). The emulated controller starts boot-locked, so the hand-over tests must see a `$SB` before the pause (from the relay's code, not run; tasks 5.1, 5.4).

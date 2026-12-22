@@ -27,7 +27,7 @@ There SHALL be no hand-over note when `otadata` cannot be read, when the bootloa
 ## MODIFIED Requirements
 
 ### Requirement: A pause of Nova's own leaves a hand-over note
-While the charging core offers its pause for a hand-over (`charge-control`, "Only a confirmed gate pause may be handed over"), the control core SHALL keep the hand-over note set in RTC slow memory. It SHALL clear the note in the same step as the input that ends the offer, before it sends any frame or answers any command. Only the control core SHALL set the note; any other code SHALL only clear it. No restart, planned or not, SHALL need a write of its own, and the note SHALL cost no flash write.
+While the charging core offers its pause for a hand-over (`charge-control`, "Only a confirmed gate pause may be handed over"), the firmware SHALL keep the hand-over note set in RTC slow memory, whatever restart may follow. It SHALL clear the note in the same step as the input that ends the offer, before it sends any frame or answers any command. The note SHALL cost no flash write.
 
 #### Scenario: Update with the controller held by the update only
 - **WHEN** a held Nova upload completes, the controller sleeps with a vehicle in state B only because of the update gate, and the unit restarts into the new image
@@ -69,23 +69,12 @@ While the charging core offers its pause for a hand-over (`charge-control`, "Onl
 - **WHEN** the firmware panics on either core during a load shedding stop confirmed by the controller
 - **THEN** the next boot logs a valid note, and the charge resumes without a user once shedding allows it
 
-#### Scenario: Control core hung during a load shedding stop
-- **WHEN** the control core stops making progress during a load shedding stop and the watchdog resets the unit
+#### Scenario: Control loop hung during a load shedding stop
+- **WHEN** the control loop stops making progress during a load shedding stop and the watchdog resets the unit
 - **THEN** the next boot logs a valid note
 
 #### Scenario: User pause just before a crash
 - **WHEN** a pause command is answered 200 during a load shedding stop and the firmware panics right after
-- **THEN** the next boot finds no note and reports "paused externally"
-
-### Requirement: The hand-over note needs a confirmed pause
-The hand-over note SHALL be set only once a state reading of the sleeping controller, received after the controller accepted Nova's latest `$FS`, confirms Nova's pause.
-
-#### Scenario: No note for an external stop after a refused resume
-- **WHEN** the controller sleeps for an external stop, the controller refuses the user's resume (`$NK`), and a held Nova upload's `$FS` reaches the sleeping controller and the unit restarts before the next state reading
-- **THEN** there is no note, and the new image reports the sleeping controller as "paused externally"
-
-#### Scenario: Second crash before the taken-over pause is confirmed
-- **WHEN** a boot took over a pause and the unit panics again before the controller accepted a `$FS` of that boot and a reading followed
 - **THEN** the next boot finds no note and reports "paused externally"
 
 ### Requirement: The hand-over note names the entry of the next boot
@@ -104,7 +93,7 @@ The hand-over note SHALL be three words: a fixed magic, a number, and the comple
 - **THEN** the next boot, still with no usable entry, finds a valid note
 
 ### Requirement: No hand-over note while a command is on its way
-The network core SHALL clear the hand-over note before it hands any command to the control core, and SHALL have a single way to do both. The control core SHALL set the note only when no command is queued and not yet applied, read in the same critical section as its write.
+The firmware SHALL clear the hand-over note before it hands any command to the charging core, and SHALL NOT set it while a command is queued and not yet applied.
 
 #### Scenario: Restart that gives up with a command not yet published
 - **WHEN** a restart gives up at its bound while a pause command that the charging core applied is not yet in a published snapshot
@@ -114,19 +103,19 @@ The network core SHALL clear the hand-over note before it hands any command to t
 - **WHEN** the unit restarts while a user command is queued and not yet applied
 - **THEN** there is no note
 
-#### Scenario: Control core hung with a command queued
-- **WHEN** the control core hangs during a gate pause, a client then sends a pause command, and the watchdog resets the unit
+#### Scenario: Control loop hung with a command queued
+- **WHEN** the control loop hangs during a gate pause, a client then sends a pause command, and the watchdog resets the unit
 - **THEN** the next boot finds no note and sends no `$FE` until a resume
 
 ### Requirement: Every boot reads and clears the hand-over note
-At every boot the firmware SHALL read the hand-over note and the reset cause and clear the note right after the chip's initialisation, before any other step. A note SHALL be valid only if the last reset was a software reset or a reset by Nova's own watchdog, its magic and its check word match, and it names the entry this boot came from. A valid note SHALL be passed to the charging core as its start hint, before the RAPI link can send a frame.
+At every boot the firmware SHALL read the hand-over note and the reset cause and clear the note right after the chip's initialisation, before any other step. A note SHALL be valid only if the reset cause is 3 (software) or 7 (watchdog), its magic and its check word match, and it names the entry this boot came from. A valid note SHALL be passed to the charging core as its start hint, before the RAPI link can send a frame.
 
 #### Scenario: Power-on
 - **WHEN** the unit is powered on
 - **THEN** the note reads as zero and no hand-over applies
 
 #### Scenario: Note used by one boot only
-- **WHEN** a boot found a valid note and the unit resets again before the control core set a new one
+- **WHEN** a boot found a valid note and the unit resets again before a new one was set
 - **THEN** the next boot finds no valid note
 
 #### Scenario: Crash before the note is judged
@@ -138,5 +127,11 @@ At every boot the firmware SHALL read the hand-over note and the reset cause and
 - **THEN** the new image finds the note's sequence different from its own `otadata` entry, treats the sleeping controller as "paused externally", and sends no `$FE` until a resume
 
 #### Scenario: Another reset cause
-- **WHEN** the reset cause is neither a software reset nor Nova's own watchdog, and the words still hold a correct note
+- **WHEN** the reset cause is neither 3 nor 7, and the words still hold a correct note
 - **THEN** the note is not accepted, and a sleeping controller is "paused externally"
+
+## REMOVED Requirements
+
+### Requirement: The hand-over note needs a confirmed pause
+**Reason**: `charge-control` now states it, in "Only a confirmed gate pause may be handed over", with its scenario.
+**Migration**: None.

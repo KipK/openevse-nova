@@ -18,13 +18,24 @@ Nova's charging core SHALL offer its pause for a hand-over only while the link i
 - **WHEN** Nova took over a pause from the previous run and the controller has not yet accepted a `$FS` of this run
 - **THEN** the pause is not offered for a hand-over
 
+#### Scenario: Second crash before the taken-over pause is confirmed
+- **WHEN** a boot took over a pause and the unit panics again before the controller accepted a `$FS` of that boot and a reading followed
+- **THEN** the next boot finds no note and reports "paused externally"
+
+#### Scenario: No note for an external stop after a refused resume
+- **WHEN** the controller sleeps for an external stop, the controller refuses the user's resume (`$NK`), and a held Nova upload's `$FS` reaches the sleeping controller and the unit restarts before the next state reading
+- **THEN** there is no note, and the new image reports the sleeping controller as "paused externally"
+
 #### Scenario: Pause before the boot lock is released
 - **WHEN** the controller rebooted, a gate has stayed closed since, and Nova's `$FS` is accepted and confirmed while the readings still show the boot lock
 - **THEN** the pause is not offered for a hand-over
 
-#### Scenario: Restart ends nothing that Nova would not have ended
-- **WHEN** random sequences of controller bytes, commands, presses, gates, controller reboots (some into the sleep of a delay timer, with the boot lock enabled) and Nova restarts are applied, each restart given the hint only if the pause was offered at that moment
-- **THEN** no `$FE` and no `$SB` that ends a pause is sent during a user pause or mode Off, or against an external stop without a resume decision made after it
+### Requirement: A Nova restart ends no stop that is not Nova's
+When the controller stays asleep across a Nova restart, planned or not, and a user pause, mode Off or an external stop reported to Nova was in force at the restart, Nova SHALL send no `$FE` until a resume decision made after the restart.
+
+#### Scenario: User pause before a restart
+- **WHEN** the user pauses the charge during a load shedding stop, Nova restarts, and load shedding then allows 16000 mA
+- **THEN** no `$FE` is sent until a resume
 
 ### Requirement: The offer ends with its cause
 The offer of a pause for a hand-over SHALL end in the same step as the input that ends one of its conditions, and before a `$FE` of Nova's is written.
