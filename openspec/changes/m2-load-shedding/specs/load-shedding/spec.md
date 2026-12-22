@@ -69,7 +69,7 @@ While a needed input's newest live reading is over its limit, the cap SHALL be a
 - **THEN** the cap stays 15217 mA and the charge is not paused
 
 #### Scenario: Constant house load never pauses a charge
-- **WHEN** the house load is constant and leaves room for 7000 mA or more, the effective voltage is the true one, the meter is at most 5 s late, and the vehicle starts, ramps at any speed and follows each new cap
+- **WHEN** the house load is constant and leaves room for 7000 mA or more, the effective voltage is the true one, the meter is at most 5 s late, and the vehicle starts, ramps up at any speed, follows each new cap and does not slow down by itself
 - **THEN** shedding never pauses the charge and the grid power never exceeds the limit
 
 #### Scenario: Reading taken while the vehicle slows down

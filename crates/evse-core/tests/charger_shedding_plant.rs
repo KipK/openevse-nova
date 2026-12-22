@@ -31,6 +31,15 @@ enum Report {
     Every(u64),
 }
 
+/// From `from` on, `rate` mA per second down to `floor_ma`; back to full current at `to`.
+#[derive(Clone, Copy, Debug)]
+struct Taper {
+    from: u64,
+    to: u64,
+    rate: i64,
+    floor_ma: i64,
+}
+
 #[derive(Clone, Debug)]
 struct Plant {
     true_mv: i64,
@@ -66,6 +75,8 @@ struct Plant {
     gg_lost: Vec<(u64, u64)>,
     /// The vehicle stops by itself in this time after the charge start, then starts again.
     vehicle_off: (u64, u64),
+    /// The vehicle draws less by itself for a time, slower than it follows its pilot.
+    taper: Option<Taper>,
     /// A controller power cycle at this time, silent for 12 s.
     reboot_at: Option<u64>,
 }
@@ -94,6 +105,7 @@ impl Plant {
             gg_offset_ma: 0,
             gg_lost: Vec::new(),
             vehicle_off: (0, 0),
+            taper: None,
             reboot_at: None,
         }
     }
@@ -160,6 +172,8 @@ struct Sim {
     /// Since when the controller lets the vehicle draw (B or C).
     awake_at: Option<u64>,
     ev_ma: i64,
+    /// What the vehicle allows itself during its taper.
+    taper_ma: Option<i64>,
     block_ma_ms: i64,
     gg_ma: i32,
     /// (last sample sent, when); the next sample time of the 2 s sampling.
@@ -192,6 +206,7 @@ impl Sim {
             pilots: VecDeque::new(),
             awake_at: None,
             ev_ma: 0,
+            taper_ma: None,
             block_ma_ms: 0,
             gg_ma: 0,
             reported: None,
@@ -239,13 +254,21 @@ impl Sim {
             self.ev_ma = 0;
             return;
         }
+        let step = |per_s: i64| (per_s * STEP_MS as i64 / 1_000).max(1);
+        let at = self.since_start();
+        self.taper_ma = self
+            .plant
+            .taper
+            .filter(|t| (t.from..t.to).contains(&at))
+            .map(|t| (self.taper_ma.unwrap_or(self.ev_ma) - step(t.rate)).max(t.floor_ma));
         let seen = self.pilots[0].1;
         let wanted = if seen == 0 || !wants {
             0
         } else {
-            (seen + self.plant.above_pilot_ma).min(self.plant.vehicle_max_ma)
+            (seen + self.plant.above_pilot_ma)
+                .min(self.plant.vehicle_max_ma)
+                .min(self.taper_ma.unwrap_or(i64::MAX))
         };
-        let step = |per_s: i64| (per_s * STEP_MS as i64 / 1_000).max(1);
         self.ev_ma = if wanted > self.ev_ma {
             (self.ev_ma + step(self.plant.ramp)).min(wanted)
         } else {
@@ -561,6 +584,143 @@ fn a_reboot_during_a_slow_first_ramp_near_the_minimum_can_pause_once() {
     assert_eq!(sim.h.ctl.state, 0x03);
 }
 
+/// The longest time between two reports while the vehicle moves.
+fn report_gap_s(report: Report) -> u64 {
+    match report {
+        Report::OnChange => 2,
+        Report::Every(ms) => ms / 1_000,
+    }
+}
+
+/// How far a vehicle that slows by itself, then goes back to full current, can take the cap over
+/// the true one, with a rise filter of 12 s or more and not shorter than the time between two
+/// reports (design, final safety review 8.2). A reading that shows the vehicle at `I`, with a
+/// lowest `$GG` of `G`, gives the true cap plus `G − I`. Two parts:
+/// - `$GG` too high: its error, however long the filter (10 % of 32 A read is 2.91 A).
+/// - `$GG` late, with one report per second only: every reading of the filter time W must be
+///   wrong, but in 1 poll of 11 `$GG` is no more than 0.25 s behind the meter. The slowdown lasts
+///   W, so it is 32 A / W at most: 32 A / W × 0.25 s = 8 A·s / W.
+fn above_true_cap_ma(plant: &Plant) -> i64 {
+    let too_high = 32_000 - 32_000_000 / plant.gg_permille + plant.gg_offset_ma;
+    let late = if report_gap_s(plant.report) == 1 {
+        8_000 / i64::from(plant.rise_filter_s)
+    } else {
+        0
+    };
+    too_high + late
+}
+
+/// A plant whose vehicle slows at `rate` for a time, whatever the filter.
+fn slowing_plant() -> impl Strategy<Value = Plant> {
+    let taper = (
+        500i64..=6_000,
+        prop_oneof![Just(0i64), 0i64..31_000],
+        5u64..=1_500,
+    );
+    let filter = prop_oneof![Just(12u16), Just(15), Just(20), Just(30), Just(60)];
+    (plant(7_000..38_000), filter, taper).prop_filter_map(
+        "a filter shorter than the time between reports",
+        |(plant, rise_filter_s, (rate, floor_ma, long))| {
+            let taper = Taper {
+                from: 90_000,
+                to: 90_000 + long * 100,
+                rate,
+                floor_ma,
+            };
+            (report_gap_s(plant.report) <= u64::from(rise_filter_s)).then_some(Plant {
+                rise_filter_s,
+                taper: Some(taper),
+                ..plant
+            })
+        },
+    )
+}
+
+/// The high side of INV16: over the limit by what [`above_true_cap_ma`] gives at most, so never
+/// with an exact `$GG` and reports 2 s apart or more. A run that stays under the limit keeps the
+/// low side too; the first reading over the limit lowers the cap at once, with a late `$GG`.
+fn check_slowing_vehicle(plant: Plant, phase_ms: u64) -> Result<(), TestCaseError> {
+    let over_w = above_true_cap_ma(&plant) * 230 * plant.vehicle_phases / 1_000;
+    let least = (plant.true_cap_ma(0) - UNDER_MA).max(6_000);
+    let run_ms = plant.taper.unwrap().to + 80_000;
+    let (_, samples) = Sim::new(plant, phase_ms).run(run_ms);
+    for s in &samples {
+        prop_assert!(s.grid_w <= LIMIT_W + over_w, "{s:?}, {over_w} W allowed");
+    }
+    if samples.iter().all(|s| s.grid_w <= LIMIT_W) {
+        let cap = samples.iter().map(|s| i64::from(s.cap_ma.unwrap())).min();
+        prop_assert!(cap.unwrap() >= least, "{cap:?}, least {least}");
+    }
+    Ok(())
+}
+
+/// (highest cap above the true one, highest power over the limit, time over it).
+fn overshoot(plant: Plant, phase_ms: u64) -> (i64, i64, u64) {
+    let true_cap = plant.true_cap_ma(0);
+    let run_ms = plant.taper.unwrap().to + 80_000;
+    let (_, samples) = Sim::new(plant, phase_ms).run(run_ms);
+    let cap = samples.iter().map(|s| i64::from(s.cap_ma.unwrap())).max();
+    let grid = samples.iter().map(|s| s.grid_w).max();
+    let over = samples.iter().filter(|s| s.grid_w > LIMIT_W).count() as u64;
+    (
+        cap.unwrap() - true_cap,
+        grid.unwrap() - LIMIT_W,
+        over * STEP_MS,
+    )
+}
+
+/// The limit of the high side of INV16: a rise filter shorter than the time between two reports.
+/// One report measures the bottom of a dip that `$GG`, a mean, never shows, and the cap rises on
+/// it alone.
+///
+/// Both bounds are derived. Size: the last whole block before the vehicle turns has its middle
+/// 1.65 s before that at most, so `G − I` is at most 1.65 s × the rate of the slowdown. Time:
+/// until the next report is followed, as in INV17. The exact values are measured on this plant,
+/// the worst of 886 dips.
+#[test]
+fn a_dip_goes_over_the_limit_with_a_filter_shorter_than_the_report_interval() {
+    let dip = |rise_filter_s| Plant {
+        rise_filter_s,
+        report: Report::Every(10_000),
+        taper: Some(Taper {
+            from: 90_000,
+            to: 97_700,
+            rate: 1_500,
+            floor_ma: 0,
+        }),
+        ..Plant::new(LIMIT_W - (28_900 * 230 + 999) / 1_000)
+    };
+    let (cap_ma, over_w, over_ms) = overshoot(dip(7), 0);
+    assert!(cap_ma <= 1_500 * 1_650 / 1_000);
+    let plant = dip(7);
+    assert!(over_ms <= 10_000 + plant.meter_delay_ms + follow_ms(&plant, 32_000) + 1_000);
+    assert_eq!((cap_ma, over_w, over_ms), (1_202, 253, 12_400));
+    let (_, over_w, over_ms) = overshoot(dip(10), 0);
+    assert!(over_w <= 0 && over_ms == 0);
+}
+
+/// The other limit, with any filter: `$GG` reads too high and the vehicle draws less than its
+/// command for longer than the filter. No reading shows the error before the vehicle is back at
+/// full current. The size is the error of `$GG`, derived; the values are measured.
+#[test]
+fn a_plateau_goes_over_the_limit_by_the_gg_error_with_the_default_filter() {
+    let plateau = |gg_permille| Plant {
+        rise_filter_s: 60,
+        report: Report::Every(30_000),
+        gg_permille,
+        taper: Some(Taper {
+            from: 90_000,
+            to: 208_000,
+            rate: 1_000,
+            floor_ma: 25_000,
+        }),
+        ..Plant::new(LIMIT_W - (27_900 * 230 + 999) / 1_000)
+    };
+    assert_eq!(overshoot(plateau(1_100), 0), (2_000, 253, 32_200));
+    let (_, over_w, over_ms) = overshoot(plateau(1_000), 0);
+    assert!(over_w <= 0 && over_ms == 0);
+}
+
 /// The time the vehicle needs to follow a decrease from `ev_ma`.
 fn follow_ms(plant: &Plant, ev_ma: i64) -> u64 {
     plant.react_ms + (ev_ma * 1_000 / plant.ramp.max(6_000)) as u64 + STEP_MS
@@ -632,6 +792,15 @@ fn check_several_changes(
 
 proptest! {
     #![proptest_config(seeded())]
+
+    /// INV16, the high side.
+    #[test]
+    fn property_a_vehicle_that_slows_by_itself_goes_over_by_the_gg_error_at_most(
+        plant in slowing_plant(),
+        phase in 0u64..300,
+    ) {
+        check_slowing_vehicle(plant, phase * 100)?;
+    }
 
     /// INV17, one change. `$GG` exact, or too high with a vehicle that takes what it is told: the
     /// clamp to the command then removes the error.
