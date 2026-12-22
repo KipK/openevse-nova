@@ -102,12 +102,12 @@ Order of groups 1 to 4: group 1 first, alone. Then in parallel, each in its own 
 ## 6. Web UI (`web-ui-dev`)
 
 - [x] 6.0 Budget raised to 102,400 B (owner Q6) before any other UI task (948 B left under the old one, A18): `firmware/esp32/ui_pack.rs`, `crates/api/tests/ui_budget.rs`, `web-ui/scripts/size.mjs`, `firmware/esp32/build.sh` (comment), `firmware/esp32/README.md`, `AGENTS.md`. Verify: "UI over the size budget" and "Oversized UI" fail at 102,401 B; no `92,160` or `92160` is left in those files [L1]
-- [ ] 6.1 Load shedding section: the form with one-line help and examples (EN, FR), PIN gate, 422 field marking, missing-topic notice with a link to MQTT. Verify: UI tests "Open Load shedding", "Power limit without a power topic", "Refused by validation" [L1]
-- [ ] 6.2 Shedding status panel: state, cap, inputs with value and age, fallback reason in plain words. Verify: "Meter data too old", "Waiting for readings" [L1]
-- [ ] 6.3 MQTT section: dynamic limit topic (optional), single-phase L1 label, warning on save with shedding on; the hints `mqtt.use_retained_hint` ("Once load shedding exists…") and `installer.voltage_hint` updated: the voltage now also converts the power limit, and it is the voltage the charger is supplied with. Verify: "Single-phase unit", "Save with shedding on" [L1]
-- [ ] 6.4 Charge screen: banner and details. Shedding leads over "below minimum current" wherever a closed gate is named, a refused resume included. Verify: "Limited by shedding", "Paused for lack of room", "Paused in the 6 A fallback", "Paused by the fallback" [L1]
-- [ ] 6.5 Final UI size: build with `npm run check && npm test && npm run build`; `firmware/esp32/ui/` committed. Verify: the size line is under 102,400 B and recorded in D12 [L1]
-- [ ] 6.6 Code review by a read-only `web-ui-dev` not involved in 6.1–6.4. Verify: findings fixed, then committed
+- [x] 6.1 Load shedding section: the form with one-line help and examples (EN, FR), PIN gate, 422 field marking, missing-topic notice with a link to MQTT. Verify: UI tests "Open Load shedding", "Power limit without a power topic", "Refused by validation" [L1]
+- [x] 6.2 Shedding status panel: state, cap, inputs with value and age, fallback reason in plain words. Verify: "Meter data too old", "Waiting for readings" [L1]
+- [x] 6.3 MQTT section: dynamic limit topic (optional), single-phase L1 label, warning on save with shedding on; the hints `mqtt.use_retained_hint` ("Once load shedding exists…") and `installer.voltage_hint` updated: the voltage now also converts the power limit, and it is the voltage the charger is supplied with. Verify: "Single-phase unit", "Save with shedding on" [L1]
+- [x] 6.4 Charge screen: banner and details. Shedding leads over "below minimum current" wherever a closed gate is named, a refused resume included. Verify: "Limited by shedding", "Paused for lack of room", "Paused in the 6 A fallback", "Paused by the fallback" [L1]
+- [x] 6.5 Final UI size: build with `npm run check && npm test && npm run build`; `firmware/esp32/ui/` committed. Verify: the size line is under 102,400 B and recorded in D12 [L1]
+- [x] 6.6 Code review by a read-only `web-ui-dev` not involved in 6.1–6.4. Verify: findings fixed, then committed
 
 ## 7. User documentation
 

@@ -294,7 +294,7 @@ Owner decision: required, installer-only shedding settings, never in the `mqtt` 
 | Main stack (bound 24,576 B) | L2, after 0.3a: 18,016 B; with layout P 19,120 B, and 19,120 B with the 560 B record too. **Layout P (plain) is chosen**: `parse_mqtt` does not parse in place | 0.3, 0.3a, 0.5 measured; L3 on the classic chip in 9.1 |
 | Core-1 stack | the snapshot copy grows from 84 B to 100 B | 0.3 (control high-water) |
 | Boot | since 0.3a the large boot values are built outside main's poll frame (6,800 B, was 17,504 B); it relies on `StaticCell::init_with` building in place, which the L2 stack bound watches | 0.3a |
-| UI | 91,212 B now, 948 B under the old budget: any UI task needs the raised budget of 102,400 B (Q6) first | task 6.0, 6.5 |
+| UI | 91,212 → 98,215 B (zlib-9, load shedding included) under the raised budget of 102,400 B (Q6) | 6.5, measured 2026-12-22 |
 | Flash writes | installer PUTs only, a few per year; readings 0 per day | INV9, task 5.8 |
 
 If the margin of a classic image goes under 1,000 B, in this order: `u32` offsets instead of `u64` times in `GridInput` and the filter; the per-input view rendered from fewer fields; then the owner decides on the bar.
