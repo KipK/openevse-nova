@@ -75,16 +75,23 @@ it('scenario_open_mqtt', async () => {
   expect(field('User').value).toBe('nova');
   expect(field('Grid power topic (W)').value).toBe('meter/power');
   expect(field('Grid voltage at the charger (V)').value).toBe('meter/volts');
-  expect(screen.getByText('Positive = import from the grid, negative = export.')).toBeTruthy();
-  for (const phase of ['L2', 'L3']) {
-    const hint = document.getElementById(field(`Grid current ${phase} topic (A)`).getAttribute('aria-describedby')!.split(' ')[0]);
-    expect(hint?.textContent).toBe('Three-phase installations only. Leave this topic empty on single phase.');
-  }
-  expect(field('Grid current L1 topic (A)').getAttribute('aria-describedby')).toBeNull();
   expect(screen.getByText(/see the meter recipe in the Nova user guide/)).toBeTruthy();
   expect(screen.getByText(/^Connected/)).toBeTruthy();
   const protocol = [...field('Protocol').querySelectorAll('option')].map(option => option.value);
   expect(protocol).toEqual(['5', '3.1.1']);
+});
+
+it('scenario_optional_topics', async () => {
+  await start();
+  for (const [label, text] of [
+    ['Grid power topic (W)', 'Positive = import from the grid, negative = export. Needed for the power limit of Load shedding.'],
+    ['Grid current L1 topic (A)', 'Optional. Needed only if you set a current limit per phase in Load shedding.'],
+    ['Grid current L2 topic (A)', 'Optional, for a three-phase charger. Needed only if you set a current limit per phase in Load shedding.'],
+    ['Grid current L3 topic (A)', 'Optional, for a three-phase charger. Needed only if you set a current limit per phase in Load shedding.'],
+    ['Grid voltage at the charger (V)', 'Optional. Without it, Nova uses the voltage set in Settings, Installer.'],
+  ] as const) {
+    expect(document.getElementById(field(label).getAttribute('aria-describedby')!)!.textContent, label).toBe(text);
+  }
 });
 
 it('asks for the installer password without a session', async () => {
@@ -142,7 +149,7 @@ it('scenario_refused_by_validation', async () => {
   await advance(0);
   const l1 = field('Grid current L1 topic (A)');
   expect(l1.getAttribute('aria-invalid')).toBe('true');
-  expect(document.getElementById(l1.getAttribute('aria-describedby')!)!.textContent).toMatch(/no \+ or #/);
+  expect(document.getElementById(l1.getAttribute('aria-describedby')!.split(' ').at(-1)!)!.textContent).toMatch(/no \+ or #/);
   expect(field('Grid power topic (W)').getAttribute('aria-invalid')).toBe('false');
   expect(field(/Broker host/).value).toBe('edited.lan');
   expect(l1.value).toBe('meter/#');

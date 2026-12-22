@@ -30,8 +30,10 @@
   const disabled = $derived(!online || saving || !form);
   const hints: Partial<Record<string, string>> = {
     grid_power_topic: 'mqtt.sign_hint',
+    grid_current_l1_topic: 'mqtt.current_hint',
     grid_current_l2_topic: 'mqtt.three_phase_hint',
     grid_current_l3_topic: 'mqtt.three_phase_hint',
+    grid_voltage_topic: 'mqtt.voltage_hint',
   };
   const shown: string[] = ['host', 'port', 'protocol', 'client_id', 'user', 'password', 'base_topic', ...topicFields, 'grid_power_limit_topic'];
   const invalid = $derived(saveError?.code === 'invalid_field' ? String(saveError.details.field) : undefined);
