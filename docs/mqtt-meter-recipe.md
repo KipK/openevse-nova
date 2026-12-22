@@ -175,7 +175,7 @@ Use this to lower the power limit of load shedding from your home automation, fo
 
 - Publish a number of watts. Nova uses the lower of this number and the power limit set in load shedding. `0` pauses charging.
 - **Publish it retained.** Otherwise Nova forgets a lowered limit at each restart or MQTT settings change, until your next message. Nova uses this retained value even with **Use retained values** off.
-- The limit never expires. To lift it, publish a higher number. A text such as `unavailable` keeps the last limit.
+- The limit never expires. To go back to your normal limit, publish a number at or above it. A text such as `unavailable` keeps the last limit.
 
 ```sh
 mosquitto_pub -h <broker> -r -t nova/meter/grid_power_limit -m 4000
@@ -185,7 +185,7 @@ mosquitto_pub -h <broker> -r -t nova/meter/grid_power_limit -m 4000
 
 The voltage topic makes Nova's energy count more accurate. Without it, Nova counts energy with the voltage set in the installer system page. With it, Nova uses the real voltage of your supply.
 
-- Publish the voltage the charger itself is supplied with: about 230 V in Europe, 240 V on a US 240 V charger. Do not publish one 120 V leg there, or the 400 V between two phases.
+- Publish the voltage the charger itself is supplied with: about 230 V in Europe, 240 V on a US 240 V charger. In the US, do not publish the 120 V of a wall socket. In Europe, do not publish the 400 V between two phases.
 - A voltage far below the real one lets load shedding push the charge over your power limit, and one far above makes the charge slower to rise.
 - Nova keeps the last value it received, even if your meter stops sending.
 - Nova goes back to the configured voltage after a restart, after you change the MQTT settings, and until the first value arrives.
@@ -193,10 +193,10 @@ The voltage topic makes Nova's energy count more accurate. Without it, Nova coun
 
 ## 7. Late values
 
-Some meters update the current later than the power. To check yours:
+Some meters send their amps later than their watts. Old amps slow load shedding down and can pause the charge for no reason. To check yours, without the car charging:
 
-1. Watch the power and current readings on the MQTT page, without the car charging.
+1. Watch the power (W) and the current (A) on the MQTT page.
 2. Switch on a large appliance, such as a kettle. Switch it off a minute later.
-3. After each switch, compare current × voltage with the power. On a three-phase supply, add the three phases.
+3. After each switch, multiply the amps by the volts and compare with the watts. With three phases, do it for each phase, then add. The result may be a little above the watts, but both must go up and down together.
 
-The two should move together. The product is often a bit higher than a power in watts, but the jump should be alike. If, after a few seconds, the power has changed and the current has not (for example 500 W but 7 A at 230 V), the current is late. Then leave the current topics empty and use the power limit alone. On a three-phase supply, this means no protection for each phase.
+Example: the kettle is off again and the power drops to 500 W, but the current still shows 7 A (about 1,600 W) after several seconds. The amps are late. Then empty the current topics, and use only the power limit in load shedding. With three phases, no single phase is protected then.
