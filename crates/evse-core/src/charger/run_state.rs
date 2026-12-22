@@ -24,8 +24,8 @@
 //!   0xFE; not 0x00 nor a fault) counts as a last known 0x03, until a reboot (D5
 //!   "Unconfirmed wake", change `m2-pause-across-restart` D7). So do a fault, which the
 //!   controller ends by itself, and 0x00 read after 0xFE (a local wake). A 0xFE reading
-//!   whose vflags show the relay closed starts it too, whatever was read before. Repeated 0x00 readings do
-//!   not restart it.
+//!   whose vflags show the relay closed starts it too, whatever was read before. Repeated
+//!   0x00 readings do not restart it.
 use rapi::link::{is_fault_state, RunCommand, RunOp, RunOutcome, Start};
 
 use super::types::MIN_OFF_MS;
@@ -86,19 +86,6 @@ enum ConsoleWake {
     Ended,
 }
 
-/// The relay may have closed since the last reading that showed it open, and which later 0xFE
-/// reading tells that it opened again (change `m2-pause-across-restart`, design D7).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum ClosureUnseen {
-    No,
-    /// After a fault, a local wake or a `$SB`: a change into 0xFE. A `$SB` wakes no sleeping controller, and comes right
-    /// before the `$FE` that resumes a locked one: 0xFE read before and after it must not
-    /// hold that `$FE` back for one off time.
-    OnChange,
-    /// After a `$FE`: any 0xFE reading, 0xFE before the `$FE` included.
-    OnAnySleep,
-}
-
 /// What an explicit resume replaces, kept to take the decision back before its `$FE` or
 /// `$SB` is sent (`Charger::hold_local_resume`).
 #[derive(Clone, Copy, Debug)]
@@ -136,16 +123,20 @@ pub(crate) struct RunLatches {
     /// from B or C. A reading before the reply (a late `$AT` of an earlier command) may
     /// predate the wake and does not count.
     wake_unconfirmed: bool,
-    /// The same wake, and its outcome was not read after its reply (0x00 and fault states do
-    /// not show it): the relay closes up to 250 ms after a 0x00 reading and the `$AT 03` can
-    /// be lost, so a `$FS`, or a sleep read next, may open it. Neither used nor cleared by a
-    /// reading taken while the `$FE` is pending. Not used for a 0x00 reading: a controller
-    /// that stays in 0x00 after its `$SB` would restart the off time at each one and be held
-    /// for ever. A fault reading sets it too, and so does 0x00 read after 0xFE (a wake by the
-    /// button or the delay timer): the controller then passes through 0x00 and closes the
-    /// relay with no command of Nova's. A closure of which no reading tells, not even 0x00,
-    /// is left to [`RunLatches::asleep_with_the_relay`].
-    closure_unseen: ClosureUnseen,
+    /// The relay may have closed since the last reading that showed it open, by a wake whose
+    /// outcome was not read (change `m2-pause-across-restart`, design D7): a `$FS`, or a sleep
+    /// read next, may open it. Set by a `$FE`; by a `$SB`, unless the last reading was 0xFE
+    /// (it wakes no sleeping controller and comes right before the `$FE` that resumes a
+    /// locked one, which 0xFE read before and after it must not hold back; for a `$FS` before
+    /// the next reading, `wake_unconfirmed` is enough); by a fault reading and by 0x00 read
+    /// after 0xFE (the button or the delay timer): the controller then closes the relay with
+    /// no command of Nova's. Ended by 0x01 to 0x03 and 0xFE, not by 0x00 nor a fault: the
+    /// relay closes up to 250 ms after a 0x00 reading and the `$AT 03` can be lost. Neither
+    /// used nor cleared by a reading taken while a `$FE` is pending. Not used for a 0x00
+    /// reading: a controller that stays in 0x00 after its `$SB` would restart the off time at
+    /// each one and be held for ever. A closure of which no reading tells, not even 0x00, is
+    /// left to [`RunLatches::asleep_with_the_relay`].
+    closure_unseen: bool,
     /// First of the latest 0xFE readings in a row that show the relay still closed (see
     /// [`RunLatches::asleep_with_the_relay`]).
     asleep_closed_since_ms: Option<u64>,
@@ -178,7 +169,7 @@ impl RunLatches {
             wake_reply_pending: false,
             wake_answered: false,
             wake_unconfirmed: false,
-            closure_unseen: ClosureUnseen::No,
+            closure_unseen: false,
             asleep_closed_since_ms: None,
             after_cut: false,
             resume_ends_stop: false,
@@ -203,7 +194,7 @@ impl RunLatches {
             self.prev_state = None;
         }
         self.wake_unconfirmed = false;
-        self.closure_unseen = ClosureUnseen::No;
+        self.closure_unseen = false;
         self.boot_marker = false;
     }
 
@@ -259,21 +250,19 @@ impl RunLatches {
         }
         // A reading taken while a `$FE` is pending may predate the wake.
         let closure_unseen = if wake_pending || console_pending {
-            ClosureUnseen::No
+            false
         } else {
             let unseen = self.closure_unseen;
             // Neither 0x00 nor a fault shows the outcome: a controller that recovers passes
             // through 0x00 again before the relay closes.
             if is_active(state) || state == STATE_SLEEPING {
-                self.closure_unseen = ClosureUnseen::No;
+                self.closure_unseen = false;
             }
             unseen
         };
         // The controller may close the relay next with no command of Nova's.
         let local_wake = state == STATE_BOOT && prev == Some(STATE_SLEEPING);
-        if is_fault_state(state) || local_wake {
-            self.closure_unseen = self.closure_unseen.max(ClosureUnseen::OnChange);
-        }
+        self.closure_unseen |= is_fault_state(state) || local_wake;
         if state == STATE_BOOT {
             // A new `$AT 00` after an unconfirmed `$SB` is a new boot too.
             if prev != Some(STATE_BOOT) || relay_maybe_closed {
@@ -298,10 +287,9 @@ impl RunLatches {
             // 0xFE too. A `$FE` the controller refused closed nothing; that outcome is not a
             // console wake's.
             let may_have_opened = if prev == Some(STATE_SLEEPING) {
-                closure_unseen == ClosureUnseen::OnAnySleep
-                    && (console_wake || wake_outcome != Some(RunOutcome::Refused))
+                closure_unseen && (console_wake || wake_outcome != Some(RunOutcome::Refused))
             } else {
-                relay_maybe_closed || closure_unseen != ClosureUnseen::No
+                relay_maybe_closed || closure_unseen
             };
             if may_have_opened {
                 self.start_off_window(now_ms);
@@ -363,7 +351,8 @@ impl RunLatches {
     /// of it before: the off time starts. The `$AT fe` of a sleep carries that flag, and so
     /// does a poll until the vehicle stops drawing, so the start moves for
     /// [`SLEEP_RELAY_MAX_MS`] from the first such reading and no longer: a flag that stays
-    /// set cannot hold the controller for ever. Another reading, or a new wake, ends the row.
+    /// set cannot hold the controller for ever. Another reading ends the row; after a `$FE`,
+    /// `closure_unseen` starts the off time whatever the row.
     pub(crate) fn asleep_with_the_relay(&mut self, now_ms: u64, closed: bool) {
         if !closed {
             self.asleep_closed_since_ms = None;
@@ -444,15 +433,14 @@ impl RunLatches {
     /// (one `$FE` per decision, D4).
     pub(crate) fn wake_sent(&mut self) {
         self.wake_unconfirmed = true;
-        self.closure_unseen = self.closure_unseen.max(ClosureUnseen::OnChange);
-        self.asleep_closed_since_ms = None;
+        self.closure_unseen |= self.prev_state != Some(STATE_SLEEPING);
         self.boot_marker = false;
     }
 
     /// The frame of [`RunLatches::wake_sent`] is a `$FE`, Nova's or the console's.
     pub(crate) fn enable_sent(&mut self) {
         self.wake_sent();
-        self.closure_unseen = ClosureUnseen::OnAnySleep;
+        self.closure_unseen = true;
     }
 
     fn start_off_window(&mut self, now_ms: u64) {
@@ -466,10 +454,7 @@ impl RunLatches {
     /// plugged in since the last reading. So does a wake (`$FE`, `$SB`) whose outcome was not
     /// read after its reply: the controller may be charging already.
     pub(crate) fn pause_sent(&mut self, now_ms: u64, last_state: Option<u8>) {
-        if last_state.is_some_and(is_active)
-            || self.wake_unconfirmed
-            || self.closure_unseen != ClosureUnseen::No
-        {
+        if last_state.is_some_and(is_active) || self.wake_unconfirmed || self.closure_unseen {
             self.start_off_window(now_ms);
         }
     }
@@ -912,7 +897,8 @@ mod tests {
         assert_eq!(r.min_off_end_ms(), 50_000 + MIN_OFF_MS, "console");
     }
 
-    /// A flag that stays set moves the start by 3 s at most, for each wake of Nova's.
+    /// A flag that stays set moves the start by 3 s at most. A new `$FE` starts the off time
+    /// again by the watch on the wake, once.
     #[test]
     fn asleep_with_the_relay_closed_starts_the_window_for_3_s() {
         let mut r = RunLatches::new(0);
@@ -928,7 +914,7 @@ mod tests {
             assert_eq!(read(&mut r, now_ms, true), 44_000, "stuck at {now_ms}");
         }
         r.enable_sent();
-        assert_eq!(read(&mut r, 201_000, true), 201_000, "a new wake");
+        assert_eq!(read(&mut r, 201_000, true), 201_000, "the watch on a wake");
         assert_eq!(read(&mut r, 210_000, true), 201_000);
         // Seen open, then a sleep from a new closure.
         assert_eq!(read(&mut r, 215_000, false), 201_000);
