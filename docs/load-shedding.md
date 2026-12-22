@@ -36,7 +36,7 @@ Most homes need nothing more.
 
 ## If the meter stops
 
-Nova waits 60 seconds (**Meter value is too old after**), then does what you chose under **When meter values stop arriving**:
+Nova waits 90 seconds (**Meter value is too old after**), then does what you chose under **When meter values stop arriving**:
 
 - **Pause charging.** The safe choice, and the default.
 - **Charge at 6 A.** That is about 1,400 W on one phase, or 4,100 W on three phases. Nova no longer sees your house, so choose this only if your house and the car together can never go over your limit at that power. If the last values left no room for the car, charging stays paused.
@@ -47,7 +47,7 @@ When the meter works again, charging restarts by itself.
 
 **Current limit per phase.** The most each phase may carry, car included, for example 23 A for a 25 A breaker. Use it on a three-phase supply, where one phase can be overloaded while the total looks fine. Nova then needs the current of each phase. With both limits set, the stricter one wins. Some meters send their amps later than their watts: use the power limit alone in that case ([how to check](mqtt-meter-recipe.md#7-late-values)).
 
-**Meter value is too old after.** Choose at least twice the time between two values of your meter, so that one missing value does no harm. If your meter sometimes misses several in a row, choose more. Nova then also takes longer to notice a dead meter.
+**Meter value is too old after.** Choose about three times the time between two values of your meter, so that a missing value does no harm: 90 for a meter that sends every 30 seconds. Nova then also takes longer to notice a dead meter.
 
 **Wait before raising the current.** Nova raises the charge only after power has been free for this long, about 70 seconds for a setting of 60. This avoids ups and downs when appliances switch on and off. Slowing down never waits. Keep 60, unless your meter's values arrive later than that.
 

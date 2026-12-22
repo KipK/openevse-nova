@@ -229,7 +229,7 @@ Integer, i64 intermediates, every division rounded toward the lower cap. `n` = i
 ### D7. Resolver integration and anti-thrash
 - `CapSource::LoadShedding`, last in tie order (existing ties unchanged), `CAP_COUNT` 6, API name `load_shedding`. `Inputs` gains `load_shedding: CapState`, set by the charger from the shedder like `firmware_update` today (`charger/mod.rs:953-965`). No new gate (D5).
 - **Thrash bounds (re-checked for Q9):** a shedding pause is a Nova gate pause. A resume needs every gate open for the dwell (30,000 ms) and `MIN_OFF_MS` (30,000 ms) since the relay may have opened; both run in parallel from the pause, so a full pause-resume cycle lasts at least 30 s, not 60 s as the first draft claimed (INV12). The dwell is the hysteresis: a load that crosses the limit more often than every 30 s keeps the charge paused rather than cycling it. Adding the EV term back removes self-induced cycling (D4.3, INV16), with a voltage not far below the true one (D4.6). The rise filter no longer delays restarts (D6). If 30 s cycles prove too frequent at L3, a longer dwell for shedding pauses is a later, separate decision.
-- **Pause at low load (m2-mqtt-client S6):** a pause can bring the house below a meter's report threshold, so it reports only at its periodic interval. The default refresh delay (60 s) exceeds the owner's 30 s interval with margin; the user owns the setting (owner). Tested at L1 and L3 (INV13).
+- **Pause at low load (m2-mqtt-client S6):** a pause can bring the house below a meter's report threshold, so it reports only at its periodic interval. The default refresh delay (90 s) exceeds the owner's 30 s interval with margin; the user owns the setting (owner). Tested at L1 and L3 (INV13).
 
 - **With the other pauses** (review 0.6; existing rules of `charge-control`, tested in task 3.10):
   - *User pause, mode Off:* both stay on top of a shedding stop. A resume command during the stop is refused (409 `gate_closed`) and the user pause stays: the user resumes once shedding allows it. Off then Normal during the stop is accepted, and Nova resumes its own pause after the stop and the dwell.
@@ -308,7 +308,7 @@ If the margin of a classic image goes under 1,000 B, in this order: `u32` offset
 
 | Setting or constant | Default | Bounds | Why |
 |---|---|---|---|
-| Refresh delay | 60 s | 5–600 s | above the owner's 30 s periodic report with margin (A21); 5 s for meters reporting every second |
+| Refresh delay | 90 s (owner, 2026-12-22; was 60) | 5–600 s | three times the owner's 30 s periodic report (A21), so that one missing report does no harm: a gap of 57 s was seen on their chain (A25); 5 s for meters reporting every second |
 | Rise filter | 60 s | 0–900 s (0 = off) | rides out appliance cycles; upstream smoothed with τ 60 s |
 | Fallback | `stop` | `stop`, `min` (6000 mA) | owner |
 | Power limit | none | 1,000–500,000 W | within the power plausibility range |

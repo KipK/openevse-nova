@@ -34,7 +34,7 @@ impl Settings {
         enabled: false,
         power_limit_w: 0,
         current_limit_ma: 0,
-        refresh_delay_s: 60,
+        refresh_delay_s: 90,
         fallback: Fallback::Stop,
         rise_filter_s: 60,
     };
