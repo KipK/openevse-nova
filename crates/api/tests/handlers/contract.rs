@@ -129,6 +129,14 @@ fn every_error() -> Vec<(&'static str, ApiError)> {
     ]
 }
 
+// The contract of `m2-load-shedding` is written before its handlers (task 4.1). Task 4.2 adds the
+// shedding route and `limits_not_set`, then removes both lists; a list left behind fails below.
+const PENDING_CODES: [&str; 1] = ["limits_not_set"];
+const PENDING_OPS: [(&str, &str); 2] = [
+    ("GET", "/api/v1/installer/shedding"),
+    ("PUT", "/api/v1/installer/shedding"),
+];
+
 #[test]
 fn scenario_response_matches_the_contract_for_every_error() {
     let contract = contract();
@@ -136,12 +144,18 @@ fn scenario_response_matches_the_contract_for_every_error() {
     for (code, e) in every_error() {
         errors.entry(code).or_default().push(e);
     }
+    let mut listed = errors
+        .keys()
+        .map(|c| (*c).to_owned())
+        .collect::<BTreeSet<_>>();
+    for code in PENDING_CODES {
+        assert!(
+            listed.insert(code.to_owned()),
+            "{code} is no longer pending"
+        );
+    }
     assert_eq!(
-        errors
-            .keys()
-            .map(|c| (*c).to_owned())
-            .collect::<BTreeSet<_>>(),
-        contract.error_codes,
+        listed, contract.error_codes,
         "codes rendered vs `Error.anyOf` of the contract"
     );
     let unlisted: Vec<_> = contract
@@ -158,6 +172,9 @@ fn scenario_response_matches_the_contract_for_every_error() {
     for ((method, path), statuses) in &contract.ops {
         for (status, codes) in statuses {
             for code in codes {
+                if PENDING_CODES.contains(&code.as_str()) {
+                    continue;
+                }
                 let variants = errors
                     .get(code.as_str())
                     .unwrap_or_else(|| panic!("{method} {path} {status}: no error for {code}"));
@@ -183,6 +200,7 @@ fn scenario_response_matches_the_contract_for_every_error() {
     // Every code is declared by an operation, except the two that belong to no operation: an
     // unknown path or method is answered before any operation is known.
     covered.extend(["not_found".to_owned(), "method_not_allowed".to_owned()]);
+    covered.extend(PENDING_CODES.map(str::to_owned));
     assert_eq!(
         covered, contract.error_codes,
         "codes declared by an operation"
@@ -653,6 +671,12 @@ fn scenario_response_matches_the_contract_for_every_route() {
     assert!(contract.ops[&events].contains_key(&101));
     covered.insert(events);
 
+    for (method, path) in PENDING_OPS {
+        assert!(
+            covered.insert((method.into(), path.into())),
+            "{method} {path} is no longer pending"
+        );
+    }
     let in_contract: BTreeSet<Op> = contract.ops.keys().cloned().collect();
     assert_eq!(
         covered, in_contract,
