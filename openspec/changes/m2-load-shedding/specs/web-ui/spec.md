@@ -34,12 +34,15 @@ The UI SHALL consist of at most two assets served from the firmware image, whose
 
 ## ADDED Requirements
 
-### Requirement: The installer configures load shedding
-Load shedding SHALL be an option that the installer turns on, off by default. While it is off, the Load shedding section SHALL show only the switch with its explanation, and SHALL keep the stored settings for the next time. While it is on, the section SHALL offer the installer the shedding settings, each with a one-line explanation and an example, and SHALL ask for the PIN like the other installer pages without an installer session. It SHALL say which MQTT topics each limit needs and show when one is missing.
+### Requirement: Load shedding is an option
+Load shedding SHALL be an option that the installer turns on, off by default. While it is off, the Load shedding section SHALL show only the switch with its explanation, and SHALL keep the stored settings for the next time.
 
 #### Scenario: Option off
 - **WHEN** the installer opens the Load shedding section with load shedding off
 - **THEN** only the switch and its explanation are shown, and turning it on shows the settings with their stored values
+
+### Requirement: The installer configures load shedding
+While load shedding is on, the Load shedding section SHALL offer the installer the shedding settings, each with a one-line explanation and an example, and SHALL ask for the PIN like the other installer pages without an installer session. It SHALL say which MQTT topics each limit needs and show when one is missing.
 
 #### Scenario: Power limit without a power topic
 - **WHEN** a power limit is set and no grid power topic is configured
