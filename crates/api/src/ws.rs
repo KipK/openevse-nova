@@ -571,7 +571,9 @@ enum Occupant {
 }
 
 /// Bytes of one hub slot, an `Option<(Interface, Occupant)>`: the hub allocates `MAX_CLIENTS` of
-/// them at once, at boot (`m1-web-ui` F41, D19). A test asserts its upper bound.
+/// them at once, at boot (`m1-web-ui` F41, D19). A test asserts its upper bound, 1,024 B, and
+/// **the slot is full** (1,024 B on the host since `m2-load-shedding`): anything more in
+/// [`Session`] has to take the room of something else.
 pub const SLOT_BYTES: usize = core::mem::size_of::<Option<(Interface, Occupant)>>();
 
 /// An admitted client. Dropping it frees its slot.

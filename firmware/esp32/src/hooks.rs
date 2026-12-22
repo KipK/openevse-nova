@@ -1311,7 +1311,7 @@ const LOG_PREFIX: usize = 96;
 /// `GET /debug/log[?after=<next>]`: whole lines of the console ring, read in pieces of 256 B (one
 /// critical section each, as the console source of the stream will), as many as the reply buffer
 /// holds. Cursor rules and the escaping are `api::console`'s; this is the same read as
-/// `render_message`, into the hook's reply buffer (2,048 B, under that function's `FRAME_BUF`).
+/// `render_message`, into the hook's reply buffer (`STATE_BUF`, under that function's `FRAME_BUF`).
 fn log_ring(query: &[u8], buf: &mut [u8]) -> Result<Served, ApiError> {
     let after = if query.is_empty() {
         None

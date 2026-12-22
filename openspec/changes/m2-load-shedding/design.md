@@ -273,6 +273,7 @@ Owner decision: required, installer-only shedding settings, never in the `mqtt` 
 - The installer MQTT resource reports the sixth topic and its reading.
 - To keep `api::state::Snapshot` small on the main stack (A20), the per-input view lives in its own cross-core cell written by core 1 at publish and rendered by its own non-inlined function; `Snapshot` grows by the cap entry and a few status bytes only. Task 0.3 measures it.
 - Additive within v1 (`api_version` unchanged before release).
+- State buffer 2,048 → 2,688 B (task 4.3): the widest document is 2,579 B (every input retained, all warnings, type-wide values); the per-input view stays in the state. The buffer is on the heap (D12).
 - Settled with the contract (4.1): `inputs` holds only the needed inputs; `value_milli` and `age_ms` are those of the newest reading of the input, so the retained one while `retained` is present, and null without a value or on an error; `retained` is only ever `true`; before the image mark, `image_not_confirmed` wins over `limits_not_set`.
 
 ### D11. UI and user documentation
@@ -296,6 +297,7 @@ Owner decision: required, installer-only shedding settings, never in the `mqtt` 
 | Boot | since 0.3a the large boot values are built outside main's poll frame (6,800 B, was 17,504 B); it relies on `StaticCell::init_with` building in place, which the L2 stack bound watches | 0.3a |
 | UI | 91,212 → 98.2 KB (zlib-9, load shedding included) under the raised budget of 102,400 B (Q6) | 6.5, measured 2026-12-22 |
 | Flash writes | installer PUTs only, a few per year; readings 0 per day | INV9, task 5.8 |
+| State buffer (heap) | `STATE_BUF` 2,048 → 2,688 B (task 4.3, D10: the widest state document is 2,579 B): +640 B of session buffer per open stream (1,280 B at 2 streams, 2,560 B at 4) and +640 B per reply buffer in flight; the upgrade peak, the read cache's HTTP headroom and both upload reserves grow by 1,280 B. Task 4.4 gives 1,280 B back to the main heap from the main-stack margin won by 0.3a | 4.3 (main-stack margin after it: `release esp32` 2,544 B, `test esp32` 2,560 B; `release esp32` image 1,238,944 B) [L1 size]; 4.4; heap at L3 in 9.1 |
 
 If the margin of a classic image goes under 1,000 B, in this order: `u32` offsets instead of `u64` times in `GridInput` and the filter; the per-input view rendered from fewer fields; then the owner decides on the bar.
 

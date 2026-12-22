@@ -4180,7 +4180,7 @@ components:
       type: object
       additionalProperties: false
       description: |
-        Canonical charger state (design D6). Serialised size ≤ 2048 bytes (`m1-web-ui` D9: 1.1 adds
+        Canonical charger state (design D6). Serialised size ≤ 2688 bytes (`m2-load-shedding` D10; `m1-web-ui` D9: 1.1 adds
         `vehicle_connected`, `limits.caps` and `installer.limits_rev` / `installer.system_rev`;
         `m2-phases-energy-meter` adds `measurements.power_w` and `energy`, and drops the
         controller-sourced `charge_time_s`, `session_energy_wh` and `lifetime_energy_wh`).
@@ -5649,7 +5649,7 @@ components:
       description: |
         Whole console log lines after the cursor of the client's subscription (a `{"console":…}`
         frame), sent at most once per 500 ms per client and only when the log holds lines past
-        the cursor. Serialised size ≤ 2128 bytes (the stream's frame bound): at most 1988 bytes of
+        the cursor. Serialised size ≤ 2128 bytes: at most 1988 bytes of
         escaped text and an envelope of at most 140 bytes. Each line is one log record, printable
         ASCII (any other byte inside a record is written as `\xhh`), ending with `\n` in `text`.
         To read on after a reconnect, subscribe with this `next` and `boot`.

@@ -35,10 +35,12 @@ pub const RING_BYTES: usize = 4096;
 pub const CONSOLE_LINE_MAX: usize = 960;
 /// The console message without its text: `{"type":"console",...,"text":"` and the closing `"}`.
 pub const ENVELOPE_MAX: usize = 140;
-/// Escaped text per message (F-I8).
-pub const TEXT_MAX: usize = FRAME_BUF - ENVELOPE_MAX;
-/// JSON escaping of a printable-ASCII line at most doubles it; one line always fits a message.
-const _: () = assert!(2 * CONSOLE_LINE_MAX + ENVELOPE_MAX <= FRAME_BUF);
+/// Escaped text per message (F-I8), a bound of the contract: it does not grow with [`FRAME_BUF`].
+pub const TEXT_MAX: usize = 1988;
+/// JSON escaping of a printable-ASCII line at most doubles it; one line always fits a message,
+/// and a message always fits a frame.
+const _: () = assert!(2 * CONSOLE_LINE_MAX <= TEXT_MAX);
+const _: () = assert!(TEXT_MAX + ENVELOPE_MAX <= FRAME_BUF);
 /// The reader copies at most this many bytes per critical section.
 pub const PIECE: usize = 256;
 /// A session is sent at most one console message per this time.

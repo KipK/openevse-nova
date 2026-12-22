@@ -343,8 +343,8 @@ fn the_worst_case_state_serialises_within_the_state_buffer() {
     )
     .expect("fits");
     assert!(reply.len <= STATE_BUF, "{} bytes", reply.len);
-    // The fixture is the true worst case: 2,579 B with load shedding, over `STATE_BUF` (open design
-    // problem of `m2-load-shedding` 4.3); a shrinking one would hide growth.
+    // The fixture is the true worst case (2,579 B with load shedding): a shrinking one would hide
+    // growth.
     assert!(reply.len >= 2579, "{} bytes", reply.len);
     let body = std::str::from_utf8(&buf[..reply.len]).unwrap();
     for gate in ["mode_off", "below_minimum", "installer_config_invalid"] {

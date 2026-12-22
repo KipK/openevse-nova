@@ -736,7 +736,7 @@ fn the_widest_document_fits_its_buffer() {
     let ex = get_with(&mut rig, session, &cells, u64::MAX);
     // Ages are 20 digits here; the three counters stay at 1 digit (u32::MAX would add 27 B), so a
     // fixed margin under `STATE_BUF` covers them. Group 5's HTTP reply buffer must be at least
-    // `STATE_BUF` (2048 B).
+    // `STATE_BUF`.
     assert_eq!(ex.status, 200);
     assert!(ex.body.contains("out_of_range"), "{}", ex.body);
     assert!(ex.body.contains(r#""use_retained":true"#), "{}", ex.body);

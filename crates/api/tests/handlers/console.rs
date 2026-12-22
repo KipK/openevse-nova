@@ -379,7 +379,7 @@ fn the_frame_bound_holds_for_a_text_of_quotes_and_backslashes() {
         1,
         "two 959 B lines would pass 1,988 B"
     );
-    assert!(m.len <= FRAME_BUF && m.len > FRAME_BUF - 250, "{} B", m.len);
+    assert!(m.len <= 2128 && m.len > 2128 - 250, "{} B", m.len);
     // Every message of a full replay is within the bound, and no line is lost.
     let mut cursor = Cursor::Oldest;
     let mut lines = 0;
@@ -395,7 +395,7 @@ fn the_frame_bound_holds_for_a_text_of_quotes_and_backslashes() {
 fn the_envelope_and_text_bounds_fit_the_frame() {
     const { assert!(2 * CONSOLE_LINE_MAX + ENVELOPE_MAX <= FRAME_BUF) };
     assert_eq!(TEXT_MAX, 1988);
-    assert_eq!(FRAME_BUF, 2128);
+    assert_eq!(FRAME_BUF, 2768);
 }
 
 #[test]

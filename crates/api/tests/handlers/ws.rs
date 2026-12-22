@@ -565,8 +565,8 @@ fn the_worst_case_state_frame_fits_the_frame_buffer() {
         .expect("fits")
         .expect("a state");
     assert!(len <= FRAME_BUF);
-    // `m1-web-ui` D9: 2,048 B of state and its envelope.
-    assert_eq!((render::STATE_BUF, FRAME_BUF), (2048, 2128));
+    // `m2-load-shedding` D10: 2,688 B of state and its envelope.
+    assert_eq!((render::STATE_BUF, FRAME_BUF), (2688, 2768));
 }
 
 fn all_event_kinds() -> Vec<(&'static str, EventKind)> {
@@ -958,8 +958,7 @@ fn scenario_installer_data_stays_off_the_stream() {
     ctx.limits_rev = u32::MAX;
     ctx.system_rev = u32::MAX;
     ctx.shedding_rev = u32::MAX;
-    // One input only: every one of them does not fit (the worst-case tests).
-    ctx.shedding.0[0] = crate::state::widest_shedding().0[0];
+    ctx.shedding = crate::state::widest_shedding();
     ctx.energy = api::state::EnergyView {
         session_wh: u64::MAX,
         session_charge_time_s: u32::MAX,
@@ -979,8 +978,11 @@ fn scenario_installer_data_stays_off_the_stream() {
         energy_meter_unreadable: true,
         mqtt_config_unreadable: true,
     };
-    let mut snap = snapshot(0, 16_000, 0);
-    snap.installer_max_ma = u32::MAX;
+    let snap = Snapshot {
+        state: full_state(),
+        read_at_ms: u64::MAX,
+        installer_max_ma: u32::MAX,
+    };
     let mut s = Session::new();
     let mut buf = [0u8; FRAME_BUF];
     let len = s
