@@ -45,12 +45,16 @@ The shedding settings SHALL be stored in the installer record, never in the MQTT
 - **WHEN** shedding is enabled with a power limit and the MQTT record is unreadable at start
 - **THEN** the shedding settings still apply and the shedding fallback applies with the reason that there is no meter data source
 
-### Requirement: An unreadable installer record keeps charging blocked with shedding unknown
-An unreadable installer record SHALL keep the installer maximum at 0 mA, as today, and SHALL report the shedding settings as unreadable. It SHALL never read as shedding disabled with charging allowed.
+### Requirement: An unreadable installer record never drops shedding silently
+An unreadable installer record SHALL keep the installer maximum at 0 mA, as today, and SHALL read as shedding enabled with no limit set and the fallback `stop`, reported as `settings_unreadable`. Storing the installer limits again SHALL keep that state, across restarts, until the installer stores shedding settings; before the image mark, storing them over an unreadable record SHALL be refused as image not confirmed.
 
 #### Scenario: Damaged installer record
 - **WHEN** the installer record fails its integrity check at start
 - **THEN** the gate "installer configuration invalid" is closed and the shedding state reports `settings_unreadable`
+
+#### Scenario: Limits stored again after the damage
+- **WHEN** the installer record was unreadable, the installer stores a new installer maximum and phase count, and Nova restarts
+- **THEN** charging stays paused by load shedding with the reason `settings_unreadable`, until the installer stores shedding settings, enabled or not
 
 ### Requirement: Shedding settings are validated
 Nova SHALL refuse shedding settings that break any of these rules, naming the field and storing nothing:
@@ -70,7 +74,7 @@ Nova SHALL refuse shedding settings that break any of these rules, naming the fi
 - **THEN** the settings are refused naming the refresh delay
 
 ### Requirement: Shedding settings apply without a restart once stored
-A change of shedding settings SHALL take effect only after its record was written successfully, within 1000 ms of the write, without a restart. A failed write SHALL leave running and stored settings unchanged and SHALL be reported. Before the running image is marked valid, a change SHALL be refused and never queued. A change of the installer limits SHALL keep the stored shedding settings, and a change of the shedding settings SHALL keep the stored installer maximum and phase count.
+A change of shedding settings SHALL take effect only after its record was written successfully, within 1000 ms of the write, without a restart. A failed write SHALL leave running and stored settings unchanged and SHALL be reported. Before the running image is marked valid, a change SHALL be refused and never queued.
 
 #### Scenario: Power limit lowered during a charge
 - **WHEN** the installer stores a lower power limit that gives a cap of 10000 mA during a charge at 16 A
@@ -80,10 +84,25 @@ A change of shedding settings SHALL take effect only after its record was writte
 - **WHEN** the record write of new shedding settings fails
 - **THEN** the previous shedding settings keep running and a storage error is reported
 
+#### Scenario: Before the image mark
+- **WHEN** shedding settings are submitted before the running image is marked valid
+- **THEN** they are refused as image not confirmed, and nothing is stored or queued
+
+### Requirement: Installer limits and shedding settings do not overwrite each other
+A change of the installer limits SHALL keep the shedding settings, and a change of the shedding settings SHALL keep the accepted installer maximum and phase count. A change of shedding settings SHALL be refused while no installer maximum is set.
+
 #### Scenario: Limits changed after shedding was set
 - **WHEN** shedding is stored enabled with a 9000 W power limit and the installer then stores a new installer maximum
 - **THEN** shedding is still enabled with a 9000 W power limit
 
-#### Scenario: Before the image mark
-- **WHEN** shedding settings are submitted before the running image is marked valid
-- **THEN** they are refused as image not confirmed, and nothing is stored or queued
+#### Scenario: Shedding stored while a lower maximum is not saved yet
+- **WHEN** the installer maximum went from 32000 to 16000 mA, its write failed so it runs unsaved, and new shedding settings are stored
+- **THEN** after a restart the installer maximum is 16000 mA and the new shedding settings apply
+
+#### Scenario: Lower maximum before the image mark
+- **WHEN** a three-phase unit has an installer record stored before shedding existed, and the installer lowers the maximum before the running image is marked valid
+- **THEN** the lower maximum is stored and applied, and the record stays readable by the previous image
+
+#### Scenario: No installer maximum yet
+- **WHEN** shedding settings are submitted on a unit with no installer maximum
+- **THEN** they are refused as limits not set, and nothing is stored

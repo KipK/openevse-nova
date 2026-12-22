@@ -64,25 +64,29 @@ With an installer session, `GET /api/v1/installer/shedding` SHALL return the sto
 - **WHEN** an installer session PUTs shedding settings before the running image is marked valid
 - **THEN** the response is 409 `image_not_confirmed` and nothing is stored
 
+#### Scenario: No installer limits yet
+- **WHEN** an installer session PUTs shedding settings on a unit with no installer maximum
+- **THEN** the response is 409 `limits_not_set` and nothing is stored
+
 #### Scenario: No installer session
 - **WHEN** a client without an installer session reads or writes the shedding resource
 - **THEN** the request is refused like the other installer routes
 
 ### Requirement: State reports load shedding
-The state SHALL include `shedding` with `state` (`off`, `active` or `fallback`), the `fallback` in force or null, the `reason` (`no_source`, `input_missing`, `input_stale`, `input_error`, `waiting_readings`, `settings_unreadable`, or null), `cap_ma`, `computed_ma`, the effective `power_limit_w` or null, and per input used its `status` (`missing`, `waiting`, `live`, `stale`, `error`), `value_milli`, `age_ms`, and `retained` true when a retained value is in use for lowering.
+The state SHALL include `shedding`: `state` (`off`, `active`, `fallback`), the `fallback` in force or null, the `reason` (`no_source`, `input_missing`, `input_stale`, `input_error`, `waiting_readings`, `settings_unreadable`, or null), the effective `power_limit_w` or null, and per input needed its `status` (`missing`, `waiting`, `live`, `stale`, `error`), `value_milli`, `age_ms`, and `retained` true when a retained value lowers the cap. The cap SHALL be in `limits.caps` only.
 
 #### Scenario: Active with a live meter
 - **WHEN** shedding is enabled with a power limit, grid power is live at 3000 W received 2000 ms ago, and the cap is 25000 mA
-- **THEN** `shedding.state` is `active`, `cap_ma` is 25000 and the grid power input is `live` with `value_milli` 3000000 and `age_ms` 2000
+- **THEN** `shedding.state` is `active`, `limits.caps.load_shedding` is 25000 and the grid power input is `live` with `value_milli` 3000000 and `age_ms` 2000
 
 #### Scenario: Fallback after the feed stopped
 - **WHEN** the grid power feed stopped 70000 ms ago with a 60 s refresh delay and the fallback `stop`
-- **THEN** `shedding.state` is `fallback`, `fallback` is `stop`, `reason` is `input_stale`, the grid power input is `stale`, and `closed_gates` contains `load_shedding`
+- **THEN** `shedding.state` is `fallback`, `fallback` is `stop`, `reason` is `input_stale`, the grid power input is `stale`, `limits.caps.load_shedding` is 0, `binding` is `load_shedding` and `closed_gates` contains `below_minimum`
 
 #### Scenario: Shedding disabled
 - **WHEN** shedding is disabled
 - **THEN** `shedding.state` is `off` and `limits.caps.load_shedding` is null
 
 #### Scenario: Contract carries the new names
-- **WHEN** the host test suite renders a state with shedding in fallback and the gate `load_shedding` closed
+- **WHEN** the host test suite renders a state with shedding in fallback and binding
 - **THEN** it validates against `api/openapi.yaml` without a change of `api_version`

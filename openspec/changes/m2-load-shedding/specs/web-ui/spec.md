@@ -68,14 +68,18 @@ The MQTT section SHALL offer the dynamic power limit topic as optional, and on a
 - **THEN** the page warns before sending that charging pauses until fresh meter readings arrive
 
 ### Requirement: The Charge screen names load shedding
-When load shedding binds or pauses the charge, the banner SHALL name load shedding and, in fallback, the reason in plain words, and the details view SHALL list the load shedding cap.
+When load shedding binds or pauses the charge, the banner SHALL name load shedding and, in fallback, the reason in plain words, instead of "below minimum current", and the details view SHALL list the load shedding cap.
 
 #### Scenario: Limited by shedding
 - **WHEN** `binding` is `load_shedding` at 11000 mA
 - **THEN** the banner says the current is reduced to protect the house supply, and the details list load shedding 11 A
 
+#### Scenario: Paused for lack of room
+- **WHEN** `binding` is `load_shedding` at 4000 mA and `shedding.state` is `active`
+- **THEN** the banner says charging is paused because the house uses too much, and that it resumes by itself
+
 #### Scenario: Paused by the fallback
-- **WHEN** `closed_gates` contains `load_shedding` with reason `input_stale`
+- **WHEN** `binding` is `load_shedding` at 0 mA and `shedding.reason` is `input_stale`
 - **THEN** the banner says charging is paused because the meter has not sent a recent value
 
 ### Requirement: Shedding texts are written for non-technical users

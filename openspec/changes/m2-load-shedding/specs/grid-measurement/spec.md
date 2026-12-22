@@ -43,6 +43,10 @@ After a restart of Nova, a settings revision change, or a period stale or in err
 - **WHEN** grid power is in error and two valid live readings arrive 6000 ms apart
 - **THEN** grid power is live from the second reading
 
+#### Scenario: Meter slower than the refresh delay
+- **WHEN** the refresh delay is 60 s and live grid power readings arrive every 90 s
+- **THEN** grid power is never live
+
 #### Scenario: Refresh delay raised while stale
 - **WHEN** grid power is stale, last received 70000 ms ago with a 60 s refresh delay, and the installer stores a refresh delay of 300 s
 - **THEN** grid power stays stale until a new valid live reading, and becomes live only with a second one at least 5000 ms after it

@@ -14,8 +14,8 @@ A charge can trip the house supply when the rest of the house draws a lot. `m2-m
   - A limit is active when its value and topic(s) are set; the cap is the minimum of the active limits.
   - A single-phase charger uses the L1 slot only, labelled "the phase the charger is on". No extra setting (owner).
 - **Voltage (owner).** Shedding converts power to current with the effective voltage of `m2-grid-voltage` (archived 2026-12-22), unchanged: the last live voltage received, without expiry, within 80–480 V, else the configured one. It never causes the fallback, and no value is refused: the user is responsible for the topic they configure. Its effect on the cap is in the design (D4.6). The configured voltage never limits the cap while a measured one is in use (owner, Q11).
-- **Asymmetric response (owner).** Decreases apply at once. Increases pass an optional **rise filter** (s): the cap rises only to what the headroom allowed for the whole filter time. The cap is recomputed at every reading.
-- **Resolver.** A `LoadShedding` cap and a shedding gate, with reasons.
+- **Asymmetric response (owner).** Decreases apply at once, as far as the vehicle's own changes of current leave them certain (D4.3). Increases pass an optional **rise filter** (s): the cap rises only to what the headroom allowed for the whole filter time. The cap is recomputed at every reading.
+- **Resolver.** A `LoadShedding` cap, with reasons. The fallback stop is a cap of 0 mA; no new gate.
 - **MQTT.** A sixth topic for the dynamic limit; new `mqtt` record version.
 - **Settings.** The shedding settings go in the installer record (v3), a required kind (owner, 2026-12-21).
 - **API, UI, docs.** Installer shedding resource; state shows the cap, its inputs with age, an active fallback. UI and user documentation written for non-technical users (owner).
@@ -40,7 +40,7 @@ Shedding is a hard current cap fed by untrusted network data. Risks: stale or re
 - `grid-measurement`: power, currents, dynamic power limit, freshness. The voltage requirements do not change.
 - `mqtt`: dynamic power-limit topic; "MQTT never acts on the charger" reworded, since the control turn now acts on readings.
 - `config`: shedding settings in the installer record; `mqtt` record version.
-- `charge-constraints`: `LoadShedding` cap and shedding gate.
+- `charge-constraints`: `LoadShedding` cap.
 - `local-api`: installer shedding resource, state fields.
 - `web-ui`: shedding settings and state, UI size budget.
 - `http-server`: the same UI size budget.
