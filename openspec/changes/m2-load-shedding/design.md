@@ -330,7 +330,7 @@ Steps that act: T1 read the snapshot into the grid inputs; T2 take the reading w
 | T5 | 503 `storage_error`, running settings unchanged | n/a | n/a | n/a | Second PUT while staged: 503 `busy` | Power cut: old or new record (atomic) | n/a | Store still runs (the yield is MQTT's) | n/a |
 | T6 | Cell never written, or the record unreadable: "enabled with no limit", fallback `stop` | Core 1 stalled: no new target, heartbeat pulses stop after the target TTL, controller falls to 6 A | n/a | n/a | One critical section: a turn sees old or new, never a mix | Cell rebuilt from the record at boot | n/a | n/a | n/a |
 | T7 | A topic over 52 B: 422; decode of v4+: `NewerVersion`, MQTT disabled (`mqtt_config_unreadable`) → shedding `no_source` fallback | n/a | n/a | n/a | MQTT store: rev bump → every input `waiting` (INV7), shedding fallback until N1 | v1/v2 read with no dynamic topic | n/a | PUT during yield stored, applied on resume | n/a |
-| T8 | Error or implausible: absent, configured limit applies | Never expires (lowers only) | Stored even with `use_retained` off | Latest wins | Rev bump clears it: configured limit until a new message | Lost: configured limit | n/a | Kept | n/a |
+| T8 | Error or implausible: the last valid value stays (Q12); absent before any | Never expires (lowers only) | Stored even with `use_retained` off | Latest wins | Rev bump clears it: configured limit until a new message | Lost: configured limit | n/a | Kept | n/a |
 
 Power cut at any step: nothing of shedding is persisted except the installer record (atomic write, `config-storage`). Client gone or cancelled: a staged store completes; its result is dropped. Concurrent request: installer writes are serialised (503 `busy`).
 
