@@ -1,8 +1,9 @@
 //! The `LoadShedding` cap (design D3 to D6).
 //!
 //! The cap in force is one number that lasts. Each turn moves it only as far as the readings
-//! prove: down at once over a limit, down after 7 s otherwise, up only when every reading of the
-//! rise filter time allowed it. The fallback and the retained readings act on the output.
+//! prove: down at once over a limit, down after 7 s otherwise, up only on the receipt of a
+//! reading, when every reading of the rise filter time allowed it, two of each input at least.
+//! The fallback and the retained readings act on the output.
 
 use core::array;
 
@@ -23,7 +24,7 @@ const HOLD_S: u16 = 7;
 const HIGH_BUCKETS: usize = HOLD_S as usize + 1;
 /// The rise filter time is cut in this many parts...
 const RISE_PARTS: u64 = 8;
-/// ... plus the one it starts in, so a rise waits between W and 1.125 × W, never less.
+/// ... plus the one it starts in, so the window is W to 1.125 × W long, never less than W.
 const LOW_BUCKETS: usize = RISE_PARTS as usize + 1;
 /// Grid power and the three currents.
 pub const INPUTS: usize = 4;
@@ -134,6 +135,8 @@ impl Limit {
 struct Caps {
     /// With the lowest vehicle current.
     low_ma: u32,
+    /// Idem, from the reading before the newest one of each input.
+    before_ma: u32,
     /// With the highest vehicle current.
     high_ma: u32,
     /// Idem, of the inputs over their limit alone.
@@ -148,7 +151,8 @@ pub struct Shedder {
     ev: EvCurrent,
     /// The cap in force, [`NO_LIMIT_MA`] until there is one.
     cap_ma: u32,
-    /// The caps computed with the lowest vehicle current: a rise needs all of them.
+    /// The caps computed with the lowest vehicle current: a rise needs all of them, and the
+    /// newest reading but one of each input.
     lows: Window<LOW_BUCKETS>,
     /// Width of a bucket of `lows`.
     low_bucket_ms: u64,
@@ -225,7 +229,8 @@ impl Shedder {
         });
         let power_limit_w = needed[0].map(|_| self.power_limit_w());
 
-        self.move_cap(t, &caps, live);
+        let measured = needed.iter().flatten().any(|input| input.is_fresh());
+        self.move_cap(t, &caps, live, measured);
         self.set_output(t.now_ms, live);
         self.retained_ma = retained_ma;
         self.status = SheddingStatus {
@@ -277,20 +282,27 @@ impl Shedder {
         };
         let mut caps = Caps {
             low_ma: NO_LIMIT_MA,
+            before_ma: NO_LIMIT_MA,
             high_ma: NO_LIMIT_MA,
             over_ma: NO_LIMIT_MA,
         };
         for (i, input) in needed.iter().enumerate() {
             // A waiting input lowers too; a stale one moves nothing (INV1).
-            let Some(reading) = input
-                .filter(|i| matches!(i.status(), InputStatus::Live | InputStatus::Waiting))
-                .and_then(GridInput::newest)
+            let Some(input) =
+                input.filter(|i| matches!(i.status(), InputStatus::Live | InputStatus::Waiting))
             else {
+                continue;
+            };
+            let Some(reading) = input.newest() else {
                 continue;
             };
             let limit = self.limit(i, t);
             let value = reading.value_milli;
             caps.low_ma = caps.low_ma.min(limit.cap_ma(value, reading.ev.low_ma));
+            let (before_milli, before_low_ma) = input.before();
+            caps.before_ma = caps
+                .before_ma
+                .min(limit.cap_ma(before_milli, before_low_ma));
             if limit.exceeded(value) {
                 let cap_ma = limit.cap_ma(value, reading.ev.high_ma);
                 caps.over_ma = caps.over_ma.min(cap_ma);
@@ -303,8 +315,9 @@ impl Shedder {
         caps
     }
 
-    /// Moves the cap in force (D4.3, D6). `live`: every needed input is.
-    fn move_cap(&mut self, t: &Turn, caps: &Caps, live: bool) {
+    /// Moves the cap in force (D4.3, D6). `live`: every needed input is. `measured`: this turn
+    /// took a reading of one of them.
+    fn move_cap(&mut self, t: &Turn, caps: &Caps, live: bool, measured: bool) {
         // The second in which shedding starts is not a whole one: it allows no fall yet.
         let known = !self.highs.is_empty();
         let held_high = if known { caps.high_ma } else { NO_LIMIT_MA };
@@ -323,8 +336,12 @@ impl Shedder {
         }
         if live {
             self.push_low(t.now_ms, caps.low_ma);
-            let agreed = self.lows.values().min().unwrap_or(NO_LIMIT_MA);
-            self.cap_ma = self.cap_ma.max(agreed);
+            // Only a measurement raises the cap (owner, 2026-12-22), and it confirms an earlier
+            // one of each input: a single reading can show a dip that `$GG` never does.
+            if measured {
+                let agreed = self.lows.values().fold(caps.before_ma, u32::min);
+                self.cap_ma = self.cap_ma.max(agreed);
+            }
         }
         let paused = t.commanded_ma == 0;
         let held = if paused {

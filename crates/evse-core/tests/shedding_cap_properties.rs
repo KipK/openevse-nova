@@ -157,7 +157,8 @@ proptest! {
     /// INV4 and INV14 on the cap in force, at every turn with both inputs live:
     /// - over a limit, the cap is at most the one with the highest current of that reading;
     /// - else at most the highest one allowed in the last 8 s, or now while paused;
-    /// - a rise goes at most to the cap with the lowest current of the 10 s;
+    /// - a rise comes in a turn that takes a reading (INV5), and goes at most to the cap with the
+    ///   lowest current of the 10 s, for the newest reading of each input and the one before it;
     /// - a fall goes no lower than what the highest current of the 7 s proves.
     #[test]
     fn property_the_cap_moves_only_as_far_as_the_readings_prove(
@@ -185,6 +186,7 @@ proptest! {
         let mut last_meter = (10_000i32, u.now);
         // Receipt and value of the newest reading: power, L1, L2, L3.
         let mut newest = [(u.now, 5_000_000i128), (u.now, 0), (u.now, 0), (u.now, 0)];
+        let mut before_newest = newest;
         for q in [GridCurrentL1, GridCurrentL2, GridCurrentL3] {
             u.put(q, 0);
         }
@@ -204,6 +206,12 @@ proptest! {
             u.now += s.after_ms;
             if let Some(a) = s.commanded_a {
                 u.commanded_ma = a * 1000;
+            }
+            for (slot, older) in before_newest.iter_mut().enumerate() {
+                let new = if slot == 0 { s.headroom_w } else { s.l1_ma };
+                if new.is_some() {
+                    *older = newest[slot];
+                }
             }
             if let Some(mv) = s.voltage_mv {
                 u.voltage_mv = mv;
@@ -246,7 +254,7 @@ proptest! {
             ];
             let mut turn = Allowed { at: u.now, high_7: i128::MAX, high_8: i128::MAX };
             let (mut over_7, mut over_8, mut low_10) = (i128::MAX, i128::MAX, i128::MAX);
-            for (rule, (received, value)) in rules.iter().zip(newest) {
+            for ((rule, (received, value)), older) in rules.iter().zip(newest).zip(before_newest) {
                 let Some(rule) = rule else { continue };
                 let since = |ms: u64| {
                     let from = received.saturating_sub(ms);
@@ -256,6 +264,9 @@ proptest! {
                 let high_7 = since(7_000).map(|r| r.high).max().unwrap();
                 let high_8 = since(8_000).map(|r| r.high).max().unwrap();
                 low_10 = low_10.min(rule.cap(value, low));
+                let of_older = |r: &&Recorded| r.at >= older.0.saturating_sub(10_000) && r.at < received;
+                let low = recorded.iter().filter(of_older).map(|r| r.low).min().unwrap();
+                low_10 = low_10.min(rule.cap(older.1, low));
                 if rule.over(value) {
                     over_7 = over_7.min(rule.cap(value, high_7));
                     over_8 = over_8.min(rule.cap(value, high_8));
@@ -282,8 +293,10 @@ proptest! {
             let bound = if paused { turn.high_8 } else { held(8_000, |a| a.high_8) };
             prop_assert!(cap <= bound, "within: {cap} > {bound}");
             let before = i128::from(previous.unwrap_or(u32::MAX));
-            if cap > before {
+            // The end of a stop is no rise: the newest readings alone decide it (D6).
+            if cap > before && before >= 6_000 {
                 prop_assert!(cap <= low_10, "rise: {cap} > {low_10}");
+                prop_assert!(s.headroom_w.is_some() || (current_limit && s.l1_ma.is_some()));
             }
             // After a stop the cap follows the lowest current both ways (D6).
             if cap < before && before >= 6_000 {
@@ -295,8 +308,9 @@ proptest! {
         }
     }
 
-    /// INV5 and INV5b: with a steady vehicle the cap rises exactly within what a sliding minimum
-    /// of the last W s allows, restarted at each stop end, and before 1.125 × W.
+    /// INV5 and INV5b: with a steady vehicle the cap rises only in a turn that takes a reading, to
+    /// what a sliding minimum of the last W s and the reading before allow, restarted at each stop
+    /// end, and with the first reading after 1.125 × W.
     #[test]
     fn property_the_rise_filter_is_a_sliding_minimum(
         steps in proptest::collection::vec(
@@ -313,7 +327,7 @@ proptest! {
             u.put(GridCurrentL1, (100_000 - cap + EV_MA) as i32);
         };
         let hold_ms = u64::from(rise_filter_s.max(7)) * 1_000;
-        let mut low = 20_000;
+        let (mut low, mut earlier) = (20_000, 20_000);
         put(&mut u, low);
         u.turn();
         let mut before = u.cap().unwrap();
@@ -323,7 +337,7 @@ proptest! {
         for (i, (after_ms, new)) in (0..12).map(|i| (500, (i == 11).then_some(20_000))).chain(steps).enumerate() {
             u.now += after_ms;
             if let Some(cap) = new {
-                low = cap;
+                (earlier, low) = (low, cap);
                 put(&mut u, low);
             }
             if i % 2 == 0 {
@@ -348,10 +362,14 @@ proptest! {
                     lows.iter().rev().take_while(|(at, _)| u.now - at <= ms).map(|l| l.1).min().unwrap()
                 };
                 if cap > before {
-                    prop_assert!(cap <= least(hold_ms), "{cap} > {}", least(hold_ms));
+                    prop_assert!(new.is_some(), "{cap} > {before} without a reading");
+                    let agreed = least(hold_ms).min(earlier);
+                    prop_assert!(cap <= agreed, "{cap} > {agreed}");
                 }
-                let late = least(hold_ms * 9 / 8);
-                prop_assert!(cap >= late, "{cap} < {late}");
+                if new.is_some() {
+                    let late = least(hold_ms * 9 / 8).min(earlier);
+                    prop_assert!(cap >= late, "{cap} < {late}");
+                }
             }
             before = cap;
         }

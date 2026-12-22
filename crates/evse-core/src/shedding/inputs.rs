@@ -70,10 +70,17 @@ pub struct GridInput {
     value_milli: i32,
     received_at_ms: u64,
     ev: EvRange,
+    /// Of the reading before the newest one: its value, and its lowest vehicle current.
+    before_milli: i32,
+    before_low_ma: u32,
     /// Receive time of the first reading of the run.
     first_ms: u64,
     ended: Option<Ended>,
     configured: bool,
+    /// A valid live reading came after the last evaluation...
+    taken: bool,
+    /// ... or, once evaluated, just before it.
+    fresh: bool,
     retained: Option<RetainedReading>,
 }
 
@@ -86,9 +93,13 @@ impl GridInput {
             low_ma: 0,
             high_ma: 0,
         },
+        before_milli: i32::MIN,
+        before_low_ma: 0,
         first_ms: 0,
         ended: Some(Ended::Never),
         configured: false,
+        taken: false,
+        fresh: false,
         retained: None,
     };
 
@@ -116,6 +127,17 @@ impl GridInput {
                 ev: self.ev,
             }),
         }
+    }
+
+    /// The valid live reading before the newest one (value, lowest vehicle current). Of the
+    /// same run while the input is `live`: N1 needs two readings.
+    pub fn before(&self) -> (i32, u32) {
+        (self.before_milli, self.before_low_ma)
+    }
+
+    /// The last evaluation was the first one to use the newest reading.
+    pub fn is_fresh(&self) -> bool {
+        self.fresh
     }
 
     /// The retained reading, while no valid live one came after it.
@@ -158,6 +180,9 @@ impl GridInput {
             self.first_ms = at_ms;
             self.ended = None;
         }
+        self.before_milli = self.value_milli;
+        self.before_low_ma = self.ev.low_ma;
+        self.taken = true;
         self.value_milli = value_milli;
         self.received_at_ms = at_ms;
         self.ev = ev.since(at_ms);
@@ -165,6 +190,7 @@ impl GridInput {
     }
 
     fn evaluate(&mut self, now_ms: u64, delay_ms: u64, ev: EvRange) {
+        self.fresh = core::mem::take(&mut self.taken);
         self.ev = self.ev.cover(ev);
         let at_ms = self.received_at_ms;
         let stale =

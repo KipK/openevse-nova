@@ -264,11 +264,10 @@ fn scenario_voltage_changes_between_two_power_readings() {
     u.voltage_mv = 400_000;
     u.settle(&[(GridPower, 8_000)]);
     assert_eq!(u.cap(), Some(18_500));
-    // Only the headroom scales; the rise passes its filter.
+    // Only the headroom scales; the rise passes its filter and waits for a reading.
     u.voltage_mv = 230_000;
-    u.run(6_750);
-    assert_eq!(u.cap(), Some(18_500));
-    u.run(2_250);
+    u.run_with(9_000, |u| assert_eq!(u.cap(), Some(18_500)));
+    u.live(GridPower, 8_000);
     assert_eq!(u.cap(), Some(20_347));
 }
 
@@ -346,7 +345,8 @@ fn scenario_ev_ramping_up_before_a_rise() {
     u.run(8_000);
     // 1,000 W left: 10,347 mA with 6 A, 20,347 mA with 16 A.
     u.live(GridPower, 8_000);
-    u.run_with(30_000, |u| assert!(u.cap().unwrap() <= 10_347));
+    u.run_with(9_000, |u| assert_eq!(u.cap(), Some(6_000)));
+    u.live(GridPower, 8_000);
     assert_eq!(u.cap(), Some(10_347));
 }
 
@@ -735,29 +735,132 @@ fn disabling_drops_the_cap_and_enabling_starts_without_one() {
 
 // ---- 3.8: rise filter ----------------------------------------------------------------------
 
+/// Reads each value every `every_ms` from now on, the first after `offset_ms`. Until the cap
+/// rises, for 200 s at most: how long, and the new cap. It never rises in a turn without a
+/// reading (INV5).
+fn rise(u: &mut Unit, feeds: &[(Quantity, i32, u64, u64)]) -> Option<(u64, u32)> {
+    let (start, before) = (u.now, u.cap().unwrap());
+    while u.now - start < 200_000 {
+        let since = u.now - start;
+        let due = |&&(_, _, every_ms, offset_ms): &&(Quantity, i32, u64, u64)| {
+            since >= offset_ms && (since - offset_ms).is_multiple_of(every_ms)
+        };
+        let mut read = false;
+        for &(q, value, ..) in feeds.iter().filter(due) {
+            u.put(q, value);
+            read = true;
+        }
+        if read {
+            u.turn();
+            if u.cap() != Some(before) {
+                return Some((since, u.cap().unwrap()));
+            }
+        }
+        u.run_with(STEP_MS, |u| {
+            assert_eq!(u.cap(), Some(before), "{} ms", u.now - start)
+        });
+    }
+    None
+}
+
 #[test]
 fn scenario_load_drops() {
     let mut u = at_10_a(60);
-    u.live(GridPower, 6_700);
-    let start = u.now;
-    u.run_with(67_500, |u| {
-        if u.now - start <= 55_000 && (u.now - start).is_multiple_of(20_000) {
-            u.put(GridPower, 6_700);
-        }
-        if u.now - start <= 60_000 {
-            assert_eq!(u.cap(), Some(10_000), "at {}", u.now - start);
-        }
-    });
-    assert_eq!(u.cap(), Some(20_000));
+    assert_eq!(
+        rise(&mut u, &[(GridPower, 6_700, 10_000, 0)]),
+        Some((70_000, 20_000))
+    );
 }
 
 #[test]
 fn scenario_filter_off() {
-    let mut u = Unit::charging(with_filter(0), 10_000);
-    u.settle(&[(GridPower, 9_000)]);
-    u.live(GridPower, 6_700);
-    u.run_with(6_750, |u| assert_eq!(u.cap(), Some(10_000)));
-    u.run(2_250);
+    let mut u = at_10_a(0);
+    assert_eq!(
+        rise(&mut u, &[(GridPower, 6_700, 1_000, 0)]),
+        Some((8_000, 20_000))
+    );
+}
+
+/// INV5: from the first reading that shows the room, with any filter and interval, the rise
+/// comes with a later reading, one interval after the end of the filter time at most.
+#[test]
+fn no_rise_between_two_readings() {
+    for rise_filter_s in [0, 7, 20, 60] {
+        let window_ms = u64::from(rise_filter_s.max(7)) * 1_000;
+        for every_ms in [1_000, 2_000, 10_000, 30_000] {
+            let mut u = at_10_a(rise_filter_s);
+            let (after_ms, cap) = rise(&mut u, &[(GridPower, 6_700, every_ms, 0)]).unwrap();
+            let case = (rise_filter_s, every_ms, after_ms);
+            assert_eq!(cap, 20_000, "{case:?}");
+            assert!(after_ms >= window_ms.max(every_ms), "{case:?}");
+            assert!(after_ms <= window_ms * 9 / 8 + every_ms, "{case:?}");
+        }
+    }
+}
+
+/// A meter can measure the bottom of a dip that `$GG`, a mean, never shows.
+#[test]
+fn scenario_one_low_reading_between_two_high_ones() {
+    for rise_filter_s in [0, 7, 20, 60] {
+        let mut u = at_10_a(rise_filter_s);
+        for _ in 0..3 {
+            for value in [6_700, 9_000] {
+                u.live(GridPower, value);
+                u.run_with(30_000, |u| assert_eq!(u.cap(), Some(10_000)));
+            }
+        }
+    }
+}
+
+/// A reading of another input confirms nothing.
+#[test]
+fn scenario_two_inputs_out_of_step() {
+    // 10 A drawn, no room on L1.
+    let two = |power_w| {
+        let mut u = Unit::charging(limits(12_000, 40_000), 10_000);
+        u.settle(&[(GridPower, power_w), (GridCurrentL1, 40_000)]);
+        assert_eq!(u.cap(), Some(10_000));
+        u
+    };
+    let mut u = two(7_400);
+    u.live(GridCurrentL1, 30_000);
+    for _ in 0..25 {
+        u.run(1_000);
+        u.live(GridPower, 7_400);
+        assert_eq!(u.cap(), Some(10_000));
+    }
+    u.live(GridCurrentL1, 40_000);
+    u.run_with(20_000, |u| assert_eq!(u.cap(), Some(10_000)));
+    // Both had no room, and each confirms its own: never blocked, whichever comes first.
+    for (power, l1, after_ms) in [
+        ((1_000, 0), (30_000, 0), 30_000),
+        ((30_000, 0), (1_000, 0), 30_000),
+        ((30_000, 10_000), (30_000, 0), 40_000),
+        ((10_000, 3_000), (10_000, 0), 13_000),
+    ] {
+        let feeds = [
+            (GridPower, 9_700, power.0, power.1),
+            (GridCurrentL1, 30_000, l1.0, l1.1),
+        ];
+        let case = (power, l1);
+        let risen = rise(&mut two(12_000), &feeds);
+        assert_eq!(risen, Some((after_ms, 20_000)), "{case:?}");
+    }
+}
+
+/// More room without a measurement: the rise waits for one.
+#[test]
+fn scenario_dynamic_limit_raised_while_charging() {
+    let mut u = Unit::charging(limits(9_000, 0), 10_000);
+    u.put(GridPowerLimit, 6_000);
+    u.settle(&[(GridPower, 6_000)]);
+    assert_eq!(u.cap(), Some(10_000));
+    u.live(GridPowerLimit, 8_300);
+    assert_eq!(u.status().power_limit_w, Some(8_300));
+    u.run_with(20_000, |u| assert_eq!(u.cap(), Some(10_000)));
+    u.live(GridPowerLimit, 8_300);
+    assert_eq!(u.cap(), Some(10_000));
+    u.live(GridPower, 6_000);
     assert_eq!(u.cap(), Some(20_000));
 }
 
@@ -799,7 +902,9 @@ fn scenario_rise_after_the_restart() {
     u.live(GridPower, 4_400);
     u.run_with(59_500, |u| assert_eq!(u.cap(), Some(12_000)));
     u.live(GridPower, 4_400);
-    u.run(8_000);
+    assert_eq!(u.cap(), Some(12_000));
+    u.run_with(8_000, |u| assert_eq!(u.cap(), Some(12_000)));
+    u.live(GridPower, 4_400);
     assert_eq!(u.now - end_of_stop, 68_000);
     assert_eq!(u.cap(), Some(20_000));
 }
@@ -825,16 +930,10 @@ fn min_at_6_a_is_no_stop_and_rises_through_the_filter() {
     u.run(5_000);
     u.live(GridPower, 5_000);
     assert_eq!(u.reason(), None);
-    let live = u.now;
-    u.run_with(68_000, |u| {
-        if (u.now - live) == 30_000 {
-            u.put(GridPower, 5_000);
-        }
-        if u.now - live <= 59_000 {
-            assert_eq!(u.cap(), Some(6_000));
-        }
-    });
-    assert_eq!(u.cap(), Some(23_391));
+    assert_eq!(
+        rise(&mut u, &[(GridPower, 5_000, 10_000, 0)]),
+        Some((70_000, 23_391))
+    );
 }
 
 #[test]
@@ -844,9 +943,10 @@ fn a_change_of_the_filter_time_restarts_it() {
     u.run(55_000);
     u.live(GridPower, 6_700);
     u.settings.rise_filter_s = 20;
-    u.run_with(20_000, |u| assert_eq!(u.cap(), Some(10_000)));
-    u.run(3_000);
-    assert_eq!(u.cap(), Some(20_000));
+    assert_eq!(
+        rise(&mut u, &[(GridPower, 6_700, 1_000, 0)]),
+        Some((22_000, 20_000))
+    );
 }
 
 // ---- 3.9: retained readings, on the output only --------------------------------------------

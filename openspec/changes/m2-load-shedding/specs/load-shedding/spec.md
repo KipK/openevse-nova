@@ -156,15 +156,27 @@ A live reading over a set limit that lowers the shedding cap SHALL lower the per
 - **THEN** the permitted current falls in the control turn that reads the new limit
 
 ### Requirement: Rises pass the rise filter while charging
-With a rise filter of W s, a rise SHALL never take the shedding cap above any value the readings allowed in the last W s, or since the end of the last shedding stop when that is more recent. The rise SHALL wait at most 1.125 × W s after the last lower value. With W under 7 s, 7 s SHALL apply.
+With a rise filter of W s, a rise SHALL never take the shedding cap above any value the readings allowed in the last W s, or since the end of the last shedding stop when that is more recent. With W under 7 s, 7 s SHALL apply. A rise SHALL happen only in a control turn that takes a live reading of a needed input, at the latest the first one 1.125 × W s after the last lower value, and never above what the previous reading of any needed input allows.
 
 #### Scenario: Load drops
-- **WHEN** the rise filter is 60 s, the applied cap is 10000 mA, and the computed cap becomes 20000 mA and stays there
-- **THEN** the applied cap stays 10000 mA for at least 60 s and is 20000 mA within 67.5 s
+- **WHEN** the rise filter is 60 s, the applied cap is 10000 mA, readings come every 10 s, and the computed cap becomes 20000 mA and stays there
+- **THEN** the applied cap stays 10000 mA for at least 60 s and is 20000 mA within 78 s
 
 #### Scenario: Filter off
-- **WHEN** the rise filter is 0 s, the vehicle is steady and the computed cap rises from 10000 mA to 20000 mA
-- **THEN** the applied cap is 20000 mA after 7 s at the earliest and 9 s at the latest
+- **WHEN** the rise filter is 0 s, the vehicle is steady, readings come every second and the computed cap rises from 10000 mA to 20000 mA
+- **THEN** the applied cap is 20000 mA after 7 s at the earliest and 10 s at the latest
+
+#### Scenario: One low reading between two high ones
+- **WHEN** the rise filter is 0 s, readings come every 30 s, and one grid power reading allows 20000 mA while those before and after it allow 10000 mA
+- **THEN** the applied cap stays 10000 mA
+
+#### Scenario: Two inputs out of step
+- **WHEN** the power and current limits are both set, one L1 reading allows more than the ones before it, and only grid power readings follow
+- **THEN** the applied cap does not rise until another L1 reading allows it
+
+#### Scenario: Dynamic limit raised while charging
+- **WHEN** the dynamic power limit goes from 6000 W to 8300 W during a charge at 10000 mA and no grid power reading follows
+- **THEN** the applied cap stays 10000 mA, and rises with the next grid power reading that comes after the rise filter time
 
 ### Requirement: A restart after a shedding stop never waits for the rise filter
 After a shedding stop (the fallback `stop`, or a shedding cap below 6000 mA), the shedding cap SHALL be the cap computed from fresh data in the first control turn where it is at least 6000 mA and every needed input is live. The restart SHALL wait only for Nova's resume rules, never for the rise filter.

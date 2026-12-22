@@ -38,6 +38,20 @@ struct Taper {
     to: u64,
     rate: i64,
     floor_ma: i64,
+    /// Again and again, this long after each start; 0: once.
+    again_ms: u64,
+}
+
+impl Taper {
+    fn holds(&self, at: u64) -> bool {
+        let since = at.wrapping_sub(self.from);
+        let since = if at >= self.from && self.again_ms > 0 {
+            since % self.again_ms
+        } else {
+            since
+        };
+        since < self.to - self.from
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -56,6 +70,9 @@ struct Plant {
     meter_delay_ms: u64,
     /// The per-phase current limit instead of the power limit, the same room at 230 V.
     by_current: bool,
+    /// With `by_current`: a power limit 2,000 W higher too, its topic reported apart, this much
+    /// earlier than the current.
+    power_too: Option<(Report, u64)>,
     vehicle_max_ma: i64,
     /// From the closed relay to the first current.
     start_delay_ms: u64,
@@ -94,6 +111,7 @@ impl Plant {
             report: Report::OnChange,
             meter_delay_ms: 2_000,
             by_current: false,
+            power_too: None,
             vehicle_max_ma: 32_000,
             start_delay_ms: 2_000,
             waits_in_b: false,
@@ -137,7 +155,11 @@ impl Plant {
     fn settings(&self) -> Settings {
         Settings {
             enabled: true,
-            power_limit_w: if self.by_current { 0 } else { LIMIT_W as u32 },
+            power_limit_w: match (self.by_current, self.power_too) {
+                (false, _) => LIMIT_W as u32,
+                (true, None) => 0,
+                (true, Some(_)) => LIMIT_W as u32 + 2_000,
+            },
             current_limit_ma: if self.by_current {
                 (LIMIT_W * 1_000 / 230) as u32
             } else {
@@ -162,6 +184,28 @@ struct Sample {
     fallback: bool,
 }
 
+/// One topic.
+struct Meter {
+    quantity: Quantity,
+    report: Report,
+    offset_ms: u64,
+    /// (last sample sent, when); the next sample time of the 2 s sampling.
+    reported: Option<(i64, u64)>,
+    in_flight: VecDeque<(u64, i32)>,
+}
+
+impl Meter {
+    fn new(quantity: Quantity, report: Report, offset_ms: u64) -> Meter {
+        Meter {
+            quantity,
+            report,
+            offset_ms,
+            reported: None,
+            in_flight: VecDeque::new(),
+        }
+    }
+}
+
 struct Sim {
     plant: Plant,
     h: ChargerHarness,
@@ -176,10 +220,8 @@ struct Sim {
     taper_ma: Option<i64>,
     block_ma_ms: i64,
     gg_ma: i32,
-    /// (last sample sent, when); the next sample time of the 2 s sampling.
-    reported: Option<(i64, u64)>,
-    in_flight: VecDeque<(u64, i32)>,
-    /// (measured at, received at) of every report.
+    meters: Vec<Meter>,
+    /// (measured at, received at) of every report of the first meter.
     reports: Vec<(u64, u64)>,
     /// Phase of the `$GG` blocks and of the meter against the harness clock.
     phase_ms: u64,
@@ -199,6 +241,15 @@ impl Sim {
         }
         h.grid = Some(grid);
         h.start();
+        let first = if plant.by_current {
+            Quantity::GridCurrentL1
+        } else {
+            Quantity::GridPower
+        };
+        let mut meters = vec![Meter::new(first, plant.report, 0)];
+        if let Some((report, offset_ms)) = plant.power_too {
+            meters.push(Meter::new(Quantity::GridPower, report, offset_ms));
+        }
         Sim {
             plant,
             h,
@@ -209,8 +260,7 @@ impl Sim {
             taper_ma: None,
             block_ma_ms: 0,
             gg_ma: 0,
-            reported: None,
-            in_flight: VecDeque::new(),
+            meters,
             reports: Vec::new(),
             phase_ms,
         }
@@ -259,7 +309,7 @@ impl Sim {
         self.taper_ma = self
             .plant
             .taper
-            .filter(|t| (t.from..t.to).contains(&at))
+            .filter(|t| t.holds(at))
             .map(|t| (self.taper_ma.unwrap_or(self.ev_ma) - step(t.rate)).max(t.floor_ma));
         let seen = self.pilots[0].1;
         let wanted = if seen == 0 || !wants {
@@ -314,34 +364,34 @@ impl Sim {
     fn meter(&mut self) {
         let now = self.h.now;
         let grid_w = self.grid_w();
-        let clock = now + self.phase_ms;
-        let due = match (self.plant.report, self.reported) {
-            (_, None) => true,
-            (Report::Every(ms), _) => clock.is_multiple_of(ms),
-            (Report::OnChange, Some((sent, at))) => {
-                now - at >= 30_000 || (clock.is_multiple_of(2_000) && (grid_w - sent).abs() > 100)
+        for (i, meter) in self.meters.iter_mut().enumerate() {
+            let clock = now + self.phase_ms + meter.offset_ms;
+            let due = match (meter.report, meter.reported) {
+                (_, None) => true,
+                (Report::Every(ms), _) => clock.is_multiple_of(ms),
+                (Report::OnChange, Some((sent, at))) => {
+                    now - at >= 30_000
+                        || (clock.is_multiple_of(2_000) && (grid_w - sent).abs() > 100)
+                }
+            };
+            if due {
+                meter.reported = Some((grid_w, now));
+                let received = now + self.plant.meter_delay_ms;
+                if i == 0 {
+                    self.reports.push((now, received));
+                }
+                let value = if meter.quantity == Quantity::GridPower {
+                    grid_w * 1_000
+                } else {
+                    grid_w * 1_000_000 / self.plant.true_mv
+                };
+                meter.in_flight.push_back((received, value as i32));
             }
-        };
-        if due {
-            self.reported = Some((grid_w, now));
-            let received = now + self.plant.meter_delay_ms;
-            self.reports.push((now, received));
-            let value = if self.plant.by_current {
-                grid_w * 1_000_000 / self.plant.true_mv
-            } else {
-                grid_w * 1_000
-            };
-            self.in_flight.push_back((received, value as i32));
-        }
-        while let Some(&(_, value)) = self.in_flight.front().filter(|(at, _)| *at <= now) {
-            self.in_flight.pop_front();
-            let q = if self.plant.by_current {
-                Quantity::GridCurrentL1
-            } else {
-                Quantity::GridPower
-            };
-            self.h.grid.as_mut().unwrap().readings[q.index()] =
-                Some(RawReading::live(Ok(value), now));
+            while let Some(&(_, value)) = meter.in_flight.front().filter(|(at, _)| *at <= now) {
+                meter.in_flight.pop_front();
+                self.h.grid.as_mut().unwrap().readings[meter.quantity.index()] =
+                    Some(RawReading::live(Ok(value), now));
+            }
         }
     }
 
@@ -595,18 +645,21 @@ fn report_gap_ms(report: Report) -> u64 {
 }
 
 /// How far a vehicle that slows by itself, then goes back to full current, can take the cap over
-/// the true one, with a rise filter of 12 s or more and not shorter than the time between two
-/// reports (design, final safety review 8.2). A reading that shows the vehicle at `I`, with a
-/// lowest `$GG` of `G`, gives the true cap plus `G − I`. Two parts:
+/// the true one, with any rise filter (design, final safety review 8.2). A reading that shows the
+/// vehicle at `I`, with a lowest `$GG` of `G`, gives the true cap plus `G − I`. Two parts:
 /// - `$GG` too high: its error, however long the filter. `G` is at most the command, so 10 % is
 ///   the command / 11: 2.91 A of 32 A.
 /// - `$GG` late, with one report per second or faster: every reading of the filter time W must be
-///   wrong, but in 1 poll of 11 `$GG` is no more than 0.25 s behind the meter. The slowdown lasts
-///   W, so it is 32 A / W at most: 32 A / W × 0.25 s = 8 A·s / W.
+///   wrong, but in 1 poll of 11 `$GG` is no more than 0.25 s behind the meter, and each poll is
+///   0.1 s less behind than the one before. With W under 11 s, down to its 7 s, the best poll can
+///   be 0.1 s more behind for each second missing. The slowdown lasts W, so it is 32 A / W at
+///   most: with 11 s or more 32 A / W × 0.25 s = 8 A·s / W, with 7 s 3 A.
 fn above_true_cap_ma(plant: &Plant) -> i64 {
     let too_high = 32_000 - 32_000_000 / plant.gg_permille + plant.gg_offset_ma;
     let late = if report_gap_ms(plant.report) <= 1_000 {
-        8_000 / i64::from(plant.rise_filter_s)
+        let filter_s = i64::from(plant.rise_filter_s.max(7));
+        let behind_ms = 250 + 100 * (11 - filter_s).max(0);
+        32 * behind_ms / filter_s
     } else {
         0
     };
@@ -627,23 +680,19 @@ fn taper() -> impl Strategy<Value = Taper> {
             to: (from + long) * 100,
             rate,
             floor_ma,
+            again_ms: 0,
         })
 }
 
-/// A plant with such a vehicle and a rise filter that covers the time between two reports.
+/// A plant with such a vehicle, any rise filter and any time between two reports.
 fn slowing_plant() -> impl Strategy<Value = Plant> {
-    let filter = prop_oneof![Just(12u16), Just(15), Just(20), Just(30), Just(60)];
     let fast = prop::option::weighted(0.1, Just(Report::Every(500)));
-    (plant(7_000..38_000), filter, fast, taper()).prop_filter_map(
-        "a filter shorter than the time between reports",
-        |(plant, rise_filter_s, fast, taper)| {
-            let report = fast.unwrap_or(plant.report);
-            (report_gap_ms(report) <= u64::from(rise_filter_s) * 1_000).then_some(Plant {
-                rise_filter_s,
-                report,
-                taper: Some(taper),
-                ..plant
-            })
+    (plant(7_000..38_000), 0u16..=60, fast, taper()).prop_map(
+        |(plant, rise_filter_s, fast, taper)| Plant {
+            rise_filter_s,
+            report: fast.unwrap_or(plant.report),
+            taper: Some(taper),
+            ..plant
         },
     )
 }
@@ -734,55 +783,69 @@ fn overshoot(plant: Plant, phase_ms: u64) -> (i64, i64, u64) {
     )
 }
 
-/// The limit of the high side of INV16: a rise filter shorter than the time between two reports.
-/// One report measures the bottom of a dip that `$GG`, a mean, never shows, and the cap rises on
-/// it alone.
-///
-/// Both bounds are derived. Size, for a slow dip: the last whole block before the vehicle turns
-/// has its middle 1.65 s before that at most, so `G − I` is at most 1.65 s × the rate of the
-/// slowdown. Time: until the next report is followed, as in INV17. The exact values are measured.
-#[test]
-fn a_dip_goes_over_the_limit_with_a_filter_shorter_than_the_report_interval() {
-    let dip = |rise_filter_s| Plant {
+/// One dip of the vehicle under a meter that may measure its bottom.
+fn dip(true_cap_ma: i64, report: Report, rise_filter_s: u16, taper: Taper) -> Plant {
+    Plant {
         rise_filter_s,
-        report: Report::Every(10_000),
-        taper: Some(Taper {
-            from: 90_000,
-            to: 97_700,
-            rate: 1_500,
-            floor_ma: 0,
-        }),
-        ..Plant::new(LIMIT_W - (28_900 * 230 + 999) / 1_000)
-    };
-    let (cap_ma, over_w, over_ms) = overshoot(dip(7), 0);
-    assert!(cap_ma <= 1_500 * 1_650 / 1_000);
-    assert!(over_ms <= over_bound_ms(&dip(7)));
-    assert_eq!((cap_ma, over_w, over_ms), (1_202, 253, 12_400));
-    let (_, over_w, over_ms) = overshoot(dip(10), 0);
-    assert!(over_w <= 0 && over_ms == 0);
+        report,
+        taper: Some(taper),
+        ..Plant::new(LIMIT_W - (true_cap_ma * 230 + 999) / 1_000)
+    }
 }
 
-/// The same limit with a dip at once, that one report happens to measure. The size has no bound
-/// but the installer maximum: the vehicle is back at 32 A until the next report is followed.
+/// Down by 1.5 A/s for 7.7 s, then back at once.
+const SLOW_DIP: Taper = Taper {
+    from: 90_000,
+    to: 97_700,
+    rate: 1_500,
+    floor_ma: 0,
+    again_ms: 0,
+};
+
+/// 0.7 s at 0 A.
+const INSTANT_DIP: Taper = Taper {
+    from: 97_000,
+    to: 97_700,
+    rate: 1_000_000,
+    floor_ma: 0,
+    again_ms: 0,
+};
+
+/// One report measures the bottom of a dip that `$GG`, a mean, never shows. Until 2026-12-22 the
+/// cap rose on it alone when the filter was shorter than the time between two reports: with
+/// reports every 10 s and a filter of 7 s, by 1,202 and 12,727 mA over the true cap here, for
+/// 12.4 s.
 #[test]
-fn an_instant_dip_reaches_the_installer_maximum_with_a_filter_shorter_than_the_report_interval() {
-    let dip = |rise_filter_s| Plant {
-        rise_filter_s,
-        report: Report::Every(10_000),
-        taper: Some(Taper {
-            from: 97_000,
-            to: 97_700,
-            rate: 1_000_000,
-            floor_ma: 0,
-        }),
-        ..Plant::new(LIMIT_W - (20_000 * 230 + 999) / 1_000)
+fn a_dip_never_goes_over_the_limit_with_any_filter() {
+    let reports = [1_000, 2_000, 10_000, 30_000].map(Report::Every);
+    for report in reports.into_iter().chain([Report::OnChange]) {
+        for rise_filter_s in [0, 7, 10, 20, 60] {
+            for taper in [SLOW_DIP, INSTANT_DIP] {
+                for (true_cap_ma, phase_ms) in [(28_900, 0), (20_000, 0), (20_000, 12_300)] {
+                    let plant = dip(true_cap_ma, report, rise_filter_s, taper);
+                    let case = format!("{plant:?}, {phase_ms}");
+                    let (cap_ma, over_w, over_ms) = overshoot(plant, phase_ms);
+                    assert!(cap_ma <= 0 && over_w <= 0 && over_ms == 0, "{case}");
+                }
+            }
+        }
+    }
+}
+
+/// The limit of INV16 with any filter: a vehicle that dips in step with the meter. Every report
+/// measures a dip, so they all agree on a room that is not there. The size has no bound but the
+/// installer maximum; one report that sees the vehicle ends it.
+#[test]
+fn dips_in_step_with_the_reports_still_go_over_the_limit() {
+    let in_step = Taper {
+        again_ms: 10_000,
+        ..INSTANT_DIP
     };
-    let (cap_ma, over_w, over_ms) = overshoot(dip(7), 0);
-    // 32 A less the true cap.
-    assert!(over_w <= 12_000 * 230 / 1_000 && over_ms <= over_bound_ms(&dip(7)));
-    assert_eq!((cap_ma, over_w, over_ms), (12_727, 2_760, 12_400));
-    let (_, over_w, over_ms) = overshoot(dip(10), 0);
-    assert!(over_w <= 0 && over_ms == 0);
+    for (rise_filter_s, measured) in [(7, (12_727, 2_760)), (60, (7_272, 1_610))] {
+        let plant = dip(20_000, Report::Every(10_000), rise_filter_s, in_step);
+        let (cap_ma, over_w, _) = overshoot(plant, 0);
+        assert_eq!((cap_ma, over_w), measured);
+    }
 }
 
 /// The limit with any filter: `$GG` reads too high and the vehicle draws less than its command
@@ -799,11 +862,12 @@ fn scenario_vehicle_slows_down_by_itself_then_returns_to_full_current() {
             to: 208_000,
             rate: 1_000,
             floor_ma: 25_000,
+            again_ms: 0,
         }),
         ..Plant::new(LIMIT_W - (27_900 * 230 + 999) / 1_000)
     };
     check_slowing_vehicle(plateau(1_100), 0).unwrap();
-    assert_eq!(overshoot(plateau(1_100), 0), (2_000, 253, 32_200));
+    assert_eq!(overshoot(plateau(1_100), 0), (2_000, 253, 30_000));
     let (_, over_w, over_ms) = overshoot(plateau(1_000), 0);
     assert!(over_w <= 0 && over_ms == 0);
 }
@@ -887,6 +951,43 @@ proptest! {
         phase in 0u64..300,
     ) {
         check_slowing_vehicle(plant, phase * 100)?;
+    }
+
+    /// INV16, the high side with an exact `$GG`: one dip, over just after a report measured its
+    /// bottom, with any filter, any time between two reports, and one or two inputs out of step,
+    /// never goes over. Only a `$GG` late against one report per second or faster can take it
+    /// over, by [`above_true_cap_ma`].
+    #[test]
+    fn property_one_dip_of_the_vehicle_never_goes_over_the_limit(
+        plant in slowing_plant(),
+        every_s in prop::option::of(1u64..=30),
+        power_too in prop::option::of((prop_oneof![
+            1 => Just(Report::OnChange),
+            3 => (1u64..=30).prop_map(|s| Report::Every(s * 1_000)),
+        ], 0u64..300)),
+        to_after in 1u64..=10,
+        phase in 0u64..300,
+    ) {
+        let report = every_s.map_or(Report::OnChange, |s| Report::Every(s * 1_000));
+        let mut plant = Plant { report, gg_permille: 1_000, gg_offset_ma: 0, ..plant };
+        if let Some((report, offset)) = power_too {
+            let true_cap = plant.true_cap_ma(0);
+            (plant.charger_phases, plant.vehicle_phases) = (1, 1);
+            plant.house = vec![(0, LIMIT_W - (true_cap * 230 + 999) / 1_000)];
+            plant.by_current = true;
+            plant.power_too = Some((report, offset * 100));
+        }
+        // The same run without the dip says when the first input reports.
+        let taper = plant.taper.take().unwrap();
+        let (sim, _) = Sim::new(plant.clone(), phase * 100).run(taper.to + 31_000);
+        let from_start = sim.reports.iter().map(|(at, _)| at.saturating_sub(sim.started.unwrap()));
+        let bottom = from_start.into_iter().find(|at| *at >= taper.to).unwrap();
+        let later = bottom + to_after * 100 - taper.to;
+        plant.taper = Some(Taper { from: taper.from + later, to: taper.to + later, ..taper });
+        let allowed_w = above_true_cap_ma(&plant) * 230 * plant.vehicle_phases / 1_000;
+        let (_, over_w, _) = overshoot(plant, phase * 100);
+        // 1 W: the rounding of a reading.
+        prop_assert!(over_w <= allowed_w + 1, "{over_w} W, {allowed_w} allowed");
     }
 
     /// INV17, one change. `$GG` exact, or too high with a vehicle that takes what it is told: the

@@ -354,7 +354,8 @@ def test_scenario_recovery_after_a_stop(unit):
     wait_for(unit, lambda s: s["status"]["kind"] == "charging" and s["limits"]["permitted_ma"] // 1000 == 17,
              "17 A again", 30)
 
-    # A later rise waits for the filter: with the house gone, 39 A would be allowed.
+    # A later rise waits for the filter, then for a reading (the plant's come every 2 s): with the house gone, 39 A
+    # would be allowed.
     plant.house_w = 0
     wait_for(unit, lambda s: _input(s)["value_milli"] == VOLTS * 17 * 1000, "the lower grid power", 10)
     seen = samples(unit, 15)
@@ -367,7 +368,8 @@ def test_scenario_recovery_after_a_stop(unit):
     _figures("5.4 recovery", {"burst_ms": round(burst_ms), "fe_after_second_reading_ms": round(dwell_ms),
                               "live_after_second_reading_ms": round((live_at - second) * 1000),
                               "rise_after_w20_ms": round(rise_ms)})
-    assert 19_500 <= rise_ms <= 26_000, rise_ms
+    # The first reading after 20 to 22.5 s, so 24.5 s at the latest, and 3.5 s for the PUT and the polling.
+    assert 19_500 <= rise_ms <= 28_000, rise_ms
     assert cap_of(s) == _cap(0), brief(s)
     relay.wait("SC 32 V", mark, 10)
 
@@ -587,7 +589,8 @@ def test_scenario_retained_low_power_never_lifts_the_boot_fallback(unit):
     assert still_waiting(2)[-1]["status"]["kind"] == "charging"
     wait_for(unit, lambda s: _input(s)["age_ms"] >= 5100, "5 s after the first live reading", 20, step_s=0.1)
     pub.send(POWER, 1000)
-    # The fallback ends; the cap itself then rises through the filter, as after any fallback `min` (D6).
+    # The fallback ends; the cap itself then rises through the filter and with a later reading, as after any fallback
+    # `min` (D6). None follows here, so only the state is checked.
     _, s = wait_for(unit, lambda s: s["shedding"]["state"] == "active", "live after two live readings", 5)
     assert _input(s)["status"] == "live" and s["shedding"]["reason"] is None, brief(s)
 

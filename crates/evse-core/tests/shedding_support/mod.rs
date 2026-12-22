@@ -134,9 +134,10 @@ impl Unit {
         self.turn();
     }
 
-    /// The same live values twice 5 s apart, then 8 s: live, with a cap in force.
+    /// The same live values at 0, 5 and 13 s: live, with a cap in force, that the last one may
+    /// have raised.
     pub fn settle(&mut self, values: &[(Quantity, i32)]) {
-        for after_ms in [5_000, 8_000] {
+        for after_ms in [5_000, 8_000, 0] {
             for &(q, value) in values {
                 self.put(q, value);
             }
