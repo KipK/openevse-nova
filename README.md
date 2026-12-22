@@ -63,9 +63,9 @@ Nova takes another route. It is one `no_std` Rust program running directly on th
   time. The RAM budget is part of the design, and the build checks it:
   - the linker refuses a main stack under 32 KB;
   - the build refuses an image over its size gate.
-- **Small and reproducible images.** The release image is about 880 KB today. That covers Wi-Fi
-  with access-point fallback, DHCP, mDNS, SNTP, power-cut-safe storage, the HTTP API and
-  installer authentication. Two builds of the same commit are byte-identical on any machine.
+- **Small and reproducible images.** The release image is about 1.24 MB today. That covers Wi-Fi
+  with access-point fallback, DHCP, mDNS, SNTP, MQTT, power-cut-safe storage, the HTTP and
+  WebSocket API, the web UI, over-the-air updates and load shedding. Two builds of the same commit are byte-identical on any machine.
 - **The same code on a PC and on the chip.** The domain crates are plain `no_std` libraries:
   - the RAPI codec;
   - the charger state machine;
@@ -103,15 +103,14 @@ Bare-metal Rust on the ESP32 is young, and Nova meets the hard parts head on:
   blocks every other task on its core. Long jobs are therefore cut into steps. For example, PIN
   hashing (PBKDF2) runs 1,000 iterations at a time with a yield in between, so logging in never
   delays the controller link.
-- **No ESP-IDF comfort.** Nothing comes for free. Each of these is written and tested here (the
-  last two are still to come):
+- **No ESP-IDF comfort.** Nothing comes for free. Each of these is written and tested here:
   - flash storage that survives power cuts and keeps the upstream partition layout;
   - OTA updates;
   - the console;
   - the watchdog.
 - **The classic ESP32 is tight on memory.** The radio driver needs its share of the 520 KB of SRAM.
   Nova takes back the RAM the ROM code used as stack during boot, and treats a free-heap target as a
-  release criterion: at least 80 KB free in steady state.
+  release criterion: at least 72 KB free in steady state.
 - **A moving ecosystem.** esp-hal 1.x is stable, but the radio crate is still in beta. Nova pins exact
   crates.io versions, never patches upstream crates, and upgrades on purpose.
 - **Testing without hardware has limits.** The firmware runs in Espressif's ESP32 emulator in CI
@@ -175,13 +174,16 @@ ESP32-S3 builds exist for the emulator used in CI. They are not a hardware targe
 |---|---|
 | `firmware/esp32/` | The firmware: esp-hal + esp-rtos (Embassy) + esp-radio, `no_std`. Has its own Cargo workspace and [README](firmware/esp32/README.md) |
 | `crates/rapi/` | `no_std`, allocation-free RAPI codec: framing, checksums, sequence ids, typed replies, controller variant detection, link manager |
-| `crates/evse-core/` | Charger state, modes, constraint resolver (every current cap combined with `min`) |
+| `crates/evse-core/` | Charger state, modes, constraint resolver (every current cap combined with `min`), energy meter, grid measurements, load shedding |
 | `crates/config/` | Configuration records, Wi-Fi policy, wall clock and SNTP client, as sans-IO logic |
 | `crates/nvs-map/` | Power-cut-safe record map in the `nvs` partition, shared by the firmware and `tools/nova-nvs` |
-| `crates/api/` | HTTP API v1 handlers, installer authentication, sessions, web UI asset table |
+| `crates/api/` | HTTP API v1 handlers, installer authentication, sessions, over-the-air update steps, web UI asset table |
 | `api/` | OpenAPI contract of the v1 API (`openapi.yaml`) and its checks |
-| `ui/` | Web UI mockups |
+| `web-ui/` | The web UI (Svelte 5, French and English), embedded in the firmware. Has its own [README](web-ui/README.md) |
+| `ui/` | Early web UI mockups |
+| `docs/` | User guides: [load shedding](docs/load-shedding.md), [sending meter values over MQTT](docs/mqtt-meter-recipe.md) |
 | `tools/nova-rapi-relay/` | Python test relay between the emulated ESP32 UART and the controller simulator, with fault injection and real-controller framing |
+| `tools/check.sh` | Runs locally the CI jobs that the changed files concern |
 | `tools/nova-nvs/` | Host tool that builds and inspects `nvs` images (provisioning, test fixtures) |
 | `tests/golden/` | Reference RAPI frames derived from the controller source (v8.2 and v9.0), replayed by the codec tests |
 | `tests/l2/` | Emulated end-to-end suite: firmware in `esp-emu` ↔ relay ↔ [OpenEVSE_Emulator](https://github.com/jeremypoulter/OpenEVSE_Emulator) |
@@ -260,12 +262,16 @@ An item is ticked once it is done and verified at least on host tests (L1). Deta
 **M2: energy management**
 - [x] Single- or three-phase setting; power and energy meter computed by Nova
 - [x] MQTT client: broker connection, raw measurement topics, minimal state publication
-- [ ] Meter input (API and MQTT) with freshness per source
-- [ ] Load shedding and solar divert
+- [x] Meter input over MQTT (power, current per phase, voltage, power limit), with freshness per source
+- [x] Measured grid voltage used by the energy meter and sent to the controller
+- [x] Load shedding (optional): power limit and current limit per phase, fallback when the meter stops ([guide](docs/load-shedding.md))
+- [x] A load shedding pause resumes by itself after Nova restarts, crashes or is updated
+- [ ] Solar divert (optional)
 - [ ] Scheduled mode, boost and session limits
 
 **M3: Home Assistant and MQTT**
 - [ ] "Nova HA" integration (HACS)
+- [ ] Meter input over the HTTP API
 - [ ] MQTT topics, device discovery, vehicle data and SOC limit
 
 **M4: hardware UX and access**

@@ -21,6 +21,7 @@ write code, specs and commits in English.
 - Domain crates are `no_std` + `alloc` and must not depend on ESP-IDF.
 - Nova's architecture is not constrained by upstream firmware choices. Kept for OTA switching only while it costs nothing: upstream partition tables and booting under the existing bootloader. Nova owns `nvs` and the FS partition (spec §21.7).
 - State the verification level of every behaviour claim: L1 host, L2 emulated, L3 hardware. Never claim L3 without a human hardware report.
+- **Archiving a change includes `README.md`**, in the same commit: tick or add its line in "Roadmap to v1", and correct what the change made wrong elsewhere in that file (image size, repository layout, features).
 - YAGNI: smallest design that passes the OpenSpec scenarios. Run `/simplify` on non-trivial diffs before committing.
 
 ## Token / model routing
