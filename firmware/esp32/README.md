@@ -184,10 +184,12 @@ read, when no entry selects the running slot, or after a switch that took no hol
 Log lines:
 
 - `control: hand-over note set (entry N)` and `control: hand-over note clear`: each change by the control loop.
+- `network: hand-over note clear`: a command or an update's switch cleared it.
 - `boot: hand-over note <valid|none|stale>`: what the boot accepted. `stale` is a well-formed note that is not accepted
   (another entry, for example one left by an older image, or another reset cause).
-- `boot: hand-over words <N|none>` (`test` images only), right after the logger starts: the number in the words found,
-  before the boot judges them, so that an image that crashes before `boot: hand-over note` still leaves a trace.
+- `boot: hand-over words <N|none>` (`test` images only, not `emu`): the number in the words found, before the boot judges
+  them (`none`: three zeros), so that an image that crashes before `boot: hand-over note` still leaves a trace. Written
+  straight to the log UART: it comes before the boot banner and has no time stamp.
 
 After an update's switch every restart, an installer restart included, waits as an unattended restart
 (`restart: update switched, waiting up to 60 s for pending writes`); the switch is logged as

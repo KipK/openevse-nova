@@ -155,7 +155,9 @@ Rejected: a number of its own for a blank `otadata`. The app never sees one (A14
 
 **The cause is a filter, not a proof.** It keeps out resets that Nova does not make. It says nothing about the supply: no brownout reset is armed (A30), so a dip that also rebooted the controller can end in cause 3 or 7. The boot lock (D2) covers that case.
 
-The log line stays `boot: hand-over note <valid|none|stale>`; the boot already logs the reset cause. Test images also log, right after the logger starts, whether `take` found words (`boot: hand-over words <N|none>`): an image that crashes before `judge` has no other trace.
+The log line stays `boot: hand-over note <valid|none|stale>`; the boot already logs the reset cause. Test images also write what `take` found (`boot: hand-over words <N|none>`; `none` for three zeros): an image that crashes before `judge` has no other trace. The line goes straight to the log UART, before the banner and with no time stamp: such an image never yields, so the logger's pipe is never drained. Release images have no such line.
+
+A clear by the network side logs `network: hand-over note clear`, or the log would show two `set` in a row.
 
 ### D7. The off time after a wake whose closure was not seen
 
