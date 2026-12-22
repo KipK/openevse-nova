@@ -272,6 +272,7 @@ Owner decision: required, installer-only shedding settings, never in the `mqtt` 
 - The installer MQTT resource reports the sixth topic and its reading.
 - To keep `api::state::Snapshot` small on the main stack (A20), the per-input view lives in its own cross-core cell written by core 1 at publish and rendered by its own non-inlined function; `Snapshot` grows by the cap entry and a few status bytes only. Task 0.3 measures it.
 - Additive within v1 (`api_version` unchanged before release).
+- Settled with the contract (4.1): `inputs` holds only the needed inputs; `value_milli` and `age_ms` are those of the newest reading of the input, so the retained one while `retained` is present, and null without a value or on an error; `retained` is only ever `true`; before the image mark, `image_not_confirmed` wins over `limits_not_set`.
 
 ### D11. UI and user documentation
 - Settings → "Load shedding" replaces the placeholder (installer, PIN): the settings with one-line help and examples; the live status: each input with its value and age, the cap, the fallback and its reason in plain words.
