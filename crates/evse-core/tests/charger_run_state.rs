@@ -2420,6 +2420,63 @@ fn pause_after_a_fault_whose_every_report_was_lost() {
     assert_no_wake_for_one_off_time(&mut h, fs_at, "0x00 read");
 }
 
+/// Nova pauses a charge at the returned time, while the vehicle draws: its last reading shows
+/// 0xFE with the relay closed.
+fn pause_shown_with_the_relay_closed(h: &mut ChargerHarness) -> u64 {
+    h.ctl.sleep_relay_ms = 3000;
+    let from = h.sent.len();
+    h.command(Command::Pause).unwrap();
+    let fs_at = h.sent[h.index_of(from, "FS").expect("FS")].at_ms;
+    let snap = h.ch.link().snapshot();
+    assert_eq!(snap.state.unwrap().value, 0xFE);
+    assert_eq!(snap.vflags.unwrap().value & 0x0040, 0x0040);
+    fs_at
+}
+
+/// The link drops right after a pause, and a local wake and a new stop fall in the cut: the
+/// first line read after it shows the relay closed, like the last one before it, but it is
+/// another charge that stopped.
+#[test]
+fn scenario_sleep_with_the_relay_closed_after_a_link_cut() {
+    for cause in [Cause::Button, Cause::DelayTimer] {
+        let mut h = charging_local_button();
+        let _fs_at = pause_shown_with_the_relay_closed(&mut h);
+        h.ctl.mute = true;
+        h.advance(20_000);
+        assert_eq!(h.health(), Health::Down);
+        assert!(h.ctl.wake_locally(h.now, cause));
+        h.advance(9000);
+        assert_eq!(h.ctl.state, 0x03, "the relay closed");
+        h.ctl.mute = false;
+        let at = h.ctl.sleep_by_itself(h.now, cause);
+        h.inject(&at);
+        let opened_at = h.now;
+        h.advance_until(6000, |h| h.health() == Health::Up);
+        assert_no_wake_for_one_off_time(&mut h, opened_at, "after a cut");
+    }
+}
+
+/// The same with a controller reboot instead of the cut: its `$AB` is read, the answers after
+/// it are lost, and the new boot charges and sleeps within the poll period.
+#[test]
+fn sleep_with_the_relay_closed_after_a_controller_reboot() {
+    let mut h = charging_local_button();
+    h.ctl.boot_lock_enabled = false;
+    let _fs_at = pause_shown_with_the_relay_closed(&mut h);
+    h.advance(1000);
+    let ab = h.ctl.reboot(h.now, 0x03);
+    h.ctl.mute = true;
+    h.inject(&ab);
+    h.advance(3000);
+    assert_ne!(h.health(), Health::Down);
+    h.ctl.mute = false;
+    let at = h.ctl.sleep_by_itself(h.now, Cause::DelayTimer);
+    h.inject(&at);
+    let opened_at = h.now;
+    h.advance_until(6000, |h| h.health() == Health::Up);
+    assert_no_wake_for_one_off_time(&mut h, opened_at, "after a reboot");
+}
+
 /// The vehicle draws for 3 s after the `$FS`: polls in that time may move the start of the off
 /// time, by those 3 s at most. The same if the controller never clears the flag.
 #[test]

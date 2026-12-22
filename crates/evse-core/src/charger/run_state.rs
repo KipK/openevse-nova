@@ -200,6 +200,7 @@ impl RunLatches {
         }
         self.wake_unconfirmed = false;
         self.closure_unseen = false;
+        self.asleep_closed_since_ms = None;
         self.boot_marker = false;
     }
 
@@ -361,8 +362,9 @@ impl RunLatches {
     /// of it before: the off time starts. The `$AT fe` of a sleep carries that flag, and so
     /// does a poll until the vehicle stops drawing, so the start moves for
     /// [`SLEEP_RELAY_MAX_MS`] from the first such reading and no longer: a flag that stays
-    /// set cannot hold the controller for ever. Another reading ends the row; after a `$FE`,
-    /// `closure_unseen` starts the off time whatever the row.
+    /// set cannot hold the controller for ever. Another reading, a link cut or a
+    /// controller reboot ends the row; after a `$FE`, `closure_unseen` starts the off time
+    /// whatever the row.
     pub(crate) fn asleep_with_the_relay(&mut self, now_ms: u64, closed: bool) {
         if !closed {
             self.asleep_closed_since_ms = None;
@@ -427,9 +429,11 @@ impl RunLatches {
         self.wake_reply_pending
     }
 
-    /// The link went down (the previous state and run command are kept, D5).
+    /// The link went down (the previous state and run command are kept, D5). A 0xFE with the
+    /// relay shown closed after the cut may end another charge than the one before it.
     pub(crate) fn link_cut(&mut self) {
         self.after_cut = true;
+        self.asleep_closed_since_ms = None;
     }
 
     /// Nova's `$FE`, or the `$SB` that releases the boot lock, was taken by the runtime.
@@ -909,7 +913,7 @@ mod tests {
     }
 
     /// A flag that stays set moves the start by 3 s at most. A new `$FE` starts the off time
-    /// again by the watch on the wake, once.
+    /// again by the watch on the wake, once; a link cut and a controller reboot, by a new row.
     #[test]
     fn asleep_with_the_relay_closed_starts_the_window_for_3_s() {
         let mut r = RunLatches::new(0);
@@ -930,6 +934,16 @@ mod tests {
         // Seen open, then a sleep from a new closure.
         assert_eq!(read(&mut r, 215_000, false), 201_000);
         assert_eq!(read(&mut r, 240_000, true), 240_000);
+        for (at_ms, event) in [
+            (300_000, RunLatches::link_cut as fn(&mut RunLatches)),
+            (400_000, |r| r.controller_rebooted(0)),
+        ] {
+            event(&mut r);
+            assert_eq!(read(&mut r, at_ms, true), at_ms);
+            for later_ms in (3001..90_000).step_by(1777) {
+                assert_eq!(read(&mut r, at_ms + later_ms, true), at_ms, "stuck");
+            }
+        }
     }
 
     /// 0xFE read before and after a wake (review of D7, hole a): it starts the window once if
