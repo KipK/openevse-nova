@@ -39,8 +39,8 @@ pytestmark = [
 ]
 WORKDIR = ARTIFACTS / "ota-hold"
 DWELL_MS = 30_000  # the resume dwell, and the minimum off time (design A3)
-# The dwell runs from the control turn that reopens the gate; its console line is stamped a moment later (1 ms seen: 29,999 ms
-# between the two stamps, nightly 51042380680).
+# The dwell runs from the control turn that reopens the gate; its console line is stamped a moment later (1 ms seen in the
+# nightlies 51042380680 and 51051842480).
 STAMP_LAG_MS = 5
 ASLEEP = 254
 
@@ -355,7 +355,8 @@ def test_scenario_hold_not_proven_with_the_link_down(unit, images):
     wait_until(lambda: sim_state(unit) == ASLEEP, timeout_s=30, what="the controller asleep", step_s=0.25)
     up = LINK_UP.findall(_log(unit)[start:])
     fs = [ms for ms, b in control_frames(_log(unit)[start:]) if b == "FS"]
-    assert fs and int(up[-1]) <= fs[0], (up, fs)
+    # The console line of the link event is stamped just after the turn that sends `$FS` (STAMP_LAG_MS).
+    assert fs and int(up[-1]) <= fs[0] + STAMP_LAG_MS, (up, fs)
     _wait_ended(result)
     assert (result["status"], result["code"]) == (422, "invalid_image"), result
     _check_release(unit, start, "link down at admission")
@@ -381,7 +382,7 @@ def test_scenario_link_cut_while_held(unit, images):
     wait_until(lambda: _link(unit) == "up", timeout_s=60, what="the link back", step_s=0.5)
     _wait_ended(result)
     assert (result["status"], result["code"]) == (422, "invalid_image"), result
-    assert [b for _, b in control_frames(_log(unit)[start:]) if b in ("FE", "SB")] == [] or True
+    assert [b for _, b in control_frames(_log(unit)[start:]) if b in ("FE", "SB")] == []
     _check_release(unit, start, "cut while held")
 
 
