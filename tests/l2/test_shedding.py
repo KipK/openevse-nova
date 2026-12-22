@@ -11,9 +11,11 @@ broker's receive time of the reading. Host durations are turned into guest (devi
 (`Pace`, which fails outside 0.8 to 1.25 guest seconds per host second).
 
 L2 evidence only: esp-emu's clock and network, a simulated controller and vehicle, Mosquitto in Docker. Real meters,
-vehicle ramps and controller timing are L3 (group 9). Switched on as test_mqtt.py (NOVA_L2_MQTT=1). About 23 minutes,
-11 of them in the last scenario. Logs and `figures.txt` in `artifacts/shedding/`.
+vehicle ramps and controller timing are L3 (group 9). Switched on as test_mqtt.py (NOVA_L2_MQTT=1). About 31 minutes,
+11 of them in the last scenario and 8 in the resets of m2-pause-across-restart. Logs and `figures.txt` in
+`artifacts/shedding/`.
 """
+import http.client
 import json
 import os
 import re
@@ -27,7 +29,9 @@ import pytest
 from console_support import api, emu_log, pytest_missing, relay_text, stats, stats_reset, try_state
 from mqtt_support import (BASE, CLIENT_ID, STACK_BOUND, Broker, main_stack_high_water, nvs_args, put, settings,
                           status_of, wait_reading, wait_state)
-from ota_chain import NOTE_BOOT, ChainEmu, login_token, sim_state, wait_confirmed
+from ota_chain import (NOTE_BOOT, NOTE_CHANGE, NOTE_WORDS, SWITCHING, ChainEmu, after_last_banner, control_frames,
+                       last_note, login_token, nova_pause_until, post_json, relay_state, sim_state, wait_confirmed,
+                       wait_lock_released)
 from shedding_support import (L1, L2, L3, LIMIT, LIMIT_W, METER, POWER, VOLT, VOLTS, Pace, Plant, Pub, Relay, brief,
                               cap_of, put_shedding, samples, sim_get, sim_post, wait_for, wait_uptime)
 from test_http import http_request, wait_until
@@ -46,6 +50,7 @@ LIMITS = "/api/v1/installer/limits"
 EV_A = 32
 ASLEEP = 254
 MQTT_UP_S = 60  # the MQTT client after a boot or a broker restart, with its backoff
+RESET_CAUSE = re.compile(r"reset cause: (\d+) ")  # 3 software (restart, panic), 7 the watchdog
 
 
 def _image() -> Path:
@@ -528,14 +533,144 @@ def test_scenario_restart_while_charging(unit):
     assert (status, doc) == (200, stored), (status, doc)
 
 
+# --- m2-pause-across-restart 5.1, 5.2 --------------------------------------------------------------------------------
+# A reset during a shedding stop. Before the update below: the unit still runs the entry 1 of a freshly flashed one.
+
+def _noted_stop(unit) -> None:
+    """A stop for stale data, its note set: the boot lock released first (design D2 rule 4)."""
+    _live(unit, 6240, fallback="stop")
+    wait_lock_released(ChainEmu(unit))
+    wait_confirmed(ChainEmu(unit))
+    _silent_and_paused(unit)
+    wait_until(lambda: last_note(after_last_banner(ChainEmu(unit))) == "1", timeout_s=20, what="the note set",
+               step_s=0.5)
+
+
+def _hook(unit, path: str, body: dict | None = None) -> None:
+    try:
+        status, _, doc = post_json(ChainEmu(unit), path, body or {})
+        assert status == 200, (path, status, doc)
+    except (OSError, http.client.HTTPException):
+        pass  # a panic in the HTTP task takes the answer with it
+
+
+def _installer_restart(unit) -> None:
+    status, doc = api(unit, "POST", RESTART, {}, session=True)
+    assert (status, doc) == (202, {}), (status, doc)
+
+
+@pytest.mark.parametrize("reset, cause", [
+    pytest.param(_installer_restart, "3", id="installer_restart"),
+    pytest.param(lambda unit: _hook(unit, "/debug/panic"), "3", id="panic_core0"),
+    pytest.param(lambda unit: _hook(unit, "/debug/panic", {"on": "control"}), "3", id="panic_control"),
+    pytest.param(lambda unit: _hook(unit, "/debug/hang"), "7", id="hang_control"),
+])
+def test_scenario_reset_during_a_shedding_stop(unit, request, reset, cause):
+    """5.1: a reset during a stop: the new boot finds the note of entry 1 and takes the pause over: paused by Nova at
+    every state read, then, with nobody asking, one `$FE` after two live readings and the dwell, 30 s after the start at
+    the earliest. Its own `$FS` confirmed, it notes the pause again."""
+    relay, plant = unit["relay"], unit["plant"]
+    _noted_stop(unit)
+    start, banners, mark = len(emu_log(unit)), _banners(unit), relay.ms(time.monotonic())
+    reset(unit)
+    _after_boot(unit, banners)
+    pace = Pace(unit)
+    _, first = wait_for(unit, lambda s: s["status"]["kind"] != "unknown", "the first status", 60)
+    assert first["status"]["kind"] == "paused" and first["status"]["paused_by"] != "external", first["status"]
+    assert first["shedding"]["state"] == "fallback" and cap_of(first) == 0, brief(first)
+    _run_plant(unit, 6240)
+    seen = nova_pause_until(ChainEmu(unit), lambda: any(b == "FE" for _, b in relay.commands(mark)), "Nova's `$FE`")
+    live_at = next((at for at, s in seen if s["shedding"]["state"] == "active"), None)
+    assert live_at, "no live state before the `$FE`"
+    dwell_ms = (relay.wait("FE", mark) - relay.ms(live_at)) * pace.ratio()
+    boot = after_last_banner(ChainEmu(unit))
+    words = NOTE_WORDS.findall(emu_log(unit)[start:])
+    assert words == ["1"] and NOTE_BOOT.search(boot).group(2) == "valid", (words, NOTE_BOOT.search(boot))
+    assert RESET_CAUSE.search(boot).group(1) == cause, RESET_CAUSE.search(boot).group(0)
+    console, wire = control_frames(boot), [b for _, b in relay.run_frames(mark)]
+    fe_ms = next(ms for ms, b in console if b == "FE")
+    noted = NOTE_CHANGE.search(boot)
+    _figures(f"m2-pause 5.1 {request.node.callspec.id}",
+             {"words": words, "frames": console, "live_to_fe_ms": round(dwell_ms), "noted_again_at_ms": int(noted.group(1)),
+              "states_read": len(seen)})
+    assert wire.count("FE") == 1 and wire[-1] == "FE" and set(wire) <= {"FS", "FE", "SB"}, wire
+    assert fe_ms >= 30_000 and 28_500 <= dwell_ms <= 40_000, (fe_ms, dwell_ms)
+    assert noted.groups()[1:] == ("control", "1") and int(noted.group(1)) < fe_ms, noted.group(0)
+    wait_for(unit, lambda s: s["status"]["kind"] == "charging" and s["limits"]["permitted_ma"] == _cap(6240),
+             "12 A again", 30)
+    assert plant.running
+
+
+@pytest.mark.parametrize("case", ["pause_then_panic", "hung_then_off", "stop_before_sb"])
+def test_scenario_reset_without_a_note(unit, case):
+    """5.2: the same stop, but no note at the reset: the sleeping controller is an external stop, no `$FE` within 60 s of
+    the start although the readings are live, and a Resume ends it.
+    - `pause_then_panic`: a pause command answered 200, then a panic;
+    - `hung_then_off`: the control loop hung, then mode Off (504), then the watchdog: only the network side can clear;
+    - `stop_before_sb`: the controller reboots during the stop (notice lost) and comes back awake: Nova pauses it again,
+      its boot lock shown and no `$SB` sent while the gate is closed, so there is no note; then a panic."""
+    relay, emu = unit["relay"], ChainEmu(unit)
+    _noted_stop(unit)
+    start, banners, mark = len(emu_log(unit)), _banners(unit), relay.ms(time.monotonic())
+    cause = "3"
+    if case == "pause_then_panic":
+        status, _, doc = post_json(emu, "/api/v1/commands/pause", {})
+        assert status == 200, (status, doc)
+        _hook(unit, "/debug/panic")
+    elif case == "hung_then_off":
+        cause = "7"
+        _hook(unit, "/debug/hang")
+        wait_until(lambda: "control: test hook, hanging" in emu_log(unit)[start:], timeout_s=20, what="the hang")
+        status, _, doc = post_json(emu, "/api/v1/commands/mode", {"mode": "off"})
+        assert status == 504, (status, doc)
+    else:
+        # The controller comes back awake and boot-locked, its `$AB` lost: with the notice Nova would read a
+        # sleeping controller after a reboot, an external stop, and the lock would decide nothing.
+        assert _control(unit["relay_ctl"], "reboot lock no-ab") == "ok"
+        sim_post(unit, "/api/evse/enable")
+        relay.wait("FS", mark, 20)  # Nova's next status read finds it awake: the stop again, under the lock
+        wait_for(unit, lambda s: s["status"].get("paused_by") == "gate" and sim_state(emu) == ASLEEP,
+                 "Nova's stop under the boot lock", 30)
+        samples(unit, 8)  # more than a status poll: the note does not come back
+        assert last_note(emu_log(unit)[start:]) == "clear" and relay_state(emu)["locked"] == "1"
+        assert "SB" not in [b for _, b in relay.commands(mark)]
+        _hook(unit, "/debug/panic")
+    _after_boot(unit, banners)
+    before = emu_log(unit)[start:]
+    before = before[:before.find(BANNER)]
+    assert last_note(before) == "clear", NOTE_CHANGE.findall(before)
+    _run_plant(unit, 6240)
+    wait_uptime(unit, 60_000, step_s=1.0)
+    boot = after_last_banner(emu)
+    words = NOTE_WORDS.findall(emu_log(unit)[start:])
+    assert words == ["none"] and NOTE_BOOT.search(boot).group(2) == "none", (words, NOTE_BOOT.search(boot))
+    assert RESET_CAUSE.search(boot).group(1) == cause, RESET_CAUSE.search(boot).group(0)
+    assert not {"FE", "SB"} & {b for _, b in control_frames(boot)}, control_frames(boot)
+    assert not {"FE", "SB"} & {b for _, b in relay.run_frames(mark)}, relay.run_frames(mark)
+    s = try_state(unit)
+    # Every gate open: only the external stop holds the charge.
+    assert s["status"]["paused_by"] == "external" and s["closed_gates"] == [], brief(s)
+    assert s["shedding"]["state"] == "active" and sim_state(emu) == ASLEEP, brief(s)
+    _figures(f"m2-pause 5.2 {case}",
+             {"words": words, "frames": control_frames(boot), "mode": s["mode"],
+              "note_changes_before": [f"{m[1]} {m[2] or 'clear'}" for m in NOTE_CHANGE.findall(before)]})
+    assert s["mode"] == "normal", "the Off the hung control loop never applied was stored"
+    status, _, doc = post_json(emu, "/api/v1/commands/resume", {})
+    assert status == 200, (status, doc)
+    wait_for(unit, lambda s: s["status"]["kind"] == "charging" and s["limits"]["permitted_ma"] == _cap(6240),
+             "12 A after the Resume", 60)
+
+
 def test_scenario_update_during_a_shedding_stop(unit):
     """5.5, D7 and "Update during a shedding pause": the pause is still Nova's after the update, and the charge resumes
     by itself with one `$FE` after the dwell."""
     relay, plant = unit["relay"], unit["plant"]
     _live(unit, 6240, fallback="stop")
+    wait_lock_released(ChainEmu(unit))  # no note under the boot lock (m2-pause-across-restart D2)
     _silent_and_paused(unit)
     emu = ChainEmu(unit)
     wait_confirmed(emu)
+    start = len(emu_log(unit))
     app = _image().with_name(_image().name.replace(".merged.bin", ".bin"))
     assert app.is_file(), app
     banners = _banners(unit)
@@ -545,9 +680,11 @@ def test_scenario_update_during_a_shedding_stop(unit):
     _after_boot(unit, banners)
     pace = Pace(unit)
     _, s = wait_for(unit, lambda s: s["status"]["kind"] != "unknown", "the first status", 60)
-    text = emu_log(unit)
-    note = NOTE_BOOT.search(text[text.rfind(BANNER):])
+    note = NOTE_BOOT.search(after_last_banner(emu))
     assert note and note.group(2) == "valid", note
+    # The note names the entry the switch wrote.
+    console = emu_log(unit)[start:]
+    assert NOTE_WORDS.findall(console) == [SWITCHING.search(console).group(3)], NOTE_WORDS.findall(console)
     assert s["status"]["kind"] == "paused" and s["status"]["paused_by"] != "external", s["status"]
     assert s["shedding"]["state"] == "fallback" and cap_of(s) == 0, brief(s)
 

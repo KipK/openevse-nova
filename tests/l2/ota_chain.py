@@ -25,6 +25,7 @@ from pathlib import Path
 import pytest
 
 import nvs_support as nv
+from console_support import try_state
 from test_http import STATION, Emu, http_request, wait_until
 from test_ota import (BANNER, MARKED, OTA_0, SWITCHED, _image, _image_len, _info, _log, _login, _otadata,
                       curl_upload)
@@ -269,11 +270,14 @@ def flash_now(emu: ChainEmu, name: str) -> bytes:
     return emu.read_region(0, 4 * 1024 * 1024, emu.workdir / name)
 
 
-# ---- the update hold and the hand-over (change m2-ota-not-while-charging, group 6) --------------------------------
+# ---- the update hold (change m2-ota-not-while-charging, group 6) and the hand-over note (m2-pause-across-restart) ---
 
-# Log lines of the change (firmware/esp32/src: restart.rs, handover_note.rs, http/upload.rs).
+# Log lines of the changes (firmware/esp32/src: handover_note.rs, ota.rs, http/upload.rs).
 NOTE_BOOT = re.compile(r"^\s*(\d+) INFO\s+\S+: boot: hand-over note (valid|none|stale)", re.M)
-NOTE_RESTART = re.compile(r"^\s*(\d+) INFO\s+\S+: restart: hand-over note (set|clear)(?: \((.*)\))?$", re.M)
+# A `test` image writes what it found before its banner, straight to the log UART: no time stamp.
+NOTE_WORDS = re.compile(r"^boot: hand-over words (\d+|none)$", re.M)
+# Every change of the note while an image runs: the control loop sets and clears, the network side only clears.
+NOTE_CHANGE = re.compile(r"^\s*(\d+) INFO\s+\S+: (control|network): hand-over note (?:set \(entry (\d+)\)|clear)$", re.M)
 HOLD_PROVEN = re.compile(r"^\s*(\d+) INFO\s+\S+: ota: upload (\d+): hold (proven, held|not proven, full) heap reserve", re.M)
 SWITCHING = re.compile(r"^\s*(\d+) INFO\s+\S+: ota: upload (\d+): switching, otadata sequence (\d+)", re.M)
 REFUSED_LINE = re.compile(r"^\s*(\d+) INFO\s+\S+: ota: upload refused \((\d+) (\w+)\)", re.M)
@@ -303,10 +307,46 @@ def sim_post(emu: ChainEmu, path: str) -> None:
     _sim(emu.unit["sim_http"], "POST", path)
 
 
+def last_note(console: str) -> str | None:
+    """The note as the last change in `console` left it: the entry it names, `clear`, or None for no change at all."""
+    changes = NOTE_CHANGE.findall(console)
+    return (changes[-1][2] or "clear") if changes else None
+
+
 def state_doc(emu: ChainEmu) -> dict:
     status, _, doc = http_request(emu.port, "GET", "/api/v1/state", timeout=10)
     assert status == 200, (status, doc)
     return doc
+
+
+# `paused_by` of a pause that is Nova's own: a gate (its dwell included), the off time, or its `$FE` in flight.
+NOVA_PAUSE = ("gate", "min_off_time", "resuming")
+
+
+def nova_pause_until(emu: ChainEmu, done, what: str, timeout_s: float = 150) -> list[tuple[float, dict]]:
+    """Every state read until `done()` is true: each shows a pause of Nova's, or `unknown` before a boot's first
+    reading; never an external stop. Returns (host time asked, document) of each."""
+    seen: list[tuple[float, dict]] = []
+
+    def read() -> bool:
+        at, doc = time.monotonic(), try_state(emu.unit)
+        if done():  # after the read: what was read before the `$FE` is judged
+            return True
+        if doc:
+            status = doc["status"]
+            assert status["kind"] == "unknown" or (status["kind"] == "paused" and status["paused_by"] in NOVA_PAUSE), status
+            seen.append((at, doc))
+        return False
+
+    wait_until(read, timeout_s=timeout_s, what=what, step_s=0.3)
+    assert any(d["status"]["kind"] == "paused" for _, d in seen), "no paused state was read"
+    return seen
+
+
+def wait_lock_released(emu: ChainEmu, timeout_s: float = 60) -> None:
+    """Nova has sent its `$SB` since the controller booted. Before it there is no hand-over note (design D2 rule 4)."""
+    wait_until(lambda: relay_state(emu)["locked"] == "0", timeout_s=timeout_s, what="the boot lock released",
+               step_s=0.5)
 
 
 def wait_status(emu: ChainEmu, kinds: tuple[str, ...], what: str, timeout_s: float = 120) -> dict:

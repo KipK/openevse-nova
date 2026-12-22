@@ -30,10 +30,11 @@ from pathlib import Path
 import pytest
 
 import nvs_support as nv
-from ota_chain import (ARTIFACTS, DIST, ChainEmu, Sampler, banners, build_suffix, chain_ota_unit, control_frames,
-                       login_token, optional_image, ota_images, park_vehicle, post_json, pulses, relay_state,
-                       relay_text, sim_status, start_charge, tx_stamps, uptime_ms, wait_charging, wait_confirmed,
-                       wait_confirmed_boot, wake_controller, _log)
+from ota_chain import (ARTIFACTS, DIST, NOTE_BOOT, NOTE_CHANGE, NOTE_WORDS, SWITCHING, ChainEmu, Sampler, banners,
+                       build_suffix, chain_ota_unit, control_frames, last_note, login_token, optional_image, ota_images,
+                       park_vehicle, post_json, pulses, relay_state, relay_text, sim_state, sim_status, start_charge,
+                       state_doc, tx_stamps, uptime_ms, wait_charging, wait_confirmed, wait_confirmed_boot,
+                       wait_lock_released, wake_controller, _log)
 from test_http import HOSTNAME, Emu, http_request, wait_until
 from test_ota import BANNER, MARKED, OTADATA, SECTOR, _info, _otadata, curl_upload
 from test_reset import _state
@@ -104,9 +105,12 @@ def test_scenario_crash_during_the_first_30_s(unit, images):
     """The 10 s `fail-boot` image installed over A through the route: it boots once (its entry invalidated in place early),
     panics at 10 s, and the reset boots the previous image, which keeps its configuration (the 12000 mA limit), logs and
     reports the failed update (`last_update_failed`), and accepts a new upload (B, 202), after which the warning is gone.
-    Since `m2-ota-not-while-charging` the upload is held: the vehicle waits in B (no charge: a charge refuses the upload),
-    and the previous image that comes back finds the controller asleep (an external stop, the user resumes)."""
+    Since `m2-ota-not-while-charging` the upload is held: the vehicle waits in B (no charge: a charge refuses the upload).
+    The failed image takes the pause over through the note (m2-pause-across-restart D5); the previous image, which boots
+    from another entry, does not accept that note: it finds the controller asleep (an external stop, no `$FE`, the user
+    resumes)."""
     park_vehicle(unit)
+    wait_lock_released(unit)  # a boot-locked controller would give no note
     otadata = _otadata(unit, WORKDIR)
     since = len(_log(unit))
     _upload_ok(unit, images["f"])
@@ -125,6 +129,15 @@ def test_scenario_crash_during_the_first_30_s(unit, images):
     wait_until(lambda: build_suffix(unit) == "a", timeout_s=120, what="the previous image on the API")
     assert "last_update_failed" in _warnings(unit), _warnings(unit)
     assert _limit(unit) == LIMIT_MA, "the configuration was not preserved"
+    # Past the earliest `$FE` of a taken-over pause (30 s after the start).
+    wait_until(lambda: uptime_ms(unit) >= 45_000, timeout_s=120, what="45 s of the previous image", step_s=1.0)
+    previous = _segments(unit, since)[1][1]
+    words = NOTE_WORDS.findall(_log(unit)[since:])
+    taken, refused = NOTE_BOOT.search(fail), NOTE_BOOT.search(previous)
+    print(f"5.4 rollback: words {words}, failed image {taken.group(2)}, previous image {refused.group(2)}")
+    assert taken.group(2) == "valid" and refused.group(2) in ("stale", "none"), (words, taken.group(0), refused.group(0))
+    assert not {"FE", "SB"} & {b for _, b in control_frames(previous)}, control_frames(previous)
+    assert state_doc(unit)["status"]["paused_by"] == "external" and sim_state(unit) == 254
     entries = _otadata(unit, WORKDIR)
     print(f"3.6 otadata: the failed entry reads {entries[SECTOR:SECTOR + 32].hex()}, the active one "
           f"{entries[:32].hex()} (was {otadata[:32].hex()})")
@@ -258,9 +271,12 @@ def test_scenario_new_image_that_resets_before_the_self_mark(unit, images):
     """The early image (a panic 0.5 s into `storage::boot`, before the invalidating write): the entry stays bootable, so
     the unit boots it over and over (the residual of design D5 and D7). None of its boots writes a frame: no heartbeat
     pulse, the relay's controller model falls back to 6 A within the heartbeat interval of the last pulse. A flash dump
-    with the previous `otadata` put back (the USB recovery) boots the previous image with the same `nvs` and limit."""
+    with the previous `otadata` put back (the USB recovery) boots the previous image with the same `nvs` and limit.
+    The upload's hold is a stop of Nova's, noted for the new entry: the first boot of the early image reads and clears
+    that note before it crashes, the next ones find nothing (m2-pause-across-restart D6, P8)."""
     wait_confirmed(unit)
     park_vehicle(unit)  # an upload is refused while a charge runs (m2-ota-not-while-charging)
+    wait_lock_released(unit)
     otadata = _otadata(unit, WORKDIR)
     nvs_off, nvs_size = nv.nvs_row()
     count = banners(unit)
@@ -296,6 +312,12 @@ def test_scenario_new_image_that_resets_before_the_self_mark(unit, images):
     assert frames == 0 and not pulses(loop), "a boot of the early image wrote a frame"
     assert expired, "the relay's heartbeat never expired"
     assert status["actual_current"] <= 6.0 and status["current_capacity"] <= 6
+    old = after[:after.find("ESP-ROM:")]
+    entry = SWITCHING.search(old).group(3)
+    words = [NOTE_WORDS.findall(boot) for boot in e_boots[:-1]]  # the last boot may still be writing
+    print(f"5.3 early image: noted entry {last_note(old)}, words found by its boots {words}")
+    assert last_note(old) == entry, NOTE_CHANGE.findall(old)
+    assert words[0] == [entry] and all(w == ["none"] for w in words[1:]), words
     # USB recovery: the dump with the previous otadata back.
     dump = WORKDIR / "loop-dump.bin"
     unit.read_region(0, FLASH_SIZE, dump)

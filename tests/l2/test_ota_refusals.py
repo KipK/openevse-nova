@@ -19,8 +19,8 @@ import time
 
 import pytest
 
-from ota_chain import (ARTIFACTS, REPO, ChainEmu, HOLD_PROVEN, NOTE_BOOT, NOTE_RESTART, banners, chain_ota_unit,
-                       control_frames, login_token, optional_image, ota_images, park_vehicle, post_json, relay_state,
+from ota_chain import (ARTIFACTS, REPO, ChainEmu, HOLD_PROVEN, NOTE_BOOT, NOTE_CHANGE, NOTE_WORDS, banners, chain_ota_unit,
+                       control_frames, last_note, login_token, optional_image, ota_images, park_vehicle, post_json, relay_state,
                        run_upload, sim_state, start_charge, state_doc, wait_charging, wait_confirmed_boot, wake_controller,
                        build_suffix, _log)
 from test_http import http_request, wait_until
@@ -257,9 +257,9 @@ def test_scenario_foreign_confirmed_upload_carrying_a_nova_image(unit, images):
 
 
 def test_scenario_foreign_confirmed_switch_leaves_no_note(unit, images):
-    """No vehicle: a Nova image posted with `confirm=foreign-image` passes the final check, switches and restarts; the
-    restart logs `hand-over note clear` (the switch had no hold: three zero words) and the Nova image it carries logs
-    `boot: hand-over note none`."""
+    """No vehicle: a Nova image posted with `confirm=foreign-image` passes the final check, switches and restarts; a switch
+    without a hold has no note (m2-pause-across-restart D5): the old image never sets one after it, the Nova image it
+    carries finds three zero words and logs `boot: hand-over note none`."""
     _plug(unit, "disconnect")
     count, start = banners(unit), len(_log(unit))
     body = _other(unit, images)
@@ -268,12 +268,12 @@ def test_scenario_foreign_confirmed_switch_leaves_no_note(unit, images):
     wait_until(lambda: banners(unit) > count, timeout_s=240, what="the restart")
     old = _log(unit)[start:]
     old = old[:old.find(BANNER)]
-    note = NOTE_RESTART.search(old)
-    assert note and note.group(2) == "clear", (note, old[-800:])
-    print(f"6.10 foreign-confirmed switch: {note.group(0).strip()}")
+    assert last_note(old) in (None, "clear"), NOTE_CHANGE.findall(old)
     wait_until(lambda: NOTE_BOOT.search(_log(unit)[_log(unit).rfind(BANNER):]), timeout_s=120, what="the boot's note line")
     boot = NOTE_BOOT.search(_log(unit)[_log(unit).rfind(BANNER):])
     assert boot.group(2) == "none", boot.group(0)
+    assert NOTE_WORDS.findall(_log(unit)[start:]) == ["none"], NOTE_WORDS.findall(_log(unit)[start:])
+    print(f"5.4 foreign-confirmed switch: {boot.group(0).strip()}")
     wait_confirmed_boot(unit, count, "b" if body.name.endswith("b.bin") else "a")
 
 

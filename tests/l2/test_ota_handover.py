@@ -1,14 +1,15 @@
 """L2: the hand-over across an update's restart (change m2-ota-not-while-charging, tasks 6.6 and the installer-restart
-and Off rows of 6.8; spec `firmware-update` "The restart after a Nova update leaves a hand-over note", "The hand-over
-note names its switch", "Every boot reads and clears the hand-over note", `charge-control` "A pause handed over by a
-firmware update is Nova's", "The hand-over hint is used once"; design D5, D8, I6, I7, I12, I13). esp-emu esp32s3 on the
+and Off rows of 6.8, as adapted by m2-pause-across-restart 5.4: the note follows Nova's pause, not the update; design D2
+to D6 of that change, I6, I7, I12, I13 of the first). esp-emu esp32s3 on the
 chain of `test_reset.chain_unit`, one unit, tests in file order (updates alternate the `test` images A and B, the
 older image `m` is this tree's image built with `--features no-handover-note`, so it behaves as an image from before this
 change, built by `ci-run.sh nova build`).
 
-Oracles. The boot line `boot: hand-over note <valid|none|stale>` says what the note held (the restart's own
-`restart: hand-over note set|clear` line is logged before the log flush and can be the decision of the first check, so
-it is only read together with the boot line). esp-emu keeps RTC slow memory across the guest's software resets and
+Oracles. The boot line `boot: hand-over note <valid|none|stale>` says what the boot accepted, and `boot: hand-over
+words <N|none>` (before the banner) what it found. While an image runs, the control loop logs every change of the note
+(`control: hand-over note set (entry N)` or `clear`; `network: ...` for a clear by a command or a switch): the last one
+before the restart is what the restart leaves. There is a note only once Nova's `$SB` has released the boot lock.
+esp-emu keeps RTC slow memory across the guest's software resets and
 across images (design A18, probe 0.1), so the note crosses the switch as on silicon. Simulator limits (A20, R5): a
 plug-in while asleep raises no vehicle flag, the sleep survives `$FR`, and no button or timer wakes the controller:
 none of these is asserted.
@@ -24,11 +25,11 @@ from pathlib import Path
 
 import pytest
 
-from ota_chain import (ARTIFACTS, HOLD_PROVEN, LINK_UP, NOTE_BOOT, NOTE_RESTART, SWITCHING, VERIFIED,
+from ota_chain import (ARTIFACTS, HOLD_PROVEN, LINK_UP, NOTE_BOOT, NOTE_CHANGE, NOTE_WORDS, SWITCHING, VERIFIED,
                        ChainEmu, banners, older_image, build_suffix, chain_ota_unit, control_frames,
-                       forbidden_frames, hold_in_state, login_token, ota_images, post_json, relay_text,
+                       forbidden_frames, hold_in_state, last_note, login_token, ota_images, post_json, relay_text,
                        run_upload, sim_post, sim_state, state_doc, uptime_ms, wait_confirmed, wake_controller,
-                       wait_status, _log)
+                       wait_lock_released, wait_status, _log)
 from test_http import http_request, wait_until
 from test_ota import BANNER, MARKED, RESTART_ASKED, SWITCHED, _auth
 from test_smoke_chain import _control
@@ -83,6 +84,7 @@ def _ready(emu: ChainEmu, plugged: bool = True) -> None:
     wake_controller(emu)
     wait_until(lambda: sim_state(emu) == (2 if plugged else 1), timeout_s=60, what="the vehicle's state", step_s=0.5)
     wait_status(emu, ("connected",) if plugged else ("disconnected",), "the state to follow", 60)
+    wait_lock_released(emu)  # a boot-locked controller would give no note
 
 
 def _boot_text(emu: ChainEmu) -> str:
@@ -157,7 +159,7 @@ def _wait_boot_ms(emu: ChainEmu, ms: int) -> None:
 
 def test_scenario_update_with_the_controller_held_by_the_update_only(unit, images):
     """The vehicle waits in B, then asks for charge during the upload; the held update completes and the unit restarts: the
-    old image writes a note (its sequence is the switch's), the new image logs `boot: hand-over note valid`, reports
+    old image's control loop leaves a note (its sequence is the switch's), the new image finds it and logs `boot: hand-over note valid`, reports
     "paused by Nova" (not external), sends no `$FE` before 30000 ms of its start, then exactly one `$FE`, and the vehicle
     charges. Spec "Update with the controller held by the update only"."""
     _ready(unit)
@@ -165,8 +167,9 @@ def test_scenario_update_with_the_controller_held_by_the_update_only(unit, image
     u = _update(unit, body, suffix, during=lambda: sim_post(unit, "/api/ev/request_charge"))
     old = u["old"]
     seq = SWITCHING.search(old)
-    note = NOTE_RESTART.search(old)
-    assert seq and note and note.group(2) == "set" and note.group(3) == f"otadata sequence {seq.group(3)}", (seq, note)
+    assert seq and last_note(old) == seq.group(3), (seq, NOTE_CHANGE.findall(old))
+    # The old image's last lines, and the new one's words before its banner.
+    assert NOTE_WORDS.findall(_log(unit)[u["start"]:]) == [seq.group(3)], NOTE_WORDS.findall(_log(unit)[u["start"]:])
     proven = HOLD_PROVEN.search(old)
     assert proven and proven.group(3) == "proven, held", proven
     _end_figures("held update", old)
@@ -204,13 +207,14 @@ def test_scenario_note_used_by_one_boot_only(unit, images):
     wait_until(lambda: sim_state(unit) != ASLEEP, timeout_s=120, what="the resume", step_s=1.0)
     assert post_json(unit, "/api/v1/commands/pause", {})[0] == 200
     wait_until(lambda: sim_state(unit) == ASLEEP, timeout_s=60, what="the controller asleep", step_s=0.5)
-    count = banners(unit)
+    count, start = banners(unit), len(_log(unit))
     status, _, doc = http_request(unit.port, "POST", "/api/v1/installer/restart",
                                   headers={"Content-Type": "application/json", **_auth(unit)}, body=b"{}", timeout=60)
     assert status == 202, (status, doc)
     wait_until(lambda: banners(unit) > count, timeout_s=120, what="the second restart")
     wait_until(lambda: NOTE_BOOT.search(_boot_text(unit)), timeout_s=60, what="the second boot's note line", step_s=0.5)
     assert NOTE_BOOT.search(_boot_text(unit)).group(2) == "none", NOTE_BOOT.search(_boot_text(unit)).group(0)
+    assert NOTE_WORDS.findall(_log(unit)[start:]) == ["none"], NOTE_WORDS.findall(_log(unit)[start:])
     wait_status(unit, ("paused",), "the sleeping controller reported", 120)
     assert state_doc(unit)["status"]["paused_by"] == "external"
     wait_confirmed(unit)
@@ -235,8 +239,7 @@ def test_scenario_update_with_no_vehicle(unit, images):
 
 
 def test_scenario_user_paused_during_the_upload(unit, images):
-    """The user pauses during a held upload that then completes: no note is written (the restart logs `hand-over note
-    clear`), the new image logs `boot: hand-over note none`, reports "paused externally" and sends no `$FE` for 60 s of
+    """The user pauses during a held upload that then completes: the note is left clear, the new image logs `boot: hand-over note none`, reports "paused externally" and sends no `$FE` for 60 s of
     its life."""
     _ready(unit)
     body, suffix = _other(unit, images)
@@ -248,9 +251,10 @@ def test_scenario_user_paused_during_the_upload(unit, images):
                    step_s=0.25)
 
     u = _update(unit, body, suffix, during=pause)
-    note = NOTE_RESTART.search(u["old"])
-    assert note and note.group(2) == "clear", note
-    print(f"6.6 user pause: {note.group(0).strip()}")
+    # The hold had set the note; the pause cleared it and the switch did not bring it back.
+    changes = [m[2] or "clear" for m in NOTE_CHANGE.findall(u["old"])]
+    assert changes and changes[-1] == "clear", changes
+    print(f"6.6 user pause: note changes {changes}")
     wait_until(lambda: NOTE_BOOT.search(_boot_text(unit)), timeout_s=60, what="the boot's note line", step_s=0.5)
     assert NOTE_BOOT.search(_boot_text(unit)).group(2) == "none"
     wait_status(unit, ("paused",), "the sleeping controller reported", 120)
@@ -261,8 +265,8 @@ def test_scenario_user_paused_during_the_upload(unit, images):
 
 
 def test_scenario_link_down_at_the_restart(unit, images):
-    """The link is cut in the middle of a held upload (the hold proven first) and stays cut through the restart: the last
-    check finds the link not up and writes no note (`restart: hand-over note clear`), the new image logs `none`, and the
+    """The link is cut in the middle of a held upload (the hold proven first) and stays cut through the restart: the control
+    loop clears the note when the link goes down and does not set it again, the new image logs `none`, and the
     sleeping controller is an external stop: no `$FE` within 45 s of the link's return."""
     _ready(unit)
     body, suffix = _other(unit, images)
@@ -275,9 +279,9 @@ def test_scenario_link_down_at_the_restart(unit, images):
         wait_until(lambda: state_doc(unit)["link"] == "down", timeout_s=30, what="the link down", step_s=0.5)
 
     u = _update(unit, body, suffix, during=cut)
-    note = NOTE_RESTART.search(u["old"])
-    assert note and note.group(2) == "clear", note
-    print(f"6.6 link down at the restart: {note.group(0).strip()}")
+    changes = [m[2] or "clear" for m in NOTE_CHANGE.findall(u["old"])]
+    assert changes and changes[-1] == "clear", changes
+    print(f"6.6 link down at the restart: note changes {changes}")
     assert _control(unit.unit["relay_ctl"], "cut 0") == "ok"
     wait_until(lambda: NOTE_BOOT.search(_boot_text(unit)), timeout_s=60, what="the boot's note line", step_s=0.5)
     assert NOTE_BOOT.search(_boot_text(unit)).group(2) == "none"
@@ -289,7 +293,7 @@ def test_scenario_link_down_at_the_restart(unit, images):
 
 
 def test_scenario_hand_over_hint_expires(unit, images):
-    """The relay is cut from the restart's note line until 22 s after it, so that the new image boots with a valid note but
+    """The relay is cut from the control loop's note for the new entry until 22 s after it, so that the new image boots with a valid note but
     its first state observation comes after `HANDOVER_MAX_MS` (15 s from its charger's creation): the hint is discarded,
     the sleeping controller is an external stop, no `$FE` follows."""
     _ready(unit)
@@ -298,13 +302,19 @@ def test_scenario_hand_over_hint_expires(unit, images):
     result = run_upload(unit, body, login_token(unit))
     hold_in_state(unit)
     wait_until(lambda: sim_state(unit) == ASLEEP, timeout_s=20, what="the controller asleep", step_s=0.25)
-    # The cut starts as soon as the restart logs its decision: the unit is then within a log flush of its reset.
-    wait_until(lambda: NOTE_RESTART.search(_log(unit)[start:]), timeout_s=300, what="the restart's note line", step_s=0.02)
+    # The cut starts as soon as the control loop names the new entry: the reset follows the switch before the link can
+    # read as down, which would clear the note.
+    def named() -> str | None:
+        text = _log(unit)[start:]
+        seq = SWITCHING.search(text)
+        return seq.group(3) if seq and last_note(text) == seq.group(3) else None
+
+    seq = wait_until(named, timeout_s=300, what="the note for the new entry", step_s=0.02)
     assert _control(unit.unit["relay_ctl"], "cut 22") == "ok"
     result["_thread"].join(timeout=60)
     wait_until(lambda: banners(unit) > count, timeout_s=120, what="the restart")
     wait_until(lambda: build_suffix(unit) == suffix, timeout_s=240, what=f"image {suffix} on the API")
-    assert NOTE_RESTART.search(_log(unit)[start:]).group(2) == "set"
+    assert NOTE_WORDS.findall(_log(unit)[start:]) == [seq], NOTE_WORDS.findall(_log(unit)[start:])
     wait_until(lambda: NOTE_BOOT.search(_boot_text(unit)), timeout_s=60, what="the boot's note line", step_s=0.5)
     assert NOTE_BOOT.search(_boot_text(unit)).group(2) == "valid"
     wait_until(lambda: state_doc(unit)["link"] == "up", timeout_s=120, what="the link back", step_s=0.5)
@@ -322,8 +332,8 @@ def test_scenario_hand_over_hint_expires(unit, images):
 def test_scenario_installer_restart_after_the_switch(unit, images):
     """An installer restart requested just after the switch of a held update, before the switch's own restart (spec
     "Installer restart after the switch", I12): the restart waits as an unattended restart (the log line "update switched,
-    waiting up to 60 s for pending writes"), and the note is written by the same rule: the restart's note line names
-    the switch's `otadata` sequence, and the new image logs `boot: hand-over note valid`."""
+    waiting up to 60 s for pending writes"), and the restart leaves the control loop's note: its last change names the
+    switch's `otadata` sequence, and the new image logs `boot: hand-over note valid`."""
     _ready(unit)
     body, suffix = _other(unit, images)
     count, start = banners(unit), len(_log(unit))
@@ -339,17 +349,16 @@ def test_scenario_installer_restart_after_the_switch(unit, images):
     old = _log(unit)[start:]
     old = old[:old.find(BANNER)]
     assert "restart: update switched, waiting up to 60 s for pending writes" in old, old[-1200:]
-    seq, note = SWITCHING.search(old), NOTE_RESTART.search(old)
-    assert note and note.group(2) == "set" and note.group(3) == f"otadata sequence {seq.group(3)}", (seq, note)
+    seq = SWITCHING.search(old)
+    assert seq and last_note(old) == seq.group(3), (seq, NOTE_CHANGE.findall(old))
     wait_until(lambda: NOTE_BOOT.search(_boot_text(unit)), timeout_s=60, what="the boot's note line", step_s=0.5)
     assert NOTE_BOOT.search(_boot_text(unit)).group(2) == "valid"
 
 
 def test_scenario_stale_note_after_a_downgrade(older, unit, images):
     """Design I13 (esp-emu keeps the words across images, A18). This change's image X, held, uploads the older image M
-    (`--features no-handover-note`: it behaves as an image from before this change): X writes a note naming the switch's
-    sequence, M boots and neither reads nor clears it (no `boot: hand-over note` line in M's boot) and does not write one at
-    its own restart.
+    (`--features no-handover-note`: it behaves as an image from before this change): X leaves a note naming the switch's
+    sequence, M boots and neither reads nor clears it (no `boot: hand-over` line in M's boot) and never writes one.
     The user then pauses through M's API (resume, then pause: a user pause); M uploads the other image of this change, with
     no emulator power cycle. That image logs `boot: hand-over note stale`, reports `paused_by: external` and sends no
     `$FE` within 60 s of its life."""
@@ -362,13 +371,14 @@ def test_scenario_stale_note_after_a_downgrade(older, unit, images):
     _wait_boot(unit, count, "m")
     first = _log(unit)[start:]
     first = first[:first.find(BANNER)]
-    note = NOTE_RESTART.search(first)
-    assert note and note.group(2) == "set", note
-    print(f"6.6 downgrade: {note.group(0).strip()}, X switch {SWITCHING.search(first).group(0).strip()}")
+    seq = SWITCHING.search(first).group(3)
+    assert last_note(first) == seq, NOTE_CHANGE.findall(first)
+    print(f"6.6 downgrade: X left the note for entry {seq}")
     # M neither reads nor clears the note, and it sees the sleeping controller as an external stop. Wait for its own mark
     # (30 s), then the user resumes (the controller wakes) and pauses again: a user pause, which M loses at its restart.
     wait_until(lambda: MARKED.search(_boot_text(unit)), timeout_s=120, what="the older image's mark")
-    assert not NOTE_BOOT.search(_boot_text(unit)), "the older image read the note"  # it has no such boot line
+    m_boot = _log(unit)[start:]
+    assert not NOTE_BOOT.search(_boot_text(unit)) and not NOTE_WORDS.search(m_boot), "the older image read the note"
     wake_controller(unit)
     wait_until(lambda: sim_state(unit) == 2, timeout_s=60, what="the controller awake in B", step_s=0.5)
     wait_until(lambda: post_json(unit, "/api/v1/commands/pause", {})[0] == 200, timeout_s=60, what="the pause", step_s=2)
@@ -381,6 +391,8 @@ def test_scenario_stale_note_after_a_downgrade(older, unit, images):
     wait_until(lambda: banners(unit) > count, timeout_s=240, what="the restart")
     wait_until(lambda: NOTE_BOOT.search(_boot_text(unit)), timeout_s=120, what="the boot's note line", step_s=0.5)
     boot = NOTE_BOOT.search(_boot_text(unit))
+    # M touched nothing: the words are still X's, and the entry they name is not this one.
+    assert NOTE_WORDS.findall(_log(unit)[start:]) == [seq] and not NOTE_CHANGE.search(_log(unit)[start:].split(BANNER)[0])
     print(f"6.6 downgrade and back: {boot.group(0).strip()}")
     assert boot.group(2) == "stale", boot.group(0)
     wait_status(unit, ("paused",), "the sleeping controller reported", 120)

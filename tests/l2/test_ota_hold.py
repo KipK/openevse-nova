@@ -1,7 +1,7 @@
 """L2: the update hold on the chain (change m2-ota-not-while-charging, tasks 6.2 to 6.5, 6.10 and 6.12; spec
 `firmware-update` "A Nova update holds the charger paused", "The update hold is released on every end before the
 switch", "An upload waits for a proof of its hold", "Foreign-confirmed uploads take no hold", "Crash during an
-upload"; design D2 to D4, D7, I1, I3, I5, I8, I10, I11). esp-emu esp32s3, the `test` images A and B on the chain of
+upload"; design D2 to D4, D7, I1, I3, I5, I8, I10, I11; the crash as m2-pause-across-restart 5.4 has it, its D5). esp-emu esp32s3, the `test` images A and B on the chain of
 `test_reset.chain_unit` (the simulator behind nova-rapi-relay `--augment`, its REST API plugs and unplugs the vehicle,
 the relay's `cut` drops the link). One unit, tests in file order; uploads that must not switch carry a flipped last
 byte (every sector is erased, written and read back, then 422 `sha256`, test_ota_timing.py `_off_run`).
@@ -23,12 +23,13 @@ from pathlib import Path
 import pytest
 
 import test_ota
-from ota_chain import (ARTIFACTS, FORBIDDEN_FRAME, GATES_EVENT, HOLD_PROVEN, LINK_UP, NOTE_BOOT, NOTE_RESTART,
+from ota_chain import (ARTIFACTS, FORBIDDEN_FRAME, GATES_EVENT, HOLD_PROVEN, LINK_UP, NOTE_BOOT, NOTE_WORDS,
                        REFUSED_LINE, STATUS_EVENT, UPLOAD_STARTED, VERIFIED, ChainEmu, banners, bad_sha_image, build_suffix,
                        chain_ota_unit, control_frames, forbidden_frames, gate_open_after, hold_in_state, login_token,
                        ota_images, otadata_now, park_vehicle, post_json, relay_state, relay_text, run_upload,
                        sim_post, sim_state, sim_status, start_charge, state_doc, tx_stamps, uptime_ms,
-                       wait_charging, wait_confirmed, wait_confirmed_boot, wait_log, wait_status, _log)
+                       wait_charging, wait_confirmed, wait_confirmed_boot, wait_lock_released, wait_log, wait_status,
+                       last_note, nova_pause_until, _log)
 from test_http import http_request, wait_until
 from test_ota import _erases, _raw_upload, _read_answer, curl_upload
 from test_smoke_chain import _control
@@ -72,6 +73,7 @@ def _ready(emu: ChainEmu, plugged: bool = True) -> None:
     sim_post(emu, "/api/ev/stop_charge")
     wait_until(lambda: sim_state(emu) == (2 if plugged else 1), timeout_s=150, what="the controller awake", step_s=1.0)
     wait_status(emu, ("connected",) if plugged else ("disconnected",), "the state to follow", 60)
+    wait_lock_released(emu)  # a boot-locked controller would give no hand-over note
 
 
 def _wait_ended(result: dict, timeout_s: float = 400) -> dict:
@@ -478,9 +480,10 @@ def test_scenario_held_upload_keeps_its_reserve_at_its_first_sector(unit, images
 # ---- 6.12: crash ---------------------------------------------------------------------------------------------------
 
 def test_scenario_crash_during_an_upload(unit, images):
-    """State A, a held upload at about 50 %, the controller asleep, then `POST /debug/panic`: the next boot logs
-    `boot: hand-over note none` (no note written by a panic), reports "paused externally", sends no `$FE` within 60 s of
-    guest time, and `otadata` is unchanged (spec "Crash during an upload", design D8, A38)."""
+    """State A, a held upload at about 50 %, the controller asleep and the note set, then `POST /debug/panic`: the next
+    boot finds the running entry's note (nothing switched), logs `boot: hand-over note valid`, reports a pause of Nova's
+    at every read, sends one `$FE` 30 s after its start at the earliest, and `otadata` is unchanged (spec "Crash during an
+    upload"; m2-pause-across-restart D1, D5)."""
     start, otadata, _ = _held(unit, images, plugged=False)
     count = banners(unit)
     data = _other(unit, images).read_bytes()
@@ -490,26 +493,28 @@ def test_scenario_crash_during_an_upload(unit, images):
     wait_until(lambda: sim_state(unit) == ASLEEP, timeout_s=20, what="the controller asleep", step_s=0.25)
     wait_until(lambda: (state_doc(unit).get("firmware_update") or {}).get("received_bytes", 0) >= len(data) // 2 - 8192,
                timeout_s=60, what="50 % of the body", step_s=0.5)
+    entry = wait_until(lambda: (n := last_note(_log(unit)[start:])) not in (None, "clear") and n, timeout_s=20,
+                       what="the note set")
+    mark = len(_log(unit))
     try:
         post_json(unit, "/debug/panic", {})
     except OSError:
         pass  # the panic resets the chip before the answer
     s.close()
     wait_until(lambda: banners(unit) > count, timeout_s=120, what="the reboot")
-    wait_until(lambda: NOTE_BOOT.search(_log(unit)[_log(unit).rfind(test_ota.BANNER):]), timeout_s=60, what="the note line")
-    boot = NOTE_BOOT.search(_log(unit)[_log(unit).rfind(test_ota.BANNER):])
-    assert boot.group(2) == "none", boot.group(0)
-    wait_status(unit, ("paused",), "the controller reported asleep", 120)
-    doc = state_doc(unit)
-    assert doc["status"]["paused_by"] == "external", doc["status"]
-    wait_until(lambda: uptime_ms(unit) >= 60_000, timeout_s=120, what="60 s of guest time after the boot", step_s=1.0)
-    boot_text = _log(unit)[_log(unit).rfind(test_ota.BANNER):]
-    assert [b for _, b in control_frames(boot_text)] == [], control_frames(boot_text)
-    assert sim_state(unit) == ASLEEP
+
+    def boot_text() -> str:
+        return _log(unit)[_log(unit).rfind(test_ota.BANNER):]
+
+    nova_pause_until(unit, lambda: any(b == "FE" for _, b in control_frames(boot_text())), "Nova's `$FE` after the crash")
+    assert NOTE_WORDS.findall(_log(unit)[mark:]) == [entry], NOTE_WORDS.findall(_log(unit)[mark:])
+    assert NOTE_BOOT.search(boot_text()).group(2) == "valid", NOTE_BOOT.search(boot_text()).group(0)
+    frames = control_frames(boot_text())
+    print(f"5.4 crash during an upload: note of entry {entry}, control frames of the next boot {frames}")
+    assert [b for _, b in frames].count("FE") == 1 and {b for _, b in frames} <= {"FE", "SB"}, frames
+    assert frames[0][0] >= DWELL_MS, frames
+    wait_until(lambda: sim_state(unit) == 1, timeout_s=60, what="the controller awake", step_s=0.5)
     assert otadata_now(unit) == otadata
-    # Leave the unit awake for what follows: the user's resume ends the external stop.
-    assert post_json(unit, "/api/v1/commands/resume", {})[0] == 200
-    wait_until(lambda: sim_state(unit) in (1, 2, 3), timeout_s=60, what="the controller awake", step_s=0.5)
 
 
 def test_scenario_relay_log_of_the_hold_tests_has_no_forbidden_frame(unit):
