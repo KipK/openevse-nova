@@ -95,7 +95,7 @@ While a wake is watched, a `$FS` or a change to state 0xFE SHALL start the off t
 - **THEN** those readings start the off time at most once for that `$SB`, so the controller is not held for ever
 
 ### Requirement: A sleep that shows the relay closed starts the off time
-A 0xFE reading whose vflags show the relay closed (0x0040) SHALL start the off time, whatever was read before it: a charge has just stopped. The next such readings in a row SHALL move the start only within 3000 ms of the first one, so that a flag that stays set does not hold the controller for ever.
+A 0xFE reading whose vflags show the relay closed (0x0040) SHALL start the off time, whatever was read before it: a charge has just stopped. The next such readings in a row SHALL move the start only within 3000 ms of the first one, so that a flag that stays set does not hold the controller for ever. Another reading, a link cut or a controller reboot ends the row.
 
 #### Scenario: Pause after a wake of which nothing was read
 - **WHEN** the last reading is 0xFE, the button or the delay timer wakes the controller, no report of it is read, and Nova sends `$FS` for a closed gate or a user pause while the relay is closed
@@ -105,8 +105,12 @@ A 0xFE reading whose vflags show the relay closed (0x0040) SHALL start the off t
 - **WHEN** the last reading is 0xFE, a local wake closes the relay with no report read, and the controller then sleeps by itself, its `$AT` showing 0xFE and the relay closed
 - **THEN** a resume command within 30000 ms after that reading is refused as too soon
 
+#### Scenario: Sleep with the relay closed after a link cut
+- **WHEN** Nova pauses a charge and reads 0xFE with the relay closed, the link then drops, a local wake closes the relay again during the cut, the controller sleeps by itself, and the first reading after the cut shows 0xFE with the relay closed
+- **THEN** a resume command within 30000 ms after that reading is refused as too soon
+
 #### Scenario: Relay flag that stays set
-- **WHEN** Nova pauses a charge at t = 0, and every later reading shows 0xFE with the relay closed
+- **WHEN** Nova pauses a charge at t = 0, and every later reading shows 0xFE with the relay closed, with no link cut
 - **THEN** a resume command at t = 29000 ms is refused as too soon, and one at t = 34000 ms is accepted
 
 ### Requirement: A user pause outlives an older wake

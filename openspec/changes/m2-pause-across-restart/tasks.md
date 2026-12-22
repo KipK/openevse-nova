@@ -55,5 +55,5 @@ The relay's controller starts with its boot lock shown until Nova's first `$SB`.
 
 - For `v1-real-charger-validation` (the coordinator adds them there): a vehicle plugged in, a shedding stop, a restart, and the charge resumes by itself; a controller button wired, pressed during a restart in a shedding stop (with its 6.1 and 6.4).
 - For `v1-real-charger-validation` too, vehicle needed (A34, D7): during a charge, stop it with Nova's pause, the button, and the delay timer. Capture the RAPI lines: the `$AT fe` shows vflag 0x0040, and a `$GS` sent every 500 ms shows it cleared within 3 s [L3]
-- Later, if a user meets it: R8, a press or the delay timer within 2 s of a Resume whose `$FE` answer was lost does not cancel that resume. Idea: take an unsolicited `$AT fe` during a pending `$FE` as an external stop, once late `$AT`s are ruled out.
+- Later, if a user meets it: R8, a press or the delay timer within 2 s of a Resume whose `$FE` answer was lost does not cancel that resume. Idea: take an `$AT fe` with 0x0040 as a stop when the 0xFE before it showed the relay open, once the flag is captured on hardware. Not every `$AT fe` during a pending `$FE`: the one of an earlier `$SC` arrives then.
 - At archive: `plans/` and the Purpose of `openspec/specs/firmware-update/spec.md` if they tie the note to updates only.
