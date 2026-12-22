@@ -49,7 +49,34 @@ The offer of a pause for a hand-over SHALL end in the same step as the input tha
 - **THEN** the offer has ended before that `$FE` is written
 
 ### Requirement: A wake counts as charging until its outcome is seen
-After an accepted or unanswered `$FE` or `$SB`, a `$FS` of Nova's or a change to state 0xFE SHALL start the off time. After such a `$FE`, a 0xFE reading SHALL start it even with no change of state, once per `$FE`. This SHALL last until a reading of 0x01 to 0x03, a 0xFE reading that started the off time, or a controller reboot: the relay closes up to 250 ms after a 0x00 reading, and its report can be lost. Repeated 0x00 readings SHALL NOT restart the off time.
+A wake SHALL be watched from an accepted or unanswered `$FE` or `$SB`, a fault reading, or a 0x00 reading right after 0xFE, until a reading of 0x01 to 0x03, a 0xFE reading that started the off time, or a controller reboot: the relay closes up to 250 ms after a 0x00 reading, and its report can be lost. A `$FS`, a 0x00 reading, or a reading taken while a `$FE` is pending SHALL NOT end the watch.
+
+#### Scenario: Only an outcome ends the watch on a wake
+- **WHEN** Nova's `$FE` is answered `$OK`, several readings show state 0x00, the `$AT 03` is lost, and Nova then sends `$FS` for a closed gate
+- **THEN** that `$FS` starts the off time, and after a reading of state 0x01 to 0x03 only the ordinary rules start it
+
+#### Scenario: Readings before the wake reply
+- **WHEN** a 0xFE reading arrives while Nova's `$FE` is pending, the `$FE` is then answered `$OK`, the next reading is 0x00, the `$AT 03` is lost, and Nova sends `$FS` for a closed gate
+- **THEN** that `$FS` starts the off time
+
+#### Scenario: Sleep after a wake and a lost pause
+- **WHEN** the controller sleeps, Nova's `$FE` wakes it with no reading of it, Nova's `$FS` for a closed gate is lost, and the controller then sleeps by itself
+- **THEN** neither `$FE` nor `$SB` is sent within 30000 ms after that 0xFE reading
+
+#### Scenario: Pause after a fault whose end was not seen
+- **WHEN** the controller goes from 0x03 to a fault, the next reading is 0x00, the relay closes again with its `$AT 03` lost, and Nova sends `$FS` for a closed gate
+- **THEN** neither `$FE` nor `$SB` is sent within 30000 ms after that `$FS`
+
+#### Scenario: Relay opened with a fault as the last reading
+- **WHEN** the last reading is a fault, the relay closes again with no reading of it, and the controller then sleeps by itself
+- **THEN** a resume command within 30000 ms after that 0xFE reading is refused as too soon
+
+#### Scenario: Pause after a local wake whose relay closure was not seen
+- **WHEN** the button or the delay timer wakes a sleeping controller, the next reading is 0x00, the `$AT 03` is lost, and Nova sends `$FS` for a closed gate
+- **THEN** neither `$FE` nor `$SB` is sent within 30000 ms after that `$FS`
+
+### Requirement: A watched wake starts the off time
+While a wake is watched, a `$FS` or a change to state 0xFE SHALL start the off time. After a `$FE`, a 0xFE reading SHALL start it even with no change of state, once per `$FE`. Repeated 0x00 readings SHALL NOT restart it.
 
 #### Scenario: Pause after a wake whose relay closure was not seen
 - **WHEN** Nova's `$FE` is answered `$OK` at t = 60000 ms, the next reading is 0x00, the `$AT 03` of the relay closure is lost, and Nova sends `$FS` for a closed gate at t = 64900 ms, before the next `$GS`
@@ -63,10 +90,6 @@ After an accepted or unanswered `$FE` or `$SB`, a `$FS` of Nova's or a change to
 - **WHEN** the controller sleeps, Nova's `$FE` is accepted or gets no answer, every report of the relay closing and opening is lost, and the next reading at t = 64900 ms shows state 0xFE again
 - **THEN** neither `$FE` nor `$SB` is sent before t = 94900 ms
 
-#### Scenario: Only an outcome ends the watch on a wake
-- **WHEN** Nova's `$FE` is answered `$OK`, several readings show state 0x00, the `$AT 03` is lost, and Nova then sends `$FS` for a closed gate
-- **THEN** that `$FS` starts the off time, and after a reading of state 0x01 to 0x03 only the ordinary rules start it
-
 #### Scenario: Controller that stays in state 0x00 after the boot lock release
 - **WHEN** Nova's `$SB` is answered and every later reading shows state 0x00, with every gate open
 - **THEN** those readings start the off time at most once for that `$SB`, so the controller is not held for ever
@@ -74,7 +97,7 @@ After an accepted or unanswered `$FE` or `$SB`, a `$FS` of Nova's or a change to
 ## MODIFIED Requirements
 
 ### Requirement: The off time starts when the relay may open
-The off time SHALL start at Nova's start; at a `$FS` sent while the controller was last known in state 0x01 to 0x03 (the re-send after `$AB` included); at an observed 0x02/0x03 → 0xFE transition; and at a controller reboot from state 0x02 or 0x03. Other `$FS` (to state 0x00 or sleeping) SHALL NOT restart it, except after an unseen wake. Inside the off time Nova SHALL NOT release the boot lock, even with no pause latched yet.
+The off time SHALL start at Nova's start; at a `$FS` sent while the controller was last known in state 0x01 to 0x03 (the re-send after `$AB` included); at an observed 0x02/0x03 → 0xFE transition; and at a controller reboot from state 0x02 or 0x03. Other `$FS` (to state 0x00 or sleeping) SHALL NOT restart it, except while a wake is watched. Inside the off time Nova SHALL NOT release the boot lock, even with no pause latched yet.
 
 #### Scenario: Resyncs do not extend the minimum off time
 - **WHEN** Nova paused a charge with `$FS` at t = 0 for mode Off, and the controller reboots or the link resyncs at t = 10000 ms and t = 20000 ms, each followed by a `$FS` to the rebooted or sleeping controller
