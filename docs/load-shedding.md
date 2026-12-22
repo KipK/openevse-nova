@@ -7,7 +7,7 @@ It is an option, off until you turn it on. It helps you avoid tripping your main
 ## Quick setup
 
 1. Your meter readings must reach Nova. Your smart home system (for example Home Assistant) passes them on using MQTT, a common way for devices at home to share values. Whoever set up your smart home can do this with [the meter recipe](mqtt-meter-recipe.md).
-2. Open **Settings, Installer**. Check **Maximum current (A)** and **Phase count**, then press **Save**. Nova cannot save load shedding before this.
+2. Open **Settings, Installer**. **Maximum current (A)** and **Phase count** describe your electrical installation: they must match what the electrician installed. Ask them if you are not sure. Then press **Save**. Nova cannot save load shedding before this.
 3. Open **Settings, Load shedding** and turn on **Enable load shedding**.
 4. Fill in **Power limit (W)**: the power of your subscription.
 
@@ -21,7 +21,7 @@ It is an option, off until you turn it on. It helps you avoid tripping your main
 
 5. Press **Save**. Leave the other settings as they are.
 
-These settings pages ask for the installer password. Most homes need nothing more.
+That is all most homes need. These settings pages ask for the installer password.
 
 ## When something looks wrong
 
