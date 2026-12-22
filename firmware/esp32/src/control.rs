@@ -122,8 +122,9 @@ impl Turn {
     ///
     /// The hand-over note follows every `poll_transmit`, the last included, and comes before the
     /// frame it gave (`m2-pause-across-restart` D3): a change that ends Nova's pause has cleared
-    /// the note before a frame, a snapshot or an answer leaves this loop. Hence every call that
-    /// changes the charger is followed by this, and any wake of a waiting handler comes after it.
+    /// the note before a frame or a snapshot leaves this loop, and before it wakes a handler that
+    /// waits for a command. Hence every call that changes the charger is followed by this, and
+    /// those wakes come after it. An installer PUT is not covered: see [`Self::doorbell`].
     async fn transmit(&mut self) {
         loop {
             let frame = self.charger.poll_transmit(now_ms());
@@ -298,6 +299,11 @@ impl Turn {
     }
 
     /// Step 4: the installer doorbell, applied (or dropped) under the applier lock.
+    ///
+    /// `SUBMIT_WAKE` after `transmit` wakes only the `installer_submit` task. The PUT's handler
+    /// polls `Applier::poll_put` every 10 ms, so it can answer as soon as the applier lock is
+    /// released, before `transmit` has updated the hand-over note. Harmless: no PUT ends an offer
+    /// (`m2-pause-across-restart` D3).
     async fn doorbell(&mut self) {
         let Ok(doorbell) = DOORBELL.try_receive() else {
             return;
