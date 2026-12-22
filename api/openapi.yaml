@@ -4161,8 +4161,8 @@ components:
           enum: [external, mode_off, user_pause, gate, min_off_time, resuming, null]
           description: |
             Set when `kind` is `paused`. `external`: the controller stopped on its own (button,
-            delay timer, another firmware) or was found asleep at Nova start; it stays paused
-            until a resume. The others are Nova's pauses:
+            delay timer, another firmware) or was found asleep at Nova start, unless Nova knows
+            that the pause was its own; it stays paused until a resume. The others are Nova's pauses:
             - `mode_off`, `user_pause`: held until the user changes them; `resume_in_ms` is null.
             - `gate`: a gate is closed, or the resume dwell after it reopened is running;
               `resume_in_ms` counts down the dwell once the gates are open, null while one is closed.

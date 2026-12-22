@@ -36,7 +36,7 @@ The messages below show on the **Charging** screen. If you chose **Charge at 6 A
 | `Paused: a meter value is not set up. An installer must fix it: open Settings, Load shedding with the installer password.` | A limit is set, but Nova does not receive the value it needs. The message says `no meter value is set up` when all of them are missing | On **Settings, Load shedding**, a note says which value is missing. Add it in **Settings, MQTT**, or empty that limit |
 | `Paused: the meter sent a value Nova cannot read. Resumes by itself.` | The meter sent a word such as "unavailable", or an impossible number | Check the meter in your smart home system |
 | The house goes over the limit for a while | The meter's values arrive late, or the voltage is wrong | See [Late values](mqtt-meter-recipe.md#7-late-values) and [Voltage](mqtt-meter-recipe.md#6-voltage) |
-| Charging stays paused after a power cut, and there is a **Resume** button | Nova no longer knows why charging was paused | Press **Resume** on the **Charging** screen. If the house uses too much at that moment, press it again later |
+| `Paused by the controller.` with a **Resume** button, and charging does not restart by itself | Something other than Nova stopped the charge, for example a timer set in the charger. Or Nova restarted and is not sure that it had paused the charge itself: see [If Nova restarts](#if-nova-restarts) | Press **Resume** on the **Charging** screen. If the house uses too much at that moment, press it again later |
 | `Paused: the load shedding settings were lost. An installer must fix it: open Settings, Load shedding with the installer password.` | The stored settings are damaged | First open **Settings, Installer**, check **Maximum current (A)** and **Phase count**, and save. Then fill in **Settings, Load shedding** again and save |
 
 ## If the meter stops
@@ -44,9 +44,20 @@ The messages below show on the **Charging** screen. If you chose **Charge at 6 A
 Nova waits 90 seconds (**Meter value is too old after (seconds)**), then does what you chose under **When meter values stop arriving**:
 
 - **Pause charging.** The safe choice, and the default.
-- **Charge at 6 A.** That is about 1,400 W on one phase, or 4,100 W on three phases. Nova no longer sees your house, so choose this only if your house and the car together can never go over your limit at that power. If the last values left no room for the car, charging stays paused.
+- **Charge at 6 A.** That is about 1,400 W on one phase, or 4,100 W on three phases. Nova no longer sees your house, so choose this only if your house and the car together can never go over your limit at that power. If the last values left no room for the car, charging stays paused. But if Nova restarts, it forgets those values. The car may then charge at 6 A for as long as no new value arrives, even if the house uses too much.
 
 When the meter works again, charging restarts by itself.
+
+## If Nova restarts
+
+If Nova had paused the charge, it remembers this, and charging resumes by itself when there is room again. After a power cut too, charging resumes by itself when there is room.
+
+In a few cases, Nova is not sure that it had paused the charge itself. It then shows `Paused by the controller.` and waits until you press **Resume**:
+
+- you had pressed **Pause** before Nova restarted;
+- Nova restarted twice within a minute or so;
+- there was a power cut, and Nova restarted again before charging had resumed;
+- an update failed, and Nova went back to the previous version.
 
 ## The other settings
 
@@ -61,7 +72,7 @@ It counts everything on the phase, car included. Nova then needs the current top
 
 **Wait before raising the current (seconds).** While the car charges, Nova speeds up only after the power has been free for this long, and only when a new meter value confirms it. This avoids ups and downs when appliances switch on and off. It does not delay slowing down, or restarting after a pause. Keep 60. A shorter wait can let the house go over the limit when the meter's values arrive late, or when an old value is sent again.
 
-**A limit that changes during the day (optional).** Your home automation can send Nova a lower power limit, for example at peak hours ([how](mqtt-meter-recipe.md#5-power-limit-topic-optional)). Nova uses the lower of the two. To cancel it, your home automation sends your normal limit again. Sending 0 pauses charging.
+**A limit that changes during the day (optional).** Your home automation can send Nova a lower power limit, for example at peak hours ([how](mqtt-meter-recipe.md#5-power-limit-topic-optional)). Nova uses the lower of the two. To cancel it, your home automation sends your normal limit again. Sending 0 pauses charging. When Nova restarts, it forgets the limit your home automation sent, even a 0, and uses your normal limit until a new one arrives. To avoid this, publish the limit as **retained**: Nova then receives it again after the restart. [The recipe](mqtt-meter-recipe.md#5-power-limit-topic-optional) already asks for this.
 
 Some meters, such as the French Linky, give VA instead of W. Then type your subscription as in the table above (6000 for 6 kVA). Do not convert anything.
 

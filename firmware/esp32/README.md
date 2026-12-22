@@ -135,7 +135,7 @@ A new image confirms itself 30 s after it starts (the self-mark, design D7). Unt
 confirmed": an image that panics, resets or loses power in those 30 s is replaced by the previous image at the next
 restart, and the old image reports `last_update_failed`.
 
-### Not while charging, the update hold and the hand-over (change m2-ota-not-while-charging)
+### Not while charging and the update hold (change m2-ota-not-while-charging)
 
 - **A charge refuses the upload.** With the link up and a fresh reading showing status `charging` (state 0x03), the route
   answers `409 {"error":{"code":"charge_in_progress"}}` before the body is read and again right after the PIN matched: no
@@ -153,20 +153,51 @@ restart, and the old image reports `last_update_failed`.
 - **Heap reserve.** A hold that the snapshot proves (the controller read asleep after Nova's accepted `$FS`, within 3 s) uses
   the held reserve (43,712 B instead of 56,000 B: without the 24 hot read-cache lines); otherwise the full one (a foreign-confirmed upload has no hold to prove: always the full one). The upload logs
   `ota: upload N: hold proven, held heap reserve` or `hold not proven, full heap reserve`.
-- **Hand-over note.** The switch's restart writes three words in RTC slow memory (`[magic, otadata sequence, check]`, one
-  persistent static, address checked by `build.sh`) only if the update was held, every command is published and none queued,
-  the snapshot is at most 1 s old, the link is up, the charger is paused by a gate and Nova owns the controller button. The
-  restart logs its decision as `restart: hand-over note set (otadata sequence S)` or `clear (<rule>)`, and an update's switch is
-  logged as `ota: upload N: switching, otadata sequence S`. Every boot reads and clears the words before the charger and the
-  RAPI UART exist and logs `boot: hand-over note <valid|none|stale>`: `valid` (the words name the `otadata` entry this image
-  booted from) makes a sleeping controller at the first reading Nova's own pause, resumed by `$FE` 30 to 40 s after the boot (a `$SB` goes first when the controller still reports its boot lock); `stale`
-  (a note left for an earlier switch, for example by an older image) and `none` give "paused externally": the user resumes. The
-  boot line is the oracle of what the note held. A panic, a power cut or an unplanned reset leaves no note. After the switch every
-  restart, an installer restart included, waits as an unattended restart (`restart: update switched, waiting up to 60 s for
-  pending writes`). The first reading must come within 15 s of the boot for the note to count.
-- L2 tests: `tests/l2/test_ota_hold.py` (the hold and its release paths), `test_ota_handover.py` (the note), the 409 in
-  `test_ota_timing.py` and the heap rows in `test_stream_heap.py`; see `tests/l2/README.md` "OTA tests". The hardware checks
-  (tasks 9.x) are the owner's.
+### Hand-over note
+
+A Nova that finds the controller asleep at its start takes it for a stop by someone else, unless the previous run left a
+note saying that the sleep is Nova's own gate pause (change `m2-pause-across-restart`). The note is three words in RTC
+slow memory (`[magic, otadata sequence, check]`, one persistent static, address checked by `build.sh`), with no flash
+write. The sequence is that of the `otadata` entry the bootloader boots next: the running image's own entry (1 on a unit
+flashed over USB) or, after a held update's switch, the entry the switch writes. There is no note when `otadata` cannot be
+read, when no entry selects the running slot, or after a switch that took no hold.
+
+- **Set** by the control loop only, after every `poll_transmit` and before the frame is written, while all of these hold:
+  the link is up; a fresh reading shows the controller asleep with its boot lock released; Nova paused it for a closed
+  gate (the resume dwell included); Nova owns the controller button; a reading received after the controller accepted
+  Nova's latest `$FS` showed it asleep; no command is queued. A user pause, mode Off, an external stop and a pending resume
+  are never noted. So there is no note in the first pause after a power cut or a controller reboot (the boot lock stays
+  until the first resume).
+- **Cleared** by the control loop as soon as one of these stops holding (before any frame or answer leaves it, and before
+  Nova's `$FE`); by the network side before it queues any command (one function does both); at an update's switch, before
+  the first `otadata` erase; and at every boot, right after the chip's initialisation, once the words are read. A restart
+  writes nothing.
+- **Accepted** at boot only after reset cause 3 (software: restart or panic) or 7 (watchdog), with a matching magic and
+  check word and the sequence of the entry this boot came from. Any other cause (power-on and the reset button included)
+  gives no hand-over.
+- **Used** only by a first state reading received with the link up, within 15 s of the start, that shows the controller
+  asleep with its boot lock released. That sleep is then Nova's gate pause: `$FE` follows the ordinary resume rules (no
+  sooner than 30 s after the start, every gate open for the resume dwell). Any other first reading drops the hint.
+  Otherwise the sleeping controller is "paused externally" and the user resumes. So a restart needs a Resume if it comes
+  before a taken-over pause is confirmed again, and so does a rollback of a new image.
+
+Log lines:
+
+- `control: hand-over note set (entry N)` and `control: hand-over note clear`: each change by the control loop.
+- `boot: hand-over note <valid|none|stale>`: what the boot accepted. `stale` is a well-formed note that is not accepted
+  (another entry, for example one left by an older image, or another reset cause).
+- `boot: hand-over words <N|none>` (`test` images only), right after the logger starts: the number in the words found,
+  before the boot judges them, so that an image that crashes before `boot: hand-over note` still leaves a trace.
+
+After an update's switch every restart, an installer restart included, waits as an unattended restart
+(`restart: update switched, waiting up to 60 s for pending writes`); the switch is logged as
+`ota: upload N: switching, otadata sequence S`.
+
+### L2 tests of the update
+
+`tests/l2/test_ota_hold.py` (the hold and its release paths), `test_ota_handover.py` (the note), the 409 in
+`test_ota_timing.py` and the heap rows in `test_stream_heap.py`; see `tests/l2/README.md` "OTA tests". The hardware checks
+(tasks 9.x) are the owner's.
 
 Two test images that differ (for the L2 OTA tests; the suffix changes the app descriptor version, `build` in `/api/v1/info`):
 
