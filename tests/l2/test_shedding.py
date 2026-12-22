@@ -474,6 +474,8 @@ def test_scenario_broker_restart_within_the_refresh_delay(unit):
     broker.stop()
     wait_until(lambda: status_of(unit)["state"] != "connected", timeout_s=40, what="Nova sees the broker gone",
                step_s=0.3)
+    # Longer than the 2 s between two reports, however fast Nova comes back.
+    wait_for(unit, lambda s: _input(s)["age_ms"] > 3000, "a missed report", 15)
     broker.resume()
     wait_until(lambda: _sessions(broker) > sessions, timeout_s=MQTT_UP_S, what="Nova's new session", step_s=0.5)
     back = time.monotonic()

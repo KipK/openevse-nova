@@ -201,7 +201,8 @@ def test_scenario_nova_restart_during_a_charge():
         _figures("restart", {"before_restart_wh": before, "restored_wh": saved["session_wh"], "grown_wh": grown,
                              "restored_after_reset_wh": restored["session_wh"]})
         assert restored["session_open"] is True, restored
-        assert saved["session_wh"] <= restored["session_wh"] <= saved["session_wh"] + 25, (saved, restored)
+        # Not against `saved`: it was read some seconds after its own boot, so it can hold more than the save does.
+        assert before <= restored["session_wh"] <= before + 25, (before, saved, restored)
         assert restored["session_wh"] < grown - 15, f"the energy since the last save came back: {restored} vs {grown}"
         _charging(unit)
         after = wait_until(lambda: (e := _energy(unit))["session_wh"] > restored["session_wh"] + 5 and e,
