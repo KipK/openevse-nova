@@ -231,40 +231,6 @@ describe('Load shedding section', () => {
     expect(field('Power limit (W)').getAttribute('aria-invalid')).toBe('false');
   });
 
-  it('scenario_wait_shorter_than_the_meter_interval', async () => {
-    fake.http.on('PUT', path, json(200, { ...stored, rise_filter_s: 0, refresh_delay_s: 90 }));
-    await section();
-    const wait = 'Wait before raising the current (seconds)';
-    const notice = () => screen.queryByText(en['shedding.rise_filter_s_short']);
-    const type = async (rise: string, delay: string) => {
-      await fireEvent.input(field(wait), { target: { value: rise } });
-      await fireEvent.input(field(delayLabel), { target: { value: delay } });
-    };
-    // The defaults.
-    await type('60', '90');
-    expect(notice()).toBeNull();
-    for (const [rise, delay, shown] of [
-      ['7', '90', true], ['0', '90', true], ['30', '90', false], ['60', '90', false], ['7', '20', false],
-      ['', '90', false], ['7', '', false], ['-1', '90', false],
-    ] as const) {
-      await type(rise, delay);
-      expect(notice() !== null, `${rise} and ${delay}`).toBe(shown);
-      expect(field(wait).getAttribute('aria-describedby')!.includes('-short'), `${rise} and ${delay}`).toBe(shown);
-    }
-    await type('0', '90');
-    expect(field(wait).getAttribute('aria-describedby')!.split(' ')).toContain(notice()!.id);
-    expect(field(wait).getAttribute('aria-invalid')).toBe('false');
-    await fireEvent.click(field('Enable load shedding'));
-    expect(notice()).toBeNull();
-    await fireEvent.click(field('Enable load shedding'));
-    await type('0', '90');
-    expect(notice()).not.toBeNull();
-    await fireEvent.submit(field(wait).form!);
-    await advance(0);
-    expect(JSON.parse(fake.http.sent('PUT', path)[0]!.body!)).toMatchObject({ rise_filter_s: 0, refresh_delay_s: 90 });
-    expect(screen.getByText('Saved and applied.')).toBeTruthy();
-  });
-
   it('explains a save with no limit, and one before the installer limits', async () => {
     fake.http.on('PUT', path, apiError(422, 'invalid_field', { field: 'power_limit_w', min: 1000, max: 500000 }),
       apiError(409, 'limits_not_set'));

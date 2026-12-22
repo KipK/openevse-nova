@@ -52,11 +52,6 @@ While load shedding is on, the Load shedding section SHALL offer the installer t
 - **WHEN** a PUT is answered 422 naming `refresh_delay_s`
 - **THEN** the refresh delay field is marked with the reason and the other fields keep their input
 
-#### Scenario: Wait shorter than the meter interval
-- **WHEN** load shedding is on and three times the wait before raising the current, 0 included, is less than the delay after which a meter value is too old, as the two fields currently read
-- **THEN** a notice beside the wait field says that a wait shorter than the time between two meter values can let the charge go over the limit for a moment, and saving stays possible
-- **AND** nothing is shown while load shedding is off or while either field is empty or invalid
-
 ### Requirement: The Load shedding section shows what shedding sees
 The Load shedding section SHALL show the shedding state, the cap, each input it uses with its value and age, and, in fallback, the reason in plain words and what Nova does about it (pause or 6 A). It SHALL follow the state without a refresh control.
 
