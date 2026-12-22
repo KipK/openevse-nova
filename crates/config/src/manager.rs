@@ -278,8 +278,8 @@ pub enum StageError {
     /// unreadable record (m2-load-shedding D8). Nothing was queued; the API answers 409
     /// `image_not_confirmed`.
     ImageNotConfirmed,
-    /// Shedding settings while no installer maximum is accepted (m2-load-shedding D8): 409
-    /// `limits_not_set`. Nothing was queued.
+    /// Shedding settings while no installer maximum is accepted, or while the phase count was
+    /// never chosen (m2-load-shedding D8): 409 `limits_not_set`. Nothing was queued.
     LimitsNotSet,
 }
 
@@ -845,19 +845,13 @@ impl ConfigManager {
     }
 
     /// The record of a queued limits job and the version it is written in. The retry of an
-    /// unsaved decrease over a v1 record is written in v1 again.
+    /// unsaved decrease over a v1 record is written in v1 again, which alone holds a defaulted
+    /// phase count.
     fn job_record(&self, job: &InstallerJob) -> Option<(Installer, u8)> {
         let value = self
             .limits_record(job.max_ma, job.phases, job.ticket.is_none())
             .ok()?;
-        let version = if value.phases_defaulted
-            && value.fits(1)
-            && self.formats.may_write(RecordKey::Installer, 1)
-        {
-            1
-        } else {
-            self.installer_version(&value)?
-        };
+        let version = self.installer_version(&value)?;
         Some((value, version))
     }
 
@@ -983,8 +977,8 @@ impl ConfigManager {
 
     /// The stored phase count was read from a version-1 installer record, which predates it: it
     /// reads as 1 and the installer is asked to confirm it (D9). Stays true after a single-phase
-    /// write before the image mark, which is stored in v1 again, and after a store of shedding
-    /// settings, which chooses no phase count.
+    /// write before the image mark, which is stored in v1 again. Shedding settings are refused
+    /// while it is.
     pub fn installer_phases_defaulted(&self) -> bool {
         self.installer.phases_defaulted
     }
@@ -1248,7 +1242,7 @@ impl ConfigManager {
         if !self.formats.is_confirmed() {
             return Err(StageError::ImageNotConfirmed);
         }
-        if self.installer.accepted_ma < MIN_LIMIT_MA {
+        if self.installer.accepted_ma < MIN_LIMIT_MA || self.installer.phases_defaulted {
             return Err(StageError::LimitsNotSet);
         }
         if self.installer_busy() {

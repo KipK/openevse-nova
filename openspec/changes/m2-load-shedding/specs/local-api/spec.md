@@ -68,6 +68,10 @@ With an installer session, `GET /api/v1/installer/shedding` SHALL return the sto
 - **WHEN** an installer session PUTs shedding settings on a unit with no installer maximum
 - **THEN** the response is 409 `limits_not_set` and nothing is stored
 
+#### Scenario: No chosen phase count yet
+- **WHEN** an installer session PUTs shedding settings while the installer limits read `phases_defaulted` true
+- **THEN** the response is 409 `limits_not_set` and nothing is stored
+
 #### Scenario: No installer session
 - **WHEN** a client without an installer session reads or writes the shedding resource
 - **THEN** the request is refused like the other installer routes

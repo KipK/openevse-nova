@@ -184,7 +184,7 @@ fn installer_fields(bytes: &[u8]) -> Option<InstallerFields> {
     let defaulted = match (version, p) {
         (1, []) => true,
         (2, [1]) => false,
-        (3, [1, defaulted @ (0 | 1), enabled @ (0 | 1), rest @ ..]) => {
+        (3, [1, enabled @ (0 | 1), rest @ ..]) => {
             p = rest;
             shedding.enabled = *enabled == 1;
             shedding.power_limit_w = u32::try_from(take_varint(&mut p)?).ok()?;
@@ -195,7 +195,7 @@ fn installer_fields(bytes: &[u8]) -> Option<InstallerFields> {
             if !p.is_empty() {
                 return None;
             }
-            *defaulted == 1
+            false
         }
         _ => return None,
     };
@@ -596,7 +596,10 @@ impl Sim {
                         "shedding overwritten"
                     );
                     assert_eq!(ma, self.m.accepted_installer_max_ma());
-                    assert_eq!(i.defaulted, self.m.installer_phases_defaulted());
+                    assert!(
+                        !self.m.installer_phases_defaulted(),
+                        "over a count never chosen"
+                    );
                 }
                 if !self.marked {
                     let version = match self.installer_at_boot {
@@ -822,7 +825,7 @@ fn start_flash(start: u8) -> Flash {
             power_limit_w: 9_000,
             ..SheddingFields::LOST
         };
-        flash.insert(2, common::installer_v3_bytes(32_000, 1, false, &limit));
+        flash.insert(2, common::installer_v3_bytes(32_000, 1, &limit));
         flash.insert(6, common::energy_bytes(1_235_000_000, 0, 0, true, false));
         flash.insert(7, common::mqtt_bytes(&common::MqttFields::BASIC));
     }

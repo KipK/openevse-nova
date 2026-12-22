@@ -122,11 +122,10 @@ impl From<evse_core::shedding::Settings> for SheddingFields {
     }
 }
 
-/// v3 installer record (m2-load-shedding D8): the v2 fields, the mark of a defaulted phase count,
-/// then the shedding settings.
-pub fn installer_v3_bytes(max_ma: u32, phases: u8, defaulted: bool, s: &SheddingFields) -> Vec<u8> {
+/// v3 installer record (m2-load-shedding D8): the v2 fields, then the shedding settings.
+pub fn installer_v3_bytes(max_ma: u32, phases: u8, s: &SheddingFields) -> Vec<u8> {
     let mut p = varint(u64::from(max_ma));
-    p.extend([phases, u8::from(defaulted), u8::from(s.enabled)]);
+    p.extend([phases, u8::from(s.enabled)]);
     p.extend(varint(u64::from(s.power_limit_w)));
     p.extend(varint(u64::from(s.current_limit_ma)));
     p.extend(varint(u64::from(s.refresh_delay_s)));

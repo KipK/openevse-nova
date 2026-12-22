@@ -244,13 +244,14 @@ impl Installer {
     }
 
     /// Whether a record of `version` holds this value without losing the shedding settings, a
-    /// phase count of 3 or the mark of a defaulted one. (v1 has no phase count, so what it stores
-    /// reads as defaulted: that errs on the safe side.)
+    /// phase count of 3 or the mark of a defaulted one: only v1 reads as defaulted, so a v2 or v3
+    /// record always holds a chosen count. (A chosen 1 written in v1 reads as defaulted: that errs on
+    /// the safe side.)
     pub(crate) fn fits(&self, version: u8) -> bool {
         match version {
             1 => self.phases == 1 && self.shedding == Shedding::DISABLED,
             2 => !self.phases_defaulted && self.shedding == Shedding::DISABLED,
-            v => v == current_version(RecordKey::Installer),
+            v => v == current_version(RecordKey::Installer) && !self.phases_defaulted,
         }
     }
 }
@@ -493,7 +494,6 @@ pub fn encode_version(record: &Record, version: u8) -> Result<RecordBytes, Field
                 _ => to_payload(
                     &InstallerV3 {
                         v2,
-                        phases_defaulted: i.phases_defaulted,
                         shedding: shedding_to_dto(&i.shedding),
                     },
                     &mut payload,
@@ -636,17 +636,9 @@ pub fn decode_installer(bytes: &[u8]) -> Result<Installer, DecodeError> {
             let d = parse::<InstallerV3>(payload)?;
             let i = validate_installer(d.v2.max_current_ma, d.v2.phases)
                 .map_err(DecodeError::Invalid)?;
-            // A phase count read from v1 is 1: nothing writes a defaulted 3.
-            if d.phases_defaulted && i.phases != 1 {
-                return Err(DecodeError::Payload);
-            }
             let shedding = shedding_from_dto(&d.shedding)?;
             validate_stored_shedding(&shedding).map_err(DecodeError::Invalid)?;
-            Ok(Installer {
-                phases_defaulted: d.phases_defaulted,
-                shedding,
-                ..i
-            })
+            Ok(i.with_shedding(shedding))
         }
         (v, _) => Err(DecodeError::UnknownVersion(v)),
     }

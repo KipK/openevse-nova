@@ -49,13 +49,10 @@ pub(crate) struct SheddingV1 {
     pub rise_filter_s: u16,
 }
 
-/// v2 plus the shedding settings (m2-load-shedding D8). A store of these settings over a v1 record
-/// also writes the phase count, which the installer never chose: `phases_defaulted` keeps that
-/// mark (m2-phases-energy-meter D9).
+/// v2 plus the shedding settings (m2-load-shedding D8).
 #[derive(Serialize, Deserialize)]
 pub(crate) struct InstallerV3 {
     pub v2: InstallerV2,
-    pub phases_defaulted: bool,
     pub shedding: SheddingV1,
 }
 

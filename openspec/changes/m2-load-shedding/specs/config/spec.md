@@ -89,7 +89,7 @@ A change of shedding settings SHALL take effect only after its record was writte
 - **THEN** they are refused as image not confirmed, and nothing is stored or queued
 
 ### Requirement: Installer limits and shedding settings do not overwrite each other
-A change of the installer limits SHALL keep the shedding settings, and a change of the shedding settings SHALL keep the accepted installer maximum and phase count. A change of shedding settings SHALL be refused while no installer maximum is set.
+A change of the installer limits SHALL keep the shedding settings, and a change of the shedding settings SHALL keep the accepted installer maximum and phase count. A change of shedding settings SHALL be refused while no installer maximum is set, and while the phase count is marked defaulted, since a power limit needs the count the installer chose.
 
 #### Scenario: Limits changed after shedding was set
 - **WHEN** shedding is stored enabled with a 9000 W power limit and the installer then stores a new installer maximum
@@ -106,3 +106,7 @@ A change of the installer limits SHALL keep the shedding settings, and a change 
 #### Scenario: No installer maximum yet
 - **WHEN** shedding settings are submitted on a unit with no installer maximum
 - **THEN** they are refused as limits not set, and nothing is stored
+
+#### Scenario: No chosen phase count yet
+- **WHEN** shedding settings are submitted on a unit whose installer record predates the phase count
+- **THEN** they are refused as limits not set and nothing is stored, and they are accepted once the installer has stored the limits with a phase count

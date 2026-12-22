@@ -13,8 +13,8 @@ use std::cell::Cell;
 use common::*;
 use config::clock::{parse_reply, Refusal};
 use config::{
-    decode, decode_credentials, decode_installer, decode_system, decode_user, encode, Record,
-    RecordKey, MAX_RECORD_LEN,
+    decode, decode_credentials, decode_installer, decode_system, decode_user, encode,
+    encode_version, Record, RecordKey, MAX_RECORD_LEN,
 };
 use evse_core::charger::{Mode, TemporarySetting, UserSettings};
 use proptest::prelude::*;
@@ -79,6 +79,11 @@ fn assert_valid(rec: &Record) {
             }
         }
     }
+    // Only installer v1 holds a phase count never chosen (m2-load-shedding D8).
+    let encode = |rec: &Record| match rec {
+        Record::Installer(i) if i.phases_defaulted() => encode_version(rec, 1),
+        _ => encode(rec),
+    };
     let bytes = encode(rec).expect("a decoded record re-encodes");
     assert!(bytes.len() <= MAX_RECORD_LEN);
     let again = decode(rec.key(), &bytes).expect("a re-encoded record decodes");

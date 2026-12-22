@@ -116,13 +116,8 @@ fn scenario_record_from_before_the_phase_count() {
     assert!(i.phases_defaulted());
     let rec = Record::Installer(i);
     assert_eq!(encode_version(&rec, 1).unwrap().as_slice(), &v1[..]);
-    // The current encoding is v3, which keeps the mark; a chosen count is explicit.
-    let v3 = encode(&rec).unwrap();
-    assert_eq!(
-        v3.as_slice(),
-        &installer_v3_bytes(32_000, 1, true, &SheddingFields::OFF)[..]
-    );
-    assert!(decode_installer(&v3).unwrap().phases_defaulted());
+    // Only v1 keeps the mark: a later format holds a chosen count.
+    assert!(encode_version(&rec, 2).is_err() && encode(&rec).is_err());
     let chosen = Record::Installer(validate_installer(32_000, 1).unwrap());
     let v2 = encode_version(&chosen, 2).unwrap();
     assert_eq!(v2.as_slice(), &installer_v2_bytes(32_000, 1)[..]);

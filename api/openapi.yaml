@@ -2131,7 +2131,8 @@ paths:
         1000 ms of the write. The 200 carries the stored document, as the `GET` does. A failed
         write leaves the running and stored settings unchanged. Refused with 409
         `image_not_confirmed` until the running image is marked valid, and with 409
-        `limits_not_set` while no installer maximum is set; nothing is stored or queued.
+        `limits_not_set` while no installer maximum is set or while the phase count is defaulted
+        (`phases_defaulted` of the installer limits); nothing is stored or queued.
       security:
         - bearerAuth: []
       requestBody:
@@ -6531,7 +6532,7 @@ components:
             code:
               const: image_not_confirmed
     ErrorLimitsNotSet:
-      description: "409. No installer maximum is set yet: store the installer limits first."
+      description: "409. No installer maximum is set yet, or its phase count was never chosen: store the installer limits first."
       type: object
       additionalProperties: false
       required: [error]

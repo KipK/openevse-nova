@@ -1245,7 +1245,7 @@ fn scenario_unreadable_installer_record_replaced() {
             (RecordKey::User, Some(user_bytes(false, 20_000, None))),
             (
                 RecordKey::Installer,
-                Some(installer_v3_bytes(20_000, 1, false, &SheddingFields::LOST))
+                Some(installer_v3_bytes(20_000, 1, &SheddingFields::LOST))
             )
         ]
     );
@@ -1742,7 +1742,7 @@ fn commissioned_v2(max_ma: u32, phases: u8) -> Flash {
 
 /// What a limits store writes after the image mark: v3, shedding never set.
 fn v3_bytes(max_ma: u32, phases: u8) -> Vec<u8> {
-    installer_v3_bytes(max_ma, phases, false, &SheddingFields::OFF)
+    installer_v3_bytes(max_ma, phases, &SheddingFields::OFF)
 }
 
 /// A commissioned, claimed unit whose installer record does not decode.
