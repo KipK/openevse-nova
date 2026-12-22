@@ -131,8 +131,8 @@ struct Table {
     /// section; core 1 reads it before each input call ([`Slots::update_hold`]).
     update_hold: u32,
     /// The `otadata` sequence of a switch made by an upload that owned a [`HoldToken`], 0 for
-    /// none: a foreign-confirmed switch leaves it 0 (design D5 "Write"). Set with `switched`,
-    /// cleared with it.
+    /// none: a foreign-confirmed switch leaves it 0, so no hand-over note follows it. Set with
+    /// `switched`, cleared with it.
     handover_seq: u32,
     /// Commands applied by [`Slots::run`] (wraps).
     runs: u32,
@@ -262,13 +262,19 @@ impl Slots {
         })
     }
 
-    /// The restart's last check reads this before the snapshot it decides the hand-over note on
-    /// (design D5 "Write" rules 1 and 2), in one critical section.
-    pub fn handover_view(&self) -> HandoverView {
-        self.with_table(|t| HandoverView {
-            handover_seq: t.handover_seq,
-            runs_published: t.published == t.runs,
-            no_slot_open: !t.slots.iter().any(|s| s.state == State::Open),
+    /// Charger loop: gives `keep` what the hand-over note depends on
+    /// ([`crate::handover::note_to_keep`]), and holds the critical section until it returns, so
+    /// no command is queued and no switch recorded between that decision and the store of the
+    /// words. The view cannot leave the closure. Both cores wait on this section: `keep` only
+    /// loads and stores the words. No log line, no allocation and no call into `Slots` (it
+    /// panics); return what there is to log and log it afterwards.
+    pub fn with_note_view<R: Copy>(&self, keep: impl FnOnce(&NoteView) -> R) -> R {
+        self.with_table(|t| {
+            keep(&NoteView {
+                switched: t.switched,
+                handover_seq: t.handover_seq,
+                no_slot_open: !t.slots.iter().any(|s| s.state == State::Open),
+            })
         })
     }
 
@@ -368,15 +374,16 @@ impl Slots {
     }
 }
 
-/// What the restart's last check needs of the table to decide the hand-over note.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HandoverView {
+/// What the hand-over note needs of the table, lent by [`Slots::with_note_view`].
+#[derive(Debug)]
+pub struct NoteView {
+    /// A firmware switch is done or under way ([`Slots::is_switched`]).
+    pub(crate) switched: bool,
     /// The `otadata` sequence of a switch by a held upload; 0 for none.
-    pub handover_seq: u32,
-    /// Every applied command is in a published snapshot ([`Slots::runs_published`]).
-    pub runs_published: bool,
-    /// No command is queued and not yet applied.
-    pub no_slot_open: bool,
+    pub(crate) handover_seq: u32,
+    /// No command is queued and not yet applied. A freed slot counts as closed: its command is
+    /// never applied.
+    pub(crate) no_slot_open: bool,
 }
 
 /// An update hold in force. Dropping it clears the cell, but only if the cell still holds this

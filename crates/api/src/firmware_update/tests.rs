@@ -1627,7 +1627,7 @@ mod update_hold {
             ApiError::OtaUnavailable
         );
         assert_eq!(st.slots.update_hold(), 0);
-        assert_eq!(st.slots.handover_view().handover_seq, 0);
+        assert_eq!(st.slots.with_note_view(|v| v.handover_seq), 0);
         assert_nothing_held(&st);
     }
 
@@ -1646,7 +1646,7 @@ mod update_hold {
             .unwrap();
         assert_eq!(upload.switch(false, 9).unwrap_err(), ApiError::Busy);
         assert_eq!(st.slots.update_hold(), 0);
-        assert_eq!(st.slots.handover_view().handover_seq, 0);
+        assert_eq!(st.slots.with_note_view(|v| v.handover_seq), 0);
         drop(reset);
     }
 
@@ -1659,10 +1659,10 @@ mod update_hold {
         let switching = upload.switch(false, 9).expect("switching");
         // From before the erase: the hold and the sequence are in force.
         assert_eq!(st.slots.update_hold(), 7);
-        assert_eq!(st.slots.handover_view().handover_seq, 9);
+        assert_eq!(st.slots.with_note_view(|v| v.handover_seq), 9);
         drop(switching.switched());
         assert_eq!(st.slots.update_hold(), 7, "kept until the reset");
-        assert_eq!(st.slots.handover_view().handover_seq, 9);
+        assert_eq!(st.slots.with_note_view(|v| v.handover_seq), 9);
         assert!(st.slots.is_switched());
     }
 
@@ -1674,7 +1674,7 @@ mod update_hold {
         let upload = held_upload(&mut s, &c, &unit, 7);
         drop(upload.switch(false, 9).unwrap());
         assert_eq!(st.slots.update_hold(), 7, "the safe side, as the latch");
-        assert_eq!(st.slots.handover_view().handover_seq, 9);
+        assert_eq!(st.slots.with_note_view(|v| v.handover_seq), 9);
         assert!(st.slots.is_switched());
     }
 
@@ -1686,7 +1686,7 @@ mod update_hold {
         let upload = held_upload(&mut s, &c, &unit, 7);
         upload.switch(false, 9).unwrap().restored();
         assert_eq!(st.slots.update_hold(), 0);
-        assert_eq!(st.slots.handover_view().handover_seq, 0);
+        assert_eq!(st.slots.with_note_view(|v| v.handover_seq), 0);
         assert!(!st.slots.is_switched());
         assert_nothing_held(&st);
     }
@@ -1703,10 +1703,10 @@ mod update_hold {
         assert_eq!(st.slots.update_hold(), 0, "no hold");
         // It switches with no hand-over sequence, whatever the otadata sequence.
         let switching = upload.switch(false, 9).unwrap();
-        assert_eq!(st.slots.handover_view().handover_seq, 0);
+        assert_eq!(st.slots.with_note_view(|v| v.handover_seq), 0);
         drop(switching.switched());
         assert_eq!(st.slots.update_hold(), 0);
-        assert_eq!(st.slots.handover_view().handover_seq, 0);
+        assert_eq!(st.slots.with_note_view(|v| v.handover_seq), 0);
         assert!(st.slots.is_switched());
     }
 
