@@ -1,15 +1,17 @@
 """L2: a broker flood during a charge (change m2-mqtt-client task 6.8; spec `mqtt` "Flood during a charge" and "Message
-on a measurement topic during a charge", design D6 and invariant I6, safety review 0.7 F5).
+on a measurement topic during a charge", design D6 and invariant I6, safety review 0.7 F5), run with the sixth topic
+(`grid_power_limit`) and load shedding enabled (change m2-load-shedding task 5.8).
 
 Chain: `test_reset.chain_unit` (simulator behind nova-rapi-relay `--augment`, esp-emu with the `test` image, a vehicle
 charging at 16 A) with an MQTT record for a Mosquitto broker on the host (`mqtt_support.Broker`). Once the charge runs
-and MQTT is connected:
+and MQTT is connected, load shedding is enabled (9000 W, fallback `min`: the values flooded leave more than the charger's
+maximum once two of them are 5 s apart, so it follows them without lowering the current):
 1. a baseline of `BASELINE_S` with no traffic: the RAPI commands Nova sends on its own schedule (the relay's log);
-2. 200 messages per second on the five measurement topics (5 `mosquitto_pub -l` inside the broker's container, 40
+2. 200 messages per second on the six topics (6 `mosquitto_pub -l` inside the broker's container, 33
    lines per second each) for `FLOOD_S` guest seconds (300, the spec's 5 minutes);
 3. 60 guest seconds of unthrottled flood (`yes | mosquitto_pub -l` per topic inside the container: as fast as the
    broker can send, F5), and at its end, still flooding, mode Off.
-The broker's container is capped at `BROKER_CPUS` and its publishers run at `nice 19`, so ten busy publisher processes
+The broker's container is capped at `BROKER_CPUS` and its publishers run at `nice 19`, so twelve busy publisher processes
 cannot take the host cores esp-emu and the simulator need. Mosquitto still sends far faster than Nova drains its
 1 KiB receive window, so the flood stays unthrottled as Nova sees it (`grid_power` reading the unthrottled value at
 the Off shows it arrived). A guest kept busy all the time runs esp-emu at its raw speed: the guest pace of step 3 was
@@ -20,7 +22,8 @@ Oracles: the worst RAPI frame gap (`/debug/stats` `rapi.gap_worst_ms`, zeroed at
 the Off stored within 1000 ms of a guest time read before it was sent (`config: UserStored`, test_flash_churn.py's
 method); `GET /api/v1/state` answered 200 by every probe, one per second through steps 2 and 3; the RAPI commands of
 steps 2 and 3 before the Off are all of kinds the baseline sent (MQTT never acts on the charger) and the charge goes on;
-no restart; MQTT still connected; the main stack's high-water mark at most 24,576 B (final safety review S1).
+shedding active on the flooded readings at the
+end of step 2; no restart; MQTT still connected; the main stack's high-water mark at most 24,576 B (final safety review S1).
 
 L2 only: esp-emu's network, cores and clock, a simulated controller, Mosquitto 2.1.4 in Docker. A manual local soak
 (13 minutes at a step-3 pace of 0.19, up to about an hour at the floor; owner decision 2026-12-11: long floods never
@@ -41,6 +44,7 @@ import pytest
 
 from console_support import emu_log, pytest_missing, stats, try_state, wait_kind
 from mqtt_support import STACK_BOUND, TOPICS, Broker, main_stack_high_water, nvs_args, status_of, wait_state
+from shedding_support import LIMIT, LIMIT_W, put_shedding
 from test_flash_churn import OFF_STORED_BOUND_MS, stored_after
 from test_http import http_request, wait_until
 from test_reset import BANNER, CHARGE_WAIT_S, chain_unit
@@ -65,13 +69,23 @@ UNTHROTTLED_PACE_FLOOR = 0.02  # half the lowest pace measured with the guest sa
 BROKER_CPUS = 1.5
 
 
+FLOOD_TOPICS = [*TOPICS.values(), LIMIT]
+SHEDDING = {"enabled": True, "power_limit_w": LIMIT_W, "current_limit_ma": None, "refresh_delay_s": 10,
+            "fallback": "min", "rise_filter_s": 0}
+
+
+def _base(topic: str) -> int:
+    """The power limit stays above the house: a limit of 1 kW would pause the charge."""
+    return LIMIT_W if topic == LIMIT else 1000
+
+
 class _Paced:
-    """`RATE_PER_S` messages per second over the five topics: one `mosquitto_pub -l` per topic, written on a clock."""
+    """`RATE_PER_S` messages per second over the six topics: one `mosquitto_pub -l` per topic, written on a clock."""
 
     def __init__(self, broker: Broker):
         self.procs = [subprocess.Popen(["docker", "exec", "-i", broker.name, "mosquitto_pub", "-t", t, "-l"],
                                        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                      for t in TOPICS.values()]
+                      for t in FLOOD_TOPICS]
         self.sent = 0
         self.late_ticks = 0
         self.halt = threading.Event()
@@ -84,7 +98,7 @@ class _Paced:
         while not self.halt.is_set():
             for i, p in enumerate(self.procs):
                 try:
-                    p.stdin.write(f"{1000 + (self.sent + i) % 997}\n".encode())
+                    p.stdin.write(f"{_base(FLOOD_TOPICS[i]) + (self.sent + i) % 997}\n".encode())
                     p.stdin.flush()
                 except (BrokenPipeError, ValueError):
                     return
@@ -120,9 +134,9 @@ class _Unthrottled:
     def __init__(self, broker: Broker):
         self.broker = broker
         self.procs = [subprocess.Popen(["docker", "exec", broker.name, "nice", "-n", "19", "sh", "-c",
-                                       f"yes {1500 + i} | mosquitto_pub -t {t} -l"],
+                                       f"yes {_base(t) + 500 + i} | mosquitto_pub -t {t} -l"],
                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                      for i, t in enumerate(TOPICS.values())]
+                      for i, t in enumerate(FLOOD_TOPICS)]
 
     def alive(self) -> bool:
         return all(p.poll() is None for p in self.procs)
@@ -200,11 +214,13 @@ def test_scenario_flood_during_a_charge():
     image = Path(os.environ.get("NOVA_L2_IMAGE", ""))
     with Broker(cpus=BROKER_CPUS) as broker:
         args, _ = nvs_args(broker)
+        args += ["--mqtt-topic", f"grid_power_limit={LIMIT}"]
         with chain_unit(image, workdir, emu_timeout=f"{int(CHARGE_WAIT_S + BASELINE_S + FLOOD_S / PACE_RANGE[0] + UNTHROTTLED_S / UNTHROTTLED_PACE_FLOOR + 900)}s",
                         nvs_args=tuple(args)) as unit:
             port = unit["port"]
             wait_kind(unit, "charging", CHARGE_WAIT_S, "the charge to start")
             wait_state(unit, "connected", 90)
+            put_shedding(unit, SHEDDING)
             relay_log = unit["relay_log"]
             time.sleep(BASELINE_S)
             relay = relay_log.read_text(errors="replace")
@@ -245,6 +261,8 @@ def test_scenario_flood_during_a_charge():
     stored_at = stored_after(console, before_off)
     during = _kinds(relay, flood_from_ms, off_from_ms)
     figures = {
+        "shedding_mid": mid and {"state": mid["shedding"]["state"], "cap": mid["limits"]["caps"]["load_shedding"]},
+        "control_stack_used": last["stack"]["control_used"],
         "trial": FLOOD_S < SPEC_FLOOD_S, "flood_guest_s": FLOOD_S, "paced_host_s": round(paced_host_s, 1),
         "paced_sent": paced.sent, "paced_rate_per_host_s": round(paced.sent / paced_host_s, 1),
         "paced_late_ticks": paced.late_ticks, "unthrottled_host_s": round(unthrottled_host_s, 1),
@@ -271,6 +289,7 @@ def test_scenario_flood_during_a_charge():
     assert during and set(during) <= set(baseline), f"RAPI commands outside the schedule during the flood: {figures}"
     assert flooded and flooded["value_milli"] == 1_500_000, f"the unthrottled flood did not reach Nova: {figures}"
     assert figures["status_kind"] == ["charging", "charging"], figures
+    assert figures["shedding_mid"]["state"] == "active", figures
     assert mqtt_mid["state"] == "connected" and mqtt_end["state"] == "connected", figures
     assert last["control"]["stuck_turns"] == 0, figures
     assert top <= STACK_BOUND, f"main stack high-water {top} B"

@@ -1,26 +1,40 @@
-"""L2: load shedding on the full chain of firmware/esp32 (change m2-load-shedding; task 4.4, group 5 extends this file),
-on `test_reset.chain_unit` (esp-emu with the `test` image, nova-rapi-relay `--augment`, the simulator, a vehicle charging
-at 16 A on one phase) and a Mosquitto broker on the host (`mqtt_support.Broker`).
+"""L2: load shedding on the full chain (change m2-load-shedding, group 5; spec `load-shedding`, design D2 to D7, D10):
+`test_reset.chain_unit` (esp-emu with the `test` image, nova-rapi-relay `--augment`, the OpenEVSE_Emulator simulator), a
+Mosquitto broker on the host and `shedding_support` (value publisher and house plant).
 
-- 4.4 `test_scenario_settings_stored_applied_and_kept_over_a_restart`: the glue of the firmware. `PUT
-  installer/shedding` is stored and applied without a restart (state: shedding state, cap, `installer.shedding_rev`), the
-  sixth topic is subscribed, each needed input shows in the state, and after a restart the stored settings and the
-  topics configured at boot act from the first state on (without the boot's `configured` bits the reason would be
-  `no_source` and `inputs` empty).
+One unit serves every scenario, in file order: single-phase, 32 A, the vehicle in the simulator's direct mode (it draws
+exactly what the pilot allows), 9000 W limit at the nominal 230 V. So a house load of h W leaves a cap of
+(9000 - h) x 1000 / 230 mA, whatever the vehicle draws. Each scenario sets the settings and the plant it needs.
 
-L2 evidence only. Switched on as test_mqtt.py (NOVA_L2_MQTT=1). Logs in `artifacts/shedding/`.
+Oracles: `GET /api/v1/state`, the relay's frame log (`$SC`, `$FS`, `$FE` with their times) and, for durations, the
+broker's receive time of the reading. Host durations are turned into guest (device) time with the pace of the window
+(`Pace`, which fails outside 0.8 to 1.25 guest seconds per host second).
+
+L2 evidence only: esp-emu's clock and network, a simulated controller and vehicle, Mosquitto in Docker. Real meters,
+vehicle ramps and controller timing are L3 (group 9). Switched on as test_mqtt.py (NOVA_L2_MQTT=1). About 20 minutes,
+10 of them in the last scenario. Logs and `figures.txt` in `artifacts/shedding/`.
 """
+import json
 import os
+import re
 import shutil
+import threading
 import time
 from pathlib import Path
 
 import pytest
 
-from console_support import api, emu_log, pytest_missing, try_state
-from mqtt_support import TOPICS, Broker, nvs_args
-from test_http import wait_until
-from test_reset import BANNER, REBOOT_WAIT_S, RESTART, chain_unit
+from console_support import api, emu_log, pytest_missing, relay_text, stats, try_state
+from mqtt_support import (CLIENT_ID, STACK_BOUND, Broker, main_stack_high_water, nvs_args, put, settings,
+                          status_of, wait_reading, wait_state)
+from ota_chain import NOTE_BOOT, ChainEmu, login_token, sim_state, wait_confirmed
+from shedding_support import (L1, L2, L3, LIMIT, LIMIT_W, METER, POWER, VOLT, VOLTS, Pace, Plant, Pub, Relay, brief,
+                              cap_of, put_shedding, samples, sim_get, sim_post, wait_for)
+from test_http import http_request, wait_until
+# test_ota's banner is the boot line alone: test_reset's also matches an upload's "switched to nova-esp32".
+from test_ota import BANNER, curl_upload
+from test_reset import REBOOT_WAIT_S, RESTART, chain_unit
+from test_smoke_chain import _control
 
 pytestmark = [
     pytest.mark.skipif(os.environ.get("NOVA_L2_HTTP") != "1", reason="NOVA_L2_HTTP not set"),
@@ -28,85 +42,692 @@ pytestmark = [
     pytest.mark.skipif(os.environ.get("NOVA_L2_MQTT") != "1", reason="NOVA_L2_MQTT not set"),
 ]
 
-SHEDDING = "/api/v1/installer/shedding"
-POWER = TOPICS["grid_power_topic"]
-LIMIT = "nova/meter/power_limit"
-SETTINGS = {"enabled": True, "power_limit_w": 6000, "current_limit_ma": None, "refresh_delay_s": 90,
-            "fallback": "min", "rise_filter_s": 60}
+LIMITS = "/api/v1/installer/limits"
+EV_A = 32
+ASLEEP = 254
+MQTT_UP_S = 60  # the MQTT client after a boot or a broker restart, with its backoff
 
 
-def _shedding(unit) -> dict:
-    status, doc = api(unit, "GET", SHEDDING, session=True)
-    assert status == 200, (status, doc)
-    return doc
+def _image() -> Path:
+    return Path(os.environ.get("NOVA_L2_IMAGE", ""))
 
 
-def _put(unit, doc: dict, timeout_s: float = 120) -> dict:
-    """Retried while the image is not yet marked valid (409 `image_not_confirmed`, about 31 s after a start)."""
-    deadline = time.monotonic() + timeout_s
-    while True:
-        status, answer = api(unit, "PUT", SHEDDING, doc, session=True, timeout=30)
-        if status == 409 and answer["error"]["code"] == "image_not_confirmed" and time.monotonic() < deadline:
-            time.sleep(2)
-            continue
-        assert status == 200, (status, answer)
-        return answer
+def _artifacts() -> Path:
+    return Path(os.environ.get("NOVA_L2_ARTIFACTS", Path(__file__).parent / "artifacts")) / "shedding"
 
 
-def _wait(unit, pred, what: str, timeout_s: float = 30, publish=None) -> dict:
-    """The first state document that satisfies `pred`; `publish()` runs before each look."""
-    last: list = [None]
-
-    def ready():
-        if publish:
-            publish()
-        s = try_state(unit)
-        if s:
-            last[0] = (s["shedding"], s["limits"]["caps"]["load_shedding"])
-        return s if s and pred(s) else None
-
-    try:
-        return wait_until(ready, timeout_s=timeout_s, what=what, step_s=2)
-    except AssertionError as e:
-        raise AssertionError(f"{e}; last shedding and cap seen: {last[0]}") from None
+def _figures(name: str, figures: dict) -> None:
+    line = f"5.x {name}: {json.dumps(figures, sort_keys=True)}"
+    print(line)
+    with (_artifacts() / "figures.txt").open("a") as f:
+        f.write(line + "\n")
 
 
-def test_scenario_settings_stored_applied_and_kept_over_a_restart():
+@pytest.fixture(scope="module")
+def unit():
     if shutil.which("docker") is None:
         pytest_missing("docker not on PATH")
-    workdir = Path(os.environ.get("NOVA_L2_ARTIFACTS", Path(__file__).parent / "artifacts")) / "shedding"
-    workdir.mkdir(parents=True, exist_ok=True)
-    with Broker() as broker:
+    shutil.rmtree(_artifacts(), ignore_errors=True)
+    _artifacts().mkdir(parents=True)
+    # Persistence: retained messages outlive the broker restart of the replay scenario.
+    with Broker(persistence=True) as broker:
         args, secrets = nvs_args(broker)
-        with chain_unit(Path(os.environ.get("NOVA_L2_IMAGE", "")), workdir / "chain", emu_timeout="1800s",
+        with chain_unit(_image(), _artifacts() / "chain", emu_timeout="7200s", limit_ma=EV_A * 1000,
                         nvs_args=(*args, "--mqtt-topic", f"grid_power_limit={LIMIT}"), secrets=secrets or None) as unit:
-            assert _shedding(unit)["enabled"] is False
-            before = _wait(unit, lambda s: s["shedding"]["state"] == "off", "shedding off")
-            assert before["limits"]["caps"]["load_shedding"] is None and before["shedding"]["inputs"] == {}, before
+            sim_post(unit, "/api/ev/mode", {"direct_mode": True})
+            sim_post(unit, "/api/ev/direct_current", {"amps": EV_A})
+            pub = Pub(broker)
+            plant = Plant(unit, pub)
+            unit.update(broker=broker, pub=pub, plant=plant, relay=Relay(unit))
+            try:
+                yield unit
+            finally:
+                plant.close()
+                pub.close()
 
-            assert _put(unit, SETTINGS) == SETTINGS
-            s = _wait(unit, lambda s: s["shedding"]["state"] == "fallback", "the fallback before any reading", 10)
-            assert s["installer"]["shedding_rev"] != before["installer"]["shedding_rev"], (before, s)
-            assert s["limits"]["caps"]["load_shedding"] == 6000, s["limits"]
-            assert set(s["shedding"]["inputs"]) == {"grid_power"}, s["shedding"]
 
-            def live():
-                broker.publish(LIMIT, "4000")
-                broker.publish(POWER, "1000")
+# --- the unit in the state a scenario starts from ------------------------------------------------------------------
 
-            s = _wait(unit, lambda s: s["shedding"]["state"] == "active" and s["shedding"]["power_limit_w"] == 4000,
-                      "live power and dynamic limit", 60, publish=live)
-            power = s["shedding"]["inputs"]["grid_power"]
-            assert power["status"] == "live" and power["value_milli"] == 1_000_000 and power["age_ms"] < 15_000, power
+def _shedding(**over) -> dict:
+    return {"enabled": True, "power_limit_w": LIMIT_W, "current_limit_ma": None, "refresh_delay_s": 10,
+            "fallback": "min", "rise_filter_s": 0, **over}
 
-            banners = emu_log(unit).count(BANNER)
-            status, doc = api(unit, "POST", RESTART, {}, session=True)
-            assert (status, doc) == (202, {}), (status, doc)
-            wait_until(lambda: emu_log(unit).count(BANNER) > banners, timeout_s=REBOOT_WAIT_S + 150,
-                       what="the chip to restart", step_s=0.5)
-            s = _wait(unit, lambda s: True, "the unit to answer again", REBOOT_WAIT_S)
-            assert s["shedding"]["state"] == "fallback" and s["shedding"]["reason"] == "waiting_readings", s["shedding"]
-            assert set(s["shedding"]["inputs"]) == {"grid_power"}, s["shedding"]
-            assert s["limits"]["caps"]["load_shedding"] == 6000, s["limits"]
-            assert _shedding(unit) == SETTINGS
-            _wait(unit, lambda s: s["shedding"]["state"] == "active", "live power after the restart", 90, publish=live)
+
+def _put_mqtt(unit, **over) -> None:
+    put(unit, settings(unit["broker"], grid_power_limit_topic=LIMIT, **{"use_retained": False, **over}))
+
+
+def _cap(house_w: int) -> int:
+    return (LIMIT_W - house_w) * 1000 // VOLTS
+
+
+def _run_plant(unit, house_w: int) -> Plant:
+    plant = unit["plant"]
+    plant.house_w, plant.delay_s, plant.period_s = house_w, 0.0, 2.0
+    plant.topic, plant.retain, plant.also = POWER, False, None
+    plant.running = True
+    return plant
+
+
+def _live(unit, house_w: int, **over) -> None:
+    """Shedding active on the plant's readings, the vehicle charging steadily at what the house leaves."""
+    _run_plant(unit, house_w)
+    put_shedding(unit, _shedding(**over))
+    cap = _cap(house_w)
+    amps = min(EV_A, cap // 1000)
+
+    def settled(s):
+        # The unit's own reading of the current, not only the simulator's: a report computed with a current the unit has
+        # not read yet is taken for that much more house load (D4.1).
+        measured = s["measurements"]["current_ma"]
+        return (measured is not None and measured["value"] // 1000 == amps
+                and s["shedding"]["state"] == "active" and s["status"]["kind"] == "charging"
+                and (cap_of(s) == cap if amps < EV_A else (cap_of(s) or 0) >= EV_A * 1000)
+                and s["limits"]["permitted_ma"] // 1000 == amps
+                and sim_get(unit, "/api/evse/status")["actual_current"] == amps)
+
+    wait_for(unit, settled, f"a steady charge at {amps} A under shedding", 120, step_s=0.5)
+
+
+def _silent_and_paused(unit, **over) -> None:
+    """The fallback `stop` holds: no reading for longer than the refresh delay, the charge paused by shedding."""
+    unit["plant"].stop()
+    put_shedding(unit, _shedding(fallback="stop", **over))
+    wait_for(unit, lambda s: cap_of(s) == 0 and s["status"]["kind"] == "paused"
+             and s["shedding"]["reason"] == "input_stale" and sim_state(ChainEmu(unit)) == ASLEEP,
+             "a pause on stale data", 40)
+
+
+def _last_reading(unit, meter) -> float:
+    """Publishes one report and stops the plant; returns the host time at which the broker delivered it."""
+    plant = unit["plant"]
+    plant.stop()
+    mark = meter.mark()
+    watts = plant.tick()
+    return meter.wait(POWER, str(watts), mark=mark, timeout_s=15).at
+
+
+def _banners(unit) -> int:
+    return emu_log(unit).count(BANNER)
+
+
+def _after_boot(unit, banners: int) -> None:
+    wait_until(lambda: _banners(unit) > banners, timeout_s=REBOOT_WAIT_S + 150, what="the chip to restart", step_s=0.5)
+    wait_until(lambda: try_state(unit), timeout_s=REBOOT_WAIT_S, what="the unit to answer again", step_s=0.5)
+
+
+def _reset_with(unit, while_down=None) -> None:
+    """A chip reset (Nova alone loses power, the controller charges on): `while_down()` runs with the chip held, so
+    what it publishes reaches Nova only as the broker's retained replay."""
+    wait_confirmed(ChainEmu(unit))  # a reset before the image mark would roll an update back
+    banners = _banners(unit)
+    assert _control(unit["emu_ctl"], "en low") == "ok", "esp-emu refused `en low`"
+    if while_down:
+        while_down()
+    assert _control(unit["emu_ctl"], "en high") == "ok", "esp-emu refused `en high`"
+    _after_boot(unit, banners)
+
+
+def _wait_replay(unit, key: str, value_milli: int) -> None:
+    wait_until(lambda: (r := status_of(unit)["readings"][key]) and r["retained"] and r["value_milli"] == value_milli,
+               timeout_s=MQTT_UP_S, what=f"the retained replay of {key}", step_s=0.3)
+
+
+def _input(state: dict, name: str = "grid_power") -> dict:
+    return state["shedding"]["inputs"].get(name) or {}
+
+
+# --- 5.1 ------------------------------------------------------------------------------------------------------------
+
+def test_scenario_publisher_and_plant_are_read_back(unit):
+    """5.1: three values published on demand are read back in the installer MQTT status; a retained one is held by the
+    broker; the plant's report is house + 230 V x the vehicle's current."""
+    pub, plant = unit["pub"], unit["plant"]
+    wait_state(unit, "connected", MQTT_UP_S)
+    for topic, payload, key, milli in ((POWER, "1234", "grid_power", 1_234_000),
+                                       (L1, "12.5", "grid_current_l1", 12_500),
+                                       (VOLT, str(VOLTS), "grid_voltage", VOLTS * 1000)):
+        pub.send(topic, payload)
+        wait_reading(unit, key, lambda r: r is not None and r["value_milli"] == milli and not r["retained"])
+    pub.send(L2, "7", retain=True)
+    wait_until(lambda: unit["broker"].retained(L2, wait_s=1) == "7", timeout_s=20, what="the retained value")
+    pub.clear_retained(L2)
+
+    plant.house_w = 1000
+    amps = sim_get(unit, "/api/evse/status")["actual_current"]
+    watts = plant.tick()
+    assert amps > 0 and watts == round(1000 + VOLTS * amps), (amps, watts)
+    wait_reading(unit, "grid_power", lambda r: r is not None and r["value_milli"] == watts * 1000)
+
+
+def test_scenario_settings_are_applied_without_a_restart(unit):
+    """4.4 and "Meter feed stops, fallback min": shedding is off until stored; the stored settings act at once (cap,
+    `$SC 6 V`, `installer.shedding_rev`, the needed input listed); the sixth topic's limit is used."""
+    relay, plant = unit["relay"], unit["plant"]
+    plant.stop()
+    before = try_state(unit)
+    assert before["shedding"]["state"] == "off" and cap_of(before) is None and before["shedding"]["inputs"] == {}, \
+        brief(before)
+    mark = relay.ms(time.monotonic())
+    put_shedding(unit, _shedding(refresh_delay_s=5))
+    _, s = wait_for(unit, lambda s: s["shedding"]["state"] == "fallback" and cap_of(s) == 6000, "the fallback", 15)
+    assert s["installer"]["shedding_rev"] != before["installer"]["shedding_rev"], (before["installer"], s["installer"])
+    assert set(s["shedding"]["inputs"]) == {"grid_power"}, s["shedding"]
+    relay.wait("SC 6 V", mark, 10)
+
+    _run_plant(unit, 0)
+    sent = time.monotonic()
+    unit["pub"].send(LIMIT, "4000")
+    # The vehicle is still coming down to 6 A when the first readings arrive: the cap then climbs in steps, each one
+    # after the readings taken during the previous ramp have left the 10 s EV current range (D4.1).
+    at, s = wait_for(unit, lambda s: s["shedding"]["state"] == "active" and s["shedding"]["power_limit_w"] == 4000
+                     and cap_of(s) == 4000 * 1000 // VOLTS, "the dynamic limit", 120)
+    _figures("4.4 limit after a fallback", {"cap_reached_after_s": round(at - sent)})
+    assert s["limits"]["binding"] == "load_shedding", brief(s)
+    unit["pub"].send(LIMIT, str(LIMIT_W))  # the last valid value is kept: the configured limit again
+
+
+# --- 5.2, 5.3 -------------------------------------------------------------------------------------------------------
+
+def test_scenario_oven_switched_on(unit):
+    """5.2: at a steady 32 A the house takes 4400 W. The next frame is `$SC 20 V`, within 1000 ms of the reading plus
+    one RAPI exchange."""
+    relay, plant = unit["relay"], unit["plant"]
+    pace = Pace(unit)
+    _live(unit, 0)
+    with unit["broker"].subscribe(METER) as meter:
+        plant.stop()
+        mark = meter.mark()
+        plant.house_w = 4400
+        watts = plant.tick()
+        assert watts == 4400 + VOLTS * EV_A, watts
+        read_ms = relay.ms(meter.wait(POWER, str(watts), mark=mark, timeout_s=15).at)
+        plant.running = True
+        deadline = time.monotonic() + 15
+        # The subscriber's stamp can trail Nova's receipt: look from a little before it.
+        while not (sc := [(ms, b) for ms, b in relay.commands(read_ms - 200) if b.startswith("SC ")]):
+            assert time.monotonic() < deadline, "no `$SC` after the reading"
+            time.sleep(0.1)
+    at, body = sc[0]
+    exchange_ms = stats(unit)["rapi"]["round_trip_worst_ms"]
+    delay_ms = (at - read_ms) * pace.ratio()
+    _figures("5.2 step", {"sc_delay_ms": round(delay_ms), "rapi_round_trip_worst_ms": exchange_ms})
+    assert body == "SC 20 V", sc[:3]
+    assert delay_ms <= 1000 + exchange_ms, delay_ms
+    _, s = wait_for(unit, lambda s: s["limits"]["permitted_ma"] == 20_000, "20 A permitted", 10)
+    assert cap_of(s) == 20_000 and s["limits"]["binding"] == "load_shedding", brief(s)
+
+
+def _silence(unit, meter, frame: str, pace: Pace) -> tuple[float, float]:
+    """The feed stops after one last report; returns the guest ms from it to `frame`, and its relay time."""
+    relay = unit["relay"]
+    read_ms = relay.ms(_last_reading(unit, meter))
+    at = relay.wait(frame, read_ms, 40)
+    delay_ms = (at - read_ms) * pace.ratio()
+    bound = 10_000 + 1000 + stats(unit)["rapi"]["round_trip_worst_ms"]
+    assert 9500 <= delay_ms <= bound, f"`${frame}` {delay_ms:.0f} ms after the last reading (bound {bound} ms)"
+    return delay_ms, read_ms
+
+
+def test_scenario_meter_stops_fallback_min(unit):
+    """5.3: the feed stops while charging at 20 A, fallback `min`: 6 A within the refresh delay + 1000 ms."""
+    _live(unit, 4400)
+    pace = Pace(unit)
+    with unit["broker"].subscribe(METER) as meter:
+        delay_ms, read_ms = _silence(unit, meter, "SC 6 V", pace)
+    _figures("5.3 fallback min", {"sc6_after_last_reading_ms": round(delay_ms)})
+    _, s = wait_for(unit, lambda s: cap_of(s) == 6000, "the fallback value", 5)
+    shed = s["shedding"]
+    assert (shed["state"], shed["fallback"], shed["reason"]) == ("fallback", "min", "input_stale"), shed
+    assert _input(s)["status"] == "stale" and s["status"]["kind"] == "charging", brief(s)
+    assert not unit["relay"].run_frames(read_ms), unit["relay"].run_frames(read_ms)
+
+
+def test_scenario_meter_stops_fallback_stop(unit):
+    """5.3: the same with `stop`: paused within the refresh delay + 1000 ms, `load_shedding` binding at 0 mA."""
+    _live(unit, 4400, fallback="stop")
+    pace = Pace(unit)
+    with unit["broker"].subscribe(METER) as meter:
+        delay_ms, _ = _silence(unit, meter, "FS", pace)
+    _figures("5.3 fallback stop", {"fs_after_last_reading_ms": round(delay_ms)})
+    _, s = wait_for(unit, lambda s: s["status"]["kind"] == "paused", "the pause", 10)
+    assert cap_of(s) == 0 and s["limits"]["binding"] == "load_shedding" and s["limits"]["permitted_ma"] == 0, brief(s)
+    assert s["shedding"]["reason"] == "input_stale" and s["closed_gates"] == ["below_minimum"], brief(s)
+
+
+# --- 5.4 ------------------------------------------------------------------------------------------------------------
+
+def test_scenario_recovery_after_a_stop(unit):
+    """5.4: after a stop, 3 messages within 200 ms leave the input waiting; two readings 5 s apart lift the fallback at
+    the fresh cap, without the 300 s rise filter; the resume waits the 30 s dwell; a later rise waits for the filter."""
+    pub, plant, relay = unit["pub"], unit["plant"], unit["relay"]
+    _silent_and_paused(unit, rise_filter_s=300)
+    mark = relay.ms(time.monotonic())
+    with unit["broker"].subscribe(METER) as meter:
+        sent = meter.mark()
+        for watts in (1, 2, 3):
+            pub.send(POWER, watts)
+        first, last = (meter.wait(POWER, w, mark=sent, timeout_s=10) for w in ("1", "3"))
+        burst_ms = (last.at - first.at) * 1000
+    assert burst_ms < 200, burst_ms
+    wait_for(unit, lambda s: _input(s).get("value_milli") == 3000, "the burst's last value", 10)
+    seen = samples(unit, 3)
+    assert all(_input(s)["status"] == "waiting" and s["shedding"]["state"] == "fallback" and cap_of(s) == 0
+               for s in seen), [brief(s) for s in seen][-3:]
+    wait_for(unit, lambda s: _input(s)["status"] == "stale", "the burst gone stale", 30)
+
+    plant.house_w = 5000
+    pace = Pace(unit)
+    assert plant.tick() == 5000, "the paused vehicle draws nothing"
+    # 5 s apart on the device's clock: the age of the first one, as the unit counts it.
+    wait_for(unit, lambda s: _input(s).get("value_milli") == 5_000_000 and _input(s)["age_ms"] < 2000,
+             "the first reading", 10)
+    _, s = wait_for(unit, lambda s: _input(s)["age_ms"] >= 5100, "5 s after the first reading", 20, step_s=0.1)
+    assert _input(s)["status"] == "waiting" and cap_of(s) == 0, brief(s)
+    second = time.monotonic()
+    plant.tick()
+    live_at, s = wait_for(unit, lambda s: s["shedding"]["state"] == "active", "live after two readings", 5, step_s=0.1)
+    assert cap_of(s) == _cap(5000), f"the restart waited for the filter: {brief(s)}"
+    assert s["closed_gates"] == [] and s["status"]["kind"] == "paused", brief(s)
+    assert s["resume_in_ms"] is not None and s["resume_in_ms"] > 25_000, brief(s)
+
+    plant.running = True
+    fe = relay.wait("FE", mark, 90)
+    dwell_ms = (fe - relay.ms(second)) * pace.ratio()
+    assert 29_500 <= dwell_ms <= 36_000, f"`$FE` {dwell_ms:.0f} ms after the second reading"
+    assert len([b for _, b in relay.run_frames(mark) if b == "FE"]) == 1, relay.run_frames(mark)
+    relay.wait("SC 17 V", mark, 20)
+    wait_for(unit, lambda s: s["status"]["kind"] == "charging" and s["limits"]["permitted_ma"] // 1000 == 17,
+             "17 A again", 30)
+
+    # A later rise waits for the filter: with the house gone, 39 A would be allowed.
+    plant.house_w = 0
+    wait_for(unit, lambda s: _input(s)["value_milli"] == VOLTS * 17 * 1000, "the lower grid power", 10)
+    seen = samples(unit, 15)
+    assert {cap_of(s) for s in seen} == {_cap(5000)}, {cap_of(s) for s in seen}
+    pace = Pace(unit)
+    put_at = time.monotonic()
+    put_shedding(unit, _shedding(fallback="stop", rise_filter_s=20))  # a change of W restarts the filter
+    rose_at, s = wait_for(unit, lambda s: (cap_of(s) or 0) > _cap(5000), "the rise", 40)
+    rise_ms = (rose_at - put_at) * 1000 * pace.ratio()
+    _figures("5.4 recovery", {"burst_ms": round(burst_ms), "fe_after_second_reading_ms": round(dwell_ms),
+                              "live_after_second_reading_ms": round((live_at - second) * 1000),
+                              "rise_after_w20_ms": round(rise_ms)})
+    assert 19_500 <= rise_ms <= 26_000, rise_ms
+    assert cap_of(s) == _cap(0), brief(s)
+    relay.wait("SC 32 V", mark, 10)
+
+
+# --- 5.6 ------------------------------------------------------------------------------------------------------------
+
+def test_scenario_topic_changed_during_a_charge(unit):
+    """5.6 (S4): new MQTT settings put every input back to waiting; the old topic no longer counts; two fresh readings
+    on the new one bring the cap back."""
+    relay, plant = unit["relay"], unit["plant"]
+    _live(unit, 6240)  # 12 A
+    moved = POWER + "_moved"
+    mark = relay.ms(time.monotonic())
+    _put_mqtt(unit, grid_power_topic=moved)
+    _, s = wait_for(unit, lambda s: s["shedding"]["state"] == "fallback", "the fallback after the PUT", 5)
+    assert s["shedding"]["reason"] == "waiting_readings" and _input(s)["status"] == "waiting", brief(s)
+    assert _input(s)["value_milli"] is None and cap_of(s) == 6000, brief(s)
+    relay.wait("SC 6 V", mark, 10)
+    wait_state(unit, "connected", MQTT_UP_S)
+    seen = samples(unit, 8)  # the plant still reports on the old topic
+    assert all(_input(s)["value_milli"] is None and _input(s)["status"] == "waiting" and cap_of(s) == 6000
+               for s in seen), [brief(s) for s in seen][-3:]
+
+    plant.topic = moved
+    _, s = wait_for(unit, lambda s: _input(s)["value_milli"] is not None, "the first reading on the new topic", 10)
+    assert _input(s)["status"] == "waiting" and cap_of(s) == 6000, brief(s)
+    wait_for(unit, lambda s: s["shedding"]["state"] == "active" and cap_of(s) == _cap(6240), "the cap back", 40)
+    relay.wait("SC 12 V", mark, 10)
+    _put_mqtt(unit)
+    plant.topic = POWER
+
+
+# --- 5.5 ------------------------------------------------------------------------------------------------------------
+
+def test_scenario_controller_reboot_leaves_shedding_alone(unit):
+    """5.5: a controller reboot under a shedding cap: the cap, the state and the run state do not change."""
+    relay = unit["relay"]
+    _live(unit, 6240, fallback="stop")
+    mark = relay.ms(time.monotonic())
+    assert _control(unit["relay_ctl"], "reboot nolock") == "ok"
+    seen = samples(unit, 15)
+    assert all(s["shedding"]["state"] == "active" and cap_of(s) == _cap(6240) for s in seen), \
+        [brief(s) for s in seen if cap_of(s) != _cap(6240)][:3]
+    assert any(b == "GV" for _, b in relay.commands(mark)), "Nova did not resync: the reboot was not seen"
+    assert not relay.run_frames(mark), relay.run_frames(mark)
+    wait_for(unit, lambda s: s["status"]["kind"] == "charging" and s["limits"]["permitted_ma"] == _cap(6240),
+             "12 A after the reboot", 15)
+
+
+class _Watch:
+    """The state every 0.5 s in a thread, over a step that blocks (a broker restart)."""
+
+    def __init__(self, unit):
+        self.unit, self.seen, self._halt = unit, [], threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        while not self._halt.wait(0.5):
+            if s := try_state(self.unit):
+                self.seen.append(s)
+
+    def finish(self) -> list[dict]:
+        self._halt.set()
+        self._thread.join(timeout=30)
+        return self.seen
+
+
+def _sessions(broker: Broker) -> int:
+    return sum(f" as {CLIENT_ID} " in line for _, line in broker.connections())
+
+
+def test_scenario_broker_restart_within_the_refresh_delay(unit):
+    """5.5: the broker restarts and Nova reconnects within the refresh delay: no fallback, the same cap."""
+    relay, broker = unit["relay"], unit["broker"]
+    _live(unit, 6240, fallback="stop", refresh_delay_s=60)
+    mark, sessions = relay.ms(time.monotonic()), _sessions(broker)
+    watch = _Watch(unit)
+    start = time.monotonic()
+    broker.stop()
+    wait_until(lambda: status_of(unit)["state"] != "connected", timeout_s=40, what="Nova sees the broker gone",
+               step_s=0.3)
+    broker.resume()
+    wait_until(lambda: _sessions(broker) > sessions, timeout_s=MQTT_UP_S, what="Nova's new session", step_s=0.5)
+    back = time.monotonic()
+    wait_for(unit, lambda s: _input(s)["age_ms"] < (time.monotonic() - back) * 800, "a reading after the restart", 30)
+    seen = watch.finish()
+    _figures("5.5 broker restart", {"outage_s": round(back - start, 1), "states": len(seen),
+                                    "oldest_reading_ms": max(_input(s)["age_ms"] for s in seen)})
+    assert max(_input(s)["age_ms"] for s in seen) > 2500, "the feed was never interrupted"
+    assert all(s["shedding"]["state"] == "active" and cap_of(s) == _cap(6240) and s["status"]["kind"] == "charging"
+               for s in seen), [brief(s) for s in seen if s["shedding"]["state"] != "active"][:3]
+    assert not relay.run_frames(mark), relay.run_frames(mark)
+
+
+def test_scenario_restart_while_charging(unit):
+    """5.5 and S5: Nova restarts during a shedding charge: fallback from the boot (the charge is paused), then N1, the
+    dwell and one `$FE`; the stored settings and the topics configured at boot act from the first state."""
+    relay = unit["relay"]
+    stored = _shedding(fallback="stop")
+    _live(unit, 6240, fallback="stop")
+    wait_confirmed(ChainEmu(unit))
+    mark, banners = relay.ms(time.monotonic()), _banners(unit)
+    status, doc = api(unit, "POST", RESTART, {}, session=True)
+    assert (status, doc) == (202, {}), (status, doc)
+    _after_boot(unit, banners)
+    pace = Pace(unit)
+    _, first = wait_for(unit, lambda s: True, "the first state", 10)
+    assert (first["shedding"]["state"], first["shedding"]["reason"]) == ("fallback", "waiting_readings"), brief(first)
+    assert cap_of(first) == 0 and set(first["shedding"]["inputs"]) == {"grid_power"}, brief(first)
+    live_at, s = wait_for(unit, lambda s: s["shedding"]["state"] == "active", "live readings after the boot", MQTT_UP_S)
+    assert cap_of(s) == _cap(6240), brief(s)
+    fe = relay.wait("FE", mark, 90)
+    frames = relay.run_frames(mark)
+    assert [b for _, b in frames] == ["FS", "FE"], frames
+    fs = frames[0][0]
+    dwell_ms = (fe - relay.ms(live_at)) * pace.ratio()
+    _figures("5.5 restart while charging", {"fs_to_fe_ms": fe - fs, "live_to_fe_ms": round(dwell_ms)})
+    assert 28_500 <= dwell_ms <= 40_000, dwell_ms
+    wait_for(unit, lambda s: s["status"]["kind"] == "charging" and s["limits"]["permitted_ma"] == _cap(6240),
+             "12 A again", 30)
+    status, doc = api(unit, "GET", "/api/v1/installer/shedding", session=True)
+    assert (status, doc) == (200, stored), (status, doc)
+
+
+def test_scenario_update_during_a_shedding_stop(unit):
+    """5.5, D7 and "Update during a shedding pause": the pause is still Nova's after the update, and the charge resumes
+    by itself with one `$FE` after the dwell."""
+    relay, plant = unit["relay"], unit["plant"]
+    _live(unit, 6240, fallback="stop")
+    _silent_and_paused(unit)
+    emu = ChainEmu(unit)
+    wait_confirmed(emu)
+    app = _image().with_name(_image().name.replace(".merged.bin", ".bin"))
+    assert app.is_file(), app
+    banners = _banners(unit)
+    result = curl_upload(emu, app, unit["workdir"], token=login_token(emu))
+    assert result["status"] == 202, result
+    mark = relay.ms(time.monotonic())
+    _after_boot(unit, banners)
+    pace = Pace(unit)
+    _, s = wait_for(unit, lambda s: s["status"]["kind"] != "unknown", "the first status", 60)
+    text = emu_log(unit)
+    note = NOTE_BOOT.search(text[text.rfind(BANNER):])
+    assert note and note.group(2) == "valid", note
+    assert s["status"]["kind"] == "paused" and s["status"]["paused_by"] != "external", s["status"]
+    assert s["shedding"]["state"] == "fallback" and cap_of(s) == 0, brief(s)
+
+    _run_plant(unit, 6240)
+    live_at, _ = wait_for(unit, lambda s: s["shedding"]["state"] == "active", "live readings", MQTT_UP_S)
+    fe = relay.wait("FE", mark, 90)
+    dwell_ms = (fe - relay.ms(live_at)) * pace.ratio()
+    frames = [b for _, b in relay.run_frames(mark)]
+    _figures("5.5 update during a stop", {"live_to_fe_ms": round(dwell_ms), "frames": frames})
+    # One `$FE`, and no `$FS` after it: the new firmware re-asserts the pause at its start, as after a restart.
+    assert frames.count("FE") == 1 and frames[-1] == "FE" and set(frames) <= {"FS", "FE", "SB"}, frames
+    assert 28_500 <= dwell_ms <= 40_000, dwell_ms
+    wait_for(unit, lambda s: s["status"]["kind"] == "charging", "charging again", 30)
+    assert plant.running
+
+
+# --- 5.7 ------------------------------------------------------------------------------------------------------------
+
+def test_scenario_retained_low_power_never_lifts_the_boot_fallback(unit):
+    """5.7 "Retained low load at boot": a restart with only a retained 1000 W: waiting, the cap stays 6000 mA."""
+    pub = unit["pub"]
+    _live(unit, 0)
+    unit["plant"].stop()
+    _put_mqtt(unit, use_retained=True)
+    pub.send(POWER, 1000, retain=True)
+    wait_until(lambda: unit["broker"].retained(POWER, wait_s=1) == "1000", timeout_s=20, what="the retained value")
+    _reset_with(unit)
+    _wait_replay(unit, "grid_power", 1_000_000)
+    seen = samples(unit, 8)
+    assert all(s["shedding"]["state"] == "fallback" and _input(s)["status"] == "waiting" and cap_of(s) == 6000
+               for s in seen), [brief(s) for s in seen][-3:]
+    assert seen[-1]["status"]["kind"] == "charging", brief(seen[-1])
+
+
+def test_scenario_retained_high_power_lowers_the_cap_at_boot(unit):
+    """5.7 "Retained high load at boot": only a retained 20000 W: the cap goes under the fallback value and the charge
+    is paused, without the input leaving `waiting`."""
+    pub, relay = unit["pub"], unit["relay"]
+    pub.clear_retained(POWER)
+    _live(unit, 0)
+    unit["plant"].stop()
+    _put_mqtt(unit, use_retained=True)
+    mark = relay.ms(time.monotonic())
+    _reset_with(unit, lambda: pub.broker.publish(POWER, "20000", retain=True))
+    _wait_replay(unit, "grid_power", 20_000_000)
+    _, s = wait_for(unit, lambda s: cap_of(s) == 0 and s["status"]["kind"] == "paused", "the retained load acting", 20)
+    assert _input(s)["retained"] is True and _input(s)["status"] == "waiting", brief(s)
+    assert (s["shedding"]["state"], s["shedding"]["fallback"]) == ("fallback", "min"), brief(s)
+    assert any(b == "FS" for _, b in relay.run_frames(mark)), relay.run_frames(mark)
+    seen = samples(unit, 5)
+    assert all(cap_of(s) == 0 and s["status"]["kind"] == "paused" for s in seen), [brief(s) for s in seen][-3:]
+    pub.clear_retained(POWER)
+
+
+def _use_retained(unit) -> bool:
+    status, doc = api(unit, "GET", "/api/v1/installer/mqtt", session=True)
+    assert status == 200, (status, doc)
+    return doc["use_retained"]
+
+
+def test_scenario_retained_dynamic_limit_with_the_option_off(unit):
+    """5.7: with "use retained values" off, a retained dynamic limit is still read after a restart and lowers the cap."""
+    pub, relay = unit["pub"], unit["relay"]
+    _put_mqtt(unit)
+    _live(unit, 0)
+    mark = relay.ms(time.monotonic())
+    _reset_with(unit, lambda: pub.broker.publish(LIMIT, "4000", retain=True))
+    _wait_replay(unit, "grid_power_limit", 4_000_000)
+    _, s = wait_for(unit, lambda s: s["shedding"]["state"] == "active" and cap_of(s) == 4000 * 1000 // VOLTS,
+                    "the cap of the retained limit", 120)
+    assert s["shedding"]["power_limit_w"] == 4000, s["shedding"]
+    assert _use_retained(unit) is False
+    relay.wait("SC 17 V", mark, 30)
+    pub.clear_retained(LIMIT)
+    _put_mqtt(unit)  # a settings change drops the dynamic limit
+
+
+def test_scenario_broker_restart_replays_retained_values_without_a_pause(unit):
+    """5.7 "Retained current after a reconnect while charging", with the power: the broker keeps the last report, restarts
+    and replays it: no pause, the same cap."""
+    pub, relay, broker, plant = unit["pub"], unit["relay"], unit["broker"], unit["plant"]
+    _put_mqtt(unit, use_retained=True)
+    _live(unit, 6240, fallback="stop", refresh_delay_s=60)
+    plant.retain = True
+    watts = 6240 + VOLTS * 12
+    wait_until(lambda: broker.retained(POWER, wait_s=1) == str(watts), timeout_s=20, what="the retained report")
+    plant.stop()
+    mark, sessions = relay.ms(time.monotonic()), _sessions(broker)
+    watch = _Watch(unit)
+    broker.stop()
+    wait_until(lambda: status_of(unit)["state"] != "connected", timeout_s=40, what="Nova sees the broker gone",
+               step_s=0.3)
+    broker.resume()
+    assert broker.retained(POWER) == str(watts), "the broker lost the retained report"
+    wait_until(lambda: _sessions(broker) > sessions, timeout_s=MQTT_UP_S, what="Nova's new session", step_s=0.5)
+    _wait_replay(unit, "grid_power", watts * 1000)
+    samples(unit, 3)
+    seen = watch.finish()
+    assert all(s["shedding"]["state"] == "active" and cap_of(s) == _cap(6240) and s["status"]["kind"] == "charging"
+               for s in seen), [brief(s) for s in seen if cap_of(s) != _cap(6240)][:3]
+    assert not relay.run_frames(mark), relay.run_frames(mark)
+    plant.running = True
+    wait_reading(unit, "grid_power", lambda r: r is not None and not r["retained"])
+    plant.stop()
+    pub.clear_retained(POWER)
+    _put_mqtt(unit)
+
+
+# --- 5.9 ------------------------------------------------------------------------------------------------------------
+
+def _put_limits(unit, phases: int) -> None:
+    status, doc = api(unit, "PUT", LIMITS, {"max_current_ma": EV_A * 1000, "phases": phases}, session=True, timeout=30)
+    assert status == 200 and doc["phases"] == phases, (status, doc)
+
+
+def test_scenario_no_source_then_a_missing_phase(unit):
+    """5.9: shedding with MQTT disabled is `no_source`; on a three-phase charger with no L3 topic the current limit is
+    `input_missing`. The fallback applies in both."""
+    pub, plant = unit["pub"], unit["plant"]
+    _put_mqtt(unit)
+    _live(unit, 0)
+    plant.stop()
+    _put_mqtt(unit, enabled=False)
+    _, s = wait_for(unit, lambda s: s["shedding"]["reason"] == "no_source", "no source", 10)
+    assert s["shedding"]["state"] == "fallback" and cap_of(s) == 6000, brief(s)
+    wait_for(unit, lambda s: s["limits"]["permitted_ma"] == 6000, "6 A", 10)
+    put_shedding(unit, _shedding(fallback="stop"))
+    _, s = wait_for(unit, lambda s: cap_of(s) == 0 and s["status"]["kind"] == "paused", "the pause", 15)
+    assert s["limits"]["binding"] == "load_shedding" and s["shedding"]["reason"] == "no_source", brief(s)
+
+    _put_limits(unit, 3)
+    put_shedding(unit, _shedding(power_limit_w=None, current_limit_ma=32_000))
+    _put_mqtt(unit, grid_current_l3_topic="")
+    wait_state(unit, "connected", MQTT_UP_S)
+
+    def report():
+        pub.send(L1, "10")
+        pub.send(L2, "10")
+
+    report()
+    wait_for(unit, lambda s: _input(s, "grid_current_l1").get("value_milli") == 10_000, "L1 read", 10)
+    wait_for(unit, lambda s: _input(s, "grid_current_l1")["age_ms"] >= 5100, "5 s later", 20, step_s=0.1)
+    report()
+    _, s = wait_for(unit, lambda s: _input(s, "grid_current_l1")["status"] == "live", "L1 and L2 live", 10)
+    assert set(s["shedding"]["inputs"]) == {"grid_current_l1", "grid_current_l2", "grid_current_l3"}, s["shedding"]
+    assert _input(s, "grid_current_l2")["status"] == "live", s["shedding"]
+    assert _input(s, "grid_current_l3")["status"] == "missing", s["shedding"]
+    assert (s["shedding"]["state"], s["shedding"]["reason"]) == ("fallback", "input_missing"), s["shedding"]
+    assert cap_of(s) == 6000, brief(s)
+
+    _put_limits(unit, 1)
+    _put_mqtt(unit)
+
+
+# --- 5.7a, 5.8 ------------------------------------------------------------------------------------------------------
+
+HOUSE_W = 2000
+MINUTES = 10
+# The dynamic limit of each minute: with 2000 W of house load the true cap is 10, 8, 9 and 7.08 A.
+MINUTE_LIMITS_W = [4300, 3840, 4070, 3630, 4300, 3840, 4070, 3630, 4300, 3840]
+_STORE = re.compile(r"config: store (\w+) begins")
+
+
+def _nvs_erases(unit) -> int:
+    status, _, doc = http_request(unit["port"], "GET", "/api/v1/info", timeout=20)
+    assert status == 200, (status, doc)
+    return doc["flash_erases"]["nvs"]
+
+
+def test_scenario_a_whole_charge_at_the_limit(unit):
+    """5.7a and 5.8 in one window of 10 minutes from the plug-in: a constant house load, the true cap 7 to 10 A and
+    changed each minute through the dynamic limit, a report on all six topics every second, the meter instant for 5
+    minutes then 3 s late. No `$FS` once charging (INV16), no cap below 6000 mA, each minute ends at its true cap, no
+    record store but the energy meter's and no `nvs` erase (INV9); the main stack and core 1 high-waters."""
+    pub, plant, relay = unit["pub"], unit["plant"], unit["relay"]
+    plant.stop()
+    pub.clear_retained(POWER, LIMIT)
+    _put_limits(unit, 1)
+    _put_mqtt(unit)
+    put_shedding(unit, _shedding(refresh_delay_s=30, rise_filter_s=10))
+    sim_post(unit, "/api/ev/disconnect")
+    wait_for(unit, lambda s: s["status"]["kind"] == "disconnected", "unplugged", 30)
+
+    limit = [MINUTE_LIMITS_W[0]]
+    _run_plant(unit, HOUSE_W)
+    plant.period_s = 1.0
+    plant.also = lambda amps: ((L1, round(HOUSE_W / VOLTS + amps, 3)), (L2, "4.0"), (L3, "1.0"), (VOLT, VOLTS),
+                               (LIMIT, limit[0]))
+    wait_state(unit, "connected", MQTT_UP_S)
+    wait_for(unit, lambda s: s["shedding"]["state"] == "active" and cap_of(s) == 10_000, "live before the plug-in", 60)
+    erases, log_start = _nvs_erases(unit), len(emu_log(unit))
+    mark = relay.ms(time.monotonic())
+    sim_post(unit, "/api/ev/connect")
+    sim_post(unit, "/api/ev/request_charge")
+    wait_for(unit, lambda s: s["status"]["kind"] == "charging", "charging", 90)
+    charging_ms = relay.ms(time.monotonic())
+
+    start = time.monotonic()
+    low, ends, states = [], [], 0
+    for minute in range(MINUTES):
+        limit[0] = MINUTE_LIMITS_W[minute]
+        plant.delay_s = 0.0 if minute < MINUTES // 2 else 3.0
+        last = None
+        while time.monotonic() < start + 60 * (minute + 1):
+            assert plant.error is None, plant.error
+            if s := try_state(unit):
+                states, last = states + 1, s
+                if cap_of(s) is None or cap_of(s) < 6000 or s["status"]["kind"] != "charging":
+                    low.append((minute, round(time.monotonic() - start, 1), brief(s)))
+            time.sleep(1)
+        want = (limit[0] - HOUSE_W) * 1000 // VOLTS
+        sc = [b for _, b in relay.commands(mark) if b.startswith("SC ")]
+        ends.append({"minute": minute, "cap": cap_of(last), "want": want, "sc": sc[-1] if sc else None,
+                     "amps": sim_get(unit, "/api/evse/status")["actual_current"]})
+
+    plant.stop()
+    fs = [ms for ms, b in relay.run_frames(charging_ms) if b == "FS"]
+    stores = _STORE.findall(emu_log(unit)[log_start:])
+    erased = _nvs_erases(unit) - erases
+    main = main_stack_high_water(unit["emu_log"], after_ms=stats(unit)["uptime_ms"])
+    core1 = stats(unit)["stack"]["control_used"]
+    sent = sum(b.startswith("SC ") for _, b in relay.commands(mark))
+    _figures("5.7a and 5.8", {"states": states, "sc_commands": sent, "fs_after_charging": len(fs), "below": len(low),
+                              "nvs_erases": erased, "stores": sorted(set(stores)), "store_count": len(stores),
+                              "main_stack_bytes": main, "core1_stack_bytes": core1, "minutes": ends})
+    assert not fs, f"`$FS` after the charge started: {fs}"
+    assert not low, low[:3]
+    wrong = [e for e in ends if e["cap"] != e["want"] or e["sc"] != f"SC {e['want'] // 1000} V"
+             or e["amps"] != e["want"] // 1000]
+    assert not wrong, wrong
+    assert erased == 0 and set(stores) <= {"Energy"}, (erased, stores)
+    assert main <= STACK_BOUND, main

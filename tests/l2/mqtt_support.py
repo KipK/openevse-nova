@@ -59,8 +59,9 @@ class Broker:
     it, so a flood cannot take the cores esp-emu needs to keep its pace."""
 
     def __init__(self, auth: bool = False, config_extra: str = "", user: str = USER, password: str = PASSWORD,
-                 cpus: float | None = None):
+                 cpus: float | None = None, persistence: bool = False):
         self.auth = auth
+        self.persistence = persistence
         self.cpus = cpus
         self.port = _free_port()
         self.name = f"nova-l2-mqtt-{uuid.uuid4().hex[:8]}"
@@ -82,7 +83,9 @@ class Broker:
         conf = Path(self._dir.name) / "mosquitto.conf"
         conf.write_text("\n".join([
             "listener 1883 0.0.0.0", f"allow_anonymous {'false' if self.auth else 'true'}",
-            *(["password_file /tmp/pw"] if self.auth else []), "persistence false",
+            *(["password_file /tmp/pw"] if self.auth else []),
+            *(["persistence true", "persistence_location /mosquitto/data/"] if self.persistence else
+              ["persistence false"]),
             "log_type error", "log_type warning", "log_type notice", "log_type information", self._config_extra, ""]))
         # The password file is built inside the container: mosquitto drops to its own user and must own it.
         entry = (["--entrypoint", "sh", MOSQUITTO_IMAGE, "-c",
@@ -114,7 +117,8 @@ class Broker:
             time.sleep(0.3)
 
     def stop(self) -> None:
-        """The broker goes away (SIGTERM, connections closed). Its retained messages are gone after `resume()`."""
+        """The broker goes away (SIGTERM, connections closed). Its retained messages are gone after `resume()`, unless
+        it was made with `persistence`."""
         subprocess.run(["docker", "stop", "-t", "5", self.name], check=True, capture_output=True, timeout=60)
 
     def resume(self) -> None:
