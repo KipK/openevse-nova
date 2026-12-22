@@ -99,6 +99,10 @@ pub(crate) struct RunLatches {
     pub(crate) nova_paused: bool,
     pub(crate) external_stop: bool,
     pub(crate) intent: UserIntent,
+    /// 0xFE was read since the latest user pause was accepted. Until then the wake that a
+    /// reading shows may be older than the pause (its `$AT` lost or not sent yet) and does
+    /// not end it.
+    asleep_since_pause: bool,
     /// Last state used for transitions; `None`: the next observation has no known
     /// previous state.
     prev_state: Option<u8>,
@@ -163,6 +167,7 @@ impl RunLatches {
             nova_paused: false,
             external_stop: false,
             intent: UserIntent::None,
+            asleep_since_pause: false,
             prev_state: None,
             boot_marker: false,
             off_since_ms: now_ms,
@@ -282,6 +287,7 @@ impl RunLatches {
             self.boot_marker = false;
         }
         if state == STATE_SLEEPING {
+            self.asleep_since_pause = true;
             // The relay may have closed and opened again between two readings: from B or C,
             // or after a wake whose outcome was not seen, even if the reading before it was
             // 0xFE too. A `$FE` the controller refused closed nothing; that outcome is not a
@@ -325,7 +331,10 @@ impl RunLatches {
             // it, unless Nova owns the button (then the wake is the delay timer's). Only the
             // wake itself counts, seen while the link was up: a pause taken after it (e.g.
             // during a link cut, when no new `$FS` replaces the run command) must survive
-            // later active readings, and a wake first seen after a cut may be a reboot.
+            // later active readings, and a wake first seen after a cut may be a reboot. So must
+            // a pause taken after a wake that Nova had not read yet: only 0xFE read after the
+            // pause shows that the wake is the later one. A press in between is undone (safe
+            // side).
             // Nor does a wake read while a console `$FE` may explain it: the installer's
             // command is not the user's resume, so the pause stays and the link re-pauses
             // (debug-console D6 `restored`). Without a vehicle `Enable()` leaves 0x00 after
@@ -335,6 +344,7 @@ impl RunLatches {
             let local_resume = prev == Some(STATE_SLEEPING)
                 && !after_cut
                 && !console_wake
+                && self.asleep_since_pause
                 && rc.is_some_and(|rc| {
                     rc.op == RunOp::Sleep
                         && rc.outcome == RunOutcome::Accepted
@@ -556,6 +566,7 @@ impl RunLatches {
             self.restore_stop();
         }
         self.intent = UserIntent::Pause;
+        self.asleep_since_pause = false;
     }
 
     /// Off → Normal with a gate closed: it ends a user pause but resumes nothing (with every

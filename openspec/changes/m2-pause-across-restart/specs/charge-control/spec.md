@@ -109,6 +109,21 @@ A 0xFE reading whose vflags show the relay closed (0x0040) SHALL start the off t
 - **WHEN** Nova pauses a charge at t = 0, and every later reading shows 0xFE with the relay closed
 - **THEN** a resume command at t = 29000 ms is refused as too soon, and one at t = 34000 ms is accepted
 
+### Requirement: A user pause outlives an older wake
+While the button is not under Nova's control, a local press that wakes the controller SHALL end a user pause only if Nova read state 0xFE after it accepted the latest pause command. Otherwise the pause SHALL stay and Nova SHALL pause the controller again.
+
+#### Scenario: Pause after a press whose report was lost
+- **WHEN** the button is not owned, the controller sleeps, a local press wakes it and its `$AT 03` is lost, and the user sends pause before the next state reading, which shows 0x03
+- **THEN** the user pause stays, `$FS` is sent once after that reading, and no `$FE` is sent
+
+#### Scenario: Pause while a press wakes the controller
+- **WHEN** the button is not owned, the controller sleeps, and the user sends pause 100 ms after a local press, while the controller is in state 0x00 and before it reports state 0x03
+- **THEN** the user pause stays, `$FS` is sent once after that report, and no `$FE` is sent
+
+#### Scenario: Press before the pause was read back
+- **WHEN** the button is not owned, the controller sleeps, the user sends pause, and a local press wakes the controller before Nova reads state 0xFE again
+- **THEN** the user pause stays and `$FS` is sent once; a press made after Nova read state 0xFE ends the pause
+
 ## MODIFIED Requirements
 
 ### Requirement: The off time starts when the relay may open
@@ -137,6 +152,57 @@ The off time SHALL start at Nova's start; at a `$FS` sent while the controller w
 #### Scenario: Controller reboot inside the minimum off time keeps the lock
 - **WHEN** Nova sends `$FS` at t = 0 for a closed gate, the gate reopens, and the controller reboots into state 0x00 with the boot lock before reporting state 0xFE
 - **THEN** `$SB` is not sent before t = 30000 ms
+
+### Requirement: Nova owns the controller button
+After each resync, when the controller settings show its button enabled, Nova SHALL request once the read-verified `$FF B 0`, so presses arrive as `$AN`. In mode Normal a short press SHALL pause in states 0x02/0x03 and act as a resume in any paused or held state; otherwise (state 0x01, a fault, 0x00 not held), in mode Off, and for a long press it SHALL only be reported.
+
+#### Scenario: Button disabled at sync
+- **WHEN** a resync completes and `$GE` shows flag 0x8000 clear
+- **THEN** `$FF B 0` is sent once, then verified with `$GE`, and no `$FF` is sent when the flag is already set
+
+#### Scenario: Short press while charging
+- **WHEN** the controller charges in mode Normal and `$AN 0` arrives
+- **THEN** `$FS` is the next control frame and the status is "paused by Nova (user pause)"
+
+#### Scenario: Short press while paused by the button
+- **WHEN** the controller was paused by a short press more than 30000 ms ago and `$AN 0` arrives with every gate open
+- **THEN** `$FE` is sent without waiting for the dwell
+
+#### Scenario: Short press with a closed gate
+- **WHEN** Nova holds the controller because the heartbeat is unavailable and `$AN 0` arrives
+- **THEN** no control frame is sent and a "resume refused: heartbeat unavailable" event is emitted
+
+#### Scenario: Short press while held after a reboot
+- **WHEN** an external stop is latched, the controller rebooted into state 0x00 with the boot lock, and `$AN 0` arrives with every gate open
+- **THEN** `$SB` is sent
+
+#### Scenario: Short press while unplugged
+- **WHEN** the controller is in state 0x01 and `$AN 0` arrives
+- **THEN** no control frame is sent and the press is reported
+
+#### Scenario: Short press in mode Off
+- **WHEN** the mode is Off and `$AN 0` arrives
+- **THEN** no control frame is sent and a "button ignored: mode Off" event is emitted
+
+#### Scenario: Long press
+- **WHEN** `$AN 1` arrives
+- **THEN** a "long press" event is emitted and no control frame is sent
+
+#### Scenario: Button cannot be disabled
+- **WHEN** `$FF B 0` is refused with `$NK` (controller built without `BTN_MENU`) and a local press later makes the controller report state 0xFE
+- **THEN** a "controller button not under Nova control" warning was emitted and the stop is latched as external
+
+#### Scenario: Local resume ends a user pause
+- **WHEN** the button is not owned, the user paused with a pause command whose `$FS` was accepted in this controller boot, Nova read state 0xFE after that command, and a local press makes the controller report state 0x03
+- **THEN** the user pause ends and no `$FS` is sent again
+
+#### Scenario: Controller wake does not end a user pause
+- **WHEN** the button is owned, the user paused with a pause command, and the controller reports state 0x03 on its own (delay timer)
+- **THEN** the user pause stays and `$FS` is sent again within 1000 ms
+
+#### Scenario: Short press during a fault
+- **WHEN** the controller is in fault state 0x06 and `$AN 0` arrives
+- **THEN** no control frame is sent and the press is reported
 
 ### Requirement: External stops are respected
 A transition into sleeping (0xFE) SHALL latch an external stop unless the latest `$FS` of this controller boot is pending, or is unconfirmed or accepted with no state other than 0xFE read since (design D5). A first 0xFE reading with no known previous state (start without a hint, lost reboot) SHALL latch one regardless. It SHALL be reported as "paused externally"; Nova SHALL NOT resume it nor release the boot lock until a resume decision. A reboot SHALL NOT clear it; a later active state SHALL.

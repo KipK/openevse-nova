@@ -677,6 +677,123 @@ fn scenario_local_resume_ends_a_user_pause() {
     assert_eq!(h.status(), ChargeStatus::Charging);
 }
 
+/// Charging at 16 A on a controller that keeps its button.
+fn charging_with_a_local_button() -> ChargerHarness {
+    let mut ctl = at_events(FakeController::charging_v9());
+    ctl.btn_menu = false;
+    let mut h = ChargerHarness::started(ctl, 16_000);
+    h.advance(60_000);
+    assert!(!h.ch.state(h.now).button_owned);
+    h
+}
+
+/// Paused by Nova, for 40 s and with the pause read back, on such a controller.
+fn paused_with_a_local_button() -> ChargerHarness {
+    let mut h = charging_with_a_local_button();
+    h.command(Command::Pause).unwrap();
+    h.advance(40_000);
+    assert_eq!(h.status(), by_nova(PauseCause::UserPause));
+    h
+}
+
+/// Nova read the older wake of a press after the pause: it pauses once and the pause holds.
+fn assert_paused_again(h: &mut ChargerHarness, from: usize) {
+    h.advance(120_000);
+    assert_eq!(h.count(from, "FS"), 1);
+    assert_eq!(h.count(from, "FE"), 0);
+    assert_eq!(h.ctl.state, 0xFE);
+    assert_eq!(h.status(), by_nova(PauseCause::UserPause));
+}
+
+/// Regression (`m2-pause-across-restart` 1.2): the pause was accepted, then dropped, and the
+/// car went on charging.
+#[test]
+fn scenario_pause_after_a_press_whose_report_was_lost() {
+    let mut h = paused_with_a_local_button();
+    let from = h.sent.len();
+    h.ctl.drop_next_at = true;
+    assert!(h.ctl.wake_locally(h.now, Cause::Button));
+    h.advance(1000);
+    assert_eq!(h.ctl.state, 0x03);
+    assert_eq!(h.command(Command::Pause), Ok(0));
+    assert_paused_again(&mut h, from);
+}
+
+#[test]
+fn scenario_pause_while_a_press_wakes_the_controller() {
+    let mut h = paused_with_a_local_button();
+    let from = h.sent.len();
+    assert!(h.ctl.wake_locally(h.now, Cause::Button));
+    h.advance(100);
+    assert_eq!(h.ctl.state, 0x00);
+    assert_eq!(h.command(Command::Pause), Ok(0));
+    assert_paused_again(&mut h, from);
+}
+
+/// The accepted cost: a press made after the pause, but before Nova read the controller
+/// asleep, is undone by one `$FS`. The next press resumes.
+#[test]
+fn scenario_press_before_the_pause_was_read_back() {
+    let mut h = paused_with_a_local_button();
+    let from = h.sent.len();
+    h.command(Command::Pause).unwrap();
+    assert!(h.ctl.wake_locally(h.now, Cause::Button));
+    h.advance(1000);
+    assert_eq!(h.count(from, "FS"), 1);
+    assert_eq!(h.ctl.state, 0xFE);
+    assert_eq!(h.status(), by_nova(PauseCause::UserPause));
+    h.advance(1000);
+    assert!(h.ctl.wake_locally(h.now, Cause::Button));
+    h.advance(60_000);
+    assert_eq!(h.count(from, "FS"), 1, "one `$FS` per undone wake");
+    assert_eq!(h.status(), ChargeStatus::Charging);
+}
+
+/// The same two sequences in mode Off, which no wake ends.
+#[test]
+fn off_holds_after_a_local_wake_not_read_yet() {
+    for lost in [false, true] {
+        let mut h = paused_with_a_local_button();
+        let from = h.sent.len();
+        h.ctl.drop_next_at = lost;
+        assert!(h.ctl.wake_locally(h.now, Cause::Button));
+        h.advance(if lost { 1000 } else { 100 });
+        h.command(Command::SetMode(Mode::Off)).unwrap();
+        h.advance(120_000);
+        assert_eq!(h.count(from, "FS"), 1, "lost: {lost}");
+        assert_eq!(h.count(from, "FE"), 0, "lost: {lost}");
+        assert_eq!(h.ctl.state, 0xFE, "lost: {lost}");
+        assert_eq!(h.status(), by_nova(PauseCause::ModeOff), "lost: {lost}");
+    }
+}
+
+/// A pause while Nova's own `$FE` has no answer yet: the wake is not a local resume.
+#[test]
+fn pause_while_a_wake_of_nova_is_pending_holds() {
+    for (answered, at_lost) in [(false, false), (false, true), (true, false), (true, true)] {
+        let case = format!("answered: {answered}, $AT lost: {at_lost}");
+        let mut h = paused_with_a_local_button();
+        let from = h.sent.len();
+        if !answered {
+            h.ctl.override_next("FE", Override::ReplyLost);
+        }
+        h.ctl.drop_next_at = at_lost;
+        h.command(Command::Resume).unwrap();
+        assert_eq!(h.count(from, "FE"), 1, "{case}");
+        h.advance(100);
+        assert_eq!(h.ctl.state, 0x00, "{case}");
+        h.command(Command::Pause).unwrap();
+        h.advance(120_000);
+        assert_eq!(h.count(from, "FE"), 1, "{case}");
+        assert_eq!(h.ctl.state, 0xFE, "{case}");
+        // "Externally" if 0xFE is the first reading after the answer to the `$FE`.
+        assert!(matches!(h.status(), ChargeStatus::Paused { .. }), "{case}");
+        h.command(Command::Resume).unwrap();
+        h.advance(6000);
+        assert_eq!(h.status(), ChargeStatus::Charging, "{case}");
+    }
+}
+
 #[test]
 fn scenario_controller_wake_does_not_end_a_user_pause() {
     let mut h = charging(16_000);
