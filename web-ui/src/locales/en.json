@@ -623,7 +623,7 @@
   "shedding.min_paused": "The last meter values, which may be old, show the house using too much to leave room for the car. Charging waits for new ones.",
   "shedding.paused_house": "The house uses too much, so charging is paused. It resumes by itself.",
   "shedding.why.house": "the house uses too much",
-  "shedding.why.no_source": "there is no limit to check",
+  "shedding.why.no_source": "no meter value is set up",
   "shedding.why.input_missing": "a meter value is not set up",
   "shedding.why.input_stale": "the meter has not sent a recent value",
   "shedding.why.input_error": "the meter sent a value Nova cannot read",

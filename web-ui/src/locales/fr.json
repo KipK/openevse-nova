@@ -623,7 +623,7 @@
   "shedding.min_paused": "Les dernières valeurs du compteur, peut-être anciennes, montrent que la maison consomme trop pour laisser de la place à la voiture. La charge en attend de nouvelles.",
   "shedding.paused_house": "La maison consomme trop, la charge est donc en pause. Elle reprendra toute seule.",
   "shedding.why.house": "la maison consomme trop",
-  "shedding.why.no_source": "aucune limite à vérifier",
+  "shedding.why.no_source": "aucune valeur du compteur n’est configurée",
   "shedding.why.input_missing": "une valeur du compteur n’est pas configurée",
   "shedding.why.input_stale": "le compteur n’a pas envoyé de valeur récente",
   "shedding.why.input_error": "le compteur a envoyé une valeur illisible",
