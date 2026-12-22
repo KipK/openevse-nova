@@ -309,7 +309,7 @@ Why it is safe: every path that lacks data lands on the installer's fallback, wh
 
 ## Migration Plan
 - Installer records v1/v2 read with shedding disabled; the first shedding PUT after the mark writes v3. `mqtt` v1/v2 read with no dynamic-limit topic; the next MQTT PUT writes v3.
-- Rollback before the mark: no v3 record exists (A15). Downgrade after the mark: an older image reads installer v3 as `NewerVersion`, unreadable: installer maximum 0 mA, charging blocked until the installer stores the limits again (fail-safe); `mqtt` v3 reads unreadable, MQTT disabled. No downgrade below this change is supported (as for keys 6 and 7).
+- Rollback before the mark: no v3 record exists (A15). Downgrade after the mark: an older image reads installer v3 as `NewerVersion`, unreadable: installer maximum 0 mA, charging blocked until the installer stores the limits again (fail-safe); `mqtt` v3 reads unreadable, MQTT disabled. With a 560 B record limit (D9), a `mqtt` record of 515 B or more is worse for an image built with 512 B: the item exceeds its buffer, the map reads as corrupted and latches (probe 0.5, L1; `crates/nvs-map/src/map/check.rs:634`), so every record is unreadable (0 mA, mode Off, PIN recovery, uploads refused) until a newer image runs again. Fail-safe, nothing is written; it needs nearly every MQTT field at its bound. No downgrade below this change is supported (as for keys 6 and 7). No Nova image is published yet, so every published image will read 560 B.
 - `nova-nvs provision` gains the shedding flags and `--mqtt-topic grid_power_limit=<topic>`.
 
 ## Open questions for the owner
