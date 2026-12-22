@@ -165,10 +165,10 @@ The log line stays `boot: hand-over note <valid|none|stale>`; the boot already l
 
 Fix: a second flag `closure_unseen` in `RunLatches`.
 - **Set** in `wake_sent` (Nova's `$FE` or `$SB`, a console `$FE`).
-- **Used** by `pause_sent`, and by any 0xFE reading with no `$FE` pending, whatever the state before it: both start the off time.
+- **Used** by `pause_sent`, and by a 0xFE reading with no `$FE` pending: both start the off time. When the state before it was 0xFE too, only after a `$FE` accepted or not answered, once per `$FE`: a refused `$FE` closes no relay, and a `$SB` wakes no sleeping controller and comes right before the `$FE` that resumes a locked one.
 - **Cleared** only by a reading of 0x01 to 0x03, by a 0xFE reading once it has used it (both with no `$FE` pending), and by `controller_rebooted`. Not by 0x00, a fault or an unknown state, nor by a `$FS`, whose sleep is still to be read.
 
-A refused `$FE` closes no relay and needs no window. Starting one after it is allowed, since it only adds waiting.
+Visible effect: after a `$FE` answered `$OK` that woke nothing, a new Resume is refused as too soon for up to 30 s. It only adds waiting.
 
 The flag is **not** read by the 0x00 branch of `on_state`. That is why `wake_unconfirmed` cannot simply live longer: that branch starts the off time at each 0x00 reading, so a controller that stays boot-locked after a `$SB` would be held for ever. A reboot from 0x00 already starts the off time.
 

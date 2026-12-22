@@ -49,15 +49,15 @@ The offer of a pause for a hand-over SHALL end in the same step as the input tha
 - **THEN** the offer has ended before that `$FE` is written
 
 ### Requirement: A wake counts as charging until its outcome is seen
-After an accepted or unanswered `$FE` or `$SB`, a `$FS` of Nova's, or a 0xFE reading even with no change of state, SHALL start the off time. This SHALL last until a reading of 0x01 to 0x03, a 0xFE reading that started the off time, or a controller reboot: the relay closes up to 250 ms after a 0x00 reading, and its report can be lost. Repeated 0x00 readings SHALL NOT restart the off time.
+After an accepted or unanswered `$FE` or `$SB`, a `$FS` of Nova's or a change to state 0xFE SHALL start the off time. After such a `$FE`, a 0xFE reading SHALL start it even with no change of state, once per `$FE`. This SHALL last until a reading of 0x01 to 0x03, a 0xFE reading that started the off time, or a controller reboot: the relay closes up to 250 ms after a 0x00 reading, and its report can be lost. Repeated 0x00 readings SHALL NOT restart the off time.
 
 #### Scenario: Pause after a wake whose relay closure was not seen
 - **WHEN** Nova's `$FE` is answered `$OK` at t = 60000 ms, the next reading is 0x00, the `$AT 03` of the relay closure is lost, and Nova sends `$FS` for a closed gate at t = 64900 ms, before the next `$GS`
 - **THEN** neither `$FE` nor `$SB` is sent before t = 94900 ms
 
 #### Scenario: Sleep after a wake whose relay closure was not seen
-- **WHEN** Nova's `$FE` is answered `$OK`, the next reading is 0x00, the `$AT 03` is lost, and the next reading at t = 64900 ms shows state 0xFE
-- **THEN** a resume command at t = 70000 ms is refused as too soon
+- **WHEN** Nova's `$FE` is answered `$OK` at t = 60000 ms, the reading at t = 60100 ms is 0x00, the `$AT 03` is lost, and the next reading at t = 64900 ms shows state 0xFE
+- **THEN** a resume command at t = 92000 ms is refused as too soon
 
 #### Scenario: Asleep before and after a wake
 - **WHEN** the controller sleeps, Nova's `$FE` is accepted or gets no answer, every report of the relay closing and opening is lost, and the next reading at t = 64900 ms shows state 0xFE again
