@@ -22,9 +22,10 @@
 //!   `$FS` to a sleeping controller) does not restart it, except after an unseen wake: a
 //!   `$FE` or `$SB` not yet followed by a reading that shows its outcome (0x01 to 0x03 or
 //!   0xFE; not 0x00 nor a fault) counts as a last known 0x03, until a reboot (D5
-//!   "Unconfirmed wake", change `m2-pause-across-restart` D7). Repeated 0x00 readings do
+//!   "Unconfirmed wake", change `m2-pause-across-restart` D7). So does a fault, which the
+//!   controller ends by itself. Repeated 0x00 readings do
 //!   not restart it.
-use rapi::link::{RunCommand, RunOp, RunOutcome, Start};
+use rapi::link::{is_fault_state, RunCommand, RunOp, RunOutcome, Start};
 
 use super::types::MIN_OFF_MS;
 
@@ -85,7 +86,7 @@ enum ConsoleWake {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum ClosureUnseen {
     No,
-    /// After a `$SB`: a change into 0xFE. It wakes no sleeping controller, and comes right
+    /// After a fault or a `$SB`: a change into 0xFE. A `$SB` wakes no sleeping controller, and comes right
     /// before the `$FE` that resumes a locked one: 0xFE read before and after it must not
     /// hold that `$FE` back for one off time.
     OnChange,
@@ -135,7 +136,8 @@ pub(crate) struct RunLatches {
     /// be lost, so a `$FS`, or a sleep read next, may open it. Neither used nor cleared by a
     /// reading taken while the `$FE` is pending. Not used for a 0x00 reading: a controller
     /// that stays in 0x00 after its `$SB` would restart the off time at each one and be held
-    /// for ever. Accepted gaps: a wake, closure and sleep all within the reply timeout of an
+    /// for ever. A fault reading sets it too: the controller ends a fault by itself, passes
+    /// through 0x00 and closes the relay with no command of Nova's. Accepted gaps: a wake, closure and sleep all within the reply timeout of an
     /// unanswered `$FE`, and a `$SB` to a controller last read in 0xFE that a silent press
     /// had woken.
     closure_unseen: ClosureUnseen,
@@ -258,6 +260,9 @@ impl RunLatches {
             }
             unseen
         };
+        if is_fault_state(state) {
+            self.closure_unseen = self.closure_unseen.max(ClosureUnseen::OnChange);
+        }
         if state == STATE_BOOT {
             // A new `$AT 00` after an unconfirmed `$SB` is a new boot too.
             if prev != Some(STATE_BOOT) || relay_maybe_closed {
@@ -793,6 +798,33 @@ mod tests {
             r.pause_sent(44_900, Some(STATE_BOOT));
             let from = if ends { 0 } else { 44_900 };
             assert_eq!(r.min_off_end_ms(), from + MIN_OFF_MS, "{state:#04x}");
+        }
+    }
+
+    /// The controller ends a fault by itself and may close the relay unseen: a `$FS` or a sleep
+    /// after it starts the window, 0x00 readings do not, and state A to C ends the watch.
+    #[test]
+    fn a_fault_is_watched_like_a_wake() {
+        for zeros in [0, 1, 5] {
+            let recovered = || {
+                let mut r = charging();
+                r.on_state(40_000, 0x06, None, true);
+                for i in 0..zeros {
+                    r.on_state(41_000 + i, STATE_BOOT, None, true);
+                }
+                assert_eq!(r.min_off_end_ms(), MIN_OFF_MS, "{zeros} readings of 0x00");
+                r
+            };
+            let mut r = recovered();
+            r.pause_sent(45_000, Some(STATE_BOOT));
+            assert_eq!(r.min_off_end_ms(), 45_000 + MIN_OFF_MS, "$FS, {zeros}");
+            let mut r = recovered();
+            r.on_state(45_000, STATE_SLEEPING, None, true);
+            assert_eq!(r.min_off_end_ms(), 45_000 + MIN_OFF_MS, "0xFE, {zeros}");
+            let mut r = recovered();
+            r.on_state(44_000, 0x01, None, true);
+            r.pause_sent(45_000, Some(STATE_BOOT));
+            assert_eq!(r.min_off_end_ms(), MIN_OFF_MS, "0x01 seen, {zeros}");
         }
     }
 

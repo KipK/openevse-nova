@@ -2110,3 +2110,90 @@ fn lost_wake_is_sent_again() {
     assert!(fe[1] - fe[0] <= 5000, "no off time in between: {fe:?}");
     assert_eq!(h.status(), ChargeStatus::Charging);
 }
+
+/// A fault during a charge opens the relay; the controller ends the fault by itself, through
+/// 0x00, and closes the relay again with no command of Nova's, its `$AT 03` lost.
+/// `zero_read`: a `$GS` reads that 0x00; otherwise Nova's last reading is the fault.
+fn fault_then_an_unseen_closure(zero_read: bool) -> ChargerHarness {
+    let mut h = charging();
+    h.advance(200);
+    let at = h.ctl.enter_fault(h.now, 0x06);
+    h.inject(&at);
+    assert_eq!(h.status(), ChargeStatus::Fault { state: 0x06 });
+    if zero_read {
+        h.ctl.state = 0x00;
+        h.advance_until(6000, |h| {
+            h.ch.link().snapshot().state.unwrap().value == 0x00
+        });
+    }
+    h.ctl.state = 0x03;
+    h.ctl.drop_next_at = true;
+    h.advance(3000);
+    assert!(!h.ctl.drop_next_at, "the `$AT 03` was lost");
+    let read = h.ch.link().snapshot().state.unwrap().value;
+    assert_eq!(read, if zero_read { 0x00 } else { 0x06 });
+    h
+}
+
+fn assert_no_wake_for_one_off_time(h: &mut ChargerHarness, opened_at: u64, what: &str) {
+    let from = h.sent.len();
+    while h.now < opened_at + MIN_OFF_MS {
+        assert!(
+            matches!(h.command(Command::Resume), Err(Rejected::TooSoon { .. })),
+            "{what}: resume accepted at {}, relay opened at {opened_at}",
+            h.now
+        );
+        h.advance(100);
+    }
+    assert!(fe_times(h, from)
+        .iter()
+        .all(|t| *t >= opened_at + MIN_OFF_MS));
+}
+
+#[test]
+fn scenario_pause_after_a_fault_whose_end_was_not_seen() {
+    let mut h = fault_then_an_unseen_closure(true);
+    let from = h.sent.len();
+    h.set_installer_max(0);
+    let fs_at = h.sent[h.index_of(from, "FS").expect("FS")].at_ms;
+    h.set_installer_max(32_000);
+    assert_no_wake_for_one_off_time(&mut h, fs_at, "0x00 read");
+}
+
+/// Last reading the fault itself. The link sends no `$FS` of Nova's on it (`untouchable`):
+/// here the `$SC` before the `$FS` brings back a 0x03, and the ordinary rule applies. The console
+/// refuses its `$FS` too. But the controller can sleep by itself.
+#[test]
+fn scenario_relay_opened_with_a_fault_as_the_last_reading() {
+    let mut h = fault_then_an_unseen_closure(false);
+    let from = h.sent.len();
+    h.set_installer_max(0);
+    assert_eq!(h.control_frames_from(from), vec!["SC 6 V", "FS"]);
+    let opened_at = h.now;
+    h.set_installer_max(32_000);
+    assert_no_wake_for_one_off_time(&mut h, opened_at, "Nova's $FS");
+    for zero_read in [false, true] {
+        let mut h = fault_then_an_unseen_closure(zero_read);
+        let at = h.ctl.sleep_by_itself(h.now, Cause::DelayTimer);
+        h.inject(&at);
+        let opened_at = h.now;
+        assert_no_wake_for_one_off_time(&mut h, opened_at, "own sleep");
+    }
+    let mut h = fault_then_an_unseen_closure(false);
+    assert!(h.console("$FS").is_err(), "refused on a fault");
+}
+
+/// A controller that stays in 0x00 after a fault is not held: its readings start no off time.
+#[test]
+fn controller_that_stays_in_state_0x00_after_a_fault_is_not_held() {
+    let mut h = charging();
+    let at = h.ctl.enter_fault(h.now, 0x06);
+    h.inject(&at);
+    h.ctl.state = 0x00;
+    let from = h.sent.len();
+    for _ in 0..90 {
+        h.advance(1000);
+        assert_eq!(h.ch.state(h.now).resume_at_ms, None, "at {}", h.now);
+    }
+    assert_eq!(h.count(from, "FS"), 0);
+}
