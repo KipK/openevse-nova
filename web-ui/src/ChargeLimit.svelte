@@ -106,14 +106,14 @@
         disabled={!canEdit || max === min} oninput={event => edit(event.currentTarget.valueAsNumber)} />
     </label>
     <div class="marks">
-      {#if health.allowedMaxMa !== null && health.layer === 'charger'}
+      {#if health.allowedMaxMa && health.layer === 'charger'}
         <span class="allowed-mark" aria-hidden="true" style:left={`${mark(health.allowedMaxMa)}%`}></span>
       {/if}
       <span class="installer-mark" aria-hidden="true"></span>
     </div>
     <div class="legend">
       <span>{amps(min * 1000)}</span>
-      {#if health.allowedMaxMa !== null && health.layer === 'charger'}
+      {#if health.allowedMaxMa && health.layer === 'charger'}
         <span>{t('limit.allowed_mark', { current: amps(health.allowedMaxMa) })}</span>
       {/if}
       <span>{t('limit.installer_mark', { current: amps(max * 1000) })}</span>

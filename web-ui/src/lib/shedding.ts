@@ -1,5 +1,6 @@
 /** Load shedding of the Nova v1 API: the installer settings and the `shedding` object of the state. */
 import type { State } from './connection.svelte';
+import { MIN_CHARGE_MA } from './health';
 
 export type SheddingSettings = {
   enabled: boolean;
@@ -36,7 +37,7 @@ export function toForm({ current_limit_ma, ...settings }: SheddingSettings): She
   return { ...settings, current_limit_a: current_limit_ma === null ? null : current_limit_ma / 1000 };
 }
 
-/** The whole document. An emptied delay is sent as 0: the device refuses the refresh delay, and the input is `required`. */
+/** The whole document. The form refuses an emptied delay before this. */
 export function toUpdate({ current_limit_a, power_limit_w, refresh_delay_s, rise_filter_s, ...rest }: SheddingForm): SheddingSettings {
   return {
     ...rest,
@@ -51,10 +52,18 @@ const reasons = ['no_source', 'input_missing', 'input_stale', 'input_error', 'wa
 /** A reason this build does not know still gets a plain sentence. */
 export const reasonName = (reason: string | null | undefined) => reason && reasons.includes(reason) ? reason : 'unknown';
 /** These end only when somebody changes the settings. */
-const needsInstaller = ['no_source', 'input_missing', 'settings_unreadable'];
+export const needsInstaller = ['no_source', 'input_missing', 'settings_unreadable'];
 
-/** Lowest current a vehicle can charge at: a lower cap is a pause. */
-export const MIN_CHARGE_MA = 6000;
+/** Mode Off, a user pause and an external stop all need the user: nothing resumes by itself then. */
+export function isHeld(state: State): boolean {
+  return state.mode === 'off' || state.status.paused_by === 'user_pause' || state.status.paused_by === 'external';
+}
+
+/** Whether load shedding pauses the charge: its cap binds and is too low to charge at. */
+export function pausedByShedding(state: State): boolean {
+  return state.limits.binding === 'load_shedding'
+    && (state.limits.caps.load_shedding ?? state.limits.permitted_ma) < MIN_CHARGE_MA;
+}
 
 /** The Charge banner while load shedding is the binding cap, or null. `why` is a message key. */
 export function sheddingBanner(state: State): { key: string; why?: string } | null {
@@ -62,12 +71,11 @@ export function sheddingBanner(state: State): { key: string; why?: string } | nu
   const shedding = state.shedding;
   const fallback = shedding?.state === 'fallback';
   const why = fallback ? `shedding.why.${reasonName(shedding.reason)}` : undefined;
-  if ((state.limits.caps.load_shedding ?? state.limits.permitted_ma) >= MIN_CHARGE_MA) {
-    return fallback ? { key: 'shedding.banner.slowed', why } : { key: 'shedding.banner.reduced' };
+  if (!pausedByShedding(state)) {
+    if (!fallback) return { key: 'shedding.banner.reduced' };
+    return { key: state.status.kind === 'charging' ? 'shedding.banner.slowed' : 'shedding.banner.limited', why };
   }
-  // Mode Off, a user pause and an external stop all need the user: nothing resumes by itself then.
-  const held = state.mode === 'off' || state.status.paused_by === 'user_pause' || state.status.paused_by === 'external';
-  if (held) return { key: 'shedding.banner.held', why: why ?? 'shedding.why.house' };
+  if (isHeld(state)) return { key: 'shedding.banner.held', why: why ?? 'shedding.why.house' };
   if (!fallback) return { key: 'shedding.banner.paused_house' };
   if (shedding.fallback === 'min') return { key: 'shedding.banner.paused_min' };
   return { key: needsInstaller.includes(shedding.reason ?? '') ? 'shedding.banner.paused_fix' : 'shedding.banner.paused', why };

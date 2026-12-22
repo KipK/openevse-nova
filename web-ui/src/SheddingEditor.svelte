@@ -1,10 +1,10 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import InstallerForm from './InstallerForm.svelte';
   import SheddingStatus from './SheddingStatus.svelte';
   import { getLang, t } from './lib/i18n.svelte';
   import type { MqttDocument } from './lib/mqtt';
-  import type { SheddingForm } from './lib/shedding';
+  import { toForm, type SheddingForm } from './lib/shedding';
   import { createLimits, createShedding, installerWriteError } from './lib/system.svelte';
   import type { createConnection } from './lib/connection.svelte';
 
@@ -28,7 +28,11 @@
   const fields = ['enabled', 'power_limit_w', 'current_limit_a', 'refresh_delay_s', 'fallback', 'rise_filter_s'] as const;
   const disabled = $derived(!connection.health.installerActions || settings.saving || !settings.stored);
   const number = $derived(new Intl.NumberFormat(getLang(), { maximumFractionDigits: 3 }));
+  // A value the API cannot even take (negative, or a delay left empty), refused here.
+  let refused = $state<Numeric>();
+  const singlePhase = $derived(limits.stored?.phases === 1);
   const invalid = $derived.by(() => {
+    if (refused) return refused;
     const error = settings.saveError;
     if (error?.code !== 'invalid_field') return undefined;
     return error.details.field === 'current_limit_ma' ? 'current_limit_a' : String(error.details.field);
@@ -37,11 +41,12 @@
   const powerSet = $derived(settings.value('power_limit_w') != null);
   const currentSet = $derived(settings.value('current_limit_a') != null);
   const needsPower = $derived(!!mqtt && powerSet && !mqtt.grid_power_topic);
-  const needsCurrent = $derived(!!mqtt && currentSet && (limits.stored?.phases === 3
-    ? !(mqtt.grid_current_l1_topic && mqtt.grid_current_l2_topic && mqtt.grid_current_l3_topic)
-    : !mqtt.grid_current_l1_topic));
+  const needsCurrent = $derived(!!mqtt && !!limits.stored && currentSet && (singlePhase
+    ? !mqtt.grid_current_l1_topic
+    : !(mqtt.grid_current_l1_topic && mqtt.grid_current_l2_topic && mqtt.grid_current_l3_topic)));
 
   function reason(field: string) {
+    if (refused) return t('shedding.need_number');
     if (field === 'power_limit_w' && enabled && !powerSet && !currentSet) return t('shedding.no_limit');
     const { min, max } = settings.saveError!.details;
     if (typeof min !== 'number' || typeof max !== 'number') return t('shedding.invalid');
@@ -50,46 +55,62 @@
   }
 
   function shown(field: keyof SheddingForm) {
-    const value = settings.value(field);
+    const value = settings.stored && toForm(settings.stored)[field];
     if (value == null) return t('shedding.none');
     if (field === 'enabled') return t(value ? 'shedding.on' : 'shedding.off');
     if (field === 'fallback') return t('shedding.fallback_' + value);
     return number.format(value as number);
   }
 
-  function submit(event: SubmitEvent) {
+  async function submit(event: SubmitEvent & { currentTarget: HTMLFormElement }) {
     event.preventDefault();
-    if (!disabled && !settings.reading) void settings.save();
+    if (disabled || settings.reading) return;
+    const form = event.currentTarget;
+    refused = (['power_limit_w', 'current_limit_a', 'refresh_delay_s', 'rise_filter_s'] as const).find(field => {
+      const value = settings.value(field);
+      return value == null ? field === 'refresh_delay_s' || field === 'rise_filter_s' : value < 0;
+    });
+    if (!refused) await settings.save();
+    await tick();
+    form.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+  }
+
+  function edit<K extends keyof SheddingForm>(field: K, value: SheddingForm[K]) {
+    refused = undefined;
+    settings.edit(field, value);
   }
 </script>
 
 {#snippet extra(field: keyof SheddingForm)}
   {#if settings.changed(field)}
     <p role="status">{t('system.changed_on_unit', { value: shown(field) })}</p>
-    <button type="button" {disabled} onclick={() => settings.useStored(field)}>{t('system.take_unit_value')}</button>
+    <button type="button" {disabled} onclick={() => { refused = undefined; settings.useStored(field); }}
+      aria-label={t('shedding.take_unit_value', { field: t('shedding.' + field) })}>{t('system.take_unit_value')}</button>
   {/if}
-  {#if invalid === field}<p id={'shedding-' + field + '-error'} role="status">{reason(field)}</p>{/if}
+  {#if invalid === field}<p id={'shedding-' + field + '-error'} data-error role="status">{reason(field)}</p>{/if}
 {/snippet}
 
-{#snippet numeric(field: Numeric, required = false)}
+{#snippet numeric(field: Numeric)}
   {@const id = 'shedding-' + field}
   <label for={id}>{t('shedding.' + field)}</label>
-  <input {id} type="number" step={field === 'current_limit_a' ? 0.001 : 1} inputmode="decimal" {required} {disabled}
+  <input {id} type="number" step={field === 'current_limit_a' ? 0.001 : 1} min="0" inputmode="decimal" {disabled}
     value={settings.value(field) ?? ''} aria-invalid={invalid === field}
     aria-describedby={[id + '-hint', invalid === field && id + '-error'].filter(Boolean).join(' ')}
-    oninput={event => settings.edit(field, Number.isNaN(event.currentTarget.valueAsNumber) ? null : event.currentTarget.valueAsNumber)} />
+    oninput={event => edit(field, Number.isNaN(event.currentTarget.valueAsNumber) ? null : event.currentTarget.valueAsNumber)} />
   <small id={id + '-hint'}>{t('shedding.' + field + '_hint')}</small>
   {@render extra(field)}
 {/snippet}
 
 {#snippet notice(text: string, href: string, link: string)}
-  <p data-warning role="status">{t(text)} <a {href}>{t(link)}</a></p>
+  <p data-notice role="status">{t(text)} <a {href}>{t(link)}</a></p>
 {/snippet}
 
+<SheddingStatus {connection} {now} {singlePhase} />
 {#if settings.stored}
-  <InstallerForm onsubmit={submit}>
-    <label class="check"><input type="checkbox" checked={enabled} {disabled} aria-describedby="shedding-enabled-hint"
-      onchange={event => settings.edit('enabled', event.currentTarget.checked)} />{t('shedding.enabled')}</label>
+  <InstallerForm novalidate onsubmit={submit}>
+    <label class="check"><input type="checkbox" checked={enabled} {disabled} aria-invalid={invalid === 'enabled'}
+      aria-describedby={invalid === 'enabled' ? 'shedding-enabled-hint shedding-enabled-error' : 'shedding-enabled-hint'}
+      onchange={event => edit('enabled', event.currentTarget.checked)} />{t('shedding.enabled')}</label>
     <small id="shedding-enabled-hint">{t('shedding.enabled_hint')}</small>
     {@render extra('enabled')}
     <small>{t('shedding.limits_hint')}</small>
@@ -98,25 +119,27 @@
     {#if needsPower}{@render notice('shedding.needs_power', '#mqtt', 'shedding.open_mqtt')}{/if}
     {@render numeric('current_limit_a')}
     {#if needsCurrent}
-      {@render notice(limits.stored?.phases === 3 ? 'shedding.needs_currents' : 'shedding.needs_current', '#mqtt', 'shedding.open_mqtt')}
+      {@render notice(singlePhase ? 'shedding.needs_current' : 'shedding.needs_currents', '#mqtt', 'shedding.open_mqtt')}
     {/if}
-    {@render numeric('refresh_delay_s', true)}
+    {@render numeric('refresh_delay_s')}
     <label for="shedding-fallback">{t('shedding.fallback')}</label>
     <select id="shedding-fallback" value={settings.value('fallback')} {disabled} aria-invalid={invalid === 'fallback'}
-      aria-describedby="shedding-fallback-hint" onchange={event => settings.edit('fallback', event.currentTarget.value as 'stop' | 'min')}>
+      aria-describedby={invalid === 'fallback' ? 'shedding-fallback-hint shedding-fallback-error' : 'shedding-fallback-hint'}
+      onchange={event => edit('fallback', event.currentTarget.value as 'stop' | 'min')}>
       <option value="stop">{t('shedding.fallback_stop')}</option>
       <option value="min">{t('shedding.fallback_min')}</option>
     </select>
     <small id="shedding-fallback-hint">{t('shedding.fallback_hint')}</small>
     {@render extra('fallback')}
-    {@render numeric('rise_filter_s', true)}
-    {#if settings.readError}<p role="status">{t('system.read_failed')}</p>{/if}
-    {#if settings.saveError?.code === 'limits_not_set'}
+    {@render numeric('rise_filter_s')}
+    {#if limits.stored?.phases_defaulted || settings.saveError?.code === 'limits_not_set'}
       {@render notice('shedding.limits_not_set', '#installer', 'shedding.open_installer')}
-    {:else if settings.saveError?.code === 'image_not_confirmed'}
-      <p role="status">{t('shedding.not_confirmed')}</p>
-    {:else if settings.saveError && !(fields as readonly string[]).includes(invalid ?? '')}
-      <p role="status">{t(installerWriteError(settings.saveError))}</p>
+    {/if}
+    {#if settings.readError}<p role="status">{t('system.read_failed')}</p>{/if}
+    {#if settings.saveError?.code === 'image_not_confirmed'}
+      <p data-error role="status">{t('shedding.not_confirmed')}</p>
+    {:else if settings.saveError && settings.saveError.code !== 'limits_not_set' && !(fields as readonly string[]).includes(invalid ?? '')}
+      <p data-error role="status">{t(installerWriteError(settings.saveError))}</p>
     {/if}
     {#if settings.saved}<p role="status">{t('shedding.saved')}</p>{/if}
     <button class="primary" type="submit" disabled={disabled || settings.reading}>{t(settings.saving ? 'auth.busy' : 'system.save')}</button>
@@ -127,8 +150,6 @@
 {:else}
   <p role="status">{t('app.loading')}</p>
 {/if}
-<SheddingStatus {connection} {now} />
-
 <style>
   .check { display: flex; align-items: center; gap: 10px; min-height: var(--target); }
   .check input { width: 22px; height: 22px; }

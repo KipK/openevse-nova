@@ -1,9 +1,11 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
-  let { children, onsubmit }: { children: Snippet; onsubmit: (event: SubmitEvent & { currentTarget: HTMLFormElement }) => void } = $props();
+  let { children, onsubmit, novalidate = false }: {
+    children: Snippet; onsubmit: (event: SubmitEvent & { currentTarget: HTMLFormElement }) => void; novalidate?: boolean;
+  } = $props();
 </script>
 
-<form class="installer-form" method="post" {onsubmit}>
+<form class="installer-form" method="post" {novalidate} {onsubmit}>
   {@render children()}
 </form>
 
@@ -11,7 +13,9 @@
   form { display: grid; gap: 10px; align-items: start; }
   form :global(p), form :global(small) { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
   form :global(p[data-warning]) { color: var(--ink); font-weight: 720; }
-  form :global(p[data-warning="vehicle"]) { padding: 10px 12px; border-radius: var(--radius); background: var(--amber); color: var(--amberink); }
+  form :global(p[data-warning="vehicle"]), form :global(p[data-notice]) { padding: 10px 12px; border-radius: var(--radius); background: var(--amber); color: var(--amberink); }
+  form :global(p[data-error]) { padding: 10px 12px; border-radius: var(--radius); background: var(--red); color: var(--redink); }
+  form :global([aria-invalid="true"]) { outline: 2px solid var(--redink); }
   form :global(label) { font-weight: 700; }
   form :global(input:not([type=checkbox]):not([type=radio])), form :global(textarea), form :global(button) {
     box-sizing: border-box; border: 1px solid var(--linestrong); border-radius: var(--radius);

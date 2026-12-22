@@ -23,7 +23,7 @@ export interface HealthState {
   link: 'syncing' | 'up' | 'down' | 'unsupported';
   status: { kind: 'unknown' | 'disconnected' | 'connected' | 'charging' | 'paused' | 'disabled' | 'fault' };
   mode: 'normal' | 'off';
-  limits: { permitted_ma: number };
+  limits: { permitted_ma: number; binding?: string };
   measurements: Record<string, Measurement | null>;
 }
 
@@ -34,6 +34,9 @@ export function voltageSource(measurements: HealthState['measurements'] | undefi
 }
 
 export type Layer = 'browser' | 'nova' | 'controller' | 'syncing' | 'charger';
+
+/** Lowest current a vehicle can charge at: a lower cap is a pause. */
+export const MIN_CHARGE_MA = 6000;
 
 /** D2: the link is lost after 12 s without any message. */
 export const SILENCE_MS = 12_000;
@@ -68,7 +71,7 @@ export function deriveHealth(conn: Connection, state: HealthState | null, nowMs:
     return {
       layer: 'browser', banner: { level: 'fault', key: 'health.no_connection' },
       currentHidden: state === null || hiddenByState(state),
-      allowedMaxMa: state === null || hiddenByState(state) ? null : state.limits.permitted_ma,
+      allowedMaxMa: state === null || hiddenByState(state) ? null : allowedMax(state),
       allowedMaxTone: state !== null && hiddenByState(state) ? 'amber' : 'neutral',
       greyedAsOfMs: conn.lastMessageAtMs, chargeCommands: false, installerActions: false,
     };
@@ -88,8 +91,13 @@ export function deriveHealth(conn: Connection, state: HealthState | null, nowMs:
       allowedMaxMa: null, allowedMaxTone: 'neutral', chargeCommands: false };
   }
   const neutral = state.mode === 'off' || state.status.kind === 'fault';
-  return { ...base, layer: 'charger', banner: null, currentHidden: false, allowedMaxMa: state.limits.permitted_ma,
+  return { ...base, layer: 'charger', banner: null, currentHidden: false, allowedMaxMa: allowedMax(state),
     allowedMaxTone: neutral ? 'neutral' : 'accent', chargeCommands: true };
+}
+
+/** A load shedding cap under 6 A is a pause: nothing is allowed then, and the cap itself stays in the details. */
+function allowedMax({ limits }: HealthState): number {
+  return limits.binding === 'load_shedding' && limits.permitted_ma < MIN_CHARGE_MA ? 0 : limits.permitted_ma;
 }
 
 function hiddenByState(state: HealthState): boolean {

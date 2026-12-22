@@ -3,7 +3,7 @@
   import { capSources, type createConnection } from './lib/connection.svelte';
   import { energyView, measurementView, voltageSource } from './lib/health';
   import { getLang, t } from './lib/i18n.svelte';
-  import { gateKey } from './lib/shedding';
+  import { gateKey, pausedByShedding } from './lib/shedding';
 
   let { connection, amps, chargingElapsed }: {
     connection: ReturnType<typeof createConnection>;
@@ -52,7 +52,7 @@
   </div>
   {#each capSources as cap (cap)}
     <div class:binding={health.layer === 'charger' && cap === state?.limits.binding}>
-      <dt>{t(`details.cap.${cap}`)}</dt>
+      <dt>{t(cap === 'load_shedding' && state && pausedByShedding(state) ? 'shedding.room_left' : `details.cap.${cap}`)}</dt>
       {#if hasCurrent}
         <dd>{amps(state?.limits.caps[cap] ?? null)}</dd>
       {:else}

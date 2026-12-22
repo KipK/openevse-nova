@@ -2,9 +2,11 @@
   import { formatDuration } from './lib/charge';
   import type { createConnection } from './lib/connection.svelte';
   import { getLang, t } from './lib/i18n.svelte';
-  import { inputNames, MIN_CHARGE_MA, reasonName } from './lib/shedding';
+  import { inputNames, isHeld, needsInstaller, pausedByShedding, reasonName } from './lib/shedding';
 
-  let { connection, now }: { connection: ReturnType<typeof createConnection>; now: number } = $props();
+  let { connection, now, singlePhase }: {
+    connection: ReturnType<typeof createConnection>; now: number; singlePhase: boolean;
+  } = $props();
   const snapshot = $derived(connection.latest);
   const shedding = $derived(snapshot?.shedding);
   const health = $derived(connection.health);
@@ -12,10 +14,12 @@
   const number = $derived(new Intl.NumberFormat(getLang(), { maximumFractionDigits: 3 }));
   // The age is as of the message: it goes on growing until the next one.
   const elapsedMs = $derived(health.layer === 'browser' ? 0 : Math.max(0, now - (connection.latestAtMs ?? now)));
+  const paused = $derived(!health.currentHidden && !!snapshot && pausedByShedding(snapshot));
   const action = $derived.by(() => {
-    const paused = cap !== null && cap < MIN_CHARGE_MA;
-    if (shedding?.state === 'active') return paused ? 'shedding.paused_house' : null;
-    if (shedding?.state !== 'fallback') return null;
+    if (!snapshot || !shedding || shedding.state === 'off') return null;
+    // No promise of a resume while only the user can restart the charge.
+    if (paused && isHeld(snapshot) && !needsInstaller.includes(shedding.reason ?? '')) return 'shedding.held';
+    if (shedding.state === 'active') return paused ? 'shedding.paused_house' : null;
     if (shedding.fallback !== 'min') return `shedding.stop.${reasonName(shedding.reason)}`;
     return paused ? 'shedding.min_paused' : 'shedding.min_slowed';
   });
@@ -26,12 +30,12 @@
     <h3 id="shedding-status-title">{t('shedding.status')}</h3>
     <p><strong>{t('shedding.state.' + shedding.state)}</strong></p>
     {#if shedding.state === 'fallback'}
-      <p>{t('shedding.reason.' + reasonName(shedding.reason))}</p>
+      <p>{t('shedding.because', { why: t('shedding.why.' + reasonName(shedding.reason)) })}</p>
     {/if}
     {#if action}<p>{t(action)}</p>{/if}
     {#if shedding.state !== 'off'}
       <dl>
-        <dt>{t('shedding.cap')}</dt>
+        <dt>{t(paused ? 'shedding.room_left' : 'shedding.cap')}</dt>
         <dd>{cap === null ? t('charge.missing') : t('unit.amps', { value: number.format(cap / 1000) })}</dd>
         {#if shedding.power_limit_w !== null}
           <dt>{t('shedding.power_in_use')}</dt>
@@ -40,7 +44,7 @@
         {#each inputNames as name (name)}
           {@const input = shedding.inputs[name]}
           {#if input}
-            <dt>{t('mqtt.' + name)}</dt>
+            <dt>{t(name === 'grid_current_l1' && singlePhase ? 'shedding.phase_current' : 'mqtt.' + name)}</dt>
             <dd>
               {#if input.value_milli !== null && input.age_ms !== null}
                 {t(name === 'grid_power' ? 'unit.watts' : 'unit.amps', { value: number.format(input.value_milli / 1000) })}
@@ -59,7 +63,7 @@
 {/if}
 
 <style>
-  section { margin-top: 14px; padding: 14px 16px; border: 1px solid var(--line); background: var(--paper); border-radius: var(--radius); }
+  section { margin-bottom: 14px; padding: 14px 16px; border: 1px solid var(--line); background: var(--paper); border-radius: var(--radius); }
   h3 { margin: 0 0 8px; font-size: 1.06rem; }
   p { margin: 6px 0 0; }
   dl { display: grid; grid-template-columns: fit-content(45%) minmax(0, 1fr); gap: 6px 16px; margin: 10px 0 0; }

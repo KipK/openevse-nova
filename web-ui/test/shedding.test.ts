@@ -89,8 +89,8 @@ describe('Load shedding section', () => {
     expect(field(delayLabel).value).toBe('60');
     expect(field('When meter values stop arriving').value).toBe('stop');
     expect(field('Wait before raising the current (seconds)').value).toBe('60');
-    expect(screen.getByText(/For a 9 kVA supply, enter about 9000\./)).toBeTruthy();
-    expect(screen.getByText(/use the power limit alone/)).toBeTruthy();
+    expect(screen.getByText(/For a 9 kVA supply, enter 9000\./)).toBeTruthy();
+    expect(screen.getByText(/Use the power limit only\./)).toBeTruthy();
     expect(panel().textContent).toContain('Watching the house supply');
     expect(panel().textContent).toContain('25 A');
     expect(panel().textContent).toContain('3,000 W');
@@ -115,10 +115,78 @@ describe('Load shedding section', () => {
     expect(screen.getByRole('link', { name: 'Open MQTT' }).getAttribute('href')).toBe('#mqtt');
   });
 
-  it('names the current topic that is missing', async () => {
-    await section({ ...stored, power_limit_w: null, current_limit_ma: 45000 });
+  it('names the missing current as the MQTT field does on a single-phase unit', async () => {
+    const snapshot = stateFixture('sheddingActive');
+    snapshot.shedding.inputs = { grid_current_l1: { status: 'missing', value_milli: null, age_ms: null } };
+    await section({ ...stored, power_limit_w: null, current_limit_ma: 45000 }, snapshot);
     expect(field('Current limit per phase (A)').value).toBe('45');
-    expect(screen.getByText(/needs the L1 current topic in the MQTT section/)).toBeTruthy();
+    expect(screen.getByText(/needs “Current of the phase the charger is on” in the MQTT section/)).toBeTruthy();
+    expect(panel().querySelector('dt:last-of-type')!.textContent).toBe('Current of the phase the charger is on');
+  });
+
+  it('names all three currents on a three-phase unit, and says when MQTT is off', async () => {
+    fake.http.on('GET', limitsPath, json(200, { ...limits, phases: 3 }));
+    await section({ ...stored, current_limit_ma: 45000 }, stateFixture('sheddingActive'), { enabled: false, grid_current_l1_topic: 'm/l1' });
+    expect(screen.getByText(/needs the L1, L2 and L3 current topics/)).toBeTruthy();
+    expect(screen.getByText(/MQTT is off, so Nova receives no meter values\./)).toBeTruthy();
+  });
+
+  it('shows the unit’s value, not the draft, when another client stores the settings', async () => {
+    fake.http.on('GET', path, json(200, stored), json(200, { ...stored, power_limit_w: 8000 }));
+    await section();
+    await fireEvent.input(field('Power limit (W)'), { target: { value: '7000' } });
+    const next = stateFixture('sheddingActive');
+    next.installer.shedding_rev = 1;
+    fake.ws.last.sendState(next);
+    await advance(0);
+    expect(fake.http.sent('GET', path)).toHaveLength(2);
+    expect(screen.getByText('Changed on the unit: 8,000')).toBeTruthy();
+    expect(field('Power limit (W)').value).toBe('7000');
+    await fireEvent.click(screen.getByRole('button', { name: 'Use the unit’s value: Power limit (W)' }));
+    expect(field('Power limit (W)').value).toBe('8000');
+  });
+
+  it.each([
+    [409, 'image_not_confirmed', 'Not possible yet: Nova is still testing its update. Try again in a few minutes.'],
+    [503, 'storage_error', 'Could not save. The old settings still apply.'],
+    [503, 'busy', 'Nova is busy. Try saving again in a moment.'],
+  ])('keeps the edits after %i %s', async (status, code, message) => {
+    fake.http.on('PUT', path, apiError(status as number, code as string));
+    await section();
+    await fireEvent.input(field('Power limit (W)'), { target: { value: '8000' } });
+    await fireEvent.submit(field('Power limit (W)').form!);
+    await advance(0);
+    expect(screen.getByText(message as string)).toBeTruthy();
+    expect(field('Power limit (W)').value).toBe('8000');
+  });
+
+  // As the other installer forms: the section closes with the session, and the edits with it.
+  it('asks for the password again after a 401', async () => {
+    fake.http.on('PUT', path, apiError(401, 'unauthorized'));
+    await section();
+    await fireEvent.submit(field('Power limit (W)').form!);
+    await advance(0);
+    expect(screen.getByLabelText('Installer password')).toBeTruthy();
+    expect(screen.queryByLabelText('Power limit (W)')).toBeNull();
+  });
+
+  it.each([
+    ['Power limit (W)', '-5'],
+    ['Current limit per phase (A)', '-1'],
+    [delayLabel, ''],
+    ['Wait before raising the current (seconds)', '-1'],
+  ])('refuses %s = "%s" on the field, without a request', async (label, value) => {
+    await section();
+    await fireEvent.input(field(label), { target: { value } });
+    await fireEvent.submit(field(label).form!);
+    await advance(0);
+    const input = field(label);
+    expect(input.min).toBe('0');
+    expect(input.getAttribute('aria-invalid')).toBe('true');
+    expect(input.getAttribute('aria-describedby')).toContain(input.id + '-error');
+    expect(document.getElementById(input.id + '-error')!.textContent).toBe('Enter a number that is 0 or more.');
+    expect(document.activeElement).toBe(input);
+    expect(fake.http.sent('PUT', path)).toHaveLength(0);
   });
 
   it('sends the whole document, amperes as milliamperes', async () => {
@@ -156,13 +224,13 @@ describe('Load shedding section', () => {
     expect(screen.getByText('Set a power limit or a current limit, or turn load shedding off.')).toBeTruthy();
     await fireEvent.submit(field('Power limit (W)').form!);
     await advance(0);
-    expect(screen.getByText(/Save the maximum current of the charger first\./)).toBeTruthy();
+    expect(screen.getByText(/Save the charger’s maximum current and number of phases first\./)).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Open Installer' })).toBeTruthy();
   });
 
   it('scenario_meter_data_too_old', async () => {
     await section(stored, stateFixture('sheddingFallback'));
-    expect(panel().textContent).toContain('The meter has not sent a recent value.');
+    expect(panel().textContent).toContain('Reason: the meter has not sent a recent value.');
     expect(panel().textContent).toContain('Charging is paused until it does, then resumes by itself.');
     expect(panel().textContent).toContain('1:10 ago');
     expect(panel().textContent).toContain('Too old');
@@ -173,8 +241,25 @@ describe('Load shedding section', () => {
     snapshot.shedding.reason = 'waiting_readings';
     snapshot.shedding.inputs.grid_power.status = 'waiting';
     await section(stored, snapshot);
-    expect(panel().textContent).toContain('Nova is waiting for a second meter reading.');
+    expect(panel().textContent).toContain('Reason: Nova is waiting for a second meter reading.');
     expect(panel().textContent).toContain('Charging resumes by itself once it arrives.');
+  });
+
+  it.each(['mode off', 'user_pause', 'external'])('promises no resume in the panel while held by %s', async held => {
+    const snapshot = stateFixture('sheddingFallback');
+    if (held === 'mode off') snapshot.mode = 'off';
+    else snapshot.status.paused_by = held;
+    await section(stored, snapshot);
+    expect(panel().textContent).toContain('it will not restart by itself');
+    expect(panel().textContent).not.toContain('resumes by itself');
+  });
+
+  it('says at once that the number of phases was never chosen', async () => {
+    fake.http.on('GET', limitsPath, json(200, { ...limits, phases_defaulted: true }));
+    await section();
+    expect(screen.getByText(/Save the charger’s maximum current and number of phases first\./)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Open Installer' }).getAttribute('href')).toBe('#installer');
+    expect(fake.http.sent('PUT', path)).toHaveLength(0);
   });
 
   it('keeps working with a state from before load shedding', async () => {
@@ -211,7 +296,8 @@ describe('MQTT section', () => {
   it('scenario_save_with_shedding_on', async () => {
     fake.http.on('PUT', mqttPath, json(200, mqtt));
     await mqttSection(1, stateFixture('sheddingActive'));
-    expect(screen.getByText(/Load shedding is on\. After saving, charging pauses/)).toBeTruthy();
+    const warning = screen.getByText(/Load shedding is on\. After saving, charging pauses/);
+    expect(screen.getByRole('button', { name: 'Save' }).getAttribute('aria-describedby')).toBe(warning.id);
     expect(fake.http.sent('PUT', mqttPath)).toHaveLength(0);
   });
 
@@ -227,6 +313,13 @@ describe('MQTT section', () => {
 });
 
 describe('Charge screen', () => {
+  async function showDetails() {
+    // jsdom has no modal dialogs.
+    Object.defineProperty(HTMLDialogElement.prototype, 'showModal', { configurable: true, value: () => {} });
+    onTestFinished(() => { Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal'); });
+    await fireEvent.click(screen.getByRole('button', { name: 'Details' }));
+  }
+
   const banner = () => document.querySelector('.banner')!.textContent!;
   const paused = (cap: number, shedding: Json) => {
     const snapshot = stateFixture('sheddingFallback');
@@ -237,12 +330,9 @@ describe('Charge screen', () => {
   };
 
   it('scenario_limited_by_shedding', async () => {
-    // jsdom has no modal dialogs.
-    Object.defineProperty(HTMLDialogElement.prototype, 'showModal', { configurable: true, value: () => {} });
-    onTestFinished(() => { Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal'); });
     await open('#charge', stateFixture('sheddingBinding'));
     expect(banner()).toContain('Reduced to 11 A to protect the house supply.');
-    await fireEvent.click(screen.getByRole('button', { name: 'Details' }));
+    await showDetails();
     expect(screen.getByText('Load shedding').parentElement!.textContent).toContain('11 A');
   });
 
@@ -251,12 +341,15 @@ describe('Charge screen', () => {
     expect(banner()).toContain('Paused: the house uses too much. Resumes by itself.');
     expect(screen.queryByText(en['charge.gate.below_minimum'])).toBeNull();
     expect(document.querySelector('.banner-count')).toBeNull();
+    // Nothing is allowed while paused; the details keep the real cap.
+    expect(document.querySelector('.maximum strong')!.textContent).toBe('0 A');
+    await showDetails();
+    expect(screen.getByText('Room left').parentElement!.textContent).toContain('4 A');
   });
 
   it('scenario_paused_in_the_6_a_fallback', async () => {
     await open('#charge', paused(4000, { fallback: 'min' }));
-    expect(banner()).toContain('the last meter values left no room for the car');
-    expect(banner()).toContain('after new ones');
+    expect(banner()).toContain('Paused: no room at the last reading. Resumes after the next one.');
   });
 
   it('scenario_paused_by_the_fallback', async () => {
@@ -268,6 +361,11 @@ describe('Charge screen', () => {
 
   it('charges at 6 A in the min fallback and says why', async () => {
     await open('#charge', paused(6000, { fallback: 'min' }));
+    expect(banner()).toContain('Limited to 6 A: the meter has not sent a recent value.');
+    const charging = paused(6000, { fallback: 'min' });
+    charging.status = { kind: 'charging', paused_by: null, fault_state: null };
+    fake.ws.last.sendState(charging);
+    await tick();
     expect(banner()).toContain('Charging at 6 A: the meter has not sent a recent value.');
   });
 
@@ -278,7 +376,7 @@ describe('Charge screen', () => {
     held.status.paused_by = 'user_pause';
     fake.ws.last.sendState(held);
     await tick();
-    expect(banner()).toContain('No room to charge now');
+    expect(banner()).toContain('Cannot charge now:');
     expect(banner()).not.toContain('Resumes');
   });
 

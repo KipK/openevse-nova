@@ -74,7 +74,7 @@ it('scenario_open_mqtt', async () => {
   expect(field('Client id').value).toBe('nova-garage');
   expect(field('User').value).toBe('nova');
   expect(field('Grid power topic (W)').value).toBe('meter/power');
-  expect(field('Grid voltage topic (V, line to neutral)').value).toBe('meter/volts');
+  expect(field('Grid voltage at the charger (V)').value).toBe('meter/volts');
   expect(screen.getByText('Positive = import from the grid, negative = export.')).toBeTruthy();
   for (const phase of ['L2', 'L3']) {
     const hint = document.getElementById(field(`Grid current ${phase} topic (A)`).getAttribute('aria-describedby')!.split(' ')[0]);

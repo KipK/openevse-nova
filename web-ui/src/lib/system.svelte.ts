@@ -31,7 +31,7 @@ export function installerWriteError(error: ApiError) {
   if (error.code === 'not_sent') return 'auth.not_sent';
   if (error.code === 'busy') return 'system.busy';
   if (error.code === 'image_not_confirmed') return 'installer.image_not_confirmed';
-  if (error.code === 'storage_error') return 'auth.storage';
+  if (error.code === 'storage_error') return 'system.storage';
   return uncertain(error) ? 'system.save_unknown' : 'system.save_failed';
 }
 
