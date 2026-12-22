@@ -5,6 +5,7 @@
 
   let { status, protocol }: { status: MqttStatus; protocol: string } = $props();
   const number = $derived(new Intl.NumberFormat(getLang(), { maximumFractionDigits: 3 }));
+  const shown = $derived('grid_power_limit' in status.readings ? [...quantities, 'grid_power_limit' as const] : quantities);
   const age = (ms: number) => t('mqtt.age', { duration: formatDuration(ms / 1000) });
 </script>
 
@@ -24,14 +25,14 @@
         {#if status.last_error === 'protocol' && protocol === '5'}<br />{t('mqtt.try_311')}{/if}
       </dd>
     {/if}
-    {#each quantities as quantity (quantity)}
+    {#each shown as quantity (quantity)}
       {@const reading = status.readings[quantity]}
       <dt>{t('mqtt.' + quantity)}</dt>
       <dd>
         {#if !reading}
           {t('charge.missing')}
         {:else if reading.value_milli !== undefined}
-          {t(unitKey[quantity], { value: number.format(reading.value_milli / 1000) })} ({age(reading.age_ms)})
+          {t(quantity === 'grid_power_limit' ? 'unit.watts' : unitKey[quantity], { value: number.format(reading.value_milli / 1000) })} ({age(reading.age_ms)})
         {:else}
           {t('mqtt.reading.' + reading.error)} ({age(reading.age_ms)})
         {/if}

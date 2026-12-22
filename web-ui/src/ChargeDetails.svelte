@@ -3,6 +3,7 @@
   import { capSources, type createConnection } from './lib/connection.svelte';
   import { energyView, measurementView, voltageSource } from './lib/health';
   import { getLang, t } from './lib/i18n.svelte';
+  import { gateKey } from './lib/shedding';
 
   let { connection, amps, chargingElapsed }: {
     connection: ReturnType<typeof createConnection>;
@@ -69,7 +70,7 @@
 {#if state?.closed_gates.length}
   <ul class:historical={health.layer !== 'charger'}>
     {#each state.closed_gates as gate (gate)}
-      <li>{t(`charge.gate.${gate}`)}</li>
+      <li>{t(gateKey(gate, state))}</li>
     {/each}
   </ul>
 {:else}

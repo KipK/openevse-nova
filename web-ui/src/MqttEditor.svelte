@@ -4,7 +4,7 @@
   import MqttStatus from './MqttStatus.svelte';
   import { t } from './lib/i18n.svelte';
   import { toForm, toUpdate, topicFields, type MqttDocument, type MqttForm } from './lib/mqtt';
-  import { installerError, installerWriteError, uncertain } from './lib/system.svelte';
+  import { createLimits, installerError, installerWriteError, uncertain } from './lib/system.svelte';
   import type { createConnection } from './lib/connection.svelte';
 
   const REFRESH_MS = 5000;
@@ -20,6 +20,10 @@
   let saved = $state(false);
   let readError = $state(false);
   let saveError = $state<ReturnType<typeof installerError>>();
+  // Read for the phase count only.
+  const limits = createLimits(untrack(() => connection));
+  const singlePhase = $derived(limits.stored?.phases === 1);
+  const sheddingOn = $derived(!!connection.latest?.shedding && connection.latest.shedding.state !== 'off');
   const loaded = $derived(!!doc);
   // A primitive, so a new snapshot does not restart the refresh timer.
   const online = $derived(connection.health.installerActions);
@@ -29,7 +33,7 @@
     grid_current_l2_topic: 'mqtt.three_phase_hint',
     grid_current_l3_topic: 'mqtt.three_phase_hint',
   };
-  const shown: string[] = ['host', 'port', 'protocol', 'client_id', 'user', 'password', 'base_topic', ...topicFields];
+  const shown: string[] = ['host', 'port', 'protocol', 'client_id', 'user', 'password', 'base_topic', ...topicFields, 'grid_power_limit_topic'];
   const invalid = $derived(saveError?.code === 'invalid_field' ? String(saveError.details.field) : undefined);
 
   async function read(settings: boolean) {
@@ -97,9 +101,9 @@
   {#if invalid === field}<p id={'mqtt-' + field + '-error'} role="status">{t(reason(field))}</p>{/if}
 {/snippet}
 
-{#snippet text(field: 'host' | 'client_id' | 'user' | 'base_topic' | typeof topicFields[number], hint = '')}
+{#snippet text(field: 'host' | 'client_id' | 'user' | 'base_topic' | 'grid_power_limit_topic' | typeof topicFields[number], hint = '', label = 'mqtt.' + field)}
   {@const id = 'mqtt-' + field}
-  <label for={id}>{t('mqtt.' + field)}</label>
+  <label for={id}>{t(label)}</label>
   <input {id} bind:value={form![field]} {disabled} autocapitalize="none" autocomplete="off" spellcheck="false"
     aria-invalid={invalid === field} aria-describedby={[hint && id + '-hint', invalid === field && id + '-error'].filter(Boolean).join(' ') || undefined} />
   {#if hint}<small id={id + '-hint'}>{t(hint)}</small>{/if}
@@ -137,14 +141,19 @@
     <h3>{t('mqtt.measurements')}</h3>
     <small>{t('mqtt.measurements_hint')}</small>
     {#each topicFields as field (field)}
-      {@render text(field, hints[field] ?? '')}
+      {@render text(field, hints[field] ?? '',
+        field === 'grid_current_l1_topic' && singlePhase ? 'mqtt.grid_current_l1_topic_single' : 'mqtt.' + field)}
     {/each}
+    {#if form.grid_power_limit_topic !== undefined}
+      {@render text('grid_power_limit_topic', 'mqtt.grid_power_limit_hint')}
+    {/if}
     <label class="check"><input type="checkbox" bind:checked={form.use_retained} {disabled} aria-describedby="mqtt-use_retained-hint" />{t('mqtt.use_retained')}</label>
     <small id="mqtt-use_retained-hint">{t('mqtt.use_retained_hint')}</small>
     <p>{t('mqtt.recipe')}</p>
     {#if invalid && !shown.includes(invalid)}<p role="status">{t('mqtt.invalid_field')}</p>{/if}
     {#if saveError && saveError.code !== 'invalid_field'}<p role="status">{t(installerWriteError(saveError))}</p>{/if}
     {#if saved}<p role="status">{t('mqtt.saved')}</p>{/if}
+    {#if sheddingOn}<p data-warning>{t('mqtt.shedding_save_warning')}</p>{/if}
     <button class="primary" type="submit" {disabled}>{t(saving ? 'auth.busy' : 'system.save')}</button>
   </InstallerForm>
   <MqttStatus status={doc.status} protocol={doc.protocol} />

@@ -7,6 +7,7 @@
   import type { ControlState, createCommandRunner } from './lib/commands.svelte';
   import { getLang, t } from './lib/i18n.svelte';
   import { energyView, measurementView, type MeasurementView } from './lib/health';
+  import { gateKey, sheddingBanner } from './lib/shedding';
 
   let { connection, runner, now }: {
     connection: ReturnType<typeof createConnection>;
@@ -73,13 +74,17 @@
     ? symbols[health.banner.level]
     : statusKey === 'charge.status.off' ? '■' : snapshot ? statusSymbols[snapshot.status.kind] : '○');
 
-  const bindingKey = $derived(snapshot && health.layer === 'charger' ? `charge.binding.${snapshot.limits.binding}` : null);
+  const shedding = $derived(snapshot && health.layer === 'charger' ? sheddingBanner(snapshot) : null);
+  const bindingKey = $derived(snapshot && health.layer === 'charger'
+    ? shedding?.key ?? `charge.binding.${snapshot.limits.binding}` : null);
   const gate = $derived(snapshot?.closed_gates.find(gate => gate !== 'mode_off'));
-  const otherCount = $derived((snapshot?.closed_gates.filter(gate => gate !== 'mode_off').length ?? 0)
+  // A shedding pause closes "below minimum": the banner already names it, so it is not an "other item".
+  const otherCount = $derived((snapshot?.closed_gates.filter(gate => gate !== 'mode_off'
+    && !(gate === 'below_minimum' && snapshot.limits.binding === 'load_shedding')).length ?? 0)
     + (snapshot?.warnings.length ?? 0));
   const bannerLevel = $derived.by(() => {
     if (snapshot?.status.kind === 'fault' || snapshot?.closed_gates.includes('controller_fault')) return 'fault';
-    if (otherCount || snapshot?.limits.binding === 'cable') return 'warning';
+    if (otherCount || snapshot?.limits.binding === 'cable' || shedding) return 'warning';
     return snapshot?.mode === 'normal' && (snapshot.status.kind === 'connected' || snapshot.status.kind === 'disconnected'
       || snapshot.status.kind === 'charging') ? 'success' : 'info';
   });
@@ -93,7 +98,7 @@
       return t('command.retry_in', { duration: formatDuration(failure.retrySeconds) });
     }
     const gates = failure.gates.map(gate => {
-      const key = `charge.gate.${gate}`;
+      const key = gateKey(gate, snapshot);
       const label = t(key);
       return key === label ? t('charge.gate.unknown') : label;
     });
@@ -137,11 +142,11 @@
         {:else if (health.layer === 'charger' || health.layer === 'browser') && snapshot?.status.kind === 'fault' && snapshot.status.fault_state !== null}
           <p>{t('charge.fault_code', { code: number.format(snapshot.status.fault_state) })}</p>
         {:else if snapshot?.status.paused_by === 'gate' && resumeMs === null && gate}
-          <p>{t(`charge.gate.${gate}`)}</p>
+          <p>{t(gateKey(gate, snapshot))}</p>
         {:else if snapshot?.status.kind === 'paused' && snapshot.status.paused_by && snapshot.mode === 'normal' && resumeMs === null}
           <p>{t(`charge.paused.${snapshot.status.paused_by}`)}</p>
         {:else if gate && health.layer === 'charger'}
-          <p>{t(`charge.gate.${gate}`)}</p>
+          <p>{t(gateKey(gate, snapshot))}</p>
         {/if}
       </div>
       {#if resumeMs !== null && (health.layer === 'charger' || health.layer === 'browser')}
@@ -190,7 +195,7 @@
   {#if bindingKey}
     <div class={['banner', bannerLevel]} aria-live="polite">
       <span class="banner-symbol" role="img" aria-label={t(`charge.level.${bannerLevel}`)}>{symbols[bannerLevel]}</span>
-      <strong>{t(bindingKey, { current: amps(health.allowedMaxMa) })}</strong>
+      <strong class={{ wrap: shedding }}>{t(bindingKey, { current: amps(health.allowedMaxMa), why: shedding?.why ? t(shedding.why) : '' })}</strong>
       {#if otherCount}
         <span class="banner-count">
           <span aria-hidden="true">{t('charge.more', { count: number.format(otherCount) })}</span>
@@ -313,6 +318,7 @@
     border-radius: var(--radius);
   }
   .banner strong { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .banner strong.wrap { white-space: normal; }
   .banner-count { margin-inline-start: auto; white-space: nowrap; }
   .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .facts {

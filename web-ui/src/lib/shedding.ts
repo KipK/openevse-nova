@@ -1,0 +1,79 @@
+/** Load shedding of the Nova v1 API: the installer settings and the `shedding` object of the state. */
+import type { State } from './connection.svelte';
+
+export type SheddingSettings = {
+  enabled: boolean;
+  power_limit_w: number | null;
+  current_limit_ma: number | null;
+  refresh_delay_s: number;
+  fallback: 'stop' | 'min';
+  rise_filter_s: number;
+};
+
+export const inputNames = ['grid_power', 'grid_current_l1', 'grid_current_l2', 'grid_current_l3'] as const;
+export type SheddingInput = {
+  status: 'missing' | 'waiting' | 'live' | 'stale' | 'error';
+  value_milli: number | null;
+  age_ms: number | null;
+  retained?: true;
+};
+export type Shedding = {
+  state: 'off' | 'active' | 'fallback';
+  fallback: 'stop' | 'min' | null;
+  reason: string | null;
+  power_limit_w: number | null;
+  inputs: Partial<Record<typeof inputNames[number], SheddingInput>>;
+};
+
+/** The form holds amperes per phase; the API holds milliamperes. An empty number input is null. */
+export type SheddingForm = Omit<SheddingSettings, 'current_limit_ma' | 'refresh_delay_s' | 'rise_filter_s'> & {
+  current_limit_a: number | null;
+  refresh_delay_s: number | null;
+  rise_filter_s: number | null;
+};
+
+export function toForm({ current_limit_ma, ...settings }: SheddingSettings): SheddingForm {
+  return { ...settings, current_limit_a: current_limit_ma === null ? null : current_limit_ma / 1000 };
+}
+
+/** The whole document. An emptied delay is sent as 0: the device refuses the refresh delay, and the input is `required`. */
+export function toUpdate({ current_limit_a, power_limit_w, refresh_delay_s, rise_filter_s, ...rest }: SheddingForm): SheddingSettings {
+  return {
+    ...rest,
+    power_limit_w: power_limit_w === null ? null : Math.round(power_limit_w),
+    current_limit_ma: current_limit_a === null ? null : Math.round(current_limit_a * 1000),
+    refresh_delay_s: Math.round(refresh_delay_s ?? 0),
+    rise_filter_s: Math.round(rise_filter_s ?? 0),
+  };
+}
+
+const reasons = ['no_source', 'input_missing', 'input_stale', 'input_error', 'waiting_readings', 'settings_unreadable'];
+/** A reason this build does not know still gets a plain sentence. */
+export const reasonName = (reason: string | null | undefined) => reason && reasons.includes(reason) ? reason : 'unknown';
+/** These end only when somebody changes the settings. */
+const needsInstaller = ['no_source', 'input_missing', 'settings_unreadable'];
+
+/** Lowest current a vehicle can charge at: a lower cap is a pause. */
+export const MIN_CHARGE_MA = 6000;
+
+/** The Charge banner while load shedding is the binding cap, or null. `why` is a message key. */
+export function sheddingBanner(state: State): { key: string; why?: string } | null {
+  if (state.limits.binding !== 'load_shedding') return null;
+  const shedding = state.shedding;
+  const fallback = shedding?.state === 'fallback';
+  const why = fallback ? `shedding.why.${reasonName(shedding.reason)}` : undefined;
+  if ((state.limits.caps.load_shedding ?? state.limits.permitted_ma) >= MIN_CHARGE_MA) {
+    return fallback ? { key: 'shedding.banner.slowed', why } : { key: 'shedding.banner.reduced' };
+  }
+  // Mode Off, a user pause and an external stop all need the user: nothing resumes by itself then.
+  const held = state.mode === 'off' || state.status.paused_by === 'user_pause' || state.status.paused_by === 'external';
+  if (held) return { key: 'shedding.banner.held', why: why ?? 'shedding.why.house' };
+  if (!fallback) return { key: 'shedding.banner.paused_house' };
+  if (shedding.fallback === 'min') return { key: 'shedding.banner.paused_min' };
+  return { key: needsInstaller.includes(shedding.reason ?? '') ? 'shedding.banner.paused_fix' : 'shedding.banner.paused', why };
+}
+
+/** Load shedding closes no gate of its own: its pause is a cap below 6 A, so it is named instead of "below minimum". */
+export function gateKey(gate: string, state: State | null): string {
+  return `charge.gate.${gate === 'below_minimum' && state?.limits.binding === 'load_shedding' ? 'load_shedding' : gate}`;
+}

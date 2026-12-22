@@ -1,5 +1,6 @@
 import { ApiError } from './api';
 import type { createConnection } from './connection.svelte';
+import { toForm, toUpdate, type SheddingForm, type SheddingSettings } from './shedding';
 
 type Connection = ReturnType<typeof createConnection>;
 type SystemFields = {
@@ -37,12 +38,12 @@ export function installerWriteError(error: ApiError) {
 /** Keep served values separate from drafts. The revision is sampled when the queued GET is dispatched. */
 function createResource<Document extends object, Draft extends object>(
   connection: Connection,
-  resource: 'system' | 'limits',
+  resource: 'system' | 'limits' | 'shedding',
   storedFields: (document: Document) => Draft,
   enabled?: () => boolean,
 ) {
   const path = '/api/v1/installer/' + resource;
-  const revisionField = resource === 'system' ? 'system_rev' : 'limits_rev';
+  const revisionField = `${resource}_rev` as const;
   let stored = $state.raw<Document>();
   let draft = $state.raw<Partial<Draft>>({});
   let original = $state.raw<Partial<Draft>>({});
@@ -162,6 +163,16 @@ export function createLimits(connection: Connection) {
         () => connection.api.installer<LimitsDocument>('PUT', limits.path, { max_current_ma, phases }),
         { max_current_ma, phases, phases_defaulted: false, saved: true, apply_pending: true },
       );
+    },
+  });
+}
+
+export function createShedding(connection: Connection) {
+  const shedding = createResource<SheddingSettings, SheddingForm>(connection, 'shedding', toForm);
+  return Object.assign(shedding, {
+    save() {
+      return shedding.write((document, edits) =>
+        connection.api.installer<SheddingSettings>('PUT', shedding.path, toUpdate({ ...toForm(document), ...edits })));
     },
   });
 }

@@ -13,7 +13,7 @@ export type MqttStatus = {
   last_error_age_ms: number | null;
   connected_for_ms: number | null;
   dropped: { retained: number; unknown_topic: number; oversized: number };
-  readings: Record<Quantity, Reading | null>;
+  readings: Record<Quantity, Reading | null> & { grid_power_limit?: Reading | null };
 };
 
 export type MqttSettings = {
@@ -25,6 +25,8 @@ export type MqttSettings = {
   user: string;
   base_topic: string;
   use_retained: boolean;
+  /** Absent from a unit without load shedding: it is then neither shown nor sent. */
+  grid_power_limit_topic?: string;
 } & Record<`${Quantity}_topic`, string>;
 export type MqttDocument = MqttSettings & { password_set: boolean; status: MqttStatus };
 

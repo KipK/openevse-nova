@@ -48,7 +48,9 @@ async function start(...reads: ReturnType<typeof json>[]) {
   const snapshot = stateFixture('charging');
   fake.http.on('GET', '/api/v1/state', json(200, snapshot))
     .on('POST', login, json(200, { token: '0123456789abcdef0123456789abcdef' }))
-    .on('GET', path, ...(reads.length ? reads : [json(200, document_())]));
+    .on('GET', path, ...(reads.length ? reads : [json(200, document_())]))
+    // Read for the phase count: the L1 label of a single-phase unit.
+    .on('GET', '/api/v1/installer/limits', json(200, { max_current_ma: 32000, phases: 3, phases_defaulted: false, saved: true, apply_pending: false }));
   render(App);
   await advance(0);
   fake.ws.last.accept();
@@ -330,7 +332,7 @@ it('scenario_retained_option_saved: the PUT carries use_retained true once ticke
   await start();
   const box = field('Use retained values');
   expect(box.checked).toBe(false);
-  expect(screen.getByText(/last value the broker kept/)).toBeTruthy();
+  expect(screen.getByText(/last value kept by the broker/)).toBeTruthy();
   await fireEvent.click(box);
   await fireEvent.submit(box.form!);
   await advance(0);
