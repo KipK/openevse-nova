@@ -32,7 +32,8 @@
 //! restart may carry the update hand-over hint: the sleep the new run first reads is then
 //! Nova's own pause only if that reading comes with the link up, within `HANDOVER_MAX_MS` of
 //! the hint's creation and with no controller reboot since the restart; otherwise it is an
-//! external stop, whoever caused it.
+//! external stop, whoever caused it. A press before that reading that put nothing on the wire
+//! is part of the sleep it shows.
 //!
 //! Change `m1-debug-console` (task 2.5): debug-console frames are recorded apart
 //! (`console_sent`), not in `sent`, and the state changes they cause are
@@ -930,7 +931,14 @@ impl ChargerHarness {
         if self.handover_from.is_some() && first_asleep {
             let before_run = |(i, _): &(usize, u64)| *i < self.run_transitions_from;
             if self.handed_over {
-                return ext.filter(|e| !before_run(e)).map(|(_, t)| t);
+                // Nor can a press between the run's start and its first reading that put
+                // nothing on the wire be told from it: that reading is Nova's by the spec.
+                // The firmware gives no hint then: a press acts only while the button is
+                // not Nova's (`m2-ota-not-while-charging` D5 rule 5).
+                let unseen = |(i, t): &(usize, u64)| {
+                    *i < self.first_seen_transition && self.ctl.silent_presses.contains(t)
+                };
+                return ext.filter(|e| !before_run(e) && !unseen(e)).map(|(_, t)| t);
             }
             if ext.is_none_or(|e| before_run(&e)) {
                 if let Some((_, t)) = any_sleep.filter(before_run) {

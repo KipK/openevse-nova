@@ -1120,3 +1120,33 @@ fn regression_lost_fe_then_unseen_reboot_keeps_the_external_stop() {
     run_case(ctl, false, 0, ops, &counts).unwrap();
     assert_eq!(counts.into_inner().sb, 0, "the lock stays held");
 }
+
+/// Regression (seed d4832fb0, "SB at 38001 ends an external stop of 6002 without a resume"):
+/// Nova restarts with the update hand-over hint over a boot-locked controller that a press
+/// woke into 0x00, and a second press sleeps it before Nova's first reading, with nothing on
+/// the wire. Nova reads the sleep the update left, its own pause by the spec ("A pause handed
+/// over by a firmware update is Nova's"), and resumes it. The oracle was wrong, not Nova: the
+/// firmware writes the hand-over note only while Nova owns the button (`m2-ota-not-while-
+/// charging` D5 rule 5), and a press then only sends `$AN`.
+#[test]
+fn regression_silent_press_before_the_first_reading_of_a_hand_over() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.at_events = true;
+    ctl.btn_menu = false;
+    let handover = |reboot| Op::Handover {
+        hold: None,
+        settle_ms: 0,
+        created_before_ms: 0,
+        cut_ms: 1,
+        reboot,
+    };
+    let ops = vec![
+        handover(1),
+        Op::Press { long_press: false },
+        handover(0),
+        Op::Press { long_press: false },
+    ];
+    let counts = RefCell::new(Counts::default());
+    run_case(ctl, false, 0, ops, &counts).unwrap();
+    assert_eq!(counts.into_inner().handover_applied, 1);
+}
