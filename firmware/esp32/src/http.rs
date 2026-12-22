@@ -92,7 +92,7 @@ use crate::controller_info::{self, ControllerStrings};
 use crate::http_socket::{Conn, GuardedSocket, RESPONSE_WRITE};
 use crate::net::{AP_HTTP_TASKS, STA_HTTP_TASKS, station_address};
 use crate::reset_path::{self, Held};
-use crate::shared::{APPLIER, SNAPSHOT};
+use crate::shared::{APPLIER, published_state};
 use crate::{assets, auth, command_path, events, installer_path, revision};
 use crate::{ota, sntp, storage, wifi};
 
@@ -842,8 +842,8 @@ impl Api {
     fn serve_call(&self, call: Call<'_>, buf: &mut [u8]) -> Result<Reply, ApiError> {
         match call {
             Call::GetState => {
-                let snapshot = SNAPSHOT.lock(|s| s.get()).ok_or(ApiError::Busy)?;
-                let ctx = state_context()?;
+                let (snapshot, shedding) = published_state().ok_or(ApiError::Busy)?;
+                let ctx = state_context(shedding)?;
                 let now_ms = Instant::now().as_millis();
                 #[cfg(feature = "test-hooks")]
                 crate::hooks::note_snapshot_age(now_ms, snapshot.read_at_ms);
@@ -873,8 +873,9 @@ fn is_websocket_handshake(parts: &RequestParts<'_>) -> bool {
         && headers.get("sec-websocket-key").is_some()
 }
 
-/// What `state_doc` takes from the configuration layer and the clock.
-pub(crate) fn state_context() -> Result<StateContext, ApiError> {
+/// What `state_doc` takes from the configuration layer and the clock, plus `view`, the shedding view
+/// of the same publish as the snapshot it renders (`shared::published_state`).
+pub(crate) fn state_context(view: SheddingView) -> Result<StateContext, ApiError> {
     // One config critical section: the limits view is copied out under it, the applier's lock
     // nested inside in the one order (config -> applier, `installer_path`), and hashed after
     // both are released (design D17). The system record is not copied: its digest is kept by
@@ -911,8 +912,7 @@ pub(crate) fn state_context() -> Result<StateContext, ApiError> {
         limits_rev,
         system_rev,
         shedding_rev,
-        // No per-input view cell yet: task 4.4 of `m2-load-shedding` wires it.
-        shedding: SheddingView::EMPTY,
+        shedding: view,
         energy,
     })
 }

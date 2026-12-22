@@ -60,7 +60,7 @@ use picoserve::response::ws::{
 use picoserve::response::{IntoResponse, ResponseWriter};
 
 use crate::http::{InfoScratch, Shared, state_context, try_box_with, try_buffer};
-use crate::shared::{EVENTS, SNAPSHOT};
+use crate::shared::{EVENTS, published_state};
 
 /// One per hub slot, raised by the `events` task after each fan-out. Latest wins; a stale one only
 /// makes the next occupant poll early. Core 0 only, but a static needs a `Sync` signal.
@@ -295,8 +295,8 @@ async fn send_due<W: Write>(
 /// ring in 256 B pieces of one critical section each). A render that does not fit sends nothing now: the
 /// session turns a lost event into a resync state (`api::ws`).
 fn render_next(client: &Client<'_>, shared: &'static Shared, out: &mut [u8]) -> Option<usize> {
-    let snapshot = SNAPSHOT.lock(|s| s.get())?;
-    let ctx = state_context().ok()?;
+    let (snapshot, shedding) = published_state()?;
+    let ctx = state_context(shedding).ok()?;
     let now_ms = Instant::now().as_millis();
     // Built by the session only when it renders its `info` (the first, then one per 5 s); the
     // controller strings and the stored SSID are read into `scratch` then, and only then.

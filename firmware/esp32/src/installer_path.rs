@@ -3,7 +3,9 @@
 //! `GET`/`PUT /api/v1/installer/system`, `PUT /api/v1/installer/ap-password` (task 5.11), the
 //! installer energy routes (`m2-phases-energy-meter` tasks 5.3, 5.4, answered by `energy_path`),
 //! `GET`/`PUT /api/v1/installer/mqtt` (`m2-mqtt-client` task 5.1: the PUT lock and `CONFIG_WAKE`
-//! of the system PUT, the answer is `mqtt::RESULT`),
+//! of the system PUT, the answer is `mqtt::RESULT`), `GET`/`PUT /api/v1/installer/shedding`
+//! (`m2-load-shedding` task 4.4: the same, answered by `SHEDDING_RESULT`; the `config` task hands
+//! the stored settings to core 1),
 //! `POST /api/v1/installer/wifi-scan` (`m1-web-ui` task 3.2, answered by `scan.rs`: it holds no lock
 //! and never waits on the radio), and the `installer_submit` task.
 //!
@@ -52,8 +54,8 @@
 use api::auth::Authorized;
 use api::error::ApiError;
 use api::installer::{
-    self, LimitsView, PutPoll, RESUBMIT_MS, render_limits, render_put_limits,
-    render_restart_required, render_system,
+    self, LimitsView, PutPoll, RESUBMIT_MS, render_limits, render_put_limits, render_put_shedding,
+    render_restart_required, render_shedding, render_system,
 };
 use api::mqtt::resource::{MqttView, render_mqtt, render_put_mqtt, stage_mqtt};
 use api::render::{Reply, STATE_BUF};
@@ -66,7 +68,7 @@ use embassy_sync::mutex::{Mutex, MutexGuard};
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 
 use crate::config_task::{
-    AP_PASSWORD_RESULT, CONFIG_WAKE, INSTALLER_AUTH, SYSTEM_RESULT, with_config,
+    AP_PASSWORD_RESULT, CONFIG_WAKE, INSTALLER_AUTH, SHEDDING_RESULT, SYSTEM_RESULT, with_config,
 };
 use crate::energy_path;
 use crate::mqtt;
@@ -144,6 +146,8 @@ pub fn is_installer_resource(call: &Call<'_>) -> bool {
             | Call::PutApPassword(_)
             | Call::GetInstallerMqtt(_)
             | Call::PutInstallerMqtt(_)
+            | Call::GetInstallerShedding(_)
+            | Call::PutInstallerShedding(_)
             | Call::WifiScan(_)
             | Call::GetInstallerEnergy(_)
             | Call::ImportEnergy(_)
@@ -231,6 +235,26 @@ pub async fn answer(
             CONFIG_WAKE.signal(());
             let result = mqtt::RESULT.wait().await;
             return render_mqtt_now(Some(result), buf);
+        }
+        // Load shedding (`m2-load-shedding` D8, D10): the system PUT's lock and flow.
+        Call::GetInstallerShedding(gated) => {
+            gated.open(&authorized)?;
+            let settings = with_config(|c| c.shedding()).ok_or(ApiError::Busy)?;
+            // Fed with the document the client is about to read (design D17).
+            revision::observe_shedding(&settings);
+            render_shedding(&settings, buf)
+        }
+        Call::PutInstallerShedding(gated) => {
+            let _serialised = PUT_LOCK.try_lock().map_err(|_| ApiError::Busy)?;
+            let update = gated.open(&authorized)?;
+            SHEDDING_RESULT.reset();
+            with_config(|c| installer::stage_shedding(c, &SLOTS, update))
+                .unwrap_or(Err(ApiError::Busy))?;
+            CONFIG_WAKE.signal(());
+            let result = SHEDDING_RESULT.wait().await;
+            // The settings in force, read after the verdict. The document fits `ERROR_BUF`.
+            let settings = with_config(|c| c.shedding()).ok_or(ApiError::Busy)?;
+            render_put_shedding(result, &settings, buf)
         }
         // The scan (`m1-web-ui` D10, task 3.2): the access check and the body check as for every
         // installer route, then the hand-off to the `wifi` task, which answers `busy` at once or

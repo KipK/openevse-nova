@@ -57,7 +57,7 @@ The test is skipped when the image, `esp-emu` or `docker` is missing.
 | `NOVA_L2_CONTROL` | unset | `1`: also run the control-core checks of firmware/esp32 (task 3.1, below) |
 | `NOVA_L2_CONFIG` | unset | `1`: also run `test_config_storage.py` (nova-nvs images, task 2.4, below) |
 | `NOVA_L2_HTTP`, `NOVA_L2_NETWORK`, `NOVA_L2_SNTP` | unset | `1`: run the HTTP/API tests (`test_http.py`, `test_commands.py`, `test_installer.py`, `test_reset.py`, `test_scenarios.py`, `test_auth.py`, `test_events*.py`, `test_ota*.py` ...), `test_network.py`, `test_sntp.py`; set by `ci-run.sh nova`, esp32s3 only |
-| `NOVA_L2_MQTT` | unset | `1`: run `test_mqtt.py` and the MQTT test of `test_console_secrets.py` (a Mosquitto broker in Docker on the host, "MQTT tests" below); set by `ci-run.sh nova`, esp32s3 only |
+| `NOVA_L2_MQTT` | unset | `1`: run `test_mqtt.py`, `test_shedding.py` (load shedding, `artifacts/shedding/`) and the MQTT test of `test_console_secrets.py` (a Mosquitto broker in Docker on the host, "MQTT tests" below); set by `ci-run.sh nova`, esp32s3 only |
 | `NOVA_L2_MQTT_IMAGE` | `eclipse-mosquitto@sha256:fa12172a...` (2.1.4) | the broker image, pinned by digest in `ci-run.sh` and `mqtt_support.py`; `ci-run.sh nova pull` pulls it |
 | `NOVA_L2_MQTT_SOAK_S` | `600` | the length of the manual 10 minute soak (shorter only with `NOVA_L2_TRIAL=1`); `ci-run.sh` does not set it |
 | `NOVA_L2_RUN_ID` | set by `ci-run.sh` | the id that labels the broker containers of one `ci-run.sh` run, so its exit trap removes only its own |

@@ -60,10 +60,13 @@ const RECLAIMED_BYTES: usize = 65_552;
 // 128 B taken from the heap left 32,784 B, and task 2.1's state fields (8 B in `SNAPSHOT` and
 // `.data`) brought it to 32,768 B, exactly the floor, at the end of the change. Task 3.1's reading is a plain function, so its 88 B
 // snapshot stays on the stack and the `control_task` pool did not grow.
+// 1,280 B back to both classic images since `m2-load-shedding` (task 4.4): the two event streams of
+// the larger `STATE_BUF` (2,048 -> 2,688 B, task 4.3) take them from the heap, and the boot path
+// refactor (task 0.3a) left the main stack that much more than it needs.
 #[cfg(all(feature = "esp32", not(feature = "test-hooks")))]
-const MAIN_BYTES: usize = 44 * 1024 - 2304 - 128;
+const MAIN_BYTES: usize = 44 * 1024 - 2304 - 128 + 1280;
 #[cfg(all(feature = "esp32", feature = "test-hooks"))]
-const MAIN_BYTES: usize = 44 * 1024 - 2048 - 1536;
+const MAIN_BYTES: usize = 44 * 1024 - 2048 - 1536 + 1280;
 #[cfg(feature = "esp32s3")]
 const MAIN_BYTES: usize = 80 * 1024;
 

@@ -6,7 +6,8 @@
 //!
 //! Who writes what: core 1 publishes `SNAPSHOT`, `EVENTS`, `CORE1_ALIVE`, `CONSOLE_DONE` and the
 //! reply, config and submit wakes; core 0 pushes `CMD`, `DOORBELL`, `WALL_CLOCK`, `CONSOLE_REQ` and
-//! `PUBLISH_REQ`, then raises `CORE1_WAKE`. `ENERGY_READ` is written by both, each only in the
+//! `PUBLISH_REQ`, then raises `CORE1_WAKE`; `SHEDDING_SETTINGS` is core 0's too, read by every turn
+//! with no wake. `ENERGY_READ` is written by both, each only in the
 //! states it owns (its doc). Nothing here survives a reboot: a restart starts from the stored configuration.
 
 use core::cell::{Cell, RefCell};
@@ -15,11 +16,13 @@ use core::sync::atomic::{AtomicBool, AtomicU32};
 use api::energy::GuAnswer;
 use api::installer::{Applier, Doorbell};
 use api::queue::{QueuedCommand, Slots, Ticket};
-use api::state::Snapshot;
+use api::state::{SheddingView, Snapshot};
+use config::ConfigManager;
 use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex as CS};
 use embassy_sync::channel::Channel;
 use embassy_sync::signal::Signal;
 use evse_core::charger::Event;
+use evse_core::shedding::Settings as SheddingSettings;
 use rapi::link::{ConsoleOutcome, ConsoleRequest, Health, Observed, Snapshot as LinkSnapshot};
 
 /// The command reply slots and the factory-reset latch (both cores; its own critical sections).
@@ -53,6 +56,38 @@ pub static CORE1_WAKE: Signal<CS, ()> = Signal::new();
 
 /// Latest published state, 1 -> 0, overwritten at least every `PUBLISH_PERIOD_MS`.
 pub static SNAPSHOT: Mutex<CS, Cell<Option<Snapshot>>> = Mutex::new(Cell::new(None));
+
+/// The per-input view of load shedding of the publish in `SNAPSHOT` (`m2-load-shedding` D10), beside
+/// it so that a reader of the snapshot alone does not copy it. Written and read only under
+/// `SNAPSHOT`'s lock ([`publish_state`], [`published_state`]), so the two are of one publish.
+static SHEDDING_VIEW: Mutex<CS, Cell<SheddingView>> = Mutex::new(Cell::new(SheddingView::EMPTY));
+
+/// Core 1: both halves of one publish.
+pub fn publish_state(snapshot: Snapshot, view: SheddingView) {
+    SNAPSHOT.lock(|s| {
+        s.set(Some(snapshot));
+        SHEDDING_VIEW.lock(|v| v.set(view));
+    });
+}
+
+/// Core 0: what the state document is rendered from; `None` before the first publish.
+pub fn published_state() -> Option<(Snapshot, SheddingView)> {
+    SNAPSHOT.lock(|s| SHEDDING_VIEW.lock(|v| s.get().map(|s| (s, v.get()))))
+}
+
+/// The load shedding settings and whether the phase count is defaulted, 0 -> 1
+/// (`m2-load-shedding` D8): a level that core 1 reads at the start of every turn. Its initial value
+/// is "settings lost" (enabled with no limit), so shedding is never silently off; it is then
+/// written with stored settings only ([`store_shedding_settings`]).
+pub static SHEDDING_SETTINGS: Mutex<CS, Cell<(SheddingSettings, bool)>> =
+    Mutex::new(Cell::new((SheddingSettings::UNREADABLE, true)));
+
+/// The stored settings into [`SHEDDING_SETTINGS`]: at boot before core 1 starts
+/// (`control::build`), then on `SheddingStored` (the `config` task).
+pub fn store_shedding_settings(config: &ConfigManager) {
+    let level = (config.shedding(), config.installer_phases_defaulted());
+    SHEDDING_SETTINGS.lock(|s| s.set(level));
+}
 
 /// A new `SNAPSHOT` for the `config` task (latest wins).
 pub static SNAPSHOT_TO_CONFIG: Signal<CS, ()> = Signal::new();
