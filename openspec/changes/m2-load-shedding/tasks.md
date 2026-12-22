@@ -123,7 +123,7 @@ Order of groups 1 to 4: group 1 first, alone. Then in parallel, each in its own 
 ## 8. Integration checks
 
 - [ ] 8.1 Budgets at HEAD: `release esp32` delta under the change cap and the gate; classic statics, `MAIN_BYTES` unchanged, main-stack margins (≥ 1,000 B) and L2 high-waters (≤ 24,448 B); UI size. Verify: figures recorded in D12 with their level [L1, L2]
-- [ ] 8.2 `safety-reviewer` on the whole diff (current path, resolver, storage). Verify: gate passed, findings folded
+- [x] 8.2 `safety-reviewer` on the whole diff (current path, resolver, storage). Verify: gate passed, findings folded
 
 ## 9. L3, owner only (test charger .147 with the owner's ZLinky; no vehicle)
 

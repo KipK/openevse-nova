@@ -182,7 +182,7 @@ After a shedding stop (the fallback `stop`, or a shedding cap below 6000 mA), th
 - **THEN** the applied cap stays at most 12000 mA until 60 s after the end of the stop
 
 ### Requirement: Missing data applies the installer's fallback
-When a set limit needs an input that is not live, a missing one included, or MQTT is disabled, unconfigured or unreadable, the fallback SHALL apply: with `stop`, the shedding cap is 0 mA, so charging pauses; with `min`, the shedding cap is 6000 mA, or the cap in force when that is lower. The fallback SHALL apply within the refresh delay plus 1000 ms of the last live reading, and within 1000 ms of an error.
+When a set limit needs an input that is not live, a missing one included, or MQTT is disabled, unconfigured or unreadable, or the shedding settings are unreadable, the fallback SHALL apply: with `stop`, the shedding cap is 0 mA, so charging pauses; with `min`, the shedding cap is 6000 mA, or the cap in force when that is lower. The fallback SHALL apply within the refresh delay plus 1000 ms of the last live reading, and within 1000 ms of an error.
 
 #### Scenario: Meter feed stops, fallback stop
 - **WHEN** the fallback is `stop`, the refresh delay 60 s, and the grid power feed stops while charging at 16 A
