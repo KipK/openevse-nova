@@ -43,18 +43,25 @@
 //! Change `m2-pause-across-restart` (task 4.3), `scenario_lost_wake_reports_never_shorten_the_
 //! off_time` (P9): the operations of the first property plus "the next `$AT` is lost". The
 //! oracle is the frame check of the minimum off time, from the fake's relay.
+//!
+//! Task 1.2 of the same change, `scenario_nova_crashes_never_end_a_stop_that_is_not_novas` (P6,
+//! P7, P9, P11): Nova crashes too, with the hint only if the pause was offered, and wakes go
+//! through 0x00 whoever causes them. Oracles, and what they do not demand: `charger_support::
+//! crash`.
 mod charger_support;
 #[path = "../../rapi/tests/link_support/mod.rs"]
 mod link_support;
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 
+use charger_support::crash::{Blind, STOP_DURING_WAKE};
 use charger_support::{by_nova, config, normal, ChargerHarness, CLOCK_END_MS};
 use evse_core::charger::{
     Command, Mode, PauseCause, UserSettings, MIN_LIMIT_MA, MIN_OFF_MS, PLAUSIBLE_UNIX_S,
 };
 use evse_core::constraints::ControllerTarget;
-use link_support::{Cause, FakeController};
+use link_support::{Cause, FakeController, Override};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestCaseError, TestError, TestRunner};
 use rapi::link::Health;
@@ -135,6 +142,60 @@ enum Op {
     /// within one Nova run: a new run cannot know of a wake of the previous one (design D7,
     /// accepted residual).
     RestartNovaSettled,
+    Crash(Crash),
+    /// The installer maximum closes a gate, or opens it.
+    Gate(bool),
+    /// A press (if it acts locally) or the delay timer wakes the controller, through 0x00.
+    WakeThroughZero,
+    /// The relay closes with its `$AT` lost, after a 0x00 entered `before_poll_ms` before a
+    /// `$GS` is due, opens `charge_ms` later, and a `Resume` comes `again_ms` after that.
+    UnseenCharge {
+        start: UnseenStart,
+        before_poll_ms: u64,
+        charge_ms: u64,
+        end: ChargeEnd,
+        again_ms: u64,
+    },
+    /// A gate closes on a charge, `stop` comes on top of it, Nova crashes, the gate opens.
+    PauseThenCrash {
+        stop: Option<Command>,
+        pause_ms: u64,
+        crash: Crash,
+        run_ms: u64,
+    },
+    /// An external stop, a `Resume` whose `$FE` the controller refuses, a gate closes at once,
+    /// and Nova crashes `crash_ms` later.
+    RefusedResumeThenCrash {
+        crash_ms: u64,
+    },
+}
+
+/// See [`ChargerHarness::crash_nova_blind`].
+#[derive(Clone, Copy, Debug)]
+struct Crash {
+    before_ms: u64,
+    event: Blind,
+    after_ms: u64,
+    off_not_stored: bool,
+}
+
+/// What closes the relay in [`Op::UnseenCharge`], always through 0x00.
+#[derive(Clone, Copy, Debug)]
+enum UnseenStart {
+    Resume,
+    /// A press where it acts locally, else the delay timer.
+    LocalWake,
+    /// The controller ends a fault by itself.
+    Fault,
+}
+
+/// What opens the relay in [`Op::UnseenCharge`]; `reported`: the `$AT fe` arrives, which shows
+/// the relay closed.
+#[derive(Clone, Copy, Debug)]
+enum ChargeEnd {
+    Nova { stop: Stop, reported: bool },
+    OwnSleep { reported: bool },
+    Reboot,
 }
 
 /// What pauses in [`Op::UnseenClosure`].
@@ -279,6 +340,94 @@ fn lossy_op() -> impl Strategy<Value = Op> {
                 again_ms,
             }),
     ]
+}
+
+fn crash() -> impl Strategy<Value = Crash> {
+    let event = prop_oneof![
+        4 => Just(Blind::Nothing),
+        1 => Just(Blind::Wake),
+        1 => Just(Blind::WakeAndStop),
+        3 => proptest::option::weighted(0.8, any::<bool>())
+            .prop_map(|timer| Blind::Reboot { timer }),
+    ];
+    (0u64..3_000, event, 0u64..3_000, any::<bool>()).prop_map(
+        |(before_ms, event, after_ms, off_not_stored)| Crash {
+            before_ms,
+            event,
+            after_ms,
+            off_not_stored,
+        },
+    )
+}
+
+fn stop() -> impl Strategy<Value = Stop> {
+    prop_oneof![Just(Stop::Off), Just(Stop::Pause), Just(Stop::Gate)]
+}
+
+/// [`op`] plus crashes of Nova and every wake through 0x00 (change `m2-pause-across-restart`
+/// task 1.2).
+fn crash_op() -> impl Strategy<Value = Op> {
+    let start = prop_oneof![
+        Just(UnseenStart::Resume),
+        Just(UnseenStart::LocalWake),
+        Just(UnseenStart::Fault),
+    ];
+    // The 0x00 lasts 250 ms.
+    let before_poll_ms = prop_oneof![1u64..250, 0u64..5_000];
+    let end = prop_oneof![
+        3 => (stop(), any::<bool>())
+            .prop_map(|(stop, reported)| ChargeEnd::Nova { stop, reported }),
+        3 => any::<bool>().prop_map(|reported| ChargeEnd::OwnSleep { reported }),
+        1 => Just(ChargeEnd::Reboot),
+    ];
+    let user_stop = prop_oneof![Just(Command::Pause), Just(Command::SetMode(Mode::Off))];
+    prop_oneof![
+        16 => op().prop_map(|op| match op {
+            Op::RestartNova => Op::Crash(Crash {
+                before_ms: 0,
+                event: Blind::Nothing,
+                after_ms: 0,
+                off_not_stored: false,
+            }),
+            op => op,
+        }),
+        3 => crash().prop_map(Op::Crash),
+        1 => any::<bool>().prop_map(Op::Gate),
+        1 => Just(Op::LoseNextAt),
+        1 => Just(Op::WakeThroughZero),
+        4 => (start, before_poll_ms, 0u64..5_000, end, 20_000u64..32_000).prop_map(
+            |(start, before_poll_ms, charge_ms, end, again_ms)| Op::UnseenCharge {
+                start,
+                before_poll_ms,
+                charge_ms,
+                end,
+                again_ms,
+            }
+        ),
+        3 => (
+            proptest::option::weighted(0.4, user_stop),
+            0u64..40_000,
+            crash(),
+            0u64..70_000,
+        )
+            .prop_map(|(stop, pause_ms, crash, run_ms)| Op::PauseThenCrash {
+                stop,
+                pause_ms,
+                crash,
+                run_ms,
+            }),
+        1 => prop_oneof![Just(0u64), 0u64..6_000]
+            .prop_map(|crash_ms| Op::RefusedResumeThenCrash { crash_ms }),
+    ]
+}
+
+/// [`controller`] whose relay opens up to 3 s after a sleep.
+fn crash_controller() -> impl Strategy<Value = FakeController> {
+    let sleep_relay_ms = prop_oneof![1 => Just(0u64), 1 => 0u64..3_000];
+    (controller(), sleep_relay_ms).prop_map(|(mut ctl, sleep_relay_ms)| {
+        ctl.sleep_relay_ms = sleep_relay_ms;
+        ctl
+    })
 }
 
 /// Clock origin: 0, or within about 200 s of `u64::MAX`, so the saturating deadline paths
@@ -463,29 +612,11 @@ fn apply(h: &mut ChargerHarness, op: Op) {
         } => {
             let _ = h.command(Command::SetMode(Mode::Off));
             h.advance(MIN_OFF_MS + 1000);
-            if let Some(read) = h.ch.link().snapshot().state {
-                let poll_ms = read
-                    .observed_at_ms
-                    .saturating_add(u64::from(h.ch.link().config().polls.status_ms));
-                h.advance(poll_ms.saturating_sub(before_poll_ms).saturating_sub(h.now));
-            }
+            advance_to_poll(h, before_poll_ms);
             h.ctl.drop_next_at = true;
             let _ = h.command(Command::SetMode(Mode::Normal));
             h.advance(before_poll_ms + stop_ms);
-            match stop {
-                Stop::Off => {
-                    let _ = h.command(Command::SetMode(Mode::Off));
-                    let _ = h.command(Command::SetMode(Mode::Normal));
-                }
-                Stop::Pause => {
-                    let _ = h.command(Command::Pause);
-                }
-                Stop::Gate => {
-                    let max_ma = h.installer_max_ma;
-                    h.set_installer_max(0);
-                    h.set_installer_max(max_ma);
-                }
-            }
+            stop_at_once(h, stop);
             h.advance(again_ms);
             let _ = h.command(Command::Resume);
         }
@@ -494,7 +625,142 @@ fn apply(h: &mut ChargerHarness, op: Op) {
             h.advance(250);
             apply(h, Op::RestartNova);
         }
+        Op::Crash(crash) => apply_crash(h, crash),
+        Op::Gate(open) => h.set_installer_max(if open { 32_000 } else { 0 }),
+        Op::WakeThroughZero if running => {
+            h.ctl.wake_locally(h.now, local_wake_cause(h));
+        }
+        Op::UnseenCharge {
+            start,
+            before_poll_ms,
+            charge_ms,
+            end,
+            again_ms,
+        } => {
+            charge_again(h);
+            match start {
+                UnseenStart::Fault => apply(h, Op::Fault),
+                UnseenStart::Resume | UnseenStart::LocalWake => {
+                    let _ = h.command(Command::Pause);
+                    h.advance(MIN_OFF_MS);
+                }
+            }
+            advance_to_poll(h, before_poll_ms);
+            h.ctl.drop_next_at = true;
+            match start {
+                UnseenStart::Fault => {
+                    h.ctl.recover_through_zero(h.now);
+                }
+                UnseenStart::Resume => {
+                    let _ = h.command(Command::Resume);
+                }
+                UnseenStart::LocalWake => apply(h, Op::WakeThroughZero),
+            }
+            h.advance(250 + charge_ms);
+            match end {
+                ChargeEnd::Nova { stop, reported } => {
+                    h.ctl.drop_next_at = !reported;
+                    stop_at_once(h, stop);
+                }
+                ChargeEnd::OwnSleep { reported } => {
+                    if matches!(h.ctl.state, 0x01..=0x03) {
+                        let bytes = h.ctl.sleep_by_itself(h.now, Cause::Own);
+                        if reported {
+                            h.inject(&bytes);
+                        }
+                    }
+                }
+                ChargeEnd::Reboot => {
+                    let bytes = h.ctl.boot(h.now, false);
+                    h.inject(&bytes);
+                }
+            }
+            h.advance(again_ms);
+            let _ = h.command(Command::Resume);
+        }
+        Op::PauseThenCrash {
+            stop,
+            pause_ms,
+            crash,
+            run_ms,
+        } => {
+            charge_again(h);
+            h.set_installer_max(0);
+            h.advance(pause_ms);
+            if let Some(cmd) = stop {
+                let _ = h.command(cmd);
+            }
+            apply_crash(h, crash);
+            h.set_installer_max(32_000);
+            h.advance(run_ms);
+        }
+        Op::RefusedResumeThenCrash { crash_ms } if running => {
+            apply(h, Op::LocalSleep(Cause::Own));
+            h.advance(MIN_OFF_MS + 1000);
+            h.ctl.override_next("FE", Override::Nk(""));
+            let _ = h.command(Command::Resume);
+            h.set_installer_max(0);
+            h.ctl.clear_overrides();
+            h.advance(crash_ms);
+            h.crash_nova();
+            h.set_installer_max(32_000);
+        }
         _ => {}
+    }
+}
+
+/// Up to `before_poll_ms` before the next `$GS`.
+fn advance_to_poll(h: &mut ChargerHarness, before_poll_ms: u64) {
+    if let Some(read) = h.ch.link().snapshot().state {
+        let poll_ms = read
+            .observed_at_ms
+            .saturating_add(u64::from(h.ch.link().config().polls.status_ms));
+        h.advance(poll_ms.saturating_sub(before_poll_ms).saturating_sub(h.now));
+    }
+}
+
+/// Nova pauses now; for Off and the gate, the cause ends at once and the off time holds.
+fn stop_at_once(h: &mut ChargerHarness, stop: Stop) {
+    match stop {
+        Stop::Off => {
+            let _ = h.command(Command::SetMode(Mode::Off));
+            let _ = h.command(Command::SetMode(Mode::Normal));
+        }
+        Stop::Pause => {
+            let _ = h.command(Command::Pause);
+        }
+        Stop::Gate => {
+            let max_ma = h.installer_max_ma;
+            h.set_installer_max(0);
+            h.set_installer_max(max_ma);
+        }
+    }
+}
+
+fn apply_crash(h: &mut ChargerHarness, c: Crash) {
+    h.crash_nova_blind(c.before_ms, c.event, c.after_ms, c.off_not_stored);
+}
+
+/// The user turns everything on again: the controller charges, if it can, whatever came before.
+fn charge_again(h: &mut ChargerHarness) {
+    h.ctl.mute = false;
+    h.ctl.drop_next_at = false;
+    h.ctl.delay_timer_valid = false;
+    h.set_installer_max(32_000);
+    let _ = h.command(Command::SetMode(Mode::Normal));
+    if !matches!(h.ctl.state, 0x01..=0x03) {
+        h.advance(MIN_OFF_MS + 6_000);
+        let _ = h.command(Command::Resume);
+        h.advance(1_000);
+    }
+}
+
+/// A press where it acts locally, else the start time of the delay timer.
+fn local_wake_cause(h: &ChargerHarness) -> Cause {
+    if h.button_is_novas() {
+        Cause::Own
+    } else {
+        Cause::Button
     }
 }
 
@@ -512,6 +778,8 @@ struct Counts {
     handover_refused: u32,
     fe_after_handover: u32,
     fs_after_unseen_closure: u32,
+    /// Cases per path of [`crash::Crashes::hits`].
+    crashes: BTreeMap<&'static str, u32>,
 }
 
 fn run_case(
@@ -521,6 +789,10 @@ fn run_case(
     ops: Vec<Op>,
     counts: &RefCell<Counts>,
 ) -> Result<(), TestCaseError> {
+    run_harness(harness(ctl, off, origin), ops, counts)
+}
+
+fn harness(ctl: FakeController, off: bool, origin: u64) -> ChargerHarness {
     let settings = if off {
         UserSettings {
             mode: Mode::Off,
@@ -533,6 +805,14 @@ fn run_case(
     h.now = origin;
     h.nova_start_ms = origin;
     h.ctl.hb_last_pulse_ms = origin;
+    h
+}
+
+fn run_harness(
+    mut h: ChargerHarness,
+    ops: Vec<Op>,
+    counts: &RefCell<Counts>,
+) -> Result<(), TestCaseError> {
     h.start();
     for op in ops {
         // A frozen clock reads nothing more from the controller: oracles built on what the
@@ -592,6 +872,9 @@ fn run_case(
     c.handover_refused += u32::from(h.cov.handover_refused);
     c.fe_after_handover += u32::from(h.cov.fe_after_handover);
     c.fs_after_unseen_closure += u32::from(h.cov.fs_after_unseen_closure);
+    for what in h.crashes.iter().flat_map(|crashes| &crashes.hits) {
+        *c.crashes.entry(what).or_default() += 1;
+    }
     Ok(())
 }
 
@@ -725,6 +1008,116 @@ fn scenario_lost_wake_reports_never_shorten_the_off_time() {
     );
     // About 60 % of the share measured over 10 000 cases (24.3 %).
     assert!(share >= 14.0, "coverage: {share:.1} % < 14 %");
+}
+
+/// Change `m2-pause-across-restart` task 1.2 (P6, P7, P9, P11), 10 000 cases: whatever happens
+/// around a crash of Nova, the next run ends no stop that is not Nova's own pause, and no relay
+/// closes within the minimum off time of an opening that Nova was told of.
+#[test]
+fn scenario_nova_crashes_never_end_a_stop_that_is_not_novas() {
+    let config = Config {
+        cases: CASES,
+        source_file: Some(file!()),
+        ..Config::default()
+    };
+    let mut runner = TestRunner::new(config);
+    let counts = RefCell::new(Counts::default());
+    let strategy = (
+        crash_controller(),
+        any::<bool>(),
+        origin(),
+        prop::collection::vec(crash_op(), 1..40),
+    );
+    let result = runner.run(&strategy, |(ctl, off, origin, ops)| {
+        let mut h = harness(ctl, off, origin);
+        h.judge_crashes();
+        run_harness(h, ops, &counts)
+    });
+    match result {
+        Ok(()) => {}
+        Err(TestError::Fail(reason, (ctl, off, origin, ops))) => panic!(
+            "Test failed: {reason}.\nminimal failing input: ctl = {ctl:#?}, off = {off}, \
+             origin = {origin}, ops = {ops:#?}\n\tsuccesses: 0"
+        ),
+        Err(e) => panic!("{e}"),
+    }
+    let c = counts.into_inner();
+    eprintln!("coverage over {} cases:", c.cases);
+    for (what, n) in &c.crashes {
+        eprintln!("  {what}: {n}");
+    }
+    // At about 60 % of the least count of twelve runs of 10 000 cases.
+    for (what, min) in [
+        ("$FE after a takeover", 1080),
+        ("crash: Nova's pause, not offered", 1960),
+        ("crash: pause offered, awake at the start", 454),
+        ("crash: pause offered, nothing while down", 1160),
+        ("crash: pause offered, then a stop while down", 650),
+        ("crash: stopped by a user or the controller", 4280),
+        ("opening: closure read", 2280),
+        ("opening: only Nova's own wake known", 540),
+        ("opening: Nova's own wake, 0xFE read before and after", 125),
+        ("opening: only the fault read", 300),
+        ("opening: only the 0x00 of a local wake read", 44),
+        (
+            "opening: only the fault or the 0x00 read, and no relay flag",
+            118,
+        ),
+        ("opening: only the relay flag of the sleep read", 62),
+    ] {
+        let n = c.crashes.get(what).copied().unwrap_or(0);
+        assert!(n >= min, "{what}: {n} cases < {min}");
+    }
+}
+
+/// The edge of the exclusion `STOP_DURING_WAKE` (design R8): the stop, a press or the delay
+/// timer, counts only before the reply timeout of a `$FE` that got no answer. 2.5 s after it,
+/// the stop is still judged.
+#[test]
+fn only_a_stop_before_the_reply_timeout_of_a_wake_is_excluded() {
+    // The `$FE` is lost after a press woke the controller, or only its answer is.
+    for woken_by_a_press in [false, true] {
+        for cause in [Cause::Button, Cause::Own] {
+            for (stop_ms, excluded) in [(300, true), (1000, true), (2500, false)] {
+                judge_a_stop_after_a_lost_wake(woken_by_a_press, cause, stop_ms, excluded);
+            }
+        }
+    }
+}
+
+fn judge_a_stop_after_a_lost_wake(
+    woken_by_a_press: bool,
+    cause: Cause,
+    stop_ms: u64,
+    excluded: bool,
+) {
+    let case = format!("woken by a press: {woken_by_a_press}, {cause:?} at {stop_ms} ms");
+    let mut ctl = FakeController::charging_v9();
+    ctl.at_events = true;
+    ctl.btn_menu = false;
+    let mut h = harness(ctl, false, 0);
+    h.judge_crashes();
+    h.start();
+    let _ = h.command(Command::Pause);
+    h.advance(MIN_OFF_MS + 5000);
+    h.ctl.drop_next_at = true;
+    if woken_by_a_press {
+        h.ctl.wake_locally(h.now, Cause::Button);
+        h.advance(300);
+        h.ctl.override_next("FE", Override::Mute);
+    } else {
+        h.ctl.override_next("FE", Override::ReplyLost);
+    }
+    let _ = h.command(Command::Resume);
+    h.advance(stop_ms);
+    assert_eq!(h.ctl.state, 0x03, "{case}");
+    let at = h.ctl.sleep_by_itself(h.now, cause);
+    h.inject(&at);
+    assert_eq!(h.external_stop_held(), !excluded, "{case}");
+    // The frame check judges every later `$FE`.
+    h.advance(60_000);
+    let hits = h.crashes.map(|c| c.hits).unwrap_or_default();
+    assert_eq!(hits.contains(STOP_DURING_WAKE), excluded, "{case}");
 }
 
 /// Regression (CI on 3f2e5e4, "SB at 63000 within the minimum off time from 61000"): a

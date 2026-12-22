@@ -217,6 +217,10 @@ pub struct FakeController {
     pub sleep_relay_ms: u64,
     /// When the relay left closed by a `Sleep()` opens.
     relay_opens_at: Option<u64>,
+    /// The delay timer is on, valid, and outside its window: it puts the controller back to
+    /// sleep 1 s after any wake that no one made at the button (`main.cpp` l.2330-2372). A
+    /// wake by the controller itself is the start of that window: it ends this.
+    pub delay_timer_valid: bool,
 }
 
 impl FakeController {
@@ -274,6 +278,7 @@ impl FakeController {
             gg_measured_ma: 0,
             sleep_relay_ms: 0,
             relay_opens_at: None,
+            delay_timer_valid: false,
         }
     }
 
@@ -340,6 +345,24 @@ impl FakeController {
     pub fn next_event_ms(&self) -> Option<u64> {
         self.waking
             .map(|(at_ms, _)| at_ms.saturating_add(self.wake_delay_ms()))
+            .or(self.timer_sleep_at())
+    }
+
+    /// When the valid delay timer ends the wake in force (see
+    /// [`FakeController::delay_timer_valid`]).
+    fn timer_sleep_at(&self) -> Option<u64> {
+        let last = self.transitions.last()?;
+        (self.delay_timer_valid
+            && !self.boot_locked
+            && matches!(self.state, 0x01..=0x03)
+            && last.cause != Cause::Button)
+            .then(|| last.at_ms.saturating_add(1000))
+    }
+
+    /// Nova is down: what the controller has sent, or was about to send late, is lost.
+    pub fn lose_pending_reports(&mut self) {
+        self.deferred_at.clear();
+        self.woke = false;
     }
 
     /// How long `Update()` keeps 0x00 after an `Enable()`: the pilot reading must last
@@ -383,6 +406,10 @@ impl FakeController {
                 self.woke = true;
                 self.set_state(now_ms, self.awake_state, cause);
             }
+        }
+        if self.timer_sleep_at().is_some_and(|at_ms| now_ms >= at_ms) {
+            self.set_state(now_ms, 0xFE, Cause::DelayTimer);
+            self.woke = true;
         }
         let interval_ms = u64::from(self.hb_interval_s) * 1000;
         if self.heartbeat_supported
@@ -576,6 +603,7 @@ impl FakeController {
 
     /// Wake on its own (e.g. delay timer start time); returns the `$AT`.
     pub fn wake_by_itself(&mut self, now_ms: u64) -> Vec<u8> {
+        self.delay_timer_valid = false;
         self.set_state(now_ms, self.awake_state, Cause::Own);
         self.spontaneous_at()
     }
@@ -587,6 +615,7 @@ impl FakeController {
         if !matches!(self.state, 0xFE | 0xFF) || self.boot_locked {
             return false;
         }
+        self.delay_timer_valid &= cause == Cause::Button;
         self.set_state(now_ms, 0x00, cause);
         self.waking = Some((now_ms, cause));
         true
@@ -602,6 +631,17 @@ impl FakeController {
     pub fn recover(&mut self, now_ms: u64) -> Vec<u8> {
         self.set_state(now_ms, self.awake_state, Cause::Own);
         self.spontaneous_at()
+    }
+
+    /// The controller ends a fault by itself through 0x00, as after an `Enable()`
+    /// ([`FakeController::wake_locally`]). Returns whether it acted.
+    pub fn recover_through_zero(&mut self, now_ms: u64) -> bool {
+        if !matches!(self.state, 0x04..=0x11) {
+            return false;
+        }
+        self.set_state(now_ms, 0x00, Cause::Own);
+        self.waking = Some((now_ms, Cause::Own));
+        true
     }
 
     /// Front button press. Disabled (`$GE` flag 0x8000, `$FF B 0`): the press is only sent

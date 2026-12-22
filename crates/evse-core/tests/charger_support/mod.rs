@@ -51,6 +51,8 @@
 //! checked for their shape and the installer maximum only; the guards are the link tests'.
 #![allow(dead_code)]
 
+pub mod crash;
+
 use crate::link_support::{parse_frame, Cause, FakeController};
 use evse_core::charger::{
     ButtonAction, ChargeStatus, Charger, ChargerConfig, Command, Event, EventKind, Mode,
@@ -128,6 +130,8 @@ pub struct RunFrame {
     pub fs: bool,
     /// Lost on a cut line.
     pub lost: bool,
+    /// Got a final answer (`$OK` or `$NK` with its id).
+    pub answered: bool,
 }
 
 /// An active state (0x01-0x03) carried back to Nova on a live line (`$GS` reply or `$AT`),
@@ -264,6 +268,8 @@ pub struct ChargerHarness {
     sent_at_reboot: Option<usize>,
     /// The re-send after a reboot went above the new load shedding cap.
     resent_above_cap: bool,
+    /// The oracles of [`crash`]; `None`: off.
+    pub crashes: Option<crash::Crashes>,
 }
 
 pub fn config() -> ChargerConfig {
@@ -333,6 +339,7 @@ impl ChargerHarness {
             cap_before_rx_ma: None,
             sent_at_reboot: None,
             resent_above_cap: false,
+            crashes: None,
         }
     }
 
@@ -368,18 +375,9 @@ impl ChargerHarness {
         self.restart(cfg, settings, Some(created_ms));
     }
 
-    /// Nova crashes now and starts again at once with the stored settings; the hint is given
-    /// only if the pause was offered at that moment, as the hand-over note does (change
-    /// `m2-pause-across-restart`). Returns whether it was.
+    /// [`Self::crash_nova_blind`] with an immediate restart.
     pub fn crash_nova(&mut self) -> bool {
-        let settings = self.ch.settings();
-        let offered = self.ch.own_pause_to_hand_over();
-        if offered {
-            self.restart_nova_handover(settings, self.now);
-        } else {
-            self.restart_nova(settings);
-        }
-        offered
+        self.crash_nova_blind(0, crash::Blind::Nothing, 0, false)
     }
 
     fn restart(&mut self, cfg: ChargerConfig, settings: UserSettings, hint: Option<u64>) {
@@ -605,6 +603,7 @@ impl ChargerHarness {
     pub fn receive(&mut self, bytes: &[u8]) {
         self.cap_before_rx_ma = self.shedding_cap_ma();
         self.hand_over_grid();
+        self.note_readings(bytes, self.sent.last().is_some_and(|s| s.body == "GS"));
         self.ch.handle_bytes(self.now, bytes);
         if let Some(o) = self.ch.link().snapshot().state {
             let new = self.active_read_ms.last() != Some(&o.observed_at_ms);
@@ -677,6 +676,7 @@ impl ChargerHarness {
                 transitions_before: self.ctl.transitions.len(),
                 fs: body == "FS",
                 lost: self.ctl.mute,
+                answered: false,
             });
         }
         if matches!(body.as_str(), "FE" | "SB") {
@@ -709,6 +709,12 @@ impl ChargerHarness {
             let answered = chunks
                 .iter()
                 .any(|c| c.windows(4).any(|w| matches!(w, b"$OK " | b"$NK ")));
+            if let Some(f) = self.run_frames.last_mut() {
+                f.answered = answered;
+            }
+            if chunks.iter().any(|c| c.starts_with(b"$NK ")) {
+                self.note_refused_wake();
+            }
             if answered || (asleep_before && self.ctl.state != 0xFE) {
                 self.pending_stop_resumes = 0;
             }
@@ -749,8 +755,7 @@ impl ChargerHarness {
         for _ in 0..1000 {
             if !self.step() {
                 self.check_resent_corrected();
-                // Its `debug_assert` on the latches holds after every input.
-                let _ = self.ch.own_pause_to_hand_over();
+                self.check_offer();
                 return;
             }
         }
@@ -1019,7 +1024,10 @@ impl ChargerHarness {
         for (i, t) in self.ctl.transitions.iter().enumerate() {
             if t.to == 0xFE {
                 any_sleep = Some((i, t.at_ms));
-                if t.cause != Cause::Nova && !self.lost_pause_before(i) {
+                if t.cause != Cause::Nova
+                    && !self.lost_pause_before(i)
+                    && self.stop_unseen(i).is_none()
+                {
                     ext = Some((i, t.at_ms));
                 }
             } else if matches!(t.to, 0x01..=0x03) {
@@ -1152,11 +1160,17 @@ impl ChargerHarness {
     /// run, not followed by a resume decision nor by a local wake of the controller.
     pub fn user_pause_truth(&self) -> Option<u64> {
         let p = *self.pauses.last()?;
-        let owned = self.ctl.ge_flags & GE_BUTTON_DISABLED != 0;
+        let owned = self.button_is_novas();
+        let transitions = &self.ctl.transitions;
         let ended = self.resumes.iter().any(|r| *r >= p)
-            || self.ctl.transitions.iter().any(|t| {
+            || transitions.iter().enumerate().any(|(i, t)| {
+                // `Enable()` goes through 0x00.
+                let from = match t.from {
+                    0x00 if i > 0 => transitions[i - 1].from,
+                    from => from,
+                };
                 t.at_ms >= p
-                    && t.from == 0xFE
+                    && from == 0xFE
                     && matches!(t.to, 0x01..=0x03)
                     && (t.cause == Cause::Button || (t.cause == Cause::Own && !owned))
             });
@@ -1318,10 +1332,12 @@ impl ChargerHarness {
                 self.now,
                 self.update_hold
             );
-            let window_from = self
-                .last_relay_open_ms()
-                .unwrap_or(0)
-                .max(self.nova_start_ms);
+            // With the oracles of `crash`, they judge the relay openings.
+            let opened_ms = match self.crashes {
+                None => self.last_relay_open_ms().unwrap_or(0),
+                Some(_) => 0,
+            };
+            let window_from = opened_ms.max(self.nova_start_ms);
             // The window bounds relay closures: `$FE` only wakes a sleeping controller and
             // `$SB` only a locked one. A `$FE` to a controller that rebooted unseen into its
             // boot lock (the link detects it at its next reading) closes nothing: the
@@ -1336,6 +1352,7 @@ impl ChargerHarness {
                 "{body} at {} within the minimum off time from {window_from}",
                 self.now
             );
+            self.check_wake_after_crashes(body, closes);
             if let Some(p) = self.user_pause_truth() {
                 panic!("{body} at {} during the user pause of {p}", self.now);
             }
