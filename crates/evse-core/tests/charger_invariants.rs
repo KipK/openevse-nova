@@ -55,7 +55,7 @@ mod link_support;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-use charger_support::crash::{Blind, STOP_DURING_WAKE};
+use charger_support::crash::{Blind, STOP_DURING_WAKE, WAKE_SENT_AGAIN};
 use charger_support::{by_nova, config, normal, ChargerHarness, CLOCK_END_MS};
 use evse_core::charger::{
     Command, Mode, PauseCause, UserSettings, MIN_LIMIT_MA, MIN_OFF_MS, PLAUSIBLE_UNIX_S,
@@ -1072,14 +1072,24 @@ fn scenario_nova_crashes_never_end_a_stop_that_is_not_novas() {
 
 /// The edge of the exclusion `STOP_DURING_WAKE` (design R8): the stop, a press or the delay
 /// timer, counts only before the reply timeout of a `$FE` that got no answer. 2.5 s after it,
-/// the stop is still judged.
+/// the stop is still judged. And that of `WAKE_SENT_AGAIN` (its third case): only if that `$FE`
+/// closed the relay and the `$AT fe` of the stop is lost too.
 #[test]
 fn only_a_stop_before_the_reply_timeout_of_a_wake_is_excluded() {
     // The `$FE` is lost after a press woke the controller, or only its answer is.
     for woken_by_a_press in [false, true] {
         for cause in [Cause::Button, Cause::Own] {
-            for (stop_ms, excluded) in [(300, true), (1000, true), (2500, false)] {
-                judge_a_stop_after_a_lost_wake(woken_by_a_press, cause, stop_ms, excluded);
+            for reported in [true, false] {
+                for (stop_ms, excluded) in [(300, true), (1000, true), (1999, true), (2500, false)]
+                {
+                    judge_a_stop_after_a_lost_wake(
+                        woken_by_a_press,
+                        cause,
+                        reported,
+                        stop_ms,
+                        excluded,
+                    );
+                }
             }
         }
     }
@@ -1088,10 +1098,13 @@ fn only_a_stop_before_the_reply_timeout_of_a_wake_is_excluded() {
 fn judge_a_stop_after_a_lost_wake(
     woken_by_a_press: bool,
     cause: Cause,
+    reported: bool,
     stop_ms: u64,
     excluded: bool,
 ) {
-    let case = format!("woken by a press: {woken_by_a_press}, {cause:?} at {stop_ms} ms");
+    let case = format!(
+        "woken by a press: {woken_by_a_press}, {cause:?} at {stop_ms} ms, reported: {reported}"
+    );
     let mut ctl = FakeController::charging_v9();
     ctl.at_events = true;
     ctl.btn_menu = false;
@@ -1112,12 +1125,16 @@ fn judge_a_stop_after_a_lost_wake(
     h.advance(stop_ms);
     assert_eq!(h.ctl.state, 0x03, "{case}");
     let at = h.ctl.sleep_by_itself(h.now, cause);
-    h.inject(&at);
+    if reported {
+        h.inject(&at);
+    }
     assert_eq!(h.external_stop_held(), !excluded, "{case}");
     // The frame check judges every later `$FE`.
     h.advance(60_000);
     let hits = h.crashes.map(|c| c.hits).unwrap_or_default();
     assert_eq!(hits.contains(STOP_DURING_WAKE), excluded, "{case}");
+    let sent_again = excluded && !reported && !woken_by_a_press;
+    assert_eq!(hits.contains(WAKE_SENT_AGAIN), sent_again, "{case}");
 }
 
 /// Regression (CI on 3f2e5e4, "SB at 63000 within the minimum off time from 61000"): a

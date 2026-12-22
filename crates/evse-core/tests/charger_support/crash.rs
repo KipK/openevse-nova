@@ -11,6 +11,7 @@ use std::collections::BTreeSet;
 use super::{ChargerHarness, RunFrame};
 use crate::link_support::Cause;
 use evse_core::charger::{Mode, MIN_OFF_MS};
+use rapi::link::Health;
 
 const VFLAG_RELAY_CLOSED: u16 = 0x0040;
 /// `Sleep()` leaves the relay closed this long at most (design D7).
@@ -36,6 +37,9 @@ pub const STOP_BEFORE_REBOOT: &str = "excluded: stop unreported when the control
 /// P6 (design R8): Nova's `$FE` gets no answer, no reading shows the controller awake, and a
 /// press or its delay timer puts it to sleep before the reply timeout.
 pub const STOP_DURING_WAKE: &str = "excluded: stop while Nova's $FE waits for a lost answer";
+/// P9 (design R8, third case): the relay closed by that `$FE` opened before the reply timeout
+/// and no reading came since, so Nova sends the `$FE` again at that timeout.
+pub const WAKE_SENT_AGAIN: &str = "excluded: $FE sent again after an unreported charge";
 
 /// What happens to the controller while Nova is down.
 #[derive(Clone, Copy, Debug)]
@@ -78,6 +82,10 @@ struct Carried {
 pub struct Crashes {
     /// Of the current Nova run, in wire order.
     readings: Vec<Reading>,
+    /// The link went down, or a `$AB` came, since the last reading: the next one that shows the
+    /// relay closed begins a new row.
+    row_ended: bool,
+    was_down: bool,
     /// Transitions before each `$FE` and `$SB` of the current run.
     wakes: Vec<usize>,
     carried: Option<Carried>,
@@ -234,7 +242,13 @@ impl ChargerHarness {
     pub(super) fn check_offer(&mut self) {
         // Its `debug_assert` on the latches holds after every input, whatever the test.
         let offered = self.ch.own_pause_to_hand_over();
-        if self.crashes.is_none() || !offered {
+        let down = self.health() == Health::Down;
+        let Some(c) = self.crashes.as_mut() else {
+            return;
+        };
+        c.row_ended |= down && !c.was_down;
+        c.was_down = down;
+        if !offered {
             return;
         }
         assert!(
@@ -265,6 +279,10 @@ impl ChargerHarness {
             // `$AT ss pp amps vvvv`, `$OK ss elapsed pp vvvv`.
             let tokens: Vec<&str> = body.split(' ').collect();
             let reading = match tokens[..] {
+                ["$AB", ..] => {
+                    c.row_ended = true;
+                    continue;
+                }
                 ["$AT", state, _, _, vflags] => (state, vflags),
                 ["$OK", state, _, _, vflags, ..] if gs => (state, vflags),
                 _ => continue,
@@ -280,10 +298,8 @@ impl ChargerHarness {
                 .find(|n| transitions[n - 1].to == state)
                 .unwrap_or(0);
             let closed = state == 0xFE && vflags & VFLAG_RELAY_CLOSED != 0;
-            let row = c.readings.last().filter(|r| {
-                // A new wake of Nova's ends the row.
-                c.wakes.last().is_none_or(|w| *w < r.after)
-            });
+            let row_ended = std::mem::take(&mut c.row_ended);
+            let row = c.readings.last().filter(|_| !row_ended);
             let since_ms = row.and_then(|r| r.closed_since_ms).unwrap_or(at_ms);
             c.readings.push(Reading {
                 at_ms,
@@ -378,6 +394,25 @@ impl ChargerHarness {
         })
     }
 
+    /// The `$FE` about to be sent repeats one whose answer was lost and that closed the relay:
+    /// it opened again (`i`) before the reply timeout, and nothing was read since.
+    fn sent_again(&self, i: usize) -> bool {
+        let transitions = &self.ctl.transitions;
+        let (Some(c), Some(f)) = (self.crashes.as_ref(), self.run_frames.last()) else {
+            return false;
+        };
+        let timeout_ms = u64::from(self.ch.link().config().reply_timeout_ms);
+        let timeout_at_ms = self.sent[f.sent_idx].at_ms.saturating_add(timeout_ms);
+        let closing = transitions[..i].iter().rposition(|t| t.to == 0x03);
+        !f.fs
+            && !f.answered
+            && closing
+                .is_some_and(|k| f.transitions_before <= k && transitions[k].cause == Cause::Nova)
+            && transitions[i].at_ms < timeout_at_ms
+            && self.now == timeout_at_ms
+            && c.readings.iter().all(|r| r.after <= i)
+    }
+
     /// Nova's `$FE` or `$SB` is about to reach the controller; `closes`: it may close the relay.
     pub(super) fn check_wake_after_crashes(&mut self, body: &str, closes: bool) {
         if self.crashes.is_none() {
@@ -409,6 +444,9 @@ impl ChargerHarness {
                 }
                 let late = self.now >= t.at_ms.saturating_add(MIN_OFF_MS);
                 match self.judge_opening(i) {
+                    Ok(_) if !late && body == "FE" && self.sent_again(i) => {
+                        self.hit(WAKE_SENT_AGAIN);
+                    }
                     Ok(told_by) => {
                         assert!(
                             late,
