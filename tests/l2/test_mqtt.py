@@ -139,8 +139,10 @@ def _connected(unit, *, auth: bool = False, protocol: str = "5", pre=None, **ove
             pre(broker)
         with broker.subscribe(f"{BASE}/#") as sub:
             put(unit, settings(broker, protocol=protocol, **over))
-            wait_state(unit, "connected", 60)
-            sub.wait(AVAILABILITY, "online", timeout_s=20)
+            # `online` first: right after the PUT the status may still show the old session's `connected`. Then the
+            # state: `online` goes out before the SUBSCRIBEs, `connected` is set once they are all acknowledged.
+            sub.wait(AVAILABILITY, "online", timeout_s=60)
+            wait_state(unit, "connected", 20)
             yield broker, sub
 
 
@@ -174,8 +176,8 @@ def _on_home(unit) -> None:
         return
     mark = sub.mark()
     put(unit, want)
-    wait_state(unit, "connected", 90)
-    sub.wait(AVAILABILITY, "online", mark=mark, timeout_s=30)
+    sub.wait(AVAILABILITY, "online", mark=mark, timeout_s=90)  # the new session, then its SUBSCRIBEs (`_connected`)
+    wait_state(unit, "connected", 30)
 
 
 def _dropped_retained(unit, expected: int) -> dict:
@@ -845,7 +847,7 @@ def test_scenario_measured_voltage_follows_the_mqtt_reading(chain):
     back the nominal voltage; a new live 236.4 and then disabling MQTT gives the nominal voltage again (A23); with "use
     retained values" on, a retained 241 at the subscription changes nothing (the status shows it as a retained reading)."""
     unit = chain
-    with _connected(unit, use_retained=False) as (broker, _):
+    with _connected(unit, use_retained=False) as (broker, sub):
         nominal, source, doc = _voltage(unit)
         assert source == "nominal" and doc["age_ms"] == 0 and doc["stale"] is False, (nominal, source, doc)
         assert nominal != 236_400
@@ -861,8 +863,10 @@ def test_scenario_measured_voltage_follows_the_mqtt_reading(chain):
         wait_reading(unit, "grid_voltage", lambda r: r is not None and r.get("value_milli") == 500_000)
         _stays_voltage(unit, 236_400, "measured")
         # "MQTT settings changed": any store of the MQTT settings (a topic moved here) gives back the nominal voltage.
+        mark = sub.mark()
         put(unit, settings(broker, use_retained=False, grid_current_l1_topic="nova/meter/grid_current_l1_c"))
-        wait_state(unit, "connected", 60)
+        sub.wait(AVAILABILITY, "online", mark=mark, timeout_s=60)  # not the old session's `connected`
+        wait_state(unit, "connected", 20)
         _wait_voltage(unit, nominal, "nominal")
         # "MQTT disabled".
         broker.publish(VOLT, "236.4")

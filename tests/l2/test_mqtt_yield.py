@@ -180,8 +180,8 @@ def _on_home(unit) -> None:
         return
     mark = sub.mark()
     put(unit, want)
-    wait_state(unit, "connected", 90)
-    sub.wait(AVAILABILITY, "online", mark=mark, timeout_s=30)
+    sub.wait(AVAILABILITY, "online", mark=mark, timeout_s=90)  # the new session, then its SUBSCRIBEs
+    wait_state(unit, "connected", 30)
 
 
 def _open_upload(unit, pin: str = TEST_PIN, length: int | None = None) -> socket.socket:
@@ -443,8 +443,13 @@ def test_scenario_low_heap(unit):
     console's `HEAP periodic` line (every 10 s, not over HTTP: no status is read while the heap is held) and one more
     round holds the difference when it is above `32,768 + M - 512`."""
     with Broker() as broker:
-        put(unit, settings(broker))
-        wait_state(unit, "connected", 60)
+        # Right after the PUT the status may still show the old session's `connected`, and a message published then
+        # reaches the new broker before Nova's SUBSCRIBE (nightly 51002946511). So the new session's `online` first; it goes out
+        # before the SUBSCRIBEs, and `connected` is set once they are all acknowledged.
+        with broker.subscribe(AVAILABILITY) as sub:
+            put(unit, settings(broker))
+            sub.wait(AVAILABILITY, "online", timeout_s=60)
+        wait_state(unit, "connected", 20)
         broker.publish(POWER, "1500")
         wait_reading(unit, "grid_power", lambda r: r and r.get("value_milli") == 1_500_000)
         value, received = _receive_ms(unit, "grid_power")
