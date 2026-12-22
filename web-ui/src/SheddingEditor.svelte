@@ -97,14 +97,14 @@
   {#if invalid === field}<p id={'shedding-' + field + '-error'} data-error role="status">{reason(field)}</p>{/if}
 {/snippet}
 
-{#snippet numeric(field: Numeric)}
+{#snippet numeric(field: Numeric, hint = `shedding.${field}_hint`)}
   {@const id = 'shedding-' + field}
   <label for={id}>{t('shedding.' + field)}</label>
   <input {id} type="number" step={field === 'current_limit_a' ? 0.001 : 1} min="0" inputmode="decimal" {disabled}
     value={settings.value(field) ?? ''} aria-invalid={invalid === field}
     aria-describedby={invalid === field ? `${id}-hint ${id}-error` : id + '-hint'}
     oninput={event => edit(field, Number.isNaN(event.currentTarget.valueAsNumber) ? null : event.currentTarget.valueAsNumber)} />
-  <small id={id + '-hint'}>{t('shedding.' + field + '_hint')}</small>
+  <small id={id + '-hint'}>{t(hint)}</small>
   {@render extra(field)}
 {/snippet}
 
@@ -125,7 +125,7 @@
       {#if mqtt && !mqtt.enabled}{@render notice('shedding.mqtt_off', '#mqtt', 'shedding.open_mqtt')}{/if}
       {@render numeric('power_limit_w')}
       {#if needsPower}{@render notice('shedding.needs_power', '#mqtt', 'shedding.open_mqtt')}{/if}
-      {@render numeric('current_limit_a')}
+      {@render numeric('current_limit_a', singlePhase ? 'shedding.current_limit_a_hint_single' : undefined)}
       {#if needsCurrent}
         {@render notice(singlePhase ? 'shedding.needs_current' : 'shedding.needs_currents', '#mqtt', 'shedding.open_mqtt')}
       {/if}

@@ -8,7 +8,11 @@ Nova, the software in your charger, reads up to six MQTT topics and keeps the la
 
 Nova does not know or care what produces the numbers. Any source works if it publishes **one raw number per topic**: a meter that publishes raw topics natively (for example Shelly Gen1, `shellies/<id>/emeter/<n>/power`), Home Assistant, Node-RED, zigbee2mqtt attribute topics, a script.
 
-Every quantity is optional. Leave a topic empty and Nova does not subscribe to it.
+Leave a topic empty and Nova does not subscribe to it. Which ones you need depends on [load shedding](load-shedding.md):
+
+- **Power limit** set: the grid power is required.
+- **Current limit per phase** set: the grid current is required, L1 alone on a single-phase charger, L1, L2 and L3 on a three-phase charger.
+- Everything else is optional.
 
 | Quantity | Field on **Settings, MQTT** | Unit | Sign and meaning |
 |---|---|---|---|

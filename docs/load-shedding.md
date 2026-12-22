@@ -50,7 +50,12 @@ When the meter works again, charging restarts by itself.
 
 ## The other settings
 
-**Current limit per phase (A).** If your home has one phase, leave this empty: the power limit is enough. It is for a three-phase supply, where one phase can be overloaded while the total looks fine. For example, type 25 for a 3 × 25 A main breaker. It counts everything on the phase, car included. Nova then needs the current of each phase. With both limits set, the stricter one wins. Some meters send their current (amps) later than their power (watts). Then use the power limit alone ([how to check](mqtt-meter-recipe.md#7-late-values)).
+**Current limit per phase (A).** If your home has one phase and your meter gives the power, leave this empty: the power limit is enough. Use it in two cases:
+
+- Your home has one phase and your meter gives amps but no power. For example, type 45 for a 45 A main breaker.
+- Your home has three phases, where one phase can be overloaded while the total looks fine. For example, type 25 for a 3 × 25 A main breaker.
+
+It counts everything on the phase, car included. Nova then needs the current topic on **Settings, MQTT**, one for each phase the charger uses; without it, charging pauses or drops to 6 A, whichever you chose for a meter that stops. With both limits set, the stricter one wins. Some meters send their current (amps) later than their power (watts). Then use the power limit alone ([how to check](mqtt-meter-recipe.md#7-late-values)).
 
 **Meter value is too old after (seconds).** Choose about three times the time between two values of your meter: 90 for a meter that sends every 30 seconds. One missing value then does no harm. With a longer delay, Nova also takes longer to notice that the meter has stopped.
 

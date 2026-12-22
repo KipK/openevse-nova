@@ -90,7 +90,7 @@ describe('Load shedding section', () => {
     expect(field('When meter values stop arriving').value).toBe('stop');
     expect(field('Wait before raising the current (seconds)').value).toBe('60');
     expect(screen.getByText(/For a 9 kVA supply, enter 9000\./)).toBeTruthy();
-    expect(screen.getByText(/Use the power limit only\./)).toBeTruthy();
+    expect(screen.getByText(/leave this empty and use the power limit\./)).toBeTruthy();
     expect(panel().textContent).toContain('Watching the house supply');
     expect(panel().textContent).toContain('25 A');
     expect(panel().textContent).toContain('3,000 W');
@@ -131,6 +131,13 @@ describe('Load shedding section', () => {
     expect(screen.getByText(/The power limit needs the grid power topic in the MQTT section\./)).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Open MQTT' }).getAttribute('href')).toBe('#mqtt');
   });
+
+  it.each([[1, /^Useful if your meter gives amps but no power\./], [3, /^Keeps each phase from being overloaded\./]] as const)(
+    'scenario_current_limit_on_one_phase (%i)', async (phases, text) => {
+      fake.http.on('GET', limitsPath, json(200, { ...limits, phases }));
+      await section();
+      expect(document.getElementById(field('Current limit per phase (A)').getAttribute('aria-describedby')!)!.textContent).toMatch(text);
+    });
 
   it('names the missing current as the MQTT field does on a single-phase unit', async () => {
     const snapshot = stateFixture('sheddingActive');

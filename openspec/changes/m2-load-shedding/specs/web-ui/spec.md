@@ -48,6 +48,10 @@ While load shedding is on, the Load shedding section SHALL offer the installer t
 - **WHEN** a power limit is set and no grid power topic is configured
 - **THEN** the page says that the power limit needs the grid power topic in the MQTT section, with a link to it
 
+#### Scenario: Current limit on one phase
+- **WHEN** the installer phase count is 1
+- **THEN** the text beside the current limit says that it is for a meter that gives amps but no power, and on three phases that it keeps each phase from being overloaded
+
 #### Scenario: Refused by validation
 - **WHEN** a PUT is answered 422 naming `refresh_delay_s`
 - **THEN** the refresh delay field is marked with the reason and the other fields keep their input
@@ -64,15 +68,15 @@ The Load shedding section SHALL show the shedding state, the cap, each input it 
 - **THEN** the page says that Nova is waiting for a second meter reading before charging resumes
 
 ### Requirement: The MQTT section names the shedding topics plainly
-The MQTT section SHALL offer the dynamic power limit topic, the current topics and the voltage topic as optional, SHALL say which load shedding limit needs the power and the current topics, and on a single-phase unit SHALL label the L1 topic as the phase the charger is on. While shedding is enabled, saving MQTT settings SHALL warn that charging pauses until fresh meter readings arrive.
+The MQTT section SHALL offer the dynamic power limit topic and the voltage topic as optional, SHALL say that the power topic is required with a power limit and the current topics with a current limit, and on a single-phase unit SHALL label the L1 topic as the phase the charger is on. While shedding is enabled, saving MQTT settings SHALL warn that charging pauses until fresh meter readings arrive.
 
 #### Scenario: Single-phase unit
 - **WHEN** the installer phase count is 1 and the installer opens MQTT
 - **THEN** the L1 topic is labelled as the current of the phase the charger is on
 
-#### Scenario: Optional topics
+#### Scenario: Required and optional topics
 - **WHEN** the installer opens MQTT
-- **THEN** the text beside each current topic says that it is optional and needed only for a current limit per phase, the one beside the voltage topic says that it is optional, and the one beside the power topic says that the power limit needs it
+- **THEN** the text beside the power topic says that it is required with a power limit, the one beside each current topic that it is required with a current limit and stays empty otherwise, and the one beside the voltage topic that it is optional
 
 #### Scenario: Save with shedding on
 - **WHEN** shedding is enabled and the installer saves MQTT settings

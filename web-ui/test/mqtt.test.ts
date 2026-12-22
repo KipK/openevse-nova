@@ -81,13 +81,13 @@ it('scenario_open_mqtt', async () => {
   expect(protocol).toEqual(['5', '3.1.1']);
 });
 
-it('scenario_optional_topics', async () => {
+it('scenario_required_and_optional_topics', async () => {
   await start();
   for (const [label, text] of [
-    ['Grid power topic (W)', 'Positive = import from the grid, negative = export. Needed for the power limit of Load shedding.'],
-    ['Grid current L1 topic (A)', 'Optional. Needed only if you set a current limit per phase in Load shedding.'],
-    ['Grid current L2 topic (A)', 'Optional, for a three-phase charger. Needed only if you set a current limit per phase in Load shedding.'],
-    ['Grid current L3 topic (A)', 'Optional, for a three-phase charger. Needed only if you set a current limit per phase in Load shedding.'],
+    ['Grid power topic (W)', 'Positive = import from the grid, negative = export. Required if a power limit is set in Load shedding.'],
+    ['Grid current L1 topic (A)', 'Required if a current limit is set in Load shedding. Otherwise, leave this empty.'],
+    ['Grid current L2 topic (A)', 'Three-phase charger only. Required if a current limit is set in Load shedding. Otherwise, leave this empty.'],
+    ['Grid current L3 topic (A)', 'Three-phase charger only. Required if a current limit is set in Load shedding. Otherwise, leave this empty.'],
     ['Grid voltage at the charger (V)', 'Optional. Without it, Nova uses the voltage set in Settings, Installer.'],
   ] as const) {
     expect(document.getElementById(field(label).getAttribute('aria-describedby')!)!.textContent, label).toBe(text);
