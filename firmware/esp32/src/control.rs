@@ -476,8 +476,7 @@ async fn hook_step() {
 /// (it has no await).
 #[inline(never)]
 fn observe_grid(charger: &mut Charger) {
-    let (shedding, phases_defaulted) = SHEDDING_SETTINGS.lock(|s| s.get());
-    charger.set_shedding(shedding, phases_defaulted);
+    charger.set_shedding(SHEDDING_SETTINGS.lock(|s| s.get()));
     let snapshot = MQTT_READINGS.snapshot();
     charger.observe_grid(snapshot.rev, snapshot.configured, &snapshot.readings);
 }

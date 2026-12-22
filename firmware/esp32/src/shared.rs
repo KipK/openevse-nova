@@ -75,18 +75,17 @@ pub fn published_state() -> Option<(Snapshot, SheddingView)> {
     SNAPSHOT.lock(|s| SHEDDING_VIEW.lock(|v| s.get().map(|s| (s, v.get()))))
 }
 
-/// The load shedding settings and whether the phase count is defaulted, 0 -> 1
-/// (`m2-load-shedding` D8): a level that core 1 reads at the start of every turn. Its initial value
+/// The load shedding settings, 0 -> 1 (`m2-load-shedding` D8): a level that core 1 reads at the
+/// start of every turn. Its initial value
 /// is "settings lost" (enabled with no limit), so shedding is never silently off; it is then
 /// written with stored settings only ([`store_shedding_settings`]).
-pub static SHEDDING_SETTINGS: Mutex<CS, Cell<(SheddingSettings, bool)>> =
-    Mutex::new(Cell::new((SheddingSettings::UNREADABLE, true)));
+pub static SHEDDING_SETTINGS: Mutex<CS, Cell<SheddingSettings>> =
+    Mutex::new(Cell::new(SheddingSettings::UNREADABLE));
 
 /// The stored settings into [`SHEDDING_SETTINGS`]: at boot before core 1 starts
 /// (`control::build`), then on `SheddingStored` (the `config` task).
 pub fn store_shedding_settings(config: &ConfigManager) {
-    let level = (config.shedding(), config.installer_phases_defaulted());
-    SHEDDING_SETTINGS.lock(|s| s.set(level));
+    SHEDDING_SETTINGS.lock(|s| s.set(config.shedding()));
 }
 
 /// A new `SNAPSHOT` for the `config` task (latest wins).
