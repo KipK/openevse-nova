@@ -45,7 +45,7 @@ Levels: L1 source or host, L2 esp-emu, L3 hardware. "Unverified" rows that a dec
 | A30 | Neither Nova nor esp-hal 1.3.0 arms a brownout reset on these two chips. A supply dip gives a power-on reset (words zeroed), or a crash with cause 3 or 7, or nothing | esp-hal `src/rtc_cntl/mod.rs:131`; no brownout code in `firmware/esp32/src` |
 | A31 | Between `esp_hal::init` and `storage::boot`, which gives `own_seq`, several steps can crash. A test image can panic there (`--fail-boot-early`) | `firmware/esp32/src/main.rs:151-214`; `fail_boot.rs` `before_self_mark` |
 | A32 | A power limit received on its topic is not stored. After a restart Nova uses the configured limit until a message comes. A limit published retained comes back at the broker connection, even with "use retained values" off | `docs/mqtt-meter-recipe.md` section 5; `crates/evse-core/src/shedding/shedder.rs:465` |
-| A33 | `Sleep()` sets 0xFE and sends the `$AT` with the relay flag 0x0040 still set. `Update()` then opens the relay and clears the flag when the vehicle stops drawing, or after 3,000 ms. The flag alone sends no `$AT`. Read in the source; no capture of it | controller `J1772EvseController.cpp:748-766`, `:1486-1512`, `:515`; `J1772EvseController.h:125`; `rapi_proc.cpp:169-176` |
+| A34 | `Sleep()` sets 0xFE and sends the `$AT` with the relay flag 0x0040 still set. `Update()` then opens the relay and clears the flag when the vehicle stops drawing, or after 3,000 ms. The flag alone sends no `$AT`. Read in the source; no capture of it | controller `J1772EvseController.cpp:748-766`, `:1486-1512`, `:515`; `J1772EvseController.h:125`; `rapi_proc.cpp:169-176` |
 
 ## Goals / Non-Goals
 
@@ -93,7 +93,7 @@ The short states "minimum off time" and "resuming" (milliseconds before the `$FE
 loop { let frame = charger.poll_transmit(now); keep_note(); let Some(frame) = frame else break; ... write ... }
 ```
 
-`keep_note` computes `charger.own_pause_to_hand_over()`, then, inside one `Slots` critical section, reads the view (D5) and compares the RTC words with what they should be, and writes on a difference only. The log line of a change (`control: hand-over note set (entry N)` or `clear`) comes **after** the critical section, which the network side also waits for. By A4 it runs after every change of the charger and before anything leaves the core: a frame, a published snapshot, the wake of a waiting handler. For the last one, `doorbell()` swaps its last two lines: `transmit` first, then `SUBMIT_WAKE`. An answer to an installer's settings then waits for the frames of that turn, a few milliseconds.
+`keep_note` computes `charger.own_pause_to_hand_over()`, then, inside one `Slots` critical section, reads the view (D5) and compares the RTC words with what they should be, and writes on a difference only. The log line of a change (`control: hand-over note set (entry N)` or `clear`) comes **after** the critical section, which the network side also waits for. By A4 it runs after every change of the charger and before anything leaves the core: a frame, a published snapshot, the wake of a handler that waits for a command. `doorbell()` also calls `transmit` first, then `SUBMIT_WAKE`, but that wakes only the `installer_submit` task. It does **not** hold back the answer to an installer PUT: its handler polls `poll_put` every 10 ms and can see `Applied` before `transmit`. This is harmless, because no PUT ends an offer.
 
 - **Order of the stores.** To clear: the magic word first; one store is enough to void the note. To set: check word, number, magic last. A reset between two stores leaves no valid note, or the old one with every word intact.
 - **Cost.** Usually one or two loads per call. Bound: 20 µs worst per call, against a control turn that already writes UART frames of 3.5 ms. Measured by probe 0.2 on core 0: 8.0 µs at worst for the accesses themselves (A13). D3 stands.
@@ -173,8 +173,9 @@ A clear by the network side logs `network: hand-over note clear`, or the log wou
 | Fault never reported: 0x03, then 0x00, then a `$FS` | 27 s |
 
 Fix: a second flag `closure_unseen` in `RunLatches`, the watch on a wake.
-- **Set** when Nova's `$FE` or `$SB`, or a console `$FE`, is taken; by a fault reading; and by a 0x00 reading right after 0xFE. A reboot's `$AT 00` reads as the last one, until its notice clears the flag.
-- **Used** by `pause_sent` and by a change into 0xFE: both start the off time. After a `$FE`, accepted or not answered, by any 0xFE reading, even with no change of state, once per `$FE`. Not after a refused `$FE`, which closes no relay (an old refusal does not count against a later console `$FE`), nor after a `$SB`: it wakes no sleeping controller and comes right before the `$FE` that resumes a locked one.
+- **Set** when a `$FE`, Nova's or the console's, is taken; when Nova's `$SB` is taken, unless the last reading was 0xFE; by a fault reading; and by a 0x00 reading right after 0xFE. A reboot's `$AT 00` reads as the last one, until its notice clears the flag.
+- **Used** by `pause_sent` and by a 0xFE reading, even with no change of state: both start the off time, the reading once per wake. Not by a 0xFE read again after a refused `$FE`, which closes no relay (an old refusal does not count against a later console `$FE`).
+- **A `$SB` with 0xFE as the last reading** does not set it: it wakes no sleeping controller and comes right before the `$FE` that resumes a locked one, which it must not hold back. If a press had woken the controller unseen, `wake_unconfirmed` covers a `$FS` sent before the next reading, and a 0x00 reading starts the watch as a local wake.
 - **Cleared** only by a reading of 0x01 to 0x03, by the 0xFE reading that used it, and by `controller_rebooted`. Not by 0x00, a fault or an unknown state, nor by a `$FS`: it can be lost, and the controller sleep by itself later.
 - **A reading taken while a `$FE` is pending**, a console one included, neither uses nor clears it: it may be from before the wake.
 
@@ -187,9 +188,9 @@ Visible effects, all of them a longer wait, never a block: each off time needs a
 
 A charge that the controller restarts by itself after a fault is not delayed.
 
-Second rule, for a wake or a closure of which Nova read nothing: **a 0xFE reading whose vflags show the relay closed (0x0040) starts the off time**, whatever was read before it. A controller put to sleep during a charge sends its `$AT fe` before it opens the relay, so the flag is still set there, and in the polls until the vehicle stops drawing, 3 s at most (A33). This rests on the controller source, not on a capture.
+Second rule, for a wake or a closure of which Nova read nothing: **a 0xFE reading whose vflags show the relay closed (0x0040) starts the off time**, whatever was read before it. A controller put to sleep during a charge sends its `$AT fe` before it opens the relay, so the flag is still set there, and in the polls until the vehicle stops drawing, 3 s at most (A34). This rests on the controller source, not on a capture.
 
-- **A flag that stays set holds nothing for ever.** The start moves only within 3,000 ms of the first such reading in a row. Another reading, or a new wake of Nova's, ends the row. The controller clears the flag itself when it opens the relay, so a welded relay does not keep it set.
+- **A flag that stays set holds nothing for ever.** The start moves only within 3,000 ms of the first such reading in a row. Another reading ends the row. After a new `$FE`, the first 0xFE reading starts the off time by the watch, once. The controller clears the flag itself when it opens the relay, so a welded relay does not keep it set.
 - **Visible effect**: after a pause while the vehicle draws, a poll in those 3 s may move the start: a Resume is possible up to 3 s later than before.
 
 A few bytes in a static `Charger`. What remains:

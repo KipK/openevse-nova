@@ -49,7 +49,7 @@ The offer of a pause for a hand-over SHALL end in the same step as the input tha
 - **THEN** the offer has ended before that `$FE` is written
 
 ### Requirement: A wake counts as charging until its outcome is seen
-A wake SHALL be watched from an accepted or unanswered `$FE` or `$SB`, a fault reading, or a 0x00 reading right after 0xFE, until a reading of 0x01 to 0x03, a 0xFE reading that started the off time, or a controller reboot: the relay closes up to 250 ms after a 0x00 reading, and its report can be lost. A `$FS`, a 0x00 reading, or a reading taken while a `$FE` is pending SHALL NOT end the watch.
+A wake SHALL be watched from an accepted or unanswered `$FE` or `$SB`, a fault reading, or a 0x00 reading right after 0xFE, until a reading of 0x01 to 0x03 or 0xFE, or a controller reboot: the relay closes up to 250 ms after a 0x00 reading, and its report can be lost. A `$FS`, a 0x00 reading, or a reading taken while a `$FE` is pending SHALL NOT end the watch.
 
 #### Scenario: Only an outcome ends the watch on a wake
 - **WHEN** Nova's `$FE` is answered `$OK`, several readings show state 0x00, the `$AT 03` is lost, and Nova then sends `$FS` for a closed gate
