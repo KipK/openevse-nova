@@ -56,7 +56,7 @@ pub enum SheddingState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SheddingStatus {
     pub state: SheddingState,
-    /// The power limit in use, the dynamic one included; `None` while it is not active.
+    /// The power limit in use, the dynamic one included; `None` when its input is not needed.
     pub power_limit_w: Option<u32>,
 }
 
@@ -409,25 +409,26 @@ impl Shedder {
         retained_ma < self.output.value_ma().unwrap_or(NO_LIMIT_MA)
     }
 
-    /// The inputs the active limits need (D3), in the order of [`Shedder::inputs`]. A limit is
-    /// active when its value is set and one of its topics is configured; its other topics are
-    /// then missing, not optional.
+    /// The inputs that the limits set need (D3), in the order of [`Shedder::inputs`]. One without
+    /// a topic is missing, not optional: a limit that cannot be checked is not ignored (owner,
+    /// F1). None at all when no topic of any of them is configured: there is no source.
     fn needed(&self, phases: u8) -> [Option<&GridInput>; INPUTS] {
-        let configured = |input: &GridInput| input.status() != InputStatus::Missing;
-        let power = self.inputs.power();
-        let currents = self.inputs.currents();
-        let phases = phase_count(phases);
-        let by_power = self.settings.power_limit_w > 0 && configured(power);
-        let by_current =
-            self.settings.current_limit_ma > 0 && currents.iter().take(phases).any(configured);
-        let [l1, l2, l3] = currents;
-        let three = by_current && phases == 3;
-        [
-            by_power.then_some(power),
+        let by_power = self.settings.power_limit_w > 0;
+        let by_current = self.settings.current_limit_ma > 0;
+        let three = by_current && phase_count(phases) == 3;
+        let [l1, l2, l3] = self.inputs.currents();
+        let needed = [
+            by_power.then_some(self.inputs.power()),
             by_current.then_some(l1),
             three.then_some(l2),
             three.then_some(l3),
-        ]
+        ];
+        let missing = |input: &&GridInput| input.status() == InputStatus::Missing;
+        if needed.iter().flatten().all(missing) {
+            [None; INPUTS]
+        } else {
+            needed
+        }
     }
 
     /// The limit of the input at `i` of [`Shedder::needed`].

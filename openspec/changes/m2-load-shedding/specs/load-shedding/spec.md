@@ -6,8 +6,8 @@ Caps the charging current so that the whole installation stays within the instal
 
 ## ADDED Requirements
 
-### Requirement: A limit is active when its value and its topics are set
-With shedding enabled, the power limit SHALL be active when a power limit is set and the grid power topic is configured. The current limit per phase SHALL be active when a current limit is set and at least one current topic it needs is configured: L1 for a single-phase charger, L1, L2 and L3 for a three-phase charger. The shedding cap SHALL be the minimum of the caps of the active limits.
+### Requirement: A limit that is set needs its topics
+With shedding enabled, the power limit, when set, SHALL need the grid power topic. The current limit per phase, when set, SHALL need the L1 topic on a single-phase charger, and L1, L2 and L3 on a three-phase one. A needed topic that is not configured SHALL be a missing input, and SHALL apply the fallback even when the other limit can be checked. A limit that is not set SHALL need nothing. The shedding cap SHALL be the minimum of the caps of the set limits.
 
 #### Scenario: Both limits active
 - **WHEN** the power limit gives a cap of 20000 mA and the current limit a cap of 14000 mA
@@ -15,7 +15,19 @@ With shedding enabled, the power limit SHALL be active when a power limit is set
 
 #### Scenario: Three-phase with one current topic missing
 - **WHEN** the charger is three-phase, a current limit is set, and the L1 and L2 topics are configured but not L3
-- **THEN** the current limit is active, its L3 input is reported as missing, and the fallback applies
+- **THEN** its L3 input is reported as missing, and the fallback applies
+
+#### Scenario: Power limit without its topic
+- **WHEN** a power limit of 9000 W and a current limit of 60000 mA are set on a single-phase charger, no grid power topic is configured, and L1 is live at 20000 mA
+- **THEN** the grid power input is reported as missing, and the fallback applies with the reason that an input is missing
+
+#### Scenario: Current limit without its topics
+- **WHEN** a power limit and a current limit are set, grid power is live, and no current topic is configured
+- **THEN** each current input the charger needs is reported as missing, and the fallback applies with the reason that an input is missing
+
+#### Scenario: Topic of a set limit removed during a charge
+- **WHEN** both limits are set, the fallback is `stop`, and the installer removes the topic of one limit during a charge, then puts it back
+- **THEN** the charge stays paused while the topic is missing, then resumes after every needed input is live again and the resume dwell has passed
 
 ### Requirement: The effective power limit is the lower of the configured and the dynamic one
 The power limit used SHALL be the configured power limit, or the dynamic power limit when it is present and lower.
@@ -129,7 +141,7 @@ The cap SHALL follow the live readings, so that a reduction that was too small i
 - **THEN** the computed cap changes by at most 1000 mA
 
 ### Requirement: Decreases apply at once
-A live reading over an active limit that lowers the shedding cap SHALL lower the permitted current in the control turn that first reads it, within 1000 ms of its receipt. A reading within its limits that lowers the cap SHALL do so within 9000 ms.
+A live reading over a set limit that lowers the shedding cap SHALL lower the permitted current in the control turn that first reads it, within 1000 ms of its receipt. A reading within its limits that lowers the cap SHALL do so within 9000 ms.
 
 #### Scenario: Oven switched on
 - **WHEN** the charger runs at a steady 32 A and a grid power reading over the power limit arrives that gives a cap of 20000 mA
@@ -170,7 +182,7 @@ After a shedding stop (the fallback `stop`, or a shedding cap below 6000 mA), th
 - **THEN** the applied cap stays at most 12000 mA until 60 s after the end of the stop
 
 ### Requirement: Missing data applies the installer's fallback
-When an active limit needs an input that is not live, or shedding is enabled with no active limit, or MQTT is disabled, unconfigured or unreadable, the fallback SHALL apply: with `stop`, the shedding cap is 0 mA, so charging pauses; with `min`, the shedding cap is 6000 mA, or the cap in force when that is lower. The fallback SHALL apply within the refresh delay plus 1000 ms of the last live reading, and within 1000 ms of an error.
+When a set limit needs an input that is not live, a missing one included, or MQTT is disabled, unconfigured or unreadable, the fallback SHALL apply: with `stop`, the shedding cap is 0 mA, so charging pauses; with `min`, the shedding cap is 6000 mA, or the cap in force when that is lower. The fallback SHALL apply within the refresh delay plus 1000 ms of the last live reading, and within 1000 ms of an error.
 
 #### Scenario: Meter feed stops, fallback stop
 - **WHEN** the fallback is `stop`, the refresh delay 60 s, and the grid power feed stops while charging at 16 A

@@ -6,7 +6,7 @@
 mod shedding_support;
 
 use evse_core::constraints::CapState;
-use evse_core::measurement::RawReading;
+use evse_core::measurement::{Quantity, RawReading};
 use evse_core::shedding::inputs::InputStatus;
 use evse_core::shedding::shedder::{Reason, SheddingState};
 use evse_core::shedding::{Fallback, Settings};
@@ -64,9 +64,114 @@ fn scenario_three_phase_with_one_current_topic_missing() {
     }
     assert_eq!(u.reason(), Some(Reason::InputMissing));
     assert_eq!(u.state(), CapState::Stale { value_ma: 6_000 });
-    let statuses = u.inputs().map(|i| i.map(|i| i.status));
-    let live = Some(InputStatus::Live);
-    assert_eq!(statuses, [None, live, live, Some(InputStatus::Missing)]);
+    assert_eq!(statuses(&u), [None, LIVE, LIVE, MISSING]);
+}
+
+/// Both limits set on one phase, only `topic` configured and live at `value`, 10 A drawn.
+fn one_limit_without_its_topic(topic: Quantity, value: i32) -> Unit {
+    let mut u = Unit::charging(limits(9_000, 60_000), 10_000);
+    u.configured = bits(&[topic]);
+    for _ in 0..3 {
+        u.live(topic, value);
+        u.run(5_000);
+    }
+    u
+}
+
+fn statuses(u: &Unit) -> [Option<InputStatus>; 4] {
+    u.inputs().map(|i| i.map(|i| i.status))
+}
+
+const LIVE: Option<InputStatus> = Some(InputStatus::Live);
+const MISSING: Option<InputStatus> = Some(InputStatus::Missing);
+
+/// Owner's decision F1: the power limit is not ignored because the current one can be checked.
+#[test]
+fn scenario_power_limit_without_its_topic() {
+    let mut u = one_limit_without_its_topic(GridCurrentL1, 20_000);
+    assert_eq!(u.reason(), Some(Reason::InputMissing));
+    assert_eq!(statuses(&u), [MISSING, LIVE, None, None]);
+    assert_eq!(u.status().power_limit_w, Some(9_000));
+    assert_eq!(u.state(), CapState::Stale { value_ma: 6_000 });
+    u.settings.fallback = Fallback::Stop;
+    u.turn();
+    assert_eq!(u.state(), CapState::Stale { value_ma: 0 });
+}
+
+#[test]
+fn scenario_current_limit_without_its_topics() {
+    let mut u = one_limit_without_its_topic(GridPower, 3_000);
+    assert_eq!(u.reason(), Some(Reason::InputMissing));
+    assert_eq!(statuses(&u), [LIVE, MISSING, None, None]);
+    assert_eq!(u.state(), CapState::Stale { value_ma: 6_000 });
+    u.phases = 3;
+    u.turn();
+    assert_eq!(u.reason(), Some(Reason::InputMissing));
+    assert_eq!(statuses(&u), [LIVE, MISSING, MISSING, MISSING]);
+}
+
+#[test]
+fn the_other_live_input_still_lowers_beside_a_missing_one() {
+    // 10 A drawn, 6 A over the 60 A of the phase.
+    let u = one_limit_without_its_topic(GridCurrentL1, 66_000);
+    assert_eq!(u.state(), CapState::Stale { value_ma: 4_000 });
+    // 10 A drawn, 1,150 W over the 9,000 W.
+    let u = one_limit_without_its_topic(GridPower, 10_150);
+    assert_eq!(u.state(), CapState::Stale { value_ma: 5_000 });
+}
+
+/// The dynamic limit only lowers a power limit that is set: alone it needs no topic and does
+/// nothing.
+#[test]
+fn a_dynamic_limit_without_a_power_limit_is_not_used() {
+    let mut u = Unit::charging(limits(0, 60_000), 10_000);
+    u.configured = bits(&[GridPowerLimit, GridCurrentL1]);
+    u.put(GridPowerLimit, 1_000);
+    u.settle(&[(GridCurrentL1, 20_000)]);
+    assert_eq!(u.state(), CapState::Fresh { value_ma: 50_000 });
+    assert_eq!(statuses(&u), [None, LIVE, None, None]);
+    assert_eq!(u.status().power_limit_w, None);
+}
+
+/// D3 for every set of topics, limits and phase count, the configured topics live.
+#[test]
+fn a_set_limit_needs_all_its_topics() {
+    let topics = [GridPower, GridCurrentL1, GridCurrentL2, GridCurrentL3];
+    for (power_w, current_ma) in [(9_000, 0), (0, 60_000), (9_000, 60_000)] {
+        for phases in [1, 3] {
+            let mut needed = Vec::new();
+            if power_w > 0 {
+                needed.push(GridPower);
+            }
+            if current_ma > 0 {
+                needed.extend(&topics[1..=phases]);
+            }
+            for set in 0..16 {
+                let has = |i: usize| set & (1 << i) != 0;
+                let configured: Vec<_> = (0..4).filter(|&i| has(i)).map(|i| topics[i]).collect();
+                let mut u = Unit::charging(limits(power_w, current_ma), 10_000);
+                u.phases = phases as u8;
+                u.configured = bits(&configured);
+                for _ in 0..3 {
+                    for &q in &configured {
+                        u.put(q, 1_000);
+                    }
+                    u.turn();
+                    u.run(5_000);
+                }
+                let found = needed.iter().filter(|q| configured.contains(q)).count();
+                let reason = match found {
+                    0 => Some(Reason::NoSource),
+                    n if n < needed.len() => Some(Reason::InputMissing),
+                    _ => None,
+                };
+                let case = (power_w, current_ma, phases, &configured);
+                assert_eq!(u.reason(), reason, "{case:?}");
+                let shown = if found == 0 { 0 } else { needed.len() };
+                assert_eq!(u.inputs().iter().flatten().count(), shown, "{case:?}");
+            }
+        }
+    }
 }
 
 #[test]

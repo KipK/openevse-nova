@@ -4395,14 +4395,16 @@ components:
           type: [string, "null"]
           enum: [no_source, input_missing, input_stale, input_error, waiting_readings, settings_unreadable, null]
           description: |
-            Why the fallback applies, null otherwise. With several causes, the first of
+            Why the fallback applies, null otherwise. Each limit that is set needs its topics:
+            `no_source` when none of them is configured or MQTT is off, `input_missing` when only
+            some are. With several causes, the first of
             `settings_unreadable`, `no_source`, `input_missing`, `input_error`, `input_stale`,
             `waiting_readings`.
         power_limit_w:
           type: [integer, "null"]
           minimum: 0
           maximum: 500000
-          description: The effective power limit, the dynamic one included; null when none.
+          description: The effective power limit, the dynamic one included; null when none is set, and with `no_source`.
         inputs:
           type: object
           additionalProperties: false

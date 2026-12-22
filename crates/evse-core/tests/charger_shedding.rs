@@ -250,6 +250,65 @@ fn scenario_meter_back_after_a_stop() {
     assert_eq!(h.ctl.capacity_a, 16);
 }
 
+/// Two limits set, the topic of one removed during the charge, then put back (F1).
+#[test]
+fn scenario_topic_of_a_set_limit_removed_during_a_charge() {
+    // The MQTT settings stored: a new revision, no reading kept.
+    let store_topics = |h: &mut ChargerHarness, configured: u8| {
+        let grid = h.grid.as_mut().unwrap();
+        grid.rev += 1;
+        grid.configured = configured;
+        grid.readings = [None; Quantity::COUNT];
+        h.advance(500);
+    };
+    let feed_both = |h: &mut ChargerHarness, ms: u64| {
+        let end = h.now + ms;
+        while h.now < end {
+            // No topic, no reading.
+            for q in [GridPower, GridCurrentL1] {
+                if h.grid.as_ref().unwrap().configured & (1 << q.index()) != 0 {
+                    put(h, q, if q == GridPower { 5_320 } else { 23_000 });
+                }
+            }
+            let left = end - h.now;
+            h.advance(left.min(5_000));
+        }
+    };
+    for removed in [GridPower, GridCurrentL1] {
+        let mut h = charging(16, Fallback::Stop, 5_320);
+        feed_both(&mut h, 20_000);
+        h.grid.as_mut().unwrap().settings.current_limit_ma = 60_000;
+        feed_both(&mut h, 20_000);
+        assert_eq!(h.status(), ChargeStatus::Charging);
+
+        store_topics(&mut h, 0b11_1111 & !(1 << removed.index()));
+        // The other input is live again, and that is not enough.
+        feed_both(&mut h, 120_000);
+        let reason = |h: &ChargerHarness| match h.ch.state(h.now).shedding.state {
+            SheddingState::Fallback { reason, .. } => Some(reason),
+            _ => None,
+        };
+        assert_eq!(reason(&h), Some(Reason::InputMissing), "{removed:?}");
+        assert_eq!(h.shedding_cap_ma(), Some(0));
+        assert_eq!(h.ctl.state, 0xFE);
+
+        store_topics(&mut h, 0b11_1111);
+        let from = h.sent.len();
+        assert_eq!(reason(&h), Some(Reason::WaitingReadings));
+        feed_both(&mut h, 5_000);
+        assert_eq!(h.shedding_cap_ma(), Some(0), "one reading is not enough");
+        let live = h.now;
+        feed_both(&mut h, DWELL_MS - 10);
+        assert_eq!(reason(&h), None);
+        assert_eq!(wakes(&h, from), 0);
+        feed_both(&mut h, 5_000);
+        assert_eq!(h.count(from, "FE"), 1);
+        let fe = h.index_of(from, "FE").unwrap();
+        assert!(h.sent[fe].at_ms >= live + DWELL_MS);
+        assert_eq!(h.ctl.capacity_a, 16);
+    }
+}
+
 /// The dwell is still a pause: nothing is drawn, so every fall is at once.
 #[test]
 fn a_reading_within_its_limits_lowers_at_once_during_the_dwell() {
