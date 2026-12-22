@@ -18,7 +18,7 @@ pub const SAFE_CAP_MA: u32 = 6000;
 pub const COMMS_LOSS_CAP_MA: u32 = 6000;
 
 /// Number of cap sources, i.e. the length of [`Resolution::caps`].
-pub const CAP_COUNT: usize = 5;
+pub const CAP_COUNT: usize = 6;
 
 /// A measured value with its observation time and the maximum age it may be used for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,6 +87,9 @@ pub struct Inputs {
     /// A firmware update hold is in force within its bound (change
     /// `m2-ota-not-while-charging`, design D2): closes [`Gate::FirmwareUpdate`].
     pub firmware_update: bool,
+    /// Load shedding cap, already judged for freshness by the shedder (change
+    /// `m2-load-shedding`, design D5). Below [`MIN_CHARGE_MA`] it pauses like any other cap.
+    pub load_shedding: CapState,
 }
 
 /// Source of a current cap. The declaration order is the tie order: when several caps share the
@@ -98,6 +101,7 @@ pub enum CapSource {
     ControllerMax,
     Installer,
     User,
+    LoadShedding,
 }
 
 impl CapSource {
@@ -108,6 +112,7 @@ impl CapSource {
         CapSource::ControllerMax,
         CapSource::Installer,
         CapSource::User,
+        CapSource::LoadShedding,
     ];
 
     /// Limiting reason shown to the user.
@@ -118,6 +123,7 @@ impl CapSource {
             CapSource::ControllerMax => "controller maximum",
             CapSource::Installer => "installer maximum",
             CapSource::User => "user limit",
+            CapSource::LoadShedding => "load shedding",
         }
     }
 }
@@ -304,6 +310,14 @@ pub fn resolve(inputs: &Inputs) -> Resolution {
         CapStatus {
             source: CapSource::User,
             state: CapState::Fresh { value_ma: user_ma },
+        },
+        CapStatus {
+            source: CapSource::LoadShedding,
+            state: match inputs.load_shedding {
+                // A stale cap is never above the safe value, whatever the shedder passes.
+                CapState::Stale { value_ma } => stale_value(Some(value_ma)),
+                state => state,
+            },
         },
     ];
 
@@ -493,6 +507,7 @@ mod tests {
             controller_supported: true,
             mode_off: false,
             firmware_update: false,
+            load_shedding: CapState::Absent,
         };
         let resolution = resolve(&inputs);
         for (cap, source) in resolution.caps.iter().zip(CapSource::ALL) {

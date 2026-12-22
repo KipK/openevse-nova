@@ -2,7 +2,7 @@
 //! end-to-end test glue unchanged, with maximum ages derived from the link poll periods.
 use rapi::link::{is_fault_state, Health, LinkConfig, Observed, Snapshot};
 
-use crate::constraints::{Inputs, Reading, UserLimit};
+use crate::constraints::{CapState, Inputs, Reading, UserLimit};
 
 /// A reading may miss this many polls before it is stale.
 pub const READING_POLL_PERIODS: u32 = 3;
@@ -75,6 +75,8 @@ pub fn resolver_inputs(
         mode_off,
         // Not a link reading: the charger sets it from its update hold.
         firmware_update: false,
+        // Not wired yet: the shedder sets it in the charger (`m2-load-shedding` group 3).
+        load_shedding: CapState::Absent,
     }
 }
 

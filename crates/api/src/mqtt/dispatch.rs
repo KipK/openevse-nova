@@ -12,12 +12,14 @@
 //! another rev and is dropped, in the same critical section as the write (I3).
 //!
 //! **Retained messages (D11).** With the option off a RETAIN = 1 message never reaches a cell
-//! (I1). With it on it is stored as `Received::Retained` (I12), unless a live message of the
-//! same session already stored this quantity (I13: the order of a replay and a live message is
-//! not relied on). `live_stored` counts live stores only (S2).
+//! (I1), except on the dynamic power limit topic, which can only lower. With it on it is stored
+//! as `Received::Retained` (I12), unless a live message of the same session already stored this
+//! quantity (I13: the order of a replay and a live message is not relied on). `live_stored`
+//! counts live stores only (S2).
 
 use core::cell::RefCell;
 
+use config::MqttSettings;
 use critical_section::Mutex;
 use evse_core::measurement::{parse_raw, Quantity, RawReading, Received};
 
@@ -55,6 +57,8 @@ pub struct Snapshot {
     /// Bumped by every settings change; a consumer drops its own per-quantity memory when it
     /// differs from the one it saw.
     pub rev: u32,
+    /// The quantities Nova subscribes to under `rev` ([`configured_bits`]).
+    pub configured: u8,
     /// By [`Quantity::index`]; every reading was received under `rev`.
     pub readings: [Option<RawReading>; Quantity::COUNT],
 }
@@ -86,6 +90,7 @@ impl SessionRx {
 #[derive(Debug)]
 struct Inner {
     rev: u32,
+    configured: u8,
     readings: [Option<RawReading>; Quantity::COUNT],
     counters: Counters,
 }
@@ -114,6 +119,7 @@ impl ReadingCells {
         ReadingCells {
             inner: Mutex::new(RefCell::new(Inner {
                 rev: 0,
+                configured: 0,
                 readings: [None; Quantity::COUNT],
                 counters: Counters {
                     live_stored: [0; Quantity::COUNT],
@@ -134,10 +140,12 @@ impl ReadingCells {
         self.with(|i| i.rev)
     }
 
-    /// New settings were stored: clear every reading and bump the rev, atomically. Returns the
-    /// new rev. Called by the applier whatever the task is doing, `yielded` included.
-    pub fn settings_changed(&self) -> u32 {
+    /// New settings were stored: clear every reading, keep their [`configured_bits`] and bump
+    /// the rev, atomically. Returns the new rev. Called by the applier whatever the task is
+    /// doing, `yielded` included.
+    pub fn settings_changed(&self, configured: u8) -> u32 {
         self.with(|i| {
+            i.configured = configured;
             i.readings = [None; Quantity::COUNT];
             i.rev = i.rev.wrapping_add(1);
             i.rev
@@ -149,6 +157,7 @@ impl ReadingCells {
     pub fn snapshot(&self) -> Snapshot {
         self.with(|i| Snapshot {
             rev: i.rev,
+            configured: i.configured,
             readings: i.readings,
         })
     }
@@ -190,6 +199,21 @@ impl ReadingCells {
     }
 }
 
+/// One bit per quantity (`1 << Quantity::index`) that Nova subscribes to under `settings`; 0
+/// while MQTT is disabled, which covers an unconfigured or unreadable record.
+pub fn configured_bits(settings: &MqttSettings) -> u8 {
+    if !settings.enabled {
+        return 0;
+    }
+    // `topics()` is in `Quantity` order: the same pairing as the subscribe list.
+    settings
+        .topics()
+        .into_iter()
+        .zip(Quantity::ALL)
+        .filter(|((_, topic), _)| !topic.is_empty())
+        .fold(0, |bits, (_, quantity)| bits | 1 << quantity.index())
+}
+
 /// Handles one received PUBLISH of the session `rx`. `topics` is the configured list; topics are
 /// matched exactly (wildcards are refused at validation, I4). A topic that matches none is
 /// counted as `unknown_topic` even when retained. `now_ms` is the monotonic time at which the
@@ -208,7 +232,9 @@ pub fn dispatch(
         return Dispatched::UnknownTopic;
     };
     let seen = &mut rx.live_seen[quantity.index()];
-    if retain && (!rx.use_retained || *seen) {
+    // A retained dynamic limit is kept whatever the option: it can only lower (I1 amended).
+    let allowed = rx.use_retained || quantity == Quantity::GridPowerLimit;
+    if retain && (!allowed || *seen) {
         cells.count(|c| c.retained_dropped = c.retained_dropped.wrapping_add(1));
         return Dispatched::RetainedDropped;
     }
@@ -237,6 +263,8 @@ mod tests {
         ("meter/l1", Quantity::GridCurrentL1),
         ("meter/volts", Quantity::GridVoltage),
     ];
+
+    const LIMIT: [(&str, Quantity); 1] = [("meter/limit", Quantity::GridPowerLimit)];
 
     /// A session started now with the option `on`.
     fn session(cells: &ReadingCells, on: bool) -> SessionRx {
@@ -343,7 +371,7 @@ mod tests {
         let mut old = session(&cells, false);
         send(&cells, &mut old, "meter/power", "4200", false, 10);
         // The store clears the cells and bumps the rev.
-        cells.settings_changed();
+        cells.settings_changed(0);
         assert_eq!(reading(&cells, Quantity::GridPower), None);
         // The old session's replay is dropped by its rev, marked or not.
         let late = send(&cells, &mut old, "meter/power", "5000", true, 20);
@@ -390,7 +418,7 @@ mod tests {
         send(&cells, &mut rx, "meter/power", "4200", false, 10);
         let before = cells.snapshot();
         assert!(before.readings[Quantity::GridPower.index()].is_some());
-        cells.settings_changed();
+        cells.settings_changed(0);
         let after = cells.snapshot();
         assert_ne!(after.rev, before.rev);
         assert!(after.readings.iter().all(Option::is_none));
@@ -418,7 +446,7 @@ mod tests {
                 .value_milli(),
             Ok(12_000)
         );
-        cells.settings_changed();
+        cells.settings_changed(0);
         assert_eq!(reading(&cells, Quantity::GridCurrentL1), None);
     }
 
@@ -431,7 +459,7 @@ mod tests {
         send(&cells, &mut old, "meter/l1", "12", false, 10);
         policy.yield_to_upload();
         // The store runs while the task is yielded: the cell is empty at once.
-        cells.settings_changed();
+        cells.settings_changed(0);
         assert_eq!(reading(&cells, Quantity::GridCurrentL1), None);
         // The aborted session's last in-flight message cannot refill it.
         let late = send(&cells, &mut old, "meter/l1", "13", false, 20);
@@ -487,7 +515,7 @@ mod tests {
         send(&cells, &mut rx, "meter/power", "1", false, 1);
         send(&cells, &mut rx, "meter/power", "2", false, 2);
         send(&cells, &mut rx, "meter/l1", "bad", false, 3);
-        cells.settings_changed();
+        cells.settings_changed(0);
         let c = cells.counters();
         assert_eq!(c.live_stored[Quantity::GridPower.index()], 2);
         assert_eq!(c.live_stored[Quantity::GridCurrentL1.index()], 1);
@@ -623,7 +651,7 @@ mod tests {
                         }
                     }
                     Op::SettingsChanged { use_retained } => {
-                        cells.settings_changed();
+                        cells.settings_changed(0);
                         option = use_retained;
                         policy.settings_changed(now);
                         last_change = now;
@@ -653,6 +681,69 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn scenario_dynamic_power_limit() {
+        let cells = ReadingCells::new();
+        let mut rx = session(&cells, false);
+        let out = dispatch(&cells, &mut rx, &LIMIT, "meter/limit", b"6000", false, 10);
+        assert_eq!(out, Dispatched::Stored(Quantity::GridPowerLimit));
+        assert_eq!(
+            reading(&cells, Quantity::GridPowerLimit),
+            Some(RawReading::live(Ok(6_000_000), 10))
+        );
+    }
+
+    #[test]
+    fn scenario_retained_dynamic_power_limit_with_the_option_off() {
+        let cells = ReadingCells::new();
+        let mut rx = session(&cells, false);
+        let out = dispatch(&cells, &mut rx, &LIMIT, "meter/limit", b"4000", true, 10);
+        assert_eq!(out, Dispatched::Stored(Quantity::GridPowerLimit));
+        assert_eq!(
+            reading(&cells, Quantity::GridPowerLimit),
+            Some(RawReading::retained(Ok(4_000_000), 10))
+        );
+        assert_eq!(cells.counters().retained_dropped, 0);
+
+        // I13 still applies: after a live value of the session, a replay is dropped.
+        dispatch(&cells, &mut rx, &LIMIT, "meter/limit", b"3000", false, 20);
+        let replay = dispatch(&cells, &mut rx, &LIMIT, "meter/limit", b"9000", true, 30);
+        assert_eq!(replay, Dispatched::RetainedDropped);
+        assert_eq!(
+            reading(&cells, Quantity::GridPowerLimit),
+            Some(RawReading::live(Ok(3_000_000), 20))
+        );
+    }
+
+    /// MQTT on, with a power and an L3 topic.
+    fn mqtt_settings() -> MqttSettings {
+        let mut s = MqttSettings::fail_safe([1, 2, 3]);
+        s.enabled = true;
+        s.grid_power_topic.push_str("meter/power").unwrap();
+        s.grid_current_l3_topic.push_str("meter/l3").unwrap();
+        s
+    }
+
+    #[test]
+    fn the_configured_bits_follow_the_topics_and_are_0_while_disabled() {
+        let mut settings = mqtt_settings();
+        let expected = 1 << Quantity::GridPower.index() | 1 << Quantity::GridCurrentL3.index();
+        assert_eq!(configured_bits(&settings), expected);
+        settings.enabled = false;
+        assert_eq!(configured_bits(&settings), 0);
+    }
+
+    #[test]
+    fn the_configured_bits_and_the_rev_change_together() {
+        let cells = ReadingCells::new();
+        assert_eq!(cells.snapshot().configured, 0);
+        for bits in [configured_bits(&mqtt_settings()), 0] {
+            let rev = cells.settings_changed(bits);
+            let snapshot = cells.snapshot();
+            assert_eq!((snapshot.rev, snapshot.configured), (rev, bits));
         }
     }
 }

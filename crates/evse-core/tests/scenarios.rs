@@ -38,6 +38,7 @@ fn baseline() -> Inputs {
         controller_supported: true,
         mode_off: false,
         firmware_update: false,
+        load_shedding: CapState::Absent,
     }
 }
 
@@ -469,4 +470,50 @@ fn scenario_ageing_a_reading_below_the_safe_value_does_not_raise() {
         CapState::Stale { value_ma: 5000 }
     );
     assert_eq!(resolution.target, ControllerTarget::Pause);
+}
+
+/// The user limit at `user_ma` and the load shedding cap at `shedding`.
+fn shedding(user_ma: u32, shedding: CapState) -> Inputs {
+    Inputs {
+        user: UserLimit {
+            permanent_ma: user_ma,
+            temporary: None,
+        },
+        load_shedding: shedding,
+        ..baseline()
+    }
+}
+
+#[test]
+fn scenario_load_shedding_below_the_user_limit() {
+    let resolution = resolve(&shedding(16000, CapState::Fresh { value_ma: 11000 }));
+    assert_eq!(resolution.permitted_ma, 11000);
+    assert_eq!(resolution.binding, CapSource::LoadShedding);
+    assert_eq!(resolution.binding.reason(), "load shedding");
+}
+
+#[test]
+fn scenario_load_shedding_stop() {
+    let inputs = shedding(32000, CapState::Stale { value_ma: 0 });
+    let resolution = resolve(&inputs);
+    assert_eq!(resolution.target, ControllerTarget::Pause);
+    assert_eq!(closed_gates(&inputs), vec![Gate::BelowMinimum]);
+    assert_eq!(resolution.binding, CapSource::LoadShedding);
+    assert_eq!(resolution.permitted_ma, 0);
+}
+
+#[test]
+fn scenario_fallback_min_after_a_low_cap() {
+    let resolution = resolve(&shedding(32000, CapState::Stale { value_ma: 4000 }));
+    assert_eq!(
+        resolution.cap(CapSource::LoadShedding).state,
+        CapState::Stale { value_ma: 4000 }
+    );
+    assert_eq!(resolution.target, ControllerTarget::Pause);
+}
+
+#[test]
+fn scenario_tie_with_the_user_limit() {
+    let resolution = resolve(&shedding(16000, CapState::Fresh { value_ma: 16000 }));
+    assert_eq!(resolution.binding, CapSource::User);
 }

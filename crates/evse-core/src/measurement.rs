@@ -6,12 +6,13 @@
 //! parse never needs a float:
 //! - [`Quantity::GridPower`]: milliwatts, positive = import from the grid, negative = export;
 //! - [`Quantity::GridCurrentL1`], `L2`, `L3`: milliamperes, signed as published;
-//! - [`Quantity::GridVoltage`]: millivolts, line to neutral.
+//! - [`Quantity::GridVoltage`]: millivolts, line to neutral;
+//! - [`Quantity::GridPowerLimit`]: milliwatts, the dynamic limit on the total grid power.
 //!
 //! Enforcing these conventions, plausibility and staleness belong to the consumer; this module
 //! only carries the number and the time it was received.
 
-/// What a measurement topic carries. Five values, one cell each.
+/// What a measurement topic carries. Six values, one cell each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Quantity {
     GridPower,
@@ -19,11 +20,12 @@ pub enum Quantity {
     GridCurrentL2,
     GridCurrentL3,
     GridVoltage,
+    GridPowerLimit,
 }
 
 impl Quantity {
     /// Number of quantities.
-    pub const COUNT: usize = 5;
+    pub const COUNT: usize = 6;
     /// Every quantity, in [`Quantity::index`] order.
     pub const ALL: [Quantity; Quantity::COUNT] = [
         Quantity::GridPower,
@@ -31,6 +33,7 @@ impl Quantity {
         Quantity::GridCurrentL2,
         Quantity::GridCurrentL3,
         Quantity::GridVoltage,
+        Quantity::GridPowerLimit,
     ];
 
     /// Position in a per-quantity array.

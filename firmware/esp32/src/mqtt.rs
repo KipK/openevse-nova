@@ -59,7 +59,7 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use api::error::ApiError;
-use api::mqtt::dispatch::{SessionRx, dispatch};
+use api::mqtt::dispatch::{SessionRx, configured_bits, dispatch};
 use api::mqtt::publish::{Observation, Scheduler, observe};
 use api::mqtt::reconnect::{ErrorKind, Reconnect, connack_error, cut_closing_session};
 use api::mqtt::resource::{ConnectionState, SessionStatus, mqtt_result};
@@ -185,7 +185,8 @@ fn set_error(kind: ErrorKind) {
 /// section, whatever state the task is in, and before the PUT is answered.
 pub fn completed(completion: &Completion) {
     if matches!(completion, Completion::MqttStored) {
-        MQTT_READINGS.settings_changed();
+        let configured = read_config(|c| configured_bits(c.mqtt())).unwrap_or(0);
+        MQTT_READINGS.settings_changed(configured);
         SESSION_WAKE.signal(());
         TASK_WAKE.signal(());
     }
@@ -617,7 +618,7 @@ async fn session(
     let mut topics: heapless::Vec<(&str, Quantity), { Quantity::COUNT }> = heapless::Vec::new();
     for ((_, topic), quantity) in s.topics().into_iter().zip(Quantity::ALL) {
         if !topic.is_empty() {
-            // Cannot fail: five topics at most.
+            // Cannot fail: no more topics than quantities.
             let _ = topics.push((topic, quantity));
         }
     }

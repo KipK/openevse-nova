@@ -155,7 +155,8 @@ fn every_cap_lowered_during_a_pause_is_applied_before_a_console_resume() {
                 continue;
             }
             // The PP rating is read only in B or C: it cannot drop unseen while paused.
-            CapSource::Cable => continue,
+            // Not wired into the charger yet (`m2-load-shedding` group 3).
+            CapSource::Cable | CapSource::LoadShedding => continue,
             CapSource::ControllerMax => {
                 h.ctl.eeprom_max_a = 10;
                 10

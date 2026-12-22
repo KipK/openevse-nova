@@ -267,6 +267,7 @@ pub(crate) const fn cap_name(c: CapSource) -> &'static str {
         CapSource::ControllerMax => "controller_max",
         CapSource::Installer => "installer",
         CapSource::User => "user",
+        CapSource::LoadShedding => "load_shedding",
     }
 }
 
