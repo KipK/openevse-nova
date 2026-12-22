@@ -4108,7 +4108,7 @@ components:
     Caps:
       type: object
       additionalProperties: false
-      required: [comms_loss, cable, controller_max, installer, user]
+      required: [comms_loss, cable, controller_max, installer, user, load_shedding]
       description: |
         Every current cap, each the value in mA that entered the minimum (a stale reading's safe
         value included) or `null` when that cap is not active. The minimum of the non-null members
@@ -4184,7 +4184,7 @@ components:
         `vehicle_connected`, `limits.caps` and `installer.limits_rev` / `installer.system_rev`;
         `m2-phases-energy-meter` adds `measurements.power_w` and `energy`, and drops the
         controller-sourced `charge_time_s`, `session_energy_wh` and `lifetime_energy_wh`).
-      required: [seq, link, status, mode, limits, settings_rev, closed_gates, requested, measurements, energy, vehicle_connected, resume_in_ms, button_owned, events_dropped, clock, installer, warnings, firmware_update]
+      required: [seq, link, status, mode, limits, settings_rev, closed_gates, requested, measurements, energy, vehicle_connected, resume_in_ms, button_owned, events_dropped, clock, installer, shedding, warnings, firmware_update]
       properties:
         seq:
           type: integer

@@ -10,6 +10,9 @@ use evse_core::charger::{
 use evse_core::constraints::{CapSource, CapStatus, ControllerTarget};
 use evse_core::energy::Meter;
 use evse_core::grid::{EffectiveVoltage, VoltageSource};
+use evse_core::shedding::inputs::InputStatus;
+use evse_core::shedding::shedder::{InputView, Reason, SheddingState, SheddingStatus, INPUTS};
+use evse_core::shedding::Fallback;
 use heapless::{String, Vec};
 use serde::Serialize;
 
@@ -41,9 +44,30 @@ pub struct StateContext {
     /// two revision observers, read by the glue when it builds the context.
     pub limits_rev: u32,
     pub system_rev: u32,
+    /// `installer.shedding_rev`, like `limits_rev`.
+    pub shedding_rev: u32,
+    /// The per-input view of load shedding, read from its cross-core cell.
+    pub shedding: SheddingView,
     /// Nova's meter as of this read (`m2-phases-energy-meter` D10): core 0 owns it, so it is
     /// taken with the config view, not from the snapshot.
     pub energy: EnergyView,
+}
+
+/// What load shedding sees, per input: grid power, then L1, L2 and L3, `None` for one not
+/// needed. Beside the [`Snapshot`], not in it, so that the snapshot stays small on the main stack
+/// (`m2-load-shedding` D10): core 1 fills it when it publishes, and it has its own cross-core
+/// cell. Receive times, not ages: the ages are those of the serve time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SheddingView(pub [Option<InputView>; INPUTS]);
+
+impl SheddingView {
+    /// Nothing published, or shedding disabled.
+    pub const EMPTY: SheddingView = SheddingView([None; INPUTS]);
+
+    /// Core 1: read the charger's view, in the turn that publishes the [`Snapshot`].
+    pub fn read(charger: &Charger) -> SheddingView {
+        SheddingView(charger.shedding_inputs())
+    }
 }
 
 /// The meter's values the state shows: Wh, seconds and the open flag, never the controller's.
@@ -91,6 +115,7 @@ pub struct StateDoc {
     events_dropped: u32,
     clock: ClockDoc,
     installer: InstallerDoc,
+    shedding: SheddingDoc,
     warnings: Vec<&'static str, WARNING_COUNT>,
     firmware_update: Option<FirmwareProgress>,
 }
@@ -123,6 +148,7 @@ struct CapsDoc {
     controller_max: Option<u32>,
     installer: Option<u32>,
     user: Option<u32>,
+    load_shedding: Option<u32>,
 }
 
 impl CapsDoc {
@@ -138,6 +164,7 @@ impl CapsDoc {
             controller_max: ma(CapSource::ControllerMax),
             installer: ma(CapSource::Installer),
             user: ma(CapSource::User),
+            load_shedding: ma(CapSource::LoadShedding),
         }
     }
 }
@@ -185,6 +212,96 @@ struct InstallerDoc {
     commissioned: bool,
     limits_rev: u32,
     system_rev: u32,
+    shedding_rev: u32,
+}
+
+#[derive(Serialize)]
+struct SheddingDoc {
+    state: &'static str,
+    fallback: Option<&'static str>,
+    reason: Option<&'static str>,
+    power_limit_w: Option<u32>,
+    inputs: SheddingInputsDoc,
+}
+
+/// One member per needed input.
+#[derive(Serialize)]
+struct SheddingInputsDoc {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    grid_power: Option<SheddingInputDoc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    grid_current_l1: Option<SheddingInputDoc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    grid_current_l2: Option<SheddingInputDoc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    grid_current_l3: Option<SheddingInputDoc>,
+}
+
+#[derive(Serialize)]
+struct SheddingInputDoc {
+    status: &'static str,
+    value_milli: Option<i32>,
+    age_ms: Option<u64>,
+    #[serde(skip_serializing_if = "core::ops::Not::not")]
+    retained: bool,
+}
+
+fn input_status_name(s: InputStatus) -> &'static str {
+    match s {
+        InputStatus::Missing => "missing",
+        InputStatus::Waiting => "waiting",
+        InputStatus::Live => "live",
+        InputStatus::Stale => "stale",
+        InputStatus::Error => "error",
+    }
+}
+
+fn reason_name(r: Reason) -> &'static str {
+    match r {
+        Reason::SettingsUnreadable => "settings_unreadable",
+        Reason::NoSource => "no_source",
+        Reason::InputMissing => "input_missing",
+        Reason::InputError => "input_error",
+        Reason::InputStale => "input_stale",
+        Reason::WaitingReadings => "waiting_readings",
+    }
+}
+
+/// The `shedding` object. Not inlined: it stays out of the frame of the state render, which is
+/// on the main stack (`m2-load-shedding` D10).
+#[inline(never)]
+fn shedding_doc(status: SheddingStatus, view: &SheddingView, now_ms: u64) -> SheddingDoc {
+    let (state, fallback, reason) = match status.state {
+        SheddingState::Off => ("off", None, None),
+        SheddingState::Active => ("active", None, None),
+        SheddingState::Fallback { kind, reason } => {
+            let kind = match kind {
+                Fallback::Stop => "stop",
+                Fallback::Min => "min",
+            };
+            ("fallback", Some(kind), Some(reason_name(reason)))
+        }
+    };
+    let [grid_power, grid_current_l1, grid_current_l2, grid_current_l3] = view.0.map(|input| {
+        input.map(|i| SheddingInputDoc {
+            status: input_status_name(i.status),
+            value_milli: i.reading.map(|(value, _)| value),
+            age_ms: i.reading.map(|(_, at_ms)| now_ms.saturating_sub(at_ms)),
+            retained: i.retained,
+        })
+    });
+    SheddingDoc {
+        state,
+        fallback,
+        reason,
+        power_limit_w: status.power_limit_w,
+        inputs: SheddingInputsDoc {
+            grid_power,
+            grid_current_l1,
+            grid_current_l2,
+            grid_current_l3,
+        },
+    }
 }
 
 /// A measured voltage ages from its receive time and never expires; a nominal one has age 0.
@@ -444,7 +561,9 @@ pub fn state_doc(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> StateD
             commissioned: ctx.commissioned,
             limits_rev: ctx.limits_rev,
             system_rev: ctx.system_rev,
+            shedding_rev: ctx.shedding_rev,
         },
+        shedding: shedding_doc(s.shedding, &ctx.shedding, now_ms),
         warnings: warning_names(&ctx.warnings, ctx, s.voltage_check_disabled),
         firmware_update: ctx.firmware_update,
     }

@@ -1,5 +1,10 @@
 //! Task 6.1: the per-client WebSocket session (`api::ws`), L1. The session is driven with a
 //! virtual clock and hand-made snapshots and events; no socket is involved.
+use api::revision::{shedding_digest, RevisionObserver};
+use evse_core::constraints::CapState;
+use evse_core::shedding::inputs::InputStatus;
+use evse_core::shedding::shedder::{InputView, Reason, SheddingState, SheddingStatus};
+use evse_core::shedding::{Fallback, Settings};
 use std::string::{String, ToString};
 use std::vec::Vec;
 
@@ -47,6 +52,11 @@ pub(crate) fn snapshot(seq: u32, permitted_ma: u32, now_ms: u64) -> Snapshot {
         mode: Mode::Normal,
         permanent_ma: 16_000,
         temporary: None,
+    };
+    // `full_state`'s is wider than the contract allows.
+    state.shedding = SheddingStatus {
+        state: SheddingState::Off,
+        power_limit_w: None,
     };
     state.settings_rev = 1;
     state.user_limit_ma = 16_000;
@@ -539,6 +549,8 @@ fn the_worst_case_state_frame_fits_the_frame_buffer() {
         },
         limits_rev: 0,
         system_rev: 0,
+        shedding_rev: 0,
+        shedding: crate::state::widest_shedding(),
         energy: api::state::EnergyView {
             session_wh: u64::MAX,
             session_charge_time_s: u32::MAX,
@@ -821,7 +833,7 @@ fn only_values_of_the_new_fields_make_a_state_due_not_their_observation_times() 
     gone.state.vehicle_connected = Some(false);
     assert_eq!(drain(&mut s, 4_100, &gone).len(), 1);
     let mut capped = gone;
-    capped.state.caps[1].state = evse_core::constraints::CapState::Fresh { value_ma: 13_000 };
+    capped.state.caps[1].state = CapState::Fresh { value_ma: 13_000 };
     assert_eq!(drain(&mut s, 5_200, &capped).len(), 1);
 }
 
@@ -849,10 +861,74 @@ fn a_change_of_either_installer_revision_is_a_state_change() {
     );
 }
 
+#[test]
+fn scenario_shedding_stored_by_another_client() {
+    let mut s = Session::new();
+    let snap = snapshot(0, 16_000, 0);
+    let mut observer = RevisionObserver::new();
+    let mut settings = Settings::DISABLED;
+    let mut ctx = context();
+    ctx.shedding_rev = observer.observe(shedding_digest(&settings));
+    without_info(collect(|buf| s.poll(0, &snap, &ctx, info, buf)));
+    settings.enabled = true;
+    settings.power_limit_w = 9_000;
+    ctx.shedding_rev = observer.observe(shedding_digest(&settings));
+    let frames = without_info(collect(|buf| s.poll(1_000, &snap, &ctx, info, buf)));
+    assert_eq!(frames.len(), 1, "{frames:?}");
+    assert!(frames[0].contains(r#""shedding_rev":1"#), "{}", frames[0]);
+}
+
+#[test]
+fn a_new_meter_message_sends_nothing_a_status_value_reason_or_cap_change_does() {
+    let mut s = Session::new();
+    let mut snap = snapshot(0, 16_000, 0);
+    snap.state.shedding = SheddingStatus {
+        state: SheddingState::Active,
+        power_limit_w: Some(9_000),
+    };
+    let input = |status, value, at_ms| {
+        Some(InputView {
+            status,
+            reading: Some((value, at_ms)),
+            retained: false,
+        })
+    };
+    let mut ctx = context();
+    ctx.shedding.0[0] = input(InputStatus::Live, 3_000_000, 0);
+    let mut sent = |now_ms, snap: &Snapshot, ctx: &StateContext| {
+        let mut snap = *snap;
+        snap.read_at_ms = now_ms;
+        without_info(collect(|buf| s.poll(now_ms, &snap, ctx, info, buf))).len()
+    };
+    assert_eq!(sent(0, &snap, &ctx), 1);
+    ctx.shedding.0[0] = input(InputStatus::Live, 3_000_000, 1_000);
+    assert_eq!(
+        sent(1_100, &snap, &ctx),
+        0,
+        "a receive time is not a change"
+    );
+    ctx.shedding.0[0] = input(InputStatus::Live, 3_100_000, 1_000);
+    assert_eq!(sent(2_200, &snap, &ctx), 1, "value");
+    ctx.shedding.0[0] = input(InputStatus::Stale, 3_100_000, 1_000);
+    assert_eq!(sent(3_300, &snap, &ctx), 1, "status");
+    snap.state.shedding.state = SheddingState::Fallback {
+        kind: Fallback::Min,
+        reason: Reason::InputStale,
+    };
+    assert_eq!(sent(4_400, &snap, &ctx), 1, "state");
+    snap.state.shedding.state = SheddingState::Fallback {
+        kind: Fallback::Min,
+        reason: Reason::InputError,
+    };
+    assert_eq!(sent(5_500, &snap, &ctx), 1, "reason");
+    snap.state.caps[5].state = CapState::Stale { value_ma: 6_000 };
+    assert_eq!(sent(6_600, &snap, &ctx), 1, "cap");
+}
+
 /// Names of the fields of the installer documents (`installer/limits`, `installer/system`,
 /// `installer/energy`) that must never reach the open stream (I14). `energy.total_wh` of the
 /// state is not one: the state carries the meter, not the controller's total or the import.
-const INSTALLER_FIELDS: [&str; 16] = [
+const INSTALLER_FIELDS: [&str; 19] = [
     "max_current_ma",
     "phases",
     "phases_defaulted",
@@ -869,6 +945,9 @@ const INSTALLER_FIELDS: [&str; 16] = [
     "base_topic",
     "grid_power_topic",
     "dropped",
+    "current_limit_ma",
+    "refresh_delay_s",
+    "rise_filter_s",
 ];
 
 #[test]
@@ -878,6 +957,9 @@ fn scenario_installer_data_stays_off_the_stream() {
     let mut ctx = context();
     ctx.limits_rev = u32::MAX;
     ctx.system_rev = u32::MAX;
+    ctx.shedding_rev = u32::MAX;
+    // One input only: every one of them does not fit (the worst-case tests).
+    ctx.shedding.0[0] = crate::state::widest_shedding().0[0];
     ctx.energy = api::state::EnergyView {
         session_wh: u64::MAX,
         session_charge_time_s: u32::MAX,
@@ -897,11 +979,8 @@ fn scenario_installer_data_stays_off_the_stream() {
         energy_meter_unreadable: true,
         mqtt_config_unreadable: true,
     };
-    let snap = Snapshot {
-        state: full_state(),
-        read_at_ms: u64::MAX,
-        installer_max_ma: u32::MAX,
-    };
+    let mut snap = snapshot(0, 16_000, 0);
+    snap.installer_max_ma = u32::MAX;
     let mut s = Session::new();
     let mut buf = [0u8; FRAME_BUF];
     let len = s

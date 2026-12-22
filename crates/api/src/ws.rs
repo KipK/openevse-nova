@@ -41,7 +41,7 @@ use crate::render::{gate_name, BufferFull, GATE_COUNT, STATE_BUF};
 use crate::revision::Digest;
 use crate::state::{
     cap_name, link_name, mode_name, state_doc, status, EnergyView, FirmwareProgress, InfoDoc,
-    Snapshot, StateContext, StateDoc, StatusDoc, TemporaryDoc, SNAPSHOT_MAX_AGE_MS,
+    SheddingView, Snapshot, StateContext, StateDoc, StatusDoc, TemporaryDoc, SNAPSHOT_MAX_AGE_MS,
 };
 
 /// The glue polls each session at least this often (see the module documentation).
@@ -258,6 +258,9 @@ struct Shown {
     /// The installer resource revisions are shown values: a change of either is a state change.
     limits_rev: u32,
     system_rev: u32,
+    shedding_rev: u32,
+    /// [`shedding_digest_of`] the per-input view: 4 B in each hub slot, not the view (F41).
+    shedding_inputs: u32,
     energy: EnergyView,
     session_charge_min: u32,
 }
@@ -267,6 +270,24 @@ fn untimed<T>(v: Option<Value<T>>) -> Option<Value<T>> {
         observed_at_ms: 0,
         ..v
     })
+}
+
+/// What a client sees of the shedding inputs, ages apart: status, value and `retained` of each,
+/// never the receive time, which moves on every message of the meter. A digest: a collision
+/// would hold one change back until the forced refresh.
+fn shown_inputs(view: &SheddingView) -> u32 {
+    let mut d = Digest::new();
+    for input in &view.0 {
+        d.write_bool(input.is_some());
+        if let Some(i) = input {
+            d.write(&[i.status as u8]);
+            d.write_bool(i.retained);
+            d.write_bool(i.reading.is_some());
+            d.write_u32(i.reading.map_or(0, |(value, _)| value as u32));
+        }
+    }
+    let h = d.finish();
+    (h ^ (h >> 32)) as u32
 }
 
 fn shown(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> Shown {
@@ -297,6 +318,8 @@ fn shown(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> Shown {
         firmware_update: ctx.firmware_update,
         limits_rev: ctx.limits_rev,
         system_rev: ctx.system_rev,
+        shedding_rev: ctx.shedding_rev,
+        shedding_inputs: shown_inputs(&ctx.shedding),
         energy: EnergyView {
             session_charge_time_s: 0,
             ..ctx.energy

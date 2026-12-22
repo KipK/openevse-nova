@@ -1,5 +1,6 @@
 //! The two revision observers of the installer resources (change `m1-web-ui`, task 2.7, design
-//! D17, `api::revision`): `installer.limits_rev` and `installer.system_rev` of the state.
+//! D17, `api::revision`): `installer.limits_rev`, `installer.system_rev` and
+//! `installer.shedding_rev` of the state.
 //!
 //! The observers live on the heap, boxed once at boot (`init`, from `http::init`), so they add
 //! nothing to the static data that the core-0 stack margin is measured against (design D19, F44):
@@ -25,14 +26,16 @@ use alloc::boxed::Box;
 use core::cell::{Cell, RefCell};
 
 use api::installer::LimitsView;
-use api::revision::{RevisionObserver, limits_digest, system_digest};
+use api::revision::{RevisionObserver, limits_digest, shedding_digest, system_digest};
 use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex as CS};
+use evse_core::shedding::Settings as Shedding;
 
 use crate::config_task::with_config;
 
 struct Revisions {
     limits: Mutex<CS, RefCell<RevisionObserver>>,
     system: Mutex<CS, RefCell<RevisionObserver>>,
+    shedding: Mutex<CS, RefCell<RevisionObserver>>,
     /// `system_digest` of the record the manager holds (as of the last refresh).
     system_digest: Mutex<CS, Cell<u64>>,
 }
@@ -46,6 +49,7 @@ pub fn init() {
     let revisions: &'static Revisions = Box::leak(Box::new(Revisions {
         limits: Mutex::new(RefCell::new(RevisionObserver::new())),
         system: Mutex::new(RefCell::new(RevisionObserver::new())),
+        shedding: Mutex::new(RefCell::new(RevisionObserver::new())),
         system_digest: Mutex::new(Cell::new(0)),
     }));
     REVISIONS.lock(|r| r.set(Some(revisions)));
@@ -65,6 +69,13 @@ fn observe(observer: &Mutex<CS, RefCell<RevisionObserver>>, digest: u64) -> u32 
 pub fn observe_limits(view: &LimitsView) -> u32 {
     let digest = limits_digest(view);
     revisions().map_or(0, |r| observe(&r.limits, digest))
+}
+
+/// Record the shedding settings just copied out of the config lock; the revision after it. Fed
+/// by `state_context()`, which sees a stored record, and by the `GET installer/shedding` handler.
+pub fn observe_shedding(settings: &Shedding) -> u32 {
+    let digest = shedding_digest(settings);
+    revisions().map_or(0, |r| observe(&r.shedding, digest))
 }
 
 /// Take the digest of the record the manager holds now. One copy of the record, taken under the

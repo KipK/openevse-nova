@@ -3,7 +3,7 @@ use api::render::{self, STATE_BUF};
 use api::route::Call;
 use api::state::{
     info_doc, state_doc, ControllerVersion, EnergyView, FlashErases, InfoDoc, NetworkView,
-    Snapshot, StateContext, StationLink,
+    SheddingView, Snapshot, StateContext, StationLink,
 };
 use config::clock::ClockStatus;
 use config::{PinStatus, Warnings};
@@ -15,10 +15,12 @@ use evse_core::charger::{ChargerConfig, TemporarySetting, UpdateHold};
 use evse_core::constraints::{CapSource, CapState, CapStatus, ControllerTarget, Gate, Gates};
 use evse_core::energy::{Meter, Saved};
 use evse_core::grid::{EffectiveVoltage, VoltageSource};
-use evse_core::shedding::shedder::{Reason, SheddingState, SheddingStatus};
-use evse_core::shedding::Fallback;
+use evse_core::measurement::{Quantity, RawReading, Received};
+use evse_core::shedding::inputs::InputStatus;
+use evse_core::shedding::shedder::{InputView, Reason, SheddingState, SheddingStatus, INPUTS};
+use evse_core::shedding::{Fallback, Settings};
 
-use crate::charger_support::{config, normal, ChargerHarness};
+use crate::charger_support::{config, normal, ChargerHarness, Grid};
 use crate::link_support::{FakeController, Override};
 use crate::samples::{exchange, request, route, sample, write, Exchange};
 
@@ -49,6 +51,8 @@ pub fn context() -> StateContext {
         warnings: Warnings::default(),
         limits_rev: 0,
         system_rev: 0,
+        shedding_rev: 0,
+        shedding: api::state::SheddingView::EMPTY,
         energy: Default::default(),
     }
 }
@@ -86,7 +90,7 @@ fn scenario_requested_effective_and_measured_current() {
 
     let ex = get_state(&h, h.now, &context(), "charging_user_limit");
     assert_eq!(ex.status, 200);
-    let limits = r#""limits":{"permanent_ma":16000,"temporary":null,"user_limit_ma":16000,"installer_max_ma":32000,"controller_max_ma":32000,"permitted_ma":16000,"binding":"user","caps":{"comms_loss":null,"cable":20000,"controller_max":32000,"installer":32000,"user":16000}}"#;
+    let limits = r#""limits":{"permanent_ma":16000,"temporary":null,"user_limit_ma":16000,"installer_max_ma":32000,"controller_max_ma":32000,"permitted_ma":16000,"binding":"user","caps":{"comms_loss":null,"cable":20000,"controller_max":32000,"installer":32000,"user":16000,"load_shedding":null}}"#;
     assert!(ex.body.contains(limits), "{}", ex.body);
     assert!(
         ex.body
@@ -259,6 +263,18 @@ pub fn full_state() -> ChargerState {
     }
 }
 
+/// Every input needed, retained, `waiting` (the longest status with `missing`), with the widest
+/// value its type holds and received at 0.
+pub fn widest_shedding() -> SheddingView {
+    SheddingView(
+        [Some(InputView {
+            status: InputStatus::Waiting,
+            reading: Some((i32::MIN, 0)),
+            retained: true,
+        }); INPUTS],
+    )
+}
+
 #[test]
 fn the_worst_case_state_serialises_within_the_state_buffer() {
     let ctx = StateContext {
@@ -290,6 +306,8 @@ fn the_worst_case_state_serialises_within_the_state_buffer() {
         },
         limits_rev: u32::MAX,
         system_rev: u32::MAX,
+        shedding_rev: u32::MAX,
+        shedding: widest_shedding(),
         energy: api::state::EnergyView {
             session_wh: u64::MAX,
             session_charge_time_s: u32::MAX,
@@ -325,8 +343,9 @@ fn the_worst_case_state_serialises_within_the_state_buffer() {
     )
     .expect("fits");
     assert!(reply.len <= STATE_BUF, "{} bytes", reply.len);
-    // The fixture is the true worst case (1,751 B measured, 1,922 B before the two `$GU` fields went; task 4.1 adds the meter's): a shrinking one would hide growth.
-    assert!(reply.len >= 1751, "{} bytes", reply.len);
+    // The fixture is the true worst case: 2,579 B with load shedding, over `STATE_BUF` (open design
+    // problem of `m2-load-shedding` 4.3); a shrinking one would hide growth.
+    assert!(reply.len >= 2579, "{} bytes", reply.len);
     let body = std::str::from_utf8(&buf[..reply.len]).unwrap();
     for gate in ["mode_off", "below_minimum", "installer_config_invalid"] {
         assert!(body.contains(gate));
@@ -336,6 +355,7 @@ fn the_worst_case_state_serialises_within_the_state_buffer() {
     assert!(body
         .contains(r#""firmware_update":{"received_bytes":4294967295,"total_bytes":4294967295}"#));
     assert!(body.contains(r#""controller_max_ma":4294967295"#));
+    assert!(body.contains(r#""grid_current_l3":{"status":"waiting""#));
     // A buffer one byte short is an error, never a truncated document.
     let mut short = vec![0u8; reply.len - 1];
     assert!(render::json(
@@ -372,6 +392,8 @@ fn clock_pin_and_warnings_follow_the_config_layer() {
         warnings: Warnings::default(),
         limits_rev: 0,
         system_rev: 0,
+        shedding_rev: 0,
+        shedding: api::state::SheddingView::EMPTY,
         energy: Default::default(),
     };
     let fresh = get_state(&h, 0, &ctx, "fresh_unit");
@@ -380,7 +402,7 @@ fn clock_pin_and_warnings_follow_the_config_layer() {
         .contains(r#""clock":{"state":"unset","last_sync_age_s":null}"#));
     assert!(fresh
         .body
-        .contains(r#""installer":{"pin_status":"unclaimed","commissioned":false,"limits_rev":0,"system_rev":0}"#));
+        .contains(r#""installer":{"pin_status":"unclaimed","commissioned":false,"limits_rev":0,"system_rev":0,"shedding_rev":0}"#));
     assert!(
         fresh
             .body
@@ -731,4 +753,188 @@ fn the_voltage_check_disabled_warning_follows_the_link_flag() {
         body.contains(r#""warnings":["voltage_check_disabled"]"#),
         "{body}"
     );
+}
+
+// ---- m2-load-shedding 4.3: caps and the `shedding` object, from a real `Charger` ----
+
+/// Charging with a `permanent_ma` user limit, `settings` in force and every topic configured.
+fn shedding_charger(permanent_ma: u32, settings: Settings, ctl: FakeController) -> ChargerHarness {
+    let mut h = ChargerHarness::new(config(), normal(permanent_ma), ctl);
+    h.grid = Some(Grid::new(settings));
+    h.start();
+    h
+}
+
+fn shedding(power_limit_w: u32, current_limit_ma: u32) -> Settings {
+    Settings {
+        enabled: true,
+        power_limit_w,
+        current_limit_ma,
+        refresh_delay_s: 60,
+        rise_filter_s: 0,
+        ..Settings::DISABLED
+    }
+}
+
+/// One message of each value (mW or mA), received now.
+fn put(h: &mut ChargerHarness, values: &[(Quantity, i32)]) {
+    for &(q, value) in values {
+        h.grid.as_mut().expect("grid").readings[q.index()] =
+            Some(RawReading::live(Ok(value), h.now));
+    }
+}
+
+/// Live values (mW or mA) received now and every 5 s until `ms` later, the last one at the end.
+fn feed(h: &mut ChargerHarness, values: &[(Quantity, i32)], ms: u64) {
+    let end = h.now + ms;
+    loop {
+        put(h, values);
+        h.advance((end - h.now).min(5_000));
+        if h.now >= end {
+            break;
+        }
+    }
+}
+
+/// `GET /state` with the per-input view read as core 1 would, served at `now_ms`.
+fn get_shedding(h: &ChargerHarness, now_ms: u64, case: &str) -> String {
+    let ctx = StateContext {
+        shedding: SheddingView::read(&h.ch),
+        ..context()
+    };
+    let ex = exchange(|buf| {
+        render::json(
+            200,
+            &state_doc(&Snapshot::read(&h.ch, h.now), now_ms, &ctx),
+            buf,
+        )
+    });
+    sample("State", case, &ex);
+    ex.body
+}
+
+/// The number after the first `"name":`, `None` for `null`.
+fn number(body: &str, name: &str) -> Option<u64> {
+    let (_, rest) = body
+        .split_once(&format!("\"{name}\":"))
+        .unwrap_or_else(|| panic!("no {name}: {body}"));
+    let end = rest.find([',', '}']).expect("end of the value");
+    rest[..end].parse().ok()
+}
+
+#[test]
+fn scenario_cable_below_the_user_limit() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.pp_cable_a = Some(13);
+    ctl.ge_flags |= 0x0040; // PP auto-ampacity active
+    ctl.state = 0x01;
+    ctl.awake_state = 0x03;
+    let mut h = ChargerHarness::started(ctl, 16_000);
+    h.advance(31_000);
+    h.ctl.state = 0x03;
+    let at = h.ctl.at_line();
+    h.inject(&at);
+    h.advance(10_000);
+    let doc = get_shedding(&h, h.now, "cable_below_user");
+    let caps = r#""permitted_ma":13000,"binding":"cable","caps":{"comms_loss":null,"cable":13000,"controller_max":32000,"installer":32000,"user":16000,"load_shedding":null}"#;
+    assert!(doc.contains(caps), "{doc}");
+}
+
+#[test]
+fn scenario_load_shedding_binds() {
+    // A current limit of 11 A and a house drawing nothing: the cap is the limit.
+    let mut h = shedding_charger(32_000, shedding(0, 11_000), FakeController::charging_v9());
+    feed(&mut h, &[(Quantity::GridCurrentL1, 0)], 20_000);
+    let doc = get_shedding(&h, h.now, "shedding_binds");
+    assert_eq!(number(&doc, "load_shedding"), Some(11_000), "{doc}");
+    assert_eq!(number(&doc, "permitted_ma"), Some(11_000), "{doc}");
+    assert!(doc.contains(r#""binding":"load_shedding""#), "{doc}");
+}
+
+#[test]
+fn scenario_caps_agree_with_the_permitted_current() {
+    for cable in [None, Some(13), Some(32)] {
+        for user in [6_000, 16_000, 32_000] {
+            for limit_ma in [None, Some(0), Some(8_000), Some(50_000)] {
+                let mut ctl = FakeController::charging_v9();
+                if cable.is_some() {
+                    ctl.pp_cable_a = cable;
+                    ctl.ge_flags |= 0x0040;
+                }
+                let settings = limit_ma.map_or(Settings::DISABLED, |ma| shedding(0, ma));
+                let mut h = shedding_charger(user, settings, ctl);
+                // A house 2 A over the limit for the zero one: the cap goes to 0.
+                feed(&mut h, &[(Quantity::GridCurrentL1, 2_000)], 20_000);
+                let doc = get_shedding(&h, h.now, "caps_agree");
+                let lowest = [
+                    "comms_loss",
+                    "cable",
+                    "controller_max",
+                    "installer",
+                    "user",
+                    "load_shedding",
+                ]
+                .into_iter()
+                .filter_map(|cap| number(&doc, cap))
+                .min();
+                assert_eq!(
+                    lowest,
+                    number(&doc, "permitted_ma"),
+                    "{cable:?} {user} {limit_ma:?}: {doc}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn scenario_active_with_a_live_meter() {
+    let mut h = shedding_charger(
+        32_000,
+        shedding(20_000, 25_000),
+        FakeController::charging_v9(),
+    );
+    let meter = [
+        (Quantity::GridPower, 3_000_000),
+        (Quantity::GridCurrentL1, 0),
+    ];
+    feed(&mut h, &meter, 20_000);
+    // The last message, served 2000 ms after its receipt.
+    put(&mut h, &meter);
+    h.advance(2_000);
+    let doc = get_shedding(&h, h.now, "shedding_active");
+    let shedding = r#""shedding":{"state":"active","fallback":null,"reason":null,"power_limit_w":20000,"inputs":{"grid_power":{"status":"live","value_milli":3000000,"age_ms":2000},"grid_current_l1":{"status":"live","value_milli":0,"age_ms":2000}}}"#;
+    assert!(doc.contains(shedding), "{doc}");
+    assert_eq!(number(&doc, "load_shedding"), Some(25_000), "{doc}");
+}
+
+#[test]
+fn scenario_fallback_after_the_feed_stopped() {
+    let mut h = shedding_charger(32_000, shedding(9_000, 0), FakeController::charging_v9());
+    feed(&mut h, &[(Quantity::GridPower, 3_000_000)], 20_000);
+    let last = h.grid.as_ref().expect("grid").readings[Quantity::GridPower.index()]
+        .and_then(|r| match r.received() {
+            Received::Live { at_ms } => Some(at_ms),
+            Received::Retained { .. } => None,
+        })
+        .expect("a reading");
+    h.advance(last + 70_000 - h.now);
+    let doc = get_shedding(&h, h.now, "shedding_fallback_stale");
+    let shedding = r#""shedding":{"state":"fallback","fallback":"stop","reason":"input_stale","power_limit_w":9000,"inputs":{"grid_power":{"status":"stale","value_milli":3000000,"age_ms":70000}}}"#;
+    assert!(doc.contains(shedding), "{doc}");
+    assert_eq!(number(&doc, "load_shedding"), Some(0), "{doc}");
+    assert!(doc.contains(r#""binding":"load_shedding""#), "{doc}");
+    let (_, gates) = doc.split_once(r#""closed_gates":["#).expect("gates");
+    let (gates, _) = gates.split_once(']').expect("end");
+    assert!(gates.contains("below_minimum"), "{doc}");
+}
+
+#[test]
+fn scenario_shedding_disabled() {
+    let mut h = shedding_charger(32_000, Settings::DISABLED, FakeController::charging_v9());
+    feed(&mut h, &[(Quantity::GridPower, 3_000_000)], 20_000);
+    let doc = get_shedding(&h, h.now, "shedding_off");
+    let shedding = r#""shedding":{"state":"off","fallback":null,"reason":null,"power_limit_w":null,"inputs":{}}"#;
+    assert!(doc.contains(shedding), "{doc}");
+    assert_eq!(number(&doc, "load_shedding"), None, "{doc}");
 }

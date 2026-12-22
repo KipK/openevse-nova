@@ -1,5 +1,5 @@
 //! Revision numbers of the installer resources (`m1-web-ui` A10, design D17). The documents of
-//! `GET installer/limits` and `GET installer/system` must never go on the open event stream, so
+//! `GET installer/limits`, `.../system` and `.../shedding` must never go on the open event stream, so
 //! the state carries only a counter per document: it moves whenever the document changes, and an
 //! installer client that holds the document re-reads it.
 //!
@@ -19,6 +19,7 @@
 //! hold one change back until the next one; it can never show a change that did not happen.
 
 use config::SystemConfig;
+use evse_core::shedding::{Fallback, Settings as Shedding};
 
 use crate::installer::LimitsView;
 
@@ -94,6 +95,27 @@ pub fn system_digest(system: &SystemConfig) -> u64 {
     for name in &system.extra_host_names {
         d.write_str(name);
     }
+    d.finish()
+}
+
+/// The digest of the `installer/shedding` document.
+pub fn shedding_digest(settings: &Shedding) -> u64 {
+    // Destructured without `..`: a new setting fails to compile here until it is digested.
+    let Shedding {
+        enabled,
+        power_limit_w,
+        current_limit_ma,
+        refresh_delay_s,
+        fallback,
+        rise_filter_s,
+    } = *settings;
+    let mut d = Digest::new();
+    d.write_bool(enabled);
+    d.write_u32(power_limit_w);
+    d.write_u32(current_limit_ma);
+    d.write_u32(u32::from(refresh_delay_s));
+    d.write_bool(fallback == Fallback::Min);
+    d.write_u32(u32::from(rise_filter_s));
     d.finish()
 }
 

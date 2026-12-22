@@ -797,6 +797,8 @@ fn context(firmware_update: Option<FirmwareProgress>) -> StateContext {
         firmware_update,
         limits_rev: 0,
         system_rev: 0,
+        shedding_rev: 0,
+        shedding: crate::state::SheddingView::EMPTY,
         energy: Default::default(),
     }
 }
