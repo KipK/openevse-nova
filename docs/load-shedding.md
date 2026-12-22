@@ -45,7 +45,7 @@ When the meter works again, charging restarts by itself.
 
 ## The other settings
 
-**Current limit per phase.** The most each phase may carry, car included, for example 23 A for a 25 A breaker. Use it on a three-phase supply, where one phase can be overloaded while the total looks fine. Nova then needs the current of each phase. With both limits set, the stricter one wins. Some meters send their amps later than their watts: use the power limit alone in that case ([how to check](mqtt-meter-recipe.md#7-late-values)).
+**Current limit per phase.** The most each phase may carry, car included, a little less than the breaker, for example 23 A for 25 A. Use it on a three-phase supply, where one phase can be overloaded while the total looks fine. Nova then needs the current of each phase. With both limits set, the stricter one wins. Some meters send their amps later than their watts: use the power limit alone in that case ([how to check](mqtt-meter-recipe.md#7-late-values)).
 
 **Meter value is too old after.** Choose about three times the time between two values of your meter, so that a missing value does no harm: 90 for a meter that sends every 30 seconds. Nova then also takes longer to notice a dead meter.
 
