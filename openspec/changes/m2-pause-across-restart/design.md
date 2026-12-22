@@ -45,6 +45,7 @@ Levels: L1 source or host, L2 esp-emu, L3 hardware. "Unverified" rows that a dec
 | A30 | Neither Nova nor esp-hal 1.3.0 arms a brownout reset on these two chips. A supply dip gives a power-on reset (words zeroed), or a crash with cause 3 or 7, or nothing | esp-hal `src/rtc_cntl/mod.rs:131`; no brownout code in `firmware/esp32/src` |
 | A31 | Between `esp_hal::init` and `storage::boot`, which gives `own_seq`, several steps can crash. A test image can panic there (`--fail-boot-early`) | `firmware/esp32/src/main.rs:151-214`; `fail_boot.rs` `before_self_mark` |
 | A32 | A power limit received on its topic is not stored. After a restart Nova uses the configured limit until a message comes. A limit published retained comes back at the broker connection, even with "use retained values" off | `docs/mqtt-meter-recipe.md` section 5; `crates/evse-core/src/shedding/shedder.rs:465` |
+| A33 | `Sleep()` sets 0xFE and sends the `$AT` with the relay flag 0x0040 still set. `Update()` then opens the relay and clears the flag when the vehicle stops drawing, or after 3,000 ms. The flag alone sends no `$AT`. Read in the source; no capture of it | controller `J1772EvseController.cpp:748-766`, `:1486-1512`, `:515`; `J1772EvseController.h:125`; `rapi_proc.cpp:169-176` |
 
 ## Goals / Non-Goals
 
@@ -166,14 +167,16 @@ The log line stays `boot: hand-over note <valid|none|stale>`; the boot already l
 | Nova's wake, 0xFE read before and after it (no change of state) | 1 s |
 | Fault, then 0x00, then a `$FS` or the controller's own sleep: the controller ends a fault by itself and closes the relay with no command of Nova's (`J1772EvseController.cpp` l.1714) | 0 s |
 | Local wake (button, delay timer), 0x00 read, then a `$FS` or the controller's own sleep | 0 s |
+| Nothing read of the wake or of the closure: local wake between two 0xFE readings or from "disabled", vehicle plugged in with 0x01 as the last reading | 0 to 2 s |
+| Fault never reported: 0x03, then 0x00, then a `$FS` | 27 s |
 
 Fix: a second flag `closure_unseen` in `RunLatches`, the watch on a wake.
 - **Set** when Nova's `$FE` or `$SB`, or a console `$FE`, is taken; by a fault reading; and by a 0x00 reading right after 0xFE. A reboot's `$AT 00` reads as the last one, until its notice clears the flag.
-- **Used** by `pause_sent` and by a change into 0xFE: both start the off time. After a `$FE`, accepted or not answered, by any 0xFE reading, even with no change of state, once per `$FE`. Not after a refused `$FE`, which closes no relay, nor after a `$SB`: it wakes no sleeping controller and comes right before the `$FE` that resumes a locked one.
+- **Used** by `pause_sent` and by a change into 0xFE: both start the off time. After a `$FE`, accepted or not answered, by any 0xFE reading, even with no change of state, once per `$FE`. Not after a refused `$FE`, which closes no relay (an old refusal does not count against a later console `$FE`), nor after a `$SB`: it wakes no sleeping controller and comes right before the `$FE` that resumes a locked one.
 - **Cleared** only by a reading of 0x01 to 0x03, by the 0xFE reading that used it, and by `controller_rebooted`. Not by 0x00, a fault or an unknown state, nor by a `$FS`: it can be lost, and the controller sleep by itself later.
 - **A reading taken while a `$FE` is pending**, a console one included, neither uses nor clears it: it may be from before the wake.
 
-The flag is **not** read by the 0x00 branch of `on_state`. That is why `wake_unconfirmed` cannot simply live longer: that branch starts the off time at each 0x00 reading, so a controller that stays in 0x00 after a `$SB` would be held for ever. A reboot from 0x00 already starts the off time.
+The flag is **not** read by the 0x00 branch of `on_state`. That is why `wake_unconfirmed` cannot simply live longer: that branch starts the off time at each 0x00 reading, so a controller that stays in 0x00 after a `$SB` would be held for ever. After Nova's wake, a reboot from 0x00 already starts the off time.
 
 Visible effects, all of them a longer wait, never a block: each off time needs a new `$FE`, a new pause or a new sleep of the controller. For up to 30 s, a Resume is refused as too soon:
 - after a `$FE` answered `$OK` that woke nothing;
@@ -182,15 +185,15 @@ Visible effects, all of them a longer wait, never a block: each off time needs a
 
 A charge that the controller restarts by itself after a fault is not delayed.
 
-One byte in a static `Charger`. Accepted gaps:
-- the flag is lost at a Nova restart, but no `$FE` goes out within 30 s of a start. If Nova crashes in the 250 ms after its `$FE` and the closure's report is lost again, the off time can still be up to 5 s short, once;
-- a wake, closure and sleep all within the reply timeout of an unanswered `$FE`;
-- a `$SB` to a controller last read in 0xFE that a silent press had woken.
+Second rule, for a wake or a closure of which Nova read nothing: **a 0xFE reading whose vflags show the relay closed (0x0040) starts the off time**, whatever was read before it. A controller put to sleep during a charge sends its `$AT fe` before it opens the relay, so the flag is still set there, and in the polls until the vehicle stops drawing, 3 s at most (A33). This rests on the controller source, not on a capture.
 
-Found while fixing, **not fixed** (L1 probes):
-- a local wake of which Nova reads nothing: its last reading is still 0xFE, the `$AT 03` is lost, and a gate's `$FS` opens the relay before the next poll. 0 s of off time;
-- a local wake from "disabled" (0xFF, then 0x00). 0 s;
-- a fault whose own report is lost too: Nova reads 0x03, then 0x00. The off time starts at that 0x00, so it is up to 5 s short.
+- **A flag that stays set holds nothing for ever.** The start moves only within 3,000 ms of the first such reading in a row. Another reading, or a new wake of Nova's, ends the row. The controller clears the flag itself when it opens the relay, so a welded relay does not keep it set.
+- **Visible effect**: after a pause while the vehicle draws, a poll in those 3 s may move the start: a Resume is possible up to 3 s later than before.
+
+A few bytes in a static `Charger`. What remains:
+- **both reports lost**, of the closure and of the sleep (the `$AT fe`, and no poll while the relay is still closed): the off time can be missing. The same for a second closure and sleep, both between two polls, more than 3 s after a sleep that showed the flag: up to 5 s short;
+- a fault or a local wake, 0x00 read, an unseen closure, then a controller **reboot**: its 0x00 is no change, so no off time starts. `$SB` goes out at once after the fault, and at the user's Resume after the local wake (L1 probes, not fixed);
+- the watch is lost at a Nova restart, but no `$FE` goes out within 30 s of a start. If Nova crashes in the 250 ms after its `$FE` and the closure's report is lost again, the off time can still be up to 5 s short, once.
 
 ### D8. After the restart
 
@@ -231,7 +234,7 @@ Steps: N1 the control loop sets the note; N2 the control loop clears it; N3 the 
 | N7 | No reading within 15 s: hint dropped, external stop | As N6 | As N6 | A pause or Off accepted before the first reading stays in force over the takeover | Same | Controller awake, rebooted (seen, or shown by its boot lock), vflags unknown, or a sleep reported with the link down: hint dropped. Without a boot lock: R1 |
 | N8 | `$FE` refused or lost: existing rules, one `$FE` per decision, else external stop | The note was cleared before the frame was written. The first reading decides | Same | A pause or a closing gate cancels it (existing) | n/a | Existing rules |
 | W1 | Answer lost: `closure_unseen` is set when the frame is taken, whatever the answer. Refused: at most a longer wait | Nova: the flag is lost, but no `$FE` for 30 s after its start. Controller: the reboot starts the off time | As a Nova reset | A second wake sets the same flag | n/a | `$AT 03` lost, or a late 0x00: the flag stays. A 0xFE read while the `$FE` is pending is from before it: neither used nor cleared |
-| W2 | `$FS` refused or lost: the off time has started at its send, the re-send starts it again | As W1 | As W1 | Gate, Off or user pause: same `pause_sent` | n/a | 0xFE with no change of state: starts the off time. Repeated 0x00: neither starts it nor clears the flag (P10) |
+| W2 | `$FS` refused or lost: the off time has started at its send, the re-send starts it again | As W1 | As W1 | Gate, Off or user pause: same `pause_sent` | n/a | 0xFE with no change of state: starts the off time. Repeated 0x00: neither starts it nor clears the flag (P10). 0xFE with the relay shown closed: starts it, and again for 3 s at most |
 
 **Cases asked for:**
 
@@ -260,7 +263,7 @@ Steps: N1 the control loop sets the note; N2 the control loop clears it; N3 the 
 - **P6.** Over any sequence of inputs, crashes, restarts and controller reboots (delay timer included, boot lock built in and enabled), no `$FE` and no `$SB` that ends a pause is sent during a user pause or Off, or against an external stop without a later resume decision. [L1 1.2]
 - **P7.** No `$FE` within 30,000 ms of a Nova start. [L1 1.2, L2 5.1]
 - **P8.** A note is read by one boot only, even one that crashes before it judges the note. [L2 5.3]
-- **P9.** Whatever reports are lost after a wake that Nova sent, or that it can tell from a reading (a fault, 0x00 after 0xFE), and but for the gaps listed in D7, the relay is open for at least 30,000 ms between Nova's pause, or a sleep that Nova reads, and Nova's next wake, within one Nova run. [L1 4.1, 1.2]
+- **P9.** Within one Nova run, at least 30,000 ms pass between the opening of the relay, taken at Nova's pause or at the sleep that Nova reads, and Nova's next `$FE` or `$SB`, **if Nova reads the closure, a sign of it (its own or a console `$FE`, a fault, 0x00 after 0xFE), or the sleep with the relay shown closed**. Not guaranteed: the cases under "What remains" in D7. [L1 4.1, 1.2; the relay flag rests on the source]
 - **P10.** A controller that stays in 0x00 after a `$SB` is not held for ever. [L1 4.1]
 - **P11.** A first reading that shows the boot lock, or no vflags, never becomes Nova's pause. [L1 1.1, 1.2]
 

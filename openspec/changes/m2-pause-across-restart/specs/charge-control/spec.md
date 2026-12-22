@@ -94,10 +94,25 @@ While a wake is watched, a `$FS` or a change to state 0xFE SHALL start the off t
 - **WHEN** Nova's `$SB` is answered and every later reading shows state 0x00, with every gate open
 - **THEN** those readings start the off time at most once for that `$SB`, so the controller is not held for ever
 
+### Requirement: A sleep that shows the relay closed starts the off time
+A 0xFE reading whose vflags show the relay closed (0x0040) SHALL start the off time, whatever was read before it: a charge has just stopped. The next such readings in a row SHALL move the start only within 3000 ms of the first one, so that a flag that stays set does not hold the controller for ever.
+
+#### Scenario: Pause after a wake of which nothing was read
+- **WHEN** the last reading is 0xFE, the button or the delay timer wakes the controller, no report of it is read, and Nova sends `$FS` for a closed gate or a user pause while the relay is closed
+- **THEN** neither `$FE` nor `$SB` is sent within 30000 ms after that `$FS`, and a resume command before that is refused as too soon
+
+#### Scenario: Sleep after a wake of which nothing was read
+- **WHEN** the last reading is 0xFE, a local wake closes the relay with no report read, and the controller then sleeps by itself, its `$AT` showing 0xFE and the relay closed
+- **THEN** a resume command within 30000 ms after that reading is refused as too soon
+
+#### Scenario: Relay flag that stays set
+- **WHEN** Nova pauses a charge at t = 0, and every later reading shows 0xFE with the relay closed
+- **THEN** a resume command at t = 29000 ms is refused as too soon, and one at t = 34000 ms is accepted
+
 ## MODIFIED Requirements
 
 ### Requirement: The off time starts when the relay may open
-The off time SHALL start at Nova's start; at a `$FS` sent while the controller was last known in state 0x01 to 0x03 (the re-send after `$AB` included); at an observed 0x02/0x03 → 0xFE transition; and at a controller reboot from state 0x02 or 0x03. Other `$FS` (to state 0x00 or sleeping) SHALL NOT restart it, except while a wake is watched. Inside the off time Nova SHALL NOT release the boot lock, even with no pause latched yet.
+The off time SHALL start at Nova's start; at a `$FS` sent while the controller was last known in state 0x01 to 0x03 (the re-send after `$AB` included); at an observed 0x02/0x03 → 0xFE transition; at a 0xFE reading that shows the relay closed; and at a controller reboot from state 0x02 or 0x03. Other `$FS` (to state 0x00 or sleeping) SHALL NOT restart it, except while a wake is watched. Inside the off time Nova SHALL NOT release the boot lock, even with no pause latched yet.
 
 #### Scenario: Resyncs do not extend the minimum off time
 - **WHEN** Nova paused a charge with `$FS` at t = 0 for mode Off, and the controller reboots or the link resyncs at t = 10000 ms and t = 20000 ms, each followed by a `$FS` to the rebooted or sleeping controller
