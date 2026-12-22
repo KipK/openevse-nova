@@ -1,5 +1,8 @@
 # Nightly L2 (m1-firmware-integration 8.6): the whole suite on the esp32s3 test image, and the whole radio-free
 # suite on the classic-chip emu image (esp32), both through tests/l2/ci-run.sh like the push job (firmware.yml).
+# One job builds the images, then the esp32s3 suite runs in 6 shards on 6 runners (tests/l2/shard.py): in one job it had
+# grown to 3 h 30 (2026-12-21), half of it real-time image uploads in the update tests. Keep each shard under an hour: add a
+# shard (or balance shard.py) rather than raise the timeout.
 # Builds the extra esp32s3 images the suite needs (single-core, hook-gated, release, fail-boot; images A, B, M (the
 # downgrade image of test_ota_handover.py, `--features no-handover-note`) and the fail-boot variants f, g, e of the
 # test_ota*.py files; the foreign fw-nostd spike image) by calling
@@ -16,7 +19,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: nightly
+  group: nightly-${{ github.ref }}
   cancel-in-progress: false # a cancelled cold build saves no cache
 
 permissions:
@@ -33,19 +36,15 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  suite:
-    name: whole suite, ${{ matrix.kind }} ${{ matrix.chip }}
+  build:
+    name: images, ${{ matrix.kind }} ${{ matrix.chip }}
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ matrix.timeout }}
+    timeout-minutes: 45 # about 9 min with a warm cache
     strategy:
-      fail-fast: false
       matrix:
         include:
-          # The full suite took 87 min locally with the OTA files (about 34 min without them) plus a 6.5 min cold build.
-          # The runner is about twice as slow: 2 h 10 on main (2026-12-20), and a branch run hit 180 min at 88 % with the
-          # hand-over and hold files plus the R7 loops now kept manual (2026-12-21).
-          - { kind: test, chip: esp32s3, timeout: 240 }
-          - { kind: emu, chip: esp32, timeout: 60 }
+          - { kind: test, chip: esp32s3 }
+          - { kind: emu, chip: esp32 }
     steps:
       - uses: actions/checkout@v5
 
@@ -127,6 +126,55 @@ jobs:
           mkdir -p ci-out
           L2_CHIP=${{ matrix.chip }} tests/l2/ci-run.sh nova build 2>&1 | tee ci-out/build.log
 
+      - name: Size report
+        if: always()
+        run: |
+          mkdir -p ci-out
+          { echo "image sizes (${{ matrix.kind }} ${{ matrix.chip }}):"; ls -l firmware/esp32/dist/ 2>/dev/null || true; } \
+            >> ci-out/size-report.txt
+          { echo '```'; cat ci-out/size-report.txt; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload build log and size report
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: nightly-build-${{ matrix.kind }}-${{ matrix.chip }}
+          path: ci-out/
+          if-no-files-found: warn
+          retention-days: 14
+
+      # Only for the suite jobs of this run.
+      - name: Upload the images
+        uses: actions/upload-artifact@v5
+        with:
+          name: nightly-images-${{ matrix.kind }}-${{ matrix.chip }}
+          path: |
+            firmware/esp32/dist/*.bin
+            spikes/fw-nostd/dist/*.bin
+          if-no-files-found: error
+          retention-days: 1
+
+  suite:
+    name: suite, ${{ matrix.kind }} ${{ matrix.chip }} ${{ matrix.shard }}
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [test]
+        chip: [esp32s3]
+        shard: [1/6, 2/6, 3/6, 4/6, 5/6, 6/6]
+        include:
+          - { kind: emu, chip: esp32, shard: 1/1 }
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Download the images
+        uses: actions/download-artifact@v6
+        with:
+          name: nightly-images-${{ matrix.kind }}-${{ matrix.chip }}
+
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12" # the relay needs >= 3.11
@@ -152,28 +200,25 @@ jobs:
       - name: Pull simulator image (pinned by digest)
         run: L2_CHIP=${{ matrix.chip }} tests/l2/ci-run.sh nova pull
 
-      - name: L2 whole suite
-        run: L2_CHIP=${{ matrix.chip }} tests/l2/ci-run.sh nova smoke
+      - name: L2 suite, shard ${{ matrix.shard }}
+        run: L2_CHIP=${{ matrix.chip }} tests/l2/ci-run.sh nova smoke-shard ${{ matrix.shard }}
 
-      - name: Size report
+      # An artifact name cannot hold the `/` of the shard.
+      - name: Name of the artifact
         if: always()
-        run: |
-          mkdir -p ci-out
-          { echo "image sizes (${{ matrix.kind }} ${{ matrix.chip }}):"; ls -l firmware/esp32/dist/ 2>/dev/null || true; } \
-            >> ci-out/size-report.txt
-          { echo '```'; cat ci-out/size-report.txt; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+        id: artifact
+        run: echo "name=nightly-${{ matrix.kind }}-${{ matrix.chip }}-$(tr / - <<<'${{ matrix.shard }}')" >> "$GITHUB_OUTPUT"
 
       # emu.log, relay.log, debug-stats.txt (`GET /debug/stats` taken when each unit stops), the per-test logs and
-      # figures of every directory under tests/l2/artifacts, the build log and the size report.
+      # figures of every directory under tests/l2/artifacts, and junit.xml (the duration of each test).
       # Flash image copies (*.bin) are left out.
-      - name: Upload L2 artifacts and size report
+      - name: Upload L2 artifacts
         if: always()
         uses: actions/upload-artifact@v5
         with:
-          name: nightly-${{ matrix.kind }}-${{ matrix.chip }}
+          name: ${{ steps.artifact.outputs.name }}
           path: |
             tests/l2/artifacts/
             !tests/l2/artifacts/**/*.bin
-            ci-out/
           if-no-files-found: warn
           retention-days: 14

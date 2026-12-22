@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Build one spike image and/or run the L2 smoke on it, exactly as .github/workflows/l2.yml does.
-# Usage: tests/l2/ci-run.sh <fw-nostd|fw-std|nova> <build|baseline|pull|smoke|smoke-pr|all> [pytest test ids, smoke only]
+# Usage: tests/l2/ci-run.sh <fw-nostd|fw-std|nova> <build|baseline|pull|smoke|smoke-shard|smoke-pr|all> [pytest test ids, smoke only]
 #   baseline  nova only, MANUAL (never run by `build`, `all`, a workflow): builds the image of `main` at 0b89ac66 for the
 #             one-off R7 comparison of test_stream_heap.py (see build_baseline and tests/l2/README.md)
 #   smoke     every test the flags below switch on (the nightly job on the esp32s3 test image, the whole suite;
 #             on the classic-chip emu image that is the 13 radio-free tests, so the push job runs it too)
+#   smoke-shard <i>/<n>  nova only: part i of the whole suite cut in n (tests/l2/shard.py), one nightly runner each
 #   smoke-pr  nova only: scenarios 1, 2, 3 and 6 of design D15 (PR_SMOKE below), the push job's smoke on esp32s3
 # Never sets NOVA_L2_SOAK, NOVA_L2_WEAR or NOVA_L2_R7_MAIN: the long soaks and the R7 comparison with `main` are manual
 # (owner decisions 2026-12-11 and 2026-12-20, enforced by tests/l2/check-no-soak.sh in ci.yml).
@@ -17,7 +18,7 @@
 # Needs (smoke): esp-emu 1.5.0 and docker on PATH, python3 >= 3.11; nova on esp32s3 also downloads Playwright's
 # Chromium (test_ui_smoke.py).
 set -euo pipefail
-spike=${1:?spike fw-nostd|fw-std|nova}; step=${2:?build|baseline|pull|smoke|smoke-pr|all}
+spike=${1:?spike fw-nostd|fw-std|nova}; step=${2:?build|baseline|pull|smoke|smoke-shard|smoke-pr|all}
 case "$spike" in fw-nostd|fw-std|nova) ;; *) echo "unknown spike: $spike" >&2; exit 2 ;; esac
 root=$(cd "$(dirname "$0")/../.." && pwd)
 # Override to try another variant, e.g. L2_CHIP=esp32 L2_TLS=notls
@@ -157,11 +158,11 @@ smoke() {
   "$root/tests/l2/.venv/bin/pip" install --quiet pytest
   if [ "$spike" = nova ]; then
     # test_ui_smoke.py (m1-web-ui task 9.1): Playwright for Python, the version of web-ui's @playwright/test (so the
-    # same Chromium build serves both); its Chromium only for the whole suite on esp32s3, the one that runs the test
-    # (smoke-pr passes test ids and the classic-chip emu image skips it). A CI runner also needs the browser's system
+    # same Chromium build serves both); its Chromium only on esp32s3 and when the run has that test: the whole suite,
+    # or a shard that lists the file (the classic-chip emu image skips it). A CI runner also needs the browser's system
     # libraries (`--with-deps` runs apt).
     "$root/tests/l2/.venv/bin/pip" install --quiet playwright==1.66.0
-    if [ "$chip" = esp32s3 ] && [ "$#" -eq 0 ]; then
+    if [ "$chip" = esp32s3 ] && { [ "$#" -eq 0 ] || [[ " $* " == *" test_ui_smoke.py "* ]]; }; then
       "$root/tests/l2/.venv/bin/playwright" install ${CI:+--with-deps} chromium
     fi
   fi
@@ -223,9 +224,15 @@ case "$step" in
     . "$HOME/export-esp.sh"; build_baseline ;;
   pull) pull ;;
   smoke) smoke "${@:3}" ;;   # extra arguments are pytest arguments (test ids, -k, -x)
+  smoke-shard)
+    [ "$spike" = nova ] || { echo "smoke-shard is nova only" >&2; exit 2; }
+    files=$(python3 "$root/tests/l2/shard.py" "${3:?shard <i>/<n>}")
+    mapfile -t files <<<"$files"
+    echo "shard $3: ${files[*]}"
+    smoke "${files[@]}" --durations=15 --junitxml=artifacts/junit.xml ;;
   smoke-pr)
     [ "$spike" = nova ] || { echo "smoke-pr is nova only" >&2; exit 2; }
     smoke "${PR_SMOKE[@]}" ;;
   all) build; pull; smoke ;;
-  *) echo "unknown step: $step (build|baseline|pull|smoke|smoke-pr|all)" >&2; exit 2 ;;
+  *) echo "unknown step: $step (build|baseline|pull|smoke|smoke-shard|smoke-pr|all)" >&2; exit 2 ;;
 esac
