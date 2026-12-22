@@ -25,6 +25,7 @@ use nvs_map::{
     PARTITION_TABLE_OFFSET, RecordMap, find_nvs,
 };
 
+use crate::config_task;
 use crate::flash::ParkedFlash;
 
 pub type Records = RecordMap<ParkedFlash>;
@@ -46,7 +47,8 @@ pub fn read_only() -> bool {
 pub struct Storage {
     /// `None` without a usable `nvs` partition: every operation then fails.
     pub map: Option<Records>,
-    pub config: ConfigManager,
+    /// Built in its static (`config_task::load`), not yet in its slot (`config_task::install`).
+    pub config: &'static mut ConfigManager,
     /// The sequence of the `otadata` entry this image booted from (`None`: none selects it), for
     /// the hand-over note (`main`, design A33).
     pub own_seq: Option<u32>,
@@ -81,10 +83,10 @@ pub async fn boot(flash: FLASH<'static>, device_id: [u8; 3]) -> Storage {
         Some(map) if !map.is_read_only() => {
             let stored: Vec<(RecordKey, &[u8])> =
                 records.iter().map(|(k, b)| (*k, b.as_slice())).collect();
-            ConfigManager::load(&stored, device_id)
+            config_task::load(&stored, device_id)
         }
         // Present and empty: unreadable, not absent (absent would mean a fresh unit).
-        _ => ConfigManager::load(&RecordKey::ALL.map(|k| (k, &[][..])), device_id),
+        _ => config_task::load(&RecordKey::ALL.map(|k| (k, &[][..])), device_id),
     };
     info!(
         "config: commissioned={} installer_max_ma={} pin={:?} mode={:?} storage={}",

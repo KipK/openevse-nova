@@ -45,7 +45,7 @@ use api::energy::EnergyResults;
 use api::error::ApiError;
 use api::installer::{ap_password_result, system_result};
 use api::installer_auth::InstallerAuth;
-use config::{Completion, ConfigManager, Step};
+use config::{Completion, ConfigManager, RecordKey, Step};
 use embassy_futures::select::{Either4, select4};
 use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex as CS};
 use embassy_sync::signal::Signal;
@@ -63,8 +63,8 @@ use crate::storage::{self, Records};
 static CONFIG_CELL: StaticCell<ConfigManager> = StaticCell::new();
 
 /// The configuration manager, set once at boot (`install`) from the records `storage::boot`
-/// read, before core 1 starts. Core 0 only. A critical-section mutex because a static needs a
-/// `Sync` lock; every hold is a short sans-IO call (no flash, no `.await`).
+/// read (`load`), before core 1 starts. Core 0 only. A critical-section mutex because a static
+/// needs a `Sync` lock; every hold is a short sans-IO call (no flash, no `.await`).
 ///
 /// The manager itself sits in a [`StaticCell`] and the slot holds a reference, so the slot starts as
 /// all zeros (`.bss`). An `Option<ConfigManager>` that starts as `None` is not all zeros (a niche
@@ -117,10 +117,22 @@ fn now_ms() -> u64 {
     Instant::now().as_millis()
 }
 
-/// Boot, before core 1 starts: the manager and the PIN state from the loaded configuration.
-pub fn install(config: ConfigManager) {
-    let auth = AUTH_CELL.init(InstallerAuth::from_config(&config));
-    let config = CONFIG_CELL.init(config);
+/// Boot (`storage::boot`): the manager from the stored records, built in its static. Call once (a
+/// second call panics in `StaticCell::init_with`, a boot-time invariant).
+///
+/// Never inlined, like the other boot steps that build a large value (`install`,
+/// `control::build`, `http::init`): inlined, the 3.9 KB value and its copies sit in the frame of
+/// `main`'s poll function, under everything that `main` calls (m2-load-shedding task 0.3a).
+#[inline(never)]
+pub fn load(stored: &[(RecordKey, &[u8])], device_id: [u8; 3]) -> &'static mut ConfigManager {
+    CONFIG_CELL.init_with(|| ConfigManager::load(stored, device_id))
+}
+
+/// Boot, before core 1 starts: the PIN state from the loaded configuration, then both to their
+/// slots. Never inlined, see `load`.
+#[inline(never)]
+pub fn install(config: &'static mut ConfigManager) {
+    let auth = AUTH_CELL.init(InstallerAuth::from_config(config));
     INSTALLER_AUTH.lock(|a| *a.borrow_mut() = Some(auth));
     CONFIG.lock(|c| *c.borrow_mut() = Some(config));
 }

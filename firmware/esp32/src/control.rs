@@ -59,6 +59,9 @@ fn now_ms() -> u64 {
 ///
 /// `hint`: the previous image's hand-over, given with the creation time on this task's clock
 /// (change `m2-ota-not-while-charging`, design D5).
+///
+/// Never inlined: the `Charger` is built on the stack, see `config_task::load`.
+#[inline(never)]
 pub fn build(config: &ConfigManager, hint: Option<StartHint>) -> &'static mut Charger {
     let mut charger = Charger::new(config.charger_config(), config.boot_settings());
     if let Some(hint) = hint {

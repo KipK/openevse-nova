@@ -211,7 +211,7 @@ async fn main(spawner: Spawner) -> ! {
     // The previous image's hand-over, read and cleared before the `Charger` exists and before
     // any RAPI frame can be written (change `m2-ota-not-while-charging`, design D5, A33).
     let hint = handover_note::boot_hint(own_seq);
-    let charger = control::build(&config, hint);
+    let charger = control::build(config, hint);
     config_task::install(config);
     // Boxed before core 1 starts: core 1 publishes the controller's version strings into it.
     controller_info::init();

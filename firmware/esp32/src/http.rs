@@ -275,6 +275,8 @@ pub struct Api {
 pub type App = Router<ServicePathRouter<Api>>;
 
 /// Build the shared state once, before the tasks start. Call after the configuration is installed.
+/// Never inlined: the hub is built on the stack, see `config_task::load`.
+#[inline(never)]
 pub fn init(sta: Stack<'static>, ota: &'static ota::Mailbox) -> &'static Shared {
     // The revision observers of the installer resources, boxed on the heap (design D17, D19).
     revision::init();
