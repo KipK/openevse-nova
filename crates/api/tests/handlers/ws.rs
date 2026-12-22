@@ -867,6 +867,21 @@ fn scenario_shedding_stored_by_another_client() {
     let snap = snapshot(0, 16_000, 0);
     let mut observer = RevisionObserver::new();
     let mut settings = Settings::DISABLED;
+    let base = shedding_digest(&settings);
+    let changes: [fn(&mut Settings); 6] = [
+        |s| s.enabled = true,
+        |s| s.power_limit_w = 9_000,
+        |s| s.current_limit_ma = 32_000,
+        |s| s.refresh_delay_s += 1,
+        |s| s.fallback = Fallback::Min,
+        |s| s.rise_filter_s += 1,
+    ];
+    assert_ne!(Fallback::Min, settings.fallback);
+    for (field, change) in changes.into_iter().enumerate() {
+        let mut one = settings;
+        change(&mut one);
+        assert_ne!(shedding_digest(&one), base, "field {field}");
+    }
     let mut ctx = context();
     ctx.shedding_rev = observer.observe(shedding_digest(&settings));
     without_info(collect(|buf| s.poll(0, &snap, &ctx, info, buf)));
@@ -923,6 +938,28 @@ fn a_new_meter_message_sends_nothing_a_status_value_reason_or_cap_change_does() 
     assert_eq!(sent(5_500, &snap, &ctx), 1, "reason");
     snap.state.caps[5].state = CapState::Stale { value_ma: 6_000 };
     assert_eq!(sent(6_600, &snap, &ctx), 1, "cap");
+    let mut now_ms = 6_600;
+    for i in 0..ctx.shedding.0.len() {
+        let mut view = InputView {
+            status: InputStatus::Live,
+            reading: Some((3_000, 1_000)),
+            retained: false,
+        };
+        type Step = (&'static str, fn(&mut InputView));
+        let steps: [Step; 4] = [
+            ("needed", |_| {}),
+            ("retained", |v| v.retained = true),
+            ("value", |v| v.reading = Some((3_100, 1_000))),
+            ("status", |v| v.status = InputStatus::Stale),
+        ];
+        for (what, step) in steps {
+            // Input 0 is already needed: its first step is a change of value.
+            step(&mut view);
+            ctx.shedding.0[i] = Some(view);
+            now_ms += 1_100;
+            assert_eq!(sent(now_ms, &snap, &ctx), 1, "input {i} {what}");
+        }
+    }
 }
 
 /// Names of the fields of the installer documents (`installer/limits`, `installer/system`,

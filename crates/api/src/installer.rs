@@ -68,7 +68,7 @@ use config::{
     EXTRA_HOST_NAMES_MAX, INSTALLER_MAX_MA_RANGE,
 };
 use evse_core::charger::{Charger, Command};
-use evse_core::shedding::{Fallback, Settings as Shedding};
+use evse_core::shedding::Settings as Shedding;
 use heapless::{Deque, Vec};
 
 use crate::error::ApiError;
@@ -77,6 +77,7 @@ use crate::render::{
     self, BufferFull, InstallerLimitsDoc, InstallerSheddingDoc, InstallerSystemDoc, Reply,
 };
 use crate::route::{invalid_field, SystemUpdate};
+use crate::state::fallback_name;
 
 /// How long a PUT waits for the charger to confirm its accepted value (design D3).
 pub const APPLY_TIMEOUT_MS: u64 = 1000;
@@ -606,10 +607,7 @@ pub fn render_shedding(settings: &Shedding, buf: &mut [u8]) -> Result<Reply, Buf
         power_limit_w: limit(settings.power_limit_w),
         current_limit_ma: limit(settings.current_limit_ma),
         refresh_delay_s: settings.refresh_delay_s,
-        fallback: match settings.fallback {
-            Fallback::Stop => "stop",
-            Fallback::Min => "min",
-        },
+        fallback: fallback_name(settings.fallback),
         rise_filter_s: settings.rise_filter_s,
     };
     render::json(200, &doc, buf)

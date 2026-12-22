@@ -29,7 +29,7 @@ pub const GATE_COUNT: usize = Gate::ALL.len();
 
 /// Buffer sizes of the documents (design D2). The state document's worst case (every warning,
 /// every shedding input, every field at the width of its type) is the figure the worst-case test
-/// asserts, 2,579 B; 2,688 B since `m2-load-shedding` (2,048 B before, its D10).
+/// asserts, 2,613 B; 2,688 B since `m2-load-shedding` (2,048 B before, its D10).
 pub const STATE_BUF: usize = 2688;
 /// Enough for every error envelope (a test renders them all into it).
 pub const ERROR_BUF: usize = 192;

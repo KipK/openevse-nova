@@ -259,7 +259,7 @@ struct Shown {
     limits_rev: u32,
     system_rev: u32,
     shedding_rev: u32,
-    /// [`shedding_digest_of`] the per-input view: 4 B in each hub slot, not the view (F41).
+    /// [`shown_inputs`] of the per-input view: 4 B in each hub slot, not the view (F41).
     shedding_inputs: u32,
     energy: EnergyView,
     session_charge_min: u32,
@@ -540,6 +540,9 @@ impl Session {
             resync,
             state: state_doc(snapshot, now_ms, ctx),
         };
+        // A state that overflowed `buf` would silence the stream with no trace: nothing is marked
+        // as sent, so every later poll fails here again, and this crate has no logger. Only the
+        // worst-case tests of the buffer sizes guard against it.
         let len = serde_json_core::to_slice(&frame, buf).map_err(|_| BufferFull)?;
         self.state_first = false;
         self.resync = false;

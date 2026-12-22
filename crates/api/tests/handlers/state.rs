@@ -209,7 +209,7 @@ pub fn full_state() -> ChargerState {
         seq: u32::MAX,
         link: LinkStatus::Unsupported,
         status: ChargeStatus::Paused {
-            by: PausedBy::Nova(PauseCause::UserPause),
+            by: PausedBy::Nova(PauseCause::MinOffTime),
         },
         settings: UserSettings {
             mode: Mode::Normal,
@@ -242,9 +242,7 @@ pub fn full_state() -> ChargerState {
         measured_current_ma: Some(value(i32::MIN, 0)),
         voltage: EffectiveVoltage {
             value_mv: u32::MAX,
-            source: VoltageSource::Measured {
-                received_at_ms: u64::MAX,
-            },
+            source: VoltageSource::Measured { received_at_ms: 0 },
         },
         voltage_check_disabled: true,
         power_w: Some(value(i32::MIN, 0)),
@@ -343,9 +341,9 @@ fn the_worst_case_state_serialises_within_the_state_buffer() {
     )
     .expect("fits");
     assert!(reply.len <= STATE_BUF, "{} bytes", reply.len);
-    // The fixture is the true worst case (2,579 B with load shedding): a shrinking one would hide
+    // The fixture is the true worst case (2,613 B with load shedding): a shrinking one would hide
     // growth.
-    assert!(reply.len >= 2579, "{} bytes", reply.len);
+    assert!(reply.len >= 2613, "{} bytes", reply.len);
     let body = std::str::from_utf8(&buf[..reply.len]).unwrap();
     for gate in ["mode_off", "below_minimum", "installer_config_invalid"] {
         assert!(body.contains(gate));
@@ -937,4 +935,83 @@ fn scenario_shedding_disabled() {
     let shedding = r#""shedding":{"state":"off","fallback":null,"reason":null,"power_limit_w":null,"inputs":{}}"#;
     assert!(doc.contains(shedding), "{doc}");
     assert_eq!(number(&doc, "load_shedding"), None, "{doc}");
+}
+
+#[test]
+fn every_shedding_name_and_input_reaches_its_own_member() {
+    const NOW_MS: u64 = 10_000;
+    const MEMBERS: [&str; INPUTS] = [
+        "grid_power",
+        "grid_current_l1",
+        "grid_current_l2",
+        "grid_current_l3",
+    ];
+    let statuses = [
+        (InputStatus::Missing, "missing"),
+        (InputStatus::Waiting, "waiting"),
+        (InputStatus::Live, "live"),
+        (InputStatus::Stale, "stale"),
+        (InputStatus::Error, "error"),
+    ];
+    let reasons = [
+        (Reason::SettingsUnreadable, "settings_unreadable"),
+        (Reason::NoSource, "no_source"),
+        (Reason::InputMissing, "input_missing"),
+        (Reason::InputError, "input_error"),
+        (Reason::InputStale, "input_stale"),
+        (Reason::WaitingReadings, "waiting_readings"),
+    ];
+    let mut states = vec![
+        (
+            SheddingState::Off,
+            r#""off","fallback":null,"reason":null"#.to_string(),
+        ),
+        (
+            SheddingState::Active,
+            r#""active","fallback":null,"reason":null"#.to_string(),
+        ),
+    ];
+    for (kind, kind_name) in [(Fallback::Stop, "stop"), (Fallback::Min, "min")] {
+        for (reason, reason_name) in reasons {
+            states.push((
+                SheddingState::Fallback { kind, reason },
+                format!(r#""fallback","fallback":"{kind_name}","reason":"{reason_name}""#),
+            ));
+        }
+    }
+    for (n, (state, names)) in states.into_iter().enumerate() {
+        let mut ctx = context();
+        let mut members = Vec::new();
+        for (i, member) in MEMBERS.into_iter().enumerate() {
+            // Every input takes every status over the table, and no two share a value or age.
+            let (status, status_name) = statuses[(n + i) % statuses.len()];
+            let (value, age_ms) = (1_000 * (i as i32 + 1), 100 * (i as u64 + 1));
+            ctx.shedding.0[i] = Some(InputView {
+                status,
+                reading: Some((value, NOW_MS - age_ms)),
+                retained: true,
+            });
+            members.push(format!(
+                r#""{member}":{{"status":"{status_name}","value_milli":{value},"age_ms":{age_ms},"retained":true}}"#
+            ));
+        }
+        let mut s = full_state();
+        s.shedding = SheddingStatus {
+            state,
+            power_limit_w: Some(9_000),
+        };
+        let mut buf = [0u8; STATE_BUF];
+        let snapshot = Snapshot {
+            state: s,
+            read_at_ms: NOW_MS,
+            installer_max_ma: 32_000,
+        };
+        let reply = render::json(200, &state_doc(&snapshot, NOW_MS, &ctx), &mut buf).unwrap();
+        let body = std::str::from_utf8(&buf[..reply.len]).unwrap();
+        let expected = format!(
+            r#""shedding":{{"state":{names},"power_limit_w":9000,"inputs":{{{}}}}}"#,
+            members.join(",")
+        );
+        assert!(body.contains(&expected), "{expected}\n{body}");
+    }
 }

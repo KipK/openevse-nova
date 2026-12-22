@@ -267,6 +267,14 @@ fn reason_name(r: Reason) -> &'static str {
     }
 }
 
+/// The wire name of a fallback, in the state document and in `installer/shedding`.
+pub(crate) fn fallback_name(f: Fallback) -> &'static str {
+    match f {
+        Fallback::Stop => "stop",
+        Fallback::Min => "min",
+    }
+}
+
 /// The `shedding` object. Not inlined: it stays out of the frame of the state render, which is
 /// on the main stack (`m2-load-shedding` D10).
 #[inline(never)]
@@ -274,13 +282,11 @@ fn shedding_doc(status: SheddingStatus, view: &SheddingView, now_ms: u64) -> She
     let (state, fallback, reason) = match status.state {
         SheddingState::Off => ("off", None, None),
         SheddingState::Active => ("active", None, None),
-        SheddingState::Fallback { kind, reason } => {
-            let kind = match kind {
-                Fallback::Stop => "stop",
-                Fallback::Min => "min",
-            };
-            ("fallback", Some(kind), Some(reason_name(reason)))
-        }
+        SheddingState::Fallback { kind, reason } => (
+            "fallback",
+            Some(fallback_name(kind)),
+            Some(reason_name(reason)),
+        ),
     };
     let [grid_power, grid_current_l1, grid_current_l2, grid_current_l3] = view.0.map(|input| {
         input.map(|i| SheddingInputDoc {
