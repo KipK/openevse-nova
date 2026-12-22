@@ -2265,3 +2265,164 @@ fn scenario_sleep_after_a_wake_and_a_lost_pause() {
     h.set_installer_max(32_000);
     assert_no_wake_for_one_off_time(&mut h, opened_at, "own sleep");
 }
+
+// ---- the relay flag of a sleep (vflag 0x0040) --------------------------------------------
+
+/// The controller sleeps by itself, and is woken at t = 100100 ms, just after a `$GS`, by the
+/// button or the delay timer. Nothing of it is read: at 103100 ms, the relay closed, Nova's last
+/// reading is still 0xFE (or 0xFF, from `asleep`).
+fn silent_local_wake(cause: Cause, button_local: bool, asleep: u8) -> ChargerHarness {
+    let mut h = if button_local {
+        charging_local_button()
+    } else {
+        charging()
+    };
+    h.advance(3000);
+    let at = h.ctl.sleep_by_itself(h.now, cause);
+    h.inject(&at);
+    h.ctl.state = asleep;
+    h.advance(100_100 - h.now);
+    assert!(h.ctl.wake_locally(h.now, cause));
+    h.ctl.drop_next_at = true;
+    h.advance(3000);
+    assert!(!h.ctl.drop_next_at, "the `$AT 03` was lost");
+    assert_eq!(h.ctl.state, 0x03, "the relay closed");
+    h
+}
+
+const LOCAL_WAKES: [(Cause, bool); 3] = [
+    (Cause::Button, true),
+    (Cause::DelayTimer, true),
+    (Cause::DelayTimer, false),
+];
+
+/// Pause for a closed gate, reopened at once; the time of its `$FS`.
+fn gate_blip(h: &mut ChargerHarness) -> u64 {
+    let from = h.sent.len();
+    h.set_installer_max(0);
+    let fs_at = h.sent[h.index_of(from, "FS").expect("FS")].at_ms;
+    h.set_installer_max(32_000);
+    fs_at
+}
+
+#[test]
+fn scenario_pause_after_a_wake_of_which_nothing_was_read() {
+    for (cause, button_local) in LOCAL_WAKES {
+        let mut h = silent_local_wake(cause, button_local, 0xFE);
+        assert_eq!(h.ch.link().snapshot().state.unwrap().value, 0xFE);
+        let fs_at = gate_blip(&mut h);
+        assert_no_wake_for_one_off_time(&mut h, fs_at, "gate");
+
+        let mut h = silent_local_wake(cause, button_local, 0xFE);
+        let from = h.sent.len();
+        h.command(Command::Pause).unwrap();
+        let fs_at = h.sent[h.index_of(from, "FS").expect("FS")].at_ms;
+        assert_no_wake_for_one_off_time(&mut h, fs_at, "user pause");
+    }
+}
+
+#[test]
+fn scenario_sleep_after_a_wake_of_which_nothing_was_read() {
+    for (cause, button_local) in LOCAL_WAKES {
+        let mut h = silent_local_wake(cause, button_local, 0xFE);
+        let at = h.ctl.sleep_by_itself(h.now, cause);
+        h.inject(&at);
+        let opened_at = h.now;
+        assert_no_wake_for_one_off_time(&mut h, opened_at, "own sleep");
+    }
+}
+
+/// The `$AT fe` is lost too, but a `$GS` falls while the vehicle still draws.
+#[test]
+fn sleep_after_a_silent_wake_shown_by_a_poll_only() {
+    let mut h = silent_local_wake(Cause::Button, true, 0xFE);
+    h.advance(104_000 - h.now);
+    h.ctl.sleep_relay_ms = 3000;
+    let _lost = h.ctl.sleep_by_itself(h.now, Cause::Button);
+    let opened_at = h.now;
+    h.advance(2000);
+    assert_no_wake_for_one_off_time(&mut h, opened_at, "polled");
+}
+
+#[test]
+fn sleep_after_a_charge_that_started_unseen_from_state_a() {
+    let mut ctl = at_events(FakeController::idle_v9());
+    ctl.awake_state = 0x01;
+    let mut h = ChargerHarness::started(ctl, 16_000);
+    h.advance(100_100 - h.now);
+    assert_eq!(h.ch.link().snapshot().state.unwrap().value, 0x01);
+    // Plugged in, then the relay closes: both reports lost.
+    h.ctl.awake_state = 0x03;
+    h.ctl.state = 0x03;
+    h.ctl.drop_next_at = true;
+    h.advance(3000);
+    assert_eq!(h.ch.link().snapshot().state.unwrap().value, 0x01);
+    let at = h.ctl.sleep_by_itself(h.now, Cause::DelayTimer);
+    h.inject(&at);
+    let opened_at = h.now;
+    assert_no_wake_for_one_off_time(&mut h, opened_at, "from state A");
+}
+
+#[test]
+fn pause_after_a_silent_wake_from_disabled() {
+    let mut h = silent_local_wake(Cause::Button, true, 0xFF);
+    assert_eq!(h.ch.link().snapshot().state.unwrap().value, 0xFF);
+    h.advance(105_200 - h.now);
+    // `$GS` at 105000 read 0x03: the ordinary rule. Now the same with a 0x00 read.
+    let fs_at = gate_blip(&mut h);
+    assert_no_wake_for_one_off_time(&mut h, fs_at, "0x03 read");
+
+    let mut h = charging_local_button();
+    h.advance(3000);
+    h.ctl.state = 0xFF;
+    h.advance(99_900 - h.now);
+    assert!(h.ctl.wake_locally(h.now, Cause::Button));
+    h.ctl.drop_next_at = true;
+    h.advance(3000);
+    assert_eq!(h.ch.link().snapshot().state.unwrap().value, 0x00);
+    let fs_at = gate_blip(&mut h);
+    assert_no_wake_for_one_off_time(&mut h, fs_at, "0x00 read");
+}
+
+#[test]
+fn pause_after_a_fault_whose_every_report_was_lost() {
+    let mut h = charging();
+    h.advance(200);
+    let _lost = h.ctl.enter_fault(h.now, 0x06);
+    h.ctl.state = 0x00; // The fault came and went: only its end is read.
+    h.advance_until(6000, |h| {
+        h.ch.link().snapshot().state.unwrap().value == 0x00
+    });
+    h.ctl.state = 0x03;
+    h.ctl.drop_next_at = true;
+    h.advance(3000);
+    assert!(!h.ctl.drop_next_at, "the `$AT 03` was lost");
+    assert_eq!(h.ch.link().snapshot().state.unwrap().value, 0x00);
+    let fs_at = gate_blip(&mut h);
+    assert_no_wake_for_one_off_time(&mut h, fs_at, "0x00 read");
+}
+
+/// The vehicle draws for 3 s after the `$FS`: polls in that time may move the start of the off
+/// time, by those 3 s at most. The same if the controller never clears the flag.
+#[test]
+fn scenario_relay_flag_that_stays_set() {
+    for sleep_relay_ms in [3000, u64::MAX] {
+        for phase_ms in [0, 2100, 3000, 4900] {
+            let mut h = charging();
+            h.ctl.sleep_relay_ms = sleep_relay_ms;
+            h.advance(phase_ms);
+            let from = h.sent.len();
+            h.command(Command::Pause).unwrap();
+            let fs_at = h.sent[h.index_of(from, "FS").expect("FS")].at_ms;
+            while h.command(Command::Resume).is_err() {
+                h.advance(100);
+                assert!(
+                    h.now <= fs_at + 3000 + MIN_OFF_MS,
+                    "still refused at {}, `$FS` at {fs_at}, flag for {sleep_relay_ms} ms",
+                    h.now
+                );
+            }
+            assert!(h.now >= fs_at + MIN_OFF_MS);
+        }
+    }
+}

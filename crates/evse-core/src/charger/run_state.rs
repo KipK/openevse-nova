@@ -23,7 +23,8 @@
 //!   `$FE` or `$SB` not yet followed by a reading that shows its outcome (0x01 to 0x03 or
 //!   0xFE; not 0x00 nor a fault) counts as a last known 0x03, until a reboot (D5
 //!   "Unconfirmed wake", change `m2-pause-across-restart` D7). So do a fault, which the
-//!   controller ends by itself, and 0x00 read after 0xFE (a local wake). Repeated 0x00 readings do
+//!   controller ends by itself, and 0x00 read after 0xFE (a local wake). A 0xFE reading
+//!   whose vflags show the relay closed starts it too, whatever was read before. Repeated 0x00 readings do
 //!   not restart it.
 use rapi::link::{is_fault_state, RunCommand, RunOp, RunOutcome, Start};
 
@@ -32,6 +33,10 @@ use super::types::MIN_OFF_MS;
 pub(crate) const STATE_BOOT: u8 = 0x00;
 pub(crate) const STATE_SLEEPING: u8 = 0xFE;
 pub(crate) const STATE_DISABLED: u8 = 0xFF;
+
+/// `Sleep()` leaves the relay closed until the vehicle stops drawing, this long at most
+/// (`J1772EvseController.cpp` l.748, l.1486-1512).
+const SLEEP_RELAY_MAX_MS: u64 = 3000;
 
 /// J1772 A, B, C: the controller is not paused.
 pub(crate) fn is_active(state: u8) -> bool {
@@ -142,6 +147,9 @@ pub(crate) struct RunLatches {
     /// unanswered `$FE`, and a `$SB` to a controller last read in 0xFE that a silent press
     /// had woken.
     closure_unseen: ClosureUnseen,
+    /// First of the latest 0xFE readings in a row that show the relay still closed (see
+    /// [`RunLatches::asleep_with_the_relay`]).
+    asleep_closed_since_ms: Option<u64>,
     /// The pending resume decision ended an external stop and its `$FE` has no final
     /// answer yet (not taken, in flight, timed out or answered by a bare `$NK`): a decision
     /// dropped before that (closing gate, Off, a pause) latches the stop again, so a
@@ -172,6 +180,7 @@ impl RunLatches {
             wake_answered: false,
             wake_unconfirmed: false,
             closure_unseen: ClosureUnseen::No,
+            asleep_closed_since_ms: None,
             after_cut: false,
             resume_ends_stop: false,
             console_wake: ConsoleWake::None,
@@ -349,6 +358,23 @@ impl RunLatches {
         }
     }
 
+    /// Called after [`RunLatches::on_state`] for the same reading; `closed`: it is a 0xFE whose
+    /// vflags show the relay closed. The controller just stopped a charge, whatever Nova read
+    /// of it before: the off time starts. The `$AT fe` of a sleep carries that flag, and so
+    /// does a poll until the vehicle stops drawing, so the start moves for
+    /// [`SLEEP_RELAY_MAX_MS`] from the first such reading and no longer: a flag that stays
+    /// set cannot hold the controller for ever. Another reading, or a new wake, ends the row.
+    pub(crate) fn asleep_with_the_relay(&mut self, now_ms: u64, closed: bool) {
+        if !closed {
+            self.asleep_closed_since_ms = None;
+            return;
+        }
+        let since_ms = *self.asleep_closed_since_ms.get_or_insert(now_ms);
+        if now_ms.saturating_sub(since_ms) <= SLEEP_RELAY_MAX_MS {
+            self.start_off_window(now_ms);
+        }
+    }
+
     /// The first observation after Nova's start showed the controller sleeping and the
     /// update hand-over hint holds (change `m2-ota-not-while-charging`, design D5): the
     /// sleep is Nova's own gate pause, ended only by the resume rules (the dwell, and the
@@ -419,6 +445,7 @@ impl RunLatches {
     pub(crate) fn wake_sent(&mut self) {
         self.wake_unconfirmed = true;
         self.closure_unseen = self.closure_unseen.max(ClosureUnseen::OnChange);
+        self.asleep_closed_since_ms = None;
         self.boot_marker = false;
     }
 
@@ -856,6 +883,29 @@ mod tests {
         let before = r.min_off_end_ms();
         r.pause_sent(61_000, Some(STATE_BOOT));
         assert_eq!(r.min_off_end_ms(), before);
+    }
+
+    /// A flag that stays set moves the start by 3 s at most, for each wake of Nova's.
+    #[test]
+    fn asleep_with_the_relay_closed_starts_the_window_for_3_s() {
+        let mut r = RunLatches::new(0);
+        let read = |r: &mut RunLatches, now_ms, closed| {
+            r.on_state(now_ms, STATE_SLEEPING, None, true);
+            r.asleep_with_the_relay(now_ms, closed);
+            r.min_off_end_ms() - MIN_OFF_MS
+        };
+        assert_eq!(read(&mut r, 40_000, false), 0);
+        assert_eq!(read(&mut r, 41_000, true), 41_000);
+        assert_eq!(read(&mut r, 44_000, true), 44_000);
+        for now_ms in (44_001..200_000).step_by(1777) {
+            assert_eq!(read(&mut r, now_ms, true), 44_000, "stuck at {now_ms}");
+        }
+        r.enable_sent();
+        assert_eq!(read(&mut r, 201_000, true), 201_000, "a new wake");
+        assert_eq!(read(&mut r, 210_000, true), 201_000);
+        // Seen open, then a sleep from a new closure.
+        assert_eq!(read(&mut r, 215_000, false), 201_000);
+        assert_eq!(read(&mut r, 240_000, true), 240_000);
     }
 
     /// 0xFE read before and after a wake (review of D7, hole a): it starts the window once if

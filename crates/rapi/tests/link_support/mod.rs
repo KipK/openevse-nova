@@ -211,6 +211,12 @@ pub struct FakeController {
     /// `chargingOff()` zeroes it (`J1772EvseController.cpp` l.520, l.2040): it stays after a
     /// `Sleep()` until the relay opens, 3 s later at most (l.1502).
     gg_measured_ma: i32,
+    /// `Sleep()` from state C leaves the relay closed until the vehicle stops drawing, 3 s at
+    /// most (`J1772EvseController.cpp` l.748, l.1486-1512), so the `$AT fe` it sends still
+    /// carries vflag 0x0040. How long; 0: the first `Update()` after the `$AT` opens it.
+    pub sleep_relay_ms: u64,
+    /// When the relay left closed by a `Sleep()` opens.
+    relay_opens_at: Option<u64>,
 }
 
 impl FakeController {
@@ -266,6 +272,8 @@ impl FakeController {
             immediate_wake: false,
             gg_ma: None,
             gg_measured_ma: 0,
+            sleep_relay_ms: 0,
+            relay_opens_at: None,
         }
     }
 
@@ -322,7 +330,7 @@ impl FakeController {
         if self.boot_locked {
             v |= 0x4000;
         }
-        if self.state == 0x03 {
+        if self.state == 0x03 || (self.state == 0xFE && self.relay_opens_at.is_some()) {
             v |= 0x0040;
         }
         v
@@ -364,6 +372,9 @@ impl FakeController {
     /// ~l.2407): on every expiry the current drops to the fallback, if lower, and the timer
     /// restarts, so a capacity raised after a fallback is lowered again one interval later.
     pub fn tick(&mut self, now_ms: u64) {
+        if self.relay_opens_at.is_some_and(|at_ms| now_ms >= at_ms) {
+            self.relay_opens_at = None;
+        }
         if let Some((at_ms, cause)) = self.waking {
             if self.state != 0x00 {
                 self.waking = None;
@@ -510,17 +521,23 @@ impl FakeController {
                 to: state,
                 cause,
             });
+            self.relay_opens_at = (self.state == 0x03 && state == 0xFE)
+                .then(|| now_ms.saturating_add(self.sleep_relay_ms));
         }
         self.state = state;
     }
 
+    /// What a new `$AT` is compared with. The relay flag alone sends none: it is not in
+    /// `ECVF_CHANGED_TEST` (`J1772EvseController.h` l.125).
     fn at_content(&self) -> (u8, u8, u8, u16) {
-        (self.state, self.awake_state, self.capacity_a, self.vflags())
+        let vflags = self.vflags() & !0x0040;
+        (self.state, self.awake_state, self.capacity_a, vflags)
     }
 
     /// `$AT` with the current state, recorded as sent.
     pub fn at_line(&mut self) -> Vec<u8> {
-        let (state, pilot, amps, vflags) = self.at_content();
+        let (state, pilot, amps, _) = self.at_content();
+        let vflags = self.vflags();
         self.at_sent = Some(self.at_content());
         line(&format!("AT {state:02x} {pilot:02x} {amps} {vflags:04x}"))
     }

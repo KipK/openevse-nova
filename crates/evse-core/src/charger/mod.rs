@@ -57,6 +57,8 @@ use user::UserState;
 /// `ECVF_EV_CONNECTED`, vflags bit 0x0100: valid with the pilot not at N12, which state A and
 /// the sleeping state keep.
 const VFLAG_EV_CONNECTED: u16 = 0x0100;
+/// `ECVF_CHARGING_ON`, vflags bit 0x0040: the controller holds its relay closed.
+const VFLAG_RELAY_CLOSED: u16 = 0x0040;
 const STATE_A: u8 = 0x01;
 const STATE_B: u8 = 0x02;
 const STATE_C: u8 = 0x03;
@@ -889,6 +891,12 @@ impl Charger {
                     && o.observed_at_ms.saturating_sub(from_ms) < HANDOVER_MAX_MS
             });
             self.run.on_state(now, o.value, rc, owned);
+            // The vflags of the same line.
+            let relay_closed = snap.vflags.is_some_and(|v| {
+                v.observed_at_ms == o.observed_at_ms && v.value & VFLAG_RELAY_CLOSED != 0
+            });
+            self.run
+                .asleep_with_the_relay(now, o.value == STATE_SLEEPING && relay_closed);
             if handed_over {
                 self.run.handed_over();
             }
