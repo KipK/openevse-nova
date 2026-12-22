@@ -79,6 +79,13 @@
     refused = undefined;
     settings.edit(field, value);
   }
+
+  // Load shedding is an option: while it is off its settings are hidden, so an unsaved edit of one
+  // must not stay behind. The stored values are kept for the next time.
+  function turn(on: boolean) {
+    if (!on) for (const field of fields) if (field !== 'enabled') settings.useStored(field);
+    edit('enabled', on);
+  }
 </script>
 
 {#snippet extra(field: keyof SheddingForm)}
@@ -110,29 +117,31 @@
   <InstallerForm novalidate onsubmit={submit}>
     <label class="check"><input type="checkbox" checked={enabled} {disabled} aria-invalid={invalid === 'enabled'}
       aria-describedby={invalid === 'enabled' ? 'shedding-enabled-hint shedding-enabled-error' : 'shedding-enabled-hint'}
-      onchange={event => edit('enabled', event.currentTarget.checked)} />{t('shedding.enabled')}</label>
+      onchange={event => turn(event.currentTarget.checked)} />{t('shedding.enabled')}</label>
     <small id="shedding-enabled-hint">{t('shedding.enabled_hint')}</small>
     {@render extra('enabled')}
-    <small>{t('shedding.limits_hint')}</small>
-    {#if mqtt && !mqtt.enabled}{@render notice('shedding.mqtt_off', '#mqtt', 'shedding.open_mqtt')}{/if}
-    {@render numeric('power_limit_w')}
-    {#if needsPower}{@render notice('shedding.needs_power', '#mqtt', 'shedding.open_mqtt')}{/if}
-    {@render numeric('current_limit_a')}
-    {#if needsCurrent}
-      {@render notice(singlePhase ? 'shedding.needs_current' : 'shedding.needs_currents', '#mqtt', 'shedding.open_mqtt')}
+    {#if enabled}
+      <small>{t('shedding.limits_hint')}</small>
+      {#if mqtt && !mqtt.enabled}{@render notice('shedding.mqtt_off', '#mqtt', 'shedding.open_mqtt')}{/if}
+      {@render numeric('power_limit_w')}
+      {#if needsPower}{@render notice('shedding.needs_power', '#mqtt', 'shedding.open_mqtt')}{/if}
+      {@render numeric('current_limit_a')}
+      {#if needsCurrent}
+        {@render notice(singlePhase ? 'shedding.needs_current' : 'shedding.needs_currents', '#mqtt', 'shedding.open_mqtt')}
+      {/if}
+      {@render numeric('refresh_delay_s')}
+      <label for="shedding-fallback">{t('shedding.fallback')}</label>
+      <select id="shedding-fallback" value={settings.value('fallback')} {disabled} aria-invalid={invalid === 'fallback'}
+        aria-describedby={invalid === 'fallback' ? 'shedding-fallback-hint shedding-fallback-error' : 'shedding-fallback-hint'}
+        onchange={event => edit('fallback', event.currentTarget.value as 'stop' | 'min')}>
+        <option value="stop">{t('shedding.fallback_stop')}</option>
+        <option value="min">{t('shedding.fallback_min')}</option>
+      </select>
+      <small id="shedding-fallback-hint">{t('shedding.fallback_hint')}</small>
+      {@render extra('fallback')}
+      {@render numeric('rise_filter_s')}
     {/if}
-    {@render numeric('refresh_delay_s')}
-    <label for="shedding-fallback">{t('shedding.fallback')}</label>
-    <select id="shedding-fallback" value={settings.value('fallback')} {disabled} aria-invalid={invalid === 'fallback'}
-      aria-describedby={invalid === 'fallback' ? 'shedding-fallback-hint shedding-fallback-error' : 'shedding-fallback-hint'}
-      onchange={event => edit('fallback', event.currentTarget.value as 'stop' | 'min')}>
-      <option value="stop">{t('shedding.fallback_stop')}</option>
-      <option value="min">{t('shedding.fallback_min')}</option>
-    </select>
-    <small id="shedding-fallback-hint">{t('shedding.fallback_hint')}</small>
-    {@render extra('fallback')}
-    {@render numeric('rise_filter_s')}
-    {#if limits.stored?.phases_defaulted || settings.saveError?.code === 'limits_not_set'}
+    {#if (enabled && limits.stored?.phases_defaulted) || settings.saveError?.code === 'limits_not_set'}
       {@render notice('shedding.limits_not_set', '#installer', 'shedding.open_installer')}
     {/if}
     {#if settings.readError}<p role="status">{t('system.read_failed')}</p>{/if}

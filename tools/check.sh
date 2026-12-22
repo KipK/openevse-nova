@@ -77,8 +77,6 @@ do_ui() {
     if ! cmp -s package-lock.json node_modules/.check-lock; then
       npm ci && cp package-lock.json node_modules/.check-lock || exit 1
     fi
-    # A kept transform cache made vitest refuse the changed contract ("Denied ID .../openapi.yaml").
-    rm -rf node_modules/.vitest-cache
     npm run check && npm test && npm run fixtures:check && npm run build
   ) || return 1
   [ "$before" = "$(ui_assets)" ] || { echo "the build changed firmware/esp32/ui: commit the rebuilt assets"; return 1; }

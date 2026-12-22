@@ -2,12 +2,12 @@
 
 Load shedding lets your car charge with the power your home is not using. Nova reads your electricity meter. When the house uses more, Nova slows the charge down. When the house uses less, Nova speeds it up again. If too little is left for the car, charging pauses, then restarts by itself.
 
-It helps you avoid tripping your main breaker. It reacts after some seconds, so it does not replace the breaker.
+It is an option, off until you turn it on. It helps you avoid tripping your main breaker. It reacts after some seconds, so it does not replace the breaker.
 
 ## Quick setup
 
 1. Your meter must send its readings to Nova. See [the meter recipe](mqtt-meter-recipe.md).
-2. Open **Settings, Load shedding**. You need the installer PIN.
+2. Open **Settings, Load shedding** and turn on **Enable load shedding**. You need the installer PIN.
 3. Fill in the **Power limit**: the power of your subscription.
 
    | Your subscription | Type |
@@ -18,7 +18,7 @@ It helps you avoid tripping your main breaker. It reacts after some seconds, so 
 
    Nova adds no margin of its own. If you want one, type a lower number.
 
-4. Turn on **Enable load shedding** and save. Leave the other settings as they are.
+4. Save. Leave the other settings as they are.
 
 Most homes need nothing more.
 

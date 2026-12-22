@@ -601,7 +601,6 @@
   "shedding.invalid": "This value is not accepted.",
   "shedding.saved": "Saved and applied.",
   "shedding.status": "What Nova sees",
-  "shedding.state.off": "Load shedding is off",
   "shedding.state.active": "Watching the house supply",
   "shedding.state.fallback": "No usable meter values",
   "shedding.cap": "Current allowed by load shedding",

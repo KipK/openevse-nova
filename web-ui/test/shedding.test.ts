@@ -103,6 +103,23 @@ describe('Load shedding section', () => {
     expect(panel().textContent).toContain('11 A');
   });
 
+  it('scenario_option_off', async () => {
+    const off = stateFixture('sheddingActive');
+    off.shedding = { state: 'off', fallback: null, reason: null, power_limit_w: null, inputs: {} };
+    await section({ ...stored, enabled: false }, off);
+    expect(field('Enable load shedding').checked).toBe(false);
+    expect(screen.queryByLabelText('Power limit (W)')).toBeNull();
+    expect(panel()).toBeNull();
+    await fireEvent.click(field('Enable load shedding'));
+    expect(field('Power limit (W)').value).toBe('9000');
+    // An edit made before turning the option off again is dropped, the stored value comes back.
+    await fireEvent.input(field('Power limit (W)'), { target: { value: '-5' } });
+    await fireEvent.click(field('Enable load shedding'));
+    expect(screen.queryByLabelText('Power limit (W)')).toBeNull();
+    await fireEvent.click(field('Enable load shedding'));
+    expect(field('Power limit (W)').value).toBe('9000');
+  });
+
   it('asks for the installer password without a session', async () => {
     await open('#shedding', stateFixture('charging'));
     expect(screen.getByLabelText('Installer password')).toBeTruthy();

@@ -601,7 +601,6 @@
   "shedding.invalid": "Cette valeur n’est pas acceptée.",
   "shedding.saved": "Enregistré et appliqué.",
   "shedding.status": "Ce que Nova voit",
-  "shedding.state.off": "Le délestage est désactivé",
   "shedding.state.active": "Nova surveille la consommation de la maison",
   "shedding.state.fallback": "Aucune valeur du compteur utilisable",
   "shedding.cap": "Courant autorisé par le délestage",
