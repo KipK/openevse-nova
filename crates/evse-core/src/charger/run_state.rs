@@ -22,8 +22,8 @@
 //!   `$FS` to a sleeping controller) does not restart it, except after an unseen wake: a
 //!   `$FE` or `$SB` not yet followed by a reading that shows its outcome (0x01 to 0x03 or
 //!   0xFE; not 0x00 nor a fault) counts as a last known 0x03, until a reboot (D5
-//!   "Unconfirmed wake", change `m2-pause-across-restart` D7). So does a fault, which the
-//!   controller ends by itself. Repeated 0x00 readings do
+//!   "Unconfirmed wake", change `m2-pause-across-restart` D7). So do a fault, which the
+//!   controller ends by itself, and 0x00 read after 0xFE (a local wake). Repeated 0x00 readings do
 //!   not restart it.
 use rapi::link::{is_fault_state, RunCommand, RunOp, RunOutcome, Start};
 
@@ -86,7 +86,7 @@ enum ConsoleWake {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum ClosureUnseen {
     No,
-    /// After a fault or a `$SB`: a change into 0xFE. A `$SB` wakes no sleeping controller, and comes right
+    /// After a fault, a local wake or a `$SB`: a change into 0xFE. A `$SB` wakes no sleeping controller, and comes right
     /// before the `$FE` that resumes a locked one: 0xFE read before and after it must not
     /// hold that `$FE` back for one off time.
     OnChange,
@@ -136,8 +136,9 @@ pub(crate) struct RunLatches {
     /// be lost, so a `$FS`, or a sleep read next, may open it. Neither used nor cleared by a
     /// reading taken while the `$FE` is pending. Not used for a 0x00 reading: a controller
     /// that stays in 0x00 after its `$SB` would restart the off time at each one and be held
-    /// for ever. A fault reading sets it too: the controller ends a fault by itself, passes
-    /// through 0x00 and closes the relay with no command of Nova's. Accepted gaps: a wake, closure and sleep all within the reply timeout of an
+    /// for ever. A fault reading sets it too, and so does 0x00 read after 0xFE (a wake by the
+    /// button or the delay timer): the controller then passes through 0x00 and closes the
+    /// relay with no command of Nova's. Accepted gaps: a wake, closure and sleep all within the reply timeout of an
     /// unanswered `$FE`, and a `$SB` to a controller last read in 0xFE that a silent press
     /// had woken.
     closure_unseen: ClosureUnseen,
@@ -260,7 +261,9 @@ impl RunLatches {
             }
             unseen
         };
-        if is_fault_state(state) {
+        // The controller may close the relay next with no command of Nova's.
+        let local_wake = state == STATE_BOOT && prev == Some(STATE_SLEEPING);
+        if is_fault_state(state) || local_wake {
             self.closure_unseen = self.closure_unseen.max(ClosureUnseen::OnChange);
         }
         if state == STATE_BOOT {
@@ -826,6 +829,33 @@ mod tests {
             r.pause_sent(45_000, Some(STATE_BOOT));
             assert_eq!(r.min_off_end_ms(), MIN_OFF_MS, "0x01 seen, {zeros}");
         }
+    }
+
+    /// 0x00 read after 0xFE, with no wake of Nova's: the button or the delay timer woke the
+    /// controller. A reboot reads the same until its notice, which ends the watch: the pause
+    /// re-sent then does not restart the window.
+    #[test]
+    fn a_local_wake_is_watched_until_a_reboot_notice() {
+        let woken = || {
+            let mut r = RunLatches::new(0);
+            r.on_state(1000, STATE_SLEEPING, None, true);
+            for now_ms in (40_000..=60_000).step_by(5000) {
+                r.on_state(now_ms, STATE_BOOT, None, true);
+            }
+            assert_eq!(r.min_off_end_ms(), MIN_OFF_MS, "0x00 starts nothing");
+            r
+        };
+        let mut r = woken();
+        r.pause_sent(61_000, Some(STATE_BOOT));
+        assert_eq!(r.min_off_end_ms(), 61_000 + MIN_OFF_MS);
+        let mut r = woken();
+        r.on_state(61_000, STATE_SLEEPING, None, true);
+        assert_eq!(r.min_off_end_ms(), 61_000 + MIN_OFF_MS);
+        let mut r = woken();
+        r.controller_rebooted(60_500);
+        let before = r.min_off_end_ms();
+        r.pause_sent(61_000, Some(STATE_BOOT));
+        assert_eq!(r.min_off_end_ms(), before);
     }
 
     /// 0xFE read before and after a wake (review of D7, hole a): it starts the window once if

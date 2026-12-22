@@ -2197,3 +2197,44 @@ fn controller_that_stays_in_state_0x00_after_a_fault_is_not_held() {
     }
     assert_eq!(h.count(from, "FS"), 0);
 }
+
+/// A press or the delay timer wakes a sleeping controller at t = 99900 ms, with no command of
+/// Nova's: `Enable()` passes through 0x00, which a `$GS` reads at 100000 ms, and closes the
+/// relay at 100150 ms, its `$AT 03` lost. Returned at 102900 ms.
+fn local_wake_with_an_unseen_closure(cause: Cause) -> ChargerHarness {
+    let mut h = charging_local_button();
+    h.advance(3000);
+    local_stop(&mut h);
+    h.advance(99_900 - h.now);
+    assert!(h.ctl.wake_locally(h.now, cause));
+    h.ctl.drop_next_at = true;
+    h.advance(3000);
+    assert!(!h.ctl.drop_next_at, "the `$AT 03` was lost");
+    assert_eq!(h.ctl.state, 0x03, "the relay closed");
+    let read = h.ch.link().snapshot().state.unwrap();
+    assert_eq!((read.value, read.observed_at_ms), (0x00, 100_000));
+    h
+}
+
+#[test]
+fn scenario_pause_after_a_local_wake_whose_relay_closure_was_not_seen() {
+    for cause in [Cause::Button, Cause::DelayTimer] {
+        let mut h = local_wake_with_an_unseen_closure(cause);
+        let from = h.sent.len();
+        h.set_installer_max(0);
+        let fs_at = h.sent[h.index_of(from, "FS").expect("FS")].at_ms;
+        h.set_installer_max(32_000);
+        assert_no_wake_for_one_off_time(&mut h, fs_at, "$FS");
+    }
+}
+
+#[test]
+fn scenario_sleep_after_a_local_wake_whose_relay_closure_was_not_seen() {
+    for cause in [Cause::Button, Cause::DelayTimer] {
+        let mut h = local_wake_with_an_unseen_closure(cause);
+        let at = h.ctl.sleep_by_itself(h.now, cause);
+        h.inject(&at);
+        let opened_at = h.now;
+        assert_no_wake_for_one_off_time(&mut h, opened_at, "own sleep");
+    }
+}
