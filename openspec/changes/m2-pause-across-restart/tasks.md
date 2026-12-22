@@ -44,7 +44,7 @@ The relay's controller starts with its boot lock shown until Nova's first `$SB`.
 
 ## 7. Integration checks
 
-- [ ] 7.1 `tools/check.sh` on the merged tree, `openspec validate m2-pause-across-restart --strict` (coordinator). Verify: green [L1, L2 smoke]
+- [x] 7.1 `tools/check.sh` on the merged tree, `openspec validate m2-pause-across-restart --strict` (coordinator). Verify: green [L1, L2 smoke]
 - [x] 7.2 **Mandatory before archiving:** `safety-reviewer` on the whole diff, with P1 to P11. Verify: gate passed, findings folded
 
 ## 8. L3, owner only
