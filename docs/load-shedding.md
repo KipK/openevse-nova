@@ -54,7 +54,7 @@ When the meter works again, charging restarts by itself.
 
 **Meter value is too old after (seconds).** Choose about three times the time between two values of your meter: 90 for a meter that sends every 30 seconds. One missing value then does no harm. With a longer delay, Nova also takes longer to notice that the meter has stopped.
 
-**Wait before raising the current (seconds).** While the car charges, Nova speeds up only after the power has been free for this long: 60 to 70 seconds with a setting of 60. This avoids ups and downs when appliances switch on and off. It does not delay slowing down, or restarting after a pause. Keep 60. A shorter wait can let the house go over the limit when the meter's values arrive late.
+**Wait before raising the current (seconds).** While the car charges, Nova speeds up only after the power has been free for this long: 60 to 70 seconds with a setting of 60. This avoids ups and downs when appliances switch on and off. It does not delay slowing down, or restarting after a pause. It must be at least the time between two values of your meter; twice that time also covers one lost value, as the default 60 does for a meter that sends every 30 seconds. Keep 60. A shorter wait can let the house go over the limit when the meter's values arrive late.
 
 **A limit that changes during the day (optional).** Your home automation can send Nova a lower power limit, for example at peak hours ([how](mqtt-meter-recipe.md#5-power-limit-topic-optional)). Nova uses the lower of the two. To cancel it, your home automation sends your normal limit again. Sending 0 pauses charging.
 

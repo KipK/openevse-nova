@@ -44,6 +44,14 @@
   const needsCurrent = $derived(!!mqtt && !!limits.stored && currentSet && (singlePhase
     ? !mqtt.grid_current_l1_topic
     : !(mqtt.grid_current_l1_topic && mqtt.grid_current_l2_topic && mqtt.grid_current_l3_topic)));
+  // Nova does not know the meter's interval. The guide sets the delay to about three times it, so a shorter wait than a
+  // third of the delay is likely shorter than the time between two values. A warning only: 0 stays valid.
+  const shortRise = $derived.by(() => {
+    const wait = settings.value('rise_filter_s');
+    const delay = settings.value('refresh_delay_s');
+    return wait != null && delay != null && wait >= 0 && wait * 3 < delay
+      && invalid !== 'rise_filter_s' && invalid !== 'refresh_delay_s';
+  });
 
   function reason(field: string) {
     if (refused) return t('shedding.need_number');
@@ -99,12 +107,14 @@
 
 {#snippet numeric(field: Numeric)}
   {@const id = 'shedding-' + field}
+  {@const short = field === 'rise_filter_s' && shortRise}
   <label for={id}>{t('shedding.' + field)}</label>
   <input {id} type="number" step={field === 'current_limit_a' ? 0.001 : 1} min="0" inputmode="decimal" {disabled}
     value={settings.value(field) ?? ''} aria-invalid={invalid === field}
-    aria-describedby={[id + '-hint', invalid === field && id + '-error'].filter(Boolean).join(' ')}
+    aria-describedby={[id + '-hint', short && id + '-short', invalid === field && id + '-error'].filter(Boolean).join(' ')}
     oninput={event => edit(field, Number.isNaN(event.currentTarget.valueAsNumber) ? null : event.currentTarget.valueAsNumber)} />
   <small id={id + '-hint'}>{t('shedding.' + field + '_hint')}</small>
+  {#if short}<p id={id + '-short'} data-notice role="status">{t('shedding.rise_filter_s_short')}</p>{/if}
   {@render extra(field)}
 {/snippet}
 
