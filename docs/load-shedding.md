@@ -52,6 +52,8 @@ When the meter works again, charging restarts by itself.
 
 If Nova had paused the charge, it remembers this, and charging resumes by itself when there is room again. After a power cut too, charging resumes by itself when there is room.
 
+A power cut also cancels a pause that you made with **Pause**: charging can then start again by itself. To keep the charger stopped even after a power cut, set **Charging mode** to **Off**.
+
 In a few cases, Nova is not sure that it had paused the charge itself. It then shows `Paused by the controller.` and waits until you press **Resume**:
 
 - you had pressed **Pause** before Nova restarted;
