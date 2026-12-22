@@ -136,7 +136,7 @@ Order of groups 1 to 4: group 1 first, alone. Then in parallel, each in its own 
 ## Workflow follow-up
 
 - Vehicle-dependent checks for `v1-real-charger-validation` (the coordinator adds them there; this change does not edit it):
-  - EV ramp versus meter skew (D4.1 to D4.3, INV16): with a real vehicle starting at a cap set by shedding, no shedding pause at a steady house load, and no overshoot longer than one meter report; note the vehicle's ramp and the lag of `$GG`, to confirm the 7 s of D4.3; compare `$GG` with a clamp meter (H2);
+  - EV ramp versus meter skew (D4.1 to D4.3, INV16): with a real vehicle starting at a cap set by shedding, no shedding pause at a steady house load, and no overshoot longer than one meter report; note the vehicle's ramp and the lag of `$GG`, to confirm the 7 s of D4.3; compare `$GG` with a clamp meter (H2); a biased `$GG` leads to a correction of its scale, a separate decision (final safety review 8.2);
   - a single-phase vehicle on a three-phase charger converges under the limit (INV10);
   - the vehicle tolerates cap changes at the rise filter's pace (no charge abort);
   - an appliance step (oven, kettle) during a charge on the owner's real charger with the ZLinky;

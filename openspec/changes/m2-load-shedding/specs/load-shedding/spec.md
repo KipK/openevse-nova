@@ -72,6 +72,10 @@ While a needed input's newest live reading is over its limit, the cap SHALL be a
 - **WHEN** the house load is constant and leaves room for 7000 mA or more, the effective voltage is the true one, the meter is at most 5 s late, and the vehicle starts, ramps up at any speed, follows each new cap and does not slow down by itself
 - **THEN** shedding never pauses the charge and the grid power never exceeds the limit
 
+#### Scenario: Vehicle slows down by itself then returns to full current
+- **WHEN** the house load is a constant 2583 W of a 9000 W limit at 230000 mV single-phase, the controller current reads 10 % too high, the rise filter is 60 s, a report comes every 30 s, and the vehicle draws 25000 mA for longer than the rise filter, then all it is told again
+- **THEN** the grid power exceeds the limit by at most the controller current error (the commanded current / 11), and is back under it, for good, within two reports
+
 #### Scenario: Reading taken while the vehicle slows down
 - **WHEN** the power limit is 9000 W at 230000 mV single-phase, the cap in force 10000 mA, and a grid power reading of 10680 W arrives with an EV current that went from 16000 down to 8000 mA in the 7 s before
 - **THEN** the cap is 8695 mA in the turn that reads it
