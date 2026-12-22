@@ -143,9 +143,8 @@ pub(crate) struct RunLatches {
     /// that stays in 0x00 after its `$SB` would restart the off time at each one and be held
     /// for ever. A fault reading sets it too, and so does 0x00 read after 0xFE (a wake by the
     /// button or the delay timer): the controller then passes through 0x00 and closes the
-    /// relay with no command of Nova's. Accepted gaps: a wake, closure and sleep all within the reply timeout of an
-    /// unanswered `$FE`, and a `$SB` to a controller last read in 0xFE that a silent press
-    /// had woken.
+    /// relay with no command of Nova's. A closure of which no reading tells, not even 0x00,
+    /// is left to [`RunLatches::asleep_with_the_relay`].
     closure_unseen: ClosureUnseen,
     /// First of the latest 0xFE readings in a row that show the relay still closed (see
     /// [`RunLatches::asleep_with_the_relay`]).
@@ -296,10 +295,11 @@ impl RunLatches {
         if state == STATE_SLEEPING {
             // The relay may have closed and opened again between two readings: from B or C,
             // or after a wake whose outcome was not seen, even if the reading before it was
-            // 0xFE too. A `$FE` the controller refused closed nothing.
+            // 0xFE too. A `$FE` the controller refused closed nothing; that outcome is not a
+            // console wake's.
             let may_have_opened = if prev == Some(STATE_SLEEPING) {
                 closure_unseen == ClosureUnseen::OnAnySleep
-                    && wake_outcome != Some(RunOutcome::Refused)
+                    && (console_wake || wake_outcome != Some(RunOutcome::Refused))
             } else {
                 relay_maybe_closed || closure_unseen != ClosureUnseen::No
             };
@@ -883,6 +883,22 @@ mod tests {
         let before = r.min_off_end_ms();
         r.pause_sent(61_000, Some(STATE_BOOT));
         assert_eq!(r.min_off_end_ms(), before);
+    }
+
+    /// The latest run command of Nova's is a refused `$FE`; a console `$FE` then wakes the
+    /// controller, unseen. The old refusal says nothing of that wake.
+    #[test]
+    fn a_console_wake_is_watched_after_a_refused_enable() {
+        let mut r = RunLatches::new(0);
+        r.on_state(1000, STATE_SLEEPING, None, true);
+        r.enable_sent();
+        r.on_state(40_000, STATE_SLEEPING, fe(RunOutcome::Refused), true);
+        assert_eq!(r.min_off_end_ms(), MIN_OFF_MS, "refused");
+        r.enable_sent();
+        r.console_wake_sent();
+        r.console_exchange_ended();
+        r.on_state(50_000, STATE_SLEEPING, fe(RunOutcome::Refused), true);
+        assert_eq!(r.min_off_end_ms(), 50_000 + MIN_OFF_MS, "console");
     }
 
     /// A flag that stays set moves the start by 3 s at most, for each wake of Nova's.
