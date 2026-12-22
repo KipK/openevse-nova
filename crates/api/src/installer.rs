@@ -1,5 +1,5 @@
 //! The installer resources: `installer/limits` through the [`Applier`] (design D3, "Installer
-//! applier"), `installer/system` and `installer/ap-password`. Sans-IO: callers pass `now_ms` and
+//! applier"), `installer/system`, `installer/shedding` and `installer/ap-password`. Sans-IO: callers pass `now_ms` and
 //! the config manager.
 //!
 //! **Goal.** The charger, the stored record and the retry writer converge on one value, the
@@ -56,6 +56,9 @@
 //! glue clears any system result it still holds when it stages, so an abandoned PUT's result is
 //! never read as the next one's.
 //!
+//! **Shedding PUT.** As the system PUT: no ticket, one job at a time, the next shedding
+//! completion is the answer ([`shedding_result`]).
+//!
 //! **Reboot.** Everything here is RAM. At boot `Charger::new` runs the stored maximum and the
 //! applier is seeded from [`ConfigManager::accepted_installer_max_ma`]; an unsaved decrease is
 //! lost with the restart and the stored, larger value runs again (`m1-config` D6 exception).
@@ -65,11 +68,14 @@ use config::{
     EXTRA_HOST_NAMES_MAX, INSTALLER_MAX_MA_RANGE,
 };
 use evse_core::charger::{Charger, Command};
+use evse_core::shedding::{Fallback, Settings as Shedding};
 use heapless::{Deque, Vec};
 
 use crate::error::ApiError;
 use crate::queue::{Slots, SLOTS};
-use crate::render::{self, BufferFull, InstallerLimitsDoc, InstallerSystemDoc, Reply};
+use crate::render::{
+    self, BufferFull, InstallerLimitsDoc, InstallerSheddingDoc, InstallerSystemDoc, Reply,
+};
 use crate::route::{invalid_field, SystemUpdate};
 
 /// How long a PUT waits for the charger to confirm its accepted value (design D3).
@@ -520,6 +526,31 @@ pub fn system_result(completion: &Completion) -> Option<Result<(), ApiError>> {
     }
 }
 
+/// `PUT installer/shedding`, run by the task that owns `config`: one write of the installer
+/// record, which applies on its completion. The verdict is the next shedding completion
+/// ([`shedding_result`]). 503 `busy` during a factory reset or while another write of the record
+/// waits or runs; 409 `image_not_confirmed` before the image mark, then `limits_not_set` with no
+/// installer maximum or a defaulted phase count (nothing queued).
+pub fn stage_shedding(
+    config: &mut ConfigManager,
+    slots: &Slots,
+    settings: Shedding,
+) -> Result<(), ApiError> {
+    if resetting(config, slots) {
+        return Err(ApiError::Busy);
+    }
+    config.stage_shedding(settings).map_err(stage_error)
+}
+
+/// The outcome of a staged shedding PUT, from the manager's completions; `None` for others.
+pub fn shedding_result(completion: &Completion) -> Option<Result<(), ApiError>> {
+    match completion {
+        Completion::SheddingStored => Some(Ok(())),
+        Completion::SheddingRefused => Some(Err(ApiError::StorageError)),
+        _ => None,
+    }
+}
+
 /// `PUT installer/ap-password`, run by the task that owns `config`: stage the `provisioning`
 /// record (`m1-firmware-integration` D8); it applies at the next restart. The verdict is the
 /// next provisioning completion ([`ap_password_result`]): the manager refuses a second
@@ -561,6 +592,38 @@ pub fn render_put_limits(
 ) -> Result<Reply, BufferFull> {
     match result {
         Ok(view) => render_limits(view, buf),
+        Err(e) => render::error(e, buf),
+    }
+}
+
+/// `GET installer/shedding`, and the 200 of a stored PUT: the settings in force
+/// (`ConfigManager::shedding`).
+pub fn render_shedding(settings: &Shedding, buf: &mut [u8]) -> Result<Reply, BufferFull> {
+    // 0 is the record's "none".
+    let limit = |v: u32| (v != 0).then_some(v);
+    let doc = InstallerSheddingDoc {
+        enabled: settings.enabled,
+        power_limit_w: limit(settings.power_limit_w),
+        current_limit_ma: limit(settings.current_limit_ma),
+        refresh_delay_s: settings.refresh_delay_s,
+        fallback: match settings.fallback {
+            Fallback::Stop => "stop",
+            Fallback::Min => "min",
+        },
+        rise_filter_s: settings.rise_filter_s,
+    };
+    render::json(200, &doc, buf)
+}
+
+/// The answer of a shedding PUT: the stored document once the write is done, or the error.
+/// `settings` is read after the verdict.
+pub fn render_put_shedding(
+    result: Result<(), ApiError>,
+    settings: &Shedding,
+    buf: &mut [u8],
+) -> Result<Reply, BufferFull> {
+    match result {
+        Ok(()) => render_shedding(settings, buf),
         Err(e) => render::error(e, buf),
     }
 }

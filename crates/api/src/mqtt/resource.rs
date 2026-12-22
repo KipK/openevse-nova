@@ -109,7 +109,8 @@ const fn payload_error_name(e: PayloadError) -> &'static str {
 }
 
 /// `PUT installer/mqtt`, run by the task that owns `config`: the router's settings with the
-/// stored password kept when the field was absent and the default client id when it was empty.
+/// stored password and dynamic power limit topic kept when their field was absent, and the default
+/// client id when it was empty.
 /// 503 `busy` during a factory reset or while another MQTT job is staged; 409
 /// `image_not_confirmed` before the image mark (nothing queued); 422 `password` when a kept password would
 /// be left without a user (after the 503 and 409 checks).
@@ -126,6 +127,7 @@ pub fn stage_mqtt(
         mut settings,
         keep_password,
         default_client_id,
+        keep_power_limit_topic,
     } = update;
     if default_client_id {
         settings.client_id = MqttSettings::fail_safe(device_id).client_id;
@@ -136,10 +138,12 @@ pub fn stage_mqtt(
         // staged.
         settings.password = config.mqtt().password.clone();
     }
-    // The PUT does not carry this topic yet: absent keeps the stored one (m2-load-shedding D9).
-    settings
-        .grid_power_limit_topic
-        .clone_from(&config.mqtt().grid_power_limit_topic);
+    if keep_power_limit_topic {
+        // A kept topic that the new ones now collide with is refused by the same encode check.
+        settings
+            .grid_power_limit_topic
+            .clone_from(&config.mqtt().grid_power_limit_topic);
+    }
     config.stage_mqtt(settings).map_err(stage_error)
 }
 
@@ -171,6 +175,7 @@ struct ReadingsDoc {
     grid_current_l2: Option<ReadingDoc>,
     grid_current_l3: Option<ReadingDoc>,
     grid_voltage: Option<ReadingDoc>,
+    grid_power_limit: Option<ReadingDoc>,
 }
 
 #[derive(Serialize)]
@@ -206,6 +211,7 @@ struct MqttDoc<'a> {
     grid_current_l2_topic: &'a str,
     grid_current_l3_topic: &'a str,
     grid_voltage_topic: &'a str,
+    grid_power_limit_topic: &'a str,
     use_retained: bool,
     status: StatusDoc,
 }
@@ -232,7 +238,7 @@ fn status_doc(v: &MqttView<'_>) -> StatusDoc {
     let s = &v.session;
     let counters = v.cells.counters();
     let age = |at: u64| v.now_ms.saturating_sub(at);
-    // One snapshot for the five readings: a settings change cannot fall between two of them.
+    // One snapshot for the six readings: a settings change cannot fall between two of them.
     let readings = v.cells.snapshot().readings;
     let reading = |q: Quantity| reading_doc(readings[q.index()], v.now_ms);
     StatusDoc {
@@ -254,6 +260,7 @@ fn status_doc(v: &MqttView<'_>) -> StatusDoc {
             grid_current_l2: reading(Quantity::GridCurrentL2),
             grid_current_l3: reading(Quantity::GridCurrentL3),
             grid_voltage: reading(Quantity::GridVoltage),
+            grid_power_limit: reading(Quantity::GridPowerLimit),
         },
     }
 }
@@ -276,6 +283,7 @@ pub fn render_mqtt(view: &MqttView<'_>, buf: &mut [u8]) -> Result<Reply, BufferF
         grid_current_l2_topic: &m.grid_current_l2_topic,
         grid_current_l3_topic: &m.grid_current_l3_topic,
         grid_voltage_topic: &m.grid_voltage_topic,
+        grid_power_limit_topic: &m.grid_power_limit_topic,
         use_retained: m.use_retained,
         status: status_doc(view),
     };

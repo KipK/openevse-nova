@@ -196,6 +196,17 @@ pub struct InstallerLimitsDoc {
     pub apply_pending: bool,
 }
 
+/// Body of `GET` and `PUT /installer/shedding`; a limit that is not set is null.
+#[derive(Serialize)]
+pub struct InstallerSheddingDoc {
+    pub enabled: bool,
+    pub power_limit_w: Option<u32>,
+    pub current_limit_ma: Option<u32>,
+    pub refresh_delay_s: u16,
+    pub fallback: &'static str,
+    pub rise_filter_s: u16,
+}
+
 /// Body of `GET /installer/system`; secrets are reported only as set or not.
 #[derive(Serialize)]
 pub struct InstallerSystemDoc<'a> {

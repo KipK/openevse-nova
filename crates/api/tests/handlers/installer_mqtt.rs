@@ -772,23 +772,71 @@ fn a_kept_password_without_a_user_is_refused_after_the_other_refusals() {
     assert_eq!(ex.body, r#"{"error":{"code":"image_not_confirmed"}}"#);
 }
 
-/// m2-load-shedding D9: the PUT does not carry the dynamic power limit topic yet (task 4.2), and a
-/// client that does not know it never removes a stored one. The documents are unchanged.
 #[test]
-fn a_put_without_the_dynamic_limit_topic_keeps_the_stored_one() {
+fn scenario_dynamic_power_limit_reading() {
     let mut rig = rig();
-    let mut settings = rig.config.mqtt().clone();
-    settings
-        .grid_power_limit_topic
-        .push_str("meter/limit")
-        .expect("fits");
-    rig.config.stage_mqtt(settings).expect("staged");
-    rig.flash_all(true);
+    let cells = ReadingCells::new();
+    let mut rx = SessionRx::new(cells.rev(), true);
+    let topic = [("meter/limit", Quantity::GridPowerLimit)];
+    dispatch(
+        &cells,
+        &mut rx,
+        &topic,
+        "meter/limit",
+        b"4000",
+        true,
+        10_000,
+    );
+    let ex = get_with(&mut rig, SessionStatus::new(), &cells, 15_000);
+    sample("InstallerMqtt", "power_limit_reading", &ex);
+    assert!(
+        ex.body.contains(
+            r#""grid_power_limit":{"value_milli":4000000,"age_ms":5000,"retained":true}"#
+        ),
+        "{}",
+        ex.body
+    );
+}
+
+#[test]
+fn scenario_topic_omitted_in_a_put() {
+    let mut rig = rig();
     let mut debug = Vec::new();
-    let ex = put(&mut rig, &doc(""), true, &mut debug);
+    let with_topic = doc(r#","grid_power_limit_topic":"meter/limit""#);
+    let ex = put(&mut rig, &with_topic, true, &mut debug);
     assert_eq!(ex.status, 200, "{}", ex.body);
-    assert!(!ex.body.contains("limit"), "{}", ex.body);
-    let after = stored(&rig);
-    assert_eq!(after.host.as_str(), "broker.lan");
-    assert_eq!(after.grid_power_limit_topic.as_str(), "meter/limit");
+    assert!(
+        ex.body
+            .contains(r#""grid_power_limit_topic":"meter/limit""#),
+        "{}",
+        ex.body
+    );
+    // Another field changes, so the write is not a no-op.
+    let omitted = doc("").replace("broker.lan", "other.lan");
+    let ex = put(&mut rig, &omitted, true, &mut debug);
+    sample("InstallerMqtt", "power_limit_topic_kept", &ex);
+    assert_eq!(ex.status, 200, "{}", ex.body);
+    assert_eq!(stored(&rig).grid_power_limit_topic.as_str(), "meter/limit");
+    // A kept topic that a new one now collides with is refused, and nothing is stored.
+    let collides = doc("").replace("meter/volts", "meter/limit");
+    let ex = put(&mut rig, &collides, true, &mut debug);
+    assert_eq!(ex.status, 422, "{}", ex.body);
+    assert_eq!(stored(&rig).grid_voltage_topic.as_str(), "meter/volts");
+    // Null is not "absent".
+    let ex = put(
+        &mut rig,
+        &doc(r#","grid_power_limit_topic":null"#),
+        true,
+        &mut debug,
+    );
+    assert_eq!(ex.status, 400, "{}", ex.body);
+    // `""` clears it.
+    let ex = put(
+        &mut rig,
+        &doc(r#","grid_power_limit_topic":"""#),
+        true,
+        &mut debug,
+    );
+    assert_eq!(ex.status, 200, "{}", ex.body);
+    assert!(stored(&rig).grid_power_limit_topic.is_empty());
 }

@@ -187,6 +187,12 @@ fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Optio
     T::deserialize(d).map(Some)
 }
 
+/// For a required field that may be `null`: without this, serde reads an absent `Option` field
+/// as `None`.
+fn nullable<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
+    Option::deserialize(d)
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LoginRequest {
@@ -208,6 +214,22 @@ pub struct InstallerLimitsUpdate {
     /// Required (400 when missing). A wider type than the wire values (1 or 3) so any integer
     /// is a 422 `invalid_field` and not a 400.
     pub phases: u32,
+}
+
+/// `PUT installer/shedding` (m2-load-shedding D10): the whole document. A missing field is a
+/// 400, the nullable limits included; the numbers are wider than their ranges, so any integer is
+/// a 422 and not a 400.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstallerSheddingUpdate {
+    pub enabled: bool,
+    #[serde(deserialize_with = "nullable")]
+    pub power_limit_w: Option<u32>,
+    #[serde(deserialize_with = "nullable")]
+    pub current_limit_ma: Option<u32>,
+    pub refresh_delay_s: u32,
+    pub fallback: Text<8>,
+    pub rise_filter_s: u32,
 }
 
 /// `POST installer/energy/import`: the controller's total the installer read and confirmed.
@@ -258,6 +280,10 @@ pub struct InstallerMqttUpdate {
     pub grid_current_l2_topic: Text<72>,
     pub grid_current_l3_topic: Text<72>,
     pub grid_voltage_topic: Text<72>,
+    /// Absent keeps the stored topic (m2-load-shedding D9): a client that does not know the
+    /// field never lifts a lowered limit. `""` clears it.
+    #[serde(default, deserialize_with = "present")]
+    pub grid_power_limit_topic: Option<Text<72>>,
     /// Absent is `false`, the safe default: a client that does not know the option turns it off
     /// rather than keeping it silently (D11).
     #[serde(default)]

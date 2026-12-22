@@ -130,13 +130,6 @@ fn every_error() -> Vec<(&'static str, ApiError)> {
     ]
 }
 
-// The contract of `m2-load-shedding` is written before its handlers (task 4.1). Task 4.2 adds the
-// shedding route, then removes this list; a list left behind fails below.
-const PENDING_OPS: [(&str, &str); 2] = [
-    ("GET", "/api/v1/installer/shedding"),
-    ("PUT", "/api/v1/installer/shedding"),
-];
-
 #[test]
 fn scenario_response_matches_the_contract_for_every_error() {
     let contract = contract();
@@ -523,6 +516,22 @@ fn scenario_response_matches_the_contract_for_every_route() {
         "route_put_mqtt",
         &mqtt,
     );
+    let shedding =
+        exchange(|b| api::installer::render_shedding(&evse_core::shedding::Settings::DISABLED, b));
+    done(
+        "GET",
+        "/api/v1/installer/shedding",
+        "InstallerShedding",
+        "route_get_shedding",
+        &shedding,
+    );
+    done(
+        "PUT",
+        "/api/v1/installer/shedding",
+        "InstallerShedding",
+        "route_put_shedding",
+        &shedding,
+    );
     let restart_required = exchange(|b| {
         render::json(
             200,
@@ -661,12 +670,6 @@ fn scenario_response_matches_the_contract_for_every_route() {
     assert!(contract.ops[&events].contains_key(&101));
     covered.insert(events);
 
-    for (method, path) in PENDING_OPS {
-        assert!(
-            covered.insert((method.into(), path.into())),
-            "{method} {path} is no longer pending"
-        );
-    }
     let in_contract: BTreeSet<Op> = contract.ops.keys().cloned().collect();
     assert_eq!(
         covered, in_contract,

@@ -12,16 +12,18 @@ use core::fmt;
 use core::marker::PhantomData;
 
 use config::{
-    Bounds, FieldError, Installer, MqttInput, MqttSettings, Secret, SystemConfig, SystemInput,
+    Bounds, FieldError, Installer, MqttInput, MqttSettings, Secret, SheddingInput, SystemConfig,
+    SystemInput,
 };
+use evse_core::shedding::Settings as Shedding;
 use serde::de::DeserializeOwned;
 
 use crate::auth::{Authorized, LoginGate, PinGate};
 use crate::dto::{
     ConsoleRapiRequest, ConsoleToggle, Empty, EnergyImportRequest, EnergyResetRequest,
     FactoryResetRequest, InstallerApPasswordUpdate, InstallerLimitsUpdate, InstallerMqttUpdate,
-    InstallerSystemUpdate, LoginRequest, Mode, ModeCommand, PermanentLimitCommand, PinRequest,
-    TemporaryLimitCommand, Text, WifiJoinRequest,
+    InstallerSheddingUpdate, InstallerSystemUpdate, LoginRequest, Mode, ModeCommand,
+    PermanentLimitCommand, PinRequest, TemporaryLimitCommand, Text, WifiJoinRequest,
 };
 use crate::error::ApiError;
 use crate::guard::{self, HostPolicy};
@@ -139,15 +141,17 @@ impl fmt::Debug for SystemUpdate {
 }
 
 /// The MQTT settings of a PUT, validated by `config`. The router knows no device id and reads
-/// no record, so two fields wait for [`crate::mqtt::resource::stage_mqtt`]: `settings.password`
+/// no record, so three fields wait for [`crate::mqtt::resource::stage_mqtt`]: `settings.password`
 /// is empty when the field was absent (`keep_password`: the stored one is kept, against the
-/// record as it is when the job is staged), and `settings.client_id` is a placeholder when
-/// `client_id` was empty (`default_client_id`: `nova-<device id>`).
+/// record as it is when the job is staged), likewise `settings.grid_power_limit_topic`
+/// (`keep_power_limit_topic`), and `settings.client_id` is a placeholder when `client_id` was
+/// empty (`default_client_id`: `nova-<device id>`).
 #[derive(Clone)]
 pub struct MqttUpdate {
     pub settings: MqttSettings,
     pub keep_password: bool,
     pub default_client_id: bool,
+    pub keep_power_limit_topic: bool,
 }
 
 impl fmt::Debug for MqttUpdate {
@@ -157,6 +161,7 @@ impl fmt::Debug for MqttUpdate {
             .field("settings", &self.settings)
             .field("keep_password", &self.keep_password)
             .field("default_client_id", &self.default_client_id)
+            .field("keep_power_limit_topic", &self.keep_power_limit_topic)
             .finish()
     }
 }
@@ -217,6 +222,8 @@ pub enum Call<'a> {
     PutInstallerSystem(Gated<'a, SystemUpdate, Authorized>),
     GetInstallerMqtt(Gated<'a, (), Authorized>),
     PutInstallerMqtt(Gated<'a, MqttUpdate, Authorized>),
+    GetInstallerShedding(Gated<'a, (), Authorized>),
+    PutInstallerShedding(Gated<'a, Shedding, Authorized>),
     /// The validated access-point password (`config::validate_ap_psk`).
     PutApPassword(Gated<'a, Secret<63>, Authorized>),
     Restart(Gated<'a, (), Authorized>),
@@ -256,6 +263,8 @@ impl Call<'_> {
             | Self::PutInstallerSystem(_)
             | Self::GetInstallerMqtt(_)
             | Self::PutInstallerMqtt(_)
+            | Self::GetInstallerShedding(_)
+            | Self::PutInstallerShedding(_)
             | Self::PutApPassword(_)
             | Self::Restart(_)
             | Self::WifiScan(_)
@@ -287,6 +296,7 @@ enum Route {
     EnergyReset,
     InstallerSystem,
     InstallerMqtt,
+    InstallerShedding,
     ApPassword,
     Restart,
     WifiScan,
@@ -319,6 +329,7 @@ impl Route {
             | Self::EnergyReset
             | Self::InstallerSystem
             | Self::InstallerMqtt
+            | Self::InstallerShedding
             | Self::ApPassword
             | Self::Restart
             | Self::WifiScan
@@ -372,6 +383,11 @@ const ROUTES: &[(&[u8], Route, &[Method])] = &[
     (b"/api/v1/installer/energy/reset", Route::EnergyReset, POST),
     (b"/api/v1/installer/system", Route::InstallerSystem, GET_PUT),
     (b"/api/v1/installer/mqtt", Route::InstallerMqtt, GET_PUT),
+    (
+        b"/api/v1/installer/shedding",
+        Route::InstallerShedding,
+        GET_PUT,
+    ),
     (b"/api/v1/installer/ap-password", Route::ApPassword, PUT),
     (b"/api/v1/installer/restart", Route::Restart, POST),
     (b"/api/v1/installer/wifi-scan", Route::WifiScan, POST),
@@ -469,6 +485,11 @@ fn build<'a>(route: Route, method: Method, req: &Request<'a>) -> Result<Call<'a>
             Method::Put => Ok(Call::PutInstallerMqtt(gated(req, parse_mqtt))),
             Method::Post => Err(ApiError::MethodNotAllowed),
         },
+        Route::InstallerShedding => match method {
+            Method::Get => Ok(Call::GetInstallerShedding(gated(req, parse_none))),
+            Method::Put => Ok(Call::PutInstallerShedding(gated(req, parse_shedding))),
+            Method::Post => Err(ApiError::MethodNotAllowed),
+        },
         Route::ApPassword => Ok(Call::PutApPassword(gated(req, parse_ap_password))),
         Route::Restart => Ok(Call::Restart(gated(req, parse_empty))),
         Route::WifiScan => Ok(Call::WifiScan(gated(req, parse_empty))),
@@ -532,6 +553,20 @@ fn parse_installer_limits(body: &[u8]) -> Result<Installer, ApiError> {
     config::validate_installer(r.max_current_ma, phases).map_err(invalid_field)
 }
 
+/// Shape (400), then `config`'s rules (422).
+fn parse_shedding(body: &[u8]) -> Result<Shedding, ApiError> {
+    let r: InstallerSheddingUpdate = parse(body)?;
+    config::validate_shedding(&SheddingInput {
+        enabled: r.enabled,
+        power_limit_w: r.power_limit_w,
+        current_limit_ma: r.current_limit_ma,
+        refresh_delay_s: r.refresh_delay_s,
+        fallback: &r.fallback,
+        rise_filter_s: r.rise_filter_s,
+    })
+    .map_err(invalid_field)
+}
+
 fn parse_energy_import(body: &[u8]) -> Result<EnergyImport, ApiError> {
     let r: EnergyImportRequest = parse(body)?;
     Ok(EnergyImport {
@@ -590,8 +625,7 @@ fn parse_mqtt(body: &[u8]) -> Result<MqttUpdate, ApiError> {
             grid_current_l3_topic: &r.grid_current_l3_topic,
             grid_voltage_topic: &r.grid_voltage_topic,
             use_retained: r.use_retained,
-            // Not in the PUT yet (m2-load-shedding task 4.2): `stage_mqtt` keeps the stored one.
-            grid_power_limit_topic: "",
+            grid_power_limit_topic: r.grid_power_limit_topic.as_deref().unwrap_or_default(),
         },
         [0; 3],
     )
@@ -600,6 +634,7 @@ fn parse_mqtt(body: &[u8]) -> Result<MqttUpdate, ApiError> {
         settings,
         keep_password: r.password.is_none(),
         default_client_id: r.client_id.is_empty(),
+        keep_power_limit_topic: r.grid_power_limit_topic.is_none(),
     })
 }
 

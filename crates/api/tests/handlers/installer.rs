@@ -68,6 +68,8 @@ pub struct Rig {
     pub system_results: Vec<Result<(), ApiError>>,
     /// Outcomes of MQTT writes, in order.
     pub mqtt_results: Vec<Result<(), ApiError>>,
+    /// Outcomes of shedding writes, in order.
+    pub shedding_results: Vec<Result<(), ApiError>>,
     /// Outcomes of AP password writes, in order.
     pub ap_password_results: Vec<Result<(), ApiError>>,
     /// Completions of the meter jobs, for the energy handlers.
@@ -135,6 +137,7 @@ impl Rig {
             verdicts: Vec::new(),
             system_results: Vec::new(),
             mqtt_results: Vec::new(),
+            shedding_results: Vec::new(),
             ap_password_results: Vec::new(),
             energy: api::energy::EnergyResults::new(),
             writing: None,
@@ -261,6 +264,9 @@ impl Rig {
                 }
                 if let Some(r) = api::mqtt::resource::mqtt_result(&other) {
                     self.mqtt_results.push(r);
+                }
+                if let Some(r) = api::installer::shedding_result(&other) {
+                    self.shedding_results.push(r);
                 }
                 if let Some(r) = api::installer::ap_password_result(&other) {
                     self.ap_password_results.push(r);
@@ -1444,7 +1450,7 @@ fn put_phases(max: u32, phases: u32) -> String {
 }
 
 /// A unit whose installer record predates the phase count (v1), booted and settled.
-fn v1_unit() -> Rig {
+pub fn v1_unit() -> Rig {
     let mut flash = Rig::bare(Some(32_000), None).flash;
     let v1 = Record::Installer(validate_installer(32_000, 1).expect("valid"));
     flash.insert(

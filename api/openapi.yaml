@@ -2103,7 +2103,7 @@ paths:
                     enabled: false
                     power_limit_w: null
                     current_limit_ma: null
-                    refresh_delay_s: 60
+                    refresh_delay_s: 90
                     fallback: stop
                     rise_filter_s: 60
                 settings_unreadable:
@@ -2112,7 +2112,7 @@ paths:
                     enabled: true
                     power_limit_w: null
                     current_limit_ma: null
-                    refresh_delay_s: 60
+                    refresh_delay_s: 90
                     fallback: stop
                     rise_filter_s: 60
         "401":
@@ -5043,7 +5043,7 @@ components:
         readings:
           type: object
           additionalProperties: false
-          required: [grid_power, grid_current_l1, grid_current_l2, grid_current_l3, grid_voltage]
+          required: [grid_power, grid_current_l1, grid_current_l2, grid_current_l3, grid_voltage, grid_power_limit]
           properties:
             grid_power:
               oneOf: [{ $ref: "#/components/schemas/MqttReading" }, { type: "null" }]
@@ -5075,6 +5075,7 @@ components:
         - grid_current_l2_topic
         - grid_current_l3_topic
         - grid_voltage_topic
+        - grid_power_limit_topic
         - use_retained
         - status
       properties:
