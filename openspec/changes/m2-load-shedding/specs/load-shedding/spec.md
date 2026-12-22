@@ -215,7 +215,7 @@ A pause caused by shedding SHALL end only when every needed input is live, the a
 - **THEN** no two resumes are less than 30 s apart
 
 #### Scenario: Low load with periodic reports
-- **WHEN** the refresh delay is 60 s, the charge is paused, and the meter reports every 30 s
+- **WHEN** the refresh delay is 90 s, the default, the charge is paused, and the meter reports every 30 s
 - **THEN** no fallback occurs over 30 minutes
 
 ### Requirement: A shedding pause obeys the other pauses
