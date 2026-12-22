@@ -42,10 +42,9 @@ Verification levels: L1 host, L2 esp-emu esp32s3, L3 hardware. "Unverified" mark
 | A20c | **Main-stack high-water, bound 24,576 B:** 18,016 B at L2 after 0.3a, in `test_scenario_readings` and `test_scenario_main_stack_after_connect_and_settings_put` (24,336 B before). The old peak was the boot, not `parse_mqtt` (6,672 B frame); the new one is probably the HTTP PUT path (not traced). **Unverified at L3** since 0.3a (24,400 B before, release a9690e7). | tasks 0.3, 0.3a; `tests/l2/mqtt_support.py:52` |
 | A21 | The owner's ZLinky reports a power or current change above 100 VA within 2 s, otherwise at a user-set interval (30 s at the owner's); voltage about once a minute. Broker restart reconnected in 2.5 s. | m2-mqtt-client A25 (owner probe 0.5), task 9.1; owner 2026-12-21 |
 | A22 | L2 already offers a pinned Mosquitto broker per test (`Broker`), a per-topic publisher (`Feeder`, integer lines) and the installer MQTT helpers; the simulator's EV draws a current that follows the pilot. A feeder publishing chosen values (and retained ones) on demand does not exist yet; `Broker.publish(topic, payload, retain)` does. | `tests/l2/mqtt_support.py:61-139`, `:239-276`; `../OpenEVSE_Emulator/src/emulator/ev.py:56-101` |
-| A23 | A meter publishing over Zigbee/HA adds an unknown latency between measurement and receipt (seconds); Nova sees only the receive time. | m2-mqtt-client R3; **unverified** magnitude, L3 task 9.4 observes it |
+| A23 | A meter publishing over Zigbee/HA adds an unknown latency between measurement and receipt (seconds); Nova sees only the receive time. **One quantity of a report can be an old value sent again with a fresh receive time:** on .147, power and current of one report disagreed for several seconds (2,726 W with 5 A at 240 V), and after a drop to 499 W, L1 stayed at 7 A for about 25 s, until the next 30 s report; the same for 25 s with 8.6 A of difference later. So a current can be up to about 30 s late while its age looks fresh. | m2-mqtt-client R3; owner's chain, read only, 2026-12-22 (L3, task 0.8); task 9.4 measures the delay |
 | A24 | The main spec `mqtt` says that MQTT messages never change a cap or a gate ("MQTT never acts on the charger"). It is about the MQTT client, and its structural test scans only that client's sources; but its text forbids shedding as written. The delta rewords it. | `openspec/specs/mqtt/spec.md:151-157`; `crates/api/tests/mqtt_never_acts.rs:1-13` |
-
-| A25 | **A Home Assistant `state` trigger does not fire when a sensor reports the same value again** (MQTT sensors have `force_update` for that: "Sends update events even if the value hasn't changed"). Recipe A uses such a trigger, so a constant value, likely with whole-amp currents, reaches Nova less often than the meter's 30 s report and can look stale. The owner's own automation is **unverified** (task 0.8). | HA docs, `sensor.mqtt`; `docs/mqtt-meter-recipe.md` recipe A |
+| A25 | **A Home Assistant `state` trigger does not fire when a sensor reports the same value again** (MQTT sensors have `force_update` for that: "Sends update events even if the value hasn't changed"). Recipe A uses such a trigger, so a constant value, likely with whole-amp currents, reaches Nova less often than the meter's 30 s report and can look stale. The owner's own automation is not concerned: it publishes power, L1 and voltage together, on a change or every 30 s, identical values included (79 reports in 28 minutes: at most 35 s apart, but once 57 s, one periodic report missing; L3, task 0.8). | HA docs, `sensor.mqtt`; `docs/mqtt-meter-recipe.md` recipe A |
 | A26 | Core 1 does not know which topics are configured, nor whether MQTT is enabled: `ReadingCells` holds the rev, the readings and counters only, and `settings_changed()` takes no argument. | `crates/api/src/mqtt/dispatch.rs:47-60`, `:139-145`; `firmware/esp32/src/mqtt.rs:186-191` |
 | A27 | `$GG` gives an `i32` current (negative: unavailable). A lost poll keeps the last value and its time; it is no new reading. | `crates/rapi/src/typed.rs:135-143`; `crates/rapi/src/link/replies.rs:470-476` |
 | A28 | A cap of 0 mA already gives a pause: `permitted_ma` below 6000 closes "below minimum current". Nova's rules for a pause (dwell, minimum off time, hand-over note) are the same for every closed gate. | `constraints.rs` `resolve`; `charger/mod.rs:926-949`; `openspec/specs/firmware-update/spec.md:412` |
@@ -69,7 +68,7 @@ Verification levels: L1 host, L2 esp-emu esp32s3, L3 hardware. "Unverified" mark
 ### D1. Where it runs and which crates
 - **Core 1, inside the `Charger`.** The cap must reach the resolver in the turn that sees the reading; the resolver already runs there. Each turn core 1 hands the charger the MQTT snapshot it already takes (A17b) and the shedding settings (a level, D8). No new task, no cross-core channel, no second snapshot.
 - **Crates:**
-  - `evse-core` (no_std): a new `shedding` module (settings type, grid inputs of D2, limits, EV current rule, cap, fallback, rise filter, reasons), `constraints` (cap source), `charger` (wiring, state). All pure, time injected. `grid::VoltageSelector` is not touched.
+  - `evse-core` (no_std): a new `shedding` module (settings type, grid inputs of D2, limits, EV current range, cap, fallback, rise filter, reasons), `constraints` (cap source), `charger` (wiring, state). All pure, time injected. `grid::VoltageSelector` is not touched.
   - `api`: `Quantity` sixth slot in `dispatch` with its retained rule; the installer shedding resource; state rendering; `api/openapi.yaml`.
   - `config`: installer record v3 (D8), `mqtt` record v3 (D9), validation, jobs.
   - `firmware/esp32`: glue only (subscribe the sixth topic, pass the whole snapshot, the `configured` bits, publish the shedding settings cell, route); `MAIN_BYTES` stays (D12).
@@ -81,13 +80,12 @@ Verification levels: L1 host, L2 esp-emu esp32s3, L3 hardware. "Unverified" mark
 
 ### D2. Grid inputs and their states
 **Shape (reworked by review 0.6).** The `shedding` module owns `[GridInput; 4]` (`GridPower`, `GridCurrentL1..L3`), the dynamic limit as one `Option<u32>` (W), the last rev and the `configured` bits. `GridInput` holds:
-- `newest`: the newest valid live reading (value, receive time);
+- `newest`: the newest valid live reading (value, receive time), with the lowest and the highest EV current around it (D4.1);
 - `first_ms`: the receive time of the first reading of the current **run**, an unbroken sequence of valid live readings;
 - `ended`: `None` while the run holds, else `Never`, `Stale` or `Error`;
-- `settled` and `pending`: the reading in use for the cap and the one waiting for `$GG` to catch up, each with its lowest and highest EV current (D4.1);
 - the retained value, if any, with its highest EV current.
 
-About 60 B each. The status is computed, never stored:
+About 48 B each. The status is computed, never stored:
 
 - `missing` when its `configured` bit is 0; `error` when `ended` is `Error`; `waiting` when `Never`; `stale` when `Stale`;
 - with a run in progress: `live` when `newest − first_ms` ≥ 5000 ms, else `waiting`.
@@ -96,7 +94,7 @@ A run ends as `Stale` when `now_ms − newest` exceeds the refresh delay (judged
 
 *Rejected:* one generic tracker for every quantity, the voltage included (the voltage has the opposite rules: no expiry, no N1, retained never kept; it would reopen code that passed its safety review); a second selector type per quantity (four copies of the same rules).
 
-The snapshot is read before the clock (A6). One call evaluates with the previous turn's time (`hold_local_resume`, during a factory reset), so a receive time can be a little ahead of `now_ms`: its age is then 0. Counting it as stale would end the run and pause the charge for nothing.
+The snapshot is read before the clock (A6). One call evaluates with the previous turn's time (`hold_local_resume`, during a factory reset), so a receive time can be a little ahead of `now_ms`: up to 1000 ms ahead its age is 0 (counting it as stale would end the run and pause the charge for nothing), beyond that it counts as stale.
 
 | Status | Meaning | Lifts a fallback? |
 |---|---|---|
@@ -114,7 +112,7 @@ The snapshot is read before the clock (A6). One call evaluates with the previous
 - **A longer refresh delay never revives an input.** A run that ended stays ended: an installer who raises the delay while the input is `stale` still waits for N1 (INV3).
 - **Only the latest reading of a turn is seen** (one cell per quantity). A live reading replaced before the next turn (≤ 500 ms) is missed: the kept time is then older, which is safe. An error replaced by a valid value within a turn is missed too: accepted, the source is sending values again.
 - **The dynamic power limit (`GridPowerLimit`)** is accepted live or retained, never expires and needs no N1: it can only lower (min with the configured limit). A payload error or an implausible value (outside 0..=500,000 W) keeps the last valid value (owner, Q12, 2026-12-22), so a Home Assistant restart does not lift a lowered limit; to lift it, publish a higher number. No valid reading since boot or the last settings change reads as absent: the configured limit applies.
-- **Rev change (S4):** every kept value, time and status of the rev is dropped, the cap in force too; every needed input goes back to `waiting` (fallback until N1).
+- **Rev change (S4):** every kept value, time and status of the rev is dropped; every needed input goes back to `waiting` (fallback until N1). The cap in force stays, to lower only (safety review M3): dropped, a cap of 3 A with the fallback `min` became 6 A and lifted a pause with no fresh data.
 - **Per-input independence:** refreshing one quantity never refreshes another (the upstream bug of audit §2.3).
 
 ### D3. Limits, activity and needed inputs
@@ -126,36 +124,59 @@ The snapshot is read before the clock (A6). One call evaluates with the previous
 ### D4. The cap computation
 Integer, i64 intermediates, every division rounded toward the lower cap. `n` = installer phase count (1 or 3); `V_mV` = the effective voltage in force this turn (measured or nominal, A17).
 
-1. **EV current range.** The reading `t_r` includes the EV current of when the meter measured it. `$GG` may lead it (meter, Zigbee and HA delay, A23) or lag it (1 s polling). So Nova does not take one value but the range that the EV current had around the reading:
-   - `I_low` and `I_high` = the lowest and highest `$GG` current observed from `t_r − EV_SKEW_WINDOW_MS` (10,000 ms) to `t_r + SETTLE_MS` (3000 ms);
-   - a negative `$GG` value is no reading, and a missed poll adds none; with no reading at all in the range both are 0 mA.
-   - Memory: the lowest and highest value of each second, 14 seconds, about 120 B.
-2. **When a reading counts.** Each input has one `settled` reading, used for the cap, and at most one `pending` one:
-   - a new valid live reading becomes `pending`, unless one is already pending; it becomes `settled` `SETTLE_MS` after its receipt, with its EV range, and the newest later reading, if any, takes its place;
-   - a reading **over its limit** (grid power above the effective power limit, a phase magnitude above the current limit) always replaces the pending one and counts at once, to lower only;
-   - the first reading after N1, when there is no cap in force yet, is settled at once: the charger has held its fallback for at least 5 s.
-3. **Caps, recomputed every turn** from the settled readings and the current limits, phase count and voltage. For an EV current `I`:
-   - `cap_P_mA(I) = I + floor((P_lim_mW − P_grid_mW) × 1000 / (V_mV × n))`: the EV's own current plus the power headroom turned into current. Exported power (negative) adds headroom;
-   - current, per needed phase x: `cap_x_mA(I) = I_max_mA − max(0, |I_x_mA| − I)` (a breaker sees the magnitude; clamping keeps the cap ≤ the limit when a meter's sign is unknown), with no voltage in it;
-   - `low` = the minimum of the active caps with each reading's `I_low`; `high` = the same with `I_high`, over-limit pending readings included;
-   - **the cap in force moves only as far as the readings prove:** `cap = min(high, max(cap_before, low))`, and without the `low` term while an over-limit reading is pending. With no cap before (start, fallback, rev change, shedding just enabled) `cap = low`. Then clamped to 0..=u32::MAX.
+1. **EV current range.** A reading includes the EV current of when the meter measured it. `$GG` may lead it (meter, Zigbee and HA delay, A23) or lag it (block means of about 1.1 s and 1 s polling, about 3.3 s at worst). So each reading keeps a range:
+   - what Nova records at every turn: `min($GG, commanded current)`, where the commanded current is the target in force (0 during a pause). With no `$GG` value in the last 2500 ms, the vehicle may draw anything between 0 and the commanded current: 0 for the lowest, the commanded current for the highest;
+   - `I_low` = the lowest value recorded from 10 s before the receipt until the next reading; `I_high` = the highest from 7 s before the receipt until the next reading;
+   - memory: the lowest and highest value of each second over 10 s, about 100 B.
+2. **Cap of one input**, for an EV current `I`:
+   - power: `I + floor((P_lim_mW − P_grid_mW) × 1000 / (V_mV × n))`: the EV's own current plus the power headroom turned into current. Exported power (negative) adds headroom;
+   - current of a phase: `I_max_mA − max(0, |I_x_mA| − I)` (a breaker sees the magnitude; clamping keeps the cap ≤ the limit when a meter's sign is unknown), with no voltage in it.
+3. **The cap in force** is one number that lasts, and every turn moves it only as far as the readings prove. `low` and `high` are the lowest cap of the needed inputs, with `I_low` and with `I_high`:
+   - **fall at once:** to the cap with `I_high` of any input whose newest reading is over its limit now (grid power above the effective power limit, a phase above the current limit);
+   - **fall after 7 s:** to the highest `high` of the last 7 s (nothing is overloaded then; `$GG` has the time to catch up);
+   - **rise:** to the lowest `low` of the last max(W, 7 s), W the rise filter (D6), and only with every needed input `live`. A fall wins over a rise;
+   - it starts without a value (no cap) when Nova starts or shedding is enabled; the fallback lowers it (D5); nothing else resets it. Until it has a value (at most 8 s, after enabling only) the `LoadShedding` cap is absent.
    - With a steady vehicle `low` = `high`, and the cap is the plain formula.
-   - **Why (review 0.6, high).** The first draft used `I_low` alone, for decreases too. A vehicle that starts at a cap set by shedding then trips it: it goes from 0 to 15 A, the meter reports 8,950 W of 9,000 W, `I_low` is still 0, so the cap falls to 0.2 A and Nova pauses. After the dwell it starts again, without end, at a constant house load. The same happened after each rise and each decrease. Using the latest `$GG` for decreases does not cure it with a fast meter, which leads `$GG`.
-   - Host simulation (2026-12-22, a script, not the code: single-phase, constant house load of 3,000 to 7,000 W, limit 9,000 W, ramps of 3 A/s to instant, `$GG` lag up to 2.5 s; 60 runs of 400 s per case and ramp). Mean pauses per run from the best to the worst ramp (highest single run), then the mean current:
 
-     | Meter | First draft | This rule |
-     |---|---|---|
-     | on change within 2 s, else every 30 s | 1.8 to 9.7 (max 11), 0.8 to 13.0 A | 0, 17.2 A |
-     | every 1 s | 2.0 to 10.3 (max 12), 0.8 to 13.0 A | 0, 17.2 A |
-     | every 10 s | 5.3 to 8.0 (max 8), 1.9 to 4.8 A | 0, 17.2 A |
+   *Why this shape.* The first draft used the lowest EV current for falls too: a vehicle starting at its cap paused itself without end at a constant house load (review 0.6: up to 12 pauses in 400 s). Review 0.6 answered with a range, plus a pending and a settled reading per input. The safety review found that rule wrong in three ways, all confirmed by a new simulation: a `$GG` value too high, or a vehicle above its pilot, left the house over the limit for ever (H2: 98 % of the runs with `$GG` 10 % high); a vehicle that stopped while `$GG` was lost gave a cap up to its whole current too high (H1); each partial decrease reopened the 10 s wait (M1). This rule replaces it: recording `min($GG, commanded)` settles H2, the bounds without `$GG` settle H1, the shorter window for falls settles M1 without the extra timer. The two readings per input, the start case and the separate filter stage are gone.
 
-     A second campaign (1,500 runs: ramps from 0.5 A/s, meters up to 5 s late, true cap of 7 A or more) gave no pause, no cap under the true one and no time over the limit (INV16).
-     With appliances of up to 4,500 W switching every 20 to 120 s, the mean time over the limit in 600 s rises somewhat (on-change meter: 5 s against 3 s, or 12 s against 6 s when 1.5 to 5 s late; every 10 s: 17 s against 6 s; every 30 s: 38 s against 35 s), partly because the first draft was often paused. The pauses go from 0.3 to 3.1 per run to none.
-   - **The price:** within 10 s of a change of the vehicle's current, a decrease takes only the part that is certain; the next reading takes the rest. The wait is one meter report, as for every blind window (R1). A decrease from a reading within the limit waits 3 s: nothing is overloaded then.
-   - **`$GG` lost for a few seconds** changes nothing: the rest of the window counts. Lost for the whole window (link down more than 10 s): EV current 0, so a cap that can be too low and one pause after the resync. Safe, accepted.
-   - Rejected: the lowest EV current for both directions (above); the latest one for decreases; a shorter window (it only moves the threshold); keeping `P_house = P_grid − V × n × I_ev` (a voltage change between two power readings then also scales the EV's own current, up to 11.8 A from 400 V to 230 V at 16 A).
+   *Comparison* (host simulation, a script, not the code: single-phase, limit 9,000 W, rise filter 0 and 60 s, `$GG` as block means polled each second, vehicle reaction 0.2 to 3 s, ramps from 0.5 A/s to instant, 300 runs per cell). "Several" = four house changes within a minute; the time runs from the last change until the grid stays under the limit, mean / worst in seconds:
+
+   | Meter, delay | Pauses at a constant load, both | One change, review 0.6 | One change, this rule | Several, review 0.6 | Several, 0.6 + the proposed fixes | Several, this rule |
+   |---|---|---|---|---|---|---|
+   | on change, else 30 s; 2 s late | 0 | 7 / 13 | 7 / 13 | 26 / 50 | 15 / 43 | 12 / 57 |
+   | same, 10 s late | 0 | 15 / 22 | 15 / 22 | 23 / 82 | 10 / 41 | 9 / 27 |
+   | every 1 s, 2 s late | 0 | 6 / 12 | 6 / 11 | 11 / 38 | 6 / 20 | 6 / 20 |
+   | every 10 s, 2 s late | 0 | 11 / 19 | 11 / 19 | 20 / 68 | 9 / 16 | 9 / 16 |
+   | every 15 s, 2 s late | 0 | 14 / 25 | 14 / 25 | 15 / 51 | 12 / 21 | 12 / 21 |
+
+   | Disturbance (on-change meter, 2 s late) | Review 0.6 | This rule |
+   |---|---|---|
+   | `$GG` 10 % or 0.6 A high | over the limit without end in 98 % or 69 % of the runs | as with an exact `$GG`; with a meter 10 s late, over in brief steps |
+   | `$GG` 10 % low | about 1.8 A less charge; near 6 A it can pause and resume | same |
+   | vehicle 0.6 A above its pilot | over without end in 68 % | at most 138 W over; near 6 A it can pause and resume |
+   | vehicle at 10 A at most | no pause | same |
+   | `$GG` lost for 3 to 9 s | no pause | same |
+   | controller reboot with `$GG` lost for 12 s | over the limit for up to 42 s at a constant load | never over |
+   | no `$GG` at all | 5 pauses in 400 s | no pause; rises are smaller |
+
+   *The price.* Pauses after a large house change are a little more frequent (0.05 against 0 per change at 2 s of delay, 0.23 at 5 s, 0.45 at 10 s): Nova lowered too much, and resumes after the dwell. A second change hidden by the vehicle's own decrease waits for the next report, up to 30 s with an on-change meter: no rule can see it earlier. The slowest vehicle ramps (about 1 A/s) can cost up to 2 A until the filter lets the cap rise again.
+
+   **Worst times for the owner's kind of meter** (a change above 100 VA reported within 2 s, else every 30 s; 0.3 to 2 s late; filter 60 s; 4,000 runs per line, over the limit after the last change):
+
+   | | Mean | 95 % of the cases | Worst |
+   |---|---|---|---|
+   | Power limit, one appliance | 5.5 s | 8.4 s | 12.4 s |
+   | Power limit, four changes within a minute | 12 s | 40 s | 57 s |
+   | Current limit with currents that arrive late (A23), one appliance | 35 s | 38 s | 42 s |
+   | Current limit with late currents, four changes | 36 s | 40 s | 78 s |
+
+   *Formulas* (P = the longest time to the report that shows the change, D = the meter chain's delay, F = the time the vehicle takes to follow, 2 to 10 s): one appliance and a steady vehicle, at most P + D + F + 1 s (held in 60,000 runs). Several changes close together, about P + 3 × (D + F) + 20 s: an envelope found by simulation, not a proof. A dead meter: the refresh delay + 1 s with `stop`, plus the vehicle's reaction.
+   - **Meters more than 5 s late.** Beyond 7 s of delay a decrease can count twice (a needless pause); beyond 10 s a rise can be too high, by up to the vehicle's own current, until a right reading arrives. The rise filter covers it while W is longer than the delay: at 30 s of delay, no overload to speak of with W = 60 s (95 W), up to 3,700 W with W = 0.
+   - **Late currents (A23)** are that case, with a fresh age that hides it. Compared with the power limit of the same meter: over the limit for 35 s instead of 5.5 s after one appliance, 83 s instead of 12 s in 340 s of random appliances, and more needless pauses (0.37 against 0.01 per run); with W = 0, a rise up to 5,000 W too high. When both limits are set, the lower cap wins, so late currents also pause a charge that the power limit allows. No meter-specific rule: the user documentation recommends the power limit alone when the meter updates currents later than power, and a rise filter longer than the meter's delay.
+   - Rejected: the 0.6 rule with a gap rule, a clamp and an "over for 10 s" timer (same results, two more states per input); the highest current as the commanded one alone (a vehicle under its pilot then needs several readings to come down); a window under 5 s for falls (more pauses); keeping `P_house = P_grid − V × n × I_ev` (a voltage change between two power readings then also scales the EV's own current, up to 11.8 A from 400 V to 230 V at 16 A).
 4. **Why the EV term is added back:** with the voltage right, the computed cap does not depend on whether the EV draws now, so pausing or resuming the EV does not move it: no self-induced thrash (INV11). With a wrong voltage it moves by `I_ev × (1 − V_true / V_used)` (D4.6).
-5. **Single-phase vehicle on a three-phase charger** (owner decision 6): the `× n` overstates the EV's power, so one step under-reduces; the next reading sees the remaining excess and the cap falls again. The error shrinks by a factor 2/3 per new reading received once the vehicle is steady, and each step removes at least 1 A since the target is floored to whole amps; it converges, as tested by INV10 on a simulated plant. On L2/L3 the current estimate subtracts an EV current not drawn there: those phases get a too-high cap, which is harmless because the EV does not draw on them.
+5. **Single-phase vehicle on a three-phase charger** (owner decision 6): the `× n` overstates the EV's power, so one step under-reduces; the next reading sees the remaining excess and the cap falls again. The error shrinks by a factor 2/3 per new reading received once the vehicle has been steady for 7 s, and each step removes at least 1 A since the target is floored to whole amps; it converges, as tested by INV10 on a simulated plant. On L2/L3 the current estimate subtracts an EV current not drawn there: those phases get a too-high cap, which is harmless because the EV does not draw on them.
 6. **Voltage (archived condition: any value in 80–480 V).** Shedding uses the effective voltage unchanged (owner, Q10), never rejects one and never falls back because of it. The "±10 %" of the first draft was wrong: with no expiry and an 80–480 V range, the voltage used can be far from the true one. What it does, with `r = V_true / V_used`:
    - It scales the headroom only. At zero headroom the cap is the EV's own current at any voltage (INV15), and the current limit never uses it. Each new power reading then corrects the previous step: an error `e` against the limit becomes `e × (1 − r)`.
    - **Voltage too high (`r` < 1): slower, never over the limit by itself.** A reduction is too small and is finished by the next readings; a rise is too small. A charge can stay paused although there is room.
@@ -174,34 +195,35 @@ Integer, i64 intermediates, every division rounded toward the lower cap. `n` = i
    How the low side can happen: a US split-phase site (240 V charger) whose meter topic carries the 120 V of one leg, which our own "line to neutral" advice suggests; a topic that stopped during a supply sag (no expiry); a wrong topic. A single live replay (Home Assistant restart) of such a value also raises the cap without N1, because the voltage has no N1.
 
    **Rule (owner, Q11, 2026-12-22): the measured voltage alone, whatever the configured one.** Taking the lower of the caps computed with both was proposed and rejected: the real voltage often falls well under the configured value (220 V on a 240 V setting), and Nova would then calculate with the configured value instead of the measured one. The low side of the table stays an accepted risk (R9): the user is responsible for the topic, the state shows the voltage and its source, and the user documentation warns about it (task 7.1). Also rejected: the lower of the two voltages, which gives a higher cap for a rise.
-7. **Retained lowering term (Q5).** For each active limit whose needed inputs all have a value (a retained value where there is one, else the settled live reading) and at least one retained value, Nova computes the same cap with those values and their `I_high`; for a retained value that is the highest `$GG` of the 10 s before its receipt. It applies **after** the rise filter: the shedding cap is `min(filtered normal cap or fallback value, every retained cap)`. The normal cap, its filter and the fallback value never see a retained reading. Consequences:
-   - S3 holds by construction (a minimum on the output). Before review 0.6 the term entered the filter: a retained stop then cleared the ring, and the charge restarted higher than it would have without the retained reading. The voltage does not break S3: a retained voltage never becomes the effective one (A17);
+7. **Retained lowering term (Q5).** Each needed input that has a retained value gives its own cap (D4.2), with the highest EV current recorded in the 7 s before its receipt. The `LoadShedding` cap is `min(cap in force, every retained cap)`: the cap in force itself never sees a retained reading. Consequences:
+   - S3 holds by construction, at every turn (a minimum on the output). The voltage does not break it: a retained voltage never becomes the effective one (A17);
    - at boot with the option on, a retained high load lowers the cap at once while the fallback still applies (S5 unchanged);
-   - a retained low load leaves the normal result (fallback included) untouched: it never raises or lifts anything;
-   - after a reconnect while charging, the replayed value usually contains the EV's own current; `I_high` accounts for it, so a fresh replay does not pause the charge by itself. An old replay can lower too much until the next live reading of that quantity replaces it (R8).
+   - a retained low load leaves the cap in force (fallback included) untouched: it never raises or lifts anything;
+   - after a reconnect while charging, the replayed value usually contains the EV's own current, which the term adds back, so a fresh replay does not pause the charge by itself. An old replay can lower too much until the next live reading of that quantity replaces it (R8);
+   - the live reading that replaces it lowers the cap in force on its own, even while its input is still `waiting` (D5), so one live message never lifts the pause that a retained high load held (safety review M2).
 
 ### D5. Fallback, cap state and reasons
 | Situation | `LoadShedding` cap | Reason |
 |---|---|---|
 | Shedding disabled | absent | none |
-| Every needed input `live` | `Fresh { filtered cap }` | none |
-| Fallback `min` (any needed input not `live`, or `no_source`) | `Stale { min(last normal cap applied, 6000) }`, 6000 if none | `no_source`, `input_missing`, `input_stale`, `input_error`, `waiting_readings`, `settings_unreadable` |
-| Fallback `stop` (same causes) | `Stale { 0 }` | same |
+| Every needed input `live` | `Fresh { cap in force }` | none |
+| Fallback `min` (any needed input not `live`, or `no_source`) | `Stale { cap in force }`, lowered to 6000 mA at most | `no_source`, `input_missing`, `input_stale`, `input_error`, `waiting_readings`, `settings_unreadable` |
+| Fallback `stop` (same causes) | `Stale { 0 }`: the cap in force becomes 0 | same |
 | Any of the above, with a retained cap (D4.7) lower | its value, same state (`Fresh` or `Stale`) | as above, plus `retained` on the input |
 
 - **One mechanism to pause (review 0.6).** Every shedding pause is a cap below 6000 mA, which closes "below minimum current"; the binding cap is `load_shedding`, so the state and the UI lead with shedding. The first draft also closed a `load_shedding` gate for the fallback `stop`: a second way to say the same pause (A28), in the last free bit of the gate set. Removed.
-- **Shedding stop:** the normal cap (before the retained term) is below 6000 mA.
-- The fallback value is fixed when the fallback starts and never exceeds the last cap applied, so ageing never raises the result (resolver invariant).
+- **Shedding stop:** the cap in force (before the retained term) is below 6000 mA.
+- **The fallback only lowers the cap in force:** to 0 with `stop`, to at most 6000 mA with `min`. It holds across a rev change, so neither ageing nor a new MQTT setting raises the result.
+- **During a fallback the cap cannot rise, but it still falls** (D4.3) from the inputs with a run in progress, `waiting` ones included: the first live reading of a high load holds the pause (M2). Such a cap stays until every needed input is `live`.
 - With several causes, the reason reported is the first of: `settings_unreadable`, `no_source`, `input_missing`, `input_error`, `input_stale`, `waiting_readings`.
 - The fallback applies within the refresh delay + 1000 ms of the last valid live reading (A7: a turn at least every 500 ms); an error within 1000 ms of its receipt.
 
 ### D6. Rise filter (owner Q9, 2026-12-21: a restart never waits for it)
-- Rule: while charging, the applied cap = the minimum of the pre-filter cap over the last W s, the current value included. A decrease is therefore applied in the same turn; a rise only to a value every pre-filter cap of the window allowed. W = 0: the applied cap is the pre-filter cap.
-- The pre-filter cap is the cap of D4.3, or the fallback value of D5. The retained term comes after the filter (D4.7).
-- **Shedding stop** (pre-filter cap below 6000 mA): the applied cap is the pre-filter cap and the ring is cleared. At the first turn whose pre-filter cap is 6000 mA or more, the ring restarts with that value: the window starts at the end of the stop. So the restart is gated only by N1 (after a fallback) and Nova's dwell and minimum off time (D7), at the cap computed from fresh data, never by W. Between the end of the stop and the actual resume (the dwell, at least 30 s), the filter runs: the resume current is the lowest pre-filter cap since the stop ended (at most W back), which is at most the fresh cap. Rises after the resume wait W from the end of the stop.
-- Fallback `min` at 6000 mA or more is not a stop: the charge continues at 6 A and, when data returns, rises through the filter.
-- **Bounded memory:** a ring of 9 buckets (bucket number u32, minimum u32: 72 B), each `W × 1000 / 8` ms wide; the window minimum is the minimum of the buckets of the last 9 numbers. A rise therefore waits between W and 1.125 × W, never less. Rejected: an exact monotonic deque (memory bound by the reading rate, unbounded under a flood); a one-value "stepped" filter (up to 2 × W lag, a setting that does not mean what it says).
-- A change of W restarts the ring with the current applied cap (no rise sooner than the new W). Enabling shedding starts an empty ring; disabling clears it.
+- Rule: the cap in force rises only to the lowest `low` (D4.3) of the last W s, and of the last 7 s when W is shorter: a value that every reading of the window allowed. Falls never wait for it. With W = 0 a rise still takes 7 to 9 s, the time `$GG` needs to catch up.
+- **Shedding stop:** the ring is cleared at each turn, so the cap follows `low` directly and the stop ends at the first turn that allows 6000 mA or more with every needed input `live`. The restart is gated only by N1 (after a fallback) and Nova's dwell and minimum off time (D7), at the cap computed from fresh data, never by W. The relay is open, so the EV current is known (0) and `low` is exact. During the dwell (at least 30 s) the cap still falls as in D4.3; rises after the resume wait W from the end of the stop.
+- Fallback `min` at 6000 mA is not a stop: the ring takes the cap in force at each turn, the charge continues at 6 A and, when data returns, rises through the filter.
+- **Bounded memory:** a ring of 9 buckets (bucket number u32, minimum u32: 72 B), each `max(W, 7) × 1000 / 8` ms wide; the window minimum is the minimum of the buckets of the last 9 numbers. A rise therefore waits between W and 1.125 × W, never less. The highest `high` of the last 7 s uses 8 buckets of 1 s (36 B); a bucket not reached yet counts as no limit. Rejected: an exact monotonic deque (memory bound by the reading rate, unbounded under a flood); a one-value "stepped" filter (up to 2 × W lag, a setting that does not mean what it says).
+- A change of W restarts the ring with the cap in force (no rise sooner than the new W). Disabling shedding drops the cap and both rings.
 
 ### D7. Resolver integration and anti-thrash
 - `CapSource::LoadShedding`, last in tie order (existing ties unchanged), `CAP_COUNT` 6, API name `load_shedding`. `Inputs` gains `load_shedding: CapState`, set by the charger from the shedder like `firmware_update` today (`charger/mod.rs:953-965`). No new gate (D5).
@@ -210,8 +232,9 @@ Integer, i64 intermediates, every division rounded toward the lower cap. `n` = i
 
 - **With the other pauses** (review 0.6; existing rules of `charge-control`, tested in task 3.10):
   - *User pause, mode Off:* both stay on top of a shedding stop. A resume command during the stop is refused (409 `gate_closed`) and the user pause stays: the user resumes once shedding allows it. Off then Normal during the stop is accepted, and Nova resumes its own pause after the stop and the dwell.
+  - *Debug console:* an installer's console `$FE` during a shedding stop can close the relay for a moment before Nova pauses again (at the next state reading). It is the existing rule of `debug-console` for every gate, for an installer at the unit only.
   - *A resume decision not yet sent* is cancelled by a shedding stop, as by any closing gate; an external stop it had ended stays.
-  - *Comms loss:* the minimum of both caps. A stop cannot be sent while the link is down: the controller holds its heartbeat fallback, 6 A.
+  - *Comms loss:* the minimum of both caps. The upper bound of the EV current is then the commanded 6 A, so a cut alone does not lower the cap. A stop cannot be sent while the link is down: the controller holds its heartbeat fallback, 6 A.
   - *Update hold:* its gate and shedding both pause. The upload stops MQTT, so after a failed upload the inputs may be stale: fallback, N1, dwell.
   - *Hand-over note:* a shedding stop confirmed by the controller qualifies like any closed gate; after the update Nova resumes after N1 and the dwell.
   - *A restart without a note* (installer restart, crash, power cut of Nova alone) during a stop finds the controller asleep: an external stop, resumed only by the user (R10).
@@ -263,8 +286,8 @@ Owner decision: required, installer-only shedding settings, never in the `mqtt` 
 |---|---|---|
 | `release esp32` flash | 1,215,360 B now (A19); +20 to +30 KB (shedding module, resource, UI strings); change cap +30,000 B, i.e. `NOVA_SIZE_GATE` = 1,245,360 | tasks 4.4, 8.1 |
 | Record size (Q2) | 560 B: +432 B of statics, about +96 B on the encoder's stack, +48 B per record held at boot | measured, 0.5 |
-| Statics, classic chip | `Charger` +~560 B (grid inputs ~240 B, EV window ~120 B, filter 72 B, settings ~24 B, result and state ~100 B; 450 B were probed, the rest is review 0.6); `MQTT_READINGS` +20 B; config copies of `MqttSettings` +2 × 56 B and of the shedding settings +2 × 24 B; `SHEDDING_SETTINGS` ~32 B; per-input view cell ~120 B; total about 900 B, about 1,000 B with the raise | task 0.3 (probe), 4.4, 8.1 |
-| Classic main-stack margin | after 0.3a: `release esp32` 3,936 B and `test esp32` 3,968 B over the 32,768 B floor. The probed statics take 1,264 / 1,248 B of it (record raise included), about 1,460 B with the settings copies and review 0.6 (estimate), so about 2,470 B stay. **`MAIN_BYTES` stays as it is**: the heap gives nothing | tasks 0.3, 0.5 measured; 4.4, 8.1 (at least 1,000 B kept on both); heap re-read at L3 in 9.1 |
+| Statics, classic chip | `Charger` +~500 B (grid inputs ~192 B, EV window ~100 B, two rings ~108 B, settings ~24 B, cap and state ~80 B; 450 B were probed); `MQTT_READINGS` +20 B; config copies of `MqttSettings` +2 × 56 B and of the shedding settings +2 × 24 B; `SHEDDING_SETTINGS` ~32 B; per-input view cell ~120 B; total about 850 B, about 950 B with the raise | task 0.3 (probe), 4.4, 8.1 |
+| Classic main-stack margin | after 0.3a: `release esp32` 3,936 B and `test esp32` 3,968 B over the 32,768 B floor. The probed statics take 1,264 / 1,248 B of it (record raise included), about 1,400 B with the settings copies and the reviews (estimate), so about 2,530 B stay. **`MAIN_BYTES` stays as it is**: the heap gives nothing | tasks 0.3, 0.5 measured; 4.4, 8.1 (at least 1,000 B kept on both); heap re-read at L3 in 9.1 |
 | Main stack (bound 24,576 B) | L2, after 0.3a: 18,016 B; with layout P 19,120 B, and 19,120 B with the 560 B record too. **Layout P (plain) is chosen**: `parse_mqtt` does not parse in place | 0.3, 0.3a, 0.5 measured; L3 on the classic chip in 9.1 |
 | Core-1 stack | the snapshot copy grows from 84 B to 100 B | 0.3 (control high-water) |
 | Boot | since 0.3a the large boot values are built outside main's poll frame (6,800 B, was 17,504 B); it relies on `StaticCell::init_with` building in place, which the L2 stack bound watches | 0.3a |
@@ -289,32 +312,35 @@ If the margin of a classic image goes under 1,000 B, in this order: `u32` offset
 | Power limit | none | 1,000–500,000 W | within the power plausibility range |
 | Current limit per phase | none | 6,000–1,000,000 mA | at least the J1772 minimum |
 | N1 span (constant) | 5000 ms | — | longer than a replay burst, shorter than any periodic report |
-| EV skew window (constant) | 10,000 ms | — | covers Zigbee + HA + broker latency (A23, unverified) |
-| Settle time (constant) | 3000 ms | — | `$GG` polled every 1000 ms, plus the controller's own averaging (unverified, observed with a vehicle) |
+| EV window for rises (constant) | 10 s | — | covers Zigbee + HA + broker latency; a longer delay needs W above it (D4.3) |
+| EV window for falls, and hold time (constant) | 7 s | — | `$GG` lags by about 3.3 s at worst; 5 s let slow vehicle ramps lower the cap more often, 10 s made close changes slower (D4.3) |
+| `$GG` freshness for the range (constant) | 2500 ms | — | polled every 1000 ms: two missed polls |
 | Plausible grid power | −500,000 to 500,000 W | — | any home or small business, 120 V or 230 V |
 | Plausible grid current | magnitude ≤ 1,000 A | — | idem |
 | Plausible dynamic limit | 0 to 500,000 W | — | 0 means "no power available": stop |
 | Voltage | `m2-grid-voltage`: last live reading, 80–480 V, no expiry | — | not this change; its effect on the cap is D4.6 |
 
 ## Invariants (each has a test task)
-- **INV1** A power or current reading older than the refresh delay never contributes to the cap: with a needed input not `live`, the cap is at most the fallback value. (task 3.7)
+- **INV1** A power or current reading older than the refresh delay never moves the cap in force: with a needed input not `live`, the cap is at most the fallback value. (task 3.7)
 - **INV2 (S3 on the output)** For any sequence of live, retained and absent readings of every quantity, the effective current is at every turn at most the one computed with every retained reading treated as absent. (task 3.11)
 - **INV2b (Q5)** A retained reading never changes an input's status, never counts toward N1 and never ends a fallback or a pause; a retained high load lowers the cap in the turn that reads it, fallback included. (task 3.9)
-- **INV3 (S5, N1)** After boot, a rev change, or an input's stale or error period, that input is not `live` before two valid live readings received after it, at least 5000 ms apart; a change of the refresh delay is no exception. (tasks 3.2, 3.7)
-- **INV4** A live reading over an active limit lowers the resolver's permitted current, in the turn that first reads it, to at most the cap computed with `I_high`. A reading within its limits lowers it at the latest 3000 ms + one turn after its receipt. (task 3.10)
-- **INV5** While no shedding stop has occurred in the last W s, the filtered cap never exceeds any pre-filter cap of the last W s; otherwise never any of those since the stop ended. With W = 0 it equals the pre-filter cap. (task 3.8)
-- **INV5b (Q9)** After a shedding stop, "below minimum current" reopens (shedding the only cause) in the first turn whose pre-filter cap is 6000 mA or more with every needed input live; the rise filter never delays it. (task 3.8)
+- **INV3 (S5, N1)** After boot, a rev change, or an input's stale or error period, that input is not `live` before two valid live readings received after it, at least 5000 ms apart; a change of the refresh delay is no exception. The cap in force does not rise meanwhile. (tasks 3.2, 3.7)
+- **INV4** In every turn where the newest reading of an input is over its limit, the cap in force is at most that input's cap with `I_high`; the turn that first reads it included. With all readings within their limits, the cap in force is at most the highest `high` of the last 8 s. (tasks 3.6, 3.10)
+- **INV5** Outside a shedding stop, a rise never takes the cap in force above any `low` of the last max(W, 7) s, or since the end of the last stop when that is more recent. (task 3.8)
+- **INV5b (Q9)** After a shedding stop, "below minimum current" reopens (shedding the only cause) in the first turn whose `low` is 6000 mA or more with every needed input live; the rise filter never delays it. (task 3.8)
 - **INV6** For any readings, the voltage included, the permitted current with shedding enabled is at most the one with shedding disabled. (task 3.11)
-- **INV7 (S4)** No reading received before a rev change affects the cap after it. (tasks 3.2, 3.7)
+- **INV7 (S4)** No reading received before a rev change moves the cap after it. One exception, to lower only: the cap in force itself stays (M3). (tasks 3.2, 3.7)
 - **INV8** A payload error or an implausible value on a needed input gives the fallback in the turn that reads it. (task 3.7)
 - **INV9** Readings and shedding state cause no flash write. (task 5.8, L2)
 - **INV10** With a simulated single-phase vehicle on a three-phase charger, a constant house load and readings at least 15 s apart, the grid power falls below the limit within 10 readings and never rises above the start. (task 3.12)
 - **INV11** With a constant house load and the effective voltage equal to the true one, the computed cap does not change by more than 1000 mA between the EV paused and the EV charging, both steady. (task 3.12)
 - **INV12** Shedding alone causes at most one pause-resume cycle per 30 s, and a house load that crosses the limit more often than every 30 s keeps the charge paused. (task 3.12)
 - **INV13** At low load with periodic reports every 30 s and the default refresh delay, no fallback occurs. (task 3.12, L3 task 9.3)
-- **INV14** Every rise of the computed cap uses, for each needed input, an EV current no higher than any `$GG` current observed in the 10,000 ms before the reading's receipt; every decrease uses one no lower than any of them. (tasks 3.4, 3.6)
+- **INV14** Every rise uses, for each needed input, an EV current no higher than any `$GG` value, any commanded current of the 10 s before the reading's receipt, and 0 when 2500 ms passed there without a `$GG` value. Every fall uses one no higher than the highest commanded current, and no lower than any value of `min($GG, commanded)` in the 7 s before the receipt. (tasks 3.4, 3.6)
 - **INV15** The voltage only scales the headroom: with the grid power equal to the limit and a steady vehicle, the power cap is the EV current at any effective voltage from 80,000 to 480,000 mV; the current cap never depends on it; and with an effective voltage from the true one up to 480,000 mV, a constant house load and a vehicle that follows the pilot, no reading brings the grid power from under the limit to over it. (tasks 3.6, 3.12)
-- **INV16 (review 0.6)** With a constant house load whose true cap is 7000 mA or more and an effective voltage equal to the true one, a vehicle that starts, ramps at any speed or follows a new cap never causes a shedding pause, nor a cap below the true one, for `$GG` at most 2500 ms behind the vehicle and a meter up to 5000 ms late. (task 3.12)
+- **INV16** With a constant house load whose true cap is 7000 mA or more and an effective voltage equal to the true one, a vehicle that starts, ramps at any speed or follows a new cap never causes a shedding pause, never takes the grid over the limit, and never takes the cap more than 2 A under the true one, for a `$GG` at most 3300 ms behind and up to 10 % or 0.6 A too high, or lost for any time, and a meter up to 5000 ms late. (task 3.12)
+- **INV17 (safety review M5)** After one change of the house load that leaves a true cap of 7000 mA or more, the vehicle steady and the meter at most 5000 ms late, the grid is back under the limit within P + D + F + 1 s (D4.3). After several changes, within P + 3 × (D + F) + 20 s of the last one: an envelope, kept as a regression bound. (task 3.12)
+- **INV18 (safety review M5)** While the `LoadShedding` cap is below 6000 mA, no command, button press, mode change, controller reboot or boot-lock path sends `$FE` or `$SB`; an installer's console `$FE` is the one exception (D7). (task 3.10)
 
 ## Failure modes, by step
 
@@ -323,8 +349,8 @@ Steps that act: T1 read the snapshot into the grid inputs; T2 take the reading w
 | Step | Error | Stale input | Retained replay | Reconnect burst | Settings change mid-computation | Nova restart | Controller reboot | MQTT yield (upload) | Clock |
 |---|---|---|---|---|---|---|---|---|---|
 | T1 | Payload error or implausible: input `error`, fallback at once (INV8) | Past the refresh delay: `stale`, fallback (INV1) | Power, currents: kept as retained value, status unchanged (INV2b); limit: lowers only (INV2) | Readings within ms: N1 not met alone (INV3); a live burst without a gap updates values (R3) | A rev change: every input to `waiting` in the same turn (INV7) | RAM lost: every input `waiting`, fallback (S5) | No effect on inputs | Readings age: `stale` after the delay, fallback (uploads are already held while charging) | Snapshot read before the clock; a time ahead of the evaluation's counts as age 0 (D2) |
-| T2 | No `$GG` in the window: EV current 0 (lower cap) | Not taken for an invalid reading | Taken for the lowering term only (D4.7) | One reading settles at a time, 3 s each; one over the limit lowers at once | Phase count change: the next turn uses the new `n` | Lost | `$GG` missing during the resync: the rest of the window counts; 0 if none | none taken | Window by receive time; monotonic |
-| T3 | Overflow impossible (i64, clamped) | Fallback value; with `stop` the ring is cleared | min on the output, after the filter; never above the normal result (INV2) | While charging, a higher cap passes the filter (W); after a stop the ring restarts at the fresh cap | Limits and W read at the turn start; a raise passes the filter, a lowering applies at once; W change restarts the ring at the applied cap | Filter empty: the fresh cap after N1 (boot fallback first) | Cap unchanged; comms loss cap 6 A while down | Fallback | Bucket numbers from monotonic ms |
+| T2 | No `$GG` value for 2500 ms (lost, unavailable, link down): EV current between 0 and the commanded one, so no rise from it and no needless fall (H1) | Not taken for an invalid reading | Taken for the lowering term only (D4.7) | The newest reading replaces the one before; a rise needs 7 s of agreement | Phase count change: the next turn uses the new `n` | Lost; the window starts at 0 | The relay opens while `$GG` is silent: lowest EV current 0, no rise | none taken | Window by receive time; monotonic |
+| T3 | Overflow impossible (i64, clamped). `$GG` too high or a vehicle above its pilot: clamped to the commanded current, so each reading over the limit lowers (H2) | Cap lowered to the fallback value, no rise. **A value more than 10 s late but fresh to Nova** (A23): a rise can be too high by up to the EV's current; W above the delay covers it | min on the output; never above the cap in force (INV2) | While charging, a rise waits max(W, 7 s); after a stop the cap follows the readings directly | Limits and W read at the turn start; a raise passes the filter, a lowering applies at once; W change restarts the ring at the cap in force; a rev change keeps the cap in force, to lower only (M3) | No cap: the fallback at the first turn, then the fresh cap after N1 | Cap unchanged; comms loss cap 6 A while down | Fallback | Bucket numbers from monotonic ms |
 | T3v | Error or out-of-range voltage: the last usable one stays; slower or wider steps per D4.6, never a fallback | No expiry: a stuck value stays; same effect | Retained voltage never used (A17) | A live replay is taken without N1: it can raise the cap within the headroom scaling (accepted, Q11) | MQTT rev change: nominal voltage from that turn; power inputs `waiting` anyway | Nominal until the first live voltage | No effect; `$SV` rules unchanged | Value kept; power and currents age | A change of voltage between two power readings moves only the headroom term; a rise passes the filter |
 | T4 | Link refuses or is down: comms loss 6 A, controller heartbeat fallback | Pause (`stop`) or ≤ 6 A (`min`) | n/a | Resume needs N1 + dwell 30 s + min off 30 s (in parallel), never the rise filter | Lowering: next `$SC` at once | Boot: fallback until N1, then dwell | Resync re-sends the current target | Charge held by the update gate | Existing link rules |
 | T5 | 503 `storage_error`, running settings unchanged | n/a | n/a | n/a | Second PUT while staged: 503 `busy` | Power cut: old or new record (atomic) | n/a | Store still runs (the yield is MQTT's) | n/a |
@@ -334,19 +360,21 @@ Steps that act: T1 read the snapshot into the grid inputs; T2 take the reading w
 
 Power cut at any step: nothing of shedding is persisted except the installer record (atomic write, `config-storage`). Client gone or cancelled: a staged store completes; its result is dropped. Concurrent request: installer writes are serialised (503 `busy`).
 
-Why it is safe: every path that lacks data lands on the installer's fallback, which is ≤ 6000 mA and never above the last applied cap; every reading over a limit lowers in the turn that reads it, by at least what is certain; every rise while charging passes the filter, and every restart after a gap passes N1 and the dwell; a voltage far below the true one is the one input that can still give a cap too high for one meter report (R9, Q11); with the ESP32 dead or stalled, the controller holds its heartbeat fallback (6 A).
+Why it is safe: every path that lacks data lands on the installer's fallback, which is ≤ 6000 mA and never above the last applied cap; every reading over a limit lowers in the turn that reads it, by at least what is certain; every rise while charging needs readings that agree for max(W, 7 s), and every restart after a gap passes N1 and the dwell; a meter later than the rise filter, and a voltage far below the true one, are the two inputs that can still give a cap too high for a time (R12, R9, Q11); with the ESP32 dead or stalled, the controller holds its heartbeat fallback (6 A).
 
 ## Risks / Trade-offs
 - **R1. Blind window (owner decision 2).** A silent meter means "no change" or "broken chain" until the refresh delay passes; during it Nova charges at the last cap. The user sets the delay and the margin. Accepted, stated in the UI help and the user doc.
 - **R2. Receive time is not measurement time (R3 of m2-mqtt-client).** A delayed live burst after a reconnect, inside the refresh delay, can update the estimate with older values. Mitigations: errors and staleness per input, the EV current range (D4.1), the rise filter. Residual, accepted.
 - **R3. An MQTT settings change pauses a shedding charge** (S4 + N1): every input goes back to `waiting`. Shown in the UI help of the MQTT form when shedding is on.
-- **R4. Convergence is iterative** for a single-phase vehicle on a three-phase charger: each step needs a new meter report received once the vehicle is steady (D4.5). In the simulation of D4.3 the worst cases stayed over a 12,000 W limit by at most about 820 W, and for at most 41 s.
+- **R4. Convergence is iterative** for a single-phase vehicle on a three-phase charger: each step needs a new meter report received once the vehicle is steady (D4.5). In the simulation of review 0.6 the worst cases stayed over a 12,000 W limit by at most about 820 W, and for at most 41 s; task 3.12 records the figures of the present rule.
 - **R5. Restarts are not filtered (owner Q9).** A restart takes the fresh cap after N1 and the dwell; a load that returns right after the resume is caught by the next reading (decreases are immediate). Cycles are bounded by the 30 s dwell and minimum off time (INV12).
 - **R8. An old retained replay lowers too much** (option on, publisher dead or slow): the cap stays low, or the charge pauses, until a live reading of that quantity replaces it or the rev changes. Safe direction; the state marks the input `retained`, and the UI says the value is a stored one.
-- **R6. Budget.** After 0.3a about 2,470 B of main-stack margin stay on the classic images (D12); the L3 high-water is still to read (task 9.1).
+- **R6. Budget.** After 0.3a about 2,530 B of main-stack margin stay on the classic images (D12); the L3 high-water is still to read (task 9.1).
 - **R9. A voltage far below the true one makes shedding overshoot**, and from half of it, alternate between a pause and an overload (D4.6). The user is responsible for the topic (owner) and no value is rejected; the state shows the voltage and its source. Accepted by the owner (Q11).
 - **R10. A restart during a shedding stop** that is not a Nova update leaves an external stop: the charge waits for the user (D7). Existing rule, safe direction, but shedding makes pauses common, so a crash at night can leave the car uncharged. If it shows up at L3, a later change can extend the hand-over note.
 - **R11. A meter chain that does not repeat unchanged values** (A25) goes stale at a steady load and pauses the charge for nothing. Safe, but it would look like a fault: recipe A is corrected, and task 0.8 checks the owner's chain.
+- **R12. Meters more than 10 s late** (A23, M4) make the current limit slow and, with a rise filter shorter than the delay, let the cap rise too high for a time (D4.3). Nova cannot see it: the receive time is fresh. The user documentation asks for values at most 10 s old, recommends the power limit alone when currents come later than power, and a rise filter above the delay; task 9.4 measures the owner's chain.
+- **R13. Near 6 A** a small error (`$GG` 10 % low, a vehicle above its pilot, a house load that moves) makes the charge pause and resume, at most once per 30 s (INV12). Existing trade-off of the dwell (D7).
 - **R7. Closed.** `m2-grid-voltage` landed; its interfaces are A17 to A17c.
 
 ## Migration Plan
@@ -370,11 +398,11 @@ Why it is safe: every path that lacks data lands on the installer's fallback, wh
 - **Q10. Answered (owner, 2026-12-21):** the measured voltage has no age limit; `m2-grid-voltage` owns the rule (last live usable reading, 80,000–480,000 mV, never retained, dropped at a rev change, sent to the controller with `$SV`). Shedding uses that effective voltage unchanged.
 - **Q11. Power limit with a wrong voltage** (raised by task 0.1; the archived condition asked for it). *Proposed:* the lower of the power caps computed with the measured and with the configured voltage. **Answer (owner, 2026-12-22): no.** The measured voltage is used alone: it often falls to 220 V where 240 V is configured, and it is the right value then. Folded in D4.6 and R9; the user documentation warns about a wrong voltage topic.
 - **Q12. An error on the dynamic power limit** (raised by review 0.6; not blocking). `unavailable` on that topic made the limit absent, so the configured, higher one applied again: a Home Assistant restart could lift a lowered limit. **Answer (owner, 2026-12-22): keep the last valid value,** as for the voltage. Folded in D2.
-- **Q13. Decreases in two steps** (raised by review 0.6). The owner's rule is that decreases apply at once. **Answer (owner, 2026-12-22): accepted** that within 10 s of a change of the vehicle's current only the certain part applies at once, and the next meter report does the rest (D4.3); with a steady vehicle a decrease stays immediate and whole. Measured on the owner's chain the same day (.147, L3): power and current of one report can disagree for several seconds (2,726 W with 5 A, then 485 W with 2 A 5 s later; 499 W with 7 A).
+- **Q13. Decreases in two steps** (raised by review 0.6). The owner's rule is that decreases apply at once. **Answer (owner, 2026-12-22): accepted** that within 10 s of a change of the vehicle's current only the certain part applies at once, and the next meter report does the rest (D4.3); with a steady vehicle a decrease stays immediate and whole. (The safety review shortened the wait to 7 s, D4.3.) Measured on the owner's chain the same day (.147, L3): power and current of one report can disagree for several seconds (2,726 W with 5 A, then 485 W with 2 A 5 s later; 499 W with 7 A).
 
 ## Design review 0.6 (2026-12-22)
 Folded, by severity:
-1. **High. The charge paused itself without end at a constant house load** (skew rule applied to decreases). EV current range, settle time: D4.1 to D4.3, INV4, INV14, INV16.
+1. **High. The charge paused itself without end at a constant house load** (skew rule applied to decreases). EV current range: D4.1 to D4.3, INV4, INV14, INV16. The rule of that day was replaced after the safety review 0.7.
 2. **High. Core 1 could not tell a missing topic or a disabled MQTT.** `configured` bits: D1, A26.
 3. **Medium. Damaged installer record, then new limits: shedding silently off.** "Enabled with no limit": D8.
 4. **Medium. A retained stop cleared the rise filter** and so broke S3 over time. Retained term after the filter: D4.7.
@@ -384,3 +412,12 @@ Folded, by severity:
 
 Removed: the `load_shedding` gate, the status `unused`, `cap_ma`, `computed_ma`, the `Option` of the settings cell, task 2.6 (measured by probe 0.5).
 Kept, with the reason: the two fallbacks, the rise filter and the retained lowering (owner); the 9-bucket ring (a simpler filter does not mean what the setting says, D6); the reasons of D5 (each one has its own sentence in the UI). The MODIFIED blocks carry every scenario of their main requirement (checked by script against `openspec/specs/`).
+
+## Safety review 0.7 (2026-12-22): pass with conditions
+Folded; every finding was reproduced by a separate simulation or a small state model first:
+- **H1, H2, M1:** one new cap rule instead of three fixes (D4.1 to D4.3, D6): a lasting cap in force, `min($GG, commanded)`, bounds when `$GG` is silent, 7 s for falls, 10 s for rises. Two readings per input, the start case and the separate filter stage are gone.
+- **M2, M3:** the cap in force lasts across a fallback and a rev change, and still falls from `waiting` inputs (D2, D4.7, D5, INV7).
+- **M4:** D4.3 "Meters more than 5 s late" and "Late currents", A23, R12, failure rows T2 and T3, tasks 7.1, 7.2, 9.4.
+- **M5:** INV17, INV18, tasks 3.10, 3.12.
+- **L1:** INV1 and INV4 reworded; no reading outlives the refresh delay any more. **L2:** "over its limit" is judged every turn on the newest reading. **L3:** enabling shedding starts with no cap, which only falls. **L4:** 7 s of hold for a lag of 3.3 s at worst. **L5:** ahead of the clock by more than 1000 ms is `stale`.
+- **D7:** the console `$FE` case. **Docs:** the dynamic limit published retained.

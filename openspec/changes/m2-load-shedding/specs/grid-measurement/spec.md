@@ -86,4 +86,4 @@ When the MQTT settings revision changes, every kept value, receive time and stat
 
 #### Scenario: Topic changed during a charge
 - **WHEN** grid power and L1 are live and the installer stores new MQTT settings
-- **THEN** grid power and L1 are waiting in the next control turn, and no reading received before the store is used after it
+- **THEN** grid power and L1 are waiting in the next control turn, and no reading received before the store is used after it; only the shedding cap already in force stays, and it cannot rise

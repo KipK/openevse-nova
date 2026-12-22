@@ -20,7 +20,7 @@ The permitted current SHALL be the minimum, in mA, of every active cap: installe
 ## ADDED Requirements
 
 ### Requirement: The load shedding cap ages towards its fallback
-The load shedding cap SHALL be fresh at its applied value while every input it needs is live, and stale at its fallback value otherwise: 0 mA for the fallback `stop`, or the lower of 6000 mA and the last value applied from live readings for the fallback `min`. It SHALL be absent while shedding is disabled. It SHALL be last in the tie order. A load shedding cap below 6000 mA SHALL pause the charge through the gate "below minimum current", like any other cap.
+The load shedding cap SHALL be fresh at its value in force while every input it needs is live, and stale otherwise: 0 mA for the fallback `stop`, at most 6000 mA and never above its value in force for the fallback `min`. It SHALL be absent while shedding is disabled, and after shedding is enabled until the readings give a first value. It SHALL be last in the tie order. A load shedding cap below 6000 mA SHALL pause the charge through the gate "below minimum current", like any other cap.
 
 #### Scenario: Load shedding stop
 - **WHEN** the load shedding fallback `stop` is in force and every gate is otherwise open
