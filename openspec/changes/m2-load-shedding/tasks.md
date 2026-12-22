@@ -39,11 +39,11 @@ Order of groups 1 to 4: group 1 first, alone. Then in parallel, each in its own 
 
 ## 1. Shared types (one agent, `rust-dev`)
 
-- [ ] 1.1 `Quantity::GridPowerLimit` (W, thousandths), `COUNT` 6, `ALL` and the module doc's units; every per-quantity array follows. Verify: the 16 B const assertion of `RawReading` still builds on host and esp32; existing `measurement` and `dispatch` tests pass [L1]
-- [ ] 1.2 `dispatch`: the retained rule of the dynamic limit (D9), and the `configured` bits (D1): `settings_changed(configured)` sets them with the rev, `snapshot()` returns them, one function computes them from `MqttSettings` (0 when disabled). Verify: "Dynamic power limit", "Retained dynamic power limit with the option off"; the bits and the rev never come from two different settings; MQTT disabled gives 0; the existing dispatch tests pass [L1]
-- [ ] 1.3 `constraints`: `CapSource::LoadShedding` (last in tie order, `CAP_COUNT` 6), `Inputs::load_shedding`, no new gate (D5, D7). Verify: "Load shedding below the user limit", "Load shedding stop", "Fallback min after a low cap", "Tie with the user limit"; the existing resolver proptests extended with the new cap (never panics, never raised by a stale input) [L1]
-- [ ] 1.4 `shedding::Settings` in `evse-core` (the fields of D8), with the two constants "disabled" and "unreadable" (enabled, no limit, fallback `stop`). Verify: it builds for `config` and `evse-core` without ESP-IDF [L1]
-- [ ] 1.5 Code review of group 1 by a read-only `rust-dev`. Verify: findings fixed or answered, then the group is merged
+- [x] 1.1 `Quantity::GridPowerLimit` (W, thousandths), `COUNT` 6, `ALL` and the module doc's units; every per-quantity array follows. Verify: the 16 B const assertion of `RawReading` still builds on host and esp32; existing `measurement` and `dispatch` tests pass [L1]
+- [x] 1.2 `dispatch`: the retained rule of the dynamic limit (D9), and the `configured` bits (D1): `settings_changed(configured)` sets them with the rev, `snapshot()` returns them, one function computes them from `MqttSettings` (0 when disabled). Verify: "Dynamic power limit", "Retained dynamic power limit with the option off"; the bits and the rev never come from two different settings; MQTT disabled gives 0; the existing dispatch tests pass [L1]
+- [x] 1.3 `constraints`: `CapSource::LoadShedding` (last in tie order, `CAP_COUNT` 6), `Inputs::load_shedding`, no new gate (D5, D7). Verify: "Load shedding below the user limit", "Load shedding stop", "Fallback min after a low cap", "Tie with the user limit"; the existing resolver proptests extended with the new cap (never panics, never raised by a stale input) [L1]
+- [x] 1.4 `shedding::Settings` in `evse-core` (the fields of D8), with the two constants "disabled" and "unreadable" (enabled, no limit, fallback `stop`). Verify: it builds for `config` and `evse-core` without ESP-IDF [L1]
+- [x] 1.5 Code review of group 1 by a read-only `rust-dev`. Verify: findings fixed or answered, then the group is merged
 
 ## 2. `config`: installer record v3 and `mqtt` record v3 (`senior-dev`, parallel with 3)
 
