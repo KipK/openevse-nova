@@ -310,11 +310,31 @@ describe('MQTT section', () => {
     expect(field('Current of the phase the charger is on (A)').id).toBe('mqtt-grid_current_l1_topic');
     expect(field('Power limit topic (W, optional)').value).toBe('');
     expect(screen.queryByText(/Load shedding is on/)).toBeNull();
+    expect(screen.queryByLabelText('Grid current L2 topic (A)')).toBeNull();
+    expect(screen.queryByLabelText('Grid current L3 topic (A)')).toBeNull();
+    expect(screen.queryByText('Grid current L2')).toBeNull();
+    expect(screen.queryByText('Grid current L1')).toBeNull();
+    expect(screen.getByText('Current of the phase the charger is on')).toBeTruthy();
+  });
+
+  it('shows a stored L2 topic on a single-phase unit until it is cleared and saved', async () => {
+    await mqttSection(1, stateFixture('charging'), { ...mqtt, grid_current_l2_topic: 'meter/l2' });
+    const l2 = field('Grid current L2 topic (A)');
+    expect(screen.queryByLabelText('Grid current L3 topic (A)')).toBeNull();
+    await fireEvent.input(l2, { target: { value: '' } });
+    expect(l2.isConnected).toBe(true);
+    fake.http.on('PUT', mqttPath, json(200, mqtt));
+    await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await advance(0);
+    expect(JSON.parse(fake.http.sent('PUT', mqttPath)[0]!.body!)).toMatchObject({ grid_current_l2_topic: '' });
+    expect(screen.queryByLabelText('Grid current L2 topic (A)')).toBeNull();
   });
 
   it('keeps the L1 label on a three-phase unit', async () => {
     await mqttSection(3, stateFixture('charging'));
     expect(field('Grid current L1 topic (A)').id).toBe('mqtt-grid_current_l1_topic');
+    expect(field('Grid current L2 topic (A)').value).toBe('');
+    expect(field('Grid current L3 topic (A)').value).toBe('');
   });
 
   it('scenario_save_with_shedding_on', async () => {

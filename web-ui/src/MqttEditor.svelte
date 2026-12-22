@@ -3,7 +3,7 @@
   import InstallerForm from './InstallerForm.svelte';
   import MqttStatus from './MqttStatus.svelte';
   import { t } from './lib/i18n.svelte';
-  import { toForm, toUpdate, topicFields, type MqttDocument, type MqttForm } from './lib/mqtt';
+  import { shownQuantities, toForm, toUpdate, topicFields, type MqttDocument, type MqttForm } from './lib/mqtt';
   import { createLimits, installerError, installerWriteError, uncertain } from './lib/system.svelte';
   import type { createConnection } from './lib/connection.svelte';
 
@@ -23,6 +23,7 @@
   // Read for the phase count only.
   const limits = createLimits(untrack(() => connection));
   const singlePhase = $derived(limits.stored?.phases === 1);
+  const quantities = $derived(doc ? shownQuantities(doc, singlePhase) : []);
   const sheddingOn = $derived(!!connection.latest?.shedding && connection.latest.shedding.state !== 'off');
   const loaded = $derived(!!doc);
   // A primitive, so a new snapshot does not restart the refresh timer.
@@ -142,7 +143,8 @@
     {@render text('base_topic', 'mqtt.base_topic_hint')}
     <h3>{t('mqtt.measurements')}</h3>
     <small>{t('mqtt.measurements_hint')}</small>
-    {#each topicFields as field (field)}
+    {#each quantities as quantity (quantity)}
+      {@const field = `${quantity}_topic` as const}
       {@render text(field, hints[field] ?? '',
         field === 'grid_current_l1_topic' && singlePhase ? 'mqtt.grid_current_l1_topic_single' : 'mqtt.' + field)}
     {/each}
@@ -158,7 +160,7 @@
     {#if sheddingOn}<p id="mqtt-shedding-warning" data-notice>{t('mqtt.shedding_save_warning')}</p>{/if}
     <button class="primary" type="submit" {disabled} aria-describedby={sheddingOn ? 'mqtt-shedding-warning' : undefined}>{t(saving ? 'auth.busy' : 'system.save')}</button>
   </InstallerForm>
-  <MqttStatus status={doc.status} protocol={doc.protocol} />
+  <MqttStatus status={doc.status} protocol={doc.protocol} {quantities} {singlePhase} />
 {:else if readError}
   <p role="status">{t('system.read_failed')}</p>
   <button type="button" disabled={!online} onclick={() => { readError = false; }}>{t('setup.try_again')}</button>

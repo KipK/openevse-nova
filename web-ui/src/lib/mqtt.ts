@@ -35,6 +35,14 @@ export type MqttForm = Omit<MqttSettings, 'port'> & { port: number | null; passw
 
 export const topicFields = quantities.map(quantity => `${quantity}_topic` as const);
 
+/** A single-phase unit has no L2 and L3. A stored topic still shows: Nova subscribes to it, and it can be cleared. */
+export function shownQuantities(settings: MqttSettings, singlePhase: boolean): Quantity[] {
+  return quantities.filter(quantity => {
+    const threePhaseOnly = quantity === 'grid_current_l2' || quantity === 'grid_current_l3';
+    return !singlePhase || !threePhaseOnly || settings[`${quantity}_topic`] !== '';
+  });
+}
+
 export function toForm({ password_set: _, status: __, ...settings }: MqttDocument): MqttForm {
   // An absent `use_retained` on PUT means false, so the form always carries the stored value as a boolean.
   return { ...settings, use_retained: settings.use_retained === true, password: '', clear_password: false };

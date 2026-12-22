@@ -1,9 +1,11 @@
 <script lang="ts">
   import { formatDuration } from './lib/charge';
   import { getLang, t } from './lib/i18n.svelte';
-  import { quantities, unitKey, type MqttStatus } from './lib/mqtt';
+  import { unitKey, type MqttStatus, type Quantity } from './lib/mqtt';
 
-  let { status, protocol }: { status: MqttStatus; protocol: string } = $props();
+  let { status, protocol, quantities, singlePhase }: {
+    status: MqttStatus; protocol: string; quantities: Quantity[]; singlePhase: boolean;
+  } = $props();
   const number = $derived(new Intl.NumberFormat(getLang(), { maximumFractionDigits: 3 }));
   const shown = $derived('grid_power_limit' in status.readings ? [...quantities, 'grid_power_limit' as const] : quantities);
   const age = (ms: number) => t('mqtt.age', { duration: formatDuration(ms / 1000) });
@@ -27,7 +29,7 @@
     {/if}
     {#each shown as quantity (quantity)}
       {@const reading = status.readings[quantity]}
-      <dt>{t('mqtt.' + quantity)}</dt>
+      <dt>{t(quantity === 'grid_current_l1' && singlePhase ? 'shedding.phase_current' : 'mqtt.' + quantity)}</dt>
       <dd>
         {#if !reading}
           {t('charge.missing')}

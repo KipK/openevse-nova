@@ -72,7 +72,7 @@ The MQTT section SHALL offer the dynamic power limit topic and the voltage topic
 
 #### Scenario: Single-phase unit
 - **WHEN** the installer phase count is 1 and the installer opens MQTT
-- **THEN** the L1 topic is labelled as the current of the phase the charger is on
+- **THEN** the L1 topic is labelled as the current of the phase the charger is on, and an L2 or L3 topic and its reading are shown only while that topic is stored, so that it can be cleared
 
 #### Scenario: Required and optional topics
 - **WHEN** the installer opens MQTT

@@ -18,8 +18,8 @@ Leave a topic empty and Nova does not subscribe to it. Which ones you need depen
 |---|---|---|---|
 | Grid power | **Grid power topic (W)** | W | positive = import from the grid, negative = export |
 | Grid current L1 | **Grid current L1 topic (A)**; on a single-phase charger it is named **Current of the phase the charger is on (A)** | A | RMS current on phase 1, or on the phase the charger is on |
-| Grid current L2 | **Grid current L2 topic (A)** | A | three-phase only |
-| Grid current L3 | **Grid current L3 topic (A)** | A | three-phase only |
+| Grid current L2 | **Grid current L2 topic (A)** | A | three-phase only: a charger set to one phase does not show this field |
+| Grid current L3 | **Grid current L3 topic (A)** | A | three-phase only: a charger set to one phase does not show this field |
 | Grid voltage | **Grid voltage at the charger (V)** | V | the voltage the charger is supplied with (see [Voltage](#6-voltage)) |
 | Power limit (optional) | **Power limit topic (W, optional)** | W | the most the whole house may draw, car included |
 
