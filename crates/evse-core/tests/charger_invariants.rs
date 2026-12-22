@@ -39,6 +39,10 @@
 //! _its_gate` covers the current); a first sleeping reading is Nova's pause only with the
 //! hint, the link up, no controller reboot before it and within `HANDOVER_MAX_MS` of the
 //! hint's creation, and an external stop otherwise (I7).
+//!
+//! Change `m2-pause-across-restart` (task 4.3), `scenario_lost_wake_reports_never_shorten_the_
+//! off_time` (P9): the operations of the first property plus "the next `$AT` is lost". The
+//! oracle is the frame check of the minimum off time, from the fake's relay.
 mod charger_support;
 #[path = "../../rapi/tests/link_support/mod.rs"]
 mod link_support;
@@ -116,6 +120,29 @@ enum Op {
         cut_ms: u64,
         reboot: u8,
     },
+    /// The next `$AT` that follows a command or a wake is lost.
+    LoseNextAt,
+    /// Off, then Normal `before_poll_ms` before a `$GS` is due, which reads the 0x00 of the
+    /// wake; the `$AT` of the relay closure is lost; `stop_ms` later a pause, ended at once by
+    /// a resume that waits for the off time, or asked for again after `again_ms`.
+    UnseenClosure {
+        before_poll_ms: u64,
+        stop_ms: u64,
+        stop: Stop,
+        again_ms: u64,
+    },
+    /// [`Op::RestartNova`] once a wake under way has ended, its `$AT` not lost. P9 holds
+    /// within one Nova run: a new run cannot know of a wake of the previous one (design D7,
+    /// accepted residual).
+    RestartNovaSettled,
+}
+
+/// What pauses in [`Op::UnseenClosure`].
+#[derive(Clone, Copy, Debug)]
+enum Stop {
+    Off,
+    Pause,
+    Gate,
 }
 
 fn command() -> impl Strategy<Value = Command> {
@@ -227,6 +254,29 @@ fn hold_op() -> impl Strategy<Value = Op> {
                 created_before_ms,
                 cut_ms,
                 reboot,
+            }),
+    ]
+}
+
+/// [`op`] plus the losses of change `m2-pause-across-restart`.
+fn lossy_op() -> impl Strategy<Value = Op> {
+    prop_oneof![
+        8 => op().prop_map(|op| match op {
+            Op::RestartNova => Op::RestartNovaSettled,
+            op => op,
+        }),
+        2 => Just(Op::LoseNextAt),
+        1 => (
+            1u64..250,
+            0u64..6_000,
+            prop_oneof![Just(Stop::Off), Just(Stop::Pause), Just(Stop::Gate)],
+            20_000u64..32_000,
+        )
+            .prop_map(|(before_poll_ms, stop_ms, stop, again_ms)| Op::UnseenClosure {
+                before_poll_ms,
+                stop_ms,
+                stop,
+                again_ms,
             }),
     ]
 }
@@ -404,6 +454,46 @@ fn apply(h: &mut ChargerHarness, op: Op) {
                 }
             }
         }
+        Op::LoseNextAt => h.ctl.drop_next_at = true,
+        Op::UnseenClosure {
+            before_poll_ms,
+            stop_ms,
+            stop,
+            again_ms,
+        } => {
+            let _ = h.command(Command::SetMode(Mode::Off));
+            h.advance(MIN_OFF_MS + 1000);
+            if let Some(read) = h.ch.link().snapshot().state {
+                let poll_ms = read
+                    .observed_at_ms
+                    .saturating_add(u64::from(h.ch.link().config().polls.status_ms));
+                h.advance(poll_ms.saturating_sub(before_poll_ms).saturating_sub(h.now));
+            }
+            h.ctl.drop_next_at = true;
+            let _ = h.command(Command::SetMode(Mode::Normal));
+            h.advance(before_poll_ms + stop_ms);
+            match stop {
+                Stop::Off => {
+                    let _ = h.command(Command::SetMode(Mode::Off));
+                    let _ = h.command(Command::SetMode(Mode::Normal));
+                }
+                Stop::Pause => {
+                    let _ = h.command(Command::Pause);
+                }
+                Stop::Gate => {
+                    let max_ma = h.installer_max_ma;
+                    h.set_installer_max(0);
+                    h.set_installer_max(max_ma);
+                }
+            }
+            h.advance(again_ms);
+            let _ = h.command(Command::Resume);
+        }
+        Op::RestartNovaSettled => {
+            h.ctl.drop_next_at = false;
+            h.advance(250);
+            apply(h, Op::RestartNova);
+        }
         _ => {}
     }
 }
@@ -421,6 +511,7 @@ struct Counts {
     handover_applied: u32,
     handover_refused: u32,
     fe_after_handover: u32,
+    fs_after_unseen_closure: u32,
 }
 
 fn run_case(
@@ -500,6 +591,7 @@ fn run_case(
     c.handover_applied += u32::from(h.cov.handover_applied);
     c.handover_refused += u32::from(h.cov.handover_refused);
     c.fe_after_handover += u32::from(h.cov.fe_after_handover);
+    c.fs_after_unseen_closure += u32::from(h.cov.fs_after_unseen_closure);
     Ok(())
 }
 
@@ -594,6 +686,45 @@ fn scenario_hold_never_raises_the_current() {
     for (what, share, min) in shares {
         assert!(share >= min, "coverage of {what}: {share:.1} % < {min} %");
     }
+}
+
+/// Change `m2-pause-across-restart` task 4.3 (P9), 10 000 cases: whatever reports are lost
+/// after a wake, the relay stays open for the minimum off time between Nova's pause and its
+/// next wake.
+#[test]
+fn scenario_lost_wake_reports_never_shorten_the_off_time() {
+    let config = Config {
+        cases: CASES,
+        source_file: Some(file!()),
+        ..Config::default()
+    };
+    let mut runner = TestRunner::new(config);
+    let counts = RefCell::new(Counts::default());
+    let strategy = (
+        controller(),
+        any::<bool>(),
+        origin(),
+        prop::collection::vec(lossy_op(), 1..40),
+    );
+    let result = runner.run(&strategy, |(ctl, off, origin, ops)| {
+        run_case(ctl, off, origin, ops, &counts)
+    });
+    match result {
+        Ok(()) => {}
+        Err(TestError::Fail(reason, (ctl, off, origin, ops))) => panic!(
+            "Test failed: {reason}.\nminimal failing input: ctl = {ctl:#?}, off = {off}, \
+             origin = {origin}, ops = {ops:#?}\n\tsuccesses: 0"
+        ),
+        Err(e) => panic!("{e}"),
+    }
+    let c = counts.into_inner();
+    let share = f64::from(c.fs_after_unseen_closure) * 100.0 / f64::from(c.cases.max(1));
+    eprintln!(
+        "coverage over {} cases: $FS after an unseen closure: {share:.1} %",
+        c.cases
+    );
+    // About 60 % of the share measured over 10 000 cases (24.3 %).
+    assert!(share >= 14.0, "coverage: {share:.1} % < 14 %");
 }
 
 /// Regression (CI on 3f2e5e4, "SB at 63000 within the minimum off time from 61000"): a

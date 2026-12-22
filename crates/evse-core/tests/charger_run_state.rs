@@ -1785,3 +1785,273 @@ fn scenario_lost_fe_that_did_wake_the_controller() {
     );
     assert_eq!(h.status(), ChargeStatus::Charging);
 }
+
+// ---- change `m2-pause-across-restart`, D7: a wake whose relay closure was not seen ----------
+
+/// Nova's `$FE` is answered at t = 60000 ms and the next reading, at 60100 ms, is `Enable()`'s
+/// 0x00; the relay closes at 60250 ms and its `$AT 03` is lost. Returned at t = 64900 ms,
+/// before the next `$GS`: Nova's last reading is still that 0x00.
+fn wake_with_an_unseen_closure() -> ChargerHarness {
+    let ctl = at_events(FakeController::charging_v9());
+    let mut h = ChargerHarness::new(config(), normal(16_000), ctl);
+    // Nova starts at 100 ms, so that a `$GS` (every 5000 ms) falls in the 0x00 phase.
+    h.now = 100;
+    h.nova_start_ms = h.now;
+    h.start();
+    h.advance(29_000 - h.now);
+    h.command(Command::SetMode(Mode::Off)).unwrap();
+    h.advance(60_000 - h.now);
+    h.ctl.drop_next_at = true;
+    let from = h.sent.len();
+    h.command(Command::SetMode(Mode::Normal)).unwrap();
+    assert_eq!(fe_times(&h, from), vec![60_000]);
+    let rc = h.ch.link().snapshot().run_command.expect("the `$FE`");
+    assert_eq!(
+        (rc.op, rc.outcome),
+        (RunOp::Enable, RunOutcome::Accepted),
+        "answered"
+    );
+    h.advance(64_900 - h.now);
+    assert!(!h.ctl.drop_next_at, "the `$AT 03` was lost");
+    assert_eq!(h.ctl.state, 0x03, "the relay closed");
+    let read = h.ch.link().snapshot().state.expect("a reading");
+    assert_eq!((read.value, read.observed_at_ms), (0x00, 60_100));
+    h
+}
+
+/// The `$FS` opens a relay Nova never saw closed: the off time starts at that `$FS`, not at
+/// the 0x00 reading 4900 ms before it.
+#[test]
+fn scenario_pause_after_a_wake_whose_relay_closure_was_not_seen() {
+    let mut h = wake_with_an_unseen_closure();
+    let from = h.sent.len();
+    h.set_installer_max(0);
+    let fs = h.index_of(from, "FS").expect("FS");
+    assert_eq!(h.sent[fs].at_ms, 64_900);
+    assert!(
+        !h.bodies_from(from)[..fs - from].contains(&"GS"),
+        "no reading between the closure and the `$FS`"
+    );
+    assert_eq!(h.ctl.state, 0xFE);
+    h.set_installer_max(32_000);
+    // A user who insists: accepted at the end of the off time, not before (the harness also
+    // checks every `$FE` against the time the fake's relay opened).
+    while h.now < 94_900 {
+        assert!(
+            matches!(h.command(Command::Resume), Err(Rejected::TooSoon { .. })),
+            "resume accepted at {}",
+            h.now
+        );
+        h.advance(100);
+    }
+    // The dwell ends at the same time: Nova resumed by itself.
+    assert_eq!(fe_times(&h, from), vec![94_900]);
+    assert_eq!(h.count(from, "SB"), 0);
+}
+
+/// The controller slept by itself: the relay may have closed and opened since the 0x00
+/// reading, so the off time starts at the 0xFE reading.
+#[test]
+fn scenario_sleep_after_a_wake_whose_relay_closure_was_not_seen() {
+    let mut h = wake_with_an_unseen_closure();
+    let at = h.ctl.sleep_by_itself(h.now, Cause::DelayTimer);
+    h.inject(&at);
+    assert_eq!(h.status(), EXTERNAL);
+    h.advance(70_000 - h.now);
+    // 24.9 s left. Counted from the 0x00 reading it would be 20.1 s: refused too, so the
+    // time left is what tells them apart.
+    assert_eq!(
+        h.command(Command::Resume),
+        Err(Rejected::TooSoon { retry_after_s: 25 })
+    );
+    h.advance(94_899 - h.now);
+    assert_eq!(
+        h.command(Command::Resume),
+        Err(Rejected::TooSoon { retry_after_s: 1 })
+    );
+    h.advance(1);
+    h.command(Command::Resume).unwrap();
+    assert_eq!(h.ctl.state, 0x00, "waking");
+}
+
+/// The same after the `$SB` that releases the boot lock. The fake closes the relay within the
+/// `$SB`; a real controller does it in its main loop, after a 0x00 reading here.
+#[test]
+fn scenario_pause_after_a_boot_lock_release_whose_relay_closure_was_not_seen() {
+    let mut ctl = at_events(FakeController::charging_v9());
+    let _boot = ctl.boot(0, false);
+    ctl.override_next("SB", Override::Ok("0"));
+    let mut h = ChargerHarness::new(config(), normal(16_000), ctl);
+    h.start();
+    // The lock is gone when the controller answers: a reading that still showed it would be
+    // a reboot.
+    h.advance(MIN_OFF_MS - 1);
+    h.ctl.boot_locked = false;
+    h.advance_until(1000, |h| h.count(0, "SB") == 1);
+    let sb = h.now;
+    h.advance_until(6000, |h| {
+        let read = h.ch.link().snapshot().state;
+        read.is_some_and(|o| o.value == 0x00 && o.observed_at_ms > sb)
+    });
+    let read_at = h.now;
+    h.ctl.state = 0x03; // The relay closes, its `$AT 03` lost.
+    h.ctl.drop_next_at = true;
+    h.advance(4000);
+    assert!(!h.ctl.drop_next_at, "the `$AT 03` was lost");
+    let from = h.sent.len();
+    h.set_installer_max(0);
+    let fs = h.index_of(from, "FS").expect("FS");
+    let fs_at = h.sent[fs].at_ms;
+    assert!(fs_at >= read_at + 4000);
+    h.set_installer_max(32_000);
+    while h.now < fs_at + MIN_OFF_MS {
+        assert!(
+            matches!(h.command(Command::Resume), Err(Rejected::TooSoon { .. })),
+            "resume accepted at {}",
+            h.now
+        );
+        h.advance(100);
+    }
+    assert_eq!(fe_times(&h, from), vec![fs_at + MIN_OFF_MS]);
+}
+
+/// P10: the `$SB` is answered, the lock is released and the controller stays in 0x00. Only the
+/// first 0x00 reading starts the off time, so Nova's hold ends 30 s later for good.
+#[test]
+fn scenario_controller_that_stays_in_state_0x00_after_the_boot_lock_release() {
+    let mut ctl = at_events(FakeController::charging_v9());
+    let _boot = ctl.boot(0, false);
+    ctl.override_next("SB", Override::Ok("0"));
+    let mut h = ChargerHarness::new(config(), normal(16_000), ctl);
+    h.start();
+    // The lock is gone when the controller answers: a reading that still showed it would be
+    // a reboot.
+    h.advance(MIN_OFF_MS - 1);
+    h.ctl.boot_locked = false;
+    h.advance_until(1000, |h| h.count(0, "SB") == 1);
+    let sb = h.now;
+    h.advance(6000);
+    let resume_at = h.ch.state(h.now).resume_at_ms.expect("held once");
+    assert!(resume_at <= sb + 5000 + MIN_OFF_MS, "{resume_at}");
+    while h.now < resume_at {
+        assert_eq!(h.ch.state(h.now).resume_at_ms, Some(resume_at));
+        h.advance((resume_at - h.now).min(1000));
+    }
+    for _ in 0..60 {
+        assert_eq!(h.ch.state(h.now).resume_at_ms, None, "at {}", h.now);
+        h.advance(1000);
+    }
+    assert_eq!(h.ctl.state, 0x00);
+    assert_eq!(h.count(0, "FS"), 0);
+}
+
+/// Review of D7, hole (a): no `$GS` falls in the 0x00 phase, the `$AT 03` is lost, and the
+/// controller sleeps by itself. Nova reads 0xFE after 0xFE, but the relay closed and opened.
+#[test]
+fn scenario_sleep_after_a_wake_of_which_nothing_was_seen() {
+    let mut h = ChargerHarness::started(at_events(FakeController::charging_v9()), 16_000);
+    h.advance(29_000 - h.now);
+    h.command(Command::SetMode(Mode::Off)).unwrap();
+    h.advance(61_000 - h.now);
+    h.ctl.drop_next_at = true;
+    let from = h.sent.len();
+    h.command(Command::SetMode(Mode::Normal)).unwrap();
+    assert_eq!(fe_times(&h, from), vec![61_000]);
+    h.advance(2000);
+    assert!(!h.ctl.drop_next_at, "the `$AT 03` was lost");
+    assert_eq!(h.ctl.state, 0x03, "the relay closed");
+    assert_eq!(h.ch.link().snapshot().state.unwrap().value, 0xFE);
+    let at = h.ctl.sleep_by_itself(h.now, Cause::DelayTimer);
+    h.inject(&at);
+    assert_eq!(h.status(), EXTERNAL);
+    h.advance(1000);
+    assert_eq!(
+        h.command(Command::Resume),
+        Err(Rejected::TooSoon { retry_after_s: 29 })
+    );
+    h.advance(63_000 + MIN_OFF_MS - h.now);
+    h.command(Command::Resume).unwrap();
+    assert_eq!(fe_times(&h, from), vec![61_000, 63_000 + MIN_OFF_MS]);
+}
+
+/// Review of D7, hole (b): after the unseen closure a fault opens the relay, the controller
+/// recovers through 0x00 and closes it again unseen. The fault reading did not show the
+/// outcome of that second closure.
+#[test]
+fn scenario_pause_after_an_unseen_closure_and_a_fault() {
+    let mut h = wake_with_an_unseen_closure();
+    let at = h.ctl.enter_fault(h.now, 0x06);
+    h.inject(&at);
+    assert_eq!(h.status(), ChargeStatus::Fault { state: 0x06 });
+    h.ctl.state = 0x00;
+    h.advance(70_200 - h.now);
+    assert_eq!(h.ch.link().snapshot().state.unwrap().value, 0x00);
+    h.ctl.state = 0x03; // The relay closes, its `$AT 03` lost.
+    h.ctl.drop_next_at = true;
+    h.advance(3000);
+    assert!(!h.ctl.drop_next_at, "the `$AT 03` was lost");
+    let from = h.sent.len();
+    h.set_installer_max(0);
+    let fs = h.index_of(from, "FS").expect("FS");
+    let fs_at = h.sent[fs].at_ms;
+    h.set_installer_max(32_000);
+    while h.now < fs_at + MIN_OFF_MS {
+        assert!(
+            matches!(h.command(Command::Resume), Err(Rejected::TooSoon { .. })),
+            "resume accepted at {}, `$FS` at {fs_at}",
+            h.now
+        );
+        h.advance(100);
+    }
+}
+
+/// The cost of hole (a)'s rule: a `$FE` the controller answers but ignores cannot be told from
+/// a wake that ended unseen, so the next resume waits for one off time. It is never blocked:
+/// each off time needs a new `$FE`, and the first one that works charges. A refused `$FE`
+/// costs nothing.
+#[test]
+fn ignored_wakes_delay_each_resume_by_one_off_time_only() {
+    for (reply, delay_ms) in [(Override::Ok(""), MIN_OFF_MS), (Override::Nk(""), 0)] {
+        const IGNORED: usize = 4;
+        let mut h = charging_local_button();
+        local_stop(&mut h);
+        h.advance(MIN_OFF_MS);
+        for _ in 0..IGNORED {
+            h.ctl.override_next("FE", reply.clone());
+        }
+        let from = h.sent.len();
+        for attempt in 1..=IGNORED {
+            h.command(Command::Resume).unwrap();
+            assert_eq!(h.count(from, "FE"), attempt);
+            h.advance(5000);
+            assert_eq!(h.status(), EXTERNAL, "still asleep");
+            if delay_ms > 0 {
+                assert!(matches!(
+                    h.command(Command::Resume),
+                    Err(Rejected::TooSoon { .. })
+                ));
+            }
+            h.advance(delay_ms);
+        }
+        h.command(Command::Resume).unwrap();
+        h.advance(1000);
+        assert_eq!(h.count(from, "FE"), IGNORED + 1);
+        assert_eq!(h.status(), ChargeStatus::Charging, "{reply:?}");
+    }
+}
+
+/// The same for a `$FE` lost on the line: Nova keeps the resume and sends it again by itself.
+#[test]
+fn lost_wake_is_sent_again() {
+    let mut h = charging_local_button();
+    local_stop(&mut h);
+    h.advance(MIN_OFF_MS);
+    h.ctl.override_next("FE", Override::Mute);
+    let from = h.sent.len();
+    h.command(Command::Resume).unwrap();
+    h.advance(60_000);
+    let fe = fe_times(&h, from);
+    assert_eq!(fe.len(), 2);
+    assert!(fe[1] - fe[0] <= 5000, "no off time in between: {fe:?}");
+    assert_eq!(h.status(), ChargeStatus::Charging);
+}

@@ -19,8 +19,11 @@
 //!   0xFE transition, and at a controller reboot while last known in 0x02/0x03 (its
 //!   `$AT 00`, or the reboot notice when that was not seen). A `$FS` to a controller last
 //!   known in 0x00 or sleeping (post-`$AB` re-send after the boot report, per-generation
-//!   `$FS` to a sleeping controller) does not restart it. A `$FE` or `$SB` not yet
-//!   followed by a state reading counts as a last known 0x03 (D5 "Unconfirmed wake").
+//!   `$FS` to a sleeping controller) does not restart it, except after an unseen wake: a
+//!   `$FE` or `$SB` not yet followed by a reading that shows its outcome (0x01 to 0x03 or
+//!   0xFE; not 0x00 nor a fault) counts as a last known 0x03, until a reboot (D5
+//!   "Unconfirmed wake", change `m2-pause-across-restart` D7). Repeated 0x00 readings do
+//!   not restart it.
 use rapi::link::{RunCommand, RunOp, RunOutcome, Start};
 
 use super::types::MIN_OFF_MS;
@@ -114,6 +117,13 @@ pub(crate) struct RunLatches {
     /// from B or C. A reading before the reply (a late `$AT` of an earlier command) may
     /// predate the wake and does not count.
     wake_unconfirmed: bool,
+    /// The same wake, and its outcome was not read after its reply (0x00 and fault states do
+    /// not show it): the relay closes up to 250 ms after a 0x00 reading and the `$AT 03` can
+    /// be lost, so a `$FS`, or a sleep read next, may open it (change
+    /// `m2-pause-across-restart`, design D7). Not used for a 0x00 reading: a controller that
+    /// stays in 0x00 after its `$SB` would restart the off time at each one and be held for
+    /// ever.
+    closure_unseen: bool,
     /// The pending resume decision ended an external stop and its `$FE` has no final
     /// answer yet (not taken, in flight, timed out or answered by a bare `$NK`): a decision
     /// dropped before that (closing gate, Off, a pause) latches the stop again, so a
@@ -143,6 +153,7 @@ impl RunLatches {
             wake_reply_pending: false,
             wake_answered: false,
             wake_unconfirmed: false,
+            closure_unseen: false,
             after_cut: false,
             resume_ends_stop: false,
             console_wake: ConsoleWake::None,
@@ -166,6 +177,7 @@ impl RunLatches {
             self.prev_state = None;
         }
         self.wake_unconfirmed = false;
+        self.closure_unseen = false;
         self.boot_marker = false;
     }
 
@@ -208,15 +220,28 @@ impl RunLatches {
         let wake_answered = core::mem::replace(&mut self.wake_answered, false);
         let after_cut = core::mem::replace(&mut self.after_cut, false);
         let console_wake = self.console_wake != ConsoleWake::None;
-        if self.console_wake == ConsoleWake::Ended {
+        let console_enable_ended = self.console_wake == ConsoleWake::Ended;
+        if console_enable_ended {
             self.console_wake = ConsoleWake::None;
         }
         // The relay may have been closed: last known in B or C, or a wake not confirmed.
         let relay_maybe_closed = prev.is_some_and(relay_may_close) || self.wake_unconfirmed;
-        let wake_pending =
-            rc.is_some_and(|rc| rc.op == RunOp::Enable && rc.outcome == RunOutcome::Pending);
+        let closure_unseen = self.closure_unseen;
+        let wake_outcome = rc.filter(|rc| rc.op == RunOp::Enable).map(|rc| rc.outcome);
+        let wake_pending = wake_outcome == Some(RunOutcome::Pending);
+        // A `$FE` that may have woken the controller: accepted, or not answered.
+        let enable_ended = console_enable_ended
+            || matches!(
+                wake_outcome,
+                Some(RunOutcome::Accepted | RunOutcome::Unconfirmed)
+            );
         if !wake_pending {
             self.wake_unconfirmed = false;
+            // Neither 0x00 nor a fault shows it: a controller that recovers passes through
+            // 0x00 again before the relay closes.
+            if is_active(state) || state == STATE_SLEEPING {
+                self.closure_unseen = false;
+            }
         }
         if state == STATE_BOOT {
             // A new `$AT 00` after an unconfirmed `$SB` is a new boot too.
@@ -236,12 +261,18 @@ impl RunLatches {
         } else {
             self.boot_marker = false;
         }
+        // From B or C, or after a wake whose outcome was not seen: the relay may have closed
+        // and opened again between two readings. Two readings of 0xFE around a `$FE` count
+        // too, once per `$FE`; not around a refused one, nor one still pending (the reading
+        // may predate it), nor a `$SB`, which wakes no sleeping controller and comes right
+        // before the `$FE` that resumes a locked one.
+        if state == STATE_SLEEPING
+            && (relay_maybe_closed || closure_unseen)
+            && (prev != Some(STATE_SLEEPING) || enable_ended)
+        {
+            self.start_off_window(now_ms);
+        }
         if state == STATE_SLEEPING && prev != Some(STATE_SLEEPING) {
-            // From B or C, or after an unconfirmed wake: the relay may have closed and
-            // opened again between two readings.
-            if relay_maybe_closed {
-                self.start_off_window(now_ms);
-            }
             if prev.is_some() && nova_stop(rc) {
                 self.nova_paused = true;
             } else {
@@ -361,6 +392,7 @@ impl RunLatches {
     /// (one `$FE` per decision, D4).
     pub(crate) fn wake_sent(&mut self) {
         self.wake_unconfirmed = true;
+        self.closure_unseen = true;
         self.boot_marker = false;
     }
 
@@ -372,10 +404,10 @@ impl RunLatches {
     /// the code review: with the `$AT 00` boot marker lost, the last known state is the
     /// previous boot's and may be active); `last_state`: the last state observed. Any
     /// active state counts (safety review 6.6 item 3): from A the vehicle may have been
-    /// plugged in since the last reading. So does a wake (`$FE`, `$SB`) not confirmed by a
-    /// reading after its reply: the controller may be charging already.
+    /// plugged in since the last reading. So does a wake (`$FE`, `$SB`) whose outcome was not
+    /// read after its reply: the controller may be charging already.
     pub(crate) fn pause_sent(&mut self, now_ms: u64, last_state: Option<u8>) {
-        if last_state.is_some_and(is_active) || self.wake_unconfirmed {
+        if last_state.is_some_and(is_active) || self.wake_unconfirmed || self.closure_unseen {
             self.start_off_window(now_ms);
         }
     }
@@ -647,6 +679,126 @@ mod tests {
         r.controller_rebooted(67_000);
         assert_eq!(r.min_off_end_ms(), 67_000 + MIN_OFF_MS);
         assert_eq!(r.start(67_000, true, true), Start::Hold);
+    }
+
+    fn fe(outcome: RunOutcome) -> Option<RunCommand> {
+        Some(RunCommand {
+            op: RunOp::Enable,
+            ..fs(outcome, false).expect("a run command")
+        })
+    }
+
+    /// Change `m2-pause-across-restart` D7: after a wake, a 0x00 reading does not show whether
+    /// the relay closes. `rc`: `$FE` accepted, or `None` for `$SB` and a console `$FE`.
+    #[test]
+    fn unseen_closure_counts_as_charging_for_a_pause_and_a_sleep() {
+        for rc in [fe(RunOutcome::Accepted), None] {
+            let woken = || {
+                let mut r = RunLatches::new(0);
+                r.on_state(1000, STATE_SLEEPING, None, true);
+                r.wake_sent();
+                r.on_state(40_000, STATE_BOOT, rc, true);
+                r
+            };
+            let mut r = woken();
+            r.pause_sent(44_900, Some(STATE_BOOT));
+            assert_eq!(r.min_off_end_ms(), 44_900 + MIN_OFF_MS, "$FS, {rc:?}");
+            let mut r = woken();
+            r.on_state(44_900, STATE_SLEEPING, rc, true);
+            assert_eq!(r.min_off_end_ms(), 44_900 + MIN_OFF_MS, "0xFE, {rc:?}");
+            // The sleep was the outcome: a `$FS` to it does not restart the window.
+            r.pause_sent(50_000, Some(STATE_SLEEPING));
+            assert_eq!(r.min_off_end_ms(), 44_900 + MIN_OFF_MS, "asleep, {rc:?}");
+        }
+    }
+
+    /// P10: only the first 0x00 reading after a `$SB` starts the window.
+    #[test]
+    fn repeated_0x00_readings_after_a_boot_lock_release_do_not_restart_the_window() {
+        let mut r = RunLatches::new(0);
+        r.on_state(0, STATE_BOOT, None, true);
+        r.wake_sent();
+        for now_ms in (40_000..=70_000).step_by(5000) {
+            r.on_state(now_ms, STATE_BOOT, None, true);
+            assert_eq!(r.min_off_end_ms(), 40_000 + MIN_OFF_MS);
+        }
+        assert_eq!(r.start(70_000, true, true), Start::Unlock);
+    }
+
+    #[test]
+    fn unseen_closure_ends_at_a_reboot() {
+        let mut r = RunLatches::new(0);
+        r.on_state(1000, STATE_SLEEPING, None, true);
+        r.wake_sent();
+        r.on_state(40_000, STATE_BOOT, fe(RunOutcome::Accepted), true);
+        // The relay may have closed: the reboot starts the window.
+        r.controller_rebooted(43_000);
+        assert_eq!(r.min_off_end_ms(), 43_000 + MIN_OFF_MS);
+        // The new boot's 0x00 is not the wake's: a `$FS` to it opens nothing.
+        r.on_state(43_100, STATE_BOOT, None, true);
+        r.pause_sent(44_000, Some(STATE_BOOT));
+        assert_eq!(r.min_off_end_ms(), 43_000 + MIN_OFF_MS);
+    }
+
+    /// A reading taken while the `$FE` is pending may predate the wake: it settles nothing,
+    /// whatever it shows. One after the answer does, unless it is 0x00.
+    #[test]
+    fn readings_before_the_wake_reply_do_not_end_an_unseen_closure() {
+        for early in [STATE_BOOT, STATE_SLEEPING] {
+            let mut r = RunLatches::new(0);
+            r.on_state(1000, STATE_SLEEPING, None, true);
+            r.wake_sent();
+            r.on_state(40_000, early, fe(RunOutcome::Pending), true);
+            r.on_state(40_100, STATE_BOOT, fe(RunOutcome::Accepted), true);
+            r.pause_sent(44_900, Some(STATE_BOOT));
+            assert_eq!(r.min_off_end_ms(), 44_900 + MIN_OFF_MS, "{early:#04x}");
+        }
+    }
+
+    /// A fault does not show the outcome (review of D7, hole b); states A to C do.
+    #[test]
+    fn only_an_awake_state_or_a_sleep_ends_an_unseen_closure() {
+        for (state, ends) in [(0x06, false), (0x01, true), (0x03, true)] {
+            let mut r = RunLatches::new(0);
+            r.on_state(1000, STATE_SLEEPING, None, true);
+            r.wake_sent();
+            r.on_state(40_000, state, fe(RunOutcome::Accepted), true);
+            r.pause_sent(44_900, Some(STATE_BOOT));
+            let from = if ends { 0 } else { 44_900 };
+            assert_eq!(r.min_off_end_ms(), from + MIN_OFF_MS, "{state:#04x}");
+        }
+    }
+
+    /// 0xFE read before and after a wake (review of D7, hole a): it starts the window once if
+    /// a `$FE` may have woken the controller.
+    #[test]
+    fn asleep_before_and_after_a_wake_starts_the_window_once() {
+        let asleep = || {
+            let mut r = RunLatches::new(0);
+            r.on_state(1000, STATE_SLEEPING, None, true);
+            r.wake_sent();
+            r
+        };
+        for (rc, starts) in [
+            (fe(RunOutcome::Accepted), true),
+            (fe(RunOutcome::Unconfirmed), true),
+            (fe(RunOutcome::Refused), false),
+            (fe(RunOutcome::Pending), false),
+            // `$SB`: it wakes no sleeping controller.
+            (None, false),
+        ] {
+            let mut r = asleep();
+            r.on_state(40_000, STATE_SLEEPING, rc, true);
+            r.on_state(45_000, STATE_SLEEPING, None, true);
+            let from = if starts { 40_000 } else { 0 };
+            assert_eq!(r.min_off_end_ms(), from + MIN_OFF_MS, "{rc:?}");
+        }
+        // A console `$FE`, once its exchange ended.
+        let mut r = asleep();
+        r.console_wake_sent();
+        r.console_exchange_ended();
+        r.on_state(40_000, STATE_SLEEPING, None, true);
+        assert_eq!(r.min_off_end_ms(), 40_000 + MIN_OFF_MS);
     }
 
     #[test]

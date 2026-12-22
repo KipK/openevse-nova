@@ -113,6 +113,9 @@ pub struct Coverage {
     pub handover_refused: bool,
     /// `$FE` after a hand-over applied.
     pub fe_after_handover: bool,
+    /// Nova's `$FS` opened a relay whose closure it had not read: its last reading was the
+    /// 0x00 of the wake (change `m2-pause-across-restart`, P9).
+    pub fs_after_unseen_closure: bool,
 }
 
 /// One of Nova's run frames (`$FS`, `$FE`) as sent. `sent_idx` (its index in `sent`) and
@@ -1226,6 +1229,11 @@ impl ChargerHarness {
                 self.cov.fe = true;
                 self.cov.fe_after_handover |= self.cov.handover_applied;
                 self.cov.fe_after_external |= self.external_stop_truth().is_some();
+            }
+            "FS" => {
+                let read = self.ch.link().snapshot().state.map(|o| o.value);
+                self.cov.fs_after_unseen_closure |=
+                    read == Some(0x00) && matches!(self.ctl.state, 0x02 | 0x03) && !self.ctl.mute;
             }
             "SB" => {
                 self.cov.sb = true;
