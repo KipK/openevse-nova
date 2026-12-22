@@ -167,8 +167,8 @@ it('scenario_value_edited_while_it_changes_on_the_unit', async () => {
   fake.ws.last.sendState(snapshot(1));
   await advance(0);
   expect(maximum().value).toBe('20');
-  expect(screen.getByText('Changed on the unit: 24')).toBeTruthy();
-  await open('Use the unit’s value');
+  expect(screen.getByText('Changed on the charger: 24')).toBeTruthy();
+  await open('Use the charger’s value');
   expect(maximum().value).toBe('24');
 });
 

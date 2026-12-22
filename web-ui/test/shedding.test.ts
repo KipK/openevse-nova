@@ -157,14 +157,14 @@ describe('Load shedding section', () => {
     fake.ws.last.sendState(next);
     await advance(0);
     expect(fake.http.sent('GET', path)).toHaveLength(2);
-    expect(screen.getByText('Changed on the unit: 8,000')).toBeTruthy();
+    expect(screen.getByText('Changed on the charger: 8,000')).toBeTruthy();
     expect(field('Power limit (W)').value).toBe('7000');
-    await fireEvent.click(screen.getByRole('button', { name: 'Use the unit’s value: Power limit (W)' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Use the charger’s value: Power limit (W)' }));
     expect(field('Power limit (W)').value).toBe('8000');
   });
 
   it.each([
-    [409, 'image_not_confirmed', 'Not possible yet: Nova is still testing its update. Try again in a few minutes.'],
+    [409, 'image_not_confirmed', 'Cannot save yet: Nova was just updated and is still checking its new firmware. Try again in a few minutes.'],
     [503, 'storage_error', 'Could not save. The old settings still apply.'],
     [503, 'busy', 'Nova is busy. Try saving again in a moment.'],
   ])('keeps the edits after %i %s', async (status, code, message) => {
@@ -248,7 +248,7 @@ describe('Load shedding section', () => {
   it('scenario_meter_data_too_old', async () => {
     await section(stored, stateFixture('sheddingFallback'));
     expect(panel().textContent).toContain('Reason: the meter has not sent a recent value.');
-    expect(panel().textContent).toContain('Charging is paused until it does, then resumes by itself.');
+    expect(panel().textContent).toContain('Charging is paused until the meter sends values again, then resumes by itself.');
     expect(panel().textContent).toContain('1:10 ago');
     expect(panel().textContent).toContain('Too old');
   });
@@ -259,7 +259,7 @@ describe('Load shedding section', () => {
     snapshot.shedding.inputs.grid_power.status = 'waiting';
     await section(stored, snapshot);
     expect(panel().textContent).toContain('Reason: Nova is waiting for a second meter reading.');
-    expect(panel().textContent).toContain('Charging resumes by itself once it arrives.');
+    expect(panel().textContent).toContain('Charging resumes by itself once the second meter reading arrives.');
   });
 
   it.each(['mode off', 'user_pause', 'external'])('promises no resume in the panel while held by %s', async held => {
@@ -366,7 +366,7 @@ describe('Charge screen', () => {
 
   it('scenario_paused_in_the_6_a_fallback', async () => {
     await open('#charge', paused(4000, { fallback: 'min' }));
-    expect(banner()).toContain('Paused: no room at the last reading. Resumes after the next one.');
+    expect(banner()).toContain('Paused: the last meter values show the house using too much. Resumes when new ones show room.');
   });
 
   it('scenario_paused_by_the_fallback', async () => {
@@ -388,7 +388,7 @@ describe('Charge screen', () => {
 
   it('does not promise a resume when an installer must act, or the user paused', async () => {
     await open('#charge', paused(0, { reason: 'settings_unreadable' }));
-    expect(banner()).toContain('the load shedding settings were lost. An installer must fix Load shedding.');
+    expect(banner()).toContain('the load shedding settings were lost. An installer must fix it: open Settings, Load shedding with the installer password.');
     const held = paused(0, {});
     held.status.paused_by = 'user_pause';
     fake.ws.last.sendState(held);

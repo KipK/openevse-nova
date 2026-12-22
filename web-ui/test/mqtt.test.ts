@@ -81,7 +81,7 @@ it('scenario_open_mqtt', async () => {
     expect(hint?.textContent).toBe('Three-phase installations only. Leave this topic empty on single phase.');
   }
   expect(field('Grid current L1 topic (A)').getAttribute('aria-describedby')).toBeNull();
-  expect(screen.getByText(/docs\/mqtt-meter-recipe\.md/)).toBeTruthy();
+  expect(screen.getByText(/see the meter recipe in the Nova user guide/)).toBeTruthy();
   expect(screen.getByText(/^Connected/)).toBeTruthy();
   const protocol = [...field('Protocol').querySelectorAll('option')].map(option => option.value);
   expect(protocol).toEqual(['5', '3.1.1']);
