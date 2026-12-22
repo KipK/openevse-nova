@@ -294,6 +294,61 @@ fn seconds_without_a_turn_allow_no_rise() {
     assert_eq!(u.range(), range(0, 8_000));
 }
 
+#[test]
+fn a_reading_read_right_after_a_stall_has_a_lowest_current_of_0() {
+    // The last turn at 30.5 s, then none until the one that reads the reading.
+    for (received_at, read_at) in [(32_500, 32_600), (31_900, 33_200), (31_900, 32_000)] {
+        let mut u = Unit {
+            commanded_ma: 32_000,
+            ..Unit::default()
+        };
+        u.steady(20_000, 0, 30_500);
+        u.meter(20_000, read_at);
+        u.reading(received_at);
+        u.turn(read_at);
+        assert_eq!(u.range(), range(0, 20_000), "read at {read_at}");
+    }
+}
+
+/// One record per second at `amps(second)`, up to `last_ms`, without the range of a reading.
+fn recorded(last_ms: u64, offset_ms: u64, ma: impl Fn(u64) -> i32) -> EvCurrent {
+    let mut ev = EvCurrent::default();
+    for now in (offset_ms..=last_ms).step_by(1_000) {
+        let meter = Observed {
+            value: ma(now),
+            observed_at_ms: now,
+        };
+        ev.record(now, Some(meter), 32_000);
+    }
+    ev
+}
+
+#[test]
+fn the_bounds_of_the_windows_and_of_the_memory() {
+    // Read one second after its receipt, the reading still has its whole 10 s.
+    let ev = recorded(21_000, 0, |_| 20_000);
+    assert_eq!(ev.since(20_999), range(20_000, 20_000));
+    // Received before what is kept: not known.
+    let ev = recorded(40_000, 0, |_| 20_000);
+    assert_eq!(ev.since(15_000), range(0, 20_000));
+    // 10,000 ms before 20,999 is 10,999.
+    let ev = recorded(
+        20_999,
+        999,
+        |now| if now == 10_999 { 1_000 } else { 20_000 },
+    );
+    assert_eq!(ev.since(20_999), range(1_000, 20_000));
+    assert_eq!(ev.since(21_000).low_ma, 20_000);
+    // 7,000 ms before 20,999 is 13,999.
+    let ev = recorded(
+        20_999,
+        999,
+        |now| if now == 13_999 { 20_000 } else { 1_000 },
+    );
+    assert_eq!(ev.since(20_999), range(1_000, 20_000));
+    assert_eq!(ev.since(21_000).high_ma, 1_000);
+}
+
 /// One control turn of the property.
 #[derive(Clone, Debug)]
 struct Turn {

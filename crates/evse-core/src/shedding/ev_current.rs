@@ -61,11 +61,13 @@ impl EvCurrent {
         meter: Option<Observed<i32>>,
         commanded_ma: u32,
     ) -> EvRange {
-        // A silence that ended between two turns counts too.
-        let mut was_silent = false;
+        let second = now_ms / BUCKET_MS;
+        // Seconds without a turn, or a silence that ended between two turns: a reading already
+        // taken for this turn must know it too.
+        let mut was_silent = second > self.newest + 1;
         if let Some(meter) = meter {
             if let Ok(ma) = u32::try_from(meter.value) {
-                was_silent = self.is_silent(meter.observed_at_ms);
+                was_silent |= self.is_silent(meter.observed_at_ms);
                 self.meter_ma = ma;
                 self.meter_at_ms = Some(meter.observed_at_ms);
             }
@@ -78,7 +80,6 @@ impl EvCurrent {
         };
         let range = EvRange { low_ma, high_ma };
 
-        let second = now_ms / BUCKET_MS;
         if second > self.newest {
             // At most every bucket once, however long the gap.
             let first = (self.newest + 1).max(second.saturating_sub(BUCKETS as u64 - 1));
@@ -103,22 +104,18 @@ impl EvCurrent {
     /// The range recorded from the two windows before `received_at_ms` until now. Each window
     /// starts with the whole second it falls in, so it covers up to 1 s more, never less.
     pub fn since(&self, received_at_ms: u64) -> EvRange {
-        // Before the boot, or older than what is kept: the lowest current is not known.
         let oldest = self.newest.saturating_sub(BUCKETS as u64 - 1);
-        let low_from = received_at_ms
-            .checked_sub(LOW_WINDOW_MS)
-            .map(|ms| ms / BUCKET_MS)
-            .filter(|&second| second >= oldest);
-        let high_from = (received_at_ms.saturating_sub(HIGH_WINDOW_MS) / BUCKET_MS).max(oldest);
+        let low_from = received_at_ms.saturating_sub(LOW_WINDOW_MS) / BUCKET_MS;
+        let high_from = received_at_ms.saturating_sub(HIGH_WINDOW_MS) / BUCKET_MS;
+        let low_ma = self.recorded(low_from.max(oldest)).map(|r| r.low_ma).min();
+        let high_ma = self
+            .recorded(high_from.max(oldest))
+            .map(|r| r.high_ma)
+            .max();
         EvRange {
-            low_ma: low_from
-                .and_then(|from| self.recorded(from).map(|r| r.low_ma).min())
-                .unwrap_or(0),
-            high_ma: self
-                .recorded(high_from)
-                .map(|r| r.high_ma)
-                .max()
-                .unwrap_or(0),
+            // Older than what is kept: the lowest current is not known.
+            low_ma: low_ma.filter(|_| low_from >= oldest).unwrap_or(0),
+            high_ma: high_ma.unwrap_or(0),
         }
     }
 

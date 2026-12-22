@@ -5,6 +5,7 @@ use evse_core::measurement::{PayloadError, Quantity, RawReading};
 use evse_core::shedding::ev_current::{EvCurrent, EvRange};
 use evse_core::shedding::inputs::{GridInput, GridInputs, InputStatus};
 use proptest::prelude::*;
+use rapi::link::Observed;
 use InputStatus::{Error, Live, Missing, Stale, Waiting};
 use Quantity::{GridCurrentL1, GridCurrentL2, GridCurrentL3, GridPower, GridPowerLimit};
 
@@ -18,6 +19,9 @@ struct Unit {
     cells: Readings,
     rev: u32,
     delay_s: u16,
+    ev: EvCurrent,
+    /// The vehicle's current, under a command of 32 A.
+    ev_ma: i32,
 }
 
 impl Unit {
@@ -27,6 +31,8 @@ impl Unit {
             cells: [None; Quantity::COUNT],
             rev: 1,
             delay_s,
+            ev: EvCurrent::default(),
+            ev_ma: 0,
         }
     }
 
@@ -36,14 +42,14 @@ impl Unit {
 
     /// One control turn at `now`.
     fn turn(&mut self, now: u64) {
-        self.inputs.observe(
-            self.rev,
-            ALL_TOPICS,
-            &self.cells,
-            self.delay_s,
-            &EvCurrent::default(),
-        );
-        self.inputs.evaluate(now, self.delay_s, EvRange::default());
+        self.inputs
+            .observe(self.rev, ALL_TOPICS, &self.cells, self.delay_s, &self.ev);
+        let meter = Observed {
+            value: self.ev_ma,
+            observed_at_ms: now,
+        };
+        let range = self.ev.record(now, Some(meter), 32_000);
+        self.inputs.evaluate(now, self.delay_s, range);
     }
 
     /// A live value received at `at`, read in a turn 100 ms later.
@@ -213,6 +219,16 @@ fn scenario_live_reading_after_a_retained_one() {
     assert_eq!(u.retained(GridPower), Some((7_000_000, 1_000)));
     u.live(GridPower, 2_000_000, 3_000);
     assert_eq!(u.retained(GridPower), None);
+}
+
+#[test]
+fn another_retained_value_in_the_same_millisecond_is_another_reading() {
+    let mut u = Unit::new(60);
+    for value in [7_000_000, 5_000_000] {
+        u.put(GridPower, RawReading::retained(Ok(value), 1_000));
+        u.turn(1_100);
+        assert_eq!(u.retained(GridPower), Some((value, 1_000)));
+    }
 }
 
 #[test]
@@ -622,11 +638,13 @@ proptest! {
             }
             for u in [&mut with, &mut without] {
                 u.delay_s = s.delay_s;
+                u.ev_ma = (s.after_ms % 32) as i32 * 1_000;
                 u.turn(now);
             }
             for q in followed {
                 prop_assert_eq!(with.status(q), without.status(q));
-                prop_assert_eq!(with.newest(q), without.newest(q));
+                // The vehicle's current around it included.
+                prop_assert_eq!(with.input(q).newest(), without.input(q).newest());
                 prop_assert_eq!(without.retained(q), None);
             }
             if retained {
