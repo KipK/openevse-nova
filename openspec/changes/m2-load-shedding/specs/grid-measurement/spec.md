@@ -67,7 +67,7 @@ A grid power or grid current reading stored from a retained message SHALL NOT ma
 - **THEN** the retained value is dropped
 
 ### Requirement: The dynamic power limit only lowers and never expires
-A dynamic power limit reading SHALL be used whether it came from a live or a retained message, SHALL NOT expire, and SHALL need no second reading. A payload error, a value outside 0 to 500,000 W, or no reading since the last settings revision change SHALL read as absent.
+A dynamic power limit reading SHALL be used whether it came from a live or a retained message, SHALL NOT expire, and SHALL need no second reading. A payload error or a value outside 0 to 500,000 W SHALL leave it unchanged. Without a valid reading since boot or the last settings revision change it SHALL read as absent.
 
 #### Scenario: Retained limit at connection
 - **WHEN** the broker replays a retained `4000` on the dynamic power limit topic
@@ -78,8 +78,8 @@ A dynamic power limit reading SHALL be used whether it came from a live or a ret
 - **THEN** the dynamic power limit is still 4000 W
 
 #### Scenario: Unavailable limit
-- **WHEN** the payload `unavailable` arrives on the dynamic power limit topic
-- **THEN** the dynamic power limit is absent
+- **WHEN** the dynamic power limit is 4000 W and the payload `unavailable`, then `600000`, arrives on its topic
+- **THEN** the dynamic power limit is still 4000 W
 
 ### Requirement: A settings revision change resets every grid input
 When the MQTT settings revision changes, every kept value, receive time and status of grid power, the grid currents and the dynamic power limit SHALL be dropped in the same control turn, and every grid power and current input SHALL be waiting.
