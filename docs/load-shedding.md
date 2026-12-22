@@ -8,13 +8,15 @@ It helps you avoid tripping your main breaker. It reacts after some seconds, so 
 
 1. Your meter must send its readings to Nova. See [the meter recipe](mqtt-meter-recipe.md).
 2. Open **Settings, Load shedding**. You need the installer PIN.
-3. Fill in the **Power limit**: a little less than your subscription, because Nova needs some seconds to react.
+3. Fill in the **Power limit**: the power of your subscription.
 
    | Your subscription | Type |
    |---|---|
-   | 6 kVA | 5700 |
-   | 9 kVA | 8700 |
-   | 12 kVA | 11700 |
+   | 6 kVA | 6000 |
+   | 9 kVA | 9000 |
+   | 12 kVA | 12000 |
+
+   Nova adds no margin of its own. If you want one, type a lower number.
 
 4. Turn on **Enable load shedding** and save. Leave the other settings as they are.
 
@@ -45,7 +47,7 @@ When the meter works again, charging restarts by itself.
 
 ## The other settings
 
-**Current limit per phase.** The most each phase may carry, car included, a little less than the breaker, for example 23 A for 25 A. Use it on a three-phase supply, where one phase can be overloaded while the total looks fine. Nova then needs the current of each phase. With both limits set, the stricter one wins. Some meters send their amps later than their watts: use the power limit alone in that case ([how to check](mqtt-meter-recipe.md#7-late-values)).
+**Current limit per phase.** The most each phase may carry, car included, for example 25 A for a 25 A breaker. Use it on a three-phase supply, where one phase can be overloaded while the total looks fine. Nova then needs the current of each phase. With both limits set, the stricter one wins. Some meters send their amps later than their watts: use the power limit alone in that case ([how to check](mqtt-meter-recipe.md#7-late-values)).
 
 **Meter value is too old after.** Choose about three times the time between two values of your meter, so that a missing value does no harm: 90 for a meter that sends every 30 seconds. Nova then also takes longer to notice a dead meter.
 
@@ -57,23 +59,23 @@ If your meter gives VA instead of W, type your limit in VA. Do not convert it.
 
 ## Two examples
 
-**One phase, 6 kVA.** Power limit 5,700 W, 230 V, a 32 A charger.
+**One phase, 6 kVA.** Power limit 6,000 W, 230 V, a 32 A charger.
 
 | What happens | Meter shows, before Nova reacts | The car then gets |
 |---|---|---|
-| The house uses 1,200 W and you plug in | 1,200 W | 19 A (4,370 W) |
-| An oven (2,000 W) starts | 7,570 W | 10 A (2,300 W) |
-| A kettle (2,000 W) starts too | 7,500 W | a pause: less than 6 A is left |
-| The kettle stops | 3,200 W | 10 A, about 30 seconds later |
-| The oven stops | 3,500 W | 19 A, about a minute later |
+| The house uses 1,200 W and you plug in | 1,200 W | 20 A (4,600 W) |
+| An oven (2,000 W) starts | 7,800 W | 12 A (2,760 W) |
+| A kettle (2,000 W) starts too | 7,960 W | a pause: less than 6 A is left |
+| The kettle stops | 3,200 W | 12 A, about 30 seconds later |
+| The oven stops | 3,960 W | 20 A, about a minute later |
 
-**Three phases, 25 A each.** Current limit 23 A, and a car that charges on three phases.
+**Three phases, 25 A each.** Current limit 25 A, and a car that charges on three phases.
 
 | What happens | Meter shows on L1, L2, L3, before Nova reacts | The car then gets |
 |---|---|---|
-| The house alone | 8, 5, 3 A | 15 A |
-| A heater (5 A) starts on L1 | 28, 20, 18 A | 10 A |
-| Instead, a 15 A appliance starts on L1 | 38, 20, 18 A | a pause: nothing is left on L1 |
+| The house alone | 8, 5, 3 A | 17 A |
+| A heater (5 A) starts on L1 | 30, 22, 20 A | 12 A |
+| Instead, a 15 A appliance starts on L1 | 40, 22, 20 A | a pause: less than 6 A is left on L1 |
 
 ## How fast Nova reacts
 
