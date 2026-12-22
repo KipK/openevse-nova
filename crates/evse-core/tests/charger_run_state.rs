@@ -1787,6 +1787,9 @@ fn scenario_lost_fe_that_did_wake_the_controller() {
 }
 
 // ---- change `m2-pause-across-restart`, D7: a wake whose relay closure was not seen ----------
+//
+// The `$AT fe` of the pause or of the sleep is lost too in these tests: its relay flag would
+// start the off time by itself (last section), whatever the watch on the wake does.
 
 /// Nova's `$FE` is answered at t = 60000 ms and the next reading, at 60100 ms, is `Enable()`'s
 /// 0x00; the relay closes at 60250 ms and its `$AT 03` is lost. Returned at t = 64900 ms,
@@ -1825,7 +1828,9 @@ fn wake_with_an_unseen_closure() -> ChargerHarness {
 fn scenario_pause_after_a_wake_whose_relay_closure_was_not_seen() {
     let mut h = wake_with_an_unseen_closure();
     let from = h.sent.len();
+    h.ctl.drop_next_at = true;
     h.set_installer_max(0);
+    assert!(!h.ctl.drop_next_at, "the `$AT fe` was lost");
     let fs = h.index_of(from, "FS").expect("FS");
     assert_eq!(h.sent[fs].at_ms, 64_900);
     assert!(
@@ -1834,16 +1839,9 @@ fn scenario_pause_after_a_wake_whose_relay_closure_was_not_seen() {
     );
     assert_eq!(h.ctl.state, 0xFE);
     h.set_installer_max(32_000);
-    // A user who insists: accepted at the end of the off time, not before (the harness also
-    // checks every `$FE` against the time the fake's relay opened).
-    while h.now < 94_900 {
-        assert!(
-            matches!(h.command(Command::Resume), Err(Rejected::TooSoon { .. })),
-            "resume accepted at {}",
-            h.now
-        );
-        h.advance(100);
-    }
+    // A user who insists (the harness also checks every `$FE` against the time the fake's relay
+    // opened).
+    assert_no_wake_for_one_off_time(&mut h, 64_900, "$FS");
     // The dwell ends at the same time: Nova resumed by itself.
     assert_eq!(fe_times(&h, from), vec![94_900]);
     assert_eq!(h.count(from, "SB"), 0);
@@ -1854,17 +1852,16 @@ fn scenario_pause_after_a_wake_whose_relay_closure_was_not_seen() {
 #[test]
 fn scenario_sleep_after_a_wake_whose_relay_closure_was_not_seen() {
     let mut h = wake_with_an_unseen_closure();
-    let at = h.ctl.sleep_by_itself(h.now, Cause::DelayTimer);
-    h.inject(&at);
-    assert_eq!(h.status(), EXTERNAL);
+    let _slept_at = own_sleep_read_by_a_poll(&mut h, Cause::DelayTimer);
+    assert_eq!((h.now, h.status()), (65_100, EXTERNAL));
     h.advance(70_000 - h.now);
-    // 24.9 s left. Counted from the 0x00 reading it would be 20.1 s: refused too, so the
+    // 25.1 s left. Counted from the 0x00 reading it would be 20.1 s: refused too, so the
     // time left is what tells them apart.
     assert_eq!(
         h.command(Command::Resume),
-        Err(Rejected::TooSoon { retry_after_s: 25 })
+        Err(Rejected::TooSoon { retry_after_s: 26 })
     );
-    h.advance(94_899 - h.now);
+    h.advance(95_099 - h.now);
     assert_eq!(
         h.command(Command::Resume),
         Err(Rejected::TooSoon { retry_after_s: 1 })
@@ -1899,20 +1896,40 @@ fn scenario_pause_after_a_boot_lock_release_whose_relay_closure_was_not_seen() {
     h.advance(4000);
     assert!(!h.ctl.drop_next_at, "the `$AT 03` was lost");
     let from = h.sent.len();
-    h.set_installer_max(0);
-    let fs = h.index_of(from, "FS").expect("FS");
-    let fs_at = h.sent[fs].at_ms;
+    let fs_at = gate_blip_unreported(&mut h);
     assert!(fs_at >= read_at + 4000);
+    assert_no_wake_for_one_off_time(&mut h, fs_at, "$FS");
+    h.advance(5000);
+    assert_eq!(fe_times(&h, from).len(), 1, "resumed after it");
+}
+
+/// The last reading is 0xFE, but a press woke the controller into 0x00 under its boot lock, its
+/// report lost. Nova's `$SB` then closes the relay; its answer and the `$AT 03` are lost, and a
+/// gate closes before the `$FE`: that `$FS` opens the relay.
+#[test]
+fn pause_after_a_boot_lock_release_of_a_controller_last_read_asleep() {
+    let mut h = charging_local_button();
+    local_stop(&mut h);
+    let boot = h.ctl.boot(h.now, true);
+    h.inject(&boot);
+    h.advance(60_000);
+    let _lost = h.ctl.press_button(h.now, false);
+    assert_eq!((h.ctl.state, h.ctl.boot_locked), (0x00, true));
+    h.ctl.drop_next_at = true;
+    h.ctl.override_next("SB", Override::ReplyLost);
+    let from = h.sent.len();
+    h.command(Command::Resume).unwrap();
+    assert!(!h.ctl.drop_next_at, "the `$AT 03` was lost");
+    assert_eq!(h.ctl.state, 0x03, "the relay closed");
+    assert_eq!(h.ch.link().snapshot().state.unwrap().value, 0xFE);
+    h.ctl.drop_next_at = true;
+    h.set_installer_max(0);
+    h.advance_until(3000, |h| h.index_of(from, "FS").is_some());
+    assert!(!h.ctl.drop_next_at, "the `$AT fe` was lost");
+    assert_eq!(h.bodies_from(from)[..2], ["SB", "FS"], "no reading between");
+    let fs_at = h.sent[from + 1].at_ms;
     h.set_installer_max(32_000);
-    while h.now < fs_at + MIN_OFF_MS {
-        assert!(
-            matches!(h.command(Command::Resume), Err(Rejected::TooSoon { .. })),
-            "resume accepted at {}",
-            h.now
-        );
-        h.advance(100);
-    }
-    assert_eq!(fe_times(&h, from), vec![fs_at + MIN_OFF_MS]);
+    assert_no_wake_for_one_off_time(&mut h, fs_at, "$FS");
 }
 
 /// P10: the `$SB` is answered, the lock is released and the controller stays in 0x00. Only the
@@ -1966,21 +1983,15 @@ fn scenario_asleep_before_and_after_a_wake() {
         assert!(!h.ctl.drop_next_at, "the `$AT 03` was lost");
         assert_eq!(h.ctl.state, 0x03, "the relay closed");
         assert_eq!(h.ch.link().snapshot().state.unwrap().value, 0xFE);
-        let at = h.ctl.sleep_by_itself(h.now, Cause::DelayTimer);
-        h.inject(&at);
-        assert_eq!(h.status(), EXTERNAL);
+        let slept_at = own_sleep_read_by_a_poll(&mut h, Cause::DelayTimer);
+        assert_eq!((h.now, h.status()), (65_000, EXTERNAL));
         let from = h.sent.len();
-        while h.now < 94_900 {
-            assert!(
-                matches!(h.command(Command::Resume), Err(Rejected::TooSoon { .. })),
-                "resume accepted at {}, reply lost: {reply_lost}",
-                h.now
-            );
-            h.advance(100);
-        }
+        let what = format!("reply lost: {reply_lost}");
+        assert_no_wake_for_one_off_time(&mut h, slept_at, &what);
         assert_eq!(h.count(from, "FE") + h.count(from, "SB"), 0);
+        h.advance(95_000 - h.now);
         h.command(Command::Resume).unwrap();
-        assert_eq!(fe_times(&h, from), vec![94_900]);
+        assert_eq!(fe_times(&h, from), vec![95_000]);
     }
 }
 
@@ -2007,9 +2018,7 @@ fn scenario_only_an_outcome_ends_the_watch_on_a_wake() {
             });
         }
         let from = h.sent.len();
-        h.set_installer_max(0);
-        let fs = h.sent[h.index_of(from, "FS").expect("FS")].at_ms;
-        h.set_installer_max(32_000);
+        let fs = gate_blip_unreported(&mut h);
         let too_soon = h.command(Command::Resume);
         if seen {
             // Still the window of the first 0x00 reading.
@@ -2045,19 +2054,8 @@ fn scenario_pause_after_an_unseen_closure_and_a_fault() {
     h.ctl.drop_next_at = true;
     h.advance(3000);
     assert!(!h.ctl.drop_next_at, "the `$AT 03` was lost");
-    let from = h.sent.len();
-    h.set_installer_max(0);
-    let fs = h.index_of(from, "FS").expect("FS");
-    let fs_at = h.sent[fs].at_ms;
-    h.set_installer_max(32_000);
-    while h.now < fs_at + MIN_OFF_MS {
-        assert!(
-            matches!(h.command(Command::Resume), Err(Rejected::TooSoon { .. })),
-            "resume accepted at {}, `$FS` at {fs_at}",
-            h.now
-        );
-        h.advance(100);
-    }
+    let fs_at = gate_blip_unreported(&mut h);
+    assert_no_wake_for_one_off_time(&mut h, fs_at, "$FS");
 }
 
 /// The cost of hole (a)'s rule: a `$FE` the controller answers but ignores cannot be told from
@@ -2150,13 +2148,31 @@ fn assert_no_wake_for_one_off_time(h: &mut ChargerHarness, opened_at: u64, what:
         .all(|t| *t >= opened_at + MIN_OFF_MS));
 }
 
+/// Pause for a closed gate, reopened at once, the `$AT fe` lost; the time of its `$FS`.
+fn gate_blip_unreported(h: &mut ChargerHarness) -> u64 {
+    h.ctl.drop_next_at = true;
+    let fs_at = gate_blip(h);
+    assert!(!h.ctl.drop_next_at, "the `$AT fe` was lost");
+    assert_eq!(h.ctl.state, 0xFE);
+    fs_at
+}
+
+/// The controller sleeps by itself, its `$AT fe` lost, and the next `$GS` reads it with the
+/// relay open already; the time of the sleep.
+fn own_sleep_read_by_a_poll(h: &mut ChargerHarness, cause: Cause) -> u64 {
+    let _lost = h.ctl.sleep_by_itself(h.now, cause);
+    let slept_at = h.now;
+    h.advance_until(6000, |h| {
+        let read = h.ch.link().snapshot().state.unwrap();
+        read.value == 0xFE && read.observed_at_ms > slept_at
+    });
+    slept_at
+}
+
 #[test]
 fn scenario_pause_after_a_fault_whose_end_was_not_seen() {
     let mut h = fault_then_an_unseen_closure(true);
-    let from = h.sent.len();
-    h.set_installer_max(0);
-    let fs_at = h.sent[h.index_of(from, "FS").expect("FS")].at_ms;
-    h.set_installer_max(32_000);
+    let fs_at = gate_blip_unreported(&mut h);
     assert_no_wake_for_one_off_time(&mut h, fs_at, "0x00 read");
 }
 
@@ -2174,9 +2190,7 @@ fn scenario_relay_opened_with_a_fault_as_the_last_reading() {
     assert_no_wake_for_one_off_time(&mut h, opened_at, "Nova's $FS");
     for zero_read in [false, true] {
         let mut h = fault_then_an_unseen_closure(zero_read);
-        let at = h.ctl.sleep_by_itself(h.now, Cause::DelayTimer);
-        h.inject(&at);
-        let opened_at = h.now;
+        let opened_at = own_sleep_read_by_a_poll(&mut h, Cause::DelayTimer);
         assert_no_wake_for_one_off_time(&mut h, opened_at, "own sleep");
     }
     let mut h = fault_then_an_unseen_closure(false);
@@ -2220,10 +2234,7 @@ fn local_wake_with_an_unseen_closure(cause: Cause) -> ChargerHarness {
 fn scenario_pause_after_a_local_wake_whose_relay_closure_was_not_seen() {
     for cause in [Cause::Button, Cause::DelayTimer] {
         let mut h = local_wake_with_an_unseen_closure(cause);
-        let from = h.sent.len();
-        h.set_installer_max(0);
-        let fs_at = h.sent[h.index_of(from, "FS").expect("FS")].at_ms;
-        h.set_installer_max(32_000);
+        let fs_at = gate_blip_unreported(&mut h);
         assert_no_wake_for_one_off_time(&mut h, fs_at, "$FS");
     }
 }
@@ -2232,9 +2243,7 @@ fn scenario_pause_after_a_local_wake_whose_relay_closure_was_not_seen() {
 fn scenario_sleep_after_a_local_wake_whose_relay_closure_was_not_seen() {
     for cause in [Cause::Button, Cause::DelayTimer] {
         let mut h = local_wake_with_an_unseen_closure(cause);
-        let at = h.ctl.sleep_by_itself(h.now, cause);
-        h.inject(&at);
-        let opened_at = h.now;
+        let opened_at = own_sleep_read_by_a_poll(&mut h, cause);
         assert_no_wake_for_one_off_time(&mut h, opened_at, "own sleep");
     }
 }
@@ -2259,9 +2268,18 @@ fn scenario_sleep_after_a_wake_and_a_lost_pause() {
     h.ctl.mute = false;
     assert_eq!(h.ctl.state, 0x03, "the `$FS` was lost");
     assert_eq!(h.ch.link().snapshot().state.unwrap().value, 0xFE);
-    let at = h.ctl.sleep_by_itself(h.now, Cause::DelayTimer);
-    h.inject(&at);
+    // Read by an `$AT` that shows the relay open: a poll would come after the re-sent `$FS`,
+    // which starts the off time too.
+    let _lost = h.ctl.sleep_by_itself(h.now, Cause::DelayTimer);
     let opened_at = h.now;
+    h.advance(1);
+    let at = h.ctl.at_line();
+    assert!(
+        String::from_utf8_lossy(&at).contains(" 0000^"),
+        "relay open"
+    );
+    h.inject(&at);
+    assert_eq!(h.count(from, "FS"), 1);
     h.set_installer_max(32_000);
     assert_no_wake_for_one_off_time(&mut h, opened_at, "own sleep");
 }

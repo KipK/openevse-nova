@@ -774,6 +774,17 @@ mod tests {
         }
     }
 
+    /// A `$SB` to a controller last read in 0xFE, which a press may have woken unseen: a `$FS`
+    /// before the next reading starts the window.
+    #[test]
+    fn pause_right_after_a_boot_lock_release_from_0xfe_starts_the_window() {
+        let mut r = RunLatches::new(0);
+        r.on_state(1000, STATE_SLEEPING, None, true);
+        r.wake_sent();
+        r.pause_sent(40_000, Some(STATE_SLEEPING));
+        assert_eq!(r.min_off_end_ms(), 40_000 + MIN_OFF_MS);
+    }
+
     /// P10: only the first 0x00 reading after a `$SB` starts the window.
     #[test]
     fn repeated_0x00_readings_after_a_boot_lock_release_do_not_restart_the_window() {
