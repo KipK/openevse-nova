@@ -241,7 +241,8 @@ def test_scenario_flood_during_a_charge():
             try:
                 unthrottled_host_s = _run_for_guest_s(unit, UNTHROTTLED_S, unthrottled.alive, UNTHROTTLED_PACE_FLOOR)
                 off_from_ms = _relay_ms(relay_log.read_text(errors="replace"))
-                flooded = status_of(unit)["readings"]["grid_power"]
+                readings = status_of(unit)["readings"]
+                flooded, flooded_limit = readings["grid_power"], readings.get("grid_power_limit")
                 before_off = stats(unit)["uptime_ms"]
                 status, _, doc = http_request(port, "POST", "/api/v1/commands/mode",
                                               headers={"Content-Type": "application/json"},
@@ -273,7 +274,7 @@ def test_scenario_flood_during_a_charge():
         "state_probes": probe.outcomes, "state_probe_slowest_s": round(probe.slowest_s, 2),
         "rapi_baseline": baseline, "rapi_during_flood": during,
         "status_kind": [s and s["status"]["kind"] for s in (before, mid)],
-        "grid_power_at_the_off": flooded,
+        "grid_power_at_the_off": flooded, "grid_power_limit_at_the_off": flooded_limit,
         "mqtt_mid": {k: mqtt_mid[k] for k in ("state", "last_error", "dropped")},
         "mqtt_end": {k: mqtt_end[k] for k in ("state", "last_error", "dropped")},
         "heap_min_free": last["heap"]["min_free"], "main_stack_high_water": top,
@@ -288,6 +289,8 @@ def test_scenario_flood_during_a_charge():
     assert set(probe.outcomes) == {"200"} and sum(probe.outcomes.values()) >= FLOOD_S // 2, figures
     assert during and set(during) <= set(baseline), f"RAPI commands outside the schedule during the flood: {figures}"
     assert flooded and flooded["value_milli"] == 1_500_000, f"the unthrottled flood did not reach Nova: {figures}"
+    limit_milli = (_base(LIMIT) + 500 + FLOOD_TOPICS.index(LIMIT)) * 1000
+    assert flooded_limit and flooded_limit["value_milli"] == limit_milli, f"the sixth topic did not: {figures}"
     assert figures["status_kind"] == ["charging", "charging"], figures
     assert figures["shedding_mid"]["state"] == "active", figures
     assert mqtt_mid["state"] == "connected" and mqtt_end["state"] == "connected", figures

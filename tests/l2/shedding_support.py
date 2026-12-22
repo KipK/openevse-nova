@@ -170,10 +170,20 @@ def wait_for(unit, pred, what: str, timeout_s: float = 30, step_s: float = 0.2) 
         time.sleep(step_s)
 
 
-def samples(unit, seconds: float, step_s: float = 0.5) -> list[dict]:
-    """The state documents of the next `seconds` (a window to watch, not a wait)."""
-    end, out = time.monotonic() + seconds, []
-    while time.monotonic() < end:
+def wait_uptime(unit, uptime_ms: float, step_s: float = 0.1) -> None:
+    """Waits for the unit's clock: a device duration on a slow guest takes longer on the host."""
+    deadline = time.monotonic() + 120
+    while stats(unit)["uptime_ms"] < uptime_ms:
+        assert time.monotonic() < deadline, f"the guest did not reach {uptime_ms:.0f} ms of uptime"
+        time.sleep(step_s)
+
+
+def samples(unit, guest_s: float, step_s: float = 0.5) -> list[dict]:
+    """The state documents of the next `guest_s` seconds of the unit's clock (a window to watch, not a wait)."""
+    end_ms, deadline = stats(unit)["uptime_ms"] + guest_s * 1000, time.monotonic() + 120
+    out = []
+    while stats(unit)["uptime_ms"] < end_ms:
+        assert time.monotonic() < deadline, f"the guest did not live {guest_s} s"
         if s := try_state(unit):
             out.append(s)
         time.sleep(step_s)
