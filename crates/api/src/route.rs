@@ -347,11 +347,14 @@ const POST: &[Method] = &[Method::Post];
 const PUT: &[Method] = &[Method::Put];
 const GET_PUT: &[Method] = &[Method::Get, Method::Put];
 
+/// The event stream: the glue takes no reply buffer for its upgrade.
+pub const EVENTS_PATH: &[u8] = b"/api/v1/events";
+
 /// Every path with its route and allowed methods: the only place paths are named.
 const ROUTES: &[(&[u8], Route, &[Method])] = &[
     (b"/api/v1/state", Route::State, GET),
     (b"/api/v1/info", Route::Info, GET),
-    (b"/api/v1/events", Route::Events, GET),
+    (EVENTS_PATH, Route::Events, GET),
     (b"/api/v1/commands/mode", Route::Mode, POST),
     (
         b"/api/v1/commands/permanent-limit",

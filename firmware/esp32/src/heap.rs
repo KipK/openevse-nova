@@ -67,8 +67,9 @@ const RECLAIMED_BYTES: usize = 65_552;
 const MAIN_BYTES: usize = 44 * 1024 - 2304 - 128 + 1280;
 #[cfg(all(feature = "esp32", feature = "test-hooks"))]
 const MAIN_BYTES: usize = 44 * 1024 - 2048 - 1536 + 1280;
+// esp32s3: the same 1,280 B for the same reason, from a main stack of about 94 KB (bound 24,576 B).
 #[cfg(feature = "esp32s3")]
-const MAIN_BYTES: usize = 80 * 1024;
+const MAIN_BYTES: usize = 80 * 1024 + 1280;
 
 #[esp_hal::ram(reclaimed)]
 static mut RECLAIMED: MaybeUninit<[u8; RECLAIMED_BYTES]> = MaybeUninit::uninit();

@@ -76,10 +76,9 @@ const SESSION_BUFFER: usize = FRAME_BUF + MAX_CLIENT_FRAME;
 /// line), checked at compile time for each instantiation.
 const UPGRADE_STATE_BYTES: usize = 1280;
 /// Heap a WebSocket upgrade on a fresh connection holds at its peak (design D7, the read cache's
-/// HTTP headroom): the request buffer, the reply buffer (freed only once `upgrade` succeeded),
-/// the session's buffer and box, and the upgrade future.
+/// HTTP headroom): the request buffer, the session's buffer and box, and the upgrade future. No
+/// reply buffer: `http.rs` takes none for an upgrade.
 pub(crate) const UPGRADE_PEAK_BYTES: usize = crate::http::HTTP_BUFFER
-    + api::render::STATE_BUF
     + SESSION_BUFFER
     + core::mem::size_of::<Session>()
     + UPGRADE_STATE_BYTES;

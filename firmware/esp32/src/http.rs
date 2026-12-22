@@ -68,7 +68,7 @@ use api::command::{command_of, render_outcome};
 use api::error::ApiError;
 use api::guard::{HostPolicy, MAX_BODY, check_host_origin};
 use api::render::{self, ERROR_BUF, Reply, STATE_BUF};
-use api::route::{Call, Request as ApiRequest, dispatch};
+use api::route::{Call, EVENTS_PATH, Request as ApiRequest, dispatch};
 use api::state::{
     AccessPointLink, ControllerVersion, EnergyView, InfoDoc, NetworkView, SheddingView,
     StateContext, StationLink, info_doc, state_doc,
@@ -537,9 +537,17 @@ impl PathRouterService for Api {
             return assets::write_captive(answer, connection, response_writer).await;
         }
         // The reply buffer is taken from the heap per request; without memory the small one still
-        // holds every error envelope (`Busy` for a state document that does not fit).
+        // holds every error envelope (`Busy` for a state document that does not fit). An event-stream
+        // upgrade is answered 101 or by an error envelope: it takes none, so its heap peak
+        // (`events::UPGRADE_PEAK_BYTES`) counts the state document once, in the session's buffer.
+        let websocket_upgrade = is_websocket_handshake(&parts);
+        let event_stream = websocket_upgrade && parts.path().encoded().as_bytes() == EVENTS_PATH;
         let mut small = [0u8; ERROR_BUF];
-        let mut big = try_buffer(STATE_BUF);
+        let mut big = if event_stream {
+            None
+        } else {
+            try_buffer(STATE_BUF)
+        };
         let buf: &mut [u8] = match big.as_mut() {
             Some(big) => big.as_mut_slice(),
             None => &mut small,
@@ -593,7 +601,7 @@ impl PathRouterService for Api {
                     content_type: wanted.content_type.get(Some(UNUSABLE)),
                     authorization: wanted.authorization.get(Some(UNUSABLE)),
                     query: &[],
-                    websocket_upgrade: is_websocket_handshake(&parts),
+                    websocket_upgrade,
                     body,
                 };
                 // The event stream (task 5.8, design D6): an upgrade that passes the guard and the
@@ -644,11 +652,7 @@ impl PathRouterService for Api {
                     response_writer,
                 };
                 match events::upgrade(upgrade) {
-                    Ok(stream) => {
-                        // The session has its own buffer; the reply buffer is not held for its life.
-                        drop(big);
-                        return stream.await;
-                    }
+                    Ok(stream) => return stream.await,
                     // No memory for the session's state: 503 `busy`, and dropping the session
                     // frees its slot.
                     Err(back) => {

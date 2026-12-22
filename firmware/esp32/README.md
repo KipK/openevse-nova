@@ -151,7 +151,7 @@ restart, and the old image reports `last_update_failed`.
   30 s dwell, and a user pause, an external stop or mode Off stays. If a drop never happens, core 1 stops honouring the hold
   400 s after it first saw it (`control: update hold of upload N outlived its bound of 400 s, the gate reopens`).
 - **Heap reserve.** A hold that the snapshot proves (the controller read asleep after Nova's accepted `$FS`, within 3 s) uses
-  the held reserve (43,941 B instead of 56,229 B: without the 24 hot read-cache lines); otherwise the full one (a foreign-confirmed upload has no hold to prove: always the full one). The upload logs
+  the held reserve (43,712 B instead of 56,000 B: without the 24 hot read-cache lines); otherwise the full one (a foreign-confirmed upload has no hold to prove: always the full one). The upload logs
   `ota: upload N: hold proven, held heap reserve` or `hold not proven, full heap reserve`.
 - **Hand-over note.** The switch's restart writes three words in RTC slow memory (`[magic, otadata sequence, check]`, one
   persistent static, address checked by `build.sh`) only if the update was held, every command is published and none queued,

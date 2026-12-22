@@ -274,7 +274,7 @@ Owner decision: required, installer-only shedding settings, never in the `mqtt` 
 - The installer MQTT resource reports the sixth topic and its reading.
 - To keep `api::state::Snapshot` small on the main stack (A20), the per-input view lives in its own cross-core cell written by core 1 at publish and rendered by its own non-inlined function; `Snapshot` grows by the cap entry and a few status bytes only. Task 0.3 measures it.
 - Additive within v1 (`api_version` unchanged before release).
-- State buffer 2,048 → 2,688 B (task 4.3): the widest document is 2,613 B (every input retained, all warnings, type-wide values); the per-input view stays in the state. The buffer is on the heap (D12).
+- State buffer 2,048 → 2,688 B (task 4.3): the widest document is 2,613 B (every input retained, all warnings, type-wide values); the per-input view stays in the state. The buffer is on the heap, once per open stream and once per reply; an event-stream upgrade takes no reply buffer beside the session's (D12, "Uploads beside streams").
 - Settled with the contract (4.1): `inputs` holds only the needed inputs; `value_milli` and `age_ms` are those of the newest reading of the input, so the retained one while `retained` is present, and null without a value or on an error; `retained` is only ever `true`; before the image mark, `image_not_confirmed` wins over `limits_not_set`.
 
 ### D11. UI and user documentation
@@ -299,7 +299,23 @@ Owner decision: required, installer-only shedding settings, never in the `mqtt` 
 | UI | 91,212 → 98.2 KB (zlib-9, load shedding included) under the raised budget of 102,400 B (Q6) | 6.5, measured 2026-12-22 |
 | Flash writes | installer PUTs only, a few per year; readings 0 per day. L2: 0 `nvs` erases in 10 minutes of readings every second and a cap changing every minute (only `Energy` stores) | INV9, measured, 5.8 |
 | Six topics, L2 (5.8) | main stack 19,360 B, 17,644 B in the flood (bound 24,576); core 1 2,728 of 7,936 B; flood with shedding active: RAPI gap 1,088 ms, an Off stored after 53 ms, 584 of 584 state requests answered 200, heap never under 61,480 B free | measured, 5.8 |
-| State buffer (heap) | `STATE_BUF` 2,048 → 2,688 B (task 4.3, D10: the widest state document is 2,613 B): +640 B of session buffer per open stream (1,280 B at 2 streams, 2,560 B at 4) and +640 B per reply buffer in flight; the upgrade peak, the read cache's HTTP headroom and both upload reserves grow by 1,280 B. Task 4.4 gives 1,280 B back to the main heap from the main-stack margin won by 0.3a | 4.3 (main-stack margin after it: `release esp32` 2,544 B, `test esp32` 2,560 B; `release esp32` image 1,238,944 B) [L1 size]; 4.4; heap at L3 in 9.1 |
+| State buffer (heap) | `STATE_BUF` 2,048 → 2,688 B (task 4.3, D10: the widest state document is 2,613 B): +640 B of session buffer per open stream (1,280 B at 2 streams, 2,560 B at 4) and +640 B per reply buffer in flight; the upgrade peak, the read cache's HTTP headroom and both upload reserves grew by 1,280 B (undone after the nightly of 2026-12-22, see below the table). Task 4.4 gives 1,280 B back to the main heap from the main-stack margin won by 0.3a | 4.3 (main-stack margin after it: `release esp32` 2,544 B, `test esp32` 2,560 B; `release esp32` image 1,238,944 B) [L1 size]; 4.4; heap at L3 in 9.1 |
+
+**Uploads beside streams (nightly 51063002920 on 4ead4478, 2026-12-22: 503 `busy` beside 2 streams on the esp32s3 L2 image).** The larger state buffer was paid twice: less free heap (+640 B per open stream) and a larger need (+1,280 B, the upgrade peak held the state document in the reply buffer and in the session's buffer). An upload checks `free ≥ work block 5,544 B + reserve` in `Block::take`, once its own connection holds 4,432 B (request buffer 2,048 B, upload future about 2,384 B).
+
+| At `Block::take`, B | Before (abd47617) | 4ead4478 | After the fix |
+|---|---|---|---|
+| Hot reserve / held need / full need | 42,981 / 49,485 / 61,773 | 44,261 / 50,765 / 63,053 | 42,752 / 49,256 / 61,544 |
+| L2 esp32s3, 2 streams, hold not proven, MQTT off or yielded: free, margin | 63,544, +1,771 | 62,072, **−981** | 63,352, +1,808 |
+| L2 esp32s3, 3 streams, hold proven, nothing else in flight: free, margin | 58,008, +8,523 | 55,896, +5,131 | 57,176, +7,920 |
+| Classic, dual core, MQTT connected (yields), 1 stream, full need: free, margin | 80,128, +18,355 | 80,440, +17,387 | 80,440, +18,896 |
+| Classic, same, 2 streams, full need | 74,592, +12,819 | 74,264, +11,211 | 74,264, +12,720 |
+| Classic, same, 3 streams, full need | 69,056, +7,283 | 68,088, +5,035 | 68,088, +6,544 |
+
+- L2 rows: derived from the measured `/debug/stats` rows, which are read while the stats request holds its own buffers (2,048 B and `STATE_BUF`). Classic "before" is the release image a9690e7, not abd47617: derived from its `HEAP periodic` lines on .147 (L3, 2026-12-21: 74,584, 69,048 and 63,512 B with the upload running, its work block back). The other classic columns are derived, not measured: `MAIN_BYTES` +1,152 B, 640 B less per stream, 200 B less for the rest (the L2 delta). The classic chip was never under its need; the single-core 4 MB board has more heap still.
+- Fix: `http.rs` takes no reply buffer for an event-stream upgrade (it answers 101 or an error envelope), so the read cache's headroom is now two plain requests with their replies (9,472 B) plus 512 B, which also covers an upgrade and an Off (8,293 B). The 32 KiB HTTP floor does not move. `MAIN_BYTES` of esp32s3 takes the 1,280 B the classic images got in 4.4, from a main stack of about 94 KB. The held reserve (43,712 B) is asserted at compile time: the next change of `STATE_BUF` stops the build until these rows are worked out again.
+- After the fix, measured at L2 (esp32s3 `test` image, `/debug/stats`): idle 75,400 B, 2 streams 63,048 B, 3 streams 56,872 B; an upload running beside 2 streams 53,072 B, the same with MQTT yielded and with MQTT off; a held upload beside 3 streams 46,896 B, its lowest too. An Off behind a collecting store with MQTT and 2 or 3 streams: stored within 569 ms, lowest free heap 36,816 B (floor 32,768 B). Link (L1): `release esp32` 1,242,528 B, main-stack margin 1,088 B; `test esp32` margin 1,120 B.
+- Not changed: beside 3 streams a held upload is still not promised under other traffic (`firmware-update` spec), and an unproven one is still refused.
 
 If the margin of a classic image goes under 1,000 B, in this order: `u32` offsets instead of `u64` times in `GridInput` and the filter; the per-input view rendered from fewer fields; then the owner decides on the bar.
 

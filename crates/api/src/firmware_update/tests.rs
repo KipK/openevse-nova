@@ -1776,18 +1776,18 @@ mod update_hold {
         let h = Heap {
             free_bytes: 105_000,
             work_block_bytes: 5_544,
-            reserve_full_bytes: 56_229,
-            reserve_held_bytes: 43_941,
+            reserve_full_bytes: 56_000,
+            reserve_held_bytes: 43_712,
         };
-        assert_eq!(h.reserve_bytes(true), 43_941);
-        assert_eq!(h.reserve_bytes(false), 56_229);
-        // Needs 49,485 B with proof, 61,773 B without (design D7).
+        assert_eq!(h.reserve_bytes(true), 43_712);
+        assert_eq!(h.reserve_bytes(false), 56_000);
+        // Needs 49,256 B with proof, 61,544 B without (m2-load-shedding D12).
         let tight = |free_bytes| Heap { free_bytes, ..h };
-        assert!(tight(49_485).allows(true));
-        assert!(!tight(49_484).allows(true));
-        assert!(!tight(49_485).allows(false));
-        assert!(tight(61_773).allows(false));
-        assert!(!tight(61_772).allows(false));
+        assert!(tight(49_256).allows(true));
+        assert!(!tight(49_255).allows(true));
+        assert!(!tight(49_256).allows(false));
+        assert!(tight(61_544).allows(false));
+        assert!(!tight(61_543).allows(false));
     }
 
     #[test]
@@ -1799,8 +1799,8 @@ mod update_hold {
         unit.heap = Heap {
             free_bytes: 50_000,
             work_block_bytes: 5_544,
-            reserve_full_bytes: 56_229,
-            reserve_held_bytes: 43_941,
+            reserve_full_bytes: 56_000,
+            reserve_held_bytes: 43_712,
         };
         let down = seen(ChargeStatus::Unknown, LinkStatus::Down, SEEN_AT);
         unit.charger = Some(view(&down, SEEN_AT));

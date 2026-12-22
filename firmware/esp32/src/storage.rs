@@ -253,17 +253,19 @@ async fn open(
 /// leave 16 KiB above the floor. Below that each read goes to the flash, as before.
 pub(crate) const CACHE_HOT_RESERVE: usize = crate::http::HEAP_FLOOR_BYTES + CACHE_HTTP_HEADROOM;
 const CACHE_MORE_RESERVE: usize = crate::http::HEAP_FLOOR_BYTES + 16 * 1024;
-/// A WebSocket upgrade (the UI reopening its event stream) and then an Off, both on fresh
-/// connections, during one store; the Off's answer fits the small reply buffer, so it needs only
-/// its request buffer. Plus `ALLOC_SLACK` for the allocator's block headers. Not covered (D7
-/// residual): three or more fresh connections at once, and fragmentation (the admission compares
-/// the total free bytes of every region, not the largest block).
+/// Two plain requests on fresh connections during one store, each with its reply buffer. Plus
+/// `ALLOC_SLACK` for the allocator's block headers. Not covered (D7 residual): three or more fresh
+/// connections at once, and fragmentation (the admission compares the total free bytes of every
+/// region, not the largest block).
 const CACHE_HTTP_HEADROOM: usize =
-    crate::http::HTTP_BUFFER + crate::events::UPGRADE_PEAK_BYTES + ALLOC_SLACK;
+    2 * (crate::http::HTTP_BUFFER + api::render::STATE_BUF) + ALLOC_SLACK;
 const ALLOC_SLACK: usize = 512;
-// The headroom also covers two plain requests on fresh connections, each with its reply buffer.
-const _: () =
-    assert!(CACHE_HTTP_HEADROOM >= 2 * (crate::http::HTTP_BUFFER + api::render::STATE_BUF));
+// The headroom also covers a WebSocket upgrade (the UI reopening its event stream) and then an Off,
+// whose answer fits the small reply buffer, so it needs only its request buffer.
+const _: () = assert!(
+    CACHE_HTTP_HEADROOM
+        >= crate::events::UPGRADE_PEAK_BYTES + crate::http::HTTP_BUFFER + ALLOC_SLACK
+);
 const CACHE_HOT_BYTES: usize = nvs_map::CACHE_HOT_LINES * nvs_map::CACHE_LINE;
 
 /// How long the map runs between two yields of the `config` task (design D7): a collecting store
