@@ -296,7 +296,8 @@ Owner decision: required, installer-only shedding settings, never in the `mqtt` 
 | Core-1 stack | the snapshot copy grows from 84 B to 100 B | 0.3 (control high-water) |
 | Boot | since 0.3a the large boot values are built outside main's poll frame (6,800 B, was 17,504 B); it relies on `StaticCell::init_with` building in place, which the L2 stack bound watches | 0.3a |
 | UI | 91,212 → 98.2 KB (zlib-9, load shedding included) under the raised budget of 102,400 B (Q6) | 6.5, measured 2026-12-22 |
-| Flash writes | installer PUTs only, a few per year; readings 0 per day | INV9, task 5.8 |
+| Flash writes | installer PUTs only, a few per year; readings 0 per day. L2: 0 `nvs` erases in 10 minutes of readings every second and a cap changing every minute (only `Energy` stores) | INV9, measured, 5.8 |
+| Six topics, L2 (5.8) | main stack 19,360 B, 17,644 B in the flood (bound 24,576); core 1 2,728 of 7,936 B; flood with shedding active: RAPI gap 1,088 ms, an Off stored after 53 ms, 584 of 584 state requests answered 200, heap never under 61,480 B free | measured, 5.8 |
 | State buffer (heap) | `STATE_BUF` 2,048 → 2,688 B (task 4.3, D10: the widest state document is 2,613 B): +640 B of session buffer per open stream (1,280 B at 2 streams, 2,560 B at 4) and +640 B per reply buffer in flight; the upgrade peak, the read cache's HTTP headroom and both upload reserves grow by 1,280 B. Task 4.4 gives 1,280 B back to the main heap from the main-stack margin won by 0.3a | 4.3 (main-stack margin after it: `release esp32` 2,544 B, `test esp32` 2,560 B; `release esp32` image 1,238,944 B) [L1 size]; 4.4; heap at L3 in 9.1 |
 
 If the margin of a classic image goes under 1,000 B, in this order: `u32` offsets instead of `u64` times in `GridInput` and the filter; the per-input view rendered from fewer fields; then the owner decides on the bar.
