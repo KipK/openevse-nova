@@ -2,10 +2,10 @@
 //!
 //! A routed command takes a reply slot (`SLOTS.submit`), goes to core 1 through the non-blocking
 //! `command_queue::queue`, then waits for the first of: its slot's `REPLY_WAKE` carrying its own
-//! ticket, or the command's deadline (`api::queue::REPLY_TIMEOUT_MS` after submit). Then `Pending::finish` decides the answer in one critical section with
-//! `Slots::run` on core 1, and the caller renders only that `Outcome`: no 504 is ever made up here,
-//! so a command answered 504 is one `Slots::run` will refuse (spec `firmware-runtime`, "Stalled
-//! control loop").
+//! ticket, or the command's deadline (`api::queue::REPLY_TIMEOUT_MS` after submit). Then
+//! `Pending::finish` decides the answer in one critical section with `Slots::run` on core 1, and
+//! the caller renders only that `Outcome`: no 504 is ever made up here, so a command answered 504
+//! is one `Slots::run` will refuse (spec `firmware-runtime`, "Stalled control loop").
 //!
 //! Ownership: the slot is the handler's `Pending`, the queued copy is core 1's. Cancellation: a
 //! handler future dropped at any point (client gone, connection task reset) drops the `Pending`,

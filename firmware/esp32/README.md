@@ -153,6 +153,7 @@ restart, and the old image reports `last_update_failed`.
 - **Heap reserve.** A hold that the snapshot proves (the controller read asleep after Nova's accepted `$FS`, within 3 s) uses
   the held reserve (43,712 B instead of 56,000 B: without the 24 hot read-cache lines); otherwise the full one (a foreign-confirmed upload has no hold to prove: always the full one). The upload logs
   `ota: upload N: hold proven, held heap reserve` or `hold not proven, full heap reserve`.
+
 ### Hand-over note
 
 A Nova that finds the controller asleep at its start takes it for a stop by someone else, unless the previous run left a

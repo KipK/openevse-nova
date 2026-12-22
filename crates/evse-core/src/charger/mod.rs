@@ -264,14 +264,14 @@ impl Charger {
     }
 
     /// The previous run's hand-over (changes `m2-ota-not-while-charging` D5, I7, and
-    /// `m2-pause-across-restart` D2), with `now_ms`, the time of this creation on the clock of every later call. The first
-    /// state observation decides: a reading received with the link up that shows the
-    /// controller sleeping and its boot lock released is Nova's own gate pause, not an
-    /// external stop, if it comes within [`HANDOVER_MAX_MS`] of `now_ms` and no controller
-    /// reboot was seen or detected before it. Any other first observation, a first sleeping
-    /// report received while the link is not up, or a reboot first, discards the hint: the
-    /// sleep is then an external stop, as without it. The boot lock shown means that the
-    /// controller rebooted while Nova was down, into the sleep of its delay timer.
+    /// `m2-pause-across-restart` D2), with `now_ms`, the time of this creation on the clock of
+    /// every later call. The first state observation decides: a reading received with the link
+    /// up that shows the controller sleeping and its boot lock released is Nova's own gate
+    /// pause, not an external stop, if it comes within [`HANDOVER_MAX_MS`] of `now_ms` and no
+    /// controller reboot was seen or detected before it. Any other first observation, a first
+    /// sleeping report received while the link is not up, or a reboot first, discards the
+    /// hint: the sleep is then an external stop, as without it. The boot lock shown means that
+    /// the controller rebooted while Nova was down, into the sleep of its delay timer.
     pub fn with_start_hint(mut self, hint: StartHint, now_ms: u64) -> Charger {
         match hint {
             StartHint::OwnPause => self.handover_from_ms = Some(now_ms),
