@@ -8,7 +8,7 @@ Order: group 0 first, with its results folded into `design.md`. Then groups 1 an
 - [ ] 0.2 The same image, `esp32`, on a dev board with two running cores (16 MB v3.0) and on the 4 MB v1.0 board, controller emulated through the dongle (owner, or the coordinator on the owner's instruction). Verify: the words are kept after an installer restart (cause 3), a panic on each core (cause 3) and a hang (cause 7); zero after a power cycle; worst cost of a core-1 write. Design A11 to A13, D3 and D6 updated; if cause 7 loses the words, it leaves D6 (R6); above 20 µs, D3 takes its fallback [L3, owner]
 - [ ] 0.3 Design review of `design.md` and the spec deltas by a fresh `architect`. Verify: findings folded, listed under "Reviews"
 - [ ] 0.4 `safety-reviewer` on the design: D2 to D7, the failure-mode table, R1. Verify: gate passed, findings folded
-- [ ] 0.5 Owner answers Q1. Verify: the answer is recorded in `design.md`; if it is not the recommendation, D8 and the deltas are amended before 1.1 [owner]
+- [x] 0.5 Owner answers Q1. Verify: the answer is recorded in `design.md`; if it is not the recommendation, D8 and the deltas are amended before 1.1 [owner]
 
 ## 1. The charging core offers its pause (`senior-dev`)
 

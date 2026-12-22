@@ -229,7 +229,7 @@ None: no stored data. An update from today's release writes the note as before a
 
 ## Open questions for the owner
 
-- **Q1. Fallback "Charge at 6 A" and a restart (not blocking).** Today the guide says that charging stays paused if the last values left no room for the car. After a restart Nova has forgotten those values, so with "Charge at 6 A" the car may charge at 6 A until the first meter value, usually for a few seconds (30 s between two values, and the resume waits 30 s). With "Pause charging", the default, nothing changes. *Recommendation:* accept it and say so in the guide. The alternative is to wait for a first value after each restart, which would leave the car uncharged if the meter is also down.
+- **Q1. Fallback "Charge at 6 A" and a restart.** Today the guide says that charging stays paused if the last values left no room for the car. After a restart Nova has forgotten those values, so with "Charge at 6 A" the car may charge at 6 A until the first meter value, usually for a few seconds (30 s between two values, and the resume waits 30 s). With "Pause charging", the default, nothing changes. *Recommendation:* accept it and say so in the guide. The alternative is to wait for a first value after each restart, which would leave the car uncharged if the meter is also down. **Owner (2026-12-22): accepted, with the sentence in the guide.**
 
 ## Reviews
 
