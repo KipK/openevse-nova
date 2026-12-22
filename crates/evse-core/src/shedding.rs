@@ -1,4 +1,9 @@
 //! Load shedding (change `m2-load-shedding`, design D8). Pure, no transport.
+//!
+//! [`inputs`] follows the grid readings (D2), [`ev_current`] the vehicle's own current (D4.1).
+
+pub mod ev_current;
+pub mod inputs;
 
 /// What the cap falls back to when a needed input is not live.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

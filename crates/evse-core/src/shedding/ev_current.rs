@@ -1,0 +1,132 @@
+//! The vehicle's current around a grid reading (design D4.1).
+//!
+//! A grid reading includes the vehicle's current of when the meter measured it, and `$GG` may
+//! lead or lag that. So each control turn records a range, and a reading takes the lowest and
+//! the highest recorded value of the seconds before its receipt.
+
+use rapi::link::Observed;
+
+/// How far before a receipt the lowest current goes back (rises).
+pub const LOW_WINDOW_MS: u64 = 10_000;
+/// How far before a receipt the highest current goes back (falls).
+pub const HIGH_WINDOW_MS: u64 = 7_000;
+/// `$GG` is silent when its last valid value is older than this.
+pub const METER_SILENT_MS: u64 = 2_500;
+
+const BUCKET_MS: u64 = 1_000;
+/// The seconds that `LOW_WINDOW_MS` touches, plus one: a reading is read up to a turn after
+/// its receipt.
+const BUCKETS: usize = 12;
+
+/// The lowest and the highest current the vehicle may have drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EvRange {
+    pub low_ma: u32,
+    pub high_ma: u32,
+}
+
+impl EvRange {
+    /// The range that covers both.
+    #[must_use]
+    pub fn cover(self, other: EvRange) -> EvRange {
+        EvRange {
+            low_ma: self.low_ma.min(other.low_ma),
+            high_ma: self.high_ma.max(other.high_ma),
+        }
+    }
+}
+
+/// The recorded range of each of the last seconds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EvCurrent {
+    /// Second `n` is at `n % BUCKETS`. A second without a record, before the boot included,
+    /// is 0 to 0: it allows no rise and hides no load.
+    seconds: [EvRange; BUCKETS],
+    /// The newest second recorded.
+    newest: u64,
+    /// Last valid `$GG`, 0 before the first.
+    meter_ma: u32,
+    meter_at_ms: Option<u64>,
+}
+
+impl EvCurrent {
+    /// Records the present turn and returns its range.
+    ///
+    /// `meter` is the latest `$GG` current of the link snapshot, however old; a negative one is
+    /// no value. `commanded_ma` is the target in force, 0 during a pause. The vehicle draws at
+    /// most what it is told, so a `$GG` that reads higher is cut there (safety review H2).
+    pub fn record(
+        &mut self,
+        now_ms: u64,
+        meter: Option<Observed<i32>>,
+        commanded_ma: u32,
+    ) -> EvRange {
+        // A silence that ended between two turns counts too.
+        let mut was_silent = false;
+        if let Some(meter) = meter {
+            if let Ok(ma) = u32::try_from(meter.value) {
+                was_silent = self.is_silent(meter.observed_at_ms);
+                self.meter_ma = ma;
+                self.meter_at_ms = Some(meter.observed_at_ms);
+            }
+        }
+        let high_ma = self.meter_ma.min(commanded_ma);
+        let low_ma = if was_silent || self.is_silent(now_ms) {
+            0
+        } else {
+            high_ma
+        };
+        let range = EvRange { low_ma, high_ma };
+
+        let second = now_ms / BUCKET_MS;
+        if second > self.newest {
+            // At most every bucket once, however long the gap.
+            let first = (self.newest + 1).max(second.saturating_sub(BUCKETS as u64 - 1));
+            for skipped in first..second {
+                self.seconds[slot(skipped)] = EvRange::default();
+            }
+            self.seconds[slot(second)] = range;
+            self.newest = second;
+        } else {
+            let last = &mut self.seconds[slot(self.newest)];
+            *last = last.cover(range);
+        }
+        range
+    }
+
+    /// No valid `$GG` in the last [`METER_SILENT_MS`] before `now_ms`.
+    pub fn is_silent(&self, now_ms: u64) -> bool {
+        self.meter_at_ms
+            .is_none_or(|at| now_ms.saturating_sub(at) > METER_SILENT_MS)
+    }
+
+    /// The range recorded from the two windows before `received_at_ms` until now. Each window
+    /// starts with the whole second it falls in, so it covers up to 1 s more, never less.
+    pub fn since(&self, received_at_ms: u64) -> EvRange {
+        // Before the boot, or older than what is kept: the lowest current is not known.
+        let oldest = self.newest.saturating_sub(BUCKETS as u64 - 1);
+        let low_from = received_at_ms
+            .checked_sub(LOW_WINDOW_MS)
+            .map(|ms| ms / BUCKET_MS)
+            .filter(|&second| second >= oldest);
+        let high_from = (received_at_ms.saturating_sub(HIGH_WINDOW_MS) / BUCKET_MS).max(oldest);
+        EvRange {
+            low_ma: low_from
+                .and_then(|from| self.recorded(from).map(|r| r.low_ma).min())
+                .unwrap_or(0),
+            high_ma: self
+                .recorded(high_from)
+                .map(|r| r.high_ma)
+                .max()
+                .unwrap_or(0),
+        }
+    }
+
+    fn recorded(&self, from: u64) -> impl Iterator<Item = &EvRange> {
+        (from..=self.newest).map(|second| &self.seconds[slot(second)])
+    }
+}
+
+fn slot(second: u64) -> usize {
+    (second % BUCKETS as u64) as usize
+}
