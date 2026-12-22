@@ -151,6 +151,14 @@ fn table_note_stores_write_on_a_difference_and_survive_a_cut() {
     assert_eq!(stores[0], (0, 0));
     // Words that are not a note are cleared too.
     assert!(note_stores([0, 7, 0], None).is_some());
+    // The other order, seen from a note cut before its magic word: it must not become whole on
+    // the way to another number, so the magic word comes last.
+    let mut words = [0, OWN, !(NOTE_MAGIC ^ OWN)];
+    for (index, word) in note_stores(words, Some(NEXT)).unwrap() {
+        words[index] = word;
+        assert_ne!(boot_note_read(words, 3, Some(OWN)), NoteRead::Valid);
+    }
+    assert_eq!(words, note_words(NEXT));
 }
 
 #[test]
