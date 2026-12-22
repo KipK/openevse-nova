@@ -14,7 +14,7 @@
 ## ADDED Requirements
 
 ### Requirement: No hand-over note for an unknown entry
-There SHALL be no hand-over note when `otadata` cannot be read, when the bootloader accepts an entry of it but none selects the running slot, nor after a switch that took no hold. At every switch the note SHALL be cleared before `otadata` is written.
+There SHALL be no hand-over note when `otadata` cannot be read, when no entry of it selects the running slot, nor after a switch that took no hold. At every switch the note SHALL be cleared before `otadata` is written.
 
 #### Scenario: New image rolled back
 - **WHEN** a new image that booted from the sequence 7 crashes before its mark, and the bootloader boots the previous image from the sequence 6
@@ -78,7 +78,7 @@ While the charging core offers its pause for a hand-over (`charge-control`, "Onl
 - **THEN** the next boot finds no note and reports "paused externally"
 
 ### Requirement: The hand-over note names the entry of the next boot
-The hand-over note SHALL be three words: a fixed magic, a number, and the complement of the magic XOR that number. The number SHALL be the sequence of the `otadata` entry the running image booted from or, once an update that held the charger switches, the sequence that switch writes. With no usable entry (no entry that the bootloader accepts, and none for the running slot) it SHALL be `0xFFFFFFFF`, which is never a sequence.
+The hand-over note SHALL be three words: a fixed magic, a number, and the complement of the magic XOR that number. The number SHALL be the sequence of the `otadata` entry the running image booted from or, once an update that held the charger switches, the sequence that switch writes.
 
 #### Scenario: Note written after a held update
 - **WHEN** a held Nova upload's switch wrote the `otadata` sequence 7 and the pause is still offered
@@ -89,8 +89,8 @@ The hand-over note SHALL be three words: a fixed magic, a number, and the comple
 - **THEN** the note names 6
 
 #### Scenario: Unit flashed over USB
-- **WHEN** an image that booted with no usable `otadata` entry (blank after a USB flash, or torn) panics during a confirmed gate pause
-- **THEN** the next boot, still with no usable entry, finds a valid note
+- **WHEN** a unit flashed over USB with a blank `otadata`, in which the bootloader wrote the sequence 1, panics during a confirmed gate pause
+- **THEN** the note names 1 and the next boot finds it valid
 
 ### Requirement: No hand-over note while a command is on its way
 The firmware SHALL clear the hand-over note before it hands any command to the charging core, and SHALL NOT set it while a command is queued and not yet applied.

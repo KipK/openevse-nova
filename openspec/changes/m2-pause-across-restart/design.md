@@ -22,11 +22,11 @@ Levels: L1 source or host, L2 esp-emu, L3 hardware. "Unverified" rows that a dec
 | A8 | The words survive `software_reset()`: L3 on the 4 MB v1.0 board and on the test charger (classic ESP32, upstream bootloaders), L2 on ESP32-S3. After an owner power cycle they read zero (L3) | `m2-ota-not-while-charging` A18 (probe 0.1b), task 9.1 |
 | A9 | A panic ends in the same `software_reset()`, cause 3 on both chips | `firmware/esp32/src/main.rs:96-101`; `watchdog.rs:38-48` |
 | A10 | A hung core ends in the TIMG0 watchdog's system reset, cause 7: 5 s after core 0 hangs, at most 15 s after the control loop hangs. esp-hal disables the RTC watchdogs at start | `watchdog.rs:1-20`, `:65-68`; esp-hal `src/lib.rs:843-848`; L2 `test_hooks.py:427-482` |
-| A11 | The words survive the watchdog's reset (cause 7). esp-hal's own names call it a reset of the digital core, and keep "digital core and rtc module" for causes 0x10, 0x12 and 0x13 | esp-hal `src/rtc_cntl/rtc/esp32.rs:16-52`, `esp32s3.rs:28-75`. **Unverified on hardware: probe 0.2** |
-| A12 | Either CPU can load and store RTC slow memory on the classic chip (RTC **fast** memory is for the PRO CPU only). The S3 page gives the same bus access without naming a CPU | https://developer.espressif.com/blog/2024/08/esp32-memory-map-101/ ("can be accessed by either CPU"); probe 0.1 covers the S3 [L2] |
+| A11 | The words survive the watchdog's reset (cause 7). esp-hal's own names call it a reset of the digital core, and keep "digital core and rtc module" for causes 0x10, 0x12 and 0x13 | esp-hal `src/rtc_cntl/rtc/esp32.rs:16-52`, `esp32s3.rs:28-75`. Probe 0.1: intact after a hang of the control loop and of core 0, next boot reads cause 7 [L2]. **Unverified on hardware: probe 0.2** |
+| A12 | Either CPU can load and store RTC slow memory on the classic chip (RTC **fast** memory is for the PRO CPU only). The S3 page gives the same bus access without naming a CPU | https://developer.espressif.com/blog/2024/08/esp32-memory-map-101/ ("can be accessed by either CPU"); probe 0.1: core 1 writes, core 0 reads, on the S3 [L2]. On hardware: probe 0.2, on the v3.0 board only (A33) |
 | A33 | The control loop runs on core 1, or on core 0 on classic chips below v3.0. The network side is always core 0. This design holds for both: it relies on the critical section and on the order of the steps, not on the core | `firmware/esp32/src/cores.rs:1-22` |
-| A13 | A load or store there costs a few µs at most (the memory runs on a slow bus) | **Unverified: probe 0.2**, bound in D3 |
-| A14 | `own_seq` is the sequence of the `otadata` entry the image booted from. It is `None` in three cases: `otadata` cannot be read; the bootloader accepts an entry but none selects the running slot; and **no usable entry**: no entry that the bootloader accepts, and none for the running slot (blank after a USB flash, or torn). `Standing::no_entry` is exactly the last one | `firmware/esp32/src/validity.rs:538-600`; `crates/nvs-map/src/otadata.rs:311-371`, `:408-425` |
+| A13 | A load or store there costs a few µs at most (the memory runs on a slow bus) | **Unverified: probe 0.2**, bound in D3. The emulator does not model that bus, so probe 0.1 gives no figure |
+| A14 | `own_seq` is the sequence of the `otadata` entry the image booted from. With a blank `otadata` and no factory partition (both tables of Nova), the bootloader writes {sequence 1, valid} before it starts the app, so a unit flashed over USB boots with `own_seq` 1. `None`: `otadata` cannot be read, or no entry selects the running slot | `firmware/esp32/src/validity.rs:538-600`; `crates/nvs-map/src/otadata.rs:311-371`, `:408-425`; ESP-IDF `release/v4.4` and `release/v5.5` bootloader sources; probe 0.1 [L2]. The bootloaders of real units are not observed: if one leaves it blank, there is no note |
 | A15 | A switch writes a sequence above every entry with a good CRC, never 0 and never `0xFFFFFFFF`. The image's mark never changes a sequence | `otadata.rs:523-553`; `validity.rs:563-600` |
 | A16 | `begin_switch` marks the slots `switched` before the first `otadata` erase. The sequence is 0 for a switch without a hold | `firmware/esp32/src/ota.rs:748-760`; `queue.rs` `enter_switched` |
 | A17 | A new image invalidates its own entry at boot until it marks itself, so a crash before the mark boots the previous image, by another entry | `validity.rs:526-600`; `m1-ota` D7 |
@@ -121,9 +121,8 @@ The words stay `[NOTE_MAGIC, n, !(NOTE_MAGIC ^ n)]`. Only the meaning of `n` wid
 | State | `n` |
 |---|---|
 | Normal run, booted from an entry | its sequence (A14) |
-| No usable entry: no entry that the bootloader accepts, and none for the running slot (`Standing::no_entry`) | `0xFFFFFFFF`, never a sequence (A15) |
 | After a held update's switch | the new entry's sequence, as today |
-| After a switch without a hold; `otadata` unreadable; an accepted entry but none for the running slot | none, so no note |
+| After a switch without a hold; `otadata` unreadable; no entry for the running slot | none, so no note |
 
 The running image's own number is a static of `handover_note.rs`, set at boot before the control loop starts. `Slots` does not know it: its view gives `switched`, the sequence of the switch and "no slot open", and `keep` picks the number.
 
@@ -138,7 +137,7 @@ Why keep the binding (I13 of `m2-ota-not-while-charging`):
 - **Downgrade to an image with the old note code:** it accepts a note only for its own entry, clears it at boot and writes only at a switch: same meaning.
 - **Garbage:** magic and check word (2 × 32 bits), and D6.
 
-`0xFFFFFFFF` is included because it costs one `match` arm, serves units installed over USB, and lets the L2 suite test crashes without an update first. Rejected: a fourth word with the time (RTC clock) to age the note. The first reading already judges the controller, and the binding judges the image.
+Rejected: a number of its own for a blank `otadata`. The app never sees one (A14), and no note is the safe side. Rejected: a fourth word with the time (RTC clock) to age the note. The first reading already judges the controller, and the binding judges the image.
 
 ### D6. Reading the note at boot
 
@@ -186,7 +185,7 @@ One byte in a static `Charger`. Residual: the flag is lost at a Nova restart, bu
 
 - `evse-core`: `own_pause_to_hand_over`, the lock check of the takeover, `closure_unseen`; `StartHint::UpdateHandover` is renamed `OwnPause`.
 - `api`: `handover.rs` keeps the words and `note_read` (unchanged) with the cause filter in front of it, loses `handover_verdict` and `NoNote`, gains the pure decision "words to keep" from the offer, the view and the own number; `queue.rs` gains the view only.
-- `firmware/esp32`: `handover_note.rs` (`take`, `judge`, `keep`, `clear`, the own number); the clear-and-queue function, called by `command_path.rs` and `reset_path.rs`; one line in `ota.rs`; two calls in `main.rs`; `restart.rs` loses its part; `validity.rs` returns the number for "no usable entry". The `no-handover-note` test image neither reads, sets nor clears.
+- `firmware/esp32`: `handover_note.rs` (`take`, `judge`, `keep`, `clear`, the own number); the clear-and-queue function, called by `command_path.rs` and `reset_path.rs`; one line in `ota.rs`; two calls in `main.rs`; `restart.rs` loses its part. The `no-handover-note` test image neither reads, sets nor clears.
 
 | Item | Bound |
 |---|---|
@@ -270,7 +269,7 @@ None: no stored data. An update from today's release writes the note as before a
 - F2, the note outlived early failed boots: read and clear first, judge later. D6, N6, P8.
 - F3, contradiction with "A shedding pause resumes by Nova's resume rules": `load-shedding` delta, D8.
 - F4, two holes in D7: 0xFE with no change of state, and what clears `closure_unseen`. D7, W1, W2, P9.
-- F5, one definition of "no usable entry". A14, D5, the `firmware-update` delta.
+- F5, one definition of "no usable entry". A14, D5, the `firmware-update` delta. Then removed after probe 0.1: the app never sees a blank `otadata`.
 - F6, one function clears the note and queues the command. D4, P3.
 
 **Design review (0.3, 2026-12-22).**
