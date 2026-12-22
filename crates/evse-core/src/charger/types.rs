@@ -95,14 +95,14 @@ impl UserSettings {
     }
 }
 
-/// What the previous image left for this start (change `m2-ota-not-while-charging`, design
-/// D5), given with the charger's creation time
+/// What the previous run left for this start (changes `m2-ota-not-while-charging` D5 and
+/// `m2-pause-across-restart` D2), given with the charger's creation time
 /// ([`Charger::with_start_hint`](super::Charger::with_start_hint)).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StartHint {
-    /// A valid hand-over note: the controller was put to sleep by Nova's own gate pause
-    /// (the update hold) right before the restart into this image.
-    UpdateHandover,
+    /// A valid hand-over note: right before the restart, planned or not, the controller slept
+    /// by Nova's own gate pause ([`Charger::own_pause_to_hand_over`](super::Charger::own_pause_to_hand_over)).
+    OwnPause,
 }
 
 /// The firmware update hold in force (change `m2-ota-not-while-charging`, design D2).

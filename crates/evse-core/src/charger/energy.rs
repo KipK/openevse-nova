@@ -4,14 +4,12 @@
 //! the debounced presence feeds the meter only and replaces `vehicle_connected` nowhere.
 use rapi::link::{Health, Observed, Snapshot, MAX_VOLTAGE_MV};
 
-use super::{vehicle_presence, STATE_C};
+use super::{vehicle_presence, STATE_C, VFLAG_BOOT_LOCK};
 
 /// Longest interval between two `$GG` readings that counts (D2): the rest of a gap is lost.
 pub const MAX_STEP_MS: u64 = 3000;
 /// Plausible `$GG` current range, in mA (D2).
 pub const MAX_CURRENT_MA: i32 = 80_000;
-/// Boot-lock flag of the controller's vflags (A12): the readings carry no presence.
-const VFLAG_BOOT_LOCK: u16 = 0x4000;
 
 /// What core 0 reads from core 1 (D1). Wrapping counters since boot, never reset.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

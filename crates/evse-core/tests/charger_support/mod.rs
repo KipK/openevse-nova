@@ -29,11 +29,11 @@
 //! Change `m2-ota-not-while-charging` (task 1.4): while the firmware update hold the harness
 //! handed in is in force (a number given, less than `HOLD_MAX_MS` since the harness first
 //! gave it), no `$FE` or `$SB` of Nova's and no console `$FE`, `$FD` or `$FR` is written. A
-//! restart may carry the update hand-over hint: the sleep the new run first reads is then
+//! restart may carry the hand-over hint: the sleep the new run first reads is then
 //! Nova's own pause only if that reading comes with the link up, within `HANDOVER_MAX_MS` of
-//! the hint's creation and with no controller reboot since the restart; otherwise it is an
-//! external stop, whoever caused it. A press before that reading that put nothing on the wire
-//! is part of the sleep it shows.
+//! the hint's creation, with no controller reboot since the restart and with the boot lock
+//! released (change `m2-pause-across-restart` D2); otherwise it is an external stop, whoever
+//! caused it. The pause is never offered any more when a `$FE` or `$SB` is taken.
 //!
 //! Change `m2-load-shedding` (task 3.10): with [`ChargerHarness::grid`] set, every wake of the
 //! clock is a control turn of core 1, which hands over the shedding settings and the grid
@@ -362,16 +362,30 @@ impl ChargerHarness {
         self.restart(cfg, settings, None);
     }
 
-    /// [`Self::restart_nova`] with the update hand-over hint created at `created_ms`.
+    /// [`Self::restart_nova`] with the hand-over hint created at `created_ms`.
     pub fn restart_nova_handover(&mut self, settings: UserSettings, created_ms: u64) {
         let cfg = *self.ch.config();
         self.restart(cfg, settings, Some(created_ms));
     }
 
+    /// Nova crashes now and starts again at once with the stored settings; the hint is given
+    /// only if the pause was offered at that moment, as the hand-over note does (change
+    /// `m2-pause-across-restart`). Returns whether it was.
+    pub fn crash_nova(&mut self) -> bool {
+        let settings = self.ch.settings();
+        let offered = self.ch.own_pause_to_hand_over();
+        if offered {
+            self.restart_nova_handover(settings, self.now);
+        } else {
+            self.restart_nova(settings);
+        }
+        offered
+    }
+
     fn restart(&mut self, cfg: ChargerConfig, settings: UserSettings, hint: Option<u64>) {
         let ch = Charger::new(cfg, settings);
         self.ch = match hint {
-            Some(created_ms) => ch.with_start_hint(StartHint::UpdateHandover, created_ms),
+            Some(created_ms) => ch.with_start_hint(StartHint::OwnPause, created_ms),
             None => ch,
         };
         self.handover_from = hint;
@@ -648,6 +662,11 @@ impl ChargerHarness {
             return Some(chunks);
         }
         self.check_frame(&body);
+        assert!(
+            !matches!(body.as_str(), "FE" | "SB") || !self.ch.own_pause_to_hand_over(),
+            "{body} at {} while the pause is still offered for a hand-over",
+            self.now
+        );
         let sent_idx = self.sent.len();
         if let Some(id) = self.ch.console_reapplied() {
             self.reapplied.push((sent_idx, id));
@@ -730,6 +749,8 @@ impl ChargerHarness {
         for _ in 0..1000 {
             if !self.step() {
                 self.check_resent_corrected();
+                // Its `debug_assert` on the latches holds after every input.
+                let _ = self.ch.own_pause_to_hand_over();
                 return;
             }
         }
@@ -876,7 +897,9 @@ impl ChargerHarness {
     /// The conditions "link up" (`Health::Up` when the reading is judged) and "less than
     /// [`HANDOVER_MAX_MS`] from the hint's creation" mirror the core's on purpose: they are
     /// the spec's I7 thresholds, not something the oracle derives on its own. The reboot
-    /// condition is the oracle's own, from the fake controller's transitions.
+    /// condition is the oracle's own, from the fake controller's transitions, and so is the
+    /// boot lock, which also shows a reboot before this run (change
+    /// `m2-pause-across-restart` P11).
     fn judge_handover(&mut self) {
         let Some(from_ms) = self.handover_from else {
             return;
@@ -896,7 +919,8 @@ impl ChargerHarness {
             && reading.value == 0xFE
             && up
             && reading.observed_at_ms.saturating_sub(from_ms) < HANDOVER_MAX_MS
-            && !rebooted;
+            && !rebooted
+            && !self.ctl.boot_locked;
         let nova_pause = matches!(
             self.ch.state(self.now).status,
             ChargeStatus::Paused {
@@ -1011,14 +1035,7 @@ impl ChargerHarness {
         if self.handover_from.is_some() && first_asleep {
             let before_run = |(i, _): &(usize, u64)| *i < self.run_transitions_from;
             if self.handed_over {
-                // Nor can a press between the run's start and its first reading that put
-                // nothing on the wire be told from it: that reading is Nova's by the spec.
-                // The firmware gives no hint then: a press acts only while the button is
-                // not Nova's (`m2-ota-not-while-charging` D5 rule 5).
-                let unseen = |(i, t): &(usize, u64)| {
-                    *i < self.first_seen_transition && self.ctl.silent_presses.contains(t)
-                };
-                return ext.filter(|e| !before_run(e) && !unseen(e)).map(|(_, t)| t);
+                return ext.filter(|e| !before_run(e)).map(|(_, t)| t);
             }
             if ext.is_none_or(|e| before_run(&e)) {
                 if let Some((_, t)) = any_sleep.filter(before_run) {

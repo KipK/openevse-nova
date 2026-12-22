@@ -11,7 +11,8 @@
 //! Ownership: one task drives the charger; it owns the link, the user settings, the
 //! latches and the event queue. No locking inside. Cancellation is not a concept here:
 //! every call completes synchronously. A Nova reboot is a new `Charger` (user pause and
-//! latches are lost, a sleeping controller is then an external stop, owner decision Q1).
+//! latches are lost, a sleeping controller is then an external stop, owner decision Q1),
+//! unless the previous run handed its own pause over ([`Charger::own_pause_to_hand_over`]).
 mod energy;
 mod events;
 mod inputs;
@@ -59,6 +60,9 @@ use user::UserState;
 const VFLAG_EV_CONNECTED: u16 = 0x0100;
 /// `ECVF_CHARGING_ON`, vflags bit 0x0040: the controller holds its relay closed.
 const VFLAG_RELAY_CLOSED: u16 = 0x0040;
+/// The controller's boot lock: set at every boot of a build that has it, before any sleep of
+/// its delay timer, and cleared only by `$SB`.
+const VFLAG_BOOT_LOCK: u16 = 0x4000;
 const STATE_A: u8 = 0x01;
 const STATE_B: u8 = 0x02;
 const STATE_C: u8 = 0x03;
@@ -92,6 +96,14 @@ pub fn vehicle_presence(
         STATE_A | STATE_SLEEPING => Some(flag),
         _ => None,
     }
+}
+
+/// The latest vflags are known and show the boot lock released: a controller with a boot lock
+/// has not rebooted since a `$SB` (change `m2-pause-across-restart`, design D2).
+fn boot_lock_released(snapshot: &Snapshot) -> bool {
+    snapshot
+        .vflags
+        .is_some_and(|v| v.value & VFLAG_BOOT_LOCK == 0)
 }
 
 /// A charge is in progress (change `m2-ota-not-while-charging`, design D1, I2): `state`, read
@@ -190,7 +202,7 @@ pub struct Charger {
     gates_open_since_ms: Option<u64>,
     /// See [`Charger::hold_for_update`].
     update_hold: Option<HoldSeen>,
-    /// Creation time of an update hand-over hint not used or discarded yet (see
+    /// Creation time of a hand-over hint not used or discarded yet (see
     /// [`Charger::with_start_hint`]).
     handover_from_ms: Option<u64>,
     resolution: Resolution,
@@ -251,19 +263,48 @@ impl Charger {
         }
     }
 
-    /// The previous image's hand-over (change `m2-ota-not-while-charging`, design D5, I7),
-    /// with `now_ms`, the time of this creation on the clock of every later call. The first
+    /// The previous run's hand-over (changes `m2-ota-not-while-charging` D5, I7, and
+    /// `m2-pause-across-restart` D2), with `now_ms`, the time of this creation on the clock of every later call. The first
     /// state observation decides: a reading received with the link up that shows the
-    /// controller sleeping is Nova's own gate pause, not an external stop, if it comes
-    /// within [`HANDOVER_MAX_MS`] of `now_ms` and no controller reboot was seen or detected
-    /// before it. Any other first observation, a first sleeping report received while the
-    /// link is not up, or a reboot first, discards the hint: the sleep is then an external
-    /// stop, as without it.
+    /// controller sleeping and its boot lock released is Nova's own gate pause, not an
+    /// external stop, if it comes within [`HANDOVER_MAX_MS`] of `now_ms` and no controller
+    /// reboot was seen or detected before it. Any other first observation, a first sleeping
+    /// report received while the link is not up, or a reboot first, discards the hint: the
+    /// sleep is then an external stop, as without it. The boot lock shown means that the
+    /// controller rebooted while Nova was down, into the sleep of its delay timer.
     pub fn with_start_hint(mut self, hint: StartHint, now_ms: u64) -> Charger {
         match hint {
-            StartHint::UpdateHandover => self.handover_from_ms = Some(now_ms),
+            StartHint::OwnPause => self.handover_from_ms = Some(now_ms),
         }
         self
+    }
+
+    /// The controller's present sleep is only Nova's own gate pause, and confirmed, as of the
+    /// last input call: it may be handed over to the next Nova start (change
+    /// `m2-pause-across-restart`, design D2). The next run then ends it by the resume rules, so
+    /// every doubt says no.
+    pub fn own_pause_to_hand_over(&self) -> bool {
+        // 1. Link up, a fresh state, and nothing but a gate (its dwell included) holds the
+        // pause: no external stop, user pause, mode Off or pending resume.
+        let gate_pause = self.link.health() == Health::Up
+            && self.status(self.now_ms)
+                == ChargeStatus::Paused {
+                    by: PausedBy::Nova(PauseCause::Gate),
+                };
+        let offered = gate_pause
+            // 2. A press cannot have put the controller to sleep.
+            && self.button_owned()
+            // 3. A reading after the accepted `$FS` showed the sleep. The one before it could
+            // still be an external stop that the next reading latches again.
+            && self.obs.pause_confirmed_at_ms.is_some()
+            // 4. The next run tells by the lock whether the controller rebooted meanwhile.
+            && boot_lock_released(self.link.snapshot());
+        // What the takeover sets again follows from rules 1 and 3 together.
+        debug_assert!(
+            !offered || (self.run.nova_paused && !self.run.external_stop),
+            "a pause offered for a hand-over is not Nova's"
+        );
+        offered
     }
 
     /// Takes the grid readings of this control turn, with the MQTT settings rev and topics they
@@ -888,6 +929,7 @@ impl Charger {
             let handed_over = self.handover_from_ms.take().is_some_and(|from_ms| {
                 o.value == STATE_SLEEPING
                     && self.link.health() == Health::Up
+                    && boot_lock_released(snap)
                     && o.observed_at_ms.saturating_sub(from_ms) < HANDOVER_MAX_MS
             });
             self.run.on_state(now, o.value, rc, owned);
@@ -1391,4 +1433,26 @@ fn is_wake_frame(frame: &Frame) -> bool {
         frame.as_bytes(),
         [b'$', b'F', b'E', b' ' | b'^', ..] | [b'$', b'S', b'B', b' ' | b'^', ..]
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A state reading always comes with its vflags, so no wire sequence reaches `None`.
+    #[test]
+    fn unknown_vflags_do_not_show_a_released_boot_lock() {
+        let released = |vflags: Option<u16>| {
+            boot_lock_released(&Snapshot {
+                vflags: vflags.map(|value| Observed {
+                    value,
+                    observed_at_ms: 0,
+                }),
+                ..Snapshot::default()
+            })
+        };
+        assert!(!released(None));
+        assert!(!released(Some(VFLAG_BOOT_LOCK | VFLAG_EV_CONNECTED)));
+        assert!(released(Some(VFLAG_EV_CONNECTED)));
+    }
 }

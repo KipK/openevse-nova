@@ -8,6 +8,7 @@ mod link_support;
 use charger_support::{by_nova, config, normal, ChargerHarness, Grid, EXTERNAL};
 use evse_core::charger::{
     ChargeStatus, Command, Mode, PauseCause, PausedBy, Rejected, DEFAULT_RESUME_DWELL_MS,
+    MIN_OFF_MS,
 };
 use evse_core::constraints::{CapSource, CapState, ControllerTarget, Gate, Gates};
 use evse_core::measurement::{PayloadError, Quantity, RawReading};
@@ -978,4 +979,101 @@ fn a_shedding_pause_is_the_gate_below_minimum_and_nothing_else() {
             value_ma: 0..=5_999
         })
     ));
+}
+
+// ---- change `m2-pause-across-restart`, task 1.1: a Nova restart during a stop -----------------
+
+/// Nova crashes and restarts now, with no reading kept: the readings live in RAM.
+fn crash(h: &mut ChargerHarness) -> bool {
+    h.grid.as_mut().unwrap().readings = [None; Quantity::COUNT];
+    h.crash_nova()
+}
+
+/// 9,000 W of house load alone: no room for the vehicle.
+fn stopped_by_the_house(fallback: Fallback) -> ChargerHarness {
+    let mut h = charging(16, fallback, 8_000);
+    feed(&mut h, GridPower, 12_000, 10_000);
+    feed(&mut h, GridPower, 9_000, 60_000);
+    assert_eq!(h.ctl.state, 0xFE);
+    assert_eq!(h.status(), by_nova(PauseCause::Gate));
+    h
+}
+
+#[test]
+fn scenario_restart_during_a_load_shedding_stop() {
+    let mut h = stopped_by_the_house(Fallback::Stop);
+    assert!(crash(&mut h));
+    let (start, from) = (h.nova_start_ms, h.sent.len());
+    assert_eq!(h.status(), by_nova(PauseCause::Gate));
+    // 5,000 W left at 230 V.
+    let mut opened = None;
+    while h.ctl.state == 0xFE {
+        assert_eq!(h.status(), by_nova(PauseCause::Gate), "at {}", h.now);
+        feed(&mut h, GridPower, 4_000, 1_000);
+        if opened.is_none() && h.ch.state(h.now).closed.is_empty() {
+            opened = Some(h.now);
+        }
+        assert!(h.now < start + 120_000, "no resume");
+    }
+    assert_eq!(h.count(from, "FE"), 1);
+    let fe = h.sent[h.index_of(from, "FE").unwrap()].at_ms;
+    // `opened` is read once a second.
+    assert!(fe + 1_000 >= opened.unwrap() + DWELL_MS);
+    feed(&mut h, GridPower, 4_000, 60_000);
+    assert_eq!(h.status(), ChargeStatus::Charging);
+    assert_eq!(h.count(from, "FE"), 1);
+}
+
+#[test]
+fn scenario_user_pause_during_a_gate_pause() {
+    let mut h = stopped_by_the_house(Fallback::Stop);
+    assert!(h.ch.own_pause_to_hand_over());
+    h.ch.command(h.now, Command::Pause).unwrap();
+    assert!(!h.ch.own_pause_to_hand_over());
+}
+
+#[test]
+fn scenario_user_pause_before_a_restart() {
+    let mut h = stopped_by_the_house(Fallback::Stop);
+    h.command(Command::Pause).unwrap();
+    assert!(!crash(&mut h));
+    let from = h.sent.len();
+    feed(&mut h, GridPower, 4_000, 300_000);
+    assert!(h.ch.state(h.now).closed.is_empty());
+    assert_eq!(h.ch.state(h.now).permitted_ma, 16_000);
+    assert_eq!(h.status(), EXTERNAL);
+    assert_eq!(wakes(&h, from), 0, "{:?}", h.bodies_from(from));
+    h.command(Command::Resume).unwrap();
+    feed(&mut h, GridPower, 4_000, 5_000);
+    assert_eq!(h.count(from, "FE"), 1);
+}
+
+#[test]
+fn scenario_restart_with_fallback_min_and_no_reading() {
+    let mut h = stopped_by_the_house(Fallback::Min);
+    assert!(crash(&mut h));
+    let (start, from) = (h.nova_start_ms, h.sent.len());
+    assert_eq!(h.shedding_cap_ma(), Some(6_000));
+    h.advance(MIN_OFF_MS - 1);
+    assert_eq!(wakes(&h, from), 0, "{:?}", h.bodies_from(from));
+    h.advance(60_000);
+    assert_eq!(h.count(from, "FE"), 1);
+    assert!(h.sent[h.index_of(from, "FE").unwrap()].at_ms >= start + MIN_OFF_MS);
+    for _ in 0..60 {
+        h.advance(10_000);
+        assert_eq!(h.status(), ChargeStatus::Charging);
+        assert_eq!(h.ctl.capacity_a, 6);
+    }
+}
+
+#[test]
+fn scenario_restart_with_fallback_stop_and_no_reading() {
+    let mut h = stopped_by_shedding(16);
+    assert!(crash(&mut h));
+    let from = h.sent.len();
+    for _ in 0..60 {
+        assert_eq!(h.status(), by_nova(PauseCause::Gate), "at {}", h.now);
+        h.advance(10_000);
+    }
+    assert_eq!(wakes(&h, from), 0, "{:?}", h.bodies_from(from));
 }

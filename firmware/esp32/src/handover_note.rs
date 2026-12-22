@@ -59,7 +59,7 @@ fn take() -> [u32; 3] {
 pub fn boot_hint(own_seq: Option<u32>) -> Option<StartHint> {
     let read = note_read(take(), own_seq);
     info!("boot: hand-over note {}", read.as_str());
-    (read == NoteRead::Valid).then_some(StartHint::UpdateHandover)
+    (read == NoteRead::Valid).then_some(StartHint::OwnPause)
 }
 
 // Test images only (`no-handover-note` implies `test-hooks`, which `build.rs` refuses in release): the
