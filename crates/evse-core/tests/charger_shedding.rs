@@ -158,18 +158,6 @@ fn scenario_shedding_enabled() {
 }
 
 #[test]
-fn a_defaulted_phase_count_counts_three() {
-    let run = |phases_defaulted| {
-        let mut h = charging(16, Fallback::Min, 8_000);
-        h.grid.as_mut().unwrap().phases_defaulted = phases_defaulted;
-        feed(&mut h, GridPower, 8_000, 20_000);
-        h.shedding_cap_ma()
-    };
-    assert_eq!(run(false), Some(20_347));
-    assert_eq!(run(true), Some(17_449));
-}
-
-#[test]
 fn three_phases_need_three_currents() {
     let mut h = charging(16, Fallback::Min, 3_000);
     h.grid.as_mut().unwrap().settings = Settings {
@@ -181,6 +169,15 @@ fn three_phases_need_three_currents() {
     assert_eq!(needed(&h), [false, true, false, false]);
     h.set_installer(32_000, 3);
     assert_eq!(needed(&h), [false, true, true, true]);
+}
+
+#[test]
+fn a_change_of_the_phase_count_scales_the_power_cap() {
+    let mut h = charging(16, Fallback::Min, 8_000);
+    assert_eq!(h.shedding_cap_ma(), Some(20_347));
+    h.set_installer(32_000, 3);
+    feed(&mut h, GridPower, 8_000, 20_000);
+    assert_eq!(h.shedding_cap_ma(), Some(17_449));
 }
 
 #[test]

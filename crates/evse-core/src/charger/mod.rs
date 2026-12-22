@@ -168,8 +168,6 @@ pub struct Charger {
     grid_voltage: VoltageSelector,
     /// Load shedding (`m2-load-shedding`): moved by [`Charger::evaluate`], read by the resolver.
     shedder: Shedder,
-    /// See [`Charger::set_shedding`].
-    phases_defaulted: bool,
     /// Sync generation whose `$GE` flags were checked for the button (0: none yet).
     button_checked_gen: u32,
     button_request: Option<RequestId>,
@@ -232,7 +230,6 @@ impl Charger {
             energy: EnergyTracker::default(),
             grid_voltage: VoltageSelector::new(),
             shedder: Shedder::new(),
-            phases_defaulted: false,
             button_checked_gen: 0,
             button_request: None,
             button_failed_on: None,
@@ -290,24 +287,15 @@ impl Charger {
 
     /// The installer's load shedding settings (`m2-load-shedding` D8), a level: call it at every
     /// control turn, before [`Charger::observe_grid`]. They act from the next input call; until
-    /// the first call shedding is disabled. `phases_defaulted`: the installer never chose the
-    /// phase count, so shedding counts three phases whatever [`Charger::set_installer`] was given.
-    pub fn set_shedding(&mut self, settings: SheddingSettings, phases_defaulted: bool) {
+    /// the first call shedding is disabled. Limits are never stored without a phase count that the
+    /// installer chose, so [`ChargerConfig::installer_phases`] counts here.
+    pub fn set_shedding(&mut self, settings: SheddingSettings) {
         self.shedder.set_settings(settings);
-        self.phases_defaulted = phases_defaulted;
     }
 
     /// The grid inputs that load shedding needs: grid power, then L1, L2 and L3.
     pub fn shedding_inputs(&self) -> [Option<InputView>; shedder::INPUTS] {
-        self.shedder.inputs(self.shedding_phases())
-    }
-
-    fn shedding_phases(&self) -> u8 {
-        if self.phases_defaulted {
-            3
-        } else {
-            self.cfg.installer_phases
-        }
+        self.shedder.inputs(self.cfg.installer_phases)
     }
 
     fn effective_voltage(&self) -> EffectiveVoltage {
@@ -1014,7 +1002,7 @@ impl Charger {
             }),
             commanded_ma,
             voltage_mv: self.effective_voltage().value_mv,
-            phases: self.shedding_phases(),
+            phases: self.cfg.installer_phases,
         };
         self.shedder.evaluate(&turn);
     }

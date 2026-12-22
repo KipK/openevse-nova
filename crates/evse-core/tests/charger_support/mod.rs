@@ -141,7 +141,6 @@ pub struct Sent {
 #[derive(Clone, Debug)]
 pub struct Grid {
     pub settings: Settings,
-    pub phases_defaulted: bool,
     pub rev: u32,
     pub configured: u8,
     pub readings: [Option<RawReading>; Quantity::COUNT],
@@ -152,7 +151,6 @@ impl Grid {
     pub fn new(settings: Settings) -> Grid {
         Grid {
             settings,
-            phases_defaulted: false,
             rev: 1,
             configured: 0b11_1111,
             readings: [None; Quantity::COUNT],
@@ -519,7 +517,7 @@ impl ChargerHarness {
     /// The start of a control turn: the levels, then the readings of one snapshot.
     pub fn hand_over_grid(&mut self) {
         if let Some(grid) = &self.grid {
-            self.ch.set_shedding(grid.settings, grid.phases_defaulted);
+            self.ch.set_shedding(grid.settings);
             self.ch
                 .observe_grid(grid.rev, grid.configured, &grid.readings);
         }
