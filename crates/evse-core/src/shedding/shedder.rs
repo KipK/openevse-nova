@@ -60,6 +60,13 @@ pub struct SheddingStatus {
     pub power_limit_w: Option<u32>,
 }
 
+impl SheddingStatus {
+    const OFF: SheddingStatus = SheddingStatus {
+        state: SheddingState::Off,
+        power_limit_w: None,
+    };
+}
+
 /// One needed input as shown to the user.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InputView {
@@ -123,8 +130,18 @@ impl Limit {
     }
 }
 
+/// The lowest cap of the running inputs, [`NO_LIMIT_MA`] without any.
+struct Caps {
+    /// With the lowest vehicle current.
+    low_ma: u32,
+    /// With the highest vehicle current.
+    high_ma: u32,
+    /// Idem, of the inputs over their limit alone.
+    over_ma: u32,
+}
+
 /// See the module documentation. Owner: the charger, one task.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Shedder {
     settings: Settings,
     inputs: GridInputs,
@@ -166,10 +183,7 @@ impl Shedder {
             stopped: false,
             output: CapState::Absent,
             retained_ma: [NO_LIMIT_MA; INPUTS],
-            status: SheddingStatus {
-                state: SheddingState::Off,
-                power_limit_w: None,
-            },
+            status: SheddingStatus::OFF,
         }
     }
 
@@ -197,49 +211,103 @@ impl Shedder {
         self.inputs
             .evaluate(t.now_ms, self.settings.refresh_delay_s, ev);
         if !self.settings.enabled {
-            *self = Shedder {
-                settings: self.settings,
-                inputs: self.inputs,
-                ev: self.ev,
-                ..Shedder::new()
-            };
+            self.reset_cap();
             return;
         }
 
-        let limits = self.limits(t);
-        let reason = self.fallback_reason(&limits);
+        let needed = self.needed(t.phases);
+        let reason = self.fallback_reason(&needed);
         let live = reason.is_none();
-        let paused = t.commanded_ma == 0;
+        let caps = self.caps(&needed, t);
+        let retained_ma = array::from_fn(|i| match needed[i].and_then(|input| input.retained()) {
+            Some(r) => self.limit(i, t).cap_ma(r.value_milli, r.ev_high_ma),
+            None => NO_LIMIT_MA,
+        });
+        let power_limit_w = needed[0].map(|_| self.power_limit_w());
+
+        self.move_cap(t, &caps, live);
+        self.set_output(t.now_ms, live);
+        self.retained_ma = retained_ma;
+        self.status = SheddingStatus {
+            state: match reason {
+                None => SheddingState::Active,
+                Some(reason) => SheddingState::Fallback {
+                    kind: self.settings.fallback,
+                    reason,
+                },
+            },
+            power_limit_w,
+        };
+    }
+
+    /// Everything but the settings, the inputs and the vehicle's current, as in
+    /// [`Shedder::new`]. In place: a second `Shedder` is too large for the stack of core 1.
+    fn reset_cap(&mut self) {
+        // Every field is named, so a new one cannot be forgotten here.
+        let Shedder {
+            settings: _,
+            inputs: _,
+            ev: _,
+            cap_ma,
+            lows,
+            low_bucket_ms,
+            highs,
+            stopped,
+            output,
+            retained_ma,
+            status,
+        } = self;
+        *cap_ma = NO_LIMIT_MA;
+        *lows = Window::EMPTY;
+        *low_bucket_ms = 0;
+        *highs = Window::EMPTY;
+        *stopped = false;
+        *output = CapState::Absent;
+        *retained_ma = [NO_LIMIT_MA; INPUTS];
+        *status = SheddingStatus::OFF;
+    }
+
+    /// What the needed inputs allow at `t`.
+    fn caps(&self, needed: &[Option<&GridInput>; INPUTS], t: &Turn) -> Caps {
         // The vehicle may draw all it is told while nothing tells.
         let unseen_ma = if self.ev.is_silent(t.now_ms) {
             t.commanded_ma
         } else {
             0
         };
-
-        let mut low = NO_LIMIT_MA;
-        let mut high = NO_LIMIT_MA;
-        let mut over = NO_LIMIT_MA;
-        for (input, limit) in self.needed(&limits) {
+        let mut caps = Caps {
+            low_ma: NO_LIMIT_MA,
+            high_ma: NO_LIMIT_MA,
+            over_ma: NO_LIMIT_MA,
+        };
+        for (i, input) in needed.iter().enumerate() {
             // A waiting input lowers too; a stale one moves nothing (INV1).
-            let running = matches!(input.status(), InputStatus::Live | InputStatus::Waiting);
-            let Some(reading) = input.newest().filter(|_| running) else {
+            let Some(reading) = input
+                .filter(|i| matches!(i.status(), InputStatus::Live | InputStatus::Waiting))
+                .and_then(GridInput::newest)
+            else {
                 continue;
             };
+            let limit = self.limit(i, t);
             let value = reading.value_milli;
-            low = low.min(limit.cap_ma(value, reading.ev.low_ma));
+            caps.low_ma = caps.low_ma.min(limit.cap_ma(value, reading.ev.low_ma));
             if limit.exceeded(value) {
-                let cap = limit.cap_ma(value, reading.ev.high_ma);
-                over = over.min(cap);
-                high = high.min(cap);
+                let cap_ma = limit.cap_ma(value, reading.ev.high_ma);
+                caps.over_ma = caps.over_ma.min(cap_ma);
+                caps.high_ma = caps.high_ma.min(cap_ma);
             } else {
-                high = high.min(limit.cap_ma(value, reading.ev.high_ma.max(unseen_ma)));
+                let ev_ma = reading.ev.high_ma.max(unseen_ma);
+                caps.high_ma = caps.high_ma.min(limit.cap_ma(value, ev_ma));
             }
         }
+        caps
+    }
 
+    /// Moves the cap in force (D4.3, D6). `live`: every needed input is.
+    fn move_cap(&mut self, t: &Turn, caps: &Caps, live: bool) {
         // The second in which shedding starts is not a whole one: it allows no fall yet.
         let known = !self.highs.is_empty();
-        let held_high = if known { high } else { NO_LIMIT_MA };
+        let held_high = if known { caps.high_ma } else { NO_LIMIT_MA };
         self.highs.push(t.now_ms / 1000, held_high, u32::max);
         let low_bucket_ms = u64::from(self.settings.rise_filter_s.max(HOLD_S)) * 1000 / RISE_PARTS;
         if low_bucket_ms != self.low_bucket_ms {
@@ -250,24 +318,28 @@ impl Shedder {
         if live && self.stopped {
             // A restart never waits for the rise filter (owner, Q9): the relay is open, so the
             // vehicle's current is known.
-            self.cap_ma = low;
-        } else {
-            if live {
-                self.push_low(t.now_ms, low);
-                let agreed = self.lows.values().min().unwrap_or(NO_LIMIT_MA);
-                self.cap_ma = self.cap_ma.max(agreed);
-            }
-            let held = if paused {
-                high
-            } else {
-                self.highs.values().max().unwrap_or(NO_LIMIT_MA)
-            };
-            self.cap_ma = self.cap_ma.min(over).min(held);
+            self.cap_ma = caps.low_ma;
+            return;
         }
+        if live {
+            self.push_low(t.now_ms, caps.low_ma);
+            let agreed = self.lows.values().min().unwrap_or(NO_LIMIT_MA);
+            self.cap_ma = self.cap_ma.max(agreed);
+        }
+        let paused = t.commanded_ma == 0;
+        let held = if paused {
+            caps.high_ma
+        } else {
+            self.highs.values().max().unwrap_or(NO_LIMIT_MA)
+        };
+        self.cap_ma = self.cap_ma.min(caps.over_ma).min(held);
         if !live {
             self.cap_ma = self.cap_ma.min(FALLBACK_CAP_MA);
         }
+    }
 
+    /// The output from the cap in force, and what a shedding stop does to the rise filter.
+    fn set_output(&mut self, now_ms: u64, live: bool) {
         self.output = match (live, self.settings.fallback) {
             (true, _) if self.cap_ma == NO_LIMIT_MA => CapState::Absent,
             (true, _) => CapState::Fresh {
@@ -283,27 +355,10 @@ impl Shedder {
         self.stopped = self.output.value_ma().is_some_and(|ma| ma < MIN_CHARGE_MA);
         if was_stopped || self.stopped {
             // Rises wait for the whole filter from the end of the stop.
-            self.restart_rise(t.now_ms);
+            self.restart_rise(now_ms);
         } else if !live {
-            self.push_low(t.now_ms, self.cap_ma);
+            self.push_low(now_ms, self.cap_ma);
         }
-
-        self.retained_ma = array::from_fn(|i| {
-            let (Some(limit), Some(r)) = (limits[i], self.input(i).retained()) else {
-                return NO_LIMIT_MA;
-            };
-            limit.cap_ma(r.value_milli, r.ev_high_ma)
-        });
-        self.status = SheddingStatus {
-            state: match reason {
-                None => SheddingState::Active,
-                Some(reason) => SheddingState::Fallback {
-                    kind: self.settings.fallback,
-                    reason,
-                },
-            },
-            power_limit_w: limits[0].map(|_| self.power_limit_w()),
-        };
     }
 
     /// The cap for the resolver, retained readings included: they only lower it (INV2).
@@ -333,13 +388,13 @@ impl Shedder {
 
     /// The needed inputs: grid power, then L1, L2 and L3. `None` for one not needed.
     pub fn inputs(&self, phases: u8) -> [Option<InputView>; INPUTS] {
-        let needed = self.needed_mask(phases);
+        let needed = self.needed(phases);
         array::from_fn(|i| {
-            let input = self.input(i);
+            let input = needed[i].filter(|_| self.settings.enabled)?;
             let retained = input
                 .retained()
                 .filter(|_| self.lowers(self.retained_ma[i]));
-            (self.settings.enabled && needed[i]).then(|| InputView {
+            Some(InputView {
                 status: input.status(),
                 reading: match retained {
                     Some(r) => Some((r.value_milli, r.received_at_ms)),
@@ -354,28 +409,39 @@ impl Shedder {
         retained_ma < self.output.value_ma().unwrap_or(NO_LIMIT_MA)
     }
 
-    fn input(&self, i: usize) -> &GridInput {
-        match i.checked_sub(1).and_then(|l| self.inputs.currents().get(l)) {
-            Some(current) => current,
-            None => self.inputs.power(),
-        }
+    /// The inputs the active limits need (D3), in the order of [`Shedder::inputs`]. A limit is
+    /// active when its value is set and one of its topics is configured; its other topics are
+    /// then missing, not optional.
+    fn needed(&self, phases: u8) -> [Option<&GridInput>; INPUTS] {
+        let configured = |input: &GridInput| input.status() != InputStatus::Missing;
+        let power = self.inputs.power();
+        let currents = self.inputs.currents();
+        let phases = phase_count(phases);
+        let by_power = self.settings.power_limit_w > 0 && configured(power);
+        let by_current =
+            self.settings.current_limit_ma > 0 && currents.iter().take(phases).any(configured);
+        let [l1, l2, l3] = currents;
+        let three = by_current && phases == 3;
+        [
+            by_power.then_some(power),
+            by_current.then_some(l1),
+            three.then_some(l2),
+            three.then_some(l3),
+        ]
     }
 
-    /// The inputs the active limits need (D3). A limit is active when its value is set and one
-    /// of its topics is configured; its other topics are then missing, not optional.
-    fn needed_mask(&self, phases: u8) -> [bool; INPUTS] {
-        let configured = |input: &GridInput| input.status() != InputStatus::Missing;
-        let phases = phase_count(phases);
-        let power = self.settings.power_limit_w > 0 && configured(self.inputs.power());
-        let current = self.settings.current_limit_ma > 0
-            && self.inputs.currents().iter().take(phases).any(configured);
-        array::from_fn(|i| {
-            if i == 0 {
-                power
-            } else {
-                current && i <= phases
+    /// The limit of the input at `i` of [`Shedder::needed`].
+    fn limit(&self, i: usize, t: &Turn) -> Limit {
+        if i == 0 {
+            Limit::Power {
+                limit_mw: i64::from(self.power_limit_w()) * 1000,
+                mv_phases: i64::from(t.voltage_mv.max(1)) * phase_count(t.phases) as i64,
             }
-        })
+        } else {
+            Limit::Current {
+                limit_ma: i64::from(self.settings.current_limit_ma),
+            }
+        }
     }
 
     fn power_limit_w(&self) -> u32 {
@@ -385,37 +451,17 @@ impl Shedder {
             .map_or(configured_w, |w| w.min(configured_w))
     }
 
-    fn limits(&self, t: &Turn) -> [Option<Limit>; INPUTS] {
-        let needed = self.needed_mask(t.phases);
-        let power = Limit::Power {
-            limit_mw: i64::from(self.power_limit_w()) * 1000,
-            mv_phases: i64::from(t.voltage_mv.max(1)) * phase_count(t.phases) as i64,
-        };
-        let current = Limit::Current {
-            limit_ma: i64::from(self.settings.current_limit_ma),
-        };
-        array::from_fn(|i| needed[i].then_some(if i == 0 { power } else { current }))
-    }
-
-    fn needed<'a>(
-        &'a self,
-        limits: &'a [Option<Limit>; INPUTS],
-    ) -> impl Iterator<Item = (&'a GridInput, Limit)> {
-        limits
-            .iter()
-            .enumerate()
-            .filter_map(|(i, limit)| limit.map(|limit| (self.input(i), limit)))
-    }
-
-    fn fallback_reason(&self, limits: &[Option<Limit>; INPUTS]) -> Option<Reason> {
+    fn fallback_reason(&self, needed: &[Option<&GridInput>; INPUTS]) -> Option<Reason> {
         if self.settings.power_limit_w == 0 && self.settings.current_limit_ma == 0 {
             return Some(Reason::SettingsUnreadable);
         }
-        if limits.iter().all(Option::is_none) {
+        if needed.iter().all(Option::is_none) {
             return Some(Reason::NoSource);
         }
-        self.needed(limits)
-            .filter_map(|(input, _)| match input.status() {
+        needed
+            .iter()
+            .flatten()
+            .filter_map(|input| match input.status() {
                 InputStatus::Live => None,
                 InputStatus::Missing => Some(Reason::InputMissing),
                 InputStatus::Error => Some(Reason::InputError),

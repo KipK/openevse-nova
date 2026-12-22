@@ -40,6 +40,11 @@
 //! readings first. No `$FE` or `$SB` of Nova's is written while the load shedding cap is under
 //! 6000 mA (INV18).
 //!
+//! A `$SC` obeys that cap too, as of the turn that sends it (review 3.13), with one exception:
+//! the target the link re-sends when it learns of a controller reboot is the one of the turn
+//! before. It is the first frame after that, within the cap of the turn before, and the new cap
+//! is applied before the harness is quiet again.
+//!
 //! Change `m1-debug-console` (task 2.5): debug-console frames are recorded apart
 //! (`console_sent`), not in `sent`, and the state changes they cause are
 //! [`Cause::Console`], so a console `$FS` is an external stop in the oracles. They are
@@ -250,6 +255,12 @@ pub struct ChargerHarness {
     run_events_from: usize,
     /// `None`: no grid input at all, shedding disabled.
     pub grid: Option<Grid>,
+    /// The load shedding cap before the last controller bytes.
+    cap_before_rx_ma: Option<u32>,
+    /// Frames sent when Nova last learned of a controller reboot.
+    sent_at_reboot: Option<usize>,
+    /// The re-send after a reboot went above the new load shedding cap.
+    resent_above_cap: bool,
 }
 
 pub fn config() -> ChargerConfig {
@@ -316,6 +327,9 @@ impl ChargerHarness {
             run_transitions_from: 0,
             run_events_from: 0,
             grid: None,
+            cap_before_rx_ma: None,
+            sent_at_reboot: None,
+            resent_above_cap: false,
         }
     }
 
@@ -570,8 +584,10 @@ impl ChargerHarness {
         self.pump();
     }
 
-    /// Deliver controller bytes without taking any frame.
+    /// Deliver controller bytes without taking any frame. A control turn: the readings first.
     pub fn receive(&mut self, bytes: &[u8]) {
+        self.cap_before_rx_ma = self.shedding_cap_ma();
+        self.hand_over_grid();
         self.ch.handle_bytes(self.now, bytes);
         if let Some(o) = self.ch.link().snapshot().state {
             let new = self.active_read_ms.last() != Some(&o.observed_at_ms);
@@ -710,6 +726,7 @@ impl ChargerHarness {
         self.drain_events();
         for _ in 0..1000 {
             if !self.step() {
+                self.check_resent_corrected();
                 return;
             }
         }
@@ -838,6 +855,9 @@ impl ChargerHarness {
                     self.pauses.push(self.now);
                     self.forget_button_resumes();
                     self.drop_pending_stop_resumes();
+                }
+                EventKind::ControllerRebooted { .. } => {
+                    self.sent_at_reboot = Some(self.sent.len());
                 }
                 _ => {}
             }
@@ -1180,6 +1200,24 @@ impl ChargerHarness {
         }
     }
 
+    /// The end of the exception for the re-send after a reboot (module documentation).
+    fn check_resent_corrected(&mut self) {
+        if core::mem::take(&mut self.resent_above_cap) {
+            let cap = self.shedding_cap_ma().unwrap_or(u32::MAX);
+            assert!(
+                u32::from(self.ctl.capacity_a) * 1000 <= cap.max(MIN_LIMIT_MA),
+                "{} A left at {} by the re-send after a reboot, cap {cap} mA",
+                self.ctl.capacity_a,
+                self.now
+            );
+            assert!(
+                cap >= MIN_LIMIT_MA || !matches!(self.ctl.state, 0x02 | 0x03),
+                "awake at {} after a reboot, cap {cap} mA",
+                self.now
+            );
+        }
+    }
+
     fn check_frame(&mut self, body: &str) {
         let tokens: Vec<&str> = body.split(' ').collect();
         let name = tokens[0];
@@ -1208,7 +1246,20 @@ impl ChargerHarness {
         if name == "SC" {
             assert_eq!(tokens.get(2), Some(&"V"), "non-volatile {body}");
             let n: u32 = tokens[1].parse().unwrap();
-            let bound = self.current_bound_ma();
+            let mut bound = self.current_bound_ma();
+            let cap = self.shedding_cap_ma().unwrap_or(u32::MAX);
+            let first_since_reboot = self.sent_at_reboot == Some(self.sent.len());
+            if first_since_reboot && n * 1000 > cap.max(MIN_LIMIT_MA) {
+                let before = self.cap_before_rx_ma.unwrap_or(u32::MAX);
+                assert!(
+                    n * 1000 <= before,
+                    "{body} re-sent at {} above the cap before, {before} mA",
+                    self.now
+                );
+                self.resent_above_cap = true;
+            } else {
+                bound = bound.min(cap);
+            }
             if bound < MIN_LIMIT_MA {
                 // Only the minimum: the reboot re-send, or the cap of a pause applied to a
                 // controller above it (`m1-rapi-link-and-constraints` D3), never a run.

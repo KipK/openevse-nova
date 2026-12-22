@@ -4,6 +4,7 @@
 //! lead or lag that. So each control turn records a range, and a reading takes the lowest and
 //! the highest recorded value of the seconds before its receipt.
 
+use super::window::{skipped, slot};
 use rapi::link::Observed;
 
 /// How far before a receipt the lowest current goes back (rises).
@@ -81,15 +82,13 @@ impl EvCurrent {
         let range = EvRange { low_ma, high_ma };
 
         if second > self.newest {
-            // At most every bucket once, however long the gap.
-            let first = (self.newest + 1).max(second.saturating_sub(BUCKETS as u64 - 1));
-            for skipped in first..second {
-                self.seconds[slot(skipped)] = EvRange::default();
+            for empty in skipped(self.newest, second, BUCKETS) {
+                self.seconds[slot(empty, BUCKETS)] = EvRange::default();
             }
-            self.seconds[slot(second)] = range;
+            self.seconds[slot(second, BUCKETS)] = range;
             self.newest = second;
         } else {
-            let last = &mut self.seconds[slot(self.newest)];
+            let last = &mut self.seconds[slot(self.newest, BUCKETS)];
             *last = last.cover(range);
         }
         range
@@ -120,10 +119,6 @@ impl EvCurrent {
     }
 
     fn recorded(&self, from: u64) -> impl Iterator<Item = &EvRange> {
-        (from..=self.newest).map(|second| &self.seconds[slot(second)])
+        (from..=self.newest).map(|second| &self.seconds[slot(second, BUCKETS)])
     }
-}
-
-fn slot(second: u64) -> usize {
-    (second % BUCKETS as u64) as usize
 }

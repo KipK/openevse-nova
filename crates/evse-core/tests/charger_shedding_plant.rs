@@ -17,6 +17,7 @@ use evse_core::shedding::shedder::SheddingState;
 use evse_core::shedding::{Fallback, Settings};
 use link_support::FakeController;
 use proptest::prelude::*;
+use proptest::test_runner::RngSeed;
 
 const STEP_MS: u64 = 100;
 /// `$GG` is a mean over blocks of this length, polled every second: about 3.3 s late at worst.
@@ -425,8 +426,30 @@ fn gap() -> impl Strategy<Value = Gap> {
     ]
 }
 
+/// The same cases at every run: the bounds here are about sums of delays, and a case that breaks
+/// one is a finding to look at, not a red CI on an unrelated change.
+fn seeded() -> ProptestConfig {
+    ProptestConfig {
+        rng_seed: RngSeed::Fixed(0x5EED),
+        ..ProptestConfig::with_cases(1_000)
+    }
+}
+
+fn apply_gap(plant: &mut Plant, gap: Gap) {
+    match gap {
+        Gap::None => {}
+        Gap::Lost(at, long) => plant.gg_lost = vec![(at, at + long)],
+        Gap::Always => plant.gg_lost = vec![(0, u64::MAX)],
+        Gap::VehicleStops(at, long) => {
+            plant.vehicle_off = (at, at + long);
+            plant.gg_lost = vec![(at - 1_000, at + long)];
+        }
+        Gap::Reboot(at) => plant.reboot_at = Some(at),
+    }
+}
+
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(1_000))]
+    #![proptest_config(seeded())]
 
     /// INV16.
     #[test]
@@ -435,26 +458,107 @@ proptest! {
         gap in gap(),
         phase in 0u64..300,
     ) {
-        match gap {
-            Gap::None => {}
-            Gap::Lost(at, long) => plant.gg_lost = vec![(at, at + long)],
-            Gap::Always => plant.gg_lost = vec![(0, u64::MAX)],
-            Gap::VehicleStops(at, long) => {
-                plant.vehicle_off = (at, at + long);
-                plant.gg_lost = vec![(at - 1_000, at + long)];
-            }
-            Gap::Reboot(at) => plant.reboot_at = Some(at),
-        }
-        let true_cap = plant.true_cap_ma(0);
-        let (_, samples) = Sim::new(plant, phase * 100).run(200_000);
-        for s in &samples {
-            let cap = i64::from(s.cap_ma.unwrap());
+        apply_gap(&mut plant, gap);
+        check_constant_house(plant, gap, phase * 100)?;
+    }
+}
+
+/// INV16 at a constant house load.
+///
+/// How far the cap may go under the true one: a reading that shows the vehicle at `I`, taken
+/// with a highest `$GG` of `G`, gives the true cap less `I − G`. While `$GG` is heard, the next
+/// values make up for it within the 7 s of the fall. In 7 polls one is at most 0.95 s old, the
+/// report is 0.3 s old at least, and only a ramp of 7 s or more matters (4.6 A/s for 32 A): so
+/// `I − G` is at most 4.6 × 0.65 = 3 A ([`UNDER_MA`]; 1.8 A seen in 200,000 random plants).
+/// A vehicle that leaves before `$GG` is back keeps its `G`: see [`unheard_ma`].
+fn check_constant_house(plant: Plant, gap: Gap, phase_ms: u64) -> Result<(), TestCaseError> {
+    let true_cap = plant.true_cap_ma(0);
+    let unheard = unheard_ma(&plant, gap);
+    // The one way to a pause: near the minimum, and not without end.
+    let may_pause = true_cap - unheard < 6_000;
+    let (_, samples) = Sim::new(plant, phase_ms).run(200_000);
+    for s in &samples {
+        let cap = i64::from(s.cap_ma.unwrap());
+        prop_assert!(!s.fallback, "{s:?}");
+        prop_assert!(s.grid_w <= LIMIT_W, "over, {s:?}, true cap {true_cap}");
+        if !may_pause {
             prop_assert!(cap >= 6_000, "shedding paused, {s:?}, true cap {true_cap}");
-            prop_assert!(!s.fallback, "{s:?}");
-            prop_assert!(s.grid_w <= LIMIT_W, "over, {s:?}, true cap {true_cap}");
-            prop_assert!(cap >= true_cap - 2_000, "too low, {s:?}, true cap {true_cap}");
+            let least = true_cap - unheard.max(UNDER_MA);
+            prop_assert!(
+                cap >= least,
+                "too low, {s:?}, true cap {true_cap}, least {least}"
+            );
         }
     }
+    Ok(())
+}
+
+const UNDER_MA: i64 = 3_000;
+
+/// What a vehicle still on its first ramp may add between the last `$GG` and the moment it
+/// leaves: `$GG` is the mean of a block (its middle is 0.55 s before its end), read up to 1.1 s
+/// after that end, and heard up to 1 s before the loss; then the time from the loss to the end.
+fn unheard_ma(plant: &Plant, gap: Gap) -> i64 {
+    const GG_AGE_MS: u64 = 2_650;
+    let (lost_at, leaves_at) = match gap {
+        Gap::VehicleStops(at, _) => (at - 1_000, at),
+        Gap::Reboot(at) => (at, at),
+        Gap::None | Gap::Lost(..) | Gap::Always => return 0,
+    };
+    let ramp_ends = plant.start_delay_ms.max(plant.react_ms) + 32_000_000 / plant.ramp as u64;
+    if lost_at > ramp_ends + GG_AGE_MS {
+        return 0;
+    }
+    plant.ramp * (GG_AGE_MS + leaves_at - lost_at) as i64 / 1_000
+}
+
+/// Review 3.13: 27,259 mA for a true cap of 29,608. The reading measured at 26.8 s has the
+/// vehicle at 28.2 A; the last `$GG` before the loss said 25.9 A, its 0.6 A too much included.
+#[test]
+fn a_vehicle_that_leaves_before_gg_is_back_lowers_the_cap() {
+    let gap = Gap::VehicleStops(27_000, 3_000);
+    let mut plant = Plant {
+        charger_phases: 3,
+        vehicle_phases: 3,
+        rise_filter_s: 20,
+        report: Report::Every(30_000),
+        meter_delay_ms: 2_900,
+        react_ms: 2_700,
+        start_delay_ms: 2_900,
+        ramp: 1_180,
+        gg_offset_ma: 600,
+        ..Plant::new(LIMIT_W - (29_608 * 690 + 999) / 1_000)
+    };
+    apply_gap(&mut plant, gap);
+    check_constant_house(plant.clone(), gap, 16_700).unwrap();
+    let (_, samples) = Sim::new(plant, 16_700).run(200_000);
+    let lowest = samples.iter().map(|s| s.cap_ma.unwrap()).min();
+    assert_eq!(lowest, Some(27_259));
+    // The next report puts it right, after the rise filter.
+    assert_eq!(samples.last().unwrap().cap_ma, Some(29_608));
+}
+
+/// The limit of INV16: the controller reboots during the slow first ramp of a vehicle with a
+/// true cap near the minimum. The cap goes under 6 A, so shedding pauses the charge once.
+#[test]
+fn a_reboot_during_a_slow_first_ramp_near_the_minimum_can_pause_once() {
+    let mut plant = Plant {
+        rise_filter_s: 60,
+        meter_delay_ms: 4_500,
+        react_ms: 2_800,
+        start_delay_ms: 7_000,
+        ramp: 547,
+        ..Plant::new(7_385)
+    };
+    apply_gap(&mut plant, Gap::Reboot(20_000));
+    assert_eq!(plant.true_cap_ma(0), 7_021);
+    let (sim, samples) = Sim::new(plant, 17_100).run(300_000);
+    let pauses = samples.windows(2).filter(|w| !w[0].paused && w[1].paused);
+    assert_eq!(pauses.count(), 1);
+    assert!(samples.iter().all(|s| s.grid_w <= LIMIT_W));
+    let last = samples.last().unwrap();
+    assert_eq!((last.cap_ma, last.ev_ma), (Some(7_021), 7_000));
+    assert_eq!(sim.h.ctl.state, 0x03);
 }
 
 /// The time the vehicle needs to follow a decrease from `ev_ma`.
@@ -527,7 +631,7 @@ fn check_several_changes(
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(1_000))]
+    #![proptest_config(seeded())]
 
     /// INV17, one change. `$GG` exact, or too high with a vehicle that takes what it is told: the
     /// clamp to the command then removes the error.
@@ -715,13 +819,15 @@ fn scenario_slow_oscillation() {
     for rise_filter_s in [0, 60, 300] {
         for phase in [0, 13, 27] {
             let (sim, _) = oscillating(40_000, rise_filter_s, phase);
+            // From the first pause on: the wake that started the charge is not a resume.
             let wakes: Vec<u64> = sim
                 .h
                 .sent
                 .iter()
-                .filter(|s| s.body == "FE")
+                .filter(|s| s.body == "FE" && s.at_ms > sim.started.unwrap())
                 .map(|s| s.at_ms)
                 .collect();
+            assert!(wakes.len() >= 2, "{wakes:?}");
             assert!(wakes.windows(2).all(|w| w[1] - w[0] >= 30_000), "{wakes:?}");
         }
     }

@@ -15,6 +15,8 @@ use evse_core::shedding::shedder::{Reason, SheddingState};
 use evse_core::shedding::{Fallback, Settings};
 use link_support::{Cause, FakeController, Override};
 use proptest::prelude::*;
+use proptest::test_runner::TestRunner;
+use std::cell::RefCell;
 use Quantity::{
     GridCurrentL1, GridCurrentL2, GridCurrentL3, GridPower, GridPowerLimit, GridVoltage,
 };
@@ -409,14 +411,21 @@ fn scenario_off_then_normal_during_a_shedding_pause() {
 
 #[test]
 fn a_resume_refused_during_the_stop_does_not_come_later() {
-    let mut h = stopped_by_shedding(16);
-    // Someone else's stop on top: only the user ends it.
-    let bytes = h.ctl.wake_by_itself(h.now);
+    // An external stop, which only an accepted resume ends, then the shedding stop.
+    let mut h = charging(16, Fallback::Stop, 3_000);
+    let bytes = h.ctl.sleep_by_itself(h.now, Cause::DelayTimer);
     h.inject(&bytes);
-    h.advance(1_000);
-    assert_eq!(h.ctl.state, 0xFE, "Nova pauses it again");
+    h.advance(200_000);
+    assert_eq!(h.shedding_cap_ma(), Some(0));
     let refused = h.command(Command::Resume);
     assert_eq!(refused, Err(Rejected::GateClosed(below_minimum())));
+    let from = h.sent.len();
+    feed(&mut h, GridPower, 3_000, 180_000);
+    assert!(h.ch.state(h.now).closed.is_empty());
+    assert_eq!((wakes(&h, from), h.status()), (0, EXTERNAL));
+    h.command(Command::Resume).unwrap();
+    h.advance(1_000);
+    assert_eq!(h.count(from, "FE"), 1);
 }
 
 #[test]
@@ -495,10 +504,14 @@ enum Op {
         notice: bool,
     },
     Cut(u64),
+    /// A cut with a controller reboot in the middle.
+    CutWithReboot(u64),
     UpdateHold(bool),
-    /// A reading that is no way out of the stop: retained, in error, or one live only.
+    /// A reading that is no way out of the stop: retained, or in error.
     Retained(i32),
     Error,
+    /// Live readings of this power, W, every 5 s for this long, s; 0: one, for the next turn.
+    Live(i32, u64),
 }
 
 fn op() -> impl Strategy<Value = Op> {
@@ -559,6 +572,13 @@ fn apply(h: &mut ChargerHarness, op: Op) {
             h.advance(ms);
             h.ctl.mute = false;
         }
+        Op::CutWithReboot(ms) => {
+            h.ctl.mute = true;
+            h.advance(ms / 2);
+            h.ctl.boot(h.now, false);
+            h.advance(ms / 2);
+            h.ctl.mute = false;
+        }
         Op::UpdateHold(on) => {
             h.hold_for_update(u32::from(on));
         }
@@ -569,6 +589,10 @@ fn apply(h: &mut ChargerHarness, op: Op) {
         Op::Error => {
             let reading = RawReading::live(Err(PayloadError::NotANumber), h.now);
             h.grid.as_mut().unwrap().readings[GridPower.index()] = Some(reading);
+        }
+        Op::Live(w, s) => {
+            put(h, GridPower, w);
+            feed(h, GridPower, w, s * 1000);
         }
         Op::LocalWake | Op::LocalSleep => {}
     }
@@ -595,6 +619,106 @@ proptest! {
         h.advance(30_000);
         prop_assert!(!matches!(h.ctl.state, 0x02 | 0x03), "{:#04x}", h.ctl.state);
     }
+}
+
+/// Cases of [`scenario_commands_while_live_readings_pause_and_resume`] that took each path.
+#[derive(Default)]
+struct Counts {
+    cases: u32,
+    /// Paused by a reading, all inputs live or under the fallback `min`.
+    pause_by_a_reading: u32,
+    wake_after_a_pause: u32,
+    reboot_during_a_pause: u32,
+    cut_during_a_pause: u32,
+}
+
+/// INV18 with live readings that pause and resume the charge, under both fallbacks. The harness
+/// checks each `$FE`, `$SB` and `$SC` against the cap of the turn that sends it.
+#[test]
+fn scenario_commands_while_live_readings_pause_and_resume() {
+    let step = prop_oneof![
+        12 => op(),
+        1 => (1u64..60_000).prop_map(Op::CutWithReboot),
+        6 => (-2_000i32..14_000, prop_oneof![1 => Just(0), 2 => 1u64..60])
+            .prop_map(|(w, s)| Op::Live(w, s)),
+    ];
+    let strategy = (
+        proptest::collection::vec(step, 1..40),
+        prop_oneof![Just(Fallback::Stop), Just(Fallback::Min)],
+        prop_oneof![Just(0u16), Just(20)],
+    );
+    let counts = RefCell::new(Counts::default());
+    let mut runner = TestRunner::new(ProptestConfig {
+        source_file: Some(file!()),
+        ..ProptestConfig::with_cases(10_000)
+    });
+    let result = runner.run(&strategy, |(ops, fallback, rise_filter_s)| {
+        let mut h = ChargerHarness::new(config(), normal(32_000), controller());
+        h.grid = Some(Grid::new(Settings {
+            rise_filter_s,
+            ..power_limit(9_000, fallback)
+        }));
+        // As on the wire: two readings of the controller state never share a millisecond.
+        h.gs_latency_ms = 5;
+        h.start();
+        let mut paused_from = None;
+        let (mut by_a_reading, mut reboot, mut cut) = (false, false, false);
+        for op in ops {
+            if h.shedding_cap_ma().is_some_and(|ma| ma < 6_000) {
+                paused_from.get_or_insert(h.sent.len());
+                by_a_reading |= fallback == Fallback::Min
+                    || h.ch.state(h.now).shedding.state == SheddingState::Active;
+                reboot |= matches!(op, Op::Reboot { .. } | Op::CutWithReboot(_));
+                cut |= matches!(op, Op::Cut(_) | Op::CutWithReboot(_));
+            }
+            apply(&mut h, op);
+        }
+        h.advance(30_000);
+        let cap_ma = h.shedding_cap_ma().unwrap_or(u32::MAX);
+        if matches!(h.ctl.state, 0x02 | 0x03) {
+            let applied_ma = u32::from(h.ctl.capacity_a) * 1000;
+            prop_assert!(applied_ma <= cap_ma, "{applied_ma} mA, cap {cap_ma} mA");
+        }
+        let mut c = counts.borrow_mut();
+        c.cases += 1;
+        c.pause_by_a_reading += u32::from(by_a_reading);
+        c.wake_after_a_pause += u32::from(paused_from.is_some_and(|from| wakes(&h, from) > 0));
+        c.reboot_during_a_pause += u32::from(reboot);
+        c.cut_during_a_pause += u32::from(cut);
+        Ok(())
+    });
+    if let Err(e) = result {
+        panic!("{e}");
+    }
+    let c = counts.into_inner();
+    for (what, n, min) in [
+        ("pause by a reading", c.pause_by_a_reading, 40),
+        ("wake after a pause", c.wake_after_a_pause, 25),
+        ("reboot during a pause", c.reboot_during_a_pause, 20),
+        ("link cut during a pause", c.cut_during_a_pause, 15),
+    ] {
+        let share = n * 100 / c.cases;
+        eprintln!("{what}: {share} %");
+        assert!(share >= min, "{what}: {share} % < {min} %");
+    }
+}
+
+/// The harness's one exception for a `$SC` above the cap: a reading over the limit comes in the
+/// turn that learns of a controller reboot. The link first re-sends the target of the turn
+/// before, then the new one, before anything can draw more: the controller was at 32 A already.
+#[test]
+fn a_reboot_seen_with_an_overload_is_corrected_in_the_same_resync() {
+    let mut h = charging(32, Fallback::Min, 8_000);
+    let from = h.sent.len();
+    put(&mut h, GridPower, 11_760);
+    let bytes = h.ctl.boot(h.now, false);
+    let now = h.now;
+    h.inject(&bytes);
+    assert_eq!(h.now, now);
+    let frames = h.control_frames_from(from);
+    assert_eq!(frames[0], "SC 32 V");
+    assert!(frames.contains(&"SC 20 V"), "{frames:?}");
+    assert_eq!(h.ctl.capacity_a, 20);
 }
 
 // ---- 3.11: properties on the output ---------------------------------------------------------
