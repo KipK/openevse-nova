@@ -1945,33 +1945,88 @@ fn scenario_controller_that_stays_in_state_0x00_after_the_boot_lock_release() {
     assert_eq!(h.count(0, "FS"), 0);
 }
 
-/// Review of D7, hole (a): no `$GS` falls in the 0x00 phase, the `$AT 03` is lost, and the
-/// controller sleeps by itself. Nova reads 0xFE after 0xFE, but the relay closed and opened.
+/// Hole (a) of D7: no `$GS` falls in the 0x00 phase, the `$AT 03` is lost and the controller
+/// sleeps by itself. Nova reads 0xFE after 0xFE, but the relay closed and opened. With the
+/// `$FE` accepted, or its first answer lost.
 #[test]
-fn scenario_sleep_after_a_wake_of_which_nothing_was_seen() {
-    let mut h = ChargerHarness::started(at_events(FakeController::charging_v9()), 16_000);
-    h.advance(29_000 - h.now);
-    h.command(Command::SetMode(Mode::Off)).unwrap();
-    h.advance(61_000 - h.now);
-    h.ctl.drop_next_at = true;
-    let from = h.sent.len();
-    h.command(Command::SetMode(Mode::Normal)).unwrap();
-    assert_eq!(fe_times(&h, from), vec![61_000]);
-    h.advance(2000);
-    assert!(!h.ctl.drop_next_at, "the `$AT 03` was lost");
-    assert_eq!(h.ctl.state, 0x03, "the relay closed");
-    assert_eq!(h.ch.link().snapshot().state.unwrap().value, 0xFE);
-    let at = h.ctl.sleep_by_itself(h.now, Cause::DelayTimer);
-    h.inject(&at);
-    assert_eq!(h.status(), EXTERNAL);
-    h.advance(1000);
-    assert_eq!(
-        h.command(Command::Resume),
-        Err(Rejected::TooSoon { retry_after_s: 29 })
-    );
-    h.advance(63_000 + MIN_OFF_MS - h.now);
-    h.command(Command::Resume).unwrap();
-    assert_eq!(fe_times(&h, from), vec![61_000, 63_000 + MIN_OFF_MS]);
+fn scenario_asleep_before_and_after_a_wake() {
+    for reply_lost in [false, true] {
+        let mut h = ChargerHarness::started(at_events(FakeController::charging_v9()), 16_000);
+        h.advance(29_000 - h.now);
+        h.command(Command::SetMode(Mode::Off)).unwrap();
+        h.advance(60_500 - h.now);
+        if reply_lost {
+            h.ctl.override_next("FE", Override::ReplyLost);
+        }
+        h.ctl.drop_next_at = true;
+        let from = h.sent.len();
+        h.command(Command::SetMode(Mode::Normal)).unwrap();
+        assert_eq!(fe_times(&h, from), vec![60_500]);
+        h.advance(64_900 - h.now);
+        assert!(!h.ctl.drop_next_at, "the `$AT 03` was lost");
+        assert_eq!(h.ctl.state, 0x03, "the relay closed");
+        assert_eq!(h.ch.link().snapshot().state.unwrap().value, 0xFE);
+        let at = h.ctl.sleep_by_itself(h.now, Cause::DelayTimer);
+        h.inject(&at);
+        assert_eq!(h.status(), EXTERNAL);
+        let from = h.sent.len();
+        while h.now < 94_900 {
+            assert!(
+                matches!(h.command(Command::Resume), Err(Rejected::TooSoon { .. })),
+                "resume accepted at {}, reply lost: {reply_lost}",
+                h.now
+            );
+            h.advance(100);
+        }
+        assert_eq!(h.count(from, "FE") + h.count(from, "SB"), 0);
+        h.command(Command::Resume).unwrap();
+        assert_eq!(fe_times(&h, from), vec![94_900]);
+    }
+}
+
+/// Several 0x00 readings do not end the watch on a wake; a reading of 0x01 does (0x03 too, but
+/// the 0x00 read after it would start the off time by the ordinary rule).
+#[test]
+fn scenario_only_an_outcome_ends_the_watch_on_a_wake() {
+    for seen in [false, true] {
+        let mut h = wake_with_an_unseen_closure();
+        // The controller is slow to leave 0x00: two more polls read it.
+        h.ctl.state = 0x00;
+        h.advance(70_200 - h.now);
+        assert_eq!(h.ch.link().snapshot().state.unwrap().value, 0x00);
+        let awake = if seen { 0x01 } else { 0x03 };
+        h.ctl.state = awake;
+        h.ctl.drop_next_at = !seen;
+        h.advance(4000);
+        let read = h.ch.link().snapshot().state.unwrap().value;
+        assert_eq!(read, if seen { 0x01 } else { 0x00 });
+        if seen {
+            h.ctl.state = 0x00;
+            h.advance_until(6000, |h| {
+                h.ch.link().snapshot().state.unwrap().value == 0x00
+            });
+        }
+        let from = h.sent.len();
+        h.set_installer_max(0);
+        let fs = h.sent[h.index_of(from, "FS").expect("FS")].at_ms;
+        h.set_installer_max(32_000);
+        let too_soon = h.command(Command::Resume);
+        if seen {
+            // Still the window of the first 0x00 reading.
+            let left_s = (60_100 + MIN_OFF_MS - h.now).div_ceil(1000) as u32;
+            assert!(left_s < 30);
+            assert_eq!(
+                too_soon,
+                Err(Rejected::TooSoon {
+                    retry_after_s: left_s
+                })
+            );
+        } else {
+            assert_eq!(too_soon, Err(Rejected::TooSoon { retry_after_s: 30 }));
+            h.advance(fs + MIN_OFF_MS - 1 - h.now);
+            assert_eq!(h.count(from, "FE"), 0);
+        }
+    }
 }
 
 /// Review of D7, hole (b): after the unseen closure a fault opens the relay, the controller
