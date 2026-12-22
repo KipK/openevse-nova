@@ -278,6 +278,29 @@ proptest! {
     }
 }
 
+/// The second barrier behind `stage_shedding`: a stored bad value would read back as an unreadable
+/// record (0 mA).
+#[test]
+fn the_encoder_refuses_settings_that_validation_refuses() {
+    let limits = validate_installer(32_000, 3).expect("valid");
+    for bad in [
+        Settings {
+            power_limit_w: 999,
+            ..limit(9_000)
+        },
+        Settings {
+            power_limit_w: 0,
+            fallback: Fallback::Min,
+            ..limit(9_000)
+        },
+    ] {
+        assert!(
+            encode(&Record::Installer(limits.with_shedding(bad))).is_err(),
+            "{bad:?}"
+        );
+    }
+}
+
 // ---- 2.2 validation ----
 
 #[test]

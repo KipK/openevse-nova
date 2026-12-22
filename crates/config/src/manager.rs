@@ -860,8 +860,8 @@ impl ConfigManager {
     fn installer_busy(&self) -> bool {
         let in_flight = match &self.in_flight {
             Some(InFlight::Installer { job, .. }) => job.ticket.is_some(),
-            Some(InFlight::User { commissioning, .. }) => commissioning.is_some(),
             Some(InFlight::Shedding(_)) => true,
+            // The user record of a commissioning included: its limits job stays queued below.
             _ => false,
         };
         in_flight

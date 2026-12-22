@@ -1,6 +1,6 @@
 //! The map with records at the size limit (change `m2-load-shedding`, task 2.4, design D9): seven
-//! records of `MAX_RECORD_LEN` take 4,032 of the 4,088 B of a page, so a garbage collection still
-//! fits. The largest real record is the MQTT one, 550 B.
+//! records of `MAX_RECORD_LEN` take 4,032 of the 4,088 B of a page (const-asserted in `map.rs`).
+//! The largest real record is the MQTT one, 550 B.
 use core::future::Future;
 use core::pin::pin;
 use core::task::{Context, Poll, Waker};

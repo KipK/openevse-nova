@@ -211,6 +211,9 @@ const POISON: u8 = 0xA5;
 
 /// The map's work buffer: the key byte plus the largest frame, rounded up to a flash word.
 pub const DATA_BUFFER_LEN: usize = (1 + MAX_FRAME_LEN).next_multiple_of(FLASH_WORD);
+/// One page holds the newest item of every kind at its largest, item headers (8 B) included: a
+/// page has 4,088 B for items. Raising `MAX_RECORD_LEN` past 570 B, or adding a kind, breaks it.
+const _: () = assert!(KEY_SLOTS * (8 + DATA_BUFFER_LEN) <= 4088);
 
 /// The code that stands for `key` in the map (its `u8` key, repeated as the first value
 /// byte): two of eight bits set, so that no code's bits hold another's. A key byte that a cut
