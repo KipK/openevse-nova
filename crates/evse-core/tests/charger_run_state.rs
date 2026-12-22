@@ -2238,3 +2238,30 @@ fn scenario_sleep_after_a_local_wake_whose_relay_closure_was_not_seen() {
         assert_no_wake_for_one_off_time(&mut h, opened_at, "own sleep");
     }
 }
+
+/// Nothing of the wake is read, the gate's `$FS` is lost, and the controller then sleeps by
+/// itself: the `$FS` did not end the watch, so that 0xFE reading starts the off time.
+#[test]
+fn scenario_sleep_after_a_wake_and_a_lost_pause() {
+    let mut h = ChargerHarness::started(at_events(FakeController::charging_v9()), 16_000);
+    h.advance(29_000 - h.now);
+    h.command(Command::SetMode(Mode::Off)).unwrap();
+    h.advance(60_500 - h.now);
+    h.ctl.drop_next_at = true;
+    h.command(Command::SetMode(Mode::Normal)).unwrap();
+    h.advance(1500);
+    assert!(!h.ctl.drop_next_at, "the `$AT 03` was lost");
+    let from = h.sent.len();
+    h.ctl.mute = true;
+    h.set_installer_max(0);
+    assert_eq!(h.count(from, "FS"), 1);
+    h.advance(1000);
+    h.ctl.mute = false;
+    assert_eq!(h.ctl.state, 0x03, "the `$FS` was lost");
+    assert_eq!(h.ch.link().snapshot().state.unwrap().value, 0xFE);
+    let at = h.ctl.sleep_by_itself(h.now, Cause::DelayTimer);
+    h.inject(&at);
+    let opened_at = h.now;
+    h.set_installer_max(32_000);
+    assert_no_wake_for_one_off_time(&mut h, opened_at, "own sleep");
+}
