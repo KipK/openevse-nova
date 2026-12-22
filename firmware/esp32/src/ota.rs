@@ -750,13 +750,16 @@ impl Updater {
             return;
         };
         let upload = u.upload;
-        // The sequence of the entry about to be written (design A32): the hand-over note of a
-        // held upload names it, and the boot that reads the note must come from that very entry.
+        // The sequence of the entry about to be written: from the switch on, the hand-over note of
+        // a held upload names it, and the boot that reads the note must come from that very entry.
         let [b0, b1, b2, b3, ..] = entry.bytes;
         let seq = u32::from_le_bytes([b0, b1, b2, b3]);
         let refused = match admitted.switch(storage::read_only(), seq) {
             Err(e) => Some(e),
             Ok(switching) => {
+                // Before the first `otadata` erase: a note that names the running entry must not
+                // outlive the switch (`m2-pause-across-restart` D5).
+                crate::handover_note::clear();
                 info!("ota: upload {upload}: switching, otadata sequence {seq}");
                 let ops = switch_ops(&u.layout, entry.sector, ENTRY_LEN);
                 if u.stepper.begin_switch(ops).is_err() {

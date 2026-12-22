@@ -17,7 +17,7 @@
 //! `.await` between the settle and the step, so a check taken over during a yield stops before its
 //! next step (as the login, `auth.rs`). After the PIN phase the turn waits [`WAIT`] (250 ms, below
 //! the 500 ms publish period, design D5) and settles again on the latest snapshot. On `Send` the
-//! `SetMode(Off)` goes to core 1 by `CMD.try_send` (full: `queue_full`, 503 `busy`, the latch is
+//! `SetMode(Off)` goes to core 1 by `command_queue::queue` (full: `queue_full`, 503 `busy`, the latch is
 //! released with the flow). The flow (a PIN check of about 300 B) lives in a heap cell across the
 //! yields, not in the nine static connection futures (design D14); no memory is 503 `busy` before
 //! the lockout is touched.
@@ -45,7 +45,7 @@ use log::info;
 
 use crate::auth::{HeapCell, with_auth};
 use crate::config_task::CONFIG_WAKE;
-use crate::shared::{CMD, CORE1_WAKE, SLOTS, SNAPSHOT};
+use crate::shared::{SLOTS, SNAPSHOT};
 
 /// How long the flow waits between two settles once the PIN is checked (design D5: below the
 /// 500 ms publish period, so every new snapshot is looked at).
@@ -175,11 +175,10 @@ async fn factory_reset(
                     if checking { Next::Yield } else { Next::Wait }
                 }
                 Ok(Progress::Send(queued)) => {
-                    if CMD.try_send(queued).is_err() {
+                    if !crate::command_queue::queue(queued) {
                         info!("reset: command queue full");
                         return Err(flow.queue_full());
                     }
-                    CORE1_WAKE.signal(());
                     info!("reset: latch taken, mode Off queued");
                     cell.put(flow);
                     Next::Wait

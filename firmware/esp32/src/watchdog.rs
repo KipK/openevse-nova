@@ -34,15 +34,19 @@ fn now_ms() -> u64 {
     Instant::now().as_millis()
 }
 
-/// The cause of the last reset, at boot, as the chip's code (the same on esp32 and esp32s3 for the
+/// The cause of the last reset, as the chip's code.
+pub fn reset_cause() -> u8 {
+    esp_hal::system::reset_reason().map_or(0, |r| r as u8)
+}
+
+/// Logs the cause of the last reset, at boot (the codes are the same on esp32 and esp32s3 for the
 /// three named here). A panic and a requested restart both end in `software_reset()`, so they log
 /// the same software cause (D9). A number, not the enum's `Debug`: its table of names is
 /// relocated data, 152 B of `.data` on the classic chip, taken from the core-0 stack (D14).
 pub fn log_reset_cause() {
-    let code = esp_hal::system::reset_reason().map_or(0, |r| r as u8);
     info!(
         "reset cause: {} (1 power-on, 3 software: restart or panic, 7 TIMG0 watchdog)",
-        code
+        reset_cause()
     );
 }
 

@@ -5,17 +5,18 @@
 //! `.await` and never around a UART write.
 //!
 //! Who writes what: core 1 publishes `SNAPSHOT`, `EVENTS`, `CORE1_ALIVE`, `CONSOLE_DONE` and the
-//! reply, config and submit wakes; core 0 pushes `CMD`, `DOORBELL`, `WALL_CLOCK`, `CONSOLE_REQ` and
-//! `PUBLISH_REQ`, then raises `CORE1_WAKE`; `SHEDDING_SETTINGS` is core 0's too, read by every turn
-//! with no wake. `ENERGY_READ` is written by both, each only in the
-//! states it owns (its doc). Nothing here survives a reboot: a restart starts from the stored configuration.
+//! reply, config and submit wakes; core 0 pushes `DOORBELL`, `WALL_CLOCK`, `CONSOLE_REQ` and
+//! `PUBLISH_REQ`, then raises `CORE1_WAKE`; its user commands go through `command_queue`;
+//! `SHEDDING_SETTINGS` is core 0's too, read by every turn with no wake. `ENERGY_READ` is written by
+//! both, each only in the states it owns (its doc). Nothing here survives a reboot: a restart starts
+//! from the stored configuration.
 
 use core::cell::{Cell, RefCell};
 use core::sync::atomic::{AtomicBool, AtomicU32};
 
 use api::energy::GuAnswer;
 use api::installer::{Applier, Doorbell};
-use api::queue::{QueuedCommand, Slots, Ticket};
+use api::queue::{Slots, Ticket};
 use api::state::{SheddingView, Snapshot};
 use config::ConfigManager;
 use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex as CS};
@@ -29,9 +30,6 @@ use rapi::link::{ConsoleOutcome, ConsoleRequest, Health, Observed, Snapshot as L
 /// Named as in design D3; the slot count is the `const api::queue::SLOTS`, imported elsewhere as
 /// `SLOT_COUNT` to keep the two apart.
 pub static SLOTS: Slots = Slots::new();
-
-/// Queued user commands, 0 -> 1. A failed `try_send` drops the `Pending` (503 `busy`).
-pub static CMD: Channel<CS, QueuedCommand, 4> = Channel::new();
 
 /// One per reply slot, 1 -> 0: the command of this ticket was run or dropped, and the snapshot it
 /// produced is published (latest wins). The ticket tells the slot's current handler apart from an
@@ -50,8 +48,8 @@ pub static DOORBELL: Channel<CS, Doorbell, 1> = Channel::new();
 /// Latest SNTP sample, 0 -> 1: (monotonic ms at receive, Unix seconds). Latest wins.
 pub static WALL_CLOCK: Signal<CS, (u64, u64)> = Signal::new();
 
-/// Raised by core 0 after any push to `CMD`, `DOORBELL`, `WALL_CLOCK` or `PUBLISH_REQ`, and by the
-/// flash owner before each flash operation (design D7).
+/// Raised by core 0 after any push to `command_queue`, `DOORBELL`, `WALL_CLOCK` or `PUBLISH_REQ`,
+/// and by the flash owner before each flash operation (design D7).
 pub static CORE1_WAKE: Signal<CS, ()> = Signal::new();
 
 /// Latest published state, 1 -> 0, overwritten at least every `PUBLISH_PERIOD_MS`.

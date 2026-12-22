@@ -217,6 +217,18 @@ A few bytes in a static `Charger`. What remains:
 | Control loop | 20 µs worst per call |
 | Flash writes | 0 |
 
+Measured, task 2.2 (built from 58836a2a, then with 1.1, 2.1 and 2.2) [L1]:
+
+| Item | Before | After |
+|---|---|---|
+| `release esp32` image | 1,242,880 B | 1,242,960 B (+ 80 B) |
+| `test esp32s3` image | 1,300,816 B | 1,301,728 B (+ 912 B) |
+| Main-stack margin, `release esp32` | 1,056 B | 1,088 B |
+| Main-stack margin, `test esp32` | 1,088 B | 1,088 B |
+| Main stack, `test esp32s3` | 93,208 B | 93,192 B |
+
+New statics: 4 B for the own number, 16 B in the main task for the words and the cause that `take` hands to `judge`. `.data` and `.bss` of `release esp32` together still shrink by 24 B, since the texts of `NoNote` are gone.
+
 Later work is not blocked: TLS, OCPP and TFT do not use this memory. An OCPP remote stop will have to be a pause of its own, not a gate, if it must survive a restart as a stop.
 
 ## Failure modes

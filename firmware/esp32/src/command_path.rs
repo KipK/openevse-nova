@@ -1,9 +1,8 @@
 //! The user command path on core 0 (change `m1-firmware-integration`, design D5 "Commands", D3).
 //!
-//! A routed command takes a reply slot (`SLOTS.submit`), goes to core 1 through `CMD` with a
-//! non-blocking `try_send`, raises `CORE1_WAKE` and waits for the first of: its slot's
-//! `REPLY_WAKE` carrying its own ticket, or the command's deadline (`api::queue::REPLY_TIMEOUT_MS`
-//! after submit). Then `Pending::finish` decides the answer in one critical section with
+//! A routed command takes a reply slot (`SLOTS.submit`), goes to core 1 through the non-blocking
+//! `command_queue::queue`, then waits for the first of: its slot's `REPLY_WAKE` carrying its own
+//! ticket, or the command's deadline (`api::queue::REPLY_TIMEOUT_MS` after submit). Then `Pending::finish` decides the answer in one critical section with
 //! `Slots::run` on core 1, and the caller renders only that `Outcome`: no 504 is ever made up here,
 //! so a command answered 504 is one `Slots::run` will refuse (spec `firmware-runtime`, "Stalled
 //! control loop").
@@ -33,7 +32,7 @@ use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use evse_core::charger::Command;
 
-use crate::shared::{CMD, CORE1_WAKE, REPLY_WAKE, SLOTS};
+use crate::shared::{REPLY_WAKE, SLOTS};
 
 /// How long an answer that `finish` found applied at the deadline waits for its publish (a batch
 /// writes a few RAPI frames of about 3.5 ms each between `Slots::run` and the publish).
@@ -58,11 +57,10 @@ pub async fn submit(command: Command) -> Outcome {
     let Some(wake) = REPLY_WAKE.get(ticket.slot()) else {
         return Outcome::QueueFull;
     };
-    if CMD.try_send(queued).is_err() {
+    if !crate::command_queue::queue(queued) {
         // Dropping `pending` frees the slot: nothing was queued, nothing will be applied.
         return Outcome::QueueFull;
     }
-    CORE1_WAKE.signal(());
     let woken = matches!(
         select(wake_for(wake, ticket), Timer::at(deadline)).await,
         Either::First(())

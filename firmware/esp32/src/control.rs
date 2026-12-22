@@ -30,10 +30,11 @@ use log::{info, warn};
 use rapi::link::{ConsoleEffect, ConsoleOutcome, ConsoleRefused, ConsoleResult};
 use static_cell::StaticCell;
 
+use crate::handover_note;
 use crate::rapi_link::{RxPipe, write_frame};
 use crate::shared::{
-    APPLIER, CMD, CONSOLE_DONE, CONSOLE_REQ, CORE1_ALIVE, CORE1_WAKE, DOORBELL, ENERGY_READ,
-    EVENTS, EnergyStep, MQTT_READINGS, PUBLISH_REQ, REPLY_WAKE, SHEDDING_SETTINGS, SLOTS,
+    APPLIER, CONSOLE_DONE, CONSOLE_REQ, CORE1_ALIVE, CORE1_WAKE, DOORBELL, ENERGY_READ, EVENTS,
+    EnergyStep, MQTT_READINGS, PUBLISH_REQ, REPLY_WAKE, SHEDDING_SETTINGS, SLOTS,
     SNAPSHOT_TO_CONFIG, STATUS_READING, STATUS_REQ, STATUS_WATCH_MS, SUBMIT_WAKE, StatusReading,
     WALL_CLOCK, publish_state, store_shedding_settings,
 };
@@ -57,8 +58,8 @@ fn now_ms() -> u64 {
 /// from one `ConfigManager` state, so the applier's idea of the running maximum is the charger's.
 /// Call once (a second call panics in `StaticCell::init`, a boot-time invariant).
 ///
-/// `hint`: the previous image's hand-over, given with the creation time on this task's clock
-/// (change `m2-ota-not-while-charging`, design D5).
+/// `hint`: the previous run's hand-over, given with the creation time on this task's clock
+/// (change `m2-pause-across-restart`, design D6).
 ///
 /// Never inlined: the `Charger` is built on the stack, see `config_task::load`.
 #[inline(never)]
@@ -118,8 +119,18 @@ impl Turn {
     /// A console frame is written only while its send deadline holds ([`Self::console_frame`]).
     /// Then the console outcome this produced or an earlier input call left (`m1-debug-console`
     /// D5: every `handle_bytes` and `handle_tick` is followed by this).
+    ///
+    /// The hand-over note follows every `poll_transmit`, the last included, and comes before the
+    /// frame it gave (`m2-pause-across-restart` D3): a change that ends Nova's pause has cleared
+    /// the note before a frame, a snapshot or an answer leaves this loop. Hence every call that
+    /// changes the charger is followed by this, and any wake of a waiting handler comes after it.
     async fn transmit(&mut self) {
-        while let Some(frame) = self.charger.poll_transmit(now_ms()) {
+        loop {
+            let frame = self.charger.poll_transmit(now_ms());
+            handover_note::keep(self.charger);
+            let Some(frame) = frame else {
+                break;
+            };
             if !self.console_frame() {
                 continue;
             }
@@ -254,7 +265,7 @@ impl Turn {
     /// an answer before the configuration task can see the state it produced (design D5 restart).
     async fn commands(&mut self) {
         let mut woken: [Option<Ticket>; SLOT_COUNT] = [None; SLOT_COUNT];
-        while let Ok(queued) = CMD.try_receive() {
+        while let Some(queued) = crate::command_queue::take() {
             // Before the time is read for the command: the hold applied at that time.
             self.hold_update();
             let now = now_ms();
@@ -302,8 +313,8 @@ impl Turn {
         });
         #[cfg(feature = "test-hooks")]
         note_us(&crate::shared::control_stats::WORST_APPLIER_RUN_US, started);
-        SUBMIT_WAKE.signal(());
         self.transmit().await;
+        SUBMIT_WAKE.signal(());
     }
 
     /// Step 4b (`m2-phases-energy-meter` D8): core 0's `$GU` request to the link, its frame sent

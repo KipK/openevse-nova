@@ -17,6 +17,7 @@ mod assets;
 mod auth;
 mod board;
 mod command_path;
+mod command_queue;
 mod config_task;
 mod console_path;
 mod control;
@@ -149,6 +150,8 @@ fn run_control(
 #[esp_rtos::main]
 async fn main(spawner: Spawner) -> ! {
     let peripherals = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
+    // First, so that no other boot finds the note, even if this one crashes further down.
+    let note = handover_note::take();
     // Bench 2026-12-09 (task 1.6): after an OTA from another firmware the APP CPU runs when the
     // application starts, and it is not ours. Since esp-hal 1.3.0 the first thing `esp_hal::init`
     // does is gate its clock (`soc::esp32::pre_init`, against ROM code left running after a
@@ -180,12 +183,14 @@ async fn main(spawner: Spawner) -> ! {
         let (uart, pin) = (peripherals.UART2, peripherals.GPIO16);
         #[cfg(feature = "esp32s3")]
         let (uart, pin) = (peripherals.UART0, peripherals.GPIO43);
-        let log_tx =
+        #[cfg_attr(not(feature = "test-hooks"), allow(unused_mut))]
+        let mut log_tx =
             esp_hal::uart::UartTx::new(uart, UartConfig::default().with_baudrate(board::LOG_BAUD))
                 .expect("log uart config")
-                .with_tx(pin)
-                .into_async();
-        spawner.spawn(logger::drain_task(log_tx).expect("log task"));
+                .with_tx(pin);
+        #[cfg(feature = "test-hooks")]
+        note.log_words(&mut log_tx);
+        spawner.spawn(logger::drain_task(log_tx.into_async()).expect("log task"));
     }
 
     info!("nova-esp32 {} built {}", NOVA_VERSION, BUILD_UNIX_S);
@@ -208,9 +213,9 @@ async fn main(spawner: Spawner) -> ! {
         own_seq,
     } = storage::boot(peripherals.FLASH, storage::device_id()).await;
     heap::log("storage-loaded");
-    // The previous image's hand-over, read and cleared before the `Charger` exists and before
-    // any RAPI frame can be written (change `m2-ota-not-while-charging`, design D5, A33).
-    let hint = handover_note::boot_hint(own_seq);
+    // The hand-over of the run before this one, judged before the `Charger` exists and before any
+    // RAPI frame can be written (change `m2-pause-across-restart`, design D6).
+    let hint = handover_note::judge(note, own_seq);
     let charger = control::build(config, hint);
     config_task::install(config);
     // Boxed before core 1 starts: core 1 publishes the controller's version strings into it.
