@@ -697,6 +697,13 @@ fn the_widest_document_fits_its_buffer() {
             &format!(r#""grid_current_l3_topic":"{}""#, "x".repeat(52)),
         )
         .replace(
+            r#""use_retained":true"#,
+            &format!(
+                r#""use_retained":true,"grid_power_limit_topic":"{}""#,
+                "y".repeat(52)
+            ),
+        )
+        .replace(
             r#""user":"nova""#,
             &format!(r#""user":"{}""#, r"\u0001".repeat(32)),
         );
@@ -709,6 +716,7 @@ fn the_widest_document_fits_its_buffer() {
         ("w".repeat(52).leak() as &str, Quantity::GridCurrentL2),
         ("x".repeat(52).leak() as &str, Quantity::GridCurrentL3),
         ("v".repeat(52).leak() as &str, Quantity::GridVoltage),
+        ("y".repeat(52).leak() as &str, Quantity::GridPowerLimit),
     ];
     for (i, (t, _)) in topics.iter().enumerate() {
         // The last one is the widest error name; the others the widest number.
@@ -734,11 +742,11 @@ fn the_widest_document_fits_its_buffer() {
     assert!(ex.body.contains(r#""use_retained":true"#), "{}", ex.body);
     assert_eq!(
         ex.body.matches(r#""retained":true"#).count(),
-        5,
+        6,
         "{}",
         ex.body
     );
-    assert!(ex.body.len() < 1536, "{} B: {}", ex.body.len(), ex.body);
+    assert!(ex.body.len() < 1792, "{} B: {}", ex.body.len(), ex.body);
 }
 
 /// A kept password without a user is a 422 only when nothing else refuses first: the image mark
