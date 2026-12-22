@@ -7,6 +7,7 @@ use super::energy::EnergyCounters;
 
 use crate::constraints::{CapSource, CapStatus, ControllerTarget, Gates, CAP_COUNT, MIN_CHARGE_MA};
 use crate::grid::EffectiveVoltage;
+use crate::shedding::shedder::SheddingStatus;
 
 /// Lowest user limit: the J1772 minimum.
 pub const MIN_LIMIT_MA: u32 = MIN_CHARGE_MA;
@@ -37,8 +38,8 @@ pub const PLAUSIBLE_UNIX_S: u64 = 1_767_225_600;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChargerConfig {
     pub installer_max_ma: u32,
-    /// Phases of the charger, 1 or 3 (`m2-phases-energy-meter` D9): scales power and energy,
-    /// no cap.
+    /// Phases of the charger, 1 or 3 (`m2-phases-energy-meter` D9): scales power and energy, and
+    /// load shedding counts with them (`m2-load-shedding` D4).
     pub installer_phases: u8,
     pub link: LinkConfig,
     /// Every gate must have stayed open this long before Nova resumes a pause it made
@@ -228,6 +229,8 @@ pub struct ChargerState {
     pub status: ChargeStatus,
     pub settings: UserSettings,
     pub settings_rev: u32,
+    /// Load shedding, beside its cap in `caps` (`m2-load-shedding` D10).
+    pub shedding: SheddingStatus,
     /// The user limit entering the resolver now: the temporary limit while it runs, the
     /// lower of both while a restored one waits for a plausible clock (design D7).
     pub user_limit_ma: u32,

@@ -204,6 +204,9 @@ pub struct FakeController {
     /// `$AT` of the wake then trails the `$FE` reply (same chunk). The 25 / 250 ms delay
     /// is not a lower bound (safety re-pass of the L3 fix).
     pub immediate_wake: bool,
+    /// What `$GG` tells instead of the capacity while charging, mA (change
+    /// `m2-load-shedding`): a vehicle of its own, negative = no value.
+    pub gg_ma: Option<i32>,
 }
 
 impl FakeController {
@@ -257,6 +260,7 @@ impl FakeController {
             woke: false,
             drop_next_at: false,
             immediate_wake: false,
+            gg_ma: None,
         }
     }
 
@@ -769,10 +773,10 @@ impl FakeController {
                 } else {
                     self.voltage_mv
                 };
-                let ma = if self.state == 0x03 {
-                    u32::from(self.capacity_a) * 1000
-                } else {
-                    0
+                let ma = match self.gg_ma {
+                    Some(ma) => ma,
+                    None if self.state == 0x03 => i32::from(self.capacity_a) * 1000,
+                    None => 0,
                 };
                 (true, format!("{ma} {mv}"))
             }

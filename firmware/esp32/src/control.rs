@@ -25,7 +25,6 @@ use embassy_futures::select::{Either3, select3};
 use embassy_time::Instant;
 use esp_hal::{Async, uart::UartTx};
 use evse_core::charger::{Charger, HOLD_MAX_MS, StartHint};
-use evse_core::measurement::Quantity;
 use log::{info, warn};
 use rapi::link::{ConsoleEffect, ConsoleOutcome, ConsoleRefused, ConsoleResult};
 use static_cell::StaticCell;
@@ -466,17 +465,13 @@ async fn hook_step() {
     }
 }
 
-/// The grid voltage reading for this turn (`m2-grid-voltage` D2). A plain function so that the
-/// 84 B snapshot stays on the stack and never joins the `control_task` future (it has no await).
+/// The grid readings for this turn (`m2-grid-voltage` D2, `m2-load-shedding` D1). A plain function
+/// so that the 104 B snapshot stays on the stack and never joins the `control_task` future (it has
+/// no await).
 #[inline(never)]
-fn observe_grid_voltage(charger: &mut Charger) {
+fn observe_grid(charger: &mut Charger) {
     let snapshot = MQTT_READINGS.snapshot();
-    let reading = snapshot
-        .readings
-        .get(Quantity::GridVoltage.index())
-        .copied()
-        .flatten();
-    charger.observe_grid_voltage(snapshot.rev, reading);
+    charger.observe_grid(snapshot.rev, snapshot.configured, &snapshot.readings);
 }
 
 /// `control` (core 1): one turn per wake, in the order of design D4.
@@ -512,10 +507,10 @@ pub async fn control_task(
     // Bytes the wait below already took from the pipe.
     let mut rx_len = 0usize;
     loop {
-        // 0. The grid voltage reading, before every input call (`m2-grid-voltage` D2): one
-        // critical section, called every turn (also with no reading and on a rev change), so
-        // the link's `$SV` value is never older than this turn.
-        observe_grid_voltage(turn.charger);
+        // 0. The grid readings, before every input call (`m2-grid-voltage` D2): one critical
+        // section, called every turn (also with no reading and on a rev change), so the link's
+        // `$SV` value and the load shedding cap are never older than this turn.
+        observe_grid(turn.charger);
         // 1-2. Inputs.
         if rx_len == 0 {
             rx_len = rx.try_read(&mut rx_buf).unwrap_or(0);

@@ -160,7 +160,7 @@ fn scenario_one_hour_at_16_a_single_phase() {
 /// A live voltage reading received now (tests build readings, `src/` never does).
 fn volts(h: &mut ChargerHarness, mv: i32) {
     let now = h.now;
-    h.ch.observe_grid_voltage(0, Some(RawReading::live(Ok(mv), now)));
+    h.observe_voltage(0, Some(RawReading::live(Ok(mv), now)));
 }
 
 #[test]

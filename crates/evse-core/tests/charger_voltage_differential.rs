@@ -155,7 +155,7 @@ fn run(ops: &[Op], with_voltage: bool) -> ChargerHarness {
         }
         // The control turn reads the cell before it acts (D2).
         if with_voltage {
-            h.ch.observe_grid_voltage(cell.rev, cell.reading);
+            h.observe_voltage(cell.rev, cell.reading);
         }
         h.advance(1);
     }
@@ -180,7 +180,7 @@ proptest! {
 #[test]
 fn a_live_reading_is_sent_to_the_controller() {
     let mut h = harness();
-    h.ch.observe_grid_voltage(0, Some(RawReading::live(Ok(236_400), h.now)));
+    h.observe_voltage(0, Some(RawReading::live(Ok(236_400), h.now)));
     h.advance(60_000);
     assert!(
         h.sent.iter().any(|s| s.body == "SV 236400"),

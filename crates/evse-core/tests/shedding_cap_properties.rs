@@ -5,8 +5,9 @@
 mod shedding_support;
 
 use evse_core::constraints::CapState;
+use evse_core::measurement::{PayloadError, RawReading};
 use evse_core::shedding::shedder::SheddingState;
-use evse_core::shedding::Settings;
+use evse_core::shedding::{Fallback, Settings};
 use proptest::prelude::*;
 use shedding_support::*;
 
@@ -355,5 +356,68 @@ proptest! {
             before = cap;
         }
         prop_assert!(live_at.is_some());
+    }
+
+    /// INV2 (S3 on the output), with the same vehicle current in both runs: at every turn the cap
+    /// is at most the one of the same sequence without the retained readings, for any filter and
+    /// fallback; and what the readings and the rise filter give next does not depend on them.
+    #[test]
+    fn property_a_retained_reading_never_raises_the_cap(
+        steps in proptest::collection::vec(
+            (step(), 0usize..4, 0u8..10, 0i32..=1_000, 0u64..6_000), 1..80),
+        power in any::<bool>(),
+        stop in any::<bool>(),
+        three in any::<bool>(),
+        rise_filter_s in prop_oneof![Just(0u16), Just(20), Just(60)],
+        refresh_delay_s in prop_oneof![Just(5u16), Just(20), Just(60)],
+    ) {
+        let settings = Settings {
+            rise_filter_s,
+            refresh_delay_s,
+            fallback: if stop { Fallback::Stop } else { Fallback::Min },
+            ..limits(if power { 9_000 } else { 0 }, 40_000)
+        };
+        let mut with = Unit::charging(settings, 10_000);
+        with.phases = if three { 3 } else { 1 };
+        let mut without = Unit::charging(settings, 10_000);
+        without.phases = with.phases;
+        let quantities = [GridPower, GridCurrentL1, GridCurrentL2, GridCurrentL3];
+        for (s, input, kind, value, pause_ms) in steps {
+            let q = quantities[input];
+            // -3 to 13 kW around 9 kW, 0 to 60 A around 40 A.
+            let milli = if input == 0 { (value * 16 - 3_000) * 1_000 } else { value * 60 };
+            let now = with.now;
+            let reading = match kind {
+                0..=5 => Some(RawReading::live(Ok(milli), now)),
+                6..=8 => Some(RawReading::retained(Ok(milli), now)),
+                _ => Some(RawReading::live(Err(PayloadError::NotANumber), now)),
+            };
+            let retained = (6..=8).contains(&kind);
+            for (u, cell) in [
+                (&mut with, reading),
+                (&mut without, reading.filter(|_| !retained)),
+            ] {
+                u.cells[q.index()] = cell;
+                u.meter_ma = s.meter_ma;
+                if let Some(a) = s.commanded_a {
+                    u.commanded_ma = a * 1_000;
+                }
+            }
+            for _ in 0..=pause_ms / STEP_MS {
+                with.run(STEP_MS);
+                without.run(STEP_MS);
+                let (a, b) = (with.cap().unwrap_or(u32::MAX), without.cap().unwrap_or(u32::MAX));
+                prop_assert!(a <= b, "{a} with, {b} without");
+                prop_assert_eq!(with.status(), without.status());
+            }
+        }
+        // Without its cells' retained values, the same cap in force.
+        for u in [&mut with, &mut without] {
+            for q in quantities {
+                u.put(q, 0);
+            }
+            u.turn();
+        }
+        prop_assert_eq!(with.state(), without.state());
     }
 }

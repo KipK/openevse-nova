@@ -35,6 +35,11 @@
 //! external stop, whoever caused it. A press before that reading that put nothing on the wire
 //! is part of the sleep it shows.
 //!
+//! Change `m2-load-shedding` (task 3.10): with [`ChargerHarness::grid`] set, every wake of the
+//! clock is a control turn of core 1, which hands over the shedding settings and the grid
+//! readings first. No `$FE` or `$SB` of Nova's is written while the load shedding cap is under
+//! 6000 mA (INV18).
+//!
 //! Change `m1-debug-console` (task 2.5): debug-console frames are recorded apart
 //! (`console_sent`), not in `sent`, and the state changes they cause are
 //! [`Cause::Console`], so a console `$FS` is an external stop in the oracles. They are
@@ -47,7 +52,9 @@ use evse_core::charger::{
     PauseCause, PausedBy, Rejected, StartHint, UserSettings, HANDOVER_MAX_MS, HOLD_MAX_MS,
     MIN_LIMIT_MA, MIN_OFF_MS, PLAUSIBLE_UNIX_S, TEMPORARY_MAX_S,
 };
-use evse_core::constraints::{ControllerTarget, Gate};
+use evse_core::constraints::{CapSource, ControllerTarget, Gate};
+use evse_core::measurement::{Quantity, RawReading};
+use evse_core::shedding::Settings;
 use rapi::link::{
     ConsoleOutcome, ConsoleRequest, Health, Start, TargetKind, CONSOLE_SEND_WINDOW_MS,
 };
@@ -128,6 +135,29 @@ pub struct ActiveRead {
 pub struct Sent {
     pub at_ms: u64,
     pub body: String,
+}
+
+/// What core 1 hands over at each control turn: the shedding settings and the MQTT cells.
+#[derive(Clone, Debug)]
+pub struct Grid {
+    pub settings: Settings,
+    pub phases_defaulted: bool,
+    pub rev: u32,
+    pub configured: u8,
+    pub readings: [Option<RawReading>; Quantity::COUNT],
+}
+
+impl Grid {
+    /// Every topic configured, no reading yet.
+    pub fn new(settings: Settings) -> Grid {
+        Grid {
+            settings,
+            phases_defaulted: false,
+            rev: 1,
+            configured: 0b11_1111,
+            readings: [None; Quantity::COUNT],
+        }
+    }
 }
 
 pub struct ChargerHarness {
@@ -220,6 +250,8 @@ pub struct ChargerHarness {
     /// Indices in the fake's transitions and in `events` at this run's start.
     run_transitions_from: usize,
     run_events_from: usize,
+    /// `None`: no grid input at all, shedding disabled.
+    pub grid: Option<Grid>,
 }
 
 pub fn config() -> ChargerConfig {
@@ -285,6 +317,7 @@ impl ChargerHarness {
             handed_over: false,
             run_transitions_from: 0,
             run_events_from: 0,
+            grid: None,
         }
     }
 
@@ -297,6 +330,7 @@ impl ChargerHarness {
     }
 
     pub fn start(&mut self) {
+        self.hand_over_grid();
         self.ch.handle_tick(self.now);
         self.pump();
     }
@@ -472,6 +506,30 @@ impl ChargerHarness {
         self.local_resume_held = held;
         self.ch.hold_local_resume(held);
         self.pump();
+    }
+
+    /// The grid voltage alone, as core 1 hands it over at each control turn.
+    pub fn observe_voltage(&mut self, rev: u32, reading: Option<RawReading>) {
+        let mut readings = [None; Quantity::COUNT];
+        readings[Quantity::GridVoltage.index()] = reading;
+        let configured = 1 << Quantity::GridVoltage.index();
+        self.ch.observe_grid(rev, configured, &readings);
+    }
+
+    /// The start of a control turn: the levels, then the readings of one snapshot.
+    pub fn hand_over_grid(&mut self) {
+        if let Some(grid) = &self.grid {
+            self.ch.set_shedding(grid.settings, grid.phases_defaulted);
+            self.ch
+                .observe_grid(grid.rev, grid.configured, &grid.readings);
+        }
+    }
+
+    /// The value of the load shedding cap in the last resolution.
+    pub fn shedding_cap_ma(&self) -> Option<u32> {
+        let caps = self.ch.state(self.now).caps;
+        let cap = caps.iter().find(|c| c.source == CapSource::LoadShedding)?;
+        cap.state.value_ma()
     }
 
     pub fn set_installer_max(&mut self, max_ma: u32) {
@@ -685,6 +743,7 @@ impl ChargerHarness {
             if !at.is_empty() {
                 self.receive(&at);
             }
+            self.hand_over_grid();
             self.ch.handle_tick(self.now);
             self.pump();
             if self.now >= end {
@@ -1174,6 +1233,11 @@ impl ChargerHarness {
         }
         if matches!(name, "FE" | "SB") {
             assert!(!self.mode_off, "{body} while mode Off at {}", self.now);
+            assert!(
+                self.shedding_cap_ma().is_none_or(|ma| ma >= MIN_LIMIT_MA),
+                "{body} at {} during a load shedding pause",
+                self.now
+            );
             assert!(
                 !self.hold_in_force(),
                 "{body} at {} during the update hold {:?}",

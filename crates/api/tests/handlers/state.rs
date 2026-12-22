@@ -15,6 +15,8 @@ use evse_core::charger::{ChargerConfig, TemporarySetting, UpdateHold};
 use evse_core::constraints::{CapSource, CapState, CapStatus, ControllerTarget, Gate, Gates};
 use evse_core::energy::{Meter, Saved};
 use evse_core::grid::{EffectiveVoltage, VoltageSource};
+use evse_core::shedding::shedder::{Reason, SheddingState, SheddingStatus};
+use evse_core::shedding::Fallback;
 
 use crate::charger_support::{config, normal, ChargerHarness};
 use crate::link_support::{FakeController, Override};
@@ -215,6 +217,13 @@ pub fn full_state() -> ChargerState {
             }),
         },
         settings_rev: u32::MAX,
+        shedding: SheddingStatus {
+            state: SheddingState::Fallback {
+                kind: Fallback::Stop,
+                reason: Reason::SettingsUnreadable,
+            },
+            power_limit_w: Some(u32::MAX),
+        },
         user_limit_ma: u32::MAX,
         permitted_ma: u32::MAX,
         binding: CapSource::ControllerMax,

@@ -41,7 +41,9 @@ use rapi::{Feature, Frame};
 
 use crate::constraints::{resolve, CapSource, ControllerTarget, Gate, Gates, Resolution};
 use crate::grid::{EffectiveVoltage, VoltageSelector};
-use crate::measurement::RawReading;
+use crate::measurement::{Quantity, RawReading};
+use crate::shedding::shedder::{self, InputView, Shedder};
+use crate::shedding::Settings as SheddingSettings;
 use energy::{power_w, EnergyTracker, Turn};
 use events::EventQueue;
 use run_state::{RunLatches, STATE_BOOT, STATE_DISABLED, STATE_SLEEPING};
@@ -164,6 +166,10 @@ pub struct Charger {
     /// Energy counters and debounced presence for core 0's meter (`m2-phases-energy-meter`).
     energy: EnergyTracker,
     grid_voltage: VoltageSelector,
+    /// Load shedding (`m2-load-shedding`): moved by [`Charger::evaluate`], read by the resolver.
+    shedder: Shedder,
+    /// See [`Charger::set_shedding`].
+    phases_defaulted: bool,
     /// Sync generation whose `$GE` flags were checked for the button (0: none yet).
     button_checked_gen: u32,
     button_request: Option<RequestId>,
@@ -225,6 +231,8 @@ impl Charger {
             obs: Observer::default(),
             energy: EnergyTracker::default(),
             grid_voltage: VoltageSelector::new(),
+            shedder: Shedder::new(),
+            phases_defaulted: false,
             button_checked_gen: 0,
             button_request: None,
             button_failed_on: None,
@@ -259,14 +267,47 @@ impl Charger {
         self
     }
 
-    /// Takes the latest grid voltage reading of this control turn and the MQTT settings rev
-    /// (`m2-grid-voltage` D1, D2). Call it before `handle_tick` / `handle_bytes`.
+    /// Takes the grid readings of this control turn, with the MQTT settings rev and topics they
+    /// belong to, all from one snapshot (`m2-grid-voltage` D1, `m2-load-shedding` D1).
+    /// `configured` has one bit per quantity that Nova subscribes to (`1 << Quantity::index`).
     ///
-    /// Call it at every control turn, with `None` and on a rev change too (D2, task 3.1): it is
-    /// the only place that hands the effective voltage to the link.
-    pub fn observe_grid_voltage(&mut self, rev: u32, reading: Option<RawReading>) {
-        self.grid_voltage.observe(rev, reading);
+    /// Call it at every control turn before `handle_tick` / `handle_bytes`, without readings, on a
+    /// rev change and with shedding disabled too: it is the only place that hands the effective
+    /// voltage to the link, and shedding needs the past when it is enabled. It judges no age: the
+    /// snapshot was taken before this turn's clock is read (A6), so freshness and the cap wait for
+    /// the input call that follows.
+    pub fn observe_grid(
+        &mut self,
+        rev: u32,
+        configured: u8,
+        readings: &[Option<RawReading>; Quantity::COUNT],
+    ) {
+        self.grid_voltage
+            .observe(rev, readings[Quantity::GridVoltage.index()]);
         self.link.set_voltage(self.effective_voltage().value_mv);
+        self.shedder.observe(rev, configured, readings);
+    }
+
+    /// The installer's load shedding settings (`m2-load-shedding` D8), a level: call it at every
+    /// control turn, before [`Charger::observe_grid`]. They act from the next input call; until
+    /// the first call shedding is disabled. `phases_defaulted`: the installer never chose the
+    /// phase count, so shedding counts three phases whatever [`Charger::set_installer`] was given.
+    pub fn set_shedding(&mut self, settings: SheddingSettings, phases_defaulted: bool) {
+        self.shedder.set_settings(settings);
+        self.phases_defaulted = phases_defaulted;
+    }
+
+    /// The grid inputs that load shedding needs: grid power, then L1, L2 and L3.
+    pub fn shedding_inputs(&self) -> [Option<InputView>; shedder::INPUTS] {
+        self.shedder.inputs(self.shedding_phases())
+    }
+
+    fn shedding_phases(&self) -> u8 {
+        if self.phases_defaulted {
+            3
+        } else {
+            self.cfg.installer_phases
+        }
     }
 
     fn effective_voltage(&self) -> EffectiveVoltage {
@@ -425,7 +466,8 @@ impl Charger {
     /// Change the installer maximum in place (D12): latches, user pause and dwell are
     /// kept; user limits are clamped into 6000 mA ..= `max_ma`; the target is recomputed
     /// in this call. Below 6000 mA the gate "installer configuration invalid" closes.
-    /// `phases` (1 or 3) only scales the power and energy counters: it changes no cap.
+    /// `phases` (1 or 3) scales the power and energy counters, and tells load shedding which
+    /// phases the vehicle draws on.
     pub fn set_installer(&mut self, now_ms: u64, max_ma: u32, phases: u8) {
         self.begin(now_ms);
         self.cfg.installer_max_ma = max_ma;
@@ -685,6 +727,7 @@ impl Charger {
             status: self.status(now_ms),
             settings: self.user.settings,
             settings_rev: self.user.rev,
+            shedding: self.shedder.status(),
             user_limit_ma: self.user.limit().effective_ma(now_ms),
             permitted_ma: r.permitted_ma,
             binding: r.binding,
@@ -928,6 +971,7 @@ impl Charger {
         if self.user.expire(now) {
             self.settings_changed();
         }
+        self.shed();
         let r = self.resolve_now();
         self.resolution = r;
         if self.other_gates_closed().is_empty() {
@@ -949,7 +993,34 @@ impl Charger {
         };
     }
 
-    /// The resolution at `now_ms` from the current snapshot and settings. Pure.
+    /// Moves the load shedding cap to `now_ms`.
+    fn shed(&mut self) {
+        let snapshot = self.link.snapshot();
+        // What Nova asked in the previous evaluation: 6 A from the moment the link is down, and
+        // 0 during a pause, its dwell included (`Hold` on a controller that sleeps).
+        let asleep = snapshot
+            .state
+            .is_some_and(|o| matches!(o.value, STATE_SLEEPING | STATE_BOOT));
+        let held = self.start == Start::Hold && asleep;
+        let commanded_ma = match self.requested {
+            ControllerTarget::Run { current_a } if !held => u32::from(current_a) * 1000,
+            ControllerTarget::Run { .. } | ControllerTarget::Pause => 0,
+        };
+        let turn = shedder::Turn {
+            now_ms: self.now_ms,
+            meter: snapshot.meter.map(|o| Observed {
+                value: o.value.current_ma,
+                observed_at_ms: o.observed_at_ms,
+            }),
+            commanded_ma,
+            voltage_mv: self.effective_voltage().value_mv,
+            phases: self.shedding_phases(),
+        };
+        self.shedder.evaluate(&turn);
+    }
+
+    /// The resolution at `now_ms` from the current snapshot and settings, with the load
+    /// shedding cap of the last evaluation. Pure.
     fn resolve_now(&self) -> Resolution {
         let mut inputs = resolver_inputs(
             self.link.snapshot(),
@@ -961,6 +1032,7 @@ impl Charger {
             self.user.settings.mode == Mode::Off,
         );
         inputs.firmware_update = self.update_hold_in_force();
+        inputs.load_shedding = self.shedder.cap();
         resolve(&inputs)
     }
 

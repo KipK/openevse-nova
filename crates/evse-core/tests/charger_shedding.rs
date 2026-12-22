@@ -1,0 +1,698 @@
+//! Load shedding on the whole charger (change `m2-load-shedding`, tasks 3.10 and 3.11), against
+//! the fake controller. The harness hands the settings and the readings over at every control
+//! turn, as core 1 does, and refuses any `$FE` or `$SB` while the shedding cap is under 6000 mA.
+mod charger_support;
+#[path = "../../rapi/tests/link_support/mod.rs"]
+mod link_support;
+
+use charger_support::{by_nova, config, normal, ChargerHarness, Grid, EXTERNAL};
+use evse_core::charger::{
+    ChargeStatus, Command, Mode, PauseCause, PausedBy, Rejected, DEFAULT_RESUME_DWELL_MS,
+};
+use evse_core::constraints::{CapSource, CapState, ControllerTarget, Gate, Gates};
+use evse_core::measurement::{PayloadError, Quantity, RawReading};
+use evse_core::shedding::shedder::{Reason, SheddingState};
+use evse_core::shedding::{Fallback, Settings};
+use link_support::{Cause, FakeController};
+use proptest::prelude::*;
+use Quantity::{
+    GridCurrentL1, GridCurrentL2, GridCurrentL3, GridPower, GridPowerLimit, GridVoltage,
+};
+
+const DWELL_MS: u64 = DEFAULT_RESUME_DWELL_MS as u64;
+
+fn power_limit(power_limit_w: u32, fallback: Fallback) -> Settings {
+    Settings {
+        enabled: true,
+        power_limit_w,
+        fallback,
+        rise_filter_s: 0,
+        ..Settings::DISABLED
+    }
+}
+
+fn controller() -> FakeController {
+    let mut ctl = FakeController::charging_v9();
+    ctl.at_events = true;
+    ctl
+}
+
+fn milli(q: Quantity, value: i32) -> i32 {
+    match q {
+        GridCurrentL1 | GridCurrentL2 | GridCurrentL3 | GridVoltage => value,
+        GridPower | GridPowerLimit => value * 1000,
+    }
+}
+
+/// A live reading (W, mA or mV) received now, read by the next control turn.
+fn put(h: &mut ChargerHarness, q: Quantity, value: i32) {
+    let reading = RawReading::live(Ok(milli(q, value)), h.now);
+    h.grid.as_mut().unwrap().readings[q.index()] = Some(reading);
+}
+
+/// `value` received every 5 s for `ms`.
+fn feed(h: &mut ChargerHarness, q: Quantity, value: i32, ms: u64) {
+    let end = h.now + ms;
+    while h.now < end {
+        put(h, q, value);
+        let left = end - h.now;
+        h.advance(left.min(5_000));
+    }
+}
+
+/// Charging at `limit_a` with shedding on (9,000 W, single phase, 230 V) and grid power live at
+/// `power_w`, the vehicle's draw included, for 20 s.
+fn charging(limit_a: u32, fallback: Fallback, power_w: i32) -> ChargerHarness {
+    let mut h = ChargerHarness::new(config(), normal(limit_a * 1000), controller());
+    h.grid = Some(Grid::new(power_limit(9_000, fallback)));
+    h.start();
+    feed(&mut h, GridPower, 0, 80_000);
+    feed(&mut h, GridPower, power_w, 20_000);
+    assert_eq!(h.status(), ChargeStatus::Charging);
+    assert_eq!(h.ctl.capacity_a, limit_a as u8);
+    h
+}
+
+fn below_minimum() -> Gates {
+    let mut gates = Gates::NONE;
+    gates.insert(Gate::BelowMinimum);
+    gates
+}
+
+fn wakes(h: &ChargerHarness, from: usize) -> usize {
+    h.count(from, "FE") + h.count(from, "SB")
+}
+
+/// The fallback `stop` in force: the meter died, the controller sleeps by Nova's pause.
+fn stopped_by_shedding(limit_a: u32) -> ChargerHarness {
+    let mut h = charging(limit_a, Fallback::Stop, 3_000);
+    let refresh_ms = u64::from(Settings::DISABLED.refresh_delay_s) * 1000;
+    h.advance(refresh_ms + 1_000);
+    assert_eq!(h.shedding_cap_ma(), Some(0));
+    assert_eq!(h.ctl.state, 0xFE);
+    assert_eq!(h.ch.state(h.now).closed, below_minimum());
+    h
+}
+
+// ---- 3.10: the cap acts --------------------------------------------------------------------
+
+#[test]
+fn scenario_oven_switched_on() {
+    let mut h = charging(32, Fallback::Stop, 8_000);
+    let from = h.sent.len();
+    let received = h.now;
+    // 32 A draws 7,360 W; 2,760 W over the limit is 12 A.
+    put(&mut h, GridPower, 11_760);
+    h.advance(1_000);
+    assert_eq!(h.control_frames_from(from), ["SC 20 V"]);
+    let sc = h.index_of(from, "SC 20 V").unwrap();
+    assert!(h.sent[sc].at_ms <= received + 1_000);
+    let s = h.ch.state(h.now);
+    assert_eq!(
+        (s.permitted_ma, s.binding),
+        (20_000, CapSource::LoadShedding)
+    );
+}
+
+#[test]
+fn scenario_less_room_without_an_overload() {
+    let mut h = charging(32, Fallback::Stop, 3_000);
+    // A vehicle that takes 10 A of the 32.
+    h.ctl.gg_ma = Some(10_000);
+    feed(&mut h, GridPower, 3_000, 20_000);
+    assert_eq!(h.ch.state(h.now).permitted_ma, 32_000);
+    // 2,300 W left.
+    feed(&mut h, GridPower, 6_700, 6_000);
+    assert_eq!(h.ch.state(h.now).permitted_ma, 32_000);
+    feed(&mut h, GridPower, 6_700, 3_000);
+    assert_eq!(h.ch.state(h.now).permitted_ma, 20_000);
+}
+
+#[test]
+fn scenario_power_limit_lowered_during_a_charge() {
+    let mut h = charging(16, Fallback::Stop, 8_000);
+    // 6 A less than what the grid gives now.
+    h.grid.as_mut().unwrap().settings.power_limit_w = 6_620;
+    h.advance(1_000);
+    assert_eq!(h.ch.state(h.now).permitted_ma, 10_000);
+    assert_eq!(h.ctl.capacity_a, 10);
+}
+
+#[test]
+fn scenario_shedding_enabled() {
+    // Enabled with live inputs: at no turn does the current move.
+    let mut h = ChargerHarness::new(config(), normal(16_000), controller());
+    h.grid = Some(Grid::new(Settings::DISABLED));
+    h.start();
+    feed(&mut h, GridPower, 5_320, 60_000);
+    assert_eq!(h.ch.state(h.now).shedding.state, SheddingState::Off);
+    let from = h.sent.len();
+    h.grid.as_mut().unwrap().settings = power_limit(9_000, Fallback::Stop);
+    for _ in 0..60 {
+        put(&mut h, GridPower, 5_320);
+        h.advance(500);
+        assert_eq!(h.ch.state(h.now).permitted_ma, 16_000);
+    }
+    assert_eq!(h.shedding_cap_ma(), Some(32_000));
+    assert_eq!(h.control_frames_from(from), [""; 0]);
+}
+
+#[test]
+fn a_defaulted_phase_count_counts_three() {
+    let run = |phases_defaulted| {
+        let mut h = charging(16, Fallback::Min, 8_000);
+        h.grid.as_mut().unwrap().phases_defaulted = phases_defaulted;
+        feed(&mut h, GridPower, 8_000, 20_000);
+        h.shedding_cap_ma()
+    };
+    assert_eq!(run(false), Some(20_347));
+    assert_eq!(run(true), Some(17_449));
+}
+
+#[test]
+fn three_phases_need_three_currents() {
+    let mut h = charging(16, Fallback::Min, 3_000);
+    h.grid.as_mut().unwrap().settings = Settings {
+        current_limit_ma: 32_000,
+        ..power_limit(0, Fallback::Min)
+    };
+    h.advance(500);
+    let needed = |h: &ChargerHarness| h.ch.shedding_inputs().map(|i| i.is_some());
+    assert_eq!(needed(&h), [false, true, false, false]);
+    h.set_installer(32_000, 3);
+    assert_eq!(needed(&h), [false, true, true, true]);
+}
+
+#[test]
+fn the_state_tells_the_fallback_and_its_reason() {
+    let h = stopped_by_shedding(16);
+    let s = h.ch.state(h.now);
+    assert_eq!(
+        s.shedding.state,
+        SheddingState::Fallback {
+            kind: Fallback::Stop,
+            reason: Reason::InputStale,
+        }
+    );
+    assert_eq!(s.shedding.power_limit_w, Some(9_000));
+    assert_eq!((s.permitted_ma, s.binding), (0, CapSource::LoadShedding));
+    assert_eq!(s.status, by_nova(PauseCause::Gate));
+}
+
+/// `resolve_now` reads the cap that the last evaluation stored: the state and the target agree.
+#[test]
+fn a_reading_acts_in_the_input_call_that_follows_it() {
+    let mut h = charging(32, Fallback::Stop, 8_000);
+    put(&mut h, GridPower, 11_760);
+    h.hand_over_grid();
+    assert_eq!(h.ch.state(h.now).permitted_ma, 32_000);
+    h.ch.handle_tick(h.now);
+    assert_eq!(h.ch.state(h.now).permitted_ma, 20_000);
+}
+
+// ---- 3.10: with the resume rules and the other pauses (D7) ----------------------------------
+
+#[test]
+fn scenario_boot_waits_for_live_inputs() {
+    let mut h = ChargerHarness::new(config(), normal(16_000), controller());
+    h.grid = Some(Grid::new(power_limit(9_000, Fallback::Stop)));
+    h.start();
+    h.advance(120_000);
+    assert_eq!(h.ctl.state, 0xFE);
+    let from = h.sent.len();
+    feed(&mut h, GridPower, 3_000, 5_000);
+    assert_eq!(h.shedding_cap_ma(), Some(0));
+    let live = h.now;
+    feed(&mut h, GridPower, 3_000, 60_000);
+    assert_eq!(h.count(from, "FE"), 1);
+    let fe = h.index_of(from, "FE").unwrap();
+    assert!(h.sent[fe].at_ms >= live + DWELL_MS);
+}
+
+#[test]
+fn scenario_meter_back_after_a_stop() {
+    let mut h = stopped_by_shedding(32);
+    h.grid.as_mut().unwrap().settings.rise_filter_s = 300;
+    h.advance(60_000);
+    let from = h.sent.len();
+    // No vehicle current in it: 16 A of room.
+    feed(&mut h, GridPower, 5_320, 5_000);
+    put(&mut h, GridPower, 5_320);
+    let live = h.now;
+    h.advance(1);
+    let s = h.ch.state(h.now);
+    assert_eq!(h.shedding_cap_ma(), Some(16_000));
+    assert!(s.closed.is_empty());
+    feed(&mut h, GridPower, 5_320, DWELL_MS - 10);
+    assert_eq!(wakes(&h, from), 0);
+    feed(&mut h, GridPower, 5_320, 5_000);
+    assert_eq!(h.count(from, "FE"), 1);
+    assert!(h.now < live + DWELL_MS + 6_000);
+    assert_eq!(h.ctl.capacity_a, 16);
+}
+
+/// The dwell is still a pause: nothing is drawn, so every fall is at once.
+#[test]
+fn a_reading_within_its_limits_lowers_at_once_during_the_dwell() {
+    let mut h = stopped_by_shedding(16);
+    feed(&mut h, GridPower, 5_320, 6_000);
+    assert_eq!(h.shedding_cap_ma(), Some(16_000));
+    assert!(matches!(
+        h.ch.state(h.now).requested,
+        ControllerTarget::Run { .. }
+    ));
+    assert_eq!(h.ctl.state, 0xFE);
+    put(&mut h, GridPower, 7_000);
+    h.advance(500);
+    assert_eq!(h.shedding_cap_ma(), Some(8_695));
+}
+
+#[test]
+fn scenario_user_pause_during_a_shedding_pause() {
+    let mut h = charging(16, Fallback::Stop, 3_000);
+    h.command(Command::Pause).unwrap();
+    let refresh_ms = u64::from(Settings::DISABLED.refresh_delay_s) * 1000;
+    h.advance(refresh_ms + 5_000);
+    assert_eq!(h.shedding_cap_ma(), Some(0));
+    // Refused as behind any closed gate, and the user pause stays.
+    assert_eq!(
+        h.command(Command::Resume),
+        Err(Rejected::GateClosed(below_minimum()))
+    );
+    let from = h.sent.len();
+    feed(&mut h, GridPower, 3_000, 180_000);
+    assert!(h.ch.state(h.now).closed.is_empty());
+    assert_eq!(wakes(&h, from), 0);
+    assert_eq!(h.status(), by_nova(PauseCause::UserPause));
+    h.command(Command::Resume).unwrap();
+    h.advance(1_000);
+    assert_eq!(h.count(from, "FE"), 1);
+}
+
+#[test]
+fn scenario_off_then_normal_during_a_shedding_pause() {
+    let mut h = stopped_by_shedding(16);
+    let from = h.sent.len();
+    h.command(Command::SetMode(Mode::Off)).unwrap();
+    h.advance(5_000);
+    h.command(Command::SetMode(Mode::Normal)).unwrap();
+    h.advance(120_000);
+    assert_eq!(wakes(&h, from), 0);
+    feed(&mut h, GridPower, 3_000, 5_000);
+    let live = h.now;
+    feed(&mut h, GridPower, 3_000, 120_000);
+    assert_eq!(h.count(from, "FE"), 1);
+    assert!(h.sent[h.index_of(from, "FE").unwrap()].at_ms >= live + DWELL_MS);
+}
+
+#[test]
+fn a_resume_refused_during_the_stop_does_not_come_later() {
+    let mut h = stopped_by_shedding(16);
+    // Someone else's stop on top: only the user ends it.
+    let bytes = h.ctl.wake_by_itself(h.now);
+    h.inject(&bytes);
+    h.advance(1_000);
+    assert_eq!(h.ctl.state, 0xFE, "Nova pauses it again");
+    let refused = h.command(Command::Resume);
+    assert_eq!(refused, Err(Rejected::GateClosed(below_minimum())));
+}
+
+#[test]
+fn an_external_stop_stays_after_the_shedding_stop() {
+    let mut h = charging(16, Fallback::Stop, 3_000);
+    let bytes = h.ctl.sleep_by_itself(h.now, Cause::DelayTimer);
+    h.inject(&bytes);
+    assert_eq!(h.status(), EXTERNAL);
+    h.advance(200_000);
+    assert_eq!(h.shedding_cap_ma(), Some(0));
+    let from = h.sent.len();
+    feed(&mut h, GridPower, 3_000, 180_000);
+    assert!(h.ch.state(h.now).closed.is_empty());
+    assert_eq!(wakes(&h, from), 0);
+    assert_eq!(h.status(), EXTERNAL);
+}
+
+#[test]
+fn scenario_update_during_a_shedding_pause() {
+    let mut h = stopped_by_shedding(16);
+    assert!(h.ch.state(h.now).pause_confirmed_at_ms.is_some());
+    // The new image starts with the hand-over note; its inputs start from nothing.
+    let settings = h.ch.settings();
+    h.restart_nova_handover(settings, h.now);
+    let from = h.sent.len();
+    assert_eq!(h.shedding_cap_ma(), Some(0));
+    assert!(matches!(
+        h.status(),
+        ChargeStatus::Paused {
+            by: PausedBy::Nova(_)
+        }
+    ));
+    feed(&mut h, GridPower, 3_000, 5_000);
+    let live = h.now;
+    feed(&mut h, GridPower, 3_000, 120_000);
+    assert_eq!(h.count(from, "FE"), 1);
+    assert!(h.sent[h.index_of(from, "FE").unwrap()].at_ms >= live + DWELL_MS);
+}
+
+#[test]
+fn a_link_cut_during_a_stop_ends_nothing() {
+    let mut h = stopped_by_shedding(16);
+    let from = h.sent.len();
+    h.ctl.mute = true;
+    h.advance(60_000);
+    assert_eq!(h.shedding_cap_ma(), Some(0));
+    h.ctl.mute = false;
+    h.advance(120_000);
+    assert_eq!(wakes(&h, from), 0);
+    assert_eq!(h.ctl.state, 0xFE);
+}
+
+/// The pause cannot be sent while the link is down; it is sent once it is back.
+#[test]
+fn a_stop_that_starts_during_a_link_cut_acts_after_it() {
+    let mut h = charging(16, Fallback::Stop, 3_000);
+    h.ctl.mute = true;
+    h.advance(200_000);
+    assert_eq!(h.shedding_cap_ma(), Some(0));
+    assert_eq!(h.ctl.state, 0x03);
+    assert_eq!(h.ctl.capacity_a, 6, "the controller's own fallback");
+    h.ctl.mute = false;
+    h.advance(30_000);
+    assert_eq!(h.ctl.state, 0xFE);
+}
+
+#[derive(Clone, Debug)]
+enum Op {
+    Advance(u64),
+    Cmd(Command),
+    Press(bool),
+    LocalWake,
+    LocalSleep,
+    Reboot {
+        asleep: bool,
+        notice: bool,
+    },
+    Cut(u64),
+    UpdateHold(bool),
+    /// A reading that is no way out of the stop: retained, in error, or one live only.
+    Retained(i32),
+    Error,
+}
+
+fn op() -> impl Strategy<Value = Op> {
+    let command = prop_oneof![
+        1 => any::<bool>().prop_map(|off| Command::SetMode(if off { Mode::Off } else { Mode::Normal })),
+        1 => (6_000u32..=32_000).prop_map(|limit_ma| Command::SetPermanentLimit { limit_ma }),
+        1 => Just(Command::Pause),
+        3 => Just(Command::Resume),
+    ];
+    prop_oneof![
+        5 => (1u64..40_000).prop_map(Op::Advance),
+        5 => command.prop_map(Op::Cmd),
+        3 => any::<bool>().prop_map(Op::Press),
+        1 => Just(Op::LocalWake),
+        1 => Just(Op::LocalSleep),
+        2 => any::<(bool, bool)>().prop_map(|(asleep, notice)| Op::Reboot { asleep, notice }),
+        1 => (1u64..60_000).prop_map(Op::Cut),
+        1 => any::<bool>().prop_map(Op::UpdateHold),
+        1 => (0i32..9_000).prop_map(Op::Retained),
+        1 => Just(Op::Error),
+    ]
+}
+
+fn apply(h: &mut ChargerHarness, op: Op) {
+    let running = !h.ctl.boot_locked;
+    let state = h.ctl.state;
+    match op {
+        Op::Advance(ms) => h.advance(ms),
+        Op::Cmd(cmd) => {
+            let _ = h.command(cmd);
+        }
+        Op::Press(long) => {
+            let bytes = h.ctl.press_button(h.now, long);
+            h.inject(&bytes);
+            // A press with nothing on the wire is seen by the next `$GS` only.
+            if bytes.is_empty() && h.ctl.state != state {
+                h.advance(6_000);
+            }
+        }
+        Op::LocalWake if running && state == 0xFE => {
+            let bytes = h.ctl.wake_by_itself(h.now);
+            h.inject(&bytes);
+        }
+        Op::LocalSleep if running && matches!(state, 0x01..=0x03) => {
+            let bytes = h.ctl.sleep_by_itself(h.now, Cause::DelayTimer);
+            h.inject(&bytes);
+        }
+        Op::Reboot { asleep, notice } => {
+            let bytes = h.ctl.boot(h.now, asleep && notice);
+            if notice {
+                h.inject(&bytes);
+            } else {
+                h.advance(6_000);
+            }
+        }
+        Op::Cut(ms) => {
+            h.ctl.mute = true;
+            h.advance(ms);
+            h.ctl.mute = false;
+        }
+        Op::UpdateHold(on) => {
+            h.hold_for_update(u32::from(on));
+        }
+        Op::Retained(w) => {
+            let reading = RawReading::retained(Ok(w * 1000), h.now);
+            h.grid.as_mut().unwrap().readings[GridPower.index()] = Some(reading);
+        }
+        Op::Error => {
+            let reading = RawReading::live(Err(PayloadError::NotANumber), h.now);
+            h.grid.as_mut().unwrap().readings[GridPower.index()] = Some(reading);
+        }
+        Op::LocalWake | Op::LocalSleep => {}
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(10_000))]
+
+    /// INV18, "Commands during a shedding pause". No live reading ever comes, so whatever the
+    /// charger computes, the fallback `stop` holds from the first turn: nothing may wake the
+    /// controller. The harness checks the same for every frame of every test here.
+    #[test]
+    fn scenario_commands_during_a_shedding_pause(
+        ops in proptest::collection::vec(op(), 1..40),
+    ) {
+        let mut h = ChargerHarness::new(config(), normal(16_000), controller());
+        h.grid = Some(Grid::new(power_limit(9_000, Fallback::Stop)));
+        h.start();
+        for op in ops {
+            apply(&mut h, op);
+            prop_assert_eq!(h.shedding_cap_ma(), Some(0));
+        }
+        prop_assert_eq!(wakes(&h, 0), 0);
+        h.advance(30_000);
+        prop_assert!(!matches!(h.ctl.state, 0x02 | 0x03), "{:#04x}", h.ctl.state);
+    }
+}
+
+// ---- 3.11: properties on the output ---------------------------------------------------------
+
+/// One step of a grid history: what each quantity receives, then a time.
+#[derive(Clone, Debug)]
+struct GridStep {
+    quantity: Quantity,
+    kind: Kind,
+    /// Thousandths of its range, 0 to 1000.
+    value: i32,
+    after_ms: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    Live,
+    Retained,
+    Error,
+    Cleared,
+}
+
+fn grid_step() -> impl Strategy<Value = GridStep> {
+    let quantity = prop_oneof![
+        4 => Just(GridPower),
+        3 => Just(GridCurrentL1),
+        1 => Just(GridVoltage),
+        1 => Just(GridPowerLimit),
+    ];
+    let kind = prop_oneof![
+        8 => Just(Kind::Live),
+        4 => Just(Kind::Retained),
+        1 => Just(Kind::Error),
+        1 => Just(Kind::Cleared),
+    ];
+    (
+        quantity,
+        kind,
+        0i32..=1_000,
+        prop_oneof![1u64..2_000, 2_000u64..12_000],
+    )
+        .prop_map(|(quantity, kind, value, after_ms)| GridStep {
+            quantity,
+            kind,
+            value,
+            after_ms,
+        })
+}
+
+fn reading(s: &GridStep, now: u64) -> Option<RawReading> {
+    let value = match s.quantity {
+        // −3 to 13 kW around the 9 kW limit, 0 to 60 A around 40 A.
+        GridPower => (s.value * 16 - 3_000) * 1000,
+        GridVoltage => 80_000 + s.value * 400,
+        GridPowerLimit => (3_000 + s.value * 9) * 1000,
+        _ => s.value * 60,
+    };
+    match s.kind {
+        Kind::Live => Some(RawReading::live(Ok(value), now)),
+        Kind::Retained => Some(RawReading::retained(Ok(value), now)),
+        Kind::Error => Some(RawReading::live(Err(PayloadError::NotANumber), now)),
+        Kind::Cleared => None,
+    }
+}
+
+/// The permitted current after every turn, 500 ms apart at most.
+fn permitted(steps: &[GridStep], settings: Settings, retained: bool) -> Vec<u32> {
+    let mut h = ChargerHarness::new(config(), normal(32_000), controller());
+    h.grid = Some(Grid::new(settings));
+    h.start();
+    let mut out = Vec::new();
+    for s in steps {
+        // The dynamic limit is accepted retained, by design: it is not one of these readings.
+        let keep = retained || s.kind != Kind::Retained || s.quantity == GridPowerLimit;
+        let slot = &mut h.grid.as_mut().unwrap().readings[s.quantity.index()];
+        *slot = if keep { reading(s, h.now) } else { None };
+        let end = h.now + s.after_ms;
+        while h.now < end {
+            let left = end - h.now;
+            h.advance(left.min(500));
+            out.push(h.ch.state(h.now).permitted_ma);
+        }
+    }
+    out
+}
+
+fn settings() -> impl Strategy<Value = Settings> {
+    (
+        prop_oneof![Just(0u32), Just(9_000)],
+        prop_oneof![Just(0u32), Just(40_000)],
+        prop_oneof![Just(5u16), Just(20), Just(60)],
+        prop_oneof![Just(Fallback::Stop), Just(Fallback::Min)],
+        prop_oneof![Just(0u16), Just(20), Just(60), Just(300)],
+    )
+        .prop_map(
+            |(power_limit_w, current_limit_ma, refresh_delay_s, fallback, rise_filter_s)| {
+                Settings {
+                    enabled: true,
+                    power_limit_w,
+                    current_limit_ma,
+                    refresh_delay_s,
+                    fallback,
+                    rise_filter_s,
+                }
+            },
+        )
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(10_000))]
+
+    /// INV2, "Mixed live and retained inputs", as far as it holds on the whole charger: until the
+    /// run with the retained readings pauses and the other one does not. From there the vehicle
+    /// draws in one run only, so the same live readings no longer mean the same house: see
+    /// `after_a_pause_of_its_own_the_run_with_retained_readings_can_be_higher`. With the same
+    /// vehicle current INV2 holds at every turn (`shedding_cap_properties.rs`).
+    #[test]
+    fn scenario_mixed_live_and_retained_inputs(
+        steps in proptest::collection::vec(grid_step(), 1..40),
+        settings in settings(),
+    ) {
+        let with = permitted(&steps, settings, true);
+        let without = permitted(&steps, settings, false);
+        for (turn, (with, without)) in with.iter().zip(&without).enumerate() {
+            prop_assert!(with <= without, "turn {turn}: {with} with, {without} without");
+            if *with < 6_000 && *without >= 6_000 {
+                break;
+            }
+        }
+    }
+
+    /// INV2 for the voltage: a retained one changes nothing at all.
+    #[test]
+    fn property_a_retained_voltage_changes_nothing(
+        mut steps in proptest::collection::vec(grid_step(), 1..40),
+        settings in settings(),
+    ) {
+        for s in &mut steps {
+            if s.quantity != GridVoltage && s.kind == Kind::Retained {
+                s.kind = Kind::Live;
+            }
+        }
+        prop_assert_eq!(permitted(&steps, settings, true), permitted(&steps, settings, false));
+    }
+
+    /// INV6: shedding never raises the current.
+    #[test]
+    fn property_shedding_only_lowers(
+        steps in proptest::collection::vec(grid_step(), 1..40),
+        settings in settings(),
+    ) {
+        let on = permitted(&steps, settings, true);
+        let off = permitted(&steps, Settings { enabled: false, ..settings }, true);
+        for (on, off) in on.iter().zip(&off) {
+            prop_assert!(on <= off);
+        }
+    }
+}
+
+/// Where INV2 stops on the closed loop. A retained reading lowers the command, the vehicle
+/// follows, and the next live reading, the same in both runs, is a house without room in one of
+/// them only: that run pauses, and a shedding stop ends without the rise filter (D6, owner Q9).
+/// Its cap is right for what its vehicle draws, but higher than the other run's.
+#[test]
+fn after_a_pause_of_its_own_the_run_with_retained_readings_can_be_higher() {
+    let run = |retained: bool| {
+        let mut h = charging(32, Fallback::Stop, 7_360);
+        h.grid.as_mut().unwrap().settings.rise_filter_s = 300;
+        if retained {
+            // 12 A too much for a vehicle at 32 A.
+            let reading = RawReading::retained(Ok(12_680_000), h.now);
+            h.grid.as_mut().unwrap().readings[GridPower.index()] = Some(reading);
+        }
+        h.advance(20_000);
+        // Over by 2,760 W: 20 A for the vehicle at 32 A, nothing for the one under it.
+        put(&mut h, GridPower, 11_760);
+        h.advance(500);
+        let first = h.ch.state(h.now).permitted_ma;
+        put(&mut h, GridPower, 3_000);
+        h.advance(500);
+        (first, h.ch.state(h.now).permitted_ma)
+    };
+    assert_eq!(run(false), (20_000, 20_000));
+    assert_eq!(run(true), (0, 26_086));
+}
+
+/// The caps listed agree with the target after every reading.
+#[test]
+fn a_shedding_pause_is_the_gate_below_minimum_and_nothing_else() {
+    let mut h = charging(16, Fallback::Stop, 3_000);
+    put(&mut h, GridPower, 11_990);
+    h.advance(500);
+    let s = h.ch.state(h.now);
+    assert_eq!(s.requested, ControllerTarget::Pause);
+    assert_eq!(s.closed, below_minimum());
+    let cap = s.caps.iter().find(|c| c.source == CapSource::LoadShedding);
+    assert!(matches!(
+        cap.map(|c| c.state),
+        Some(CapState::Fresh {
+            value_ma: 0..=5_999
+        })
+    ));
+}
