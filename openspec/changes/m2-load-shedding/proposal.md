@@ -13,7 +13,7 @@ A charge can trip the house supply when the rest of the house draws a lot. `m2-m
   - **Current limit per phase** (A), one setting for single- and three-phase.
   - A limit is active when its value and topic(s) are set; the cap is the minimum of the active limits.
   - A single-phase charger uses the L1 slot only, labelled "the phase the charger is on". No extra setting (owner).
-- **Voltage (owner).** Shedding converts power to current with the effective voltage of `m2-grid-voltage` (archived 2026-12-22), unchanged: the last live voltage received, without expiry, within 80–480 V, else the configured one. It never causes the fallback, and no value is refused: the user is responsible for the topic they configure. Its effect on the cap, and one open question (Q11), are in the design (D4.6).
+- **Voltage (owner).** Shedding converts power to current with the effective voltage of `m2-grid-voltage` (archived 2026-12-22), unchanged: the last live voltage received, without expiry, within 80–480 V, else the configured one. It never causes the fallback, and no value is refused: the user is responsible for the topic they configure. Its effect on the cap is in the design (D4.6). The configured voltage never limits the cap while a measured one is in use (owner, Q11).
 - **Asymmetric response (owner).** Decreases apply at once. Increases pass an optional **rise filter** (s): the cap rises only to what the headroom allowed for the whole filter time. The cap is recomputed at every reading.
 - **Resolver.** A `LoadShedding` cap and a shedding gate, with reasons.
 - **MQTT.** A sixth topic for the dynamic limit; new `mqtt` record version.
@@ -29,7 +29,7 @@ A charge can trip the house supply when the rest of the house draws a lot. `m2-m
 
 ## Safety impact
 
-Shedding is a hard current cap fed by untrusted network data. Risks: stale or replayed readings raising the current, a silent broken chain, mixed live and retained inputs, a voltage far from the real one (design D4.6, Q11). Mitigations: the `m2-mqtt-client` conditions (S3 on the output, S5 at boot, N1 before a rise, reset on settings change, readings built only by the hand-off), stop as default fallback, immediate decreases. With the ESP32 dead, the controller stays at or below its heartbeat fallback current. `safety-reviewer` gates the design.
+Shedding is a hard current cap fed by untrusted network data. Risks: stale or replayed readings raising the current, a silent broken chain, mixed live and retained inputs, a voltage far from the real one (accepted by the owner, design D4.6, Q11). Mitigations: the `m2-mqtt-client` conditions (S3 on the output, S5 at boot, N1 before a rise, reset on settings change, readings built only by the hand-off), stop as default fallback, immediate decreases. With the ESP32 dead, the controller stays at or below its heartbeat fallback current. `safety-reviewer` gates the design.
 
 ## Capabilities
 
