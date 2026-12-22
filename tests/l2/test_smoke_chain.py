@@ -22,6 +22,8 @@ from pathlib import Path
 
 import pytest
 
+from ports import free_port as _free_port
+
 REPO = Path(__file__).resolve().parents[2]
 RELAY_DIR = REPO / "tools" / "nova-rapi-relay"
 DEFAULT_IMAGE = REPO / "spikes/fw-std/dist/fw-std-esp32s3-tls.merged.bin"
@@ -49,12 +51,6 @@ GV_DATA = re.compile(os.environ.get("NOVA_L2_GV_DATA", r"^\d+\.\d+\.\d+ \d+\.\d+
 GS_DATA = re.compile(os.environ.get("NOVA_L2_GS_DATA", r"^[0-9A-Fa-f]{2} \d+ [0-9A-Fa-f]{2} [0-9A-Fa-f]{4}$"))
 GV_DECODED = re.compile(os.environ.get("NOVA_L2_GV_DECODED", r"rapi: version Ok\("))
 GS_DECODED = re.compile(os.environ.get("NOVA_L2_GS_DECODED", r"rapi: status Ok\("))
-
-
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 def _skip_or_fail(reason: str) -> None:

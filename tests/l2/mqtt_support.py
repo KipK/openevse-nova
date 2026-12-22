@@ -13,7 +13,6 @@ L2 evidence only: esp-emu's network, a Mosquitto in Docker. Nothing here is hard
 """
 import os
 import re
-import socket
 import subprocess
 import threading
 import time
@@ -21,6 +20,7 @@ import uuid
 from pathlib import Path
 
 from console_support import api
+from ports import free_port as _free_port
 from test_http import wait_until
 
 # eclipse-mosquitto 2.1.4, the `2` tag resolved on 2026-12-19. The tag moves; the digest does not.
@@ -50,12 +50,6 @@ STATE_LINE = re.compile(r"^\s*(\d+) +\w+ +[\w:]+: mqtt: (\w+)$", re.M)
 # copy, minimq's decoder, the PUT's parse and staging): its tests check it too (final safety review S1).
 STACK_LINE = re.compile(r"^\s*(\d+) INFO\s+nova_esp32::stack: STACK main high-water: (\d+) of", re.M)
 STACK_BOUND = 24_576
-
-
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 class Broker:

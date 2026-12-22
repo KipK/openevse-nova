@@ -38,6 +38,7 @@ import pytest
 
 from nvs_support import copy_with_nvs, nova_nvs_image
 import nvs_support as nv
+from ports import free_port as _free_port
 
 pytestmark = pytest.mark.skipif(os.environ.get("NOVA_L2_HTTP") != "1", reason="NOVA_L2_HTTP not set")
 
@@ -79,12 +80,6 @@ def workdir() -> Path:
     shutil.rmtree(base, ignore_errors=True)
     base.mkdir(parents=True)
     return base
-
-
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 class Emu:

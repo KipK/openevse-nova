@@ -9,17 +9,18 @@ in exactly one shard, a file missing from SECONDS too (it counts for DEFAULT_S),
 import sys
 from pathlib import Path
 
-DEFAULT_S = 300
-# Rough seconds on a GitHub runner, only used to balance the shards. Each shard writes its real figures to
-# `artifacts/junit.xml`: update the table when one shard takes much longer than the others.
+DEFAULT_S = 120
+# Seconds on a GitHub runner (run 51042380680, 2026-12-22), only used to balance the shards. Each shard writes its real
+# figures to `artifacts/junit.xml`: update the table when one shard takes much longer than the others.
 SECONDS = {
-    "test_ota_timing": 1700, "test_ota_handover": 1080, "test_ota_hold": 900, "test_ota_hooks": 900,
-    "test_ota_rollback": 600, "test_ota_refusals": 480, "test_ota": 360,
-    "test_mqtt": 720, "test_mqtt_yield": 360, "test_network": 240, "test_image_validity": 240,
-    "test_reset": 480, "test_console_chain": 300, "test_flash_churn": 300, "test_smoke_chain": 300,
-    "test_isolation": 5, "test_mqtt_flood": 5, "test_pause_flood": 5,  # manual soaks, skipped in CI
-    "test_ap_password": 30, "test_assets": 30, "test_config_storage": 30, "test_events_chain": 60,
-    "test_auth": 60, "test_console_secrets": 60, "test_setup_restart": 60, "test_captive": 120, "test_http": 120,
+    "test_ota_timing": 1900, "test_ota_hold": 1010, "test_ota_handover": 790, "test_mqtt": 770, "test_image_validity": 690,
+    "test_ota_hooks": 620, "test_ota_rollback": 550, "test_ota_refusals": 460, "test_stream_heap": 410,
+    "test_wifi_scan": 370, "test_network": 350, "test_energy_meter": 330, "test_console_chain": 300, "test_scenarios": 290,
+    "test_ota": 290, "test_console_load": 220, "test_sntp": 200, "test_hooks": 180, "test_reset": 180,
+    "test_http": 50, "test_ap_password": 50, "test_console_secrets": 40, "test_wifi_join_ap": 40, "test_smoke_chain": 40,
+    "test_commands": 30, "test_captive": 30, "test_auth": 15, "test_console": 10, "test_assets": 10, "test_installer": 10,
+    "test_events_chain": 10, "test_config_storage": 10, "test_boot_state": 5,
+    "test_isolation": 0, "test_mqtt_flood": 0, "test_pause_flood": 0,  # manual soaks, skipped in CI
 }
 
 
