@@ -117,8 +117,9 @@ fn now_ms() -> u64 {
     Instant::now().as_millis()
 }
 
-/// Boot (`storage::boot`): the manager from the stored records, built in its static. Call once (a
-/// second call panics in `StaticCell::init_with`, a boot-time invariant).
+/// Boot (`storage::boot`): the manager from the stored records, moved to its static without
+/// passing through `main`'s frame. Call once (a second call panics in `StaticCell::init_with`, a
+/// boot-time invariant).
 ///
 /// Never inlined, like the other boot steps that build a large value (`install`,
 /// `control::build`, `http::init`): inlined, the 3.9 KB value and its copies sit in the frame of

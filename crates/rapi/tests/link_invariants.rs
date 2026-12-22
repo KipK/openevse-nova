@@ -420,6 +420,8 @@ fn run_sequence(
         apply(&mut h, s);
     }
     h.ctl.mute = false;
+    // A `$SV` can come up to 30 s later: a bad answer left for it would start a resync at the end.
+    h.ctl.clear_overrides();
     finish_boot(&mut h, false, true);
     h.advance(30_000);
     h
