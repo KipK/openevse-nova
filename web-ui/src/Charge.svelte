@@ -115,7 +115,7 @@
     <dt>{t(label)}</dt>
     <dd>{value}</dd>
     {#if view.show === 'greyed' && health.layer !== 'browser'}
-      <dd class="age">{t('charge.age', { duration: formatDuration(view.ageMs / 1000) })}</dd>
+      <dd class="age">{t('charge.age', { duration: formatDuration((view.ageMs + connection.elapsed(now)) / 1000) })}</dd>
     {/if}
   </div>
 {/snippet}
@@ -170,7 +170,7 @@
           {/if}
         </dd>
         {#if powerView.show === 'greyed' && health.layer !== 'browser'}
-          <dd class="age">{t('charge.age', { duration: formatDuration(powerView.ageMs / 1000) })}</dd>
+          <dd class="age">{t('charge.age', { duration: formatDuration((powerView.ageMs + connection.elapsed(now)) / 1000) })}</dd>
         {/if}
       </dl>
       {/if}
@@ -261,7 +261,7 @@
     {/if}
   </div>
   <ChargeDialog bind:this={detailsDialog} title={t('charge.details')} id="charge-details-title">
-    <ChargeDetails {connection} {amps} {chargingElapsed} />
+    <ChargeDetails {connection} {now} {amps} {chargingElapsed} />
   </ChargeDialog>
 
 <style>

@@ -3,9 +3,9 @@
   import { getLang, t } from './lib/i18n.svelte';
   import type { MqttStatus } from './lib/mqtt';
 
-  let { status, protocol }: { status: MqttStatus; protocol: string } = $props();
+  let { status, protocol, elapsedMs }: { status: MqttStatus; protocol: string; elapsedMs: number } = $props();
   const number = $derived(new Intl.NumberFormat(getLang()));
-  const age = (ms: number) => t('mqtt.age', { duration: formatDuration(ms / 1000) });
+  const age = (ms: number) => t('mqtt.age', { duration: formatDuration((ms + elapsedMs) / 1000) });
 </script>
 
 <section aria-labelledby="mqtt-status-title">

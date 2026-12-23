@@ -173,14 +173,14 @@
       {#if !connection.installer.unlocked}
         <Installer {connection} {now} />
       {:else if page === 'mqtt'}
-        <MqttEditor {connection} />
+        <MqttEditor {connection} {now} />
       {:else if page === 'measurements'}
-        <Measurements {connection} />
+        <Measurements {connection} {now} />
       {:else}
         <SheddingEditor {connection} {now} />
       {/if}
     {:else if page === 'status'}
-      <Status {connection} />
+      <Status {connection} {now} />
     {:else}
       <p>{t('nav.planned')}</p>
     {/if}
