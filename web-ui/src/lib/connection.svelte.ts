@@ -16,7 +16,7 @@ const RECENT_HTTP_MS = 5_000;
 const CLOSE_GRACE_MS = 3_000;
 const RETRY_MS = [0, 1_000, 2_000, 4_000, 8_000, 10_000];
 
-export const capSources = ['comms_loss', 'cable', 'controller_max', 'installer', 'user', 'load_shedding'] as const;
+export const capSources = ['comms_loss', 'cable', 'controller_max', 'installer', 'user', 'load_shedding', 'solar'] as const;
 type CapSource = typeof capSources[number];
 
 export interface State extends HealthState {
@@ -45,7 +45,7 @@ export interface State extends HealthState {
     installer_max_ma: number;
     controller_max_ma: number | null;
     binding: CapSource;
-    caps: Record<CapSource, number | null> & { solar?: number | null };
+    caps: Record<CapSource, number | null>;
     temporary: { limit_ma: number; until_unix_s: number } | null;
   };
 }

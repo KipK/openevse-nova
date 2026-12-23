@@ -1,5 +1,6 @@
 import type { State } from './connection.svelte';
 import type { Command } from './commands.svelte';
+import { waitsForSun } from './solar';
 
 export const warningSymbol = '▲';
 
@@ -24,7 +25,8 @@ export function mainAction(state: State | null): { key: string; command?: Comman
       return { key: 'charge.action.resume', command: { kind: 'resume' } };
     case 'gate':
     case 'min_off_time':
-      return resume_in_ms === null ? null : { key: 'charge.action.stay_paused', command: { kind: 'stay-paused' } };
+      return resume_in_ms === null && !waitsForSun(state) ? null
+        : { key: 'charge.action.stay_paused', command: { kind: 'stay-paused' } };
   }
   if (requested.kind === 'run' && vehicle_connected) {
     return { key: 'charge.action.pause', command: { kind: 'pause' } };

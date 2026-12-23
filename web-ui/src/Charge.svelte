@@ -9,6 +9,7 @@
   import { getLang, t, formatNumber } from './lib/i18n.svelte';
   import { energyView, measurementView, type MeasurementView } from './lib/health';
   import { gateKey, sheddingBanner } from './lib/shedding';
+  import { solarBanner } from './lib/solar';
 
   let { connection, runner, now }: {
     connection: ReturnType<typeof createConnection>;
@@ -43,8 +44,8 @@
     ? Math.max(0, now - (connection.latestAtMs ?? now)) : 0);
   const chargingElapsed = $derived(snapshot?.status.kind === 'charging' && time.show === 'live' && health.layer === 'charger'
     ? Math.floor(elapsedMs / 1000) : 0);
-  const resumeMs = $derived(snapshot?.mode === 'normal' && action?.command?.kind === 'stay-paused'
-    ? snapshot.resume_in_ms : null);
+  const resumeMs = $derived(snapshot?.mode !== 'off' && action?.command?.kind === 'stay-paused'
+    ? snapshot?.resume_in_ms ?? null : null);
   const number = $derived(new Intl.NumberFormat(getLang(), { maximumFractionDigits: 2 }));
   const missing = $derived(t('charge.missing'));
 
@@ -77,17 +78,23 @@
     : statusKey === 'charge.status.off' ? '■' : snapshot ? statusSymbols[snapshot.status.kind] : '○');
 
   const shedding = $derived(snapshot && health.layer === 'charger' ? sheddingBanner(snapshot) : null);
+  const solar = $derived(snapshot && health.layer === 'charger' ? solarBanner(snapshot) : null);
   const bindingKey = $derived(snapshot && health.layer === 'charger'
-    ? shedding?.key ?? `charge.binding.${snapshot.limits.binding}` : null);
+    ? shedding?.key ?? solar?.key ?? `charge.binding.${snapshot.limits.binding}` : null);
+  // Shedding and solar sentences wrap.
+  const sentence = $derived(!!shedding || !!solar);
+  const holdLeft = $derived(!shedding && solar?.holdMs !== undefined
+    ? formatDuration(Math.ceil((solar.holdMs - elapsedMs) / 1000)) : '');
   const gate = $derived(snapshot?.closed_gates.find(gate => gate !== 'mode_off'));
-  // A shedding pause closes "below minimum": the banner already names it, so it is not an "other item".
+  // A shedding or solar pause closes "below minimum": the banner already names it, so it is not an "other item".
   const otherCount = $derived((snapshot?.closed_gates.filter(gate => gate !== 'mode_off'
-    && !(gate === 'below_minimum' && snapshot.limits.binding === 'load_shedding')).length ?? 0)
+    && solar?.key !== `charge.gate.${gate}`
+    && !(gate === 'below_minimum' && (snapshot.limits.binding === 'load_shedding' || snapshot.limits.binding === 'solar'))).length ?? 0)
     + (snapshot?.warnings.length ?? 0));
   const bannerLevel = $derived.by(() => {
     if (snapshot?.status.kind === 'fault' || snapshot?.closed_gates.includes('controller_fault')) return 'fault';
-    if (otherCount || snapshot?.limits.binding === 'cable' || shedding) return 'warning';
-    return snapshot?.mode === 'normal' && (snapshot.status.kind === 'connected' || snapshot.status.kind === 'disconnected'
+    if (otherCount || snapshot?.limits.binding === 'cable' || shedding || solar?.warning) return 'warning';
+    return snapshot && snapshot.mode !== 'off' && (snapshot.status.kind === 'connected' || snapshot.status.kind === 'disconnected'
       || snapshot.status.kind === 'charging') ? 'success' : 'info';
   });
 
@@ -144,8 +151,10 @@
         {:else if (health.layer === 'charger' || health.layer === 'browser') && snapshot?.status.kind === 'fault' && snapshot.status.fault_state !== null}
           <p>{t('charge.fault_code', { code: number.format(snapshot.status.fault_state) })}</p>
         {:else if snapshot?.status.paused_by === 'gate' && resumeMs === null && gate}
-          <p class={{ repeated: shedding && gate === 'below_minimum' }}>{t(gateKey(gate, snapshot))}</p>
-        {:else if snapshot?.status.kind === 'paused' && snapshot.status.paused_by && snapshot.mode === 'normal' && resumeMs === null}
+          <p class={{ repeated: sentence && gate === 'below_minimum' }}>{t(gateKey(gate, snapshot))}</p>
+        {:else if solar?.key === `charge.paused.${snapshot?.status.paused_by}`}
+          <!-- In mode Solar the banner says who paused. -->
+        {:else if snapshot?.status.kind === 'paused' && snapshot.status.paused_by && snapshot.mode !== 'off' && resumeMs === null}
           <p>{t(`charge.paused.${snapshot.status.paused_by}`)}</p>
         {:else if gate && health.layer === 'charger'}
           <p>{t(gateKey(gate, snapshot))}</p>
@@ -195,9 +204,11 @@
   </section>
 
   {#if bindingKey}
-    <div class={['banner', bannerLevel]} aria-live="polite">
+    <!-- A countdown is not read out every second. -->
+    <div class={['banner', bannerLevel]} aria-live={holdLeft ? 'off' : 'polite'}>
       <span class="banner-symbol" role="img" aria-label={t(`charge.level.${bannerLevel}`)}>{symbols[bannerLevel]}</span>
-      <strong class={{ wrap: shedding }}>{t(bindingKey, { current: amps(health.allowedMaxMa), why: shedding?.why ? t(shedding.why) : '' })}</strong>
+      <strong class={{ wrap: sentence }}>{t(bindingKey, { current: amps(health.allowedMaxMa),
+        why: shedding?.why ? t(shedding.why) : solar?.why ? t(solar.why) : '', time: holdLeft })}</strong>
       {#if otherCount}
         <span class="banner-count">
           <span aria-hidden="true">{t('charge.more', { count: number.format(otherCount) })}</span>
@@ -471,7 +482,7 @@
     .facts dt { min-height: 2lh; }
   }
   @media (max-width: 699px) and (max-height: 870px) {
-    /* The load shedding sentences wrap: the banner is denser and the status card does not say the same thing above it. */
+    /* The load shedding and solar sentences wrap: the banner is denser and the status card does not say the same thing above it. */
     .banner:has(.wrap) { padding-block: 5px; font-size: .82rem; line-height: 1.2; }
     .repeated { display: none; }
   }

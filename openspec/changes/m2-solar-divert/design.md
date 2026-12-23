@@ -408,6 +408,8 @@ The image is not the limit: 120,496 B are free under its gate. The owner accepte
 | Heap, esp32s3 | 75,400 B free, 6,176 B per stream | 74,504 B, 6,368 B per stream. An upload beside two streams is still accepted. With the hold not proven its margin falls from 1,808 to 336 B (derived), so `MAIN_BYTES` of esp32s3 stays as it is: that chip has 60 KB of spare stack, and the margin would then be about 1,040 B (derived, to measure in 5.4) |
 | State buffer | 2,688 B | widest state 2,838 B (measured, task 5.3 [L1]), so 2,880 B: + 192 B per stream and per reply, + 384 B on the upload reserve (below) |
 
+**UI measured (task 6.3, 2026-12-23, compressor of the gate [L1]):** 103,112 B, +4,739 B over `main` at 98,373 B (6.2 +4,139 B, 6.3 +600 B), 7,480 B free under 110,592 B. `release esp32` image: to measure after the merge.
+
 **Upload reserves with 2,880 B** (the rows of `m2-load-shedding` D12, worked out again in task 5.3; arithmetic, not measured). HTTP headroom of the read cache 2 x (2,048 + 2,880) + 512 = 10,368 B; hot reserve 32,768 + 10,368 = 43,136 B; held reserve 43,136 + 960 (slot table) = 44,096 B, the figure that `ota.rs` asserts; full reserve 44,096 + 24 x 512 = 56,384 B. With the work block of 5,544 B: held need 49,640 B, full need 61,928 B, the figures of `tests/l2/test_stream_heap.py`. On esp32s3, derived from the rows after the fix of D12, with `MAIN_BYTES` unchanged: 2 streams and an unproven upload keep about 1,040 B of margin (1,808 less 384 of need and 2 x 192 of streams); 3 streams leave a held upload about 56,300 B (needs 49,640) and an unproven one is still refused. To measure on L2 in 5.4.
 
 ## Simulation

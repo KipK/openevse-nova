@@ -386,3 +386,104 @@ describe('the Measurements page with solar charging', () => {
   });
 });
 
+describe('the Charging screen says what the sun allows', () => {
+  const banner = () => document.querySelector('.banner')?.textContent!.replace(/\s+/g, ' ');
+  const main = () => document.querySelector<HTMLButtonElement>('.main-action');
+  const paused = (by: string) => {
+    const state = stateFixture('solarWaiting');
+    state.status.paused_by = by;
+    return state;
+  };
+
+  it('scenario_hold', async () => {
+    await open('#charge', stateFixture('solarHolding'));
+    expect(banner()).toContain('Not enough sun: still 6 A, pause in 4:00 unless it returns.');
+    await advance(1000);
+    expect(banner()).toContain('pause in 3:59');
+    expect(document.querySelector('.banner')!.getAttribute('aria-live')).toBe('off');
+  });
+
+  it('scenario_waiting', async () => {
+    await open('#charge', stateFixture('solarWaiting'));
+    expect(banner()).toContain(en['solar.banner.waiting']);
+    expect(page()).not.toContain(en['charge.gate.below_minimum']);
+    expect(document.querySelector('.banner-count')).toBeNull();
+  });
+
+  it('scenario_waiting_for_sun', async () => {
+    await open('#charge', stateFixture('solarWaiting'));
+    expect(main()!.textContent!.trim()).toBe('Stay paused');
+    expect(page()).not.toContain('Resumes in');
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Normal' }).disabled).toBe(false);
+    // Another gate than the sun: nothing to hold back.
+    const state = stateFixture('solarWaiting');
+    state.closed_gates = ['below_minimum', 'controller_fault'];
+    await send(state);
+    expect(main()).toBeNull();
+    expect(banner()).toContain(en['charge.gate.controller_fault']);
+  });
+
+  it('scenario_paused_by_the_user_in_mode_solar', async () => {
+    await open('#charge', paused('user_pause'));
+    expect(banner()).toContain(en['charge.paused.user_pause']);
+    expect(main()!.textContent!.trim()).toBe('Resume');
+    expect(page().split(en['charge.paused.user_pause'])).toHaveLength(2);
+  });
+
+  it('scenario_paused_by_the_user_without_sun', async () => {
+    const state = paused('user_pause');
+    state.closed_gates = ['below_minimum'];
+    await open('#charge', state);
+    expect(main()!.textContent!.trim()).toBe('Resume');
+    expect(main()!.disabled).toBe(false);
+  });
+
+  it('scenario_resume_without_sun, then scenario_resume_undone', async () => {
+    const answer = json(200, { settings_rev: 7 });
+    fake.http.on('POST', '/api/v1/commands/resume', answer).on('POST', '/api/v1/commands/pause', answer);
+    await open('#charge', paused('user_pause'));
+    await fireEvent.click(main()!);
+    await settle();
+    await send(paused('gate'));
+    await advance(6000);
+    expect(page()).not.toContain(en['command.not_confirmed']);
+    expect(banner()).toContain(en['solar.banner.waiting']);
+    await fireEvent.click(main()!);
+    await settle();
+    await send(paused('user_pause'));
+    expect(banner()).toContain(en['charge.paused.user_pause']);
+    expect(main()!.textContent!.trim()).toBe('Resume');
+  });
+
+  it('scenario_no_recent_value', async () => {
+    const state = stateFixture('solarNoData');
+    await open('#charge', state);
+    expect(banner()).toContain('At 6 A, pause in 5:00: the meter has not sent a recent value.');
+    const gone = stateFixture('solarWaiting');
+    gone.solar = { ...gone.solar, state: 'no_data', reason: 'input_stale', hold_left_ms: null };
+    await send(gone);
+    expect(banner()).toContain('Charging paused: the meter has not sent a recent value.');
+  });
+
+  it('names another cap that decides', async () => {
+    const state = stateFixture('solarHolding');
+    state.limits.binding = 'user';
+    await open('#charge', state);
+    expect(banner()).toContain(en['charge.binding.user']);
+  });
+
+  it('follows the sun', async () => {
+    const state = stateFixture('solarHolding');
+    state.solar = { ...state.solar, state: 'following', hold_left_ms: null };
+    await open('#charge', state);
+    expect(banner()).toContain('Following the sun: up to 6 A.');
+  });
+
+  it('lists the solar cap in the details', async () => {
+    await open('#charge', stateFixture('solarHolding'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Details' }));
+    await settle();
+    const term = [...document.querySelectorAll('dt')].find(dt => dt.textContent === 'Solar')!;
+    expect(term.nextElementSibling!.textContent).toBe('6 A');
+  });
+});
