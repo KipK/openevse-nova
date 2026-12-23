@@ -70,7 +70,7 @@ use api::guard::{HostPolicy, MAX_BODY, check_host_origin};
 use api::render::{self, ERROR_BUF, Reply, STATE_BUF};
 use api::route::{Call, EVENTS_PATH, Request as ApiRequest, dispatch};
 use api::state::{
-    AccessPointLink, ControllerVersion, EnergyView, InfoDoc, NetworkView, SheddingView,
+    AccessPointLink, ControllerVersion, EnergyView, InfoDoc, NetworkView, SheddingView, SolarView,
     StateContext, StationLink, info_doc, state_doc,
 };
 use api::ws::{self, Hub, Interface};
@@ -846,8 +846,8 @@ impl Api {
     fn serve_call(&self, call: Call<'_>, buf: &mut [u8]) -> Result<Reply, ApiError> {
         match call {
             Call::GetState => {
-                let (snapshot, shedding) = published_state().ok_or(ApiError::Busy)?;
-                let ctx = state_context(shedding)?;
+                let (snapshot, shedding, solar) = published_state().ok_or(ApiError::Busy)?;
+                let ctx = state_context(shedding, solar)?;
                 let now_ms = Instant::now().as_millis();
                 #[cfg(feature = "test-hooks")]
                 crate::hooks::note_snapshot_age(now_ms, snapshot.read_at_ms);
@@ -877,20 +877,24 @@ fn is_websocket_handshake(parts: &RequestParts<'_>) -> bool {
         && headers.get("sec-websocket-key").is_some()
 }
 
-/// What `state_doc` takes from the configuration layer and the clock, plus `view`, the shedding view
-/// of the same publish as the snapshot it renders (`shared::published_state`).
-pub(crate) fn state_context(view: SheddingView) -> Result<StateContext, ApiError> {
+/// What `state_doc` takes from the configuration layer and the clock, plus the shedding and solar
+/// views of the same publish as the snapshot it renders (`shared::published_state`).
+pub(crate) fn state_context(
+    shedding_view: SheddingView,
+    solar_view: SolarView,
+) -> Result<StateContext, ApiError> {
     // One config critical section: the limits view is copied out under it, the applier's lock
     // nested inside in the one order (config -> applier, `installer_path`), and hashed after
     // both are released (design D17). The system record is not copied: its digest is kept by
     // `revision` (it holds the station password, which no render path touches).
-    let (pin_status, commissioned, warnings, limits, shedding, energy) = with_config(|c| {
+    let (pin_status, commissioned, warnings, limits, shedding, solar, energy) = with_config(|c| {
         (
             c.pin_status(),
             c.is_commissioned(),
             c.warnings(),
             APPLIER.lock(|a| a.borrow().view(c)),
             c.shedding(),
+            c.solar(),
             // Nova's meter, copied out under the same lock (m2-phases-energy-meter D10).
             EnergyView::of(c.energy_meter()),
         )
@@ -901,6 +905,7 @@ pub(crate) fn state_context(view: SheddingView) -> Result<StateContext, ApiError
     let limits_rev = revision::observe_limits(&limits);
     let system_rev = revision::observe_system();
     let shedding_rev = revision::observe_shedding(&shedding);
+    let solar_rev = revision::observe_solar(&solar, shedding.refresh_delay_s);
     // A pending first claim already counts as claimed (m1-api-v1 D12); taken after the config lock
     // is released, never inside it (design D3).
     let pin_status = auth::pin_status().unwrap_or(pin_status);
@@ -916,7 +921,9 @@ pub(crate) fn state_context(view: SheddingView) -> Result<StateContext, ApiError
         limits_rev,
         system_rev,
         shedding_rev,
-        shedding: view,
+        shedding: shedding_view,
+        solar_rev,
+        solar: solar_view,
         energy,
     })
 }

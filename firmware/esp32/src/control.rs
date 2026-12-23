@@ -20,7 +20,7 @@ use api::energy::GuAnswer;
 use api::installer::apply_to_charger;
 use api::mqtt::dispatch::configured_bits;
 use api::queue::{SLOTS as SLOT_COUNT, Ticket};
-use api::state::{PUBLISH_PERIOD_MS, SheddingView, Snapshot};
+use api::state::{PUBLISH_PERIOD_MS, SheddingView, Snapshot, SolarView};
 use config::ConfigManager;
 use embassy_futures::select::{Either3, select3};
 use embassy_time::Instant;
@@ -34,9 +34,9 @@ use crate::handover_note;
 use crate::rapi_link::{RxPipe, write_frame};
 use crate::shared::{
     APPLIER, CONSOLE_DONE, CONSOLE_REQ, CORE1_ALIVE, CORE1_WAKE, DOORBELL, ENERGY_READ, EVENTS,
-    EnergyStep, MQTT_READINGS, PUBLISH_REQ, REPLY_WAKE, SHEDDING_SETTINGS, SLOTS,
-    SNAPSHOT_TO_CONFIG, STATUS_READING, STATUS_REQ, STATUS_WATCH_MS, SUBMIT_WAKE, StatusReading,
-    WALL_CLOCK, publish_state, store_shedding_settings,
+    EnergyStep, GRID_SETTINGS, MQTT_READINGS, PUBLISH_REQ, REPLY_WAKE, SLOTS, SNAPSHOT_TO_CONFIG,
+    STATUS_READING, STATUS_REQ, STATUS_WATCH_MS, SUBMIT_WAKE, StatusReading, WALL_CLOCK,
+    publish_state, store_grid_settings,
 };
 
 static CHARGER: StaticCell<Charger> = StaticCell::new();
@@ -74,9 +74,10 @@ pub fn build(config: &ConfigManager, hint: Option<StartHint>) -> &'static mut Ch
         config.installer_phases(),
     );
     APPLIER.lock(|a| *a.borrow_mut() = applier);
-    // Before the first turn (`m2-load-shedding` D1, D8): no turn runs with shedding silently off,
-    // or without the topics Nova subscribes to (a later MQTT store sets them, `mqtt::completed`).
-    store_shedding_settings(config);
+    // Before the first turn (`m2-load-shedding` D1, D8, `m2-solar-divert` D7): no turn runs with
+    // shedding silently off, with a stored mode Solar and no solar settings, or without the topics
+    // Nova subscribes to (a later MQTT store sets them, `mqtt::completed`).
+    store_grid_settings(config);
     MQTT_READINGS.settings_changed(configured_bits(config.mqtt()));
     charger
 }
@@ -424,8 +425,9 @@ impl Turn {
         // Every command applied so far is in this snapshot (both on this core, in this order); the
         // restart waits until the count is published (`restart.rs`).
         let runs = SLOTS.runs();
-        let view = SheddingView::read(self.charger);
-        publish_state(Snapshot::read(self.charger, now), view);
+        let shedding = SheddingView::read(self.charger);
+        let solar = SolarView::read(self.charger);
+        publish_state(Snapshot::read(self.charger, now), shedding, solar);
         SLOTS.published(runs);
         SNAPSHOT_TO_CONFIG.signal(());
         self.next_publish_ms = now.saturating_add(PUBLISH_PERIOD_MS);
@@ -487,13 +489,15 @@ async fn hook_step() {
     }
 }
 
-/// The shedding settings and the grid readings for this turn (`m2-grid-voltage` D2,
+/// The shedding and solar settings and the grid readings for this turn (`m2-grid-voltage` D2,
 /// `m2-load-shedding` D1, D8), the settings first: the readings are judged with them. A plain
 /// function so that the 104 B snapshot stays on the stack and never joins the `control_task` future
 /// (it has no await).
 #[inline(never)]
 fn observe_grid(charger: &mut Charger) {
-    charger.set_shedding(SHEDDING_SETTINGS.lock(|s| s.get()));
+    let (shedding, solar) = GRID_SETTINGS.lock(|s| s.get());
+    charger.set_shedding(shedding);
+    charger.set_solar(solar);
     let snapshot = MQTT_READINGS.snapshot();
     charger.observe_grid(snapshot.rev, snapshot.configured, &snapshot.readings);
 }
@@ -531,7 +535,7 @@ pub async fn control_task(
     // Bytes the wait below already took from the pipe.
     let mut rx_len = 0usize;
     loop {
-        // 0. The shedding settings and the grid readings, before every input call
+        // 0. The shedding and solar settings and the grid readings, before every input call
         // (`m2-grid-voltage` D2): one snapshot, called every turn (also with no reading and on a
         // rev change), so the link's `$SV` value and the load shedding cap are never older than
         // this turn.

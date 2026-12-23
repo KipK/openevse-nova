@@ -16,8 +16,9 @@
 //!    `done`, a `Step::Report` is delivered as is. Each completion is delivered, in the order
 //!    the manager produced it and before the next `poll_write`, to `InstallerAuth::completed`,
 //!    `Applier::completed` (then `SUBMIT_WAKE` while an apply is pending), the system, AP
-//!    password and shedding PUT waiters ([`SYSTEM_RESULT`], [`AP_PASSWORD_RESULT`],
-//!    [`SHEDDING_RESULT`], a stored shedding record also reaching core 1); the meter job waiters'
+//!    password, shedding and solar PUT waiters ([`SYSTEM_RESULT`], [`AP_PASSWORD_RESULT`],
+//!    [`SHEDDING_RESULT`], [`SOLAR_RESULT`], stored shedding or solar settings also reaching
+//!    core 1); the meter job waiters'
 //!    [`ENERGY_RESULT`] is fed under the very manager lock of `done` or `poll_write`, with the
 //!    meter's total as the job left it; no `.await` sits between a `done` and its delivery;
 //! 4. once `reset_complete()`: a restart request, once ([`crate::restart`]);
@@ -44,7 +45,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use api::energy::EnergyResults;
 use api::error::ApiError;
-use api::installer::{ap_password_result, shedding_result, system_result};
+use api::installer::{ap_password_result, shedding_result, solar_result, system_result};
 use api::installer_auth::InstallerAuth;
 use config::{Completion, ConfigManager, RecordKey, Step};
 use embassy_futures::select::{Either4, select4};
@@ -57,7 +58,7 @@ use static_cell::StaticCell;
 use crate::ota::{Mailbox, Next, ToConfig, Updater};
 use crate::shared::{
     APPLIER, CONFIG_OBSERVED_AT, SLOTS, SNAPSHOT, SNAPSHOT_TO_CONFIG, SUBMIT_WAKE,
-    store_shedding_settings,
+    store_grid_settings,
 };
 use crate::storage::{self, Records};
 
@@ -99,6 +100,9 @@ pub static ENERGY_RESULT: Mutex<CS, RefCell<EnergyResults>> =
 
 /// The verdict of the staged shedding PUT (`api::installer::shedding_result`), as `SYSTEM_RESULT`.
 pub static SHEDDING_RESULT: Signal<CS, Result<(), ApiError>> = Signal::new();
+
+/// The verdict of the staged solar PUT (`api::installer::solar_result`), as `SYSTEM_RESULT`.
+pub static SOLAR_RESULT: Signal<CS, Result<(), ApiError>> = Signal::new();
 
 /// Raised by core-0 code that wants a config turn now, e.g. when the factory reset's
 /// `EraseOrder` is dropped (design D5), when an installer or system PUT staged its write (task 5.5)
@@ -190,12 +194,18 @@ fn deliver(completion: Completion) {
         AP_PASSWORD_RESULT.signal(result);
     }
     // Core 1 acts on stored settings only, from its next turn; before the PUT is answered
-    // (`m2-load-shedding` D8).
-    if matches!(completion, Completion::SheddingStored) {
-        read_config(store_shedding_settings);
+    // (`m2-load-shedding` D8). A solar store also writes the shared refresh delay.
+    if matches!(
+        completion,
+        Completion::SheddingStored | Completion::SolarStored
+    ) {
+        read_config(store_grid_settings);
     }
     if let Some(result) = shedding_result(&completion) {
         SHEDDING_RESULT.signal(result);
+    }
+    if let Some(result) = solar_result(&completion) {
+        SOLAR_RESULT.signal(result);
     }
     // The MQTT settings applier and the PUT's verdict (`m2-mqtt-client` D7, I3).
     crate::mqtt::completed(&completion);

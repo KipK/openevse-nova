@@ -294,8 +294,8 @@ async fn send_due<W: Write>(
 /// ring in 256 B pieces of one critical section each). A render that does not fit sends nothing now: the
 /// session turns a lost event into a resync state (`api::ws`).
 fn render_next(client: &Client<'_>, shared: &'static Shared, out: &mut [u8]) -> Option<usize> {
-    let (snapshot, shedding) = published_state()?;
-    let ctx = state_context(shedding).ok()?;
+    let (snapshot, shedding, solar) = published_state()?;
+    let ctx = state_context(shedding, solar).ok()?;
     let now_ms = Instant::now().as_millis();
     // Built by the session only when it renders its `info` (the first, then one per 5 s); the
     // controller strings and the stored SSID are read into `scratch` then, and only then.

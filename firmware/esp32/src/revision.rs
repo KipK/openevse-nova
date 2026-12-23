@@ -1,12 +1,11 @@
-//! The two revision observers of the installer resources (change `m1-web-ui`, task 2.7, design
-//! D17, `api::revision`): `installer.limits_rev`, `installer.system_rev` and
-//! `installer.shedding_rev` of the state.
+//! The revision observers of the installer resources (change `m1-web-ui`, task 2.7, design
+//! D17, `api::revision`): `installer.limits_rev`, `installer.system_rev`,
+//! `installer.shedding_rev` and `installer.solar_rev` of the state.
 //!
 //! The observers live on the heap, boxed once at boot (`init`, from `http::init`), so they add
 //! nothing to the static data that the core-0 stack margin is measured against (design D19, F44):
 //! the statics here are one pointer. They are fed on core 0 only: by `state_context()` (each stream
-//! poll and each `GET /state`) and by the `GET installer/limits` and `GET installer/system`
-//! handlers; nothing else bumps them, because the documents change on both cores (`apply_pending`
+//! poll and each `GET /state`) and by the `GET` handlers of the four resources; nothing else bumps them, because the documents change on both cores (`apply_pending`
 //! on core 1, `saved` in the `config` task).
 //!
 //! Limits: the callers copy the `LimitsView` (12 bytes, no secret) out of the config and applier
@@ -26,9 +25,12 @@ use alloc::boxed::Box;
 use core::cell::{Cell, RefCell};
 
 use api::installer::LimitsView;
-use api::revision::{RevisionObserver, limits_digest, shedding_digest, system_digest};
+use api::revision::{
+    RevisionObserver, limits_digest, shedding_digest, solar_digest, system_digest,
+};
 use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex as CS};
 use evse_core::shedding::Settings as Shedding;
+use evse_core::solar::Settings as Solar;
 
 use crate::config_task::with_config;
 
@@ -36,6 +38,7 @@ struct Revisions {
     limits: Mutex<CS, RefCell<RevisionObserver>>,
     system: Mutex<CS, RefCell<RevisionObserver>>,
     shedding: Mutex<CS, RefCell<RevisionObserver>>,
+    solar: Mutex<CS, RefCell<RevisionObserver>>,
     /// `system_digest` of the record the manager holds (as of the last refresh).
     system_digest: Mutex<CS, Cell<u64>>,
 }
@@ -50,6 +53,7 @@ pub fn init() {
         limits: Mutex::new(RefCell::new(RevisionObserver::new())),
         system: Mutex::new(RefCell::new(RevisionObserver::new())),
         shedding: Mutex::new(RefCell::new(RevisionObserver::new())),
+        solar: Mutex::new(RefCell::new(RevisionObserver::new())),
         system_digest: Mutex::new(Cell::new(0)),
     }));
     REVISIONS.lock(|r| r.set(Some(revisions)));
@@ -76,6 +80,13 @@ pub fn observe_limits(view: &LimitsView) -> u32 {
 pub fn observe_shedding(settings: &Shedding) -> u32 {
     let digest = shedding_digest(settings);
     revisions().map_or(0, |r| observe(&r.shedding, digest))
+}
+
+/// Record the solar settings and the refresh delay just copied out of the config lock; the
+/// revision after it. Fed like [`observe_shedding`].
+pub fn observe_solar(settings: &Solar, refresh_delay_s: u16) -> u32 {
+    let digest = solar_digest(settings, refresh_delay_s);
+    revisions().map_or(0, |r| observe(&r.solar, digest))
 }
 
 /// Take the digest of the record the manager holds now. One copy of the record, taken under the

@@ -7,7 +7,8 @@
 //! of the same record through the same sequence (`m2-measurements-page` task 2.3),
 //! `GET`/`PUT /api/v1/installer/shedding`
 //! (`m2-load-shedding` task 4.4: the same, answered by `SHEDDING_RESULT`; the `config` task hands
-//! the stored settings to core 1),
+//! the stored settings to core 1), `GET`/`PUT /api/v1/installer/solar` (`m2-solar-divert`: the
+//! shedding flow, answered by `SOLAR_RESULT`),
 //! `POST /api/v1/installer/wifi-scan` (`m1-web-ui` task 3.2, answered by `scan.rs`: it holds no lock
 //! and never waits on the radio), and the `installer_submit` task.
 //!
@@ -57,7 +58,7 @@ use api::auth::Authorized;
 use api::error::ApiError;
 use api::installer::{
     self, LimitsView, PutPoll, RESUBMIT_MS, render_limits, render_put_limits, render_put_shedding,
-    render_restart_required, render_shedding, render_system,
+    render_put_solar, render_restart_required, render_shedding, render_solar, render_system,
 };
 use api::mqtt::resource::{
     MqttView, render_put_measurements, render_put_mqtt, stage_measurements, stage_mqtt,
@@ -72,7 +73,8 @@ use embassy_sync::mutex::{Mutex, MutexGuard};
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 
 use crate::config_task::{
-    AP_PASSWORD_RESULT, CONFIG_WAKE, INSTALLER_AUTH, SHEDDING_RESULT, SYSTEM_RESULT, with_config,
+    AP_PASSWORD_RESULT, CONFIG_WAKE, INSTALLER_AUTH, SHEDDING_RESULT, SOLAR_RESULT, SYSTEM_RESULT,
+    read_config, with_config,
 };
 use crate::energy_path;
 use crate::mqtt;
@@ -154,6 +156,8 @@ pub fn is_installer_resource(call: &Call<'_>) -> bool {
             | Call::PutInstallerMeasurements(_)
             | Call::GetInstallerShedding(_)
             | Call::PutInstallerShedding(_)
+            | Call::GetInstallerSolar(_)
+            | Call::PutInstallerSolar(_)
             | Call::WifiScan(_)
             | Call::GetInstallerEnergy(_)
             | Call::ImportEnergy(_)
@@ -271,6 +275,25 @@ pub async fn answer(
             let settings = with_config(|c| c.shedding()).ok_or(ApiError::Busy)?;
             render_put_shedding(result, &settings, buf)
         }
+        // Solar charging (`m2-solar-divert` D7, D10): the shedding PUT's flow. The document holds
+        // the refresh delay that the two share; it fits `ERROR_BUF`.
+        Call::GetInstallerSolar(gated) => {
+            gated.open(&authorized)?;
+            let (settings, delay_s) = solar_now()?;
+            revision::observe_solar(&settings, delay_s);
+            render_solar(&settings, delay_s, buf)
+        }
+        Call::PutInstallerSolar(gated) => {
+            let _serialised = PUT_LOCK.try_lock().map_err(|_| ApiError::Busy)?;
+            let update = gated.open(&authorized)?;
+            SOLAR_RESULT.reset();
+            with_config(|c| installer::stage_solar(c, &SLOTS, update))
+                .unwrap_or(Err(ApiError::Busy))?;
+            CONFIG_WAKE.signal(());
+            let result = SOLAR_RESULT.wait().await;
+            let (settings, delay_s) = solar_now()?;
+            render_put_solar(result, &settings, delay_s, buf)
+        }
         // The scan (`m1-web-ui` D10, task 3.2): the access check and the body check as for every
         // installer route, then the hand-off to the `wifi` task, which answers `busy` at once or
         // within 6 s. The reply is rendered into `buf` by `scan::handle`.
@@ -294,6 +317,11 @@ pub async fn answer(
     };
     // `ERROR_BUF` bytes hold every installer document; only a smaller buffer fails.
     rendered.map_err(|_| ApiError::Busy)
+}
+
+/// The solar settings in force and the refresh delay, of one moment.
+fn solar_now() -> Result<(evse_core::solar::Settings, u16), ApiError> {
+    read_config(|c| (c.solar(), c.shedding().refresh_delay_s)).ok_or(ApiError::Busy)
 }
 
 /// A PUT of either part of the MQTT record, up to the wait for `mqtt::RESULT`. The returned

@@ -7,7 +7,7 @@
 //! Who writes what: core 1 publishes `SNAPSHOT`, `EVENTS`, `CORE1_ALIVE`, `CONSOLE_DONE` and the
 //! reply, config and submit wakes; core 0 pushes `DOORBELL`, `WALL_CLOCK`, `CONSOLE_REQ` and
 //! `PUBLISH_REQ`, then raises `CORE1_WAKE`; its user commands go through `command_queue`;
-//! `SHEDDING_SETTINGS` is core 0's too, read by every turn with no wake. `ENERGY_READ` is written by
+//! `GRID_SETTINGS` is core 0's too, read by every turn with no wake. `ENERGY_READ` is written by
 //! both, each only in the states it owns (its doc). Nothing here survives a reboot: a restart starts
 //! from the stored configuration.
 
@@ -17,13 +17,14 @@ use core::sync::atomic::{AtomicBool, AtomicU32};
 use api::energy::GuAnswer;
 use api::installer::{Applier, Doorbell};
 use api::queue::{Slots, Ticket};
-use api::state::{SheddingView, Snapshot};
+use api::state::{SheddingView, Snapshot, SolarView};
 use config::ConfigManager;
 use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex as CS};
 use embassy_sync::channel::Channel;
 use embassy_sync::signal::Signal;
 use evse_core::charger::Event;
 use evse_core::shedding::Settings as SheddingSettings;
+use evse_core::solar::Settings as SolarSettings;
 use rapi::link::{ConsoleOutcome, ConsoleRequest, Health, Observed, Snapshot as LinkSnapshot};
 
 /// The command reply slots and the factory-reset latch (both cores; its own critical sections).
@@ -60,30 +61,45 @@ pub static SNAPSHOT: Mutex<CS, Cell<Option<Snapshot>>> = Mutex::new(Cell::new(No
 /// `SNAPSHOT`'s lock ([`publish_state`], [`published_state`]), so the two are of one publish.
 static SHEDDING_VIEW: Mutex<CS, Cell<SheddingView>> = Mutex::new(Cell::new(SheddingView::EMPTY));
 
-/// Core 1: both halves of one publish.
-pub fn publish_state(snapshot: Snapshot, view: SheddingView) {
+/// What solar charging does, of the same publish (`m2-solar-divert` D10), as `SHEDDING_VIEW`.
+static SOLAR_VIEW: Mutex<CS, Cell<SolarView>> = Mutex::new(Cell::new(SolarView::EMPTY));
+
+/// Core 1: every part of one publish.
+pub fn publish_state(snapshot: Snapshot, shedding: SheddingView, solar: SolarView) {
     SNAPSHOT.lock(|s| {
         s.set(Some(snapshot));
-        SHEDDING_VIEW.lock(|v| v.set(view));
+        SHEDDING_VIEW.lock(|v| v.set(shedding));
+        SOLAR_VIEW.lock(|v| v.set(solar));
     });
 }
 
 /// Core 0: what the state document is rendered from; `None` before the first publish.
-pub fn published_state() -> Option<(Snapshot, SheddingView)> {
-    SNAPSHOT.lock(|s| SHEDDING_VIEW.lock(|v| s.get().map(|s| (s, v.get()))))
+pub fn published_state() -> Option<(Snapshot, SheddingView, SolarView)> {
+    SNAPSHOT.lock(|s| {
+        let snapshot = s.get()?;
+        Some((
+            snapshot,
+            SHEDDING_VIEW.lock(Cell::get),
+            SOLAR_VIEW.lock(Cell::get),
+        ))
+    })
 }
 
-/// The load shedding settings, 0 -> 1 (`m2-load-shedding` D8): a level that core 1 reads at the
-/// start of every turn. Its initial value
-/// is "settings lost" (enabled with no limit), so shedding is never silently off; it is then
-/// written with stored settings only ([`store_shedding_settings`]).
-pub static SHEDDING_SETTINGS: Mutex<CS, Cell<SheddingSettings>> =
-    Mutex::new(Cell::new(SheddingSettings::UNREADABLE));
+/// The load shedding and solar settings, 0 -> 1 (`m2-load-shedding` D8, `m2-solar-divert` D7): a
+/// level that core 1 reads at the start of every turn. One cell, written and read whole: the two
+/// share the refresh delay, so core 1 never judges a reading with one from before a store and one
+/// from after it. Its initial value is "shedding settings lost" (enabled with no limit), so
+/// shedding is never silently off, and the solar option off; it is then written with stored
+/// settings only ([`store_grid_settings`]).
+pub static GRID_SETTINGS: Mutex<CS, Cell<(SheddingSettings, SolarSettings)>> = Mutex::new(
+    Cell::new((SheddingSettings::UNREADABLE, SolarSettings::DEFAULT)),
+);
 
-/// The stored settings into [`SHEDDING_SETTINGS`]: at boot before core 1 starts
-/// (`control::build`), then on `SheddingStored` (the `config` task).
-pub fn store_shedding_settings(config: &ConfigManager) {
-    SHEDDING_SETTINGS.lock(|s| s.set(config.shedding()));
+/// The stored settings into [`GRID_SETTINGS`]: at boot before core 1 starts (`control::build`),
+/// then on `SheddingStored` and `SolarStored` (the `config` task).
+pub fn store_grid_settings(config: &ConfigManager) {
+    let settings = (config.shedding(), config.solar());
+    GRID_SETTINGS.lock(|s| s.set(settings));
 }
 
 /// A new `SNAPSHOT` for the `config` task (latest wins).
