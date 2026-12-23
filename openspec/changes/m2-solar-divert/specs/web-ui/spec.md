@@ -48,10 +48,6 @@ While the option is on, the Solar section SHALL offer the reference, accepted gr
 - **WHEN** the reference is the grid surplus
 - **THEN** its line says that charging starts only if the meter shows power going to the grid, and its help says that with panels limited to zero export a home automation must work out the spare power, with a link to the guide
 
-#### Scenario: Solar settings without help
-- **WHEN** the installer opens the Solar section without Internet, with the option on
-- **THEN** every line and notice of this requirement is shown, and every "?" says that the help is on the Internet
-
 ### Requirement: The Solar section shows the meter in words
 While the option is on, the Solar section SHALL show the live value of each input it uses as a sentence, naming the direction of the grid and battery power, and how to check them, so that a reversed sign is seen.
 
@@ -67,16 +63,19 @@ While the option is on, the Solar section SHALL show the live value of each inpu
 - **WHEN** `solar.grid_power_w` is null
 - **THEN** the page says that no recent value arrives and links to where the measurement is set
 
-### Requirement: The Measurements page offers the solar rows when needed
-The Measurements page SHALL have the rows "Battery power" and "Solar power for the car", shown like the other rows that an enabled option needs: battery power with the grid surplus and a home battery, marked optional with battery first; solar power for the car with that reference.
+### Requirement: Battery power is shown with its direction
+The Measurements page SHALL have the rows "Battery power" and "Solar power for the car", with the topics and readings of the installer measurements resource. The battery power row SHALL say in words whether the battery supplies power or charges, with the power as a positive number in W.
 
-#### Scenario: Car first
-- **WHEN** the option is on with the grid surplus and car first
-- **THEN** the rows grid power and battery power are among the needed ones, and solar power for the car is not
+#### Scenario: Battery that charges
+- **WHEN** the battery power reading is -800000 mW
+- **THEN** the row says that the battery is charging with 800 W, with no minus sign
 
-#### Scenario: Solar option off
-- **WHEN** the solar option is off
-- **THEN** both rows are with the ones not needed
+### Requirement: Saving MQTT or measurement settings warns in mode Solar
+In mode Solar, the MQTT section and the Measurements section SHALL each warn, before saving, that the solar charge drops to 6 A, then pauses after the hold time if no new meter value arrives. The warning of load shedding SHALL stay beside it while load shedding is on.
+
+#### Scenario: Save in mode Solar
+- **WHEN** the mode is Solar, load shedding is off and the installer opens the MQTT or the Measurements section
+- **THEN** the solar warning is shown beside the save button, and the one of load shedding is not
 
 ### Requirement: Texts too long together are explained
 When a save of the MQTT or the Measurements section is answered 422 `texts_too_long`, the page SHALL say that the texts of both pages are too long together and how many characters to remove, with every input kept and no single field marked as wrong.
@@ -113,15 +112,11 @@ In mode Solar the banner SHALL say in plain words what decides the current when 
 - **THEN** the screen does not scroll
 
 ### Requirement: Solar texts are written for non-technical users
-Every solar text of the UI SHALL use everyday words and no protocol term, in English and French, and SHALL say "firmware" in French. A field SHALL have at most one explanation line, of at most 90 characters; the rest SHALL be in its help text. Fields that take a power SHALL say "W or VA" ("W ou VA").
+Every solar text of the UI SHALL use everyday words and no protocol term, in English and French, and SHALL say "firmware" in French.
 
 #### Scenario: Review
 - **WHEN** the solar texts are reviewed by a reader without technical background
 - **THEN** each is understood without a glossary
-
-#### Scenario: Help of a solar setting
-- **WHEN** the user presses "?" beside Home battery with the UI in French
-- **THEN** a window shows the French text of that topic, which says that battery first needs a grid value in W and not in VA
 
 ## MODIFIED Requirements
 
@@ -181,3 +176,126 @@ The main button SHALL offer "Switch back to Normal" in mode Off, "Pause" while N
 #### Scenario: Resume undone
 - **WHEN** the user presses Resume without sun, then "Stay paused"
 - **THEN** the screen says that the user paused the charge, and offers "Resume"
+
+### Requirement: Useful measurement rows come first
+Grid power, the voltage, every measurement that a limit of load shedding or the stored solar settings use and every measurement whose topic is stored SHALL be shown unfolded. The others SHALL be folded under one line that names them. On a single-phase unit the L1 row SHALL be named as the phase the charger is on, and L2 or L3 SHALL appear only while its topic is stored, so that it can be cleared.
+
+#### Scenario: Load shedding off
+- **WHEN** load shedding is off, and only the grid power topic is stored
+- **THEN** grid power and the voltage are shown, and the currents and the received power limit are folded
+
+#### Scenario: Current limit on three phases
+- **WHEN** load shedding is on with a current limit on a three-phase unit and no current topic is stored
+- **THEN** the L1, L2 and L3 rows are unfolded and marked as used by load shedding, even though no measurement at all is set up
+
+#### Scenario: Stored topic of an unused measurement
+- **WHEN** a power limit topic is stored and load shedding is off
+- **THEN** its row is unfolded with its topic
+
+#### Scenario: Single-phase unit
+- **WHEN** the installer phase count is 1 and no L2 or L3 topic is stored
+- **THEN** the L1 row is named as the current of the phase the charger is on, and no L2 or L3 row exists
+
+#### Scenario: Car first
+- **WHEN** the solar option is on with the grid surplus and car first
+- **THEN** grid power and battery power are unfolded, and solar power for the car is folded
+
+#### Scenario: Battery first without battery power
+- **WHEN** the solar option is on with battery first and no battery power topic is stored
+- **THEN** the battery power row is unfolded and not marked as used, because battery first works without it
+
+#### Scenario: Solar option off
+- **WHEN** the solar option is off and no topic of battery power or solar power for the car is stored
+- **THEN** both rows are folded with the others
+
+### Requirement: Each measurement row says what it is for
+A row SHALL always say its unit, and the voltage and the received power limit that they are optional. It SHALL be marked as used by load shedding while a stored limit needs it, and as used by solar charging while the stored solar settings need it. Its help SHALL say when it is needed and when to leave it empty.
+
+#### Scenario: Grid power needed
+- **WHEN** load shedding is on with a power limit
+- **THEN** the grid power row is marked as used by load shedding
+
+#### Scenario: Required and optional topics
+- **WHEN** the installer opens Measurements with load shedding off
+- **THEN** the voltage row says that it is optional, no row is marked as used by load shedding, and the help of grid power and of the currents says which limit needs them
+
+#### Scenario: Power limit row
+- **WHEN** the installer unfolds the other measurements
+- **THEN** the row is named "Power limit received" and says that the value comes from a topic, so that nobody types a limit in it
+
+#### Scenario: Voltage not set
+- **WHEN** no voltage topic is stored
+- **THEN** the voltage row says that it is optional, and its help says that Nova then uses the voltage set by the installer
+
+#### Scenario: Used by both
+- **WHEN** load shedding is on with a power limit, and the solar option is on with the grid surplus
+- **THEN** the grid power row is marked as used by both
+
+### Requirement: Links between the settings pages never drop unsaved edits
+While a form of the MQTT, Measurements, Load shedding or Solar section holds an unsaved edit, the section SHALL show, in place of each link to MQTT or Measurements, that the installer must save first. In Load shedding it SHALL add that charging pauses or drops to 6 A until the values arrive.
+
+#### Scenario: Limit typed but not saved
+- **WHEN** the installer types a current limit, no current topic is stored, and nothing is saved yet
+- **THEN** the page says to save first and then set the current in Measurements, with no link
+
+#### Scenario: Limit saved
+- **WHEN** that current limit is then saved
+- **THEN** the link to Measurements is shown, and the current rows it opens are unfolded and marked as used by load shedding
+
+#### Scenario: Topic typed while MQTT is off
+- **WHEN** MQTT is off and the installer has typed a topic without saving
+- **THEN** the page says to save first and then turn MQTT on, with no link
+
+#### Scenario: Solar setting typed but not saved
+- **WHEN** the installer chooses car first, no battery power topic is stored, and nothing is saved yet
+- **THEN** the Solar section says to save first and then open Measurements, with no link
+
+### Requirement: Help opens in a small window on request
+The Measurements, MQTT, Load shedding and Solar sections SHALL offer a "?" button beside the settings that have a help text. Its accessible name SHALL name that setting. It SHALL open a window over the page with the help text, and closing the window SHALL return the focus to the button and leave the page, with its unsaved edits, as it was. The setup steps SHALL offer no "?" button.
+
+#### Scenario: Help of a setting
+- **WHEN** the user presses "?" beside Grid power with the UI in French
+- **THEN** a window named after that setting shows the French text of that topic
+
+#### Scenario: Keyboard only
+- **WHEN** the user opens a help window with Enter, moves with Tab and closes it with Escape
+- **THEN** the focus goes to the close button, stays inside the window, and returns to the same "?" button
+
+#### Scenario: Unsaved edit kept
+- **WHEN** the installer has typed a topic without saving, opens a help window, follows its guide link and comes back
+- **THEN** the typed topic is still in its field
+
+#### Scenario: Small phone
+- **WHEN** a help window is open at 360x640 in French, in the light or the dark theme
+- **THEN** nothing scrolls sideways, the close button is visible, every target is at least 44 px, and the accessibility check finds no fault
+
+#### Scenario: Screen reader
+- **WHEN** the help text arrives after the window has opened
+- **THEN** it is announced, and it is marked as English when the English text replaces a missing translation
+
+#### Scenario: Help of a solar setting
+- **WHEN** the user presses "?" beside Home battery with the UI in French
+- **THEN** a window shows the French text of that topic, which says that battery first needs a grid value in W and not in VA
+
+### Requirement: Each field keeps one short line
+Each field of the Measurements, MQTT, Load shedding and Solar sections SHALL have at most one explanation line, of at most 90 characters, in English and in French. The line SHALL say what to know to type the right value without Internet; the rest SHALL be in the help. Live values, states, warnings before a save, refusals, notices and lost settings SHALL stay whole.
+
+#### Scenario: Measurements without help
+- **WHEN** the installer opens Measurements without Internet
+- **THEN** grid power says W or VA and not kW, car included, positive when taken from the grid; each current says A, car included; the voltage says V, optional, what the charger receives, for example 230 or 240 and not 120 or 400
+
+#### Scenario: Received limit without help
+- **WHEN** the installer unfolds "Power limit received" without Internet
+- **THEN** its line says that it is optional, that it takes a topic and not a number, and that the value is in W or VA and sent as a retained message, and "Use retained values" says to leave it off even with a received limit
+
+#### Scenario: Load shedding without help
+- **WHEN** the installer turns load shedding on without Internet
+- **THEN** each limit has its example and says what it counts, the delay before a value is too old gives its example, the wait says to keep 60 because a shorter one can push the house over the limit, and the choice for a stopped meter says to pause if in doubt
+
+#### Scenario: Save without help
+- **WHEN** load shedding is on and the installer opens MQTT or Measurements without Internet
+- **THEN** the whole warning is shown before the save
+
+#### Scenario: Solar settings without help
+- **WHEN** the installer turns the solar option on without Internet
+- **THEN** every line and notice of "The installer configures solar charging" is shown, and each "?" says that the help is on the Internet

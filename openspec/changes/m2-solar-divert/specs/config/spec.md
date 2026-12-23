@@ -101,3 +101,14 @@ While a store in flight compacts the storage with fewer than its 24 hot read cac
 #### Scenario: Off stored late when heap is low
 - **WHEN** the user sets mode Off while a store that compacts the storage runs with fewer than 24 read cache lines, a store of mode Normal included
 - **THEN** mode Off is stored within 5000 ms of the change
+
+### Requirement: An update or a rollback keeps the MQTT settings
+The separation of the two parts SHALL NOT change the stored MQTT record. A record stored by an earlier image SHALL read with every topic under its own measurement, and a record without a topic of battery power or solar power for the car SHALL be readable by the image before these topics existed.
+
+#### Scenario: Update with topics stored
+- **WHEN** a unit with an MQTT record of version 1, 2 or 3 is updated
+- **THEN** every topic of that record is under its own measurement, load shedding keeps its inputs, no record is written by the update, and no warning is exposed
+
+#### Scenario: Return to the previous image
+- **WHEN** the installer stores new topics, none for battery power or solar power for the car, then installs the image that preceded these two topics
+- **THEN** that image reads the connection settings and every topic as stored

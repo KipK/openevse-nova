@@ -24,7 +24,7 @@ A home with solar panels often exports power while the car waits, then buys it b
 - A minimum current of the car (owner: a later change).
 - Measurements over the HTTP API, Home Assistant entities (M3).
 
-## Prerequisite
+## Prerequisites
 
 `m2-measurements-page`: two more rows. `m2-online-help`: "?" help.
 

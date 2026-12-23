@@ -6,7 +6,7 @@ Safety-relevant (current, persistence of the mode, pause and resume): `safety-re
 
 Load shedding already turns a signed grid power into a current cap, with pairing of each reading and the vehicle's current, freshness per input, and pauses that survive a restart. Solar charging needs the same chain with another aim: bring the grid power to a chosen value instead of keeping it under a limit. Upstream has had solar divert for years and its users report failures; "Upstream failures" lists each one and what prevents it here.
 
-**Prerequisite:** `m2-measurements-page` (owner, 2026-12-23). It owns the page and the API resource; the topics stay in the `mqtt` record. This change adds two measurements to it (D8). `m2-online-help` comes next: this page follows its rule of one short line per field and uses its "?" button (D10).
+**Built before this change:** `m2-measurements-page` (archived 2026-12-23) owns the page and the resource `installer/measurements`; the topics stay in the `mqtt` record. This change adds two measurements to it (D8). `m2-online-help` (on `main`, archived before this change is): this page follows its rule of one short line per field and uses its "?" button (D10).
 
 Crates: `evse-core` (the law, the cap, the mode), `config` (records), `api` (contract), `firmware/esp32` (glue), `web-ui`, `tools/nova-nvs`.
 
@@ -24,16 +24,16 @@ Evidence is source (file:line, read 2026-12-23), documentation, or a measurement
 | A6 | The current asked by Nova is 0 while the controller is **held** asleep or paused, 6 A when the link is down. It is already above 0 on a sleeping controller once the start is decided (`Start::Wake`), while `$SC` or `$FE` still waits | `charger/mod.rs:1039-1062`; `link/reconcile.rs:74-77` |
 | A7 | `BelowMinimum` closes when the permitted current is under 6000 mA; caps tie in declaration order; 6 caps today | `constraints.rs:95-116`, `:350` |
 | A8 | A closing gate cancels a resume decision and latches the external stop again; a pause by a gate is handed over across a restart, panic and watchdog included, whatever the mode | `charger/mod.rs:1011-1036`, `:286-308`; `run_state.rs:502-513`; `m2-pause-across-restart` A8 to A11 [L3 for restarts] |
-| A9 | The code compares with `Mode::Normal` at the mode command, the pause and the resume time of the charger, and at three places of the configuration | `charger/mod.rs:525-539`, `:555`, `:1285`; `config/src/manager.rs:433`, `:1008`, `:1780` |
+| A9 | The code compares with `Mode::Normal` at the mode command, the pause and the resume time of the charger, and at three places of the configuration | `charger/mod.rs:525-539`, `:555`, `:1285`; `config/src/manager.rs:433`, `:1811`; record conversion `record.rs:820`, `:864` (`main`, 84cecb2e) |
 | A10 | `$FE` goes out only when no `$SC` is pending or rate-limited; the boot lock is released only once the target current was accepted | `crates/rapi/src/link/reconcile.rs:74-77`; `link/mod.rs:874` |
 | A11 | `$FS` and `$FE` without a vehicle move neither the relay nor the EEPROM: `Sleep()` and `Enable()` change the state and the pilot only, the relay closes in state C | `../open_evse/firmware/open_evse/J1772EvseController.cpp:710-728`, `:748-768`, `:1917-1938` |
 | A12 | The installer record is at version 3 and at most 22 B; a record can be written in the oldest version that holds its values | `config/src/record.rs:30-45`, `:250-256`; `config/tests/shedding.rs:275` |
-| A13 | A record is at most 560 B, the encoder refuses more, and the refusal names the field `record`. Raising the limit or adding a kind was rejected with figures | `config/src/record.rs:25`, `:536-550`; `m2-measurements-page` D1, A3, A4, A8 |
+| A13 | A record is at most 560 B, the encoder refuses more, and the refusal names the field `record`. Raising the limit or adding a kind was rejected with figures | `config/src/record.rs:25`, `:546-556`; `m2-measurements-page` D1, A3, A4, A8 |
 | A14 | The MQTT record is 17 B fixed, at most 215 B of connection texts, and 1 + 52 B per topic: 550 B with six topics, 656 B with eight. A newer version makes this one record unreadable to an older image, broker included | `m2-measurements-page` A2, A6 |
 | A15 | The user record must keep version 1 to stay readable after a rollback; an unknown mode makes it unreadable, which gives mode Off | `config/src/formats.rs:86-93`; `manager.rs:721` |
 | A16 | State buffer 2,688 B, widest document 2,613 B. The upload reserve is asserted at compile time and depends on that buffer | `api/src/render.rs:33`; `m2-load-shedding` D10, D12; `firmware/esp32/src/ota.rs:114`, `storage.rs:261` |
-| A17 | `release esp32` image 1,242,960 B (gate 1,372,864 B); classic main-stack margin 1,088 B, floor 1,000 B | `m2-pause-across-restart` design, "Budgets" [L1 size] |
-| A18 | UI 97,298 B of 102,400 B today with the Measurements page, 97,906 B with the prototype of `m2-online-help`. `size.mjs` says about 4,100 B more: it uses zlib, the gate uses zopfli | `firmware/esp32/ui_pack.rs`; `m2-online-help` F15 [L1]; 97,318 B measured again on the working tree |
+| A17 | `release esp32` image 1,252,368 B, 120,496 B under the gate of 1,372,864 B; classic main-stack margin 1,040 B, floor 1,000 B | `main` with `m2-online-help`, coordinator, 2026-12-23 [L1 size] |
+| A18 | UI 99,060 B of 102,400 B on `main`, 3,340 B free. Only the compressor of the gate (zopfli) counts; `size.mjs` (zlib) says about 4,100 B more. The built help cost 1,762 B, its prototype 608 B | `firmware/esp32/ui_pack.rs`; coordinator, 2026-12-23; `m2-online-help` F15 [L1] |
 | A19 | Home Assistant's standard signs: grid positive = import, battery positive = discharging | https://www.home-assistant.io/docs/energy/faq |
 | A20 | Quantities: 6 today, their "configured" bits are a `u8`. Two more fill it | `evse-core/src/measurement.rs:15-41` |
 | A21 | A battery's own controller keeps the grid within some tens of W of 0 | **Unverified.** SIM tried a constant error up to 150 W. Real homes: `v1-real-charger-validation` |
@@ -262,7 +262,9 @@ Rejected: a second press that always pauses while waiting (one press to start th
 
 ### D8. What this change adds to `m2-measurements-page`
 
-Two measurements, `battery_power` and `solar_power`, each with one topic of at most 52 B: `battery_power_topic` and `solar_power_topic` in the measurements resource, two rows on the page, shown when the solar settings need them. A PUT without one of these fields keeps the stored topic, as for the received power limit, so a client that does not know them erases nothing. If that change is not archived, group 4 waits.
+Two measurements, `battery_power` and `solar_power`, each with one topic of at most 52 B: `battery_power_topic` and `solar_power_topic` in the measurements resource, two rows on the page. A PUT without one of these fields keeps the stored topic, as for the received power limit, so a client that does not know them erases nothing.
+
+On the page, `placeRows` gets the measurements used by load shedding and by solar together, and both change places rows only from stored settings. So the page also waits for `installer/solar` before it shows its rows. The marks "Too old" and "Refused by Load shedding" (`problem`) come from the inputs of load shedding only and stay so: for solar, the Solar page says that no recent value arrives.
 
 **Storage:** `mqtt` record v4 = v3 + the two topics, written as v4 only when one is set. A unit without them keeps v3, readable by the image before.
 
@@ -349,16 +351,22 @@ The refresh delay goes up to 600 s and is shared: the Solar page says that a lon
 | `battery_power` | its Measurements row | Sign, when it is needed | recipe, battery power |
 | `solar_power` | its Measurements row | Production or computed power, the car left out of the house | recipe, solar power for the car |
 
-`refresh_delay` exists: the Solar page shows the same button. `grid_power` exists too: this change adds to it, in both languages, "drawn minus sent" for a Linky with production.
+The names are added to `topics` in `web-ui/src/lib/help.ts`; each button is a `Help` in a `.with-help` row. Two existing texts change, in both languages, within the 1,500 characters of the check:
+- `refresh_delay`, whose button is on the Solar page too: with solar charging, 6 A for the hold time, then a pause;
+- `grid_power`: "drawn minus sent" for a Linky with production, and VA is not always the careful side: battery first needs W (D2b). The guide has the same sentence (recipe, "W or VA").
 
-**UI size: the budget of 102,400 B is not enough.** A throwaway build with the lines above in both languages, the page, the two rows, three modes and the banners, without tests or polish, adds 4,330 B with the compressor of the gate [L1]: about 1,800 B of page, 1,800 B of texts, 700 B elsewhere. With `m2-online-help` at 97,906 B that is about 102,230 B: 170 B left, before the corrections that reviews bring. Sharing the form fields with Load shedding saves only 70 B. The budget goes to 110,592 B as the owner agreed; about 103,000 B are expected, and the rest is for M3. The owner agreed on a zlib estimate (5 to 6 KB, 900 B left) and is told the right one.
+The window says only "This help comes from GitHub." (owner): no solar text adds to it.
+
+**UI size: solar does not fit in 102,400 B.** 3,340 B are free (A18). A throwaway build with the lines above in both languages, the page, the two rows, three modes and the banners, without tests or polish, adds 4,330 B with the compressor of the gate [L1]: about 1,800 B of page, 1,800 B of texts, 700 B elsewhere. That is 103,390 B, 990 B over, before the corrections of the reviews and without `m2-nova-icon`, which takes its share too. Reviews tripled the cost of the help from prototype to product (A18), so 104,000 to 106,000 B are plausible. Sharing the form fields with Load shedding saves only 70 B, and no text is left to cut that prevents nothing.
+
+The image is not the limit: 120,496 B are free under its gate. **Q2 asks the owner for 110,592 B.** Without a yes, group 6 waits.
 
 ### D11. Budgets
 
 | Item | Today | This change |
 |---|---|---|
-| Image `release esp32` | 129,904 B under the gate | UI about 4,330 B (+ 8,192 B at most), code to measure (task 6.3) |
-| Static RAM, classic | 88 B over the floor | about 1 KB, to take from `MAIN_BYTES` (probe 0.2) |
+| Image `release esp32` | 1,252,368 B, 120,496 B under the gate | UI + 4,330 B by prototype, + 11,532 B at most (new limit less today's size); code to measure (task 6.3) |
+| Static RAM, classic | margin 1,040 B, 40 B over the floor | about 1 KB, to take from `MAIN_BYTES` (probe 0.2) |
 | State buffer | 2,688 B | about 2,845 B needed, so 2,880 B: + 192 B per stream and per reply, + 384 B on the upload reserve. The assert of A16 stops the build until the rows of `m2-load-shedding` D12 are worked out again (task 5.3) |
 
 ## Simulation
@@ -457,7 +465,7 @@ Later work is not blocked: OCPP profiles are one more cap; schedules can choose 
 | # | Question | State |
 |---|---|---|
 | Q1 | The fixed 200 W export of battery first | Design choice, confirmed by an independent review; not a setting |
-| Q2 | UI budget 110,592 B | Yes, 2026-12-23, on a wrong estimate. Still needed with the right one (D10): tell the owner before task 6.1 |
+| Q2 | "The web page may use 102,400 bytes of the firmware. 99,060 are used, and solar needs at least 4,300 more. May the limit go to 110,592 bytes? The firmware keeps more than 100,000 bytes free." | **Open.** The yes of 2026-12-23 was given on a wrong figure. Needed before group 6 |
 | Q3 | Solar settings behind the installer PIN, mode Solar free for everyone | Yes, 2026-12-23 |
 | Q4 | Accepted grid power | Bought only up to 6 A, both references, 2026-12-23 |
 | Q5 | Minimum current of the car | Later, a change of its own, 2026-12-23 |
