@@ -168,7 +168,7 @@ With the grid surplus, when a live reading shows more grid power than the aim, t
 - **THEN** the cap does not fall below the value that the first reading allowed, unless the house load changes
 
 ### Requirement: Charging starts and rises only on a steady surplus
-The solar cap SHALL rise, and charging SHALL start, only on a live reading, and only to the lowest current that the readings allowed over the last 60 s, the one before this reading included. No setting SHALL change this time.
+The solar cap SHALL rise, and charging SHALL start, only on a live reading, and only to the lowest current that the readings allowed over the last 60 s, and since the reading before the newest one of each needed topic. No setting SHALL change this time.
 
 #### Scenario: Short sunny spell
 - **WHEN** the export allows 10 A for 40 s, then nothing
@@ -182,8 +182,12 @@ The solar cap SHALL rise, and charging SHALL start, only on a live reading, and 
 - **WHEN** the export allows 12 A, except one reading that allows 8 A, while charging at 8 A
 - **THEN** the cap stays at 8 A until 60 s after that reading
 
+#### Scenario: Two slow topics
+- **WHEN** grid power and battery power come every 75 s, the battery 2 s after the grid, and the export allows 10 A from one grid reading on
+- **THEN** the solar cap stays at 0 mA until each topic has sent two readings since
+
 ### Requirement: Clouds hold the charge at 6 A
-When a reading shows that there is not enough sun for 6 A while Nova asks for a charge, the solar cap SHALL be 6000 mA for the hold time, then 0 mA. Only an enough reading at least 60 s after the first enough one since the last that was not, or was missing, SHALL end the hold. With a hold time of 0 s the cap SHALL be 0 mA at once, except in a doubt.
+When a reading shows that there is not enough sun for 6 A while Nova asks for a charge, the solar cap SHALL be 6000 mA for the hold time, then 0 mA. Only an enough reading SHALL end the hold, once the newest one of each needed topic came at least 60 s after the first enough grid or solar power since the last reading that was not enough, or was missing. With a hold time of 0 s the cap SHALL be 0 mA at once, except in a doubt.
 
 #### Scenario: Cloud longer than the hold
 - **WHEN** the surplus falls to 0 during a charge at 16 A with a hold of 300 s
@@ -199,6 +203,10 @@ When a reading shows that there is not enough sun for 6 A while Nova asks for a 
 
 #### Scenario: One good reading of a slow meter
 - **WHEN** a meter sends a value every 75 s, by turns without sun and with 4000 W of surplus, with a refresh delay of 180 s
+- **THEN** charging pauses 300 s after the first reading without sun
+
+#### Scenario: One good reading of the slower topic
+- **WHEN** grid power comes every 75 s, by turns without sun and with 4000 W of surplus, and battery power reads 0 W every 10 s, or the other way round
 - **THEN** charging pauses 300 s after the first reading without sun
 
 #### Scenario: Sun for a short part of every hold
@@ -252,11 +260,15 @@ The hold SHALL apply only to a charge that runs, or while a start of Nova's is i
 - **THEN** the cap is 6000 mA until the next state reading, then 0 mA, and the pause that follows is Nova's own
 
 ### Requirement: A reading without a purchase is in doubt for 15 seconds
-During a charge, a live grid power reading without enough sun that is not above the aim plus the accepted grid power SHALL NOT start the hold for 15000 ms, counted from the first such reading since the last enough one. In this doubt the solar cap SHALL be at most 6000 mA, and a reading with enough sun SHALL end it.
+During a charge, a live grid power reading without enough sun that is not above the aim plus the accepted grid power SHALL NOT start the hold for 15000 ms, counted from the first such reading since the last enough one. In this doubt the solar cap SHALL be at most 6000 mA, and only a new grid power reading with enough sun SHALL end it without a hold.
 
 #### Scenario: Fast meter with a hold of 0 s
 - **WHEN** the surplus is 1450 W steadily, the meter reads every second without delay, `$GG` is one second late, the vehicle begins to draw at most 45 s after the start, and the hold is 0 s
 - **THEN** charging starts once and never pauses
+
+#### Scenario: Battery power during a doubt
+- **WHEN** a grid reading begins a doubt with a hold of 0 s, the vehicle then draws 6 A, and only battery power is received, every second
+- **THEN** the solar cap is 0 mA 15000 ms after that grid reading
 
 #### Scenario: Surplus gone without a purchase
 - **WHEN** the vehicle draws nothing and the grid reads 0 W from then on, with a hold of 0 s
