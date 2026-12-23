@@ -16,7 +16,7 @@ Node >= 22.12. Run from `web-ui/`.
 | Unit and component tests | `npm test` |
 | Build into `firmware/esp32/ui/` and print the zlib-9 size line | `npm run build` |
 | Fixtures as contract samples, validated by `api/check.sh` (needs Python 3.10+ and network the first time) | `npm run fixtures:check` |
-| Browser checks in Chromium, Firefox and WebKit against the built files with A9 CSP. Covers two static assets, tokens, Charge layout with navigation, keyboard access, live Status and axe. Local only | `npm run build && npx playwright test` |
+| Browser checks in Chromium, Firefox and WebKit against the built files with A9 CSP. Covers two static assets, tokens, Charge layout with navigation, keyboard access, live Status and axe. CI and `tools/check.sh` run Chromium only; run all three before a release | `npm run build && npm run test:e2e` |
 
 Install browsers with `npx playwright install chromium firefox webkit`. Playwright artifacts go in `test-results/playwright/`.
 

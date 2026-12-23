@@ -103,3 +103,21 @@ jobs:
           git diff --exit-code firmware/esp32/ui
           test -z "$(git status --porcelain firmware/esp32/ui)"
           test "$(ls firmware/esp32/ui | sort | tr '\n' ' ')" = "app.js index.html success.html "
+
+  # The committed UI in a real browser: layout, CSP, accessibility, upload. Chromium only, to keep CI short;
+  # Firefox and WebKit run by hand (web-ui/README.md).
+  ui-e2e:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web-ui
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web-ui/package-lock.json
+      - run: npm ci
+      - run: npx playwright install --with-deps --only-shell chromium
+      - run: npm run test:e2e -- --project=chromium

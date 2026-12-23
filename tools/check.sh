@@ -77,7 +77,8 @@ do_ui() {
     if ! cmp -s package-lock.json node_modules/.check-lock; then
       npm ci && cp package-lock.json node_modules/.check-lock || exit 1
     fi
-    npm run check && npm test && npm run fixtures:check && npm run build
+    npm run check && npm test && npm run fixtures:check && npm run build \
+      && npx playwright install --only-shell chromium && npm run test:e2e -- --project=chromium
   ) || return 1
   [ "$before" = "$(ui_assets)" ] || { echo "the build changed firmware/esp32/ui: commit the rebuilt assets"; return 1; }
   [ "$(ls firmware/esp32/ui | tr '\n' ' ')" = "app.js index.html success.html " ]
