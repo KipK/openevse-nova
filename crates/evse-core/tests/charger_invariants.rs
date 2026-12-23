@@ -1324,6 +1324,59 @@ fn regression_unseen_button_round_trip_while_boot_locked_is_out_of_scope() {
     }
 }
 
+/// Nova's own pause, then a reboot into the boot lock unseen on a cut line, which is back at
+/// t = 6000 ms: Nova still takes the controller for asleep, and its resync at 12000 ms shows the
+/// reboot. Then the user presses the button, `gaps_ms` apart.
+fn presses_after_an_unseen_reboot(gaps_ms: &[u64]) -> ChargerHarness {
+    let mut ctl = FakeController::charging_v9();
+    ctl.at_events = true;
+    ctl.btn_menu = false;
+    let mut h = harness(ctl, true, 0);
+    h.start();
+    let _ = h.command(Command::SetMode(Mode::Normal));
+    h.ctl.mute = true;
+    let _lost = h.ctl.boot(h.now, false);
+    h.advance(6000);
+    h.ctl.mute = false;
+    for gap_ms in gaps_ms {
+        h.advance(*gap_ms);
+        let bytes = h.ctl.press_button(h.now, false);
+        h.inject(&bytes);
+    }
+    h
+}
+
+/// Seed 7fbd1054, and presses further apart: the second press undoes the stop of the first
+/// before a `$GS` reads it. The user's last word is a wake, and Nova releases the boot lock.
+#[test]
+fn a_stop_undone_by_a_press_before_nova_read_it_is_not_held() {
+    for gap_ms in [0, 1, 300, 3000, 5999] {
+        let mut h = presses_after_an_unseen_reboot(&[0, gap_ms]);
+        assert!(!h.external_stop_held(), "{gap_ms} ms apart");
+        // The harness judges the `$SB`.
+        h.advance(60_000);
+        assert_eq!(h.count(0, "SB"), 1, "{gap_ms} ms apart");
+        assert_eq!(h.ctl.state, 0x03, "{gap_ms} ms apart");
+    }
+}
+
+/// The other side: a stop that is the last local action, or that Nova read before a press undid
+/// it, is held. Nova sends no `$SB`, and the oracle refuses one.
+#[test]
+fn a_stop_that_is_the_last_press_or_was_read_is_held() {
+    for gaps_ms in [&[0][..], &[0, 0, 0], &[0, 1000, 1000], &[0, 7000]] {
+        let mut h = presses_after_an_unseen_reboot(gaps_ms);
+        assert!(h.external_stop_held(), "{gaps_ms:?}");
+        h.advance(60_000);
+        assert_eq!(h.count(0, "SB") + h.count(0, "FE"), 0, "{gaps_ms:?}");
+        assert!(h.external_stop_held(), "{gaps_ms:?}");
+        let judged = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| h.check_frame("SB")));
+        let refused = judged.expect_err("an `$SB` that ends the stop");
+        let why = refused.downcast_ref::<String>().expect("a message");
+        assert!(why.contains("ends an external stop"), "{gaps_ms:?}: {why}");
+    }
+}
+
 /// Regression (task 6.7 verification, "SB at 60000 ends an external stop of 26000 without
 /// a resume"): Nova's accepted `$FS` holds a boot-locked controller asleep; a press wakes it
 /// into 0x00, Nova reads the 0x00, and a second press sleeps it again. The 0x00 read after

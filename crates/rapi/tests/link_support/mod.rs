@@ -378,7 +378,13 @@ impl FakeController {
     /// The `$AT` the controller sends when `Update()` leaves 0x00 after an `Enable()`
     /// (empty when none is due, when `$AT` events are off or the line is cut).
     pub fn take_wake_at(&mut self) -> Vec<u8> {
-        if !core::mem::take(&mut self.woke) || !self.at_events || self.mute {
+        if !core::mem::take(&mut self.woke) || !self.at_events {
+            return Vec::new();
+        }
+        if self.mute {
+            // Sent, and lost on the cut line: the controller does not know, and compares its
+            // next `$AT` with this one (`RapiSendEvseState`, v9 `rapi_proc.cpp` l.1195-1222).
+            let _lost = self.at_if_changed();
             return Vec::new();
         }
         match self.at_if_changed() {

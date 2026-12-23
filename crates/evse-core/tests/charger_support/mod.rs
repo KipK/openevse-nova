@@ -234,6 +234,9 @@ pub struct ChargerHarness {
     pub run_frames: Vec<RunFrame>,
     /// Ground truth: the controller's answers that carried an active state back to Nova.
     pub active_reads: Vec<ActiveRead>,
+    /// Indexes in the fake's transitions of the sleeps that Nova read as such (see
+    /// [`Self::note_sleep_read`]).
+    sleeps_read: Vec<usize>,
     pub cov: Coverage,
     /// Debug-console frames written, apart from Nova's own `sent`.
     pub console_sent: Vec<Sent>,
@@ -308,6 +311,7 @@ impl ChargerHarness {
             pending_stop_resumes: 0,
             run_frames: Vec::new(),
             active_reads: Vec::new(),
+            sleeps_read: Vec::new(),
             nova_start_ms: 0,
             first_seen_state: None,
             first_seen_transition: 0,
@@ -604,8 +608,14 @@ impl ChargerHarness {
         self.cap_before_rx_ma = self.shedding_cap_ma();
         self.hand_over_grid();
         self.note_readings(bytes, self.sent.last().is_some_and(|s| s.body == "GS"));
+        let known = self.ch.link().snapshot().state;
+        let was_down = self.health() == Health::Down;
         self.ch.handle_bytes(self.now, bytes);
         if let Some(o) = self.ch.link().snapshot().state {
+            let change = known.map(|k| k.value) != Some(0xFE);
+            if o.value == 0xFE && (change || (was_down && known != Some(o))) {
+                self.note_sleep_read();
+            }
             let new = self.active_read_ms.last() != Some(&o.observed_at_ms);
             if matches!(o.value, 0x01..=0x03) && new {
                 self.active_read_ms.push(o.observed_at_ms);
@@ -729,6 +739,9 @@ impl ChargerHarness {
                 sent_idx,
                 transitions_after: self.ctl.transitions.len(),
             });
+        }
+        if is_gs && !chunks.is_empty() && self.ctl.state == 0xFE {
+            self.note_sleep_read();
         }
         self.drain_events();
         Some(chunks)
@@ -1027,6 +1040,7 @@ impl ChargerHarness {
                 if t.cause != Cause::Nova
                     && !self.lost_pause_before(i)
                     && self.stop_unseen(i).is_none()
+                    && !self.stop_undone_unread(i)
                 {
                     ext = Some((i, t.at_ms));
                 }
@@ -1058,6 +1072,30 @@ impl ChargerHarness {
         } else {
             ext
         }
+    }
+
+    /// The latest sleep of the controller was read by a `$GS`, or by an `$AT fe` that is a
+    /// change for Nova or came while the link was down (an external stop then, task 6.7).
+    fn note_sleep_read(&mut self) {
+        let sleep = self.ctl.transitions.iter().rposition(|t| t.to == 0xFE);
+        self.sleeps_read.extend(sleep);
+    }
+
+    /// The user undid the stop of transition `idx` before Nova could tell it from the sleep it
+    /// knew: a press put a boot-locked controller to sleep, the next one woke it into 0x00 with
+    /// nothing on the wire, and in between Nova read no stop ([`Self::note_sleep_read`]).
+    /// An `$AT fe` that only repeats Nova's last reading, the link up, shows none: the reboot is
+    /// not detected yet. The user's last word is a wake. A stop that Nova read, or that no press
+    /// undid, still counts.
+    fn stop_undone_unread(&self, idx: usize) -> bool {
+        let transitions = &self.ctl.transitions;
+        transitions[idx].cause == Cause::Button
+            && transitions.get(idx + 1).is_some_and(|wake| {
+                wake.cause == Cause::Button
+                    && wake.to == 0x00
+                    && self.ctl.silent_presses.contains(&wake.at_ms)
+            })
+            && !self.sleeps_read.contains(&idx)
     }
 
     /// Nova's latest run frame before transition `idx` is a `$FS` the controller never
@@ -1252,7 +1290,7 @@ impl ChargerHarness {
         }
     }
 
-    fn check_frame(&mut self, body: &str) {
+    pub fn check_frame(&mut self, body: &str) {
         let tokens: Vec<&str> = body.split(' ').collect();
         let name = tokens[0];
         match name {
