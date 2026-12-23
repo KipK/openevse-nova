@@ -6,18 +6,21 @@ use core::fmt;
 
 use evse_core::charger::{ChargerConfig, Mode, TemporarySetting, UserSettings};
 use evse_core::shedding::{Fallback, Settings as Shedding};
+use evse_core::solar::{Battery, Reference, Settings as Solar};
 use heapless::{String, Vec};
 
 use crate::crc::crc32;
 use crate::dto::{
-    CredentialsV1, EnergyV1, InstallerV1, InstallerV2, InstallerV3, ModeV1, MqttProtocolV1, MqttV1,
-    MqttV2, MqttV3, ProvisioningV1, SheddingV1, SystemV1, TemporaryV1, UserV1,
+    CredentialsV1, EnergyV1, InstallerV1, InstallerV2, InstallerV3, InstallerV4, ModeV1,
+    MqttProtocolV1, MqttV1, MqttV2, MqttV3, ProvisioningV1, SheddingV1, SolarV1, SystemV1,
+    TemporaryV1, UserV1,
 };
 use crate::error::{DecodeError, FieldError};
 use crate::secret::Secret;
 use crate::validate::{
     is_valid_host_name, validate_ap_psk, validate_installer, validate_mqtt_fields,
-    validate_pin_record, validate_stored_shedding, validate_system, validate_user, SystemInput,
+    validate_pin_record, validate_stored_shedding, validate_stored_solar, validate_system,
+    validate_user, SystemInput,
 };
 
 /// Largest record (envelope included); also the buffer size the backend must provide.
@@ -29,9 +32,9 @@ pub const MAX_RECORD_LEN: usize = 560;
 pub const fn current_version(key: RecordKey) -> u8 {
     match key {
         // v2 adds the phase count (m2-phases-energy-meter D9), v3 the shedding settings
-        // (m2-load-shedding D8). v1 and v2 are still written while they hold the whole value
-        // ([`Installer::fits`]).
-        RecordKey::Installer => 3,
+        // (m2-load-shedding D8), v4 the solar settings (m2-solar-divert D7). An older version is
+        // still written while it holds the whole value ([`Installer::fits`]).
+        RecordKey::Installer => 4,
         RecordKey::User
         | RecordKey::System
         | RecordKey::Credentials
@@ -214,9 +217,9 @@ impl MqttSettings {
     }
 }
 
-/// A validated installer maximum and phase count, with the load shedding settings of the same
-/// record. Built only by [`validate_installer`] (directly or through a decoder), so no unvalidated
-/// value reaches a `ChargerConfig`.
+/// A validated installer maximum and phase count, with the load shedding and solar settings of the
+/// same record. Built only by [`validate_installer`] (directly or through a decoder), so no
+/// unvalidated value reaches a `ChargerConfig`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Installer {
     pub(crate) max_current_ma: u32,
@@ -224,6 +227,7 @@ pub struct Installer {
     /// The phase count comes from a version-1 record, which predates it (D9).
     pub(crate) phases_defaulted: bool,
     pub(crate) shedding: Shedding,
+    pub(crate) solar: Solar,
 }
 
 impl Installer {
@@ -253,15 +257,36 @@ impl Installer {
         Installer { shedding, ..self }
     }
 
-    /// Whether a record of `version` holds this value without losing the shedding settings, a
-    /// phase count of 3 or the mark of a defaulted one: only v1 reads as defaulted, so a v2 or v3
-    /// record always holds a chosen count. (A chosen 1 written in v1 reads as defaulted: that errs on
-    /// the safe side.)
+    /// The stored solar settings (m2-solar-divert D7); the defaults in a record from before them.
+    pub fn solar(&self) -> Solar {
+        self.solar
+    }
+
+    /// The same limits with other solar settings (checked by the encoder).
+    pub fn with_solar(self, solar: Solar) -> Installer {
+        Installer { solar, ..self }
+    }
+
+    /// The newest version this value is written in: v4 only for solar settings that differ from
+    /// the defaults, so a unit that never used solar stays readable by the image before them.
+    fn newest_version(&self) -> u8 {
+        if self.solar == Solar::DEFAULT {
+            3
+        } else {
+            current_version(RecordKey::Installer)
+        }
+    }
+
+    /// Whether a record of `version` holds this value without losing the shedding or solar
+    /// settings, a phase count of 3 or the mark of a defaulted one: only v1 reads as defaulted, so
+    /// a later record always holds a chosen count. (A chosen 1 written in v1 reads as defaulted:
+    /// that errs on the safe side.)
     pub(crate) fn fits(&self, version: u8) -> bool {
+        let limits_only = self.shedding == Shedding::DISABLED && self.solar == Solar::DEFAULT;
         match version {
-            1 => self.phases == 1 && self.shedding == Shedding::DISABLED,
-            2 => !self.phases_defaulted && self.shedding == Shedding::DISABLED,
-            v => v == current_version(RecordKey::Installer) && !self.phases_defaulted,
+            1 => self.phases == 1 && limits_only,
+            2 => !self.phases_defaulted && limits_only,
+            v => v == self.newest_version() && !self.phases_defaulted,
         }
     }
 }
@@ -466,14 +491,19 @@ pub fn charger_config(installer: Option<&Installer>, system: &SystemConfig) -> C
     cfg
 }
 
-/// Validate, then serialise as the current schema version.
+/// Validate, then serialise as the current schema version (an installer record without solar
+/// settings: v3).
 pub fn encode(record: &Record) -> Result<RecordBytes, FieldError> {
-    encode_version(record, current_version(record.key()))
+    let version = match record {
+        Record::Installer(i) => i.newest_version(),
+        _ => current_version(record.key()),
+    };
+    encode_version(record, version)
 }
 
 /// Validate, then serialise in `version` (m1-ota D7: before the image mark an existing record
 /// is rewritten in the version it was read in). One payload per version this image writes:
-/// the one of [`current_version`], and installer v1 and v2 for a value they hold whole
+/// the one of [`current_version`], and installer v1 to v3 for a value they hold whole
 /// (`Installer::fits`).
 pub fn encode_version(record: &Record, version: u8) -> Result<RecordBytes, FieldError> {
     let unknown = || FieldError::format("record", "unknown version");
@@ -493,21 +523,23 @@ pub fn encode_version(record: &Record, version: u8) -> Result<RecordBytes, Field
         Record::Installer(i) => {
             validate_installer(i.max_current_ma, i.phases)?;
             validate_stored_shedding(&i.shedding)?;
+            validate_stored_solar(&i.solar)?;
             let max_current_ma = i.max_current_ma;
-            let v2 = InstallerV2 {
-                max_current_ma,
-                phases: i.phases,
+            let v3 = InstallerV3 {
+                v2: InstallerV2 {
+                    max_current_ma,
+                    phases: i.phases,
+                },
+                shedding: shedding_to_dto(&i.shedding),
             };
             match version {
                 1 => to_payload(&InstallerV1 { max_current_ma }, &mut payload)?,
-                2 => to_payload(&v2, &mut payload)?,
-                _ => to_payload(
-                    &InstallerV3 {
-                        v2,
-                        shedding: shedding_to_dto(&i.shedding),
-                    },
-                    &mut payload,
-                )?,
+                2 => to_payload(&v3.v2, &mut payload)?,
+                3 => to_payload(&v3, &mut payload)?,
+                _ => {
+                    let solar = solar_to_dto(&i.solar);
+                    to_payload(&InstallerV4 { v3, solar }, &mut payload)?
+                }
             }
         }
         Record::System(s) => {
@@ -626,7 +658,8 @@ pub fn decode_user(bytes: &[u8]) -> Result<UserSettings, DecodeError> {
 }
 
 /// The installer record. v1 predates the phase count: it reads as single-phase, defaulted (D9). v1
-/// and v2 predate the shedding settings, which read as disabled (m2-load-shedding D8).
+/// and v2 predate the shedding settings, which read as disabled (m2-load-shedding D8), and v1 to v3
+/// the solar settings, which read as their defaults (m2-solar-divert D7).
 #[inline(never)]
 pub fn decode_installer(bytes: &[u8]) -> Result<Installer, DecodeError> {
     match open(RecordKey::Installer, bytes)? {
@@ -642,16 +675,23 @@ pub fn decode_installer(bytes: &[u8]) -> Result<Installer, DecodeError> {
             let d = parse::<InstallerV2>(payload)?;
             validate_installer(d.max_current_ma, d.phases).map_err(DecodeError::Invalid)
         }
-        (3, payload) => {
-            let d = parse::<InstallerV3>(payload)?;
-            let i = validate_installer(d.v2.max_current_ma, d.v2.phases)
-                .map_err(DecodeError::Invalid)?;
-            let shedding = shedding_from_dto(&d.shedding)?;
-            validate_stored_shedding(&shedding).map_err(DecodeError::Invalid)?;
-            Ok(i.with_shedding(shedding))
+        (3, payload) => installer_from_v3(&parse::<InstallerV3>(payload)?),
+        (4, payload) => {
+            let d = parse::<InstallerV4>(payload)?;
+            let i = installer_from_v3(&d.v3)?;
+            let solar = solar_from_dto(&d.solar)?;
+            validate_stored_solar(&solar).map_err(DecodeError::Invalid)?;
+            Ok(i.with_solar(solar))
         }
         (v, _) => Err(DecodeError::UnknownVersion(v)),
     }
+}
+
+fn installer_from_v3(d: &InstallerV3) -> Result<Installer, DecodeError> {
+    let i = validate_installer(d.v2.max_current_ma, d.v2.phases).map_err(DecodeError::Invalid)?;
+    let shedding = shedding_from_dto(&d.shedding)?;
+    validate_stored_shedding(&shedding).map_err(DecodeError::Invalid)?;
+    Ok(i.with_shedding(shedding))
 }
 
 #[inline(never)]
@@ -859,6 +899,42 @@ fn shedding_from_dto(d: &SheddingV1) -> Result<Shedding, DecodeError> {
             _ => return Err(DecodeError::Payload),
         },
         rise_filter_s: d.rise_filter_s,
+    })
+}
+
+fn solar_to_dto(s: &Solar) -> SolarV1 {
+    SolarV1 {
+        enabled: s.enabled,
+        reference: match s.reference {
+            Reference::Grid => 0,
+            Reference::SolarPower => 1,
+        },
+        accepted_w: s.accepted_w,
+        hold_s: s.hold_s,
+        battery: match s.battery {
+            Battery::None => 0,
+            Battery::BatteryFirst => 1,
+            Battery::CarFirst => 2,
+        },
+    }
+}
+
+fn solar_from_dto(d: &SolarV1) -> Result<Solar, DecodeError> {
+    Ok(Solar {
+        enabled: d.enabled,
+        reference: match d.reference {
+            0 => Reference::Grid,
+            1 => Reference::SolarPower,
+            _ => return Err(DecodeError::Payload),
+        },
+        accepted_w: d.accepted_w,
+        hold_s: d.hold_s,
+        battery: match d.battery {
+            0 => Battery::None,
+            1 => Battery::BatteryFirst,
+            2 => Battery::CarFirst,
+            _ => return Err(DecodeError::Payload),
+        },
     })
 }
 

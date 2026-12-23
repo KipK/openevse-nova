@@ -40,6 +40,7 @@
 use evse_core::charger::{ChargerConfig, EnergyCounters, Mode, UserSettings, MIN_LIMIT_MA};
 use evse_core::energy::{self, Meter, Observation, Saved};
 use evse_core::shedding::Settings as Shedding;
+use evse_core::solar::Settings as Solar;
 use heapless::Deque;
 
 use crate::error::{DecodeError, FieldError};
@@ -467,6 +468,9 @@ struct InstallerState {
     /// The shedding settings in force (m2-load-shedding D8): the stored ones, disabled without
     /// them, [`Shedding::UNREADABLE`] when the record is unreadable. Never unsaved.
     shedding: Shedding,
+    /// The solar settings in force (m2-solar-divert D7): the stored ones, or the defaults (option
+    /// off) without them or when the record is unreadable. Never unsaved.
+    solar: Solar,
     job: Option<InstallerJob>,
     /// The staged shedding settings. Never queued with a `job` that carries a ticket.
     shedding_job: Option<Shedding>,
@@ -698,18 +702,20 @@ impl ConfigManager {
         }
 
         let present = installer.is_some();
-        let (accepted_ma, phases, phases_defaulted, shedding) = match &installer {
+        let (accepted_ma, phases, phases_defaulted, shedding, solar) = match &installer {
             Some(Ok(i)) => (
                 i.max_current_ma(),
                 i.phases(),
                 i.phases_defaulted(),
                 i.shedding(),
+                i.solar(),
             ),
             // Unreadable: the count is unknown, so it is shown as defaulted (D9), and the
-            // shedding settings are lost, which is never the same as disabled. Absent: a fresh
-            // unit, nothing to confirm yet.
-            Some(Err(_)) => (0, 1, true, Shedding::UNREADABLE),
-            None => (0, 1, false, Shedding::DISABLED),
+            // shedding settings are lost, which is never the same as disabled. A lost solar option
+            // is off: mode Solar then permits no current. Absent: a fresh unit, nothing to confirm
+            // yet.
+            Some(Err(_)) => (0, 1, true, Shedding::UNREADABLE, Solar::DEFAULT),
+            None => (0, 1, false, Shedding::DISABLED, Solar::DEFAULT),
         };
         let (boot, stored_user, user_lost) = match (user, present) {
             (Some(Ok(u)), _) => (u, Some(u), false),
@@ -750,6 +756,7 @@ impl ConfigManager {
                 phases,
                 phases_defaulted,
                 shedding,
+                solar,
                 job: None,
                 shedding_job: None,
                 next_ticket: 0,
@@ -837,11 +844,13 @@ impl ConfigManager {
             .find(|v| self.formats.may_write(RecordKey::Installer, *v) && value.fits(*v))
     }
 
-    /// What a limits job writes: its maximum and phase count, with the shedding settings in
-    /// force. The retry of an unsaved decrease (no ticket) keeps the mark of a defaulted phase
+    /// What a limits job writes: its maximum and phase count, with the shedding and solar settings
+    /// in force. The retry of an unsaved decrease (no ticket) keeps the mark of a defaulted phase
     /// count: only a PUT writes an explicit one (D9).
     fn limits_record(&self, max_ma: u32, phases: u8, retry: bool) -> Result<Installer, FieldError> {
-        let mut value = validate_installer(max_ma, phases)?.with_shedding(self.installer.shedding);
+        let mut value = validate_installer(max_ma, phases)?
+            .with_shedding(self.installer.shedding)
+            .with_solar(self.installer.solar);
         value.phases_defaulted = retry && self.installer.phases_defaulted;
         Ok(value)
     }
@@ -991,6 +1000,13 @@ impl ConfigManager {
     /// ([`Completion::SheddingStored`]).
     pub fn shedding(&self) -> Shedding {
         self.installer.shedding
+    }
+
+    /// The solar settings in force (m2-solar-divert D7): the stored ones; the defaults, option off,
+    /// when never set or after an unreadable installer record. They change only when a store
+    /// completes.
+    pub fn solar(&self) -> Solar {
+        self.installer.solar
     }
 
     /// A user-settings write is in flight, or a change of mode is due (an Off always, a
@@ -1783,15 +1799,15 @@ impl ConfigManager {
     }
 
     /// The installer record with new shedding settings and the limits in force: the accepted
-    /// maximum, the stored phase count and its provenance. Staged only after the image mark, so
-    /// always in the current version.
+    /// maximum, the stored phase count and its provenance. Staged only after the image mark, so a
+    /// version that holds the value is always allowed.
     fn shedding_op(&self, settings: Shedding) -> Result<(InFlight, Op), Completion> {
         let s = &self.installer;
         self.limits_record(s.accepted_ma, s.phases, true)
             .ok()
             .and_then(|limits| {
-                let record = Record::Installer(limits.with_shedding(settings));
-                write(&record, current_version(RecordKey::Installer))
+                let value = limits.with_shedding(settings);
+                write(&Record::Installer(value), self.installer_version(&value)?)
             })
             .map(|op| (InFlight::Shedding(settings), op))
             .ok_or(Completion::SheddingRefused)

@@ -395,7 +395,7 @@ proptest! {
     #[test]
     fn scenario_arbitrary_stored_bytes_with_valid_crc(
         key_byte in prop_oneof![1u8..=4, any::<u8>()],
-        version in prop_oneof![0u8..=3, any::<u8>()],
+        version in prop_oneof![0u8..=4, any::<u8>()],
         payload in payload(),
     ) {
         let bytes = envelope(key_byte, version, &payload);

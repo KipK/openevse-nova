@@ -94,7 +94,7 @@ fn settings(mode: Mode, permanent_ma: u32) -> UserSettings {
 #[test]
 fn rollback_safe_lists_every_kind_at_its_current_version() {
     // Today the rule costs nothing (D7). A format bump must revisit this set.
-    // The energy record is a new kind, installer v2 and v3 new versions: they wait for the mark,
+    // The energy record is a new kind, installer v2 to v4 new versions: they wait for the mark,
     // except a single-phase installer record, written in v1 (m2-phases-energy-meter D9). The MQTT
     // record is a new kind too (m2-mqtt-client A10).
     for key in RecordKey::ALL.into_iter().filter(|k| {
@@ -111,10 +111,10 @@ fn rollback_safe_lists_every_kind_at_its_current_version() {
     assert!(ROLLBACK_SAFE
         .iter()
         .all(|(k, _)| !matches!(k, RecordKey::Energy | RecordKey::Mqtt)));
-    assert_eq!(config::current_version(RecordKey::Installer), 3);
+    assert_eq!(config::current_version(RecordKey::Installer), 4);
     assert_eq!(config::current_version(RecordKey::Mqtt), 3);
     assert!(ROLLBACK_SAFE.contains(&(RecordKey::Installer, 1)));
-    for version in [2, 3] {
+    for version in [2, 3, 4] {
         assert!(!ROLLBACK_SAFE.contains(&(RecordKey::Installer, version)));
     }
     let mut m = load(&[]);

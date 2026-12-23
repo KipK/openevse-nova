@@ -56,6 +56,25 @@ pub(crate) struct InstallerV3 {
     pub shedding: SheddingV1,
 }
 
+/// The solar settings (m2-solar-divert D7). The refresh delay is the one of [`SheddingV1`].
+#[derive(Serialize, Deserialize)]
+pub(crate) struct SolarV1 {
+    pub enabled: bool,
+    /// 0 = grid, 1 = solar power.
+    pub reference: u8,
+    pub accepted_w: u32,
+    pub hold_s: u16,
+    /// 0 = none, 1 = battery first, 2 = car first.
+    pub battery: u8,
+}
+
+/// v3 plus the solar settings (m2-solar-divert D7). Largest record: 29 B with the envelope.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct InstallerV4 {
+    pub v3: InstallerV3,
+    pub solar: SolarV1,
+}
+
 #[derive(Serialize, Deserialize)]
 pub(crate) struct SystemV1 {
     pub nominal_voltage_mv: u32,

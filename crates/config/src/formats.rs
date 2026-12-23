@@ -21,9 +21,10 @@ use crate::record::{current_version, RecordKey};
 /// A record kind and the version of its envelope.
 pub type RecordFormat = (RecordKey, u8);
 
-/// The formats every image this one may roll back to can read. Installer v2 and v3 and the energy
+/// The formats every image this one may roll back to can read. Installer v2 to v4 and the energy
 /// record are not listed: they wait for the mark (m2-phases-energy-meter D9), except a
-/// single-phase installer record without shedding settings, which is written in v1 until then.
+/// single-phase installer record without shedding or solar settings, which is written in v1 until
+/// then.
 pub const ROLLBACK_SAFE: &[RecordFormat] = &[
     (RecordKey::User, 1),
     (RecordKey::Installer, 1),

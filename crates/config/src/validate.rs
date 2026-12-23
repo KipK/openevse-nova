@@ -5,6 +5,7 @@ use core::ops::RangeInclusive;
 
 use evse_core::charger::{UserSettings, MIN_LIMIT_MA, TEMPORARY_MAX_S, TEMPORARY_MIN_S};
 use evse_core::shedding::{Fallback, Settings as Shedding};
+use evse_core::solar::Settings as Solar;
 
 use heapless::{String, Vec};
 
@@ -50,6 +51,7 @@ pub fn validate_installer(max_current_ma: u32, phases: u8) -> Result<Installer, 
         phases,
         phases_defaulted: false,
         shedding: Shedding::DISABLED,
+        solar: Solar::DEFAULT,
     })
 }
 
@@ -73,14 +75,22 @@ pub struct SheddingInput<'a> {
     pub rise_filter_s: u32,
 }
 
+/// Saturated, a value is still over every range, so it is refused by the range checks.
+fn seconds(v: u32) -> u16 {
+    u16::try_from(v).unwrap_or(u16::MAX)
+}
+
+/// The delay shared by load shedding and solar charging.
+fn refresh_delay(v: u16) -> Result<(), FieldError> {
+    range_u32("refresh_delay_s", u32::from(v), &REFRESH_DELAY_S_RANGE)
+}
+
 /// The shedding rules of m2-load-shedding. Total: any input yields `Ok` or the first broken field.
 pub fn validate_shedding(i: &SheddingInput<'_>) -> Result<Shedding, FieldError> {
     let limit = |field, value: Option<u32>, range| match value {
         None => Ok(0),
         Some(v) => range_u32(field, v, range).map(|()| v),
     };
-    // Saturated, a value is still over every range: refused below.
-    let seconds = |v: u32| u16::try_from(v).unwrap_or(u16::MAX);
     let settings = Shedding {
         enabled: i.enabled,
         power_limit_w: limit("power_limit_w", i.power_limit_w, &POWER_LIMIT_W_RANGE)?,
@@ -127,16 +137,26 @@ pub(crate) fn validate_stored_shedding(s: &Shedding) -> Result<(), FieldError> {
             &CURRENT_LIMIT_MA_RANGE,
         )?;
     }
-    range_u32(
-        "refresh_delay_s",
-        u32::from(s.refresh_delay_s),
-        &REFRESH_DELAY_S_RANGE,
-    )?;
+    refresh_delay(s.refresh_delay_s)?;
     range_u32(
         "rise_filter_s",
         u32::from(s.rise_filter_s),
         &RISE_FILTER_S_RANGE,
     )
+}
+
+// The bounds of m2-solar-divert ("Solar settings are validated").
+const ACCEPTED_GRID_POWER_W_RANGE: RangeInclusive<u32> = 0..=5_000;
+const HOLD_S_RANGE: RangeInclusive<u32> = 0..=3_600;
+
+/// What an installer record may hold, on write and on read.
+pub(crate) fn validate_stored_solar(s: &Solar) -> Result<(), FieldError> {
+    range_u32(
+        "accepted_grid_power_w",
+        s.accepted_w,
+        &ACCEPTED_GRID_POWER_W_RANGE,
+    )?;
+    range_u32("hold_s", u32::from(s.hold_s), &HOLD_S_RANGE)
 }
 
 fn enabled_without_limit(s: &Shedding) -> bool {
