@@ -53,8 +53,8 @@ the single-core path on any chip with `-- --features force-single-core` (implies
 
 MQTT (`src/mqtt.rs`, change `m2-mqtt-client`, design D3 to D8; details there, not repeated here): one `mqtt` task on
 core 0 runs a `minimq` client (MQTT 5 by default, 3.1.1 by setting) over one station TCP socket, with the settings of the
-`mqtt` record, no TLS. It subscribes to the six raw-number grid topics (grid power, the current of L1, L2 and L3, voltage,
-power limit; readings in `shared::MQTT_READINGS`) and publishes a minimal state under its base topic, with a retained
+`mqtt` record, no TLS. It subscribes to the eight raw-number topics (grid power, the current of L1, L2 and L3, voltage,
+power limit, battery power, solar power; readings in `shared::MQTT_READINGS`) and publishes a minimal state under its base topic, with a retained
 `online` / `offline` availability as last will. It never sends RAPI, queues a command or writes flash
 (`crates/api/tests/mqtt_never_acts.rs`).
 - Routes (`src/installer_path.rs`, installer session): the one `mqtt` record has two resources, each PUT keeping the

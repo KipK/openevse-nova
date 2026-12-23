@@ -170,28 +170,42 @@ impl Steps {
     }
 }
 
-/// The worst energy above the limit of one single time over it in a run, mWh.
-fn worst_overload_mwh(seed: u64, period_ms: u64, delay_ms: u64, solar: bool) -> u64 {
-    let mut house = Steps::new(seed);
-    let mut sun = Steps::new(seed ^ 0xABCD_EF01);
+/// What a run did above the limit.
+#[derive(Clone, Copy, Debug, Default)]
+struct Overload {
+    /// The worst energy of one single time over the limit.
+    worst_mwh: u64,
+    /// The last time over it.
+    last_ms: u64,
+}
+
+/// The real shedder with a house, a car and a meter. `house_w` and `cap_ma` by the time: the house
+/// without the car, and the cap beside the one of load shedding.
+fn overload(
+    run_ms: u64,
+    (period_ms, delay_ms): (u64, u64),
+    mut house_w: impl FnMut(u64) -> u32,
+    mut cap_ma: impl FnMut(u64) -> u32,
+) -> Overload {
     let mut shed = Shedder::new();
     let mut cells = [None; Quantity::COUNT];
     let mut on_the_way: Vec<(u64, u32)> = Vec::new();
     let mut heard = None;
     let (mut asked_ma, mut car_ma) = (0u32, 0u32);
     let mut open_since = 0u64;
-    let (mut over_wms, mut worst_wms) = (0u64, 0u64);
-    for now in (0..RUN_MS).step_by(STEP_MS as usize) {
+    let (mut over_wms, mut worst_wms, mut last_ms) = (0u64, 0u64, 0u64);
+    for now in (0..run_ms).step_by(STEP_MS as usize) {
         // The car follows its pilot at 8 A per second.
         car_ma = if asked_ma >= car_ma {
             (car_ma + 2_000).min(asked_ma)
         } else {
             car_ma.saturating_sub(4_000).max(asked_ma)
         };
-        let total_w = house.at(now, 8_000) + car_ma * VOLTAGE / 1_000;
+        let total_w = house_w(now) + car_ma * VOLTAGE / 1_000;
         if total_w > LIMIT_W {
             over_wms += u64::from(total_w - LIMIT_W) * STEP_MS;
             worst_wms = worst_wms.max(over_wms);
+            last_ms = now;
         } else {
             over_wms = 0;
         }
@@ -226,12 +240,7 @@ fn worst_overload_mwh(seed: u64, period_ms: u64, delay_ms: u64, solar: bool) -> 
         });
 
         let shedding_ma = shed.cap().value_ma().unwrap_or(0);
-        let sun_ma = if solar {
-            sun.at(now, 32) * 1_000
-        } else {
-            32_000
-        };
-        let allowed_ma = shedding_ma.min(sun_ma).min(32_000) / 1_000 * 1_000;
+        let allowed_ma = shedding_ma.min(cap_ma(now)).min(32_000) / 1_000 * 1_000;
         if allowed_ma < 6_000 {
             asked_ma = 0;
             open_since = now + STEP_MS;
@@ -239,19 +248,37 @@ fn worst_overload_mwh(seed: u64, period_ms: u64, delay_ms: u64, solar: bool) -> 
             asked_ma = allowed_ma;
         }
     }
-    worst_wms / 3_600
+    Overload {
+        worst_mwh: worst_wms / 3_600,
+        last_ms,
+    }
+}
+
+/// [`Overload::worst_mwh`] with random loads.
+fn worst_overload_mwh(seed: u64, meter: (u64, u64), solar: bool) -> u64 {
+    let mut house = Steps::new(seed);
+    let mut sun = Steps::new(seed ^ 0xABCD_EF01);
+    let cap_ma = |now| {
+        if solar {
+            sun.at(now, 32) * 1_000
+        } else {
+            32_000
+        }
+    };
+    overload(RUN_MS, meter, |now| house.at(now, 8_000), cap_ma).worst_mwh
 }
 
 /// The same loads in both modes, compared run by run. A few runs are worse: the solar cap fell in
 /// the 7 s before the reading, whose highest current is then the one of before the fall, so the
 /// shedding cap falls less at first (design D9). A fall of the shedding cap itself does the same in
-/// mode Normal, so the worst of all runs is no worse.
+/// mode Normal, so the worst of these runs is about the same in both modes. That is a sample: the
+/// bound is in [`scenario_load_just_after_a_solar_fall`].
 #[test]
 fn scenario_overload_no_worse_than_in_mode_normal() {
     for (period_ms, delay_ms) in [(1_000, 0), (10_000, 2_000), (30_000, 4_000)] {
         let runs: Vec<_> = (1..=RUNS)
             .map(|seed| {
-                let worst = |solar| worst_overload_mwh(seed, period_ms, delay_ms, solar);
+                let worst = |solar| worst_overload_mwh(seed, (period_ms, delay_ms), solar);
                 (seed, worst(false), worst(true))
             })
             .collect();
@@ -265,5 +292,53 @@ fn scenario_overload_no_worse_than_in_mode_normal() {
         assert!(normal > 1_000, "the loads never overload");
         assert!(worse.len() as u64 * 20 <= RUNS, "{worse:?}");
         assert!(worse.iter().all(|r| !more(r.2, normal)), "{worse:?}");
+    }
+}
+
+/// The alignment that random loads can miss: another cap takes the car from 32 to 16 A, and the house
+/// takes 8 kW more, at every phase of the two against the readings. The overload lasts longer than
+/// without the fall, but the first reading received once the current of before the fall is out of
+/// the window corrects it.
+#[test]
+fn scenario_load_just_after_a_solar_fall() {
+    /// The 7 s of the window, the second that it begins in, and 2 s for the car to slow down.
+    const FORGOTTEN_MS: u64 = 10_000;
+    /// The car stops from 32 A in 4 s.
+    const STOP_MS: u64 = 4_000 + STEP_MS;
+    const PHASE_MS: usize = 500;
+    for (period_ms, delay_ms) in [
+        (1_000, 0),
+        (10_000, 2_000),
+        (30_000, 4_000),
+        (60_000, 4_000),
+    ] {
+        let base_ms = 600_000;
+        let mut longer = 0;
+        for load_ms in (base_ms..base_ms + period_ms).step_by(PHASE_MS) {
+            let run = |fall_ms: u64| {
+                let house_w = |now| if now < load_ms { 1_000 } else { 9_000 };
+                let cap_ma = |now| if now < fall_ms { 32_000 } else { 16_000 };
+                overload(load_ms + 200_000, (period_ms, delay_ms), house_w, cap_ma).last_ms
+            };
+            let normal = run(u64::MAX);
+            assert!(normal > load_ms, "the load never overloads");
+            for before_ms in [500, 2_000, 4_000, 6_000, 8_000] {
+                let fall_ms = load_ms - before_ms;
+                let last = run(fall_ms);
+                let measured = load_ms.next_multiple_of(period_ms);
+                let mut received = measured + delay_ms;
+                while received < fall_ms + FORGOTTEN_MS {
+                    received += period_ms;
+                }
+                assert!(
+                    last <= received + STOP_MS,
+                    "meter {period_ms} ms, load at {load_ms}, fall at {fall_ms}: over until {last}"
+                );
+                longer = longer.max(last.saturating_sub(normal));
+            }
+        }
+        eprintln!("meter {period_ms} ms: at most {longer} ms longer than without the fall");
+        assert!(longer > 0, "no load meets the fall");
+        assert!(longer <= period_ms + FORGOTTEN_MS);
     }
 }

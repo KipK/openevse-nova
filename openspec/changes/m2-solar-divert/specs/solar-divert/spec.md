@@ -469,6 +469,10 @@ For the same readings, vehicle current and commanded current, the load shedding 
 - **WHEN** the same random house loads run in mode Normal and with a solar cap that changes at random, in 60 pairs of runs of 4 hours
 - **THEN** in 95 % of the pairs no single time over the limit takes more than 5 % more energy above the limit than the worst one of its run in mode Normal, and in no pair more than 5 % more than the worst one of all runs in mode Normal
 
+#### Scenario: Load just after a solar fall
+- **WHEN** the power limit is 9000 W, the solar cap falls from 32000 to 16000 mA, and the house takes 8000 W more within the next 8 s
+- **THEN** the overload ends at the first grid reading received at least 10 s after the fall and measured after the load came, once the vehicle has followed
+
 #### Scenario: Meter lost with both on
 - **WHEN** load shedding is on with the fallback `stop` and the grid power becomes stale during a solar charge
 - **THEN** charging pauses at once by load shedding, without the solar hold
