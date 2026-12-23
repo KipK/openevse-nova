@@ -667,6 +667,35 @@ fn long_topics() -> (Vec<String>, String) {
     (long, with(&body, r#","use_retained":false"#))
 }
 
+/// `PUT installer/mqtt` with every connection text at its longest, as far as the stage.
+fn put_longest_connection(rig: &mut Rig) -> Result<(), ApiError> {
+    let body = format!(
+        r#"{{"enabled":true,"host":"{}.{}","port":65535,"protocol":"3.1.1","client_id":"{}","user":"{}","password":"{}","base_topic":"{}"}}"#,
+        "a".repeat(32),
+        "b".repeat(31),
+        "c".repeat(23),
+        "u".repeat(32),
+        "p".repeat(64),
+        "b".repeat(32),
+    );
+    rig.installer_call("PUT", "/api/v1/installer/mqtt", &body, |rig, call, auth| {
+        let Call::PutInstallerMqtt(gated) = call else {
+            panic!("not the MQTT PUT")
+        };
+        let update = gated.open(auth)?;
+        rig.mqtt_results.clear();
+        stage_mqtt(&mut rig.config, rig.slots, update, DEVICE_ID)
+    })
+    .and_then(|()| {
+        rig.flash_all(true);
+        rig.mqtt_results.pop().expect("one verdict")
+    })
+}
+
+fn texts_too_long(over_bytes: u16) -> String {
+    format!(r#"{{"error":{{"code":"texts_too_long","over_bytes":{over_bytes}}}}}"#)
+}
+
 #[test]
 fn a_put_of_eight_long_topics_fits_a_request() {
     let (long, body) = long_topics();
@@ -676,4 +705,38 @@ fn a_put_of_eight_long_topics_fits_a_request() {
     let settings = stored(&rig);
     let stored: Vec<&str> = subscribed(&settings).iter().map(|(t, _)| *t).collect();
     assert_eq!(stored, long);
+}
+
+#[test]
+fn scenario_topics_too_long_together() {
+    let mut rig = rig();
+    put_longest_connection(&mut rig).expect("stored");
+    store(&mut rig, &topics([("grid_power_topic", "meter/power")]));
+    let before = stored(&rig);
+    let cells = ReadingCells::new();
+    receive(&cells, false, "12", false, 0);
+    let ex = put_with(&mut rig, &long_topics().1, true, &cells);
+    sample("InstallerMeasurements", "texts_too_long", &ex);
+    assert_eq!((ex.status, ex.body), (422, texts_too_long(96)));
+    assert!(!rig.flash(true), "nothing stored");
+    assert_eq!(rig.config.mqtt(), &before);
+    let ex = get(&mut rig, &cells, 0);
+    assert!(ex.body.contains(r#""value_milli":12000"#), "{}", ex.body);
+}
+
+#[test]
+fn scenario_connection_texts_too_long_for_the_stored_topics() {
+    let mut rig = rig();
+    store(&mut rig, &long_topics().1);
+    let before = stored(&rig);
+    let e = put_longest_connection(&mut rig).expect_err("refused");
+    let ex = error_exchange(e);
+    assert_declared("PUT", "/api/v1/installer/mqtt", &ex);
+    sample("InstallerMqtt", "texts_too_long", &ex);
+    assert_eq!(ex.status, 422);
+    assert!(ex
+        .body
+        .starts_with(r#"{"error":{"code":"texts_too_long","over_bytes":"#));
+    assert!(!rig.flash(true), "nothing stored");
+    assert_eq!(rig.config.mqtt(), &before);
 }

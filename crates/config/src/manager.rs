@@ -49,8 +49,9 @@ use crate::formats::{FormatGate, RecordFormat, ROLLBACK_SAFE};
 use crate::record::{
     charger_config, current_version, decode_credentials, decode_energy, decode_installer,
     decode_mqtt, decode_provisioning, decode_system_report, decode_user, encode, encode_version,
-    envelope_version, Credentials, EnergyBoot, EnergyRecord, Installer, MqttMeasurements,
-    MqttSettings, Provisioning, Record, RecordBytes, RecordKey, SystemConfig,
+    envelope_version, mqtt_record_len, Credentials, EnergyBoot, EnergyRecord, Installer,
+    MqttMeasurements, MqttSettings, Provisioning, Record, RecordBytes, RecordKey, SystemConfig,
+    MAX_RECORD_LEN,
 };
 use crate::secret::Secret;
 use crate::validate::{
@@ -294,6 +295,12 @@ pub enum StageError {
     /// Solar settings with the option off in mode Solar (m2-solar-divert D7): 409
     /// `solar_mode_active`. Nothing was queued.
     SolarModeActive,
+    /// The MQTT connection texts and measurement topics are each valid but do not fit in the
+    /// record together: `over_bytes` must go (m2-solar-divert D8). Nothing was queued; the API
+    /// answers 422 `texts_too_long`.
+    TextsTooLong {
+        over_bytes: u16,
+    },
 }
 
 /// Why a meter reset or import was not staged (m2-phases-energy-meter D7). Nothing was queued
@@ -1457,6 +1464,12 @@ impl ConfigManager {
         }
         if self.mqtt_job.is_some() || matches!(self.in_flight, Some(InFlight::Mqtt(_))) {
             return Err(StageError::Busy);
+        }
+        let len = mqtt_record_len(&settings).map_err(StageError::Invalid)?;
+        if let Some(over) = len.checked_sub(MAX_RECORD_LEN).filter(|over| *over > 0) {
+            // Bounded field lengths keep the excess far under `u16::MAX`.
+            let over_bytes = u16::try_from(over).unwrap_or(u16::MAX);
+            return Err(StageError::TextsTooLong { over_bytes });
         }
         encode(&Record::Mqtt(settings.clone())).map_err(StageError::Invalid)?;
         self.mqtt_job = Some(settings);

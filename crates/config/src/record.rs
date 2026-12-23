@@ -124,7 +124,8 @@ impl MqttProtocol {
 }
 
 /// Longest measurement topic, in bytes: six of them keep the largest record at 550 B, under
-/// [`MAX_RECORD_LEN`] (m2-load-shedding D9).
+/// [`MAX_RECORD_LEN`] (m2-load-shedding D9). Eight do not always fit with the connection texts
+/// (m2-solar-divert D8): [`mqtt_record_len`] says by how much.
 pub const MQTT_TOPIC_MAX_LEN: usize = 52;
 
 /// A measurement topic; empty means not subscribed.
@@ -618,6 +619,21 @@ fn mqtt_v4(v3: MqttV3, m: &MqttSettings) -> MqttV4 {
         battery_power_topic: m.measurements.battery_power_topic.clone(),
         solar_power_topic: m.measurements.solar_power_topic.clone(),
     }
+}
+
+/// The length the MQTT record of `m` would have, envelope included, above [`MAX_RECORD_LEN`] or
+/// not: how much the texts are too long together (m2-solar-divert D8). An invalid `m` is refused
+/// as [`encode`] refuses it.
+#[inline(never)]
+pub(crate) fn mqtt_record_len(m: &MqttSettings) -> Result<usize, FieldError> {
+    let v3 = mqtt_to_dto(m)?;
+    let payload = match m.newest_version() {
+        3 => postcard::experimental::serialized_size(&v3),
+        _ => postcard::experimental::serialized_size(&mqtt_v4(v3, m)),
+    };
+    // Cannot fail: counting bytes needs no buffer.
+    let payload = payload.map_err(|_| FieldError::format("record", "cannot be serialised"))?;
+    Ok(HEADER_LEN + payload + CRC_LEN)
 }
 
 fn to_payload<T: serde::Serialize>(v: &T, buf: &mut [u8]) -> Result<usize, FieldError> {

@@ -466,6 +466,7 @@ pub(crate) fn stage_error(e: StageError) -> ApiError {
         // No route stages solar settings yet: `solar_mode_active` comes with it (m2-solar-divert
         // 5.1, 5.2).
         StageError::SolarModeActive => ApiError::Busy,
+        StageError::TextsTooLong { over_bytes } => ApiError::TextsTooLong { over_bytes },
     }
 }
 

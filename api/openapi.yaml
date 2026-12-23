@@ -1805,12 +1805,23 @@ paths:
         "415":
           $ref: "#/components/responses/UnsupportedMediaType"
         "422":
-          description: A field is outside its range or format. Nothing stored.
+          description: |
+            Nothing stored. `invalid_field`: a field is outside its range or format.
+            `texts_too_long`: every text is valid, but the MQTT connection texts and the
+            measurement topics do not fit in storage together; `over_bytes` must be removed.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ErrorInvalidField"
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorInvalidField"
+                  - $ref: "#/components/schemas/ErrorTextsTooLong"
               examples:
+                texts_too_long:
+                  summary: "Scenario: Connection texts too long for the stored topics"
+                  value:
+                    error:
+                      code: texts_too_long
+                      over_bytes: 96
                 kept_password_without_user:
                   summary: "Scenario: Kept password without a user"
                   value:
@@ -2153,12 +2164,23 @@ paths:
         "415":
           $ref: "#/components/responses/UnsupportedMediaType"
         "422":
-          description: A field is outside its range or format. Nothing stored.
+          description: |
+            Nothing stored. `invalid_field`: a field is outside its range or format.
+            `texts_too_long`: every text is valid, but the MQTT connection texts and the
+            measurement topics do not fit in storage together; `over_bytes` must be removed.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ErrorInvalidField"
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorInvalidField"
+                  - $ref: "#/components/schemas/ErrorTextsTooLong"
               examples:
+                texts_too_long:
+                  summary: "Scenario: Topics too long together"
+                  value:
+                    error:
+                      code: texts_too_long
+                      over_bytes: 96
                 invalid_topic:
                   summary: "Scenario: Invalid topic"
                   value:
@@ -6071,6 +6093,7 @@ components:
         - $ref: "#/components/schemas/ErrorLimitOutOfRange"
         - $ref: "#/components/schemas/ErrorDurationOutOfRange"
         - $ref: "#/components/schemas/ErrorInvalidField"
+        - $ref: "#/components/schemas/ErrorTextsTooLong"
         - $ref: "#/components/schemas/ErrorClockNotSet"
         - $ref: "#/components/schemas/ErrorModeOff"
         - $ref: "#/components/schemas/ErrorGateClosed"
@@ -6451,6 +6474,25 @@ components:
               items:
                 type: integer
               description: The accepted values, for a field that takes one of a fixed set (`phases`).
+    ErrorTextsTooLong:
+      description: |
+        422. The MQTT connection texts and the measurement topics are each valid but do not fit in
+        storage together. No field is at fault.
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code, over_bytes]
+          properties:
+            code:
+              const: texts_too_long
+            over_bytes:
+              type: integer
+              minimum: 1
+              description: Bytes (UTF-8) to remove from the connection texts or the topics.
     ErrorClockNotSet:
       description: 409. The wall clock is not set.
       type: object

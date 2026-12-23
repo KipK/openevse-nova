@@ -118,6 +118,7 @@ fn every_error() -> Vec<(&'static str, ApiError)> {
         ("save_pending", ApiError::SavePending),
         // A value outside a fixed set renders as `invalid_field` with `allowed`.
         ("invalid_field", ApiError::InvalidPhases),
+        ("texts_too_long", ApiError::TextsTooLong { over_bytes: 96 }),
         // One code under two statuses: 422 for a parse class, 409 for a state condition.
         (
             "command_refused",

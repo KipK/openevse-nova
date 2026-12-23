@@ -146,7 +146,7 @@ pub fn stage_mqtt(
 /// `PUT installer/measurements`, run by the task that owns `config`: the router's topics, with
 /// the stored dynamic power limit, battery power and solar power topics each kept when their field
 /// was absent. The stored connection stays. Refused as [`stage_mqtt`] is (503, 409), then 422
-/// naming a topic under the base topic or equal to a kept one.
+/// naming a topic under the base topic or equal to a kept one, or `texts_too_long`.
 pub fn stage_measurements(
     config: &mut ConfigManager,
     slots: &Slots,

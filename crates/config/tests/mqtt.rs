@@ -1717,3 +1717,93 @@ fn the_largest_v4_record_is_560_bytes_and_matches_its_golden() {
     assert_eq!(bytes.as_slice(), golden("mqtt_v4_largest.bin"));
     assert_eq!(decode_mqtt(&golden("mqtt_v4_largest.bin")), Ok(settings));
 }
+
+fn refused_as_too_long(r: Result<(), StageError>, expected: u16) {
+    assert_eq!(
+        r,
+        Err(StageError::TextsTooLong {
+            over_bytes: expected
+        })
+    );
+}
+
+#[test]
+fn scenario_everything_at_its_longest() {
+    let (connection, _) = eight(40);
+    let (long, _) = eight(52);
+    let mut r = Rig::marked(flash_of(mqtt_bytes(&largest_fields())));
+    let before = r.m.mqtt().clone();
+    assert_eq!(before.host, connection.host);
+    refused_as_too_long(r.m.stage_mqtt_measurements(long.measurements), 96);
+    assert!(r.m.poll_write(0).is_none(), "nothing is stored");
+    assert_eq!(r.m.mqtt(), &before);
+    // One byte over is refused as one byte, and nothing over fits.
+    let (mut at_limit, _) = eight(40);
+    at_limit
+        .measurements
+        .solar_power_topic
+        .push('y')
+        .expect("fits");
+    refused_as_too_long(r.m.stage_mqtt_measurements(at_limit.measurements), 1);
+    r.m.stage_mqtt_measurements(connection.measurements)
+        .expect("560 B fit");
+}
+
+#[test]
+fn scenario_usual_lengths() {
+    // Host, client id, user, password and base topic: 119 bytes together.
+    let host = "broker.lan";
+    let client_id = "nova-garage";
+    let user = "u".repeat(20);
+    let password = "p".repeat(46);
+    let base_topic = "b".repeat(32);
+    assert_eq!(
+        host.len() + client_id.len() + user.len() + password.len() + base_topic.len(),
+        119
+    );
+    let topics: Vec<String> = (0..8).map(|n| format!("m{n}/{}", "x".repeat(49))).collect();
+    let input = MqttInput {
+        host,
+        client_id,
+        user: &user,
+        password: &password,
+        base_topic: &base_topic,
+        port: 65_535,
+        measurements: MqttMeasurementsInput {
+            grid_power_topic: &topics[0],
+            grid_current_l1_topic: &topics[1],
+            grid_current_l2_topic: &topics[2],
+            grid_current_l3_topic: &topics[3],
+            grid_voltage_topic: &topics[4],
+            grid_power_limit_topic: &topics[5],
+            battery_power_topic: &topics[6],
+            solar_power_topic: &topics[7],
+            use_retained: true,
+        },
+        ..base()
+    };
+    let settings = validate_mqtt(&input, DEVICE_ID).expect("valid");
+    let mut r = Rig::marked(with_mqtt());
+    r.m.stage_mqtt_connection(settings.clone()).expect("staged");
+    r.flush();
+    r.m.stage_mqtt_measurements(settings.measurements.clone())
+        .expect("fits");
+    r.flush();
+    assert_eq!(r.completions, [Completion::MqttStored; 2]);
+    assert_eq!(r.flash[&7].len(), MAX_RECORD_LEN);
+    assert_eq!(load(&r.flash).mqtt(), &settings);
+}
+
+#[test]
+fn scenario_connection_texts_too_long_for_the_stored_topics() {
+    let (long, _) = eight(52);
+    let mut r = Rig::marked(with_mqtt());
+    r.m.stage_mqtt_measurements(long.measurements.clone())
+        .expect("fits beside the basic connection");
+    r.flush();
+    let before = r.m.mqtt().clone();
+    let largest = validate_mqtt(&input_of(&largest_fields()), DEVICE_ID).expect("valid");
+    refused_as_too_long(r.m.stage_mqtt_connection(largest), 96);
+    assert!(r.m.poll_write(0).is_none(), "nothing is stored");
+    assert_eq!(r.m.mqtt(), &before);
+}

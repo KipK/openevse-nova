@@ -23,6 +23,9 @@ pub enum ApiError {
     /// values. A variant of its own, not a field and a slice in [`Self::InvalidField`], to keep
     /// this type small (the console's refusal holds one).
     InvalidPhases,
+    /// 422: the MQTT connection texts and measurement topics do not fit in storage together
+    /// (m2-solar-divert D8): no field is at fault, `over_bytes` must be removed.
+    TextsTooLong { over_bytes: u16 },
     /// 401: an `Authorization` header over its bound, or a missing, unknown or expired token.
     Unauthorized,
     /// 401: wrong PIN; it counted toward the lockout.
@@ -154,7 +157,8 @@ impl ApiError {
             | Self::ControllerTotalChanged
             | Self::SessionChanging => 409,
             Self::CommandRefused(r) => r.status(),
-            Self::LimitOutOfRange { .. }
+            Self::TextsTooLong { .. }
+            | Self::LimitOutOfRange { .. }
             | Self::DurationOutOfRange { .. }
             | Self::InvalidImage { .. } => 422,
             Self::LengthRequired => 411,
@@ -175,6 +179,7 @@ impl ApiError {
         match self {
             Self::InvalidBody => "invalid_body",
             Self::InvalidField { .. } | Self::InvalidPhases => "invalid_field",
+            Self::TextsTooLong { .. } => "texts_too_long",
             Self::Unauthorized => "unauthorized",
             Self::OriginRejected => "origin_rejected",
             Self::NotFound => "not_found",

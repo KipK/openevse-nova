@@ -93,6 +93,8 @@ struct Detail {
     reason: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     hint: Option<heapless::String<40>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    over_bytes: Option<u16>,
 }
 
 impl Detail {
@@ -112,6 +114,7 @@ impl Detail {
             max_bytes: None,
             reason: None,
             hint: None,
+            over_bytes: None,
         }
     }
 }
@@ -124,6 +127,7 @@ fn detail(e: ApiError) -> Detail {
             d.min = min;
             d.max = max;
         }
+        ApiError::TextsTooLong { over_bytes } => d.over_bytes = Some(over_bytes),
         ApiError::InvalidPhases => {
             d.field = Some("phases");
             d.allowed = Some(&config::INSTALLER_PHASES);
