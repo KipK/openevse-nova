@@ -68,6 +68,23 @@ async function audit(page: Page) {
 
 test.use({ viewport: { width: 360, height: 640 }, locale: 'fr-FR' });
 
+test('the page behind an open window does not scroll', async ({ page }) => {
+  await serve(page, () => '# Titre\n\nUn texte court.\n\n[Guide complet (en anglais)](../../mqtt-meter-recipe.md#6-voltage)\n');
+  await open(page, '#measurements');
+  await page.locator('button.help').first().click();
+  await expect(page.getByText('Un texte court.')).toBeVisible();
+  // The wheel over the window, then over the dimmed page above it.
+  for (const y of [600, 40]) {
+    await page.mouse.move(180, y);
+    await page.mouse.wheel(0, 300);
+    await page.waitForTimeout(300);
+    expect(await page.evaluate(() => scrollY)).toBe(0);
+  }
+  await page.getByRole('button', { name: 'Fermer', exact: true }).click();
+  await page.mouse.wheel(0, 300);
+  await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(0);
+});
+
 test('nothing leaves for another host before a click on "?", and one click sends one request', async ({ page }) => {
   const away = await serve(page);
   await open(page, '#measurements');

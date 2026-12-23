@@ -108,7 +108,6 @@
   dialog[open] { display: flex; flex-direction: column; }
   header { display: flex; align-items: center; justify-content: space-between; padding: 8px 16px; background: var(--paper); border-bottom: 1px solid var(--line); }
   strong { font-size: 1.2rem; }
-  :global(html:has(dialog[aria-labelledby="console-title"][open])) { overflow: hidden; }
   .groups { display: grid; gap: 20px; margin-top: 20px; }
   h2 { font-size: .79rem; letter-spacing: .08em; text-transform: uppercase; margin: 0 0 8px; color: var(--muted); }
   .installer { margin-top: 16px; }

@@ -33,6 +33,8 @@ export default defineConfig(({ mode }) => {
     base: '/',
     // A9, so the e2e run proves the injected CSS works under the firmware's policy (never add default-src or style-src).
     preview: {
+      // Without this the preview takes the proxy of `server`, and a request that a browser test forgot reaches the real unit.
+      proxy: {},
       headers: {
         'Content-Security-Policy': "script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
       },

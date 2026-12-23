@@ -186,6 +186,8 @@
 </main>
 
 <style>
+  /* The page behind an open window stays where it is. */
+  :global(html:has(dialog[open])) { overflow: hidden; }
   :global(html) { scroll-padding-bottom: calc(66px + env(safe-area-inset-bottom)); }
   nav, header, .title, a, .brand { display: flex; align-items: center; }
   nav {
