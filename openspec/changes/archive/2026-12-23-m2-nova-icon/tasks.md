@@ -16,7 +16,7 @@ Levels: [L1] host and local browsers, [L3] real phone (owner only; agents never 
 
 ## 3. Owner
 
-- [ ] 3.1 On an Android phone, with the test charger, in Chrome: the N in the tab list; menu, "Add to Home screen": the N on the home screen, sharp, and it opens the page. Then reload the page far from the Wi-Fi access point: N in the centre at once, then the ring, no unpleasant flash on a normal load. If the home-screen icon is wrong, apply the fallback of D1 and check again [L3]
+- [x] 3.1 On an Android phone, with the test charger, in Chrome: the N in the tab list; menu, "Add to Home screen": the N on the home screen, sharp, and it opens the page. Then reload the page far from the Wi-Fi access point: N in the centre at once, then the ring, no unpleasant flash on a normal load. If the home-screen icon is wrong, apply the fallback of D1 and check again [L3]. Owner, 2026-12-23, test charger: icon and loading screen OK (6edf40e); on the home screen, the N without a browser badge once installed as the app of `m2-installable-app` (f3e07c75, fa95c86d). The fallback of D1 was not needed
 
 ## Workflow follow-up
 

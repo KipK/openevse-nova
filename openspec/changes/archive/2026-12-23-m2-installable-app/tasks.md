@@ -29,7 +29,7 @@ Levels: [L1] host and local browsers, [L2] esp-emu, [L3] real phone and charger 
 
 ## 4. Owner
 
-- [ ] 4.1 Final check on the Android phone, once the app of 1.5 is removed. **Needs:** the https proxy already in place in front of the test charger, a valid certificate, its name in "Extra host names", an image with groups 1 and 2. Nobody but the owner touches the proxy. Pass:
+- [x] 4.1 Final check on the Android phone, once the app of 1.5 is removed. **Needs:** the https proxy already in place in front of the test charger, a valid certificate, its name in "Extra host names", an image with groups 1 and 2. Nobody but the owner touches the proxy. Pass: Passed 2026-12-23, owner, image fa95c86d: "everything OK", colours perfect, button and its hiding OK, help and guide OK
   - Settings shows "Installer sur mon téléphone" in Chrome; pressing it installs Nova;
   - no Chrome badge, no bar, live values; the button is gone in the app;
   - the icon is sharp, and the colours at the top and at the opening suit in the light and dark themes (D1);
@@ -37,7 +37,7 @@ Levels: [L1] host and local browsers, [L2] esp-emu, [L3] real phone and charger 
   - the charger restarted from Nova: the app goes live again by itself;
   - a "?" then its guide, and back to the app;
   - over plain http, Settings says nothing about installing [L3]
-- [ ] 4.2 If the proxy has a login page: let it expire or log out, open the app again, log in. Pass: "Recharger la page" or a new start leads to the login, then to Nova. Otherwise note "not applicable" [L3]
+- [x] 4.2 If the proxy has a login page: let it expire or log out, open the app again, log in. Pass: "Recharger la page" or a new start leads to the login, then to Nova. Otherwise note "not applicable" [L3]. Passed 2026-12-23, owner, with the login of their proxy: a reload does not ask for the password while logged in, and asks for it after a new connection
 
 ## Workflow follow-up
 

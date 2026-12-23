@@ -181,7 +181,7 @@ ESP32-S3 builds exist for the emulator used in CI. They are not a hardware targe
 | `api/` | OpenAPI contract of the v1 API (`openapi.yaml`) and its checks |
 | `web-ui/` | The web UI (Svelte 5, French and English), embedded in the firmware. Has its own [README](web-ui/README.md) |
 | `ui/` | Early web UI mockups |
-| `docs/` | User guides: [load shedding](docs/load-shedding.md), [sending meter values over MQTT](docs/mqtt-meter-recipe.md); and `docs/help/`, the short texts behind the "?" of the web UI |
+| `docs/` | User guides: [load shedding](docs/load-shedding.md), [sending meter values over MQTT](docs/mqtt-meter-recipe.md), [https access and the phone app](docs/https-access.md); and `docs/help/`, the short texts behind the "?" of the web UI |
 | `tools/nova-rapi-relay/` | Python test relay between the emulated ESP32 UART and the controller simulator, with fault injection and real-controller framing |
 | `tools/check.sh` | Runs locally the CI jobs that the changed files concern |
 | `tools/nova-nvs/` | Host tool that builds and inspects `nvs` images (provisioning, test fixtures) |
@@ -277,7 +277,8 @@ An item is ticked once it is done and verified at least on host tests (L1). Deta
 - [ ] MQTT topics, device discovery, vehicle data and SOC limit
 
 **M4: hardware UX and access**
-- [ ] Nova icon (the "N") in the browser tab, on the phone's home screen and while the page loads
+- [x] Nova icon (the "N") in the browser tab, on the phone's home screen and while the page loads
+- [x] Installable as a phone app from its own page when opened over https, through your own reverse proxy (checked on Android; iPhone not yet)
 - [ ] RFID, 16×2 LCD, buttons, RGB LED
 - [ ] Installer area and session history
 

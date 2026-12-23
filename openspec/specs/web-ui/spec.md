@@ -7,15 +7,19 @@ Defines the embedded web interface of Nova: how it loads and stays in sync with 
 ## Requirements
 
 ### Requirement: The UI is served from the firmware image within its size budget
-The UI SHALL consist of at most two assets served from the firmware image, whose gzip sizes as embedded total at most 102,400 B. It SHALL load no resource from any other origin (no CDN, font or image), with one exception: a help text that the user opens. It SHALL issue no request at load other than its two assets and the API calls of the data flow.
+The page SHALL load at most two assets, served from the firmware image. The image MAY also hold small files that phones and browsers request on their own. The gzip sizes of all these files, as embedded, SHALL total at most 102,400 B. The UI SHALL load no resource from any other origin, except a help text that the user opens. At load it SHALL request only its two assets and the API calls of the data flow, and over `https://` the manifest and its icon.
 
 #### Scenario: UI over the size budget
-- **WHEN** a build produces UI assets totalling more than 102,400 B gzip
+- **WHEN** a build produces UI files totalling more than 102,400 B gzip
 - **THEN** the UI check and the firmware build fail
 
 #### Scenario: Design tokens add no asset
-- **WHEN** the UI is built
-- **THEN** exactly two files are written, `index.html` and `app.js`, and the design tokens apply
+- **WHEN** the page is loaded over `http://`
+- **THEN** it requests exactly two files, `index.html` and `app.js`, and the design tokens apply
+
+#### Scenario: Unexpected file in the build
+- **WHEN** the UI build writes a file other than `index.html`, `app.js`, `success.html`, `apple-touch-icon.png`, `icon-512.png` and `manifest.webmanifest`
+- **THEN** the UI check fails
 
 #### Scenario: Setup without internet
 - **WHEN** a phone joined to the provisioning access point opens `http://192.168.4.1/`
@@ -901,7 +905,7 @@ The MQTT section SHALL show the connection status with its state, the last error
 - **THEN** no measurement value is shown, and a link opens Measurements
 
 ### Requirement: Help opens in a small window on request
-The Measurements, MQTT and Load shedding sections SHALL offer a "?" button beside the settings that have a help text. Its accessible name SHALL name that setting. It SHALL open a window over the page with the help text, and closing the window SHALL return the focus to the button and leave the page, with its unsaved edits, as it was. The setup steps SHALL offer no "?" button. While a window of the UI is open, the page behind it SHALL NOT scroll.
+The Measurements, MQTT and Load shedding sections, and the extra host names of the Installer section, SHALL offer a "?" button beside the settings that have a help text. Its accessible name SHALL name that setting. It SHALL open a window over the page with the help text, and closing the window SHALL return the focus to the button and leave the page, with its unsaved edits, as it was. The setup steps SHALL offer no "?" button. While a window of the UI is open, the page behind it SHALL NOT scroll.
 
 #### Scenario: Help of a setting
 - **WHEN** the user presses "?" beside Grid power with the UI in French
@@ -926,6 +930,10 @@ The Measurements, MQTT and Load shedding sections SHALL offer a "?" button besid
 #### Scenario: Page behind the window
 - **WHEN** a short help text is open on a phone and the user scrolls, over the window or over the dimmed page
 - **THEN** the page behind does not move, and it scrolls again once the window is closed
+
+#### Scenario: Help for a proxy
+- **WHEN** the installer presses "?" beside Extra host names
+- **THEN** the window says what to type there for an https address, and links to the guide on https access
 
 ### Requirement: A help text is read from the project on GitHub, on a click only
 The UI SHALL read a help text only when the user opens it, directly from the project's repository on GitHub, and from no other host. Nova SHALL NOT receive or relay it, and the request SHALL carry no credential of the page. The window SHALL say, whatever the result, that the help comes from GitHub.
@@ -1047,3 +1055,113 @@ The labels and lines of the fields that take a power SHALL say "W or VA" ("W ou 
 #### Scenario: Meter in VA
 - **WHEN** the installer of a home whose meter gives VA opens Load shedding
 - **THEN** the field is named "Power limit (W or VA)", and the power in use is shown in W
+
+### Requirement: The Nova icon identifies the page
+The UI SHALL give the browser the Nova icon, a dark "N" on a lime square, for the tab and for the phone's home screen. The letter SHALL be a drawn shape that depends on no font, the same in every use. Over `http://` the icon SHALL add no request to those the page makes at load. Nova SHALL serve a PNG picture of it at `/apple-touch-icon.png`, opaque and 180 by 180 pixels.
+
+#### Scenario: Icon in the browser tab
+- **WHEN** a browser loads the page over `http://`
+- **THEN** the page declares the Nova icon inside itself, and the browser requests no icon file from Nova
+
+#### Scenario: Page added to an Android home screen
+- **WHEN** the user adds the page to the home screen of an Android phone
+- **THEN** the home screen shows the Nova icon, not a letter or a picture made up by the phone
+
+#### Scenario: Icon file for iPhones
+- **WHEN** a phone requests `/apple-touch-icon.png`
+- **THEN** it gets an opaque PNG of 180 by 180 pixels that shows the same drawing as the tab icon
+
+### Requirement: The page shows the Nova icon while it loads
+Until the application is displayed, the page SHALL show the Nova icon in its centre from the first paint and, after 0.5 s, a ring turning around it, in the system's light or dark colours, with no percentage and no text (owner, 2026-12-23). The ring SHALL turn without end and stand still under `prefers-reduced-motion`. The loading screen SHALL have a name for screen readers and SHALL be removed as soon as the application is displayed, without waiting for the first state.
+
+#### Scenario: Fast load
+- **WHEN** the application starts within 0.5 s
+- **THEN** the icon is shown at once and the ring is never visible
+
+#### Scenario: Slow load
+- **WHEN** the application script takes 2 s to arrive
+- **THEN** the icon is visible in the centre from the first paint, with the turning ring from 0.5 s, until the application is displayed
+
+#### Scenario: Unreachable charger after the page loaded
+- **WHEN** the application starts and no state can be read
+- **THEN** the loading screen is gone and the application shows its own connection message
+
+#### Scenario: Reduced motion while loading
+- **WHEN** the system asks for reduced motion and the page is loading
+- **THEN** the icon is shown and its ring does not turn
+
+#### Scenario: Script missing or failing at start
+- **WHEN** the application script cannot be loaded, or stops with an error before the application is displayed
+- **THEN** the icon and its turning ring stay, with no other text
+
+#### Scenario: Browser without JavaScript
+- **WHEN** JavaScript is disabled
+- **THEN** only the message that Nova needs JavaScript is shown, without the loading screen
+
+### Requirement: The page installs as an application over https
+Opened over `https://`, the page SHALL link a web app manifest served by Nova, requested with the cookies of its site. The manifest SHALL name the application, start at `/`, cover the whole host, ask for a window of its own (`standalone`) and give an opaque icon of 512 by 512 pixels whose letter stays whole when a phone crops it to a circle. Opened over `http://`, the page SHALL NOT link or request the manifest.
+
+#### Scenario: Installed on Android
+- **WHEN** the user installs the page from Chrome on Android, opened over https with a valid certificate
+- **THEN** the home screen shows the Nova icon without a browser badge, and the application opens without a browser bar and shows live values
+
+#### Scenario: Page opened over http
+- **WHEN** the page is opened over `http://`
+- **THEN** it has no manifest link, and the browser requests no manifest
+
+#### Scenario: Proxy with a login page
+- **WHEN** the page is opened over https through a proxy that asks for a login cookie, and the user is logged in
+- **THEN** the manifest and its icon are read, and the browser finds the page installable
+
+#### Scenario: Icon cropped to a circle
+- **WHEN** the icon is cropped to the circle that the manifest rules guarantee (a radius of 40 % of its side)
+- **THEN** the whole letter is visible on the lime background
+
+### Requirement: Settings offers the installation on a phone
+On a phone or a tablet, over https and outside the installed application, Settings SHALL offer the button "Install on my phone" (in French "Installer sur mon téléphone"). On Android the button SHALL exist only while the browser offers the installation, and SHALL open the browser's own installation window. On an iPhone or an iPad it SHALL open a window that says how to add the page to the home screen.
+
+#### Scenario: Android offers the installation
+- **WHEN** Chrome on Android offers the installation and the user presses the button
+- **THEN** Chrome's installation window opens, and the button disappears whatever the answer
+
+#### Scenario: Already installed
+- **WHEN** the page is opened in the installed application, or in a browser that does not offer the installation
+- **THEN** Settings shows no install button
+
+#### Scenario: iPhone over https
+- **WHEN** the user presses the button on an iPhone
+- **THEN** a window says to use "Add to Home Screen" in the Share menu, and closing it returns the focus to the button
+
+### Requirement: The installation is offered nowhere else
+The install button and any mention of the installation SHALL be absent from the page over `http://`, on a computer and in the installed application.
+
+#### Scenario: Settings over http
+- **WHEN** Settings is opened over `http://` on a phone
+- **THEN** it shows no install button and no text about the installation
+
+#### Scenario: Computer over https
+- **WHEN** Settings is opened over https on a computer
+- **THEN** it shows no install button, and the browser's own install command is not blocked
+
+### Requirement: The page works behind a proxy with a login page
+The page SHALL send the cookies of its own site with every request to Nova, so that a proxy that asks for a login lets them pass. Nova SHALL NOT use them. Over https, while the connection is lost or beside a command that got no answer from Nova, the page SHALL offer a button that reloads it, and SHALL NOT reload by itself for that reason.
+
+#### Scenario: Command through a login proxy
+- **WHEN** the user is logged in to the proxy and changes the mode
+- **THEN** the request carries the proxy's cookie and reaches Nova
+
+#### Scenario: Login expired
+- **WHEN** the proxy's login expires and the stream is refused
+- **THEN** the page shows the connection as lost with "Reload the page", and pressing it loads the page again, where the proxy asks for the login
+
+#### Scenario: Login expired while the stream stays open
+- **WHEN** the proxy's login expires, the live values still arrive and the user sends a command over https
+- **THEN** the command is shown as failed with "Reload the page" beside it, and it is not sent again by itself
+
+#### Scenario: Connection lost over http
+- **WHEN** the connection is lost on a page opened over `http://`
+- **THEN** the message has no reload button
+
+#### Scenario: Token stays out of cookies
+- **WHEN** the installer logs in and saves a setting over https
+- **THEN** no cookie, storage area or address contains the token or the password
