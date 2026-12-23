@@ -46,7 +46,7 @@ The install button and any mention of the installation SHALL be absent from the 
 - **THEN** it shows no install button, and the browser's own install command is not blocked
 
 ### Requirement: The page works behind a proxy with a login page
-The page SHALL send the cookies of its own site with every request to Nova, so that a proxy that asks for a login lets them pass. Nova SHALL NOT use them. Over https, while the connection is lost, the page SHALL offer a button that reloads it, and SHALL NOT reload by itself for that reason.
+The page SHALL send the cookies of its own site with every request to Nova, so that a proxy that asks for a login lets them pass. Nova SHALL NOT use them. Over https, while the connection is lost or beside a command that got no answer from Nova, the page SHALL offer a button that reloads it, and SHALL NOT reload by itself for that reason.
 
 #### Scenario: Command through a login proxy
 - **WHEN** the user is logged in to the proxy and changes the mode
@@ -55,6 +55,10 @@ The page SHALL send the cookies of its own site with every request to Nova, so t
 #### Scenario: Login expired
 - **WHEN** the proxy's login expires and the stream is refused
 - **THEN** the page shows the connection as lost with "Reload the page", and pressing it loads the page again, where the proxy asks for the login
+
+#### Scenario: Login expired while the stream stays open
+- **WHEN** the proxy's login expires, the live values still arrive and the user sends a command over https
+- **THEN** the command is shown as failed with "Reload the page" beside it, and it is not sent again by itself
 
 #### Scenario: Connection lost over http
 - **WHEN** the connection is lost on a page opened over `http://`
@@ -84,6 +88,21 @@ The page SHALL load at most two assets, served from the firmware image. The imag
 #### Scenario: Setup without internet
 - **WHEN** a phone joined to the provisioning access point opens `http://192.168.4.1/`
 - **THEN** the UI loads completely with no request to any other host
+
+### Requirement: The Nova icon identifies the page
+The UI SHALL give the browser the Nova icon, a dark "N" on a lime square, for the tab and for the phone's home screen. The letter SHALL be a drawn shape that depends on no font, the same in every use. Over `http://` the icon SHALL add no request to those the page makes at load. Nova SHALL serve a PNG picture of it at `/apple-touch-icon.png`, opaque and 180 by 180 pixels.
+
+#### Scenario: Icon in the browser tab
+- **WHEN** a browser loads the page over `http://`
+- **THEN** the page declares the Nova icon inside itself, and the browser requests no icon file from Nova
+
+#### Scenario: Page added to an Android home screen
+- **WHEN** the user adds the page to the home screen of an Android phone
+- **THEN** the home screen shows the Nova icon, not a letter or a picture made up by the phone
+
+#### Scenario: Icon file for iPhones
+- **WHEN** a phone requests `/apple-touch-icon.png`
+- **THEN** it gets an opaque PNG of 180 by 180 pixels that shows the same drawing as the tab icon
 
 ### Requirement: Help opens in a small window on request
 The Measurements, MQTT and Load shedding sections, and the extra host names of the Installer section, SHALL offer a "?" button beside the settings that have a help text. Its accessible name SHALL name that setting. It SHALL open a window over the page with the help text, and closing the window SHALL return the focus to the button and leave the page, with its unsaved edits, as it was. The setup steps SHALL offer no "?" button. While a window of the UI is open, the page behind it SHALL NOT scroll.

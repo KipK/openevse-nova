@@ -23,7 +23,7 @@ Read or measured 2026-12-23. "Chromium" is the source of 159.0.8154.112, the ver
 | F13 | With `credentials: 'same-origin'` the state, the manifest, its icon and the stream all pass the login | prototype [L1] |
 | F14 | A name missing from "Extra host names", or a proxy that does not keep Host: 403 `origin_rejected` on everything, the page included | proxy run [L2]; `crates/api/src/guard.rs:74` |
 | F15 | nginx refuses bodies over 1 MB by default. A firmware is larger: 413, and the page says "Connection reset or unexpected reply" | proxy run [L2]; nginx, `client_max_body_size` |
-| F16 | Nova reads a request in 2,048 B, headers included. With curl, a cookie of 1,600 B passed and one of 2,000 B gave 400. A browser sends more headers than curl | proxy run [L2]; `firmware/esp32/src/http.rs` (`HTTP_BUFFER`) |
+| F16 | Nova reads a request in 2,048 B, headers and body together, and a body may take 1,024 B. With curl, a cookie of 1,600 B passed and one of 2,000 B gave 400. A PUT from an emulated Android has 728 B of headers without cookie: about 296 B are left for the cookie and the proxy's own headers beside the largest body | proxy run [L2]; `firmware/esp32/src/http.rs` (`HTTP_BUFFER`, `read_body`); design review, measured [L1] |
 | F17 | A proxy login of the "browser window" kind (HTTP Basic) uses the `Authorization` header, which Nova's installer session needs | `api.ts` (`Bearer`); not tried |
 | F18 | When the login has expired, the stream is refused and the page says the connection is lost, for ever: nothing in the page leads to the login | prototype [L1] |
 | F19 | An address outside `scope` opens inside the app with the browser's controls on top | MDN, manifest `scope` |
@@ -41,7 +41,7 @@ Read or measured 2026-12-23. "Chromium" is the source of 159.0.8154.112, the ver
 {"id":"/","name":"OpenEVSE Nova","short_name":"Nova","start_url":"/","scope":"/","display":"standalone","background_color":"#f5f4f0","theme_color":"#c9f36a","icons":[{"src":"/icon-512.png","sizes":"512x512","type":"image/png","purpose":"any maskable"}]}
 ```
 
-It removes the bar (F1, F4). `app.js` adds `<link rel="manifest" crossorigin="use-credentials">` when `location.protocol` is `https:`. On http it would bring nothing and cost a connection. `use-credentials` lets the request pass a login (F13). The type becomes `application/manifest+json`, one line of `build.rs`.
+It removes the bar (F1, F4). `app.js` adds `<link rel="manifest" crossorigin="use-credentials">` when `location.protocol` is `https:`. On http it would bring nothing and cost a connection. `use-credentials` lets the request pass a login (F13). The type stays `application/json` (F20): Chromium reads the manifest with it, and no firmware source changes.
 
 **Colours.** Lime for the status bar, the same in both themes, like the icon and the header's N. The opening screen is the light page colour, as in the probe that the owner accepted. A manifest has one set of colours: in the dark theme the opening screen stays light for a moment. If the owner dislikes it (task 4.1), only these two values change.
 
@@ -77,14 +77,15 @@ A line such as "needs https" would send most users, who have no proxy, to a dead
 ### D5. Behind a login
 
 - `api.ts` uses `credentials: 'same-origin'` (F12, F13). Nova sets no cookie and reads none; its token stays in memory and in the header. The help texts from GitHub keep `omit`.
-- Over https, the lost-connection strip gets a "Reload the page" button (F18). The page cannot tell an expired login from a charger that is off, so it does not reload by itself: that could replace its last values with an error page.
+- Over https, the lost-connection strip gets a "Reload the page" button (F18), a refused stream included. The same button stands beside a command that failed without an answer from Nova, because the login can expire while the stream stays open. The page cannot tell an expired login from a charger that is off, so it does not reload by itself: that could replace its last values with an error page.
 
 What the user then sees in the installed app:
 
 | Event | Result |
 |---|---|
 | Charger restarts or is updated | As in the browser: greyed values, then live again; the page reloads itself for a new build. The return of the page through a proxy was not watched: tasks 3.1 and 4.1 |
-| Login expired, app open | Connection lost. "Reload the page" shows the login |
+| Login expired, stream cut | Connection lost. "Reload the page" shows the login |
+| Login expired, stream still open (a proxy normally checks the login only when the stream opens: assumed) | Values stay live, commands fail. "Reload the page" beside the failed command shows the login |
 | Login expired, app opened from its icon | The login page. If it is on another host, the browser's controls show until it returns (F19) |
 | "Full guide" of a help window | Opens apart from the app; closing it returns to Nova, as today. On a phone: task 4.1 |
 | Charger off when the app opens | The proxy's error page |
@@ -97,10 +98,10 @@ What the user then sees in the installed app:
 1. A valid certificate for the name (F9).
 2. A host name of its own, with Nova at the root: `https://nova.example.org/`, never `https://example.org/nova/`.
 3. The name typed in "Extra host names", then Nova restarted (F14).
-4. Host kept as the browser sent it (F14).
+4. Host and Origin kept as the browser sent them (F14). Nova accepts a request without Origin (`crates/api/src/guard.rs:83`), so a proxy that removes it removes that check.
 5. WebSocket forwarded.
 6. Bodies of at least 2 MB, for firmware updates (F15).
-7. A login page is fine, a browser password window is not (F17). Cookies are best not passed on to Nova, which has no use for them and little room (F16).
+7. A login page is fine, a browser password window is not (F17). The proxy does not pass cookies on to Nova, which has no use for them and little room (F16): `proxy_set_header Cookie "";` in the nginx example.
 8. A proxy open to the Internet has its own login: anyone who reaches Nova can start and stop a charge.
 
 With one nginx example, the one of the proxy run. How to install, and that an app or shortcut installed before this version must be removed and installed again: a shortcut stays what it was. Whether Chrome would convert a "DIY" app by itself: not studied. One sentence says that Chrome sends the name of the page to Google to build the app (F5).
@@ -111,7 +112,7 @@ Dropped by the owner on 2026-12-23: "if the behaviour differs, it is not worth i
 
 ### D8. Size and order
 
-101,654 B leave 746 B under today's 102,400 B. If the real code goes over, the icon in two colours saves about 280 B. No RAM: no firmware source changes except the type of one file; the image grows by about 1.6 kB.
+101,654 B leave 746 B under today's 102,400 B. If the real code goes over, the icon in two colours saves about 280 B. No RAM: no firmware source changes; the image grows by about 1.6 kB.
 
 This change goes **before** the UI of `m2-solar-divert`: it is short, and the owner's proxy is ready. Solar adds about 4,330 B: some 106,000 B of the 110,592 B already granted. It can also go after; the second to archive compares the size requirement again.
 
@@ -122,7 +123,7 @@ This change goes **before** the UI of `m2-solar-divert`: it is short, and the ow
 | Manifest or icon read | No button, page works | Nothing | n/a | Read again at the next load |
 | `prompt()` | Button gone until the next load | Nothing installed | One use per event | n/a |
 | Package creation at Google fails | Chrome adds a shortcut: no bar, perhaps a badge (F3) | Same | User removes and retries | n/a |
-| Request with an expired login | Refused before Nova; nothing applied | As today | Never sent again by itself | Values greyed |
+| Request with an expired login | Refused before Nova; nothing applied | As today | Never sent again by itself | Values greyed once the stream is cut, live until then |
 | Reload while the charger is off | The proxy's error page | n/a | The user reloads | n/a |
 
 Invariants, each with a test:
