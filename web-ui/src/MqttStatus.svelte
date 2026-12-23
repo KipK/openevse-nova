@@ -1,10 +1,9 @@
 <script lang="ts">
   import { formatDuration } from './lib/charge';
-  import { getLang, t } from './lib/i18n.svelte';
+  import { t, formatNumber } from './lib/i18n.svelte';
   import type { MqttStatus } from './lib/mqtt';
 
   let { status, protocol, elapsedMs }: { status: MqttStatus; protocol: string; elapsedMs: number } = $props();
-  const number = $derived(new Intl.NumberFormat(getLang()));
   const age = (ms: number) => t('mqtt.age', { duration: formatDuration((ms + elapsedMs) / 1000) });
 </script>
 
@@ -26,7 +25,7 @@
     {/if}
     <dt>{t('mqtt.dropped')}</dt>
     <dd>{t('mqtt.dropped_counts', {
-      retained: number.format(status.dropped.retained), unknown: number.format(status.dropped.unknown_topic), oversized: number.format(status.dropped.oversized) })}</dd>
+      retained: formatNumber(status.dropped.retained), unknown: formatNumber(status.dropped.unknown_topic), oversized: formatNumber(status.dropped.oversized) })}</dd>
   </dl>
 </section>
 

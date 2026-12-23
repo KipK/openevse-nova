@@ -79,3 +79,17 @@ a {
     transition: none !important;
   }
 }
+
+/* Common controls for entering installer and Wi-Fi credentials. */
+.credentials input, .credentials button {
+  box-sizing: border-box;
+  border: 1px solid var(--linestrong);
+  border-radius: var(--radius);
+  background: var(--paper);
+  color: var(--ink);
+  min-height: var(--target);
+  padding: 6px 12px;
+  font: inherit;
+}
+.credentials input { width: 100%; font-size: 16px; }
+.credentials button { font-weight: 740; cursor: pointer; }

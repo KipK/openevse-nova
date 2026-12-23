@@ -1,11 +1,11 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
   import Help from './Help.svelte';
-  import InstallerForm from './InstallerForm.svelte';
+  import InstallerForm, { saveButton } from './InstallerForm.svelte';
   import PageLink from './PageLink.svelte';
   import SheddingStatus from './SheddingStatus.svelte';
   import type { Topic } from './lib/help';
-  import { getLang, t } from './lib/i18n.svelte';
+  import { t, formatNumber } from './lib/i18n.svelte';
   import type { MeasurementsDocument } from './lib/mqtt';
   import { neededInputs, toForm, type SheddingForm } from './lib/shedding';
   import { createLimits, createShedding, installerWriteError } from './lib/system.svelte';
@@ -30,7 +30,6 @@
   type Numeric = 'power_limit_w' | 'current_limit_a' | 'refresh_delay_s' | 'rise_filter_s';
   const fields = ['enabled', 'power_limit_w', 'current_limit_a', 'refresh_delay_s', 'fallback', 'rise_filter_s'] as const;
   const disabled = $derived(!connection.health.installerActions || settings.saving || !settings.stored);
-  const number = $derived(new Intl.NumberFormat(getLang(), { maximumFractionDigits: 3 }));
   // A value the API cannot even take (negative, or a delay left empty), refused here.
   let refused = $state<Numeric>();
   const singlePhase = $derived(limits.stored?.phases === 1);
@@ -55,7 +54,7 @@
     const { min, max } = settings.saveError!.details;
     if (typeof min !== 'number' || typeof max !== 'number') return t('shedding.invalid');
     const scale = field === 'current_limit_a' ? 1000 : 1;
-    return t('shedding.range', { min: number.format(min / scale), max: number.format(max / scale) });
+    return t('shedding.range', { min: formatNumber(min / scale), max: formatNumber(max / scale) });
   }
 
   function shown(field: keyof SheddingForm) {
@@ -63,7 +62,7 @@
     if (value == null) return t('shedding.none');
     if (field === 'enabled') return t(value ? 'shedding.on' : 'shedding.off');
     if (field === 'fallback') return t('shedding.fallback_' + value);
-    return number.format(value as number);
+    return formatNumber(value as number);
   }
 
   async function submit(event: SubmitEvent & { currentTarget: HTMLFormElement }) {
@@ -164,7 +163,7 @@
       <p data-error role="status">{t(installerWriteError(settings.saveError))}</p>
     {/if}
     {#if settings.saved}<p role="status">{t('shedding.saved')}</p>{/if}
-    <button class="primary" type="submit" disabled={disabled || settings.reading}>{t(settings.saving ? 'auth.busy' : 'system.save')}</button>
+    {@render saveButton(disabled || settings.reading, settings.saving)}
   </InstallerForm>
 {:else if settings.readError}
   <p role="status">{t('system.read_failed')}</p>

@@ -38,7 +38,7 @@ if [ -z "$areas" ]; then
     | grep -E '^(firmware/|crates/|tools/nova-nvs/|partitions/|\.github/workflows/firmware\.yml)')
   areas=soak
   # Host tests also read firmware sources, the contract, the UI assets and the workflows.
-  hit '^(crates/|tools/nova-nvs/|firmware/|partitions/|api/|tests/|Cargo\.|rust-toolchain|\.cargo/|\.github/)' && areas="$areas host"
+  hit '^(crates/|tools/ui-size\.sh$|tools/nova-nvs/|firmware/|partitions/|api/|tests/|Cargo\.|rust-toolchain|\.cargo/|\.github/)' && areas="$areas host"
   hit '^(crates/|api/|Cargo\.|rust-toolchain)' && areas="$areas api"
   hit '^tools/nova-rapi-relay/' && areas="$areas relay"
   hit '^(web-ui/|api/|firmware/esp32/ui/)' && areas="$areas ui"
@@ -58,7 +58,7 @@ do_soak() { tests/l2/check-no-soak.sh; }
 do_help() { node web-ui/scripts/help.mjs; } # the job of docs.yml
 do_host() {
   cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings \
-    && cargo test --workspace && RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps
+    && tools/ui-size.sh "$since" --workspace && RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps
 }
 do_api() {
   # The handler tests write the samples: one left by an older tree would be judged by today's contract.

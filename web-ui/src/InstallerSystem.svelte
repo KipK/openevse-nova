@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import InstallerActions from './InstallerActions.svelte';
-  import InstallerForm from './InstallerForm.svelte';
+  import InstallerForm, { saveButton } from './InstallerForm.svelte';
   import Help from './Help.svelte';
   import { voltageSource } from './lib/health';
   import { getLang, t } from './lib/i18n.svelte';
@@ -112,7 +112,7 @@
     <p role="status">{t(installerWriteError(system.saveError))}</p>
   {/if}
   <p role="status">{t(system.saved ? 'system.saved_restart' : 'system.applies_restart')}</p>
-  <button class="primary" type="submit" disabled={disabled || system.reading}>{t(system.saving ? 'auth.busy' : 'system.save')}</button>
+  {@render saveButton(disabled || system.reading, system.saving)}
 </InstallerForm>
 {#if system.saved}
   <InstallerActions {connection} {now} only="restart" />

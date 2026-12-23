@@ -22,6 +22,11 @@ Install browsers with `npx playwright install chromium firefox webkit`. Playwrig
 
 The size line is early feedback. The gate is the firmware host test, which uses the firmware's own compressor (D13).
 
+After building, run `tools/ui-size.sh HEAD` from the repository root to compare the working tree with the last
+commit, or pass another revision such as `origin/main`. The host job publishes the same gzip comparison in the
+GitHub Actions summary against the PR base (first parent on pushes). A missing base UI leaves the current size
+and remaining budget visible. A negative remaining budget fails the job.
+
 ## Dependencies
 
 One runtime dependency: `svelte`. Everything else is a dev dependency and never ships. Versions are pinned.
@@ -30,7 +35,7 @@ One runtime dependency: `svelte`. Everything else is a dev dependency and never 
 |---|---|
 | `svelte` | The framework. Compiles to a small runtime plus the components. |
 | `vite` | Bundler and dev server. Vite 8 `codeSplitting: false` gives one `app.js`. |
-| `@sveltejs/vite-plugin-svelte` | Compiles `.svelte` files in Vite and Vitest (`css: 'injected'`). |
+| `@sveltejs/vite-plugin-svelte` | Compiles `.svelte` files in Vite and Vitest with external styles. |
 | `typescript` | Types for components and modules (`svelte-check`, `vite`). |
 | `svelte-check` | Type and a11y diagnostics for `.svelte` files (`npm run check`). |
 | `vitest` | Test runner (shares the Vite config). |
@@ -42,8 +47,10 @@ One runtime dependency: `svelte`. Everything else is a dev dependency and never 
 
 ## Layout
 
-- `src/tokens.css`: design tokens, a light set and a dark set. It is imported with `?inline` and injected once at
-  start, so the build emits no CSS file (D1).
+- `src/tokens.css`: design tokens, a light set and a dark set. It loads before component styles. For production,
+  `scripts/scopes.mjs` numbers sorted component paths under `src/`. Vite minifies all styles together, then
+  `packStyles` in `vite.config.ts` embeds the stylesheet once in `app.js` and removes the CSS link and file (D1).
+  Keep scratch components outside `src/` to reproduce the same scope numbers.
 - `src/lib/i18n.svelte.ts`, `src/locales/{en,fr}.json`: `t(key, params)`, plurals as `<key>.one` / `<key>.other`, fallback fr, en, key.
 - `src/lib/help.ts`, `src/Help.svelte`, `scripts/help.mjs`: the "?" help (change `m2-online-help`). A topic is a name in the list of `help.ts`, with `docs/help/en/<topic>.md` and `docs/help/fr/<topic>.md`; the window reads them from GitHub.
   To add one: add the name to `topics`, put `<Help topic="name" label={...} />` beside the label or heading (in a

@@ -23,6 +23,32 @@ fn ui_sizes(root: &std::path::Path) -> Vec<(String, usize)> {
         .collect()
 }
 
+fn report(base: Option<usize>, current: usize) -> String {
+    let comparison = match base {
+        Some(bytes) => format!(
+            "Base {bytes} B · Change {:+} B",
+            current as i64 - bytes as i64
+        ),
+        None => "Base unavailable · No comparison".to_owned(),
+    };
+    let remaining = UI_BUDGET_BYTES as i64 - current as i64;
+    format!(
+        "### Embedded UI (gzip)\n\n{comparison} · Current {current} B · Remaining {remaining} B\n"
+    )
+}
+
+#[test]
+fn scenario_pr_with_a_baseline() {
+    assert!(report(Some(90), 100).contains("Change +10 B"));
+    assert!(report(Some(100), 90).contains("Change -10 B"));
+    assert!(report(Some(100), UI_BUDGET_BYTES + 1).contains("Remaining -1 B"));
+}
+
+#[test]
+fn scenario_no_baseline() {
+    assert!(report(None, 100).contains("Base unavailable"));
+}
+
 #[test]
 fn scenario_ui_over_the_size_budget() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../firmware/esp32/ui");
@@ -31,6 +57,15 @@ fn scenario_ui_over_the_size_budget() {
         sizes.iter().any(|(name, _)| name == "index.html"),
         "the shell is part of the UI"
     );
+    // Emit the measurement before enforcing the ceiling so even a failed PR has a delta.
+    if let Some(output) = std::env::var_os("NOVA_UI_REPORT") {
+        let base = std::env::var_os("NOVA_UI_BASE_DIR")
+            .map(std::path::PathBuf::from)
+            .filter(|root| root.is_dir())
+            .map(|root| ui_sizes(&root).iter().map(|(_, size)| size).sum());
+        let current = sizes.iter().map(|(_, size)| size).sum();
+        std::fs::write(output, report(base, current)).expect("write UI size report");
+    }
     match check_budget(&sizes) {
         Ok(total) => println!("embedded UI: {total} B of {UI_BUDGET_BYTES} B"),
         Err(refusal) => panic!("{refusal}"),

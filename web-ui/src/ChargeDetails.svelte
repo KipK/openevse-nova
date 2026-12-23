@@ -2,7 +2,7 @@
   import { formatDuration } from './lib/charge';
   import { capSources, type createConnection } from './lib/connection.svelte';
   import { energyView, measurementView, voltageSource } from './lib/health';
-  import { getLang, t } from './lib/i18n.svelte';
+  import { t, formatNumber, formatTime } from './lib/i18n.svelte';
   import { gateKey, pausedByShedding } from './lib/shedding';
 
   let { connection, now, amps, chargingElapsed }: {
@@ -15,8 +15,6 @@
   const state = $derived(connection.latest);
   const health = $derived(connection.health);
   const hasCurrent = $derived(!health.currentHidden);
-  const number = $derived(new Intl.NumberFormat(getLang(), { maximumFractionDigits: 3 }));
-  const timeOfDay = $derived(new Intl.DateTimeFormat(getLang(), { hour: 'numeric', minute: '2-digit', second: '2-digit' }));
   const voltageLabel = $derived.by(() => {
     const source = voltageSource(state?.measurements);
     if (source === 'nominal') return t('details.voltage_configured');
@@ -30,10 +28,10 @@
   const measurements = [
     { field: 'current_ma', label: 'charge.current', format: (value: number) => amps(value) },
     { field: 'voltage_mv', label: 'details.voltage', format: (value: number) => t('unit.voltage', { value: Math.round(value / 1000) }) },
-    { field: 'power_w', label: 'charge.power', format: (value: number) => t('unit.kw_value', { value: number.format(value / 1000) }) },
+    { field: 'power_w', label: 'charge.power', format: (value: number) => t('unit.kw_value', { value: formatNumber(value / 1000) }) },
   ];
   const session = [
-    { label: 'charge.energy', value: () => state?.energy.session_wh, format: (value: number) => t('unit.energy', { value: number.format(value / 1000) }) },
+    { label: 'charge.energy', value: () => state?.energy.session_wh, format: (value: number) => t('unit.energy', { value: formatNumber(value / 1000) }) },
     { label: 'charge.time', value: () => state?.energy.session_charge_time_s, format: (value: number) => formatDuration(value + chargingElapsed) },
   ];
 </script>
@@ -42,7 +40,7 @@
   <p>{t(health.banner.key)}</p>
 {/if}
 {#if health.greyedAsOfMs !== null}
-  <p>{t('charge.as_of', { time: timeOfDay.format(health.greyedAsOfMs) })}</p>
+  <p>{t('charge.as_of', { time: formatTime(health.greyedAsOfMs) })}</p>
 {/if}
 
 <h3>{t('details.caps')}</h3>
@@ -107,7 +105,7 @@
   </div>
   <div class:historical={health.layer === 'browser'}>
     <dt>{t('details.fault')}</dt>
-    <dd>{state?.status.fault_state == null ? missing : number.format(state.status.fault_state)}</dd>
+    <dd>{state?.status.fault_state == null ? missing : formatNumber(state.status.fault_state)}</dd>
   </div>
 </dl>
 

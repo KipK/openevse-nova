@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { t, getLang } from './lib/i18n.svelte';
+  import { t, formatNumber } from './lib/i18n.svelte';
   import { createJoin } from './lib/join.svelte';
   import { createSystem, installerError } from './lib/system.svelte';
   import { onAccessPoint } from './lib/portal';
@@ -15,7 +15,6 @@
   } = $props();
   const system = untrack(() => resource ?? createSystem(connection));
   const join = createJoin(untrack(() => connection));
-  const number = $derived(new Intl.NumberFormat(getLang()));
   const info = $derived(connection.info);
   const station = $derived(info?.network?.station);
   const viaStation = $derived(!onAccessPoint(info));
@@ -80,7 +79,7 @@
   });
 </script>
 
-<div class="editor">
+<div class="editor credentials">
   <section>
     <h2>{t('wifi.networks')}</h2>
     <button type="button" disabled={disabled || scanning} onclick={scan}>
@@ -99,7 +98,7 @@
               password.value = '';
             }}>
             <strong>{network.ssid}</strong>
-            <small>{t(network.open ? 'wifi.open' : 'wifi.secured')} · {t('status.dbm', { value: number.format(network.rssi_dbm) })}</small>
+            <small>{t(network.open ? 'wifi.open' : 'wifi.secured')} · {t('status.dbm', { value: formatNumber(network.rssi_dbm) })}</small>
           </button></li>
         {/each}
       </ul>
@@ -146,9 +145,6 @@
   ul { list-style: none; padding: 0; margin: 10px 0 0; }
   li + li { margin-top: 4px; }
   label { font-weight: 700; }
-  input, button { box-sizing: border-box; border: 1px solid var(--linestrong); border-radius: var(--radius); background: var(--paper); color: var(--ink); min-height: var(--target); padding: 6px 12px; font: inherit; }
-  input { width: 100%; font-size: 16px; }
-  button { font-weight: 740; cursor: pointer; }
   .network { width: 100%; display: grid; text-align: start; overflow-wrap: anywhere; }
   .primary { background: var(--lime); color: var(--limeink); }
   button:disabled, input:disabled { background: var(--bg); color: var(--muted); cursor: default; }

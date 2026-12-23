@@ -18,7 +18,7 @@
   import Reload from './Reload.svelte';
   import { createConnection } from './lib/connection.svelte';
   import { createCommandRunner } from './lib/commands.svelte';
-  import { t, getLang } from './lib/i18n.svelte';
+  import { t, formatTime } from './lib/i18n.svelte';
   import { formatDuration } from './lib/charge';
 
   const tabs = ['charge', 'history', 'settings'] as const;
@@ -36,7 +36,6 @@
   let charge = $state<ReturnType<typeof Charge>>();
   let heading = $state<HTMLHeadingElement>();
   let now = $state(Date.now());
-  const timeOfDay = $derived(new Intl.DateTimeFormat(getLang(), { hour: 'numeric', minute: '2-digit', second: '2-digit' }));
   const browserSymbol = '⊘';
 
   async function navigate() {
@@ -131,7 +130,7 @@
     <div class="browser-strip" aria-live="polite">
       <strong><span class="browser-symbol" aria-hidden="true">{browserSymbol}</span>{t(health.banner?.key ?? 'charge.status.waiting')}</strong>
       {#if health.greyedAsOfMs !== null}
-        <small>{t('charge.as_of', { time: timeOfDay.format(health.greyedAsOfMs) })}</small>
+        <small>{t('charge.as_of', { time: formatTime(health.greyedAsOfMs) })}</small>
       {/if}
       {#if connection.retryAtMs !== null}
         <small aria-live="off">{t('charge.retry_in', { duration: formatDuration(Math.ceil((connection.retryAtMs - now) / 1000)) })}</small>

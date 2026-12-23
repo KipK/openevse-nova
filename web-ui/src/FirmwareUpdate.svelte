@@ -1,7 +1,7 @@
 <script lang="ts">
   import Installer from './Installer.svelte';
   import InstallerForm from './InstallerForm.svelte';
-  import { t, getLang } from './lib/i18n.svelte';
+  import { t, getLang, formatNumber } from './lib/i18n.svelte';
   import { readDescriptor } from './lib/firmware.svelte';
   import { pinFormat } from './lib/installer.svelte';
   import { sendCredential, type ApiError } from './lib/api';
@@ -13,7 +13,6 @@
   const remaining = $derived(update.remaining(now));
   const enabled = $derived(connection.health.installerActions && connection.installer.unlocked && !update.active && !remaining);
   const rolledBack = $derived(connection.health.layer !== 'browser' && connection.latest?.warnings.includes('last_update_failed'));
-  const number = $derived(new Intl.NumberFormat(getLang(), { maximumFractionDigits: 3 }));
   const percent = $derived(new Intl.NumberFormat(getLang(), { style: 'percent' }).format(update.progress));
   let chosen = $state.raw<{ file: File; descriptor: Awaited<ReturnType<typeof readDescriptor>> }>();
   let descriptorError = $state(false);
@@ -77,7 +76,7 @@
   function clearPassword() { if (pin) pin.value = ''; }
 
   function amps(value: number | null | undefined) {
-    return value == null ? t('charge.missing') : t('unit.amps', { value: number.format(value / 1000) });
+    return value == null ? t('charge.missing') : t('unit.amps', { value: formatNumber(value / 1000) });
   }
 
   function errorMessage(error: ApiError) {
@@ -88,7 +87,7 @@
       'storage_error', 'unauthorized', 'wrong_pin', 'pin_not_set', 'recovery_required', 'origin_rejected',
     ].includes(error.code) ? error.code : 'unknown';
     return t('update.error_' + failure, { reason: String(error.details.reason ?? ''),
-      bytes: typeof error.details.max_bytes === 'number' ? number.format(error.details.max_bytes) : t('charge.missing') });
+      bytes: typeof error.details.max_bytes === 'number' ? formatNumber(error.details.max_bytes) : t('charge.missing') });
   }
 </script>
 

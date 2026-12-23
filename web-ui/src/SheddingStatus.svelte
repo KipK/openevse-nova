@@ -1,7 +1,7 @@
 <script lang="ts">
   import { formatDuration } from './lib/charge';
   import type { createConnection } from './lib/connection.svelte';
-  import { getLang, t } from './lib/i18n.svelte';
+  import { t, formatNumber } from './lib/i18n.svelte';
   import { inputNames, isHeld, needsInstaller, pausedByShedding, reasonName } from './lib/shedding';
 
   let { connection, now, singlePhase }: {
@@ -11,7 +11,6 @@
   const shedding = $derived(snapshot?.shedding);
   const health = $derived(connection.health);
   const cap = $derived(health.currentHidden ? null : snapshot?.limits.caps.load_shedding ?? null);
-  const number = $derived(new Intl.NumberFormat(getLang(), { maximumFractionDigits: 3 }));
   const paused = $derived(!health.currentHidden && !!snapshot && pausedByShedding(snapshot));
   const action = $derived.by(() => {
     if (!snapshot || !shedding) return null;
@@ -33,10 +32,10 @@
     {#if action}<p>{t(action)}</p>{/if}
     <dl>
       <dt>{t(paused ? 'shedding.room_left' : 'shedding.cap')}</dt>
-      <dd>{cap === null ? t('charge.missing') : t('unit.amps', { value: number.format(cap / 1000) })}</dd>
+      <dd>{cap === null ? t('charge.missing') : t('unit.amps', { value: formatNumber(cap / 1000) })}</dd>
       {#if shedding.power_limit_w !== null}
         <dt>{t('shedding.power_in_use')}</dt>
-        <dd>{t('unit.watts', { value: number.format(shedding.power_limit_w) })}</dd>
+        <dd>{t('unit.watts', { value: formatNumber(shedding.power_limit_w) })}</dd>
       {/if}
       {#each inputNames as name (name)}
         {@const input = shedding.inputs[name]}
@@ -44,7 +43,7 @@
           <dt>{t(name === 'grid_current_l1' && singlePhase ? 'shedding.phase_current' : 'mqtt.' + name)}</dt>
           <dd>
             {#if input.value_milli !== null && input.age_ms !== null}
-              {t(name === 'grid_power' ? 'unit.watts' : 'unit.amps', { value: number.format(input.value_milli / 1000) })}
+              {t(name === 'grid_power' ? 'unit.watts' : 'unit.amps', { value: formatNumber(input.value_milli / 1000) })}
               ({t('mqtt.age', { duration: formatDuration((input.age_ms + connection.elapsed(now)) / 1000) })})
             {:else}
               {t('charge.missing')}

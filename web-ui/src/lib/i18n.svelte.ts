@@ -8,6 +8,18 @@ export const locales: Record<Lang, Messages> = { en, fr };
 
 let lang = $state<Lang>('en');
 
+// Share the default decimal precision (up to three places) and clock across screens.
+const decimal = $derived(new Intl.NumberFormat(lang));
+const clock = $derived(new Intl.DateTimeFormat(lang, { hour: 'numeric', minute: '2-digit', second: '2-digit' }));
+
+export function formatNumber(value: number): string {
+  return decimal.format(value);
+}
+
+export function formatTime(ms: number): string {
+  return clock.format(ms);
+}
+
 export function getLang(): Lang {
   return lang;
 }

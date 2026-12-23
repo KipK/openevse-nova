@@ -1,14 +1,9 @@
 import { mount } from 'svelte';
-import tokens from './tokens.css?inline';
+import './tokens.css';
 import App from './App.svelte';
 import { startLang } from './lib/i18n.svelte';
 import { startTheme } from './lib/theme';
 import { listenForInstall } from './lib/install.svelte';
-
-// D1: tokens are injected once as a <style> element, so the build writes no CSS file (A9 sets no style-src).
-const style = document.createElement('style');
-style.textContent = tokens;
-document.head.append(style);
 
 // Over http no browser installs the page, so the manifest would only cost a request. The cookies let it pass a proxy's login.
 if (location.protocol === 'https:') {

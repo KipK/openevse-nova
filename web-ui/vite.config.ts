@@ -1,5 +1,33 @@
-import { defineConfig, loadEnv, type ProxyOptions } from 'vite';
+import { defineConfig, loadEnv, type Plugin, type ProxyOptions } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
+
+import { componentScope } from './scripts/scopes.mjs';
+
+// Keep Vite's CSS ordering and minification, then ship the stylesheet inside the existing script.
+function packStyles(): Plugin {
+  return {
+    name: 'nova-pack-styles',
+    apply: 'build',
+    enforce: 'post',
+    generateBundle: {
+      order: 'post',
+      handler(_, bundle) {
+        const js = bundle['app.js'];
+        const css = bundle['style.css'];
+        const html = bundle['index.html'];
+        if (js?.type !== 'chunk' || css?.type !== 'asset' || !css.source.length || html?.type !== 'asset') {
+          this.error('Expected app.js, style.css and index.html to pack the UI');
+        }
+        const shell = String(html.source);
+        const link = /^ *<link rel="stylesheet"[^>]* href="\/style\.css">\n/m;
+        if (!link.test(shell)) this.error('Missing style.css link in index.html');
+        html.source = shell.replace(link, '');
+        js.code = `document.head.appendChild(document.createElement("style")).textContent=${JSON.stringify(String(css.source))};` + js.code;
+        delete bundle['style.css'];
+      },
+    },
+  };
+}
 
 // `npm run dev` against a real unit: NOVA_TARGET=http://<unit address> in `.env.local` or the environment.
 // The proxy sends the unit's own Host and drops Origin: Nova's guard refuses a foreign Origin, and a
@@ -25,10 +53,13 @@ function devProxy(target: string): Record<string, ProxyOptions> {
 }
 
 // D1: the build writes index.html, app.js and the files of public/ into firmware/esp32/ui/; scripts/size.mjs has the exact list.
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ mode, command }) => {
   const target = loadEnv(mode, '.', 'NOVA_').NOVA_TARGET;
   return {
-    plugins: [svelte()],
+    plugins: [
+      svelte(command === 'build' ? { compilerOptions: { cssHash: componentScope() } } : {}),
+      packStyles(),
+    ],
     server: target ? { proxy: devProxy(target) } : undefined,
     base: '/',
     // A9, so the e2e run proves the injected CSS works under the firmware's policy (never add default-src or style-src).

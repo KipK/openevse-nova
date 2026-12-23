@@ -6,7 +6,7 @@
   import { formatDuration, mainAction, warningSymbol } from './lib/charge';
   import type { createConnection } from './lib/connection.svelte';
   import type { ControlState, createCommandRunner } from './lib/commands.svelte';
-  import { getLang, t } from './lib/i18n.svelte';
+  import { getLang, t, formatNumber } from './lib/i18n.svelte';
   import { energyView, measurementView, type MeasurementView } from './lib/health';
   import { gateKey, sheddingBanner } from './lib/shedding';
 
@@ -44,7 +44,6 @@
   const resumeMs = $derived(snapshot?.mode === 'normal' && action?.command?.kind === 'stay-paused'
     ? snapshot.resume_in_ms : null);
   const number = $derived(new Intl.NumberFormat(getLang(), { maximumFractionDigits: 2 }));
-  const ampsNumber = $derived(new Intl.NumberFormat(getLang(), { maximumFractionDigits: 3 }));
   const missing = $derived(t('charge.missing'));
 
   // The power is Nova's (`measurements.power_w`, over every phase); the UI never computes it from current and voltage.
@@ -59,7 +58,7 @@
   }
 
   function amps(value: number | null) {
-    return value === null ? missing : t('unit.amps', { value: ampsNumber.format(value / 1000) });
+    return value === null ? missing : t('unit.amps', { value: formatNumber(value / 1000) });
   }
 
   const statusKey = $derived(health.layer !== 'browser' && health.banner

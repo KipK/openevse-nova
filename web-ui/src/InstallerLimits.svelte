@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import InstallerForm from './InstallerForm.svelte';
-  import { t, getLang } from './lib/i18n.svelte';
+  import InstallerForm, { saveButton } from './InstallerForm.svelte';
+  import { t, formatNumber } from './lib/i18n.svelte';
   import { createLimits, installerWriteError } from './lib/system.svelte';
   import type { createConnection } from './lib/connection.svelte';
 
@@ -19,7 +19,6 @@
   const phasesInvalid = $derived(limits.saveError?.details.field === 'phases');
   const defaulted = $derived(limits.stored?.phases_defaulted === true && !commissioning);
   let phasesConfirmed = $state(false);
-  const number = $derived(new Intl.NumberFormat(getLang(), { maximumFractionDigits: 3 }));
   const warning = $derived(down ? 'installer.commission_link' : vehicle == null ? 'installer.commission_unknown' :
     vehicle ? 'installer.commission_connected' : 'installer.commission_warning');
   // I12: the tick confirms the warning shown when it was given. A new wording (vehicle plugged, link down) clears it,
@@ -53,7 +52,7 @@
     oninput={event => edit(event.currentTarget.valueAsNumber)} />
   {#if limits.changed('max_current_ma')}
     <p role="status">{t('system.changed_on_unit', {
-      value: limits.stored?.max_current_ma == null ? t('charge.missing') : number.format(limits.stored.max_current_ma / 1000),
+      value: limits.stored?.max_current_ma == null ? t('charge.missing') : formatNumber(limits.stored.max_current_ma / 1000),
     })}</p>
     <button type="button" {disabled} onclick={() => { confirmed = false; limits.useStored('max_current_ma'); }}>
       {t('system.take_unit_value')}
@@ -76,7 +75,7 @@
   {/if}
 
   {#if advance}
-    <p>{t('setup.controller_max', { current: hardwareMax == null ? t('charge.missing') : t('unit.amps', { value: number.format(hardwareMax / 1000) }) })}</p>
+    <p>{t('setup.controller_max', { current: hardwareMax == null ? t('charge.missing') : t('unit.amps', { value: formatNumber(hardwareMax / 1000) }) })}</p>
   {/if}
   {#if commissioning}
     <p id="commission-warning" data-warning={vehicle === true ? 'vehicle' : undefined}>
@@ -100,8 +99,7 @@
   {#if completed}
     <button class="primary" type="button" {disabled} onclick={advance}>{t('setup.continue')}</button>
   {:else}
-    <button class="primary" type="submit"
-      disabled={disabled || limits.reading || value == null || commissioning && !confirmed || defaulted && !phasesConfirmed}>{t(limits.saving ? 'auth.busy' : 'system.save')}</button>
+    {@render saveButton(disabled || limits.reading || value == null || commissioning && !confirmed || defaulted && !phasesConfirmed, limits.saving)}
   {/if}
 </InstallerForm>
 
