@@ -41,13 +41,14 @@ The top of the screen says what is happening, for example **No vehicle connected
 ## Charging modes
 
 - **Normal**: the car charges when it can. This is the usual mode.
+- **Solar**: the car charges with the solar power your home does not use. Offered once [solar charging](solar-charging.md) is turned on.
 - **Off**: the charger does not charge until you choose **Normal** again. Off stays on even after a power cut.
 
 ## Pause and resume
 
-Press **Pause** to stop for a while, and **Resume** to go on. A short press on the charger's own button does the same in **Normal** mode.
+Press **Pause** to stop for a while, and **Resume** to go on. A short press on the charger's own button does the same in **Normal** and **Solar** modes.
 
-A power cut or a restart cancels a pause: the charger may then start again, or show **Paused by the controller.** and wait for **Resume**. To keep it stopped, choose **Off**.
+A power cut or a restart cancels a pause: the charger may then start again, or show **Paused by the controller.** and wait for **Resume**. In **Solar** mode, the car may also start again with the next sun. To keep it stopped, choose **Off**.
 
 After a pause, the charger waits at least 30 seconds before it starts again. The screen shows **Resumes in** with the time left. Press **Stay paused** if you do not want it to restart.
 
@@ -72,6 +73,7 @@ The lowest limit always wins. The message on the Charging screen names it.
 | **The cable limits charging** | Your charging cable cannot carry more |
 | **Controller limit** | The maximum of the charger itself |
 | **Controller communication limit** | A safety limit while the two parts of the charger lose contact |
+| A message about the **sun** | Mode **Solar**: see [Solar charging](solar-charging.md#messages-on-the-charging-screen) |
 | A message about your **house** or your **meter** | [Load shedding](load-shedding.md) is protecting your main breaker |
 | **Charger fault** | The charger has stopped for safety. See [the table below](#if-something-is-wrong) |
 
@@ -97,6 +99,7 @@ Nova works these figures out itself. Use them as a guide, not as a bill.
 | **Installer** | [the charger's main settings and updates](installation.md#the-installer-page) | yes |
 | **MQTT** and **Measurements** | [your home's meter](home-meter.md) | yes |
 | **Load shedding** | [protect your main breaker](load-shedding.md) | yes |
+| **Solar** | [charge with your solar surplus](solar-charging.md) | yes |
 
 Pages under **Coming later** do nothing yet. **Developer** is not needed to use the charger. The password is the [installer password](installation.md#the-installer-password).
 

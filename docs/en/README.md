@@ -24,5 +24,6 @@ This documentation starts once Nova is installed on the charger. It does not cov
 - [User guide](user-guide.md): daily use.
 - [Installation guide](installation.md): first setup, installer password, updates and reset.
 - [Load shedding](load-shedding.md): slow charging down when your house uses a lot, so the main breaker does not trip.
-- [Send your home's electricity meter to Nova](home-meter.md): what load shedding needs first.
+- [Solar charging](solar-charging.md): charge your car with the solar power your home does not use.
+- [Send your home's electricity meter to Nova](home-meter.md): what load shedding and solar charging need first.
 - [Secure address and phone app](https-access.md): open Nova with `https://` and install it on your phone.

@@ -41,13 +41,14 @@ Le haut de l’écran dit ce qui se passe, par exemple **Véhicule débranché**
 ## Les modes de charge
 
 - **Normal** : la voiture charge dès qu’elle le peut. C’est le mode habituel.
+- **Solaire** : la voiture charge avec l’électricité solaire que la maison n’utilise pas. Proposé quand la [charge solaire](solar-charging.md) est activée.
 - **Arrêt** : la borne ne charge pas tant que vous ne choisissez pas **Normal**. L’arrêt reste actif même après une coupure de courant.
 
 ## Pause et reprise
 
-Appuyez sur **Mettre en pause** pour arrêter un moment, et sur **Reprendre** pour continuer. Un appui court sur le bouton de la borne fait de même en mode **Normal**.
+Appuyez sur **Mettre en pause** pour arrêter un moment, et sur **Reprendre** pour continuer. Un appui court sur le bouton de la borne fait de même dans les modes **Normal** et **Solaire**.
 
-Une coupure de courant ou un redémarrage annule une pause : la borne peut alors repartir, ou afficher **Mise en pause par le contrôleur.** et attendre **Reprendre**. Pour qu’elle reste arrêtée, choisissez **Arrêt**.
+Une coupure de courant ou un redémarrage annule une pause : la borne peut alors repartir, ou afficher **Mise en pause par le contrôleur.** et attendre **Reprendre**. En mode **Solaire**, la voiture peut aussi repartir au prochain soleil. Pour qu’elle reste arrêtée, choisissez **Arrêt**.
 
 Après une pause, la borne attend au moins 30 secondes avant de repartir. L’écran affiche **Reprise dans** et le temps restant. Appuyez sur **Maintenir la pause** si vous ne voulez pas qu’elle reparte.
 
@@ -72,6 +73,7 @@ La limite la plus basse l’emporte toujours. Le message de l’écran Charge la
 | **Le câble limite la charge** | Votre câble de recharge ne supporte pas plus |
 | **Limite du contrôleur** | Le maximum de la borne elle-même |
 | **Limite liée à la communication avec le contrôleur** | Une limite de sécurité quand les deux parties de la borne se perdent de vue |
+| Un message sur le **soleil** | Mode **Solaire** : voyez [Charge solaire](solar-charging.md#les-messages-de-lécran-charge) |
 | Un message sur la **maison** ou le **compteur** | Le [délestage](load-shedding.md) protège votre disjoncteur général |
 | **Défaut de la borne** | La borne s’est arrêtée par sécurité. Voyez [le tableau plus bas](#en-cas-de-problème) |
 
@@ -97,6 +99,7 @@ Nova calcule lui-même ces chiffres. Prenez-les comme un repère, pas comme une 
 | **Installateur** | [les réglages principaux de la borne et les mises à jour](installation.md#la-page-installateur) | oui |
 | **MQTT** et **Mesures** | [le compteur de la maison](home-meter.md) | oui |
 | **Délestage** | [protéger le disjoncteur général](load-shedding.md) | oui |
+| **Solaire** | [charger avec le surplus solaire](solar-charging.md) | oui |
 
 Les pages sous **À venir** ne font rien pour l’instant. **Développeur** n’est pas nécessaire pour utiliser la borne. Le mot de passe demandé est le [mot de passe installateur](installation.md#le-mot-de-passe-installateur).
 
