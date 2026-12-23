@@ -16,8 +16,16 @@
   let { connection }: { connection: ReturnType<typeof createConnection> } = $props();
   let dialog: HTMLDialogElement;
   let consoleOpen = $state(false);
+  let themeSelect: HTMLSelectElement;
   let apple = $state<ReturnType<typeof ChargeDialog>>();
   const install = $derived(installWay());
+
+  function installPage(button: HTMLElement) {
+    if (install === 'apple') return apple?.show(button);
+    // The button goes with the offer: keep the focus on the page.
+    themeSelect.focus();
+    promptInstall();
+  }
 
   function syncConsole() {
     consoleOpen = !!history.state?.novaConsole;
@@ -54,7 +62,7 @@
         </select>
       </label>
       <label>{t('nav.theme')}
-        <select value={theme} onchange={event => { theme = event.currentTarget.value as ThemeChoice; setTheme(theme); }}>
+        <select bind:this={themeSelect} value={theme} onchange={event => { theme = event.currentTarget.value as ThemeChoice; setTheme(theme); }}>
           {#each themes as choice (choice)}
             <option value={choice}>{t('nav.' + choice)}</option>
           {/each}
@@ -62,7 +70,7 @@
       </label>
       {#if install}
         <button class="install" type="button" aria-haspopup={install === 'apple' ? 'dialog' : undefined}
-          onclick={event => install === 'apple' ? apple?.show(event.currentTarget) : promptInstall()}>{t('install.button')}</button>
+          onclick={event => installPage(event.currentTarget)}>{t('install.button')}</button>
       {/if}
     </div>
     <a class="installer" href="#wifi"><Icon name="network" />{t('nav.wifi')}<Icon name="next" /></a>

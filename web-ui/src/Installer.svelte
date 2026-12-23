@@ -1,6 +1,7 @@
 <script lang="ts">
   import InstallerResources from './InstallerResources.svelte';
   import Icon from './Icon.svelte';
+  import Reload from './Reload.svelte';
   import { t } from './lib/i18n.svelte';
   import { formatDuration } from './lib/charge';
   import type { createConnection } from './lib/connection.svelte';
@@ -93,6 +94,7 @@
       {/if}
       {#if access.notice}
         <p id="pin-notice" class="notice" class:success={access.notice === 'changed'} role="status">{t('auth.' + access.notice)}</p>
+        {#if access.notice === 'failed'}<Reload />{/if}
       {/if}
       <button class="primary" type="submit" disabled={disabled || !!remaining}>
         {t(access.busy ? 'auth.busy' : claim ? 'setup.create_password' : access.unlocked ? 'auth.change' : 'auth.login')}

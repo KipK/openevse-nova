@@ -19,7 +19,7 @@ The examples use the name `nova.example.org`. Use your own name instead.
 Do this from the usual `http://` address of your charger.
 
 1. Open **Settings, Installer** and type the installer password.
-2. In **Extra host names**, type the name only, for example `nova.example.org`.
+2. Open **System settings**. In **Extra host names**, type the name only, for example `nova.example.org`.
 3. Press **Save**, then restart Nova.
 
 Only add names you control.

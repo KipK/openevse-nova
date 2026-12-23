@@ -2,8 +2,8 @@
   import type { ControlState } from './lib/commands.svelte';
   import { t } from './lib/i18n.svelte';
 
-  // Over https a proxy may ask for a login again: only loading the page shows it. Without `control`, the
-  // connection is lost; with it, the button shows when that command got no answer from Nova.
+  // Over https a proxy may ask for a login again: only loading the page shows it. Without `control` the
+  // button always shows; with it, only when that command got no answer from Nova.
   let { control }: { control?: ControlState } = $props();
   const offered = $derived(location.protocol === 'https:' && (!control || control.phase === 'failed'
     && (control.failure.code === 'network_error' || control.failure.code === 'bad_response')));

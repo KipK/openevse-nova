@@ -110,12 +110,16 @@ describe('ages of values', () => {
     }
   });
 
-  it.each(['#measurements', '#mqtt', '#shedding'])('stand still once Nova is lost (%s)', async hash => {
+  it.each(['#measurements', '#mqtt', '#shedding'])('stand still once Nova is lost, without a jump back (%s)', async hash => {
     await open(hash);
-    await advance(2000);
+    await advance(3700);
+    fake.ws.last.sendState(state());
+    await advance(100);
+    const before = shown();
     fake.ws.last.drop();
     await advance(0);
     const frozen = shown();
+    expect(Math.abs(frozen - before)).toBeLessThanOrEqual(1);
     await advance(5000);
     expect(shown()).toBe(frozen);
   });

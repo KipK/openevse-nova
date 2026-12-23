@@ -535,9 +535,14 @@ export function createConnection(options: ConnectionOptions = {}) {
     get latestAtMs() { return latestAtMs; },
     /**
      * What to add at `now` to an age that Nova gave at `atMs` (the last state by default). Negative until the first tick
-     * after an answer, so that ages move on the ticks only, one second at a time. Without Nova they stay as given.
+     * after an answer, so that ages move on the ticks only, one second at a time. Without Nova they stay as they were at
+     * the last state, the time that the page shows.
      */
-    elapsed(now: number, atMs = latestAtMs) { return health.layer === 'browser' || atMs === null ? 0 : now - atMs; },
+    elapsed(now: number, atMs = latestAtMs) {
+      if (atMs === null) return 0;
+      const until = health.layer === 'browser' ? Math.max(latestAtMs ?? 0, atMs) : now;
+      return until - atMs;
+    },
     get info() { return info; },
     get connection() { return connection; },
     get health() { return health; },

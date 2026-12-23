@@ -29,7 +29,7 @@ Read or measured 2026-12-23. "Chromium" is the source of 159.0.8154.112, the ver
 | F19 | An address outside `scope` opens inside the app with the browser's controls on top | MDN, manifest `scope` |
 | F20 | `build.rs` embeds every file of `ui/` and gives `webmanifest` the type `application/json` | `firmware/esp32/build.rs:103-117` |
 | F21 | The policy has no `default-src` and no `manifest-src`: a manifest is allowed | `crates/api/src/ui.rs`; prototype, no installability error [L1] |
-| F22 | Size with the gate's compressor: 100,072 B today, **101,654 B** with the prototype (page and texts 534 B, manifest 191 B, icon 857 B). Group 1 as coded, link colours included: 101,229 B. Groups 1 and 2 as coded: **101,929 B** (D8 not needed); with the ages that tick every second, a fix of its own: 102,039 B, 361 B under the gate | the gate's code on the builds [L1] |
+| F22 | Size with the gate's compressor: 100,072 B today, **101,654 B** with the prototype (page and texts 534 B, manifest 191 B, icon 857 B). Group 1 as coded, link colours included: 101,229 B. Groups 1 and 2 as coded: **101,929 B** (D8 not needed); with the ages that tick every second (a fix of its own) and the review fixes: 102,074 B, 326 B under the gate | the gate's code on the builds [L1] |
 
 ## Decisions
 

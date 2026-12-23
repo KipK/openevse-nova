@@ -7,6 +7,9 @@ const { states } = extractFixtures(readFileSync(new URL('../../api/openapi.yaml'
 const site = 'https://nova.example.org';
 const token = '0123456789abcdef0123456789abcdef';
 const pin = 'a~!3-secret';
+const system = {
+  hostname: 'nova', extra_host_names: ['nova.example.org'], nominal_voltage_mv: 230000, sntp_server: 'pool.ntp.org', wifi_ssid: 'Home', wifi_psk_set: true,
+};
 
 // Nova behind an https proxy with a login page: without the login cookie, every request is refused.
 async function openBehindLogin(context: BrowserContext, page: Page, baseURL: string, path = '', login = true) {
@@ -32,6 +35,7 @@ async function openBehindLogin(context: BrowserContext, page: Page, baseURL: str
     reached.push({ method: request.method(), path });
     if (path === '/api/v1/state') return route.fulfill({ json: states.charging });
     if (path === '/api/v1/auth/login') return route.fulfill({ json: { token, idle_timeout_s: 600, expires_in_s: 3600 } });
+    if (path === '/api/v1/installer/system') return route.fulfill({ json: system });
     if (path.startsWith('/api/')) return route.fulfill({ json: {} });
     return route.fulfill({ response: await context.request.get(baseURL + path) });
   });
@@ -96,6 +100,11 @@ test('the installer token and password stay out of cookies, storage and addresse
   await input.fill(pin);
   await input.press('Enter');
   await expect(page.getByRole('button', { name: 'Lock', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'System settings' }).click();
+  await page.getByLabel('Time server').fill('time.example.org');
+  const saved = page.waitForRequest(request => request.method() === 'PUT' && request.url() === site + '/api/v1/installer/system');
+  await page.getByLabel('Time server').press('Enter');
+  expect((await saved).headers().authorization).toBe('Bearer ' + token);
   const kept = JSON.stringify([
     await context.cookies(),
     await page.evaluate(() => [document.cookie, location.href, { ...localStorage }, { ...sessionStorage }]),
@@ -165,6 +174,16 @@ const offerInstall = (page: Page) => page.evaluate(() => {
   return event.defaultPrevented;
 });
 
+async function nothingOverHttp(page: Page) {
+  await page.route('/api/v1/state', route => route.fulfill({ json: states.charging }));
+  await page.routeWebSocket('/api/v1/events', ws => ws.send(JSON.stringify({ type: 'state', state: states.charging })));
+  await page.goto('/#settings');
+  await expect(page.getByRole('combobox').first()).toBeVisible();
+  expect(await offerInstall(page)).toBe(false);
+  await expect(installButton(page)).toHaveCount(0);
+  await expect(page.locator('main')).not.toContainText(/install on|home screen/i);
+}
+
 const installButton = (page: Page) => page.getByRole('button', { name: /^(Install on my phone|Installer sur mon téléphone)$/ });
 const reloadButton = (page: Page) => page.getByRole('button', { name: /^(Reload the page|Recharger la page)$/ });
 const settings = (page: Page) => page.getByRole('link', { name: 'Settings' }).click();
@@ -185,6 +204,7 @@ test.describe('on Android', () => {
     await installButton(page).click();
     await expect(page.locator('body')).toHaveAttribute('data-prompted', '1');
     await expect(installButton(page)).toHaveCount(0);
+    await expect(page.getByLabel('Theme')).toBeFocused();
   });
 
   test('Android offers the installation while Settings is open', async ({ context, page, baseURL }) => {
@@ -205,19 +225,13 @@ test.describe('on Android', () => {
     await expect(installButton(page)).toHaveCount(0);
   });
 
-  test('Settings over http: no button and no word about installing', async ({ page }) => {
-    await page.route('/api/v1/state', route => route.fulfill({ json: states.charging }));
-    await page.routeWebSocket('/api/v1/events', ws => ws.send(JSON.stringify({ type: 'state', state: states.charging })));
-    await page.goto('/#settings');
-    await expect(page.getByRole('combobox').first()).toBeVisible();
-    expect(await offerInstall(page)).toBe(false);
-    await expect(installButton(page)).toHaveCount(0);
-    await expect(page.locator('main')).not.toContainText(/install on|home screen/i);
-  });
+  test('Settings over http: no button and no word about installing', ({ page }) => nothingOverHttp(page));
 });
 
 test.describe('on an iPhone', () => {
   test.use({ userAgent: phones.iphone });
+
+  test('Settings over http on an iPhone: no button and no word about installing', ({ page }) => nothingOverHttp(page));
 
   test('iPhone over https: the button says what to do, and closing returns the focus', async ({ context, page, baseURL }) => {
     await openBehindLogin(context, page, baseURL!, '#settings', false);
@@ -270,6 +284,15 @@ test('Login expired while the stream stays open: the failed command offers to re
   await reloadButton(page).click();
   await expect(page).toHaveTitle('Proxy login');
   expect(proxy.posts()).toEqual(['/api/v1/commands/pause']);
+});
+
+test('Login expired at the installer password: the failure offers to reload', async ({ context, page, baseURL }) => {
+  const proxy = await openBehindLogin(context, page, baseURL!, '#installer');
+  await proxy.expire(false);
+  await page.getByLabel('Installer password', { exact: true }).fill(pin);
+  await page.getByRole('button', { name: 'Unlock', exact: true }).click();
+  await expect(page.getByText('Request failed. Please try again later.')).toBeVisible();
+  await expect(reloadButton(page)).toHaveCount(1);
 });
 
 test('a temporary limit that got no answer offers to reload in its window', async ({ context, page, baseURL }) => {
