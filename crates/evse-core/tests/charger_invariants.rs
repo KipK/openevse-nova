@@ -623,6 +623,10 @@ fn apply(h: &mut ChargerHarness, op: Op) {
         Op::RestartNovaSettled => {
             h.ctl.drop_next_at = false;
             h.advance(250);
+            // The off time can end in that wait, and Nova's `$FE` leave in its last ms.
+            while h.ctl.next_event_ms().is_some() && h.now < CLOCK_END_MS {
+                h.advance(250);
+            }
             apply(h, Op::RestartNova);
         }
         Op::Crash(crash) => apply_crash(h, crash),
@@ -1008,6 +1012,45 @@ fn scenario_lost_wake_reports_never_shorten_the_off_time() {
     );
     // About 60 % of the share measured over 10 000 cases (24.3 %).
     assert!(share >= 14.0, "coverage: {share:.1} % < 14 %");
+}
+
+/// Seed 28c5d201: the off time ends in the last ms of the wait of [`Op::RestartNovaSettled`], so
+/// Nova's `$FE` leaves in that ms. The restart waits for its closure: the new run must not start
+/// on the 0x00 of a wake it did not send (design D7, accepted residual).
+#[test]
+fn settled_restart_waits_for_a_wake_sent_in_the_last_ms_of_its_wait() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.at_events = true;
+    ctl.boot_lock_enabled = false;
+    ctl.btn_menu = false;
+    let mut h = harness(ctl, false, 0);
+    h.start();
+    apply(
+        &mut h,
+        Op::UnseenClosure {
+            before_poll_ms: 60,
+            stop_ms: 190,
+            stop: Stop::Gate,
+            again_ms: 29_750,
+        },
+    );
+    let (from, wait_end) = (h.sent.len(), h.now + 250);
+    apply(&mut h, Op::RestartNovaSettled);
+    let fe = h.index_of(from, "FE").expect("the `$FE` of the old run");
+    assert_eq!(h.sent[fe].at_ms, wait_end);
+    assert_eq!(h.nova_start_ms, wait_end + 250);
+    assert_eq!(h.first_seen_state, Some(0x03), "the relay closed before");
+    apply(&mut h, Op::Cut(3000));
+    // The harness judges the next `$FE`.
+    apply(
+        &mut h,
+        Op::UnseenClosure {
+            before_poll_ms: 1,
+            stop_ms: 0,
+            stop: Stop::Off,
+            again_ms: 20_000,
+        },
+    );
 }
 
 /// Change `m2-pause-across-restart` task 1.2 (P6, P7, P9, P11), 10 000 cases: whatever happens
