@@ -37,7 +37,7 @@ The probes are done (design F1 to F4, F8, F15).
 
 - [ ] 4.1 After the merge, on a phone with the test charger: open five "?" in French, follow a guide link, come back to a form being typed. Then the same with the Internet of the network cut. Verify: texts, failure text, form kept [L3]
 - [ ] 4.2 On a bench board with its access point on, open a "?" on Measurements from a phone without mobile data. Verify: failure text within 10 s, page still live (F12) [L3]
-- [ ] 4.3 Protect the tags `v*` on GitHub (R2)
+- [x] 4.3 Protect the tags `v*` on GitHub (R2). 2026-12-23: ruleset active on `refs/tags/v*`, update, deletion and force push refused, no bypass (read back through the API)
 
 ## 5. Documentation
 
