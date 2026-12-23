@@ -56,6 +56,7 @@
 #![allow(dead_code)]
 
 pub mod crash;
+pub mod day;
 pub mod house;
 
 use crate::link_support::{parse_frame, Cause, FakeController};
