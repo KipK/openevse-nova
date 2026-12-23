@@ -6,7 +6,7 @@ import { extractFixtures } from '../scripts/fixtures-lib.mjs';
 
 const { states, info } = extractFixtures(readFileSync(new URL('../../api/openapi.yaml', import.meta.url), 'utf8'));
 
-test('native confirmation sends a raw ESP32 image and shows the new version after the UI reload', async ({ page, baseURL }) => {
+test('native confirmation sends a raw ESP32 image and shows the new version after the UI reload', async ({ page, request: preview }) => {
   const snapshot = states.charging;
   const old = { ...info, firmware_version: '1.0', build: 'old' };
   const next = { ...info, firmware_version: '2.0', build: 'new' };
@@ -27,12 +27,12 @@ test('native confirmation sends a raw ESP32 image and shows the new version afte
       response.end(JSON.stringify({ project: 'nova-esp32', version: '2.0+new', foreign: false }));
       return;
     }
-    const asset = await fetch(new URL(request.url!, baseURL));
-    response.writeHead(asset.status, {
-      'Content-Type': asset.headers.get('content-type')!,
-      'Content-Security-Policy': asset.headers.get('content-security-policy')!,
+    const asset = await preview.get(request.url!);
+    response.writeHead(asset.status(), {
+      'Content-Type': asset.headers()['content-type'],
+      'Content-Security-Policy': asset.headers()['content-security-policy'],
     });
-    response.end(Buffer.from(await asset.arrayBuffer()));
+    response.end(await asset.body());
   });
   await new Promise<void>(resolve => { unit.listen(0, 'localhost', resolve); });
   const origin = `http://localhost:${(unit.address() as AddressInfo).port}`;
