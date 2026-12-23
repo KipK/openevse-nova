@@ -1,6 +1,6 @@
 # Valeur du compteur trop ancienne après
 
-Après ce délai sans nouvelle valeur, Nova ne se fie plus au compteur. Il fait alors ce que vous avez choisi dans **Quand les valeurs du compteur n’arrivent plus**.
+Après ce délai sans nouvelle valeur, Nova ne se fie plus au compteur. Il fait alors ce que vous avez choisi dans **Quand les valeurs du compteur n’arrivent plus**. La charge solaire partage ce réglage : la voiture charge alors à 6 A pendant la durée réglée, puis se met en pause.
 
 Choisissez environ **trois fois** le temps entre deux valeurs. Une valeur manquante ne gêne alors pas la charge.
 
@@ -12,6 +12,6 @@ Pour trouver ce temps, ouvrez **Mesures** et regardez pendant quelques minutes l
 - **Trop court** : la charge se met en pause ou passe à 6 A alors que le compteur fonctionne.
 - **Trop long** : si le compteur s’arrête, Nova met plus de temps à s’en apercevoir.
 
-**Ne laissez jamais votre domotique renvoyer la dernière valeur à intervalle régulier.** Un compteur arrêté semblerait encore fonctionner, et Nova continuerait la charge avec une ancienne valeur.
+**Ne laissez jamais votre domotique renvoyer une ancienne valeur à intervalle régulier.** Un compteur arrêté semblerait encore fonctionner, et Nova continuerait la charge avec une ancienne valeur.
 
 [Guide complet](../../fr/load-shedding.md#les-autres-réglages)

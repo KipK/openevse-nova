@@ -106,7 +106,7 @@ Ce réglage ne sert pas avec **La batterie d’abord**.
 
 | Ce que vous voyez | Signification |
 |---|---|
-| `La charge suit le soleil : jusqu’à …` | La voiture charge avec le surplus |
+| `Suit le soleil : jusqu’à …` | La voiture charge avec le surplus |
 | `Pas assez de soleil : encore 6 A, pause dans … sans son retour.` | Un nuage |
 | `Pas de charge. Départ seul avec assez de soleil. Normal charge tout de suite.` | En attente. Pour charger maintenant, choisissez **Normal** |
 | `À 6 A, pause dans …` ou `Charge en pause :`, suivi d’une raison | Aucune valeur utilisable n’arrive. Vérifiez le compteur ou la domotique, et **Réglages** > **Mesures** |
