@@ -63,7 +63,7 @@ Nova takes another route. It is one `no_std` Rust program running directly on th
   time. The RAM budget is part of the design, and the build checks it:
   - the linker refuses a main stack under 32 KB;
   - the build refuses an image over its size gate.
-- **Small and reproducible images.** The release image is about 1.24 MB today. That covers Wi-Fi
+- **Small and reproducible images.** The release image is about 1.25 MB today. That covers Wi-Fi
   with access-point fallback, DHCP, mDNS, SNTP, MQTT, power-cut-safe storage, the HTTP and
   WebSocket API, the web UI, over-the-air updates and load shedding. Two builds of the same commit are byte-identical on any machine.
 - **The same code on a PC and on the chip.** The domain crates are plain `no_std` libraries:
@@ -264,6 +264,7 @@ An item is ticked once it is done and verified at least on host tests (L1). Deta
 - [x] MQTT client: broker connection, raw measurement topics, minimal state publication
 - [x] Meter input over MQTT (power, current per phase, voltage, power limit), with freshness per source
 - [x] Measured grid voltage used by the energy meter and sent to the controller
+- [x] Measurements page: every meter topic in one place, with its live value and direction ([guide](docs/mqtt-meter-recipe.md))
 - [x] Load shedding (optional): power limit and current limit per phase, fallback when the meter stops ([guide](docs/load-shedding.md))
 - [x] A load shedding pause resumes by itself after Nova restarts, crashes or is updated
 - [ ] Solar divert (optional)

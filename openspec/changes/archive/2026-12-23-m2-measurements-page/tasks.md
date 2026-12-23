@@ -43,8 +43,8 @@ No probe is open: the only measurement a decision needed, the UI size, is done (
 
 ## 5. L3 on the test charger (owner)
 
-- [ ] 5.1 Update 192.168.1.147 by OTA with its topics stored. Verify: the Measurements page shows the same topics and live values, load shedding stays set, no warning [L3]
-- [ ] 5.2 The owner compares the direction sentence with the meter, and reads both pages in French. Verify: approval recorded here [L3]
+- [x] 5.1 Update 192.168.1.147 by OTA with its topics stored. Verify: the Measurements page shows the same topics and live values, load shedding stays set, no warning [L3]. 2026-12-23, build cdff0f7: topics, connection, load shedding and limits identical before and after (read over the API), live values of power, current, voltage and received limit, charge held at 0 A until two new readings then 16 A allowed, no warning; page confirmed by the owner
+- [x] 5.2 The owner compares the direction sentence with the meter, and reads both pages in French. Verify: approval recorded here [L3]. 2026-12-23: the owner confirms the direction and the value against the meter. The French field texts are replaced by the short lines of `m2-online-help`, approved word for word the same day; they are read on the unit with that change (its task 4.1)
 
 ## Workflow follow-up
 
