@@ -83,7 +83,7 @@ do_ui() {
       && npx playwright install --only-shell chromium && npm run test:e2e -- --project=chromium
   ) || return 1
   [ "$before" = "$(ui_assets)" ] || { echo "the build changed firmware/esp32/ui: commit the rebuilt assets"; return 1; }
-  [ "$(ls firmware/esp32/ui | tr '\n' ' ')" = "app.js apple-touch-icon.png index.html success.html " ]
+  [ "$(ls firmware/esp32/ui | tr '\n' ' ')" = "app.js apple-touch-icon.png icon-512.png index.html manifest.webmanifest success.html " ]
 }
 do_firmware() {
   # shellcheck disable=SC1091

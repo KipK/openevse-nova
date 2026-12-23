@@ -17,8 +17,8 @@ export interface RecordedRequest {
   path: string;
   headers: Record<string, string>;
   body: string | null;
-  /** Recorded for the help's host only. */
   credentials?: RequestCredentials;
+  /** Recorded for the help's host only. */
   referrerPolicy?: ReferrerPolicy;
   /** Set when the caller aborted the request or cancelled its body. */
   aborted?: boolean;
@@ -78,8 +78,9 @@ export class FakeFetch {
       path: nova ? url.pathname + url.search : url.href,
       headers: Object.fromEntries(new Headers(init.headers).entries()),
       body: typeof init.body === 'string' ? init.body : null,
+      credentials: init.credentials,
     };
-    if (!nova) Object.assign(request, { credentials: init.credentials, referrerPolicy: init.referrerPolicy });
+    if (!nova) request.referrerPolicy = init.referrerPolicy;
     this.requests.push(request);
     const label = `${request.method} ${request.path}`;
 

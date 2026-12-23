@@ -1,6 +1,6 @@
 # Nova web UI
 
-Svelte 5 (runes), Vite and TypeScript. The build writes exactly four files, `index.html`, `app.js`, and from `public/` `success.html` (Apple's captive success page) and `apple-touch-icon.png` (iPhone home screen), into
+Svelte 5 (runes), Vite and TypeScript. The build writes exactly six files, `index.html`, `app.js`, and from `public/` `success.html` (Apple's captive success page), `apple-touch-icon.png` (iPhone home screen), `manifest.webmanifest` and `icon-512.png` (installation as an app, over https only), into
 `../firmware/esp32/ui/`; they are committed, and CI checks that a clean build reproduces them byte for byte.
 Design: `openspec/changes/m1-web-ui/design.md` (D1 build, D11 i18n, D12 tokens).
 

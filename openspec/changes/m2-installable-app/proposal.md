@@ -39,4 +39,4 @@ None.
 
 ## Impact
 
-`web-ui`, one content type in `firmware/esp32/build.rs`, the file lists of the build checks, `docs/`. About 1.6 kB more of embedded UI: a prototype measured 101,654 B of the 102,400 B allowed, so no new budget is asked. To be done before the UI part of `m2-solar-divert`, which already raises that budget.
+`web-ui`, the file lists of the build checks, `docs/`. About 1.6 kB more of embedded UI: a prototype measured 101,654 B of the 102,400 B allowed, so no new budget is asked. To be done before the UI part of `m2-solar-divert`, which already raises that budget.

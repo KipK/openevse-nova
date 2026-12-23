@@ -9,6 +9,15 @@ const style = document.createElement('style');
 style.textContent = tokens;
 document.head.append(style);
 
+// Over http no browser installs the page, so the manifest would only cost a request. The cookies let it pass a proxy's login.
+if (location.protocol === 'https:') {
+  const manifest = document.createElement('link');
+  manifest.rel = 'manifest';
+  manifest.crossOrigin = 'use-credentials';
+  manifest.href = '/manifest.webmanifest';
+  document.head.append(manifest);
+}
+
 startTheme();
 startLang();
 mount(App, { target: document.getElementById('app')! });

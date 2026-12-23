@@ -37,7 +37,7 @@ function inputValues(): string[] {
 }
 
 describe('requests and errors', () => {
-  it('sends JSON with the exact media type and no cookie, and only on /api/v1', async () => {
+  it('sends JSON with the exact media type, the cookies of its own site, and only on /api/v1', async () => {
     api.http.on('POST', '/api/v1/commands/pause', json(200, {})).on('GET', '/api/v1/state', json(200, { ok: 1 }));
     await client.command('/api/v1/commands/pause');
     await client.get('/api/v1/state');
@@ -46,6 +46,7 @@ describe('requests and errors', () => {
     expect(post!.body).toBe('{}');
     expect(api.http.sent('GET', '/api/v1/state')[0]!.headers['content-type']).toBeUndefined();
     expect(api.http.requests.every((r) => r.path.startsWith('/api/v1/'))).toBe(true);
+    expect(api.http.requests.map((r) => r.credentials)).toEqual(['same-origin', 'same-origin']);
   });
 
   it('decodes the error body into a typed code and its details', async () => {

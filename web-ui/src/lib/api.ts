@@ -302,7 +302,8 @@ export class ApiClient {
         body: req.body === undefined ? undefined : JSON.stringify(req.body),
         signal: abort.signal,
         cache: 'no-store',
-        credentials: 'omit',
+        // Nova uses no cookie: they are for a proxy in front of it that asks for a login.
+        credentials: 'same-origin',
       });
       return await this.decodeResponse(res, !!req.bearer);
     } catch (e) {

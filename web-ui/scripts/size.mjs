@@ -5,8 +5,9 @@ import { fileURLToPath } from 'node:url';
 
 const dir = fileURLToPath(new URL('../../firmware/esp32/ui/', import.meta.url));
 const files = readdirSync(dir).sort();
-if (files.join() !== 'app.js,apple-touch-icon.png,index.html,success.html') {
-  console.error(`size: expected exactly index.html, app.js, success.html and apple-touch-icon.png in firmware/esp32/ui, found: ${files.join(', ')}`);
+const expected = ['app.js', 'apple-touch-icon.png', 'icon-512.png', 'index.html', 'manifest.webmanifest', 'success.html'];
+if (files.join() !== expected.join()) {
+  console.error(`size: expected exactly ${expected.join(', ')} in firmware/esp32/ui, found: ${files.join(', ')}`);
   process.exit(1);
 }
 let total = 0;
