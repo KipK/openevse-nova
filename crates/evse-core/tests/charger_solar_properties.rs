@@ -174,12 +174,15 @@ impl Oracle {
         if changed || cap.is_none() {
             self.unproven_until = now;
         }
-        if cap.is_none() {
-            // The newest reading counts from the choice of mode Solar.
-            self.bad_since = None;
-            self.good_since = None;
+        if changed || cap.is_none() {
+            // The newest reading is judged again, by the new settings or the new mode.
             let newest = house.readings.len().saturating_sub(1);
             self.judged = newest.max(self.other_phases);
+            // One of another phase count may be enough by the new one.
+            self.good_since = (self.judged > newest).then_some(now);
+        }
+        if cap.is_none() {
+            self.bad_since = None;
         }
 
         // The readings of this step.
@@ -218,6 +221,15 @@ impl Oracle {
             self.good_since = None;
         }
 
+        let first_pause = house.h.index_of(self.sent, "FS");
+        let paused_first = first_pause.is_some_and(|fs| {
+            let wake = ["FE", "SB"].map(|f| house.h.index_of(self.sent, f));
+            wake.into_iter().flatten().all(|wake| fs < wake)
+        });
+        // A pause ends the start before it.
+        if paused_first {
+            self.woken_at = None;
+        }
         // Nova's own wakes in this step.
         let first_wake = house.h.sent[self.sent..]
             .iter()
@@ -241,6 +253,9 @@ impl Oracle {
                 self.woken_at = Some(wake.at_ms);
                 self.reached.starts += 1;
             }
+        }
+        if first_pause.is_some() && !paused_first {
+            self.woken_at = None;
         }
         // INV9: only a decision taken since the gates opened spares the dwell.
         let open = s.closed.is_empty();
@@ -290,7 +305,8 @@ impl Oracle {
                     "{cap} mA at {now}, {highest} mA of sun"
                 );
             }
-            if !live {
+            // A turn comes each second at least.
+            if !newest.is_some_and(|at| now - at <= DELAY_MS + 1_000) {
                 // INV4.
                 prop_assert!(cap <= 6_000, "{cap} mA without a reading at {now}");
                 let started = self.woken_at.is_some_and(|at| now - at <= START_MAX_MS);
@@ -405,6 +421,8 @@ fn run_ops(period_ms: u64, hold_s: u16, ops: &[Op]) -> Result<Reached, TestCaseE
             Op::Reboot => {
                 // The harness wants the correction after the re-send at once.
                 house.h.ctl.clear_overrides();
+                // It ends a start too.
+                oracle.woken_at = None;
                 let bytes = house.h.ctl.boot(house.h.now, false);
                 house.h.inject(&bytes);
             }
