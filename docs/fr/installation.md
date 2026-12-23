@@ -27,7 +27,7 @@ Il vous faut la borne sous tension, un téléphone ou un ordinateur, et le nom e
 
 ## Le mot de passe installateur
 
-Il protège les réglages. Saisissez-le et appuyez sur **Déverrouiller**. Recharger la page vous laisse déverrouillé ; un nouvel onglet le redemande. Les pages se verrouillent toutes seules après 10 minutes sans usage, et dans tous les cas au bout d’une heure. Appuyez sur **Verrouiller** quand vous avez fini, surtout sur un appareil partagé. Après 5 mots de passe faux, il faut attendre, de plus en plus longtemps.
+Il protège les réglages. Saisissez-le et appuyez sur **Déverrouiller**. Recharger la page vous laisse déverrouillé ; un nouvel onglet le redemande. Les pages se verrouillent toutes seules après 10 minutes sans usage, et dans tous les cas au bout d’une heure. Touchez le cadenas en haut de la page (**Verrouiller**) quand vous avez fini, surtout sur un appareil partagé. Après 5 mots de passe faux, il faut attendre, de plus en plus longtemps.
 
 ## La page Installateur
 

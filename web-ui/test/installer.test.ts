@@ -307,3 +307,22 @@ it.each(['unclaimed', 'recovery_required'])('scenario_reload_on_a_unit_that_was_
   expect(sessionStorage.length).toBe(0);
   expect(screen.queryByRole('button', { name: 'Lock' })).toBeNull();
 });
+
+it('scenario_lock_from_any_page', async () => {
+  sessionStorage.setItem('nova.session', token);
+  fake.http.on('POST', logout, json(200, {}));
+  for (const name of ['system', 'limits', 'measurements', 'shedding']) fake.http.on('GET', '/api/v1/installer/' + name, apiError(503, 'busy'));
+  await start();
+  for (const page of ['charge', 'history', 'settings', 'status', 'wifi', 'measurements']) {
+    await go(page);
+    await advance(0);
+    expect(button('Lock').title, page).toBe('Lock');
+  }
+  button('Lock').click();
+  await advance(0);
+  expect(posts(logout)[0]!.headers.authorization).toBe('Bearer ' + token);
+  expect(screen.queryByRole('button', { name: 'Lock' })).toBeNull();
+  expect(button('Unlock')).toBeTruthy();
+  expect(document.activeElement).toBe(screen.getByRole('heading', { level: 1 }));
+  expect(sessionStorage.length).toBe(0);
+});

@@ -125,6 +125,7 @@ it('scenario_update_through_the_access_point', async () => {
   expect(uploads[0]!.method).toBe('POST');
   expect(uploads[0]!.headers.get('Content-Type')).toBe('application/octet-stream');
   expect(uploads[0]!.path).toBe('/api/v1/installer/firmware');
+  expect(screen.queryByRole('button', { name: 'Lock' })).toBeNull();
   uploads[0]!.progress(1, 4);
   await advance(0);
   expect(screen.getByRole('progressbar').getAttribute('value')).toBe('0.25');

@@ -21,6 +21,8 @@ A reload keeps the session. Not a goal: staying logged in after the tab is close
 - **D3. The stored text is checked against the token format** before it is used in a header.
 - **D4. Dropped when the page learns that the session ended**: Lock (from the tab at once, before its request leaves the queue), a PIN change, any installer 401, an erased unit. When the storage refuses, the session works until the reload, as before.
 
+- **D5. One padlock, in the header.** An open padlock (44 px target, name "Lock") beside the connection state, only while the session is open. It replaces the button of the Installer page: one place, the same everywhere. Not shown in the first setup, where the session is needed to go on, nor during an upload. It works without a connection too: the tab forgets the token. Edits not saved are dropped, as when leaving the page.
+
 ## Failure modes
 
 | Case | Result |

@@ -27,7 +27,7 @@ You need the charger powered on, a phone or computer, and the name and password 
 
 ## The installer password
 
-It protects the settings. Type it and press **Unlock**. Reloading the page keeps you unlocked; a new tab asks for it again. The pages lock by themselves after 10 minutes without use, and after one hour in any case. Press **Lock** when you have finished, especially on a shared device. After 5 wrong passwords, you must wait, longer each time.
+It protects the settings. Type it and press **Unlock**. Reloading the page keeps you unlocked; a new tab asks for it again. The pages lock by themselves after 10 minutes without use, and after one hour in any case. Tap the padlock at the top of the page (**Lock**) when you have finished, especially on a shared device. After 5 wrong passwords, you must wait, longer each time.
 
 ## The Installer page
 

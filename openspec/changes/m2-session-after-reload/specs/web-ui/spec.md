@@ -58,3 +58,16 @@ On a claimed unit that is not commissioned, or has no stored Wi-Fi network as re
 #### Scenario: Browser opened after the join
 - **WHEN** the UI is opened at `http://192.168.4.1/` in another window or browser after a successful join
 - **THEN** the end page shows the new address with no login, and "Finish: switch off the setup network and open Nova on my network" asks for the PIN only when it is used, then restarts Nova
+
+## ADDED Requirements
+
+### Requirement: The installer session is locked from any page
+While an installer session is open, the header of every page SHALL offer the Lock action as one padlock button, also when the connection to Nova is lost. It SHALL NOT be shown during the first setup or a firmware upload.
+
+#### Scenario: Lock from any page
+- **WHEN** the installer is logged in and presses the padlock on the Measurements page
+- **THEN** the session ends, the page asks for the PIN, and the padlock is gone
+
+#### Scenario: No padlock without a session
+- **WHEN** nobody is logged in as installer
+- **THEN** the header has no padlock

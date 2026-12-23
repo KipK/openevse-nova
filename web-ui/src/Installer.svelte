@@ -66,9 +66,7 @@
     <div class="intro">
       <h2><span><Icon name={access.unlocked ? 'unlocked' : 'lock'} /></span>{t(claim ? 'setup.create_password' : access.unlocked ? 'auth.open' : 'auth.locked')}</h2>
       <p>{t(claim ? 'setup.password_intro' : access.unlocked ? 'auth.hint' : 'auth.intro')}</p>
-      {#if access.unlocked}
-        <button type="button" {disabled} onclick={() => { revealed = ''; access.lock(); }}>{t('auth.lock')}</button>
-      {:else if showHost}
+      {#if !access.unlocked && showHost}
         <p class="host">{t('auth.host')}<strong>{location.host}</strong></p>
       {/if}
     </div>
@@ -118,7 +116,6 @@
   .entry { position: relative; }
   .entry button { position: absolute; inset: 0 0 0 auto; border: 0; background: transparent; font-size: .84rem; }
   input { padding-right: 5.5rem; }
-  .intro button { margin-top: 16px; }
   .primary { background: var(--lime); color: var(--limeink); }
   button:disabled, input:disabled { background: var(--bg); color: var(--muted); cursor: default; }
   small { color: var(--muted); margin-top: -9px; }

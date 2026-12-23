@@ -180,6 +180,7 @@ it('scenario_reload_mid_setup_with_a_live_session', async () => {
   await start('charging');
   expect(heading('Connect to Wi-Fi')).toBeTruthy();
   expect(sent('POST', login)).toHaveLength(0);
+  expect(screen.queryByRole('button', { name: 'Lock' })).toBeNull();
 });
 
 it('a claimed and commissioned unit with a stored SSID shows the normal UI', async () => {
