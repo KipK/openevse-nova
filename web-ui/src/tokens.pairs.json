@@ -7,6 +7,8 @@
     ["limeink", "lime"],
     ["blueink", "blue"],
     ["greenink", "green"],
+    ["greenink", "bg"],
+    ["greenink", "paper"],
     ["amberink", "amber"],
     ["redink", "red"]
   ],

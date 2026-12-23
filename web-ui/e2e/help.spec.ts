@@ -85,6 +85,37 @@ test('the page behind an open window does not scroll', async ({ page }) => {
   await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(0);
 });
 
+for (const colorScheme of ['light', 'dark'] as const) {
+  test(`every link has a colour of the palette, never the browser's own, ${colorScheme}`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme });
+    await serve(page);
+    await open(page, '#measurements');
+    // The colours of the visible links that are no token of the theme.
+    const strangers = () => page.evaluate(() => {
+      const root = getComputedStyle(document.documentElement);
+      const probe = document.body.appendChild(document.createElement('i'));
+      const palette = ['ink', 'muted', 'limeink', 'blueink', 'greenink', 'amberink', 'redink'].map(name => {
+        probe.style.color = root.getPropertyValue('--' + name);
+        return getComputedStyle(probe).color;
+      });
+      probe.remove();
+      const links = [...document.querySelectorAll('a')].filter(link => link.checkVisibility());
+      return { count: links.length, strangers: links.filter(link => !palette.includes(getComputedStyle(link).color)).map(link => link.textContent) };
+    });
+    for (const hash of ['charge', 'settings', 'status', 'installer', 'mqtt', 'measurements', 'shedding', 'developer']) {
+      await page.goto('/#' + hash);
+      await expect(page.locator('h1')).toBeFocused();
+      const found = await strangers();
+      expect(found.count).toBeGreaterThan(0);
+      expect(found.strangers, hash).toEqual([]);
+    }
+    await page.goto('/#measurements');
+    await page.getByRole('button', { name: 'Aide : Puissance réseau', exact: true }).click();
+    await expect(page.getByRole('dialog').getByRole('link')).toBeVisible();
+    expect((await strangers()).strangers).toEqual([]);
+  });
+}
+
 test('nothing leaves for another host before a click on "?", and one click sends one request', async ({ page }) => {
   const away = await serve(page);
   await open(page, '#measurements');

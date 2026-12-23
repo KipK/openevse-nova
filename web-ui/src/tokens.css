@@ -63,6 +63,12 @@ html {
 body {
   margin: 0;
 }
+a {
+  color: var(--greenink);
+}
+[data-notice] a {
+  color: inherit;
+}
 :focus-visible {
   outline: 3px solid var(--focus);
   outline-offset: 2px;

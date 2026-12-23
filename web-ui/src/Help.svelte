@@ -95,6 +95,6 @@
   .text { overflow-wrap: anywhere; }
   .text p, .text ul { margin: 0 0 12px; color: var(--ink); }
   .text ul { padding-inline-start: 1.3em; }
-  .text a { display: inline-flex; align-items: center; min-height: var(--target); margin-bottom: 8px; color: var(--ink); }
+  .text a { display: inline-flex; align-items: center; min-height: var(--target); margin-bottom: 8px; }
   .text .source { margin: 0; color: var(--muted); font-size: .85rem; }
 </style>
