@@ -21,12 +21,13 @@ use std::{format, vec};
 
 use config::{
     encode, encode_version, validate_ap_psk, validate_installer, validate_mqtt, validate_shedding,
-    validate_system, validate_user, Credentials, EnergyRecord, Installer, MqttInput,
-    MqttMeasurementsInput, Provisioning, Record, RecordKey, Secret, SheddingInput, SystemInput,
-    DEFAULT_NOMINAL_VOLTAGE_MV,
+    validate_solar, validate_system, validate_user, Credentials, EnergyRecord, Installer,
+    MqttInput, MqttMeasurementsInput, Provisioning, Record, RecordKey, Secret, SheddingInput,
+    SolarInput, SystemInput, DEFAULT_NOMINAL_VOLTAGE_MV,
 };
 use evse_core::charger::{Mode, UserSettings};
 use evse_core::shedding::Settings;
+use evse_core::solar::{self, Battery, Reference};
 use nvs_map::{RamFlash, RecordMap, FLASH_SECTOR};
 
 pub mod cli;
@@ -119,6 +120,30 @@ impl Default for SheddingSpec {
     }
 }
 
+/// The solar settings of the installer record (m2-solar-divert D7), with the defaults of a unit where
+/// they were never set, but enabled. The refresh delay is the one of [`SheddingSpec`].
+pub struct SolarSpec {
+    pub enabled: bool,
+    /// `"grid"` or `"solar_power"`.
+    pub reference: String,
+    pub accepted_grid_power_w: u32,
+    pub hold_s: u32,
+    /// `"none"`, `"battery_first"` or `"car_first"`.
+    pub battery: String,
+}
+
+impl Default for SolarSpec {
+    fn default() -> SolarSpec {
+        SolarSpec {
+            enabled: true,
+            reference: "grid".into(),
+            accepted_grid_power_w: solar::Settings::DEFAULT.accepted_w,
+            hold_s: solar::Settings::DEFAULT.hold_s.into(),
+            battery: "none".into(),
+        }
+    }
+}
+
 /// What to put in the image. Every record is optional. No `Debug`: it holds secrets.
 #[derive(Default)]
 pub struct Spec {
@@ -134,7 +159,12 @@ pub struct Spec {
     /// Load shedding settings: the installer record is written in v3 (needs `installer_phases`).
     /// `None`: v1 or v2, a record from before these settings.
     pub shedding: Option<SheddingSpec>,
+    /// Solar settings: the installer record is written in v4 when they differ from the defaults
+    /// (needs `installer_phases`). `None`: a record from before them.
+    pub solar: Option<SolarSpec>,
     pub user_off: bool,
+    /// Mode Solar in the user record, whatever `solar` says; exclusive with `user_off`.
+    pub user_solar: bool,
     pub user_limit_ma: Option<u32>,
     pub installer_pin: Option<String>,
     /// Salt of the credentials record. `None`: 16 bytes of the host's `/dev/urandom`.
@@ -222,12 +252,14 @@ pub fn build_image(spec: &Spec, size: u32) -> Result<Vec<u8>, String> {
     Ok(flash.into_inner())
 }
 
-/// The installer record in v1 without [`Spec::installer_phases`], in v2 without
-/// [`Spec::shedding`]; every other record in its current version.
+/// The installer record in v1 without [`Spec::installer_phases`], in v2 without [`Spec::shedding`]
+/// and [`Spec::solar`]; every other record in its current version.
 fn encode_record(spec: &Spec, record: &Record) -> Result<config::RecordBytes, config::FieldError> {
     match record {
         Record::Installer(_) if spec.installer_phases.is_none() => encode_version(record, 1),
-        Record::Installer(_) if spec.shedding.is_none() => encode_version(record, 2),
+        Record::Installer(_) if spec.shedding.is_none() && spec.solar.is_none() => {
+            encode_version(record, 2)
+        }
         _ => encode(record),
     }
 }
@@ -254,34 +286,54 @@ fn store_collects(image: &[u8], key: RecordKey, bytes: &[u8]) -> Result<bool, St
 
 /// The installer record of `spec` with the maximum `ma`.
 fn installer_of(spec: &Spec, ma: u32) -> Result<Installer, String> {
-    let installer = validate_installer(ma, spec.installer_phases.unwrap_or(1))
+    let mut installer = validate_installer(ma, spec.installer_phases.unwrap_or(1))
         .map_err(|e| format!("installer: {e:?}"))?;
-    let Some(s) = &spec.shedding else {
-        return Ok(installer);
-    };
-    if spec.installer_phases.is_none() {
-        return Err("the --shedding options need --phases".into());
+    if spec.installer_phases.is_none() && (spec.shedding.is_some() || spec.solar.is_some()) {
+        return Err("the --shedding and --solar options need --phases".into());
     }
-    let shedding = validate_shedding(&SheddingInput {
-        enabled: s.enabled,
-        power_limit_w: s.power_limit_w,
-        current_limit_ma: s.current_limit_ma,
-        refresh_delay_s: s.refresh_delay_s,
-        fallback: &s.fallback,
-        rise_filter_s: s.rise_filter_s,
-    })
-    .map_err(|e| format!("shedding: {e:?}"))?;
-    Ok(installer.with_shedding(shedding))
+    if let Some(s) = &spec.shedding {
+        let shedding = validate_shedding(&SheddingInput {
+            enabled: s.enabled,
+            power_limit_w: s.power_limit_w,
+            current_limit_ma: s.current_limit_ma,
+            refresh_delay_s: s.refresh_delay_s,
+            fallback: &s.fallback,
+            rise_filter_s: s.rise_filter_s,
+        })
+        .map_err(|e| format!("shedding: {e:?}"))?;
+        installer = installer.with_shedding(shedding);
+    }
+    if let Some(s) = &spec.solar {
+        let update = validate_solar(&SolarInput {
+            enabled: s.enabled,
+            reference: &s.reference,
+            accepted_grid_power_w: s.accepted_grid_power_w,
+            hold_s: s.hold_s,
+            battery: &s.battery,
+            refresh_delay_s: installer.shedding().refresh_delay_s.into(),
+        })
+        .map_err(|e| format!("solar: {e:?}"))?;
+        installer = installer.with_solar(update.settings);
+    }
+    Ok(installer)
 }
 
 fn records(spec: &Spec) -> Result<Vec<Record>, String> {
     let mut out = Vec::new();
     if let Some(ma) = spec.installer_max_ma {
         out.push(Record::Installer(installer_of(spec, ma)?));
-    } else if spec.installer_phases.is_some() || spec.shedding.is_some() {
-        return Err("--phases and the --shedding options need --installer-max-ma".into());
+    } else if spec.installer_phases.is_some() || spec.shedding.is_some() || spec.solar.is_some() {
+        return Err(
+            "--phases, the --shedding and the --solar options need --installer-max-ma".into(),
+        );
     }
-    if spec.user_off || spec.user_limit_ma.is_some() {
+    let mode = match (spec.user_off, spec.user_solar) {
+        (true, true) => return Err("--user-off and --user-solar exclude each other".into()),
+        (true, false) => Mode::Off,
+        (false, true) => Mode::Solar,
+        (false, false) => Mode::Normal,
+    };
+    if mode != Mode::Normal || spec.user_limit_ma.is_some() {
         // Without a limit the user record follows the installer maximum, as
         // `UserSettings::defaults` does.
         let permanent_ma = spec
@@ -289,11 +341,7 @@ fn records(spec: &Spec) -> Result<Vec<Record>, String> {
             .or(spec.installer_max_ma)
             .ok_or("a user record needs --user-limit-ma or --installer-max-ma")?;
         let user = UserSettings {
-            mode: if spec.user_off {
-                Mode::Off
-            } else {
-                Mode::Normal
-            },
+            mode,
             permanent_ma,
             temporary: None,
         };
@@ -398,21 +446,46 @@ pub fn ap_psk_matches(image: &[u8], ap_psk: &str) -> Result<Option<bool>, String
 }
 
 /// One line per record of an image, without any secret: the key, whether it decodes and, when it
-/// does, its version.
+/// does, its version; then mode Solar and the solar settings where they are stored.
 pub fn inspect_image(image: &[u8]) -> Result<Vec<String>, String> {
     let mut lines: Vec<String> = load_records(image)?
         .iter()
         .map(|(key, bytes)| {
             // The version byte follows the key; it means something only once the record decoded.
-            let state = match (config::decode(*key, bytes), bytes.get(1)) {
-                (Ok(_), Some(version)) => format!("ok, v{version}"),
-                _ => "unreadable".into(),
+            let (state, solar) = match (config::decode(*key, bytes), bytes.get(1)) {
+                (Ok(record), Some(version)) => (format!("ok, v{version}"), solar_of(&record)),
+                _ => ("unreadable".into(), String::new()),
             };
-            format!("{key:?}: {state} ({} B)", bytes.len())
+            format!("{key:?}: {state} ({} B){solar}", bytes.len())
         })
         .collect();
     if lines.is_empty() {
         lines.push("no records".into());
     }
     Ok(lines)
+}
+
+/// What a record says about solar charging, in the words of the options; empty when it says nothing.
+fn solar_of(record: &Record) -> String {
+    match record {
+        Record::User(user) if user.mode == Mode::Solar => ", mode solar".into(),
+        Record::Installer(i) if i.solar() != solar::Settings::DEFAULT => {
+            let s = i.solar();
+            let option = if s.enabled { "on" } else { "off" };
+            let reference = match s.reference {
+                Reference::Grid => "grid",
+                Reference::SolarPower => "solar_power",
+            };
+            let battery = match s.battery {
+                Battery::None => "none",
+                Battery::BatteryFirst => "battery_first",
+                Battery::CarFirst => "car_first",
+            };
+            format!(
+                ", solar {option}: reference {reference}, accepted {} W, hold {} s, battery {battery}",
+                s.accepted_w, s.hold_s
+            )
+        }
+        _ => String::new(),
+    }
 }

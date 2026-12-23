@@ -402,6 +402,105 @@ fn shedding_options_write_an_installer_v3_record() {
     }
 }
 
+/// m2-solar-divert task 2.5: the `--solar` flags write an installer record in v4 and `--user-solar`
+/// a user record in mode Solar, which a boot reads back; `inspect` shows both.
+#[test]
+fn solar_options_write_an_installer_v4_record_and_mode_solar() {
+    use evse_core::solar::{self, Battery, Reference};
+    let out = temp("solar.bin");
+    let provision = |extra: &[&str]| {
+        let mut args = vec!["provision", "--out", &out, "--size", "0x5000"];
+        args.extend_from_slice(extra);
+        run(&args, "")?;
+        let image = std::fs::read(&out).unwrap();
+        Ok::<_, String>((manager(&image), run(&["inspect", &out], "").unwrap()))
+    };
+    let limits = ["--installer-max-ma", "32000", "--phases", "3"];
+    let with = |extra: &[&'static str]| [&limits[..], extra].concat();
+
+    let (m, lines) = provision(&with(&[
+        "--solar-reference",
+        "solar_power",
+        "--solar-accepted-grid-power-w",
+        "400",
+        "--solar-hold-s",
+        "600",
+        "--solar-battery",
+        "car_first",
+        "--shedding-power-limit-w",
+        "9000",
+        "--shedding-refresh-delay-s",
+        "45",
+        "--user-solar",
+    ]))
+    .expect("valid");
+    let set = solar::Settings {
+        enabled: true,
+        reference: Reference::SolarPower,
+        accepted_w: 400,
+        hold_s: 600,
+        battery: Battery::CarFirst,
+    };
+    assert_eq!(m.solar(), set);
+    assert_eq!(m.shedding().power_limit_w, 9_000);
+    assert_eq!(m.shedding().refresh_delay_s, 45);
+    assert_eq!(m.installer_phases(), 3);
+    assert_eq!(m.boot_settings().mode, Mode::Solar);
+    assert_eq!(m.boot_settings().permanent_ma, 32_000);
+    assert!(!m.warnings().user_settings_lost && !m.warnings().installer_unreadable);
+    let line = |key: &str| {
+        let mut found = lines.lines().filter(|l| l.starts_with(key));
+        found.next().expect("one line per record").to_string()
+    };
+    assert_eq!(
+        line("Installer"),
+        "Installer: ok, v4 (24 B), solar on: reference solar_power, accepted 400 W, hold 600 s, \
+         battery car_first"
+    );
+    let user = line("User");
+    assert!(
+        user.starts_with("User: ok, v1") && user.ends_with(", mode solar"),
+        "{user}"
+    );
+
+    // The option alone, without shedding.
+    let (m, lines) = provision(&with(&["--solar"])).expect("valid");
+    let on = solar::Settings {
+        enabled: true,
+        ..solar::Settings::DEFAULT
+    };
+    assert_eq!((m.solar(), m.shedding()), (on, Settings::DISABLED));
+    assert!(lines.contains("Installer: ok, v4"), "{lines}");
+    // Off with another setting kept, then everything at its default: the format from before solar.
+    let (m, lines) = provision(&with(&["--solar-disabled", "--solar-hold-s", "0"])).expect("valid");
+    assert!(!m.solar().enabled && m.solar().hold_s == 0);
+    assert!(lines.contains("solar off: reference grid"), "{lines}");
+    let (m, lines) = provision(&with(&["--solar-disabled"])).expect("valid");
+    assert_eq!(m.solar(), solar::Settings::DEFAULT);
+    assert!(lines.contains("Installer: ok, v3"), "{lines}");
+    assert!(!lines.contains("solar"), "{lines}");
+    // Mode Solar with the option off can be built: the L2 image of that state.
+    let (m, _) = provision(&with(&["--user-solar"])).expect("valid");
+    assert_eq!(m.boot_settings().mode, Mode::Solar);
+    assert!(!m.solar().enabled);
+
+    for (args, names) in [
+        (with(&["--solar-hold-s", "4000"]), "hold_s"),
+        (
+            with(&["--solar-accepted-grid-power-w", "6000"]),
+            "accepted_grid_power_w",
+        ),
+        (with(&["--solar-reference", "sun"]), "reference"),
+        (with(&["--solar-battery", "last"]), "battery"),
+        (with(&["--user-off", "--user-solar"]), "--user-solar"),
+        (vec!["--installer-max-ma", "32000", "--solar"], "--phases"),
+        (vec!["--solar"], "--installer-max-ma"),
+    ] {
+        let err = provision(&args).expect_err("refused");
+        assert!(err.contains(names), "{err}");
+    }
+}
+
 // ---- m2-mqtt-client task 2.6 ----
 
 const MQTT_ARGS: [&str; 18] = [

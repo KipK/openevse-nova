@@ -39,7 +39,7 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 - [x] 2.2 `ModeV1::Solar` in user record v1; the write timing of Normal applies. Verify: "Mode Solar restored", "Mode toggling flood" with three modes, the 5000 ms of "Storage latency when heap is low" for Solar; a test decodes the new record with the previous mode enum and gets an unreadable record, so mode Off [L1]
 - [x] 2.3 Validation. Verify: one test per rule, "Hold time too long" [L1]
 - [x] 2.4 The solar store job, serialised with limits and shedding, writing the shared refresh delay; refused before the mark, without limits, and when it turns the option off in mode Solar. Verify: "Solar stored beside shedding", "Write failed", "Option turned off in mode Solar", "Unreadable installer record"; a power-cut test gives the old or the new record [L1]
-- [ ] 2.5 `nova-nvs`: solar flags and mode `solar` in `provision` and `inspect`. Verify: its tests [L1]
+- [x] 2.5 `nova-nvs`: solar flags and mode `solar` in `provision` and `inspect`. Verify: its tests [L1]
 - [ ] 2.6 Code review by a read-only `senior-dev`. Verify: findings fixed or answered
 
 ## 3. `evse-core`: the solar cap (`senior-dev`)

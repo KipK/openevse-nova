@@ -12,7 +12,7 @@ use config::{
     encode, validate_system, EnergyRecord, Record, RecordKey, SystemInput, BUILD_FLOOR_UNIX_S,
 };
 use evse_core::charger::{Mode, TemporarySetting, UserSettings, TEMPORARY_MAX_S};
-use nova_nvs::{build_image, MqttSpec, SheddingSpec, Spec, SystemSpec};
+use nova_nvs::{build_image, MqttSpec, SheddingSpec, SolarSpec, Spec, SystemSpec};
 use nvs_map::{CacheAdmit, FlashStats, RamFlash, RecordMap, CACHE_HOT_LINES, CACHE_LINE};
 
 /// The `nvs` partition of `partitions/min_spiffs.csv` and `openevse_16mb.csv`.
@@ -51,7 +51,8 @@ fn largest_mqtt() -> MqttSpec {
 /// A commissioned, claimed unit: installer, user and credentials records, and the system record
 /// of the L2 fixture (`--fixture l2`). `largest`: the system record at its largest (every field
 /// at its bound, four extra host names), an AP password, the largest MQTT record and an installer
-/// record with shedding settings, so every record is present and a garbage collection has the most data to migrate.
+/// record with shedding and solar settings (29 B), so every record is present and a garbage
+/// collection has the most data to migrate.
 fn unit(largest: bool) -> Vec<u8> {
     let spec = Spec {
         system: (!largest).then(|| {
@@ -70,6 +71,11 @@ fn unit(largest: bool) -> Vec<u8> {
             refresh_delay_s: 600,
             rise_filter_s: 900,
             ..SheddingSpec::default()
+        }),
+        solar: largest.then(|| SolarSpec {
+            accepted_grid_power_w: 5_000,
+            hold_s: 3_600,
+            ..SolarSpec::default()
         }),
         user_limit_ma: Some(16_000),
         installer_pin: Some("123456".into()),

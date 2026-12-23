@@ -4,7 +4,8 @@ use std::io::Read;
 use std::prelude::v1::*;
 
 use crate::{
-    ap_psk_matches, build_image, inspect_image, table, MqttSpec, SheddingSpec, Spec, SystemSpec,
+    ap_psk_matches, build_image, inspect_image, table, MqttSpec, SheddingSpec, SolarSpec, Spec,
+    SystemSpec,
 };
 
 const USAGE: &str = "usage:
@@ -23,7 +24,14 @@ options:
   --shedding-disabled         load shedding settings of the installer record (v3; needs --phases);
                               any of them enables shedding, except with --shedding-disabled, and
                               the others keep their defaults
-  --user-off | --user-limit-ma N   user record (mode Off / permanent limit)
+  --solar                     solar charging on in the installer record (v4; needs --phases)
+  --solar-reference grid|solar_power --solar-accepted-grid-power-w N --solar-hold-s N
+  --solar-battery none|battery_first|car_first
+  --solar-disabled            the other solar settings; any of them turns the option on, except with
+                              --solar-disabled, and the others keep their defaults (the refresh
+                              delay is --shedding-refresh-delay-s)
+  --user-off | --user-solar   user record in mode Off or Solar (else Normal)
+  --user-limit-ma N           permanent limit of the user record
   --aged-for-installer-ma N   store the user record again until the next store of an
                               installer maximum of N mA collects garbage (L2 tests)
   --with-energy               write a zero energy record (the sixth key of the map)
@@ -145,10 +153,19 @@ fn provision(args: &[String], stdin: &mut dyn Read) -> Result<String, String> {
             "--shedding-rise-filter-s" => {
                 shedding(&mut spec).rise_filter_s = number(&value()?)?;
             }
+            "--solar" => _ = solar(&mut spec),
+            "--solar-disabled" => solar(&mut spec).enabled = false,
+            "--solar-reference" => solar(&mut spec).reference = value()?,
+            "--solar-accepted-grid-power-w" => {
+                solar(&mut spec).accepted_grid_power_w = number(&value()?)?;
+            }
+            "--solar-hold-s" => solar(&mut spec).hold_s = number(&value()?)?,
+            "--solar-battery" => solar(&mut spec).battery = value()?,
             "--user-limit-ma" => spec.user_limit_ma = Some(number(&value()?)?),
             "--with-energy" => spec.with_energy = true,
             "--aged-for-energy" => spec.aged_for_energy = true,
             "--user-off" => spec.user_off = true,
+            "--user-solar" => spec.user_solar = true,
             "--aged-for-installer-ma" => spec.aged_for_installer_ma = Some(number(&value()?)?),
             other => return Err(format!("unknown argument {other:?}\n{USAGE}")),
         }
@@ -207,6 +224,10 @@ fn provision(args: &[String], stdin: &mut dyn Read) -> Result<String, String> {
 
 fn shedding(spec: &mut Spec) -> &mut SheddingSpec {
     spec.shedding.get_or_insert_default()
+}
+
+fn solar(spec: &mut Spec) -> &mut SolarSpec {
+    spec.solar.get_or_insert_default()
 }
 
 fn number(s: &str) -> Result<u32, String> {
