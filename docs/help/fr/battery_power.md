@@ -1,6 +1,6 @@
 # Puissance de la batterie
 
-La puissance de la batterie de la maison, en W ou VA (pas en kW). Tapez le **topic**, pas un nombre. Exemple : nova/meter/battery_power.
+La puissance de la batterie de la maison, en W (pas en kW). Tapez le **topic**, pas un nombre. Exemple : nova/meter/battery_power.
 
 - **Positive** : la batterie alimente la maison.
 - **Négative** : la batterie se charge.

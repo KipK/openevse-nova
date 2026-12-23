@@ -1,6 +1,6 @@
 # Puissance solaire pour la voiture
 
-Une puissance que la voiture peut utiliser, en W ou VA (pas en kW). Tapez le **topic**, pas un nombre. Exemple : nova/meter/solar_power.
+Une puissance que la voiture peut utiliser, de préférence en W (les VA sont acceptés), pas en kW. Tapez le **topic**, pas un nombre. Exemple : nova/meter/solar_power.
 
 Elle sert quand **Ce que Nova suit** est Puissance solaire pour la voiture. Nova la prend telle quelle : il ne retire ni la maison ni la batterie.
 

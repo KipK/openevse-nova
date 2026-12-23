@@ -12,7 +12,7 @@ Exemple avec 700 W, en monophasé :
 
 **La nuit aussi :** à partir de 1 380 W acceptés (4 140 W en triphasé), la voiture charge à 6 A sans aucun soleil.
 
-Pour charger à 16 A avec le soleil et le réseau ensemble, utilisez le mode **Normal** avec une limite de charge de 16 A. La voiture prend de toute façon le soleil en premier.
+Pour charger à 16 A avec le soleil et le réseau ensemble, utilisez le mode **Normal** avec une limite de charge de 16 A. Le solaire disponible est toujours utilisé, le reste est acheté. Une batterie peut aussi alimenter la voiture et se vider.
 
 Ce réglage ne sert pas avec la batterie d’abord.
 

@@ -53,6 +53,19 @@ Your settings are kept. If the new version does not start properly, the charger 
 
 If the file is not a Nova firmware, Nova asks you to confirm. Unplug the car first. Nova's settings are then lost.
 
+## Go back to an older firmware
+
+If you have used [solar charging](solar-charging.md), do this **before** you install an older version, in this order:
+
+1. Choose the mode **Normal**.
+2. In **Settings** > **Solar**, put the other settings back: **Power sent to the grid**, **Home battery** **None**, **Accepted grid power** 0, **Keep charging when the sun drops** 300. Press **Save**.
+3. Turn off **Enable solar charging** and **Save**.
+4. In **Settings** > **Measurements**, empty the topics of **Battery power** and **Solar power for the car**, and **Save**.
+
+If you skip steps 1 to 3, an older version installed over Wi-Fi does not work: no charging, and limits and updates are refused, until a restart brings the newer version back. If the mode was still **Solar**, it becomes **Off**, with a limit of 6 A. An older version installed by USB lets the installer save the limits again.
+
+If you skip step 4, the older version loses all your MQTT settings and topics, those of load shedding too.
+
 ## Start over
 
 If you know the password, **Factory reset** erases every setting, password and energy total. You are asked for the password and to type `factory-reset`. Then do [the first setup](#first-setup) again.

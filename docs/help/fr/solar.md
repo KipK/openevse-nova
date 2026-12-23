@@ -9,7 +9,7 @@ Réglez dans cet ordre :
 - activez la charge solaire, choisissez **Ce que Nova suit** et la batterie, puis **Enregistrer** ;
 - choisissez **Solaire** sur l’écran de charge.
 
-**Vérifiez le sens.** Comparez « partent vers le réseau » ou « viennent du réseau » avec le compteur. Puis chargez en mode **Normal** : le chiffre doit aller vers « viennent du réseau ». S’il va dans l’autre sens, changez le signe là où la valeur est envoyée. S’il ne bouge pas, le compteur ne voit pas la voiture (avec une batterie, regardez-la aussi).
+**Vérifiez le sens.** Comparez « partent vers le réseau » ou « viennent du réseau » avec le compteur. Puis chargez en mode **Normal**, par soleil régulier, et attendez une nouvelle valeur : il doit partir moins vers le réseau, ou en venir plus. Si c’est l’inverse, changez le signe là où la valeur est envoyée (avec l’automatisation Linky solaire, échangez apparent_power et injected_v_a). S’il ne bouge pas, le compteur ne voit pas la voiture (avec une batterie, regardez-la aussi).
 
 La charge démarre après environ une minute de soleil régulier. Un départ, et le retour du soleil après un nuage, demandent de nouvelles valeurs de chaque mesure utilisée : jusqu’à 2 minutes quand l’une n’arrive que toutes les 60 secondes.
 

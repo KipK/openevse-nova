@@ -12,14 +12,14 @@ Once on, you have a third charging mode, **Solar**. The car then charges between
 
 The settings pages ask for the installer password.
 
-1. **Send your meter to Nova.** Follow [Send your home's electricity meter to Nova](home-meter.md). With solar panels, the value must show both ways: taken from the grid and sent to it.
+1. **Send your meter to Nova.** Follow [Send your home's electricity meter to Nova](home-meter.md). It uses **MQTT**, a way for devices at home to send values over your network; a **topic** is the name under which one value is sent. The person who looks after your home automation (such as Home Assistant) can help. With solar panels, the value must show both ways: taken from the grid and sent to it.
 2. **Check the charger's limits.** In **Settings** > **Installer** > **Installer maximum**, check **Maximum current (A)** and **Phase count**, then **Save**.
 3. Open **Settings** > **Solar** and turn on **Enable solar charging**.
 4. Choose **What Nova follows**: see [Which choice for your home](#which-choice-for-your-home).
 5. With a home battery, set **Home battery**: see [Home battery](#home-battery). Leave the other settings as they are, and press **Save**.
 6. **Check the direction.** The page shows a line such as `Right now: 1,200 W go to the grid`. Compare it with your meter.
-7. **Check that the meter sees the car.** Plug the car in and charge in mode **Normal**. On the **Solar** page, the figure must move toward `come from the grid`: less sent, or more taken.
-   - It moves the other way: the sign is wrong. Change it where the value is sent.
+7. **Check that the meter sees the car.** Plug the car in and charge in mode **Normal**. In steady sun, wait for a new value on the **Solar** page: less must go to the grid, or more must come from it.
+   - It moves the other way: the sign is wrong. Change it where the value is sent. With the [Linky solar automation](home-meter.md#linky-with-solar-panels), swap `apparent_power` and `injected_v_a` in the `payload`.
    - It does not move: the meter does not see the car. Do not use mode **Solar** until this is solved.
    - With a home battery, the battery may supply the car, and the grid figure then hardly moves. Watch the battery line too.
 8. On the **Charging** screen, choose the mode **Solar**.
@@ -36,7 +36,7 @@ Some homes may send little or nothing to the grid: the solar system then turns t
 | You send power to the grid, but the meter you send to Nova does not show it | **Solar power for the car**, with the power of your panels. Nova does not subtract what the house uses |
 | Your export is limited to less than 1,380 W (4,140 W on three phases) | **Power sent to the grid**, with enough [accepted grid power](#accepted-grid-power) to fill the gap. Example on one phase: export limited to 1,000 W, accept 400 W. Not with **Battery first** |
 | Nothing is ever sent to the grid (zero export), no battery | **Solar power for the car**, [worked out by your home automation](home-meter.md#zero-export) |
-| Zero export with a home battery | The same, once the battery is full |
+| Zero export with a home battery | The same. Take off what the battery must get first |
 
 With **Battery first**, the export limit that is too low is 1,580 W (4,340 W on three phases).
 
@@ -56,7 +56,7 @@ To send the battery value, see [Battery power](home-meter.md#battery-power).
 
 **Battery that stays low on sunny days?** It is losing its charge to the car. Choose **Normal** or **Off** until it is full.
 
-**Meter in VA**, such as a Linky: with **Battery first**, Nova needs a grid value in W, or the battery can lose its charge to the car. Send the value of the battery's own meter if it has one. If not, see [the correction for a Linky](home-meter.md#linky-with-solar-panels). Without a battery, or with **Car first**, VA works as it is.
+**Meter in VA**, such as a Linky: with **Battery first**, Nova needs a grid value in W, or the battery can lose its charge to the car. As **Grid power**, send the grid reading of the battery system, if it has one (in W). If not, see [the correction for a Linky](home-meter.md#linky-with-solar-panels). Without a battery, or with **Car first**, VA works as it is.
 
 ## Accepted grid power
 
@@ -72,7 +72,7 @@ It does nothing more: above 6 A, the car takes the sun alone. Example with 700 W
 
 **From 1,380 W accepted** (4,140 W on three phases), the car charges at 6 A without any sun, **at night too**.
 
-To charge at 16 A with sun and grid together, use mode **Normal** with a [charging limit](user-guide.md#set-a-charging-limit) of 16 A. The car takes the sun first anyway.
+To charge at 16 A with sun and grid together, use mode **Normal** with a [charging limit](user-guide.md#set-a-charging-limit) of 16 A. The available solar power is still used, and the rest is bought. A home battery may also feed the car and run down.
 
 This setting is not used with **Battery first**.
 
@@ -88,6 +88,7 @@ This setting is not used with **Battery first**.
 ## Pause, resume and stop
 
 - **Resume** without sun, in the evening for example, is accepted: the car starts when there is enough sun, maybe the next day.
+- **Car needed by the morning?** In the evening, choose **Normal** on the Charging screen, and go back to **Solar** the next day.
 - Resumed by mistake? Press **Stay paused**. If you used the charger's button, you can also press it again.
 - **For a stop that must last, choose Off.** A pause is lost after a power cut: the car then charges with the next sun. A stop set on the charger itself, such as its own timer, may not be seen by Nova.
 - If you choose **Solar** during a charge, it follows the sun from that moment: the current can drop, then pause.
@@ -107,20 +108,9 @@ This setting is not used with **Battery first**.
 | What you see | What it means |
 |---|---|
 | `Following the sun: up to …` | The car charges with the surplus |
-| `Not enough sun: still 6 A, pause in … unless it returns.` | A cloud |
+| `Not enough sun: 6 A for … more, then a pause.` | A cloud |
 | `Not charging. Starts by itself with enough sun. Normal charges now.` | Waiting. To charge now, choose **Normal** |
 | `At 6 A, pause in …` or `Charging paused:`, followed by a reason | No usable value arrives. Check your meter or home automation, and **Settings** > **Measurements** |
 | `Solar charging is turned off: choose Normal or Off.` | The **Solar** setting is off |
 
-## Going back to an older firmware
-
-Do this **before** you install an older version, in this order:
-
-1. Choose the mode **Normal**.
-2. In **Settings** > **Solar**, put the other settings back: **Power sent to the grid**, **Home battery** **None**, **Accepted grid power** 0, **Keep charging when the sun drops** 300. Press **Save**.
-3. Turn off **Enable solar charging** and **Save**.
-4. In **Settings** > **Measurements**, empty the topics of **Battery power** and **Solar power for the car**, and **Save**.
-
-If you skip steps 1 to 3, an older version installed over Wi-Fi does not work: no charging, and limits and updates are refused, until a restart brings the newer version back. If the mode was still **Solar**, it becomes **Off**, with a limit of 6 A. An older version installed by USB lets the installer save the limits again.
-
-If you skip step 4, the older version loses all your MQTT settings and topics, those of load shedding too.
+**Going back to an older firmware?** Solar charging needs a few steps first: see [Go back to an older firmware](installation.md#go-back-to-an-older-firmware).

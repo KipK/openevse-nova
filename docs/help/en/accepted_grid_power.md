@@ -12,7 +12,7 @@ Example with 700 W, on one phase:
 
 **At night too:** from 1,380 W accepted (4,140 W on three phases), the car charges at 6 A without any sun.
 
-To charge at 16 A with sun and grid together, use mode **Normal** with a charging limit of 16 A. The car takes the sun first anyway.
+To charge at 16 A with sun and grid together, use mode **Normal** with a charging limit of 16 A. The available solar power is still used, the rest is bought. A home battery may also feed the car and run down.
 
 This setting is not used with battery first.
 

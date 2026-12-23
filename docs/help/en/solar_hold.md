@@ -5,7 +5,7 @@ When less than 6 A of surplus is left, for a passing cloud for example, charging
 The same happens when the meter values stop arriving.
 
 - **300** (5 minutes) is the usual value. The charger then switches on at most 10 times an hour.
-- **0** pauses at once, or within 15 seconds when nothing is bought. The charger can then switch on and off **up to 40 times an hour**.
+- **0** pauses within 15 seconds at most. The charger can then switch on and off **up to 40 times an hour**.
 - **Longer**: for a car that gives up charging after several pauses.
 
 A longer time means fewer pauses, and more power bought on cloudy days.

@@ -1,6 +1,6 @@
 # Battery power
 
-The power of your home battery, in W or VA (not kW). Type the **topic**, not a number. Example: nova/meter/battery_power.
+The power of your home battery, in W (not kW). Type the **topic**, not a number. Example: nova/meter/battery_power.
 
 - **Positive**: the battery supplies the house.
 - **Negative**: the battery charges.

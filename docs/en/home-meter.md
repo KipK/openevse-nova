@@ -159,7 +159,7 @@ actions:
                - ([trigger.payload_json.injected_v_a - 300, 0] | max) }}
 ```
 
-  Use the value of the battery's own meter instead, if it has one: it is in W, with a sign.
+  If the battery system has its own grid reading, in W with a sign, send that one as **Grid power** instead.
 
 ## Battery power
 
@@ -248,7 +248,11 @@ mqtt:
 
 Keep `force_update: true`: without it, Home Assistant does not record a value that stays the same, and the automation below stops sending. The same applies to your own MQTT sensors.
 
-Then this automation. `sensor.house_power` is what the whole house uses, car included, **without** what charges the battery. Both sensors must be in W:
+Then this automation. Replace `sensor.solar_possible_power` and `sensor.house_power` with your own sensors, and `sensor.nova_charge_power` if the car's sensor has another name. All three must be in W.
+
+`sensor.house_power` is **not** the value of the grid meter. It is all that the appliances of the house use, wherever it comes from (panels, battery or grid), car included, **without** what charges the battery.
+
+If a name is wrong, nothing is sent, with no error message. Check that **Solar power for the car** shows a value in **Measurements**. If it does not, look up each name in the list of states of Home Assistant.
 
 ```yaml
 alias: Nova spare solar power

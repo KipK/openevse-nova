@@ -10,6 +10,6 @@ Un chauffe-eau qui utilise votre surplus reste prioritaire, avec la batterie d�
 
 **La batterie reste basse les jours de soleil ?** La voiture lui prend sa charge. Choisissez Normal ou Arrêt sur l’écran de charge jusqu’à ce qu’elle soit pleine.
 
-**La batterie d’abord demande une valeur du réseau en W, pas en VA.** Avec un compteur qui donne des VA, comme le Linky, envoyez la valeur du compteur de la batterie, ou voyez dans le guide la correction pour le Linky.
+**La batterie d’abord demande une valeur du réseau en W, pas en VA.** Avec un compteur qui donne des VA, comme le Linky, envoyez comme **Puissance réseau** la mesure du réseau faite par la batterie (en W), si elle en a une, ou voyez dans le guide la correction pour le Linky.
 
 [Guide complet](../../fr/solar-charging.md#batterie-de-la-maison)

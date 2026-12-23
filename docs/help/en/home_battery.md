@@ -10,6 +10,6 @@ A water heater that uses your surplus keeps its priority with battery first unti
 
 **The battery stays low on sunny days?** It is losing its charge to the car. Choose Normal or Off on the Charging screen until it is full.
 
-**Battery first needs a grid value in W, not in VA.** With a meter that gives VA, such as a Linky, send the value of the battery's own meter, or see the guide for the Linky correction.
+**Battery first needs a grid value in W, not in VA.** With a meter that gives VA, such as a Linky, send as **Grid power** the grid reading of the battery system (in W), if it has one, or see the guide for the Linky correction.
 
 [Full guide](../../en/solar-charging.md#home-battery)

@@ -1,6 +1,6 @@
 # Solar power for the car
 
-A power that the car may use, in W or VA (not kW). Type the **topic**, not a number. Example: nova/meter/solar_power.
+A power that the car may use, preferably in W (VA is accepted), not in kW. Type the **topic**, not a number. Example: nova/meter/solar_power.
 
 It is used when **What Nova follows** is Solar power for the car. Nova uses it as it is: it does not subtract the house or the battery.
 

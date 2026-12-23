@@ -159,7 +159,7 @@ actions:
                - ([trigger.payload_json.injected_v_a - 300, 0] | max) }}
 ```
 
-  Si le compteur de la batterie existe, envoyez plutôt sa valeur : elle est en W, avec un signe.
+  Si le système de batterie a sa propre mesure du réseau, en W avec un signe, envoyez plutôt celle-là comme **Puissance réseau**.
 
 ## Puissance de la batterie
 
@@ -248,7 +248,11 @@ mqtt:
 
 Gardez `force_update: true` : sans lui, Home Assistant n’enregistre pas une valeur qui ne change pas, et l’automatisation suivante cesse d’envoyer. C’est pareil pour vos propres capteurs MQTT.
 
-Puis cette automatisation. `sensor.house_power` est ce que consomme toute la maison, voiture comprise, **sans** ce qui charge la batterie. Ces capteurs doivent être en W :
+Puis cette automatisation. Remplacez `sensor.solar_possible_power` et `sensor.house_power` par vos capteurs, et `sensor.nova_charge_power` si le capteur de la voiture porte un autre nom. Les trois doivent être en W.
+
+`sensor.house_power` n’est **pas** la valeur du compteur réseau. C’est tout ce que les appareils de la maison consomment, d’où que cela vienne (panneaux, batterie ou réseau), voiture comprise, **sans** ce qui charge la batterie.
+
+Si un nom est faux, rien n’est envoyé, sans message d’erreur. Vérifiez que **Puissance solaire pour la voiture** affiche une valeur dans **Mesures**. Sinon, cherchez chaque nom dans la liste des états de Home Assistant.
 
 ```yaml
 alias: Nova spare solar power

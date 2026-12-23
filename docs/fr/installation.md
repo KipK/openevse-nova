@@ -53,6 +53,19 @@ Vos réglages sont conservés. Si la nouvelle version ne démarre pas correcteme
 
 Si le fichier n’est pas un firmware Nova, Nova vous demande de confirmer. Débranchez d’abord la voiture. Les réglages de Nova sont alors perdus.
 
+## Revenir à un firmware plus ancien
+
+Si vous avez utilisé la [charge solaire](solar-charging.md), faites ceci **avant** d’installer une version plus ancienne, dans cet ordre :
+
+1. Choisissez le mode **Normal**.
+2. Dans **Réglages** > **Solaire**, remettez les autres réglages : **Puissance envoyée au réseau**, **Batterie de la maison** sur **Aucune**, **Puissance réseau acceptée** à 0, **Continuer quand le soleil baisse** à 300. Appuyez sur **Enregistrer**.
+3. Décochez **Activer la charge solaire** et **Enregistrer**.
+4. Dans **Réglages** > **Mesures**, videz les topics de **Puissance de la batterie** et de **Puissance solaire pour la voiture**, puis **Enregistrer**.
+
+Si vous sautez les étapes 1 à 3, une version plus ancienne installée par le Wi-Fi ne fonctionne pas : pas de charge, et les limites et les mises à jour sont refusées, jusqu’à ce qu’un redémarrage ramène la version plus récente. Si le mode était resté **Solaire**, il devient **Arrêt**, avec une limite de 6 A. Une version plus ancienne installée par USB permet à l’installateur d’enregistrer à nouveau les limites.
+
+Si vous sautez l’étape 4, la version plus ancienne perd tous vos réglages MQTT et vos topics, ceux du délestage aussi.
+
 ## Repartir de zéro
 
 Si vous connaissez le mot de passe, **Réinitialiser la borne** efface tous les réglages, mots de passe et totaux d’énergie. On vous demande le mot de passe et de saisir `factory-reset`. Refaites ensuite [la première configuration](#première-configuration).

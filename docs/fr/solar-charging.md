@@ -12,14 +12,14 @@ Une fois activée, vous avez un troisième mode de charge, **Solaire**. La voitu
 
 Les pages de réglages demandent le mot de passe installateur.
 
-1. **Envoyez les mesures du compteur à Nova.** Suivez [Envoyer les mesures du compteur à Nova](home-meter.md). Avec des panneaux solaires, la valeur doit montrer les deux sens : ce qui est pris au réseau et ce qui lui est envoyé.
+1. **Envoyez les mesures du compteur à Nova.** Suivez [Envoyer les mesures du compteur à Nova](home-meter.md). Cela passe par **MQTT**, un moyen pour les appareils de la maison de s’envoyer des valeurs par le réseau ; un **topic** est le nom sous lequel une valeur est envoyée. La personne qui s’occupe de votre domotique (Home Assistant, par exemple) peut vous aider. Avec des panneaux solaires, la valeur doit montrer les deux sens : ce qui est pris au réseau et ce qui lui est envoyé.
 2. **Vérifiez les limites de la borne.** Dans **Réglages** > **Installateur** > **Maximum installateur**, vérifiez **Courant maximal (A)** et **Nombre de phases**, puis **Enregistrer**.
 3. Ouvrez **Réglages** > **Solaire** et cochez **Activer la charge solaire**.
 4. Choisissez **Ce que Nova suit** : voyez [Quel choix pour votre maison](#quel-choix-pour-votre-maison).
 5. Avec une batterie, réglez **Batterie de la maison** : voyez [Batterie de la maison](#batterie-de-la-maison). Laissez les autres réglages tels quels et appuyez sur **Enregistrer**.
 6. **Vérifiez le sens.** La page affiche une ligne comme `En ce moment : 1 200 W partent vers le réseau.` Comparez avec votre compteur.
-7. **Vérifiez que le compteur voit la voiture.** Branchez la voiture et chargez en mode **Normal**. Sur la page **Solaire**, le chiffre doit aller vers `viennent du réseau` : moins d’envoi, ou plus de consommation.
-   - Il va dans l’autre sens : le signe est faux. Changez-le là où la valeur est envoyée.
+7. **Vérifiez que le compteur voit la voiture.** Branchez la voiture et chargez en mode **Normal**. Par soleil régulier, attendez une nouvelle valeur sur la page **Solaire** : il doit partir moins vers le réseau, ou en venir plus.
+   - Il va dans l’autre sens : le signe est faux. Changez-le là où la valeur est envoyée. Avec l’[automatisation Linky solaire](home-meter.md#linky-avec-panneaux-solaires), échangez `apparent_power` et `injected_v_a` dans le `payload`.
    - Il ne bouge pas : le compteur ne voit pas la voiture. N’utilisez pas le mode **Solaire** tant que ce n’est pas réglé.
    - Avec une batterie, c’est elle qui peut alimenter la voiture : le chiffre du réseau bouge alors à peine. Regardez aussi la ligne de la batterie.
 8. Sur l’écran **Charge**, choisissez le mode **Solaire**.
@@ -36,7 +36,7 @@ Certaines maisons n’ont le droit d’envoyer que peu ou rien au réseau : l’
 | Vous envoyez du courant au réseau, mais le compteur que vous transmettez à Nova ne le montre pas | **Puissance solaire pour la voiture**, avec la production de vos panneaux. Nova ne retire pas ce que la maison consomme |
 | Votre envoi au réseau est limité à moins de 1 380 W (4 140 W en triphasé) | **Puissance envoyée au réseau**, avec assez de [puissance réseau acceptée](#puissance-réseau-acceptée) pour combler l’écart. Exemple en monophasé : envoi limité à 1 000 W, acceptez 400 W. Pas avec **La batterie d’abord** |
 | Rien ne part jamais vers le réseau (zéro injection), sans batterie | **Puissance solaire pour la voiture**, [calculée par votre domotique](home-meter.md#zéro-injection) |
-| Zéro injection avec une batterie | Pareil, une fois la batterie pleine |
+| Zéro injection avec une batterie | Pareil. Retirez ce que la batterie doit recevoir d’abord |
 
 Avec **La batterie d’abord**, la limite d’envoi trop basse est de 1 580 W (4 340 W en triphasé).
 
@@ -56,7 +56,7 @@ Pour envoyer la valeur de la batterie, voyez [Puissance de la batterie](home-met
 
 **La batterie reste basse les jours de soleil ?** La voiture lui prend sa charge. Choisissez **Normal** ou **Arrêt** jusqu’à ce qu’elle soit pleine.
 
-**Compteur en VA**, comme le Linky : avec **La batterie d’abord**, Nova a besoin d’une valeur du réseau en W, sinon la voiture peut prendre la charge de la batterie. Envoyez la valeur du compteur de la batterie si elle en a un. Sinon, voyez [la correction pour un Linky](home-meter.md#linky-avec-panneaux-solaires). Sans batterie, ou avec **La voiture d’abord**, les VA conviennent tels quels.
+**Compteur en VA**, comme le Linky : avec **La batterie d’abord**, Nova a besoin d’une valeur du réseau en W, sinon la voiture peut prendre la charge de la batterie. Comme **Puissance réseau**, envoyez la mesure du réseau faite par le système de batterie, s’il en a une (en W). Sinon, voyez [la correction pour un Linky](home-meter.md#linky-avec-panneaux-solaires). Sans batterie, ou avec **La voiture d’abord**, les VA conviennent tels quels.
 
 ## Puissance réseau acceptée
 
@@ -72,7 +72,7 @@ Elle ne sert à rien d’autre : au-dessus de 6 A, la voiture prend le soleil se
 
 **À partir de 1 380 W acceptés** (4 140 W en triphasé), la voiture charge à 6 A sans aucun soleil, **la nuit aussi**.
 
-Pour charger à 16 A avec le soleil et le réseau ensemble, utilisez le mode **Normal** avec une [limite de charge](user-guide.md#régler-une-limite-de-charge) de 16 A. La voiture prend de toute façon le soleil en premier.
+Pour charger à 16 A avec le soleil et le réseau ensemble, utilisez le mode **Normal** avec une [limite de charge](user-guide.md#régler-une-limite-de-charge) de 16 A. Le solaire disponible est toujours utilisé, et le reste est acheté. Une batterie peut aussi alimenter la voiture et se vider.
 
 Ce réglage ne sert pas avec **La batterie d’abord**.
 
@@ -88,6 +88,7 @@ Ce réglage ne sert pas avec **La batterie d’abord**.
 ## Pause, reprise et arrêt
 
 - **Reprendre** sans soleil, le soir par exemple, est accepté : la voiture démarre quand il y a assez de soleil, peut-être le lendemain.
+- **Besoin de la voiture demain matin ?** Le soir, choisissez **Normal** sur l’écran de charge, et revenez à **Solaire** le lendemain.
 - Reprise par erreur ? Appuyez sur **Maintenir la pause**. Si vous aviez utilisé le bouton de la borne, vous pouvez aussi appuyer à nouveau dessus.
 - **Pour un arrêt qui doit durer, choisissez Arrêt.** Une pause est perdue après une coupure de courant : la voiture charge alors au prochain soleil. Un arrêt réglé sur la borne elle-même, comme sa propre minuterie, peut ne pas être vu par Nova.
 - Si vous choisissez **Solaire** pendant une charge, elle suit le soleil dès cet instant : le courant peut baisser, puis la charge se mettre en pause.
@@ -107,20 +108,9 @@ Ce réglage ne sert pas avec **La batterie d’abord**.
 | Ce que vous voyez | Signification |
 |---|---|
 | `Suit le soleil : jusqu’à …` | La voiture charge avec le surplus |
-| `Pas assez de soleil : encore 6 A, pause dans … sans son retour.` | Un nuage |
-| `Pas de charge. Départ seul avec assez de soleil. Normal charge tout de suite.` | En attente. Pour charger maintenant, choisissez **Normal** |
+| `Pas assez de soleil : 6 A pendant encore …, puis pause.` | Un nuage |
+| `Pas de charge. Démarre seul avec assez de soleil. Normal charge tout de suite.` | En attente. Pour charger maintenant, choisissez **Normal** |
 | `À 6 A, pause dans …` ou `Charge en pause :`, suivi d’une raison | Aucune valeur utilisable n’arrive. Vérifiez le compteur ou la domotique, et **Réglages** > **Mesures** |
 | `La charge solaire est désactivée : choisissez Normal ou Arrêt.` | Le réglage **Solaire** est désactivé |
 
-## Revenir à un firmware plus ancien
-
-Faites ceci **avant** d’installer une version plus ancienne, dans cet ordre :
-
-1. Choisissez le mode **Normal**.
-2. Dans **Réglages** > **Solaire**, remettez les autres réglages : **Puissance envoyée au réseau**, **Batterie de la maison** sur **Aucune**, **Puissance réseau acceptée** à 0, **Continuer quand le soleil baisse** à 300. Appuyez sur **Enregistrer**.
-3. Décochez **Activer la charge solaire** et **Enregistrer**.
-4. Dans **Réglages** > **Mesures**, videz les topics de **Puissance de la batterie** et de **Puissance solaire pour la voiture**, puis **Enregistrer**.
-
-Si vous sautez les étapes 1 à 3, une version plus ancienne installée par le Wi-Fi ne fonctionne pas : pas de charge, et les limites et les mises à jour sont refusées, jusqu’à ce qu’un redémarrage ramène la version plus récente. Si le mode était resté **Solaire**, il devient **Arrêt**, avec une limite de 6 A. Une version plus ancienne installée par USB permet à l’installateur d’enregistrer à nouveau les limites.
-
-Si vous sautez l’étape 4, la version plus ancienne perd tous vos réglages MQTT et vos topics, ceux du délestage aussi.
+**Revenir à un firmware plus ancien ?** La charge solaire demande d’abord quelques étapes : voyez [Revenir à un firmware plus ancien](installation.md#revenir-à-un-firmware-plus-ancien).
