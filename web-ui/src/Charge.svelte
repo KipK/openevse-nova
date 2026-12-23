@@ -142,7 +142,7 @@
         {:else if (health.layer === 'charger' || health.layer === 'browser') && snapshot?.status.kind === 'fault' && snapshot.status.fault_state !== null}
           <p>{t('charge.fault_code', { code: number.format(snapshot.status.fault_state) })}</p>
         {:else if snapshot?.status.paused_by === 'gate' && resumeMs === null && gate}
-          <p>{t(gateKey(gate, snapshot))}</p>
+          <p class={{ repeated: shedding && gate === 'below_minimum' }}>{t(gateKey(gate, snapshot))}</p>
         {:else if snapshot?.status.kind === 'paused' && snapshot.status.paused_by && snapshot.mode === 'normal' && resumeMs === null}
           <p>{t(`charge.paused.${snapshot.status.paused_by}`)}</p>
         {:else if gate && health.layer === 'charger'}
@@ -319,6 +319,9 @@
   }
   .banner strong { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .banner strong.wrap { white-space: normal; }
+  /* The text keeps the width it has beside a count, so a warning never changes the height of the page. */
+  .wrap + .banner-count { min-width: 2.2em; text-align: end; }
+  .banner strong.wrap:last-child { margin-inline-end: calc(2.2em + 9px); }
   .banner-count { margin-inline-start: auto; white-space: nowrap; }
   .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .facts {
@@ -455,5 +458,10 @@
     .flow { height: 22px; margin-top: 5px; }
     .tile { padding: 4px 7px; }
     .facts dt { min-height: 2lh; }
+  }
+  @media (max-width: 699px) and (max-height: 870px) {
+    /* The load shedding sentences wrap: the banner is denser and the status card does not say the same thing above it. */
+    .banner:has(.wrap) { padding-block: 5px; font-size: .82rem; line-height: 1.2; }
+    .repeated { display: none; }
   }
 </style>
