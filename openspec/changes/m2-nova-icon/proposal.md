@@ -8,8 +8,8 @@ The browser tab shows an empty icon, a page added to the phone's home screen get
 
 - **Browser tab:** the N, dark on a lime rounded square, written inside `index.html`. No extra request.
 - **Home screen:** Android uses the same drawing. iPhones look for a picture at a fixed address, `/apple-touch-icon.png` (364 B), so Nova serves one.
-- **While the page loads:** the N in the centre with a thin ring turning around it, after half a second, so that a normal load shows nothing extra. The ring stands still when the system asks for reduced motion.
-- **If the page never starts:** after 15 s the ring stops, and one sentence in English and French says to check the Wi-Fi, with a "Reload" link. Today the page stays blank.
+- **While the page loads:** the N in the centre from the first paint; after half a second a thin ring turns around it, until the application shows (owner, 2026-12-23: see the logo at once). The ring stands still when the system asks for reduced motion.
+- **If the page never starts:** the N and the ring stay. No sentence, no reload link: "just the loader" (owner, 2026-12-23).
 
 The letter is a drawing, not text: it looks the same on every device.
 
@@ -35,4 +35,4 @@ None.
 
 ## Impact
 
-`web-ui` (`index.html`, one line of `main.ts`, one picture), and the three checks of the exact file list. No change to the crates, the firmware sources, the HTTP server or the Content-Security-Policy. No new dependency. Size: +1,210 B, 100,270 B of the 102,400 B budget.
+`web-ui` (`index.html`, one line of `main.ts`, one picture), and the three checks of the exact file list. No change to the crates, the firmware sources, the HTTP server or the Content-Security-Policy. No new dependency. Size: +1,012 B, 100,072 B of the 102,400 B budget.

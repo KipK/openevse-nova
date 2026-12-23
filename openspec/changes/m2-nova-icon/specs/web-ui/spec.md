@@ -16,15 +16,15 @@ The UI SHALL give the browser the Nova icon, a dark "N" on a lime square, for th
 - **THEN** it gets an opaque PNG of 180 by 180 pixels that shows the same drawing as the tab icon
 
 ### Requirement: The page shows the Nova icon while it loads
-Until the application starts, the page SHALL show the Nova icon in its centre with a ring turning around it and no percentage, in the light or dark colours of the system. It SHALL appear only after 0.5 s. The ring SHALL stand still under `prefers-reduced-motion`. The loading screen SHALL be removed as soon as the application is displayed, without waiting for the first state, so that it never covers a message of the application.
+Until the application is displayed, the page SHALL show the Nova icon in its centre from the first paint and, after 0.5 s, a ring turning around it, in the system's light or dark colours, with no percentage and no text (owner, 2026-12-23). The ring SHALL turn without end and stand still under `prefers-reduced-motion`. The loading screen SHALL have a name for screen readers and SHALL be removed as soon as the application is displayed, without waiting for the first state.
 
 #### Scenario: Fast load
 - **WHEN** the application starts within 0.5 s
-- **THEN** the loading screen is never visible
+- **THEN** the icon is shown at once and the ring is never visible
 
 #### Scenario: Slow load
 - **WHEN** the application script takes 2 s to arrive
-- **THEN** the icon and its turning ring are visible in the centre from 0.5 s until the application is displayed
+- **THEN** the icon is visible in the centre from the first paint, with the turning ring from 0.5 s, until the application is displayed
 
 #### Scenario: Unreachable charger after the page loaded
 - **WHEN** the application starts and no state can be read
@@ -34,16 +34,9 @@ Until the application starts, the page SHALL show the Nova icon in its centre wi
 - **WHEN** the system asks for reduced motion and the page is loading
 - **THEN** the icon is shown and its ring does not turn
 
-### Requirement: A page that does not start says so
-When the application has not started 15 s after the page opened, the page SHALL stop the ring and show, in English and in French, that loading is slow and that the Wi-Fi should be checked, with a link that reloads the page. These texts are part of the page itself, because no locale file is loaded yet. If the application starts later, it SHALL replace them.
-
-#### Scenario: Script missing
-- **WHEN** the application script cannot be loaded
-- **THEN** after 15 s the ring stops, and the two sentences and the reload link are visible and available to a screen reader
-
-#### Scenario: Script that fails at start
-- **WHEN** the application script is loaded but stops with an error before the application is displayed
-- **THEN** the sentences and the reload link are shown in the same way
+#### Scenario: Script missing or failing at start
+- **WHEN** the application script cannot be loaded, or stops with an error before the application is displayed
+- **THEN** the icon and its turning ring stay, with no other text
 
 #### Scenario: Browser without JavaScript
 - **WHEN** JavaScript is disabled

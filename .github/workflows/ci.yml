@@ -102,7 +102,7 @@ jobs:
         run: |
           git diff --exit-code firmware/esp32/ui
           test -z "$(git status --porcelain firmware/esp32/ui)"
-          test "$(ls firmware/esp32/ui | sort | tr '\n' ' ')" = "app.js index.html success.html "
+          test "$(ls firmware/esp32/ui | sort | tr '\n' ' ')" = "app.js apple-touch-icon.png index.html success.html "
 
   # The committed UI in a real browser: layout, CSP, accessibility, upload. Chromium only, to keep CI short;
   # Firefox and WebKit run by hand (web-ui/README.md).

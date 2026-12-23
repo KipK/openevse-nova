@@ -24,7 +24,7 @@ function devProxy(target: string): Record<string, ProxyOptions> {
   return { '/api': route, '/debug': route };
 }
 
-// D1: the build writes exactly index.html, app.js and success.html (public/, Apple's captive success page, m1-setup-network 5.1) into firmware/esp32/ui/.
+// D1: the build writes exactly index.html, app.js, success.html (Apple's captive success page, m1-setup-network 5.1) and apple-touch-icon.png (both from public/) into firmware/esp32/ui/.
 export default defineConfig(({ mode }) => {
   const target = loadEnv(mode, '.', 'NOVA_').NOVA_TARGET;
   return {

@@ -1,6 +1,6 @@
 # Nova web UI
 
-Svelte 5 (runes), Vite and TypeScript. The build writes exactly three files, `index.html`, `app.js` and `success.html` (from `public/`, Apple's captive success page), into
+Svelte 5 (runes), Vite and TypeScript. The build writes exactly four files, `index.html`, `app.js`, and from `public/` `success.html` (Apple's captive success page) and `apple-touch-icon.png` (iPhone home screen), into
 `../firmware/esp32/ui/`; they are committed, and CI checks that a clean build reproduces them byte for byte.
 Design: `openspec/changes/m1-web-ui/design.md` (D1 build, D11 i18n, D12 tokens).
 
@@ -16,7 +16,7 @@ Node >= 22.18. Run from `web-ui/`.
 | Unit and component tests | `npm test` |
 | Build into `firmware/esp32/ui/` and print the zlib-9 size line | `npm run build` |
 | Fixtures as contract samples, validated by `api/check.sh` (needs Python 3.10+ and network the first time) | `npm run fixtures:check` |
-| Browser checks in Chromium, Firefox and WebKit against the built files with A9 CSP. Covers two static assets, tokens, Charge layout with navigation, keyboard access, live Status and axe. CI and `tools/check.sh` run Chromium only; run all three before a release | `npm run build && npm run test:e2e` |
+| Browser checks in Chromium, Firefox and WebKit against the built files with A9 CSP. Covers the loading screen, the icons, two static assets, tokens, Charge layout with navigation, keyboard access, live Status and axe. CI and `tools/check.sh` run Chromium only; run all three before a release | `npm run build && npm run test:e2e` |
 
 Install browsers with `npx playwright install chromium firefox webkit`. Playwright artifacts go in `test-results/playwright/`.
 

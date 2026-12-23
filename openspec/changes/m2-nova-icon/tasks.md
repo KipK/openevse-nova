@@ -4,19 +4,19 @@ Levels: [L1] host and local browsers, [L3] real phone (owner only; agents never 
 
 ## 1. Page and icon (`web-ui-dev`)
 
-- [ ] 1.1 `web-ui/index.html` and `web-ui/public/apple-touch-icon.png` as in the design, section "The page"; in `main.ts`, remove `#boot` right after `mount()` (D5). Verify: `npm run build` writes four files
-- [ ] 1.2 Add `apple-touch-icon.png` to the exact file list in `web-ui/scripts/size.mjs`, `tools/check.sh` and `.github/workflows/ci.yml`; correct `web-ui/README.md` and the comment of `vite.config.ts`. Verify: "Unexpected file in the build": `node scripts/size.mjs` fails with one extra file in `ui/`
-- [ ] 1.3 Size with the gate, `cargo test -p api --test ui_budget -- --nocapture`: about 100,270 B of 102,400 B, recorded in F17; `firmware/esp32/build.sh release esp32` passes its gate [L1]
+- [x] 1.1 `web-ui/index.html` and `web-ui/public/apple-touch-icon.png` as in the design, section "The page"; in `main.ts`, remove `#boot` right after `mount()` (D5). Verify: `npm run build` writes four files
+- [x] 1.2 Add `apple-touch-icon.png` to the exact file list in `web-ui/scripts/size.mjs`, `tools/check.sh` and `.github/workflows/ci.yml`; correct `web-ui/README.md` and the comment of `vite.config.ts`. Verify: "Unexpected file in the build": `node scripts/size.mjs` fails with one extra file in `ui/`
+- [ ] 1.3 Size with the gate, `cargo test -p api --test ui_budget -- --nocapture`: 100,072 B of 102,400 B, recorded in F17 (done); `firmware/esp32/build.sh release esp32` passes its gate [L1]
 
 ## 2. Tests and review
 
-- [ ] 2.1 Browser tests in the three engines, under the real policy, with a delayed, missing or failing `app.js`: "Fast load", "Slow load" (centred in both themes, ring around the centre of the N), "Unreachable charger after the page loaded", "Reduced motion while loading", "Script missing" (accessible text, link at least 44 px high, reload keeps `?portal`), "Script that fails at start", "Browser without JavaScript"; INV1 to INV3. Use Playwright's clock or a shorter delay set by the test, not a wait of 15 s per case, if it is reliable for CSS; else one 15 s case per engine [L1]
-- [ ] 2.2 "Icon in the browser tab" (one icon link, a data address, no icon request) and "Icon file for iPhones": the PNG is 180 by 180, opaque, and matches the SVG of the tab drawn on a canvas, corners excepted. The path in `index.html` is the same in the link and in the loader. The four colours equal `--bg` and `--ink` of `tokens.css` [L1]
-- [ ] 2.3 Code review by a read-only `web-ui-dev`: INV1 to INV3, no other change to the page. Verify: findings fixed
+- [x] 2.1 `e2e/boot.spec.ts`, three engines, real policy, `app.js` held, missing or failing: "Fast load", "Slow load" (N at once, ring after 0.5 s, centred, both themes), "Unreachable charger", "Reduced motion", "Script missing or failing", "Browser without JavaScript"; INV1, INV3. CSS times are set through `getAnimations()`, no wait. The 15 s scenarios went (owner, 2026-12-23) [L1]
+- [x] 2.2 "Icon in the browser tab" (one icon link, a data address, no icon request) and "Icon file for iPhones": the PNG is 180 by 180, opaque, and matches the SVG of the tab drawn on a canvas, corners excepted. The path in `index.html` is the same in the link and in the loader. The four colours equal `--bg` and `--ink` of `tokens.css` [L1]
+- [x] 2.3 Read-only code review: INV1 and INV3, no other change to the page. 2026-12-23, done by the coordinating session, which did not write the code: no finding
 
 ## 3. Owner
 
-- [ ] 3.1 On an Android phone, with the test charger, in Chrome: the N in the tab list; menu, "Add to Home screen": the N on the home screen, sharp, and it opens the page. Then reload the page far from the Wi-Fi access point: N and ring in the centre, no unpleasant flash on a normal load. If the home-screen icon is wrong, apply the fallback of D1 and check again [L3]
+- [ ] 3.1 On an Android phone, with the test charger, in Chrome: the N in the tab list; menu, "Add to Home screen": the N on the home screen, sharp, and it opens the page. Then reload the page far from the Wi-Fi access point: N in the centre at once, then the ring, no unpleasant flash on a normal load. If the home-screen icon is wrong, apply the fallback of D1 and check again [L3]
 
 ## Workflow follow-up
 

@@ -12,3 +12,5 @@ document.head.append(style);
 startTheme();
 startLang();
 mount(App, { target: document.getElementById('app')! });
+// The loading screen of index.html. After mount(): if the start fails, it stays.
+document.getElementById('boot')?.remove();
