@@ -4,7 +4,7 @@
 
 Vous n’en avez pas besoin pour utiliser Nova. Chez vous, il fonctionne à son adresse habituelle en `http://`.
 
-Avec une adresse sécurisée en `https://`, vous pouvez installer Nova sur votre téléphone comme une application, avec sa propre icône. Nova ne fournit pas le `https` lui-même : il faut un **proxy inverse**, un programme sur un serveur, une box ou un NAS qui reçoit les demandes et les transmet à Nova.
+Avec une adresse sécurisée en `https://`, vous pouvez installer Nova sur votre téléphone comme une application, avec sa propre icône. Nova ne fournit pas le `https` lui-même : il faut un **proxy inverse**, un programme sur un serveur ou une box qui reçoit les demandes et les transmet à Nova.
 
 Les exemples utilisent le nom `nova.example.org`. Mettez le vôtre.
 
@@ -65,6 +65,18 @@ server {
 }
 ```
 
+### Quand quelque chose ne va pas
+
+| Ce que vous voyez | Pourquoi | Que faire |
+|---|---|---|
+| Seulement une erreur `origin_rejected` | Nova ne connaît pas le nom, ou le proxy modifie `Host` | Ajoutez le nom dans **Noms d’hôte supplémentaires** et redémarrez. Vérifiez que le proxy garde `Host` |
+| **Connexion à la borne perdue**, **La borne a refusé la connexion en direct** ou **Résultat inconnu**, avec **Recharger la page** | Votre connexion au proxy a peut-être expiré, ou la borne est éteinte | Appuyez sur **Recharger la page** et reconnectez-vous. Une page d’erreur signifie que le proxy ne joint pas la borne |
+| La page s’ouvre mais n’affiche jamais les valeurs en direct | Le proxy ne transmet pas WebSocket | Vérifiez les lignes `Upgrade` et `Connection` |
+| Une mise à jour reste à 100 % jusqu’à une minute | Le proxy reçoit d’abord le fichier entier | Attendez |
+| Une mise à jour échoue avec `Connexion interrompue ou réponse inattendue` | Le proxy refuse les grosses demandes | Autorisez au moins 2 Mo, ou faites la mise à jour depuis l’adresse `http://` |
+| Certains enregistrements échouent, ou la page affiche `Unexpected EOF while reading request` | Le cookie de connexion arrive jusqu’à Nova | Supprimez les cookies dans le proxy (`proxy_set_header Cookie "";`) |
+| Le navigateur redemande sans cesse un mot de passe | Le proxy utilise la fenêtre de mot de passe du navigateur | Utilisez une page de connexion |
+
 ## Installer Nova sur votre téléphone
 
 Ouvrez d’abord votre adresse en `https://`.
@@ -82,15 +94,3 @@ Pas de bouton ? Ouvrez le menu de Chrome et choisissez **Ajouter à l’écran d
 2. Touchez **Sur l’écran d’accueil**.
 
 Si vous aviez déjà ajouté Nova à l’écran d’accueil en `http://`, retirez cette icône et recommencez.
-
-## Quand quelque chose ne va pas
-
-| Ce que vous voyez | Pourquoi | Que faire |
-|---|---|---|
-| Seulement une erreur `origin_rejected` | Nova ne connaît pas le nom, ou le proxy modifie `Host` | Ajoutez le nom dans **Noms d’hôte supplémentaires** et redémarrez. Vérifiez que le proxy garde `Host` |
-| **Connexion à la borne perdue**, **La borne a refusé la connexion en direct** ou **Résultat inconnu**, avec **Recharger la page** | Votre connexion au proxy a peut-être expiré, ou la borne est éteinte | Appuyez sur **Recharger la page** et reconnectez-vous. Une page d’erreur signifie que le proxy ne joint pas la borne |
-| La page s’ouvre mais n’affiche jamais les valeurs en direct | Le proxy ne transmet pas WebSocket | Vérifiez les lignes `Upgrade` et `Connection` |
-| Une mise à jour reste à 100 % jusqu’à une minute | Le proxy reçoit d’abord le fichier entier | Attendez |
-| Une mise à jour échoue avec `Connexion interrompue ou réponse inattendue` | Le proxy refuse les grosses demandes | Autorisez au moins 2 Mo, ou faites la mise à jour depuis l’adresse `http://` |
-| Certains enregistrements échouent, ou la page affiche `Unexpected EOF while reading request` | Le cookie de connexion arrive jusqu’à Nova | Supprimez les cookies dans le proxy (`proxy_set_header Cookie "";`) |
-| Le navigateur redemande sans cesse un mot de passe | Le proxy utilise la fenêtre de mot de passe du navigateur | Utilisez une page de connexion |

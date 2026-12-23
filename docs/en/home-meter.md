@@ -6,9 +6,10 @@ Nova does not measure your house: your electricity meter does. Nova receives its
 
 > The examples below are **not yet tested on real hardware**. Take them as a starting point and check the values.
 
-Three words:
+Four words:
 
-- **broker**: the program on your network that passes messages on, often part of a home automation system such as Home Assistant;
+- **home automation**: the system that connects the devices of a house, such as Home Assistant;
+- **broker**: the program on your network that passes messages on, often part of the home automation;
 - **topic**: the name under which one value is sent, for example `nova/meter/grid_power`;
 - **retained**: a message the broker keeps and sends again to whoever connects.
 
@@ -112,7 +113,7 @@ advanced:
   output: attribute_and_json
 ```
 
-Then use topics such as `zigbee2mqtt/zlinky/apparent_power` or `zigbee2mqtt/zlinky/rms_current`. Do not use `attribute` alone: Home Assistant would stop updating. This setting applies to all your Zigbee devices and about doubles their messages. Keep topics short (52 characters at most): rename the device if needed.
+Then use topics such as `zigbee2mqtt/zlinky/apparent_power` or `zigbee2mqtt/zlinky/rms_current`. A ZLinky reads some values only every 600 seconds unless you change its `measurement_poll_interval`: check that each value you use arrives about every 30 seconds. Do not use `attribute` alone: Home Assistant would stop updating. This setting applies to all your Zigbee devices and about doubles their messages. Keep topics short (52 characters at most): rename the device if needed.
 
 ## Voltage
 
@@ -158,10 +159,10 @@ If Nova shows **MQTT settings unreadable**, MQTT is off and the settings are gon
 
 **Topics.** No `+` or `#`, no `/` at either end, no `$` at the start, each used once. They must not be under Nova's own **Base topic for published values** (`nova/<device id>` unless you change it). Nova publishes `online` or `offline` on `<base>/availability`.
 
-**Numbers.** Up to 3 decimals, with a dot.
-
 **Test without a meter.** With `nova/meter/grid_current_l1` in the L1 row, this shows `12.5 A`:
 
 ```sh
 mosquitto_pub -h <broker> -t nova/meter/grid_current_l1 -m 12.5
 ```
+
+If the broker asks for a password, add `-u <user> -P <password>` to the test commands.

@@ -6,11 +6,12 @@ Nova ne mesure pas votre maison : c’est votre compteur électrique qui le fait
 
 > Les exemples ci-dessous ne sont **pas encore testés sur du vrai matériel**. Prenez-les comme un point de départ et vérifiez les valeurs.
 
-Trois mots :
+Quatre mots :
 
-- **broker** : le programme de votre réseau qui transmet les messages, souvent inclus dans une domotique comme Home Assistant ;
+- **domotique** : le système qui relie les appareils d’une maison, comme Home Assistant ;
+- **broker** : le programme de votre réseau qui transmet les messages, souvent inclus dans la domotique ;
 - **topic** : le nom sous lequel une valeur est envoyée, par exemple `nova/meter/grid_power` ;
-- **retenu** : un message que le broker garde et renvoie à toute personne qui se connecte.
+- **retenu** : un message que le broker garde et renvoie à chaque appareil qui se connecte.
 
 Réglez dans cet ordre : **MQTT**, puis **Mesures**, puis **Délestage**. Ces trois pages sont dans **Réglages** et demandent le mot de passe installateur.
 
@@ -112,7 +113,7 @@ advanced:
   output: attribute_and_json
 ```
 
-Utilisez alors des topics comme `zigbee2mqtt/zlinky/apparent_power` ou `zigbee2mqtt/zlinky/rms_current`. N’utilisez pas `attribute` seul : Home Assistant cesserait de se mettre à jour. Ce réglage concerne tous vos appareils Zigbee et double à peu près leurs messages. Gardez des topics courts (52 caractères au plus) : renommez l’appareil si besoin.
+Utilisez alors des topics comme `zigbee2mqtt/zlinky/apparent_power` ou `zigbee2mqtt/zlinky/rms_current`. Un ZLinky ne lit certaines valeurs que toutes les 600 secondes tant que vous ne changez pas son `measurement_poll_interval` : vérifiez que chaque valeur utilisée arrive environ toutes les 30 secondes. N’utilisez pas `attribute` seul : Home Assistant cesserait de se mettre à jour. Ce réglage concerne tous vos appareils Zigbee et double à peu près leurs messages. Gardez des topics courts (52 caractères au plus) : renommez l’appareil si besoin.
 
 ## Tension
 
@@ -158,10 +159,10 @@ Si Nova affiche **Réglages MQTT illisibles**, MQTT est coupé et les réglages 
 
 **Topics.** Ni `+` ni `#`, pas de `/` au début ni à la fin, pas de `$` au début, chacun utilisé une seule fois. Ils ne doivent pas être sous le **Topic de base des valeurs publiées** de Nova (`nova/<identifiant de l’appareil>` sauf changement). Nova publie `online` ou `offline` sur `<base>/availability`.
 
-**Nombres.** 3 décimales au plus, avec un point.
-
 **Essai sans compteur.** Avec `nova/meter/grid_current_l1` dans la ligne L1, ceci affiche `12,5 A` :
 
 ```sh
 mosquitto_pub -h <broker> -t nova/meter/grid_current_l1 -m 12.5
 ```
+
+Si le broker demande un mot de passe, ajoutez `-u <utilisateur> -P <mot de passe>` aux commandes d’essai.
