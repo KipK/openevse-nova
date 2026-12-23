@@ -5,7 +5,7 @@ Nova ne répond qu’aux noms qu’elle connaît. Ajoutez ici tout autre nom que
 Saisissez **le nom seul**, un par ligne, quatre au maximum : nova.example.org, sans « https » ni aucune barre oblique.
 
 - N’ajoutez que des noms que vous contrôlez.
-- Un proxy inverse accessible depuis Internet doit demander sa propre connexion.
+- Un proxy inverse accessible depuis Internet doit avoir sa propre page de connexion.
 
 Appuyez sur **Enregistrer**, puis redémarrez Nova.
 
