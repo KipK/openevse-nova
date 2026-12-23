@@ -39,7 +39,7 @@ Evidence is source (file:line, read 2026-12-23), documentation, or a measurement
 | A21 | A battery's own controller keeps the grid within some tens of W of 0 | **Unverified.** SIM tried a constant error up to 150 W. Real homes: `v1-real-charger-validation` |
 | A22 | Nova publishes the charge power on `<base>/power_w`, at most once per 5 s and at least once per 60 s, when it is known | `openspec/specs/mqtt/spec.md`, "Nova publishes a minimal state at a bounded rate" [L1] |
 | A23 | The recorded solar days upstream have no licence of their own next to them, so the repository's GPL-3 applies | search of the repository, 2026-12-23; not legal advice |
-| A24 | Static RAM of two quantities, the solar settings and state: about 1 KB | **Unverified**, from the 1,008 B that a sixth topic and 570 B of state needed (`m2-load-shedding` 0.3). Probe 0.2 |
+| A24 | Two more quantities, the solar settings and 300 B of state cost 704 B of static RAM: settings cell 336, `CHARGER` 296, readings 40, solar cell 32. A `GridInput` is 64 B, not 48 | Task 0.2, 2026-12-23, bcd24070 [L1 size]; stack and heap on esp-emu S3 [L2]. Not in the probe: the state cell between the cores (D10), rendering the `solar` object, `CapSource::Solar`, the solar store job, the third mode. Free heap of the classic chip: not measured (L3) |
 | A25 | `BelowMinimum` closes on the minimum of all caps and does not say which one caused it; the resolution holds every cap and every closed gate | `constraints.rs:95-116`, `Resolution` |
 | A26 | A resume is refused with any gate closed, and a gate that closes cancels a pending one and latches the external stop again. From Off, a closed gate ends only the user pause | `charger/mod.rs:524-541`, `:1011-1036`, `:1225-1246`; `run_state.rs` `cancel_resume`, `leave_off` |
 | A27 | A pause is handed over to the next start only when the status is a pause by Nova for a gate and a sleep reading confirmed it after an accepted `$FS` | `charger/mod.rs:286-308` |
@@ -366,7 +366,10 @@ The image is not the limit: 120,496 B are free under its gate. The owner accepte
 | Item | Today | This change |
 |---|---|---|
 | Image `release esp32` | 1,252,368 B, 120,496 B under the gate | UI + 4,330 B by prototype, + 11,532 B at most (new limit less today's size); code to measure (task 6.3) |
-| Static RAM, classic | margin 1,040 B, 40 B over the floor | about 1 KB, to take from `MAIN_BYTES` (probe 0.2) |
+| Static RAM, classic | margin 1,040 B, 40 B over the floor | 704 B in the probe, to take from `MAIN_BYTES` (`release esp32` back at 1,040 B; `test esp32` at 1,024 B, or 1,040 B with 720). At most 1,280 B were allowed: 576 B are left for what the probe did not hold (A24), measured again in 5.4 |
+| Main stack | 20,920 B used at most | 22,188 B, limit 24,448 B |
+| Image, code of the probe | 1,253,456 B | + 4,144 B |
+| Heap, esp32s3 | 75,400 B free, 6,176 B per stream | 74,504 B, 6,368 B per stream. An upload beside two streams is still accepted. With the hold not proven its margin falls from 1,808 to 336 B (derived), so `MAIN_BYTES` of esp32s3 stays as it is: that chip has 60 KB of spare stack, and the margin would then be about 1,040 B (derived, to measure in 5.4) |
 | State buffer | 2,688 B | about 2,845 B needed, so 2,880 B: + 192 B per stream and per reply, + 384 B on the upload reserve. The assert of A16 stops the build until the rows of `m2-load-shedding` D12 are worked out again (task 5.3) |
 
 ## Simulation
