@@ -345,20 +345,26 @@ impl Oracle {
         before.min().flatten()
     }
 
-    /// Every reading since `from`, and since the one before the newest of each needed topic,
-    /// allowed 6 A. No topic had a gap since its last reading at `from`, nor up to `until`.
+    /// The needed readings since `from`, the one in force then included, and since the one before the
+    /// newest of each needed topic.
+    fn proof_since(&self, from: u64) -> Option<impl Iterator<Item = &Reading>> {
+        let needed = |r: &&Reading| self.basis.has_new(r);
+        let in_force = |r: &Reading| r.at <= from && self.basis.has_new(r);
+        let proof = self.proof()?;
+        let first = self.readings.iter().rposition(in_force).unwrap_or(proof);
+        Some(self.readings[first.min(proof)..].iter().filter(needed))
+    }
+
+    /// The readings of [`Self::proof_since`] all allowed 6 A. No topic had a gap since its last reading at
+    /// `from`, nor up to `until`.
     fn sunny_since(&self, from: u64, until: u64) -> bool {
-        let Some(proof) = self.proof() else {
+        let Some(mut proof) = self.proof_since(from) else {
             return false;
         };
-        let enough = self.readings.iter().enumerate().rev();
-        let enough = enough
-            .take_while(|(n, r)| *n >= proof || r.at > from)
-            .filter(|(_, r)| self.basis.has_new(r))
-            .all(|(_, r)| {
-                let spare_w = self.basis.spare_w(r);
-                spare_w.is_some_and(|w| self.basis.target(w) >= 6_000)
-            });
+        let enough = proof.all(|r| {
+            let spare_w = self.basis.spare_w(r);
+            spare_w.is_some_and(|w| self.basis.target(w) >= 6_000)
+        });
         let unbroken = |topic: usize| {
             let mut next = until;
             for r in self.readings.iter().rev().filter(|r| r.new[topic]) {
@@ -564,9 +570,9 @@ impl Oracle {
                 self.doubt_since = None;
             }
             if cap > 6_000 && self.cap.is_some_and(|before| before < cap) {
-                // INV1, by each reading since the one before the newest of each needed topic.
-                let proof = self.proof().map_or(&[][..], |n| &self.readings[n..]);
-                let highest = proof.iter().filter(|r| basis.has_new(r)).map(|r| {
+                // INV1.
+                let proof = self.proof_since(now.saturating_sub(60_000));
+                let highest = proof.into_iter().flatten().map(|r| {
                     // `$GG` still shows a car that stopped a moment ago.
                     let at = r.newest[0].map_or(r.at, |(at, _)| at);
                     let shown = drawn(house, at.saturating_sub(GG_PERIOD_MS + STEP_MS), now);

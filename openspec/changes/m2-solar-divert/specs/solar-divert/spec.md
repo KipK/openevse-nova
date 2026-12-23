@@ -168,7 +168,7 @@ With the grid surplus, when a live reading shows more grid power than the aim, t
 - **THEN** the cap does not fall below the value that the first reading allowed, unless the house load changes
 
 ### Requirement: Charging starts and rises only on a steady surplus
-The solar cap SHALL rise, and charging SHALL start, only on a live reading, and only to the lowest current that the readings allowed over the last 60 s, and since the reading before the newest one of each needed topic. No setting SHALL change this time.
+The solar cap SHALL rise, and charging SHALL start, only on a live reading, and only to the lowest current that the readings allowed over the last 60 s, and since the reading before the newest one of each needed topic. A reading SHALL count until the next one of its topic arrives. No setting SHALL change this time.
 
 #### Scenario: Short sunny spell
 - **WHEN** the export allows 10 A for 40 s, then nothing
@@ -185,6 +185,10 @@ The solar cap SHALL rise, and charging SHALL start, only on a live reading, and 
 #### Scenario: Two slow topics
 - **WHEN** grid power and battery power come every 75 s, the battery 2 s after the grid, and the export allows 10 A from one grid reading on
 - **THEN** the solar cap stays at 0 mA until each topic has sent two readings since
+
+#### Scenario: Two good values after a slow low one
+- **WHEN** a meter that publishes on change shows no surplus, is quiet for 75 s, then shows 4000 W of surplus twice, 6 s apart, and goes on
+- **THEN** the solar cap does not rise before 60 s after the first of these values
 
 ### Requirement: Clouds hold the charge at 6 A
 When a reading shows that there is not enough sun for 6 A while Nova asks for a charge, the solar cap SHALL be 6000 mA for the hold time, then 0 mA. Only an enough reading SHALL end the hold, once the newest one of each needed topic came at least 60 s after the first enough grid or solar power since the last reading that was not enough, or was missing. With a hold time of 0 s the cap SHALL be 0 mA at once, except in a doubt.

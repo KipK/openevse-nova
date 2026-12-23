@@ -268,3 +268,65 @@ fn a_new_grid_power_ends_a_doubt_without_the_battery() {
     u.feed(&[(GridPower, -200)], 10_000, 60_000);
     assert_eq!((u.cap(), u.state()), (6_000, State::Following));
 }
+
+/// A meter that publishes on change says nothing while the house takes the sun, then sends two good
+/// values a few seconds apart: the old one was in force until the first of them.
+#[test]
+fn scenario_two_good_values_after_a_slow_low_one() {
+    for (quiet_ms, next_ms) in [(61_000, 5_000), (75_000, 6_000), (89_000, 30_000)] {
+        // A start, then a rise of a charge at 6 A.
+        for charging in [false, true] {
+            let (low_w, sunny_w, before_ma) = if charging {
+                (0, -2_300, 6_000)
+            } else {
+                (400, -4_000, 0)
+            };
+            let mut u = if charging {
+                let mut u = Unit::charging(battery(Battery::None), 6_000, 6_000, &[(GridPower, 0)]);
+                u.acts = false;
+                u
+            } else {
+                Unit::new(battery(Battery::None))
+            };
+            u.feed(&[(GridPower, low_w)], 10_000, 20_000);
+            u.live(GridPower, low_w);
+            u.run(quiet_ms);
+            assert_eq!(u.cap(), before_ma);
+            let from = u.now;
+            u.live(GridPower, sunny_w);
+            u.run(next_ms);
+            while u.cap() == before_ma {
+                u.feed(&[(GridPower, sunny_w)], next_ms, next_ms);
+                assert!(u.now <= from + 130_000, "never");
+            }
+            let steady_ms = u.now - next_ms - from;
+            assert!(
+                steady_ms >= 60_000,
+                "{steady_ms} ms, quiet {quiet_ms} ms, charging {charging}"
+            );
+        }
+    }
+}
+
+/// 60 s of sun count from the first good reading, whatever the period of the meter and wherever
+/// the readings fall in the 5 s of a bucket; then the next reading may start the charge.
+#[test]
+fn an_ordinary_start_waits_for_60_s_and_one_period_at_most() {
+    for period_ms in [1_000, 5_000, 10_000, 30_000, 60_000] {
+        for offset_ms in (0..5_000).step_by(250) {
+            let mut u = Unit::new(battery(Battery::None));
+            u.run(offset_ms + 250);
+            u.feed(&[(GridPower, 300)], period_ms, 300_000);
+            let from = u.now;
+            while u.cap() == 0 {
+                u.live(GridPower, -5_000);
+                if u.cap() == 0 {
+                    u.run(period_ms);
+                }
+            }
+            let waited_ms = u.now - from;
+            let expected = 60_000..=60_000 + period_ms.max(5_000);
+            assert!(expected.contains(&waited_ms), "{waited_ms} of {period_ms}");
+        }
+    }
+}
