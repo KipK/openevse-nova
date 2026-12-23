@@ -2,15 +2,27 @@ import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 import axe from 'axe-core';
 import ts from 'typescript';
+import { parse } from 'yaml';
 import type { FakeWebSocketServer } from '../test/fake/websocket';
 import { extractFixtures } from '../scripts/fixtures-lib.mjs';
+import fr from '../src/locales/fr.json' with { type: 'json' };
 
 declare global {
   interface Window { chargeTestSocket: FakeWebSocketServer }
 }
 
-const { states } = extractFixtures(readFileSync(new URL('../../api/openapi.yaml', import.meta.url), 'utf8'));
+const contract = readFileSync(new URL('../../api/openapi.yaml', import.meta.url), 'utf8');
+const { states } = extractFixtures(contract);
+const { schemas } = parse(contract).components;
+// Every warning of the contract, so a new one is covered here without an edit.
+const contractWarnings: string[] = schemas.StateWarning.enum;
 const warnings = [...new Set(Object.keys(states).filter(name => name.startsWith('warning_')).flatMap(name => states[name].warnings))];
+// Every load shedding pause: its banner is a sentence that wraps, and its length depends on the reason (fallback `stop`) or not (`min`).
+const { sheddingFallback } = states;
+for (const reason of schemas.Shedding.properties.reason.enum.filter(Boolean)) {
+  states[`shedding_stop_${reason}`] = { ...sheddingFallback, shedding: { ...sheddingFallback.shedding, fallback: 'stop', reason } };
+}
+states.shedding_min = { ...sheddingFallback, shedding: { ...sheddingFallback.shedding, fallback: 'min' } };
 states.stopping = { ...states.charging, mode: 'off' };
 // The setup scenarios cover snapshots that route away from Charge.
 const situations = Object.keys(states).filter(name => !name.startsWith('warning_') && states[name].installer.commissioned);
@@ -128,7 +140,7 @@ for (const [width, height] of screens) for (const locale of languages) for (cons
       await expect(page.locator('.live-charge')).toBeVisible();
       await expect(page.locator('html')).toHaveAttribute('lang', locale);
       await expect(page.locator('html')).toHaveAttribute('data-theme', colorScheme);
-      expect(warnings).toHaveLength(11);
+      expect(warnings).toEqual(contractWarnings);
       const heights = new Map<string, number>();
       async function expectSameHeight(situation: string, allWarnings: boolean) {
         const height = await page.locator('main').evaluate(main => main.getBoundingClientRect().height);
@@ -142,10 +154,10 @@ for (const [width, height] of screens) for (const locale of languages) for (cons
           await expectSameHeight(situation, allWarnings);
         }
         if (allWarnings && width === 360 && locale === 'fr' && colorScheme === 'light') {
-          const disclosure = page.getByText('11 alertes', { exact: false });
+          const disclosure = page.getByText(`${contractWarnings.length} alertes`, { exact: false });
           await disclosure.press('Enter');
           const badges = page.locator('.badge');
-          await expect(badges).toHaveCount(11);
+          await expect(badges).toHaveText(contractWarnings.map(code => `▲ ${(fr as Record<string, string>)['warning.' + code]}`));
           await expectSameHeight(situations.at(-1)!, true);
           const ap = page.getByRole('button', { name: /mot de passe du point d’accès par défaut/i });
           await ap.press('Enter');
@@ -174,10 +186,10 @@ test('scenario_smallest_phone_french_all_warnings', async ({ page }) => {
   const charger = await fakeCharger(page, 'fault', true);
   await expect(page.getByRole('heading', { name: 'Défaut de la borne' })).toBeVisible();
   await expect(page.getByText(/Code défaut du contrôleur.*5/)).toBeVisible();
-  await expect(page.locator('.banner-count')).toContainText('+12');
+  await expect(page.locator('.banner-count')).toContainText(`+${contractWarnings.length + 1} `); // and the closed gate
   await expectViewportFit(page, 'fault and all French warnings');
   await charger.send('cableLimited', true);
-  await expect(page.locator('.banner-count')).toContainText('+11');
+  await expect(page.locator('.banner-count')).toContainText(`+${contractWarnings.length} `);
   await expect(page.locator('.banner')).toContainText('Le câble limite la charge');
   await expectViewportFit(page, 'cable and all French warnings');
 });

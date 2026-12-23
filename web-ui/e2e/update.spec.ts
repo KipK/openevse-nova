@@ -1,10 +1,12 @@
 import { readFileSync } from 'node:fs';
+import { createServer, type IncomingHttpHeaders } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { expect, test } from '@playwright/test';
 import { extractFixtures } from '../scripts/fixtures-lib.mjs';
 
 const { states, info } = extractFixtures(readFileSync(new URL('../../api/openapi.yaml', import.meta.url), 'utf8'));
 
-test('native confirmation sends a raw ESP32 image and shows the new version after the UI reload', async ({ page }) => {
+test('native confirmation sends a raw ESP32 image and shows the new version after the UI reload', async ({ page, baseURL }) => {
   const snapshot = states.charging;
   const old = { ...info, firmware_version: '1.0', build: 'old' };
   const next = { ...info, firmware_version: '2.0', build: 'new' };
@@ -13,36 +15,44 @@ test('native confirmation sends a raw ESP32 image and shows the new version afte
   bytes.writeUInt32LE(0xabcd5432, 32);
   bytes.write('2.0+new', 48);
   bytes.write('nova-esp32', 80);
-  let uploaded = false;
-  let loads = 0;
+  let upload: { streamClosed: boolean; method?: string; headers: IncomingHttpHeaders; body: Buffer } | undefined;
+  let reloads = 0;
   let streamClosed = false;
-  page.on('load', () => { loads++; });
+  // The unit: the built UI, and a real request for the image, because Playwright cannot read the body of a File upload in WebKit.
+  const unit = createServer(async (request, response) => {
+    if (request.url === '/api/v1/installer/firmware') {
+      const { method, headers } = request;
+      upload = { streamClosed, method, headers, body: Buffer.concat(await request.toArray()) };
+      response.writeHead(202, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify({ project: 'nova-esp32', version: '2.0+new', foreign: false }));
+      return;
+    }
+    const asset = await fetch(new URL(request.url!, baseURL));
+    response.writeHead(asset.status, {
+      'Content-Type': asset.headers.get('content-type')!,
+      'Content-Security-Policy': asset.headers.get('content-security-policy')!,
+    });
+    response.end(Buffer.from(await asset.arrayBuffer()));
+  });
+  await new Promise<void>(resolve => { unit.listen(0, 'localhost', resolve); });
+  const origin = `http://localhost:${(unit.address() as AddressInfo).port}`;
 
-  await page.route('/api/v1/state', route => route.fulfill({ json: snapshot }));
-  await page.routeWebSocket('/api/v1/events', ws => {
+  await page.route(origin + '/api/v1/state', route => route.fulfill({ json: snapshot }));
+  await page.routeWebSocket(origin.replace('http', 'ws') + '/api/v1/events', ws => {
     ws.onClose(() => {
       streamClosed = true;
       ws.close();
     });
     ws.send(JSON.stringify({ type: 'state', state: snapshot }));
-    ws.send(JSON.stringify({ type: 'info', info: uploaded ? next : old }));
+    ws.send(JSON.stringify({ type: 'info', info: upload ? next : old }));
   });
-  await page.route('/api/v1/auth/login', route => route.fulfill({
+  await page.route(origin + '/api/v1/auth/login', route => route.fulfill({
     json: { token: '0123456789abcdef0123456789abcdef', idle_timeout_s: 600, expires_in_s: 3600 },
   }));
-  await page.route('/api/v1/installer/firmware', async route => {
-    expect(streamClosed).toBe(true);
-    expect(route.request().method()).toBe('POST');
-    const headers = await route.request().allHeaders();
-    expect(headers['content-type']).toBe('application/octet-stream');
-    expect(headers.authorization).toBe('Bearer 0123456789abcdef0123456789abcdef');
-    expect(headers['nova-installer-pin']).toBe(btoa(password));
-    expect(route.request().postDataBuffer()).toEqual(bytes);
-    uploaded = true;
-    await route.fulfill({ status: 202, json: { project: 'nova-esp32', version: '2.0+new', foreign: false } });
-  });
 
-  await page.goto('/#update');
+  await page.goto(origin + '/#update');
+  // Counted from here: Firefox also reports the load of the initial about:blank.
+  page.on('load', () => { reloads++; });
   const pin = page.getByLabel('Installer password', { exact: true });
   await pin.fill('valid123');
   await page.getByRole('button', { name: 'Unlock', exact: true }).click();
@@ -53,10 +63,21 @@ test('native confirmation sends a raw ESP32 image and shows the new version afte
   const dialog = page.getByRole('dialog', { name: 'Confirm Nova firmware update' });
   await expect(dialog).toBeVisible();
   expect(await dialog.evaluate(element => element.matches(':modal'))).toBe(true);
-  expect(uploaded).toBe(false);
+  expect(upload).toBeUndefined();
   await dialog.getByRole('button', { name: 'Install firmware' }).click();
   await expect(page.getByText('Restarting…')).toBeVisible();
+  expect(upload).toMatchObject({
+    streamClosed: true,
+    method: 'POST',
+    headers: {
+      'content-type': 'application/octet-stream',
+      authorization: 'Bearer 0123456789abcdef0123456789abcdef',
+      'nova-installer-pin': btoa(password),
+    },
+  });
+  expect(upload!.body).toEqual(bytes);
   await expect(page.getByText('Running version: 2.0 · new')).toBeVisible({ timeout: 8000 });
-  await expect.poll(() => loads).toBe(2);
+  await expect.poll(() => reloads).toBe(1);
   await expect(page.getByRole('button', { name: 'Unlock', exact: true })).toBeVisible();
+  await new Promise(resolve => { unit.close(resolve); unit.closeAllConnections(); });
 });
