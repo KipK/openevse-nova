@@ -231,6 +231,27 @@ fn scenario_pause_before_the_boot_lock_is_released() {
     stays_stopped_until_a_resume(&mut h);
 }
 
+/// The controller sleeps for a gate, but Nova has not read it yet when the user pauses: nothing is
+/// ever offered (seen at L2, nightly 51276919685).
+#[test]
+fn user_pause_before_the_sleep_is_read() {
+    let mut ctl = vehicle_in_b();
+    ctl.at_events = false;
+    let mut h = settled(ctl);
+    h.set_installer_max(0);
+    h.advance_until(5_000, |h| h.ctl.state == 0xFE);
+    assert_eq!(h.status(), ChargeStatus::Connected);
+    h.command(Command::Pause).unwrap();
+    for _ in 0..600 {
+        assert!(!offered(&h), "at {}", h.now);
+        h.advance(100);
+    }
+    assert_eq!(h.status(), by_nova(PauseCause::UserPause));
+    assert!(!h.crash_nova());
+    h.set_installer_max(32_000);
+    stays_stopped_until_a_resume(&mut h);
+}
+
 #[test]
 fn scenario_nova_resumes() {
     let mut h = paused_by_a_gate(vehicle_in_b());

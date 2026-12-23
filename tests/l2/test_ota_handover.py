@@ -243,9 +243,13 @@ def test_scenario_user_paused_during_the_upload(unit, images):
     its life."""
     _ready(unit)
     body, suffix = _other(unit, images)
+    start = len(_log(unit))
 
     def pause():
-        wait_until(lambda: sim_state(unit) == ASLEEP, timeout_s=20, what="the controller asleep", step_s=0.25)
+        # The note, not the simulator's sleep: Nova reads that sleep up to about 500 ms later, and a pause accepted in
+        # between leaves no note to clear (nightly 51276919685).
+        wait_until(lambda: last_note(_log(unit)[start:]) not in (None, "clear"), timeout_s=20, what="the note set",
+                   step_s=0.25)
         assert post_json(unit, "/api/v1/commands/pause", {})[0] == 200
         wait_until(lambda: state_doc(unit)["status"].get("paused_by") == "user_pause", timeout_s=10, what="user pause",
                    step_s=0.25)

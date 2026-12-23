@@ -36,7 +36,7 @@ from ota_chain import (ARTIFACTS, USER_STORED, VERIFIED, UPLOAD_STARTED, ChainEm
                        login_token, ota_images, post_json, pulses, ratio, relay_state, rx_stamps, sample_clock,
                        stats, tx_stamps, uptime_ms, wait_charging, wait_confirmed, wait_confirmed_boot, worst_gap, _log, SWITCHED,
                        build_suffix, run_upload, window, after_last_banner, control_frames, otadata_now, park_vehicle,
-                       sim_state, sim_status, start_charge, state_doc)
+                       sim_state, sim_status, start_charge, state_doc, wait_lock_released)
 from test_http import http_request, wait_until
 from test_ota import _erases, _otadata, _raw_upload, _read_answer, curl_upload
 from test_scenarios import _ws
@@ -72,6 +72,9 @@ def _update(emu: ChainEmu, images: dict, *, sampler: Sampler | None = None) -> d
     body, suffix = _other(emu, images)
     wait_confirmed(emu)
     park_vehicle(emu)  # an upload is refused while a charge runs (m2-ota-not-while-charging): the vehicle waits in B
+    # An update under the boot lock leaves no hand-over note: the unit then stays paused, and nothing charges after it
+    # (nightly 51276919685, the upload began 4 s after the boot).
+    wait_lock_released(emu)
     count, start = banners(emu), len(_log(emu))
     relay_start = len(emu.unit["relay_log"].read_text(errors="replace"))
     before = relay_state(emu)
