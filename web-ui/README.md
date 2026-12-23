@@ -71,7 +71,7 @@ One runtime dependency: `svelte`. Everything else is a dev dependency and never 
   To add one: add the name to `topics`, put `<Help topic="name" label={...} />` beside the label or heading (in a
   `div.with-help`), and write both files, at most 1,500 characters: a `# ` title, an empty line, paragraphs, `- ` lists
   and `**bold**` only, and last one link `[text](../../<guide>.md#<section>)`. `node scripts/help.mjs` checks them.
-- `src/lib/prefs.ts`: the only module that uses browser storage (`nova.lang`, `nova.theme`).
+- `src/lib/prefs.ts`: the only module that uses browser storage: `nova.lang` and `nova.theme`, and in the storage of the tab `nova.session`, the installer token.
 - `src/tokens.pairs.json`: the text/background token pairs `npm run check` holds to WCAG AA (4.5:1 text, 3:1 large text and graphics).
 - `scripts/lint.mjs`: no literal text in templates, no `{@html}`, storage only through `prefs.ts`. Fixtures that break each lint are in `test/lint-fixtures/`.
 - `scripts/fixtures-lib.mjs`: the OpenAPI examples and the variants derived from them (link down, stalled, every `paused_by`, every warning, ...).

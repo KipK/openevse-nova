@@ -1,7 +1,11 @@
-// The only module that touches browser storage (lint, I4): language and theme, neither a secret.
+// The only module that touches browser storage (lint, I4): language and theme, and the installer token, which is a secret
+// and stays in the storage of this tab. Never the PIN or a password.
 // Every call names its key as a literal so the lint can check it.
 export type Lang = 'en' | 'fr';
 export type ThemeChoice = 'auto' | 'light' | 'dark';
+
+/** The session token as Nova issues it. */
+export const tokenFormat = /^[0-9a-f]{32}$/;
 
 /** A blocked or full storage just means the choice does not persist. */
 function safe<T>(action: () => T, fallback: T): T {
@@ -30,4 +34,14 @@ export function initialTheme(): ThemeChoice {
 
 export function storeTheme(choice: ThemeChoice): void {
   safe(() => localStorage.setItem('nova.theme', choice), undefined);
+}
+
+/** The installer token kept by this tab, so that a reload does not ask for the PIN. Nova ends the session, not the page. */
+export function storedToken(): string | null {
+  const token = safe(() => sessionStorage.getItem('nova.session'), null);
+  return token !== null && tokenFormat.test(token) ? token : null;
+}
+
+export function storeToken(token: string | null): void {
+  safe(() => token === null ? sessionStorage.removeItem('nova.session') : sessionStorage.setItem('nova.session', token), undefined);
 }

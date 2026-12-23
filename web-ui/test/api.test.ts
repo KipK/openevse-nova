@@ -72,7 +72,7 @@ describe('requests and errors', () => {
 });
 
 describe('scenario_token_never_persisted', () => {
-  it('keeps the token in memory: bearer header after a login, nowhere in the browser', async () => {
+  it('bearer header after a login, one entry in the storage of the tab, nothing after the logout', async () => {
     api.http
       .on('POST', '/api/v1/auth/login', login)
       .on('GET', '/api/v1/installer/system', json(200, {}))
@@ -81,10 +81,31 @@ describe('scenario_token_never_persisted', () => {
     await client.installer('GET', '/api/v1/installer/system');
     expect(api.http.sent('GET', '/api/v1/installer/system')[0]!.headers['authorization']).toBe(`Bearer ${TOKEN}`);
     expect(api.http.sent('POST', '/api/v1/auth/login')[0]!.headers['authorization']).toBeUndefined();
-    expect(browserSurface()).not.toContain(TOKEN);
-    expect(localStorage.length + sessionStorage.length).toBe(0);
+    expect({ ...sessionStorage }).toEqual({ 'nova.session': TOKEN });
+    expect(localStorage.length).toBe(0);
     await client.logout();
     expect(client.hasToken).toBe(false);
+    expect(browserSurface()).not.toContain(TOKEN);
+    expect(sessionStorage.length).toBe(0);
+  });
+
+  it('a new page of the tab sends the kept token, and ignores anything that is not one', async () => {
+    api.http.on('GET', '/api/v1/installer/system', json(200, {}));
+    sessionStorage.setItem('nova.session', TOKEN);
+    const reloaded = new ApiClient({ allows: () => true });
+    await reloaded.installer('GET', '/api/v1/installer/system');
+    expect(api.http.sent('GET', '/api/v1/installer/system')[0]!.headers['authorization']).toBe(`Bearer ${TOKEN}`);
+    sessionStorage.setItem('nova.session', TOKEN + '\r\nX: 1');
+    expect(new ApiClient({ allows: () => true }).hasToken).toBe(false);
+  });
+
+  it('scenario_storage_refused: the session works until the reload', async () => {
+    api.http.on('POST', '/api/v1/auth/login', login).on('GET', '/api/v1/installer/system', json(200, {}));
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError'); });
+    await client.login('482916');
+    await client.installer('GET', '/api/v1/installer/system');
+    expect(api.http.sent('GET', '/api/v1/installer/system')[0]!.headers['authorization']).toBe(`Bearer ${TOKEN}`);
+    expect(new ApiClient({ allows: () => true }).hasToken).toBe(false);
   });
 
   it('drops the token on an installer 401', async () => {
@@ -92,6 +113,7 @@ describe('scenario_token_never_persisted', () => {
     await client.login('482916');
     await client.installer('GET', '/api/v1/installer/limits').catch(() => {});
     expect(client.hasToken).toBe(false);
+    expect(sessionStorage.length).toBe(0);
   });
 
   it('keeps the token on a 401 that is not from Nova (a proxy login)', async () => {
@@ -204,6 +226,9 @@ describe('credentials (I19)', () => {
     await sendCredential(ap, (v) => client.installer('PUT', '/api/v1/installer/ap-password', { ap_psk: v })).catch(() => {});
 
     expect(inputValues()).toEqual(['', '', '', '', '']);
+    // The token has its one place. The PIN and the passwords have none.
+    expect({ ...sessionStorage }).toEqual({ 'nova.session': TOKEN });
+    sessionStorage.clear();
     const surface = browserSurface();
     for (const secret of [...secrets, TOKEN]) expect(surface, secret).not.toContain(secret);
     expect(api.http.requests.every((r) => !secrets.some((s) => r.path.includes(s)))).toBe(true);

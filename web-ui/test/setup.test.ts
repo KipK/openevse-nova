@@ -38,6 +38,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
   localStorage.clear();
+  sessionStorage.clear();
 });
 
 function state(name: string) { return stateFixture(name); }
@@ -171,6 +172,14 @@ it('scenario_reload_mid_setup', async () => {
   expect(sent('PUT', apPassword)).toHaveLength(0);
   expect(sent('GET', limits)).toHaveLength(1);
   expect(sent('PUT', system)).toHaveLength(0);
+});
+
+it('scenario_reload_mid_setup_with_a_live_session', async () => {
+  sessionStorage.setItem('nova.session', token);
+  fake.http.on('GET', '/api/v1/state', json(200, state('charging'))).on('GET', system, json(200, setupSystemFixture()));
+  await start('charging');
+  expect(heading('Connect to Wi-Fi')).toBeTruthy();
+  expect(sent('POST', login)).toHaveLength(0);
 });
 
 it('a claimed and commissioned unit with a stored SSID shows the normal UI', async () => {

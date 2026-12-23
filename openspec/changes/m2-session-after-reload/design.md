@@ -1,0 +1,38 @@
+## Context
+
+`m1-api-v1` D9 kept the token in page memory because every allowed host name is an origin of the UI, so storage could be read by a page served under a poisoned name. The owner accepts that risk for the tab alone, to stop the PIN prompt after each reload (2026-12-23, asked with the risk stated).
+
+| # | Fact | Source |
+|---|---|---|
+| F1 | A session ends after 600 s idle or 3600 s in all; at most 2 exist; a restart ends all | `crates/api/src/session.rs` |
+| F2 | Every reload followed by a login opened one more session, and could revoke the one of another device | F1 |
+| F3 | `sessionStorage` belongs to one tab and one origin. A reload keeps it. A duplicated tab, a window with an opener and a closed tab that the browser reopens get a copy | HTML standard; browsers |
+| F4 | Any installer 401 already drops the token and shows the login with "Session ended" | `api.ts`, `installer.svelte.ts` |
+| F5 | The UI cannot be framed (`frame-ancestors 'none'`), and its only link to another site has `noopener` | `m1-api-v1` D9, `Help.svelte` |
+
+## Goals / Non-Goals
+
+A reload keeps the session. Not a goal: staying logged in after the tab is closed, or for longer than Nova allows.
+
+## Decisions
+
+- **D1. `sessionStorage`, key `nova.session`, through `prefs.ts` only.** The lint allows that key in that storage and nothing else. Rejected: `localStorage` (shared by all tabs, survives the browser); a cookie (sent by itself, so it opens CSRF, and a proxy sees it).
+- **D2. The page trusts the kept token until Nova refuses it.** No extra request at load. The first snapshot of a claimed unit keeps it; `unclaimed` or `recovery_required` drops it. A token that is too old gets a 401 at the first installer request, exactly as in a page left open.
+- **D3. The stored text is checked against the token format** before it is used in a header.
+- **D4. Dropped with the session**: Lock, a PIN change, any installer 401, an erased unit. When the storage refuses, the session works until the reload, as before.
+
+## Failure modes
+
+| Case | Result |
+|---|---|
+| Nova restarted, or the session ended, before the reload | The page looks unlocked, the first request gets 401, the login is shown |
+| Lock while another copy of the tab is open | The other copy gets 401 at its next request |
+| Lock without an answer from Nova | The token is gone from the tab; Nova's session ends within 10 minutes |
+| Another charger takes the address | The token is unknown there: 401 |
+
+## Risks / Trade-offs
+
+- Someone who takes the unlocked phone and reloads stays installer, for 10 minutes without use and one hour at most. Without the reload they already could. "Lock" ends it at once.
+- A page served under a poisoned name can read the token if it opens in the same tab, or in a window that it opened from there, while the session lives. It could already capture a PIN typed into it. A factory reset, a PIN change and a firmware upload still ask for the PIN.
+
+No RAPI, current or energy path changes.

@@ -79,10 +79,11 @@ info:
       (`https://` serves a TLS reverse proxy). `null` and any other origin: 403. An absent Origin
       (curl, Home Assistant) is allowed.
     - Every route, including the WebSocket upgrade, uses the same name set for Host and Origin.
-      Every allowed name is an origin of the UI. Clients keep the bearer token in memory only,
-      never in `sessionStorage`, `localStorage`, IndexedDB or a cookie. That keeps a page under
-      an unsafe name at user level only while it never receives the PIN: a poisoned UI can
-      capture a PIN typed into it (design D9 residual; HTTPS is post-v1).
+      Every allowed name is an origin of the UI. Clients keep the bearer token in memory, or
+      in the `sessionStorage` of the tab that logged in, never in `localStorage`, IndexedDB or a
+      cookie. A page under an unsafe name stays at user level only while it never receives the PIN
+      and never opens in a tab with a live session: a poisoned UI can capture a PIN typed into it
+      or the token of its tab (design D9 residual; HTTPS is post-v1).
     - UI responses (not API responses) carry `Content-Security-Policy: frame-ancestors 'none'`.
     - POST and PUT need `Content-Type: application/json`, case-insensitive, with at most the
       parameter `charset=utf-8`. Anything else: 415. This forces a CORS preflight, and Nova sends

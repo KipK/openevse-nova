@@ -352,6 +352,7 @@ it('scenario_forbidden_command_refused_even_when_enabled never echoes a refused 
   await enable();
   await submit(typed);
   expect(dialog().getByText(/Nova forbids this command/)).toBeTruthy();
+  sessionStorage.removeItem('nova.session'); // the one place of the token
   const surfaces = [document.body.innerHTML, document.cookie, JSON.stringify(localStorage), JSON.stringify(sessionStorage),
     location.href, ...fake.http.requests.map(request => request.path), ...logCalls].join(' ');
   for (const secret of [token, password, typed]) expect(surfaces).not.toContain(secret);
