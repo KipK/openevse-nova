@@ -1,0 +1,105 @@
+# Spec Delta
+
+## Purpose
+
+Defines Boost: a temporary request to charge now, without waiting for the sun or for a slot, inside every current limit and protection. It is a request, not a mode.
+
+## ADDED Requirements
+
+### Requirement: Boost charges now for a set time
+A Boost SHALL last 900 to 86400 s from its start, or until it ends otherwise. While it runs in mode Solar or Scheduled, Nova SHALL decide as in mode Normal: no solar cap, no schedule gate, no goal. The mode SHALL NOT change. It SHALL need neither a known time nor a connected vehicle. Starting one while another runs SHALL replace its remaining time.
+
+#### Scenario: Boost at night in mode Solar
+- **WHEN** the mode is Solar, there is no sun, the user limit is 16000 mA, and a Boost of 7200 s starts
+- **THEN** the charge starts at 16000 mA, the mode stays Solar, and the remaining time is reported
+
+#### Scenario: Boost before a slot
+- **WHEN** the mode is Scheduled at 19:00 with a slot at 22:00 and a Boost of 3600 s starts
+- **THEN** the car charges until 20:00, waits, and charges again from 22:00
+
+#### Scenario: No clock
+- **WHEN** the wall clock is unset and a Boost starts in mode Scheduled
+- **THEN** the car charges for the whole time of the Boost
+
+#### Scenario: Duration out of range
+- **WHEN** a Boost of 300 s or of 100000 s is requested
+- **THEN** it is refused with the bounds and nothing changes
+
+### Requirement: Boost never passes a current limit or a protection
+A Boost SHALL change no cap other than the solar cap, and no gate other than "waiting for the schedule". The user limit, installer maximum, cable, controller maximum, load shedding and every other gate SHALL apply as in mode Normal. Its time SHALL go on while one of them pauses the charge.
+
+#### Scenario: User limit
+- **WHEN** the user limit is 10000 mA and a Boost runs
+- **THEN** the permitted current is at most 10000 mA
+
+#### Scenario: Load shedding during a Boost
+- **WHEN** a Boost of 7200 s runs and load shedding pauses the charge for 600 s
+- **THEN** the charge resumes by the load shedding rules, and the Boost still ends 7200 s after its start
+
+#### Scenario: Any sequence
+- **WHEN** any sequence of Boosts, readings, limits and faults is run in modes Solar and Scheduled
+- **THEN** in every control turn the permitted current is at most the lowest of the other caps of that turn
+
+### Requirement: Starting a Boost is a resume
+A Boost SHALL be accepted when a resume would be with the Boost already running, and SHALL then have the effects of a resume: it ends a user pause, an external stop and a reached session limit. Within the minimum off time it SHALL be accepted and the start deferred. In mode Off, with another gate closed, or with the controller disabled, it SHALL be refused and change nothing. In mode Normal it SHALL be refused as useless.
+
+#### Scenario: After a user pause
+- **WHEN** the user paused the charge an hour ago in mode Solar and starts a Boost with no sun
+- **THEN** the pause ends and `$FE` is sent
+
+#### Scenario: Just after the end of a slot
+- **WHEN** a slot ended 10 s ago and the user starts a Boost
+- **THEN** it is accepted, `$FE` is sent when the minimum off time ends, and the state shows that time
+
+#### Scenario: Session limit reached
+- **WHEN** a session limit is reached and the user starts a Boost
+- **THEN** the session limit ends and the charge resumes
+
+#### Scenario: Heartbeat unavailable
+- **WHEN** the heartbeat gate is closed and the user starts a Boost
+- **THEN** it is refused with the closed gate, and no Boost runs
+
+#### Scenario: Mode Normal
+- **WHEN** a Boost is requested in mode Normal
+- **THEN** it is refused with reason "nothing to boost"
+
+### Requirement: What ends a Boost
+A Boost SHALL end at its time, at a stop command, at a change of mode, at a pause by command or by the button, when the vehicle is unplugged, and at any restart of Nova. A fault, a link cut, a controller reboot, load shedding, a slot edge, or a session limit reached SHALL NOT end it.
+
+#### Scenario: Unplugged
+- **WHEN** a Boost of 14400 s runs, the car is unplugged after 3600 s, and another car is plugged in
+- **THEN** no Boost runs and the mode decides for the second car
+
+#### Scenario: Pause by the button
+- **WHEN** a short press pauses a boosted charge, and another press resumes it a minute later in mode Scheduled outside the slots
+- **THEN** no Boost runs and the charge waits for the slot
+
+#### Scenario: Session limit during a Boost
+- **WHEN** a Boost of 14400 s runs with a session limit of 10000 Wh, reached after 7200 s
+- **THEN** the charge pauses for the session limit
+
+#### Scenario: Power cut
+- **WHEN** a Boost runs in mode Solar without sun and power is cut, then restored
+- **THEN** no Boost runs and the charge waits for the sun
+
+#### Scenario: Same mode again
+- **WHEN** a Boost runs in mode Solar and a client sets mode Solar again
+- **THEN** the Boost goes on
+
+### Requirement: The end of a Boost gives the charge back to the mode
+When a Boost ends without a pause, the mode SHALL decide in the same control turn: in a slot the charge SHALL go on without a pause; when the sun decides, "A charge handed over by the clock needs sun at once" SHALL apply; otherwise the charge SHALL pause.
+
+#### Scenario: Ends inside a slot
+- **WHEN** a Boost started at 21:00 ends at 23:00 in a slot from 22:00
+- **THEN** the charge goes on without a relay cycle
+
+#### Scenario: Ends without sun
+- **WHEN** a Boost ends in mode Solar with no surplus
+- **THEN** the charge pauses at once and waits for the sun
+
+### Requirement: Boost writes nothing
+A Boost SHALL be kept in RAM only. Starting, ending or stopping one SHALL cause no write to flash, except the write of a session limit that it ends.
+
+#### Scenario: Boost flood
+- **WHEN** a client starts and stops a Boost every second for 600 s
+- **THEN** no flash write happens because of it, and at most 20 `$FE` frames are sent

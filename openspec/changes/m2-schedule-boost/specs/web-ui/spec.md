@@ -1,0 +1,180 @@
+# Spec Delta
+
+## ADDED Requirements
+
+### Requirement: The schedule is an option
+Settings SHALL offer a Schedule section, without an installer session. While the schedule is off it SHALL show only its switch and one line saying what it does, and the mode selector SHALL NOT offer Scheduled.
+
+#### Scenario: First visit
+- **WHEN** the user opens Schedule on a unit that never used it
+- **THEN** only the switch and its line are shown
+
+#### Scenario: Turned on
+- **WHEN** the user turns it on, saves one slot, and goes back to the Charge screen
+- **THEN** the mode selector offers Scheduled
+
+#### Scenario: Turned off in mode Scheduled
+- **WHEN** the mode is Scheduled and the user turns the switch off
+- **THEN** the page says to choose another mode first, and nothing is sent
+
+### Requirement: The Schedule page edits slots in plain words
+The page SHALL edit up to 6 slots with days, start and end, and say when a slot ends the next day. It SHALL offer the goal in kWh, and the sun option only while solar charging is on. It SHALL use the shared form, save and leave rules of the other settings pages.
+
+#### Scenario: Overnight slot
+- **WHEN** the user types 22:00 and 06:00
+- **THEN** the slot says that it ends the next day
+
+#### Scenario: Slot without a day
+- **WHEN** the user removes the last day of a slot
+- **THEN** the page says to choose a day, and Save is not offered
+
+#### Scenario: Smallest phone
+- **WHEN** the page is shown with 6 slots at 360×640 in French
+- **THEN** nothing scrolls sideways and every target is at least 44 px
+
+### Requirement: The time zone is proposed by the browser
+The page SHALL offer the time zones that the browser knows, with the stored one selected, or the browser's own when none is stored. It SHALL work out the summer time rule itself and check it against the browser's own times for three years. It SHALL show the charger's local time, or that the charger does not know the time yet and why the slots wait.
+
+#### Scenario: First use in France
+- **WHEN** a phone set to Paris opens the page for the first time
+- **THEN** Europe/Paris is selected and saving stores +60 min, summer time +120 min, from the last Sunday of March at 02:00 to the last Sunday of October at 03:00
+
+#### Scenario: Check by eye
+- **WHEN** the zone is stored and the clock is set
+- **THEN** the page shows the charger's day and time in that zone, from the state
+
+#### Scenario: Zone with irregular changes
+- **WHEN** the chosen zone changes its time by no rule that repeats each year
+- **THEN** the page stores the present offset without summer time and says that the user must save again after each change
+
+#### Scenario: Time unknown
+- **WHEN** `clock.state` is `unset`
+- **THEN** the page says that the charger is waiting for the time from the Internet
+
+### Requirement: Boost is one tap away when it helps
+In modes Solar and Scheduled the Charge screen SHALL offer Boost beside the main action, with 1 h, 2 h, 4 h and 8 h, and one line: charge now, without waiting for the sun or the hours. While one runs it SHALL show the time left and "Stop the Boost". It SHALL NOT be offered in modes Normal and Off.
+
+#### Scenario: Start
+- **WHEN** the user chooses Boost, then 2 h
+- **THEN** the UI sends `duration_s: 7200` and shows the change pending until a state confirms it
+
+#### Scenario: Running
+- **WHEN** `boost_left_s` is 5400
+- **THEN** the screen shows 1:30 left and offers to stop the Boost
+
+#### Scenario: Smallest phone
+- **WHEN** Boost, the main action and four modes are shown at 360×640 in French with every warning
+- **THEN** the screen does not scroll
+
+### Requirement: The Charge screen says what the schedule decides
+In mode Scheduled the banner SHALL say in plain words what decides: charging until the end of the slot, waiting for the next slot with its day and time, goal reached with its value, or time unknown. When the sun decides, the texts of mode Solar SHALL apply. When another cap or pause decides, the banner SHALL name that one.
+
+#### Scenario: Waiting
+- **WHEN** `in_slot` is false and the closed gates are only `schedule`
+- **THEN** the banner says that charging starts at 22:00, that Boost charges now, and does not name a gate
+
+#### Scenario: Tomorrow or later
+- **WHEN** the next slot starts in more than 24 h
+- **THEN** the banner gives its day
+
+#### Scenario: Time unknown
+- **WHEN** `in_slot` is null and the closed gates are only `schedule`
+- **THEN** the banner says that the charger waits for the time from the Internet, and that Boost charges now
+
+#### Scenario: Goal reached
+- **WHEN** `goal_reached` is true in mode Scheduled and the charge is paused for the schedule
+- **THEN** the banner says that the goal of 15 kWh is reached
+
+### Requirement: Schedule and Boost texts are written for non-technical users
+Every text of the schedule, the time zone and Boost SHALL exist in English and French, use the reader's words, and leave the detail to one "?" help each for the schedule, the goal, the time zone and Boost, and to the guides.
+
+#### Scenario: Help
+- **WHEN** the user presses "?" beside Boost with the UI in French
+- **THEN** a window says that a Boost respects the current limit and load shedding, and ends at its time or when the car is unplugged
+
+## MODIFIED Requirements
+
+### Requirement: The main action matches the situation
+The main button SHALL offer "Switch back to Normal" in mode Off, "Pause" while Nova requests charging with a vehicle connected, "Resume" when paused by the user or externally, "Resume without limit" when the session limit is reached and no user pause or external stop holds the charge, a countdown with "Stay paused" during an automatic resume, "Stay paused" while the charge waits for the sun or a slot, and SHALL be hidden when no action applies. It SHALL never be a clickable placeholder.
+
+#### Scenario: Automatic resume pending
+- **WHEN** `paused_by` is `min_off_time` with `resume_in_ms: 42000`
+- **THEN** the screen shows "Resumes in 0:42" and the action "Stay paused"
+
+#### Scenario: Paused by the user without sun
+- **WHEN** the mode is Solar, the user paused the charge and only the solar cap is under 6000 mA
+- **THEN** "Resume" is offered, as with enough sun
+
+#### Scenario: Waiting for sun
+- **WHEN** the mode is Solar, a vehicle is connected and the charge is paused by Nova because the surplus is too small
+- **THEN** "Stay paused" is offered without a countdown, and Boost is offered beside it to charge now
+
+#### Scenario: Resume undone
+- **WHEN** the user presses Resume without sun, then "Stay paused"
+- **THEN** the screen says that the user paused the charge, and offers "Resume"
+
+#### Scenario: Session limit reached
+- **WHEN** the closed gates are only `session_limit` and a vehicle is connected
+- **THEN** "Resume without limit" is offered and sends the resume command
+
+#### Scenario: Waiting for a slot
+- **WHEN** the mode is Scheduled, a vehicle is connected and the closed gates are only `schedule`
+- **THEN** "Stay paused" is offered without a countdown, with Boost beside it
+
+### Requirement: Settings are split into sections with planned placeholders
+Settings SHALL offer the sections Schedule, Wi-Fi, Status, Installer, MQTT, Measurements, Load shedding, Solar and Developer, plus Home Assistant as a placeholder, and the History tab as a placeholder. A placeholder SHALL show only that it is planned, with no control and no sample data.
+
+#### Scenario: Open a planned section
+- **WHEN** the user opens Home Assistant
+- **THEN** the page says it is planned for a later version and offers no control
+
+#### Scenario: Open MQTT
+- **WHEN** the installer opens MQTT
+- **THEN** the page offers the MQTT settings and the connection status, not a placeholder
+
+#### Scenario: Open Measurements
+- **WHEN** the installer opens Measurements
+- **THEN** the page offers the measurement rows with their topics and values, not a placeholder
+
+#### Scenario: Open Load shedding
+- **WHEN** the installer opens Load shedding
+- **THEN** the page offers the shedding settings and the shedding status, not a placeholder
+
+#### Scenario: Open Solar
+- **WHEN** the installer opens Solar
+- **THEN** the page offers the solar option, not a placeholder
+
+#### Scenario: Open Schedule
+- **WHEN** the user opens Schedule without an installer session
+- **THEN** the page offers the schedule option, not a placeholder and not a PIN
+
+### Requirement: The Charging screen says what the sun allows
+While the sun decides, in mode Solar or outside the slots of mode Scheduled, the banner SHALL say in plain words what decides the current when solar binds: following the surplus, holding 6 A with the time left, waiting for enough sun, or no recent meter value with its reason. When another cap or pause decides, the banner SHALL name that one. The details SHALL list the solar cap.
+
+#### Scenario: Hold
+- **WHEN** `solar.state` is `holding` with `hold_left_ms` 240000 and solar binds
+- **THEN** the banner says that there is not enough sun, and that charging goes on at 6 A for 4:00 more, then pauses
+
+#### Scenario: Waiting
+- **WHEN** `solar.state` is `waiting` and `binding` is `solar`
+- **THEN** the banner says that the car is not charging, that Nova starts by itself when there is enough sun, and that Boost charges now; it does not say "below minimum current"
+
+#### Scenario: Paused by the user in mode Solar
+- **WHEN** the mode is Solar and the status is a user pause
+- **THEN** the banner says that the user paused the charge, and offers Resume
+
+#### Scenario: Resume without sun
+- **WHEN** the user presses Resume in mode Solar and only the sun is missing
+- **THEN** no error is shown, and the banner says that charging starts by itself when there is enough sun
+
+#### Scenario: No recent value
+- **WHEN** `solar.state` is `no_data` with reason `input_stale`
+- **THEN** the banner says that no recent value has arrived and, while `hold_left_ms` is present, that charging goes on at 6 A and pauses in that time, else that charging is paused
+
+#### Scenario: Smallest phone
+- **WHEN** each of these banners is shown at 360×640 in French with three modes
+- **THEN** the screen does not scroll
+
+#### Scenario: Outside the slots
+- **WHEN** the mode is Scheduled, the sun decides and there is not enough of it
+- **THEN** the banner says that charging starts with the sun or at the next slot, with its time
