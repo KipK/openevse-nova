@@ -702,6 +702,14 @@ impl Sim {
             }
             check_flash(&self.flash);
             if let Some(c) = self.m.done(self.now, op.key(), ok) {
+                // A shedding write that ends after a factory reset began is refused, yet its
+                // record is in flash, with the accepted maximum (which may never have been
+                // saved before).
+                if let (true, Completion::SheddingRefused, Op::Write { bytes, .. }) = (ok, &c, &op)
+                {
+                    assert!(self.m.is_resetting(), "a stored write refused");
+                    allowed.installer_stored.extend(installer_value(bytes));
+                }
                 self.deliver(c, allowed);
             }
             self.observe(allowed);
@@ -984,6 +992,23 @@ fn run_case(start: u8, actions: &[Action], coverage: &RefCell<Coverage>) {
     }
     // A final cut checks the state the sequence left.
     let _ = sim.power_cut(Outcome::Dropped, &mut allowed);
+}
+
+/// A case the random one found: a decrease that was never saved (the installer write failed)
+/// goes to flash with a shedding write that ends after a factory reset began.
+#[test]
+fn scenario_shedding_write_ending_during_a_reset() {
+    let actions = [
+        Action::Fail(1 << 2),
+        Action::Mark,
+        Action::Installer(6_000),
+        Action::Flush(1),
+        Action::Shedding(0),
+        Action::FactoryReset,
+        Action::Fail(1 << 6),
+        Action::Flush(1),
+    ];
+    run_case(3, &actions, &RefCell::new(Coverage::new()));
 }
 
 #[test]
