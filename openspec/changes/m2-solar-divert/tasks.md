@@ -111,7 +111,7 @@ All of this group follows "Keeping the UI small" in `web-ui/README.md` (owner, 2
 
 ## 8. Follow-ups for real homes
 
-- [ ] 8.1 Add the checks for homes with real panels to `v1-real-charger-validation`: a sunny and a cloudy day per reference, each battery setting with the battery's real error (A21), a Linky with production and its reactive power at rest (A35), cars that give up, the first pilot after a night, a zero-export home with a computed value. Agent: `architect`. Verify: each task has a pass criterion
+- [x] 8.1 Add the checks for homes with real panels to `v1-real-charger-validation`: a sunny and a cloudy day per reference, each battery setting with the battery's real error (A21), a Linky with production and its reactive power at rest (A35), cars that give up, the first pilot after a night, a zero-export home with a computed value. Agent: `architect`. Verify: each task has a pass criterion
 
 ## 9. L3 on the test charger, no vehicle (owner)
 
