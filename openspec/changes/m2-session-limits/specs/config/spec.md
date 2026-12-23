@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: The session limit is stored with the user settings
-The session limit SHALL be part of the user record: its kind, its value, the session value it counts from, and whether it was reached. A change of it alone SHALL be stored like a limit-only change, within 30000 ms. It SHALL never delay or prevent a change to mode Off. A missing or unreadable user record SHALL yield no session limit.
+The session limit SHALL be part of the user record: its kind, its value, the session value it counts from, and whether it was reached. A change of it alone SHALL be stored like a limit-only change, within 30000 ms. It SHALL never delay or prevent a change to mode Off, and SHALL be stored as set while the installer maximum is 0 mA. A missing or unreadable user record SHALL yield no session limit.
 
 #### Scenario: Limit stored
 - **WHEN** a session limit of 10000 Wh is set and Nova restarts 31000 ms later

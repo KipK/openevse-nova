@@ -22,7 +22,7 @@ The schedule SHALL hold 1 to 6 slots while it is on. A slot SHALL have at least 
 - **THEN** it is refused and nothing changes
 
 ### Requirement: Nova is in a slot or not at every instant
-Nova SHALL compare the present local time with the slots, never count edges, so a clock correction, a change of zone, a change of slots or a restart SHALL give at once the state of the present time. A pause or a permission due at an edge SHALL be decided within 2000 ms of it.
+Nova SHALL compare the present local time with the slots, never count edges, so a clock correction, a change of zone, a change of slots or a restart SHALL give at once the state of the present time. A pause or a permission due at an edge SHALL be decided within 2000 ms of it, except as in "A start in progress finishes first".
 
 #### Scenario: Slot changed during a charge
 - **WHEN** the mode is Scheduled, a charge runs in a slot until 06:00, and at 03:00 the slot is changed to end at 02:00
@@ -31,6 +31,21 @@ Nova SHALL compare the present local time with the slots, never count edges, so 
 #### Scenario: Clock corrected backwards over an edge
 - **WHEN** a slot started at 22:00:00 and a time sample then sets the clock back to 21:59:50
 - **THEN** the charge is paused at most once, and starts again by the resume rules
+
+### Requirement: A start in progress finishes first
+While a start of Nova's is in progress, as `solar-divert` defines it, the end of a slot, a goal reached, a changed schedule or the end of a Boost SHALL take effect only when its outcome is read, 15000 ms at most after the start command. A pause command, mode Off, any other gate and every current cap SHALL NOT wait.
+
+#### Scenario: Boost stopped at once
+- **WHEN** a Boost ends an external stop in mode Solar without sun, `$FE` is sent, and the Boost is stopped 1 s later
+- **THEN** Nova waits for the next state reading, then sends `$FS`, and the pause is Nova's
+
+#### Scenario: Start without an answer
+- **WHEN** `$FE` is sent 1 s before the end of a slot and neither it nor the state is answered
+- **THEN** the schedule gate closes at the latest 15000 ms after `$FE`
+
+#### Scenario: Off during the start
+- **WHEN** a Boost has just sent `$FE` and mode Off is set
+- **THEN** `$FS` is the next control frame
 
 ### Requirement: Clock changes shift no slot
 When local time jumps forward, the part of a slot inside the missing hour SHALL NOT exist. When an hour is repeated, a slot inside it SHALL hold both times.
@@ -98,6 +113,10 @@ The optional goal SHALL be an energy of 1000 to 200000 Wh, counted from plug-in,
 #### Scenario: Goal already reached
 - **WHEN** the sun gave 16000 Wh of a goal of 15000 Wh before the slot
 - **THEN** the slot starts nothing, and the sun may go on outside and inside the slot
+
+#### Scenario: Next car after a power cut
+- **WHEN** the goal was reached, a power cut restarts Nova and the controller during the wait, the car leaves an hour later and another is plugged in before the next slot
+- **THEN** the second car charges in that slot until its own session reaches the goal
 
 #### Scenario: Goal raised
 - **WHEN** the goal of 15000 Wh is reached in a slot and the user raises it to 20000 Wh

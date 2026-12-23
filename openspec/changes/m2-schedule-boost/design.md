@@ -92,11 +92,15 @@ The owner wants the stop on time. But `Solar` enters a running charge with its h
 
 `solar::Turn` gets one flag, "the previous turn was Full with the same mode". A change of mode by the user keeps its present rule. The same applies to the end of a Boost: one rule for the three ends.
 
+### D6b. A start in progress finishes first
+
+`$FE` may have left 1 s before the slot ends or the Boost is stopped. Closing the gate then breaks two rules at once: `solar-divert` keeps the cap at 6 A or more until the outcome of a start is read, and a resume cut before its answer must keep the external stop it ended. So "who decides" stays Full while a start is in progress (the latch of `m2-solar-divert`, 15 s at most), then changes. A pause, Off, the other gates and the caps never wait.
+
 ### D7. Boost
 
-`Option<until_ms>` in the charger: monotonic, RAM, no clock needed.
+None, until a time, or until unplug: in the charger, monotonic, RAM, no clock needed. "Until unplug" is a choice of its own (owner), not the longest time. Started without a car, it runs until the next car leaves.
 
-- **Accepted** when `resume_check` would accept with Boost in force and no reached session limit, except that the minimum off time defers instead of refusing (the state shows the countdown, as for Off to Normal). Then `decide_resume`.
+- **Accepted** when `resume_check` would accept with Boost in force and no reached session limit, except that the minimum off time defers instead of refusing (the state shows the countdown, as for Off to Normal). Then `decide_resume`, and the undo of a button resume is dropped, as for a resume. The check must run on a resolution made **with the Boost applied**: `resolve_now` holds the solar cap of the last turn, and `command()` looks again at the older resolution. Otherwise a Boost at night answers "gate closed", or is accepted and does nothing (design review).
 - **Refused behind load shedding at 0 A**, like a resume: the answer names it. Once running, a Boost outlives a shedding pause.
 - **No vehicle needed**: start it, then plug in. Its time runs from the tap.
 - **Ends** by the table of the spec. "Unplugged" is the debounced presence of the energy meter going from true to false.
@@ -115,7 +119,7 @@ The second is what the code calls "a boost" today: comments, test names, one spe
 
 The schedule belongs to core 0 (validated there, sent to core 1 as a level, A4) and to the **user record**: no password protects it, so it must not share the installer's record, which holds the current limits.
 
-User record v3 = v2 plus the schedule. Written in v3 only when the schedule is not at its default; otherwise v2 or v1 as in `m2-session-limits` D6. Before the image mark, in an older format: without the schedule, and mode Scheduled written as Off, the only mode that never charges at the wrong time. After the mark the comparison by value stores the rest.
+The settings, the session limit and the schedule are three parts of the one value that `UserWriter` compares and writes (`m2-session-limits` D6). User record v3 = v2 plus the schedule. Written in v3 only when the schedule is not at its default; otherwise v2 or v1 as in `m2-session-limits` D6. Before the image mark, in an older format, the candidate itself is reduced: without the schedule, and mode Scheduled written as Off, the only mode that never charges at the wrong time. After the mark the comparison by value stores the rest.
 
 `UserWriter` compares and writes one value: settings from core 1, schedule from core 0. So one record never holds mode Scheduled without its slots. Normal to Scheduled is urgent, like Normal to Solar.
 
@@ -130,12 +134,12 @@ A typical record (two slots, "Europe/Paris") is about 75 B, half of the worst ca
 
 ### D9. API, state
 
-`GET`/`PUT /api/v1/schedule`, two Boost commands, `schedule` and `boost_left_s` in the state (spec `local-api`). The document of the slots is not in the state: it is read once and again when `rev` moves, like the installer resources. `next_minute` is worked out by the charger from the slot edges, so that the UI, and later Home Assistant, do not repeat the slot rules.
+`GET`/`PUT /api/v1/schedule`, two Boost commands, `schedule` and `boost` in the state (spec `local-api`). The document of the slots is not in the state: it is read once and again when `rev` moves, like the installer resources. `duration_s` of a Boost is required, null meaning until unplug; `boost` is null or `{"left_s": ...}`, with null for no time. `next_minute` is worked out by the charger from the slot edges, so that the UI, and later Home Assistant, do not repeat the slot rules.
 
 ### D10. UI
 
 - **Settings, Schedule**, first in the list because it needs no PIN: switch; slots (days as seven toggles, two native time fields); goal; sun option; time zone and charger time; save.
-- **Charge screen:** fourth mode "Scheduled" ("Programmé"); the banner of the spec; Boost as a second button beside the main action, which opens a small choice of four durations.
+- **Charge screen:** fourth mode "Scheduled" ("Programmé"); the banner of the spec; Boost as a second button beside the main action, which opens a small choice: 1 h, 2 h, 4 h, until unplugged.
 - French words: "Programmation", "Plage", "Boost", "Charger maintenant, sans attendre le soleil ni l'horaire".
 - Help topics: `schedule`, `goal`, `time_zone`, `boost`. Guides: a page `scheduled-charging.md` in both languages with three examples (cheap night hours; sun by day and top-up at night; "I need the car now"), and the vocabulary limit, session limit, goal, Boost in one table.
 
@@ -148,9 +152,10 @@ A typical record (two slots, "Europe/Paris") is about 75 B, half of the worst ca
 | Image `release esp32s3` | about 56 KB left | about 27 KB left |
 | State buffer | 2,960 B | + about 160 B: 3,120 B, + 160 B per stream and per reply, + 320 B on the upload reserve |
 | Heap, classic, 3 streams | about 64,000 B for a need of 62,088 B | about 63,500 B for 62,400 B |
-| Static RAM, classic | at the floor | + 250 to 400 B (schedule on both cores, record buffer unchanged), from `MAIN_BYTES`; probe 0.2 |
+| Heap, esp32s3, 2 streams and an upload | about 700 B over the need | about 60 B over: **too thin**, so `MAIN_BYTES` of the esp32s3 is lowered (its main stack has room); probe 0.2 |
+| Static RAM, classic | at the floor | + 400 to 700 B (schedule on core 1, in the level cell, and in the four copies of the writer), from `MAIN_BYTES`; probe 0.2 |
 
-**The UI limit.** Shared pieces first (`m2-ui-size` rules). If the page and Boost still do not fit once built, the owner decides on 118,784 B (+ 8 KiB): the image has the room. Asked once, with the measured figure, never raised by an agent.
+**The UI limit.** Measured before any code by a prototype (task 0.3), with the shared pieces of `m2-ui-size`. If it does not fit, the owner decides then on 118,784 B (+ 8 KiB): the image has the room. Never raised by an agent.
 
 ## Invariants (each has a test task)
 
@@ -164,6 +169,7 @@ A typical record (two slots, "Europe/Paris") is about 75 B, half of the worst ca
 - INV8. No flash write is caused by time, a goal, a slot or a Boost.
 - INV9. A stored record never starts Nova in mode Scheduled without the slots that were in force with it.
 - INV10. A change to Off is stored as fast as today.
+- INV12. A change of "who decides" never closes the schedule gate, nor brings the solar cap under 6000 mA, while a start of Nova's is in progress, 15 s at most.
 - INV11. Local time in Rust equals the browser's for every zone with a yearly rule, for three years.
 
 ## Failure modes, by step
@@ -175,8 +181,8 @@ Steps: S1 schedule saved; S2 slot starts, `$FE`; S3 slot ends, `$FS`; S4 waiting
 | S1 | Invalid: 422, nothing changed. Write fails: it applies, unsaved, warning as today | Within 30 s: the previous schedule is back, unless the mode was changed too (stored at once, together) | Planned: stored first | Two clients: last one wins, `rev` shows it to the other. Turned off while mode Scheduled is chosen: outside every slot, no charge | Accepted: it applies | n/a |
 | S2 | `$FE` refused: "paused externally", as today: the car is not charged in the morning, the screen says it | Clock unset: S6 | Before `$FE`: pause handed over, clock unset, then the slot. No confirmed pause to hand over (Nova alone lost power): "paused externally", a resume is needed, as today | Pause, Off before `$FE`: they win | n/a | Heartbeat or state stale at 22:00: the gate holds, the charge starts 30 s after it reopens |
 | S3 | `$FS` lost: sent again | The controller starts locked, Nova pauses at boot | `$FS` at boot: outside the slots, or time unknown | Boost at 06:00:00: judged in order, either way at most one cycle | n/a | Link down at 06:00: the car goes on at the fallback current until the link is back. Nova cannot do better |
-| S4 | n/a | Car still connected: waits again, by the present time | Handed over | Resume: accepted, waits. Boost: starts | n/a | Unplug and plug-in while waiting: a new session, the goal counts from 0 |
-| S5 | Refused: nothing changed, the reason is named | Lost | Lost | Two Boosts: the last time wins. Boost and Off: the last command wins | It runs to its time | Unplug not seen: it runs to its time |
+| S4 | n/a | Car still connected: waits again, by the present time. The controller is put to sleep and unlocked (`m2-session-limits` D4b), so a car that leaves or comes is seen | Handed over | Resume: accepted, waits. Boost: starts | n/a | Unplug and plug-in while waiting: a new session, the goal counts from 0 |
+| S5 | Refused: nothing changed, the reason is named. Stopped just after `$FE`: D6b | Lost | Lost | Two Boosts: the last time wins. Boost and Off: the last command wins | It runs to its time | Unplug not seen: it runs to its time |
 | S6 | Wrong but plausible time from the server: wrong hours, until the next sample, 1 h. Not a protection | Unset until a sample: outside the slots | Same | Zone changed: applies at once | n/a | No Internet after a start: no slot at all; the screen says it, Boost and the sun work |
 
 Damaged user record: mode Off, no schedule, as today.
@@ -203,7 +209,7 @@ Later work is not blocked: Home Assistant can write the schedule and start a Boo
 |---|---|
 | Schedule and solar together | Mode Scheduled; option "charge with the sun outside the slots" |
 | "Charged enough" | Optional goal in kWh since plug-in, sun included; else the car stops by itself |
-| What Boost is | "Charge now", within the chosen current limit; a time, or until unplug; for kWh, add a session limit |
+| What Boost is | "Charge now", within the chosen current limit; a time, or until unplug, as the user chooses; for kWh, add a session limit |
 | Time unknown after a power cut | Wait for the time and say so; sun and Boost still work |
 | End of a slot | Stop on time, go on at the next slot |
 | Restart | Slots and mode kept, Boost lost |

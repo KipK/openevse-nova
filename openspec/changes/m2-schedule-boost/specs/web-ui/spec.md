@@ -52,14 +52,14 @@ The page SHALL offer the time zones that the browser knows, with the stored one 
 - **THEN** the page says that the charger is waiting for the time from the Internet
 
 ### Requirement: Boost is one tap away when it helps
-In modes Solar and Scheduled the Charge screen SHALL offer Boost beside the main action, with 1 h, 2 h, 4 h and 8 h, and one line: charge now, without waiting for the sun or the hours. While one runs it SHALL show the time left and "Stop the Boost". It SHALL NOT be offered in modes Normal and Off.
+In modes Solar and Scheduled the Charge screen SHALL offer Boost beside the main action, with 1 h, 2 h, 4 h and until unplugged, and one line: charge now, without waiting for the sun or the hours. While one runs it SHALL show the time left, or that it lasts until unplug, and "Stop the Boost". It SHALL NOT be offered in modes Normal and Off.
 
 #### Scenario: Start
 - **WHEN** the user chooses Boost, then 2 h
 - **THEN** the UI sends `duration_s: 7200` and shows the change pending until a state confirms it
 
 #### Scenario: Running
-- **WHEN** `boost_left_s` is 5400
+- **WHEN** `boost` is {"left_s": 5400}
 - **THEN** the screen shows 1:30 left and offers to stop the Boost
 
 #### Scenario: Smallest phone
@@ -90,12 +90,12 @@ Every text of the schedule, the time zone and Boost SHALL exist in English and F
 
 #### Scenario: Help
 - **WHEN** the user presses "?" beside Boost with the UI in French
-- **THEN** a window says that a Boost respects the current limit and load shedding, and ends at its time or when the car is unplugged
+- **THEN** a window says that a Boost respects the current limit and load shedding, and ends at its time, or when the car is unplugged
 
 ## MODIFIED Requirements
 
 ### Requirement: The main action matches the situation
-The main button SHALL offer "Switch back to Normal" in mode Off, "Pause" while Nova requests charging with a vehicle connected, "Resume" when paused by the user or externally, "Resume without limit" when the session limit is reached and no user pause or external stop holds the charge, a countdown with "Stay paused" during an automatic resume, "Stay paused" while the charge waits for the sun or a slot, and SHALL be hidden when no action applies. It SHALL never be a clickable placeholder.
+The main button SHALL offer "Switch back to Normal" in mode Off, "Pause" while Nova requests charging with a vehicle connected, "Resume" when paused by the user or externally, "Resume without limit" when the session limit is reached with no user pause or external stop, a countdown with "Stay paused" during an automatic resume, "Stay paused" while waiting for the sun or a slot, and SHALL be hidden when no action applies. It SHALL never be a clickable placeholder.
 
 #### Scenario: Automatic resume pending
 - **WHEN** `paused_by` is `min_off_time` with `resume_in_ms: 42000`
@@ -116,6 +116,10 @@ The main button SHALL offer "Switch back to Normal" in mode Off, "Pause" while N
 #### Scenario: Session limit reached
 - **WHEN** the closed gates are only `session_limit` and a vehicle is connected
 - **THEN** "Resume without limit" is offered and sends the resume command
+
+#### Scenario: Session limit reached at night in mode Solar
+- **WHEN** the session limit is reached in mode Solar and there is no sun either
+- **THEN** "Resume without limit" is offered, not "Stay paused"
 
 #### Scenario: Waiting for a slot
 - **WHEN** the mode is Scheduled, a vehicle is connected and the closed gates are only `schedule`

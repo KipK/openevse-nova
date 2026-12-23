@@ -46,7 +46,7 @@ The limit for this charge SHALL have one help text, in English and French, that 
 ## MODIFIED Requirements
 
 ### Requirement: The main action matches the situation
-The main button SHALL offer "Switch back to Normal" in mode Off, "Pause" while Nova requests charging with a vehicle connected, "Resume" when paused by the user or externally, "Resume without limit" when the session limit is reached and no user pause or external stop holds the charge, a countdown with "Stay paused" during an automatic resume, "Stay paused" while the charge waits for the sun, and SHALL be hidden when no action applies. It SHALL never be a clickable placeholder.
+The main button SHALL offer "Switch back to Normal" in mode Off, "Pause" while Nova requests charging with a vehicle connected, "Resume" when paused by the user or externally, "Resume without limit" when the session limit is reached with no user pause and no external stop, whatever else is awaited, a countdown with "Stay paused" during an automatic resume, "Stay paused" while the charge waits for the sun, and SHALL be hidden when no action applies. It SHALL never be a clickable placeholder.
 
 #### Scenario: Automatic resume pending
 - **WHEN** `paused_by` is `min_off_time` with `resume_in_ms: 42000`
@@ -67,3 +67,7 @@ The main button SHALL offer "Switch back to Normal" in mode Off, "Pause" while N
 #### Scenario: Session limit reached
 - **WHEN** the closed gates are only `session_limit` and a vehicle is connected
 - **THEN** "Resume without limit" is offered and sends the resume command
+
+#### Scenario: Session limit reached at night in mode Solar
+- **WHEN** the session limit is reached in mode Solar and there is no sun either
+- **THEN** "Resume without limit" is offered, not "Stay paused"

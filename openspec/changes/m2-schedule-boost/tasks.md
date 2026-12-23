@@ -5,10 +5,11 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 ## 0. Gates and probe (before any code)
 
 - [ ] 0.1 Rebase the spec deltas on the archived `m2-solar-divert` and `m2-session-limits`, word by word. Verify: `openspec validate m2-schedule-boost --strict` passes without a note that the archive would refuse
-- [ ] 0.2 Probe static RAM, heap and buffers on a throwaway branch (`esp-firmware-dev`): the schedule on both cores, a level cell of 64 B, a state buffer of 3,120 B, a user record of 140 B. Verify: margin of `release esp32` at least 1,000 B with the `MAIN_BYTES` change noted, a held upload still accepted beside one stream; figures in D11 [L1 size, L2]
-- [ ] 0.3 Design review by a fresh `architect`. Verify: findings folded
-- [ ] 0.4 Safety review by a fresh `safety-reviewer` on INV1 to INV10, D1, D5 to D7 and the failure table. Verify: gate passed
-- [ ] 0.5 The owner agrees to the proposal, the end of a Boost without sun included (D6). Verify: recorded in design.md
+- [ ] 0.2 Probe static RAM, heap and buffers on a throwaway branch (`esp-firmware-dev`): the schedule on both cores, a level cell of 64 B, a state buffer of 3,120 B, the four copies of the writer with the schedule. Verify: margin of `release esp32` at least 1,000 B with the `MAIN_BYTES` changes noted, on esp32s3 an upload still accepted beside two streams; figures in D11 [L1 size, L2]
+- [ ] 0.3 UI prototype on a throwaway branch (`web-ui-dev`): zone rule, slots page, Boost, texts in both languages. Verify: gzip size and both image sizes in D11; over 110,592 B the owner decides before group 1 [L1 size]
+- [x] 0.4 Design review by a fresh `architect` (2026-12-24: go with fixes, one round, findings folded: D6b, D7, D8, D11, "until unplug", order of the tasks)
+- [ ] 0.5 Safety review by a fresh `safety-reviewer` on INV1 to INV12, D1, D5 to D7 and the failure table. Verify: gate passed
+- [ ] 0.6 The owner agrees to the proposal, the end of a Boost without sun included (D6). Verify: recorded in design.md
 
 ## 1. `evse-core`: time and slots (`rust-dev`)
 
@@ -18,6 +19,7 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 
 ## 2. `config`: user record v3 (`senior-dev`)
 
+- [ ] 2.0 `Mode::Scheduled` as a value only, refused by every command until group 3. Verify: the existing suites pass; no command reaches it [L1]
 - [ ] 2.1 Schedule and zone, their validation, record v3 only when needed. Verify: "An invalid time zone is refused", "On without a slot", "Unit that never used a schedule", "Damaged slot", golden v1 and v2 records unchanged, arbitrary bytes [L1]
 - [ ] 2.2 One written value from two owners, urgency of Normal to Scheduled. Verify: the scenarios of "The schedule is stored with the user settings", "Mode Scheduled restored"; INV9, INV10 with power cuts at each step [L1]
 - [ ] 2.3 Before the image mark. Verify: "Scheduled before the image mark"; the session limit scenarios still pass [L1]
@@ -26,11 +28,14 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 
 ## 3. `evse-core`: the decision and Boost (`senior-dev`)
 
-- [ ] 3.1 `Gates` on 16 bits, `Gate::Schedule`, `Mode::Scheduled`, who decides now (D1). Verify: "Schedule gate", the scenarios of "Mode Scheduled needs the schedule", "Mode Scheduled charges in the slots", "Nova is in a slot or not at every instant", "Without a known time Nova is outside the slots"; INV1, INV2, INV5 on random sequences [L1]
+- [ ] 3.0 `Gates` on 16 bits and `Gate::Schedule`. Verify: "Schedule gate"; resolver properties extended [L1]
+- [ ] 3.1 Who decides now (D1) and mode Scheduled. Verify: the scenarios of "Mode Scheduled needs the schedule", "Mode Scheduled charges in the slots", "Nova is in a slot or not at every instant"; INV1, INV2 on random sequences [L1]
+- [ ] 3.1b Time unknown (D4) and a start in progress (D6b). Verify: the scenarios of "Without a known time Nova is outside the slots", "A start in progress finishes first"; INV5, INV12 [L1]
 - [ ] 3.2 Sun outside the slots and the hand-over by the clock (D6). Verify: the scenarios of "The sun may decide outside the slots", "A charge handed over by the clock needs sun at once", "The sun rules hold wherever the sun decides"; the mode Solar suite passes unchanged [L1]
 - [ ] 3.3 "Nova only waits" (D5). Verify: the scenarios of "A resume while waiting for the schedule is accepted", "Waiting for the schedule follows the rules of waiting for the sun", "Normal to Scheduled keeps every pause"; the `charge-control` scenarios run in the four modes; INV3, INV4 [L1]
-- [ ] 3.4 Goal. Verify: the scenarios of "A goal ends what the slots add" [L1]
-- [ ] 3.5 Boost (D7). Verify: every scenario of `boost`, "Boost" of `session-limits`; INV7, INV8 [L1]
+- [ ] 3.4 Goal. Verify: the scenarios of "A goal ends what the slots add", the power cut included [L1]
+- [ ] 3.5 Boost, how it starts (D7). Verify: the scenarios of "Boost charges now for a time or until unplug", "Boost never passes a current limit or a protection", "Starting a Boost is a resume", "Boost" of `session-limits` [L1]
+- [ ] 3.5b Boost, how it ends. Verify: the scenarios of "What ends a Boost", "The end of a Boost gives the charge back to the mode", "Boost writes nothing"; INV7, INV8 [L1]
 - [ ] 3.6 Vocabulary: "raising temporary limit" in comments, tests and specs. Verify: `grep -ri boost crates` finds only the request to charge now
 - [ ] 3.7 Code review by a read-only `senior-dev`, and `safety-reviewer` on the group. Verify: findings fixed or answered
 
@@ -44,9 +49,11 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 ## 5. Web UI and docs (`web-ui-dev`)
 
 - [ ] 5.1 Zone rule from the browser. Verify: for every zone of `Intl.supportedValuesOf`, the rule equals the browser every hour for three years, or the zone is reported as irregular; the number of irregular zones is written in D3 [L1]
-- [ ] 5.2 Schedule page. Verify: the scenarios of "The schedule is an option", "The Schedule page edits slots in plain words", "The time zone is proposed by the browser"; `tools/ui-size.sh origin/main` reported [L1]
-- [ ] 5.3 Fourth mode, banners, Boost. Verify: the scenarios of "Boost is one tap away when it helps", "The Charge screen says what the schedule decides", "Waiting for a slot", "Outside the slots", in both languages at 360×640 [L1]
-- [ ] 5.4 Size: under 110,592 B, or the measured figure given to the owner, who decides (D11). Verify: the answer is in design.md
+- [ ] 5.2 Schedule page: switch, slots, goal, sun option. Verify: the scenarios of "The schedule is an option", "The Schedule page edits slots in plain words"; `tools/ui-size.sh origin/main` reported [L1]
+- [ ] 5.2b Time zone and charger time on that page. Verify: the scenarios of "The time zone is proposed by the browser" [L1]
+- [ ] 5.3 Fourth mode and its banners. Verify: the scenarios of "The Charge screen says what the schedule decides", "Waiting for a slot", "Outside the slots", in both languages at 360×640 [L1]
+- [ ] 5.3b Boost on the Charge screen. Verify: the scenarios of "Boost is one tap away when it helps" [L1]
+- [ ] 5.4 Size within the limit set after 0.3. Verify: `tools/ui-size.sh origin/main` in D11
 - [ ] 5.5 Four help topics, the guide page in both languages, links from the start page and from the solar guide. Verify: the help check passes; read once by someone who did not write it
 - [ ] 5.6 Code review by a fresh `web-ui-dev`. Verify: findings fixed or answered
 

@@ -2,7 +2,7 @@
 
 ## Why
 
-Users want a charge that stops by itself after 2 h or 10 kWh, without extra hardware (plan M2 item 4, owner decision of 2026-12-08). Nova already counts the energy and the charging time of a session; nothing uses them to stop. (owner) marks owner decisions of 2026-12-24.
+Users want a charge that stops by itself after 2 h or 10 kWh (plan M2 item 4). Nova already counts both; nothing uses them to stop. (owner) marks owner decisions of 2026-12-24.
 
 ## What Changes
 
@@ -10,6 +10,7 @@ Users want a charge that stops by itself after 2 h or 10 kWh, without extra hard
 - **Limit reached:** Nova pauses the charge. A new permission gate, "session limit reached", stays closed until the limit ends.
 - **What ends it (owner):** unplugging, always. Removing it or setting another one. Once reached, also a resume, a press on the charger's button, or leaving mode Off.
 - **It survives a restart (owner),** at most 5 min of charging behind. A reached limit stays reached.
+- **A paused controller leaves its boot lock.** After a power cut a locked controller does not look at the car, so Nova would never see it leave.
 - **UI:** progress, time or energy left, "limit reached" and "Resume without limit" on the Charge screen; the third choice of the limit dialog, planned until now, becomes real.
 - **Free for everyone on the network (owner),** like pause and resume.
 - **Docs:** user guides and one help text, English and French.
@@ -18,9 +19,7 @@ Users want a charge that stops by itself after 2 h or 10 kWh, without extra hard
 
 - Schedule, Boost and the kWh goal since plug-in (`m2-schedule-boost`, which follows).
 - A limit applied by itself to every session.
-- A limit on the car's battery level: later, with Home Assistant.
-- MQTT and Home Assistant commands (M3).
-- The controller's own `$S3` and `$SH` limits: Nova does not use them.
+- A limit on the car's battery level, MQTT and Home Assistant commands (M3).
 
 ## Prerequisites
 
@@ -28,7 +27,7 @@ Users want a charge that stops by itself after 2 h or 10 kWh, without extra hard
 
 ## Safety impact
 
-The limit only closes a gate: it never raises a current, and it is a convenience, not a protection. Risks: a gate that never reopens (the next car does not charge), a charge that starts by itself when the limit ends, a resume that ends a stop that is not Nova's, an Off that reaches flash late because the user record changes format, wear. Mitigations: any unplug seen ends the limit; existing resume rules, dwell and minimum off time; an Off never waits for a new format; writes coalesced as today. `safety-reviewer` gates design and diff.
+The limit only closes a gate: it never raises a current, and it is a convenience, not a protection. Risks: a gate that never reopens (the next car does not charge), a charge that starts by itself when the limit ends, a resume that ends a stop that is not Nova's, a boot lock released too early, an Off that reaches flash late (record format), wear. Mitigations: any unplug seen ends the limit; existing resume rules; the lock is released only once the controller sleeps by Nova's own pause; an Off never waits for a new format; writes coalesced. `safety-reviewer` gates design and diff.
 
 ## Capabilities
 
@@ -37,11 +36,12 @@ The limit only closes a gate: it never raises a current, and it is a convenience
 
 ### Modified Capabilities
 - `charge-constraints`: the gate "session limit reached".
-- `charge-control`: a resume with a reached limit; the limit among the user settings.
+- `charge-control`: a resume with a reached limit; the limit among the user settings; the boot lock during a pause.
+- `rapi-link`: release of the boot lock of a sleeping controller.
 - `config`: the limit in the user record.
 - `local-api`: two commands, one state field, one gate name.
 - `web-ui`: setting and following the limit; the main action once it is reached.
 
 ## Impact
 
-Crates `evse-core`, `config`, `api`; `firmware/esp32` (glue); `web-ui`; `tools/nova-nvs`; `tests/l2`; `docs/`; `api/openapi.yaml`. No new dependency.
+Crates `rapi`, `evse-core`, `config`, `api`; `firmware/esp32` (glue); `web-ui`; `tools/nova-nvs`; `tests/l2`; `docs/`; `api/openapi.yaml`. No new dependency.

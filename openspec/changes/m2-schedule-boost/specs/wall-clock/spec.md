@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: Local time comes from a stored time zone
-Nova SHALL store one time zone: a name for display, a UTC offset of -720 to 840 min, and optionally summer time, with its own offset, start and end. Start and end SHALL each be a month, a week of the month (1 to 4, or 5 for the last), a weekday and a minute of the local time in force before the change. Local time SHALL be worked out from UTC with it, without any network access. Without a stored zone, local time SHALL be UTC.
+Nova SHALL store one time zone: a name for display, a UTC offset of -720 to 840 min, and optionally summer time, with its own offset, start and end. Start and end SHALL each be a month, a week of the month (1 to 4, or 5 for the last), a weekday and a minute of the local time in force before the change. Local time SHALL be worked out from UTC with it, without any network access. Without a stored zone there SHALL be no local time.
 
 #### Scenario: Paris in winter and summer
 - **WHEN** the zone is Paris and the UTC time is 2027-01-15 12:00, then 2027-07-15 12:00

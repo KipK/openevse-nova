@@ -6,8 +6,8 @@ Defines Boost: a temporary request to charge now, without waiting for the sun or
 
 ## ADDED Requirements
 
-### Requirement: Boost charges now for a set time
-A Boost SHALL last 900 to 86400 s from its start, or until it ends otherwise. While it runs in mode Solar or Scheduled, Nova SHALL decide as in mode Normal: no solar cap, no schedule gate, no goal. The mode SHALL NOT change. It SHALL need neither a known time nor a connected vehicle. Starting one while another runs SHALL replace its remaining time.
+### Requirement: Boost charges now for a time or until unplug
+A Boost SHALL be started for 900 to 86400 s, or without a time, until the vehicle is unplugged. While it runs in mode Solar or Scheduled, Nova SHALL decide as in mode Normal: no solar cap, no schedule gate, no goal. The mode SHALL NOT change. It SHALL need neither a known time nor a connected vehicle. Starting one while another runs SHALL replace it.
 
 #### Scenario: Boost at night in mode Solar
 - **WHEN** the mode is Solar, there is no sun, the user limit is 16000 mA, and a Boost of 7200 s starts
@@ -16,6 +16,10 @@ A Boost SHALL last 900 to 86400 s from its start, or until it ends otherwise. Wh
 #### Scenario: Boost before a slot
 - **WHEN** the mode is Scheduled at 19:00 with a slot at 22:00 and a Boost of 3600 s starts
 - **THEN** the car charges until 20:00, waits, and charges again from 22:00
+
+#### Scenario: Until unplug
+- **WHEN** a Boost without a time starts in mode Solar at 19:00 and the car stays connected until 08:00
+- **THEN** the mode decides nothing until the car is unplugged, then decides for the next car
 
 #### Scenario: No clock
 - **WHEN** the wall clock is unset and a Boost starts in mode Scheduled
@@ -41,7 +45,7 @@ A Boost SHALL change no cap other than the solar cap, and no gate other than "wa
 - **THEN** in every control turn the permitted current is at most the lowest of the other caps of that turn
 
 ### Requirement: Starting a Boost is a resume
-A Boost SHALL be accepted when a resume would be with the Boost already running, and SHALL then have the effects of a resume: it ends a user pause, an external stop and a reached session limit. Within the minimum off time it SHALL be accepted and the start deferred. In mode Off, with another gate closed, or with the controller disabled, it SHALL be refused and change nothing. In mode Normal it SHALL be refused as useless.
+A Boost SHALL be accepted when a resume would be, judged as if the Boost already ran, and SHALL then have the effects of a resume: it ends a user pause, an external stop and a reached session limit. Within the minimum off time it SHALL be accepted and the start deferred. In mode Off, with another gate closed, or with the controller disabled, it SHALL be refused and change nothing. In mode Normal it SHALL be refused as useless.
 
 #### Scenario: After a user pause
 - **WHEN** the user paused the charge an hour ago in mode Solar and starts a Boost with no sun
@@ -64,7 +68,7 @@ A Boost SHALL be accepted when a resume would be with the Boost already running,
 - **THEN** it is refused with reason "nothing to boost"
 
 ### Requirement: What ends a Boost
-A Boost SHALL end at its time, at a stop command, at a change of mode, at a pause by command or by the button, when the vehicle is unplugged, and at any restart of Nova. A fault, a link cut, a controller reboot, load shedding, a slot edge, or a session limit reached SHALL NOT end it.
+A Boost SHALL end at its time if it has one, at a stop command, at a change of mode, at a pause by command or by the button, when the vehicle is unplugged, and at any restart of Nova. A fault, a link cut, a controller reboot, load shedding, a slot edge, or a session limit reached SHALL NOT end it.
 
 #### Scenario: Unplugged
 - **WHEN** a Boost of 14400 s runs, the car is unplugged after 3600 s, and another car is plugged in
@@ -87,7 +91,7 @@ A Boost SHALL end at its time, at a stop command, at a change of mode, at a paus
 - **THEN** the Boost goes on
 
 ### Requirement: The end of a Boost gives the charge back to the mode
-When a Boost ends without a pause, the mode SHALL decide in the same control turn: in a slot the charge SHALL go on without a pause; when the sun decides, "A charge handed over by the clock needs sun at once" SHALL apply; otherwise the charge SHALL pause.
+When a Boost ends without a pause, the mode SHALL decide in the same control turn, or as in "A start in progress finishes first": in a slot the charge SHALL go on without a pause; when the sun decides, "A charge handed over by the clock needs sun at once" SHALL apply; otherwise the charge SHALL pause.
 
 #### Scenario: Ends inside a slot
 - **WHEN** a Boost started at 21:00 ends at 23:00 in a slot from 22:00

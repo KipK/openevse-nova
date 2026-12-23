@@ -1,5 +1,22 @@
 # Spec Delta
 
+## ADDED Requirements
+
+### Requirement: The boot lock does not outlast Nova's gate pause
+When only a gate other than mode Off makes Nova pause a controller that shows its boot lock, with no user pause and no external stop, Nova SHALL ask for the release of the lock while the controller sleeps, once the minimum off time has passed. This SHALL NOT count as the end of the pause: `$FE` SHALL follow only by the resume rules. In every other case the lock SHALL stay as today.
+
+#### Scenario: Power cut while a gate is closed
+- **WHEN** power returns with a session limit reached, and the controller starts in state 0x00 with its boot lock
+- **THEN** `$FS` is sent, then `$SB` once state 0xFE is read and the minimum off time has passed, no `$FE` is sent, and the vehicle is reported connected or not
+
+#### Scenario: External stop under the lock
+- **WHEN** an external stop is latched on a controller that shows its boot lock
+- **THEN** no `$SB` is sent until a resume decision
+
+#### Scenario: Controller that wakes after the release
+- **WHEN** the lock was released during a gate pause and the controller reports state 0x02 or 0x03 on its own
+- **THEN** `$FS` is sent again within 1000 ms
+
 ## MODIFIED Requirements
 
 ### Requirement: Explicit pause and resume commands

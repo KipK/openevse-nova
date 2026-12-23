@@ -5,24 +5,28 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 ## 0. Gates and probe (before any code)
 
 - [ ] 0.1 Rebase the spec deltas on the archived `m2-solar-divert` and `m2-session-after-reload`, word by word. Verify: `openspec validate m2-session-limits --strict` passes and only the differences of this change remain
-- [ ] 0.2 Probe static RAM and buffers on a throwaway branch (`esp-firmware-dev`): 12 B more in `UserSettings`, 32 B in `Charger`, a state buffer of 2,960 B. Verify: margin of `release esp32` at least 1,000 B with the `MAIN_BYTES` change noted, hub slot at most 1,024 B, a held upload still accepted beside one stream; figures in D9 [L1 size, L2]
-- [ ] 0.3 Design review by a fresh `architect`. Verify: findings folded
-- [ ] 0.4 Safety review by a fresh `safety-reviewer` on INV1 to INV8, D3 to D6 and the failure table. Verify: gate passed
-- [ ] 0.5 The owner agrees to the proposal. Verify: recorded in design.md
+- [ ] 0.2 Probe static RAM and buffers on a throwaway branch (`esp-firmware-dev`): 32 B in `Charger`, a view of 16 B, the four copies of the writer 16 B larger, a state buffer of 2,960 B. Verify: margin of `release esp32` at least 1,000 B with the `MAIN_BYTES` change noted, hub slot at most 1,024 B, on esp32s3 an upload still accepted beside two streams; figures in D9 [L1 size, L2]
+- [ ] 0.3 Probe the boot lock (A13, D4b) with a throwaway patch (`esp-firmware-dev`): relay "reboot lock", `$FS`, 0xFE read, `$SB`. Verify: 0xFE stays, no relay closes, the vehicle flag follows an unplug; what the relay cannot prove is listed for 6.3 [L2]. No go: stop, architect
+- [x] 0.4 Design review by a fresh `architect` (2026-12-24: go with fixes, one round, findings folded: D2, D4b, D6, D9, main action)
+- [ ] 0.5 Safety review by a fresh `safety-reviewer` on INV1 to INV9, D3 to D6 and the failure table. Verify: gate passed
+- [ ] 0.6 The owner agrees to the proposal. Verify: recorded in design.md
 
-## 1. `evse-core` (`senior-dev`)
+## 1. `evse-core` and `rapi` (`senior-dev`)
 
 - [ ] 1.1 "Session so far" in `EnergyTracker` with the restored base (D2). Verify: INV6 as a property test against `Meter`, with plug-ins, unplugs, restarts and link cuts [L1]
 - [ ] 1.2 `Gate::SessionLimit` and its resolver input. Verify: "Session limit gate"; resolver properties extended [L1]
 - [ ] 1.3 The limit in `UserSettings`, its two commands, counting and reaching. Verify: the scenarios of "One session limit at a time", "The limit counts charging from when it is set", "A reached limit pauses the charge", "Counting is not a settings change"; INV1 [L1]
-- [ ] 1.4 What ends it: unplug, remove, replace, resume, button, leaving Off (D3). Verify: the scenarios of "Unplugging ends the limit", "A resume ends a reached limit", "Removing or replacing a reached limit reopens its gate"; INV2, INV4, INV5 on random sequences in the three modes [L1]
-- [ ] 1.5 Restart (D4, D5). Verify: the scenarios of "The limit survives a restart"; INV3 on random orders of cut, restart, unplug and plug-in; hand-over of a pause by this gate [L1]
-- [ ] 1.6 Code review by a read-only `senior-dev`, and `safety-reviewer` on the group. Verify: findings fixed or answered
+- [ ] 1.4 What ends it: unplug, remove, replace (D3). Verify: the scenarios of "Unplugging ends the limit" without a restart, "Removing or replacing a reached limit reopens its gate"; INV5 [L1]
+- [ ] 1.5 What ends it: resume, button, leaving Off. Verify: the scenarios of "A resume ends a reached limit"; INV2, INV4 on random sequences in the three modes [L1]
+- [ ] 1.6 Boot lock in `rapi` (D4b). Verify: the scenarios of "A paused controller may be unlocked asleep"; the random sequences of "Link output invariants for the boot lock release" with the new pause target [L1]
+- [ ] 1.7 Boot lock in the charger. Verify: the scenarios of "The boot lock does not outlast Nova's gate pause"; every present scenario on the lock unchanged; INV9 [L1]
+- [ ] 1.8 Restart (D4, D5). Verify: the scenarios of "The limit survives a restart", the restart scenarios of "Unplugging ends the limit"; INV3 on random orders of cut, restart, controller reboot, unplug and plug-in; hand-over of a pause by this gate [L1]
+- [ ] 1.9 Code review by a read-only `senior-dev`, and `safety-reviewer` on the group. Verify: findings fixed or answered
 
 ## 2. `config` (`rust-dev`)
 
 - [ ] 2.1 User record v2, written only with a limit; the assert of A6 reworded. Verify: "Unit that never used a session limit" with the golden v1 record unchanged, "Limit gone before going back", "Limit out of range in the record", arbitrary bytes, a golden v2 record [L1]
-- [ ] 2.2 Writes before and after the image mark. Verify: "Off before the image mark", "Limit in force when going back", "Off right after a limit"; INV7 with the record read in v1, v2, absent and unreadable [L1]
+- [ ] 2.2 One value from settings and limit in `UserWriter`; writes before and after the image mark (`candidate`, `user_write`, D6). Verify: "Off before the image mark", "Limit in force when going back", "Off right after a limit"; INV7 with the record read in v1, v2, absent and unreadable [L1]
 - [ ] 2.3 Coalescing. Verify: "Limit stored", "Whole life of a limit", "Limit changed every second", "Automation tracking a limit" unchanged; INV8 [L1]
 - [ ] 2.4 `nova-nvs`: the limit in `provision` and `inspect`; the wear run with v2 records. Verify: its tests; measured erases per write in D6 [L1]
 - [ ] 2.5 Code review by a read-only `rust-dev`. Verify: findings fixed or answered
@@ -51,5 +55,6 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 
 - [ ] 6.1 Update the bench board; set a limit of 5 min with the simulated car, see it stop, resume without limit. Verify: owner's report [L3]
 - [ ] 6.2 With the limit reached, unplug the simulated car, plug it in again: it charges by itself (A3). Verify: owner's report [L3]
-- [ ] 6.3 The page on the owner's phone in French: set, follow, remove. Verify: owner's report [L3]
-- [ ] 6.4 A real car stopped by 2 h or 10 kWh: added to `v1-real-charger-validation`, not needed to archive. Verify: the line is there
+- [ ] 6.3 With the limit reached, cut and restore the power of Nova and the controller, unplug the car a minute later, plug it in again: no relay click at power-up, and it charges by itself (A13). On a real controller, bench or test charger. Verify: owner's report [L3]
+- [ ] 6.4 The page on the owner's phone in French: set, follow, remove. Verify: owner's report [L3]
+- [ ] 6.5 A real car stopped by 2 h or 10 kWh: added to `v1-real-charger-validation`, not needed to archive. Verify: the line is there

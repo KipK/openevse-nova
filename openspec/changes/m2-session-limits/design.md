@@ -4,7 +4,7 @@
 
 Nova counts energy and charging time on core 1 (`charger/energy.rs`, RAM, from boot) and keeps the session on core 0 (`energy.rs` `Meter`, saved every 5 min while it changes). Charging is decided on core 1, by one resolver: caps min-combined, gates AND-ed. The limit dialog of the web UI already shows a disabled third choice, "Session limit · Planned".
 
-Crates touched: `evse-core` (limit, gate, commands), `config` (user record), `api` (routes, state). `firmware/esp32` only wires them. No domain logic there.
+Crates touched: `evse-core` (limit, gate, commands), `rapi` (boot lock), `config` (user record), `api` (routes, state). `firmware/esp32` only wires them. No domain logic there.
 
 Evidence levels: [code] read in this repository at `d9a86584`; [L1], [L2], [L3] as usual; [est] estimated, to be measured.
 
@@ -20,6 +20,9 @@ Evidence levels: [code] read in this repository at `d9a86584`; [L1], [L2], [L3] 
 | A8 | One user write costs at most 0.0099 sector erases | `m1-config` D6 [L1] |
 | A9 | Widest state document 2,838 B in a buffer of 2,880 B. A hub slot is 1,016 B, bound 1,024 B, and holds a whole `ChargerState` with the user settings | `render.rs`, `ws.rs` [code, L1] |
 | A10 | UI 103,112 B of 110,592 B; `release esp32` 92,864 B under its gate; classic main-stack margin 1,040 B, floor 1,000 B | `m2-solar-divert` D11 [L1] |
+| A12 | A boot-locked controller only answers RAPI: it never reads its pilot, so it says nothing of the car. Nova sends `$SB` for a run target only, so the lock lasts as long as a closed gate | `open_evse/main.cpp:2507`, `rapi/src/link/mod.rs` `boot_lock_release_due` [code] |
+| A13 | `$SB` only clears the flag. A controller in 0xFE then reads its pilot, updates the EV-connected flag and stays asleep | `rapi_proc.cpp:496`, `J1772EvseController.cpp` `Update` [code]. Never seen on hardware: probe 0.3, then 6.3 |
+| A14 | `UserSettings` is inside every `Settings` event: queues of 32, 16, and 8 per hub slot | `types.rs`, `shared.rs`, `ws.rs` [code], design review |
 | A11 | Only a pause by Nova for a gate, confirmed by a reading, is handed over to the next run | `own_pause_to_hand_over` [code] |
 
 ## Goals / Non-Goals
@@ -43,7 +46,7 @@ Core 1 decides, so it must not depend on core 0 being alive. `EnergyTracker` gai
 
 These are the rules of `Meter`; a property test feeds both with the same readings and compares them.
 
-The limit is `{kind, target, from, reached}` with `from` = session so far when it was set, 0 with no vehicle. `used = session so far - from`. Presence still unknown (just after boot): the restored session is taken as going on.
+The limit is `{kind, target, from, reached}` with `from` = session so far when it was set, 0 with no vehicle. `used = session so far - from`, and 0 while the debounced presence is "no vehicle": the counters still hold the last session then. Presence still unknown (just after boot): the restored session is taken as going on.
 *Alternative:* count on core 0 and send "reached". One more message on the control path, late or lost when core 0 stalls.
 
 `m2-schedule-boost` uses the same "session so far" for its goal.
@@ -64,6 +67,8 @@ At `used >= target`, `reached` becomes true and stays so: it is a fact of the pa
 
 **Button.** The same check. The undo of a button resume (factory reset hold) gives back the pause of the user or the external stop, not the limit: the reset ends with everything erased anyway.
 
+**Several reasons at once.** A reached limit comes first on the screen: "Resume without limit" ends it, then the charge waits for the sun if it must (the resume is judged without the limit).
+
 ### D4. Who saw the car leave
 
 The rule "a plug-in never finds a reached limit" must hold after any mix of power cut and unplug. At the first presence known after a boot:
@@ -75,6 +80,18 @@ The rule "a plug-in never finds a reached limit" must hold after any mix of powe
 
 Left over, accepted: the car plugged in less than 5 min before a power cut and gone during it. The limit then waits for the next car; the screen shows it. Another car plugged in during the power cut looks like the first one, as for the meter.
 
+### D4b. A locked controller cannot say that the car left
+
+Found by the design review. After a power cut the controller starts with its boot lock and reads nothing (A12). With a gate closed Nova keeps the lock, for hours. The car leaves unseen, the limit stays reached, and the next car does not charge. Solar has the same blindness at night, without a lasting effect; the energy meter already merges two sessions there.
+
+So Nova releases the lock of a controller that **it has itself put to sleep for a gate**, mode Off excluded, after the minimum off time: `$FS` accepted, 0xFE read after it, then `$SB`. The controller sleeps on and watches its pilot (A13).
+
+- *What the lock protects:* a controller that starts charging before Nova is ready. Here Nova is ready, its heartbeat is set, and the controller sleeps. From then on it is in the state of any ordinary pause: a wake of its own is paused again within 1000 ms, and without Nova the heartbeat applies.
+- `TargetKind::Pause` carries the request, given by the charger only when nothing but a gate holds the pause: the condition of the hand-over (A11). An external stop, a user pause and mode Off keep the lock, as every present scenario asks.
+- *Gained too:* the screen knows if a car is there, and such a pause can be handed over to the next Nova run.
+- *Alternative:* open the gate until the car is seen. Each power cut would then close the relay for a moment, and a car swapped during the lock would still be taken for the first one.
+- If the probe says no: the limit stays reached until a resume, and the goal of `m2-schedule-boost` needs another rule. Stop and ask the architect.
+
 ### D5. After a restart
 
 `used` is worked out again from the saved session, so it is at most one save period (300 s of charging) behind: no write while counting. If the restored session is lower than `from` (cut before the save, meter reset by the installer, damaged meter record), `from` becomes the restored value and the limit counts again in full. That is stored once, so a series of restarts cannot repeat it for ever: the next boot finds `from` equal to or lower than the session.
@@ -84,9 +101,10 @@ A limit reached less than 30 s before a power cut is not stored yet: up to 300 s
 
 ### D6. User record v2, written only when needed
 
-v2 = v1 plus an optional limit (kind, target `u32`, from `u32`, reached), at most 12 B more. The pattern of the installer record applies: the record is written in the oldest version that holds its value, so v1 without a limit.
+v2 = v1 plus an optional limit (kind, target `u32`, from `u32`, reached), at most 12 B more. **The limit is not a field of `UserSettings`** (A14: 16 B more in each of 56 queued events): the charger publishes it in a view of its own, like `SolarView`, under the same settings revision. `config` joins both into the value that `UserWriter` compares and writes; `m2-schedule-boost` adds the schedule there. The pattern of the installer record applies: the record is written in the oldest version that holds its value, so v1 without a limit.
 
-- Before the image mark: the version read is kept (`FormatGate`). If it is v1 and a limit is in force, the limit is left out of that write, and the comparison by value finds it unsaved again once the image is marked. **Off never waits.**
+- Before the image mark: the version read is kept (`FormatGate`). If it is v1 and a limit is in force, the limit is left out of the candidate itself (`UserWriter::candidate`), so that `user_done` records what is really stored, and the mark makes the limit unsaved again. `user_write` picks the version from the value, for an absent record too, never "the current one". **Off never waits.**
+- With the installer maximum at 0 mA, `hold_limits` keeps the stored currents, as today; the limit is stored as set.
 - The assert of A6 becomes: v1 is in `ROLLBACK_SAFE`, and a value without a limit is written in v1.
 - A record of an unknown kind (A7) is not an option, and the meter record is the wrong place: core 0 writes it every 5 min, and the limit is a user setting.
 
@@ -116,24 +134,26 @@ The queue, the outcome and the settings revision are those of every other comman
 | UI gzip | 103,112 B of 110,592 B | + 1.5 to 2 KB [est] |
 | Image `release esp32` | 1,280,000 B, 92,864 B under | + 8 to 12 KB with the UI [est] |
 | State document | 2,838 of 2,880 B | + about 90 B, so a buffer of 2,960 B: + 80 B per stream and per reply, + 160 B on the upload reserve; `ota.rs` assert 44,096 becomes 44,256 [est] |
-| Hub slot | 1,016 of 1,024 B | the settings grow by 12 B: does not fit. The slot keeps the settings revision, which moves with each of them, instead of the limit |
-| Static RAM, classic | margin 1,040 B, floor 1,000 B | + 150 to 300 B (settings copied in snapshots and queues) [est]: taken from `MAIN_BYTES`, measured by probe 0.2 |
+| Hub slot | 1,016 of 1,024 B | unchanged: the view enters the digest `shown_views` |
+| Static RAM, classic | margin 1,040 B, floor 1,000 B | + 150 to 250 B (charger, view, four copies in the writer) [est], from `MAIN_BYTES`; probe 0.2 |
+| Heap, esp32s3, 2 streams and an upload | margin 1,040 B [L2] | about 700 B [est]; if short, `MAIN_BYTES` of the esp32s3, whose main stack has room |
 | Heap, classic, 3 streams | 64,584 B for a need of 61,928 B [L3] | about 64,000 B for 62,088 B [est] |
 
 ## Invariants (each has a test task)
 
 - INV1. The limit never raises the permitted current, and with no limit in force every decision is the one of today.
 - INV2. While `reached`, no `$FE` and no `$SB` that ends a held pause is sent.
-- INV3. A plug-in never finds a reached limit, for any order of power cuts, restarts and unplugs.
+- INV3. A plug-in that Nova sees never finds a reached limit, for any order of power cuts, restarts, controller reboots and unplugs.
 - INV4. An accepted resume with a reached limit leaves no limit; a refused one leaves it reached.
 - INV5. A limit alone never ends a user pause or an external stop.
-- INV6. `used` on core 1 and the session of core 0's meter differ by at most 1 Wh and 1 s over the same readings.
+- INV6. Without a reset by the installer, the session on core 1 and in core 0's meter differ by at most 1 Wh and 1 s, plus one publish period when Nova starts during a charge.
 - INV7. A change to Off is stored as fast as today, whatever the limit, the record version and the image mark.
 - INV8. No write is caused by counting.
+- INV9. `$SB` leaves for a pause target only after 0xFE was read since the last accepted `$FS` of this controller boot, with no user pause, external stop or mode Off, and no `$FE` follows it but by the resume rules.
 
 ## Failure modes, by step
 
-Steps: S1 the limit is set; S2 it counts; S3 it is reached, `$FS`; S4 it ends; S5 its record.
+Steps: S1 the limit is set; S2 it counts; S3 it is reached, `$FS`; S4 it ends; S4b the lock is released during the pause; S5 its record.
 
 | Step | Error | Power cut | Restart of Nova | Concurrent request | Client gone | Stale or lost input |
 |---|---|---|---|---|---|---|
@@ -141,6 +161,7 @@ Steps: S1 the limit is set; S2 it counts; S3 it is reached, `$FS`; S4 it ends; S
 | S2 | Impossible current: time counts, energy does not (`energy-meter`) | At most 300 s of charging not counted | Same | Meter reset by the installer: the running count goes on; after a restart it begins again in full (D5) | n/a | Link down: nothing counted, and Nova cannot stop the car anyway. `$GG` silent: neither counts, the limit is late by the silence |
 | S3 | `$FS` lost: sent again, as for any gate | Not stored yet: up to 300 s more. Stored: `$FS` at boot, before any charge if the boot lock holds | Handed over (A11), the gate stays closed | A resume in the same instant: judged after the turn that closed the gate, so "too soon" for 30 s | n/a | Link down when it is reached: cannot be, nothing counts |
 | S4 | `$FE` refused: "paused externally", as today | Limit ended, not stored: it may be back at boot, reached; the unplug ends it (D4), or a resume | Same | Remove and resume together: the second finds no limit | n/a | Unplug not seen (flag missing on some controller): the limit stays reached and the next car waits. The screen says why; Resume and the button end it |
+| S4b | `$SB` refused or unanswered: the rules of today; meanwhile the limit stays reached and only a resume, the button or a new limit ends it | Locked again at the next boot, released again | Same | User pause or Off before the release: the lock stays | n/a | Lock released but the flag of the car wrong: as "unplug not seen" |
 | S5 | Write fails: the limit runs unsaved, warning as today, retried each second | Old or new record, never a mix | Same | Off at the same time: Off is due at once and takes the limit with it | n/a | Damaged record: mode Off, no limit |
 
 ## Risks / Trade-offs
@@ -149,6 +170,7 @@ Steps: S1 the limit is set; S2 it counts; S3 it is reached, `$FS`; S4 it ends; S
 - **R2. The energy is Nova's estimate**, current x voltage x phases. The guide says that the car's own figure is lower (losses).
 - **R3. RAM of the classic chip**: 40 B above the floor. Probe 0.2 before any code.
 - **R4. The unplug during a pause was never tested on a real controller with a car** (A3). Bench with the simulator now, real cars with the owner's chargers later.
+- **R6. The boot lock** (D4b) changes a rule of the safety path for every gate pause, solar included. Probe, invariant, safety review, and a real controller before archiving.
 - **R5. A shared charger**: anyone on the network can remove a limit. Owner's choice, the same as for pause.
 
 ## Migration Plan

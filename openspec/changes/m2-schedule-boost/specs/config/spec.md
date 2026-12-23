@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: The schedule is stored with the user settings
-Whether the schedule is on, its slots, the sun option, the goal and the time zone SHALL be part of the user record. A change SHALL apply at once and be stored within 30000 ms, latest value first. It SHALL never delay or prevent a change to mode Off. An unreadable user record SHALL yield no schedule, UTC, and mode Off.
+Whether the schedule is on, its slots, the sun option, the goal and the time zone SHALL be part of the user record. A change SHALL apply at once and be stored within 30000 ms, latest value first. It SHALL never delay or prevent a change to mode Off. An unreadable user record SHALL yield no schedule, no time zone, and mode Off.
 
 #### Scenario: Schedule stored
 - **WHEN** a schedule is saved and Nova restarts 31000 ms later

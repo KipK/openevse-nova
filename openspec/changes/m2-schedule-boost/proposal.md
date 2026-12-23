@@ -2,7 +2,7 @@
 
 ## Why
 
-Cheap electricity comes at fixed hours, and sometimes the car must charge now whatever the plan (plan M2 item 4). Nova knows no time zone, and charging now costs a mode change to undo later. (owner) marks owner decisions of 2026-12-24.
+Cheap electricity comes at fixed hours, and sometimes the car must charge now whatever the plan (plan M2 item 4). Charging now costs a mode change to undo later. (owner) marks owner decisions of 2026-12-24.
 
 ## What Changes
 
@@ -12,7 +12,7 @@ Cheap electricity comes at fixed hours, and sometimes the car must charge now wh
 - **Goal (owner):** optional kWh since plug-in, sun included. Once reached, the slots add nothing more.
 - **Time zone (owner):** the browser proposes its own, another can be chosen, and the page shows the charger's time. Summer time follows by itself. The time server setting exists and does not change.
 - **Time unknown after a power cut (owner):** Nova waits for it and says so.
-- **Boost (owner):** "charge now", for 15 min to 24 h or until unplug, in modes Solar and Scheduled. It passes over the sun, the slots and the goal only. Lost at a restart.
+- **Boost (owner):** "charge now", for a time or until unplug, in modes Solar and Scheduled. It passes over the sun, the slots and the goal only. Lost at a restart.
 - **Vocabulary:** what specs and code call "a boost", a temporary limit above the permanent one, becomes a "raising temporary limit".
 - **Free for everyone on the network (owner).** Docs and help in English and French.
 
@@ -21,7 +21,7 @@ Cheap electricity comes at fixed hours, and sometimes the car must charge now wh
 - A current per slot, dates and holidays, prices, a random start.
 - A Boost from the charger's button.
 - A target "ready at 7:00" or a battery level: later, with Home Assistant.
-- MQTT and Home Assistant commands (M3).
+- MQTT and Home Assistant (M3).
 
 ## Prerequisites
 

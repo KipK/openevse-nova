@@ -34,7 +34,7 @@ The limit SHALL count the energy and the charging time of the session, by the ru
 
 #### Scenario: Set before plug-in
 - **WHEN** the last session shows 12400 Wh, no vehicle is connected, a limit of 10000 Wh is set, and a vehicle is plugged in an hour later
-- **THEN** the limit counts from 0 Wh at that plug-in
+- **THEN** 0 Wh are counted until the plug-in, the limit is not reached, and it counts from that plug-in
 
 #### Scenario: Link lost during the limit
 - **WHEN** the controller link is down for 600 s while the car charges at the fallback current
@@ -56,7 +56,7 @@ When the counted value reaches the limit, Nova SHALL close the gate "session lim
 - **THEN** both gates are reported while closed, and the charge stays paused after the heartbeat is back
 
 ### Requirement: Unplugging ends the limit
-The end of a session, as `energy-meter` defines it, SHALL end the limit, reached or not. A first known absence of the vehicle after a start of Nova SHALL also end it when the limit is reached, when it had counted from a session already begun, or when the restored session was open; otherwise the limit SHALL wait for the next plug-in. A plug-in SHALL never find a reached limit.
+The end of a session, as `energy-meter` defines it, SHALL end the limit, reached or not. A first known absence of the vehicle after a start of Nova SHALL also end it when the limit is reached, when it had counted from a session already begun, or when the restored session was open; otherwise the limit SHALL wait for the next plug-in. A plug-in that Nova sees SHALL never find a reached limit.
 
 #### Scenario: Next car
 - **WHEN** a limit was reached, the car is unplugged, and another car is plugged in 60 s later
@@ -69,6 +69,10 @@ The end of a session, as `energy-meter` defines it, SHALL end the limit, reached
 #### Scenario: Unplugged during a power cut
 - **WHEN** a limit was reached, power is lost, the car leaves, and Nova starts again
 - **THEN** the limit ends after two readings without a vehicle
+
+#### Scenario: Unplugged after a power cut
+- **WHEN** a limit was reached, a power cut restarts Nova and the controller into its boot lock, and the car is unplugged an hour later
+- **THEN** the limit ends after two readings without a vehicle, and the next car charges by itself
 
 #### Scenario: Waiting for the car across a restart
 - **WHEN** a limit of 10000 Wh is set with no vehicle connected and Nova restarts before the plug-in
