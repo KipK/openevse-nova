@@ -6,7 +6,7 @@ Levels: [L1] host and local browsers, [L3] real phone (owner only; agents never 
 
 - [x] 1.1 `web-ui/index.html` and `web-ui/public/apple-touch-icon.png` as in the design, section "The page"; in `main.ts`, remove `#boot` right after `mount()` (D5). Verify: `npm run build` writes four files
 - [x] 1.2 Add `apple-touch-icon.png` to the exact file list in `web-ui/scripts/size.mjs`, `tools/check.sh` and `.github/workflows/ci.yml`; correct `web-ui/README.md` and the comment of `vite.config.ts`. Verify: "Unexpected file in the build": `node scripts/size.mjs` fails with one extra file in `ui/`
-- [ ] 1.3 Size with the gate, `cargo test -p api --test ui_budget -- --nocapture`: 100,072 B of 102,400 B, recorded in F17 (done); `firmware/esp32/build.sh release esp32` passes its gate [L1]
+- [x] 1.3 Size with the gate, `cargo test -p api --test ui_budget -- --nocapture`: 100,072 B of 102,400 B, recorded in F17 (done); `firmware/esp32/build.sh release esp32` passes its gate: 1,253,472 B (6edf40e) [L1]
 
 ## 2. Tests and review
 
