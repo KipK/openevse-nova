@@ -358,7 +358,8 @@ fn the_previous_image_reads_mode_solar_as_lost_settings() {
 #[test]
 fn scenario_mode_toggling_flood_with_three_modes() {
     let mut r = Rig::marked(unit(&v4(32_000, 1, shed(9_000), ON)));
-    let cycle = [Mode::Off, Mode::Solar, Mode::Normal];
+    // Normal, then Solar: the order in which the most changes are written at once.
+    let cycle = [Mode::Off, Mode::Normal, Mode::Solar];
     let mut last = Mode::Normal;
     for i in 0..600 {
         last = cycle[i % 3];
@@ -376,27 +377,55 @@ fn scenario_mode_toggling_flood_with_three_modes() {
     r.flush();
     assert_eq!(stored_mode(&r.flash), Mode::Off);
     let writes = r.ops.len();
-    assert!((3..=15).contains(&writes), "{writes} user writes");
+    // Per period: one held back, then Solar over Normal and Off, which are not.
+    assert!((3..=21).contains(&writes), "{writes} user writes");
 }
 
-/// Normal and Solar share one spacing: neither goes around the other's.
+/// Normal to Solar never waits: a restart in between would charge from the grid in Normal. The way
+/// back waits for the period after the write of Solar.
 #[test]
-fn a_change_between_normal_and_solar_waits_for_the_write_period() {
+fn scenario_solar_right_after_normal() {
     let mut r = Rig::marked(unit(&v4(32_000, 1, shed(9_000), ON)));
-    let mut stored = None;
-    for mode in [Mode::Solar, Mode::Normal, Mode::Solar] {
-        r.m.observe_settings(r.now, &user(mode));
-        if let Some(at) = stored {
-            assert!(!r.m.user_write_due(r.now), "{mode:?} inside the period");
-            assert_eq!(r.m.next_deadline_ms(), Some(at + NORMAL_WRITE_PERIOD_MS));
-            r.now = at + NORMAL_WRITE_PERIOD_MS;
-        }
-        assert!(r.m.user_write_due(r.now));
-        r.flush();
-        stored = Some(r.now);
-        assert_eq!(stored_mode(&r.flash), mode);
-        r.now += 100;
-    }
+    r.m.observe_settings(r.now, &user(Mode::Off));
+    r.flush();
+    r.m.observe_settings(r.now, &user(Mode::Normal));
+    r.flush();
+    assert_eq!(stored_mode(&r.flash), Mode::Normal);
+
+    r.now += 3_000;
+    r.m.observe_settings(r.now, &user(Mode::Solar));
+    assert!(r.m.user_write_due(r.now), "a restart waits for it");
+    r.flush();
+    assert_eq!(stored_mode(&r.flash), Mode::Solar);
+
+    let stored = r.now;
+    r.now += 100;
+    r.m.observe_settings(r.now, &user(Mode::Normal));
+    assert!(!r.m.user_write_due(r.now));
+    assert_eq!(
+        r.m.next_deadline_ms(),
+        Some(stored + NORMAL_WRITE_PERIOD_MS)
+    );
+    r.now = stored + NORMAL_WRITE_PERIOD_MS;
+    r.flush();
+    assert_eq!(stored_mode(&r.flash), Mode::Normal);
+}
+
+/// Off to Solar keeps the period, as Off to Normal does: until then the stored Off never charges.
+#[test]
+fn solar_after_off_waits_for_the_write_period() {
+    let mut r = Rig::marked(unit(&v4(32_000, 1, shed(9_000), ON)));
+    r.m.observe_settings(r.now, &user(Mode::Solar));
+    r.flush();
+    let stored = r.now;
+    r.m.observe_settings(r.now, &user(Mode::Off));
+    r.flush();
+    r.m.observe_settings(r.now, &user(Mode::Solar));
+    assert!(!r.m.user_write_due(r.now));
+    assert_eq!(
+        r.m.next_deadline_ms(),
+        Some(stored + NORMAL_WRITE_PERIOD_MS)
+    );
 }
 
 /// "Storage latency when heap is low", for mode Solar: only the store in flight delays it, and the

@@ -469,7 +469,19 @@ impl UserWriter {
         self.reference().is_none_or(|r| r.mode != value.mode)
     }
 
-    /// Off: at once. Normal or Solar: at once, at most once per 10000 ms. Limits only: 30000 ms
+    /// A change of mode that never waits: until it is stored, a restart would bring back a mode
+    /// that charges with more than the user now wants. Off always, Solar over a stored Normal.
+    fn mode_urgent(&self, value: &UserSettings) -> bool {
+        self.mode_changed(value)
+            && match value.mode {
+                Mode::Off => true,
+                Mode::Solar => self.reference().is_some_and(|r| r.mode == Mode::Normal),
+                Mode::Normal => false,
+            }
+    }
+
+    /// Off, or Normal to Solar: at once. Any other change to Normal or Solar: at once, at most
+    /// once per 10000 ms after the last write of either. Limits only: 30000 ms
     /// after the first unsaved change. After a failure: [`RETRY_MS`] after it, but never
     /// before the Normal floor.
     fn due_ms(&self) -> Option<u64> {
@@ -481,8 +493,8 @@ impl UserWriter {
         } else {
             since.saturating_add(LIMIT_WRITE_DELAY_MS)
         };
-        let floor = match (mode_changed, value.mode, self.last_normal_ms) {
-            (true, mode, Some(t)) if mode.allows_charging() => {
+        let floor = match self.last_normal_ms {
+            Some(t) if mode_changed && !self.mode_urgent(&value) => {
                 t.saturating_add(NORMAL_WRITE_PERIOD_MS)
             }
             _ => 0,
@@ -1065,8 +1077,8 @@ impl ConfigManager {
         self.installer.solar
     }
 
-    /// A user-settings write is in flight, or a change of mode is due (an Off always, a
-    /// Normal or Solar once its rate limit allows). The restart wait of firmware-integration D5
+    /// A user-settings write is in flight, or a change of mode is due (an Off, or a Solar
+    /// over a stored Normal, always; another once its rate limit allows). The restart wait of firmware-integration D5
     /// uses it: an Off acknowledged to a client must reach flash before Nova restarts, or
     /// the stored Normal would resume after the dwell. A change of limits only (inside its
     /// 30 s window) is not counted: every cap bounds it, as on a power cut. A write that
@@ -1079,7 +1091,7 @@ impl ConfigManager {
             return false;
         };
         self.user.mode_changed(&value)
-            && (value.mode == Mode::Off || self.user.due_ms().is_some_and(|t| t <= now_ms))
+            && (self.user.mode_urgent(&value) || self.user.due_ms().is_some_and(|t| t <= now_ms))
     }
 
     /// A factory reset was started: the API refuses user commands until the restart.
