@@ -125,7 +125,7 @@ impl MqttProtocol {
 
 /// Longest measurement topic, in bytes: six of them keep the largest record at 550 B, under
 /// [`MAX_RECORD_LEN`] (m2-load-shedding D9). Eight do not always fit with the connection texts
-/// (m2-solar-divert D8): [`mqtt_record_len`] says by how much.
+/// (m2-solar-divert D8): `mqtt_record_len` says by how much.
 pub const MQTT_TOPIC_MAX_LEN: usize = 52;
 
 /// A measurement topic; empty means not subscribed.
