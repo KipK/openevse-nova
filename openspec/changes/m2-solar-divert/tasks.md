@@ -119,8 +119,11 @@ All of this group follows "Keeping the UI small" in `web-ui/README.md` (owner, 2
 
 - [ ] 9.1 Sign check with the real meter, read only: the page says "come from the grid" with the right figure. Verify: agrees with the meter [L3]
 - [ ] 9.2 Mode Solar chosen from Normal without sun, then fed grid power: -3000 W for 3 minutes, then +500 W, then silence. Verify: `$FS` at once when Solar is chosen, without a hold (no vehicle: D4); start after 60 s and the dwell at the solar current, 6 A, `$FS` after the hold, `no_data` after the refresh delay, a resume accepted without sun; no click of the relay at `$FS` and `$FE`; console lines recorded [L3]
+  - Run 2026-12-24 by an agent, with the owner's agreement, on the test charger (8.2.3.EU, `d50380b`), console lines read, a reading every 10 s, hold 120 s, shedding on with the fallback `min`: `$FS` 0.6 s after Solar was chosen at +400 W; at -3000 W, `$SC 12 V` 80.9 s after the first reading (10 s for the second reading, then the 60 to 70 s of D3) and `$FE` 30.0 s later; at +500 W, `$SC 6 V` within 1 s and `$FS` 120.0 s after it; silence: `$SC 6 V` and `no_data` `input_stale` after 90 s, `$FS` 119.5 s later; pause then resume without sun: 200, "paused by Nova", no frame. **Open: the relay's silence, to hear on the spot.**
 - [ ] 9.3 Restart in a solar pause, then fed sun. Verify: resumes by itself, one `$FE` [L3]
+  - Run 2026-12-24 as 9.2 (`c0a3ab6`): restarted by the installer route in a solar pause, one `$FS` at boot, still "paused by Nova"; at -3000 W `$SC 12 V` after 70 s, one `$FE` 30.6 s later.
 - [ ] 9.4 Free heap with MQTT and one stream, and an upload in mode Solar without a vehicle. Verify: figures in D11 [L3]
+  - Run 2026-12-24 as 9.2, figures of the console's `HEAP periodic` lines, `release esp32`, MQTT connected, mode Solar: 77,320 B free with one stream (bar 73,728 B), 64,584 B with three (full need 61,928 B, 2,656 B over). An upload of 1,280,608 B in mode Solar without a vehicle: 202 in 50 s, 72,920 B free at least in the periodic lines, no `$FE`, back in mode Solar, "paused by Nova". Lowest free heap since boot 48,904 B. Main stack 19,236 of 33,744 B, core 1 2,720 of 7,936 B.
 - [ ] 9.5 The owner reads the pages and the guide, in French for the UI. Verify: approval recorded here
 
 ## Workflow follow-up
