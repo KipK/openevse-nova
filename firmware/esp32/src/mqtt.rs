@@ -138,17 +138,19 @@ static STOPPED: AtomicBool = AtomicBool::new(false);
 static TASK_WAKE: Signal<CS, ()> = Signal::new();
 /// Wakes the running session on a settings change, so it closes in order (D3).
 static SESSION_WAKE: Signal<CS, ()> = Signal::new();
-/// The verdict of the staged MQTT PUT (`api::mqtt::resource::mqtt_result`), latest wins; the
-/// handler resets it before it stages (as `config_task::SYSTEM_RESULT`).
+/// The verdict of the staged PUT of `installer/mqtt` or `installer/measurements`
+/// (`api::mqtt::resource::mqtt_result`), latest wins; the handler resets it before it stages (as
+/// `config_task::SYSTEM_RESULT`).
 pub static RESULT: Signal<CS, Result<(), ApiError>> = Signal::new();
-/// What `GET installer/mqtt` shows of the task. Core 0 only; every hold is one copy.
+/// What `GET installer/mqtt` and `installer/measurements` show of the task. Core 0 only; every
+/// hold is one copy.
 static STATUS: Mutex<CS, Cell<SessionStatus>> = Mutex::new(Cell::new(SessionStatus::new()));
 
 fn now_ms() -> u64 {
     Instant::now().as_millis()
 }
 
-/// The status block of `GET installer/mqtt`.
+/// The status block of `GET installer/mqtt`; its state is `mqtt_state` of the measurements.
 pub fn status() -> SessionStatus {
     STATUS.lock(Cell::get)
 }
@@ -577,7 +579,7 @@ async fn session(
     // One set of live-seen bits per session (I13), with the option of the settings copy this
     // session runs on. `attempt` read `rev` before those settings (I1): a store between the two
     // only makes every write of this session stale. Both receive points below share `rx`.
-    let mut rx = SessionRx::new(rev, s.use_retained);
+    let mut rx = SessionRx::new(rev, s.measurements.use_retained);
     match with_timeout(STEP_TIMEOUT, socket.connect(broker)).await {
         Ok(Ok(())) => {}
         Ok(Err(_)) => return Outcome::Failed(ErrorKind::Tcp),

@@ -12,6 +12,12 @@ export type SheddingSettings = {
 };
 
 export const inputNames = ['grid_power', 'grid_current_l1', 'grid_current_l2', 'grid_current_l3'] as const;
+/** The measurements load shedding cannot work without, for the typed or the stored limits. */
+export function neededInputs(enabled: boolean, powerSet: boolean, currentSet: boolean, phases: 1 | 3 | undefined) {
+  if (!enabled) return [];
+  return inputNames.filter(name => name === 'grid_power' ? powerSet
+    : currentSet && (phases === 3 || (phases === 1 && name === 'grid_current_l1')));
+}
 export type SheddingInput = {
   status: 'missing' | 'waiting' | 'live' | 'stale' | 'error';
   value_milli: number | null;

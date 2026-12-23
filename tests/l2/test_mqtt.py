@@ -13,7 +13,7 @@ on the host (`mqtt_support.Broker`, a container pinned by digest). The unit reac
 - 6.4 `test_scenario_readings`, `test_scenario_oversized_packet_under_mqtt_3_1_1` (the session ends, Nova reconnects) and
   `test_scenario_oversized_packet_is_counted_under_mqtt_3_1_1` (the count),
   `test_scenario_oversized_message_under_mqtt_5`, `test_scenario_restart_empties_the_readings`: read back through `GET
-  /api/v1/installer/mqtt`.
+  /api/v1/installer/measurements`; `test_scenario_six_values_arrive_under_their_names` (m2-measurements-page INV2).
 - 10.11 (option "use retained values", design D11) `test_scenario_readings` (option off, named: the retained seed is dropped
   and counted, "Retained value at subscription"), `test_scenario_retained_value_allowed` (MQTT 5 and 3.1.1: "Retained value
   allowed" and "Live value clears the mark") and `test_scenario_option_turned_on` ("Option turned on": from the PUT's 200 on,
@@ -29,7 +29,8 @@ on the host (`mqtt_support.Broker`, a container pinned by digest). The unit reac
 - Final safety review: `test_scenario_settings_change_cuts_a_pending_connect` (N1: a settings change during CONNECT cuts
   the attempt at once) and `test_scenario_main_stack_after_connect_and_settings_put` (S1: main stack ≤ 24,576 B).
 
-Oracles. The unit: `GET installer/mqtt` (state, last error, dropped counts, readings with `age_ms`), the console's
+Oracles. The unit: `GET installer/mqtt` (state, last error, dropped counts) and `GET installer/measurements`
+(readings with `age_ms`), the console's
 `mqtt: <state>` lines (device milliseconds, the only view while the station link is down) and `config: store` lines.
 The broker: `mosquitto_sub` inside its container (message, retain flag, host receive time) and its own log (protocol
 `(p5, ...)` or `(p4, ...)` of each connection, `Client X [addr] disconnected.` after a DISCONNECT, `Client X [addr] disconnected:
@@ -58,7 +59,8 @@ import pytest
 from console_support import api, emu_log, pytest_missing, stats, try_state
 from join_support import EMU_PSK, EMU_SSID, JOIN, line_ms
 from mqtt_support import (BASE, GATEWAY, QUANTITIES, STACK_BOUND, TOPICS, Broker, Feeder, get, hold_in_reset_until_will,
-                          main_stack_high_water, nvs_args, put, release_reset, settings, states_in_log, status_of,
+                          main_stack_high_water, measurements, nvs_args, put, readings_of, release_reset, settings,
+                          states_in_log, status_of,
                           wait_reading, wait_state)
 from test_http import http_request, wait_until
 from test_reset import BANNER, CHARGE_WAIT_S, REBOOT_WAIT_S, RESTART, chain_unit
@@ -156,7 +158,7 @@ def _kind(unit) -> str | None:
 
 
 def _reading(unit, key: str):
-    return status_of(unit)["readings"][key]
+    return readings_of(unit)[key]
 
 
 def _after_boot(unit, banners: int) -> None:
@@ -169,7 +171,7 @@ def _on_home(unit) -> None:
     """The unit is stored for the broker `home` and connected to it, whatever the tests before left: the tests that read
     `home` or the observer `sub` call it first, so each one passes alone, in any order or after a failed one."""
     home, sub = unit["broker"], unit["sub"]
-    want, doc = settings(home), get(unit)
+    want, doc = settings(home), {**get(unit), **measurements(unit)}
     if (all(doc[k] == want[k] for k in ("enabled", "host", "port", "protocol", "client_id", "user", "base_topic", *TOPICS))
             and not doc["password_set"] and doc["use_retained"] is False):
         wait_state(unit, "connected", 90)
@@ -198,6 +200,7 @@ def test_scenario_provisioned_unit_connects_and_is_available(chain):
     doc = get(unit)
     assert (doc["enabled"], doc["host"], doc["port"], doc["protocol"], doc["client_id"], doc["user"], doc["password_set"],
             doc["base_topic"]) == (True, GATEWAY, home.port, "5", "nova-l2", "", False, BASE), doc
+    doc = measurements(unit)
     assert doc["grid_power_topic"] == POWER and doc["grid_voltage_topic"] == VOLT, doc
     wait_kind(unit, "charging", CHARGE_WAIT_S, "the charge to start")
     assert home.retained(AVAILABILITY) == "online"
@@ -432,7 +435,7 @@ def test_scenario_topic_moved(chain):
         wait_reading(unit, "grid_current_l1", lambda r: r and r["value_milli"] == 12_000)
         mark = sub.mark()
         answer = put(unit, settings(broker, grid_current_l1_topic="nova/meter/grid_current_l1_b"))
-        assert answer["status"]["readings"]["grid_current_l1"] is None, answer["status"]
+        assert answer["readings"]["grid_current_l1"] is None, answer
         assert _reading(unit, "grid_current_l1") is None
         # The session restarts for the new topic: wait for the new `online`, not for a state that may still be the old one.
         sub.wait(AVAILABILITY, "online", mark=mark, timeout_s=30)
@@ -454,7 +457,7 @@ def test_scenario_broker_set_to_mqtt_3_1_1(chain):
         ours = [line for _, line in broker.connections() if " as nova-l2 " in line]
         assert ours and "(p4, c1, k30)" in ours[-1], ours
         st = _dropped_retained(unit, dropped + 1)
-        assert st["readings"]["grid_power"] is None, st
+        assert readings_of(unit)["grid_power"] is None, st
         broker.publish(POWER, "4200")
         wait_reading(unit, "grid_power", lambda r: r and r["value_milli"] == 4_200_000)
         banners = _restarts(unit)
@@ -552,7 +555,7 @@ def _publish_and_read(unit, broker, topic: str, payload, key: str, check):
 
 def test_scenario_readings(chain):
     """Spec "Measurement payloads are raw numbers", "Other payloads give an error code", "Each quantity keeps only its latest
-    reading", "Retained replays never reach the readings", read back through `GET installer/mqtt`: an integer, a
+    reading", "Retained replays never reach the readings", read back through `GET installer/measurements`: an integer, a
     negative value with decimals (`-1234.5678` is -1234567, truncated), a decimal below the resolution, `unavailable`,
     JSON, an error replacing an earlier value, a payload over 32 bytes (`too_long`), one beyond the 32-bit range
     (`out_of_range`); a retained value on the topic at the subscription is dropped and counted and the live one that
@@ -561,9 +564,9 @@ def test_scenario_readings(chain):
     unit = chain
     dropped = status_of(unit)["dropped"]["retained"]  # the counts run since the boot, not since the settings
     with _connected(unit, use_retained=False, pre=lambda b: b.publish(L2, "7", retain=True)) as (broker, _):
-        assert get(unit)["use_retained"] is False
+        assert measurements(unit)["use_retained"] is False
         st = _dropped_retained(unit, dropped + 1)
-        assert st["readings"]["grid_current_l2"] is None, st
+        assert readings_of(unit)["grid_current_l2"] is None, st
         r = _publish_and_read(unit, broker, L2, "4200", "grid_current_l2", lambda r: r["value_milli"] == 4_200_000)
         assert r["retained"] is False, r
         r = _publish_and_read(unit, broker, L1, "12", "grid_current_l1", lambda r: r["value_milli"] == 12_000)
@@ -580,7 +583,45 @@ def test_scenario_readings(chain):
         _publish_and_read(unit, broker, VOLT, "3000000", "grid_voltage", lambda r: r.get("error") == "out_of_range")
         st = status_of(unit)
         assert st["state"] == "connected" and st["dropped"]["retained"] == dropped + 1, st
-        print(json.dumps(st["readings"]))
+        print(json.dumps(readings_of(unit)))
+
+
+def test_scenario_measurements_without_an_installer_session(chain):
+    """Spec "Measurements without an installer session": GET and PUT answer 401 without a session or with an unknown
+    one, no topic is returned and nothing is stored."""
+    unit = chain
+    path = "/api/v1/installer/measurements"
+
+    def stored():
+        return {k: v for k, v in measurements(unit).items() if k not in ("readings", "mqtt_state")}
+
+    before = stored()
+    body = {**before, "grid_power_topic": "nova/meter/not_stored"}
+    for auth in ({}, {"Authorization": "Bearer " + "0" * 64}):
+        for method, sent in (("GET", b""), ("PUT", json.dumps(body).encode())):
+            status, _, doc = http_request(unit["port"], method, path, body=sent,
+                                          headers={"Content-Type": "application/json", **auth})
+            assert (status, doc["error"]["code"]) == (401, "unauthorized"), (method, auth, status, doc)
+            assert "nova/meter" not in json.dumps(doc), doc
+    assert stored() == before
+
+
+def test_scenario_six_values_arrive_under_their_names(chain):
+    """m2-measurements-page INV2: six distinct values on six distinct topics, each read back under its own quantity."""
+    unit = chain
+    limit = "nova/meter/power_limit"
+    sent = {"grid_power": (POWER, 1500), "grid_current_l1": (L1, 11), "grid_current_l2": (L2, 12),
+            "grid_current_l3": (L3, 13), "grid_voltage": (VOLT, 231), "grid_power_limit": (limit, 4000)}
+    with _connected(unit, grid_power_limit_topic=limit) as (broker, _):
+        try:
+            for topic, value in sent.values():
+                broker.publish(topic, str(value))
+            for key, (_, value) in sent.items():
+                wait_reading(unit, key, lambda r: r is not None and r.get("value_milli") == value * 1000)
+            got = readings_of(unit)
+            assert {k: got[k] and got[k].get("value_milli") for k in sent} == {k: v * 1000 for k, (_, v) in sent.items()}, got
+        finally:
+            put(unit, settings(broker, grid_power_limit_topic=""))  # absent keeps it: cleared for the tests after
 
 
 @pytest.mark.parametrize("protocol", ["5", "3.1.1"])
@@ -595,12 +636,12 @@ def test_scenario_retained_value_allowed(chain, protocol):
         if protocol == "3.1.1":
             ours = [line for _, line in broker.connections() if " as nova-l2 " in line]
             assert ours and "(p4, c1, k30)" in ours[-1], ours
-        assert get(unit)["use_retained"] is True
+        assert measurements(unit)["use_retained"] is True
         r = wait_reading(unit, "grid_power", lambda r: r is not None, what="the retained seed as a reading")
         assert r["value_milli"] == 5_000_000 and r["retained"] is True and "error" not in r, r
         assert r["age_ms"] >= 0, r
         st = status_of(unit)
-        assert st["dropped"]["retained"] == dropped and st["readings"]["grid_current_l1"] is None, st
+        assert st["dropped"]["retained"] == dropped and readings_of(unit)["grid_current_l1"] is None, st
         broker.publish(POWER, "4200")
         r = wait_reading(unit, "grid_power", lambda r: r is not None and r["value_milli"] == 4_200_000)
         assert r["retained"] is False, r
@@ -618,7 +659,7 @@ def test_scenario_option_turned_on(chain):
         r = wait_reading(unit, "grid_power", lambda r: r is not None and r["value_milli"] == 4_200_000)
         assert r["retained"] is False, r
         answer = put(unit, settings(broker, use_retained=True))
-        seen = [answer["status"]["readings"]["grid_power"]]  # the PUT's own answer is the first read
+        seen = [answer["readings"]["grid_power"]]  # the PUT's own answer is the first read
 
         def check(r):
             assert r is None or (r["retained"] is True and r["value_milli"] == 5_000_000), f"read {len(seen)} after the PUT: {r}"
@@ -628,7 +669,7 @@ def test_scenario_option_turned_on(chain):
         check(seen[0])
 
         def replayed():
-            seen.append(status_of(unit)["readings"]["grid_power"])
+            seen.append(readings_of(unit)["grid_power"])
             return check(seen[-1])
 
         wait_until(replayed, timeout_s=60, what="the retained replay as a reading", step_s=0.05)
@@ -657,7 +698,7 @@ def _oversized_under_3_1_1(unit):
         _figures("oversized 3.1.1", {"last_error": st["last_error"], "oversized_before": before,
                                       "oversized_after": st["dropped"]["oversized"],
                                       "reconnected_after_s": round(time.monotonic() - began, 1)})
-        assert st["readings"]["grid_power"]["value_milli"] == 1_500_000, st["readings"]
+        assert readings_of(unit)["grid_power"]["value_milli"] == 1_500_000, readings_of(unit)
         return before, st["dropped"]["oversized"], ended
 
 
@@ -691,7 +732,7 @@ def test_scenario_oversized_message_under_mqtt_5(chain):
         changed = states_in_log(emu_log(unit)[start:])
         assert st["state"] == "connected" and not changed and st["dropped"]["oversized"] == oversized, \
             f"A23: Mosquitto sent the oversized packet (or the session ended otherwise): {st} {changed}"
-        assert st["readings"]["grid_power"]["value_milli"] == 1_500_000, st["readings"]
+        assert readings_of(unit)["grid_power"]["value_milli"] == 1_500_000, readings_of(unit)
         broker.publish(POWER, "1600")
         wait_reading(unit, "grid_power", lambda r: r and r["value_milli"] == 1_600_000)
 
@@ -708,10 +749,10 @@ def test_scenario_restart_empties_the_readings(chain):
         status, doc = api(unit, "POST", RESTART, {}, session=True)
         assert (status, doc) == (202, {}), (status, doc)
         _after_boot(unit, banners)
-        first = wait_until(lambda: get(unit), timeout_s=60, what="the MQTT resource after the restart", step_s=1)
-        assert all(first["status"]["readings"][k] is None for k in QUANTITIES), first["status"]["readings"]
+        first = wait_until(lambda: measurements(unit), timeout_s=60, what="the measurements after the restart", step_s=1)
+        assert all(first["readings"][k] is None for k in QUANTITIES), first["readings"]
         wait_state(unit, "connected", 90)
-        assert all(status_of(unit)["readings"][k] is None for k in QUANTITIES)
+        assert all(readings_of(unit)[k] is None for k in QUANTITIES)
         broker.publish(POWER, "1700")
         wait_reading(unit, "grid_power", lambda r: r and r["value_milli"] == 1_700_000)
 
@@ -754,12 +795,12 @@ def _traffic(unit, seconds: int, restarts: int) -> dict:
                 time.sleep(max(0.0, 1.0 - (time.monotonic() - tick)))
         finally:
             feeder.close()
-        st = status_of(unit)
+        st, readings = status_of(unit), readings_of(unit)
         figures = {"seconds": seconds, "restarts": restarted, "messages_per_topic": sent + feeder.sent,
                    "stores_after": [k for k in _STORES.findall(emu_log(unit))[stores:] if k != "Energy"],
                    "energy_stores_after": _STORES.findall(emu_log(unit))[stores:].count("Energy"),
                    "nvs_erases_after": _nvs_erases(unit) - erases, "state": st["state"],
-                   "ages_ms": {k: (st["readings"][k] or {}).get("age_ms") for k in QUANTITIES}}
+                   "ages_ms": {k: (readings[k] or {}).get("age_ms") for k in QUANTITIES}}
         _figures(f"traffic {seconds} s", figures)
         return figures
 

@@ -5,7 +5,7 @@
 //! - [`reconnect`]: the backoff, the upload yield and the CONNACK error classification (D3);
 //! - [`dispatch`]: topic to quantity, the retained drop, the rev-tagged cell writes (D4);
 //! - [`publish`]: the publication scheduler (D8);
-//! - [`resource`]: `installer/mqtt`, its staging and its status document (D3, D7);
+//! - [`resource`]: `installer/mqtt` and `installer/measurements`, their staging and documents (D3, D7);
 //! - [`upload_yield`]: the upload's resume token and the upload memory count (D5, I9 to I11).
 //!
 //! Nothing here sends RAPI, queues a command, touches a setting or writes flash: a received

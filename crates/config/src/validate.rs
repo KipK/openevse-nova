@@ -9,7 +9,9 @@ use evse_core::shedding::{Fallback, Settings as Shedding};
 use heapless::{String, Vec};
 
 use crate::error::FieldError;
-use crate::record::{Installer, MqttProtocol, MqttSettings, PinRecord, SystemConfig};
+use crate::record::{
+    Installer, MqttMeasurements, MqttProtocol, MqttSettings, PinRecord, SystemConfig,
+};
 use crate::secret::Secret;
 
 pub const INSTALLER_MAX_MA_RANGE: RangeInclusive<u32> = MIN_LIMIT_MA..=80_000;
@@ -389,6 +391,43 @@ fn check_host(field: &'static str, s: &str) -> Result<(), FieldError> {
     }
 }
 
+/// The unvalidated measurement part ([`MqttMeasurements`]).
+#[derive(Clone, Copy, Default)]
+pub struct MqttMeasurementsInput<'a> {
+    pub grid_power_topic: &'a str,
+    pub grid_current_l1_topic: &'a str,
+    pub grid_current_l2_topic: &'a str,
+    pub grid_current_l3_topic: &'a str,
+    pub grid_voltage_topic: &'a str,
+    /// Accept retained messages (D11).
+    pub use_retained: bool,
+    /// The dynamic power limit (m2-load-shedding D9).
+    pub grid_power_limit_topic: &'a str,
+}
+
+/// The rules the measurement part can be held to alone (m2-measurements-page D2): lengths, topic
+/// syntax, distinct topics. "Not under the base topic" needs the stored connection: it is checked
+/// with the whole record at staging.
+pub fn validate_mqtt_measurements(
+    i: &MqttMeasurementsInput<'_>,
+) -> Result<MqttMeasurements, FieldError> {
+    let measurements = bounded_measurements(i)?;
+    check_topics(&measurements, None)?;
+    Ok(measurements)
+}
+
+fn bounded_measurements(i: &MqttMeasurementsInput<'_>) -> Result<MqttMeasurements, FieldError> {
+    Ok(MqttMeasurements {
+        grid_power_topic: bounded("grid_power_topic", i.grid_power_topic, 0)?,
+        grid_current_l1_topic: bounded("grid_current_l1_topic", i.grid_current_l1_topic, 0)?,
+        grid_current_l2_topic: bounded("grid_current_l2_topic", i.grid_current_l2_topic, 0)?,
+        grid_current_l3_topic: bounded("grid_current_l3_topic", i.grid_current_l3_topic, 0)?,
+        grid_voltage_topic: bounded("grid_voltage_topic", i.grid_voltage_topic, 0)?,
+        use_retained: i.use_retained,
+        grid_power_limit_topic: bounded("grid_power_limit_topic", i.grid_power_limit_topic, 0)?,
+    })
+}
+
 /// Unvalidated MQTT settings as submitted by a client (m2-mqtt-client D7). The password is the
 /// one to store: the API fills in the stored one when the field was absent.
 #[derive(Clone, Copy)]
@@ -403,15 +442,8 @@ pub struct MqttInput<'a> {
     pub user: &'a str,
     pub password: &'a str,
     pub base_topic: &'a str,
-    pub grid_power_topic: &'a str,
-    pub grid_current_l1_topic: &'a str,
-    pub grid_current_l2_topic: &'a str,
-    pub grid_current_l3_topic: &'a str,
-    pub grid_voltage_topic: &'a str,
-    /// Accept retained messages (D11).
-    pub use_retained: bool,
-    /// The dynamic power limit (m2-load-shedding D9).
-    pub grid_power_limit_topic: &'a str,
+    /// A PUT of the connection alone leaves it at its default.
+    pub measurements: MqttMeasurementsInput<'a>,
 }
 
 fn bounded<const N: usize>(
@@ -444,13 +476,7 @@ pub fn validate_mqtt(i: &MqttInput<'_>, device_id: [u8; 3]) -> Result<MqttSettin
         password: Secret::from_bytes(i.password.as_bytes())
             .ok_or(FieldError::length("password", 0, 64))?,
         base_topic: bounded("base_topic", i.base_topic, 1)?,
-        grid_power_topic: bounded("grid_power_topic", i.grid_power_topic, 0)?,
-        grid_current_l1_topic: bounded("grid_current_l1_topic", i.grid_current_l1_topic, 0)?,
-        grid_current_l2_topic: bounded("grid_current_l2_topic", i.grid_current_l2_topic, 0)?,
-        grid_current_l3_topic: bounded("grid_current_l3_topic", i.grid_current_l3_topic, 0)?,
-        grid_voltage_topic: bounded("grid_voltage_topic", i.grid_voltage_topic, 0)?,
-        use_retained: i.use_retained,
-        grid_power_limit_topic: bounded("grid_power_limit_topic", i.grid_power_limit_topic, 0)?,
+        measurements: bounded_measurements(&i.measurements)?,
     };
     validate_mqtt_fields(&settings)?;
     Ok(settings)
@@ -502,14 +528,19 @@ pub(crate) fn validate_mqtt_fields(m: &MqttSettings) -> Result<(), FieldError> {
         return Err(FieldError::length("base_topic", 1, 32));
     }
     check_topic("base_topic", &m.base_topic)?;
+    check_topics(&m.measurements, Some(&m.base_topic))
+}
+
+/// Each set topic is valid, not under `base_topic` when one is given, and unlike the others.
+fn check_topics(m: &MqttMeasurements, base_topic: Option<&str>) -> Result<(), FieldError> {
     let topics = m.topics();
     for (n, (field, topic)) in topics.iter().enumerate() {
         if topic.is_empty() {
             continue;
         }
         check_topic(field, topic)?;
-        let under_base = topic
-            .strip_prefix(m.base_topic.as_str())
+        let under_base = base_topic
+            .and_then(|base| topic.strip_prefix(base))
             .is_some_and(|rest| rest.starts_with('/'));
         if under_base {
             return Err(FieldError::format(field, "not under the base topic"));

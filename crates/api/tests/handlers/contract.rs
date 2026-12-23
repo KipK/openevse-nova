@@ -518,6 +518,31 @@ fn scenario_response_matches_the_contract_for_every_route() {
         "route_put_mqtt",
         &mqtt,
     );
+    let measurements = exchange(|b| {
+        api::mqtt::resource::render_measurements(
+            &api::mqtt::resource::MqttView {
+                settings: &mqtt_settings,
+                session: api::mqtt::resource::SessionStatus::new(),
+                cells: &cells,
+                now_ms: 0,
+            },
+            b,
+        )
+    });
+    done(
+        "GET",
+        "/api/v1/installer/measurements",
+        "InstallerMeasurements",
+        "route_get_measurements",
+        &measurements,
+    );
+    done(
+        "PUT",
+        "/api/v1/installer/measurements",
+        "InstallerMeasurements",
+        "route_put_measurements",
+        &measurements,
+    );
     let shedding =
         exchange(|b| api::installer::render_shedding(&evse_core::shedding::Settings::DISABLED, b));
     done(

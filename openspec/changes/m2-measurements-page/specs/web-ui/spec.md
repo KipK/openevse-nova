@@ -49,7 +49,7 @@ Grid power, the voltage, every measurement that a limit of load shedding needs a
 - **THEN** the L1 row is named as the current of the phase the charger is on, and no L2 or L3 row exists
 
 ### Requirement: Each measurement row says what it is for
-A row SHALL always say its unit and when it is needed, whether load shedding is on or off: grid power for a power limit, a current for a current limit and otherwise to be left empty, the voltage and the received power limit optional. It SHALL be marked while a stored limit of load shedding uses it.
+A row SHALL always say its unit and when it is needed, whether load shedding is on or off: grid power for a power limit, a current for a current limit and otherwise to be left empty, the voltage and the received power limit optional. It SHALL be marked as used by load shedding while a stored limit needs it.
 
 #### Scenario: Grid power needed
 - **WHEN** load shedding is on with a power limit
@@ -68,7 +68,7 @@ A row SHALL always say its unit and when it is needed, whether load shedding is 
 - **THEN** the voltage row is marked optional and says that Nova uses the voltage set by the installer
 
 ### Requirement: The voltage row names both of its uses
-The voltage row SHALL say that it takes the voltage of one phase at the charger, and that the energy count and the power limit of load shedding both use it.
+The voltage row SHALL say that it takes the voltage of one phase at the charger, with the usual value in Europe and in the US, and that the energy count and the power limit of load shedding both use it.
 
 #### Scenario: Voltage used by the power limit
 - **WHEN** load shedding is on with a power limit of 9000 W and the installer opens Measurements
@@ -86,7 +86,7 @@ The row "Power limit received" SHALL say that the value can only lower the power
 - **THEN** the row shows that limit after the save, marked as retained
 
 ### Requirement: Measurement rows show live values or what is wrong
-Each row SHALL show its latest value, or why it is refused, with its age, or that it is not set up or that nothing arrived yet. It SHALL mark a retained value, and a value that load shedding reports as too old. The page SHALL say when MQTT is off or not connected, with a link to it. It SHALL read the values when it opens and refresh them while it stays visible, at most every 5 s.
+Each row SHALL show its latest value, or why it is refused, with its age, or that it is not set up or that nothing arrived yet. It SHALL mark a retained value, and a value that load shedding reports as too old or refuses. The page SHALL say when MQTT is off or not connected, with a link to it. It SHALL read the values when it opens and refresh them while it stays visible, at most every 5 s.
 
 #### Scenario: Reading with an error
 - **WHEN** the latest grid power reading is the error `not_a_number`
@@ -103,6 +103,10 @@ Each row SHALL show its latest value, or why it is refused, with its age, or tha
 #### Scenario: Meter stopped
 - **WHEN** the state reports the grid power input of load shedding as `stale`, and its latest value is 300000 ms old
 - **THEN** the row shows the value, its age and that it is too old
+
+#### Scenario: Impossible value
+- **WHEN** a meter sends milliamperes, the latest current reads 12000 A, and the state reports this input of load shedding as `error`
+- **THEN** the row shows the value, its age and that load shedding refuses it
 
 #### Scenario: Broker not connected
 - **WHEN** `mqtt_state` is `backoff`

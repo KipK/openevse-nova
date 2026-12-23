@@ -7,15 +7,12 @@ import { apiError, infoFixture, installFakeApi, json, stateFixture, type FakeApi
 const login = '/api/v1/auth/login';
 const path = '/api/v1/installer/mqtt';
 const advance = vi.advanceTimersByTimeAsync;
-const noReadings = { grid_power: null, grid_current_l1: null, grid_current_l2: null, grid_current_l3: null, grid_voltage: null };
 const settings = {
   enabled: true, host: 'broker.lan', port: 1883, protocol: '5', client_id: 'nova-garage', user: 'nova', base_topic: 'nova/garage',
-  grid_power_topic: 'meter/power', grid_current_l1_topic: 'meter/l1', grid_current_l2_topic: '', grid_current_l3_topic: '',
-  grid_voltage_topic: 'meter/volts', use_retained: false,
 };
 const status = {
   state: 'connected', last_error: null, last_error_age_ms: null, connected_for_ms: 800,
-  dropped: { retained: 0, unknown_topic: 0, oversized: 0 }, readings: noReadings,
+  dropped: { retained: 0, unknown_topic: 0, oversized: 0 },
 };
 const document_ = (extra: Record<string, Json> = {}, over: Record<string, Json> = {}): Json =>
   ({ ...settings, password_set: true, status: { ...status, ...extra }, ...over });
@@ -49,8 +46,7 @@ async function start(...reads: ReturnType<typeof json>[]) {
   fake.http.on('GET', '/api/v1/state', json(200, snapshot))
     .on('POST', login, json(200, { token: '0123456789abcdef0123456789abcdef' }))
     .on('GET', path, ...(reads.length ? reads : [json(200, document_())]))
-    // Read for the phase count: the L1 label of a single-phase unit.
-    .on('GET', '/api/v1/installer/limits', json(200, { max_current_ma: 32000, phases: 3, phases_defaulted: false, saved: true, apply_pending: false }));
+    .on('GET', '/api/v1/installer/measurements', json(200, { grid_power_topic: 'meter/power', use_retained: false }));
   render(App);
   await advance(0);
   fake.ws.last.accept();
@@ -73,25 +69,10 @@ it('scenario_open_mqtt', async () => {
   expect(field('Protocol').value).toBe('5');
   expect(field('Client id').value).toBe('nova-garage');
   expect(field('User').value).toBe('nova');
-  expect(field('Grid power topic (W)').value).toBe('meter/power');
-  expect(field('Grid voltage at the charger (V)').value).toBe('meter/volts');
-  expect(screen.getByText(/see the meter recipe in the Nova user guide/)).toBeTruthy();
+  expect(screen.queryByText(/meter\/power/)).toBeNull();
   expect(screen.getByText(/^Connected/)).toBeTruthy();
   const protocol = [...field('Protocol').querySelectorAll('option')].map(option => option.value);
   expect(protocol).toEqual(['5', '3.1.1']);
-});
-
-it('scenario_required_and_optional_topics', async () => {
-  await start();
-  for (const [label, text] of [
-    ['Grid power topic (W)', 'Positive = import from the grid, negative = export. Required if a power limit is set in Load shedding.'],
-    ['Grid current L1 topic (A)', 'Required if a current limit is set in Load shedding. Otherwise, leave this empty.'],
-    ['Grid current L2 topic (A)', 'Three-phase charger only. Required if a current limit is set in Load shedding. Otherwise, leave this empty.'],
-    ['Grid current L3 topic (A)', 'Three-phase charger only. Required if a current limit is set in Load shedding. Otherwise, leave this empty.'],
-    ['Grid voltage at the charger (V)', 'Optional. Without it, Nova uses the voltage set in Settings, Installer.'],
-  ] as const) {
-    expect(document.getElementById(field(label).getAttribute('aria-describedby')!)!.textContent, label).toBe(text);
-  }
 });
 
 it('asks for the installer password without a session', async () => {
@@ -144,15 +125,10 @@ it('scenario_refused_by_validation', async () => {
   fake.http.on('PUT', path, apiError(422, 'invalid_field', { field: 'grid_current_l1_topic' }));
   await start();
   await fireEvent.input(field(/Broker host/), { target: { value: 'edited.lan' } });
-  await fireEvent.input(field('Grid current L1 topic (A)'), { target: { value: 'meter/#' } });
+  await fireEvent.input(field('Client id'), { target: { value: 'typed' } });
   await fireEvent.submit(field('Password').form!);
   await advance(0);
-  const l1 = field('Grid current L1 topic (A)');
-  expect(l1.getAttribute('aria-invalid')).toBe('true');
-  expect(document.getElementById(l1.getAttribute('aria-describedby')!.split(' ').at(-1)!)!.textContent).toMatch(/no \+ or #/);
-  expect(field('Grid power topic (W)').getAttribute('aria-invalid')).toBe('false');
   expect(field(/Broker host/).value).toBe('edited.lan');
-  expect(l1.value).toBe('meter/#');
   expect(field('Password').form!.querySelector<HTMLButtonElement>('button[type=submit]')!.disabled).toBe(false);
 });
 
@@ -164,22 +140,6 @@ it('marks a refused .local host', async () => {
   await advance(0);
   expect(field(/Broker host/).getAttribute('aria-invalid')).toBe('true');
   expect(screen.getByText(/a \.local name/)).toBeTruthy();
-});
-
-it('scenario_reading_with_an_error', async () => {
-  await start(json(200, document_({ readings: {
-    ...noReadings, grid_power: { error: 'not_a_number', age_ms: 500 },
-    grid_current_l1: { value_milli: 12000, age_ms: 3000 }, grid_voltage: { value_milli: 231500, age_ms: 65000 },
-  } })));
-  expect(screen.getByText('The topic receives a value that is not a number (0:00 ago)')).toBeTruthy();
-  expect(screen.getByText('12 A (0:03 ago)')).toBeTruthy();
-  expect(screen.getByText('231.5 V (1:05 ago)')).toBeTruthy();
-  expect(screen.getAllByText('—')).toHaveLength(2);
-});
-
-it('shows a negative power with its unit', async () => {
-  await start(json(200, document_({ readings: { ...noReadings, grid_power: { value_milli: -1500500, age_ms: 1000 } } })));
-  expect(screen.getByText(/^-1,500\.5 W/)).toBeTruthy();
 });
 
 it('shows yielded as a pause for a firmware update, the counters and the last error', async () => {
@@ -210,6 +170,8 @@ it('refreshes the status every 5 s while visible, keeps the typed form and stops
   await advance(0);
   expect(fake.http.sent('GET', path)).toHaveLength(2);
   expect(screen.getByText(/Waiting to retry/)).toBeTruthy();
+  // scenario_connection_refused
+  expect(screen.getByText(/The broker refused the user or password\./)).toBeTruthy();
   expect(field(/Broker host/).value).toBe('typed.lan');
 
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
@@ -284,8 +246,6 @@ it('shows a memory shortage as the last error', async () => {
 it('hints are linked to their fields', async () => {
   await start();
   expect(field('Client id').getAttribute('aria-describedby')).toBe('mqtt-client_id-hint');
-  expect(document.getElementById('mqtt-grid_power_topic-hint')!.textContent).toMatch(/import/);
-  expect(field('Grid power topic (W)').getAttribute('aria-describedby')).toBe('mqtt-grid_power_topic-hint');
 });
 
 it('reads at once when the page becomes visible again, and stops after leaving the page', async () => {
@@ -332,58 +292,4 @@ it('drops a read that was started before a save', async () => {
   fake.ws.last.sendState(stateFixture('charging'));
   await advance(0);
   expect(field(/Broker host/).value).toBe('saved.lan');
-});
-
-it('scenario_retained_option_saved: the PUT carries use_retained true once ticked', async () => {
-  fake.http.on('PUT', path, json(200, document_({}, { use_retained: true })));
-  await start();
-  const box = field('Use retained values');
-  expect(box.checked).toBe(false);
-  expect(screen.getByText(/last value kept by the broker/)).toBeTruthy();
-  await fireEvent.click(box);
-  await fireEvent.submit(box.form!);
-  await advance(0);
-  expect(body()).toEqual({ ...settings, use_retained: true });
-  expect(field('Use retained values').checked).toBe(true);
-});
-
-it('scenario_retained_option_kept: an untouched checkbox is sent as loaded', async () => {
-  fake.http.on('PUT', path, json(200, document_({}, { use_retained: true, host: 'other.lan' })));
-  await start(json(200, document_({}, { use_retained: true })));
-  expect(field('Use retained values').checked).toBe(true);
-  await fireEvent.input(field(/Broker host/), { target: { value: 'other.lan' } });
-  await fireEvent.submit(field('Password').form!);
-  await advance(0);
-  expect(body().use_retained).toBe(true);
-  expect(body().port).toBe(1883);
-});
-
-it('sends use_retained false, never omitted, when the document lacks it', async () => {
-  const { use_retained: _, ...old } = settings;
-  fake.http.on('PUT', path, json(200, document_()));
-  await start(json(200, { ...old, password_set: true, status }));
-  await fireEvent.submit(field('Password').form!);
-  await advance(0);
-  expect(body().use_retained).toBe(false);
-});
-
-it('scenario_retained_reading: marks a retained reading, not a live one', async () => {
-  await start(json(200, document_({ readings: {
-    ...noReadings,
-    grid_power: { value_milli: 1500000, age_ms: 2000, retained: true },
-    grid_current_l1: { value_milli: 12000, age_ms: 3000, retained: false },
-    grid_voltage: { value_milli: 230000, age_ms: 3000 },
-    grid_current_l2: { error: 'not_a_number', age_ms: 4000, retained: true },
-  } })));
-  expect(screen.getAllByText('retained, measurement age unknown')).toHaveLength(2);
-  expect(screen.getByText(/^1,500 W/).closest('dd')!.textContent).toContain('retained, measurement age unknown');
-  // A retained error (e.g. `unavailable` replayed) is marked too (safety review 10.12, N2).
-  expect(screen.getAllByText('retained, measurement age unknown')[1].closest('dd')!.textContent).not.toMatch(/W|V/);
-});
-
-it('has the retained strings in French', async () => {
-  setLang('fr');
-  await start(json(200, document_({ readings: { ...noReadings, grid_power: { value_milli: 1000, age_ms: 1000, retained: true } } })));
-  expect(field('Utiliser les valeurs retenues')).toBeTruthy();
-  expect(screen.getByText('retenue, âge de la mesure inconnu')).toBeTruthy();
 });

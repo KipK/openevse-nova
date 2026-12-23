@@ -725,9 +725,18 @@ mod tests {
     fn mqtt_settings() -> MqttSettings {
         let mut s = MqttSettings::fail_safe([1, 2, 3]);
         s.enabled = true;
-        s.grid_power_topic.push_str("meter/power").unwrap();
-        s.grid_current_l3_topic.push_str("meter/l3").unwrap();
-        s.grid_power_limit_topic.push_str("meter/limit").unwrap();
+        s.measurements
+            .grid_power_topic
+            .push_str("meter/power")
+            .unwrap();
+        s.measurements
+            .grid_current_l3_topic
+            .push_str("meter/l3")
+            .unwrap();
+        s.measurements
+            .grid_power_limit_topic
+            .push_str("meter/limit")
+            .unwrap();
         s
     }
 
@@ -737,7 +746,7 @@ mod tests {
         let limit = 1 << Quantity::GridPowerLimit.index();
         let others = 1 << Quantity::GridPower.index() | 1 << Quantity::GridCurrentL3.index();
         assert_eq!(configured_bits(&settings), others | limit);
-        settings.grid_power_limit_topic.clear();
+        settings.measurements.grid_power_limit_topic.clear();
         assert_eq!(configured_bits(&settings), others);
         settings.enabled = false;
         assert_eq!(configured_bits(&settings), 0);

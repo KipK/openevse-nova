@@ -1003,6 +1003,7 @@ const VALID: &[(&str, &str, &str)] = &[
     ("GET", "/api/v1/installer/limits", ""),
     ("GET", "/api/v1/installer/system", ""),
     ("GET", "/api/v1/installer/mqtt", ""),
+    ("GET", "/api/v1/installer/measurements", ""),
     ("GET", "/api/v1/installer/shedding", ""),
     ("POST", "/api/v1/commands/mode", r#"{"mode":"normal"}"#),
     (
@@ -1045,7 +1046,12 @@ const VALID: &[(&str, &str, &str)] = &[
     (
         "PUT",
         "/api/v1/installer/mqtt",
-        r#"{"enabled":false,"host":"","port":1883,"protocol":"5","client_id":"","user":"","base_topic":"nova/x","grid_power_topic":"","grid_current_l1_topic":"","grid_current_l2_topic":"","grid_current_l3_topic":"","grid_voltage_topic":""}"#,
+        r#"{"enabled":false,"host":"","port":1883,"protocol":"5","client_id":"","user":"","base_topic":"nova/x"}"#,
+    ),
+    (
+        "PUT",
+        "/api/v1/installer/measurements",
+        r#"{"grid_power_topic":"","grid_current_l1_topic":"","grid_current_l2_topic":"","grid_current_l3_topic":"","grid_voltage_topic":""}"#,
     ),
     (
         "PUT",

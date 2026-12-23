@@ -9,19 +9,14 @@ import { apiError, infoFixture, installFakeApi, json, stateFixture, type FakeApi
 
 const login = '/api/v1/auth/login';
 const path = '/api/v1/installer/shedding';
-const mqttPath = '/api/v1/installer/mqtt';
+const metersPath = '/api/v1/installer/measurements';
 const limitsPath = '/api/v1/installer/limits';
 const advance = vi.advanceTimersByTimeAsync;
 const stored = { enabled: true, power_limit_w: 9000, current_limit_ma: null, refresh_delay_s: 60, fallback: 'stop', rise_filter_s: 60 };
-const mqtt = {
-  enabled: true, host: 'broker.lan', port: 1883, protocol: '5', client_id: 'nova-garage', user: '', base_topic: 'nova/garage',
+const meters = {
   grid_power_topic: 'meter/power', grid_current_l1_topic: '', grid_current_l2_topic: '', grid_current_l3_topic: '',
-  grid_voltage_topic: '', grid_power_limit_topic: '', use_retained: false, password_set: false,
-  status: {
-    state: 'connected', last_error: null, last_error_age_ms: null, connected_for_ms: 800,
-    dropped: { retained: 0, unknown_topic: 0, oversized: 0 },
-    readings: { grid_power: null, grid_current_l1: null, grid_current_l2: null, grid_current_l3: null, grid_voltage: null, grid_power_limit: null },
-  },
+  grid_voltage_topic: '', grid_power_limit_topic: '', use_retained: false, mqtt_state: 'connected',
+  readings: { grid_power: null, grid_voltage: null, grid_current_l1: null, grid_current_l2: null, grid_current_l3: null, grid_power_limit: null },
 };
 const limits = { max_current_ma: 32000, phases: 1, phases_defaulted: false, saved: true, apply_pending: false };
 let fake: FakeApi;
@@ -68,7 +63,7 @@ async function unlock() {
 async function section(settings: Json = stored, snapshot: Json = stateFixture('sheddingActive'), topics: Json = {}) {
   fake.http.on('POST', login, json(200, { token: '0123456789abcdef0123456789abcdef' }))
     .on('GET', path, json(200, settings))
-    .on('GET', mqttPath, json(200, { ...mqtt, ...topics }))
+    .on('GET', metersPath, json(200, { ...meters, ...topics }))
     .on('GET', limitsPath, json(200, limits));
   await open('#shedding', snapshot);
   await unlock();
@@ -95,7 +90,7 @@ describe('Load shedding section', () => {
     expect(panel().textContent).toContain('25 A');
     expect(panel().textContent).toContain('3,000 W');
     expect(panel().textContent).toContain('0:02 ago');
-    expect(screen.queryByText(/needs the grid power topic/)).toBeNull();
+    expect(screen.queryByText(/needs the grid power in Measurements/)).toBeNull();
     // It follows the stream without a refresh control.
     fake.ws.last.sendState(stateFixture('sheddingBinding'));
     await tick();
@@ -128,8 +123,37 @@ describe('Load shedding section', () => {
 
   it('scenario_power_limit_without_a_power_topic', async () => {
     await section(stored, stateFixture('sheddingActive'), { grid_power_topic: '' });
-    expect(screen.getByText(/The power limit needs the grid power topic in the MQTT section\./)).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'Open MQTT' }).getAttribute('href')).toBe('#mqtt');
+    expect(screen.getByText(/The power limit needs the grid power in Measurements\./)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Open Measurements' }).getAttribute('href')).toBe('#measurements');
+  });
+
+  it.each(['en', 'fr'] as const)('scenario_limit_typed_but_not_saved, then scenario_limit_saved (%s)', async lang => {
+    setLang(lang);
+    const is = (a: string, b: string) => lang === 'en' ? a : b;
+    const text = () => document.querySelector('main')!.textContent!.replace(/\s+/g, ' ');
+    const offered = () => screen.queryAllByRole('link').filter(link => ['#mqtt', '#measurements'].includes(link.getAttribute('href')!));
+    fake.http.on('PUT', path, json(200, { ...stored, current_limit_ma: 45000 }));
+    await section();
+    expect(offered()).toHaveLength(0);
+    const current = () => document.getElementById('shedding-current_limit_a') as HTMLInputElement;
+    await fireEvent.input(current(), { target: { value: '45' } });
+    expect(text()).toContain(is('The current limit needs “Current of the phase the charger is on” in Measurements.',
+      'La limite de courant a besoin de « Courant de la phase où est branchée la borne » dans Mesures.'));
+    expect(text()).toContain(is('Save first, then open Measurements. Charging pauses or drops to 6 A until the values arrive.',
+      'Enregistrez d’abord, puis ouvrez Mesures. La charge se met en pause ou passe à 6 A jusqu’à l’arrivée des valeurs.'));
+    expect(offered()).toHaveLength(0);
+    await fireEvent.submit(current().form!);
+    await advance(0);
+    expect(offered().map(link => link.getAttribute('href'))).toEqual(['#measurements']);
+    expect(text()).not.toContain(is('Save first', 'Enregistrez d’abord'));
+  });
+
+  it('gives no link to turn MQTT on while an edit is unsaved', async () => {
+    await section(stored, stateFixture('sheddingActive'), { mqtt_state: 'disabled' });
+    expect(screen.getByRole('link', { name: 'Open MQTT' })).toBeTruthy();
+    await fireEvent.input(field('Power limit (W)'), { target: { value: '8000' } });
+    expect(screen.queryByRole('link', { name: 'Open MQTT' })).toBeNull();
+    expect(document.querySelector('main')!.textContent).toContain('Save first, then turn MQTT on.');
   });
 
   it.each([[1, /^Useful if your meter gives amps but no power\./], [3, /^Keeps each phase from being overloaded\./]] as const)(
@@ -139,19 +163,19 @@ describe('Load shedding section', () => {
       expect(document.getElementById(field('Current limit per phase (A)').getAttribute('aria-describedby')!)!.textContent).toMatch(text);
     });
 
-  it('names the missing current as the MQTT field does on a single-phase unit', async () => {
+  it('names the missing current as the Measurements row does on a single-phase unit', async () => {
     const snapshot = stateFixture('sheddingActive');
     snapshot.shedding.inputs = { grid_current_l1: { status: 'missing', value_milli: null, age_ms: null } };
     await section({ ...stored, power_limit_w: null, current_limit_ma: 45000 }, snapshot);
     expect(field('Current limit per phase (A)').value).toBe('45');
-    expect(screen.getByText(/needs “Current of the phase the charger is on” in the MQTT section/)).toBeTruthy();
+    expect(screen.getByText(/needs “Current of the phase the charger is on” in Measurements/)).toBeTruthy();
     expect(panel().querySelector('dt:last-of-type')!.textContent).toBe('Current of the phase the charger is on');
   });
 
   it('names all three currents on a three-phase unit, and says when MQTT is off', async () => {
     fake.http.on('GET', limitsPath, json(200, { ...limits, phases: 3 }));
-    await section({ ...stored, current_limit_ma: 45000 }, stateFixture('sheddingActive'), { enabled: false, grid_current_l1_topic: 'm/l1' });
-    expect(screen.getByText(/needs the L1, L2 and L3 current topics/)).toBeTruthy();
+    await section({ ...stored, current_limit_ma: 45000 }, stateFixture('sheddingActive'), { mqtt_state: 'disabled', grid_current_l1_topic: 'm/l1' });
+    expect(screen.getByText(/needs the L1, L2 and L3 currents in Measurements/)).toBeTruthy();
     expect(screen.getByText(/MQTT is off, so Nova receives no meter values\./)).toBeTruthy();
   });
 
@@ -294,65 +318,6 @@ describe('Load shedding section', () => {
     await section(stored, snapshot);
     expect(field('Power limit (W)').value).toBe('9000');
     expect(panel()).toBeNull();
-  });
-});
-
-describe('MQTT section', () => {
-  async function mqttSection(phases: 1 | 3, snapshot: Json, document_: Json = mqtt) {
-    fake.http.on('POST', login, json(200, { token: '0123456789abcdef0123456789abcdef' }))
-      .on('GET', mqttPath, json(200, document_)).on('GET', limitsPath, json(200, { ...limits, phases }));
-    await open('#mqtt', snapshot);
-    await unlock();
-  }
-
-  it('scenario_single_phase_unit', async () => {
-    await mqttSection(1, stateFixture('charging'));
-    expect(field('Current of the phase the charger is on (A)').id).toBe('mqtt-grid_current_l1_topic');
-    expect(field('Power limit topic (W, optional)').value).toBe('');
-    expect(screen.queryByText(/Load shedding is on/)).toBeNull();
-    expect(screen.queryByLabelText('Grid current L2 topic (A)')).toBeNull();
-    expect(screen.queryByLabelText('Grid current L3 topic (A)')).toBeNull();
-    expect(screen.queryByText('Grid current L2')).toBeNull();
-    expect(screen.queryByText('Grid current L1')).toBeNull();
-    expect(screen.getByText('Current of the phase the charger is on')).toBeTruthy();
-  });
-
-  it('shows a stored L2 topic on a single-phase unit until it is cleared and saved', async () => {
-    await mqttSection(1, stateFixture('charging'), { ...mqtt, grid_current_l2_topic: 'meter/l2' });
-    const l2 = field('Grid current L2 topic (A)');
-    expect(screen.queryByLabelText('Grid current L3 topic (A)')).toBeNull();
-    await fireEvent.input(l2, { target: { value: '' } });
-    expect(l2.isConnected).toBe(true);
-    fake.http.on('PUT', mqttPath, json(200, mqtt));
-    await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-    await advance(0);
-    expect(JSON.parse(fake.http.sent('PUT', mqttPath)[0]!.body!)).toMatchObject({ grid_current_l2_topic: '' });
-    expect(screen.queryByLabelText('Grid current L2 topic (A)')).toBeNull();
-  });
-
-  it('keeps the L1 label on a three-phase unit', async () => {
-    await mqttSection(3, stateFixture('charging'));
-    expect(field('Grid current L1 topic (A)').id).toBe('mqtt-grid_current_l1_topic');
-    expect(field('Grid current L2 topic (A)').value).toBe('');
-    expect(field('Grid current L3 topic (A)').value).toBe('');
-  });
-
-  it('scenario_save_with_shedding_on', async () => {
-    fake.http.on('PUT', mqttPath, json(200, mqtt));
-    await mqttSection(1, stateFixture('sheddingActive'));
-    const warning = screen.getByText(/Load shedding is on\. After saving, charging pauses/);
-    expect(screen.getByRole('button', { name: 'Save' }).getAttribute('aria-describedby')).toBe(warning.id);
-    expect(fake.http.sent('PUT', mqttPath)).toHaveLength(0);
-  });
-
-  it('neither shows nor sends the power limit topic of a unit without it', async () => {
-    const { grid_power_limit_topic: _, ...old } = mqtt;
-    fake.http.on('PUT', mqttPath, json(200, old));
-    await mqttSection(1, stateFixture('charging'), old);
-    expect(screen.queryByLabelText('Power limit topic (W, optional)')).toBeNull();
-    await fireEvent.submit(field(/Broker host/).form!);
-    await advance(0);
-    expect(JSON.parse(fake.http.sent('PUT', mqttPath)[0]!.body!)).not.toHaveProperty('grid_power_limit_topic');
   });
 });
 

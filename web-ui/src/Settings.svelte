@@ -60,6 +60,7 @@
     <a class="installer" href="#wifi"><Icon name="network" />{t('nav.wifi')}<Icon name="next" /></a>
     <a class="installer" href="#installer"><Icon name="lock" />{t('nav.installer')}<Icon name="next" /></a>
     <a class="installer" href="#mqtt"><Icon name="mqtt" />{t('nav.mqtt')}<Icon name="next" /></a>
+    <a class="installer" href="#measurements"><Icon name="measurements" />{t('nav.measurements')}<Icon name="next" /></a>
     <a class="installer" href="#shedding"><Icon name="shedding" />{t('nav.shedding')}<Icon name="next" /></a>
   </section>
   <section>

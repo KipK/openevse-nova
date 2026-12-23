@@ -43,7 +43,7 @@ from pathlib import Path
 import pytest
 
 from console_support import emu_log, pytest_missing, stats, try_state, wait_kind
-from mqtt_support import STACK_BOUND, TOPICS, Broker, main_stack_high_water, nvs_args, status_of, wait_state
+from mqtt_support import STACK_BOUND, TOPICS, Broker, main_stack_high_water, nvs_args, readings_of, status_of, wait_state
 from shedding_support import LIMIT, LIMIT_W, put_shedding
 from test_flash_churn import OFF_STORED_BOUND_MS, stored_after
 from test_http import http_request, wait_until
@@ -241,7 +241,7 @@ def test_scenario_flood_during_a_charge():
             try:
                 unthrottled_host_s = _run_for_guest_s(unit, UNTHROTTLED_S, unthrottled.alive, UNTHROTTLED_PACE_FLOOR)
                 off_from_ms = _relay_ms(relay_log.read_text(errors="replace"))
-                readings = status_of(unit)["readings"]
+                readings = readings_of(unit)
                 flooded, flooded_limit = readings["grid_power"], readings.get("grid_power_limit")
                 before_off = stats(unit)["uptime_ms"]
                 status, _, doc = http_request(port, "POST", "/api/v1/commands/mode",

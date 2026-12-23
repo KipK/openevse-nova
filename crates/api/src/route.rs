@@ -12,8 +12,8 @@ use core::fmt;
 use core::marker::PhantomData;
 
 use config::{
-    Bounds, FieldError, Installer, MqttInput, MqttSettings, Secret, SheddingInput, SystemConfig,
-    SystemInput,
+    Bounds, FieldError, Installer, MqttInput, MqttMeasurements, MqttMeasurementsInput,
+    MqttSettings, Secret, SheddingInput, SystemConfig, SystemInput,
 };
 use evse_core::shedding::Settings as Shedding;
 use serde::de::DeserializeOwned;
@@ -21,9 +21,10 @@ use serde::de::DeserializeOwned;
 use crate::auth::{Authorized, LoginGate, PinGate};
 use crate::dto::{
     ConsoleRapiRequest, ConsoleToggle, Empty, EnergyImportRequest, EnergyResetRequest,
-    FactoryResetRequest, InstallerApPasswordUpdate, InstallerLimitsUpdate, InstallerMqttUpdate,
-    InstallerSheddingUpdate, InstallerSystemUpdate, LoginRequest, Mode, ModeCommand,
-    PermanentLimitCommand, PinRequest, TemporaryLimitCommand, Text, WifiJoinRequest,
+    FactoryResetRequest, InstallerApPasswordUpdate, InstallerLimitsUpdate,
+    InstallerMeasurementsUpdate, InstallerMqttUpdate, InstallerSheddingUpdate,
+    InstallerSystemUpdate, LoginRequest, Mode, ModeCommand, PermanentLimitCommand, PinRequest,
+    TemporaryLimitCommand, Text, WifiJoinRequest,
 };
 use crate::error::ApiError;
 use crate::guard::{self, HostPolicy};
@@ -140,18 +141,17 @@ impl fmt::Debug for SystemUpdate {
     }
 }
 
-/// The MQTT settings of a PUT, validated by `config`. The router knows no device id and reads
-/// no record, so three fields wait for [`crate::mqtt::resource::stage_mqtt`]: `settings.password`
-/// is empty when the field was absent (`keep_password`: the stored one is kept, against the
-/// record as it is when the job is staged), likewise `settings.grid_power_limit_topic`
-/// (`keep_power_limit_topic`), and `settings.client_id` is a placeholder when `client_id` was
-/// empty (`default_client_id`: `nova-<device id>`).
+/// The MQTT connection settings of a PUT, validated by `config`; `settings.measurements` is
+/// empty, the stored part stays. The router knows no device id and reads no record, so two fields
+/// wait for [`crate::mqtt::resource::stage_mqtt`]: `settings.password` is empty when the field was
+/// absent (`keep_password`: the stored one is kept, against the record as it is when the job is
+/// staged), and `settings.client_id` is a placeholder when `client_id` was empty
+/// (`default_client_id`: `nova-<device id>`).
 #[derive(Clone)]
 pub struct MqttUpdate {
     pub settings: MqttSettings,
     pub keep_password: bool,
     pub default_client_id: bool,
-    pub keep_power_limit_topic: bool,
 }
 
 impl fmt::Debug for MqttUpdate {
@@ -161,9 +161,17 @@ impl fmt::Debug for MqttUpdate {
             .field("settings", &self.settings)
             .field("keep_password", &self.keep_password)
             .field("default_client_id", &self.default_client_id)
-            .field("keep_power_limit_topic", &self.keep_power_limit_topic)
             .finish()
     }
+}
+
+/// The measurement part of a PUT, validated by `config` as far as it can be alone. An absent
+/// `grid_power_limit_topic` (`keep_power_limit_topic`) is filled in with the stored one by
+/// [`crate::mqtt::resource::stage_measurements`].
+#[derive(Clone, Debug)]
+pub struct MeasurementsUpdate {
+    pub measurements: MqttMeasurements,
+    pub keep_power_limit_topic: bool,
 }
 
 /// A validated Wi-Fi join body (`POST installer/wifi-join`). `psk` is `None` when the request had
@@ -222,6 +230,8 @@ pub enum Call<'a> {
     PutInstallerSystem(Gated<'a, SystemUpdate, Authorized>),
     GetInstallerMqtt(Gated<'a, (), Authorized>),
     PutInstallerMqtt(Gated<'a, MqttUpdate, Authorized>),
+    GetInstallerMeasurements(Gated<'a, (), Authorized>),
+    PutInstallerMeasurements(Gated<'a, MeasurementsUpdate, Authorized>),
     GetInstallerShedding(Gated<'a, (), Authorized>),
     PutInstallerShedding(Gated<'a, Shedding, Authorized>),
     /// The validated access-point password (`config::validate_ap_psk`).
@@ -263,6 +273,8 @@ impl Call<'_> {
             | Self::PutInstallerSystem(_)
             | Self::GetInstallerMqtt(_)
             | Self::PutInstallerMqtt(_)
+            | Self::GetInstallerMeasurements(_)
+            | Self::PutInstallerMeasurements(_)
             | Self::GetInstallerShedding(_)
             | Self::PutInstallerShedding(_)
             | Self::PutApPassword(_)
@@ -296,6 +308,7 @@ enum Route {
     EnergyReset,
     InstallerSystem,
     InstallerMqtt,
+    InstallerMeasurements,
     InstallerShedding,
     ApPassword,
     Restart,
@@ -329,6 +342,7 @@ impl Route {
             | Self::EnergyReset
             | Self::InstallerSystem
             | Self::InstallerMqtt
+            | Self::InstallerMeasurements
             | Self::InstallerShedding
             | Self::ApPassword
             | Self::Restart
@@ -386,6 +400,11 @@ const ROUTES: &[(&[u8], Route, &[Method])] = &[
     (b"/api/v1/installer/energy/reset", Route::EnergyReset, POST),
     (b"/api/v1/installer/system", Route::InstallerSystem, GET_PUT),
     (b"/api/v1/installer/mqtt", Route::InstallerMqtt, GET_PUT),
+    (
+        b"/api/v1/installer/measurements",
+        Route::InstallerMeasurements,
+        GET_PUT,
+    ),
     (
         b"/api/v1/installer/shedding",
         Route::InstallerShedding,
@@ -486,6 +505,14 @@ fn build<'a>(route: Route, method: Method, req: &Request<'a>) -> Result<Call<'a>
         Route::InstallerMqtt => match method {
             Method::Get => Ok(Call::GetInstallerMqtt(gated(req, parse_none))),
             Method::Put => Ok(Call::PutInstallerMqtt(gated(req, parse_mqtt))),
+            Method::Post => Err(ApiError::MethodNotAllowed),
+        },
+        Route::InstallerMeasurements => match method {
+            Method::Get => Ok(Call::GetInstallerMeasurements(gated(req, parse_none))),
+            Method::Put => Ok(Call::PutInstallerMeasurements(gated(
+                req,
+                parse_measurements,
+            ))),
             Method::Post => Err(ApiError::MethodNotAllowed),
         },
         Route::InstallerShedding => match method {
@@ -622,13 +649,7 @@ fn parse_mqtt(body: &[u8]) -> Result<MqttUpdate, ApiError> {
             user: &r.user,
             password: r.password.as_deref().unwrap_or_default(),
             base_topic: &r.base_topic,
-            grid_power_topic: &r.grid_power_topic,
-            grid_current_l1_topic: &r.grid_current_l1_topic,
-            grid_current_l2_topic: &r.grid_current_l2_topic,
-            grid_current_l3_topic: &r.grid_current_l3_topic,
-            grid_voltage_topic: &r.grid_voltage_topic,
-            use_retained: r.use_retained,
-            grid_power_limit_topic: r.grid_power_limit_topic.as_deref().unwrap_or_default(),
+            measurements: MqttMeasurementsInput::default(),
         },
         [0; 3],
     )
@@ -637,6 +658,24 @@ fn parse_mqtt(body: &[u8]) -> Result<MqttUpdate, ApiError> {
         settings,
         keep_password: r.password.is_none(),
         default_client_id: r.client_id.is_empty(),
+    })
+}
+
+/// Shape (400), then `config`'s rules for the measurement part (422).
+fn parse_measurements(body: &[u8]) -> Result<MeasurementsUpdate, ApiError> {
+    let r: InstallerMeasurementsUpdate = parse(body)?;
+    let measurements = config::validate_mqtt_measurements(&MqttMeasurementsInput {
+        grid_power_topic: &r.grid_power_topic,
+        grid_current_l1_topic: &r.grid_current_l1_topic,
+        grid_current_l2_topic: &r.grid_current_l2_topic,
+        grid_current_l3_topic: &r.grid_current_l3_topic,
+        grid_voltage_topic: &r.grid_voltage_topic,
+        use_retained: r.use_retained,
+        grid_power_limit_topic: r.grid_power_limit_topic.as_deref().unwrap_or_default(),
+    })
+    .map_err(invalid_field)?;
+    Ok(MeasurementsUpdate {
+        measurements,
         keep_power_limit_topic: r.grid_power_limit_topic.is_none(),
     })
 }

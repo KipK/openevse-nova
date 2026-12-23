@@ -103,7 +103,7 @@ Grid power        The house takes 1,240 W from the grid · 0:04 ago
   Needed for a power limit. In watts: positive when ...
   MQTT topic [maison/energie/puissance]
 Voltage           232 V · 0:40 ago
-  Optional. The voltage of one phase at the charger, used by ...
+  Optional. The voltage of one phase at the charger: 230 V in Europe, ...
   MQTT topic [maison/energie/tension]
 ▸ Other measurements (currents, power limit received)
 [ ] Use retained values
@@ -112,7 +112,7 @@ Voltage           232 V · 0:40 ago
 
 - **Shown:** grid power, voltage, what a set limit needs, and any stored topic. A stored topic is therefore never hidden. **Folded:** the rest. L2 and L3 do not exist on a single-phase unit unless stored (as today). Rows are placed from the stored documents, never from what is typed, so nothing moves while typing.
 - **Sign:** "The house takes 1,240 W from the grid" / "La maison consomme 1 240 W du réseau"; "The house sends 800 W to the grid" / "La maison renvoie 800 W vers le réseau". Never a minus sign. The hint says how to correct a wrong direction, and that a value about 1000 times too small means the meter sends kW: 1.24 sent for 1.24 kW reads as 1 W, and shedding never acts.
-- **When it is needed** is always written in the row, load shedding on or off. The mark "Used by Load shedding" comes on top while a stored limit uses it.
+- **When it is needed** is always written in the row, load shedding on or off. The mark "Used by Load shedding" comes on top while a stored limit needs it.
 - **Names:** the last row is "Power limit received" / "Limite de puissance reçue", so nobody types 9000 in it.
 - **Voltage:** the row says that it is the voltage of one phase at the charger and that the power limit of Load shedding uses it too (A16). No plausibility check is added: the live value is on the row.
 - **Power limit received:** the row says to send it retained, and that the limit of Load shedding applies until a value arrives (A26). The advice holds with "Use retained values" off (A25).
@@ -125,7 +125,7 @@ Voltage           232 V · 0:40 ago
 - **After a reload** the marks are gone. The MQTT page therefore reads `installer/measurements` once when it opens, and says that no measurement is set up, naming "Power limit received", when all topics are empty. If that read fails it says nothing about them.
 - Rejected: a warning per part (a new state in `config`, for a rare event).
 - **"Nova reconnects"** is said only when MQTT is on.
-- **Too old** appears only where load shedding uses the value (D3). The voltage never expires (`grid-measurement`), so it shows its age alone.
+- **Too old**, and **refused** (status `error` with a value, for example a meter in mA), appear only where load shedding uses the value (D3). The voltage never expires (`grid-measurement`), so it shows its age alone.
 - Polling as on the MQTT page: one read at the opening, then every 5 s while visible. The load shedding settings and the limits are read once.
 - One save for all rows. A save per row would reset the readings once per topic, and could not swap two topics (they must differ).
 
@@ -141,13 +141,13 @@ Rejected: dropping only the readings whose topic changed. It would need a revisi
 
 | Item | Today | This change |
 |---|---|---|
-| UI, gzip | 99,085 B of 102,400 B | 100,332 B measured on a throwaway build (A18), plus 492 B for the final texts of both reviews (measured by compressing them into the committed `app.js`) and about 0.4 KB **estimated** for the added rules: about 101,200 B. Bound for this change: 101,500 B, so about 300 B of slack. Above it, shorten texts or ask; do not raise it |
-| Image | 129,904 B under the gate | UI + the new route, estimated under 6 KB. Measured in 2.4 |
-| Statics, main-stack margin | 88 B over the floor | 0 B expected; at least 1,000 B of margin kept (2.4) |
+| UI, gzip | 99,085 B of 102,400 B (zlib) | **101,446 B** with `size.mjs` (zlib), under the bound of 101,500 B set for this change. The build gate packs with zopfli: **97,349 B** of 102,400 B, so about 5 KB is free |
+| Image | 129,904 B under the gate | `release esp32` 1,243,504 to **1,250,688 B** with the final UI, +7,184 B; 122,176 B under the gate |
+| Statics, main-stack margin | 88 B over the floor | Margin 1,072 to 1,040 B, floor 1,000 B: 32 B of `.data`, attributed to one more copy of the state name table (2.4) |
 | Heap | One reply buffer of 2,688 B per request | Unchanged: the widest measurements document is smaller than today's MQTT document |
 | Flash writes | One per save | Unchanged |
 
-`m2-solar-divert` estimates 5 to 6 KB of UI. With about 1,200 B left it needs its budget increase in any case; 110,592 B is still enough.
+`m2-solar-divert` estimates 5 to 6 KB of UI. With about 1,000 B left it needs its budget increase in any case; 110,592 B is still enough.
 
 ## Invariants (each has a test task)
 
@@ -181,7 +181,7 @@ Remaining gap, accepted: the warning ends, the page is reloaded, and at least on
 ## Risks / Trade-offs
 
 - **R1. Long texts together** (D1): eight topics near 52 characters with a very long password and host can be refused after `m2-solar-divert`. Rare, stated, nothing lost.
-- **R2. UI budget:** about 1,200 B left, and about 300 B under this change's own bound. The next change must raise it.
+- **R2. UI budget:** about 1,000 B left, and 90 B under this change's own bound. The next change must raise it.
 - **R3. Two places to set up MQTT.** Each page links to the other, and the guide gives one order: MQTT, Measurements, Load shedding. Load shedding saved first pauses the charge or drops it to 6 A until its values arrive; "Save first" on that page says so.
 - **R4. L2 tests** set broker and topics in one PUT today. Two PUTs mean two reconnects: the helper waits for the second session.
 

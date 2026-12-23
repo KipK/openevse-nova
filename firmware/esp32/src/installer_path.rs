@@ -3,7 +3,9 @@
 //! `GET`/`PUT /api/v1/installer/system`, `PUT /api/v1/installer/ap-password` (task 5.11), the
 //! installer energy routes (`m2-phases-energy-meter` tasks 5.3, 5.4, answered by `energy_path`),
 //! `GET`/`PUT /api/v1/installer/mqtt` (`m2-mqtt-client` task 5.1: the PUT lock and `CONFIG_WAKE`
-//! of the system PUT, the answer is `mqtt::RESULT`), `GET`/`PUT /api/v1/installer/shedding`
+//! of the system PUT, the answer is `mqtt::RESULT`) and `installer/measurements`, the other part
+//! of the same record through the same sequence (`m2-measurements-page` task 2.3),
+//! `GET`/`PUT /api/v1/installer/shedding`
 //! (`m2-load-shedding` task 4.4: the same, answered by `SHEDDING_RESULT`; the `config` task hands
 //! the stored settings to core 1),
 //! `POST /api/v1/installer/wifi-scan` (`m1-web-ui` task 3.2, answered by `scan.rs`: it holds no lock
@@ -57,8 +59,10 @@ use api::installer::{
     self, LimitsView, PutPoll, RESUBMIT_MS, render_limits, render_put_limits, render_put_shedding,
     render_restart_required, render_shedding, render_system,
 };
-use api::mqtt::resource::{MqttView, render_mqtt, render_put_mqtt, stage_mqtt};
-use api::render::{Reply, STATE_BUF};
+use api::mqtt::resource::{
+    MqttView, render_put_measurements, render_put_mqtt, stage_measurements, stage_mqtt,
+};
+use api::render::{BufferFull, Reply, STATE_BUF};
 use api::route::Call;
 use config::Installer;
 use config::wifi::StageTry;
@@ -146,6 +150,8 @@ pub fn is_installer_resource(call: &Call<'_>) -> bool {
             | Call::PutApPassword(_)
             | Call::GetInstallerMqtt(_)
             | Call::PutInstallerMqtt(_)
+            | Call::GetInstallerMeasurements(_)
+            | Call::PutInstallerMeasurements(_)
             | Call::GetInstallerShedding(_)
             | Call::PutInstallerShedding(_)
             | Call::WifiScan(_)
@@ -215,26 +221,35 @@ pub async fn answer(
             CONFIG_WAKE.signal(());
             render_restart_required(AP_PASSWORD_RESULT.wait().await, buf)
         }
-        // The MQTT resource (`m2-mqtt-client` D7, task 5.4): the system PUT's lock and flow.
-        // Applying is the `config` task's (`mqtt::completed`, on the completion), so a handler dropped here
-        // still leaves the store applied.
+        // The MQTT resource (`m2-mqtt-client` D7, task 5.4) and the measurements resource
+        // (`m2-measurements-page` D3): the two parts of one record, the system PUT's lock and flow.
+        // Applying is the `config` task's (`mqtt::completed`, on the completion, before it signals
+        // the verdict), so a handler dropped here still leaves the store applied.
         Call::GetInstallerMqtt(gated) => {
             gated.open(&authorized)?;
-            return render_mqtt_now(None, buf);
+            return render_mqtt_now(render_put_mqtt, Ok(()), buf);
         }
         Call::PutInstallerMqtt(gated) => {
-            // Before anything is staged: with only the small error buffer (the heap refused the big
-            // one, `http.rs`) the verdict could not be rendered after the store, which would answer
-            // 503 for a PUT that was applied.
-            if buf.len() < STATE_BUF {
-                return Err(ApiError::Busy);
-            }
-            let _serialised = PUT_LOCK.try_lock().map_err(|_| ApiError::Busy)?;
-            mqtt::RESULT.reset();
-            stage_mqtt_put(gated.open(&authorized)?)?;
-            CONFIG_WAKE.signal(());
+            let _serialised = begin_mqtt_put(buf, || {
+                let update = gated.open(&authorized)?;
+                with_config(|c| stage_mqtt(c, &SLOTS, update, storage::device_id()))
+                    .unwrap_or(Err(ApiError::Busy))
+            })?;
             let result = mqtt::RESULT.wait().await;
-            return render_mqtt_now(Some(result), buf);
+            return render_mqtt_now(render_put_mqtt, result, buf);
+        }
+        Call::GetInstallerMeasurements(gated) => {
+            gated.open(&authorized)?;
+            return render_mqtt_now(render_put_measurements, Ok(()), buf);
+        }
+        Call::PutInstallerMeasurements(gated) => {
+            let _serialised = begin_mqtt_put(buf, || {
+                let update = gated.open(&authorized)?;
+                with_config(|c| stage_measurements(c, &SLOTS, update))
+                    .unwrap_or(Err(ApiError::Busy))
+            })?;
+            let result = mqtt::RESULT.wait().await;
+            return render_mqtt_now(render_put_measurements, result, buf);
         }
         // Load shedding (`m2-load-shedding` D8, D10): the system PUT's lock and flow.
         Call::GetInstallerShedding(gated) => {
@@ -281,20 +296,38 @@ pub async fn answer(
     rendered.map_err(|_| ApiError::Busy)
 }
 
-/// Stage a validated MQTT PUT with the manager. A function of its own so the parsed settings (about
-/// 500 B) are never held in the handler's future across its `.await`.
+/// A PUT of either part of the MQTT record, up to the wait for `mqtt::RESULT`. The returned
+/// guard is held until that verdict: with it, and with the manager refusing a second MQTT job
+/// while one is staged, a PUT only ever reads its own. A function of its own so the parsed
+/// settings (about 500 B) are never held in the handler's future across its `.await`.
 #[inline(never)]
-fn stage_mqtt_put(update: api::route::MqttUpdate) -> Result<(), ApiError> {
-    with_config(|c| stage_mqtt(c, &SLOTS, update, storage::device_id()))
-        .unwrap_or(Err(ApiError::Busy))
+fn begin_mqtt_put(
+    buf: &[u8],
+    stage: impl FnOnce() -> Result<(), ApiError>,
+) -> Result<PutGuard, ApiError> {
+    // Before anything is staged: with only the small error buffer (the heap refused the big one,
+    // `http.rs`) the verdict could not be rendered after the store, which would answer 503 for a
+    // PUT that was applied.
+    if buf.len() < STATE_BUF {
+        return Err(ApiError::Busy);
+    }
+    let serialised = PUT_LOCK.try_lock().map_err(|_| ApiError::Busy)?;
+    mqtt::RESULT.reset();
+    stage()?;
+    CONFIG_WAKE.signal(());
+    Ok(serialised)
 }
 
-/// The MQTT document as stored now, with the live status; the verdict of a PUT when there is one.
-/// Rendered outside the config lock, from a copy (design D3). No `.await`, and a function of its
-/// own, so the copy is not in the handler's future.
+/// `render_put_mqtt` or `render_put_measurements`.
+type RenderPut = fn(Result<(), ApiError>, &MqttView<'_>, &mut [u8]) -> Result<Reply, BufferFull>;
+
+/// One of the two documents of the MQTT record as stored now, with the live status or readings:
+/// the answer of a PUT, and of a GET with `Ok(())`. Rendered outside the config lock, from a copy
+/// (design D3). No `.await`, and a function of its own, so the copy is not in the handler's future.
 #[inline(never)]
 fn render_mqtt_now(
-    result: Option<Result<(), ApiError>>,
+    render: RenderPut,
+    result: Result<(), ApiError>,
     buf: &mut [u8],
 ) -> Result<Reply, ApiError> {
     let settings = with_config(|c| c.mqtt().clone()).ok_or(ApiError::Busy)?;
@@ -304,13 +337,9 @@ fn render_mqtt_now(
         cells: &MQTT_READINGS,
         now_ms: now_ms(),
     };
-    match result {
-        None => render_mqtt(&view, buf),
-        Some(result) => render_put_mqtt(result, &view, buf),
-    }
-    // `STATE_BUF` bytes hold the widest document (`installer_mqtt` tests); only a smaller buffer
-    // fails.
-    .map_err(|_| ApiError::Busy)
+    // `STATE_BUF` bytes hold the widest document (`installer_mqtt` and `installer_measurements`
+    // tests); only a smaller buffer fails.
+    render(result, &view, buf).map_err(|_| ApiError::Busy)
 }
 
 /// `GET installer/limits`: the applier's view, `saved` and `phases_defaulted` from the manager

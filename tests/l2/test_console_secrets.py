@@ -29,7 +29,7 @@ import time
 import pytest
 
 from console_support import JSON, ConsoleReader, api, command, emu_log, toggle, without_timestamps
-from mqtt_support import MQTT, Broker, settings
+from mqtt_support import MQTT, Broker, settings, split
 from test_console import _chain, _debug_log
 from test_http import http_request, wait_until
 
@@ -197,6 +197,9 @@ def test_scenario_mqtt_password_stays_private(fresh):
                 assert status == expect, (status, answer)
                 return answer
 
+            def connection(**over) -> dict:
+                return split(settings(broker, **over))[0]  # this test searches for the password only
+
             def read() -> dict:
                 status, doc = api(unit, "GET", MQTT, session=True)
                 answers.append(json.dumps(doc))
@@ -208,11 +211,11 @@ def test_scenario_mqtt_password_stays_private(fresh):
                                   what=f"MQTT {state}", step_s=1)
 
             wait_until(lambda: api(unit, "GET", MQTT, session=True)[0] == 200, timeout_s=30, what="the MQTT resource")
-            put_mqtt(settings(broker, password=MQTT_WRONG))
+            put_mqtt(connection(password=MQTT_WRONG))
             assert wait_state_read("backoff")["status"]["last_error"] == "refused_auth"
-            put_mqtt(settings(broker))
+            put_mqtt(connection())
             assert wait_state_read("connected")["password_set"] is True
-            kept = {k: v for k, v in settings(broker).items() if k != "password"}
+            kept = {k: v for k, v in connection().items() if k != "password"}
             put_mqtt(kept)  # `password` absent: the stored one is kept
             assert read()["password_set"] is True
             put_mqtt({**kept, "user": ""}, expect=422)  # a kept password without a user

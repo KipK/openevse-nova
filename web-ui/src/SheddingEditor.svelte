@@ -1,10 +1,11 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
   import InstallerForm from './InstallerForm.svelte';
+  import PageLink from './PageLink.svelte';
   import SheddingStatus from './SheddingStatus.svelte';
   import { getLang, t } from './lib/i18n.svelte';
-  import type { MqttDocument } from './lib/mqtt';
-  import { toForm, type SheddingForm } from './lib/shedding';
+  import type { MeasurementsDocument } from './lib/mqtt';
+  import { neededInputs, toForm, type SheddingForm } from './lib/shedding';
   import { createLimits, createShedding, installerWriteError } from './lib/system.svelte';
   import type { createConnection } from './lib/connection.svelte';
 
@@ -12,15 +13,15 @@
   const settings = createShedding(untrack(() => connection));
   // Only the phase count and the configured meter values are read from the two other documents.
   const limits = createLimits(untrack(() => connection));
-  let mqtt = $state.raw<MqttDocument>();
-  let mqttAsked = false;
+  let meter = $state.raw<MeasurementsDocument>();
+  let meterAsked = false;
 
   $effect(() => {
-    if (mqttAsked || !connection.health.installerActions || !connection.installer.unlocked) return;
-    mqttAsked = true;
-    untrack(() => connection.api.installer<MqttDocument>('GET', '/api/v1/installer/mqtt'))
-      .then(document => { mqtt = document; })
-      // Without it only the two notices are missing.
+    if (meterAsked || !connection.health.installerActions || !connection.installer.unlocked) return;
+    meterAsked = true;
+    untrack(() => connection.api.installer<MeasurementsDocument>('GET', '/api/v1/installer/measurements'))
+      .then(document => { meter = document; })
+      // Without it only the notices about measurements are missing.
       .catch(() => {});
   });
 
@@ -40,10 +41,11 @@
   const enabled = $derived(settings.value('enabled') === true);
   const powerSet = $derived(settings.value('power_limit_w') != null);
   const currentSet = $derived(settings.value('current_limit_a') != null);
-  const needsPower = $derived(!!mqtt && powerSet && !mqtt.grid_power_topic);
-  const needsCurrent = $derived(!!mqtt && !!limits.stored && currentSet && (singlePhase
-    ? !mqtt.grid_current_l1_topic
-    : !(mqtt.grid_current_l1_topic && mqtt.grid_current_l2_topic && mqtt.grid_current_l3_topic)));
+  // From the typed limits, so that a missing value is named before the save.
+  const missing = $derived(meter
+    ? neededInputs(enabled, powerSet, currentSet, limits.stored?.phases).filter(name => !meter![`${name}_topic`])
+    : []);
+  const needsCurrent = $derived(missing.some(name => name !== 'grid_power'));
 
   function reason(field: string) {
     if (refused) return t('shedding.need_number');
@@ -108,8 +110,8 @@
   {@render extra(field)}
 {/snippet}
 
-{#snippet notice(text: string, href: string, link: string)}
-  <p data-notice role="status">{t(text)} <a {href}>{t(link)}</a></p>
+{#snippet notice(text: string, to: 'mqtt' | 'measurements' | 'installer', unsaved?: string)}
+  <p data-notice role="status">{t(text)} <PageLink {to} dirty={to !== 'installer' && settings.dirty} {unsaved} />{#if to !== 'installer' && settings.dirty}{' ' + t('shedding.until_values')}{/if}</p>
 {/snippet}
 
 <SheddingStatus {connection} {now} {singlePhase} />
@@ -122,12 +124,12 @@
     {@render extra('enabled')}
     {#if enabled}
       <small>{t('shedding.limits_hint')}</small>
-      {#if mqtt && !mqtt.enabled}{@render notice('shedding.mqtt_off', '#mqtt', 'shedding.open_mqtt')}{/if}
+      {#if meter?.mqtt_state === 'disabled'}{@render notice('shedding.mqtt_off', 'mqtt', 'link.save_first_mqtt')}{/if}
       {@render numeric('power_limit_w')}
-      {#if needsPower}{@render notice('shedding.needs_power', '#mqtt', 'shedding.open_mqtt')}{/if}
+      {#if missing.includes('grid_power')}{@render notice('shedding.needs_power', 'measurements')}{/if}
       {@render numeric('current_limit_a', singlePhase ? 'shedding.current_limit_a_hint_single' : undefined)}
       {#if needsCurrent}
-        {@render notice(singlePhase ? 'shedding.needs_current' : 'shedding.needs_currents', '#mqtt', 'shedding.open_mqtt')}
+        {@render notice(singlePhase ? 'shedding.needs_current' : 'shedding.needs_currents', 'measurements')}
       {/if}
       {@render numeric('refresh_delay_s')}
       <label for="shedding-fallback">{t('shedding.fallback')}</label>
@@ -142,7 +144,7 @@
       {@render numeric('rise_filter_s')}
     {/if}
     {#if (enabled && limits.stored?.phases_defaulted) || settings.saveError?.code === 'limits_not_set'}
-      {@render notice('shedding.limits_not_set', '#installer', 'shedding.open_installer')}
+      {@render notice('shedding.limits_not_set', 'installer')}
     {/if}
     {#if settings.readError}<p role="status">{t('system.read_failed')}</p>{/if}
     {#if settings.saveError?.code === 'image_not_confirmed'}
@@ -159,8 +161,3 @@
 {:else}
   <p role="status">{t('app.loading')}</p>
 {/if}
-<style>
-  .check { display: flex; align-items: center; gap: 10px; min-height: var(--target); }
-  .check input { width: 22px; height: 22px; }
-  select { box-sizing: border-box; width: 100%; min-height: var(--target); padding: 6px 12px; font: inherit; font-size: 16px; color: var(--ink); background: var(--paper); border: 1px solid var(--linestrong); border-radius: var(--radius); }
-</style>

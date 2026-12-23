@@ -21,8 +21,9 @@ use std::{format, vec};
 
 use config::{
     encode, encode_version, validate_ap_psk, validate_installer, validate_mqtt, validate_shedding,
-    validate_system, validate_user, Credentials, EnergyRecord, Installer, MqttInput, Provisioning,
-    Record, RecordKey, Secret, SheddingInput, SystemInput, DEFAULT_NOMINAL_VOLTAGE_MV,
+    validate_system, validate_user, Credentials, EnergyRecord, Installer, MqttInput,
+    MqttMeasurementsInput, Provisioning, Record, RecordKey, Secret, SheddingInput, SystemInput,
+    DEFAULT_NOMINAL_VOLTAGE_MV,
 };
 use evse_core::charger::{Mode, UserSettings};
 use evse_core::measurement::Quantity;
@@ -327,13 +328,15 @@ fn records(spec: &Spec) -> Result<Vec<Record>, String> {
                 user: &m.user,
                 password: &m.password,
                 base_topic: &m.base_topic,
-                grid_power_topic: power,
-                grid_current_l1_topic: l1,
-                grid_current_l2_topic: l2,
-                grid_current_l3_topic: l3,
-                grid_voltage_topic: voltage,
-                use_retained: m.use_retained,
-                grid_power_limit_topic: power_limit,
+                measurements: MqttMeasurementsInput {
+                    grid_power_topic: power,
+                    grid_current_l1_topic: l1,
+                    grid_current_l2_topic: l2,
+                    grid_current_l3_topic: l3,
+                    grid_voltage_topic: voltage,
+                    use_retained: m.use_retained,
+                    grid_power_limit_topic: power_limit,
+                },
             },
             [0; 3],
         )

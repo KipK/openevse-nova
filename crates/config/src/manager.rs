@@ -47,8 +47,8 @@ use crate::formats::{FormatGate, RecordFormat, ROLLBACK_SAFE};
 use crate::record::{
     charger_config, current_version, decode_credentials, decode_energy, decode_installer,
     decode_mqtt, decode_provisioning, decode_system_report, decode_user, encode, encode_version,
-    envelope_version, Credentials, EnergyBoot, EnergyRecord, Installer, MqttSettings, Provisioning,
-    Record, RecordBytes, RecordKey, SystemConfig,
+    envelope_version, Credentials, EnergyBoot, EnergyRecord, Installer, MqttMeasurements,
+    MqttSettings, Provisioning, Record, RecordBytes, RecordKey, SystemConfig,
 };
 use crate::secret::Secret;
 use crate::validate::{validate_installer, validate_new_shedding};
@@ -1303,11 +1303,42 @@ impl ConfigManager {
         Ok(())
     }
 
-    /// Stage MQTT settings: persist, then apply on [`Completion::MqttStored`]. Refused while
-    /// the running image is not marked valid (the record would be a format the previous image
-    /// cannot read; nothing is queued, the API answers 409 `image_not_confirmed`), while one is
-    /// staged, and during a factory reset.
-    pub fn stage_mqtt(&mut self, settings: MqttSettings) -> Result<(), StageError> {
+    /// Stage the connection part of the MQTT settings (m2-measurements-page D2): persist, then
+    /// apply on [`Completion::MqttStored`]. The measurements are those in force,
+    /// `settings.measurements` is ignored; a stored topic the new base topic would cover refuses
+    /// `base_topic`. Refused while the running image is not marked valid (the record would be a
+    /// format the previous image cannot read; nothing is queued, the API answers 409
+    /// `image_not_confirmed`), while an MQTT job of either part is staged, and during a factory
+    /// reset.
+    pub fn stage_mqtt_connection(&mut self, mut settings: MqttSettings) -> Result<(), StageError> {
+        settings.measurements.clone_from(&self.mqtt.measurements);
+        self.stage_mqtt(settings).map_err(|e| match e {
+            // The stored topics passed every other rule when they were stored.
+            StageError::Invalid(f) if self.mqtt.topics().iter().any(|(n, _)| *n == f.field) => {
+                StageError::Invalid(FieldError::format(
+                    "base_topic",
+                    "not above a measurement topic",
+                ))
+            }
+            e => e,
+        })
+    }
+
+    /// Stage the measurement part; the connection is the one in force. Persisted, applied and
+    /// refused as [`ConfigManager::stage_mqtt_connection`] is.
+    pub fn stage_mqtt_measurements(
+        &mut self,
+        measurements: MqttMeasurements,
+    ) -> Result<(), StageError> {
+        self.stage_mqtt(MqttSettings {
+            measurements,
+            ..self.mqtt.clone()
+        })
+    }
+
+    /// The whole record, checked and queued. Private: a PUT that reached it with one part at its
+    /// default would erase the other.
+    fn stage_mqtt(&mut self, settings: MqttSettings) -> Result<(), StageError> {
         if self.reset.is_some() {
             return Err(StageError::Resetting);
         }

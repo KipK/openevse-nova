@@ -106,6 +106,9 @@ export function createConnection(options: ConnectionOptions = {}) {
   let connection = $state.raw<Connection>({ open: false, lastMessageAtMs: null });
   let status = $state<Status>('waiting');
   let refused = $state(false);
+  // Which halves of an unreadable MQTT record are still to be saved again. The first save ends the warning.
+  let lost = $state.raw({ connection: false, measurements: false });
+  let unreadable = false;
   let reason = $derived(status === 'lost' && refused ? 'refused' : status);
   let retryAtMs = $state<number | null>(null);
   let reconnectCount = $state(0);
@@ -195,6 +198,13 @@ export function createConnection(options: ConnectionOptions = {}) {
   function stopStateDelivery() {
     for (const listener of stateListeners) listener(null);
     stateListeners.clear();
+  }
+
+  // Only when the warning becomes active: a state sent just before a save took effect must not set the marks again.
+  function noteLost(state: State) {
+    const active = !!state.warnings?.includes('mqtt_config_unreadable');
+    if (active && !unreadable) lost = { connection: true, measurements: true };
+    unreadable = active;
   }
 
   function setConnection(open: boolean, lastMessageAtMs: number | null) {
@@ -330,6 +340,7 @@ export function createConnection(options: ConnectionOptions = {}) {
       if (state) {
         if (!hasState) reconnectCount++;
         latest = state;
+        noteLost(state);
         installer.observe(state.installer?.pin_status);
         latestAtMs = now;
         hasState = true;
@@ -446,6 +457,7 @@ export function createConnection(options: ConnectionOptions = {}) {
       const state = await boot;
       if (running && reconnectCount === 0) {
         latest = state;
+        noteLost(state);
         installer.observe(state.installer?.pin_status);
         latestAtMs = lastHttpAt;
         api.revalidate();
@@ -517,6 +529,9 @@ export function createConnection(options: ConnectionOptions = {}) {
   return {
     api, installer, firmware, start, teardown, beginUpload, endUpload,
     get latest() { return latest; },
+    get lost() { return lost; },
+    /** A save of that part was confirmed. */
+    confirmSave(part: keyof typeof lost) { lost = { ...lost, [part]: false }; },
     get latestAtMs() { return latestAtMs; },
     get info() { return info; },
     get connection() { return connection; },

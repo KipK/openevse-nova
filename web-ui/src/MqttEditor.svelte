@@ -2,111 +2,54 @@
   import { untrack } from 'svelte';
   import InstallerForm from './InstallerForm.svelte';
   import MqttStatus from './MqttStatus.svelte';
+  import PageLink from './PageLink.svelte';
+  import { createEditor } from './lib/editor.svelte';
   import { t } from './lib/i18n.svelte';
-  import { shownQuantities, toForm, toUpdate, topicFields, type MqttDocument, type MqttForm } from './lib/mqtt';
-  import { createLimits, installerError, installerWriteError, uncertain } from './lib/system.svelte';
+  import { hasNoTopic, toForm, toUpdate, type MeasurementsDocument, type MqttDocument } from './lib/mqtt';
+  import { installerWriteError } from './lib/system.svelte';
   import type { createConnection } from './lib/connection.svelte';
 
-  const REFRESH_MS = 5000;
-  const path = '/api/v1/installer/mqtt';
   let { connection }: { connection: ReturnType<typeof createConnection> } = $props();
-  let doc = $state.raw<MqttDocument>();
-  let form = $state<MqttForm>();
-  let visible = $state(document.visibilityState === 'visible');
-  let reading = false;
-  // Bumped when a save starts: a read begun before it must not overwrite the saved document.
-  let epoch = 0;
-  let saving = $state(false);
-  let saved = $state(false);
-  let readError = $state(false);
-  let saveError = $state<ReturnType<typeof installerError>>();
-  // Read for the phase count only.
-  const limits = createLimits(untrack(() => connection));
-  const singlePhase = $derived(limits.stored?.phases === 1);
-  const quantities = $derived(doc ? shownQuantities(doc, singlePhase) : []);
+  const editor = createEditor<MqttDocument, ReturnType<typeof toForm>>(untrack(() => connection), '/api/v1/installer/mqtt',
+    toForm, toUpdate, () => connection.confirmSave('connection'));
+  const doc = $derived(editor.view.doc);
+  const form = $derived(editor.view.form);
+  const disabled = $derived(editor.disabled);
+  const saveError = $derived(editor.view.saveError);
   const sheddingOn = $derived(!!connection.latest?.shedding && connection.latest.shedding.state !== 'off');
-  const loaded = $derived(!!doc);
-  // A primitive, so a new snapshot does not restart the refresh timer.
-  const online = $derived(connection.health.installerActions);
-  const disabled = $derived(!online || saving || !form);
-  const hints: Partial<Record<string, string>> = {
-    grid_power_topic: 'mqtt.sign_hint',
-    grid_current_l1_topic: 'mqtt.current_hint',
-    grid_current_l2_topic: 'mqtt.three_phase_hint',
-    grid_current_l3_topic: 'mqtt.three_phase_hint',
-    grid_voltage_topic: 'mqtt.voltage_hint',
-  };
-  const shown: string[] = ['host', 'port', 'protocol', 'client_id', 'user', 'password', 'base_topic', ...topicFields, 'grid_power_limit_topic'];
+  const shown = ['host', 'port', 'protocol', 'client_id', 'user', 'password', 'base_topic'];
   const invalid = $derived(saveError?.code === 'invalid_field' ? String(saveError.details.field) : undefined);
 
-  async function read(settings: boolean) {
-    if (reading || saving) return;
-    reading = true;
-    const mine = epoch;
-    try {
-      const document = await connection.api.installer<MqttDocument>('GET', path);
-      if (mine !== epoch) return;
-      doc = document;
-      if (settings || !form) form = toForm(document);
-      readError = false;
-    } catch (error) {
-      if (mine === epoch && installerError(error).code !== 'not_sent') readError = true;
-    } finally {
-      if (mine === epoch) reading = false;
-    }
-  }
-
-  // Read when the section opens, then refresh the status while the page stays visible. A refresh keeps the form as typed.
+  // Read once, only to say when no measurement is set up. A failed read says nothing.
+  let noTopic = $state(false);
+  let asked = false;
   $effect(() => {
-    if (loaded || readError || !connection.installer.unlocked || !online) return;
-    untrack(() => { void read(true); });
-  });
-  $effect(() => {
-    if (!loaded || !visible || !online) return;
-    const timer = setInterval(() => void read(false), REFRESH_MS);
-    return () => clearInterval(timer);
+    if (asked || !editor.online || !connection.installer.unlocked) return;
+    asked = true;
+    untrack(() => connection.api.installer<MeasurementsDocument>('GET', '/api/v1/installer/measurements'))
+      .then(document => { noTopic = hasNoTopic(document); })
+      .catch(() => {});
   });
 
-  async function submit(event: SubmitEvent) {
+  function submit(event: SubmitEvent) {
     event.preventDefault();
-    if (disabled || !form) return;
-    epoch++;
-    reading = false;
-    saving = true;
-    saved = false;
-    saveError = undefined;
-    try {
-      doc = await connection.api.installer<MqttDocument>('PUT', path, toUpdate(form));
-      form = toForm(doc);
-      saved = true;
-    } catch (error) {
-      saveError = installerError(error);
-      if (uncertain(saveError)) readError = false;
-    } finally {
-      saving = false;
-    }
-    if (saveError && uncertain(saveError)) await read(true);
+    void editor.submit();
   }
 
   function reason(field: string) {
     if (field === 'host') return 'mqtt.invalid_host';
     if (field === 'password') return 'mqtt.invalid_password';
-    return field.endsWith('_topic') ? 'mqtt.invalid_topic' : 'mqtt.invalid_field';
+    return field === 'base_topic' ? 'mqtt.base_topic_hint' : 'mqtt.invalid_field';
   }
 </script>
 
-<svelte:document onvisibilitychange={() => {
-  visible = document.visibilityState === 'visible';
-  if (visible && loaded) void read(false);
-}} />
-
 {#snippet fault(field: string)}
-  {#if invalid === field}<p id={'mqtt-' + field + '-error'} role="status">{t(reason(field))}</p>{/if}
+  {#if invalid === field}<p id={'mqtt-' + field + '-error'} data-error role="status">{t(reason(field))}</p>{/if}
 {/snippet}
 
-{#snippet text(field: 'host' | 'client_id' | 'user' | 'base_topic' | 'grid_power_limit_topic' | typeof topicFields[number], hint = '', label = 'mqtt.' + field)}
+{#snippet text(field: 'host' | 'client_id' | 'user' | 'base_topic', hint = '')}
   {@const id = 'mqtt-' + field}
-  <label for={id}>{t(label)}</label>
+  <label for={id}>{t('mqtt.' + field)}</label>
   <input {id} bind:value={form![field]} {disabled} autocapitalize="none" autocomplete="off" spellcheck="false"
     aria-invalid={invalid === field} aria-describedby={[hint && id + '-hint', invalid === field && id + '-error'].filter(Boolean).join(' ') || undefined} />
   {#if hint}<small id={id + '-hint'}>{t(hint)}</small>{/if}
@@ -115,7 +58,10 @@
 
 {#if form && doc}
   <InstallerForm onsubmit={submit}>
+    {#if connection.lost.connection}<p data-notice role="status">{t('lost.connection')}</p>{/if}
+    {#if editor.view.readError}<p role="status">{t('system.read_failed')}</p>{/if}
     <p>{t('mqtt.intro')}</p>
+    <p data-notice={noTopic || undefined}>{noTopic ? t('mqtt.no_measurement') : ''} <PageLink to="measurements" dirty={editor.dirty} /></p>
     <label class="check"><input type="checkbox" bind:checked={form.enabled} {disabled} />{t('mqtt.enabled')}</label>
     {@render text('host')}
     <label for="mqtt-port">{t('mqtt.port')}</label>
@@ -141,36 +87,16 @@
     {/if}
     {@render fault('password')}
     {@render text('base_topic', 'mqtt.base_topic_hint')}
-    <h3>{t('mqtt.measurements')}</h3>
-    <small>{t('mqtt.measurements_hint')}</small>
-    {#each quantities as quantity (quantity)}
-      {@const field = `${quantity}_topic` as const}
-      {@render text(field, hints[field] ?? '',
-        field === 'grid_current_l1_topic' && singlePhase ? 'mqtt.grid_current_l1_topic_single' : 'mqtt.' + field)}
-    {/each}
-    {#if form.grid_power_limit_topic !== undefined}
-      {@render text('grid_power_limit_topic', 'mqtt.grid_power_limit_hint')}
+    {#if saveError && !shown.includes(invalid ?? '')}<p role="status">{t(installerWriteError(saveError))}</p>{/if}
+    {#if editor.view.saved}<p role="status">{t(doc.enabled ? 'mqtt.saved' : 'shedding.saved')}</p>{/if}
+    {#if !connection.lost.connection && connection.lost.measurements}
+      <p data-notice role="status">{t('lost.measurements_too')} <PageLink to="measurements" dirty={editor.dirty} /></p>
     {/if}
-    <label class="check"><input type="checkbox" bind:checked={form.use_retained} {disabled} aria-describedby="mqtt-use_retained-hint" />{t('mqtt.use_retained')}</label>
-    <small id="mqtt-use_retained-hint">{t('mqtt.use_retained_hint')}</small>
-    <p>{t('mqtt.recipe')}</p>
-    {#if invalid && !shown.includes(invalid)}<p role="status">{t('mqtt.invalid_field')}</p>{/if}
-    {#if saveError && saveError.code !== 'invalid_field'}<p role="status">{t(installerWriteError(saveError))}</p>{/if}
-    {#if saved}<p role="status">{t('mqtt.saved')}</p>{/if}
     {#if sheddingOn}<p id="mqtt-shedding-warning" data-notice>{t('mqtt.shedding_save_warning')}</p>{/if}
-    <button class="primary" type="submit" {disabled} aria-describedby={sheddingOn ? 'mqtt-shedding-warning' : undefined}>{t(saving ? 'auth.busy' : 'system.save')}</button>
+    <button class="primary" type="submit" {disabled} aria-describedby={sheddingOn ? 'mqtt-shedding-warning' : undefined}>{t(editor.view.saving ? 'auth.busy' : 'system.save')}</button>
   </InstallerForm>
-  <MqttStatus status={doc.status} protocol={doc.protocol} {quantities} {singlePhase} />
-{:else if readError}
-  <p role="status">{t('system.read_failed')}</p>
-  <button type="button" disabled={!online} onclick={() => { readError = false; }}>{t('setup.try_again')}</button>
+  <MqttStatus status={doc.status} protocol={doc.protocol} />
 {:else}
-  <p role="status">{t('app.loading')}</p>
+  <p role="status">{t(editor.view.readError ? 'system.read_failed' : 'app.loading')}</p>
+  {#if editor.view.readError}<button type="button" disabled={!editor.online} onclick={() => { editor.view.readError = false; }}>{t('setup.try_again')}</button>{/if}
 {/if}
-
-<style>
-  h3 { margin: 8px 0 0; font-size: 1.06rem; }
-  .check { display: flex; align-items: center; gap: 10px; min-height: var(--target); }
-  .check input { width: 22px; height: 22px; }
-  select { box-sizing: border-box; width: 100%; min-height: var(--target); padding: 6px 12px; font: inherit; font-size: 16px; color: var(--ink); background: var(--paper); border: 1px solid var(--linestrong); border-radius: var(--radius); }
-</style>

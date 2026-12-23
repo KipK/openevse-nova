@@ -31,15 +31,16 @@ pub use nvs::{classify_nvs, NvsContent, NVS_SECTOR_SIZE};
 pub use record::{
     charger_config, current_version, decode, decode_credentials, decode_energy, decode_installer,
     decode_mqtt, decode_provisioning, decode_system, decode_system_report, decode_user, encode,
-    encode_version, Credentials, DecodedSystem, EnergyBoot, EnergyRecord, Installer, MqttProtocol,
-    MqttSettings, MqttTopic, PinRecord, Provisioning, Record, RecordBytes, RecordKey, SystemConfig,
-    SystemView, DEFAULT_NOMINAL_VOLTAGE_MV, MAX_RECORD_LEN, MQTT_TOPIC_MAX_LEN,
+    encode_version, Credentials, DecodedSystem, EnergyBoot, EnergyRecord, Installer,
+    MqttMeasurements, MqttProtocol, MqttSettings, MqttTopic, PinRecord, Provisioning, Record,
+    RecordBytes, RecordKey, SystemConfig, SystemView, DEFAULT_NOMINAL_VOLTAGE_MV, MAX_RECORD_LEN,
+    MQTT_TOPIC_MAX_LEN,
 };
 pub use secret::Secret;
 pub use validate::{
     is_valid_host_name, validate_ap_psk, validate_installer, validate_mqtt,
-    validate_nominal_voltage, validate_pin_record, validate_shedding, validate_system,
-    validate_user, validate_wifi_join, MqttInput, SheddingInput, SystemInput, BUILD_FLOOR_UNIX_S,
-    EXTRA_HOST_NAMES_MAX, HOST_NAME_MAX_LEN, INSTALLER_MAX_MA_RANGE, INSTALLER_PHASES,
-    USER_LIMIT_MA_RANGE, VOLTAGE_MV_RANGE,
+    validate_mqtt_measurements, validate_nominal_voltage, validate_pin_record, validate_shedding,
+    validate_system, validate_user, validate_wifi_join, MqttInput, MqttMeasurementsInput,
+    SheddingInput, SystemInput, BUILD_FLOOR_UNIX_S, EXTRA_HOST_NAMES_MAX, HOST_NAME_MAX_LEN,
+    INSTALLER_MAX_MA_RANGE, INSTALLER_PHASES, USER_LIMIT_MA_RANGE, VOLTAGE_MV_RANGE,
 };

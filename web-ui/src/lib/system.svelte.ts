@@ -106,6 +106,8 @@ function createResource<Document extends object, Draft extends object>(
     get readError() { return readError; },
     get saveError() { return saveError; },
     get saved() { return saved; },
+    /** An edit that leaving the page would drop. */
+    get dirty() { return (Object.keys(draft) as (keyof Draft)[]).some(field => JSON.stringify(draft[field]) !== JSON.stringify(fieldValue(field))); },
     value<K extends keyof Draft>(field: K) { return field in draft ? draft[field] : fieldValue(field); },
     edit<K extends keyof Draft>(field: K, value: Draft[K]) {
       if (!(field in draft)) original = { ...original, [field]: fieldValue(field) };

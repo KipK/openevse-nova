@@ -1,6 +1,6 @@
 """Helpers of the MQTT L2 tests (change m2-mqtt-client, group 6): a Mosquitto broker on the host, started and stopped
 by the tests with `docker`, the way the simulator is; publishing and observing through `docker exec mosquitto_pub` and
-`mosquitto_sub`; and the installer MQTT resource of the unit.
+`mosquitto_sub`; and the installer MQTT and measurements resources of the unit.
 
 The broker is `eclipse-mosquitto` pinned by digest (`MOSQUITTO_IMAGE`; `NOVA_L2_MQTT_IMAGE` overrides it). Its port is
 mapped to a free port of 127.0.0.1 and the unit reaches it at `10.0.2.1:<port>`: esp-emu's user-mode network carries
@@ -33,6 +33,7 @@ RUN_LABEL = ["--label", f"nova-l2-run={os.environ['NOVA_L2_RUN_ID']}"] if os.env
 # Bench credentials of the L2 broker, never a real one.
 USER, PASSWORD = "nova", "l2-broker-Pw4"
 MQTT = "/api/v1/installer/mqtt"
+MEASUREMENTS = "/api/v1/installer/measurements"
 BASE = "nova/l2"
 CLIENT_ID = "nova-l2"
 TOPICS = {
@@ -42,7 +43,9 @@ TOPICS = {
     "grid_current_l3_topic": "nova/meter/grid_current_l3",
     "grid_voltage_topic": "nova/meter/grid_voltage",
 }
-# The keys of `status.readings`, in the order of the topics above.
+# The fields of `PUT installer/measurements`; every other field of `settings` is the connection's (`PUT installer/mqtt`).
+MEASUREMENT_FIELDS = (*TOPICS, "grid_power_limit_topic", "use_retained")
+# The keys of `readings`, in the order of the topics above.
 QUANTITIES = ["grid_power", "grid_current_l1", "grid_current_l2", "grid_current_l3", "grid_voltage"]
 STATE_LINE = re.compile(r"^\s*(\d+) +\w+ +[\w:]+: mqtt: (\w+)$", re.M)
 # The main stack's high-water mark, logged every 10 s (`stack.rs`); the bound of test_image_validity.py, 75 % of the
@@ -274,7 +277,8 @@ class Feeder:
 # --- the unit's settings -------------------------------------------------------------------------------------------
 
 def settings(broker: Broker, **over) -> dict:
-    """A whole `PUT installer/mqtt` document that points the unit at `broker`; `over` replaces fields. The password
+    """A whole document of settings (both resources, `split` separates them) that points the unit at `broker`; `over`
+    replaces fields. The password
     is always sent (empty for a broker with no auth: the unit of an earlier test may hold one, and a kept password without a
     user is a 422); pass `password=...` to send another."""
     doc = {"enabled": True, "host": GATEWAY, "port": broker.port, "protocol": "5", "client_id": CLIENT_ID,
@@ -301,23 +305,71 @@ def nvs_args(broker: Broker, protocol: str = "5", client_id: str = CLIENT_ID, ba
     return args, secrets
 
 
-def put(unit, doc: dict, expect: int = 200, timeout_s: float = 120) -> dict:
-    """`PUT installer/mqtt`, retried while the image is not yet marked valid (409 `image_not_confirmed`, about 31 s after
-    a start). Returns the answer's document."""
+def split(doc: dict) -> tuple[dict, dict]:
+    """`(connection, measurements)`: the two PUT bodies of a `settings` document."""
+    return ({k: v for k, v in doc.items() if k not in MEASUREMENT_FIELDS},
+            {k: v for k, v in doc.items() if k in MEASUREMENT_FIELDS})
+
+
+def put_resource(unit, path: str, body: dict, timeout_s: float = 120) -> dict:
+    """One PUT, retried while the image is not yet marked valid (409 `image_not_confirmed`, about 31 s after a start).
+    Returns the 200's document."""
     deadline = time.monotonic() + timeout_s
     while True:
-        status, answer = api(unit, "PUT", MQTT, doc, session=True, timeout=30)
+        status, answer = api(unit, "PUT", path, body, session=True, timeout=30)
         if status == 409 and answer["error"]["code"] == "image_not_confirmed" and time.monotonic() < deadline:
             time.sleep(2)
             continue
-        assert status == expect, (status, answer)
+        assert status == 200, (path, status, answer)
         return answer
 
 
+def put(unit, doc: dict, timeout_s: float = 120) -> dict:
+    """Store a `settings` document through the two resources. Each stored PUT clears the readings and starts a new
+    session, so only the parts that change are sent (the connection when neither does: a PUT always means a new
+    session here), and the session a caller then waits for is the one of the LAST PUT:
+    - the measurements alone when the connection is the stored one;
+    - both: the measurements first, then the connection. When the stored broker is the one of `doc`, the client is
+      switched off in between, so that no session of the first PUT can be taken for the last one.
+
+    Returns both documents merged, the answer of each PUT sent and a read of the other resource: the connection's
+    fields, `password_set`, `status`, the topics, `use_retained`, `mqtt_state` and `readings`. The connection is
+    never read between the measurements PUT and this function's return when only the measurements are sent, so
+    `readings` is the PUT's own answer."""
+    connection, topics = split(doc)
+    topics.setdefault("use_retained", False)  # absent is `false` on the wire too
+    stored, stored_topics = get(unit), measurements(unit)
+    moved = any(stored_topics[k] != v for k, v in topics.items())
+    password = connection.get("password")
+    changed = (any(stored[k] != v for k, v in connection.items() if k != "password")
+               or bool(password) or (password == "" and stored["password_set"]))
+    answered = answered_topics = None
+    if moved:
+        same_broker = stored["enabled"] and (stored["host"], stored["port"]) == (connection["host"], connection["port"])
+        if changed and same_broker:
+            put_resource(unit, MQTT, {**connection, "enabled": False}, timeout_s)
+        answered_topics = put_resource(unit, MEASUREMENTS, topics, timeout_s)
+    if changed or not moved:
+        answered = put_resource(unit, MQTT, connection, timeout_s)
+    return {**(answered or get(unit)), **(answered_topics or measurements(unit))}
+
+
 def get(unit) -> dict:
+    """`GET installer/mqtt`: the connection and the status. The heap tests poll it: no other request here."""
     status, doc = api(unit, "GET", MQTT, session=True, timeout=20)
     assert status == 200, (status, doc)
     return doc
+
+
+def measurements(unit) -> dict:
+    """`GET installer/measurements`: the topics, `use_retained`, `mqtt_state` and the readings."""
+    status, doc = api(unit, "GET", MEASUREMENTS, session=True, timeout=20)
+    assert status == 200, (status, doc)
+    return doc
+
+
+def readings_of(unit) -> dict:
+    return measurements(unit)["readings"]
 
 
 def status_of(unit) -> dict:
@@ -345,9 +397,9 @@ def wait_state(unit, state: str, timeout_s: float, step_s: float = 0.5) -> dict:
 
 
 def wait_reading(unit, key: str, pred, timeout_s: float = 15, what: str | None = None) -> dict:
-    """Wait until `status.readings[key]` satisfies `pred(reading_or_None)`; returns the reading."""
+    """Wait until `readings[key]` satisfies `pred(reading_or_None)`; returns the reading."""
     def ready():
-        r = status_of(unit)["readings"][key]
+        r = readings_of(unit)[key]
         return (r or "empty") if pred(r) else None
 
     got = wait_until(ready, timeout_s=timeout_s, what=what or f"reading {key}", step_s=0.3)

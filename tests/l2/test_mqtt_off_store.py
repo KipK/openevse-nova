@@ -32,7 +32,8 @@ from pathlib import Path
 import pytest
 
 from console_support import api, emu_log, pytest_missing, stats, wait_kind
-from mqtt_support import STACK_BOUND, Broker, Feeder, main_stack_high_water, nvs_args, status_of, wait_state
+from mqtt_support import (STACK_BOUND, Broker, Feeder, main_stack_high_water, nvs_args, readings_of, status_of,
+                          wait_state)
 from test_flash_churn import OFF_STORED_BOUND_MS, USER_STORED, off_latencies, stored_after, stores
 from test_http import STATION, wait_until
 from test_reset import CHARGE_WAIT_S, chain_unit
@@ -133,7 +134,7 @@ def test_off_behind_a_collecting_store_with_mqtt(store, streams):
                 for _ in range(streams):
                     opened.append(_Stream(unit["port"]))
                 time.sleep(SETTLE_S)
-                wait_until(lambda: status_of(unit)["readings"]["grid_power"], timeout_s=15, what="a reading")
+                wait_until(lambda: readings_of(unit)["grid_power"], timeout_s=15, what="a reading")
                 time.sleep(SETTLE_S)
                 assert api(unit, "POST", "/debug/stats-reset", {})[0] == 200
                 heap_before = stats(unit)["heap"]

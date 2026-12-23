@@ -482,12 +482,17 @@ fn scenario_mqtt_record_from_flags_and_a_password_on_stdin() {
 #[test]
 fn scenario_mqtt_use_retained_flag_is_read_back() {
     let (_, out) = provision_mqtt(&MQTT_ARGS, "").unwrap();
-    assert!(!manager(&std::fs::read(&out).unwrap()).mqtt().use_retained);
+    assert!(
+        !manager(&std::fs::read(&out).unwrap())
+            .mqtt()
+            .measurements
+            .use_retained
+    );
     let mut args = MQTT_ARGS.to_vec();
     args.push("--mqtt-use-retained");
     let (_, out) = provision_mqtt(&args, "").unwrap();
     let m = manager(&std::fs::read(&out).unwrap());
-    assert!(m.mqtt().use_retained);
+    assert!(m.mqtt().measurements.use_retained);
     assert!(m.mqtt().enabled && !m.warnings().mqtt_config_unreadable);
     // The flag alone, without a host, is refused like the other MQTT options.
     let err = provision_mqtt(&["--mqtt-use-retained"], "").unwrap_err();

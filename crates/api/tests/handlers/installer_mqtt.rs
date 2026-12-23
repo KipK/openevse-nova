@@ -1,6 +1,6 @@
-//! `m2-mqtt-client` tasks 4.1 and 4.2: `installer/mqtt` (strict body, kept/replaced/cleared
+//! `m2-mqtt-client` tasks 4.1 and 4.2, `m2-measurements-page` 2.2: `installer/mqtt` (strict body, kept/replaced/cleared
 //! password, the image mark, the status block), L1, through the [`Rig`] of `installer`.
-use api::mqtt::dispatch::{dispatch, ReadingCells, SessionRx};
+use api::mqtt::dispatch::{configured_bits, ReadingCells};
 use api::mqtt::reconnect::ErrorKind;
 use api::mqtt::resource::{
     render_mqtt, render_put_mqtt, stage_mqtt, ConnectionState, MqttView, SessionStatus,
@@ -8,47 +8,25 @@ use api::mqtt::resource::{
 use api::route::Call;
 use config::{decode_mqtt, RecordKey};
 use evse_core::charger::{Command, Mode};
-use evse_core::measurement::Quantity;
 
 use crate::contract::assert_declared;
 use crate::installer::Rig;
 use crate::samples::{error_exchange, exchange, sample, Exchange};
+use api::error::ApiError;
 
 const MQTT: &str = "/api/v1/installer/mqtt";
 const PASSWORD: &str = "hunter2-broker";
-const DEVICE_ID: [u8; 3] = [0xa1, 0xb2, 0xc3];
+pub const DEVICE_ID: [u8; 3] = [0xa1, 0xb2, 0xc3];
 
 /// A confirmed image, so a PUT is accepted.
-fn rig() -> Rig {
+pub fn rig() -> Rig {
     let mut rig = Rig::bare(Some(32_000), None);
     rig.config.image_confirmed();
     rig
 }
 
-fn stored(rig: &Rig) -> config::MqttSettings {
+pub fn stored(rig: &Rig) -> config::MqttSettings {
     decode_mqtt(&rig.flash[&(RecordKey::Mqtt as u8)]).expect("a readable MQTT record")
-}
-
-const L1: [(&str, Quantity); 1] = [("meter/l1", Quantity::GridCurrentL1)];
-
-/// A message of a session with the option `use_retained`, received at `at_ms`.
-fn receive(cells: &ReadingCells, use_retained: bool, value: &str, retain: bool, at_ms: u64) {
-    let mut rx = SessionRx::new(cells.rev(), use_retained);
-    dispatch(
-        cells,
-        &mut rx,
-        &L1,
-        "meter/l1",
-        value.as_bytes(),
-        retain,
-        at_ms,
-    );
-}
-
-fn cells_with_l1(value: &str, received_at_ms: u64) -> ReadingCells {
-    let cells = ReadingCells::new();
-    receive(&cells, false, value, false, received_at_ms);
-    cells
 }
 
 fn get_with(rig: &mut Rig, session: SessionStatus, cells: &ReadingCells, now_ms: u64) -> Exchange {
@@ -73,6 +51,13 @@ fn get_with(rig: &mut Rig, session: SessionStatus, cells: &ReadingCells, now_ms:
 
 fn get(rig: &mut Rig) -> Exchange {
     get_with(rig, SessionStatus::new(), &ReadingCells::new(), 0)
+}
+
+/// What the firmware's applier does before the PUT is answered (`mqtt::completed`).
+pub fn apply(rig: &Rig, cells: &ReadingCells, result: &Result<(), ApiError>) {
+    if result.is_ok() {
+        cells.settings_changed(configured_bits(rig.config.mqtt()));
+    }
 }
 
 /// `PUT installer/mqtt` as the glue runs it: router, session, stage, flash writer, verdict, then
@@ -103,10 +88,9 @@ fn put(rig: &mut Rig, body: &str, flash_ok: bool, debug: &mut Vec<String>) -> Ex
     ex
 }
 
-/// A full PUT document; `extra` is appended inside the object (each part starts with a comma).
 fn doc(extra: &str) -> String {
     format!(
-        r#"{{"enabled":true,"host":"broker.lan","port":1883,"protocol":"5","client_id":"nova-garage","user":"nova","base_topic":"nova/garage","grid_power_topic":"meter/power","grid_current_l1_topic":"meter/l1","grid_current_l2_topic":"","grid_current_l3_topic":"","grid_voltage_topic":"meter/volts"{extra}}}"#
+        r#"{{"enabled":true,"host":"broker.lan","port":1883,"protocol":"5","client_id":"nova-garage","user":"nova","base_topic":"nova/garage"{extra}}}"#
     )
 }
 
@@ -140,99 +124,6 @@ fn scenario_read_with_a_password_stored() {
     assert!(ex.body.contains(r#""password_set":true"#), "{}", ex.body);
     assert!(!ex.body.contains(PASSWORD));
     assert!(!ex.body.contains(r#""password""#));
-}
-
-#[test]
-fn scenario_reading_shown_with_its_age() {
-    let mut rig = rig();
-    let cells = cells_with_l1("12", 10_000);
-    let ex = get_with(&mut rig, SessionStatus::new(), &cells, 13_000);
-    sample("InstallerMqtt", "reading_with_age", &ex);
-    assert!(
-        ex.body
-            .contains(r#""grid_current_l1":{"value_milli":12000,"age_ms":3000,"retained":false}"#),
-        "{}",
-        ex.body
-    );
-    // Quantities nothing arrived for are null.
-    assert!(ex.body.contains(r#""grid_power":null"#), "{}", ex.body);
-}
-
-#[test]
-fn scenario_retained_reading_marked() {
-    let mut rig = rig();
-    // The option is stored on first, so the sample shows it next to the retained reading.
-    let mut debug = Vec::new();
-    let stored_on = put(&mut rig, &doc(r#","use_retained":true"#), true, &mut debug);
-    assert_eq!(stored_on.status, 200, "{}", stored_on.body);
-    let cells = ReadingCells::new();
-    receive(&cells, true, "12", true, 10_000);
-    let ex = get_with(&mut rig, SessionStatus::new(), &cells, 13_000);
-    sample("InstallerMqtt", "retained_reading", &ex);
-    assert!(ex.body.contains(r#""use_retained":true"#), "{}", ex.body);
-    // `age_ms` is the age of the receipt; the mark says it is not the age of the measurement.
-    assert!(
-        ex.body
-            .contains(r#""grid_current_l1":{"value_milli":12000,"age_ms":3000,"retained":true}"#),
-        "{}",
-        ex.body
-    );
-    // A live message replaces it and clears the mark.
-    receive(&cells, true, "13", false, 14_000);
-    let ex = get_with(&mut rig, SessionStatus::new(), &cells, 15_000);
-    assert!(
-        ex.body
-            .contains(r#""grid_current_l1":{"value_milli":13000,"age_ms":1000,"retained":false}"#),
-        "{}",
-        ex.body
-    );
-}
-
-#[test]
-fn scenario_retained_option_stored_and_shown() {
-    let mut rig = rig();
-    let mut debug = Vec::new();
-    let ex = put(&mut rig, &doc(r#","use_retained":true"#), true, &mut debug);
-    sample("InstallerMqtt", "retained_option_on", &ex);
-    assert_eq!(ex.status, 200, "{}", ex.body);
-    assert!(ex.body.contains(r#""use_retained":true"#), "{}", ex.body);
-    assert!(stored(&rig).use_retained);
-    let ex = get(&mut rig);
-    assert!(ex.body.contains(r#""use_retained":true"#), "{}", ex.body);
-}
-
-#[test]
-fn scenario_retained_option_omitted() {
-    let mut rig = rig();
-    let mut debug = Vec::new();
-    put(&mut rig, &doc(r#","use_retained":true"#), true, &mut debug);
-    assert!(stored(&rig).use_retained);
-    // A client that does not know the option turns it off rather than keeping it silently.
-    let ex = put(&mut rig, &doc(""), true, &mut debug);
-    sample("InstallerMqtt", "retained_option_omitted", &ex);
-    assert_eq!(ex.status, 200, "{}", ex.body);
-    assert!(ex.body.contains(r#""use_retained":false"#), "{}", ex.body);
-    assert!(!stored(&rig).use_retained);
-    // A non-boolean is a 400.
-    let ex = put(&mut rig, &doc(r#","use_retained":"yes""#), true, &mut debug);
-    assert_eq!(ex.status, 400, "{}", ex.body);
-}
-
-#[test]
-fn a_refused_payload_shows_its_error_and_never_the_old_value() {
-    let mut rig = rig();
-    let cells = cells_with_l1("12", 1_000);
-    receive(&cells, false, "unavailable", false, 2_000);
-    let ex = get_with(&mut rig, SessionStatus::new(), &cells, 2_500);
-    sample("InstallerMqtt", "reading_error", &ex);
-    assert!(
-        ex.body.contains(
-            r#""grid_current_l1":{"error":"not_a_number","age_ms":500,"retained":false}"#
-        ),
-        "{}",
-        ex.body
-    );
-    assert!(!ex.body.contains("value_milli"), "{}", ex.body);
 }
 
 #[test]
@@ -275,20 +166,14 @@ fn scenario_no_installer_session() {
 #[test]
 fn scenario_status_during_an_upload() {
     let mut rig = rig();
-    let cells = cells_with_l1("12", 1_000);
     let session = SessionStatus {
         state: ConnectionState::Yielded,
         last_error: None,
         connected_since_ms: Some(500),
     };
-    let ex = get_with(&mut rig, session, &cells, 21_000);
+    let ex = get_with(&mut rig, session, &ReadingCells::new(), 21_000);
     sample("InstallerMqtt", "yielded", &ex);
     assert!(ex.body.contains(r#""state":"yielded""#), "{}", ex.body);
-    assert!(
-        ex.body.contains(r#""value_milli":12000,"age_ms":20000"#),
-        "{}",
-        ex.body
-    );
     // The session is not up: no uptime is claimed.
     assert!(
         ex.body.contains(r#""connected_for_ms":null"#),
@@ -357,14 +242,6 @@ fn status_names_every_state_and_every_error() {
 }
 
 #[test]
-fn a_reading_from_the_future_has_age_zero() {
-    let mut rig = rig();
-    let cells = cells_with_l1("1", 5_000);
-    let ex = get_with(&mut rig, SessionStatus::new(), &cells, 4_000);
-    assert!(ex.body.contains(r#""age_ms":0"#), "{}", ex.body);
-}
-
-#[test]
 fn read_before_any_write_shows_the_defaults() {
     let mut rig = rig();
     let ex = get(&mut rig);
@@ -416,7 +293,7 @@ fn password_replaced_and_cleared() {
 }
 
 #[test]
-fn a_kept_password_without_a_user_is_refused() {
+fn scenario_kept_password_without_a_user() {
     let mut rig = rig();
     with_password(&mut rig);
     let mut debug = Vec::new();
@@ -446,50 +323,6 @@ fn an_empty_client_id_gets_the_default_and_the_protocol_is_stored() {
     );
     assert!(ex.body.contains(r#""protocol":"3.1.1""#));
     assert_eq!(stored(&rig).protocol.as_str(), "3.1.1");
-}
-
-#[test]
-fn scenario_invalid_topic() {
-    let mut rig = rig();
-    with_password(&mut rig);
-    let before = stored(&rig);
-    let mut debug = Vec::new();
-    let body = doc("").replace("meter/l1", "meter/#");
-    let ex = put(&mut rig, &body, true, &mut debug);
-    sample("InstallerMqtt", "invalid_topic", &ex);
-    assert_eq!(
-        (ex.status, ex.body.as_str()),
-        (
-            422,
-            invalid_field_body("grid_current_l1_topic", None).as_str()
-        )
-    );
-    assert!(!rig.flash(true), "nothing stored");
-    assert_eq!(stored(&rig), before);
-    // Over its bound: 422 with the length bounds; far beyond the bound: 400.
-    let long = "a".repeat(53);
-    let ex = put(
-        &mut rig,
-        &doc("").replace("meter/l1", &long),
-        true,
-        &mut debug,
-    );
-    assert_eq!(
-        (ex.status, ex.body.as_str()),
-        (
-            422,
-            invalid_field_body("grid_current_l1_topic", Some((0, 52))).as_str()
-        )
-    );
-    let huge = "a".repeat(200);
-    let ex = put(
-        &mut rig,
-        &doc("").replace("meter/l1", &huge),
-        true,
-        &mut debug,
-    );
-    assert_eq!(ex.status, 400);
-    assert!(!rig.flash(true), "nothing stored");
 }
 
 #[test]
@@ -647,7 +480,8 @@ fn secret_guard_no_body_or_debug_output_contains_the_password() {
     bodies.push(get(&mut rig));
     bodies.push(put(&mut rig, &doc(""), true, &mut out));
     // A refused document that carries a secret: invalid topic, wrong shape, flash failure.
-    let refused = doc(&format!(r#","password":"{new_secret}""#)).replace("meter/l1", "a/#");
+    let refused =
+        doc(&format!(r#","password":"{new_secret}""#)).replace("broker.lan", "broker.local");
     bodies.push(put(&mut rig, &refused, true, &mut out));
     bodies.push(put(
         &mut rig,
@@ -675,77 +509,29 @@ fn secret_guard_no_body_or_debug_output_contains_the_password() {
 
 #[test]
 fn the_widest_document_fits_its_buffer() {
-    // Every setting at its bound, every character escaped in the user name, every reading and
-    // counter at its widest.
+    // Every setting at its bound, the user name escaped, every time at its widest.
     let mut rig = rig();
     let mut debug = Vec::new();
-    let topic = "t".repeat(52);
-    let body = doc(r#","use_retained":true"#)
+    let body = doc("")
         .replace(
             "broker.lan",
             &format!("{}.{}", "h".repeat(30), "h".repeat(33)),
         )
-        .replace("meter/power", &topic)
-        .replace("meter/l1", &"u".repeat(52))
-        .replace("meter/volts", &"v".repeat(52))
-        .replace(
-            r#""grid_current_l2_topic":"""#,
-            &format!(r#""grid_current_l2_topic":"{}""#, "w".repeat(52)),
-        )
-        .replace(
-            r#""grid_current_l3_topic":"""#,
-            &format!(r#""grid_current_l3_topic":"{}""#, "x".repeat(52)),
-        )
-        .replace(
-            r#""use_retained":true"#,
-            &format!(
-                r#""use_retained":true,"grid_power_limit_topic":"{}""#,
-                "y".repeat(52)
-            ),
-        )
+        .replace("nova/garage", &"b".repeat(32))
         .replace(
             r#""user":"nova""#,
             &format!(r#""user":"{}""#, r"\u0001".repeat(32)),
         );
     let ex = put(&mut rig, &body, true, &mut debug);
     assert_eq!(ex.status, 200, "{}", ex.body);
-    let cells = ReadingCells::new();
-    let topics = [
-        (topic.as_str(), Quantity::GridPower),
-        ("u".repeat(52).leak() as &str, Quantity::GridCurrentL1),
-        ("w".repeat(52).leak() as &str, Quantity::GridCurrentL2),
-        ("x".repeat(52).leak() as &str, Quantity::GridCurrentL3),
-        ("v".repeat(52).leak() as &str, Quantity::GridVoltage),
-        ("y".repeat(52).leak() as &str, Quantity::GridPowerLimit),
-    ];
-    for (i, (t, _)) in topics.iter().enumerate() {
-        // The last one is the widest error name; the others the widest number.
-        let payload: &[u8] = if i == 4 {
-            b"99999999999999"
-        } else {
-            b"-2147483.648"
-        };
-        let mut rx = SessionRx::new(cells.rev(), true);
-        dispatch(&cells, &mut rx, &topics, t, payload, true, 0);
-    }
     let session = SessionStatus {
         state: ConnectionState::WaitingNetwork,
         last_error: Some((ErrorKind::RefusedAuth, 0)),
         connected_since_ms: Some(0),
     };
-    let ex = get_with(&mut rig, session, &cells, u64::MAX);
-    // Ages are 20 digits here; the three counters stay at 1 digit (u32::MAX would add 27 B), so a
-    // fixed margin under `STATE_BUF` covers them. Group 5's HTTP reply buffer must be at least
-    // `STATE_BUF`.
+    let ex = get_with(&mut rig, session, &ReadingCells::new(), u64::MAX);
+    // The three counters stay at 1 digit (u32::MAX would add 27 B).
     assert_eq!(ex.status, 200);
-    assert!(ex.body.contains("out_of_range"), "{}", ex.body);
-    assert!(ex.body.contains(r#""use_retained":true"#), "{}", ex.body);
-    assert_eq!(
-        ex.body.matches(r#""retained":true"#).count(),
-        6,
-        "{}",
-        ex.body
-    );
     assert!(ex.body.len() < 1792, "{} B: {}", ex.body.len(), ex.body);
 }
 
@@ -781,70 +567,45 @@ fn a_kept_password_without_a_user_is_refused_after_the_other_refusals() {
 }
 
 #[test]
-fn scenario_dynamic_power_limit_reading() {
+fn scenario_topics_sent_to_the_mqtt_resource() {
     let mut rig = rig();
-    let cells = ReadingCells::new();
-    let mut rx = SessionRx::new(cells.rev(), true);
-    let topic = [("meter/limit", Quantity::GridPowerLimit)];
-    dispatch(
-        &cells,
-        &mut rx,
-        &topic,
-        "meter/limit",
-        b"4000",
-        true,
-        10_000,
-    );
-    let ex = get_with(&mut rig, SessionStatus::new(), &cells, 15_000);
-    sample("InstallerMqtt", "power_limit_reading", &ex);
-    assert!(
-        ex.body.contains(
-            r#""grid_power_limit":{"value_milli":4000000,"age_ms":5000,"retained":true}"#
-        ),
-        "{}",
-        ex.body
-    );
+    let mut debug = Vec::new();
+    for extra in [
+        r#","grid_power_topic":"meter/power""#,
+        r#","grid_current_l1_topic":"""#,
+        r#","grid_current_l2_topic":"""#,
+        r#","grid_current_l3_topic":"""#,
+        r#","grid_voltage_topic":"""#,
+        r#","grid_power_limit_topic":"""#,
+        r#","use_retained":true"#,
+    ] {
+        let ex = put(&mut rig, &doc(extra), true, &mut debug);
+        sample("InstallerMqtt", "topics_refused", &ex);
+        assert_eq!(
+            (ex.status, ex.body.as_str()),
+            (400, r#"{"error":{"code":"invalid_body"}}"#),
+            "{extra}"
+        );
+    }
+    assert!(!rig.flash(true), "nothing stored");
 }
 
 #[test]
-fn scenario_topic_omitted_in_a_put() {
+fn scenario_base_topic_above_a_stored_topic() {
     let mut rig = rig();
+    crate::installer_measurements::store(
+        &mut rig,
+        &crate::installer_measurements::topics([("grid_power_topic", "home/meter/power")]),
+    );
+    let before = stored(&rig);
     let mut debug = Vec::new();
-    let with_topic = doc(r#","grid_power_limit_topic":"meter/limit""#);
-    let ex = put(&mut rig, &with_topic, true, &mut debug);
-    assert_eq!(ex.status, 200, "{}", ex.body);
-    assert!(
-        ex.body
-            .contains(r#""grid_power_limit_topic":"meter/limit""#),
-        "{}",
-        ex.body
+    let body = doc("").replace("nova/garage", "home/meter");
+    let ex = put(&mut rig, &body, true, &mut debug);
+    sample("InstallerMqtt", "base_topic_above_topic", &ex);
+    assert_eq!(
+        (ex.status, ex.body.as_str()),
+        (422, invalid_field_body("base_topic", None).as_str())
     );
-    // Another field changes, so the write is not a no-op.
-    let omitted = doc("").replace("broker.lan", "other.lan");
-    let ex = put(&mut rig, &omitted, true, &mut debug);
-    sample("InstallerMqtt", "power_limit_topic_kept", &ex);
-    assert_eq!(ex.status, 200, "{}", ex.body);
-    assert_eq!(stored(&rig).grid_power_limit_topic.as_str(), "meter/limit");
-    // A kept topic that a new one now collides with is refused, and nothing is stored.
-    let collides = doc("").replace("meter/volts", "meter/limit");
-    let ex = put(&mut rig, &collides, true, &mut debug);
-    assert_eq!(ex.status, 422, "{}", ex.body);
-    assert_eq!(stored(&rig).grid_voltage_topic.as_str(), "meter/volts");
-    // Null is not "absent".
-    let ex = put(
-        &mut rig,
-        &doc(r#","grid_power_limit_topic":null"#),
-        true,
-        &mut debug,
-    );
-    assert_eq!(ex.status, 400, "{}", ex.body);
-    // `""` clears it.
-    let ex = put(
-        &mut rig,
-        &doc(r#","grid_power_limit_topic":"""#),
-        true,
-        &mut debug,
-    );
-    assert_eq!(ex.status, 200, "{}", ex.body);
-    assert!(stored(&rig).grid_power_limit_topic.is_empty());
+    assert!(!rig.flash(true), "nothing stored");
+    assert_eq!(stored(&rig), before);
 }

@@ -126,6 +126,36 @@ pub const MQTT_TOPIC_MAX_LEN: usize = 52;
 /// A measurement topic; empty means not subscribed.
 pub type MqttTopic = String<MQTT_TOPIC_MAX_LEN>;
 
+/// The measurement part of the MQTT settings (m2-measurements-page D2): what Nova reads, as
+/// opposed to how it connects. A store of either part copies the other one whole.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MqttMeasurements {
+    pub grid_power_topic: MqttTopic,
+    pub grid_current_l1_topic: MqttTopic,
+    pub grid_current_l2_topic: MqttTopic,
+    pub grid_current_l3_topic: MqttTopic,
+    pub grid_voltage_topic: MqttTopic,
+    /// Accept retained messages as marked readings (m2-mqtt-client D11). Off by default.
+    pub use_retained: bool,
+    /// The dynamic power limit (m2-load-shedding D9).
+    pub grid_power_limit_topic: MqttTopic,
+}
+
+impl MqttMeasurements {
+    /// The measurement topics with their field names, in `Quantity` order: grid power, current
+    /// L1, L2, L3, voltage, dynamic power limit.
+    pub fn topics(&self) -> [(&'static str, &str); Quantity::COUNT] {
+        [
+            ("grid_power_topic", &self.grid_power_topic),
+            ("grid_current_l1_topic", &self.grid_current_l1_topic),
+            ("grid_current_l2_topic", &self.grid_current_l2_topic),
+            ("grid_current_l3_topic", &self.grid_current_l3_topic),
+            ("grid_voltage_topic", &self.grid_voltage_topic),
+            ("grid_power_limit_topic", &self.grid_power_limit_topic),
+        ]
+    }
+}
+
 /// The MQTT client settings. Built by `validate_mqtt` or a decoder; `Debug` redacts the password.
 /// The client id is never empty (a PUT with an empty one gets the default).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -138,15 +168,7 @@ pub struct MqttSettings {
     pub user: String<32>,
     pub password: Secret<64>,
     pub base_topic: String<32>,
-    pub grid_power_topic: MqttTopic,
-    pub grid_current_l1_topic: MqttTopic,
-    pub grid_current_l2_topic: MqttTopic,
-    pub grid_current_l3_topic: MqttTopic,
-    pub grid_voltage_topic: MqttTopic,
-    /// Accept retained messages as marked readings (m2-mqtt-client D11). Off by default.
-    pub use_retained: bool,
-    /// The dynamic power limit (m2-load-shedding D9).
-    pub grid_power_limit_topic: MqttTopic,
+    pub measurements: MqttMeasurements,
 }
 
 /// `<prefix><id as 6 lower-case hex digits>`, `device_id` being the last 3 MAC bytes.
@@ -175,13 +197,7 @@ impl MqttSettings {
             user: String::new(),
             password: Secret::empty(),
             base_topic: with_device_id("nova/", device_id),
-            grid_power_topic: String::new(),
-            grid_current_l1_topic: String::new(),
-            grid_current_l2_topic: String::new(),
-            grid_current_l3_topic: String::new(),
-            grid_voltage_topic: String::new(),
-            use_retained: false,
-            grid_power_limit_topic: String::new(),
+            measurements: MqttMeasurements::default(),
         }
     }
 
@@ -190,17 +206,9 @@ impl MqttSettings {
         self.password.is_set()
     }
 
-    /// The measurement topics with their field names, in `Quantity` order: grid power, current
-    /// L1, L2, L3, voltage, dynamic power limit.
+    /// [`MqttMeasurements::topics`] of these settings.
     pub fn topics(&self) -> [(&'static str, &str); Quantity::COUNT] {
-        [
-            ("grid_power_topic", &self.grid_power_topic),
-            ("grid_current_l1_topic", &self.grid_current_l1_topic),
-            ("grid_current_l2_topic", &self.grid_current_l2_topic),
-            ("grid_current_l3_topic", &self.grid_current_l3_topic),
-            ("grid_voltage_topic", &self.grid_voltage_topic),
-            ("grid_power_limit_topic", &self.grid_power_limit_topic),
-        ]
+        self.measurements.topics()
     }
 }
 
@@ -782,13 +790,15 @@ fn mqtt_from_dto(
         user: d.user,
         password: Secret::from_bytes(d.password.as_bytes()).ok_or(DecodeError::Payload)?,
         base_topic: d.base_topic,
-        grid_power_topic: d.grid_power_topic,
-        grid_current_l1_topic: d.grid_current_l1_topic,
-        grid_current_l2_topic: d.grid_current_l2_topic,
-        grid_current_l3_topic: d.grid_current_l3_topic,
-        grid_voltage_topic: d.grid_voltage_topic,
-        use_retained,
-        grid_power_limit_topic,
+        measurements: MqttMeasurements {
+            grid_power_topic: d.grid_power_topic,
+            grid_current_l1_topic: d.grid_current_l1_topic,
+            grid_current_l2_topic: d.grid_current_l2_topic,
+            grid_current_l3_topic: d.grid_current_l3_topic,
+            grid_voltage_topic: d.grid_voltage_topic,
+            use_retained,
+            grid_power_limit_topic,
+        },
     };
     validate_mqtt_fields(&settings).map_err(DecodeError::Invalid)?;
     Ok(settings)
@@ -908,15 +918,15 @@ fn mqtt_to_dto(m: &MqttSettings) -> Result<MqttV3, FieldError> {
                 user: m.user.clone(),
                 password,
                 base_topic: m.base_topic.clone(),
-                grid_power_topic: m.grid_power_topic.clone(),
-                grid_current_l1_topic: m.grid_current_l1_topic.clone(),
-                grid_current_l2_topic: m.grid_current_l2_topic.clone(),
-                grid_current_l3_topic: m.grid_current_l3_topic.clone(),
-                grid_voltage_topic: m.grid_voltage_topic.clone(),
+                grid_power_topic: m.measurements.grid_power_topic.clone(),
+                grid_current_l1_topic: m.measurements.grid_current_l1_topic.clone(),
+                grid_current_l2_topic: m.measurements.grid_current_l2_topic.clone(),
+                grid_current_l3_topic: m.measurements.grid_current_l3_topic.clone(),
+                grid_voltage_topic: m.measurements.grid_voltage_topic.clone(),
             },
-            use_retained: m.use_retained,
+            use_retained: m.measurements.use_retained,
         },
-        grid_power_limit_topic: m.grid_power_limit_topic.clone(),
+        grid_power_limit_topic: m.measurements.grid_power_limit_topic.clone(),
     })
 }
 

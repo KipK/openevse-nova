@@ -11,8 +11,8 @@ broker's receive time of the reading. Host durations are turned into guest (devi
 (`Pace`, which fails outside 0.8 to 1.25 guest seconds per host second).
 
 L2 evidence only: esp-emu's clock and network, a simulated controller and vehicle, Mosquitto in Docker. Real meters,
-vehicle ramps and controller timing are L3 (group 9). Switched on as test_mqtt.py (NOVA_L2_MQTT=1). About 31 minutes,
-11 of them in the last scenario and 8 in the resets of m2-pause-across-restart. Logs and `figures.txt` in
+vehicle ramps and controller timing are L3 (group 9). Switched on as test_mqtt.py (NOVA_L2_MQTT=1). About 38 minutes,
+7 of them for the saves of m2-measurements-page, 11 of them in the last scenario and 8 in the resets of m2-pause-across-restart. Logs and `figures.txt` in
 `artifacts/shedding/`.
 """
 import http.client
@@ -27,8 +27,9 @@ from pathlib import Path
 import pytest
 
 from console_support import api, emu_log, pytest_missing, relay_text, stats, stats_reset, try_state
-from mqtt_support import (BASE, CLIENT_ID, STACK_BOUND, Broker, main_stack_high_water, nvs_args, put, settings,
-                          status_of, wait_reading, wait_state)
+from mqtt_support import (BASE, CLIENT_ID, MEASUREMENTS, MQTT, STACK_BOUND, Broker, get, main_stack_high_water,
+                          measurements, nvs_args, put, put_resource, readings_of, settings, status_of, wait_reading,
+                          wait_state)
 from ota_chain import (NOTE_BOOT, NOTE_CHANGE, NOTE_WORDS, SWITCHING, ChainEmu, after_last_banner, control_frames,
                        last_note, login_token, nova_pause_until, post_json, relay_state, sim_state, wait_confirmed,
                        wait_lock_released)
@@ -175,7 +176,7 @@ def _reset_with(unit, while_down=None) -> None:
 
 
 def _wait_replay(unit, key: str, value_milli: int) -> None:
-    wait_until(lambda: (r := status_of(unit)["readings"][key]) and r["retained"] and r["value_milli"] == value_milli,
+    wait_until(lambda: (r := readings_of(unit)[key]) and r["retained"] and r["value_milli"] == value_milli,
                timeout_s=MQTT_UP_S, what=f"the retained replay of {key}", step_s=0.3)
 
 
@@ -186,7 +187,7 @@ def _input(state: dict, name: str = "grid_power") -> dict:
 # --- 5.1 ------------------------------------------------------------------------------------------------------------
 
 def test_scenario_publisher_and_plant_are_read_back(unit):
-    """5.1: three values published on demand are read back in the installer MQTT status; a retained one is held by the
+    """5.1: three values published on demand are read back in the installer measurements; a retained one is held by the
     broker; the plant's report is house + 230 V x the vehicle's current."""
     pub, plant = unit["pub"], unit["plant"]
     wait_state(unit, "connected", MQTT_UP_S)
@@ -404,6 +405,145 @@ def test_scenario_topic_changed_during_a_charge(unit):
     relay.wait("SC 12 V", mark, 10)
     _put_mqtt(unit)
     plant.topic = POWER
+
+
+# --- m2-measurements-page 4.2: a save on either page -----------------------------------------------------------------
+
+# What each page stores (`PUT installer/mqtt`, `PUT installer/measurements`); a password that is absent is kept.
+PAGES = {"mqtt": (MQTT, get, ("enabled", "host", "port", "protocol", "client_id", "user", "base_topic", "password_set")),
+         "measurements": (MEASUREMENTS, measurements,
+                          ("grid_power_topic", "grid_current_l1_topic", "grid_current_l2_topic",
+                           "grid_current_l3_topic", "grid_voltage_topic", "grid_power_limit_topic", "use_retained"))}
+
+
+def _stored(unit, page: str) -> dict:
+    """What `page` stores now (`password_set` stands for the password, which no PUT takes back)."""
+    _, read, fields = PAGES[page]
+    doc = read(unit)
+    return {k: doc[k] for k in fields}
+
+
+def _save(unit, page: str, **over) -> dict:
+    """The save of one page (`over` changes fields of it). Returns the readings at the 200, once the new session is
+    subscribed."""
+    body = {k: v for k, v in {**_stored(unit, page), **over}.items() if k != "password_set"}
+    availability = f"{BASE}/availability"
+    with unit["broker"].subscribe(availability) as sub:
+        answer = put_resource(unit, PAGES[page][0], body)
+        readings = answer["readings"] if page == "measurements" else readings_of(unit)
+        wait_until(lambda: any(m.payload == "online" and not m.retain for m in sub.since(0, availability)),
+                   timeout_s=MQTT_UP_S, what="the new session's `online`", step_s=0.1)
+    wait_state(unit, "connected", MQTT_UP_S)
+    return readings
+
+
+def _two_readings(unit, held_cap: int) -> None:
+    """Two plant reports 5 s apart on the unit's clock. The cap stays `held_cap` until the second, then the input is
+    live."""
+    plant = unit["plant"]
+    plant.tick()
+    _, s = wait_for(unit, lambda s: _input(s).get("value_milli") is not None, "the first new reading", 10)
+    first_ms = stats(unit)["uptime_ms"] - _input(s)["age_ms"]
+    assert _input(s)["status"] == "waiting" and cap_of(s) == held_cap, brief(s)
+    wait_uptime(unit, first_ms + 5100)
+    s = try_state(unit)
+    assert s and _input(s)["status"] == "waiting" and cap_of(s) == held_cap, s and brief(s)
+    plant.tick()
+    wait_for(unit, lambda s: s["shedding"]["state"] == "active", "live after two new readings", 5, step_s=0.1)
+
+
+@pytest.mark.parametrize("page", ["mqtt", "measurements"])
+@pytest.mark.parametrize("fallback,held_ma", [("stop", 0), ("min", 6000)])
+def test_scenario_save_during_a_charge(unit, page, fallback, held_ma):
+    """INV4: at 32 A under a cap of 39 A, a save of `page` empties every reading at its 200; the fallback holds until two
+    new readings, then the charge comes back. The refresh delay is 60 s and the meter is silent from before the save,
+    so a reading that survived it would keep the cap at 39 A all along."""
+    relay, plant = unit["relay"], unit["plant"]
+    _live(unit, 0, fallback=fallback, refresh_delay_s=60)
+    plant.stop()
+    assert _stored(unit, "measurements")["use_retained"] is False
+    mark = relay.ms(time.monotonic())
+    readings = _save(unit, page)
+    assert readings and all(r is None for r in readings.values()), readings
+    _, s = wait_for(unit, lambda s: s["shedding"]["state"] == "fallback", "the fallback after the save", 5)
+    assert s["shedding"]["reason"] == "waiting_readings" and cap_of(s) == held_ma, brief(s)
+    # What the controller is told, and what the vehicle draws.
+    held_from = relay.wait("FS" if fallback == "stop" else "SC 6 V", mark, 15)
+    wait_for(unit, lambda s: sim_get(unit, "/api/evse/status")["actual_current"] == held_ma // 1000,
+             f"the vehicle at {held_ma // 1000} A", 30)
+    seen = samples(unit, 5)
+    assert all(cap_of(s) == held_ma for s in seen), [brief(s) for s in seen][-3:]
+    held_until = relay.ms(time.monotonic())  # before the first new reading is published
+    _two_readings(unit, held_ma)
+    raised = [b for ms, b in relay.commands(held_from, held_until)
+              if b == "FE" or (b.startswith("SC ") and int(b.split()[1]) > 6)]
+    assert not raised, f"the controller was told more before two new readings: {raised}"
+    plant.running = True
+    if fallback == "stop":
+        relay.wait("FE", held_from, 90)
+    wait_for(unit, lambda s: s["status"]["kind"] == "charging" and s["limits"]["permitted_ma"] >= EV_A * 1000
+             and sim_get(unit, "/api/evse/status")["actual_current"] == EV_A, "32 A again", 150)
+
+
+@pytest.mark.parametrize("page,retain", [("measurements", False), ("mqtt", True)], ids=["live", "retained"])
+def test_scenario_received_limit_and_a_save(unit, page, retain):
+    """4000 W received under 9000 W configured, then a save. The limit is forgotten: sent live, the configured one
+    applies until it is sent again; sent retained, it comes back with the subscription, "use retained values" off."""
+    pub, plant, relay = unit["pub"], unit["plant"], unit["relay"]
+    received = 4000 * 1000 // VOLTS
+
+    def limited(s):
+        return s["shedding"]["power_limit_w"] == 4000 and cap_of(s) == received and s["status"]["kind"] == "charging"
+
+    try:
+        _live(unit, 0, refresh_delay_s=60)
+        assert _stored(unit, "measurements")["use_retained"] is False
+        pub.send(LIMIT, "4000", retain)
+        wait_for(unit, limited, "the received limit", 120)
+        plant.stop()
+        mark = relay.ms(time.monotonic())
+        readings = _save(unit, page)
+        # A retained limit may be back already when the MQTT page's answer is read after its 200.
+        assert all(r is None for k, r in readings.items() if not (retain and k == "grid_power_limit")), readings
+        _, s = wait_for(unit, lambda s: s["shedding"]["state"] == "fallback", "the fallback after the save", 5)
+        assert cap_of(s) == 6000, brief(s)
+        relay.wait("SC 6 V", mark, 15)
+        if retain:
+            _wait_replay(unit, "grid_power_limit", 4_000_000)
+        else:
+            assert readings_of(unit)["grid_power_limit"] is None
+        _two_readings(unit, 6000)
+        plant.running = True
+        if retain:
+            wait_for(unit, limited, "the retained limit again", 120)
+            seen = samples(unit, 5)
+            assert all(cap_of(s) == received for s in seen), [brief(s) for s in seen][-3:]
+        else:
+            _, s = wait_for(unit, lambda s: (cap_of(s) or 0) >= EV_A * 1000, "the configured limit", 150)
+            assert s["shedding"]["power_limit_w"] == LIMIT_W and readings_of(unit)["grid_power_limit"] is None, brief(s)
+            pub.send(LIMIT, "4000")
+            wait_for(unit, limited, "the limit sent again", 60)
+    finally:
+        pub.clear_retained(LIMIT)
+        _put_mqtt(unit)  # drops the received limit
+
+
+def test_scenario_each_page_leaves_the_other_after_a_restart(unit):
+    """INV1: a change saved on one page leaves what the other stores as it was, before and after a restart."""
+    try:
+        topics = _stored(unit, "measurements")
+        _save(unit, "mqtt", client_id=f"{CLIENT_ID}-b")
+        assert _stored(unit, "measurements") == topics
+        connection = _stored(unit, "mqtt")
+        assert connection["client_id"] == f"{CLIENT_ID}-b"
+        _save(unit, "measurements", use_retained=True)
+        assert _stored(unit, "mqtt") == connection
+        _reset_with(unit)
+        wait_state(unit, "connected", MQTT_UP_S)
+        assert _stored(unit, "mqtt") == connection
+        assert _stored(unit, "measurements") == {**topics, "use_retained": True}
+    finally:
+        _put_mqtt(unit)
 
 
 def test_scenario_three_phase_house_step(unit):
@@ -723,7 +863,7 @@ def test_scenario_retained_low_power_never_lifts_the_boot_fallback(unit):
     still_waiting(5.5)
     # One live reading more than 5 s after the replay: a retained value counted by N1 would end the fallback here.
     pub.send(POWER, 1000)
-    wait_until(lambda: not status_of(unit)["readings"]["grid_power"]["retained"], timeout_s=20,
+    wait_until(lambda: not readings_of(unit)["grid_power"]["retained"], timeout_s=20,
                what="the live reading", step_s=0.3)
     assert still_waiting(2)[-1]["status"]["kind"] == "charging"
     wait_for(unit, lambda s: _input(s)["age_ms"] >= 5100, "5 s after the first live reading", 20, step_s=0.1)
@@ -755,9 +895,7 @@ def test_scenario_retained_high_power_lowers_the_cap_at_boot(unit):
 
 
 def _use_retained(unit) -> bool:
-    status, doc = api(unit, "GET", "/api/v1/installer/mqtt", session=True)
-    assert status == 200, (status, doc)
-    return doc["use_retained"]
+    return measurements(unit)["use_retained"]
 
 
 def test_scenario_retained_dynamic_limit_with_the_option_off(unit):

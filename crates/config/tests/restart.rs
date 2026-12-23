@@ -37,7 +37,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use common::{crc32, energy_value, mqtt_host, Core1, SheddingFields};
 use config::{
     validate_mqtt, validate_shedding, validate_system, Completion, ConfigManager, Credentials,
-    MqttInput, Op, PinRecord, PinStatus, RecordKey, SheddingInput, Step, SystemInput, RESET_ORDER,
+    MqttInput, MqttMeasurements, MqttMeasurementsInput, Op, PinRecord, PinStatus, RecordKey,
+    SheddingInput, Step, SystemInput, RESET_ORDER,
 };
 use evse_core::charger::{Charger, Command, Mode, TemporarySetting, UserSettings};
 use evse_core::constraints::Gate;
@@ -47,6 +48,12 @@ use proptest::test_runner::{Config, TestRunner};
 const BUILD_S: u64 = 1_767_225_600;
 const CASES: u32 = 5_000;
 const HOSTS: [&str; 3] = ["garage", "barn", "shed"];
+/// (grid power topic, power limit topic); an empty limit topic clears it.
+const METERS: [(&str, &str); 3] = [
+    ("a/power", "a/limit"),
+    ("b/power", ""),
+    ("c/power", "c/limit"),
+];
 /// 230 V × 16 A, µW: what core 1 counts while a vehicle is present.
 const POWER_UW: u64 = 230_000 * 16_000;
 
@@ -86,6 +93,8 @@ enum Action {
     EnergyImport(u64),
     /// Stage MQTT settings for this broker host.
     Mqtt(usize),
+    /// Stage the measurement part with this meter's topics.
+    Measurements(usize),
     /// Stage shedding settings with this power limit, W; 0: disabled.
     Shedding(u32),
 }
@@ -115,6 +124,7 @@ fn action() -> impl Strategy<Value = Action> {
         2 => Just(Action::EnergyReset),
         1 => (1u64..=500_000).prop_map(Action::EnergyImport),
         2 => (0..HOSTS.len()).prop_map(Action::Mqtt),
+        2 => (0..METERS.len()).prop_map(Action::Measurements),
         3 => prop_oneof![Just(0u32), 1_000u32..=500_000].prop_map(Action::Shedding),
     ]
 }
@@ -255,6 +265,49 @@ fn system_hostname(bytes: &[u8]) -> Option<String> {
     String::from_utf8(host.to_vec()).ok()
 }
 
+/// Grid power, current L1, L2, L3, voltage, dynamic power limit.
+type MqttTopics = [String; 6];
+
+/// Broker host and topics of an MQTT record of any version.
+fn mqtt_record(bytes: &[u8]) -> Option<(String, MqttTopics)> {
+    fn string(p: &mut &[u8]) -> Option<String> {
+        let len = usize::try_from(take_varint(p)?).ok()?;
+        let (s, rest) = (p.get(..len)?, p.get(len..)?);
+        *p = rest;
+        String::from_utf8(s.to_vec()).ok()
+    }
+    let host = mqtt_host(bytes)?;
+    let (version, p) = payload_any(7, bytes)?;
+    let mut p = p.get(1..)?; // enabled
+    string(&mut p)?; // host
+    take_varint(&mut p)?; // port
+    take_varint(&mut p)?; // protocol
+    for _ in 0..4 {
+        string(&mut p)?; // client id, user, password, base topic
+    }
+    let mut topics = MqttTopics::default();
+    for t in topics.iter_mut().take(5) {
+        *t = string(&mut p)?;
+    }
+    if version == 3 {
+        p = p.get(1..)?; // use_retained
+        topics[5] = string(&mut p)?;
+    }
+    Some((host, topics))
+}
+
+fn topics_of(t: &MqttMeasurements) -> MqttTopics {
+    [
+        &t.grid_power_topic,
+        &t.grid_current_l1_topic,
+        &t.grid_current_l2_topic,
+        &t.grid_current_l3_topic,
+        &t.grid_voltage_topic,
+        &t.grid_power_limit_topic,
+    ]
+    .map(|t| t.as_str().to_string())
+}
+
 fn credentials_valid(bytes: &[u8]) -> Option<()> {
     let (&alg, mut rest) = payload(4, bytes)?.split_first()?;
     let it = take_varint(&mut rest)?;
@@ -292,8 +345,8 @@ struct Allowed {
     hosts: BTreeSet<String>,
     /// Energy records whose write started (or were there at start).
     energy_written: BTreeSet<EnergyValue>,
-    /// Broker hosts of the MQTT records staged (or there at start).
-    mqtt_hosts: BTreeSet<String>,
+    /// Broker host and topics of the MQTT records staged (or there at start).
+    mqtt_records: BTreeSet<(String, MqttTopics)>,
 }
 
 struct Sim {
@@ -436,17 +489,21 @@ fn check_boot(flash: &Flash, m: &ConfigManager, ch: &Charger, now: u64, allowed:
     // The MQTT settings: exactly a record that was written, else disabled with the warning
     // when unreadable.
     let mqtt = m.mqtt();
-    match parse(flash, 7, mqtt_host) {
-        Parsed::Valid(h) => {
+    match parse(flash, 7, mqtt_record) {
+        Parsed::Valid(r) => {
             assert!(
-                allowed.mqtt_hosts.contains(&h),
-                "MQTT host {h} never staged"
+                allowed.mqtt_records.contains(&r),
+                "MQTT record {r:?} never staged"
             );
-            assert_eq!(mqtt.host.as_str(), h);
+            assert_eq!(
+                (mqtt.host.as_str(), topics_of(&m.mqtt().measurements)),
+                (&*r.0, r.1)
+            );
             assert!(!m.warnings().mqtt_config_unreadable);
         }
         other => {
             assert!(!mqtt.enabled && mqtt.host.is_empty() && !mqtt.password_set());
+            assert_eq!(topics_of(&m.mqtt().measurements), MqttTopics::default());
             assert_eq!(
                 m.warnings().mqtt_config_unreadable,
                 other == Parsed::Unreadable
@@ -645,8 +702,8 @@ impl Sim {
             RecordKey::Mqtt => {
                 assert!(self.marked, "MQTT store before the image mark");
                 assert!(!self.m.is_resetting(), "MQTT store during a factory reset");
-                let h = mqtt_host(bytes).expect("valid MQTT record");
-                assert!(allowed.mqtt_hosts.contains(&h), "host {h} never staged");
+                let r = mqtt_record(bytes).expect("valid MQTT record");
+                assert!(allowed.mqtt_records.contains(&r), "{r:?} never staged");
             }
             RecordKey::Energy => {
                 assert!(self.marked, "meter store before the image mark");
@@ -809,13 +866,15 @@ fn mqtt_input() -> MqttInput<'static> {
         user: f.user,
         password: f.password,
         base_topic: f.base_topic,
-        grid_power_topic: f.topics[0],
-        grid_current_l1_topic: f.topics[1],
-        grid_current_l2_topic: f.topics[2],
-        grid_current_l3_topic: f.topics[3],
-        grid_voltage_topic: f.topics[4],
-        use_retained: f.use_retained,
-        grid_power_limit_topic: f.limit_topic,
+        measurements: MqttMeasurementsInput {
+            grid_power_topic: f.topics[0],
+            grid_current_l1_topic: f.topics[1],
+            grid_current_l2_topic: f.topics[2],
+            grid_current_l3_topic: f.topics[3],
+            grid_voltage_topic: f.topics[4],
+            use_retained: f.use_retained,
+            grid_power_limit_topic: f.limit_topic,
+        },
     }
 }
 
@@ -849,9 +908,14 @@ fn run_case(start: u8, actions: &[Action], coverage: &RefCell<Coverage>) {
     allowed
         .energy_written
         .insert((1_235_000_000, 0, 0, true, false));
+    let basic = common::MqttFields::BASIC;
+    let mut topics = MqttTopics::default();
+    for (t, basic) in topics.iter_mut().zip(basic.topics) {
+        *t = basic.to_string();
+    }
     allowed
-        .mqtt_hosts
-        .insert(common::MqttFields::BASIC.host.to_string());
+        .mqtt_records
+        .insert((basic.host.to_string(), topics));
     let mut sim = boot(start_flash(start), 0, &mut allowed);
     for a in actions {
         let restart = match *a {
@@ -943,9 +1007,23 @@ fn run_case(start: u8, actions: &[Action], coverage: &RefCell<Coverage>) {
                     ..mqtt_input()
                 };
                 if let Ok(s) = validate_mqtt(&input, [0; 3]) {
-                    if sim.m.stage_mqtt(s).is_ok() {
-                        allowed.mqtt_hosts.insert(HOSTS[i].to_string());
+                    let topics = topics_of(&sim.m.mqtt().measurements);
+                    if sim.m.stage_mqtt_connection(s).is_ok() {
+                        allowed.mqtt_records.insert((HOSTS[i].to_string(), topics));
                     }
+                }
+                sim.write(0, &mut allowed)
+            }
+            Action::Measurements(i) => {
+                let (power, limit) = METERS[i];
+                let mut input = mqtt_input();
+                input.measurements.grid_power_topic = power;
+                input.measurements.grid_power_limit_topic = limit;
+                let s = validate_mqtt(&input, [0; 3]).expect("valid").measurements;
+                let topics = topics_of(&s);
+                let host = sim.m.mqtt().host.as_str().to_string();
+                if sim.m.stage_mqtt_measurements(s).is_ok() {
+                    allowed.mqtt_records.insert((host, topics));
                 }
                 sim.write(0, &mut allowed)
             }

@@ -258,7 +258,8 @@ pub struct InstallerSystemUpdate {
     pub sntp_server: Text<64>,
 }
 
-/// `PUT installer/mqtt` (m2-mqtt-client D7): the whole document. Every string has a little more
+/// `PUT installer/mqtt` (m2-mqtt-client D7): the whole connection settings; a measurement topic
+/// or `use_retained` here is a 400 (m2-measurements-page D3). Every string has a little more
 /// room than `config`'s bound, so a value that is only too long is a 422 naming its field and
 /// bounds, and a value far beyond is a 400. `password` absent keeps the stored one, a string
 /// replaces it and `""` clears it; `SecretText` redacts its `Debug` and wipes on drop (I13).
@@ -275,6 +276,13 @@ pub struct InstallerMqttUpdate {
     #[serde(default, deserialize_with = "present")]
     pub password: Option<SecretText<96>>,
     pub base_topic: Text<48>,
+}
+
+/// `PUT installer/measurements` (m2-measurements-page D3): the topics, whole. Bounds as for
+/// [`InstallerMqttUpdate`].
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstallerMeasurementsUpdate {
     pub grid_power_topic: Text<72>,
     pub grid_current_l1_topic: Text<72>,
     pub grid_current_l2_topic: Text<72>,

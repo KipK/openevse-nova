@@ -10,6 +10,7 @@
     shedding: 'M3 19V9m5 10V4m5 15v-7m6-9v12m-3-3 3 3 3-3',
     home: 'M3 10 12 2l9 8v11h-6v-8H9v8H3z',
     mqtt: 'M4 20v-1h1v1zM4 14a6 6 0 0 1 6 6M4 9a11 11 0 0 1 11 11M4 4a16 16 0 0 1 16 16',
+    measurements: 'M3 18a9 9 0 1 1 18 0M12 18l4-6',
     next: 'm9 6 6 6-6 6',
     back: 'm15 6-6 6 6 6',
     network: 'M2 8q10-9 20 0M5 12q7-6 14 0m-11 4q4-3 8 0m-4 4h.1',

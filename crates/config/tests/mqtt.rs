@@ -7,9 +7,10 @@ use std::collections::BTreeMap;
 
 use common::*;
 use config::{
-    decode, decode_mqtt, encode, validate_mqtt, Bounds, Completion, ConfigManager, DecodeError,
-    FieldError, MqttInput, MqttProtocol, MqttSettings, Op, Record, RecordKey, RecordStatus,
-    StageError, Step, MAX_RECORD_LEN, MQTT_TOPIC_MAX_LEN, RESET_ORDER,
+    decode, decode_mqtt, encode, validate_mqtt, validate_mqtt_measurements, Bounds, Completion,
+    ConfigManager, DecodeError, FieldError, MqttInput, MqttMeasurements, MqttMeasurementsInput,
+    MqttProtocol, MqttSettings, MqttTopic, Op, Record, RecordKey, RecordStatus, StageError, Step,
+    MAX_RECORD_LEN, MQTT_TOPIC_MAX_LEN, RESET_ORDER,
 };
 use evse_core::charger::{Mode, UserSettings};
 use evse_core::measurement::Quantity;
@@ -20,7 +21,7 @@ const PASSWORD: &str = "s3cret-pass";
 
 type Flash = BTreeMap<u8, Vec<u8>>;
 
-fn input_of(f: &MqttFields<'static>) -> MqttInput<'static> {
+fn input_of<'a>(f: &MqttFields<'a>) -> MqttInput<'a> {
     MqttInput {
         enabled: f.enabled,
         host: f.host,
@@ -30,13 +31,15 @@ fn input_of(f: &MqttFields<'static>) -> MqttInput<'static> {
         user: f.user,
         password: f.password,
         base_topic: f.base_topic,
-        grid_power_topic: f.topics[0],
-        grid_current_l1_topic: f.topics[1],
-        grid_current_l2_topic: f.topics[2],
-        grid_current_l3_topic: f.topics[3],
-        grid_voltage_topic: f.topics[4],
-        use_retained: f.use_retained,
-        grid_power_limit_topic: f.limit_topic,
+        measurements: MqttMeasurementsInput {
+            grid_power_topic: f.topics[0],
+            grid_current_l1_topic: f.topics[1],
+            grid_current_l2_topic: f.topics[2],
+            grid_current_l3_topic: f.topics[3],
+            grid_voltage_topic: f.topics[4],
+            use_retained: f.use_retained,
+            grid_power_limit_topic: f.limit_topic,
+        },
     }
 }
 
@@ -87,7 +90,7 @@ fn the_largest_record_is_550_bytes_and_matches_its_golden() {
     assert!(f.topics.iter().all(|t| t.len() == MQTT_TOPIC_MAX_LEN));
     assert_eq!(f.limit_topic.len(), MQTT_TOPIC_MAX_LEN);
     let settings = validate_mqtt(&input_of(&f), DEVICE_ID).expect("valid at every bound");
-    assert!(settings.use_retained);
+    assert!(settings.measurements.use_retained);
     let bytes = encode(&Record::Mqtt(settings.clone())).expect("fits");
     assert_eq!(bytes.len(), 550);
     assert!(bytes.len() <= MAX_RECORD_LEN);
@@ -129,7 +132,7 @@ fn the_v1_golden_reads_with_the_option_off() {
     assert_eq!(v1.len(), 496);
     assert_eq!(v1, mqtt_v1_bytes(&f));
     let settings = decode_mqtt(&v1).expect("v1 reads");
-    assert!(!settings.use_retained);
+    assert!(!settings.measurements.use_retained);
     assert_eq!(
         settings,
         validate_mqtt(&input_of(&f), DEVICE_ID).expect("valid")
@@ -178,7 +181,10 @@ fn versions_and_layouts_outside_v1_to_v3_are_unreadable() {
     };
     let v2 = mqtt_v2_bytes(&on);
     let p2 = &v2[2..v2.len() - 4];
-    assert_eq!(decode_mqtt(&v2).map(|m| m.use_retained), Ok(true));
+    assert_eq!(
+        decode_mqtt(&v2).map(|m| m.measurements.use_retained),
+        Ok(true)
+    );
     let with_topic = MqttFields {
         limit_topic: "meter/limit",
         ..on
@@ -333,16 +339,7 @@ proptest! {
         use_retained in any::<bool>(),
         limit_topic in "[a-z0-9/+#$]{0,60}",
     ) {
-        let i = MqttInput {
-            host: &host,
-            port,
-            user: &user,
-            password: &password,
-            grid_power_topic: &topic,
-            use_retained,
-            grid_power_limit_topic: &limit_topic,
-            ..base()
-        };
+        let i = MqttInput { host: &host, port, user: &user, password: &password, measurements: MqttMeasurementsInput { grid_power_topic: &topic, use_retained, grid_power_limit_topic: &limit_topic, ..base().measurements }, ..base() };
         if let Ok(m) = validate_mqtt(&i, DEVICE_ID) {
             let bytes = encode(&Record::Mqtt(m.clone())).expect("fits");
             prop_assert!(bytes.len() <= 550);
@@ -598,14 +595,20 @@ fn a_measurement_topic_is_at_most_52_bytes_and_empty_means_not_subscribed() {
     let t53 = "t".repeat(53);
     assert!(validate_mqtt(
         &MqttInput {
-            grid_voltage_topic: &t52,
+            measurements: MqttMeasurementsInput {
+                grid_voltage_topic: &t52,
+                ..base().measurements
+            },
             ..base()
         },
         DEVICE_ID
     )
     .is_ok());
     let e = refused(MqttInput {
-        grid_voltage_topic: &t53,
+        measurements: MqttMeasurementsInput {
+            grid_voltage_topic: &t53,
+            ..base().measurements
+        },
         ..base()
     });
     assert_eq!(
@@ -613,16 +616,22 @@ fn a_measurement_topic_is_at_most_52_bytes_and_empty_means_not_subscribed() {
         ("grid_voltage_topic", Bounds::Length { min: 0, max: 52 })
     );
     let none = MqttInput {
-        grid_power_topic: "",
-        grid_current_l1_topic: "",
-        grid_current_l2_topic: "",
-        grid_current_l3_topic: "",
-        grid_voltage_topic: "",
+        measurements: MqttMeasurementsInput {
+            grid_power_topic: "",
+            grid_current_l1_topic: "",
+            grid_current_l2_topic: "",
+            grid_current_l3_topic: "",
+            grid_voltage_topic: "",
+            ..base().measurements
+        },
         ..base()
     };
     assert!(validate_mqtt(&none, DEVICE_ID).is_ok());
     let e = refused(MqttInput {
-        grid_power_limit_topic: &t53,
+        measurements: MqttMeasurementsInput {
+            grid_power_limit_topic: &t53,
+            ..base().measurements
+        },
         ..base()
     });
     assert_eq!(
@@ -634,14 +643,20 @@ fn a_measurement_topic_is_at_most_52_bytes_and_empty_means_not_subscribed() {
 #[test]
 fn scenario_wildcard_topic() {
     let e = refused(MqttInput {
-        grid_current_l1_topic: "zigbee2mqtt/+/rms_current",
+        measurements: MqttMeasurementsInput {
+            grid_current_l1_topic: "zigbee2mqtt/+/rms_current",
+            ..base().measurements
+        },
         ..base()
     });
     assert_eq!(e.field, "grid_current_l1_topic");
     for bad in ["a/#", "a/b+", "$SYS/broker", "/a", "a/", "a\0b"] {
         assert_eq!(
             refused(MqttInput {
-                grid_power_topic: bad,
+                measurements: MqttMeasurementsInput {
+                    grid_power_topic: bad,
+                    ..base().measurements
+                },
                 ..base()
             })
             .field,
@@ -654,13 +669,19 @@ fn scenario_wildcard_topic() {
 #[test]
 fn scenario_same_topic_twice() {
     let e = refused(MqttInput {
-        grid_current_l1_topic: "meter/a",
-        grid_current_l2_topic: "meter/a",
+        measurements: MqttMeasurementsInput {
+            grid_current_l1_topic: "meter/a",
+            grid_current_l2_topic: "meter/a",
+            ..base().measurements
+        },
         ..base()
     });
     assert_eq!(e.field, "grid_current_l2_topic");
     let limit = refused(MqttInput {
-        grid_power_limit_topic: "nova/meter/grid_power",
+        measurements: MqttMeasurementsInput {
+            grid_power_limit_topic: "nova/meter/grid_power",
+            ..base().measurements
+        },
         ..base()
     });
     assert_eq!(limit.field, "grid_power_limit_topic");
@@ -669,13 +690,19 @@ fn scenario_same_topic_twice() {
 #[test]
 fn a_measurement_topic_is_not_under_the_base_topic() {
     let under = MqttInput {
-        grid_power_topic: "nova/010203/status",
+        measurements: MqttMeasurementsInput {
+            grid_power_topic: "nova/010203/status",
+            ..base().measurements
+        },
         ..base()
     };
     assert_eq!(refused(under).field, "grid_power_topic");
     // Only `<base>/...` is reserved: a sibling that shares the prefix is not under it.
     let sibling = MqttInput {
-        grid_power_topic: "nova/0102034/x",
+        measurements: MqttMeasurementsInput {
+            grid_power_topic: "nova/0102034/x",
+            ..base().measurements
+        },
         ..base()
     };
     assert!(validate_mqtt(&sibling, DEVICE_ID).is_ok());
@@ -800,17 +827,55 @@ fn scenario_damaged_record() {
     // firmware's gate skips this record.
     assert!(!RecordKey::Mqtt.gates_image_mark());
     r.m.image_confirmed();
-    r.m.stage_mqtt(basic()).expect("staged");
+    r.m.stage_mqtt_connection(basic()).expect("staged");
     assert!(r.m.warnings().mqtt_config_unreadable);
     r.flush();
     assert!(!r.m.warnings().mqtt_config_unreadable);
-    assert_eq!(r.m.mqtt(), &basic());
+    // The connection stored; the topics are lost with the record.
+    assert_eq!(
+        r.m.mqtt(),
+        &MqttSettings {
+            measurements: MqttMeasurements::default(),
+            ..basic()
+        }
+    );
+}
+
+/// m2-measurements-page, review 1.5: after a damaged record each part stores alone, over the
+/// defaults of the other.
+#[test]
+fn a_part_stored_after_a_damaged_record_leaves_the_other_at_its_defaults() {
+    let mut flash = with_mqtt();
+    let bytes = flash.get_mut(&7).expect("stored");
+    let mid = bytes.len() / 2;
+    bytes[mid] ^= 1;
+    for connection in [true, false] {
+        let mut r = Rig::marked(flash.clone());
+        assert!(r.m.warnings().mqtt_config_unreadable);
+        let expected = if connection {
+            r.m.stage_mqtt_connection(basic()).expect("staged");
+            MqttSettings {
+                measurements: MqttMeasurements::default(),
+                ..basic()
+            }
+        } else {
+            r.m.stage_mqtt_measurements(basic().measurements)
+                .expect("staged");
+            MqttSettings {
+                measurements: basic().measurements,
+                ..MqttSettings::fail_safe(DEVICE_ID)
+            }
+        };
+        r.flush();
+        assert!(!r.m.warnings().mqtt_config_unreadable);
+        assert_eq!(load(&r.flash).mqtt(), &expected);
+    }
 }
 
 #[test]
 fn scenario_broker_changed() {
     let mut r = Rig::marked(with_mqtt());
-    r.m.stage_mqtt(host_settings("192.168.1.9"))
+    r.m.stage_mqtt_connection(host_settings("192.168.1.9"))
         .expect("staged");
     // Staged is not stored: the running settings are the old ones and nothing was reported.
     assert_eq!(r.m.mqtt().host.as_str(), "broker.local.lan");
@@ -835,7 +900,7 @@ fn scenario_broker_changed() {
 fn scenario_store_fails() {
     let mut r = Rig::marked(with_mqtt());
     r.failing = true;
-    r.m.stage_mqtt(host_settings("192.168.1.9"))
+    r.m.stage_mqtt_connection(host_settings("192.168.1.9"))
         .expect("staged");
     r.flush();
     assert_eq!(r.completions, [Completion::MqttRefused]);
@@ -853,7 +918,10 @@ fn scenario_store_fails() {
 #[test]
 fn scenario_before_the_image_mark() {
     let mut r = Rig::boot(unit_flash());
-    assert_eq!(r.m.stage_mqtt(basic()), Err(StageError::ImageNotConfirmed));
+    assert_eq!(
+        r.m.stage_mqtt_connection(basic()),
+        Err(StageError::ImageNotConfirmed)
+    );
     // Never queued: nothing is written when the mark comes.
     assert!(r.m.poll_write(0).is_none());
     r.m.image_confirmed();
@@ -862,7 +930,7 @@ fn scenario_before_the_image_mark() {
     // Also with a record already stored: the rule is the mark, not the record.
     let mut stored = Rig::boot(with_mqtt());
     assert_eq!(
-        stored.m.stage_mqtt(basic()),
+        stored.m.stage_mqtt_connection(basic()),
         Err(StageError::ImageNotConfirmed)
     );
 }
@@ -870,15 +938,19 @@ fn scenario_before_the_image_mark() {
 #[test]
 fn a_second_job_is_busy_until_the_first_ends() {
     let mut r = Rig::marked(unit_flash());
-    r.m.stage_mqtt(basic()).expect("staged");
-    assert_eq!(r.m.stage_mqtt(basic()), Err(StageError::Busy));
+    r.m.stage_mqtt_connection(basic()).expect("staged");
+    assert_eq!(r.m.stage_mqtt_connection(basic()), Err(StageError::Busy));
     let Some(Step::Run(op)) = r.m.poll_write(0) else {
         panic!("due");
     };
-    assert_eq!(r.m.stage_mqtt(basic()), Err(StageError::Busy), "in flight");
+    assert_eq!(
+        r.m.stage_mqtt_connection(basic()),
+        Err(StageError::Busy),
+        "in flight"
+    );
     r.complete(&op);
     assert_eq!(r.completions, [Completion::MqttStored]);
-    r.m.stage_mqtt(host_settings("192.168.1.9"))
+    r.m.stage_mqtt_connection(host_settings("192.168.1.9"))
         .expect("free again");
 }
 
@@ -886,10 +958,13 @@ fn a_second_job_is_busy_until_the_first_ends() {
 fn a_staged_value_is_validated_again() {
     let mut r = Rig::marked(unit_flash());
     let mut bad = basic();
-    bad.grid_power_topic.clear();
-    bad.grid_power_topic.push_str("a/+").expect("fits");
+    bad.measurements.grid_power_topic.clear();
+    bad.measurements
+        .grid_power_topic
+        .push_str("a/+")
+        .expect("fits");
     assert!(
-        matches!(r.m.stage_mqtt(bad), Err(StageError::Invalid(e)) if e.field == "grid_power_topic")
+        matches!(r.m.stage_mqtt_measurements(bad.measurements), Err(StageError::Invalid(e)) if e.field == "grid_power_topic")
     );
     assert!(r.m.poll_write(0).is_none());
 }
@@ -909,7 +984,7 @@ fn the_off_goes_first_and_the_meter_last() {
     core1.count(60_000, 230_000 * 16_000);
     let _ = r.m.observe_energy(60_000, 60_000, &core1.c.clone());
     assert!(r.m.flush_energy(60_000));
-    r.m.stage_mqtt(basic()).expect("staged");
+    r.m.stage_mqtt_connection(basic()).expect("staged");
     r.now = 60_000;
     r.flush();
     let written: Vec<RecordKey> = r.ops.iter().map(|(k, _)| *k).collect();
@@ -949,10 +1024,13 @@ fn scenario_mqtt_password_erased_by_the_reset() {
 #[test]
 fn scenario_a_staged_mqtt_job_is_refused_by_a_reset() {
     let mut r = Rig::marked(with_mqtt());
-    r.m.stage_mqtt(host_settings("192.168.1.9"))
+    r.m.stage_mqtt_connection(host_settings("192.168.1.9"))
         .expect("staged");
     r.m.factory_reset(0);
-    assert_eq!(r.m.stage_mqtt(basic()), Err(StageError::Resetting));
+    assert_eq!(
+        r.m.stage_mqtt_connection(basic()),
+        Err(StageError::Resetting)
+    );
     r.flush();
     assert_eq!(
         r.completions
@@ -977,7 +1055,7 @@ fn scenario_a_staged_mqtt_job_is_refused_by_a_reset() {
 #[test]
 fn a_store_in_flight_when_a_reset_starts_is_not_applied() {
     let mut r = Rig::marked(with_mqtt());
-    r.m.stage_mqtt(host_settings("192.168.1.9"))
+    r.m.stage_mqtt_connection(host_settings("192.168.1.9"))
         .expect("staged");
     let Some(Step::Run(op)) = r.m.poll_write(0) else {
         panic!("due");
@@ -1007,7 +1085,7 @@ fn flash_with_v1_golden() -> Flash {
 fn scenario_record_stored_before_the_retained_option() {
     let m = load(&flash_with_v1_golden());
     assert_eq!(m.boot_status(RecordKey::Mqtt), RecordStatus::Loaded);
-    assert!(!m.mqtt().use_retained);
+    assert!(!m.mqtt().measurements.use_retained);
     assert!(m.mqtt().enabled);
     assert!(!m.warnings().mqtt_config_unreadable);
 }
@@ -1023,7 +1101,7 @@ fn scenario_record_from_a_newer_firmware() {
         RecordStatus::Unreadable(_)
     ));
     assert!(!m.mqtt().enabled);
-    assert!(!m.mqtt().use_retained);
+    assert!(!m.mqtt().measurements.use_retained);
     assert!(m.warnings().mqtt_config_unreadable);
 }
 
@@ -1031,30 +1109,34 @@ fn scenario_record_from_a_newer_firmware() {
 fn a_unit_loaded_from_the_v1_golden_stores_in_version_3() {
     let mut r = Rig::marked(flash_with_v1_golden());
     let mut next = r.m.mqtt().clone();
-    next.use_retained = true;
-    r.m.stage_mqtt(next.clone()).expect("staged");
+    next.measurements.use_retained = true;
+    r.m.stage_mqtt_measurements(next.measurements.clone())
+        .expect("staged");
     r.flush();
     assert_eq!(r.completions, [Completion::MqttStored]);
     let stored = r.flash.get(&7).expect("stored");
     assert_eq!(stored[1], 3, "written in version 3");
     assert_eq!(decode_mqtt(stored), Ok(next.clone()));
-    assert!(r.m.mqtt().use_retained);
+    assert!(r.m.mqtt().measurements.use_retained);
     // A reboot reads the option back.
     assert_eq!(load(&r.flash).mqtt(), &next);
 }
 
 #[test]
 fn the_option_defaults_off_and_follows_the_input() {
-    assert!(!basic().use_retained);
+    assert!(!basic().measurements.use_retained);
     let on = validate_mqtt(
         &MqttInput {
-            use_retained: true,
+            measurements: MqttMeasurementsInput {
+                use_retained: true,
+                ..base().measurements
+            },
             ..base()
         },
         DEVICE_ID,
     )
     .expect("valid");
-    assert!(on.use_retained);
+    assert!(on.measurements.use_retained);
     let bytes = encode(&Record::Mqtt(on)).expect("fits");
     let on_fields = MqttFields {
         use_retained: true,
@@ -1066,7 +1148,7 @@ fn the_option_defaults_off_and_follows_the_input() {
         [1, 0],
         "the option, then the empty topic"
     );
-    assert!(!MqttSettings::fail_safe(DEVICE_ID).use_retained);
+    assert!(!MqttSettings::fail_safe(DEVICE_ID).measurements.use_retained);
 }
 
 #[test]
@@ -1075,12 +1157,12 @@ fn scenario_record_stored_before_the_dynamic_power_limit_topic() {
     flash.insert(7, golden("mqtt_v2_largest.bin"));
     let m = load(&flash);
     assert_eq!(m.boot_status(RecordKey::Mqtt), RecordStatus::Loaded);
-    assert!(m.mqtt().enabled && m.mqtt().use_retained);
+    assert!(m.mqtt().enabled && m.mqtt().measurements.use_retained);
     assert_eq!(
-        m.mqtt().grid_voltage_topic.as_str(),
+        m.mqtt().measurements.grid_voltage_topic.as_str(),
         largest_fields().topics[4]
     );
-    assert_eq!(m.mqtt().grid_power_limit_topic.as_str(), "");
+    assert_eq!(m.mqtt().measurements.grid_power_limit_topic.as_str(), "");
     assert!(!m.warnings().mqtt_config_unreadable);
 }
 
@@ -1089,13 +1171,17 @@ fn scenario_topic_stored() {
     let mut r = Rig::marked(with_mqtt());
     let next = validate_mqtt(
         &MqttInput {
-            grid_power_limit_topic: "home/meter/power_limit",
+            measurements: MqttMeasurementsInput {
+                grid_power_limit_topic: "home/meter/power_limit",
+                ..base().measurements
+            },
             ..base()
         },
         DEVICE_ID,
     )
     .expect("valid");
-    r.m.stage_mqtt(next.clone()).expect("staged");
+    r.m.stage_mqtt_measurements(next.measurements.clone())
+        .expect("staged");
     r.flush();
     assert_eq!(r.completions, [Completion::MqttStored]);
     let after = load(&r.flash);
@@ -1112,8 +1198,362 @@ fn scenario_six_topics_of_the_maximum_length() {
     let largest = validate_mqtt(&input_of(&largest_fields()), DEVICE_ID).expect("valid");
     assert!(largest.topics().iter().all(|(_, t)| t.len() == 52));
     let mut r = Rig::marked(with_mqtt());
-    r.m.stage_mqtt(largest.clone()).expect("staged");
+    r.m.stage_mqtt_connection(largest.clone()).expect("staged");
+    r.flush();
+    r.m.stage_mqtt_measurements(largest.measurements.clone())
+        .expect("staged");
+    r.flush();
+    assert_eq!(r.completions, [Completion::MqttStored; 2]);
+    assert_eq!(load(&r.flash).mqtt(), &largest);
+}
+
+// ---- m2-measurements-page 1.1, 1.2: two parts, one record ----
+
+/// Six distinct topics and the option on, behind the `BASIC` connection.
+const SIX: MqttFields<'static> = MqttFields {
+    use_retained: true,
+    limit_topic: "nova/meter/grid_power_limit",
+    ..MqttFields::BASIC
+};
+
+fn topic(t: &str) -> MqttTopic {
+    t.try_into().expect("fits")
+}
+
+/// The measurement part of `f`, written name by name: a swap in the code under test shows.
+fn measurements_of(f: &MqttFields<'_>) -> MqttMeasurements {
+    let [power, l1, l2, l3, voltage] = f.topics;
+    MqttMeasurements {
+        grid_power_topic: topic(power),
+        grid_current_l1_topic: topic(l1),
+        grid_current_l2_topic: topic(l2),
+        grid_current_l3_topic: topic(l3),
+        grid_voltage_topic: topic(voltage),
+        use_retained: f.use_retained,
+        grid_power_limit_topic: topic(f.limit_topic),
+    }
+}
+
+fn flash_of(bytes: Vec<u8>) -> Flash {
+    let mut f = unit_flash();
+    f.insert(7, bytes);
+    f
+}
+
+/// The connection settings another PUT submits: every field differs from `BASIC`. Its
+/// measurement part is empty, as the router of the connection resource builds it.
+fn new_connection(base_topic: &str) -> MqttSettings {
+    validate_mqtt(
+        &MqttInput {
+            enabled: true,
+            host: "192.168.1.9",
+            port: 8883,
+            protocol: "3.1.1",
+            client_id: "garage",
+            user: "other",
+            password: "other-pass",
+            base_topic,
+            measurements: MqttMeasurementsInput::default(),
+        },
+        DEVICE_ID,
+    )
+    .expect("valid")
+}
+
+#[test]
+fn scenario_update_with_topics_stored() {
+    let five = MqttFields {
+        use_retained: false,
+        limit_topic: "",
+        ..SIX
+    };
+    let retained = MqttFields {
+        limit_topic: "",
+        ..SIX
+    };
+    for (bytes, fields) in [
+        (mqtt_v1_bytes(&five), five),
+        (mqtt_v2_bytes(&retained), retained),
+        (mqtt_bytes(&SIX), SIX),
+    ] {
+        let version = bytes[1];
+        let mut r = Rig::marked(flash_of(bytes.clone()));
+        assert_eq!(
+            r.m.mqtt().measurements,
+            measurements_of(&fields),
+            "v{version}"
+        );
+        assert!(!r.m.warnings().mqtt_config_unreadable, "v{version}");
+        assert!(r.m.poll_write(1_000_000).is_none(), "v{version}: no write");
+        assert_eq!(r.flash.get(&7), Some(&bytes));
+    }
+}
+
+#[test]
+fn scenario_connection_stored() {
+    let mut r = Rig::marked(flash_of(mqtt_bytes(&SIX)));
+    r.m.stage_mqtt_connection(new_connection("nova/other"))
+        .expect("staged");
     r.flush();
     assert_eq!(r.completions, [Completion::MqttStored]);
-    assert_eq!(load(&r.flash).mqtt(), &largest);
+    let after = load(&r.flash);
+    assert_eq!(after.mqtt().host.as_str(), "192.168.1.9");
+    assert_eq!(after.mqtt().measurements, measurements_of(&SIX));
+}
+
+#[test]
+fn scenario_measurements_stored() {
+    let mut r = Rig::marked(with_mqtt());
+    let next = validate_mqtt_measurements(&MqttMeasurementsInput {
+        grid_power_topic: "home/meter/new_power",
+        ..MqttMeasurementsInput::default()
+    })
+    .expect("valid");
+    r.m.stage_mqtt_measurements(next.clone()).expect("staged");
+    r.flush();
+    assert_eq!(r.completions, [Completion::MqttStored]);
+    let after = load(&r.flash);
+    assert_eq!(
+        after.mqtt(),
+        &MqttSettings {
+            measurements: next,
+            ..basic()
+        }
+    );
+    // The subscribe list is `topics()` zipped with `Quantity::ALL`.
+    assert_eq!(
+        after.mqtt().topics()[Quantity::GridPower.index()].1,
+        "home/meter/new_power"
+    );
+}
+
+#[test]
+fn scenario_measurements_stored_before_any_connection() {
+    let mut r = Rig::marked(unit_flash());
+    r.m.stage_mqtt_measurements(measurements_of(&SIX))
+        .expect("staged");
+    r.flush();
+    assert_eq!(r.completions, [Completion::MqttStored]);
+    let after = load(&r.flash);
+    assert!(!after.mqtt().enabled);
+    assert_eq!(
+        after.mqtt(),
+        &MqttSettings {
+            measurements: measurements_of(&SIX),
+            ..MqttSettings::fail_safe(DEVICE_ID)
+        }
+    );
+}
+
+#[test]
+fn scenario_two_stores_at_once() {
+    for connection_first in [true, false] {
+        let mut r = Rig::marked(flash_of(mqtt_bytes(&SIX)));
+        let connection = new_connection("nova/other");
+        let measurements = MqttMeasurements::default();
+        let second = |r: &mut Rig| {
+            if connection_first {
+                r.m.stage_mqtt_measurements(measurements.clone())
+            } else {
+                r.m.stage_mqtt_connection(connection.clone())
+            }
+        };
+        if connection_first {
+            r.m.stage_mqtt_connection(connection.clone())
+                .expect("staged");
+        } else {
+            r.m.stage_mqtt_measurements(measurements.clone())
+                .expect("staged");
+        }
+        assert_eq!(second(&mut r), Err(StageError::Busy), "queued");
+        let Some(Step::Run(op)) = r.m.poll_write(0) else {
+            panic!("due");
+        };
+        assert_eq!(second(&mut r), Err(StageError::Busy), "in flight");
+        r.complete(&op);
+        r.flush();
+        assert_eq!(r.completions, [Completion::MqttStored]);
+        let after = load(&r.flash);
+        let expected = if connection_first {
+            MqttSettings {
+                measurements: measurements_of(&SIX),
+                ..connection.clone()
+            }
+        } else {
+            MqttSettings {
+                measurements: measurements.clone(),
+                ..basic()
+            }
+        };
+        assert_eq!(after.mqtt(), &expected);
+    }
+}
+
+#[test]
+fn scenario_base_topic_above_a_stored_topic() {
+    for fields in [
+        MqttFields {
+            topics: ["home/meter/power", "", "", "", ""],
+            ..MqttFields::BASIC
+        },
+        MqttFields {
+            topics: [""; 5],
+            limit_topic: "home/meter/power",
+            ..MqttFields::BASIC
+        },
+    ] {
+        let mut r = Rig::marked(flash_of(mqtt_bytes(&fields)));
+        let refusal = r.m.stage_mqtt_connection(new_connection("home/meter"));
+        assert!(
+            matches!(&refusal, Err(StageError::Invalid(e)) if e.field == "base_topic"),
+            "{refusal:?}"
+        );
+        assert!(r.m.poll_write(0).is_none(), "nothing is stored");
+    }
+    // On a store of the measurements, the refused field is the topic.
+    let mut r = Rig::marked(with_mqtt());
+    let under = MqttMeasurements {
+        grid_voltage_topic: topic("nova/010203/volts"),
+        ..MqttMeasurements::default()
+    };
+    let refusal = r.m.stage_mqtt_measurements(under);
+    assert!(
+        matches!(&refusal, Err(StageError::Invalid(e)) if e.field == "grid_voltage_topic"),
+        "{refusal:?}"
+    );
+    assert!(r.m.poll_write(0).is_none());
+}
+
+#[test]
+fn a_connection_store_still_names_its_own_refused_field() {
+    let mut r = Rig::marked(with_mqtt());
+    let mut bad = new_connection("nova/other");
+    bad.host.clear();
+    let refusal = r.m.stage_mqtt_connection(bad);
+    assert!(
+        matches!(&refusal, Err(StageError::Invalid(e)) if e.field == "host"),
+        "{refusal:?}"
+    );
+}
+
+#[test]
+fn the_measurement_part_alone_is_held_to_the_topic_rules() {
+    let refused = |i| validate_mqtt_measurements(&i).expect_err("refused").field;
+    assert_eq!(
+        refused(MqttMeasurementsInput {
+            grid_current_l2_topic: "a/+",
+            ..Default::default()
+        }),
+        "grid_current_l2_topic"
+    );
+    assert_eq!(
+        refused(MqttMeasurementsInput {
+            grid_power_topic: "meter/a",
+            grid_voltage_topic: "meter/a",
+            ..Default::default()
+        }),
+        "grid_voltage_topic"
+    );
+    assert_eq!(
+        refused(MqttMeasurementsInput {
+            grid_power_limit_topic: &"t".repeat(53),
+            ..Default::default()
+        }),
+        "grid_power_limit_topic"
+    );
+}
+
+#[derive(Clone, Debug)]
+struct Owned {
+    enabled: bool,
+    port: u16,
+    protocol: u8,
+    client_id: String,
+    user: String,
+    password: String,
+    base_topic: String,
+    topics: [String; 6],
+    use_retained: bool,
+}
+
+impl Owned {
+    /// The connection of `self` with the measurements of `m`.
+    fn fields<'a>(&'a self, m: &'a Owned) -> MqttFields<'a> {
+        let [power, l1, l2, l3, voltage, limit] = &m.topics;
+        MqttFields {
+            enabled: self.enabled,
+            host: "broker.lan",
+            port: self.port,
+            protocol: self.protocol,
+            client_id: &self.client_id,
+            user: &self.user,
+            password: &self.password,
+            base_topic: &self.base_topic,
+            topics: [power, l1, l2, l3, voltage],
+            use_retained: m.use_retained,
+            limit_topic: limit,
+        }
+    }
+}
+
+prop_compose! {
+    /// Valid settings: every set topic is distinct by its prefix and outside `base/`.
+    fn owned()(
+        enabled in any::<bool>(),
+        port in 1u16..,
+        protocol in 0u8..2,
+        client_id in "[a-z0-9_-]{1,23}",
+        user in "[a-z]{1,32}",
+        password in "[a-z0-9]{0,64}",
+        base in "[a-z]{1,27}",
+        suffixes in prop::array::uniform6(prop::option::of("[a-z]{1,49}")),
+        use_retained in any::<bool>(),
+    ) -> Owned {
+        let mut n = 0;
+        let topics = suffixes.map(|s| {
+            n += 1;
+            s.map_or_else(String::new, |s| format!("t{n}/{s}"))
+        });
+        Owned {
+            enabled, port, protocol, client_id, user, password,
+            base_topic: format!("base/{base}"), topics, use_retained,
+        }
+    }
+}
+
+proptest! {
+    /// INV1 and INV2: after a store of one part, the record holds that part as submitted and the
+    /// other byte for byte as before.
+    #[test]
+    fn one_part_stored_leaves_the_other_equal(
+        before in owned(),
+        next in owned(),
+        connection in any::<bool>(),
+    ) {
+        let mut r = Rig::marked(flash_of(mqtt_bytes(&before.fields(&before))));
+        let submitted = validate_mqtt(&input_of(&next.fields(&next)), DEVICE_ID).expect("valid");
+        let expected = if connection {
+            r.m.stage_mqtt_connection(submitted).expect("staged");
+            next.fields(&before)
+        } else {
+            r.m.stage_mqtt_measurements(submitted.measurements).expect("staged");
+            before.fields(&next)
+        };
+        r.flush();
+        prop_assert_eq!(&r.completions, &[Completion::MqttStored]);
+        prop_assert_eq!(r.flash.get(&7), Some(&mqtt_bytes(&expected)));
+    }
+}
+
+// ---- m2-measurements-page 1.3: the record the previous image reads ----
+
+/// `mqtt_bytes` is the previous encoder's layout, built without the crate's (the v3 golden pins
+/// both).
+#[test]
+fn scenario_return_to_the_previous_image() {
+    let mut r = Rig::marked(with_mqtt());
+    r.m.stage_mqtt_measurements(measurements_of(&SIX))
+        .expect("staged");
+    r.flush();
+    assert_eq!(r.flash.get(&7), Some(&mqtt_bytes(&SIX)));
 }

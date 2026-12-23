@@ -6,10 +6,15 @@ It is an option, off until you turn it on. It helps you avoid tripping your main
 
 ## Quick setup
 
-1. Your meter readings must reach Nova. Your smart home system (for example Home Assistant) passes them on using MQTT, a common way for devices at home to share values. Whoever set up your smart home can do this with [the meter recipe](mqtt-meter-recipe.md).
-2. Open **Settings, Installer**. **Maximum current (A)** and **Phase count** describe your electrical installation: they must match what the electrician installed. Ask them if you are not sure. Then press **Save**. Nova cannot save load shedding before this.
-3. Open **Settings, Load shedding** and turn on **Enable load shedding**.
-4. Fill in **Power limit (W)**: the power of your subscription.
+Do the steps in this order. Load shedding saved before its meter values arrive pauses the charge or drops it to 6 A until they do.
+
+1. Connect Nova to your smart home. Your smart home system (for example Home Assistant) passes on your meter readings using MQTT, a common way for devices at home to share values. It goes through a **broker**, a server on your network that passes messages on. Open **Settings, MQTT**, turn on **Enable MQTT**, type the broker's address (for example `192.168.1.10`) and its user and password if it has them, then press **Save**. **Connection** should show `Connected`. No smart home? A meter that sends MQTT by itself (for example a Shelly Gen1) works too: you only need a broker.
+2. Choose the measurements. Open **Settings, Measurements**. A **topic** is the name under which one value is sent. In the **Grid power** row, type the topic of the power of your whole house, car included, for example `nova/meter/grid_power`, then press **Save**. The row should soon say something like `The house takes 1,240 W from the grid`. Whoever set up your smart home can send these values with [the meter recipe](mqtt-meter-recipe.md). If your meter sends MQTT by itself, type the meter's own topic.
+
+   Then check the value. Switch on a kettle: at the next values, the figure should rise by about 2,000 W. Without solar panels, the row must never say `The house sends`. If either check fails, do not turn load shedding on yet: ask whoever set up your smart home.
+3. Open **Settings, Installer**. **Maximum current (A)** and **Phase count** describe your electrical installation: they must match what the electrician installed. Ask them if you are not sure. For example, a 32 A single-phase charger: 32 and **Single-phase**. Then press **Save**. Nova cannot save load shedding before this.
+4. Open **Settings, Load shedding** and turn on **Enable load shedding**.
+5. Fill in **Power limit (W)**: the power of your subscription.
 
    | Your subscription | Type |
    |---|---|
@@ -19,7 +24,7 @@ It is an option, off until you turn it on. It helps you avoid tripping your main
 
    Nova adds no margin of its own. If you want one, type a lower number.
 
-5. Press **Save**. Leave the other settings as they are.
+6. Press **Save**. Leave the other settings as they are. For a 9 kVA subscription, you have typed one number: 9000.
 
 That is all most homes need. These settings pages ask for the installer password.
 
@@ -30,13 +35,14 @@ The messages below show on the **Charging** screen. If you chose **Charge at 6 A
 | What you see | Why | What to do |
 |---|---|---|
 | `Paused: the meter has not sent a recent value. Resumes by itself.` | The meter is off, or sends too rarely | Open **Settings, Load shedding**. Under **What Nova sees**, each value shows how long ago it arrived. This starts again from zero with each new value. It is a problem only when it goes past **Meter value is too old after (seconds)**, on the same page. If no new value comes, check the meter. If values come, but slowly, raise that setting |
-| `Paused: Nova is waiting for a second meter reading. Resumes by itself.` | Nova has just restarted, or the MQTT settings were saved. It waits for two values before it trusts the meter | Wait up to a minute and a half |
+| `Paused: Nova is waiting for a second meter reading. Resumes by itself.` | Nova has just restarted, or the MQTT or measurement settings were saved. It waits for two values before it trusts the meter | Wait up to a minute and a half |
 | `Paused: the house uses too much. Resumes by itself.` | Less than 6 A is left, and a car cannot charge below 6 A | Switch something off, or wait: charging restarts by itself |
 | Charging often stops and restarts | What is left is close to 6 A | Use fewer appliances while the car charges |
-| `Paused: a meter value is not set up. An installer must fix it: open Settings, Load shedding with the installer password.` | A limit is set, but Nova does not receive the value it needs. The message says `no meter value is set up` when all of them are missing | On **Settings, Load shedding**, a note says which value is missing. Add it in **Settings, MQTT**, or empty that limit |
+| `Paused: a meter value is not set up. An installer must fix it: open Settings, Load shedding with the installer password.` | A limit is set, but Nova does not receive the value it needs. The message says `no meter value is set up` when all of them are missing | On **Settings, Load shedding**, a note says which value is missing. Add its topic in **Settings, Measurements**, or empty that limit |
 | `Paused: the meter sent a value Nova cannot read. Resumes by itself.` | The meter sent a word such as "unavailable", or an impossible number | Check the meter in your smart home system |
 | The house goes over the limit for a while | The meter's values arrive late, or the voltage is wrong | See [Late values](mqtt-meter-recipe.md#7-late-values) and [Voltage](mqtt-meter-recipe.md#6-voltage) |
 | `Paused by the controller.` with a **Resume** button, and charging does not restart by itself | Something other than Nova stopped the charge, for example a timer set in the charger. Or Nova restarted and is not sure that it had paused the charge itself: see [If Nova restarts](#if-nova-restarts) | Press **Resume** on the **Charging** screen. If the house uses too much at that moment, press it again later |
+| The warning `MQTT settings unreadable` | The stored connection and topics are damaged | Enter them again: **Settings, MQTT** first, then **Settings, Measurements**, **Power limit received** included if you used it. [Details](mqtt-meter-recipe.md#if-the-settings-were-lost) |
 | `Paused: the load shedding settings were lost. An installer must fix it: open Settings, Load shedding with the installer password.` | The stored settings are damaged | First open **Settings, Installer**, check **Maximum current (A)** and **Phase count**, and save. Then fill in **Settings, Load shedding** again and save |
 
 ## If the meter stops
@@ -68,13 +74,13 @@ In a few cases, Nova is not sure that it had paused the charge itself. It then s
 - Your home has one phase and your meter gives amps but no power. For example, type 45 for a 45 A main breaker.
 - Your home has three phases, where one phase can be overloaded while the total looks fine. For example, type 25 for a 3 × 25 A main breaker.
 
-It counts everything on the phase, car included. Nova then needs the current topic on **Settings, MQTT**, one for each phase the charger uses; without it, charging pauses or drops to 6 A, whichever you chose for a meter that stops. With both limits set, the stricter one wins. Some meters send their current (amps) later than their power (watts). Then use the power limit alone ([how to check](mqtt-meter-recipe.md#7-late-values)).
+It counts everything on the phase, car included. Nova then needs the current topic on **Settings, Measurements**, one for each phase the charger uses; without it, charging pauses or drops to 6 A, whichever you chose for a meter that stops. With both limits set, the stricter one wins. Some meters send their current (amps) later than their power (watts). Then use the power limit alone ([how to check](mqtt-meter-recipe.md#7-late-values)).
 
 **Meter value is too old after (seconds).** Choose about three times the time between two values of your meter: 90 for a meter that sends every 30 seconds. One missing value then does no harm. With a longer delay, Nova also takes longer to notice that the meter has stopped.
 
 **Wait before raising the current (seconds).** While the car charges, Nova speeds up only after the power has been free for this long, and only when a new meter value confirms it. This avoids ups and downs when appliances switch on and off. It does not delay slowing down, or restarting after a pause. Keep 60. A shorter wait can let the house go over the limit when the meter's values arrive late, or when an old value is sent again.
 
-**A limit that changes during the day (optional).** Your home automation can send Nova a lower power limit, for example at peak hours ([how](mqtt-meter-recipe.md#5-power-limit-topic-optional)). Nova uses the lower of the two. To cancel it, your home automation sends your normal limit again. Sending 0 pauses charging. When Nova restarts, it forgets the limit your home automation sent, even a 0, and uses your normal limit until a new one arrives. To avoid this, publish the limit as **retained**: Nova then receives it again after the restart. [The recipe](mqtt-meter-recipe.md#5-power-limit-topic-optional) already asks for this.
+**A limit that changes during the day (optional).** Your home automation can send Nova a lower power limit, for example at peak hours ([how](mqtt-meter-recipe.md#5-power-limit-topic-optional)). Nova uses the lower of the two. To cancel it, your home automation sends your normal limit again. Sending 0 pauses charging. When Nova restarts, or when you save **Settings, MQTT** or **Settings, Measurements**, it forgets the limit your home automation sent, even a 0. It uses your normal limit until a new one arrives. To avoid this, publish the limit as **retained** (the broker keeps the last message): Nova then receives it again. [The recipe](mqtt-meter-recipe.md#5-power-limit-topic-optional) already asks for this.
 
 Some meters, such as the French Linky, give VA instead of W. Then type your subscription as in the table above (6000 for 6 kVA). Do not convert anything.
 

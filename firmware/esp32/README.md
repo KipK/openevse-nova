@@ -53,9 +53,14 @@ the single-core path on any chip with `-- --features force-single-core` (implies
 
 MQTT (`src/mqtt.rs`, change `m2-mqtt-client`, design D3 to D8; details there, not repeated here): one `mqtt` task on
 core 0 runs a `minimq` client (MQTT 5 by default, 3.1.1 by setting) over one station TCP socket, with the settings of the
-`mqtt` record, no TLS. It subscribes to the five raw-number grid topics (readings in `shared::MQTT_READINGS`, read through
-`GET /api/v1/installer/mqtt`) and publishes a minimal state under its base topic, with a retained `online` / `offline`
-availability as last will. It never sends RAPI, queues a command or writes flash (`crates/api/tests/mqtt_never_acts.rs`).
+`mqtt` record, no TLS. It subscribes to the six raw-number grid topics (grid power, the current of L1, L2 and L3, voltage,
+power limit; readings in `shared::MQTT_READINGS`) and publishes a minimal state under its base topic, with a retained
+`online` / `offline` availability as last will. It never sends RAPI, queues a command or writes flash
+(`crates/api/tests/mqtt_never_acts.rs`).
+- Routes (`src/installer_path.rs`, installer session): the one `mqtt` record has two resources, each PUT keeping the
+  other part (`m2-measurements-page` D2, D3). `GET`/`PUT /api/v1/installer/mqtt`: the connection and its status.
+  `GET`/`PUT /api/v1/installer/measurements`: the six topics, `use_retained`, `mqtt_state` and the readings. A stored
+  PUT of either clears every reading and reconnects.
 - Sockets: the station stack has 12 slots (`src/net.rs`): embassy-net's DNS and DHCP sockets, mDNS, the SNTP query,
   the MQTT socket and the 7 HTTP connection sockets.
 - Heap rule (D5): a session takes 2 × 1024 B of TCP buffers, the `minimq` buffer (512 B receive, 1024 B transmit) and its

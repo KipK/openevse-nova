@@ -1,19 +1,22 @@
-/** The installer MQTT document of `GET`/`PUT /api/v1/installer/mqtt` (Nova v1 API). */
-export const quantities = ['grid_power', 'grid_current_l1', 'grid_current_l2', 'grid_current_l3', 'grid_voltage'] as const;
+/** The installer MQTT and measurements documents of the Nova v1 API. */
+export const quantities = [
+  'grid_power', 'grid_voltage', 'grid_current_l1', 'grid_current_l2', 'grid_current_l3', 'grid_power_limit',
+] as const;
 export type Quantity = typeof quantities[number];
-/** Unit message key per quantity (D4: watts positive = import, amperes, volts line to neutral). */
+/** Unit message key per quantity (watts positive = import, amperes, volts line to neutral). */
 export const unitKey: Record<Quantity, string> = {
-  grid_power: 'unit.watts', grid_current_l1: 'unit.amps', grid_current_l2: 'unit.amps', grid_current_l3: 'unit.amps', grid_voltage: 'unit.voltage',
+  grid_power: 'unit.watts', grid_voltage: 'unit.voltage', grid_current_l1: 'unit.amps', grid_current_l2: 'unit.amps',
+  grid_current_l3: 'unit.amps', grid_power_limit: 'unit.watts',
 };
 
 export type Reading = { value_milli?: number; error?: 'too_long' | 'not_a_number' | 'out_of_range'; age_ms: number; retained?: boolean };
+export type MqttState = 'disabled' | 'waiting_network' | 'connecting' | 'connected' | 'backoff' | 'yielded';
 export type MqttStatus = {
-  state: 'disabled' | 'waiting_network' | 'connecting' | 'connected' | 'backoff' | 'yielded';
+  state: MqttState;
   last_error: 'dns' | 'tcp' | 'timeout' | 'refused_auth' | 'refused' | 'protocol' | 'no_memory' | null;
   last_error_age_ms: number | null;
   connected_for_ms: number | null;
   dropped: { retained: number; unknown_topic: number; oversized: number };
-  readings: Record<Quantity, Reading | null> & { grid_power_limit?: Reading | null };
 };
 
 export type MqttSettings = {
@@ -24,28 +27,17 @@ export type MqttSettings = {
   client_id: string;
   user: string;
   base_topic: string;
-  use_retained: boolean;
-  /** Absent from a unit without load shedding: it is then neither shown nor sent. */
-  grid_power_limit_topic?: string;
-} & Record<`${Quantity}_topic`, string>;
+};
 export type MqttDocument = MqttSettings & { password_set: boolean; status: MqttStatus };
+
+export type MeasurementSettings = Record<`${Quantity}_topic`, string> & { use_retained: boolean };
+export type MeasurementsDocument = MeasurementSettings & { mqtt_state: MqttState; readings: Record<Quantity, Reading | null> };
 
 /** A number input binds a number, or null when it is emptied; an empty port is sent as 0 and refused by the device. */
 export type MqttForm = Omit<MqttSettings, 'port'> & { port: number | null; password: string; clear_password: boolean };
 
-export const topicFields = quantities.map(quantity => `${quantity}_topic` as const);
-
-/** A single-phase unit has no L2 and L3. A stored topic still shows: Nova subscribes to it, and it can be cleared. */
-export function shownQuantities(settings: MqttSettings, singlePhase: boolean): Quantity[] {
-  return quantities.filter(quantity => {
-    const threePhaseOnly = quantity === 'grid_current_l2' || quantity === 'grid_current_l3';
-    return !singlePhase || !threePhaseOnly || settings[`${quantity}_topic`] !== '';
-  });
-}
-
 export function toForm({ password_set: _, status: __, ...settings }: MqttDocument): MqttForm {
-  // An absent `use_retained` on PUT means false, so the form always carries the stored value as a boolean.
-  return { ...settings, use_retained: settings.use_retained === true, password: '', clear_password: false };
+  return { ...settings, password: '', clear_password: false };
 }
 
 /** The whole document; `password` only when the installer typed one or chose to clear it. Without a user the password goes too. */
@@ -54,4 +46,23 @@ export function toUpdate({ password, clear_password, port, ...settings }: MqttFo
   if (!settings.user || (!password && clear_password)) update.password = '';
   else if (password) update.password = password;
   return update;
+}
+
+/** The PUT document. It always carries `use_retained`: an absent one would mean false. */
+export function toTopics({ mqtt_state: _, readings: __, ...topics }: MeasurementsDocument): MeasurementSettings {
+  return topics;
+}
+
+export const hasNoTopic = (stored: MeasurementsDocument) => quantities.every(quantity => !stored[`${quantity}_topic`]);
+
+/**
+ * The rows of the Measurements page, placed from the stored documents only. A stored topic is never folded or hidden.
+ * L2 and L3 do not exist on a single-phase unit unless stored, so that they can be cleared.
+ */
+export function placeRows(topics: MeasurementSettings, needed: readonly Quantity[], singlePhase: boolean, unfoldAll: boolean) {
+  const existing = quantities.filter(quantity => !singlePhase || !!topics[`${quantity}_topic`]
+    || (quantity !== 'grid_current_l2' && quantity !== 'grid_current_l3'));
+  const shown = existing.filter(quantity => unfoldAll || quantity === 'grid_power' || quantity === 'grid_voltage'
+    || needed.includes(quantity) || !!topics[`${quantity}_topic`]);
+  return { shown, folded: existing.filter(quantity => !shown.includes(quantity)) };
 }

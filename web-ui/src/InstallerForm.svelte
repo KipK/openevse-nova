@@ -17,6 +17,9 @@
   form :global(p[data-error]) { padding: 10px 12px; border-radius: var(--radius); background: var(--red); color: var(--redink); }
   form :global([aria-invalid="true"]) { outline: 2px solid var(--redink); }
   form :global(label) { font-weight: 700; }
+  form :global(.check) { display: flex; align-items: center; gap: 10px; min-height: var(--target); }
+  form :global(.check input) { width: 22px; height: 22px; }
+  form :global(select) { box-sizing: border-box; width: 100%; min-height: var(--target); padding: 6px 12px; font: inherit; font-size: 16px; color: var(--ink); background: var(--paper); border: 1px solid var(--linestrong); border-radius: var(--radius); }
   form :global(input:not([type=checkbox]):not([type=radio])), form :global(textarea), form :global(button) {
     box-sizing: border-box; border: 1px solid var(--linestrong); border-radius: var(--radius);
     background: var(--paper); color: var(--ink); min-height: var(--target); padding: 6px 12px; font: inherit;

@@ -1,13 +1,16 @@
-//! The installer MQTT resource (change `m2-mqtt-client`, design D3, D4, D7): `GET` and `PUT
-//! installer/mqtt`. Sans-IO like the other installer resources: the glue passes the config
+//! The installer MQTT and measurements resources (change `m2-mqtt-client`, design D3, D4, D7;
+//! `m2-measurements-page` D2, D3): `GET` and `PUT` of `installer/mqtt` (the connection and its
+//! status) and of `installer/measurements` (the topics and their readings), two parts of one
+//! record. Sans-IO like the other installer resources: the glue passes the config
 //! manager and the monotonic `now_ms`.
 //!
-//! **Staging** ([`stage_mqtt`]) runs in the task that owns the manager, merges what the router
-//! could not know (the kept password, the default client id) against the record as it is at
-//! that moment, and hands one job to the manager. The verdict is the next MQTT completion
-//! ([`mqtt_result`]): the manager refuses a second MQTT job until the first ends, so it cannot be
-//! another PUT's. Applying (`ReadingCells::settings_changed`, the task signal) is the applier's,
-//! on `Completion::MqttStored`, not the handler's (D7, I3).
+//! **Staging** ([`stage_mqtt`], [`stage_measurements`]) runs in the task that owns the manager,
+//! merges what the router could not know (the kept password, the default client id, the kept
+//! limit topic) against the record as it is at that moment, and hands one job to the manager,
+//! which keeps the other part. The verdict is the next MQTT completion ([`mqtt_result`]): the
+//! manager refuses a second MQTT job until the first ends, so it cannot be another PUT's.
+//! Applying (`ReadingCells::settings_changed`, the task signal) is the applier's, on
+//! `Completion::MqttStored`, not the handler's (D7, I3).
 //!
 //! **Status source.** The MQTT task fills one [`SessionStatus`] (plain data, core 0); the
 //! readings and counters come from the shared [`ReadingCells`]. Ages are computed here, from the
@@ -26,7 +29,7 @@ use crate::mqtt::dispatch::ReadingCells;
 use crate::mqtt::reconnect::ErrorKind;
 use crate::queue::Slots;
 use crate::render::{self, BufferFull, Reply};
-use crate::route::MqttUpdate;
+use crate::route::{MeasurementsUpdate, MqttUpdate};
 
 /// Where the MQTT task is (design D3). `yielded`: a firmware upload ended the session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,9 +111,9 @@ const fn payload_error_name(e: PayloadError) -> &'static str {
     }
 }
 
-/// `PUT installer/mqtt`, run by the task that owns `config`: the router's settings with the
-/// stored password and dynamic power limit topic kept when their field was absent, and the default
-/// client id when it was empty.
+/// `PUT installer/mqtt`, run by the task that owns `config`: the router's connection settings,
+/// with the stored password kept when its field was absent and the default client id when it was
+/// empty. The stored measurements stay (422 `base_topic` if it would cover one of their topics).
 /// 503 `busy` during a factory reset or while another MQTT job is staged; 409
 /// `image_not_confirmed` before the image mark (nothing queued); 422 `password` when a kept password would
 /// be left without a user (after the 503 and 409 checks).
@@ -127,7 +130,6 @@ pub fn stage_mqtt(
         mut settings,
         keep_password,
         default_client_id,
-        keep_power_limit_topic,
     } = update;
     if default_client_id {
         settings.client_id = MqttSettings::fail_safe(device_id).client_id;
@@ -138,16 +140,36 @@ pub fn stage_mqtt(
         // staged.
         settings.password = config.mqtt().password.clone();
     }
-    if keep_power_limit_topic {
-        // A kept topic that the new ones now collide with is refused by the same encode check.
-        settings
-            .grid_power_limit_topic
-            .clone_from(&config.mqtt().grid_power_limit_topic);
-    }
-    config.stage_mqtt(settings).map_err(stage_error)
+    config.stage_mqtt_connection(settings).map_err(stage_error)
 }
 
-/// The outcome of a staged MQTT PUT, from the manager's completions; `None` for others.
+/// `PUT installer/measurements`, run by the task that owns `config`: the router's topics, with
+/// the stored dynamic power limit topic kept when its field was absent. The stored connection
+/// stays. Refused as [`stage_mqtt`] is (503, 409), then 422 naming a topic under the base topic
+/// or equal to the kept one.
+pub fn stage_measurements(
+    config: &mut ConfigManager,
+    slots: &Slots,
+    update: MeasurementsUpdate,
+) -> Result<(), ApiError> {
+    if resetting(config, slots) {
+        return Err(ApiError::Busy);
+    }
+    let MeasurementsUpdate {
+        mut measurements,
+        keep_power_limit_topic,
+    } = update;
+    if keep_power_limit_topic {
+        measurements
+            .grid_power_limit_topic
+            .clone_from(&config.mqtt().measurements.grid_power_limit_topic);
+    }
+    config
+        .stage_mqtt_measurements(measurements)
+        .map_err(stage_error)
+}
+
+/// The outcome of a staged PUT of either resource, from the manager's completions; `None` for others.
 pub fn mqtt_result(completion: &Completion) -> Option<Result<(), ApiError>> {
     match completion {
         Completion::MqttStored => Some(Ok(())),
@@ -192,7 +214,6 @@ struct StatusDoc {
     last_error_age_ms: Option<u64>,
     connected_for_ms: Option<u64>,
     dropped: DroppedDoc,
-    readings: ReadingsDoc,
 }
 
 /// Body of `GET` and `PUT installer/mqtt`. No field can hold the password.
@@ -206,6 +227,12 @@ struct MqttDoc<'a> {
     user: &'a str,
     password_set: bool,
     base_topic: &'a str,
+    status: StatusDoc,
+}
+
+/// Body of `GET` and `PUT installer/measurements`.
+#[derive(Serialize)]
+struct MeasurementsDoc<'a> {
     grid_power_topic: &'a str,
     grid_current_l1_topic: &'a str,
     grid_current_l2_topic: &'a str,
@@ -213,7 +240,8 @@ struct MqttDoc<'a> {
     grid_voltage_topic: &'a str,
     grid_power_limit_topic: &'a str,
     use_retained: bool,
-    status: StatusDoc,
+    mqtt_state: &'static str,
+    readings: ReadingsDoc,
 }
 
 fn reading_doc(r: Option<RawReading>, now_ms: u64) -> Option<ReadingDoc> {
@@ -238,9 +266,6 @@ fn status_doc(v: &MqttView<'_>) -> StatusDoc {
     let s = &v.session;
     let counters = v.cells.counters();
     let age = |at: u64| v.now_ms.saturating_sub(at);
-    // One snapshot for the six readings: a settings change cannot fall between two of them.
-    let readings = v.cells.snapshot().readings;
-    let reading = |q: Quantity| reading_doc(readings[q.index()], v.now_ms);
     StatusDoc {
         state: s.state.as_str(),
         last_error: s.last_error.map(|(e, _)| error_name(e)),
@@ -254,14 +279,20 @@ fn status_doc(v: &MqttView<'_>) -> StatusDoc {
             unknown_topic: counters.unknown_topic,
             oversized: counters.oversized,
         },
-        readings: ReadingsDoc {
-            grid_power: reading(Quantity::GridPower),
-            grid_current_l1: reading(Quantity::GridCurrentL1),
-            grid_current_l2: reading(Quantity::GridCurrentL2),
-            grid_current_l3: reading(Quantity::GridCurrentL3),
-            grid_voltage: reading(Quantity::GridVoltage),
-            grid_power_limit: reading(Quantity::GridPowerLimit),
-        },
+    }
+}
+
+fn readings_doc(v: &MqttView<'_>) -> ReadingsDoc {
+    // One snapshot for the six readings: a settings change cannot fall between two of them.
+    let readings = v.cells.snapshot().readings;
+    let reading = |q: Quantity| reading_doc(readings[q.index()], v.now_ms);
+    ReadingsDoc {
+        grid_power: reading(Quantity::GridPower),
+        grid_current_l1: reading(Quantity::GridCurrentL1),
+        grid_current_l2: reading(Quantity::GridCurrentL2),
+        grid_current_l3: reading(Quantity::GridCurrentL3),
+        grid_voltage: reading(Quantity::GridVoltage),
+        grid_power_limit: reading(Quantity::GridPowerLimit),
     }
 }
 
@@ -278,13 +309,6 @@ pub fn render_mqtt(view: &MqttView<'_>, buf: &mut [u8]) -> Result<Reply, BufferF
         user: &m.user,
         password_set: m.password_set(),
         base_topic: &m.base_topic,
-        grid_power_topic: &m.grid_power_topic,
-        grid_current_l1_topic: &m.grid_current_l1_topic,
-        grid_current_l2_topic: &m.grid_current_l2_topic,
-        grid_current_l3_topic: &m.grid_current_l3_topic,
-        grid_voltage_topic: &m.grid_voltage_topic,
-        grid_power_limit_topic: &m.grid_power_limit_topic,
-        use_retained: m.use_retained,
         status: status_doc(view),
     };
     render::json(200, &doc, buf)
@@ -299,6 +323,36 @@ pub fn render_put_mqtt(
 ) -> Result<Reply, BufferFull> {
     match result {
         Ok(()) => render_mqtt(view, buf),
+        Err(e) => render::error(e, buf),
+    }
+}
+
+/// `GET installer/measurements`, and the 200 of a stored PUT: the topics as stored, the state of
+/// the MQTT client and the latest readings.
+pub fn render_measurements(view: &MqttView<'_>, buf: &mut [u8]) -> Result<Reply, BufferFull> {
+    let m = &view.settings.measurements;
+    let doc = MeasurementsDoc {
+        grid_power_topic: &m.grid_power_topic,
+        grid_current_l1_topic: &m.grid_current_l1_topic,
+        grid_current_l2_topic: &m.grid_current_l2_topic,
+        grid_current_l3_topic: &m.grid_current_l3_topic,
+        grid_voltage_topic: &m.grid_voltage_topic,
+        grid_power_limit_topic: &m.grid_power_limit_topic,
+        use_retained: m.use_retained,
+        mqtt_state: view.session.state.as_str(),
+        readings: readings_doc(view),
+    };
+    render::json(200, &doc, buf)
+}
+
+/// The answer of a measurements PUT, as [`render_put_mqtt`].
+pub fn render_put_measurements(
+    result: Result<(), ApiError>,
+    view: &MqttView<'_>,
+    buf: &mut [u8],
+) -> Result<Reply, BufferFull> {
+    match result {
+        Ok(()) => render_measurements(view, buf),
         Err(e) => render::error(e, buf),
     }
 }

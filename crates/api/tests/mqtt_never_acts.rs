@@ -18,7 +18,7 @@
 //!   identifier (split on `_` and lower-to-upper case changes): `RapiLink`, `rapi_frame`,
 //!   `command_queue`, `IntoToConfig` fail, but `rapid` and `unqueued` do not.
 //! - Exactly one code line is allowed, as an exact `(file, line)` pair: `use crate::queue::Slots;`
-//!   in `resource.rs`. `PUT installer/mqtt` runs under the installer grant and asks
+//!   in `resource.rs`. `PUT installer/mqtt` and `PUT installer/measurements` run under the installer grant and ask
 //!   `installer::resetting(config, slots)` whether a reset is in progress; it only reads. The
 //!   `Slots` type is allowed there, its mutators are not.
 //!

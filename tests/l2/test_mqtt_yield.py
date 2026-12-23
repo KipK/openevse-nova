@@ -52,8 +52,8 @@ from pathlib import Path
 import pytest
 
 from console_support import api, pytest_missing
-from mqtt_support import (BASE, STACK_BOUND, TOPICS, Broker, get, main_stack_high_water, nvs_args, put, settings,
-                          states_in_log, status_of, wait_reading, wait_state)
+from mqtt_support import (BASE, STACK_BOUND, TOPICS, Broker, get, main_stack_high_water, measurements, nvs_args, put,
+                          readings_of, settings, states_in_log, status_of, wait_reading, wait_state)
 from nvs_support import TEST_PIN, copy_with_nvs, nova_nvs_image
 from test_http import STATION, Emu, _info_ok, http_request, wait_until
 from test_stream_heap import ROUTE, _answer, _app_image
@@ -174,7 +174,7 @@ class _Clock:
 def _on_home(unit) -> None:
     """Stored for the broker `home` and connected, whatever the test before left."""
     home, sub = unit["broker"], unit["sub"]
-    want, doc = settings(home), get(unit)
+    want, doc = settings(home), {**get(unit), **measurements(unit)}
     if all(doc[k] == want[k] for k in ("enabled", "host", "port", "base_topic", *TOPICS)) and not doc["password_set"]:
         wait_state(unit, "connected", 90)
         return
@@ -215,7 +215,7 @@ def _receive_ms(unit, key: str) -> tuple[int | None, int]:
     """(value, guest receive time) of a reading: the guest's uptime less the reading's age, read just before it, so the
     estimate is late by at most the round trip of the two reads."""
     up = _uptime_ms(unit)
-    r = status_of(unit)["readings"][key]
+    r = readings_of(unit)[key]
     assert r is not None, f"no {key} reading"
     return r.get("value_milli"), up - r["age_ms"]
 
@@ -393,20 +393,20 @@ def test_scenario_settings_stored_during_an_upload(unit):
     moved = "nova/meter/grid_current_l1_moved"
     try:
         _admitted(unit, mark)
-        assert status_of(unit)["readings"]["grid_current_l1"]["value_milli"] == 12_000
+        assert readings_of(unit)["grid_current_l1"]["value_milli"] == 12_000
         answer = put(unit, settings(home, grid_current_l1_topic=moved))
-        assert answer["status"]["readings"]["grid_current_l1"] is None, answer["status"]
+        assert answer["readings"]["grid_current_l1"] is None, answer
         home.publish(moved, "7")
         time.sleep(2)
         st = status_of(unit)
-        assert st["state"] == "yielded" and st["readings"]["grid_current_l1"] is None, st
+        assert st["state"] == "yielded" and readings_of(unit)["grid_current_l1"] is None, st
     finally:
         trickle.stop()
         sock.close()
     wait_state(unit, "connected", 60)
     home.publish(L1, "13")
     time.sleep(2)
-    assert status_of(unit)["readings"]["grid_current_l1"] is None, "a message on the old topic was received"
+    assert readings_of(unit)["grid_current_l1"] is None, "a message on the old topic was received"
     home.publish(moved, "8")
     wait_reading(unit, "grid_current_l1", lambda r: r and r.get("value_milli") == 8_000)
 
@@ -541,7 +541,7 @@ def test_scenario_upload_while_connected(unit):
         value_during, received_during = _receive_ms(unit, "grid_power")
         home.publish(POWER, "1700")
         time.sleep(2)
-        later = status_of(unit)["readings"]["grid_power"]
+        later = readings_of(unit)["grid_power"]
         clock.stop()
         sender.join(timeout=400)
     finally:
@@ -565,8 +565,8 @@ def test_scenario_upload_while_connected(unit):
     assert later and later.get("value_milli") == 1_500_000, f"a message was received while yielded: {figures}"
     assert not attempts, f"an MQTT attempt before the restart: {attempts}"
     wait_until(lambda: _info_ok(unit["port"], STATION), timeout_s=120, what="HTTP after the restart")
-    first_doc = wait_until(lambda: get(unit), timeout_s=60, what="the MQTT resource after the restart")
-    assert all(v is None for v in first_doc["status"]["readings"].values()), first_doc["status"]["readings"]
+    first_doc = wait_until(lambda: measurements(unit), timeout_s=60, what="the measurements after the restart")
+    assert all(v is None for v in first_doc["readings"].values()), first_doc["readings"]
     wait_state(unit, "connected", 90)
     # S1: the main stack over the module (both boots: the mark is a running maximum, sampled every 10 s, so the first
     # boot's last sample covers every test before this one and this upload up to its last 10 s).
