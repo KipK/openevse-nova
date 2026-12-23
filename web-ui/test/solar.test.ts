@@ -138,8 +138,9 @@ describe('solar charging is an option', () => {
 
   it('scenario_turned_off_in_mode_solar', async () => {
     fake.http.on('PUT', path, apiError(409, 'solar_mode_active'));
-    await installer({ state: solarState({}, 'solarHolding') });
+    await installer();
     await fireEvent.click(field(enable));
+    expect(screen.queryByText(en['solar.mode_active'])).toBeNull();
     await save();
     expect(JSON.parse(fake.http.sent('PUT', path)[0]!.body!)).toEqual({ ...stored, enabled: false });
     expect(screen.getByText(en['solar.mode_active'])).toBeTruthy();
@@ -214,7 +215,7 @@ describe('the installer configures solar charging', () => {
 
   it('scenario_three_phase_charger', async () => {
     await installer({ phases: 3 });
-    expect(page()).toContain('Charging starts at about 4,100 W of sun, also for a car that uses one phase.');
+    expect(page()).toContain('Charging starts at about 4,100 W of surplus, also for a car that uses one phase.');
   });
 
   it('says nothing about three phases on one', async () => {
@@ -224,7 +225,7 @@ describe('the installer configures solar charging', () => {
 
   it('scenario_panels_that_never_export', async () => {
     await installer();
-    expect(hint('solar-reference')).toBe('Charging starts only if your meter shows power going to the grid.');
+    expect(hint('solar-reference')).toBe('Nova follows what your meter shows going to the grid.');
     // The rest, zero export included, is in the help of this setting.
     expect(screen.getByRole('button', { name: 'Help: What Nova follows' })).toBeTruthy();
   });
@@ -290,6 +291,28 @@ describe('the installer configures solar charging', () => {
   });
 });
 
+describe('a hidden solar setting is saved as stored', () => {
+  const sent = () => JSON.parse(fake.http.sent('PUT', path)[0]!.body!);
+
+  it.each(['', '6000'])('keeps the accepted grid power behind battery first (%j)', async typed => {
+    fake.http.on('PUT', path, json(200, stored));
+    await installer();
+    await fireEvent.input(field(accepted), { target: { value: typed } });
+    await choose('Home battery', 'battery_first');
+    await save();
+    expect(sent()).toEqual({ ...stored, battery: 'battery_first' });
+  });
+
+  it('keeps the battery setting behind solar power for the car', async () => {
+    fake.http.on('PUT', path, json(200, stored));
+    await installer();
+    await choose('Home battery', 'car_first');
+    await choose('What Nova follows', 'solar_power');
+    await save();
+    expect(sent()).toEqual({ ...stored, reference: 'solar_power' });
+  });
+});
+
 describe('the Solar section shows the meter in words', () => {
   it('scenario_exporting', async () => {
     await installer({ state: solarState({ grid_power_w: -1200 }) });
@@ -309,6 +332,15 @@ describe('the Solar section shows the meter in words', () => {
     await installer({ sun: { ...stored, reference: 'solar_power' }, topics: meters({ solar_power_topic: 'sun' }),
       state: solarState({ solar_power_w: 2500 }) });
     expect(screen.getByText('Right now: 2,500 W of solar power for the car.')).toBeTruthy();
+  });
+
+  it('shows no reading as current once the connection is lost', async () => {
+    await installer({ state: solarState({ grid_power_w: -1200 }) });
+    fake.ws.last.drop();
+    await advance(20_000);
+    await settle();
+    expect(page()).not.toContain('Right now');
+    expect(page()).not.toContain('No recent value');
   });
 
   it('scenario_no_value', async () => {
@@ -389,6 +421,12 @@ describe('the Measurements page with solar charging', () => {
 describe('the Charging screen says what the sun allows', () => {
   const banner = () => document.querySelector('.banner')?.textContent!.replace(/\s+/g, ' ');
   const main = () => document.querySelector<HTMLButtonElement>('.main-action');
+  /** What a screen reader hears of the banner. */
+  const heard = () => {
+    const copy = document.querySelector('.banner')!.cloneNode(true) as HTMLElement;
+    copy.querySelectorAll('[aria-hidden="true"]').forEach(node => node.remove());
+    return copy.textContent!.replace(/\s+/g, ' ');
+  };
   const paused = (by: string) => {
     const state = stateFixture('solarWaiting');
     state.status.paused_by = by;
@@ -397,10 +435,24 @@ describe('the Charging screen says what the sun allows', () => {
 
   it('scenario_hold', async () => {
     await open('#charge', stateFixture('solarHolding'));
-    expect(banner()).toContain('Not enough sun: still 6 A, pause in 4:00 unless it returns.');
+    expect(banner()).toContain('Not enough sun: 6 A for 4:00 more, then a pause.');
+    const said = heard();
+    expect(said).toContain('Not enough sun: 6 A, then a pause.');
     await advance(1000);
-    expect(banner()).toContain('pause in 3:59');
-    expect(document.querySelector('.banner')!.getAttribute('aria-live')).toBe('off');
+    expect(banner()).toContain('6 A for 3:59 more');
+    expect(heard()).toBe(said);
+  });
+
+  it('keeps one polite region when the hold begins', async () => {
+    const state = stateFixture('solarHolding');
+    state.solar = { ...state.solar, state: 'following', hold_left_ms: null };
+    await open('#charge', state);
+    const region = document.querySelector('.banner')!;
+    expect(region.getAttribute('aria-live')).toBe('polite');
+    await send(stateFixture('solarHolding'));
+    expect(document.querySelector('.banner')).toBe(region);
+    expect(region.getAttribute('aria-live')).toBe('polite');
+    expect(heard()).toContain('Not enough sun');
   });
 
   it('scenario_waiting', async () => {
@@ -428,6 +480,22 @@ describe('the Charging screen says what the sun allows', () => {
     expect(banner()).toContain(en['charge.paused.user_pause']);
     expect(main()!.textContent!.trim()).toBe('Resume');
     expect(page().split(en['charge.paused.user_pause'])).toHaveLength(2);
+  });
+
+  it.each(['user_pause', 'external'])('says who paused while load shedding decides too (%s)', async by => {
+    const state = paused(by);
+    state.limits.binding = 'load_shedding';
+    state.shedding = stateFixture('sheddingActive').shedding;
+    await open('#charge', state);
+    expect(page().split(t(`charge.paused.${by}`))).toHaveLength(2);
+  });
+
+  it('says that solar charging was turned off elsewhere', async () => {
+    fake.http.on('POST', '/api/v1/commands/mode', apiError(409, 'solar_off'));
+    await open('#charge', solarState());
+    await fireEvent.click(screen.getByRole('button', { name: 'Solar' }));
+    await settle();
+    expect(page()).toContain('Solar charging is turned off.');
   });
 
   it('scenario_paused_by_the_user_without_sun', async () => {

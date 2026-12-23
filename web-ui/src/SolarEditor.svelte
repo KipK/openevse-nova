@@ -42,6 +42,13 @@
   const inputs = $derived(solarInputs(reference && battery ? { enabled, reference, battery } : undefined));
   const stored = $derived(settings.stored?.enabled);
 
+  /** A hidden setting keeps its stored value: a draft of it must not block the save or be refused unseen. */
+  function submit(event: Parameters<typeof form.submit>[0]) {
+    if (!accepts) settings.useStored('accepted_grid_power_w');
+    if (!grid) settings.useStored('battery');
+    return form.submit(event);
+  }
+
   function shown(field: keyof SolarForm) {
     const value = settings.stored?.[field];
     if (typeof value === 'boolean') return t(value ? 'shedding.on' : 'shedding.off');
@@ -85,14 +92,14 @@
   {@const name = t('mqtt.' + quantity)}
   {#if meter && !meter[`${quantity}_topic`]}
     {#if inputs.used.includes(quantity)}{@render measurements(t('solar.needs', { name }))}{/if}
-  {:else if stored}
+  {:else if stored && connection.health.layer === 'charger'}
     {@const sentence = live(quantity)}
     {#if sentence}<p>{sentence}</p>{:else}{@render measurements(t('solar.no_value', { name }))}{/if}
   {/if}
 {/snippet}
 
 {#if settings.stored}
-  <InstallerForm novalidate onsubmit={form.submit}>
+  <InstallerForm novalidate onsubmit={submit}>
     {@render optionSwitch('solar-enabled', 'solar', t('solar.enabled'), t('solar.enabled_hint'), enabled, disabled,
       invalid === 'enabled', form.turn)}
     {@render extra('enabled')}

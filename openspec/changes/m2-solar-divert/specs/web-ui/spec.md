@@ -42,11 +42,11 @@ While the option is on, the Solar section SHALL offer the reference, accepted gr
 
 #### Scenario: Three-phase charger
 - **WHEN** the installer phase count is 3
-- **THEN** the page says that charging starts at about 4,100 W of sun, also for a car that uses one phase
+- **THEN** the page says that charging starts at about 4,100 W of surplus, also for a car that uses one phase
 
 #### Scenario: Panels that never export
 - **WHEN** the reference is the grid surplus
-- **THEN** its line says that charging starts only if the meter shows power going to the grid, and its help says that with panels limited to zero export a home automation must work out the spare power, with a link to the guide
+- **THEN** its line says that Nova follows what the meter shows going to the grid, and its help says that with panels limited to zero export a home automation must work out the spare power, with a link to the guide
 
 ### Requirement: The Solar section shows the meter in words
 While the option is on, the Solar section SHALL show the live value of each input it uses as a sentence, naming the direction of the grid and battery power, and how to check them, so that a reversed sign is seen.
@@ -89,7 +89,7 @@ In mode Solar the banner SHALL say in plain words what decides the current when 
 
 #### Scenario: Hold
 - **WHEN** `solar.state` is `holding` with `hold_left_ms` 240000 and solar binds
-- **THEN** the banner says that there is not enough sun, that charging goes on at 6 A, and that it pauses in 4:00 unless the sun comes back
+- **THEN** the banner says that there is not enough sun, and that charging goes on at 6 A for 4:00 more, then pauses
 
 #### Scenario: Waiting
 - **WHEN** `solar.state` is `waiting` and `binding` is `solar`

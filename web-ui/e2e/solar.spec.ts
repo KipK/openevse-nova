@@ -70,6 +70,21 @@ for (const colorScheme of ['light', 'dark'] as const) {
   });
 }
 
+test('French solar pages fit 320 px', async ({ browser, baseURL }) => {
+  const page = await browser.newPage({ baseURL, viewport: { width: 320, height: 640 }, locale: 'fr-FR', bypassCSP: true });
+  const fits = async () => expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  try {
+    await open(page, '#solar');
+    await expect(page.getByText('En ce moment : la batterie se charge avec 800 W.')).toBeVisible();
+    await fits();
+    await page.goto('/#measurements');
+    await expect(page.getByText('La batterie se charge avec 800 W', { exact: false })).toBeVisible();
+    await fits();
+  } finally {
+    await page.close();
+  }
+});
+
 test('French solar page while the option is off, 360×640', async ({ browser, baseURL }) => {
   const page = await browser.newPage({ baseURL, viewport: { width: 360, height: 640 }, locale: 'fr-FR', bypassCSP: true });
   try {

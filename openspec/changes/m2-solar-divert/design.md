@@ -349,7 +349,7 @@ The settings page turns each live input into a sentence, "Right now: 1,200 W go 
 
 From 1,380 W of accepted grid power (4,140 W on three phases) the car charges at 6 A without any sun, at night too, with either reference. This is what the setting asks for; the page and the guide say it.
 
-On three phases, the page says that charging starts at about 4,100 W of sun, also for a car that uses one phase only: Nova does not know the car's phases.
+On three phases, the page says that charging starts at about 4,100 W of surplus, also for a car that uses one phase only: Nova does not know the car's phases.
 
 A week without sun leaves the car uncharged. The waiting banner says that the car is not charging, and to choose Normal to charge now. No notification in this change.
 
@@ -362,7 +362,7 @@ The refresh delay goes up to 600 s and is shared: the Solar page says that a lon
 | Field | English | French |
 |---|---|---|
 | Enable solar charging | Charges the car with your spare solar power, in mode Solar of the Charging screen. | Charge la voiture avec votre surplus solaire, en mode Solaire de l’écran de charge. |
-| What Nova follows: power sent to the grid | Charging starts only if your meter shows power going to the grid. | La charge ne démarre que si votre compteur montre un envoi vers le réseau. |
+| What Nova follows: power sent to the grid | Nova follows what your meter shows going to the grid. | Nova suit ce que votre compteur montre partir vers le réseau. |
 | What Nova follows: solar power for the car | Nova uses this value as it is: it does not subtract the house. | Nova prend cette valeur telle quelle : il ne retire pas ce que la maison consomme. |
 | Home battery: battery first | Nova leaves about 200 W to the grid, so that the battery keeps priority. | Nova laisse partir environ 200 W au réseau, pour que la batterie reste prioritaire. |
 | Home battery: car first | The power that charges the battery counts for the car too. | La puissance qui charge la batterie compte aussi pour la voiture. |
@@ -372,7 +372,7 @@ The refresh delay goes up to 600 s and is shared: the Solar page says that a lon
 | Measurements, battery power | In W or VA (not kW). Positive if the battery supplies the house, negative if it charges. | En W ou VA (pas en kW). Positif : elle alimente la maison. Négatif : elle se charge. |
 | Measurements, solar power for the car | In W or VA (not kW). Your panels’ output, or a power worked out by your home automation. | En W ou VA (pas en kW). Production des panneaux, ou puissance calculée par la domotique. |
 
-**Notices**, only when they apply, never moved to the help: the car charges at 6 A without sun, at night too (accepted grid power of 6 A or more); charging starts at about 4,100 W on three phases; a missing measurement; the option cannot be turned off in mode Solar; a save drops the solar charge to 6 A. The live sentences and the banners stay whole.
+**Notices**, only when they apply, never moved to the help: the car charges at 6 A without sun, at night too (accepted grid power of 6 A or more); charging starts at about 4,100 W on three phases; a missing measurement; the option cannot be turned off in mode Solar; a save drops the solar charge to 6 A. The live sentences and the banners stay whole. The live sentences are hidden while the page has no live state from the charger. The hold banner reads "Not enough sun: 6 A for {time} more, then a pause." ("Pas assez de soleil : 6 A pendant encore {time}, puis pause."), and a screen reader hears it without the countdown; the waiting banner reads in French "Pas de charge. Démarre seul avec assez de soleil. Normal charge tout de suite."
 
 **Help topics**, each `docs/help/en/<topic>.md` and `docs/help/fr/<topic>.md`:
 

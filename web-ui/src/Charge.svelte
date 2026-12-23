@@ -81,6 +81,10 @@
   const solar = $derived(snapshot && health.layer === 'charger' ? solarBanner(snapshot) : null);
   const bindingKey = $derived(snapshot && health.layer === 'charger'
     ? shedding?.key ?? solar?.key ?? `charge.binding.${snapshot.limits.binding}` : null);
+  const why = $derived.by(() => {
+    const key = shedding?.why ?? solar?.why;
+    return key ? t(key) : '';
+  });
   // Shedding and solar sentences wrap.
   const sentence = $derived(!!shedding || !!solar);
   const holdLeft = $derived(!shedding && solar?.holdMs !== undefined
@@ -152,7 +156,7 @@
           <p>{t('charge.fault_code', { code: number.format(snapshot.status.fault_state) })}</p>
         {:else if snapshot?.status.paused_by === 'gate' && resumeMs === null && gate}
           <p class={{ repeated: sentence && gate === 'below_minimum' }}>{t(gateKey(gate, snapshot))}</p>
-        {:else if solar?.key === `charge.paused.${snapshot?.status.paused_by}`}
+        {:else if bindingKey === `charge.paused.${snapshot?.status.paused_by}`}
           <!-- In mode Solar the banner says who paused. -->
         {:else if snapshot?.status.kind === 'paused' && snapshot.status.paused_by && snapshot.mode !== 'off' && resumeMs === null}
           <p>{t(`charge.paused.${snapshot.status.paused_by}`)}</p>
@@ -204,11 +208,13 @@
   </section>
 
   {#if bindingKey}
-    <!-- A countdown is not read out every second. -->
-    <div class={['banner', bannerLevel]} aria-live={holdLeft ? 'off' : 'polite'}>
+    <!-- A countdown is not read out every second: a text without it is read in its place. -->
+    <div class={['banner', bannerLevel]} aria-live="polite">
       <span class="banner-symbol" role="img" aria-label={t(`charge.level.${bannerLevel}`)}>{symbols[bannerLevel]}</span>
-      <strong class={{ wrap: sentence }}>{t(bindingKey, { current: amps(health.allowedMaxMa),
-        why: shedding?.why ? t(shedding.why) : solar?.why ? t(solar.why) : '', time: holdLeft })}</strong>
+      <!-- Before the text: the styles count on the text being last, or just before the count. -->
+      {#if holdLeft}<span class="sr-only">{t(`${bindingKey}.said`, { why })}</span>{/if}
+      <strong class={{ wrap: sentence }} aria-hidden={holdLeft ? 'true' : undefined}>{t(bindingKey, { current: amps(health.allowedMaxMa),
+        why, time: holdLeft })}</strong>
       {#if otherCount}
         <span class="banner-count">
           <span aria-hidden="true">{t('charge.more', { count: number.format(otherCount) })}</span>
