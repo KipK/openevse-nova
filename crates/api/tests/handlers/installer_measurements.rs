@@ -553,25 +553,23 @@ fn the_widest_document_fits_its_buffer() {
     let body = topics(core::array::from_fn::<_, 5, _>(|i| {
         (EIGHT[i].0, five[i].as_str())
     }));
-    let mut body = with(&body, r#","use_retained":true"#);
+    let mut body = with(&body, r#","use_retained":false"#);
     // The rest of the body in more 6-character bytes.
     while body.len() + 5 <= api::guard::MAX_BODY {
         body = body.replacen('x', r"\u0006", 1);
     }
-    assert!(body.len() > api::guard::MAX_BODY - 8, "{}", body.len());
+    // And the last few in 2-character ones.
+    while body.len() < api::guard::MAX_BODY {
+        body = body.replacen('x', r#"\""#, 1);
+    }
     store(&mut rig, &body);
     let cells = ReadingCells::new();
     let settings = stored(&rig);
     let list = subscribed(&settings);
-    for (i, (t, _)) in list.iter().enumerate() {
-        // One is the widest error name; the others the widest number.
-        let payload: &[u8] = if i == 4 {
-            b"99999999999999"
-        } else {
-            b"-2147483.648"
-        };
-        let mut rx = SessionRx::new(cells.rev(), true);
-        dispatch(&cells, &mut rx, &list, t, payload, true, 0);
+    for (t, _) in &list {
+        // The widest number (longer than any error), live: `false` is wider than `true`.
+        let mut rx = SessionRx::new(cells.rev(), false);
+        dispatch(&cells, &mut rx, &list, t, b"-2147483.648", false, 0);
     }
     let session = SessionStatus {
         state: ConnectionState::WaitingNetwork,
@@ -580,12 +578,13 @@ fn the_widest_document_fits_its_buffer() {
     // `exchange` renders into `STATE_BUF` bytes and panics if the body does not fit.
     let ex = get_with(&mut rig, session, &cells, u64::MAX);
     assert_eq!(ex.status, 200);
-    assert!(ex.body.contains("out_of_range"), "{}", ex.body);
-    assert_eq!(ex.body.matches(r#""retained":true"#).count(), 8);
+    assert_eq!(ex.body.matches("-2147483648").count(), 8);
+    assert_eq!(ex.body.matches(r#""retained":false"#).count(), 8);
     assert_eq!(ex.body.matches(r"\u000").count(), {
         body.matches(r"\u000").count() + 3 * 52
     });
-    println!("widest measurements document: {} B", ex.body.len());
+    // The figure `api::render::STATE_BUF` quotes.
+    assert_eq!(ex.body.len(), 2_811);
 }
 
 // ---- m2-solar-divert 4.1, 4.2 ----

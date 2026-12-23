@@ -59,7 +59,7 @@ power limit; readings in `shared::MQTT_READINGS`) and publishes a minimal state 
 (`crates/api/tests/mqtt_never_acts.rs`).
 - Routes (`src/installer_path.rs`, installer session): the one `mqtt` record has two resources, each PUT keeping the
   other part (`m2-measurements-page` D2, D3). `GET`/`PUT /api/v1/installer/mqtt`: the connection and its status.
-  `GET`/`PUT /api/v1/installer/measurements`: the six topics, `use_retained`, `mqtt_state` and the readings. A stored
+  `GET`/`PUT /api/v1/installer/measurements`: the eight topics, `use_retained`, `mqtt_state` and the readings. A stored
   PUT of either clears every reading and reconnects.
 - Sockets: the station stack has 12 slots (`src/net.rs`): embassy-net's DNS and DHCP sockets, mDNS, the SNTP query,
   the MQTT socket and the 7 HTTP connection sockets.

@@ -44,7 +44,7 @@ TOPICS = {
     "grid_voltage_topic": "nova/meter/grid_voltage",
 }
 # The fields of `PUT installer/measurements`; every other field of `settings` is the connection's (`PUT installer/mqtt`).
-MEASUREMENT_FIELDS = (*TOPICS, "grid_power_limit_topic", "use_retained")
+MEASUREMENT_FIELDS = (*TOPICS, "grid_power_limit_topic", "battery_power_topic", "solar_power_topic", "use_retained")
 # The keys of `readings`, in the order of the topics above.
 QUANTITIES = ["grid_power", "grid_current_l1", "grid_current_l2", "grid_current_l3", "grid_voltage"]
 STATE_LINE = re.compile(r"^\s*(\d+) +\w+ +[\w:]+: mqtt: (\w+)$", re.M)

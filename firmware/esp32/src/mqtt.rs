@@ -1,5 +1,5 @@
 //! The MQTT task on core 0 (change `m2-mqtt-client`, design D3 to D8, tasks 5.1 to 5.5): one
-//! station TCP socket, `minimq` on top of it, the readings of the six grid quantities in
+//! station TCP socket, `minimq` on top of it, the readings of the eight measured quantities in
 //! `shared::MQTT_READINGS`, a minimal state published under `<base>/`.
 //!
 //! Every decision L1 can test lives in `api::mqtt` (the backoff, the dispatch with its retain

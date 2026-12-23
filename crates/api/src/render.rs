@@ -31,7 +31,7 @@ pub const GATE_COUNT: usize = Gate::ALL.len();
 /// every shedding input, every field at the width of its type) is the figure the worst-case test
 /// asserts, 2,613 B; 2,688 B since `m2-load-shedding` (2,048 B before, its D10).
 /// 2,880 B since `m2-solar-divert` (D11): the widest measurements document, with eight topics, is
-/// 2,799 B.
+/// 2,811 B.
 pub const STATE_BUF: usize = 2880;
 /// Enough for every error envelope (a test renders them all into it).
 pub const ERROR_BUF: usize = 192;
