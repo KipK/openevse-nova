@@ -27,6 +27,21 @@ commit, or pass another revision such as `origin/main`. The host job publishes t
 GitHub Actions summary against the PR base (first parent on pushes). A missing base UI leaves the current size
 and remaining budget visible. A negative remaining budget fails the job.
 
+## Keeping the UI small
+
+Every byte of the UI ships in the firmware image, and the size gate is hard. For every change of the UI:
+
+- **Reuse the shared pieces before writing new ones**: `InstallerForm` and its `saveButton` snippet for a settings form,
+  the class `credentials` of `tokens.css` for a PIN or password form, `formatNumber` (up to three decimals) and
+  `formatTime` of `lib/i18n.svelte.ts`. Create an `Intl` formatter only for another precision or style.
+- **Styles**: what two components share goes to `tokens.css` or `InstallerForm`, once. Write plain `<style>` blocks:
+  the build packs, minifies and scopes them. Never go back to `css: 'injected'` or `?inline`.
+- **Texts**: short lines, both languages. Explanations go behind "?" (`docs/help/`), which costs the image nothing.
+  Reuse an existing key when the words are the same.
+- **No new runtime dependency, font or picture.**
+- **Measure**: run `tools/ui-size.sh origin/main` after the build and give the signed difference in the task or commit.
+  A difference larger than planned is looked into before the review. Raising the limit is the owner's decision.
+
 ## Dependencies
 
 One runtime dependency: `svelte`. Everything else is a dev dependency and never ships. Versions are pinned.

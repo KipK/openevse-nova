@@ -11,7 +11,7 @@ Working directory: the repo is `openevse-nova/` (inside the workspace root that 
 
 You build the embedded UI in `web-ui/`.
 
-- Budget: under 100 KB gzipped in total. Report the size after each build. Use no heavy dependencies: no chart library, no icon font, no custom web font.
+- Size: follow "Keeping the UI small" in `web-ui/README.md` (shared form, save button, formatters and styles first). The gate is `crates/api/tests/ui_budget.rs`; report the signed difference given by `tools/ui-size.sh origin/main`. No chart library, no icon font, no custom web font.
 - Mobile-first, three tabs: Charge, Historique, Réglages. The installer section is locked. Follow the wireframe in `plans/2026-12-08-plan-openevse-nova.md` (UI section).
 - Always show the limiting reason when charging is limited, and distinguish the user limit, the effective limit and the measured current.
 - Use only the Nova v1 API (OpenAPI file). Never call legacy OpenEVSE endpoints.
