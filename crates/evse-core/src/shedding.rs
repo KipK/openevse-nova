@@ -6,7 +6,7 @@
 pub mod ev_current;
 pub mod inputs;
 pub mod shedder;
-mod window;
+pub(crate) mod window;
 
 /// What the cap falls back to when a needed input is not live.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

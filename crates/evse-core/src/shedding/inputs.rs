@@ -1,4 +1,5 @@
-//! The grid inputs of load shedding and their status (design D2).
+//! The grid inputs of load shedding and of solar charging, and their status (design D2; the last
+//! two inputs: change `m2-solar-divert`).
 //!
 //! Two steps, two clocks (D1, A6): [`GridInputs::observe`] stores the readings of a turn and
 //! compares receive times with each other only; [`GridInputs::evaluate`] judges their age.
@@ -11,7 +12,7 @@ use crate::measurement::{Quantity, RawReading, Received};
 /// N1: an input is live only with two valid live readings at least this far apart, so a replay
 /// burst after a reconnect never suffices.
 pub const N1_SPAN_MS: u64 = 5_000;
-/// Plausible grid power, either way: 500,000 W.
+/// Plausible grid, battery or solar power, either way: 500,000 W.
 pub const MAX_GRID_POWER_MW: u32 = 500_000_000;
 /// Plausible grid current, magnitude: 1,000 A.
 pub const MAX_GRID_CURRENT_MA: u32 = 1_000_000;
@@ -62,7 +63,7 @@ enum Ended {
     Error,
 }
 
-/// Grid power or one grid current.
+/// A power or one grid current.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GridInput {
     // The newest valid live reading, `EMPTY` before the first. Not a `GridReading`: flat, the
@@ -201,12 +202,15 @@ impl GridInput {
     }
 }
 
-/// Every grid input of load shedding, under one MQTT settings revision.
+/// Every measured input, under one MQTT settings revision. Load shedding uses the grid power and
+/// the currents, solar charging the three powers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GridInputs {
     rev: u32,
     power: GridInput,
     currents: [GridInput; 3],
+    battery: GridInput,
+    solar: GridInput,
     dynamic_limit_w: Option<u32>,
 }
 
@@ -222,6 +226,8 @@ impl GridInputs {
             rev: 0,
             power: GridInput::EMPTY,
             currents: [GridInput::EMPTY; 3],
+            battery: GridInput::EMPTY,
+            solar: GridInput::EMPTY,
             dynamic_limit_w: None,
         }
     }
@@ -250,6 +256,8 @@ impl GridInputs {
             (l1, Quantity::GridCurrentL1, MAX_GRID_CURRENT_MA),
             (l2, Quantity::GridCurrentL2, MAX_GRID_CURRENT_MA),
             (l3, Quantity::GridCurrentL3, MAX_GRID_CURRENT_MA),
+            (&mut self.battery, Quantity::BatteryPower, MAX_GRID_POWER_MW),
+            (&mut self.solar, Quantity::SolarPower, MAX_GRID_POWER_MW),
         ] {
             input.configured = configured & (1 << quantity.index()) != 0;
             if let Some(reading) = readings[quantity.index()] {
@@ -272,7 +280,8 @@ impl GridInputs {
     /// this turn, to the vehicle's current around each newest reading.
     pub fn evaluate(&mut self, now_ms: u64, refresh_delay_s: u16, ev: EvRange) {
         let delay_ms = u64::from(refresh_delay_s) * 1000;
-        for input in core::iter::once(&mut self.power).chain(&mut self.currents) {
+        let powers = [&mut self.power, &mut self.battery, &mut self.solar];
+        for input in powers.into_iter().chain(&mut self.currents) {
             input.evaluate(now_ms, delay_ms, ev);
         }
     }
@@ -284,6 +293,16 @@ impl GridInputs {
     /// L1, L2 and L3.
     pub fn currents(&self) -> &[GridInput; 3] {
         &self.currents
+    }
+
+    /// The home battery, positive while it discharges.
+    pub fn battery(&self) -> &GridInput {
+        &self.battery
+    }
+
+    /// The solar power for the car.
+    pub fn solar(&self) -> &GridInput {
+        &self.solar
     }
 
     /// The last valid dynamic power limit of this revision, W.

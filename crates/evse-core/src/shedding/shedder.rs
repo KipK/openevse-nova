@@ -95,12 +95,19 @@ pub struct Turn {
 
 /// The limit one input is held to.
 #[derive(Clone, Copy, Debug)]
-enum Limit {
+pub(crate) enum Limit {
     Power { limit_mw: i64, mv_phases: i64 },
     Current { limit_ma: i64 },
 }
 
 impl Limit {
+    pub(crate) fn power(limit_mw: i64, voltage_mv: u32, phases: u8) -> Limit {
+        Limit::Power {
+            limit_mw,
+            mv_phases: i64::from(voltage_mv.max(1)) * phase_count(phases) as i64,
+        }
+    }
+
     fn exceeded(self, value_milli: i32) -> bool {
         match self {
             Limit::Power { limit_mw, .. } => i64::from(value_milli) > limit_mw,
@@ -110,7 +117,7 @@ impl Limit {
 
     /// The highest vehicle current that keeps the limit, if the vehicle drew `ev_ma` within
     /// this reading. Rounded down. No overflow: the products stay under 2^53.
-    fn cap_ma(self, value_milli: i32, ev_ma: u32) -> u32 {
+    pub(crate) fn cap_ma(self, value_milli: i32, ev_ma: u32) -> u32 {
         let ev_ma = i64::from(ev_ma);
         let cap_ma = match self {
             Limit::Power {
@@ -403,6 +410,11 @@ impl Shedder {
         self.status
     }
 
+    /// The inputs and the vehicle's current as of the last evaluation, for solar charging.
+    pub fn measured(&self) -> (&GridInputs, &EvCurrent) {
+        (&self.inputs, &self.ev)
+    }
+
     /// The needed inputs: grid power, then L1, L2 and L3. `None` for one not needed.
     pub fn inputs(&self, phases: u8) -> [Option<InputView>; INPUTS] {
         let needed = self.needed(phases);
@@ -451,10 +463,8 @@ impl Shedder {
     /// The limit of the input at `i` of [`Shedder::needed`].
     fn limit(&self, i: usize, t: &Turn) -> Limit {
         if i == 0 {
-            Limit::Power {
-                limit_mw: i64::from(self.power_limit_w()) * 1000,
-                mv_phases: i64::from(t.voltage_mv.max(1)) * phase_count(t.phases) as i64,
-            }
+            let limit_mw = i64::from(self.power_limit_w()) * 1000;
+            Limit::power(limit_mw, t.voltage_mv, t.phases)
         } else {
             Limit::Current {
                 limit_ma: i64::from(self.settings.current_limit_ma),
@@ -476,17 +486,7 @@ impl Shedder {
         if needed.iter().all(Option::is_none) {
             return Some(Reason::NoSource);
         }
-        needed
-            .iter()
-            .flatten()
-            .filter_map(|input| match input.status() {
-                InputStatus::Live => None,
-                InputStatus::Missing => Some(Reason::InputMissing),
-                InputStatus::Error => Some(Reason::InputError),
-                InputStatus::Stale => Some(Reason::InputStale),
-                InputStatus::Waiting => Some(Reason::WaitingReadings),
-            })
-            .min()
+        not_live(needed)
     }
 
     fn push_low(&mut self, now_ms: u64, cap_ma: u32) {
@@ -499,6 +499,21 @@ impl Shedder {
         self.lows = Window::EMPTY;
         self.push_low(now_ms, self.cap_ma);
     }
+}
+
+/// Why one of the needed inputs is not live, `None` when all are.
+pub(crate) fn not_live(needed: &[Option<&GridInput>]) -> Option<Reason> {
+    needed
+        .iter()
+        .flatten()
+        .filter_map(|input| match input.status() {
+            InputStatus::Live => None,
+            InputStatus::Missing => Some(Reason::InputMissing),
+            InputStatus::Error => Some(Reason::InputError),
+            InputStatus::Stale => Some(Reason::InputStale),
+            InputStatus::Waiting => Some(Reason::WaitingReadings),
+        })
+        .min()
 }
 
 fn phase_count(phases: u8) -> usize {
