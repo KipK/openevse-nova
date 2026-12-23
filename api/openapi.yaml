@@ -181,6 +181,15 @@ paths:
                 shedding_stored:
                   $ref: "#/components/examples/StateSheddingStored"
                   summary: "Scenario: Shedding stored by another client"
+                solar_holding:
+                  $ref: "#/components/examples/StateSolarHolding"
+                  summary: "Scenario: Holding"
+                solar_no_data:
+                  $ref: "#/components/examples/StateSolarNoData"
+                  summary: "Scenario: Meter lost during a charge"
+                solar_waiting:
+                  $ref: "#/components/examples/StateSolarWaiting"
+                  summary: "Scenario: Waiting for sun"
         "403":
           $ref: "#/components/responses/OriginRejected"
   /api/v1/info:
@@ -277,8 +286,9 @@ paths:
       summary: Set the persistent mode
       description: |
         Maps to `SetMode`. A persisted, idempotent setting. `off` is the persistent "do not charge"
-        and pauses at once. `normal` from `off` is accepted; its implied resume waits for the end
-        of the minimum off time (`resume_in_ms` in the state).
+        and pauses at once. `normal` or `solar` from `off` is accepted; its implied resume waits
+        for the end of the minimum off time (`resume_in_ms` in the state). `solar` charges with the
+        spare solar power and is refused while the solar option is off.
       security: []
       requestBody:
         required: true
@@ -297,6 +307,10 @@ paths:
               invalid_mode:
                 summary: Unknown mode (400 invalid_body)
                 value:
+                  mode: eco
+              mode_solar:
+                summary: "Scenarios: Choose Solar; Mode Solar with the option off"
+                value:
                   mode: solar
       responses:
         "200":
@@ -305,6 +319,18 @@ paths:
           $ref: "#/components/responses/InvalidBody"
         "403":
           $ref: "#/components/responses/OriginRejected"
+        "409":
+          description: Mode `solar` while the solar option is off. The mode is unchanged.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorSolarOff"
+              examples:
+                solar_off:
+                  summary: "Scenario: Mode Solar with the option off"
+                  value:
+                    error:
+                      code: solar_off
         "413":
           $ref: "#/components/responses/BodyTooLarge"
         "415":
@@ -502,7 +528,9 @@ paths:
       description: |
         Maps to `Resume`. Refused in mode Off, while any gate is closed, while the controller is
         disabled, and within 30000 ms of Nova's last pause (`too_soon`, whatever caused the
-        pause). A resume with nothing to resume is an accepted no-op.
+        pause). A resume with nothing to resume is an accepted no-op. In mode Solar a resume is
+        also accepted when only the solar cap closes the gate: the charge then waits for the sun
+        (`below_minimum` closed, `solar.state` `waiting`).
       security: []
       requestBody:
         $ref: "#/components/requestBodies/Empty"
@@ -2436,6 +2464,163 @@ paths:
                   value:
                     error:
                       code: busy
+  /api/v1/installer/solar:
+    get:
+      tags: [installer]
+      operationId: getInstallerSolar
+      summary: Read the solar charging settings
+      description: |
+        The stored settings. Never set, or with an unreadable installer record, the option reads
+        as off with the default values. `refresh_delay_s` is the one of
+        `.../shedding`: a change through either resource changes both.
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The stored settings.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InstallerSolar"
+              examples:
+                never_set:
+                  summary: "Never set (defaults)"
+                  value: {enabled: false, reference: grid, accepted_grid_power_w: 0, hold_s: 300, battery: none, refresh_delay_s: 90}
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          $ref: "#/components/responses/PinUnavailable"
+    put:
+      tags: [installer]
+      operationId: putInstallerSolar
+      summary: Store and apply the solar charging settings
+      description: |
+        Takes the whole document, validates it, stores it in one write (the installer record,
+        which keeps everything else) and applies it without a restart. The 200 carries the stored
+        document, as the `GET` does. A failed write leaves the running and stored settings
+        unchanged. Refused with 409 `image_not_confirmed` until the running image is marked valid,
+        409 `limits_not_set` while no installer maximum is set or the phase count is defaulted,
+        and 409 `solar_mode_active` when it turns the option off while the mode is Solar; nothing
+        is stored or queued.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InstallerSolarUpdate"
+            examples:
+              stored:
+                summary: "Scenarios: Store and read back; Before the image mark"
+                value: {enabled: true, reference: grid, accepted_grid_power_w: 0, hold_s: 300, battery: none, refresh_delay_s: 90}
+              invalid_missing_battery:
+                summary: Missing field (400)
+                value: {enabled: true, reference: grid, accepted_grid_power_w: 0, hold_s: 300, refresh_delay_s: 90}
+              accepted_power_too_high:
+                summary: "Scenario: Invalid value (422)"
+                value: {enabled: true, reference: grid, accepted_grid_power_w: 6000, hold_s: 300, battery: none, refresh_delay_s: 90}
+      responses:
+        "200":
+          description: Stored and applied.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InstallerSolar"
+              examples:
+                stored:
+                  summary: "Scenario: Store and read back"
+                  value: {enabled: true, reference: grid, accepted_grid_power_w: 0, hold_s: 300, battery: none, refresh_delay_s: 90}
+        "400":
+          description: Not JSON, an unknown or missing field, or a wrong type. Nothing stored.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorInvalidBody"
+              examples:
+                missing_field:
+                  value:
+                    error:
+                      code: invalid_body
+        "401":
+          description: "No installer session. Also an expired, revoked or unknown token."
+          headers:
+            WWW-Authenticate:
+              $ref: "#/components/headers/WWW-Authenticate"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorUnauthorized"
+              examples:
+                no_session:
+                  value:
+                    error:
+                      code: unauthorized
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          description: Nothing stored or queued.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorPinNotSet"
+                  - $ref: "#/components/schemas/ErrorRecoveryRequired"
+                  - $ref: "#/components/schemas/ErrorImageNotConfirmed"
+                  - $ref: "#/components/schemas/ErrorLimitsNotSet"
+                  - $ref: "#/components/schemas/ErrorSolarModeActive"
+              examples:
+                solar_mode_active:
+                  summary: "Scenario: Turned off in mode Solar"
+                  value:
+                    error:
+                      code: solar_mode_active
+                image_not_confirmed:
+                  summary: "Scenario: Before the image mark"
+                  value:
+                    error:
+                      code: image_not_confirmed
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "422":
+          description: A field is outside its range. Nothing stored.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorInvalidField"
+              examples:
+                accepted_power_too_high:
+                  summary: "Scenario: Invalid value"
+                  value:
+                    error:
+                      code: invalid_field
+                      field: accepted_grid_power_w
+                      min: 0
+                      max: 5000
+        "503":
+          description: |
+            Nothing changed. `storage_error`: the record write failed. `busy`: the write could not
+            be staged (a factory reset is running, or the previous installer record write has not
+            ended).
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorStorageError"
+                  - $ref: "#/components/schemas/ErrorBusy"
+              examples:
+                storage_error:
+                  value:
+                    error:
+                      code: storage_error
+                busy:
+                  value:
+                    error:
+                      code: busy
   /api/v1/installer/ap-password:
     put:
       tags: [installer]
@@ -3577,6 +3762,7 @@ components:
             installer: 32000
             user: 16000
             load_shedding: null
+            solar: null
         settings_rev: 7
         closed_gates: []
         requested:
@@ -3622,7 +3808,9 @@ components:
           limits_rev: 0
           system_rev: 0
           shedding_rev: 0
+          solar_rev: 0
         shedding: {state: "off", fallback: null, reason: null, power_limit_w: null, inputs: {}}
+        solar: {enabled: false, state: "off", reason: null, hold_left_ms: null, grid_power_w: null, battery_power_w: null, solar_power_w: null}
         warnings: []
         firmware_update: null
     StateCableLimited:
@@ -3650,6 +3838,7 @@ components:
             installer: 32000
             user: 16000
             load_shedding: null
+            solar: null
         settings_rev: 7
         closed_gates: []
         requested:
@@ -3695,7 +3884,9 @@ components:
           limits_rev: 0
           system_rev: 0
           shedding_rev: 0
+          solar_rev: 0
         shedding: {state: "off", fallback: null, reason: null, power_limit_w: null, inputs: {}}
+        solar: {enabled: false, state: "off", reason: null, hold_left_ms: null, grid_power_w: null, battery_power_w: null, solar_power_w: null}
         warnings: []
         firmware_update: null
     StateFresh:
@@ -3723,6 +3914,7 @@ components:
             installer: 0
             user: 6000
             load_shedding: null
+            solar: null
         settings_rev: 0
         closed_gates: [installer_config_invalid]
         requested:
@@ -3762,7 +3954,9 @@ components:
           limits_rev: 0
           system_rev: 0
           shedding_rev: 0
+          solar_rev: 0
         shedding: {state: "off", fallback: null, reason: null, power_limit_w: null, inputs: {}}
+        solar: {enabled: false, state: "off", reason: null, hold_left_ms: null, grid_power_w: null, battery_power_w: null, solar_power_w: null}
         warnings: []
         firmware_update: null
     StateModeOff:
@@ -3790,6 +3984,7 @@ components:
             installer: 32000
             user: 16000
             load_shedding: null
+            solar: null
         settings_rev: 9
         closed_gates: [mode_off]
         requested:
@@ -3835,7 +4030,9 @@ components:
           limits_rev: 1
           system_rev: 0
           shedding_rev: 0
+          solar_rev: 0
         shedding: {state: "off", fallback: null, reason: null, power_limit_w: null, inputs: {}}
+        solar: {enabled: false, state: "off", reason: null, hold_left_ms: null, grid_power_w: null, battery_power_w: null, solar_power_w: null}
         warnings: []
         firmware_update: null
     StateClaimed:
@@ -3863,6 +4060,7 @@ components:
             installer: 0
             user: 6000
             load_shedding: null
+            solar: null
         settings_rev: 0
         closed_gates: [installer_config_invalid]
         requested:
@@ -3905,7 +4103,9 @@ components:
           limits_rev: 0
           system_rev: 0
           shedding_rev: 0
+          solar_rev: 0
         shedding: {state: "off", fallback: null, reason: null, power_limit_w: null, inputs: {}}
+        solar: {enabled: false, state: "off", reason: null, hold_left_ms: null, grid_power_w: null, battery_power_w: null, solar_power_w: null}
         warnings: []
         firmware_update: null
     StateUnsavedDecrease:
@@ -3935,6 +4135,7 @@ components:
             installer: 16000
             user: 10000
             load_shedding: null
+            solar: null
         settings_rev: 12
         closed_gates: []
         requested:
@@ -3980,7 +4181,9 @@ components:
           limits_rev: 2
           system_rev: 0
           shedding_rev: 0
+          solar_rev: 0
         shedding: {state: "off", fallback: null, reason: null, power_limit_w: null, inputs: {}}
+        solar: {enabled: false, state: "off", reason: null, hold_left_ms: null, grid_power_w: null, battery_power_w: null, solar_power_w: null}
         warnings: [installer_config_not_saved, settings_not_saved]
         firmware_update: null
     StateSheddingActive:
@@ -3998,7 +4201,7 @@ components:
           controller_max_ma: 32000
           permitted_ma: 25000
           binding: load_shedding
-          caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 32000, load_shedding: 25000}
+          caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 32000, load_shedding: 25000, solar: null}
         settings_rev: 7
         closed_gates: []
         requested: {kind: run, current_ma: 25000}
@@ -4015,8 +4218,9 @@ components:
         button_owned: true
         events_dropped: 0
         clock: {state: synced, last_sync_age_s: 812}
-        installer: {pin_status: claimed, commissioned: true, limits_rev: 0, system_rev: 0, shedding_rev: 0}
+        installer: {pin_status: claimed, commissioned: true, limits_rev: 0, system_rev: 0, shedding_rev: 0, solar_rev: 0}
         shedding: {state: active, fallback: null, reason: null, power_limit_w: 9000, inputs: {grid_power: {status: live, value_milli: 3000000, age_ms: 2000}}}
+        solar: {enabled: false, state: "off", reason: null, hold_left_ms: null, grid_power_w: null, battery_power_w: null, solar_power_w: null}
         warnings: []
         firmware_update: null
     StateSheddingBinding:
@@ -4034,7 +4238,7 @@ components:
           controller_max_ma: 32000
           permitted_ma: 11000
           binding: load_shedding
-          caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 32000, load_shedding: 11000}
+          caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 32000, load_shedding: 11000, solar: null}
         settings_rev: 7
         closed_gates: []
         requested: {kind: run, current_ma: 11000}
@@ -4051,8 +4255,120 @@ components:
         button_owned: true
         events_dropped: 0
         clock: {state: synced, last_sync_age_s: 812}
-        installer: {pin_status: claimed, commissioned: true, limits_rev: 0, system_rev: 0, shedding_rev: 0}
+        installer: {pin_status: claimed, commissioned: true, limits_rev: 0, system_rev: 0, shedding_rev: 0, solar_rev: 0}
         shedding: {state: active, fallback: null, reason: null, power_limit_w: 9000, inputs: {grid_power: {status: live, value_milli: 6500000, age_ms: 1500}}}
+        solar: {enabled: false, state: "off", reason: null, hold_left_ms: null, grid_power_w: null, battery_power_w: null, solar_power_w: null}
+        warnings: []
+        firmware_update: null
+    StateSolarHolding:
+      summary: Mode Solar, 60 s into a hold of 300 s
+      value:
+        seq: 81
+        link: up
+        status: {kind: charging, paused_by: null, fault_state: null}
+        mode: solar
+        limits:
+          permanent_ma: 32000
+          temporary: null
+          user_limit_ma: 32000
+          installer_max_ma: 32000
+          controller_max_ma: 32000
+          permitted_ma: 6000
+          binding: solar
+          caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 32000, load_shedding: null, solar: 6000}
+        settings_rev: 7
+        closed_gates: []
+        requested: {kind: run, current_ma: 6000}
+        measurements:
+          current_ma: {value: 10800, age_ms: 800, stale: false}
+          voltage_mv: {value: 230000, age_ms: 0, stale: false}
+          voltage_source: nominal
+          temperature_ddegc: {value: 312, age_ms: 4200, stale: false}
+          power_w: {value: 2484, age_ms: 800, stale: false}
+          controller_capacity_ma: {value: 32000, age_ms: 21000, stale: false}
+        energy: {session_wh: 5320, session_charge_time_s: 1800, session_open: true, total_wh: 1235000}
+        vehicle_connected: true
+        resume_in_ms: null
+        button_owned: true
+        events_dropped: 0
+        clock: {state: synced, last_sync_age_s: 812}
+        installer: {pin_status: claimed, commissioned: true, limits_rev: 0, system_rev: 0, shedding_rev: 0, solar_rev: 0}
+        shedding: {state: "off", fallback: null, reason: null, power_limit_w: null, inputs: {}}
+        solar: {enabled: true, state: holding, reason: null, hold_left_ms: 240000, grid_power_w: 1800, battery_power_w: null, solar_power_w: null}
+        warnings: []
+        firmware_update: null
+    StateSolarNoData:
+      summary: Mode Solar, the grid meter just stopped during a charge
+      value:
+        seq: 81
+        link: up
+        status: {kind: charging, paused_by: null, fault_state: null}
+        mode: solar
+        limits:
+          permanent_ma: 32000
+          temporary: null
+          user_limit_ma: 32000
+          installer_max_ma: 32000
+          controller_max_ma: 32000
+          permitted_ma: 6000
+          binding: solar
+          caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 32000, load_shedding: null, solar: 6000}
+        settings_rev: 7
+        closed_gates: []
+        requested: {kind: run, current_ma: 6000}
+        measurements:
+          current_ma: {value: 10800, age_ms: 800, stale: false}
+          voltage_mv: {value: 230000, age_ms: 0, stale: false}
+          voltage_source: nominal
+          temperature_ddegc: {value: 312, age_ms: 4200, stale: false}
+          power_w: {value: 2484, age_ms: 800, stale: false}
+          controller_capacity_ma: {value: 32000, age_ms: 21000, stale: false}
+        energy: {session_wh: 5320, session_charge_time_s: 1800, session_open: true, total_wh: 1235000}
+        vehicle_connected: true
+        resume_in_ms: null
+        button_owned: true
+        events_dropped: 0
+        clock: {state: synced, last_sync_age_s: 812}
+        installer: {pin_status: claimed, commissioned: true, limits_rev: 0, system_rev: 0, shedding_rev: 0, solar_rev: 0}
+        shedding: {state: "off", fallback: null, reason: null, power_limit_w: null, inputs: {}}
+        solar: {enabled: true, state: no_data, reason: input_stale, hold_left_ms: 300000, grid_power_w: null, battery_power_w: null, solar_power_w: null}
+        warnings: []
+        firmware_update: null
+    StateSolarWaiting:
+      summary: Mode Solar, not enough surplus
+      value:
+        seq: 81
+        link: up
+        status: {kind: paused, paused_by: gate, fault_state: null}
+        mode: solar
+        limits:
+          permanent_ma: 32000
+          temporary: null
+          user_limit_ma: 32000
+          installer_max_ma: 32000
+          controller_max_ma: 32000
+          permitted_ma: 0
+          binding: solar
+          caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 32000, load_shedding: null, solar: 0}
+        settings_rev: 7
+        closed_gates: [below_minimum]
+        requested: {kind: pause, current_ma: null}
+        measurements:
+          current_ma: {value: 10800, age_ms: 800, stale: false}
+          voltage_mv: {value: 230000, age_ms: 0, stale: false}
+          voltage_source: nominal
+          temperature_ddegc: {value: 312, age_ms: 4200, stale: false}
+          power_w: {value: 2484, age_ms: 800, stale: false}
+          controller_capacity_ma: {value: 32000, age_ms: 21000, stale: false}
+        energy: {session_wh: 5320, session_charge_time_s: 1800, session_open: true, total_wh: 1235000}
+        vehicle_connected: true
+        resume_in_ms: null
+        button_owned: true
+        events_dropped: 0
+        clock: {state: synced, last_sync_age_s: 812}
+        installer: {pin_status: claimed, commissioned: true, limits_rev: 0, system_rev: 0, shedding_rev: 0, solar_rev: 0}
+        shedding: {state: "off", fallback: null, reason: null, power_limit_w: null, inputs: {}}
+        solar: {enabled: true, state: waiting, reason: null, hold_left_ms: null, grid_power_w: -400, battery_power_w: null, solar_power_w: null}
         warnings: []
         firmware_update: null
     StateSheddingFallback:
@@ -4070,7 +4386,7 @@ components:
           controller_max_ma: 32000
           permitted_ma: 0
           binding: load_shedding
-          caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 32000, load_shedding: 0}
+          caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 32000, load_shedding: 0, solar: null}
         settings_rev: 7
         closed_gates: [below_minimum]
         requested: {kind: pause, current_ma: null}
@@ -4087,8 +4403,9 @@ components:
         button_owned: true
         events_dropped: 0
         clock: {state: synced, last_sync_age_s: 812}
-        installer: {pin_status: claimed, commissioned: true, limits_rev: 0, system_rev: 0, shedding_rev: 0}
+        installer: {pin_status: claimed, commissioned: true, limits_rev: 0, system_rev: 0, shedding_rev: 0, solar_rev: 0}
         shedding: {state: fallback, fallback: stop, reason: input_stale, power_limit_w: 9000, inputs: {grid_power: {status: stale, value_milli: 3000000, age_ms: 70000}}}
+        solar: {enabled: false, state: "off", reason: null, hold_left_ms: null, grid_power_w: null, battery_power_w: null, solar_power_w: null}
         warnings: []
         firmware_update: null
     StateLimitsStored:
@@ -4106,7 +4423,7 @@ components:
           controller_max_ma: 32000
           permitted_ma: 32000
           binding: cable
-          caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 32000, load_shedding: null}
+          caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 32000, load_shedding: null, solar: null}
         settings_rev: 7
         closed_gates: []
         requested: {kind: run, current_ma: 32000}
@@ -4123,8 +4440,9 @@ components:
         button_owned: true
         events_dropped: 0
         clock: {state: synced, last_sync_age_s: 812}
-        installer: {pin_status: claimed, commissioned: true, limits_rev: 1, system_rev: 0, shedding_rev: 0}
+        installer: {pin_status: claimed, commissioned: true, limits_rev: 1, system_rev: 0, shedding_rev: 0, solar_rev: 0}
         shedding: {state: "off", fallback: null, reason: null, power_limit_w: null, inputs: {}}
+        solar: {enabled: false, state: "off", reason: null, hold_left_ms: null, grid_power_w: null, battery_power_w: null, solar_power_w: null}
         warnings: []
         firmware_update: null
     StateSheddingStored:
@@ -4142,7 +4460,7 @@ components:
           controller_max_ma: 32000
           permitted_ma: 25000
           binding: load_shedding
-          caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 32000, load_shedding: 25000}
+          caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 32000, load_shedding: 25000, solar: null}
         settings_rev: 7
         closed_gates: []
         requested: {kind: run, current_ma: 25000}
@@ -4159,8 +4477,9 @@ components:
         button_owned: true
         events_dropped: 0
         clock: {state: synced, last_sync_age_s: 812}
-        installer: {pin_status: claimed, commissioned: true, limits_rev: 0, system_rev: 0, shedding_rev: 1}
+        installer: {pin_status: claimed, commissioned: true, limits_rev: 0, system_rev: 0, shedding_rev: 1, solar_rev: 0}
         shedding: {state: active, fallback: null, reason: null, power_limit_w: 9000, inputs: {grid_power: {status: live, value_milli: 3000000, age_ms: 2000}}}
+        solar: {enabled: false, state: "off", reason: null, hold_left_ms: null, grid_power_w: null, battery_power_w: null, solar_power_w: null}
         warnings: []
         firmware_update: null
   schemas:
@@ -4174,19 +4493,20 @@ components:
         `unsupported` when it refuses a mandatory read.
     Mode:
       type: string
-      enum: [normal, "off"]
-      description: Persistent mode. `off` = do not charge.
+      enum: [normal, "off", solar]
+      description: Persistent mode. `off` = do not charge; `solar` = charge with the spare solar power.
     Gate:
       type: string
       enum: [mode_off, controller_fault, heartbeat_unavailable, unsupported_controller, installer_config_invalid, below_minimum, firmware_update]
       description: A permission gate. Charging runs only when every gate is open.
     CapSource:
       type: string
-      enum: [comms_loss, cable, controller_max, installer, user, load_shedding]
+      enum: [comms_loss, cable, controller_max, installer, user, load_shedding, solar]
       description: |
         Source of a current cap. `comms_loss` is the controller's heartbeat fallback while the
         link is down; `controller_max` the controller's own maximum; `load_shedding` the cap that
-        keeps the house supply within its limit (a cap under 6000 mA closes `below_minimum`).
+        keeps the house supply within its limit; `solar` the current that the spare solar power
+        allows, in mode Solar only (a cap under 6000 mA closes `below_minimum`).
     PinStatus:
       type: string
       enum: [unclaimed, claimed, recovery_required]
@@ -4259,7 +4579,7 @@ components:
     Caps:
       type: object
       additionalProperties: false
-      required: [comms_loss, cable, controller_max, installer, user, load_shedding]
+      required: [comms_loss, cable, controller_max, installer, user, load_shedding, solar]
       description: |
         Every current cap, each the value in mA that entered the minimum (a stale reading's safe
         value included) or `null` when that cap is not active. The minimum of the non-null members
@@ -4290,6 +4610,11 @@ components:
           minimum: 0
           maximum: 4294967295
           description: Null while shedding is disabled, and for a few seconds after it is enabled.
+        solar:
+          type: [integer, "null"]
+          minimum: 0
+          maximum: 4294967295
+          description: Null outside mode Solar.
     NullableMeasurement:
       oneOf:
         - $ref: "#/components/schemas/Measurement"
@@ -4331,11 +4656,11 @@ components:
       type: object
       additionalProperties: false
       description: |
-        Canonical charger state (design D6). Serialised size ≤ 2688 bytes (`m2-load-shedding` D10; `m1-web-ui` D9: 1.1 adds
+        Canonical charger state (design D6). Serialised size ≤ 2880 bytes (`m2-solar-divert` D11; `m2-load-shedding` D10; `m1-web-ui` D9: 1.1 adds
         `vehicle_connected`, `limits.caps` and `installer.limits_rev` / `installer.system_rev`;
         `m2-phases-energy-meter` adds `measurements.power_w` and `energy`, and drops the
         controller-sourced `charge_time_s`, `session_energy_wh` and `lifetime_energy_wh`).
-      required: [seq, link, status, mode, limits, settings_rev, closed_gates, requested, measurements, energy, vehicle_connected, resume_in_ms, button_owned, events_dropped, clock, installer, shedding, warnings, firmware_update]
+      required: [seq, link, status, mode, limits, settings_rev, closed_gates, requested, measurements, energy, vehicle_connected, resume_in_ms, button_owned, events_dropped, clock, installer, shedding, solar, warnings, firmware_update]
       properties:
         seq:
           type: integer
@@ -4485,7 +4810,7 @@ components:
         installer:
           type: object
           additionalProperties: false
-          required: [pin_status, commissioned, limits_rev, system_rev]
+          required: [pin_status, commissioned, limits_rev, system_rev, shedding_rev, solar_rev]
           properties:
             pin_status:
               $ref: "#/components/schemas/PinStatus"
@@ -4512,8 +4837,15 @@ components:
               minimum: 0
               maximum: 4294967295
               description: Same for the `GET /api/v1/installer/shedding` document.
+            solar_rev:
+              type: integer
+              minimum: 0
+              maximum: 4294967295
+              description: Same for the `GET /api/v1/installer/solar` document.
         shedding:
           $ref: "#/components/schemas/Shedding"
+        solar:
+          $ref: "#/components/schemas/Solar"
         warnings:
           type: array
           uniqueItems: true
@@ -5114,6 +5446,112 @@ components:
           minimum: 0
           maximum: 4294967295
           description: 0 to 900 s.
+    Solar:
+      type: object
+      additionalProperties: false
+      required: [enabled, state, reason, hold_left_ms, grid_power_w, battery_power_w, solar_power_w]
+      description: |
+        What solar charging sees and does. Its cap is in `limits.caps.solar` only; the stored
+        settings are in `GET /api/v1/installer/solar`, never here.
+      properties:
+        enabled:
+          type: boolean
+          description: The option is on, whatever the mode. Mode `solar` can be chosen.
+        state:
+          type: string
+          enum: ["off", waiting, following, holding, no_data]
+          description: |
+            `off`: another mode. `waiting`: no charge until the surplus is steady. `following`: the
+            cap follows the sun. `holding`: not enough sun, the charge stays at the minimum.
+            `no_data`: no reading can be used.
+        reason:
+          type: [string, "null"]
+          enum: [option_off, no_source, input_missing, input_stale, input_error, waiting_readings, null]
+          description: Why, in `no_data`; null otherwise.
+        hold_left_ms:
+          type: [integer, "null"]
+          minimum: 0
+          description: Time left of the hold that runs, in `holding` or `no_data`; null otherwise.
+        grid_power_w:
+          type: [integer, "null"]
+          minimum: -2147483
+          maximum: 2147483
+          description: |
+            The live reading (positive = import), while the option is on, in every mode; null when
+            not live, and when Nova's charger snapshot is older than its maximum age.
+        battery_power_w:
+          type: [integer, "null"]
+          minimum: -2147483
+          maximum: 2147483
+          description: As `grid_power_w`; positive = the battery supplies the house.
+        solar_power_w:
+          type: [integer, "null"]
+          minimum: -2147483
+          maximum: 2147483
+          description: As `grid_power_w`; the solar power that the car may use.
+    InstallerSolar:
+      type: object
+      additionalProperties: false
+      required: [enabled, reference, accepted_grid_power_w, hold_s, battery, refresh_delay_s]
+      properties:
+        enabled:
+          type: boolean
+        reference:
+          type: string
+          enum: [grid, solar_power]
+          description: What Nova follows, the grid meter or a solar power given to it.
+        accepted_grid_power_w:
+          type: integer
+          minimum: 0
+          maximum: 5000
+          description: Grid power accepted to reach the 6 A minimum.
+        hold_s:
+          type: integer
+          minimum: 0
+          maximum: 3600
+          description: How long a charge stays at the minimum without enough sun.
+        battery:
+          type: string
+          enum: [none, battery_first, car_first]
+          description: How a home battery shares the surplus; used with `grid` only.
+        refresh_delay_s:
+          type: integer
+          minimum: 5
+          maximum: 600
+          description: A meter reading older than this is not used. Shared with load shedding.
+    InstallerSolarUpdate:
+      type: object
+      additionalProperties: false
+      required: [enabled, reference, accepted_grid_power_w, hold_s, battery, refresh_delay_s]
+      description: |
+        The whole document. The schema states type-level bounds only; a violation is 400. Range
+        rules are in each `description`; a value that breaks one is 422 `invalid_field`.
+      properties:
+        enabled:
+          type: boolean
+        reference:
+          type: string
+          maxLength: 16
+          description: '`"grid"` or `"solar_power"`.'
+        accepted_grid_power_w:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+          description: 0 to 5000 W.
+        hold_s:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+          description: 0 to 3600 s.
+        battery:
+          type: string
+          maxLength: 16
+          description: '`"none"`, `"battery_first"` or `"car_first"`.'
+        refresh_delay_s:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+          description: 5 to 600 s.
     MqttReading:
       type: object
       additionalProperties: false
@@ -5615,6 +6053,7 @@ components:
                 installer: 32000
                 user: 32000
                 load_shedding: null
+                solar: null
             settings_rev: 0
             closed_gates: [controller_fault]
             requested:
@@ -5648,7 +6087,9 @@ components:
               limits_rev: 0
               system_rev: 0
               shedding_rev: 0
+              solar_rev: 0
             shedding: {state: "off", fallback: null, reason: null, power_limit_w: null, inputs: {}}
+            solar: {enabled: false, state: "off", reason: null, hold_left_ms: null, grid_power_w: null, battery_power_w: null, solar_power_w: null}
             warnings: []
             firmware_update: null
         - type: state
@@ -5677,6 +6118,7 @@ components:
                 installer: 32000
                 user: 32000
                 load_shedding: null
+                solar: null
             settings_rev: 0
             closed_gates: []
             requested:
@@ -5710,7 +6152,9 @@ components:
               limits_rev: 0
               system_rev: 0
               shedding_rev: 0
+              solar_rev: 0
             shedding: {state: "off", fallback: null, reason: null, power_limit_w: null, inputs: {}}
+            solar: {enabled: false, state: "off", reason: null, hold_left_ms: null, grid_power_w: null, battery_power_w: null, solar_power_w: null}
             warnings: []
             firmware_update: null
         - type: event
@@ -5757,6 +6201,7 @@ components:
                 installer: 32000
                 user: 32000
                 load_shedding: null
+                solar: null
             settings_rev: 0
             closed_gates: []
             requested:
@@ -5790,7 +6235,9 @@ components:
               limits_rev: 0
               system_rev: 0
               shedding_rev: 0
+              solar_rev: 0
             shedding: {state: "off", fallback: null, reason: null, power_limit_w: null, inputs: {}}
+            solar: {enabled: false, state: "off", reason: null, hold_left_ms: null, grid_power_w: null, battery_power_w: null, solar_power_w: null}
             warnings: []
             firmware_update: null
     WsState:
@@ -6097,6 +6544,8 @@ components:
         - $ref: "#/components/schemas/ErrorTextsTooLong"
         - $ref: "#/components/schemas/ErrorClockNotSet"
         - $ref: "#/components/schemas/ErrorModeOff"
+        - $ref: "#/components/schemas/ErrorSolarOff"
+        - $ref: "#/components/schemas/ErrorSolarModeActive"
         - $ref: "#/components/schemas/ErrorGateClosed"
         - $ref: "#/components/schemas/ErrorControllerDisabled"
         - $ref: "#/components/schemas/ErrorTooSoon"
@@ -6494,6 +6943,32 @@ components:
               type: integer
               minimum: 1
               description: Bytes (UTF-8) to remove from the connection texts or the topics.
+    ErrorSolarOff:
+      description: 409. The solar option is off.
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: solar_off
+    ErrorSolarModeActive:
+      description: 409. The solar option cannot be turned off while the mode is Solar. Nothing stored.
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: solar_mode_active
     ErrorClockNotSet:
       description: 409. The wall clock is not set.
       type: object
