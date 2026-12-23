@@ -410,6 +410,7 @@ The image is not the limit: 120,496 B are free under its gate. The owner accepte
 | Static RAM, classic (main stack over 32,768 B) | `release` and `test` 1,040 B, 40 B over the floor of 1,000 B | 1,040 B in both, with 912 B (`release`) and 928 B (`test`) off `MAIN_BYTES`; `emu` 5,904 B. At most 1,280 B were allowed. Of them: `config` manager 352 B, `control` charger 336 B, solar view 48 B, readings 40 B, PUT verdict 24 B, settings cell 12 B, the rest section growth [L1] |
 | Static RAM, esp32s3 | | + 928 B; main stack 59,448 B over 32,768 B on `test`, `MAIN_BYTES` unchanged [L1] |
 | Main stack high-water (limit 24,448 B) | 20,920 B used at most | 21,956 of 92,152 B; core 1 2,760 of 7,936 B (`test esp32s3`) [L2]. Classic: L3 |
+| Heap, classic | 3 streams, lowest column of `m2-load-shedding` D12: 68,088 B; MQTT and one stream: 78,680 B [L3] | derived, not measured: about 66,600 B against a full need of 61,928 B; about 77,580 B against the bar of 73,728 B. To measure in 9.4 |
 | Heap, esp32s3 | 75,400 B free, 6,176 B per stream | 75,208 B, 6,368 B per stream [L2] (table below) |
 | State buffer | 2,688 B | widest state 2,838 B (task 5.3 [L1]), so 2,880 B: + 192 B per stream and per reply, + 384 B on the upload reserve |
 

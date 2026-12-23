@@ -65,7 +65,7 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
   - Coded and all scenarios pass [L1] (widest state 2,838 B; hub slot 1,016 B). `test_stream_heap.py` run whole with 5.4: its four scenarios pass on `test esp32s3` [L2], the manual R7 comparisons skip; on the classic chip the whole file skips (no network task on esp-emu). Figures in D11.
 - [x] 5.4 Firmware glue (`esp-firmware-dev`): the settings cell written at boot before the first turn and after each store, `SolarStored` also refreshing the shedding cell (`config_task.rs`, shared refresh delay), the resource route, `MAIN_BYTES` less 704 B from 0.2 (720 B for `test esp32`), on the classic chip only (D11), measured again with the real code. Verify: `release esp32` and `test esp32s3` build under their gates, main-stack margin at least 1,000 B [L1 size]
   - Done [L1 size, L2]: 912 B (`release`) and 928 B (`test`) instead of 704 and 720, margin 1,040 B in both classic images, `emu` 5,904 B; images and heap in D11. The radio-free L2 suite passes on the emu image (13 tests). The solar resource, mode Solar and their two refusals were driven once on `test esp32s3` by a throwaway check [L2]; their suite tests are task 7.3.
-- [ ] 5.5 Code review by a read-only `rust-dev`. Verify: findings fixed or answered
+- [x] 5.5 Code review by a read-only `rust-dev`. Verify: findings fixed or answered
 
 ## 6. Web UI and user guide
 

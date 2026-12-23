@@ -548,12 +548,12 @@ fn the_worst_case_state_frame_fits_the_frame_buffer() {
             energy_meter_unreadable: true,
             mqtt_config_unreadable: true,
         },
-        limits_rev: 0,
-        system_rev: 0,
-        shedding_rev: 0,
+        limits_rev: u32::MAX,
+        system_rev: u32::MAX,
+        shedding_rev: u32::MAX,
         shedding: crate::state::widest_shedding(),
-        solar_rev: 0,
-        solar: api::state::SolarView::EMPTY,
+        solar_rev: u32::MAX,
+        solar: crate::state::widest_solar(),
         energy: api::state::EnergyView {
             session_wh: u64::MAX,
             session_charge_time_s: u32::MAX,
@@ -1636,6 +1636,30 @@ fn scenario_shared_refresh_delay() {
         "{}",
         frames[0]
     );
+}
+
+/// The stream keeps the sum of the revisions: each of them alone must move it.
+#[test]
+fn a_change_of_one_installer_revision_is_sent() {
+    let bumps: [fn(&mut StateContext); 4] = [
+        |ctx| ctx.limits_rev += 1,
+        |ctx| ctx.system_rev += 1,
+        |ctx| ctx.shedding_rev += 1,
+        |ctx| ctx.solar_rev += 1,
+    ];
+    let mut s = Session::new();
+    let snap = snapshot(0, 16_000, 0);
+    let mut ctx = context();
+    let mut sent = |now_ms, ctx: &StateContext| {
+        without_info(collect(|buf| s.poll(now_ms, &snap, ctx, info, buf))).len()
+    };
+    assert_eq!(sent(0, &ctx), 1);
+    for (n, bump) in bumps.into_iter().enumerate() {
+        let now_ms = 1_000 + 2_000 * n as u64;
+        assert_eq!(sent(now_ms, &ctx), 0, "nothing changed before {n}");
+        bump(&mut ctx);
+        assert_eq!(sent(now_ms + 1_000, &ctx), 1, "revision {n}");
+    }
 }
 
 #[test]
