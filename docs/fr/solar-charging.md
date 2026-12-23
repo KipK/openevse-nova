@@ -83,7 +83,7 @@ Ce réglage ne sert pas avec **La batterie d’abord**.
 - **Les valeurs du compteur s’arrêtent** : même chose, 6 A puis une pause. L’écran dit pourquoi. Avec le délestage activé, la pause peut être immédiate.
 - **Une semaine sans soleil** : la voiture n’est pas chargée. Choisissez **Normal** pour charger tout de suite.
 
-**Continuer quand le soleil baisse (secondes)** règle la durée de la charge à 6 A : 300 (5 minutes) par défaut, 0 pour aucune. Avec 300, la borne s’enclenche au plus 10 fois par heure. **Avec 0, elle peut s’enclencher et se couper jusqu’à 40 fois par heure.** Certaines voitures abandonnent la charge après plusieurs pauses : augmentez la valeur.
+**Continuer quand le soleil baisse (secondes)** règle la durée de la charge à 6 A : 300 (5 minutes) par défaut, 0 pour aucune. Avec 300, la borne s’enclenche au plus 10 fois par heure. **Avec 0, elle peut s’enclencher et se couper jusqu’à 40 fois par heure.** Avec **La voiture d’abord**, gardez 300 : sous 240, un petit surplus peut arrêter et relancer la charge sans cesse. Certaines voitures abandonnent la charge après plusieurs pauses : augmentez la valeur.
 
 ## Pause, reprise et arrêt
 

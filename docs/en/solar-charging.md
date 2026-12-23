@@ -83,7 +83,7 @@ This setting is not used with **Battery first**.
 - **Meter values stop**: the same, 6 A then a pause. The screen says why. With load shedding on, it can pause at once.
 - **A week without sun**: the car stays uncharged. Choose **Normal** to charge now.
 
-**Keep charging when the sun drops (seconds)** sets how long charging goes on at 6 A: 300 (5 minutes) by default, 0 for none. With 300, the charger switches on at most 10 times an hour. **With 0, it can switch on and off up to 40 times an hour.** Some cars give up charging after several pauses: raise the value.
+**Keep charging when the sun drops (seconds)** sets how long charging goes on at 6 A: 300 (5 minutes) by default, 0 for none. With 300, the charger switches on at most 10 times an hour. **With 0, it can switch on and off up to 40 times an hour.** With **Car first**, keep 300: under 240, a small surplus can stop and restart charging again and again. Some cars give up charging after several pauses: raise the value.
 
 ## Pause, resume and stop
 
