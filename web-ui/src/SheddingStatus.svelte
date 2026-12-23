@@ -12,8 +12,6 @@
   const health = $derived(connection.health);
   const cap = $derived(health.currentHidden ? null : snapshot?.limits.caps.load_shedding ?? null);
   const number = $derived(new Intl.NumberFormat(getLang(), { maximumFractionDigits: 3 }));
-  // The age is as of the message: it goes on growing until the next one.
-  const elapsedMs = $derived(health.layer === 'browser' ? 0 : Math.max(0, now - (connection.latestAtMs ?? now)));
   const paused = $derived(!health.currentHidden && !!snapshot && pausedByShedding(snapshot));
   const action = $derived.by(() => {
     if (!snapshot || !shedding) return null;
@@ -47,7 +45,7 @@
           <dd>
             {#if input.value_milli !== null && input.age_ms !== null}
               {t(name === 'grid_power' ? 'unit.watts' : 'unit.amps', { value: number.format(input.value_milli / 1000) })}
-              ({t('mqtt.age', { duration: formatDuration((input.age_ms + elapsedMs) / 1000) })})
+              ({t('mqtt.age', { duration: formatDuration((input.age_ms + connection.elapsed(now)) / 1000) })})
             {:else}
               {t('charge.missing')}
             {/if}

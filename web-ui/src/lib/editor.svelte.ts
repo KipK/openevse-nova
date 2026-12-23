@@ -18,7 +18,7 @@ export function createEditor<Document, Form>(
 ) {
   // `saving`, `saved`, `readError` and `saveError` are read by the page as they are.
   const view = $state({
-    doc: undefined as Document | undefined, form: undefined as Form | undefined,
+    doc: undefined as Document | undefined, docAtMs: null as number | null, form: undefined as Form | undefined,
     saving: false, saved: false, readError: false, saveError: undefined as ApiError | undefined,
   });
   let filled = $state('');
@@ -46,6 +46,7 @@ export function createEditor<Document, Form>(
       const document = await connection.api.installer<Document>('GET', path);
       if (mine !== epoch) return;
       view.doc = document;
+      view.docAtMs = Date.now();
       fill(document, force);
       view.readError = false;
     } catch (error) {
@@ -87,6 +88,7 @@ export function createEditor<Document, Form>(
       view.saveError = undefined;
       try {
         view.doc = await connection.api.installer<Document>('PUT', path, toUpdate(view.form as Form));
+        view.docAtMs = Date.now();
         fill(view.doc as Document, true);
         view.saved = true;
         confirmed();

@@ -5,7 +5,7 @@
   import { energyView, measurementView } from './lib/health';
   import type { createConnection } from './lib/connection.svelte';
 
-  let { connection }: { connection: ReturnType<typeof createConnection> } = $props();
+  let { connection, now }: { connection: ReturnType<typeof createConnection>; now: number } = $props();
   const state = $derived(connection.latest);
   const info = $derived(connection.info);
   const station = $derived(info?.network?.station);
@@ -23,7 +23,7 @@
     <dt><Icon name={kind} />{t(kind === 'charge' ? 'status.energy' : 'status.temperature')}</dt>
     <dd>{view.show === 'none' ? missing : t(kind === 'charge' ? 'unit.energy' : 'status.temp', { value: number.format(view.value / divisor) })}</dd>
     {#if view.show === 'greyed' && !offline}
-      <dd class="age">{t('charge.age', { duration: formatDuration(view.ageMs / 1000) })}</dd>
+      <dd class="age">{t('charge.age', { duration: formatDuration((view.ageMs + connection.elapsed(now)) / 1000) })}</dd>
     {/if}
   </div>
 {/snippet}

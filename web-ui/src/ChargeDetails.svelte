@@ -5,8 +5,9 @@
   import { getLang, t } from './lib/i18n.svelte';
   import { gateKey, pausedByShedding } from './lib/shedding';
 
-  let { connection, amps, chargingElapsed }: {
+  let { connection, now, amps, chargingElapsed }: {
     connection: ReturnType<typeof createConnection>;
+    now: number;
     amps: (value: number | null) => string;
     chargingElapsed: number;
   } = $props();
@@ -89,7 +90,7 @@
         <dd class="source">{voltageLabel}</dd>
       {/if}
       {#if result.show === 'greyed' && health.layer !== 'browser'}
-        <dd class="source">{t('charge.age', { duration: formatDuration(result.ageMs / 1000) })}</dd>
+        <dd class="source">{t('charge.age', { duration: formatDuration((result.ageMs + connection.elapsed(now)) / 1000) })}</dd>
       {/if}
     </div>
   {/each}

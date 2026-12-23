@@ -10,7 +10,7 @@
   import { installerWriteError } from './lib/system.svelte';
   import type { createConnection } from './lib/connection.svelte';
 
-  let { connection }: { connection: ReturnType<typeof createConnection> } = $props();
+  let { connection, now }: { connection: ReturnType<typeof createConnection>; now: number } = $props();
   const editor = createEditor<MqttDocument, ReturnType<typeof toForm>>(untrack(() => connection), '/api/v1/installer/mqtt',
     toForm, toUpdate, () => connection.confirmSave('connection'));
   const doc = $derived(editor.view.doc);
@@ -98,7 +98,7 @@
     {#if sheddingOn}<p id="mqtt-shedding-warning" data-notice>{t('mqtt.shedding_save_warning')}</p>{/if}
     <button class="primary" type="submit" {disabled} aria-describedby={sheddingOn ? 'mqtt-shedding-warning' : undefined}>{t(editor.view.saving ? 'auth.busy' : 'system.save')}</button>
   </InstallerForm>
-  <MqttStatus status={doc.status} protocol={doc.protocol} />
+  <MqttStatus status={doc.status} protocol={doc.protocol} elapsedMs={connection.elapsed(now, editor.view.docAtMs)} />
 {:else}
   <p role="status">{t(editor.view.readError ? 'system.read_failed' : 'app.loading')}</p>
   {#if editor.view.readError}<button type="button" disabled={!editor.online} onclick={() => { editor.view.readError = false; }}>{t('setup.try_again')}</button>{/if}

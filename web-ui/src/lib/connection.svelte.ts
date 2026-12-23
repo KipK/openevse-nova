@@ -533,6 +533,11 @@ export function createConnection(options: ConnectionOptions = {}) {
     /** A save of that part was confirmed. */
     confirmSave(part: keyof typeof lost) { lost = { ...lost, [part]: false }; },
     get latestAtMs() { return latestAtMs; },
+    /**
+     * What to add at `now` to an age that Nova gave at `atMs` (the last state by default). Negative until the first tick
+     * after an answer, so that ages move on the ticks only, one second at a time. Without Nova they stay as given.
+     */
+    elapsed(now: number, atMs = latestAtMs) { return health.layer === 'browser' || atMs === null ? 0 : now - atMs; },
     get info() { return info; },
     get connection() { return connection; },
     get health() { return health; },

@@ -11,7 +11,7 @@
   import { createLimits, createShedding, installerWriteError } from './lib/system.svelte';
   import type { createConnection } from './lib/connection.svelte';
 
-  let { connection }: { connection: ReturnType<typeof createConnection> } = $props();
+  let { connection, now }: { connection: ReturnType<typeof createConnection>; now: number } = $props();
   const editor = createEditor<MeasurementsDocument, ReturnType<typeof toTopics>>(untrack(() => connection),
     '/api/v1/installer/measurements', toTopics, form => form, () => connection.confirmSave('measurements'));
   // The stored load shedding limits and phase count place the rows.
@@ -53,7 +53,7 @@
     const reading = doc!.readings[quantity];
     if (!reading) return t('measurements.nothing') + (doc!.mqtt_state === 'connected' ? ' ' + t('measurements.ignored') : '');
     const what = reading.value_milli === undefined ? t('mqtt.reading.' + reading.error) : value(quantity, reading.value_milli);
-    return `${what} · ${t('mqtt.age', { duration: formatDuration(reading.age_ms / 1000) })}`;
+    return `${what} · ${t('mqtt.age', { duration: formatDuration((reading.age_ms + connection.elapsed(now, editor.view.docAtMs)) / 1000) })}`;
   }
 
   // Only load shedding knows when a value is too old or impossible, for example 12,000 A from a meter in mA.
