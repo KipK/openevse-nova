@@ -71,6 +71,8 @@
   let limitsOpened = $state(false);
   let limitsDone = $state(false);
   let wifiOpened = $state(false);
+  // A charger can stay on its own access point: without this, the Wi-Fi step would hold the page, reloads included.
+  let wifiSkipped = $state(false);
   let ended = $state(false);
   let portalOpen = $state(inPortal);
   const system = createSystem(connection, () => !ended && (limitsDone || commissioned === true) &&
@@ -81,7 +83,7 @@
     if (access.status === 'claimed' && started && access.busy === 'claim') return 'claim';
     if (access.status !== 'claimed') return;
     if (ended || joinedOnAccessPoint) return 'finish';
-    const needsWifi = wifiOpened || system.stored?.wifi_ssid === '';
+    const needsWifi = !wifiSkipped && (wifiOpened || system.stored?.wifi_ssid === '');
     if (!access.unlocked) {
       if (commissioned === false || resume || needsWifi || access.possibleTakeover) return 'login';
       return;
@@ -131,7 +133,7 @@
   <header>
     {@render brand()}
     {#if access.unlocked && !setupStep && !connection.firmware.active}
-      <button class="lock" type="button" title={t('auth.lock')} aria-label={t('auth.lock')} disabled={!!access.busy} onclick={lock}><Icon name="unlocked" /></button>
+      <button class="lock" type="button" title={t('auth.lock')} aria-label={t('auth.lock')} disabled={!!access.busy || access.factoryResetBusy} onclick={lock}><Icon name="unlocked" /></button>
     {/if}
     <span class="connection" class:online={health.layer !== 'browser'}>{t(health.layer === 'browser' ? 'charge.local' : 'charge.online')}</span>
   </header>
@@ -151,10 +153,10 @@
   {#if setupStep}
     <Setup {connection} {now} step={setupStep} {system}
       start={() => { started = true; }} apDone={() => { apDone = true; }}
-      limitsDone={() => { limitsDone = true; }} wifiDone={() => { ended = true; }} portalDone={() => { portalOpen = false; clearPortalQuery(); }} portal={inPortal} />
+      limitsDone={() => { limitsDone = true; }} wifiDone={() => { ended = true; }} wifiSkip={() => { wifiSkipped = true; resume = false; }} portalDone={() => { portalOpen = false; clearPortalQuery(); }} portal={inPortal} />
   {:else}
     {#if offerResume}
-      <button class="resume" type="button" onclick={() => { resume = true; }}>{t('setup.login')}</button>
+      <button class="resume" type="button" onclick={() => { resume = true; wifiSkipped = false; }}>{t('setup.login')}</button>
     {/if}
     <div class="title">
       {#if nested}

@@ -19,7 +19,7 @@ Il vous faut la borne sous tension, un téléphone ou un ordinateur, et le nom e
 
    Si une voiture est branchée, la charge peut démarrer environ 60 secondes plus tard.
 
-7. **Connecter Nova au Wi-Fi** : appuyez sur **Rechercher des réseaux**, choisissez le réseau de la maison, saisissez son mot de passe et appuyez sur **Connecter**.
+7. **Connecter Nova au Wi-Fi** : appuyez sur **Rechercher des réseaux**, choisissez le réseau de la maison, saisissez son mot de passe et appuyez sur **Connecter**. Pour utiliser la borne sans le Wi-Fi de la maison, appuyez sur **Passer cette étape** : vous y accédez alors seulement par son propre Wi-Fi.
 8. Notez les deux adresses affichées. Puis appuyez sur **Terminer : couper le réseau d’installation et ouvrir Nova sur mon réseau**.
 9. Si la page ne revient pas toute seule, reconnectez votre téléphone au Wi-Fi de la maison et ouvrez l’une des deux adresses.
 

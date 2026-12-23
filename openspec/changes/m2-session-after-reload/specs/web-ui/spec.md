@@ -71,3 +71,14 @@ While an installer session is open, the header of every page SHALL offer the Loc
 #### Scenario: No padlock without a session
 - **WHEN** nobody is logged in as installer
 - **THEN** the header has no padlock
+
+### Requirement: The Wi-Fi step of the setup can be skipped
+The Wi-Fi step SHALL offer to skip it, because a charger can be used through its own access point alone. Skipping SHALL store nothing and open the normal pages, where the Wi-Fi section and "Continue setup" stay available.
+
+#### Scenario: Wi-Fi step skipped
+- **WHEN** an installer opens a commissioned unit with no stored Wi-Fi network through its access point, and presses "Skip this step"
+- **THEN** the normal pages open, with Pause and the modes
+
+#### Scenario: Setup asked for again
+- **WHEN** the Wi-Fi step was skipped, the session is locked, and the installer presses "Continue setup" and logs in
+- **THEN** the Wi-Fi step is shown

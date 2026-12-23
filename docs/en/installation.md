@@ -19,7 +19,7 @@ You need the charger powered on, a phone or computer, and the name and password 
 
    If a car is plugged in, charging can start about 60 seconds later.
 
-7. **Connect to Wi-Fi**: press **Scan**, choose the home network, type its password and press **Connect**.
+7. **Connect to Wi-Fi**: press **Scan**, choose the home network, type its password and press **Connect**. To use the charger without home Wi-Fi, press **Skip this step**: you then reach it through its own Wi-Fi only.
 8. Note the two addresses shown. Then press **Finish: switch off the setup network and open Nova on my network**.
 9. If the page does not come back by itself, connect your phone to the home Wi-Fi and open one of the two addresses.
 

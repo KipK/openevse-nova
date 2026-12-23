@@ -183,6 +183,22 @@ it('scenario_reload_mid_setup_with_a_live_session', async () => {
   expect(screen.queryByRole('button', { name: 'Lock' })).toBeNull();
 });
 
+it('scenario_wifi_step_skipped', async () => {
+  sessionStorage.setItem('nova.session', token);
+  fake.http.on('GET', '/api/v1/state', json(200, state('charging'))).on('GET', system, json(200, setupSystemFixture()))
+    .on('POST', '/api/v1/auth/logout', json(200, {})).on('POST', login, json(200, { token }));
+  await start('charging');
+  await click('Skip this step');
+  expect(screen.getByRole('navigation')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Pause' })).toBeTruthy();
+  // Locked, the normal pages stay. The setup comes back only when it is asked for.
+  await click('Lock');
+  expect(screen.getByRole('navigation')).toBeTruthy();
+  await click('Continue setup');
+  await logIn();
+  expect(heading('Connect to Wi-Fi')).toBeTruthy();
+});
+
 it('a claimed and commissioned unit with a stored SSID shows the normal UI', async () => {
   fake.http.on('GET', '/api/v1/state', json(200, state('charging')))
     .on('GET', system, json(200, setupSystemFixture('Home')));

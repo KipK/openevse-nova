@@ -21,7 +21,9 @@ A reload keeps the session. Not a goal: staying logged in after the tab is close
 - **D3. The stored text is checked against the token format** before it is used in a header.
 - **D4. Dropped when the page learns that the session ended**: Lock (from the tab at once, before its request leaves the queue), a PIN change, any installer 401, an erased unit. When the storage refuses, the session works until the reload, as before.
 
-- **D5. One padlock, in the header.** An open padlock (44 px target, name "Lock") beside the connection state, only while the session is open. It replaces the button of the Installer page: one place, the same everywhere. Not shown in the first setup, where the session is needed to go on, nor during an upload. It works without a connection too: the tab forgets the token. Edits not saved are dropped, as when leaving the page.
+- **D5. One padlock, in the header.** An open padlock (44 px target, name "Lock") beside the connection state, only while the session is open. It replaces the button of the Installer page: one place, the same everywhere. Not shown in the first setup, where the session is needed to go on, nor during an upload. It works without a connection too: the tab forgets the token. Edits not saved are dropped, as when leaving the page. Disabled while a login, a PIN change or a factory reset is under way. When Nova does not confirm the logout, the notice is on the login form, so it is not seen from the Charging or Status page: the tab is locked all the same.
+
+- **D6. The Wi-Fi step can be skipped.** On a unit with no stored network the open session leads to that step, which had no way out but a reload. A reload now keeps the session, so the page would have been held there, without Pause or Off. "Skip this step" opens the normal pages for this page load.
 
 ## Failure modes
 

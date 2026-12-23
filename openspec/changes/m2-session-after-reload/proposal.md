@@ -7,6 +7,7 @@ Reloading the page asks the installer for the PIN again, on the local address an
 - The UI keeps the installer token in the `sessionStorage` of the tab that logged in, so a reload keeps the session.
 - Nothing else keeps it: no `localStorage`, IndexedDB, cookie or URL. The PIN and the passwords are still kept nowhere.
 - A padlock in the header of every page locks the session, in place of the button at the bottom of the Installer page (owner, 2026-12-23: from another protected page, one had to know where that button was).
+- The Wi-Fi step of the setup can be skipped: a session that survives a reload would otherwise hold the page there on a charger used through its access point only.
 - Nova's session limits do not change: 600 s idle, 3600 s in all, two sessions, none after a restart.
 
 ## Capabilities

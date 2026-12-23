@@ -15,7 +15,7 @@
   import type { createConnection } from './lib/connection.svelte';
   import type { createSystem } from './lib/system.svelte';
 
-  let { connection, now, step, system, start, apDone, limitsDone, wifiDone, portalDone, portal = false }: {
+  let { connection, now, step, system, start, apDone, limitsDone, wifiDone, wifiSkip, portalDone, portal = false }: {
     connection: ReturnType<typeof createConnection>;
     now: number;
     step: SetupStep;
@@ -24,6 +24,7 @@
     apDone: () => void;
     limitsDone: () => void;
     wifiDone: () => void;
+    wifiSkip: () => void;
     portalDone: () => void;
     /** This page is the captive-portal window (the only place "Open in browser" makes sense). */
     portal?: boolean;
@@ -79,6 +80,7 @@
     </section>
   {:else if step === 'wifi'}
     <WifiEditor {connection} resource={system} advance={wifiDone} />
+    <button type="button" onclick={wifiSkip}>{t('setup.skip')}</button>
   {:else}
     <EndPage {connection} {now} {portal} />
   {/if}
@@ -93,6 +95,7 @@
   .takeover { margin-bottom: 12px; background: var(--amber); color: var(--amberink); }
   .takeover p { color: inherit; }
   button { justify-self: start; border: 1px solid var(--linestrong); border-radius: var(--radius); background: var(--paper); color: var(--ink); min-height: var(--target); padding: 6px 12px; font: inherit; font-weight: 740; cursor: pointer; }
+  .setup > button { margin-top: 12px; }
   .primary { background: var(--lime); color: var(--limeink); }
   button:disabled { background: var(--bg); color: var(--muted); cursor: default; }
 </style>

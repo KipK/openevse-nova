@@ -9,7 +9,9 @@ Levels: [L1] host and local browsers, [L3] real device (owner only; agents never
 - [x] 1.3 Size: signed difference of `tools/ui-size.sh origin/main` written here: +74 B, 98,144 B of 102,400 B [L1]
 - [x] 1.4 Read-only review by `safety-reviewer` (installer access). Verify: findings fixed or answered. 2026-12-23: no high; two medium fixed with tests (Lock while a request is under way, update after the session ended), three texts corrected
 
-- [x] 1.5 Padlock in the header (D5), both guides. Verify: "Lock from any page"; not in the first setup nor during an upload; seen at 360 px and 1280 px in both themes; +146 B, 98,290 B of 102,400 B [L1]
+- [x] 1.5 Padlock in the header (D5), both guides. Verify: "Lock from any page"; not in the first setup nor during an upload; seen at 360 px and 1280 px in both themes; +229 B with 1.6, 98,373 B of 102,400 B [L1]
+- [x] 1.6 "Skip this step" on the Wi-Fi step (D6). Verify: "Wi-Fi step skipped", "Setup asked for again" [L1]
+- [x] 1.7 Second review by `safety-reviewer` (1.5 and the fixes of 1.4). 2026-12-23: one medium (D6) and one low (padlock during a factory reset) fixed, one low written in D5
 
 ## 2. Owner
 
