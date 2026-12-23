@@ -764,6 +764,8 @@ impl Unit {
             system_rev: 0,
             shedding_rev: 0,
             shedding: api::state::SheddingView::EMPTY,
+            solar_rev: 0,
+            solar: api::state::SolarView::EMPTY,
             energy: Default::default(),
         }
     }

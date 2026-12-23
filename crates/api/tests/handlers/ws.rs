@@ -1,10 +1,11 @@
 //! Task 6.1: the per-client WebSocket session (`api::ws`), L1. The session is driven with a
 //! virtual clock and hand-made snapshots and events; no socket is involved.
-use api::revision::{shedding_digest, RevisionObserver};
+use api::revision::{shedding_digest, solar_digest, RevisionObserver};
 use evse_core::constraints::CapState;
 use evse_core::shedding::inputs::InputStatus;
 use evse_core::shedding::shedder::{InputView, Reason, SheddingState, SheddingStatus};
 use evse_core::shedding::{Fallback, Settings};
+use evse_core::solar::{self, SolarStatus};
 use std::string::{String, ToString};
 use std::vec::Vec;
 
@@ -551,6 +552,8 @@ fn the_worst_case_state_frame_fits_the_frame_buffer() {
         system_rev: 0,
         shedding_rev: 0,
         shedding: crate::state::widest_shedding(),
+        solar_rev: 0,
+        solar: api::state::SolarView::EMPTY,
         energy: api::state::EnergyView {
             session_wh: u64::MAX,
             session_charge_time_s: u32::MAX,
@@ -965,7 +968,7 @@ fn a_new_meter_message_sends_nothing_a_status_value_reason_or_cap_change_does() 
 /// Names of the fields of the installer documents (`installer/limits`, `installer/system`,
 /// `installer/energy`) that must never reach the open stream (I14). `energy.total_wh` of the
 /// state is not one: the state carries the meter, not the controller's total or the import.
-const INSTALLER_FIELDS: [&str; 19] = [
+const INSTALLER_FIELDS: [&str; 21] = [
     "max_current_ma",
     "phases",
     "phases_defaulted",
@@ -985,6 +988,8 @@ const INSTALLER_FIELDS: [&str; 19] = [
     "current_limit_ma",
     "refresh_delay_s",
     "rise_filter_s",
+    "accepted_grid_power_w",
+    "hold_s",
 ];
 
 #[test]
@@ -996,6 +1001,8 @@ fn scenario_installer_data_stays_off_the_stream() {
     ctx.system_rev = u32::MAX;
     ctx.shedding_rev = u32::MAX;
     ctx.shedding = crate::state::widest_shedding();
+    ctx.solar_rev = u32::MAX;
+    ctx.solar = crate::state::widest_solar();
     ctx.energy = api::state::EnergyView {
         session_wh: u64::MAX,
         session_charge_time_s: u32::MAX,
@@ -1598,4 +1605,68 @@ fn a_new_voltage_reading_of_the_same_value_sends_nothing_a_new_value_or_source_d
         source: VoltageSource::Nominal,
     };
     assert_eq!(drain(&mut s, 4_500, &with(nominal, 4_500)).len(), 1);
+}
+
+// ---- m2-solar-divert 5.3 ----
+
+#[test]
+fn scenario_shared_refresh_delay() {
+    let mut rig = crate::installer_solar::rig();
+    let mut s = Session::new();
+    let snap = snapshot(0, 16_000, 0);
+    let (mut shedding, mut solar) = (RevisionObserver::new(), RevisionObserver::new());
+    let mut ctx = context();
+    let mut revisions = |rig: &crate::installer::Rig, ctx: &mut StateContext| {
+        let stored = rig.config.shedding();
+        ctx.shedding_rev = shedding.observe(shedding_digest(&stored));
+        ctx.solar_rev = solar.observe(solar_digest(&rig.config.solar(), stored.refresh_delay_s));
+    };
+    revisions(&rig, &mut ctx);
+    without_info(collect(|buf| s.poll(0, &snap, &ctx, info, buf)));
+    let other = crate::installer_solar::DOC.replace(":90}", ":120}");
+    assert_eq!(
+        crate::installer_solar::put(&mut rig, &other, true).status,
+        200
+    );
+    revisions(&rig, &mut ctx);
+    let frames = without_info(collect(|buf| s.poll(1_000, &snap, &ctx, info, buf)));
+    assert_eq!(frames.len(), 1, "{frames:?}");
+    assert!(
+        frames[0].contains(r#""shedding_rev":1,"solar_rev":1}"#),
+        "{}",
+        frames[0]
+    );
+}
+
+#[test]
+fn a_change_of_the_solar_view_is_sent_and_its_countdown_is_not() {
+    let mut s = Session::new();
+    let snap = snapshot(0, 16_000, 0);
+    let mut ctx = context();
+    let mut sent = |now_ms, ctx: &StateContext| {
+        let mut snap = snap;
+        snap.read_at_ms = now_ms;
+        without_info(collect(|buf| s.poll(now_ms, &snap, ctx, info, buf))).len()
+    };
+    assert_eq!(sent(0, &ctx), 1);
+    type Step = (&'static str, fn(&mut SolarStatus));
+    let steps: [Step; 7] = [
+        ("enabled", |v| v.enabled = true),
+        ("state", |v| v.state = solar::State::Holding),
+        ("reason", |v| {
+            v.state = solar::State::NoData(solar::Reason::OptionOff);
+        }),
+        ("hold", |v| v.hold_until_ms = Some(300_000)),
+        ("grid", |v| v.grid_power_w = Some(0)),
+        ("battery", |v| v.battery_power_w = Some(0)),
+        ("solar", |v| v.solar_power_w = Some(0)),
+    ];
+    let mut now_ms = 0;
+    for (what, step) in steps {
+        step(&mut ctx.solar.0);
+        now_ms += 1_100;
+        assert_eq!(sent(now_ms, &ctx), 1, "{what}");
+    }
+    // Less than the forced refresh later: only the time left has moved.
+    assert_eq!(sent(now_ms + 2_000, &ctx), 0);
 }

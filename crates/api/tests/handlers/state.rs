@@ -3,7 +3,7 @@ use api::render::{self, STATE_BUF};
 use api::route::Call;
 use api::state::{
     info_doc, state_doc, ControllerVersion, EnergyView, FlashErases, InfoDoc, NetworkView,
-    SheddingView, Snapshot, StateContext, StationLink,
+    SheddingView, Snapshot, SolarView, StateContext, StationLink,
 };
 use config::clock::ClockStatus;
 use config::{PinStatus, Warnings};
@@ -19,8 +19,11 @@ use evse_core::measurement::{Quantity, RawReading, Received};
 use evse_core::shedding::inputs::InputStatus;
 use evse_core::shedding::shedder::{InputView, Reason, SheddingState, SheddingStatus, INPUTS};
 use evse_core::shedding::{Fallback, Settings};
+use evse_core::solar::{self, SolarStatus};
 
+use crate::charger_support::house::{option_on, House, Sun};
 use crate::charger_support::{config, normal, ChargerHarness, Grid};
+use crate::commands::post;
 use crate::link_support::{FakeController, Override};
 use crate::samples::{exchange, request, route, sample, write, Exchange};
 
@@ -53,6 +56,8 @@ pub fn context() -> StateContext {
         system_rev: 0,
         shedding_rev: 0,
         shedding: api::state::SheddingView::EMPTY,
+        solar_rev: 0,
+        solar: api::state::SolarView::EMPTY,
         energy: Default::default(),
     }
 }
@@ -90,7 +95,7 @@ fn scenario_requested_effective_and_measured_current() {
 
     let ex = get_state(&h, h.now, &context(), "charging_user_limit");
     assert_eq!(ex.status, 200);
-    let limits = r#""limits":{"permanent_ma":16000,"temporary":null,"user_limit_ma":16000,"installer_max_ma":32000,"controller_max_ma":32000,"permitted_ma":16000,"binding":"user","caps":{"comms_loss":null,"cable":20000,"controller_max":32000,"installer":32000,"user":16000,"load_shedding":null}}"#;
+    let limits = r#""limits":{"permanent_ma":16000,"temporary":null,"user_limit_ma":16000,"installer_max_ma":32000,"controller_max_ma":32000,"permitted_ma":16000,"binding":"user","caps":{"comms_loss":null,"cable":20000,"controller_max":32000,"installer":32000,"user":16000,"load_shedding":null,"solar":null}}"#;
     assert!(ex.body.contains(limits), "{}", ex.body);
     assert!(
         ex.body
@@ -261,6 +266,20 @@ pub fn full_state() -> ChargerState {
     }
 }
 
+/// The longest state and reason, the option off (`false`), a hold that ends at `u64::MAX` and
+/// the widest readings in watts.
+pub fn widest_solar() -> SolarView {
+    let widest_w = Some(i32::MIN / 1000);
+    SolarView(SolarStatus {
+        enabled: false,
+        state: solar::State::NoData(solar::Reason::Input(Reason::WaitingReadings)),
+        hold_until_ms: Some(u64::MAX),
+        grid_power_w: widest_w,
+        battery_power_w: widest_w,
+        solar_power_w: widest_w,
+    })
+}
+
 /// Every input needed, retained, `waiting` (the longest status with `missing`), with the widest
 /// value its type holds and received at 0.
 pub fn widest_shedding() -> SheddingView {
@@ -306,6 +325,8 @@ fn the_worst_case_state_serialises_within_the_state_buffer() {
         system_rev: u32::MAX,
         shedding_rev: u32::MAX,
         shedding: widest_shedding(),
+        solar_rev: u32::MAX,
+        solar: widest_solar(),
         energy: api::state::EnergyView {
             session_wh: u64::MAX,
             session_charge_time_s: u32::MAX,
@@ -341,9 +362,9 @@ fn the_worst_case_state_serialises_within_the_state_buffer() {
     )
     .expect("fits");
     assert!(reply.len <= STATE_BUF, "{} bytes", reply.len);
-    // The fixture is the true worst case (2,613 B with load shedding): a shrinking one would hide
-    // growth.
-    assert!(reply.len >= 2613, "{} bytes", reply.len);
+    // The fixture is the true worst case (2,838 B with solar charging): a shrinking one would
+    // hide growth.
+    assert!(reply.len >= 2838, "{} bytes", reply.len);
     let body = std::str::from_utf8(&buf[..reply.len]).unwrap();
     for gate in ["mode_off", "below_minimum", "installer_config_invalid"] {
         assert!(body.contains(gate));
@@ -392,6 +413,8 @@ fn clock_pin_and_warnings_follow_the_config_layer() {
         system_rev: 0,
         shedding_rev: 0,
         shedding: api::state::SheddingView::EMPTY,
+        solar_rev: 0,
+        solar: api::state::SolarView::EMPTY,
         energy: Default::default(),
     };
     let fresh = get_state(&h, 0, &ctx, "fresh_unit");
@@ -400,7 +423,7 @@ fn clock_pin_and_warnings_follow_the_config_layer() {
         .contains(r#""clock":{"state":"unset","last_sync_age_s":null}"#));
     assert!(fresh
         .body
-        .contains(r#""installer":{"pin_status":"unclaimed","commissioned":false,"limits_rev":0,"system_rev":0,"shedding_rev":0}"#));
+        .contains(r#""installer":{"pin_status":"unclaimed","commissioned":false,"limits_rev":0,"system_rev":0,"shedding_rev":0,"solar_rev":0}"#));
     assert!(
         fresh
             .body
@@ -834,7 +857,7 @@ fn scenario_cable_below_the_user_limit() {
     h.inject(&at);
     h.advance(10_000);
     let doc = get_shedding(&h, h.now, "cable_below_user");
-    let caps = r#""permitted_ma":13000,"binding":"cable","caps":{"comms_loss":null,"cable":13000,"controller_max":32000,"installer":32000,"user":16000,"load_shedding":null}"#;
+    let caps = r#""permitted_ma":13000,"binding":"cable","caps":{"comms_loss":null,"cable":13000,"controller_max":32000,"installer":32000,"user":16000,"load_shedding":null,"solar":null}"#;
     assert!(doc.contains(caps), "{doc}");
 }
 
@@ -1013,5 +1036,179 @@ fn every_shedding_name_and_input_reaches_its_own_member() {
             members.join(",")
         );
         assert!(body.contains(&expected), "{expected}\n{body}");
+    }
+}
+
+// ---- m2-solar-divert 5.3: the `solar` object, from a real `Charger` ----
+
+const NIGHT: Sun = Sun::Spare(-300);
+
+/// `GET /state` with the solar view read as core 1 would, checked against the contract by
+/// `api/check.sh`.
+fn get_solar(house: &House, case: &str) -> String {
+    let ctx = StateContext {
+        solar: SolarView::read(&house.h.ch),
+        ..context()
+    };
+    let now_ms = house.h.now;
+    let ex = exchange(|buf| {
+        render::json(
+            200,
+            &state_doc(&Snapshot::read(&house.h.ch, now_ms), now_ms, &ctx),
+            buf,
+        )
+    });
+    sample("State", case, &ex);
+    ex.body
+}
+
+/// The `solar` object of a state document, without the braces around it.
+fn solar_object(body: &str) -> &str {
+    let (_, rest) = body.split_once(r#""solar":{"#).expect("a solar object");
+    rest.split_once('}').expect("closed").0
+}
+
+#[test]
+fn scenario_holding() {
+    let mut house = House::charging(option_on());
+    house.sun(NIGHT);
+    house.run(60_000);
+    let body = get_solar(&house, "solar_holding");
+    assert!(
+        solar_object(&body).starts_with(r#""enabled":true,"state":"holding","reason":null,"#),
+        "{body}"
+    );
+    let left_ms = number(solar_object(&body), "hold_left_ms").expect("a hold");
+    assert!((239_000..=241_000).contains(&left_ms), "{left_ms}");
+    assert_eq!(number(&body, "solar"), Some(6_000), "{body}");
+}
+
+#[test]
+fn scenario_meter_lost_during_a_charge() {
+    let mut house = House::charging(option_on());
+    house.sun(Sun::Silent);
+    while !matches!(house.state(), solar::State::NoData(_)) {
+        house.run(500);
+    }
+    let body = get_solar(&house, "solar_meter_lost");
+    let solar = solar_object(&body);
+    assert!(
+        solar.contains(r#""state":"no_data","reason":"input_stale""#),
+        "{body}"
+    );
+    assert!(solar.contains(r#""grid_power_w":null"#), "{body}");
+    let left_ms = number(solar, "hold_left_ms").expect("a hold");
+    assert!((299_000..=300_000).contains(&left_ms), "{left_ms}");
+    assert_eq!(number(&body, "solar"), Some(6_000), "{body}");
+    house.run(10_000);
+    let later = get_solar(&house, "solar_meter_lost_later");
+    assert_eq!(
+        number(solar_object(&later), "hold_left_ms"),
+        Some(left_ms - 10_000),
+        "{later}"
+    );
+}
+
+#[test]
+fn scenario_resume_at_night() {
+    let mut house = House::at_night(option_on());
+    house.command(Command::Pause);
+    house.run(31_000);
+    let ex = post(
+        &mut house.h,
+        "/api/v1/commands/resume",
+        "{}",
+        "resume_at_night",
+    );
+    assert_eq!(ex.status, 200);
+    let body = get_solar(&house, "solar_resume_at_night");
+    assert!(
+        body.contains(r#""status":{"kind":"paused","paused_by":"gate""#),
+        "{body}"
+    );
+    assert!(
+        body.contains(r#""closed_gates":["below_minimum"]"#),
+        "{body}"
+    );
+    assert!(
+        solar_object(&body).contains(r#""state":"waiting""#),
+        "{body}"
+    );
+    assert_eq!(number(&body, "solar"), Some(0), "{body}");
+}
+
+#[test]
+fn scenario_waiting_for_sun() {
+    let house = House::at_night(option_on());
+    let body = get_solar(&house, "solar_waiting");
+    assert_eq!(
+        solar_object(&body),
+        r#""enabled":true,"state":"waiting","reason":null,"hold_left_ms":null,"grid_power_w":300,"battery_power_w":null,"solar_power_w":null"#,
+        "{body}"
+    );
+    assert_eq!(number(&body, "solar"), Some(0), "{body}");
+    assert!(
+        body.contains(r#""closed_gates":["below_minimum"]"#),
+        "{body}"
+    );
+}
+
+#[test]
+fn scenario_check_of_the_sign_in_mode_normal() {
+    let mut house = House::new(option_on(), Mode::Normal, Sun::Spare(1_200));
+    house.car_max_ma = 0;
+    house.start();
+    house.run(30_000);
+    let body = get_solar(&house, "solar_sign_check");
+    assert_eq!(
+        solar_object(&body),
+        r#""enabled":true,"state":"off","reason":null,"hold_left_ms":null,"grid_power_w":-1200,"battery_power_w":null,"solar_power_w":null"#,
+        "{body}"
+    );
+    assert!(body.contains(r#""solar":null}"#), "{body}");
+    // A snapshot that core 1 stopped refreshing has no live reading.
+    let ctx = StateContext {
+        solar: SolarView::read(&house.h.ch),
+        ..context()
+    };
+    let snap = Snapshot::read(&house.h.ch, house.h.now);
+    let later_ms = house.h.now + api::state::SNAPSHOT_MAX_AGE_MS + 1;
+    let ex = exchange(|buf| render::json(200, &state_doc(&snap, later_ms, &ctx), buf));
+    assert!(
+        solar_object(&ex.body).contains(r#""grid_power_w":null"#),
+        "{}",
+        ex.body
+    );
+}
+
+/// The widest state that the contract allows in mode Solar.
+#[test]
+fn scenario_contract_carries_the_new_names() {
+    let mut snap = crate::ws::snapshot(u32::MAX, 6_000, 0);
+    snap.state.settings.mode = Mode::Solar;
+    snap.state.binding = CapSource::Solar;
+    snap.state.caps = CapSource::ALL.map(|source| CapStatus {
+        source,
+        state: CapState::Fresh { value_ma: u32::MAX },
+    });
+    let ctx = StateContext {
+        limits_rev: u32::MAX,
+        system_rev: u32::MAX,
+        shedding_rev: u32::MAX,
+        solar_rev: u32::MAX,
+        solar: widest_solar(),
+        ..context()
+    };
+    let ex = exchange(|buf| render::json(200, &state_doc(&snap, 0, &ctx), buf));
+    sample("State", "solar_widest", &ex);
+    for name in [
+        r#""mode":"solar""#,
+        r#""binding":"solar""#,
+        r#""solar":4294967295}"#,
+        r#""solar_rev":4294967295"#,
+        r#""state":"no_data","reason":"waiting_readings""#,
+        r#""solar_power_w":-2147483"#,
+    ] {
+        assert!(ex.body.contains(name), "{name}: {}", ex.body);
     }
 }

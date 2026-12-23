@@ -30,6 +30,7 @@ use evse_core::charger::{
 };
 use evse_core::constraints::Gates;
 use evse_core::grid::VoltageSource;
+use evse_core::solar::{self, SolarStatus};
 
 use heapless::{Deque, Vec};
 use rapi::link::SafetyCheck;
@@ -41,7 +42,8 @@ use crate::render::{gate_name, BufferFull, GATE_COUNT, STATE_BUF};
 use crate::revision::Digest;
 use crate::state::{
     cap_name, link_name, mode_name, state_doc, status, EnergyView, FirmwareProgress, InfoDoc,
-    SheddingView, Snapshot, StateContext, StateDoc, StatusDoc, TemporaryDoc, SNAPSHOT_MAX_AGE_MS,
+    SheddingView, Snapshot, SolarView, StateContext, StateDoc, StatusDoc, TemporaryDoc,
+    SNAPSHOT_MAX_AGE_MS,
 };
 
 /// The glue polls each session at least this often (see the module documentation).
@@ -255,12 +257,12 @@ struct Shown {
     last_update_failed: bool,
     clock_synced: bool,
     firmware_update: Option<FirmwareProgress>,
-    /// The installer resource revisions are shown values: a change of either is a state change.
-    limits_rev: u32,
-    system_rev: u32,
-    shedding_rev: u32,
-    /// [`shown_inputs`] of the per-input view: 4 B in each hub slot, not the view (F41).
-    shedding_inputs: u32,
+    /// The sum of the installer resource revisions: each only ever increases, so it moves with
+    /// any of them, and it is one `u32` in a full hub slot.
+    revs: u32,
+    /// [`shown_views`] of the per-input view and the solar view: 4 B in each hub slot, not the
+    /// views (F41).
+    views: u32,
     energy: EnergyView,
     session_charge_min: u32,
 }
@@ -272,10 +274,11 @@ fn untimed<T>(v: Option<Value<T>>) -> Option<Value<T>> {
     })
 }
 
-/// What a client sees of the shedding inputs, ages apart: status, value and `retained` of each,
-/// never the receive time, which moves on every message of the meter. A digest: a collision
-/// would hold one change back until the forced refresh.
-fn shown_inputs(view: &SheddingView) -> u32 {
+/// What a client sees of the two views, ages apart: status, value and `retained` of each shedding
+/// input, never the receive time, which moves on every message of the meter; and the solar view,
+/// whose hold ends at a fixed time. A digest: a collision would hold one change back until the
+/// forced refresh.
+fn shown_views(view: &SheddingView, solar: &SolarView) -> u32 {
     let mut d = Digest::new();
     for input in &view.0 {
         d.write_bool(input.is_some());
@@ -285,6 +288,30 @@ fn shown_inputs(view: &SheddingView) -> u32 {
             d.write_bool(i.reading.is_some());
             d.write_u32(i.reading.map_or(0, |(value, _)| value as u32));
         }
+    }
+    // Destructured without `..`: a new member fails to compile here until it is digested.
+    let SolarStatus {
+        enabled,
+        state,
+        hold_until_ms,
+        grid_power_w,
+        battery_power_w,
+        solar_power_w,
+    } = solar.0;
+    d.write_bool(enabled);
+    d.write(&[match state {
+        solar::State::Off => 0,
+        solar::State::Waiting => 1,
+        solar::State::Following => 2,
+        solar::State::Holding => 3,
+        solar::State::NoData(solar::Reason::OptionOff) => 4,
+        solar::State::NoData(solar::Reason::Input(r)) => 5 + r as u8,
+    }]);
+    d.write_bool(hold_until_ms.is_some());
+    d.write(&hold_until_ms.unwrap_or(0).to_be_bytes());
+    for w in [grid_power_w, battery_power_w, solar_power_w] {
+        d.write_bool(w.is_some());
+        d.write_u32(w.unwrap_or(0) as u32);
     }
     let h = d.finish();
     (h ^ (h >> 32)) as u32
@@ -316,10 +343,12 @@ fn shown(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> Shown {
         last_update_failed: ctx.last_update_failed,
         clock_synced: matches!(ctx.clock, ClockStatus::Synced { .. }),
         firmware_update: ctx.firmware_update,
-        limits_rev: ctx.limits_rev,
-        system_rev: ctx.system_rev,
-        shedding_rev: ctx.shedding_rev,
-        shedding_inputs: shown_inputs(&ctx.shedding),
+        revs: ctx
+            .limits_rev
+            .wrapping_add(ctx.system_rev)
+            .wrapping_add(ctx.shedding_rev)
+            .wrapping_add(ctx.solar_rev),
+        views: shown_views(&ctx.shedding, &ctx.solar),
         energy: EnergyView {
             session_charge_time_s: 0,
             ..ctx.energy
@@ -573,7 +602,7 @@ enum Occupant {
 
 /// Bytes of one hub slot, an `Option<(Interface, Occupant)>`: the hub allocates `MAX_CLIENTS` of
 /// them at once, at boot (`m1-web-ui` F41, D19). A test asserts its upper bound, 1,024 B, and
-/// **the slot is full** (1,024 B on the host since `m2-load-shedding`): anything more in
+/// **the slot is nearly full** (1,016 B on the host since `m2-solar-divert`): anything more in
 /// [`Session`] has to take the room of something else.
 pub const SLOT_BYTES: usize = core::mem::size_of::<Option<(Interface, Occupant)>>();
 

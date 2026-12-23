@@ -13,6 +13,7 @@ use evse_core::grid::{EffectiveVoltage, VoltageSource};
 use evse_core::shedding::inputs::InputStatus;
 use evse_core::shedding::shedder::{InputView, Reason, SheddingState, SheddingStatus, INPUTS};
 use evse_core::shedding::Fallback;
+use evse_core::solar::{self, SolarStatus};
 use heapless::{String, Vec};
 use serde::Serialize;
 
@@ -48,6 +49,10 @@ pub struct StateContext {
     pub shedding_rev: u32,
     /// The per-input view of load shedding, read from its cross-core cell.
     pub shedding: SheddingView,
+    /// `installer.solar_rev`, like `limits_rev`.
+    pub solar_rev: u32,
+    /// What solar charging does, read from its cross-core cell.
+    pub solar: SolarView,
     /// Nova's meter as of this read (`m2-phases-energy-meter` D10): core 0 owns it, so it is
     /// taken with the config view, not from the snapshot.
     pub energy: EnergyView,
@@ -67,6 +72,29 @@ impl SheddingView {
     /// Core 1: read the charger's view, in the turn that publishes the [`Snapshot`].
     pub fn read(charger: &Charger) -> SheddingView {
         SheddingView(charger.shedding_inputs())
+    }
+}
+
+/// What solar charging does, beside its cap in the [`Snapshot`]. Like [`SheddingView`], filled by
+/// core 1 when it publishes and held in its own cross-core cell: it is not in [`ChargerState`],
+/// which each stream client keeps a copy of (`m2-solar-divert` D10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SolarView(pub SolarStatus);
+
+impl SolarView {
+    /// Nothing published: the option is off.
+    pub const EMPTY: SolarView = SolarView(SolarStatus {
+        enabled: false,
+        state: solar::State::Off,
+        hold_until_ms: None,
+        grid_power_w: None,
+        battery_power_w: None,
+        solar_power_w: None,
+    });
+
+    /// Core 1: read the charger's view, in the turn that publishes the [`Snapshot`].
+    pub fn read(charger: &Charger) -> SolarView {
+        SolarView(charger.solar_status())
     }
 }
 
@@ -116,6 +144,7 @@ pub struct StateDoc {
     clock: ClockDoc,
     installer: InstallerDoc,
     shedding: SheddingDoc,
+    solar: SolarDoc,
     warnings: Vec<&'static str, WARNING_COUNT>,
     firmware_update: Option<FirmwareProgress>,
 }
@@ -149,6 +178,7 @@ struct CapsDoc {
     installer: Option<u32>,
     user: Option<u32>,
     load_shedding: Option<u32>,
+    solar: Option<u32>,
 }
 
 impl CapsDoc {
@@ -165,6 +195,7 @@ impl CapsDoc {
             installer: ma(CapSource::Installer),
             user: ma(CapSource::User),
             load_shedding: ma(CapSource::LoadShedding),
+            solar: ma(CapSource::Solar),
         }
     }
 }
@@ -213,6 +244,7 @@ struct InstallerDoc {
     limits_rev: u32,
     system_rev: u32,
     shedding_rev: u32,
+    solar_rev: u32,
 }
 
 #[derive(Serialize)]
@@ -307,6 +339,46 @@ fn shedding_doc(status: SheddingStatus, view: &SheddingView, now_ms: u64) -> She
             grid_current_l2,
             grid_current_l3,
         },
+    }
+}
+
+#[derive(Serialize)]
+struct SolarDoc {
+    enabled: bool,
+    state: &'static str,
+    reason: Option<&'static str>,
+    hold_left_ms: Option<u64>,
+    grid_power_w: Option<i32>,
+    battery_power_w: Option<i32>,
+    solar_power_w: Option<i32>,
+}
+
+/// The `solar` object, not inlined, like [`shedding_doc`]. The readings of an outdated snapshot
+/// are not live: core 1 stopped, so they are `null`.
+#[inline(never)]
+fn solar_doc(view: &SolarView, now_ms: u64, snapshot_old: bool) -> SolarDoc {
+    let s = view.0;
+    let (state, reason) = match s.state {
+        solar::State::Off => ("off", None),
+        solar::State::Waiting => ("waiting", None),
+        solar::State::Following => ("following", None),
+        solar::State::Holding => ("holding", None),
+        solar::State::NoData(solar::Reason::OptionOff) => ("no_data", Some("option_off")),
+        solar::State::NoData(solar::Reason::Input(r)) => ("no_data", Some(reason_name(r))),
+    };
+    let held = matches!(s.state, solar::State::Holding | solar::State::NoData(_));
+    let live = |w: Option<i32>| w.filter(|_| !snapshot_old);
+    SolarDoc {
+        enabled: s.enabled,
+        state,
+        reason,
+        hold_left_ms: s
+            .hold_until_ms
+            .filter(|_| held)
+            .map(|until_ms| until_ms.saturating_sub(now_ms)),
+        grid_power_w: live(s.grid_power_w),
+        battery_power_w: live(s.battery_power_w),
+        solar_power_w: live(s.solar_power_w),
     }
 }
 
@@ -570,8 +642,10 @@ pub fn state_doc(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> StateD
             limits_rev: ctx.limits_rev,
             system_rev: ctx.system_rev,
             shedding_rev: ctx.shedding_rev,
+            solar_rev: ctx.solar_rev,
         },
         shedding: shedding_doc(s.shedding, &ctx.shedding, now_ms),
+        solar: solar_doc(&ctx.solar, now_ms, snapshot_old),
         warnings: warning_names(&ctx.warnings, ctx, s.voltage_check_disabled),
         firmware_update: ctx.firmware_update,
     }

@@ -799,6 +799,8 @@ fn context(firmware_update: Option<FirmwareProgress>) -> StateContext {
         system_rev: 0,
         shedding_rev: 0,
         shedding: crate::state::SheddingView::EMPTY,
+        solar_rev: 0,
+        solar: crate::state::SolarView::EMPTY,
         energy: Default::default(),
     }
 }

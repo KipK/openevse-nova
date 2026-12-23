@@ -342,6 +342,8 @@ No new case for the breaker. Task 3.4 keeps the comparison as a test.
 
 State object `solar` with `enabled` (any client must know if the mode can be chosen), `state`, `reason`, `hold_left_ms`, `grid_power_w`, `battery_power_w`, `solar_power_w`; `limits.caps.solar`; `installer.solar_rev`. The target is shown once, as the cap: upstream shows a raw and a smoothed current that disagree (#685).
 
+In the code (group 5): the solar view has its own cell between the cores, beside the snapshot, as the shedding view does. When the snapshot is older than its maximum age (core 1 stalled), the three power values are `null`: they are not live. The hub slot of a stream was full (1,024 B), so it holds the sum of the four installer revisions (each only increases) and one digest of the shedding and solar views; it is 1,016 B on the host.
+
 The settings page turns each live input into a sentence, "Right now: 1,200 W go to the grid", to compare with the meter: a reversed sign is the most common setup mistake (#106, #387).
 
 From 1,380 W of accepted grid power (4,140 W on three phases) the car charges at 6 A without any sun, at night too, with either reference. This is what the setting asks for; the page and the guide say it.
@@ -404,7 +406,9 @@ The image is not the limit: 120,496 B are free under its gate. The owner accepte
 | Main stack | 20,920 B used at most | 22,188 B, limit 24,448 B |
 | Image, code of the probe | 1,253,456 B | + 4,144 B |
 | Heap, esp32s3 | 75,400 B free, 6,176 B per stream | 74,504 B, 6,368 B per stream. An upload beside two streams is still accepted. With the hold not proven its margin falls from 1,808 to 336 B (derived), so `MAIN_BYTES` of esp32s3 stays as it is: that chip has 60 KB of spare stack, and the margin would then be about 1,040 B (derived, to measure in 5.4) |
-| State buffer | 2,688 B | about 2,845 B needed, so 2,880 B: + 192 B per stream and per reply, + 384 B on the upload reserve. The assert of A16 stops the build until the rows of `m2-load-shedding` D12 are worked out again (task 5.3) |
+| State buffer | 2,688 B | widest state 2,838 B (measured, task 5.3 [L1]), so 2,880 B: + 192 B per stream and per reply, + 384 B on the upload reserve (below) |
+
+**Upload reserves with 2,880 B** (the rows of `m2-load-shedding` D12, worked out again in task 5.3; arithmetic, not measured). HTTP headroom of the read cache 2 x (2,048 + 2,880) + 512 = 10,368 B; hot reserve 32,768 + 10,368 = 43,136 B; held reserve 43,136 + 960 (slot table) = 44,096 B, the figure that `ota.rs` asserts; full reserve 44,096 + 24 x 512 = 56,384 B. With the work block of 5,544 B: held need 49,640 B, full need 61,928 B, the figures of `tests/l2/test_stream_heap.py`. On esp32s3, derived from the rows after the fix of D12, with `MAIN_BYTES` unchanged: 2 streams and an unproven upload keep about 1,040 B of margin (1,808 less 384 of need and 2 x 192 of streams); 3 streams leave a held upload about 56,300 B (needs 49,640) and an unproven one is still refused. To measure on L2 in 5.4.
 
 ## Simulation
 
