@@ -4,7 +4,7 @@ Levels: [L1] host and local browsers, [L2] esp-emu, [L3] real phone and charger 
 
 ## 0. Before any code
 
-- [x] 0.1 Design review: D1, D2, D5, the MODIFIED requirements against `m2-nova-icon` and `m2-solar-divert`. Verify: findings folded, `openspec validate m2-installable-app --strict`. 2026-12-23, by the coordinating session, which did not write the plan: no finding, the icon was decoded and looked at
+- [ ] 0.1 Design review by a fresh `architect`: D1, D2, D5, the MODIFIED requirements against `m2-nova-icon` and `m2-solar-divert`. Verify: findings folded, `openspec validate m2-installable-app --strict`
 
 ## 1. Manifest, icon and login cookie (`web-ui-dev`)
 
