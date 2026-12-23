@@ -491,7 +491,7 @@ async fn hook_step() {
 
 /// The shedding and solar settings and the grid readings for this turn (`m2-grid-voltage` D2,
 /// `m2-load-shedding` D1, D8), the settings first: the readings are judged with them. A plain
-/// function so that the 104 B snapshot stays on the stack and never joins the `control_task` future
+/// function so that the 136 B snapshot stays on the stack and never joins the `control_task` future
 /// (it has no await).
 #[inline(never)]
 fn observe_grid(charger: &mut Charger) {

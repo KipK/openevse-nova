@@ -63,13 +63,13 @@ const RECLAIMED_BYTES: usize = 65_552;
 // 1,280 B back to both classic images since `m2-load-shedding` (task 4.4): the two event streams of
 // the larger `STATE_BUF` (2,048 -> 2,688 B, task 4.3) take them from the heap, and the boot path
 // refactor (task 0.3a) left the main stack that much more than it needs.
-// 896 B less in the release image and 928 B less in the test images since `m2-solar-divert` (task
+// 912 B less in the release image and 928 B less in the test images since `m2-solar-divert` (task
 // 5.4): the stored solar settings and the two topics in the `config` manager (352 B), the solar
-// state and two more measured inputs in the `control` charger (328 B), and the solar view, the
+// state and two more measured inputs in the `control` charger (336 B), and the solar view, the
 // readings, the settings cell, the PUT verdict and section growth (the rest). Both classic images
 // are back at 1,040 B over the floor. The esp32s3 keeps its heap (that change's design, D11).
 #[cfg(all(feature = "esp32", not(feature = "test-hooks")))]
-const MAIN_BYTES: usize = 44 * 1024 - 2304 - 128 + 1280 - 896;
+const MAIN_BYTES: usize = 44 * 1024 - 2304 - 128 + 1280 - 912;
 #[cfg(all(feature = "esp32", feature = "test-hooks"))]
 const MAIN_BYTES: usize = 44 * 1024 - 2048 - 1536 + 1280 - 928;
 // esp32s3: the same 1,280 B for the same reason, from a main stack of about 94 KB (bound 24,576 B).

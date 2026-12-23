@@ -5,8 +5,9 @@
 //! The observers live on the heap, boxed once at boot (`init`, from `http::init`), so they add
 //! nothing to the static data that the core-0 stack margin is measured against (design D19, F44):
 //! the statics here are one pointer. They are fed on core 0 only: by `state_context()` (each stream
-//! poll and each `GET /state`) and by the `GET` handlers of the four resources; nothing else bumps them, because the documents change on both cores (`apply_pending`
-//! on core 1, `saved` in the `config` task).
+//! poll and each `GET /state`) and by the `GET` handlers of the four resources; nothing else bumps
+//! them, because the documents change on both cores (`apply_pending` on core 1, `saved` in the
+//! `config` task).
 //!
 //! Limits: the callers copy the `LimitsView` (12 bytes, no secret) out of the config and applier
 //! locks (taken in that order, released) and pass the copy here; the digest is computed before
