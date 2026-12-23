@@ -24,7 +24,7 @@ Levels: [L1] host and local browsers, [L2] esp-emu, [L3] real phone and charger 
 
 ## 3. Checks
 
-- [ ] 3.1 `esp-firmware-dev`: the nginx example of the guide, copied as it is, in front of an L2 unit (`tests/l2/hold_unit.py`, the name stored through the API, then a restart). Verify: page, `wss` for 2 min, installer login, a settings save, a firmware upload after which the page goes live again by itself; the manifest served with its type; with Chromium, the largest cookie that still lets a save with a body of 1,024 B pass when the proxy does pass cookies on, written in the guide. By hand, nothing added to CI [L2]
+- [x] 3.1 `esp-firmware-dev`: the nginx example of the guide, copied as it is, in front of an L2 unit (`tests/l2/hold_unit.py`, the name stored through the API, then a restart). Verify: page, `wss` for 2 min, installer login, a settings save, a firmware upload after which the page goes live again by itself; the manifest served with its type; with Chromium, the largest cookie that still lets a save with a body of 1,024 B pass when the proxy does pass cookies on, written in the guide. By hand, nothing added to CI [L2]
 - [x] 3.2 One code review of groups 1 and 2 by a read-only `web-ui-dev`: INV1 to INV4, texts read as a non-technician in both languages, the guide says all eight conditions of D6. Verify: findings fixed. 2026-12-23: no high finding, six medium and low ones fixed; the reload button now also stands beside a failed installer login
 
 ## 4. Owner
