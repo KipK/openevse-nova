@@ -10,7 +10,7 @@
 //! 429, `Retry-After`.
 //!
 //! Memory (design D14): a task's static part is its two socket buffers (1 KB each way). The request
-//! buffer (2048 B: request line, headers and body, design D12) and the reply buffer (the 2688 B
+//! buffer (2048 B: request line, headers and body, design D12) and the reply buffer (the 2880 B
 //! `STATE_BUF`, `m1-web-ui` D9) come from the heap while a connection or a request needs them, so nine idle
 //! tasks cost 9 x 4.3 KB of DRAM and nine busy ones add at most 9 x 4 KB of heap for as long as
 //! their requests last. Without memory, or when a buffer would leave less than 32 KB of free heap

@@ -5,6 +5,7 @@ use core::ops::RangeInclusive;
 
 use evse_core::charger::{UserSettings, MIN_LIMIT_MA, TEMPORARY_MAX_S, TEMPORARY_MIN_S};
 use evse_core::shedding::{Fallback, Settings as Shedding};
+use evse_core::solar::{Battery, Reference, Settings as Solar};
 
 use heapless::{String, Vec};
 
@@ -50,6 +51,7 @@ pub fn validate_installer(max_current_ma: u32, phases: u8) -> Result<Installer, 
         phases,
         phases_defaulted: false,
         shedding: Shedding::DISABLED,
+        solar: Solar::DEFAULT,
     })
 }
 
@@ -73,14 +75,22 @@ pub struct SheddingInput<'a> {
     pub rise_filter_s: u32,
 }
 
+/// Saturated, a value is still over every range, so it is refused by the range checks.
+fn seconds(v: u32) -> u16 {
+    u16::try_from(v).unwrap_or(u16::MAX)
+}
+
+/// The delay shared by load shedding and solar charging.
+fn refresh_delay(v: u16) -> Result<(), FieldError> {
+    range_u32("refresh_delay_s", u32::from(v), &REFRESH_DELAY_S_RANGE)
+}
+
 /// The shedding rules of m2-load-shedding. Total: any input yields `Ok` or the first broken field.
 pub fn validate_shedding(i: &SheddingInput<'_>) -> Result<Shedding, FieldError> {
     let limit = |field, value: Option<u32>, range| match value {
         None => Ok(0),
         Some(v) => range_u32(field, v, range).map(|()| v),
     };
-    // Saturated, a value is still over every range: refused below.
-    let seconds = |v: u32| u16::try_from(v).unwrap_or(u16::MAX);
     let settings = Shedding {
         enabled: i.enabled,
         power_limit_w: limit("power_limit_w", i.power_limit_w, &POWER_LIMIT_W_RANGE)?,
@@ -127,16 +137,87 @@ pub(crate) fn validate_stored_shedding(s: &Shedding) -> Result<(), FieldError> {
             &CURRENT_LIMIT_MA_RANGE,
         )?;
     }
-    range_u32(
-        "refresh_delay_s",
-        u32::from(s.refresh_delay_s),
-        &REFRESH_DELAY_S_RANGE,
-    )?;
+    refresh_delay(s.refresh_delay_s)?;
     range_u32(
         "rise_filter_s",
         u32::from(s.rise_filter_s),
         &RISE_FILTER_S_RANGE,
     )
+}
+
+// The bounds of m2-solar-divert ("Solar settings are validated").
+const ACCEPTED_GRID_POWER_W_RANGE: RangeInclusive<u32> = 0..=5_000;
+const HOLD_S_RANGE: RangeInclusive<u32> = 0..=3_600;
+
+/// Unvalidated solar settings as submitted by a client (m2-solar-divert D7).
+#[derive(Clone, Copy, Debug)]
+pub struct SolarInput<'a> {
+    pub enabled: bool,
+    /// `"grid"` or `"solar_power"`.
+    pub reference: &'a str,
+    pub accepted_grid_power_w: u32,
+    pub hold_s: u32,
+    /// `"none"`, `"battery_first"` or `"car_first"`.
+    pub battery: &'a str,
+    /// Shared with load shedding.
+    pub refresh_delay_s: u32,
+}
+
+/// One store of the solar resource: its settings and the refresh delay that it shares with load
+/// shedding (m2-solar-divert D5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SolarUpdate {
+    pub settings: Solar,
+    pub refresh_delay_s: u16,
+}
+
+/// The solar rules of m2-solar-divert. Total: any input yields `Ok` or the first broken field.
+pub fn validate_solar(i: &SolarInput<'_>) -> Result<SolarUpdate, FieldError> {
+    let reference = match i.reference {
+        "grid" => Reference::Grid,
+        "solar_power" => Reference::SolarPower,
+        _ => {
+            let rule = "\"grid\" or \"solar_power\"";
+            return Err(FieldError::format("reference", rule));
+        }
+    };
+    let battery = match i.battery {
+        "none" => Battery::None,
+        "battery_first" => Battery::BatteryFirst,
+        "car_first" => Battery::CarFirst,
+        _ => {
+            let rule = "\"none\", \"battery_first\" or \"car_first\"";
+            return Err(FieldError::format("battery", rule));
+        }
+    };
+    let update = SolarUpdate {
+        settings: Solar {
+            enabled: i.enabled,
+            reference,
+            accepted_w: i.accepted_grid_power_w,
+            hold_s: seconds(i.hold_s),
+            battery,
+        },
+        refresh_delay_s: seconds(i.refresh_delay_s),
+    };
+    validate_solar_update(&update)?;
+    Ok(update)
+}
+
+/// The rules of [`validate_solar`] on a built value: the fields are public.
+pub(crate) fn validate_solar_update(u: &SolarUpdate) -> Result<(), FieldError> {
+    validate_stored_solar(&u.settings)?;
+    refresh_delay(u.refresh_delay_s)
+}
+
+/// What an installer record may hold, on write and on read.
+pub(crate) fn validate_stored_solar(s: &Solar) -> Result<(), FieldError> {
+    range_u32(
+        "accepted_grid_power_w",
+        s.accepted_w,
+        &ACCEPTED_GRID_POWER_W_RANGE,
+    )?;
+    range_u32("hold_s", u32::from(s.hold_s), &HOLD_S_RANGE)
 }
 
 fn enabled_without_limit(s: &Shedding) -> bool {
@@ -403,6 +484,9 @@ pub struct MqttMeasurementsInput<'a> {
     pub use_retained: bool,
     /// The dynamic power limit (m2-load-shedding D9).
     pub grid_power_limit_topic: &'a str,
+    /// Home battery power and solar power for the car (m2-solar-divert D8).
+    pub battery_power_topic: &'a str,
+    pub solar_power_topic: &'a str,
 }
 
 /// The rules the measurement part can be held to alone (m2-measurements-page D2): lengths, topic
@@ -425,6 +509,8 @@ fn bounded_measurements(i: &MqttMeasurementsInput<'_>) -> Result<MqttMeasurement
         grid_voltage_topic: bounded("grid_voltage_topic", i.grid_voltage_topic, 0)?,
         use_retained: i.use_retained,
         grid_power_limit_topic: bounded("grid_power_limit_topic", i.grid_power_limit_topic, 0)?,
+        battery_power_topic: bounded("battery_power_topic", i.battery_power_topic, 0)?,
+        solar_power_topic: bounded("solar_power_topic", i.solar_power_topic, 0)?,
     })
 }
 

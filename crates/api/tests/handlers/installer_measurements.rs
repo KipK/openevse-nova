@@ -1,7 +1,7 @@
 //! `m2-measurements-page` task 2.2: `installer/measurements` (topics, `use_retained`, readings),
 //! L1, through the [`Rig`] of `installer` and the helpers of `installer_mqtt`.
 use api::error::ApiError;
-use api::mqtt::dispatch::{dispatch, ReadingCells, SessionRx};
+use api::mqtt::dispatch::{configured_bits, dispatch, ReadingCells, SessionRx};
 use api::mqtt::resource::{
     render_measurements, render_put_measurements, stage_measurements, stage_mqtt, ConnectionState,
     MqttView, SessionStatus,
@@ -19,7 +19,7 @@ use crate::samples::{error_exchange, exchange, sample, Exchange};
 const PATH: &str = "/api/v1/installer/measurements";
 
 /// Field name, quantity and a topic of each measurement, all distinct.
-const SIX: [(&str, Quantity, &str); 6] = [
+const EIGHT: [(&str, Quantity, &str); 8] = [
     ("grid_power_topic", Quantity::GridPower, "meter/power"),
     ("grid_current_l1_topic", Quantity::GridCurrentL1, "meter/l1"),
     ("grid_current_l2_topic", Quantity::GridCurrentL2, "meter/l2"),
@@ -30,11 +30,17 @@ const SIX: [(&str, Quantity, &str); 6] = [
         Quantity::GridPowerLimit,
         "meter/limit",
     ),
+    (
+        "battery_power_topic",
+        Quantity::BatteryPower,
+        "meter/battery",
+    ),
+    ("solar_power_topic", Quantity::SolarPower, "meter/solar"),
 ];
 
 /// A PUT document with these topics; the other required ones are empty.
 pub fn topics<const N: usize>(set: [(&str, &str); N]) -> String {
-    let mut fields: Vec<(&str, &str)> = SIX[..5].iter().map(|(f, _, _)| (*f, "")).collect();
+    let mut fields: Vec<(&str, &str)> = EIGHT[..5].iter().map(|(f, _, _)| (*f, "")).collect();
     for (field, topic) in set {
         match fields.iter_mut().find(|(f, _)| *f == field) {
             Some(slot) => slot.1 = topic,
@@ -48,8 +54,8 @@ pub fn topics<const N: usize>(set: [(&str, &str); N]) -> String {
     format!("{{{}}}", body.join(","))
 }
 
-fn six() -> String {
-    topics(SIX.map(|(field, _, topic)| (field, topic)))
+fn eight() -> String {
+    topics(EIGHT.map(|(field, _, topic)| (field, topic)))
 }
 
 /// `doc` with `extra` fields appended (each part starts with a comma).
@@ -176,7 +182,7 @@ fn scenario_reading_shown_with_its_age() {
 #[test]
 fn scenario_retained_reading_marked() {
     let mut rig = rig();
-    store(&mut rig, &with(&six(), r#","use_retained":true"#));
+    store(&mut rig, &with(&eight(), r#","use_retained":true"#));
     let cells = ReadingCells::new();
     receive(&cells, true, "12", true, 10_000);
     let ex = get(&mut rig, &cells, 13_000);
@@ -272,23 +278,23 @@ fn a_reading_from_the_future_has_age_zero() {
     assert!(ex.body.contains(r#""age_ms":0"#), "{}", ex.body);
 }
 
-/// INV2: six distinct topics and six distinct readings come back under their own names.
+/// INV2: eight distinct topics and eight distinct readings come back under their own names.
 #[test]
 fn each_topic_and_reading_comes_back_under_its_own_name() {
     let mut rig = rig();
     let cells = ReadingCells::new();
-    let ex = put_with(&mut rig, &six(), true, &cells);
+    let ex = put_with(&mut rig, &eight(), true, &cells);
     assert_eq!(ex.status, 200, "{}", ex.body);
     let settings = stored(&rig);
     let mut rx = SessionRx::new(cells.rev(), false);
-    // A distinct payload on each topic: 1 to 6.
-    for (n, (_, _, topic)) in SIX.iter().enumerate() {
+    // A distinct payload on each topic: 1 to 8.
+    for (n, (_, _, topic)) in EIGHT.iter().enumerate() {
         let payload = (n + 1).to_string();
         let list = subscribed(&settings);
         dispatch(&cells, &mut rx, &list, topic, payload.as_bytes(), false, 0);
     }
     let ex = get(&mut rig, &cells, 0);
-    for (n, (field, _, topic)) in SIX.iter().enumerate() {
+    for (n, (field, _, topic)) in EIGHT.iter().enumerate() {
         let reading = field.strip_suffix("_topic").expect("a topic field");
         let value = (n + 1) * 1000;
         for want in [
@@ -305,9 +311,9 @@ fn each_topic_and_reading_comes_back_under_its_own_name() {
 #[test]
 fn no_earlier_reading_is_reported_after_the_200_of_either_put() {
     let mut rig = rig();
-    store(&mut rig, &six());
+    store(&mut rig, &eight());
     let cells = ReadingCells::new();
-    let empty = r#""readings":{"grid_power":null,"grid_current_l1":null,"grid_current_l2":null,"grid_current_l3":null,"grid_voltage":null,"grid_power_limit":null}"#;
+    let empty = r#""readings":{"grid_power":null,"grid_current_l1":null,"grid_current_l2":null,"grid_current_l3":null,"grid_voltage":null,"grid_power_limit":null,"battery_power":null,"solar_power":null}"#;
     for connection in [false, true] {
         let mut old = SessionRx::new(cells.rev(), false);
         let l1 = [("meter/l1", Quantity::GridCurrentL1)];
@@ -331,7 +337,7 @@ fn no_earlier_reading_is_reported_after_the_200_of_either_put() {
             assert_eq!(result, Ok(()));
             apply(&rig, &cells, &result);
         } else {
-            let ex = put_with(&mut rig, &six(), true, &cells);
+            let ex = put_with(&mut rig, &eight(), true, &cells);
             assert_eq!(ex.status, 200, "{}", ex.body);
             assert!(ex.body.contains(empty), "{}", ex.body);
         }
@@ -344,8 +350,8 @@ fn no_earlier_reading_is_reported_after_the_200_of_either_put() {
 #[test]
 fn scenario_measurements_without_an_installer_session() {
     let mut rig = rig();
-    store(&mut rig, &six());
-    for (method, body) in [("GET", String::new()), ("PUT", six())] {
+    store(&mut rig, &eight());
+    for (method, body) in [("GET", String::new()), ("PUT", eight())] {
         let req = crate::samples::request(method, PATH, &body);
         let call = crate::samples::route(&req).expect("routed");
         assert_eq!(call.access(), api::route::Access::Installer, "{method}");
@@ -372,11 +378,11 @@ fn scenario_measurements_without_an_installer_session() {
 #[test]
 fn scenario_topic_stored() {
     let mut rig = rig();
-    store(&mut rig, &six());
+    store(&mut rig, &eight());
     let before = stored(&rig);
     let cells = ReadingCells::new();
     receive(&cells, false, "12", false, 0);
-    let body = six().replace("meter/power", "home/meter/power");
+    let body = eight().replace("meter/power", "home/meter/power");
     let ex = put_with(&mut rig, &body, true, &cells);
     sample("InstallerMeasurements", "topic_stored", &ex);
     assert_eq!(ex.status, 200, "{}", ex.body);
@@ -391,13 +397,13 @@ fn scenario_topic_stored() {
 #[test]
 fn scenario_invalid_topic() {
     let mut rig = rig();
-    store(&mut rig, &six());
+    store(&mut rig, &eight());
     let before = stored(&rig);
-    let ex = put(&mut rig, &six().replace("meter/l1", "meter/#"));
+    let ex = put(&mut rig, &eight().replace("meter/l1", "meter/#"));
     sample("InstallerMeasurements", "invalid_topic", &ex);
     assert_field(&ex, "grid_current_l1_topic");
     // Over its bound: 422 with the length bounds; far beyond the bound: 400.
-    let ex = put(&mut rig, &six().replace("meter/l1", &"a".repeat(53)));
+    let ex = put(&mut rig, &eight().replace("meter/l1", &"a".repeat(53)));
     assert_eq!(
         (ex.status, ex.body.as_str()),
         (
@@ -405,11 +411,11 @@ fn scenario_invalid_topic() {
             r#"{"error":{"code":"invalid_field","field":"grid_current_l1_topic","min":0,"max":52}}"#
         )
     );
-    let ex = put(&mut rig, &six().replace("meter/l1", &"a".repeat(200)));
+    let ex = put(&mut rig, &eight().replace("meter/l1", &"a".repeat(200)));
     assert_eq!(ex.status, 400);
     // Under the stored base topic: the topic is the refused field.
     let under = format!("{}/volts", before.base_topic);
-    let ex = put(&mut rig, &six().replace("meter/volts", &under));
+    let ex = put(&mut rig, &eight().replace("meter/volts", &under));
     assert_field(&ex, "grid_voltage_topic");
     assert!(!rig.flash(true), "nothing stored");
     assert_eq!(stored(&rig), before);
@@ -421,10 +427,10 @@ fn a_malformed_body_is_refused() {
     let cases = [
         "not json".to_string(),
         "{}".to_string(),
-        with(&six(), r#","enabled":true"#),
+        with(&eight(), r#","enabled":true"#),
         with(&topics([]), r#","use_retained":"yes""#),
-        six().replace(r#""grid_voltage_topic":"meter/volts","#, ""),
-        six().replace(r#""meter/limit""#, "null"),
+        eight().replace(r#""grid_voltage_topic":"meter/volts","#, ""),
+        eight().replace(r#""meter/limit""#, "null"),
     ];
     for body in cases {
         let ex = put(&mut rig, &body);
@@ -441,9 +447,9 @@ fn a_malformed_body_is_refused() {
 #[test]
 fn scenario_topic_omitted_in_a_put() {
     let mut rig = rig();
-    store(&mut rig, &six());
+    store(&mut rig, &eight());
     // Another topic changes, so the write is not a no-op.
-    let omitted = six()
+    let omitted = eight()
         .replace(r#","grid_power_limit_topic":"meter/limit""#, "")
         .replace("meter/power", "meter/other");
     let ex = store(&mut rig, &omitted);
@@ -467,11 +473,11 @@ fn scenario_topic_omitted_in_a_put() {
 #[test]
 fn scenario_retained_option_omitted() {
     let mut rig = rig();
-    let ex = store(&mut rig, &with(&six(), r#","use_retained":true"#));
+    let ex = store(&mut rig, &with(&eight(), r#","use_retained":true"#));
     sample("InstallerMeasurements", "retained_option_on", &ex);
     assert!(stored(&rig).measurements.use_retained);
     // A client that does not know the option turns it off rather than keeping it silently.
-    let ex = store(&mut rig, &six());
+    let ex = store(&mut rig, &eight());
     sample("InstallerMeasurements", "retained_option_omitted", &ex);
     assert!(ex.body.contains(r#""use_retained":false"#), "{}", ex.body);
     assert!(!stored(&rig).measurements.use_retained);
@@ -480,7 +486,7 @@ fn scenario_retained_option_omitted() {
 #[test]
 fn scenario_measurements_before_the_image_mark() {
     let mut rig = Rig::bare(Some(32_000), None);
-    let ex = put(&mut rig, &six());
+    let ex = put(&mut rig, &eight());
     sample("InstallerMeasurements", "image_not_confirmed", &ex);
     assert_eq!(
         (ex.status, ex.body.as_str()),
@@ -494,11 +500,11 @@ fn scenario_measurements_before_the_image_mark() {
 #[test]
 fn scenario_write_failed() {
     let mut rig = rig();
-    store(&mut rig, &six());
+    store(&mut rig, &eight());
     let before = stored(&rig);
     let cells = ReadingCells::new();
     receive(&cells, false, "12", false, 0);
-    let body = six().replace("meter/power", "meter/other");
+    let body = eight().replace("meter/power", "meter/other");
     let ex = put_with(&mut rig, &body, false, &cells);
     sample("InstallerMeasurements", "storage_error", &ex);
     assert_eq!(
@@ -514,8 +520,8 @@ fn scenario_write_failed() {
 fn a_put_while_busy_or_resetting_is_503() {
     let mut rig = rig();
     // A job still staged: 503 busy, nothing queued behind it.
-    assert_eq!(stage(&mut rig, &six()), Ok(()));
-    let ex = put(&mut rig, &six());
+    assert_eq!(stage(&mut rig, &eight()), Ok(()));
+    let ex = put(&mut rig, &eight());
     assert_eq!(
         (ex.status, ex.body.as_str()),
         (503, r#"{"error":{"code":"busy"}}"#)
@@ -525,44 +531,45 @@ fn a_put_while_busy_or_resetting_is_503() {
         .slots
         .submit_exclusive(Command::SetMode(Mode::Off), rig.now())
         .expect("latched");
-    assert_eq!(put(&mut rig, &six()).status, 503);
+    assert_eq!(put(&mut rig, &eight()).status, 503);
     drop(hold);
     rig.config.factory_reset(rig.now());
-    assert_eq!(put(&mut rig, &six()).status, 503);
+    assert_eq!(put(&mut rig, &eight()).status, 503);
 }
 
 #[test]
 fn the_widest_document_fits_its_buffer() {
-    // What a PUT can store: `MAX_BODY` bounds its escaped bytes, and a kept limit topic, stored
-    // by an earlier PUT, comes on top. Every reading at its widest.
+    // What a PUT can store: `MAX_BODY` bounds its escaped bytes, and the three optional topics,
+    // each stored by an earlier PUT, come on top. Every reading at its widest.
     let mut rig = rig();
-    let limit = r"\u0006".repeat(52);
-    store(
-        &mut rig,
-        &topics([("grid_power_limit_topic", limit.as_str())]),
-    );
-    // Five distinct topics of 52 bytes, filling the body: 24 bytes of 6 characters each.
+    for (n, (field, _, _)) in EIGHT.iter().enumerate().skip(5) {
+        let kept = format!(r"\u000{n}").repeat(52);
+        store(&mut rig, &topics([(*field, kept.as_str())]));
+    }
+    // Five distinct topics of 52 bytes, filling the body: 23 bytes of 6 characters each.
     let five: Vec<String> = (1..=5)
-        .map(|n| format!("{}{}", format!(r"\u000{n}").repeat(24), "x".repeat(28)))
+        .map(|n| format!("{}{}", format!(r"\u000{n}").repeat(23), "x".repeat(29)))
         .collect();
     let body = topics(core::array::from_fn::<_, 5, _>(|i| {
-        (SIX[i].0, five[i].as_str())
+        (EIGHT[i].0, five[i].as_str())
     }));
-    let body = with(&body, r#","use_retained":true"#);
-    assert!(body.len() > api::guard::MAX_BODY - 32, "{}", body.len());
+    let mut body = with(&body, r#","use_retained":false"#);
+    // The rest of the body in more 6-character bytes.
+    while body.len() + 5 <= api::guard::MAX_BODY {
+        body = body.replacen('x', r"\u0006", 1);
+    }
+    // And the last few in 2-character ones.
+    while body.len() < api::guard::MAX_BODY {
+        body = body.replacen('x', r#"\""#, 1);
+    }
     store(&mut rig, &body);
     let cells = ReadingCells::new();
     let settings = stored(&rig);
     let list = subscribed(&settings);
-    for (i, (t, _)) in list.iter().enumerate() {
-        // One is the widest error name; the others the widest number.
-        let payload: &[u8] = if i == 4 {
-            b"99999999999999"
-        } else {
-            b"-2147483.648"
-        };
-        let mut rx = SessionRx::new(cells.rev(), true);
-        dispatch(&cells, &mut rx, &list, t, payload, true, 0);
+    for (t, _) in &list {
+        // The widest number (longer than any error), live: `false` is wider than `true`.
+        let mut rx = SessionRx::new(cells.rev(), false);
+        dispatch(&cells, &mut rx, &list, t, b"-2147483.648", false, 0);
     }
     let session = SessionStatus {
         state: ConnectionState::WaitingNetwork,
@@ -571,8 +578,164 @@ fn the_widest_document_fits_its_buffer() {
     // `exchange` renders into `STATE_BUF` bytes and panics if the body does not fit.
     let ex = get_with(&mut rig, session, &cells, u64::MAX);
     assert_eq!(ex.status, 200);
-    assert!(ex.body.contains("out_of_range"), "{}", ex.body);
-    assert_eq!(ex.body.matches(r#""retained":true"#).count(), 6);
-    assert_eq!(ex.body.matches(r"\u000").count(), 5 * 24 + 52);
-    assert!(ex.body.len() < 2_200, "{} B", ex.body.len());
+    assert_eq!(ex.body.matches("-2147483648").count(), 8);
+    assert_eq!(ex.body.matches(r#""retained":false"#).count(), 8);
+    assert_eq!(ex.body.matches(r"\u000").count(), {
+        body.matches(r"\u000").count() + 3 * 52
+    });
+    // The figure `api::render::STATE_BUF` quotes.
+    assert_eq!(ex.body.len(), 2_811);
+}
+
+// ---- m2-solar-divert 4.1, 4.2 ----
+
+#[test]
+fn scenario_battery_power_not_configured() {
+    let mut rig = rig();
+    store(&mut rig, &topics([("grid_power_topic", "meter/power")]));
+    let mut settings = stored(&rig);
+    settings.enabled = true;
+    // Only the grid power is subscribed to; the two others are never received.
+    assert_eq!(configured_bits(&settings), 1 << Quantity::GridPower.index());
+    let cells = ReadingCells::new();
+    let ex = get(&mut rig, &cells, 0);
+    for want in [
+        r#""battery_power_topic":"""#,
+        r#""solar_power_topic":"""#,
+        r#""battery_power":null"#,
+        r#""solar_power":null"#,
+    ] {
+        assert!(ex.body.contains(want), "{want}: {}", ex.body);
+    }
+}
+
+/// `mqtt` spec: "Battery power" and "Solar power for the car".
+#[test]
+fn scenario_battery_power_and_solar_power_payloads() {
+    let mut rig = rig();
+    store(&mut rig, &eight());
+    let settings = stored(&rig);
+    let list = subscribed(&settings);
+    let cells = ReadingCells::new();
+    let mut rx = SessionRx::new(cells.rev(), false);
+    dispatch(&cells, &mut rx, &list, "meter/battery", b"-800", false, 0);
+    dispatch(&cells, &mut rx, &list, "meter/solar", b"3120.5", false, 0);
+    let ex = get(&mut rig, &cells, 0);
+    sample("InstallerMeasurements", "solar_readings", &ex);
+    for want in [
+        r#""battery_power":{"value_milli":-800000,"#,
+        r#""solar_power":{"value_milli":3120500,"#,
+    ] {
+        assert!(ex.body.contains(want), "{want}: {}", ex.body);
+    }
+}
+
+#[test]
+fn scenario_client_that_does_not_know_them() {
+    let mut rig = rig();
+    store(&mut rig, &eight());
+    let known = topics(core::array::from_fn::<_, 5, _>(|i| {
+        (EIGHT[i].0, EIGHT[i].2)
+    }))
+    .replace("meter/power", "meter/other");
+    let ex = store(&mut rig, &known);
+    sample("InstallerMeasurements", "solar_topics_kept", &ex);
+    let m = stored(&rig).measurements;
+    assert_eq!(m.battery_power_topic.as_str(), "meter/battery");
+    assert_eq!(m.solar_power_topic.as_str(), "meter/solar");
+    // A new topic that collides with a kept one is refused; `""` clears.
+    let ex = put(&mut rig, &known.replace("meter/volts", "meter/battery"));
+    assert_field(&ex, "battery_power_topic");
+    store(
+        &mut rig,
+        &with(
+            &known,
+            r#","battery_power_topic":"","solar_power_topic":"""#,
+        ),
+    );
+    let m = stored(&rig).measurements;
+    assert!(m.battery_power_topic.is_empty() && m.solar_power_topic.is_empty());
+}
+
+/// Eight topics of 52 bytes.
+fn long_topics() -> (Vec<String>, String) {
+    let long: Vec<String> = (0..8).map(|n| format!("m{n}/{}", "x".repeat(49))).collect();
+    let body = topics(core::array::from_fn::<_, 8, _>(|i| {
+        (EIGHT[i].0, long[i].as_str())
+    }));
+    (long, with(&body, r#","use_retained":false"#))
+}
+
+/// `PUT installer/mqtt` with every connection text at its longest, as far as the stage.
+fn put_longest_connection(rig: &mut Rig) -> Result<(), ApiError> {
+    let body = format!(
+        r#"{{"enabled":true,"host":"{}.{}","port":65535,"protocol":"3.1.1","client_id":"{}","user":"{}","password":"{}","base_topic":"{}"}}"#,
+        "a".repeat(32),
+        "b".repeat(31),
+        "c".repeat(23),
+        "u".repeat(32),
+        "p".repeat(64),
+        "b".repeat(32),
+    );
+    rig.installer_call("PUT", "/api/v1/installer/mqtt", &body, |rig, call, auth| {
+        let Call::PutInstallerMqtt(gated) = call else {
+            panic!("not the MQTT PUT")
+        };
+        let update = gated.open(auth)?;
+        rig.mqtt_results.clear();
+        stage_mqtt(&mut rig.config, rig.slots, update, DEVICE_ID)
+    })
+    .and_then(|()| {
+        rig.flash_all(true);
+        rig.mqtt_results.pop().expect("one verdict")
+    })
+}
+
+fn texts_too_long(over_bytes: u16) -> String {
+    format!(r#"{{"error":{{"code":"texts_too_long","over_bytes":{over_bytes}}}}}"#)
+}
+
+#[test]
+fn a_put_of_eight_long_topics_fits_a_request() {
+    let (long, body) = long_topics();
+    assert!(body.len() <= api::guard::MAX_BODY, "{} B", body.len());
+    let mut rig = rig();
+    store(&mut rig, &body);
+    let settings = stored(&rig);
+    let stored: Vec<&str> = subscribed(&settings).iter().map(|(t, _)| *t).collect();
+    assert_eq!(stored, long);
+}
+
+#[test]
+fn scenario_topics_too_long_together() {
+    let mut rig = rig();
+    put_longest_connection(&mut rig).expect("stored");
+    store(&mut rig, &topics([("grid_power_topic", "meter/power")]));
+    let before = stored(&rig);
+    let cells = ReadingCells::new();
+    receive(&cells, false, "12", false, 0);
+    let ex = put_with(&mut rig, &long_topics().1, true, &cells);
+    sample("InstallerMeasurements", "texts_too_long", &ex);
+    assert_eq!((ex.status, ex.body), (422, texts_too_long(96)));
+    assert!(!rig.flash(true), "nothing stored");
+    assert_eq!(rig.config.mqtt(), &before);
+    let ex = get(&mut rig, &cells, 0);
+    assert!(ex.body.contains(r#""value_milli":12000"#), "{}", ex.body);
+}
+
+#[test]
+fn scenario_connection_texts_too_long_for_the_stored_topics() {
+    let mut rig = rig();
+    store(&mut rig, &long_topics().1);
+    let before = stored(&rig);
+    let e = put_longest_connection(&mut rig).expect_err("refused");
+    let ex = error_exchange(e);
+    assert_declared("PUT", "/api/v1/installer/mqtt", &ex);
+    sample("InstallerMqtt", "texts_too_long", &ex);
+    assert_eq!(ex.status, 422);
+    assert!(ex
+        .body
+        .starts_with(r#"{"error":{"code":"texts_too_long","over_bytes":"#));
+    assert!(!rig.flash(true), "nothing stored");
+    assert_eq!(rig.config.mqtt(), &before);
 }

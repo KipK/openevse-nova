@@ -30,7 +30,9 @@ pub const GATE_COUNT: usize = Gate::ALL.len();
 /// Buffer sizes of the documents (design D2). The state document's worst case (every warning,
 /// every shedding input, every field at the width of its type) is the figure the worst-case test
 /// asserts, 2,613 B; 2,688 B since `m2-load-shedding` (2,048 B before, its D10).
-pub const STATE_BUF: usize = 2688;
+/// 2,880 B since `m2-solar-divert` (D11): the widest measurements document, with eight topics, is
+/// 2,811 B.
+pub const STATE_BUF: usize = 2880;
 /// Enough for every error envelope (a test renders them all into it).
 pub const ERROR_BUF: usize = 192;
 
@@ -91,6 +93,8 @@ struct Detail {
     reason: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     hint: Option<heapless::String<40>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    over_bytes: Option<u16>,
 }
 
 impl Detail {
@@ -110,6 +114,7 @@ impl Detail {
             max_bytes: None,
             reason: None,
             hint: None,
+            over_bytes: None,
         }
     }
 }
@@ -122,6 +127,7 @@ fn detail(e: ApiError) -> Detail {
             d.min = min;
             d.max = max;
         }
+        ApiError::TextsTooLong { over_bytes } => d.over_bytes = Some(over_bytes),
         ApiError::InvalidPhases => {
             d.field = Some("phases");
             d.allowed = Some(&config::INSTALLER_PHASES);

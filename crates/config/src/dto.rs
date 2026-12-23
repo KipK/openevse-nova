@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 pub(crate) enum ModeV1 {
     Normal,
     Off,
+    /// Added within v1 (m2-solar-divert D7): an image from before it reads the record as
+    /// unreadable, which is mode Off.
+    Solar,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -54,6 +57,25 @@ pub(crate) struct SheddingV1 {
 pub(crate) struct InstallerV3 {
     pub v2: InstallerV2,
     pub shedding: SheddingV1,
+}
+
+/// The solar settings (m2-solar-divert D7). The refresh delay is the one of [`SheddingV1`].
+#[derive(Serialize, Deserialize)]
+pub(crate) struct SolarV1 {
+    pub enabled: bool,
+    /// 0 = grid, 1 = solar power.
+    pub reference: u8,
+    pub accepted_w: u32,
+    pub hold_s: u16,
+    /// 0 = none, 1 = battery first, 2 = car first.
+    pub battery: u8,
+}
+
+/// v3 plus the solar settings (m2-solar-divert D7). Largest record: 29 B with the envelope.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct InstallerV4 {
+    pub v3: InstallerV3,
+    pub solar: SolarV1,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -128,4 +150,13 @@ pub(crate) struct MqttV2 {
 pub(crate) struct MqttV3 {
     pub v2: MqttV2,
     pub grid_power_limit_topic: String<52>,
+}
+
+/// Record v4 (m2-solar-divert D8): the v3 payload, then the topics of battery power and solar
+/// power for the car. Only written while one of the two is set.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct MqttV4 {
+    pub v3: MqttV3,
+    pub battery_power_topic: String<52>,
+    pub solar_power_topic: String<52>,
 }

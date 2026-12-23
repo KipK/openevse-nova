@@ -30,7 +30,7 @@ fn assert_valid(rec: &Record) {
     match rec {
         Record::User(u) => {
             assert!((6_000..=80_000).contains(&u.permanent_ma));
-            assert!(matches!(u.mode, Mode::Normal | Mode::Off));
+            assert!(matches!(u.mode, Mode::Normal | Mode::Off | Mode::Solar));
             if let Some(t) = u.temporary {
                 assert!((6_000..=80_000).contains(&t.limit_ma));
                 assert!(t.set_at_unix_s >= FLOOR_S);
@@ -150,7 +150,7 @@ struct UserFields {
 
 fn user_fields() -> impl Strategy<Value = UserFields> {
     (
-        prop_oneof![9 => 0u32..=1, 1 => any::<u32>()],
+        prop_oneof![9 => 0u32..=2, 1 => any::<u32>()],
         near_u32(6_000, 80_000),
         prop_oneof![4 => Just(0u8), 5 => Just(1u8), 1 => any::<u8>()],
         near_u32(6_000, 80_000),
@@ -186,6 +186,7 @@ fn user_oracle(f: &UserFields) -> Option<UserSettings> {
     let mode = match f.mode {
         0 => Mode::Normal,
         1 => Mode::Off,
+        2 => Mode::Solar,
         _ => return None,
     };
     let limit_ok = |ma: u32| (6_000..=80_000).contains(&ma);
@@ -395,7 +396,7 @@ proptest! {
     #[test]
     fn scenario_arbitrary_stored_bytes_with_valid_crc(
         key_byte in prop_oneof![1u8..=4, any::<u8>()],
-        version in prop_oneof![0u8..=3, any::<u8>()],
+        version in prop_oneof![0u8..=4, any::<u8>()],
         payload in payload(),
     ) {
         let bytes = envelope(key_byte, version, &payload);

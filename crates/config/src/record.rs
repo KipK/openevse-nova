@@ -5,19 +5,23 @@
 use core::fmt;
 
 use evse_core::charger::{ChargerConfig, Mode, TemporarySetting, UserSettings};
+use evse_core::measurement::Quantity;
 use evse_core::shedding::{Fallback, Settings as Shedding};
+use evse_core::solar::{Battery, Reference, Settings as Solar};
 use heapless::{String, Vec};
 
 use crate::crc::crc32;
 use crate::dto::{
-    CredentialsV1, EnergyV1, InstallerV1, InstallerV2, InstallerV3, ModeV1, MqttProtocolV1, MqttV1,
-    MqttV2, MqttV3, ProvisioningV1, SheddingV1, SystemV1, TemporaryV1, UserV1,
+    CredentialsV1, EnergyV1, InstallerV1, InstallerV2, InstallerV3, InstallerV4, ModeV1,
+    MqttProtocolV1, MqttV1, MqttV2, MqttV3, MqttV4, ProvisioningV1, SheddingV1, SolarV1, SystemV1,
+    TemporaryV1, UserV1,
 };
 use crate::error::{DecodeError, FieldError};
 use crate::secret::Secret;
 use crate::validate::{
     is_valid_host_name, validate_ap_psk, validate_installer, validate_mqtt_fields,
-    validate_pin_record, validate_stored_shedding, validate_system, validate_user, SystemInput,
+    validate_pin_record, validate_stored_shedding, validate_stored_solar, validate_system,
+    validate_user, SystemInput,
 };
 
 /// Largest record (envelope included); also the buffer size the backend must provide.
@@ -29,17 +33,18 @@ pub const MAX_RECORD_LEN: usize = 560;
 pub const fn current_version(key: RecordKey) -> u8 {
     match key {
         // v2 adds the phase count (m2-phases-energy-meter D9), v3 the shedding settings
-        // (m2-load-shedding D8). v1 and v2 are still written while they hold the whole value
-        // ([`Installer::fits`]).
-        RecordKey::Installer => 3,
+        // (m2-load-shedding D8), v4 the solar settings (m2-solar-divert D7). An older version is
+        // still written while it holds the whole value ([`Installer::fits`]).
+        RecordKey::Installer => 4,
         RecordKey::User
         | RecordKey::System
         | RecordKey::Credentials
         | RecordKey::Provisioning
         | RecordKey::Energy => 1,
         // v2 adds `use_retained` (m2-mqtt-client D11), v3 the topic of the dynamic power limit
-        // (m2-load-shedding D9). v1 and v2 are read, never written.
-        RecordKey::Mqtt => 3,
+        // (m2-load-shedding D9), v4 the topics of battery power and solar power for the car
+        // (m2-solar-divert D8). v3 is still written while neither is set, v1 and v2 never.
+        RecordKey::Mqtt => 4,
     }
 }
 /// Nominal voltage when the system record is absent or unreadable (design D4).
@@ -119,7 +124,8 @@ impl MqttProtocol {
 }
 
 /// Longest measurement topic, in bytes: six of them keep the largest record at 550 B, under
-/// [`MAX_RECORD_LEN`] (m2-load-shedding D9).
+/// [`MAX_RECORD_LEN`] (m2-load-shedding D9). Eight do not always fit with the connection texts
+/// (m2-solar-divert D8): [`mqtt_record_len`] says by how much.
 pub const MQTT_TOPIC_MAX_LEN: usize = 52;
 
 /// A measurement topic; empty means not subscribed.
@@ -138,14 +144,17 @@ pub struct MqttMeasurements {
     pub use_retained: bool,
     /// The dynamic power limit (m2-load-shedding D9).
     pub grid_power_limit_topic: MqttTopic,
+    /// Home battery power and solar power for the car (m2-solar-divert D8).
+    pub battery_power_topic: MqttTopic,
+    pub solar_power_topic: MqttTopic,
 }
 
 impl MqttMeasurements {
-    /// How many topics [`Self::topics`] holds. The quantities after them have none.
-    pub const TOPIC_COUNT: usize = 6;
+    /// How many topics [`Self::topics`] holds: one per `Quantity`.
+    pub const TOPIC_COUNT: usize = Quantity::COUNT;
 
     /// The measurement topics with their field names, in `Quantity` order: grid power, current
-    /// L1, L2, L3, voltage, dynamic power limit.
+    /// L1, L2, L3, voltage, dynamic power limit, battery power, solar power for the car.
     pub fn topics(&self) -> [(&'static str, &str); Self::TOPIC_COUNT] {
         [
             ("grid_power_topic", &self.grid_power_topic),
@@ -154,6 +163,8 @@ impl MqttMeasurements {
             ("grid_current_l3_topic", &self.grid_current_l3_topic),
             ("grid_voltage_topic", &self.grid_voltage_topic),
             ("grid_power_limit_topic", &self.grid_power_limit_topic),
+            ("battery_power_topic", &self.battery_power_topic),
+            ("solar_power_topic", &self.solar_power_topic),
         ]
     }
 }
@@ -208,15 +219,26 @@ impl MqttSettings {
         self.password.is_set()
     }
 
+    /// The version this value is written in: v4 only when a topic of the solar measurements is
+    /// set, so a unit without them stays readable by the image before them.
+    pub(crate) fn newest_version(&self) -> u8 {
+        let m = &self.measurements;
+        if m.battery_power_topic.is_empty() && m.solar_power_topic.is_empty() {
+            3
+        } else {
+            current_version(RecordKey::Mqtt)
+        }
+    }
+
     /// [`MqttMeasurements::topics`] of these settings.
     pub fn topics(&self) -> [(&'static str, &str); MqttMeasurements::TOPIC_COUNT] {
         self.measurements.topics()
     }
 }
 
-/// A validated installer maximum and phase count, with the load shedding settings of the same
-/// record. Built only by [`validate_installer`] (directly or through a decoder), so no unvalidated
-/// value reaches a `ChargerConfig`.
+/// A validated installer maximum and phase count, with the load shedding and solar settings of the
+/// same record. Built only by [`validate_installer`] (directly or through a decoder), so no
+/// unvalidated value reaches a `ChargerConfig`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Installer {
     pub(crate) max_current_ma: u32,
@@ -224,6 +246,7 @@ pub struct Installer {
     /// The phase count comes from a version-1 record, which predates it (D9).
     pub(crate) phases_defaulted: bool,
     pub(crate) shedding: Shedding,
+    pub(crate) solar: Solar,
 }
 
 impl Installer {
@@ -253,15 +276,36 @@ impl Installer {
         Installer { shedding, ..self }
     }
 
-    /// Whether a record of `version` holds this value without losing the shedding settings, a
-    /// phase count of 3 or the mark of a defaulted one: only v1 reads as defaulted, so a v2 or v3
-    /// record always holds a chosen count. (A chosen 1 written in v1 reads as defaulted: that errs on
-    /// the safe side.)
+    /// The stored solar settings (m2-solar-divert D7); the defaults in a record from before them.
+    pub fn solar(&self) -> Solar {
+        self.solar
+    }
+
+    /// The same limits with other solar settings (checked by the encoder).
+    pub fn with_solar(self, solar: Solar) -> Installer {
+        Installer { solar, ..self }
+    }
+
+    /// The newest version this value is written in: v4 only for solar settings that differ from
+    /// the defaults, so a unit that never used solar stays readable by the image before them.
+    fn newest_version(&self) -> u8 {
+        if self.solar == Solar::DEFAULT {
+            3
+        } else {
+            current_version(RecordKey::Installer)
+        }
+    }
+
+    /// Whether a record of `version` holds this value without losing the shedding or solar
+    /// settings, a phase count of 3 or the mark of a defaulted one: only v1 reads as defaulted, so
+    /// a later record always holds a chosen count. (A chosen 1 written in v1 reads as defaulted:
+    /// that errs on the safe side.)
     pub(crate) fn fits(&self, version: u8) -> bool {
+        let limits_only = self.shedding == Shedding::DISABLED && self.solar == Solar::DEFAULT;
         match version {
-            1 => self.phases == 1 && self.shedding == Shedding::DISABLED,
-            2 => !self.phases_defaulted && self.shedding == Shedding::DISABLED,
-            v => v == current_version(RecordKey::Installer) && !self.phases_defaulted,
+            1 => self.phases == 1 && limits_only,
+            2 => !self.phases_defaulted && limits_only,
+            v => v == self.newest_version() && !self.phases_defaulted,
         }
     }
 }
@@ -466,19 +510,26 @@ pub fn charger_config(installer: Option<&Installer>, system: &SystemConfig) -> C
     cfg
 }
 
-/// Validate, then serialise as the current schema version.
+/// Validate, then serialise as the current schema version (an installer record without solar
+/// settings, or an MQTT record without solar topics: v3).
 pub fn encode(record: &Record) -> Result<RecordBytes, FieldError> {
-    encode_version(record, current_version(record.key()))
+    let version = match record {
+        Record::Installer(i) => i.newest_version(),
+        Record::Mqtt(m) => m.newest_version(),
+        _ => current_version(record.key()),
+    };
+    encode_version(record, version)
 }
 
 /// Validate, then serialise in `version` (m1-ota D7: before the image mark an existing record
 /// is rewritten in the version it was read in). One payload per version this image writes:
-/// the one of [`current_version`], and installer v1 and v2 for a value they hold whole
-/// (`Installer::fits`).
+/// the one of [`current_version`], and installer v1 to v3 for a value they hold whole
+/// (`Installer::fits`). An MQTT record has one version per value (`MqttSettings::newest_version`).
 pub fn encode_version(record: &Record, version: u8) -> Result<RecordBytes, FieldError> {
     let unknown = || FieldError::format("record", "unknown version");
     let writable = match record {
         Record::Installer(i) => i.fits(version),
+        Record::Mqtt(m) => version == m.newest_version(),
         _ => version == current_version(record.key()),
     };
     if !writable {
@@ -493,21 +544,23 @@ pub fn encode_version(record: &Record, version: u8) -> Result<RecordBytes, Field
         Record::Installer(i) => {
             validate_installer(i.max_current_ma, i.phases)?;
             validate_stored_shedding(&i.shedding)?;
+            validate_stored_solar(&i.solar)?;
             let max_current_ma = i.max_current_ma;
-            let v2 = InstallerV2 {
-                max_current_ma,
-                phases: i.phases,
+            let v3 = InstallerV3 {
+                v2: InstallerV2 {
+                    max_current_ma,
+                    phases: i.phases,
+                },
+                shedding: shedding_to_dto(&i.shedding),
             };
             match version {
                 1 => to_payload(&InstallerV1 { max_current_ma }, &mut payload)?,
-                2 => to_payload(&v2, &mut payload)?,
-                _ => to_payload(
-                    &InstallerV3 {
-                        v2,
-                        shedding: shedding_to_dto(&i.shedding),
-                    },
-                    &mut payload,
-                )?,
+                2 => to_payload(&v3.v2, &mut payload)?,
+                3 => to_payload(&v3, &mut payload)?,
+                _ => {
+                    let solar = solar_to_dto(&i.solar);
+                    to_payload(&InstallerV4 { v3, solar }, &mut payload)?
+                }
             }
         }
         Record::System(s) => {
@@ -540,7 +593,13 @@ pub fn encode_version(record: &Record, version: u8) -> Result<RecordBytes, Field
             },
             &mut payload,
         )?,
-        Record::Mqtt(m) => to_payload(&mqtt_to_dto(m)?, &mut payload)?,
+        Record::Mqtt(m) => {
+            let v3 = mqtt_to_dto(m)?;
+            match version {
+                3 => to_payload(&v3, &mut payload)?,
+                _ => to_payload(&mqtt_v4(v3, m), &mut payload)?,
+            }
+        }
     };
     let mut out = RecordBytes::new();
     let too_big = || FieldError::format("record", "does not fit in 560 bytes");
@@ -552,6 +611,29 @@ pub fn encode_version(record: &Record, version: u8) -> Result<RecordBytes, Field
     out.extend_from_slice(&crc.to_le_bytes())
         .map_err(|_| too_big())?;
     Ok(out)
+}
+
+fn mqtt_v4(v3: MqttV3, m: &MqttSettings) -> MqttV4 {
+    MqttV4 {
+        v3,
+        battery_power_topic: m.measurements.battery_power_topic.clone(),
+        solar_power_topic: m.measurements.solar_power_topic.clone(),
+    }
+}
+
+/// The length the MQTT record of `m` would have, envelope included, above [`MAX_RECORD_LEN`] or
+/// not: how much the texts are too long together (m2-solar-divert D8). An invalid `m` is refused
+/// as [`encode`] refuses it.
+#[inline(never)]
+pub(crate) fn mqtt_record_len(m: &MqttSettings) -> Result<usize, FieldError> {
+    let v3 = mqtt_to_dto(m)?;
+    let payload = match m.newest_version() {
+        3 => postcard::experimental::serialized_size(&v3),
+        _ => postcard::experimental::serialized_size(&mqtt_v4(v3, m)),
+    };
+    // Cannot fail: counting bytes needs no buffer.
+    let payload = payload.map_err(|_| FieldError::format("record", "cannot be serialised"))?;
+    Ok(HEADER_LEN + payload + CRC_LEN)
 }
 
 fn to_payload<T: serde::Serialize>(v: &T, buf: &mut [u8]) -> Result<usize, FieldError> {
@@ -626,7 +708,8 @@ pub fn decode_user(bytes: &[u8]) -> Result<UserSettings, DecodeError> {
 }
 
 /// The installer record. v1 predates the phase count: it reads as single-phase, defaulted (D9). v1
-/// and v2 predate the shedding settings, which read as disabled (m2-load-shedding D8).
+/// and v2 predate the shedding settings, which read as disabled (m2-load-shedding D8), and v1 to v3
+/// the solar settings, which read as their defaults (m2-solar-divert D7).
 #[inline(never)]
 pub fn decode_installer(bytes: &[u8]) -> Result<Installer, DecodeError> {
     match open(RecordKey::Installer, bytes)? {
@@ -642,16 +725,23 @@ pub fn decode_installer(bytes: &[u8]) -> Result<Installer, DecodeError> {
             let d = parse::<InstallerV2>(payload)?;
             validate_installer(d.max_current_ma, d.phases).map_err(DecodeError::Invalid)
         }
-        (3, payload) => {
-            let d = parse::<InstallerV3>(payload)?;
-            let i = validate_installer(d.v2.max_current_ma, d.v2.phases)
-                .map_err(DecodeError::Invalid)?;
-            let shedding = shedding_from_dto(&d.shedding)?;
-            validate_stored_shedding(&shedding).map_err(DecodeError::Invalid)?;
-            Ok(i.with_shedding(shedding))
+        (3, payload) => installer_from_v3(&parse::<InstallerV3>(payload)?),
+        (4, payload) => {
+            let d = parse::<InstallerV4>(payload)?;
+            let i = installer_from_v3(&d.v3)?;
+            let solar = solar_from_dto(&d.solar)?;
+            validate_stored_solar(&solar).map_err(DecodeError::Invalid)?;
+            Ok(i.with_solar(solar))
         }
         (v, _) => Err(DecodeError::UnknownVersion(v)),
     }
+}
+
+fn installer_from_v3(d: &InstallerV3) -> Result<Installer, DecodeError> {
+    let i = validate_installer(d.v2.max_current_ma, d.v2.phases).map_err(DecodeError::Invalid)?;
+    let shedding = shedding_from_dto(&d.shedding)?;
+    validate_stored_shedding(&shedding).map_err(DecodeError::Invalid)?;
+    Ok(i.with_shedding(shedding))
 }
 
 #[inline(never)]
@@ -757,18 +847,20 @@ pub fn decode_mqtt(bytes: &[u8]) -> Result<MqttSettings, DecodeError> {
     match open(RecordKey::Mqtt, bytes)? {
         // One DTO is live whichever arm runs (A34): the v1 payload is read first, and what follows
         // it says which version it is. A v2 record is that payload plus one bool byte (A31), a v3
-        // record a v2 one plus a topic; a byte other than 0 or 1, a missing one or a longer tail is
+        // record a v2 one plus a topic, a v4 record a v3 one plus two topics; a byte other than 0 or 1, a missing one or a longer tail is
         // `Payload`, as `parse` would say.
-        (v @ 1..=3, payload) => {
+        (v @ 1..=4, payload) => {
             let (v1, rest): (MqttV1, &[u8]) =
                 postcard::take_from_bytes(payload).map_err(|_| DecodeError::Payload)?;
-            let (use_retained, limit_topic) = match (v, rest) {
-                (1, []) => (false, String::new()),
-                (2, [flag @ (0 | 1)]) => (*flag == 1, String::new()),
-                (3, [flag @ (0 | 1), topic @ ..]) => (*flag == 1, parse(topic)?),
+            let none = MqttTopic::new;
+            let (use_retained, later) = match (v, rest) {
+                (1, []) => (false, [none(), none(), none()]),
+                (2, [flag @ (0 | 1)]) => (*flag == 1, [none(), none(), none()]),
+                (3, [flag @ (0 | 1), topic @ ..]) => (*flag == 1, [parse(topic)?, none(), none()]),
+                (4, [flag @ (0 | 1), topics @ ..]) => (*flag == 1, parse(topics)?),
                 _ => return Err(DecodeError::Payload),
             };
-            mqtt_from_dto(v1, use_retained, limit_topic)
+            mqtt_from_dto(v1, use_retained, later)
         }
         (v, _) => Err(DecodeError::UnknownVersion(v)),
     }
@@ -777,7 +869,8 @@ pub fn decode_mqtt(bytes: &[u8]) -> Result<MqttSettings, DecodeError> {
 fn mqtt_from_dto(
     d: MqttV1,
     use_retained: bool,
-    grid_power_limit_topic: MqttTopic,
+    // The topics added after v2: dynamic power limit, battery power, solar power for the car.
+    [grid_power_limit_topic, battery_power_topic, solar_power_topic]: [MqttTopic; 3],
 ) -> Result<MqttSettings, DecodeError> {
     let protocol = match d.protocol {
         MqttProtocolV1::V5 => MqttProtocol::V5,
@@ -800,6 +893,8 @@ fn mqtt_from_dto(
             grid_voltage_topic: d.grid_voltage_topic,
             use_retained,
             grid_power_limit_topic,
+            battery_power_topic,
+            solar_power_topic,
         },
     };
     validate_mqtt_fields(&settings).map_err(DecodeError::Invalid)?;
@@ -821,8 +916,7 @@ fn user_to_dto(u: &UserSettings) -> UserV1 {
         mode: match u.mode {
             Mode::Normal => ModeV1::Normal,
             Mode::Off => ModeV1::Off,
-            // Record v1 cannot say Solar yet: Off can never start a charge.
-            Mode::Solar => ModeV1::Off,
+            Mode::Solar => ModeV1::Solar,
         },
         permanent_ma: u.permanent_ma,
         temporary: u.temporary.map(|t| TemporaryV1 {
@@ -862,11 +956,48 @@ fn shedding_from_dto(d: &SheddingV1) -> Result<Shedding, DecodeError> {
     })
 }
 
+fn solar_to_dto(s: &Solar) -> SolarV1 {
+    SolarV1 {
+        enabled: s.enabled,
+        reference: match s.reference {
+            Reference::Grid => 0,
+            Reference::SolarPower => 1,
+        },
+        accepted_w: s.accepted_w,
+        hold_s: s.hold_s,
+        battery: match s.battery {
+            Battery::None => 0,
+            Battery::BatteryFirst => 1,
+            Battery::CarFirst => 2,
+        },
+    }
+}
+
+fn solar_from_dto(d: &SolarV1) -> Result<Solar, DecodeError> {
+    Ok(Solar {
+        enabled: d.enabled,
+        reference: match d.reference {
+            0 => Reference::Grid,
+            1 => Reference::SolarPower,
+            _ => return Err(DecodeError::Payload),
+        },
+        accepted_w: d.accepted_w,
+        hold_s: d.hold_s,
+        battery: match d.battery {
+            0 => Battery::None,
+            1 => Battery::BatteryFirst,
+            2 => Battery::CarFirst,
+            _ => return Err(DecodeError::Payload),
+        },
+    })
+}
+
 fn user_from_dto(d: UserV1) -> UserSettings {
     UserSettings {
         mode: match d.mode {
             ModeV1::Normal => Mode::Normal,
             ModeV1::Off => Mode::Off,
+            ModeV1::Solar => Mode::Solar,
         },
         permanent_ma: d.permanent_ma,
         temporary: d.temporary.map(|t| TemporarySetting {

@@ -91,10 +91,11 @@ fn scenario_released_version_decodes() {
 #[test]
 fn golden_records_are_the_current_encoding() {
     // The current encoder must keep producing the released v1 bytes.
-    let cases: [(&str, RecordKey); 5] = [
+    let cases: [(&str, RecordKey); 6] = [
         ("user_v1_off_12000.bin", RecordKey::User),
         ("user_v1_temporary.bin", RecordKey::User),
         ("installer_v3_largest.bin", RecordKey::Installer),
+        ("installer_v4_largest.bin", RecordKey::Installer),
         ("system_v1.bin", RecordKey::System),
         ("credentials_v1.bin", RecordKey::Credentials),
     ];
@@ -134,7 +135,10 @@ fn installer_versions_and_phase_counts() {
         encode_version(&three, 1).is_err(),
         "v1 cannot hold 3 phases"
     );
-    assert!(encode_version(&three, 4).is_err(), "no v4");
+    assert!(
+        encode_version(&three, 4).is_err(),
+        "no solar settings: no v4"
+    );
     assert_eq!(
         encode_version(&three, 2).unwrap().as_slice(),
         &golden("installer_v2_32000_3.bin")[..]

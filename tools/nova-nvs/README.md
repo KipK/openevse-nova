@@ -12,7 +12,7 @@ for a unit whose records you want to keep.
 
 ```sh
 nova-nvs provision --out nvs.bin (--size 0x5000 | --partition-table partitions/min_spiffs.csv) [options]
-nova-nvs inspect nvs.bin          # which records are present and decode (`Mqtt: ok, v3`: readable, version 3); never prints a value
+nova-nvs inspect nvs.bin          # which records are present and decode (`Mqtt: ok, v3`: readable, version 3), with mode solar and the solar settings; never prints a secret
 nova-nvs inspect nvs.bin --secrets -   # stdin `ap_psk=...`: is it the stored AP password?
 ```
 
@@ -30,11 +30,12 @@ Options (all optional, each adds one record):
 | `--installer-max-ma N` | `installer`: commissions the unit |
 | `--phases 1\|3` | the `installer` record's phase count, in v2. Without it the record is v1: single-phase, read as defaulted (a unit from before the phase count) |
 | `--shedding-power-limit-w N`, `--shedding-current-limit-ma N` (per phase), `--shedding-refresh-delay-s N`, `--shedding-fallback stop\|min`, `--shedding-rise-filter-s N` (each with the unit's own default), `--shedding-disabled` | the load shedding settings of the `installer` record, in v3 (`m2-load-shedding` D8; needs `--phases`). Any of them enables shedding, unless `--shedding-disabled` is given; enabled needs a power or a current limit. Without them the record is v1 or v2, from before these settings |
-| `--user-off`, `--user-limit-ma N` | `user`: mode Off and/or permanent limit (default: the installer maximum) |
+| `--solar` (the option on, nothing else changed), `--solar-reference grid\|solar_power`, `--solar-accepted-grid-power-w N`, `--solar-hold-s N`, `--solar-battery none\|battery_first\|car_first`, `--solar-disabled` | the solar settings of the `installer` record (`m2-solar-divert` D7; needs `--phases`), in v4, or in v3 when all of them are at their defaults. Any of them turns the option on, unless `--solar-disabled` is given. The refresh delay is shared with load shedding: `--shedding-refresh-delay-s`, with `--shedding-disabled` for solar alone |
+| `--user-off` or `--user-solar`, `--user-limit-ma N` | `user`: mode Off or Solar (else Normal) and/or permanent limit (default: the installer maximum). `--user-solar` does not turn the solar option on |
 | `--aged-for-installer-ma N` | stores the `user` record again until the next store of an installer maximum of N mA collects garbage (L2 Off-latency tests, `tests/l2/test_flash_churn.py`) |
 | `--with-energy` | writes a zero `energy` record (the sixth key of the map, the worst case of a collecting store, `m2-phases-energy-meter` design A11) |
 | `--aged-for-energy` | writes a zero `energy` record, then stores the `user` record again until the next energy store collects garbage (L2 `test_off_behind_a_collecting_energy_store`, `m2-phases-energy-meter` 6.5) |
-| `--mqtt-host H`, `--mqtt-client-id ID`, `--mqtt-base-topic T` (all three required), `--mqtt-port N` (1883), `--mqtt-protocol 5\|3.1.1` (5), `--mqtt-user U`, `mqtt_password` in secrets (stdin only), and the measurement topics `--mqtt-grid-power-topic`, `--mqtt-grid-current-l1-topic`, `-l2-`, `-l3-`, `--mqtt-grid-voltage-topic` and, for the dynamic power limit, `--mqtt-topic grid_power_limit=T` (at most 52 bytes each, empty = not subscribed), `--mqtt-use-retained` (accept retained messages as marked readings, default off) | `mqtt`: an enabled MQTT record (the seventh key of the map). The same rules as the installer route; there is no default client id, because the tool does not know the unit's MAC and two units with one client id take each other's session over |
+| `--mqtt-host H`, `--mqtt-client-id ID`, `--mqtt-base-topic T` (all three required), `--mqtt-port N` (1883), `--mqtt-protocol 5\|3.1.1` (5), `--mqtt-user U`, `mqtt_password` in secrets (stdin only), and the measurement topics `--mqtt-grid-power-topic`, `--mqtt-grid-current-l1-topic`, `-l2-`, `-l3-`, `--mqtt-grid-voltage-topic` and, for the dynamic power limit, the home battery and the solar power for the car, `--mqtt-topic grid_power_limit=T`, `battery_power=T`, `solar_power=T` (at most 52 bytes each, empty = not subscribed), `--mqtt-use-retained` (accept retained messages as marked readings, default off) | `mqtt`: an enabled MQTT record (the seventh key of the map). The same rules as the installer route; there is no default client id, because the tool does not know the unit's MAC and two units with one client id take each other's session over |
 | `installer_pin` in secrets | `credentials`: PBKDF2 hash (5000 iterations, random salt) of the PIN: the unit boots claimed |
 
 `--partition-table` takes the build's CSV or a binary table read from flash; the `nvs` row gives

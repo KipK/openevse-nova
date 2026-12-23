@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 //! Test helpers: an independent CRC-32 and postcard builders, so tests can forge
 //! envelopes with a valid check without using the crate's own encoder.
+pub mod rig;
 
 pub fn crc32(data: &[u8]) -> u32 {
     let mut crc = !0u32;
@@ -51,7 +52,12 @@ pub fn golden(name: &str) -> Vec<u8> {
 
 /// v1 user record: `off` selects mode Off; `temporary` is (limit, set_at, until).
 pub fn user_bytes(off: bool, permanent_ma: u32, temporary: Option<(u32, u64, u64)>) -> Vec<u8> {
-    let mut p = varint(u64::from(off));
+    user_mode_bytes(u8::from(off), permanent_ma, temporary)
+}
+
+/// [`user_bytes`] with the mode as stored: 0 = Normal, 1 = Off, 2 = Solar; larger is unknown.
+pub fn user_mode_bytes(mode: u8, permanent_ma: u32, temporary: Option<(u32, u64, u64)>) -> Vec<u8> {
+    let mut p = varint(u64::from(mode));
     p.extend(varint(u64::from(permanent_ma)));
     match temporary {
         None => p.push(0),
@@ -124,6 +130,10 @@ impl From<evse_core::shedding::Settings> for SheddingFields {
 
 /// v3 installer record (m2-load-shedding D8): the v2 fields, then the shedding settings.
 pub fn installer_v3_bytes(max_ma: u32, phases: u8, s: &SheddingFields) -> Vec<u8> {
+    envelope(2, 3, &installer_v3_payload(max_ma, phases, s))
+}
+
+fn installer_v3_payload(max_ma: u32, phases: u8, s: &SheddingFields) -> Vec<u8> {
     let mut p = varint(u64::from(max_ma));
     p.extend([phases, u8::from(s.enabled)]);
     p.extend(varint(u64::from(s.power_limit_w)));
@@ -131,7 +141,65 @@ pub fn installer_v3_bytes(max_ma: u32, phases: u8, s: &SheddingFields) -> Vec<u8
     p.extend(varint(u64::from(s.refresh_delay_s)));
     p.push(s.fallback);
     p.extend(varint(u64::from(s.rise_filter_s)));
-    envelope(2, 3, &p)
+    p
+}
+
+/// The solar settings of a v4 installer record, in postcard order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SolarFields {
+    pub enabled: bool,
+    /// 0 = grid, 1 = solar power; larger is unknown.
+    pub reference: u8,
+    pub accepted_w: u32,
+    pub hold_s: u16,
+    /// 0 = none, 1 = battery first, 2 = car first; larger is unknown.
+    pub battery: u8,
+}
+
+impl SolarFields {
+    /// Never set.
+    pub const DEFAULT: SolarFields = SolarFields {
+        enabled: false,
+        reference: 0,
+        accepted_w: 0,
+        hold_s: 300,
+        battery: 0,
+    };
+}
+
+impl From<evse_core::solar::Settings> for SolarFields {
+    fn from(s: evse_core::solar::Settings) -> SolarFields {
+        use evse_core::solar::{Battery, Reference};
+        SolarFields {
+            enabled: s.enabled,
+            reference: match s.reference {
+                Reference::Grid => 0,
+                Reference::SolarPower => 1,
+            },
+            accepted_w: s.accepted_w,
+            hold_s: s.hold_s,
+            battery: match s.battery {
+                Battery::None => 0,
+                Battery::BatteryFirst => 1,
+                Battery::CarFirst => 2,
+            },
+        }
+    }
+}
+
+/// v4 installer record (m2-solar-divert D7): the v3 fields, then the solar settings.
+pub fn installer_v4_bytes(
+    max_ma: u32,
+    phases: u8,
+    s: &SheddingFields,
+    solar: &SolarFields,
+) -> Vec<u8> {
+    let mut p = installer_v3_payload(max_ma, phases, s);
+    p.extend([u8::from(solar.enabled), solar.reference]);
+    p.extend(varint(u64::from(solar.accepted_w)));
+    p.extend(varint(u64::from(solar.hold_s)));
+    p.push(solar.battery);
+    envelope(2, 4, &p)
 }
 
 /// v1 credentials record: alg 1, 10000 iterations, the given salt and hash bytes.
@@ -343,6 +411,16 @@ pub fn mqtt_bytes(f: &MqttFields<'_>) -> Vec<u8> {
     let mut p = mqtt_v2_payload(f);
     p.extend(string(f.limit_topic));
     envelope(7, 3, &p)
+}
+
+/// v4 MQTT record (m2-solar-divert D8): the v3 fields, then the topics of battery power and solar
+/// power for the car.
+pub fn mqtt_v4_bytes(f: &MqttFields<'_>, battery: &str, solar: &str) -> Vec<u8> {
+    let mut p = mqtt_v2_payload(f);
+    for t in [f.limit_topic, battery, solar] {
+        p.extend(string(t));
+    }
+    envelope(7, 4, &p)
 }
 
 /// The broker host (second field) of an MQTT record of any version, parsed without the crate's decoder;

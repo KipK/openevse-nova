@@ -4,22 +4,17 @@
 //! random sequences with power cuts are in `restart.rs`. L1.
 mod common;
 
-use std::collections::BTreeMap;
-
+use common::rig::*;
 use common::*;
 use config::{
     decode_installer, encode, encode_version, validate_installer, validate_shedding, Bounds,
-    Completion, ConfigManager, DecodeError, FieldError, Op, Record, RecordKey, RecordStatus,
-    SheddingInput, StageError, Step, SystemConfig, MAX_RECORD_LEN, RETRY_MS,
+    Completion, DecodeError, FieldError, Record, RecordKey, RecordStatus, SheddingInput,
+    StageError, SystemConfig, MAX_RECORD_LEN, RETRY_MS,
 };
 use evse_core::charger::{Charger, Mode, UserSettings};
 use evse_core::constraints::Gate;
 use evse_core::shedding::{Fallback, Settings};
 use proptest::prelude::*;
-
-const DEVICE_ID: [u8; 3] = [1, 2, 3];
-
-type Flash = BTreeMap<u8, Vec<u8>>;
 
 fn input() -> SheddingInput<'static> {
     SheddingInput {
@@ -181,7 +176,12 @@ fn a_v3_value_outside_the_rules_is_unreadable() {
     );
     assert_eq!(
         decode_installer(&envelope(2, 4, payload)),
-        Err(DecodeError::NewerVersion(4))
+        Err(DecodeError::Payload),
+        "a v3 payload in a v4 envelope"
+    );
+    assert_eq!(
+        decode_installer(&envelope(2, 5, payload)),
+        Err(DecodeError::NewerVersion(5))
     );
 }
 
@@ -460,101 +460,9 @@ fn the_rise_filter_is_0_to_900_s() {
 
 // ---- 2.1 and 2.3 in the manager ----
 
-fn load(flash: &Flash) -> ConfigManager {
-    let keys: Vec<(RecordKey, &[u8])> = flash
-        .iter()
-        .map(|(k, b)| (RecordKey::from_u8(*k).expect("known key"), b.as_slice()))
-        .collect();
-    ConfigManager::load(&keys, DEVICE_ID)
-}
-
-/// A claimed unit, user Normal at 16000 mA, with this installer record.
-fn unit(installer: &[u8]) -> Flash {
-    Flash::from([
-        (1, user_bytes(false, 16_000, None)),
-        (2, installer.to_vec()),
-        (4, credentials_bytes(1, 2)),
-    ])
-}
-
-fn damaged(mut bytes: Vec<u8>) -> Vec<u8> {
-    let mid = bytes.len() / 2;
-    bytes[mid] ^= 1;
-    bytes
-}
-
 /// v3 with a power limit, W.
 fn limited(max_ma: u32, phases: u8, power_limit_w: u32) -> Vec<u8> {
     installer_v3_bytes(max_ma, phases, &SheddingFields::from(limit(power_limit_w)))
-}
-
-/// The writer of the `config` task: performs each step on a `BTreeMap` flash.
-struct Rig {
-    flash: Flash,
-    m: ConfigManager,
-    now: u64,
-    failing: bool,
-    completions: Vec<Completion>,
-    ops: Vec<RecordKey>,
-}
-
-impl Rig {
-    fn boot(flash: Flash) -> Rig {
-        Rig {
-            m: load(&flash),
-            flash,
-            now: 0,
-            failing: false,
-            completions: Vec::new(),
-            ops: Vec::new(),
-        }
-    }
-
-    fn marked(flash: Flash) -> Rig {
-        let mut r = Rig::boot(flash);
-        r.m.image_confirmed();
-        r
-    }
-
-    fn start(&mut self) -> Op {
-        match self.m.poll_write(self.now) {
-            Some(Step::Run(op)) => op,
-            other => panic!("expected an operation, got {other:?}"),
-        }
-    }
-
-    fn complete(&mut self, op: &Op) {
-        let key = op.key();
-        // Only the installer record fails.
-        let ok = !(self.failing && key == RecordKey::Installer);
-        if ok {
-            match op {
-                Op::Write { bytes, .. } => self.flash.insert(key as u8, bytes.to_vec()),
-                Op::Erase { .. } => self.flash.remove(&(key as u8)),
-            };
-        }
-        self.ops.push(key);
-        self.completions.extend(self.m.done(self.now, key, ok));
-    }
-
-    fn flush(&mut self) {
-        for _ in 0..100 {
-            match self.m.poll_write(self.now) {
-                None => return,
-                Some(Step::Report(c)) => self.completions.push(c),
-                Some(Step::Run(op)) => self.complete(&op),
-            }
-        }
-        panic!("the writer loop did not settle");
-    }
-
-    fn stage_limits(&mut self, max_ma: u32, phases: u8) -> Result<(), StageError> {
-        self.m.stage_installer(self.now, max_ma, phases).map(|_| ())
-    }
-
-    fn installer(&self) -> &[u8] {
-        &self.flash[&2]
-    }
 }
 
 #[test]
@@ -581,10 +489,10 @@ fn scenario_damaged_installer_record() {
         installer_v2_bytes(32_000, 3),
         limited(32_000, 1, 9_000),
         // A record from a newer image is unreadable as well.
-        envelope(2, 4, &[1, 2, 3]),
+        envelope(2, 5, &[1, 2, 3]),
     ] {
         let version = record[1];
-        let m = load(&unit(&if version == 4 {
+        let m = load(&unit(&if version == 5 {
             record
         } else {
             damaged(record)

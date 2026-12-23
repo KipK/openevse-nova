@@ -4,7 +4,8 @@ use std::io::Read;
 use std::prelude::v1::*;
 
 use crate::{
-    ap_psk_matches, build_image, inspect_image, table, MqttSpec, SheddingSpec, Spec, SystemSpec,
+    ap_psk_matches, build_image, inspect_image, table, MqttSpec, SheddingSpec, SolarSpec, Spec,
+    SystemSpec,
 };
 
 const USAGE: &str = "usage:
@@ -23,7 +24,14 @@ options:
   --shedding-disabled         load shedding settings of the installer record (v3; needs --phases);
                               any of them enables shedding, except with --shedding-disabled, and
                               the others keep their defaults
-  --user-off | --user-limit-ma N   user record (mode Off / permanent limit)
+  --solar                     solar charging on in the installer record (v4; needs --phases)
+  --solar-reference grid|solar_power --solar-accepted-grid-power-w N --solar-hold-s N
+  --solar-battery none|battery_first|car_first
+  --solar-disabled            the other solar settings; any of them turns the option on, except with
+                              --solar-disabled, and the others keep their defaults (the refresh
+                              delay is --shedding-refresh-delay-s)
+  --user-off | --user-solar   user record in mode Off or Solar (else Normal)
+  --user-limit-ma N           permanent limit of the user record
   --aged-for-installer-ma N   store the user record again until the next store of an
                               installer maximum of N mA collects garbage (L2 tests)
   --with-energy               write a zero energy record (the sixth key of the map)
@@ -36,7 +44,7 @@ options:
   --mqtt-client-id ID --mqtt-base-topic T
   --mqtt-grid-power-topic T --mqtt-grid-current-l1-topic T --mqtt-grid-current-l2-topic T
   --mqtt-grid-current-l3-topic T --mqtt-grid-voltage-topic T
-  --mqtt-topic grid_power_limit=T
+  --mqtt-topic grid_power_limit=T (also battery_power=T, solar_power=T)
                               measurement topics, at most 52 bytes, empty = not subscribed
   --mqtt-use-retained         accept retained messages as marked readings (default off)
   --secrets FILE|-            lines key=value, keys: ap_psk, wifi_psk, installer_pin, mqtt_password
@@ -119,10 +127,16 @@ fn provision(args: &[String], stdin: &mut dyn Read) -> Result<String, String> {
             "--mqtt-grid-voltage-topic" => mqtt.topics[4] = value()?,
             "--mqtt-topic" => {
                 let v = value()?;
-                let Some(topic) = v.strip_prefix("grid_power_limit=") else {
-                    return Err("--mqtt-topic: grid_power_limit=<topic>".into());
+                let (slot, topic) = match v.split_once('=') {
+                    Some(("grid_power_limit", topic)) => (5, topic),
+                    Some(("battery_power", topic)) => (6, topic),
+                    Some(("solar_power", topic)) => (7, topic),
+                    _ => {
+                        let names = "grid_power_limit|battery_power|solar_power";
+                        return Err(format!("--mqtt-topic: {names}=<topic>"));
+                    }
                 };
-                mqtt.topics[5] = topic.into();
+                mqtt.topics[slot] = topic.into();
             }
             "--mqtt-use-retained" => mqtt.use_retained = true,
             "--installer-max-ma" => spec.installer_max_ma = Some(number(&value()?)?),
@@ -145,10 +159,19 @@ fn provision(args: &[String], stdin: &mut dyn Read) -> Result<String, String> {
             "--shedding-rise-filter-s" => {
                 shedding(&mut spec).rise_filter_s = number(&value()?)?;
             }
+            "--solar" => _ = solar(&mut spec),
+            "--solar-disabled" => solar(&mut spec).enabled = false,
+            "--solar-reference" => solar(&mut spec).reference = value()?,
+            "--solar-accepted-grid-power-w" => {
+                solar(&mut spec).accepted_grid_power_w = number(&value()?)?;
+            }
+            "--solar-hold-s" => solar(&mut spec).hold_s = number(&value()?)?,
+            "--solar-battery" => solar(&mut spec).battery = value()?,
             "--user-limit-ma" => spec.user_limit_ma = Some(number(&value()?)?),
             "--with-energy" => spec.with_energy = true,
             "--aged-for-energy" => spec.aged_for_energy = true,
             "--user-off" => spec.user_off = true,
+            "--user-solar" => spec.user_solar = true,
             "--aged-for-installer-ma" => spec.aged_for_installer_ma = Some(number(&value()?)?),
             other => return Err(format!("unknown argument {other:?}\n{USAGE}")),
         }
@@ -207,6 +230,10 @@ fn provision(args: &[String], stdin: &mut dyn Read) -> Result<String, String> {
 
 fn shedding(spec: &mut Spec) -> &mut SheddingSpec {
     spec.shedding.get_or_insert_default()
+}
+
+fn solar(spec: &mut Spec) -> &mut SolarSpec {
+    spec.solar.get_or_insert_default()
 }
 
 fn number(s: &str) -> Result<u32, String> {

@@ -35,12 +35,12 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 
 ## 2. `config`: installer record v4 and the mode (`senior-dev`, parallel with 3)
 
-- [ ] 2.1 `InstallerV4`, written only when a solar setting differs from its default. Verify: "Record from before solar", "Unit that never used solar", golden largest record (at most 32 B), damage and arbitrary-bytes tests [L1]
-- [ ] 2.2 `ModeV1::Solar` in user record v1; the write timing of Normal applies. Verify: "Mode Solar restored", "Mode toggling flood" with three modes, the 5000 ms of "Storage latency when heap is low" for Solar; a test decodes the new record with the previous mode enum and gets an unreadable record, so mode Off [L1]
-- [ ] 2.3 Validation. Verify: one test per rule, "Hold time too long" [L1]
-- [ ] 2.4 The solar store job, serialised with limits and shedding, writing the shared refresh delay; refused before the mark, without limits, and when it turns the option off in mode Solar. Verify: "Solar stored beside shedding", "Write failed", "Option turned off in mode Solar", "Unreadable installer record"; a power-cut test gives the old or the new record [L1]
-- [ ] 2.5 `nova-nvs`: solar flags and mode `solar` in `provision` and `inspect`. Verify: its tests [L1]
-- [ ] 2.6 Code review by a read-only `senior-dev`. Verify: findings fixed or answered
+- [x] 2.1 `InstallerV4`, written only when a solar setting differs from its default. Verify: "Record from before solar", "Unit that never used solar", golden largest record (at most 32 B), damage and arbitrary-bytes tests [L1]
+- [x] 2.2 `ModeV1::Solar` in user record v1; the write timing of Normal applies. Verify: "Mode Solar restored", "Mode toggling flood" with three modes, the 5000 ms of "Storage latency when heap is low" for Solar; a test decodes the new record with the previous mode enum and gets an unreadable record, so mode Off [L1]
+- [x] 2.3 Validation. Verify: one test per rule, "Hold time too long" [L1]
+- [x] 2.4 The solar store job, serialised with limits and shedding, writing the shared refresh delay; refused before the mark, without limits, and when it turns the option off in mode Solar. Verify: "Solar stored beside shedding", "Write failed", "Option turned off in mode Solar", "Unreadable installer record"; a power-cut test gives the old or the new record [L1]
+- [x] 2.5 `nova-nvs`: solar flags and mode `solar` in `provision` and `inspect`. Verify: its tests [L1]
+- [x] 2.6 Code review by a read-only `senior-dev`, and `safety-reviewer`. Verify: findings fixed or answered. 2026-12-23: no high finding; Normal to Solar is now stored at once, the rest is in the Migration Plan, 5.4 and 6.4
 
 ## 3. `evse-core`: the solar cap (`senior-dev`)
 
@@ -54,15 +54,15 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 
 ## 4. Two rows for the Measurements page (`rust-dev`, after `m2-measurements-page`)
 
-- [ ] 4.1 Battery power and solar power for the car in the measurement part of the MQTT settings: `mqtt` record v4 only when one topic is set (D8), validated, subscribed, cleared and reported like the others. Verify: "Battery power not configured", "Unit without solar topics" with the golden v3 record unchanged, "Battery power topic stored", "Topic cleared before going back"; the topic sent, stored, subscribed and shown is the same for eight distinct topics; the widest measurements document fits `STATE_BUF`, and a PUT of eight topics of 52 B fits the 1,024 B of a request; the scenarios of the modified "An update or a rollback keeps the MQTT settings" [L1]
-- [ ] 4.2 Texts that do not fit together: an error of its own in `config`, 422 `texts_too_long` with `over_bytes` for both resources. Verify: "Everything at its longest", "Usual lengths", "Topics too long together", "Connection texts too long for the stored topics", "Client that does not know them" [L1]
+- [x] 4.1 Battery power and solar power for the car in the measurement part of the MQTT settings: `mqtt` record v4 only when one topic is set (D8), validated, subscribed, cleared and reported like the others. Verify: "Battery power not configured", "Unit without solar topics" with the golden v3 record unchanged, "Battery power topic stored", "Topic cleared before going back"; the topic sent, stored, subscribed and shown is the same for eight distinct topics; the widest measurements document fits `STATE_BUF`, and a PUT of eight topics of 52 B fits the 1,024 B of a request; the scenarios of the modified "An update or a rollback keeps the MQTT settings" [L1]
+- [x] 4.2 Texts that do not fit together: an error of its own in `config`, 422 `texts_too_long` with `over_bytes` for both resources. Verify: "Everything at its longest", "Usual lengths", "Topics too long together", "Connection texts too long for the stored topics", "Client that does not know them" [L1]
 
 ## 5. `api` and firmware glue
 
 - [ ] 5.1 Contract first (`rust-dev`): `openapi.yaml` for mode `solar`, the solar resource, the `solar` state object, `caps.solar`, `installer.solar_rev`, 409 `solar_off` and `solar_mode_active`, 422 `texts_too_long`. Verify: examples validate, `api_version` unchanged [L1]
 - [ ] 5.2 Mode command and solar resource (`rust-dev`). Verify: "Choose Solar", "Mode Solar with the option off", the scenarios of "Installer solar resource" [L1]
 - [ ] 5.3 State (`rust-dev`): the `solar` object in a function that is not inlined, `STATE_BUF` 2,880 B, and the rows of `m2-load-shedding` D12 worked out again with the assert of `ota.rs` (43,712 -> 44,096), `HELD_NEED` 49,640 and `FULL_NEED` 61,928 in `test_stream_heap.py`, run whole, and the sizes expected in `crates/api/tests/handlers/ws.rs`. Verify: "Holding", "Meter lost during a charge", "Resume at night", "Waiting for sun", "Check of the sign in mode Normal", "Cable below the user limit", "Shared refresh delay", "Installer data stays off the stream", "Contract carries the new names" [L1]
-- [ ] 5.4 Firmware glue (`esp-firmware-dev`): the settings cell written at boot before the first turn and after each store, the resource route, `MAIN_BYTES` less 704 B from 0.2 (720 B for `test esp32`), on the classic chip only (D11), measured again with the real code. Verify: `release esp32` and `test esp32s3` build under their gates, main-stack margin at least 1,000 B [L1 size]
+- [ ] 5.4 Firmware glue (`esp-firmware-dev`): the settings cell written at boot before the first turn and after each store, `SolarStored` also refreshing the shedding cell (`config_task.rs`, shared refresh delay), the resource route, `MAIN_BYTES` less 704 B from 0.2 (720 B for `test esp32`), on the classic chip only (D11), measured again with the real code. Verify: `release esp32` and `test esp32s3` build under their gates, main-stack margin at least 1,000 B [L1 size]
 - [ ] 5.5 Code review by a read-only `rust-dev`. Verify: findings fixed or answered
 
 ## 6. Web UI and user guide
@@ -84,7 +84,7 @@ All of this group follows "Keeping the UI small" in `web-ui/README.md` (owner, 2
   - refresh delay: shared with load shedding, which reacts later to a dead meter when it is longer;
   - meters: send raw values; an average over one minute is fine, over two minutes or more it is not;
   - a meter in VA (D2b): 1 VA counts as 1 W; a meter in W is better when there is one; battery first needs a grid value in W, such as the one of the battery's own meter, or 300 taken off the VA sent to the grid;
-  - going back to an older firmware: solar page to its defaults **and** both topics cleared first
+  - going back to an older firmware, in this order: mode Normal, the solar page's other fields to their defaults, the option off, both topics cleared. What happens otherwise (Migration Plan)
 - [ ] 6.5 `docs/en/home-meter.md` and `docs/fr/home-meter.md` (the former `mqtt-meter-recipe.md`): Linky with production (one signed value, drawn minus sent, SINSTS minus SINSTI; the correction of D2b for battery first). `factor` of recipe A only multiplies one value, so this needs a payload of its own; the sentence of "W or VA" that calls VA always more careful is corrected. Also: battery power with Home Assistant's sign (A19), raw production, and a recipe for zero-export homes with every point of D1b: where the available power comes from, the house without the car, the battery, the margin, publishing only while the source is alive. Verify: a reader can name what to include and what not to count twice (6.7); the YAML is checked against Home Assistant's documentation and every recipe is marked "not verified on hardware"
 - [ ] 6.6 Help texts, English and French together, for the seven topics of D10: `solar`, `solar_reference`, `home_battery`, `accepted_grid_power`, `solar_hold`, `battery_power`, `solar_power`, each in `docs/help/en/` and `docs/help/fr/`; `grid_power` and `refresh_delay` changed in both as D10 says, 1,500 characters at most (the French ones are at 1,272 and 1,280). Agent: `web-ui-dev`, after 6.4 and 6.5, in the same merge as 6.2. Verify: `node web-ui/scripts/help.mjs`; each text removed from the page by D10 is in its topic
 - [ ] 6.7 Readability review of 6.2 to 6.6 by a fresh agent briefed as a non-technical reader, and code review by a read-only `web-ui-dev`. Verify: "Review"; findings fixed

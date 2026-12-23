@@ -25,6 +25,11 @@
 //! no limits write drops them, and before the mark a record is never written in another version
 //! than the one read (v1 when absent), nor at all over an unreadable one.
 //!
+//! The solar settings (same record, change `m2-solar-divert` task 2.4) follow the same rules, their
+//! defaults standing for a lost record; a solar store changes only the refresh delay of the
+//! shedding settings, v4 is written only for settings that differ from the defaults, and none
+//! turns the option off while mode Solar is observed.
+//!
 //! Oracles never use the crate's decoder: an own v1 parser (`common` CRC, own varints, own
 //! D3 ranges and D4 table) checks every boot, every operation when it starts, and the
 //! flash after every step. A coverage table asserts that cuts hit every kind of operation
@@ -34,11 +39,11 @@ mod common;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use common::{crc32, energy_value, mqtt_host, Core1, SheddingFields};
+use common::{crc32, energy_value, mqtt_host, Core1, SheddingFields, SolarFields};
 use config::{
-    validate_mqtt, validate_shedding, validate_system, Completion, ConfigManager, Credentials,
-    MqttInput, MqttMeasurements, MqttMeasurementsInput, Op, PinRecord, PinStatus, RecordKey,
-    SheddingInput, Step, SystemInput, RESET_ORDER,
+    validate_mqtt, validate_shedding, validate_solar, validate_system, Completion, ConfigManager,
+    Credentials, MqttInput, MqttMeasurements, MqttMeasurementsInput, Op, PinRecord, PinStatus,
+    RecordKey, SheddingInput, SolarInput, StageError, Step, SystemInput, RESET_ORDER,
 };
 use evse_core::charger::{Charger, Command, Mode, TemporarySetting, UserSettings};
 use evse_core::constraints::Gate;
@@ -46,7 +51,7 @@ use proptest::prelude::*;
 use proptest::test_runner::{Config, TestRunner};
 
 const BUILD_S: u64 = 1_767_225_600;
-const CASES: u32 = 5_000;
+const CASES: u32 = 10_000;
 const HOSTS: [&str; 3] = ["garage", "barn", "shed"];
 /// (grid power topic, power limit topic); an empty limit topic clears it.
 const METERS: [(&str, &str); 3] = [
@@ -70,7 +75,7 @@ enum Outcome {
 
 #[derive(Clone, Debug)]
 enum Action {
-    Mode(bool),
+    Mode(Mode),
     Permanent(u32),
     Temporary(u32, u32),
     ClearTemporary,
@@ -97,11 +102,14 @@ enum Action {
     Measurements(usize),
     /// Stage shedding settings with this power limit, W; 0: disabled.
     Shedding(u32),
+    /// Stage solar settings: the option, the hold and the shared refresh delay, s.
+    Solar(bool, u32, u32),
 }
 
 fn action() -> impl Strategy<Value = Action> {
     prop_oneof![
-        3 => any::<bool>().prop_map(Action::Mode),
+        3 => prop_oneof![Just(Mode::Normal), Just(Mode::Off), Just(Mode::Solar)]
+            .prop_map(Action::Mode),
         3 => (6_000u32..=40_000).prop_map(Action::Permanent),
         2 => (6_000u32..=40_000, 30u32..=4_000).prop_map(|(l, d)| Action::Temporary(l, d)),
         1 => Just(Action::ClearTemporary),
@@ -126,6 +134,8 @@ fn action() -> impl Strategy<Value = Action> {
         2 => (0..HOSTS.len()).prop_map(Action::Mqtt),
         2 => (0..METERS.len()).prop_map(Action::Measurements),
         3 => prop_oneof![Just(0u32), 1_000u32..=500_000].prop_map(Action::Shedding),
+        3 => (any::<bool>(), prop_oneof![Just(300u32), 0u32..=3_600], 5u32..=600)
+            .prop_map(|(on, hold, delay)| Action::Solar(on, hold, delay)),
     ]
 }
 
@@ -184,17 +194,45 @@ struct InstallerFields {
     max_ma: u32,
     /// The phase count reads as defaulted.
     defaulted: bool,
+    settings: SettingsFields,
+}
+
+/// The shedding and solar settings of an installer record.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SettingsFields {
     shedding: SheddingFields,
+    solar: SolarFields,
+}
+
+impl SettingsFields {
+    const NEVER_SET: SettingsFields = SettingsFields {
+        shedding: SheddingFields::OFF,
+        solar: SolarFields::DEFAULT,
+    };
+    const LOST: SettingsFields = SettingsFields {
+        shedding: SheddingFields::LOST,
+        solar: SolarFields::DEFAULT,
+    };
+
+    fn of(m: &ConfigManager) -> SettingsFields {
+        SettingsFields {
+            shedding: m.shedding().into(),
+            solar: m.solar().into(),
+        }
+    }
 }
 
 fn installer_fields(bytes: &[u8]) -> Option<InstallerFields> {
     let (version, mut p) = payload_any(2, bytes)?;
     let max_ma = take_varint(&mut p).filter(|ma| limit_ok(*ma))? as u32;
-    let mut shedding = SheddingFields::OFF;
+    let SettingsFields {
+        mut shedding,
+        mut solar,
+    } = SettingsFields::NEVER_SET;
     let defaulted = match (version, p) {
         (1, []) => true,
         (2, [1]) => false,
-        (3, [1, enabled @ (0 | 1), rest @ ..]) => {
+        (3 | 4, [1, enabled @ (0 | 1), rest @ ..]) => {
             p = rest;
             shedding.enabled = *enabled == 1;
             shedding.power_limit_w = u32::try_from(take_varint(&mut p)?).ok()?;
@@ -202,6 +240,19 @@ fn installer_fields(bytes: &[u8]) -> Option<InstallerFields> {
             shedding.refresh_delay_s = u16::try_from(take_varint(&mut p)?).ok()?;
             shedding.fallback = u8::try_from(take_varint(&mut p)?).ok()?;
             shedding.rise_filter_s = u16::try_from(take_varint(&mut p)?).ok()?;
+            if version == 4 {
+                let [enabled @ (0 | 1), reference @ (0 | 1), rest @ ..] = p else {
+                    return None;
+                };
+                p = rest;
+                solar = SolarFields {
+                    enabled: *enabled == 1,
+                    reference: *reference,
+                    accepted_w: u32::try_from(take_varint(&mut p)?).ok()?,
+                    hold_s: u16::try_from(take_varint(&mut p)?).ok()?,
+                    battery: u8::try_from(take_varint(&mut p)?).ok()?,
+                };
+            }
             if !p.is_empty() {
                 return None;
             }
@@ -213,7 +264,7 @@ fn installer_fields(bytes: &[u8]) -> Option<InstallerFields> {
         version,
         max_ma,
         defaulted,
-        shedding,
+        settings: SettingsFields { shedding, solar },
     })
 }
 
@@ -226,6 +277,7 @@ fn user_value(bytes: &[u8]) -> Option<UserSettings> {
     let mode = match take_varint(&mut p)? {
         0 => Mode::Normal,
         1 => Mode::Off,
+        2 => Mode::Solar,
         _ => return None,
     };
     let permanent = take_varint(&mut p).filter(|ma| limit_ok(*ma))?;
@@ -368,9 +420,9 @@ struct Sim {
     marked: bool,
     /// The installer record at boot.
     installer_at_boot: Parsed<InstallerFields>,
-    /// The shedding settings that must be in force, and the ones staged.
-    shedding: SheddingFields,
-    shedding_staged: Option<SheddingFields>,
+    /// The shedding and solar settings that must be in force, and the ones a store staged.
+    settings: SettingsFields,
+    settings_staged: Option<SettingsFields>,
 }
 
 fn boot(flash: Flash, now: u64, allowed: &mut Allowed) -> Sim {
@@ -386,12 +438,12 @@ fn boot(flash: Flash, now: u64, allowed: &mut Allowed) -> Sim {
         allowed.users_written.push(u);
     }
     let installer_at_boot = parse(&flash, 2, installer_fields);
-    let shedding = match installer_at_boot {
-        Parsed::Valid(i) => i.shedding,
-        Parsed::Unreadable => SheddingFields::LOST,
-        Parsed::Absent => SheddingFields::OFF,
+    let settings = match installer_at_boot {
+        Parsed::Valid(i) => i.settings,
+        Parsed::Unreadable => SettingsFields::LOST,
+        Parsed::Absent => SettingsFields::NEVER_SET,
     };
-    assert_eq!(SheddingFields::from(m.shedding()), shedding);
+    assert_eq!(SettingsFields::of(&m), settings);
     let defaulted = match installer_at_boot {
         Parsed::Valid(i) => i.defaulted,
         other => other == Parsed::Unreadable,
@@ -399,8 +451,8 @@ fn boot(flash: Flash, now: u64, allowed: &mut Allowed) -> Sim {
     assert_eq!(m.installer_phases_defaulted(), defaulted);
     Sim {
         installer_at_boot,
-        shedding,
-        shedding_staged: None,
+        settings,
+        settings_staged: None,
         flash,
         m,
         ch,
@@ -459,11 +511,12 @@ fn check_boot(flash: &Flash, m: &ConfigManager, ch: &Charger, now: u64, allowed:
     let st = ch.state(now);
     assert_eq!(st.settings, expect, "flash {flash:?}");
     assert_eq!(ch.config().installer_max_ma, max_ma);
-    if st.settings.mode == Mode::Normal {
+    if st.settings.mode != Mode::Off {
         let fresh = user == Parsed::Absent && installer == Parsed::Absent;
         assert!(
             matches!(user, Parsed::Valid(_)) || fresh,
-            "Normal from {user:?}"
+            "{:?} from {user:?}",
+            st.settings.mode
         );
     }
     assert!(st.user_limit_ma <= max_ma.max(6_000));
@@ -529,8 +582,9 @@ fn check_boot(flash: &Flash, m: &ConfigManager, ch: &Charger, now: u64, allowed:
 
 fn op_kind(op: &Op) -> &'static str {
     match op {
-        Op::Write { key, .. } => match key {
+        Op::Write { key, bytes } => match key {
             RecordKey::User => "write user",
+            RecordKey::Installer if bytes[1] == 4 => "write installer v4",
             RecordKey::Installer => "write installer",
             RecordKey::System => "write system",
             RecordKey::Credentials => "write credentials",
@@ -591,18 +645,18 @@ impl Sim {
             Completion::InstallerUnsaved { max_ma, phases, .. } => {
                 self.ch.set_installer(self.now, max_ma, phases)
             }
-            Completion::SheddingStored => {
-                assert!(!self.m.is_resetting(), "shedding applied during a reset");
-                self.shedding = self.shedding_staged.take().expect("one completion per job");
+            Completion::SheddingStored | Completion::SolarStored => {
+                assert!(!self.m.is_resetting(), "settings applied during a reset");
+                self.settings = self.settings_staged.take().expect("one completion per job");
                 // The write carried the accepted maximum: nothing is left unsaved.
                 assert!(!self.m.warnings().installer_not_saved);
                 allowed
                     .installer_stored
                     .insert(self.m.accepted_installer_max_ma());
             }
-            Completion::SheddingRefused => {
+            Completion::SheddingRefused | Completion::SolarRefused => {
                 assert!(
-                    self.shedding_staged.take().is_some(),
+                    self.settings_staged.take().is_some(),
                     "one completion per job"
                 );
             }
@@ -646,11 +700,16 @@ impl Sim {
                 let ma = installer_value(bytes).expect("valid installer record");
                 assert!(allowed.installer_staged.contains(&ma), "{ma} never staged");
                 let i = installer_fields(bytes).expect("valid installer record");
-                if i.shedding != self.shedding {
+                assert_eq!(
+                    i.version == 4,
+                    i.settings.solar != SolarFields::DEFAULT,
+                    "v4 only when it is needed"
+                );
+                if i.settings != self.settings {
                     assert_eq!(
-                        Some(i.shedding),
-                        self.shedding_staged,
-                        "shedding overwritten"
+                        Some(i.settings),
+                        self.settings_staged,
+                        "settings overwritten"
                     );
                     assert_eq!(ma, self.m.accepted_installer_max_ma());
                     assert!(
@@ -759,11 +818,11 @@ impl Sim {
             }
             check_flash(&self.flash);
             if let Some(c) = self.m.done(self.now, op.key(), ok) {
-                // A shedding write that ends after a factory reset began is refused, yet its
+                // A settings write that ends after a factory reset began is refused, yet its
                 // record is in flash, with the accepted maximum (which may never have been
                 // saved before).
-                if let (true, Completion::SheddingRefused, Op::Write { bytes, .. }) = (ok, &c, &op)
-                {
+                let refused = matches!(c, Completion::SheddingRefused | Completion::SolarRefused);
+                if let (true, true, Op::Write { bytes, .. }) = (ok, refused, &op) {
                     assert!(self.m.is_resetting(), "a stored write refused");
                     allowed.installer_stored.extend(installer_value(bytes));
                 }
@@ -772,7 +831,7 @@ impl Sim {
             self.observe(allowed);
         }
         check_flash(&self.flash);
-        assert_eq!(SheddingFields::from(self.m.shedding()), self.shedding);
+        assert_eq!(SettingsFields::of(&self.m), self.settings);
         assert!(!(self.m.is_commissioned() && self.m.pin_status() == PinStatus::Unclaimed));
         self.m.reset_complete()
     }
@@ -874,6 +933,7 @@ fn mqtt_input() -> MqttInput<'static> {
             grid_voltage_topic: f.topics[4],
             use_retained: f.use_retained,
             grid_power_limit_topic: f.limit_topic,
+            ..MqttMeasurementsInput::default()
         },
     }
 }
@@ -895,6 +955,15 @@ fn start_flash(start: u8) -> Flash {
         flash.insert(2, common::installer_v3_bytes(32_000, 1, &limit));
         flash.insert(6, common::energy_bytes(1_235_000_000, 0, 0, true, false));
         flash.insert(7, common::mqtt_bytes(&common::MqttFields::BASIC));
+        if start >= 4 {
+            let solar = SolarFields {
+                enabled: true,
+                ..SolarFields::DEFAULT
+            };
+            let v4 = common::installer_v4_bytes(32_000, 1, &limit, &solar);
+            flash.insert(1, common::user_mode_bytes(2, 16_000, None));
+            flash.insert(2, v4);
+        }
     }
     flash
 }
@@ -919,8 +988,8 @@ fn run_case(start: u8, actions: &[Action], coverage: &RefCell<Coverage>) {
     let mut sim = boot(start_flash(start), 0, &mut allowed);
     for a in actions {
         let restart = match *a {
-            Action::Mode(off) => {
-                sim.command(Command::SetMode(if off { Mode::Off } else { Mode::Normal }));
+            Action::Mode(mode) => {
+                sim.command(Command::SetMode(mode));
                 sim.write(0, &mut allowed)
             }
             Action::Permanent(ma) => {
@@ -1038,8 +1107,42 @@ fn run_case(start: u8, actions: &[Action], coverage: &RefCell<Coverage>) {
                 })
                 .expect("valid");
                 if sim.m.stage_shedding(s).is_ok() {
-                    assert!(sim.marked && sim.shedding_staged.is_none());
-                    sim.shedding_staged = Some(s.into());
+                    assert!(sim.marked && sim.settings_staged.is_none());
+                    sim.settings_staged = Some(SettingsFields {
+                        shedding: s.into(),
+                        ..sim.settings
+                    });
+                }
+                sim.write(0, &mut allowed)
+            }
+            Action::Solar(enabled, hold_s, refresh_delay_s) => {
+                let update = validate_solar(&SolarInput {
+                    enabled,
+                    reference: "grid",
+                    accepted_grid_power_w: 0,
+                    hold_s,
+                    battery: "none",
+                    refresh_delay_s,
+                })
+                .expect("valid");
+                sim.observe(&mut allowed);
+                let mode = sim.ch.state(sim.now).settings.mode;
+                match sim.m.stage_solar(update) {
+                    Ok(()) => {
+                        assert!(sim.marked && sim.settings_staged.is_none());
+                        assert!(enabled || mode != Mode::Solar, "turned off in mode Solar");
+                        sim.settings_staged = Some(SettingsFields {
+                            shedding: SheddingFields {
+                                refresh_delay_s: update.refresh_delay_s,
+                                ..sim.settings.shedding
+                            },
+                            solar: update.settings.into(),
+                        });
+                    }
+                    Err(e) => {
+                        let mode_active = e == StageError::SolarModeActive;
+                        assert!(!mode_active || (!enabled && mode == Mode::Solar));
+                    }
                 }
                 sim.write(0, &mut allowed)
             }
@@ -1096,7 +1199,7 @@ fn scenario_random_power_cuts() {
         cases: CASES,
         ..Config::default()
     });
-    let strategy = (0u8..=3, prop::collection::vec(action(), 1..40));
+    let strategy = (0u8..=4, prop::collection::vec(action(), 1..40));
     runner
         .run(&strategy, |(start, actions)| {
             run_case(start, &actions, &coverage);
@@ -1108,6 +1211,7 @@ fn scenario_random_power_cuts() {
     let kinds = [
         "write user",
         "write installer",
+        "write installer v4",
         "write system",
         "write credentials",
         "write energy",
