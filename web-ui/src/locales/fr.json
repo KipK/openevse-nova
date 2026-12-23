@@ -657,5 +657,8 @@
   "measurements.hint.grid_power_limit": "Facultatif. Indiquez un topic, pas un nombre. Valeur en W ou VA, en message retenu.",
   "help.button": "Aide : {name}",
   "help.failed": "Cette aide est sur Internet, et cet appareil n’a pas pu la récupérer.",
-  "help.source": "Cette aide vient de GitHub."
+  "help.source": "Cette aide vient de GitHub.",
+  "install.button": "Installer sur mon téléphone",
+  "install.apple": "Dans le menu Partager, touchez « Sur l’écran d’accueil ».",
+  "install.reload": "Recharger la page"
 }

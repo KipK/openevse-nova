@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import written from '../../docs/help/en/extra_host_names.md?raw';
 import App from '../src/App.svelte';
 import { MAX_READ, topics, type Topic } from '../src/lib/help';
 import { setLang } from '../src/lib/i18n.svelte';
@@ -21,6 +22,7 @@ const mqtt = {
   status: { state: 'connected', last_error: null, last_error_age_ms: null, connected_for_ms: 800, dropped: { retained: 0, unknown_topic: 0, oversized: 0 } },
 };
 const settings = { enabled: true, power_limit_w: 9000, current_limit_ma: null, refresh_delay_s: 60, fallback: 'stop', rise_filter_s: 60 };
+const system = { nominal_voltage_mv: 230000, hostname: 'nova-garage', extra_host_names: [], wifi_ssid: 'home', sntp_server: '' };
 const limits = { max_current_ma: 32000, phases: 3, phases_defaulted: false, saved: true, apply_pending: false };
 let fake: FakeApi;
 
@@ -57,7 +59,8 @@ async function start(hash: string, { build = 'main', phases = 3, state = stateFi
     .on('GET', '/api/v1/installer/measurements', json(200, meters))
     .on('GET', '/api/v1/installer/mqtt', json(200, mqtt))
     .on('GET', '/api/v1/installer/shedding', json(200, settings))
-    .on('GET', '/api/v1/installer/limits', json(200, { ...limits, phases }));
+    .on('GET', '/api/v1/installer/limits', json(200, { ...limits, phases }))
+    .on('GET', '/api/v1/installer/system', json(200, system));
   render(App);
   await advance(0);
   fake.ws.last.accept();
@@ -75,6 +78,12 @@ async function start(hash: string, { build = 'main', phases = 3, state = stateFi
 async function go(hash: string) {
   history.replaceState(null, '', hash);
   window.dispatchEvent(new HashChangeEvent('hashchange'));
+  await settle();
+}
+
+/** The system settings of the installer page are folded until asked for. */
+async function unfold() {
+  await fireEvent.click(screen.getByRole('button', { name: 'System settings' }));
   await settle();
 }
 
@@ -100,6 +109,7 @@ const pages: Record<string, [string, Topic][]> = {
     ['Help: Current limit per phase (A)', 'current_limit'], ['Help: Meter value is too old after (seconds)', 'refresh_delay'],
     ['Help: When meter values stop arriving', 'fallback'], ['Help: Wait before raising the current (seconds)', 'rise_filter'],
   ],
+  '#installer': [['Help: Extra host names', 'extra_host_names']],
 };
 
 describe('the "?" buttons', () => {
@@ -110,6 +120,7 @@ describe('the "?" buttons', () => {
     await start('#measurements');
     for (const [hash, table] of Object.entries(pages)) {
       await go(hash);
+      if (hash === '#installer') await unfold();
       expect(helpButtons().map(b => b.getAttribute('aria-label')).sort(), hash).toEqual(table.map(([name]) => name).sort());
       const ids = new Set<string>();
       for (const [name, topic] of table) {
@@ -144,6 +155,21 @@ describe('the "?" buttons', () => {
 });
 
 describe('the help window', () => {
+  it('Help for a proxy: says what to type for an https address, links to the guide and keeps the unsaved edit', async () => {
+    fake.http.on('GET', raw('extra_host_names', 'en'), text(200, written));
+    await start('#installer');
+    await unfold();
+    const names = screen.getByLabelText<HTMLTextAreaElement>('Extra host names');
+    await fireEvent.input(names, { target: { value: 'typed.example.org' } });
+    await open('Help: Extra host names');
+    expect(shown()).toContain('nova.example.org, without "https"');
+    expect(dialog().querySelector('a')!.getAttribute('href')).toBe('https://github.com/KipK/openevse-nova/blob/main/docs/https-access.md#set-up-nova');
+    await close();
+    expect(names.value).toBe('typed.example.org');
+    // The warning stays in the page, without the window.
+    expect(screen.getByText(/Only add names you control\. A site/)).toBeTruthy();
+  });
+
   it('Help of a setting: the French text of that topic, titled with the setting', async () => {
     setLang('fr');
     fake.http.on('GET', raw('grid_power', 'fr'), text(200, help('La **maison** entière.\n\n- un\n- deux', '[Guide complet](../../a/b.md#réglage)')));

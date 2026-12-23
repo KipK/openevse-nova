@@ -25,7 +25,7 @@
   let dialog: HTMLDialogElement;
 
   $effect(() => {
-    if (connection.installer.unlocked && update.error?.status === 401) update.clearError();
+    if (connection.installer.unlocked && update.error?.unauthorized) update.clearError();
   });
 
   // A refusal for a running charge keeps the image selected: the user retries by hand, nothing is re-sent.

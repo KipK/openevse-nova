@@ -76,7 +76,7 @@ export function createInstaller(api: ApiClient) {
       notice = 'lock_failed';
     } else if (e.code === 'recovery_required' || e.code === 'pin_not_set') {
       if (refused !== 'conflict') observe(e.code === 'pin_not_set' ? 'unclaimed' : 'recovery_required');
-    } else if (e.status === 401) {
+    } else if (e.unauthorized) {
       if (setup) refused ??= 'unauthorized';
       notice = action === 'login' || action === 'claim' ? 'wrong' : e.code === 'wrong_pin' ? 'wrong_current' : 'ended';
     } else if (e.status === 429) {

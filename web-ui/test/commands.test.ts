@@ -54,6 +54,11 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
+it('a 401 that is not from Nova (a proxy login) is an unknown outcome, not an ended session', () => {
+  expect(mapCommandError(new ApiError('bad_response', 401))).toMatchObject({ key: 'command.error.outcome_unknown', needsPin: false });
+  expect(mapCommandError(new ApiError('unauthorized', 401))).toMatchObject({ key: 'command.error.unauthorized', needsPin: true });
+});
+
 describe('OpenSpec 5.5 scenarios', () => {
   it('scenario_pause_confirmed', async () => {
     fetcher.on('POST', path('pause'), accepted(0, 100));

@@ -3,7 +3,7 @@ import { tick } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App from '../src/App.svelte';
 import { setLang } from '../src/lib/i18n.svelte';
-import { apiError, infoFixture, installFakeApi, json, networkError, silence, stateFixture, type FakeApi } from './fake';
+import { apiError, infoFixture, installFakeApi, json, networkError, silence, stateFixture, text, type FakeApi } from './fake';
 
 const login = '/api/v1/auth/login';
 const change = '/api/v1/auth/pin';
@@ -179,6 +179,15 @@ it.each(['unauthorized', 'wrong_pin'])('returns to login after installer 401 %s'
   expect(screen.getByText(/Session ended/)).toBeTruthy();
   expect(button('Unlock')).toBeTruthy();
   expect(fields()[0]!.value).toBe('');
+});
+
+it('a proxy login at the password form is neither a wrong password nor an ended session', async () => {
+  fake.http.on('POST', login, text(401, 'log in'));
+  await start();
+  submit(current);
+  await advance(0);
+  expect(screen.getByText('Request failed. Please try again later.')).toBeTruthy();
+  expect(screen.queryByText(/Incorrect password|Session ended/)).toBeNull();
 });
 
 it('lost PIN change answer requires manual login with either PIN and warns about lockout', async () => {

@@ -15,6 +15,7 @@
   import SheddingEditor from './SheddingEditor.svelte';
   import { setBuild } from './Help.svelte';
   import Icon from './Icon.svelte';
+  import Reload from './Reload.svelte';
   import { createConnection } from './lib/connection.svelte';
   import { createCommandRunner } from './lib/commands.svelte';
   import { t, getLang } from './lib/i18n.svelte';
@@ -135,6 +136,7 @@
       {#if connection.retryAtMs !== null}
         <small aria-live="off">{t('charge.retry_in', { duration: formatDuration(Math.ceil((connection.retryAtMs - now) / 1000)) })}</small>
       {/if}
+      {#if health.banner}<Reload />{/if}
     </div>
   {/if}
 

@@ -124,7 +124,7 @@
       return { key: 'developer.refusal.command_refused' };
     }
     if (error.code === 'not_sent') return { key: 'auth.not_sent' };
-    if (error.status === 401) return { key: 'auth.ended' };
+    if (error.unauthorized) return { key: 'auth.ended' };
     if (uncertain(error)) return { key: 'developer.outcome_unknown' };
     if (error.code === 'console_disabled' || error.code === 'link_not_ready' || error.code === 'busy') {
       return { key: 'developer.refusal.' + error.code };

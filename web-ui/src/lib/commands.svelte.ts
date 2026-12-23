@@ -92,7 +92,7 @@ export function mapCommandError(error: ApiError, draftMa: number | null = null):
   const retryAfterState = status === 504 || code === 'outcome_unknown' || code === 'network_error'
     || (code === 'bad_response' && status >= 200 && status < 300);
   const resetDraft = status === 422;
-  const needsPin = status === 401;
+  const needsPin = error.unauthorized;
   const retrySeconds = code === 'too_soon' || code === 'locked_out' ? nonnegativeInteger(details.retry_after_s) : null;
   const gates = code === 'gate_closed' && Array.isArray(details.gates)
     ? details.gates.filter((gate): gate is string => typeof gate === 'string') : [];
@@ -100,7 +100,8 @@ export function mapCommandError(error: ApiError, draftMa: number | null = null):
   const min = nonnegativeInteger(unit === 's' ? details.min_s : details.min_ma);
   const max = nonnegativeInteger(unit === 's' ? details.max_s : details.max_ma);
   const bounds: CommandFailure['bounds'] = resetDraft && min !== null && max !== null ? { min, max, unit } : null;
-  const displayCode = retryAfterState ? 'outcome_unknown' : needsPin ? 'unauthorized' : code;
+  // A body that is not Nova's (a proxy's login page or error) says nothing about the command.
+  const displayCode = retryAfterState || code === 'bad_response' ? 'outcome_unknown' : needsPin ? 'unauthorized' : code;
   return {
     code, status, key: `command.error.${displayCode}`, retryAfterState, retrySeconds, gates, bounds,
     resetDraft, draftMa: resetDraft ? draftMa : null, needsPin,

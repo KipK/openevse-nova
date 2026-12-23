@@ -4,6 +4,7 @@
 export const topics = [
   'measurements', 'grid_power', 'grid_voltage', 'grid_current', 'grid_power_limit', 'use_retained', 'mqtt',
   'shedding', 'power_limit', 'current_limit', 'refresh_delay', 'fallback', 'rise_filter',
+  'extra_host_names',
 ] as const;
 export type Topic = (typeof topics)[number];
 

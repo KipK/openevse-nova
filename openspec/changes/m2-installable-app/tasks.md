@@ -16,11 +16,11 @@ Levels: [L1] host and local browsers, [L2] esp-emu, [L3] real phone and charger 
 
 ## 2. Button, reload, help and guide (`web-ui-dev`)
 
-- [ ] 2.1 The button of D3 and its texts in both languages. Verify: "Android offers the installation", "Already installed", "iPhone over https", "Settings over http", "Computer over https"; 44 px target, both themes, 360x640, axe finds nothing [L1]
-- [ ] 2.2 "Reload the page" in the lost-connection strip (refused stream included) and beside a command that failed without an answer from Nova (D5), https only, styled like the other buttons. An expired login must not read as "The installer session has ended". Verify: "Login expired", "Login expired while the stream stays open", "Connection lost over http"; no reload by itself [L1]
-- [ ] 2.3 `docs/https-access.md` (D6): short, with examples, the nginx example, Android and iPhone steps, what to do when something looks wrong (403, commands refused, update refused). Verify: `node web-ui/scripts/help.mjs`
-- [ ] 2.4 Topic `extra_host_names` in English and French, its "?" in `InstallerSystem.svelte`. The warning about names that one does not control stays in the page. Verify: "Help for a proxy", the check of the help texts, unsaved edit kept [L1]
-- [ ] 2.5 Size with the gate: `cargo test -p api --test ui_budget -- --nocapture`. Verify: at most 102,400 B, figure recorded in F22; over it, the icon in two colours (D8) [L1]
+- [x] 2.1 The button of D3 and its texts in both languages. Verify: "Android offers the installation", "Already installed", "iPhone over https", "Settings over http", "Computer over https"; 44 px target, both themes, 360x640, axe finds nothing [L1]
+- [x] 2.2 "Reload the page" in the lost-connection strip (refused stream included) and beside a command that failed without an answer from Nova (D5), https only, styled like the other buttons. An expired login must not read as "The installer session has ended". Verify: "Login expired", "Login expired while the stream stays open", "Connection lost over http"; no reload by itself [L1]
+- [x] 2.3 `docs/https-access.md` (D6): short, with examples, the nginx example, Android and iPhone steps, what to do when something looks wrong (403, commands refused, update refused). Verify: `node web-ui/scripts/help.mjs`
+- [x] 2.4 Topic `extra_host_names` in English and French, its "?" in `InstallerSystem.svelte`. The warning about names that one does not control stays in the page. Verify: "Help for a proxy", the check of the help texts, unsaved edit kept [L1]
+- [x] 2.5 Size with the gate: `cargo test -p api --test ui_budget -- --nocapture`. Verify: at most 102,400 B, figure recorded in F22; over it, the icon in two colours (D8) [L1]
 
 ## 3. Checks
 

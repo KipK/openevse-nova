@@ -657,5 +657,8 @@
   "measurements.hint.grid_power_limit": "Optional. Enter a topic, not a number. Value in W or VA, as a retained message.",
   "help.button": "Help: {name}",
   "help.failed": "This help is on the Internet, and this device could not get it.",
-  "help.source": "This help comes from GitHub."
+  "help.source": "This help comes from GitHub.",
+  "install.button": "Install on my phone",
+  "install.apple": "In the Share menu, tap \"Add to Home Screen\".",
+  "install.reload": "Reload the page"
 }

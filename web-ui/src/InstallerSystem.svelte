@@ -2,6 +2,7 @@
   import { untrack } from 'svelte';
   import InstallerActions from './InstallerActions.svelte';
   import InstallerForm from './InstallerForm.svelte';
+  import Help from './Help.svelte';
   import { voltageSource } from './lib/health';
   import { getLang, t } from './lib/i18n.svelte';
   import { createSystem, installerWriteError } from './lib/system.svelte';
@@ -75,8 +76,11 @@
     {@const id = 'system-' + field}
     {@const description = field === 'extra_host_names' ? 'extra-names-help' : field === 'nominal_voltage_mv' ? 'voltage-help' : ''}
     {@const describedBy = [description, invalid === field ? id + '-error' : ''].filter(Boolean).join(' ') || undefined}
-    <label for={id}>{t('installer.' + field)}</label>
     {#if field === 'extra_host_names'}
+      <div class="with-help">
+        <label for={id}>{t('installer.' + field)}</label>
+        <Help topic={field} label={t('installer.' + field)} />
+      </div>
       <textarea {id} rows="4" value={display(field)} {disabled} autocapitalize="none" spellcheck="false"
         aria-invalid={invalid === field} aria-describedby={describedBy} oninput={event => edit(field, event.currentTarget)}></textarea>
       <div id="extra-names-help">
@@ -86,6 +90,7 @@
         <p>{t('installer.proxy_hint')}</p>
       </div>
     {:else}
+      <label for={id}>{t('installer.' + field)}</label>
       <input {id} type={field === 'nominal_voltage_mv' ? 'number' : 'text'} step="0.001" value={display(field)} {disabled}
         autocapitalize="none" spellcheck="false" aria-invalid={invalid === field} aria-describedby={describedBy}
         oninput={event => edit(field, event.currentTarget)} />

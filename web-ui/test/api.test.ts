@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiClient, ApiError, sendCredential, type RequestKind } from '../src/lib/api';
-import { apiError, installFakeApi, json, networkError, type FakeApi } from './fake';
+import { apiError, installFakeApi, json, networkError, text, type FakeApi } from './fake';
 
 const TOKEN = '3f9c2a7be41d08c56a1e9b7f20d4c831';
 const login = json(200, { token: TOKEN, idle_timeout_s: 600, expires_in_s: 3600 });
@@ -92,6 +92,13 @@ describe('scenario_token_never_persisted', () => {
     await client.login('482916');
     await client.installer('GET', '/api/v1/installer/limits').catch(() => {});
     expect(client.hasToken).toBe(false);
+  });
+
+  it('keeps the token on a 401 that is not from Nova (a proxy login)', async () => {
+    api.http.on('POST', '/api/v1/auth/login', login).on('GET', '/api/v1/installer/limits', text(401, 'log in'));
+    await client.login('482916');
+    await expect(client.installer('GET', '/api/v1/installer/limits')).rejects.toMatchObject({ code: 'bad_response', unauthorized: false });
+    expect(client.hasToken).toBe(true);
   });
 });
 

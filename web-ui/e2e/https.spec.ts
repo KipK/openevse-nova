@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
-import { expect, test, type BrowserContext, type Page } from '@playwright/test';
+import { expect, test, type BrowserContext, type Page, type WebSocketRoute } from '@playwright/test';
+import axe from 'axe-core';
 import { extractFixtures } from '../scripts/fixtures-lib.mjs';
 
 const { states } = extractFixtures(readFileSync(new URL('../../api/openapi.yaml', import.meta.url), 'utf8'));
@@ -8,9 +9,11 @@ const token = '0123456789abcdef0123456789abcdef';
 const pin = 'a~!3-secret';
 
 // Nova behind an https proxy with a login page: without the login cookie, every request is refused.
-async function openBehindLogin(context: BrowserContext, page: Page, baseURL: string) {
+async function openBehindLogin(context: BrowserContext, page: Page, baseURL: string, path = '', login = true) {
   // Playwright's WebKit does not show the cookies of a routed request; to a real server it sends them.
-  test.skip(context.browser()!.browserType().name() === 'webkit', 'routed requests have no cookies');
+  test.skip(login && context.browser()!.browserType().name() === 'webkit', 'routed requests have no cookies');
+  const loggedIn = async () => !login || (await context.cookies()).length > 0;
+  let stream: WebSocketRoute | undefined;
   const reached: { method: string; path: string }[] = [];
   const refused: string[] = [];
   const elsewhere: string[] = [];
@@ -22,9 +25,9 @@ async function openBehindLogin(context: BrowserContext, page: Page, baseURL: str
   await context.route(site + '/**', async route => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
-    if (!(await request.allHeaders()).cookie?.includes('login=yes')) {
+    if (login && !(await request.allHeaders()).cookie?.includes('login=yes')) {
       refused.push(path);
-      return route.fulfill({ status: 401, body: 'login' });
+      return route.fulfill({ status: 401, contentType: 'text/html', body: '<title>Proxy login</title>' });
     }
     reached.push({ method: request.method(), path });
     if (path === '/api/v1/state') return route.fulfill({ json: states.charging });
@@ -32,13 +35,23 @@ async function openBehindLogin(context: BrowserContext, page: Page, baseURL: str
     if (path.startsWith('/api/')) return route.fulfill({ json: {} });
     return route.fulfill({ response: await context.request.get(baseURL + path) });
   });
-  await page.routeWebSocket(/.*/, ws => {
+  await page.routeWebSocket(/.*/, async ws => {
     sockets.push(ws.url());
+    if (!await loggedIn()) return ws.close();
+    stream = ws;
     ws.send(JSON.stringify({ type: 'state', state: states.charging }));
   });
-  await page.goto(site);
+  await page.goto(site + '/' + path);
   await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
-  return { reached, refused, elsewhere, sockets };
+  return {
+    reached, refused, elsewhere, sockets,
+    posts: () => [...reached.map(request => request.path), ...refused].filter(one => one.startsWith('/api/v1/commands/')),
+    // The proxy's login runs out. It cuts the stream only if asked to.
+    async expire(cut: boolean) {
+      await context.clearCookies();
+      if (cut) await stream!.close();
+    },
+  };
 }
 
 test('over http the page has no manifest (INV1)', async ({ page }) => {
@@ -136,3 +149,174 @@ test('the 512 px icon is opaque, is the tab icon, and keeps its letter in the sa
   expect(result.letterOutside).toBe(0);
   expect(result.share).toBeLessThan(0.01);
 });
+
+const phones = {
+  android: 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Mobile Safari/537.36',
+  iphone: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1',
+  ipad: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15',
+};
+
+/** What Chrome sends when it is ready to install. Answers whether the page kept it from the browser. */
+const offerInstall = (page: Page) => page.evaluate(() => {
+  const event = Object.assign(new Event('beforeinstallprompt', { cancelable: true }), {
+    prompt: async () => { document.body.dataset.prompted = String(Number(document.body.dataset.prompted ?? 0) + 1); },
+  });
+  window.dispatchEvent(event);
+  return event.defaultPrevented;
+});
+
+const installButton = (page: Page) => page.getByRole('button', { name: /^(Install on my phone|Installer sur mon téléphone)$/ });
+const reloadButton = (page: Page) => page.getByRole('button', { name: /^(Reload the page|Recharger la page)$/ });
+const settings = (page: Page) => page.getByRole('link', { name: 'Settings' }).click();
+
+async function audit(page: Page) {
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+  expect(await page.evaluate(async () =>
+    (await (window as never as { axe: typeof axe }).axe.run()).violations.map(violation => violation.id))).toEqual([]);
+}
+
+test.describe('on Android', () => {
+  test.use({ userAgent: phones.android });
+
+  test('Android offers the installation: the offer made before Settings opens is used once', async ({ context, page, baseURL }) => {
+    await openBehindLogin(context, page, baseURL!, '', false);
+    expect(await offerInstall(page)).toBe(true);
+    await settings(page);
+    await installButton(page).click();
+    await expect(page.locator('body')).toHaveAttribute('data-prompted', '1');
+    await expect(installButton(page)).toHaveCount(0);
+  });
+
+  test('Android offers the installation while Settings is open', async ({ context, page, baseURL }) => {
+    await openBehindLogin(context, page, baseURL!, '#settings', false);
+    await expect(installButton(page)).toHaveCount(0);
+    await offerInstall(page);
+    await expect(installButton(page)).toBeVisible();
+  });
+
+  test('Already installed: no button in the installed application, or without an offer', async ({ context, page, baseURL }) => {
+    await page.addInitScript(() => {
+      const real = window.matchMedia.bind(window);
+      window.matchMedia = query => real(query === '(display-mode: standalone)' ? 'all' : query);
+    });
+    await openBehindLogin(context, page, baseURL!, '#settings', false);
+    await offerInstall(page);
+    await expect(page.getByRole('combobox').first()).toBeVisible();
+    await expect(installButton(page)).toHaveCount(0);
+  });
+
+  test('Settings over http: no button and no word about installing', async ({ page }) => {
+    await page.route('/api/v1/state', route => route.fulfill({ json: states.charging }));
+    await page.routeWebSocket('/api/v1/events', ws => ws.send(JSON.stringify({ type: 'state', state: states.charging })));
+    await page.goto('/#settings');
+    await expect(page.getByRole('combobox').first()).toBeVisible();
+    expect(await offerInstall(page)).toBe(false);
+    await expect(installButton(page)).toHaveCount(0);
+    await expect(page.locator('main')).not.toContainText(/install on|home screen/i);
+  });
+});
+
+test.describe('on an iPhone', () => {
+  test.use({ userAgent: phones.iphone });
+
+  test('iPhone over https: the button says what to do, and closing returns the focus', async ({ context, page, baseURL }) => {
+    await openBehindLogin(context, page, baseURL!, '#settings', false);
+    await installButton(page).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toContainText('In the Share menu, tap "Add to Home Screen".');
+    await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(installButton(page)).toBeFocused();
+  });
+});
+
+test.describe('on an iPad that calls itself a Mac', () => {
+  test.use({ userAgent: phones.ipad });
+
+  test('iPhone over https: the iPad has the button too', async ({ context, page, baseURL }) => {
+    await page.addInitScript(() => Object.defineProperty(navigator, 'maxTouchPoints', { get: () => 5 }));
+    await openBehindLogin(context, page, baseURL!, '#settings', false);
+    await expect(installButton(page)).toBeVisible();
+  });
+});
+
+test('Computer over https: no button, and the browser keeps its own install command', async ({ context, page, baseURL }) => {
+  await openBehindLogin(context, page, baseURL!, '#settings', false);
+  expect(await offerInstall(page)).toBe(false);
+  await expect(page.getByRole('combobox').first()).toBeVisible();
+  await expect(installButton(page)).toHaveCount(0);
+});
+
+test('Login expired: the lost connection offers to reload, and only the user reloads', async ({ context, page, baseURL }) => {
+  const proxy = await openBehindLogin(context, page, baseURL!);
+  await expect(reloadButton(page)).toHaveCount(0);
+  await page.evaluate(() => { document.body.dataset.same = 'yes'; });
+  await proxy.expire(true);
+  await expect(reloadButton(page)).toBeVisible();
+  // Long enough for several refused attempts.
+  await expect.poll(() => proxy.sockets.length).toBeGreaterThan(2);
+  await expect(page.locator('body')).toHaveAttribute('data-same', 'yes');
+  await reloadButton(page).click();
+  await expect(page).toHaveTitle('Proxy login');
+});
+
+test('Login expired while the stream stays open: the failed command offers to reload and is not sent again', async ({ context, page, baseURL }) => {
+  const proxy = await openBehindLogin(context, page, baseURL!);
+  await proxy.expire(false);
+  await page.getByRole('button', { name: 'Pause', exact: true }).click();
+  await expect(page.getByText('Outcome unknown. Check the charger state.')).toBeVisible();
+  await expect(page.locator('main')).not.toContainText('session has ended');
+  await expect(reloadButton(page)).toHaveCount(1);
+  expect(proxy.posts()).toEqual(['/api/v1/commands/pause']);
+  await reloadButton(page).click();
+  await expect(page).toHaveTitle('Proxy login');
+  expect(proxy.posts()).toEqual(['/api/v1/commands/pause']);
+});
+
+test('a temporary limit that got no answer offers to reload in its window', async ({ context, page, baseURL }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  const proxy = await openBehindLogin(context, page, baseURL!);
+  await page.getByRole('button', { name: 'Charging limit', exact: true }).click();
+  await proxy.expire(false);
+  await page.getByRole('button', { name: 'Apply limit', exact: true }).click();
+  await expect(page.getByRole('dialog').getByRole('button', { name: 'Reload the page', exact: true })).toBeVisible();
+});
+
+test('Connection lost over http: no reload button', async ({ page }) => {
+  let socket: WebSocketRoute | undefined;
+  await page.route('/api/v1/state', route => route.fulfill({ json: states.charging }));
+  await page.routeWebSocket('/api/v1/events', ws => {
+    if (socket) return ws.close();
+    socket = ws;
+    ws.send(JSON.stringify({ type: 'state', state: states.charging }));
+  });
+  await page.route('/api/v1/commands/**', route => route.abort());
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Pause', exact: true }).click();
+  await expect(page.getByText('Outcome unknown. Check the charger state.')).toBeVisible();
+  await expect(reloadButton(page)).toHaveCount(0);
+  await socket!.close();
+  await expect(page.getByText('No connection to the charger. Reconnecting…')).toBeVisible();
+  await expect(reloadButton(page)).toHaveCount(0);
+});
+
+for (const colorScheme of ['light', 'dark'] as const) {
+  test.describe(`small phone, French, ${colorScheme}`, () => {
+    test.use({ viewport: { width: 360, height: 640 }, locale: 'fr-FR', userAgent: phones.android, colorScheme });
+
+    test('the install and reload buttons are 44 px targets and pass the accessibility check', async ({ context, page, baseURL }) => {
+      await page.addInitScript({ content: axe.source });
+      const proxy = await openBehindLogin(context, page, baseURL!, '#settings');
+      await offerInstall(page);
+      await expect(installButton(page)).toBeVisible();
+      expect((await installButton(page).boundingBox())!.height).toBeGreaterThanOrEqual(44);
+      await audit(page);
+      await page.screenshot({ path: `test-results/screens/install-settings-fr-${colorScheme}.png` });
+      await page.evaluate(() => { location.hash = 'charge'; });
+      await proxy.expire(true);
+      await expect(reloadButton(page)).toBeVisible();
+      expect((await reloadButton(page).boundingBox())!.height).toBeGreaterThanOrEqual(44);
+      await audit(page);
+      await page.screenshot({ path: `test-results/screens/install-lost-fr-${colorScheme}.png` });
+    });
+  });
+}

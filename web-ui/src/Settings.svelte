@@ -4,9 +4,11 @@
 
 <script lang="ts">
   import { onMount } from 'svelte';
+  import ChargeDialog from './ChargeDialog.svelte';
   import Console from './Console.svelte';
   import type { createConnection } from './lib/connection.svelte';
   import Icon from './Icon.svelte';
+  import { installWay, promptInstall } from './lib/install.svelte';
   import { t, getLang, setLang } from './lib/i18n.svelte';
   import type { Lang, ThemeChoice } from './lib/prefs';
   import { getTheme, setTheme } from './lib/theme';
@@ -14,6 +16,8 @@
   let { connection }: { connection: ReturnType<typeof createConnection> } = $props();
   let dialog: HTMLDialogElement;
   let consoleOpen = $state(false);
+  let apple = $state<ReturnType<typeof ChargeDialog>>();
+  const install = $derived(installWay());
 
   function syncConsole() {
     consoleOpen = !!history.state?.novaConsole;
@@ -56,6 +60,10 @@
           {/each}
         </select>
       </label>
+      {#if install}
+        <button class="install" type="button" aria-haspopup={install === 'apple' ? 'dialog' : undefined}
+          onclick={event => install === 'apple' ? apple?.show(event.currentTarget) : promptInstall()}>{t('install.button')}</button>
+      {/if}
     </div>
     <a class="installer" href="#wifi"><Icon name="network" />{t('nav.wifi')}<Icon name="next" /></a>
     <a class="installer" href="#installer"><Icon name="lock" />{t('nav.installer')}<Icon name="next" /></a>
@@ -72,6 +80,10 @@
     </div>
   </section>
 </div>
+
+{#if install === 'apple'}
+  <ChargeDialog bind:this={apple} title={t('install.button')} id="install-title"><p>{t('install.apple')}</p></ChargeDialog>
+{/if}
 
 <details>
   <summary>{t('nav.developer')}</summary>
@@ -104,6 +116,7 @@
 <style>
   button { font: inherit; font-weight: 650; color: var(--ink); background: var(--paper); border: 1px solid var(--linestrong); border-radius: var(--radius); min-height: var(--target); padding: 0 16px; cursor: pointer; }
   details button { margin: 16px; }
+  .install { margin: 8px 16px; }
   dialog { box-sizing: border-box; width: 100%; height: 100dvh; max-width: none; max-height: none; margin: 0; border: 0; padding: 0; background: var(--bg); color: var(--ink); }
   dialog[open] { display: flex; flex-direction: column; }
   header { display: flex; align-items: center; justify-content: space-between; padding: 8px 16px; background: var(--paper); border-bottom: 1px solid var(--line); }

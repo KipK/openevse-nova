@@ -11,6 +11,7 @@
 
 <script lang="ts">
   import { untrack } from 'svelte';
+  import Reload from './Reload.svelte';
   import { formatDuration } from './lib/charge';
   import type { createConnection } from './lib/connection.svelte';
   import type { Command, ControlState, createCommandRunner } from './lib/commands.svelte';
@@ -147,6 +148,7 @@
     })}</p>
   {:else if feedback(control)}
     <p class="note" role="status">{feedback(control)}</p>
+    <Reload {control} />
   {/if}
 </div>
 

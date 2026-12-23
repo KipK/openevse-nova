@@ -2,6 +2,7 @@
   import ChargeDetails from './ChargeDetails.svelte';
   import ChargeDialog from './ChargeDialog.svelte';
   import ChargeLimit, { type LimitDraft } from './ChargeLimit.svelte';
+  import Reload from './Reload.svelte';
   import { formatDuration, mainAction, warningSymbol } from './lib/charge';
   import type { createConnection } from './lib/connection.svelte';
   import type { ControlState, createCommandRunner } from './lib/commands.svelte';
@@ -236,6 +237,7 @@
       {@const status = runner.states[control]}
       {#if feedback(status)}
         <p class="feedback" role="status">{feedback(status)}</p>
+        <Reload control={status} />
       {/if}
     {/each}
   </div>
@@ -251,6 +253,7 @@
         onclick={event => limitDialog?.show(event.currentTarget)}>{t('limit.title')}</button>
       {#if !limitDialog?.isOpen() && feedback(runner.states.limit)}
         <p class="feedback" role="status">{feedback(runner.states.limit)}</p>
+        <Reload control={runner.states.limit} />
       {/if}
       <ChargeDialog bind:this={limitDialog} title={t('limit.title')} id="mobile-limit-title">
         <ChargeLimit {connection} {runner} {amps} {feedback} bind:draft={limitDraft} />

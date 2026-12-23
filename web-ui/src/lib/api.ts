@@ -31,6 +31,11 @@ export class ApiError extends Error {
     super(code);
     this.name = 'ApiError';
   }
+
+  /** Nova refused the session or the password. A proxy's login answers 401 too, without Nova's error body. */
+  get unauthorized(): boolean {
+    return this.status === 401 && this.code !== 'bad_response';
+  }
 }
 
 /** What a request is, for the health layer: `read` (state and re-reads), `command` (charge commands), `installer`. */
@@ -274,12 +279,13 @@ export class ApiClient {
   }
 
   private async decodeResponse(response: Response, bearer: boolean) {
-    const unauthorized = bearer && response.status === 401;
-    if (unauthorized) this.forgetSession();
     try {
       return await decode(response);
     } catch (error) {
-      if (unauthorized) this.onUnauthorized?.(error instanceof ApiError ? error.code : undefined);
+      if (bearer && error instanceof ApiError && error.unauthorized) {
+        this.forgetSession();
+        this.onUnauthorized?.(error.code);
+      }
       throw error;
     }
   }
