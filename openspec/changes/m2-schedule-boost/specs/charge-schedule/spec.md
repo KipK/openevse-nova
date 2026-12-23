@@ -33,7 +33,7 @@ Nova SHALL compare the present local time with the slots, never count edges, so 
 - **THEN** the charge is paused at most once, and starts again by the resume rules
 
 ### Requirement: A start in progress finishes first
-While a start of Nova's is in progress, as `solar-divert` defines it, the end of a slot, a goal reached, a changed schedule or the end of a Boost SHALL take effect only when its outcome is read, 15000 ms at most after the start command. A pause command, mode Off, any other gate and every current cap SHALL NOT wait.
+While a start of Nova's is in progress, as `solar-divert` defines it, the end of a slot, a goal reached, a changed schedule or the end of a Boost SHALL take effect only when its outcome is read, 15000 ms at most after the start command. A pause command, mode Off, any other gate and every current cap SHALL NOT wait. A start in progress SHALL never open the schedule gate.
 
 #### Scenario: Boost stopped at once
 - **WHEN** a Boost ends an external stop in mode Solar without sun, `$FE` is sent, and the Boost is stopped 1 s later

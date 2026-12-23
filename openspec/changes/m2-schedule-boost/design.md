@@ -94,7 +94,7 @@ The owner wants the stop on time. But `Solar` enters a running charge with its h
 
 ### D6b. A start in progress finishes first
 
-`$FE` may have left 1 s before the slot ends or the Boost is stopped. Closing the gate then breaks two rules at once: `solar-divert` keeps the cap at 6 A or more until the outcome of a start is read, and a resume cut before its answer must keep the external stop it ended. So "who decides" stays Full while a start is in progress (the latch of `m2-solar-divert`, 15 s at most), then changes. A pause, Off, the other gates and the caps never wait.
+`$FE` may have left 1 s before the slot ends or the Boost is stopped. Closing the gate then breaks two rules at once: `solar-divert` keeps the cap at 6 A or more until the outcome of a start is read, and a resume cut before its answer must keep the external stop it ended. So a decision that **was already Full** is kept while a start is in progress (the latch of `m2-solar-divert`, 15 s at most), then changes. The latch never makes a decision Full, and the release of the boot lock of a sleeping controller does not set it (`m2-session-limits` D4b). A pause, Off, the other gates and the caps never wait.
 
 ### D7. Boost
 
@@ -105,6 +105,7 @@ None, until a time, or until unplug: in the charger, monotonic, RAM, no clock ne
 - **No vehicle needed**: start it, then plug in. Its time runs from the tap.
 - **Ends** by the table of the spec. "Unplugged" is the debounced presence of the energy meter going from true to false.
 - **Mode Normal refuses it**: nothing to pass over, and "Boost" there would suggest more current than the limit.
+- **Stopping it gives the charge back to the mode, not to a pause** that the Boost had ended: the banner says when the charge starts next, and "Stay paused" is there.
 - **Lost at a restart** (owner). After a crash in the night the car waits again; the screen shows no Boost.
 
 | | Boost | Raising temporary limit | Mode Normal |
@@ -119,7 +120,7 @@ The second is what the code calls "a boost" today: comments, test names, one spe
 
 The schedule belongs to core 0 (validated there, sent to core 1 as a level, A4) and to the **user record**: no password protects it, so it must not share the installer's record, which holds the current limits.
 
-The settings, the session limit and the schedule are three parts of the one value that `UserWriter` compares and writes (`m2-session-limits` D6). User record v3 = v2 plus the schedule. Written in v3 only when the schedule is not at its default; otherwise v2 or v1 as in `m2-session-limits` D6. Before the image mark, in an older format, the candidate itself is reduced: without the schedule, and mode Scheduled written as Off, the only mode that never charges at the wrong time. After the mark the comparison by value stores the rest.
+The settings, the session limit and the schedule are three parts of the one value that `UserWriter` compares and writes (`m2-session-limits` D6). User record v3 = v2 plus the schedule. Written in v3 only when the schedule is not at its default or the mode is Scheduled; otherwise v2 or v1 as in `m2-session-limits` D6. Before the image mark, in an older format, the candidate itself is reduced: without the schedule, and mode Scheduled written as Off, the only mode that never charges at the wrong time. After the mark the comparison by value stores the rest.
 
 `UserWriter` compares and writes one value: settings from core 1, schedule from core 0. So one record never holds mode Scheduled without its slots. Normal to Scheduled is urgent, like Normal to Solar.
 
@@ -128,7 +129,7 @@ The settings, the session limit and the schedule are three parts of the one valu
 | Normal use: a few mode changes, one session limit, 3 h of charging | 45, of which 37 for the meter | 0.6 | centuries |
 | Slot edges, goals, Boosts, time samples | 0 | 0 | |
 | Automation that changes a limit every second | 2,880 | 58 | about 23 years |
-| Hostile change of mode without a pause | 17,280 | 346 | about 4 years of continuous attack (7.7 today) |
+| Hostile change of mode without a pause (Normal, Scheduled, Off in every 10 s) | 25,920 | 518 | about 2.6 years of continuous attack (about 5 today, with Solar) |
 
 A typical record (two slots, "Europe/Paris") is about 75 B, half of the worst case. To be measured with the wear run of `nova-nvs` (task 2.4). If the third row falls under 20 years, the name of the zone leaves the record first: it is the largest part and only for display.
 
@@ -169,7 +170,7 @@ A typical record (two slots, "Europe/Paris") is about 75 B, half of the worst ca
 - INV8. No flash write is caused by time, a goal, a slot or a Boost.
 - INV9. A stored record never starts Nova in mode Scheduled without the slots that were in force with it.
 - INV10. A change to Off is stored as fast as today.
-- INV12. A change of "who decides" never closes the schedule gate, nor brings the solar cap under 6000 mA, while a start of Nova's is in progress, 15 s at most.
+- INV12. While a start of Nova's is in progress, 15 s at most, a decision that was Full stays Full, and one that was not never becomes Full because of it.
 - INV11. Local time in Rust equals the browser's for every zone with a yearly rule, for three years.
 
 ## Failure modes, by step
@@ -182,7 +183,7 @@ Steps: S1 schedule saved; S2 slot starts, `$FE`; S3 slot ends, `$FS`; S4 waiting
 | S2 | `$FE` refused: "paused externally", as today: the car is not charged in the morning, the screen says it | Clock unset: S6 | Before `$FE`: pause handed over, clock unset, then the slot. No confirmed pause to hand over (Nova alone lost power): "paused externally", a resume is needed, as today | Pause, Off before `$FE`: they win | n/a | Heartbeat or state stale at 22:00: the gate holds, the charge starts 30 s after it reopens |
 | S3 | `$FS` lost: sent again | The controller starts locked, Nova pauses at boot | `$FS` at boot: outside the slots, or time unknown | Boost at 06:00:00: judged in order, either way at most one cycle | n/a | Link down at 06:00: the car goes on at the fallback current until the link is back. Nova cannot do better |
 | S4 | n/a | Car still connected: waits again, by the present time. The controller is put to sleep and unlocked (`m2-session-limits` D4b), so a car that leaves or comes is seen | Handed over | Resume: accepted, waits. Boost: starts | n/a | Unplug and plug-in while waiting: a new session, the goal counts from 0 |
-| S5 | Refused: nothing changed, the reason is named. Stopped just after `$FE`: D6b | Lost | Lost | Two Boosts: the last time wins. Boost and Off: the last command wins | It runs to its time | Unplug not seen: it runs to its time |
+| S5 | Refused: nothing changed, the reason is named. Stopped just after `$FE`: D6b | Lost | Lost | Two Boosts: the last time wins. Boost and Off: the last command wins | It runs to its time | Unplug not seen (cars swapped during a link cut): it runs to its time, or, without a time, until the next unplug that is seen. The screen shows it all along |
 | S6 | Wrong but plausible time from the server: wrong hours, until the next sample, 1 h. Not a protection | Unset until a sample: outside the slots | Same | Zone changed: applies at once | n/a | No Internet after a start: no slot at all; the screen says it, Boost and the sun work |
 
 Damaged user record: mode Off, no schedule, as today.

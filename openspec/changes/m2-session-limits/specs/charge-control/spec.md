@@ -2,20 +2,28 @@
 
 ## ADDED Requirements
 
-### Requirement: The boot lock does not outlast Nova's gate pause
-When only a gate other than mode Off makes Nova pause a controller that shows its boot lock, with no user pause and no external stop, Nova SHALL ask for the release of the lock while the controller sleeps, once the minimum off time has passed. This SHALL NOT count as the end of the pause: `$FE` SHALL follow only by the resume rules. In every other case the lock SHALL stay as today.
+### Requirement: The boot lock does not outlast a wait
+When Nova pauses a controller that shows its boot lock, and the only closed gates are a reached session limit or a wait for the sun, with no user pause and no external stop, Nova SHALL ask for the release of the lock while the controller sleeps, once the minimum off time has passed. This SHALL NOT be the end of the pause nor a start: `$FE` SHALL follow only by the resume rules. In every other case the lock SHALL stay.
 
-#### Scenario: Power cut while a gate is closed
+#### Scenario: Power cut with a limit reached
 - **WHEN** power returns with a session limit reached, and the controller starts in state 0x00 with its boot lock
 - **THEN** `$FS` is sent, then `$SB` once state 0xFE is read and the minimum off time has passed, no `$FE` is sent, and the vehicle is reported connected or not
+
+#### Scenario: Any other gate
+- **WHEN** a session limit is reached and the installer record is unreadable, a firmware update holds the charge, the fault reading is stale, or load shedding allows less than 6000 mA
+- **THEN** no `$SB` is sent while that gate is closed
 
 #### Scenario: External stop under the lock
 - **WHEN** an external stop is latched on a controller that shows its boot lock
 - **THEN** no `$SB` is sent until a resume decision
 
 #### Scenario: Controller that wakes after the release
-- **WHEN** the lock was released during a gate pause and the controller reports state 0x02 or 0x03 on its own
+- **WHEN** the lock was released during a wait and the controller reports state 0x02 or 0x03 on its own
 - **THEN** `$FS` is sent again within 1000 ms
+
+#### Scenario: Second press after the release
+- **WHEN** a short press ended a user pause at night in mode Solar on a locked controller, the lock is then released, and a second press follows
+- **THEN** the status is a user pause, as without the release, and the morning sun starts nothing
 
 ## MODIFIED Requirements
 

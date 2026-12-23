@@ -6,9 +6,9 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 
 - [ ] 0.1 Rebase the spec deltas on the archived `m2-solar-divert` and `m2-session-after-reload`, word by word. Verify: `openspec validate m2-session-limits --strict` passes and only the differences of this change remain
 - [ ] 0.2 Probe static RAM and buffers on a throwaway branch (`esp-firmware-dev`): 32 B in `Charger`, a view of 16 B, the four copies of the writer 16 B larger, a state buffer of 2,960 B. Verify: margin of `release esp32` at least 1,000 B with the `MAIN_BYTES` change noted, hub slot at most 1,024 B, on esp32s3 an upload still accepted beside two streams; figures in D9 [L1 size, L2]
-- [ ] 0.3 Probe the boot lock (A13, D4b) with a throwaway patch (`esp-firmware-dev`): relay "reboot lock", `$FS`, 0xFE read, `$SB`. Verify: 0xFE stays, no relay closes, the vehicle flag follows an unplug; what the relay cannot prove is listed for 6.3 [L2]. No go: stop, architect
+- [ ] 0.3 Probe the boot lock (A13, D4b) with a throwaway patch (`esp-firmware-dev`): relay "reboot lock", `$FS`, 0xFE read, `$SB`. Verify: 0xFE stays, no relay closes, the vehicle flag follows an unplug; what the relay cannot prove is listed for 6.3; the source of the v8.2 controller is read too, the reference tree being v9 [L2]. No go: stop, architect
 - [x] 0.4 Design review by a fresh `architect` (2026-12-24: go with fixes, one round, findings folded: D2, D4b, D6, D9, main action)
-- [ ] 0.5 Safety review by a fresh `safety-reviewer` on INV1 to INV9, D3 to D6 and the failure table. Verify: gate passed
+- [x] 0.5 Safety review by a fresh `safety-reviewer` (2026-12-24: passed with fixes, no high finding, three medium ones on D4b folded). The diff of 1.6 to 1.8 gets its own
 - [ ] 0.6 The owner agrees to the proposal. Verify: recorded in design.md
 
 ## 1. `evse-core` and `rapi` (`senior-dev`)
@@ -19,7 +19,7 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 - [ ] 1.4 What ends it: unplug, remove, replace (D3). Verify: the scenarios of "Unplugging ends the limit" without a restart, "Removing or replacing a reached limit reopens its gate"; INV5 [L1]
 - [ ] 1.5 What ends it: resume, button, leaving Off. Verify: the scenarios of "A resume ends a reached limit"; INV2, INV4 on random sequences in the three modes [L1]
 - [ ] 1.6 Boot lock in `rapi` (D4b). Verify: the scenarios of "A paused controller may be unlocked asleep"; the random sequences of "Link output invariants for the boot lock release" with the new pause target [L1]
-- [ ] 1.7 Boot lock in the charger. Verify: the scenarios of "The boot lock does not outlast Nova's gate pause"; every present scenario on the lock unchanged; INV9 [L1]
+- [ ] 1.7 Boot lock in the charger. Verify: the scenarios of "The boot lock does not outlast a wait", "Lock released at night"; every present scenario on the lock unchanged; the factory reset hold after a release; INV9 [L1]
 - [ ] 1.8 Restart (D4, D5). Verify: the scenarios of "The limit survives a restart", the restart scenarios of "Unplugging ends the limit"; INV3 on random orders of cut, restart, controller reboot, unplug and plug-in; hand-over of a pause by this gate [L1]
 - [ ] 1.9 Code review by a read-only `senior-dev`, and `safety-reviewer` on the group. Verify: findings fixed or answered
 
@@ -55,6 +55,6 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 
 - [ ] 6.1 Update the bench board; set a limit of 5 min with the simulated car, see it stop, resume without limit. Verify: owner's report [L3]
 - [ ] 6.2 With the limit reached, unplug the simulated car, plug it in again: it charges by itself (A3). Verify: owner's report [L3]
-- [ ] 6.3 With the limit reached, cut and restore the power of Nova and the controller, unplug the car a minute later, plug it in again: no relay click at power-up, and it charges by itself (A13). On a real controller, bench or test charger. Verify: owner's report [L3]
+- [ ] 6.3 With the limit reached, cut and restore the power of Nova and the controller, unplug the car a minute later, plug it in again: no relay click at power-up, and it charges by itself (A13). On a real v8.2 controller at least. Verify: owner's report [L3]
 - [ ] 6.4 The page on the owner's phone in French: set, follow, remove. Verify: owner's report [L3]
 - [ ] 6.5 A real car stopped by 2 h or 10 kWh: added to `v1-real-charger-validation`, not needed to archive. Verify: the line is there

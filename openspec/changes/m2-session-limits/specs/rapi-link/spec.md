@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: A paused controller may be unlocked asleep
-With a pause target that asks for the release of the boot lock, Nova SHALL send `$SB` only when the heartbeat is available, the voltage is set, a `$FS` was accepted since the controller's last boot, and a `$GS` answered after it shows state 0xFE with the boot-lock flag. Every rule on a booting controller, a refused and an unanswered `$SB` SHALL apply. No `$FE` SHALL be sent for a pause target.
+With a pause target that asks for the release of the boot lock, Nova SHALL send `$SB` only by every rule of a release for a run target (heartbeat, voltage, fresh target of the generation, booting controller, refusal, no answer), and only when a `$FS` was accepted since the controller's last boot, a `$GS` answered after it shows 0xFE with the flag, no missed heartbeat waits to be cleared, and the capacity read back is not above the cap of the pause. No `$FE` SHALL follow it.
 
 #### Scenario: Asleep and locked
 - **WHEN** the target is a pause that asks for the release, `$FS` was accepted and the next `$GS` shows 0xFE with flag 0x4000
@@ -12,6 +12,10 @@ With a pause target that asks for the release of the boot lock, Nova SHALL send 
 #### Scenario: Not asleep yet
 - **WHEN** the same target is given and the last `$GS` shows state 0x00 with the flag
 - **THEN** no `$SB` is sent before a `$GS` shows 0xFE
+
+#### Scenario: Current not lowered yet
+- **WHEN** the controller rebooted to its stored maximum of 32 A, the permitted current is 10 A, and the `$SC` that lowers it was refused and waits for its retry
+- **THEN** no `$SB` is sent before a capacity of 10 A or less is read back
 
 #### Scenario: Pause that does not ask for it
 - **WHEN** the target is a pause without that request and the controller sleeps with its lock
