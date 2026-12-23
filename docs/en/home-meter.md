@@ -2,7 +2,7 @@
 
 # Send your home's electricity meter to Nova
 
-Nova does not measure your house: your electricity meter does. Nova receives its values over your home network using **MQTT**, a common way for devices at home to share values. This page is for whoever sets up your home automation. You need it for [load shedding](load-shedding.md). It also makes energy figures more accurate.
+Nova does not measure your house: your electricity meter does. Nova receives its values over your home network using **MQTT**, a common way for devices at home to share values. This page is for whoever sets up your home automation. You need it for [load shedding](load-shedding.md) and [solar charging](solar-charging.md). It also makes energy figures more accurate.
 
 > The examples below are **not yet tested on real hardware**. Take them as a starting point and check the values.
 
@@ -13,7 +13,7 @@ Four words:
 - **topic**: the name under which one value is sent, for example `nova/meter/grid_power`;
 - **retained**: a message the broker keeps and sends again to whoever connects.
 
-Set things up in this order: **MQTT**, then **Measurements**, then **Load shedding**. All are in **Settings** and ask for the installer password.
+Set things up in this order: **MQTT**, then **Measurements**, then **Load shedding** or **Solar**. All are in **Settings** and ask for the installer password.
 
 ## Connect to the broker
 
@@ -33,6 +33,8 @@ Set things up in this order: **MQTT**, then **Measurements**, then **Load sheddi
 | **Grid power** | power of the whole house, car included, in W or VA. Positive when you take power from the grid, negative when you send it |
 | **Grid current L1** (with one phase: **Current of the phase the charger is on**) | amps on that phase, car included |
 | **Grid current L2**, **Grid current L3** | three phases only |
+| **Battery power** (solar charging with a home battery) | see [Battery power](#battery-power) |
+| **Solar power for the car** (solar charging) | see [Solar power for the car](#solar-power-for-the-car) |
 | **Voltage** (optional) | volts, see [Voltage](#voltage) |
 | **Power limit received** (optional) | see [Power limit received](#power-limit-received) |
 
@@ -40,11 +42,11 @@ A power limit needs **Grid power**. A current limit needs the current of each ph
 
 **Watts, not kilowatts.** For 1.24 kW, send `1240`. If you send `1.24`, load shedding never slows the charge.
 
-**W or VA.** Some meters, such as the French Linky, give VA. Send it as it is: Nova counts 1 VA as 1 W.
+**W or VA.** Some meters, such as the French Linky, give VA. Send it as it is: Nova counts 1 VA as 1 W. For load shedding, this is on the careful side. For solar charging it is not always: what you send to the grid can look bigger than it is. Without a battery, or with **Car first**, this is fine. With **Battery first**, Nova needs a value in W, or [the correction](#linky-with-solar-panels). If you have a meter in W, prefer it.
 
 **Send at a fixed interval**, even when the value does not change, for example every 30 seconds. Otherwise Nova thinks the meter has stopped.
 
-**Never use a timer that sends the last value again.** A dead meter would look alive, and Nova would keep charging on old numbers.
+**Never use a timer that sends the last value again.** A dead meter would look alive, and Nova would keep charging on old numbers. A timer is safe only if it first checks that the sensor still reports, as [here](#send-battery-and-panel-values-from-home-assistant).
 
 ## Choose the measurements
 
@@ -97,7 +99,7 @@ actions:
 ```
 
 - **Sign and unit**: change `factor` on the grid power only, never on voltage or current. Use `-1000` for both kW and a reversed direction.
-- **Solar panels**: a Linky's apparent power only shows what you take. Send import minus export instead.
+- **Solar panels**: a Linky's apparent power only shows what you take. See [Linky with solar panels](#linky-with-solar-panels).
 - **Keep `retain: false`**, and keep the zigbee2mqtt device's `retain` option off.
 - **Old values**: with zigbee2mqtt's `cache_state` option (on by default), each message repeats all values. If one stops updating while others go on, Nova cannot tell.
 - **Sensors of your own**: set [`force_update: true`](https://www.home-assistant.io/integrations/sensor.mqtt/) and use a `state` trigger, so that the same value is sent again.
@@ -114,6 +116,178 @@ advanced:
 ```
 
 Then use topics such as `zigbee2mqtt/zlinky/apparent_power` or `zigbee2mqtt/zlinky/rms_current`. A ZLinky reads some values only every 600 seconds unless you change its `measurement_poll_interval`: check that each value you use arrives about every 30 seconds. Do not use `attribute` alone: Home Assistant would stop updating. This setting applies to all your Zigbee devices and about doubles their messages. Keep topics short (52 characters at most): rename the device if needed.
+
+## Linky with solar panels
+
+> **Not verified on hardware.**
+
+For solar charging, **Grid power** needs one value with a sign: what you take **minus** what you send. Never send the two on two topics.
+
+With a ZLinky in zigbee2mqtt, what you take is `apparent_power` and what you send is `injected_v_a`. In the [automation above](#home-assistant-automation), delete the three lines of `apparent_power` (`key`, `topic`, `factor`), so that only one automation sends **Grid power**. Then add this one:
+
+```yaml
+alias: Nova solar meter feed
+description: Send drawn minus sent power of a Linky to Nova.
+mode: queued
+max: 10
+triggers:
+  - trigger: mqtt
+    topic: zigbee2mqtt/zlinky
+actions:
+  - if:
+      - condition: template
+        value_template: >
+          {{ trigger.payload_json.get('apparent_power') is number
+             and trigger.payload_json.get('injected_v_a') is number }}
+    then:
+      - action: mqtt.publish
+        data:
+          topic: nova/meter/grid_power
+          payload: "{{ trigger.payload_json.apparent_power - trigger.payload_json.injected_v_a }}"
+          qos: 0
+          retain: false
+```
+
+- Check on the device page that both values exist. They exist only with the Linky in standard mode. Both must arrive about every 30 seconds: see `measurement_poll_interval` [below](#meters-that-send-by-themselves).
+- **Three-phase Linky**: use the total of the three phases for what you take, probably `total_apparent_power`. Check on the device page.
+- **Battery first, with no meter in W**: take 300 off what you send. Replace the `payload` lines with:
+
+```yaml
+          payload: >
+            {{ trigger.payload_json.apparent_power
+               - ([trigger.payload_json.injected_v_a - 300, 0] | max) }}
+```
+
+  Use the value of the battery's own meter instead, if it has one: it is in W, with a sign.
+
+## Battery power
+
+> **Not verified on hardware.**
+
+One value in W: **positive** when the battery supplies the house, **negative** when it charges. This is also the sign Home Assistant uses for its energy dashboard. If your sensor does the opposite, change the sign. For kW, multiply by 1000.
+
+If your battery or inverter sends a plain number over MQTT itself, just type its topic in Nova. If not, use the automation below.
+
+## Solar power for the car
+
+> **Not verified on hardware.**
+
+Used when **What Nova follows** is **Solar power for the car**. Nova uses the value as it is: it does not subtract the house or the battery.
+
+- **The power of your panels** is enough if you send power to the grid but your meter does not show it. The house is not subtracted, so the car buys more.
+- **With a limited or zero export**, do not send the panels' power: see [Zero export](#zero-export).
+
+## Send battery and panel values from Home Assistant
+
+> **Not verified on hardware.**
+
+Replace `sensor.battery_power` and `sensor.solar_power` with your sensors, and delete the part you do not need.
+
+```yaml
+alias: Nova battery and solar feed
+description: Send battery power and solar panel power to Nova.
+mode: single
+triggers:
+  - trigger: time_pattern
+    seconds: "/30"
+actions:
+  - if:
+      - condition: template
+        value_template: >
+          {{ has_value('sensor.battery_power')
+             and now() - states.sensor.battery_power.last_reported < timedelta(seconds=90) }}
+    then:
+      - action: mqtt.publish
+        data:
+          topic: nova/meter/battery_power
+          payload: "{{ states('sensor.battery_power') | float | round(0) }}"
+  - if:
+      - condition: template
+        value_template: >
+          {{ has_value('sensor.solar_power')
+             and now() - states.sensor.solar_power.last_reported < timedelta(seconds=90) }}
+    then:
+      - action: mqtt.publish
+        data:
+          topic: nova/meter/solar_power
+          payload: "{{ states('sensor.solar_power') | float | round(0) }}"
+```
+
+The automation sends every 30 seconds, but **only while the sensor itself is still reporting**. Do not remove this check: without it, a dead sensor looks alive, and the car charges from the grid.
+
+Test it: unplug the source, wait 3 minutes, and check in **Measurements** that the value stops arriving. Some integrations go on giving an old value as new; do not use such a sensor. A sensor that reports only when its value changes stops being sent when it is steady, and charging pauses.
+
+An inverter that switches off at night sends nothing then. Nova says that it has no recent value: this is normal.
+
+## Zero export
+
+> **Not verified on hardware.**
+
+With zero export, the unused sun shows on no meter. Home Assistant must work out the power the car may use, and send it as **Solar power for the car**:
+
+**what the panels could give now − the house without the car − what the battery needs first − a margin**
+
+- **What the panels could give**: the potential power that your inverter reports, a solar forecast for this moment, or a light sensor on the roof converted to watts. The power your panels produce now is **not** it.
+- **The house without the car**: your meter counts the car. Take it off, or charging stops by itself again and again.
+- **The battery**: take off what it should get first. Take off nothing to let the car go first. Nova ignores its own **Home battery** setting here.
+- **Accepted grid power**: do not add it. Nova does.
+- **Two chargers**: share the power between them.
+
+Nova publishes the car's power. Add it to Home Assistant in `configuration.yaml`, then restart Home Assistant. Replace `nova/<device id>` with the **Base topic for published values** of the **MQTT** page:
+
+```yaml
+mqtt:
+  sensor:
+    - name: "Nova charge power"
+      state_topic: "nova/<device id>/power_w"
+      unit_of_measurement: "W"
+      device_class: power
+      force_update: true
+```
+
+Keep `force_update: true`: without it, Home Assistant does not record a value that stays the same, and the automation below stops sending. The same applies to your own MQTT sensors.
+
+Then this automation. `sensor.house_power` is what the whole house uses, car included, **without** what charges the battery. Both sensors must be in W:
+
+```yaml
+alias: Nova spare solar power
+description: Work out the power the car may use and send it to Nova.
+mode: single
+triggers:
+  - trigger: time_pattern
+    seconds: "/30"
+conditions:
+  - condition: template
+    value_template: >
+      {{ has_value('sensor.solar_possible_power')
+         and has_value('sensor.house_power')
+         and has_value('sensor.nova_charge_power')
+         and now() - states.sensor.solar_possible_power.last_reported < timedelta(seconds=90)
+         and now() - states.sensor.house_power.last_reported < timedelta(seconds=90)
+         and now() - states.sensor.nova_charge_power.last_reported < timedelta(seconds=90) }}
+actions:
+  - action: mqtt.publish
+    data:
+      topic: nova/meter/solar_power
+      payload: >
+        {% set possible = states('sensor.solar_possible_power') | float %}
+        {% set house = states('sensor.house_power') | float %}
+        {% set car = states('sensor.nova_charge_power') | float %}
+        {% set house_without_car = [house - car, 0] | max %}
+        {# W the battery should get first. 0: no battery, or car first #}
+        {% set battery = 0 %}
+        {# Raise it if the house takes power from the grid while the car charges #}
+        {% set margin = 300 %}
+        {{ (possible - house_without_car - battery - margin) | round(0) }}
+```
+
+For a battery that should be charged first, the `battery` line can look like this (2,000 W until it is 95 % full):
+
+```yaml
+        {% set battery = 2000 if states('sensor.battery_level') | float(0) < 95 else 0 %}
+```
+
+**A forecast** changes less often than every 90 seconds. Give its line its own limit, a little more than the time between two of its updates (for hourly updates, `timedelta(minutes=70)`), and take a bigger margin. It remains an estimate.
 
 ## Voltage
 

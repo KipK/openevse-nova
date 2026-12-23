@@ -2,7 +2,7 @@
 
 # Envoyer les mesures du compteur à Nova
 
-Nova ne mesure pas votre maison : c’est votre compteur électrique qui le fait. Nova reçoit ses valeurs par votre réseau avec **MQTT**, un moyen courant pour les appareils d’une maison de s’échanger des valeurs. Cette page s’adresse à la personne qui installe votre domotique. Elle sert au [délestage](load-shedding.md). Elle rend aussi les chiffres d’énergie plus justes.
+Nova ne mesure pas votre maison : c’est votre compteur électrique qui le fait. Nova reçoit ses valeurs par votre réseau avec **MQTT**, un moyen courant pour les appareils d’une maison de s’échanger des valeurs. Cette page s’adresse à la personne qui installe votre domotique. Elle sert au [délestage](load-shedding.md) et à la [charge solaire](solar-charging.md). Elle rend aussi les chiffres d’énergie plus justes.
 
 > Les exemples ci-dessous ne sont **pas encore testés sur du vrai matériel**. Prenez-les comme un point de départ et vérifiez les valeurs.
 
@@ -13,7 +13,7 @@ Quatre mots :
 - **topic** : le nom sous lequel une valeur est envoyée, par exemple `nova/meter/grid_power` ;
 - **retenu** : un message que le broker garde et renvoie à chaque appareil qui se connecte.
 
-Réglez dans cet ordre : **MQTT**, puis **Mesures**, puis **Délestage**. Ces trois pages sont dans **Réglages** et demandent le mot de passe installateur.
+Réglez dans cet ordre : **MQTT**, puis **Mesures**, puis **Délestage** ou **Solaire**. Ces pages sont dans **Réglages** et demandent le mot de passe installateur.
 
 ## Se connecter au broker
 
@@ -33,6 +33,8 @@ Réglez dans cet ordre : **MQTT**, puis **Mesures**, puis **Délestage**. Ces tr
 | **Puissance réseau** | puissance de toute la maison, voiture comprise, en W ou VA. Positive quand vous prenez du courant au réseau, négative quand vous en renvoyez |
 | **Courant réseau L1** (en monophasé : **Courant de la phase où est branchée la borne**) | ampères sur cette phase, voiture comprise |
 | **Courant réseau L2**, **Courant réseau L3** | en triphasé seulement |
+| **Puissance de la batterie** (charge solaire avec une batterie) | voir [Puissance de la batterie](#puissance-de-la-batterie) |
+| **Puissance solaire pour la voiture** (charge solaire) | voir [Puissance solaire pour la voiture](#puissance-solaire-pour-la-voiture) |
 | **Tension** (facultative) | volts, voir [Tension](#tension) |
 | **Limite de puissance reçue** (facultative) | voir [Limite de puissance reçue](#limite-de-puissance-reçue) |
 
@@ -40,11 +42,11 @@ Une limite de puissance a besoin de **Puissance réseau**. Une limite de courant
 
 **Des watts, pas des kilowatts.** Pour 1,24 kW, envoyez `1240`. Si vous envoyez `1.24`, le délestage ne ralentit jamais la charge.
 
-**W ou VA.** Certains compteurs, comme le Linky, donnent des VA. Envoyez la valeur telle quelle : Nova compte 1 VA pour 1 W.
+**W ou VA.** Certains compteurs, comme le Linky, donnent des VA. Envoyez la valeur telle quelle : Nova compte 1 VA pour 1 W. Pour le délestage, cela va dans le sens de la prudence. Pour la charge solaire, pas toujours : ce que vous envoyez au réseau peut sembler plus grand qu’il ne l’est. Sans batterie, ou avec **La voiture d’abord**, cela convient. Avec **La batterie d’abord**, Nova a besoin d’une valeur en W, ou de [la correction](#linky-avec-panneaux-solaires). Si vous avez un compteur en W, préférez-le.
 
 **Envoyez à intervalle fixe**, même quand la valeur ne change pas, par exemple toutes les 30 secondes. Sinon Nova croit que le compteur est arrêté.
 
-**N’utilisez jamais une minuterie qui renvoie la dernière valeur.** Un compteur en panne semblerait fonctionner, et Nova continuerait à charger sur d’anciens chiffres.
+**N’utilisez jamais une minuterie qui renvoie la dernière valeur.** Un compteur en panne semblerait fonctionner, et Nova continuerait à charger sur d’anciens chiffres. Une minuterie n’est sûre que si elle vérifie d’abord que le capteur donne toujours des nouvelles, comme [ici](#envoyer-les-valeurs-de-batterie-et-de-panneaux-depuis-home-assistant).
 
 ## Choisir les mesures
 
@@ -97,7 +99,7 @@ actions:
 ```
 
 - **Signe et unité** : ne changez `factor` que pour la puissance réseau, jamais pour la tension ou le courant. Mettez `-1000` pour des kW en sens inversé.
-- **Panneaux solaires** : la puissance apparente d’un Linky ne montre que ce que vous prenez. Envoyez plutôt l’importation moins l’exportation.
+- **Panneaux solaires** : la puissance apparente d’un Linky ne montre que ce que vous prenez. Voyez [Linky avec panneaux solaires](#linky-avec-panneaux-solaires).
 - **Gardez `retain: false`**, et laissez l’option `retain` de l’appareil désactivée dans zigbee2mqtt.
 - **Anciennes valeurs** : avec l’option `cache_state` de zigbee2mqtt (activée par défaut), chaque message répète toutes les valeurs. Si l’une cesse d’évoluer alors que les autres continuent, Nova ne peut pas le voir.
 - **Vos propres capteurs** : mettez [`force_update: true`](https://www.home-assistant.io/integrations/sensor.mqtt/) et utilisez un déclencheur `state`, pour qu’une valeur identique soit renvoyée.
@@ -114,6 +116,178 @@ advanced:
 ```
 
 Utilisez alors des topics comme `zigbee2mqtt/zlinky/apparent_power` ou `zigbee2mqtt/zlinky/rms_current`. Un ZLinky ne lit certaines valeurs que toutes les 600 secondes tant que vous ne changez pas son `measurement_poll_interval` : vérifiez que chaque valeur utilisée arrive environ toutes les 30 secondes. N’utilisez pas `attribute` seul : Home Assistant cesserait de se mettre à jour. Ce réglage concerne tous vos appareils Zigbee et double à peu près leurs messages. Gardez des topics courts (52 caractères au plus) : renommez l’appareil si besoin.
+
+## Linky avec panneaux solaires
+
+> **Non vérifié sur du matériel.**
+
+Pour la charge solaire, la **Puissance réseau** demande une seule valeur avec un signe : ce que vous prenez **moins** ce que vous envoyez. N’envoyez jamais les deux sur deux topics.
+
+Avec un ZLinky dans zigbee2mqtt, ce que vous prenez est `apparent_power` et ce que vous envoyez est `injected_v_a`. Dans l’[automatisation ci-dessus](#automatisation-home-assistant), supprimez les trois lignes de `apparent_power` (`key`, `topic`, `factor`), pour qu’une seule automatisation envoie la **Puissance réseau**. Puis ajoutez celle-ci :
+
+```yaml
+alias: Nova solar meter feed
+description: Send drawn minus sent power of a Linky to Nova.
+mode: queued
+max: 10
+triggers:
+  - trigger: mqtt
+    topic: zigbee2mqtt/zlinky
+actions:
+  - if:
+      - condition: template
+        value_template: >
+          {{ trigger.payload_json.get('apparent_power') is number
+             and trigger.payload_json.get('injected_v_a') is number }}
+    then:
+      - action: mqtt.publish
+        data:
+          topic: nova/meter/grid_power
+          payload: "{{ trigger.payload_json.apparent_power - trigger.payload_json.injected_v_a }}"
+          qos: 0
+          retain: false
+```
+
+- Vérifiez sur la page de l’appareil que les deux valeurs existent. Elles n’existent qu’avec le Linky en mode standard. Les deux doivent arriver environ toutes les 30 secondes : voyez `measurement_poll_interval` [plus bas](#compteurs-qui-envoient-eux-mêmes).
+- **Linky triphasé** : pour ce que vous prenez, utilisez le total des trois phases, sans doute `total_apparent_power`. Vérifiez sur la page de l’appareil.
+- **La batterie d’abord, sans compteur en W** : retirez 300 de ce que vous envoyez. Remplacez les lignes de `payload` par :
+
+```yaml
+          payload: >
+            {{ trigger.payload_json.apparent_power
+               - ([trigger.payload_json.injected_v_a - 300, 0] | max) }}
+```
+
+  Si le compteur de la batterie existe, envoyez plutôt sa valeur : elle est en W, avec un signe.
+
+## Puissance de la batterie
+
+> **Non vérifié sur du matériel.**
+
+Une seule valeur en W : **positive** quand la batterie alimente la maison, **négative** quand elle se charge. C’est aussi le sens qu’utilise Home Assistant pour son tableau de bord énergie. Si votre capteur fait l’inverse, changez le signe. Pour des kW, multipliez par 1000.
+
+Si votre batterie ou votre onduleur envoie lui-même un simple nombre en MQTT, saisissez son topic dans Nova. Sinon, utilisez l’automatisation plus bas.
+
+## Puissance solaire pour la voiture
+
+> **Non vérifié sur du matériel.**
+
+Utilisée quand **Ce que Nova suit** est **Puissance solaire pour la voiture**. Nova prend la valeur telle quelle : il ne retire ni la maison ni la batterie.
+
+- **La production de vos panneaux** suffit si vous envoyez du courant au réseau sans que votre compteur le montre. La maison n’est pas retirée : la voiture achète donc davantage.
+- **Si l’envoi au réseau est limité ou nul**, n’envoyez pas la production : voyez [Zéro injection](#zéro-injection).
+
+## Envoyer les valeurs de batterie et de panneaux depuis Home Assistant
+
+> **Non vérifié sur du matériel.**
+
+Remplacez `sensor.battery_power` et `sensor.solar_power` par vos capteurs, et supprimez la partie inutile.
+
+```yaml
+alias: Nova battery and solar feed
+description: Send battery power and solar panel power to Nova.
+mode: single
+triggers:
+  - trigger: time_pattern
+    seconds: "/30"
+actions:
+  - if:
+      - condition: template
+        value_template: >
+          {{ has_value('sensor.battery_power')
+             and now() - states.sensor.battery_power.last_reported < timedelta(seconds=90) }}
+    then:
+      - action: mqtt.publish
+        data:
+          topic: nova/meter/battery_power
+          payload: "{{ states('sensor.battery_power') | float | round(0) }}"
+  - if:
+      - condition: template
+        value_template: >
+          {{ has_value('sensor.solar_power')
+             and now() - states.sensor.solar_power.last_reported < timedelta(seconds=90) }}
+    then:
+      - action: mqtt.publish
+        data:
+          topic: nova/meter/solar_power
+          payload: "{{ states('sensor.solar_power') | float | round(0) }}"
+```
+
+L’automatisation envoie toutes les 30 secondes, mais **seulement tant que le capteur lui-même donne des nouvelles**. Ne retirez pas ce contrôle : sans lui, un capteur en panne semble fonctionner, et la voiture charge sur le réseau.
+
+Essayez : débranchez la source, attendez 3 minutes, et vérifiez dans **Mesures** que la valeur n’arrive plus. Certaines intégrations continuent à donner une ancienne valeur comme si elle était neuve : n’utilisez pas un tel capteur. Un capteur qui ne donne des nouvelles que lorsque sa valeur change n’est plus envoyé quand elle est stable, et la charge se met en pause.
+
+Un onduleur qui s’éteint la nuit n’envoie alors rien. Nova indique qu’il n’a pas de valeur récente : c’est normal.
+
+## Zéro injection
+
+> **Non vérifié sur du matériel.**
+
+Avec zéro injection, le soleil inutilisé n’apparaît sur aucun compteur. Home Assistant doit calculer la puissance que la voiture peut utiliser, et l’envoyer comme **Puissance solaire pour la voiture** :
+
+**ce que les panneaux pourraient donner maintenant − la maison sans la voiture − ce que la batterie doit recevoir d’abord − une marge**
+
+- **Ce que les panneaux pourraient donner** : la puissance potentielle que donne votre onduleur, une prévision solaire pour ce moment, ou un capteur de lumière sur le toit converti en watts. Ce que vos panneaux produisent maintenant n’est **pas** cette valeur.
+- **La maison sans la voiture** : votre compteur compte la voiture. Retirez-la, sinon la charge s’arrête d’elle-même sans cesse.
+- **La batterie** : retirez ce qu’elle doit recevoir d’abord. Ne retirez rien pour que la voiture passe en premier. Ici, Nova ignore son réglage **Batterie de la maison**.
+- **Puissance réseau acceptée** : ne l’ajoutez pas. Nova le fait.
+- **Deux bornes** : partagez la puissance entre elles.
+
+Nova publie la puissance de la voiture. Ajoutez-la à Home Assistant dans `configuration.yaml`, puis redémarrez Home Assistant. Remplacez `nova/<device id>` par le **Topic de base des valeurs publiées** de la page **MQTT** :
+
+```yaml
+mqtt:
+  sensor:
+    - name: "Nova charge power"
+      state_topic: "nova/<device id>/power_w"
+      unit_of_measurement: "W"
+      device_class: power
+      force_update: true
+```
+
+Gardez `force_update: true` : sans lui, Home Assistant n’enregistre pas une valeur qui ne change pas, et l’automatisation suivante cesse d’envoyer. C’est pareil pour vos propres capteurs MQTT.
+
+Puis cette automatisation. `sensor.house_power` est ce que consomme toute la maison, voiture comprise, **sans** ce qui charge la batterie. Ces capteurs doivent être en W :
+
+```yaml
+alias: Nova spare solar power
+description: Work out the power the car may use and send it to Nova.
+mode: single
+triggers:
+  - trigger: time_pattern
+    seconds: "/30"
+conditions:
+  - condition: template
+    value_template: >
+      {{ has_value('sensor.solar_possible_power')
+         and has_value('sensor.house_power')
+         and has_value('sensor.nova_charge_power')
+         and now() - states.sensor.solar_possible_power.last_reported < timedelta(seconds=90)
+         and now() - states.sensor.house_power.last_reported < timedelta(seconds=90)
+         and now() - states.sensor.nova_charge_power.last_reported < timedelta(seconds=90) }}
+actions:
+  - action: mqtt.publish
+    data:
+      topic: nova/meter/solar_power
+      payload: >
+        {% set possible = states('sensor.solar_possible_power') | float %}
+        {% set house = states('sensor.house_power') | float %}
+        {% set car = states('sensor.nova_charge_power') | float %}
+        {% set house_without_car = [house - car, 0] | max %}
+        {# W the battery should get first. 0: no battery, or car first #}
+        {% set battery = 0 %}
+        {# Raise it if the house takes power from the grid while the car charges #}
+        {% set margin = 300 %}
+        {{ (possible - house_without_car - battery - margin) | round(0) }}
+```
+
+Pour une batterie à charger en premier, la ligne `battery` peut s’écrire ainsi (2 000 W tant qu’elle n’est pas pleine à 95 %) :
+
+```yaml
+        {% set battery = 2000 if states('sensor.battery_level') | float(0) < 95 else 0 %}
+```
+
+**Une prévision** change moins souvent que toutes les 90 secondes. Donnez à sa ligne sa propre limite, un peu plus longue que le temps entre deux de ses mises à jour (pour une mise à jour toutes les heures, `timedelta(minutes=70)`), et prenez une marge plus grande. Cela reste une estimation.
 
 ## Tension
 
