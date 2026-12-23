@@ -142,7 +142,7 @@ Rejected: dropping only the readings whose topic changed. It would need a revisi
 | Item | Today | This change |
 |---|---|---|
 | UI, gzip | 99,085 B of 102,400 B (zlib) | **101,446 B** with `size.mjs` (zlib), under the bound of 101,500 B set for this change. The build gate packs with zopfli: **97,349 B** of 102,400 B, so about 5 KB is free |
-| Image | 129,904 B under the gate | `release esp32` 1,243,504 to **1,250,688 B** with the final UI, +7,184 B; 122,176 B under the gate |
+| Image | 129,904 B under the gate | `release esp32` 1,243,504 to **1,250,688 B** with the final UI, +7,184 B. On the merged tree, with the Charge page fix of `main`: 1,250,944 B, 121,920 B under the gate |
 | Statics, main-stack margin | 88 B over the floor | Margin 1,072 to 1,040 B, floor 1,000 B: 32 B of `.data`, attributed to one more copy of the state name table (2.4) |
 | Heap | One reply buffer of 2,688 B per request | Unchanged: the widest measurements document is smaller than today's MQTT document |
 | Flash writes | One per save | Unchanged |

@@ -37,7 +37,7 @@ No probe is open: the only measurement a decision needed, the UI size, is done (
 
 ## 4. Integration checks (`rust-dev`)
 
-- [ ] 4.1 `mqtt_support.py`: broker and topics in two PUTs, readings from the new resource, wait for the session of the last PUT. `test_mqtt*.py`, `test_shedding.py`, `test_events_chain.py`, `test_web_ui_api.py` and `test_energy_meter.py` follow. Verify: they pass with their assertions on behaviour unchanged; six distinct values arrive under the right names (INV2) [L2]
+- [x] 4.1 `mqtt_support.py`: broker and topics in two PUTs, readings from the new resource, wait for the session of the last PUT. `test_mqtt*.py`, `test_shedding.py`, `test_events_chain.py`, `test_web_ui_api.py` and `test_energy_meter.py` follow. Verify: they pass with their assertions on behaviour unchanged; six distinct values arrive under the right names (INV2) [L2]
 - [x] 4.2 New: load shedding on, a charge running, then a save on each page, with fallback `stop` and with `min`, retained values off. Then a received limit of 4000 W under a configured 9000 W, once live and once retained. Verify: readings empty at the 200; the cap does not rise above the one in force (`stop`: 0 A, `min`: 6 A at most) until two new readings; the retained limit applies again after the save, the live one only once it is sent again; the charge comes back after two new readings, the other part is unchanged after a restart (INV1, INV4) [L2]
 - [x] 4.3 `safety-reviewer` on the whole diff. Verify: gate passed. 2026-12-23: FIX, two texts and two tests, no unsafe path found; folded: `factor` on the grid power only in recipe A, usual voltage in the row, effect of a voltage too high, value refused by load shedding marked, six distinct readings and warning during the fallback tested
 
