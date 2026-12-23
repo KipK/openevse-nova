@@ -20,6 +20,7 @@ const DELAY_MS: u64 = Shedding::DISABLED.refresh_delay_s as u64 * 1_000;
 /// The longest step of [`House::run_with`].
 const STEP_MS: u64 = 500;
 const START_MAX_MS: u64 = 15_000;
+const GG_PERIOD_MS: u64 = 1_000;
 /// For how long the current of before may still count.
 const FOLLOW_MS: u64 = 15_000;
 
@@ -38,6 +39,8 @@ enum Op {
     Reboot,
     /// The next frames of this kind get no reply.
     Mute(&'static str, u8),
+    /// The car takes what it is offered, or is full.
+    Car(bool),
     Accepted(u32),
     Hold(u16),
     Phases(u8),
@@ -69,12 +72,31 @@ fn op() -> impl Strategy<Value = Op> {
         1 => (0u64..40_000).prop_map(Op::Stuck),
         1 => Just(Op::Reboot),
         2 => (prop_oneof![Just("FE"), Just("SC"), Just("GS"), Just("FS")], 1u8..3).prop_map(|(n, k)| Op::Mute(n, k)),
+        1 => any::<bool>().prop_map(Op::Car),
         1 => (0u32..2_000).prop_map(Op::Accepted),
         1 => prop_oneof![Just(0u16), 0u16..600].prop_map(Op::Hold),
         1 => prop_oneof![Just(1u8), Just(3u8)].prop_map(Op::Phases),
         1 => proptest::option::of(2_000u32..12_000).prop_map(Op::PowerLimit),
         1 => Just(Op::Restart),
     ]
+}
+
+/// The car stops just as a rise is due: the rise that 60 s allowed still comes, nothing more.
+#[test]
+fn a_car_that_stops_as_the_current_rises() {
+    let ops = [
+        Op::Accepted(1_361),
+        Op::PowerLimit(None),
+        Op::Fault(10_313),
+        Op::Sun(Sun::Spare(1_400), 144_684),
+        Op::Reboot,
+        Op::Sun(Sun::Spare(3_680), 213_998),
+        Op::Car(false),
+        Op::Sun(Sun::Spare(1_400), 1_000),
+    ];
+    if let Err(e) = run_ops(1_000, 0, &ops) {
+        panic!("{e}");
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -96,6 +118,8 @@ struct Oracle {
     sent: usize,
     /// The first reading that was certainly not enough, or the moment a reading was missing.
     bad_since: Option<u64>,
+    /// The first of the readings after a start that were not enough but bought nothing.
+    doubt_since: Option<u64>,
     /// The first reading since that may have been enough.
     good_since: Option<u64>,
     longest_hold_ms: u64,
@@ -117,6 +141,7 @@ impl Oracle {
             cap: None,
             sent: 0,
             bad_since: None,
+            doubt_since: None,
             good_since: None,
             longest_hold_ms: 0,
             judged: 0,
@@ -155,6 +180,12 @@ impl Oracle {
         newest.is_some_and(|n| house.h.now - n <= DELAY_MS)
     }
 
+    fn no_sun_since_the_first_doubt(&mut self) {
+        if let Some(since) = self.doubt_since.take() {
+            self.bad_since.get_or_insert(since);
+        }
+    }
+
     fn step(&mut self, house: &House) -> Result<(), TestCaseError> {
         let now = house.h.now;
         let s = house.h.ch.state(now);
@@ -183,9 +214,16 @@ impl Oracle {
         }
         if cap.is_none() {
             self.bad_since = None;
+            self.doubt_since = None;
         }
+        let first_wake = house.h.sent[self.sent..]
+            .iter()
+            .find(|f| matches!(f.body.as_str(), "FE" | "SB"));
+        let woken_at = self.woken_at.or(first_wake.map(|w| w.at_ms));
+        let settling = |at: u64| woken_at.is_some_and(|woken| at < woken + START_MAX_MS);
 
         // The readings of this step.
+        let mut low = false;
         for &(at, spare) in &house.readings[self.judged..] {
             let drew_ma = house
                 .car
@@ -203,10 +241,20 @@ impl Oracle {
                 let may_be = i64::from(w) + extra_w;
                 sun_ma < 6_000 && self.target(may_be as i32) < 6_000
             });
+            low = certainly_not;
+            let bought_mw = |w| {
+                let car_mw = i64::from(drew_ma) * 230 * i64::from(basis.1);
+                car_mw - i64::from(w) * 1_000
+            };
+            let buys = spare.is_none_or(|w| bought_mw(w) > i64::from(basis.0) * 1_000);
             if certainly_not {
-                self.bad_since.get_or_insert(at.max(self.unproven_until));
+                self.doubt_since.get_or_insert(at.max(self.unproven_until));
                 self.good_since = None;
+                if buys || !settling(at) {
+                    self.no_sun_since_the_first_doubt();
+                }
             } else {
+                self.doubt_since = None;
                 let since = *self.good_since.get_or_insert(at);
                 if at + STEP_MS - since >= 60_000 {
                     self.bad_since = None;
@@ -214,10 +262,16 @@ impl Oracle {
             }
         }
         self.judged = house.readings.len();
+        if !settling(now) {
+            self.no_sun_since_the_first_doubt();
+        }
+        // INV17, and the fall to 6 A of any other low reading.
+        prop_assert!(!low || cap.is_none_or(|ma| ma <= 6_000), "{cap:?} at {now}");
         let newest = house.readings.last().filter(|r| r.1.is_some()).map(|r| r.0);
         let live = newest.is_some_and(|at| now - at <= DELAY_MS);
         if !live {
-            self.bad_since.get_or_insert(now);
+            self.doubt_since.get_or_insert(now);
+            self.no_sun_since_the_first_doubt();
             self.good_since = None;
         }
 
@@ -231,9 +285,6 @@ impl Oracle {
             self.woken_at = None;
         }
         // Nova's own wakes in this step.
-        let first_wake = house.h.sent[self.sent..]
-            .iter()
-            .find(|f| matches!(f.body.as_str(), "FE" | "SB"));
         if let Some(wake) = first_wake.filter(|_| cap.is_some()) {
             if self.woken_at.is_none() {
                 // INV15.
@@ -293,13 +344,21 @@ impl Oracle {
                 prop_assert!(self.sunny_since(house, from), "opened at {now}");
                 prop_assert!(self.unproven_until <= from + STEP_MS, "opened at {now}");
                 self.bad_since = None;
+                self.doubt_since = None;
             }
             if cap > 6_000 && self.cap.is_some_and(|before| before < cap) {
+                // `$GG` still shows a car that stopped a moment ago.
+                let cars = house.car.iter().rev();
+                let shown = cars.take_while(|c| c.0 + GG_PERIOD_MS + STEP_MS >= now);
+                let (least, most) = shown.fold((u32::MAX, 0), |(least, most), c| {
+                    (least.min(c.1), most.max(c.1))
+                });
+                let gone_w = most.saturating_sub(least) * 230 * u32::from(basis.1) / 1_000;
                 let highest = house
                     .readings
                     .last()
                     .and_then(|r| r.1)
-                    .map_or(0, |w| self.target(w));
+                    .map_or(0, |w| self.target(w + gone_w as i32));
                 prop_assert!(
                     live && i64::from(cap) <= highest,
                     "{cap} mA at {now}, {highest} mA of sun"
@@ -431,6 +490,7 @@ fn run_ops(period_ms: u64, hold_s: u16, ops: &[Op]) -> Result<Reached, TestCaseE
                     house.h.ctl.override_next(name, Override::Mute);
                 }
             }
+            Op::Car(takes) => house.car_max_ma = if takes { 32_000 } else { 0 },
             Op::Accepted(w) => house.settings().accepted_w = w,
             Op::Hold(s) => house.settings().hold_s = s,
             Op::Phases(phases) => {

@@ -128,6 +128,8 @@ pub struct Turn {
     /// The current asked of the controller, 0 while Nova holds the charge paused.
     pub asked_ma: u32,
     pub charge: Charge,
+    /// Nova's own start command left a moment ago: `$GG` may not show the car's current yet.
+    pub settling: bool,
     /// The effective grid voltage.
     pub voltage_mv: u32,
     /// Phases of the charger, 1 or 3.
@@ -174,6 +176,9 @@ pub struct Solar {
     last_low_ma: u32,
     /// The first enough reading since the last one that was not, or was missing.
     enough_since_ms: Option<u64>,
+    /// The first reading that was not enough, while the start still explains it: the hold starts
+    /// from here if no enough one comes in time.
+    doubt_since_ms: Option<u64>,
     /// The start of the hold that runs.
     hold_since_ms: Option<u64>,
 }
@@ -204,6 +209,7 @@ impl Solar {
             lows: Window::EMPTY,
             last_low_ma: 0,
             enough_since_ms: None,
+            doubt_since_ms: None,
             hold_since_ms: None,
         }
     }
@@ -317,6 +323,7 @@ impl Solar {
         }
         self.cap_ma = 0;
         self.enough_since_ms = None;
+        self.doubt_since_ms = None;
         self.hold_since_ms = None;
         self.restart_lows(now_ms);
     }
@@ -356,18 +363,28 @@ impl Solar {
             }
             let enough = high_ma >= MIN_CHARGE_MA || self.nothing_bought(r, ev.is_silent(t.now_ms));
             if enough {
+                self.doubt_since_ms = None;
                 let since_ms = *self.enough_since_ms.get_or_insert(t.now_ms);
                 if t.now_ms.saturating_sub(since_ms) >= STEADY_MS {
                     self.hold_since_ms = None;
                 }
             } else {
                 self.enough_since_ms = None;
-                self.hold_since_ms.get_or_insert(t.now_ms);
+                self.doubt_since_ms.get_or_insert(t.now_ms);
+                self.cap_ma = MIN_CHARGE_MA;
             }
             self.cap_ma = self.cap_ma.max(steady_ma);
         } else if !live {
             self.enough_since_ms = None;
-            self.hold_since_ms.get_or_insert(t.now_ms);
+            self.doubt_since_ms.get_or_insert(t.now_ms);
+        }
+        // The meter may show the car before `$GG` does. The spare power then looks gone, but
+        // nothing is bought.
+        let explained = t.settling && live && reading.is_none_or(|r| self.buys_nothing(r));
+        if !explained {
+            if let Some(since_ms) = self.doubt_since_ms.take() {
+                self.hold_since_ms.get_or_insert(since_ms);
+            }
         }
         let Some(since_ms) = self.hold_since_ms else {
             return;
@@ -445,11 +462,13 @@ impl Solar {
     /// The car draws, and buys no more than was accepted: 6 A is right whatever the target, which
     /// is then a measuring error. The current must be known.
     fn nothing_bought(&self, r: Reading, silent: bool) -> bool {
+        self.buys_nothing(r) && r.high_ma >= DRAWING_MA && !silent
+    }
+
+    /// The grid meter shows no more than what was accepted.
+    fn buys_nothing(&self, r: Reading) -> bool {
         let bought_milli = i64::from(r.grid_milli) - i64::from(self.aim_milli());
-        self.basis.reference == Reference::Grid
-            && bought_milli <= self.accepted_milli()
-            && r.high_ma >= DRAWING_MA
-            && !silent
+        self.basis.reference == Reference::Grid && bought_milli <= self.accepted_milli()
     }
 
     /// The grid power to reach, negative for an export.

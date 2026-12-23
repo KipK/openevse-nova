@@ -183,7 +183,7 @@ The solar cap SHALL rise, and charging SHALL start, only on a live reading, and 
 - **THEN** the cap stays at 8 A until 60 s after that reading
 
 ### Requirement: Clouds hold the charge at 6 A
-When a reading shows that there is not enough sun for 6 A while Nova asks for a charge, the solar cap SHALL be 6000 mA for the hold time, then 0 mA. Only an enough reading at least 60 s after the first enough one since the last that was not, or was missing, SHALL end the hold. With a hold time of 0 s the cap SHALL be 0 mA at once.
+When a reading shows that there is not enough sun for 6 A while Nova asks for a charge, the solar cap SHALL be 6000 mA for the hold time, then 0 mA. Only an enough reading at least 60 s after the first enough one since the last that was not, or was missing, SHALL end the hold. With a hold time of 0 s the cap SHALL be 0 mA at once, except just after a start.
 
 #### Scenario: Cloud longer than the hold
 - **WHEN** the surplus falls to 0 during a charge at 16 A with a hold of 300 s
@@ -210,7 +210,7 @@ When a reading shows that there is not enough sun for 6 A while Nova asks for a 
 - **THEN** charging pauses at that reading
 
 ### Requirement: Enough sun is a target of 6 A or a car that imports nothing
-A reading SHALL show enough sun when its target is at least 6000 mA. With the grid surplus it SHALL also do so when the grid power is not above the aim plus the accepted grid power while the vehicle draws 1000 mA or more, whatever the target. Any other reading SHALL count as not enough sun.
+A reading SHALL show enough sun when its target is at least 6000 mA. With the grid surplus it SHALL also do so when the grid power is not above the aim plus the accepted grid power while the vehicle draws 1000 mA or more, whatever the target. Any other reading SHALL count as not enough sun, except just after a start.
 
 #### Scenario: Current measured too low
 - **WHEN** the surplus is 1500 W steadily, the vehicle draws 6 A, and the controller measures its current 10 % too low
@@ -248,8 +248,23 @@ The hold SHALL apply only to a charge that runs, or while a start of Nova's is i
 - **THEN** the solar cap is 0 mA in that turn, and no `$FE` and no `$SB` are sent
 
 #### Scenario: Cloud right after the start command
-- **WHEN** `$FE` was sent, no state was read since, and a reading shows no surplus, with a hold of 0 s
+- **WHEN** `$FE` was sent, no state was read since, and a reading shows power bought from the grid, with a hold of 0 s and no accepted grid power
 - **THEN** the cap is 6000 mA until the next state reading, then 0 mA, and the pause that follows is Nova's own
+
+### Requirement: A meter faster than the vehicle's current does not end a start
+For 15000 ms after a `$FE` or `$SB` of Nova's own, a live grid power reading without enough sun that is not above the aim plus the accepted grid power SHALL NOT start the hold, and the solar cap SHALL then be 6000 mA. The hold SHALL start when these 15000 ms have passed without a reading that shows enough sun, or earlier at a reading above that power or at a missing one, and its time SHALL count from the first of the readings without enough sun. Any other pause or lower cap SHALL act at once.
+
+#### Scenario: Fast meter with a hold of 0 s
+- **WHEN** the surplus is 1450 W steadily, the meter reads every second without delay, `$GG` is one second late, the vehicle begins to draw at most 8 s after the start, and the hold is 0 s
+- **THEN** charging starts once and never pauses
+
+#### Scenario: Surplus gone without a purchase
+- **WHEN** the vehicle draws nothing after the start and the grid reads 0 W from then on, with a hold of 0 s
+- **THEN** the solar cap is 6000 mA, then 0 mA 15000 ms after the start command, and not before
+
+#### Scenario: Vehicle current lost after the start
+- **WHEN** `$GG` gives no value any more after the start, the vehicle draws all of a surplus of 1450 W, and the hold is 0 s
+- **THEN** the solar cap is 0 mA 15000 ms after the start command
 
 ### Requirement: Only Nova's own start command puts a start in progress
 A start SHALL be in progress from the moment a `$FE` or `$SB` of Nova's own is sent, a console one excluded, until the first reading after its reply other than 0x00, a controller reboot, another closed gate or a pause, and at most 15000 ms. A local wake, a console `$FE` or the end of a fault SHALL NOT raise the solar cap from 0 mA.

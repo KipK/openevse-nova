@@ -134,6 +134,7 @@ impl Unit {
             selected: self.selected,
             asked_ma: self.asked_ma,
             charge: self.charge,
+            settling: self.settling(),
             voltage_mv: self.voltage_mv,
             phases: self.phases,
         };
@@ -155,6 +156,12 @@ impl Unit {
             Charge::None => 0,
             Charge::Starting | Charge::Running => self.cap(),
         };
+    }
+
+    /// Within 15 s of a start of its own.
+    fn settling(&self) -> bool {
+        let recent = |&(at, _): &(u64, u32)| self.now < at + 15_000;
+        self.acts && self.charge != Charge::None && self.starts.last().is_some_and(recent)
     }
 
     /// The start command leaves after the readings of the turn were judged.

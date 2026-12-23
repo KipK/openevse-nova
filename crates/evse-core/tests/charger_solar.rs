@@ -159,7 +159,7 @@ fn until_enable(settings: Settings, answer: Option<Override>) -> (House, usize) 
 fn scenario_cloud_right_after_the_start_command() {
     let (mut house, from) = until_enable(no_hold(), None);
     assert_eq!(house.h.ctl.state, 0x00);
-    house.sun(Sun::Spare(0));
+    house.sun(NIGHT);
     assert_eq!((house.cap(), house.state()), (6_000, State::Holding));
     assert_eq!(house.h.count(from, "FS"), 0);
     // 0x03 is read within 250 ms.
@@ -167,6 +167,23 @@ fn scenario_cloud_right_after_the_start_command() {
     assert_eq!(house.cap(), 0);
     assert_eq!(house.h.count(from, "FS"), 1);
     assert_eq!(house.h.status(), by_nova(PauseCause::Gate));
+}
+
+/// Out of a sleep under the boot lock, a state is read between `$SB` and `$FE`: the start goes on.
+#[test]
+fn a_start_of_two_commands_is_in_progress_until_the_last_outcome() {
+    let mut house = House::charging(no_hold());
+    let from = house.h.sent.len();
+    house.reboot();
+    while house.h.count(from, "FE") == 0 {
+        house.run_with(10, |_| {});
+        assert!(house.h.now < 600_000, "no start");
+    }
+    assert_eq!((house.h.count(from, "SB"), house.h.ctl.state), (1, 0x00));
+    house.sun(NIGHT);
+    assert_eq!((house.cap(), house.state()), (6_000, State::Holding));
+    house.run(1_000);
+    assert_eq!((house.cap(), house.h.ctl.state), (0, 0xFE));
 }
 
 #[test]
