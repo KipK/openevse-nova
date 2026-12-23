@@ -52,7 +52,12 @@ pub fn golden(name: &str) -> Vec<u8> {
 
 /// v1 user record: `off` selects mode Off; `temporary` is (limit, set_at, until).
 pub fn user_bytes(off: bool, permanent_ma: u32, temporary: Option<(u32, u64, u64)>) -> Vec<u8> {
-    let mut p = varint(u64::from(off));
+    user_mode_bytes(u8::from(off), permanent_ma, temporary)
+}
+
+/// [`user_bytes`] with the mode as stored: 0 = Normal, 1 = Off, 2 = Solar; larger is unknown.
+pub fn user_mode_bytes(mode: u8, permanent_ma: u32, temporary: Option<(u32, u64, u64)>) -> Vec<u8> {
+    let mut p = varint(u64::from(mode));
     p.extend(varint(u64::from(permanent_ma)));
     match temporary {
         None => p.push(0),

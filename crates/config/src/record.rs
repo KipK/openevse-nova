@@ -861,8 +861,7 @@ fn user_to_dto(u: &UserSettings) -> UserV1 {
         mode: match u.mode {
             Mode::Normal => ModeV1::Normal,
             Mode::Off => ModeV1::Off,
-            // Record v1 cannot say Solar yet: Off can never start a charge.
-            Mode::Solar => ModeV1::Off,
+            Mode::Solar => ModeV1::Solar,
         },
         permanent_ma: u.permanent_ma,
         temporary: u.temporary.map(|t| TemporaryV1 {
@@ -943,6 +942,7 @@ fn user_from_dto(d: UserV1) -> UserSettings {
         mode: match d.mode {
             ModeV1::Normal => Mode::Normal,
             ModeV1::Off => Mode::Off,
+            ModeV1::Solar => Mode::Solar,
         },
         permanent_ma: d.permanent_ma,
         temporary: d.temporary.map(|t| TemporarySetting {

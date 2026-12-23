@@ -70,7 +70,7 @@ enum Outcome {
 
 #[derive(Clone, Debug)]
 enum Action {
-    Mode(bool),
+    Mode(Mode),
     Permanent(u32),
     Temporary(u32, u32),
     ClearTemporary,
@@ -101,7 +101,8 @@ enum Action {
 
 fn action() -> impl Strategy<Value = Action> {
     prop_oneof![
-        3 => any::<bool>().prop_map(Action::Mode),
+        3 => prop_oneof![Just(Mode::Normal), Just(Mode::Off), Just(Mode::Solar)]
+            .prop_map(Action::Mode),
         3 => (6_000u32..=40_000).prop_map(Action::Permanent),
         2 => (6_000u32..=40_000, 30u32..=4_000).prop_map(|(l, d)| Action::Temporary(l, d)),
         1 => Just(Action::ClearTemporary),
@@ -226,6 +227,7 @@ fn user_value(bytes: &[u8]) -> Option<UserSettings> {
     let mode = match take_varint(&mut p)? {
         0 => Mode::Normal,
         1 => Mode::Off,
+        2 => Mode::Solar,
         _ => return None,
     };
     let permanent = take_varint(&mut p).filter(|ma| limit_ok(*ma))?;
@@ -459,11 +461,12 @@ fn check_boot(flash: &Flash, m: &ConfigManager, ch: &Charger, now: u64, allowed:
     let st = ch.state(now);
     assert_eq!(st.settings, expect, "flash {flash:?}");
     assert_eq!(ch.config().installer_max_ma, max_ma);
-    if st.settings.mode == Mode::Normal {
+    if st.settings.mode != Mode::Off {
         let fresh = user == Parsed::Absent && installer == Parsed::Absent;
         assert!(
             matches!(user, Parsed::Valid(_)) || fresh,
-            "Normal from {user:?}"
+            "{:?} from {user:?}",
+            st.settings.mode
         );
     }
     assert!(st.user_limit_ma <= max_ma.max(6_000));
@@ -919,8 +922,8 @@ fn run_case(start: u8, actions: &[Action], coverage: &RefCell<Coverage>) {
     let mut sim = boot(start_flash(start), 0, &mut allowed);
     for a in actions {
         let restart = match *a {
-            Action::Mode(off) => {
-                sim.command(Command::SetMode(if off { Mode::Off } else { Mode::Normal }));
+            Action::Mode(mode) => {
+                sim.command(Command::SetMode(mode));
                 sim.write(0, &mut allowed)
             }
             Action::Permanent(ma) => {

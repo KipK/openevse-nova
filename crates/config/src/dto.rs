@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 pub(crate) enum ModeV1 {
     Normal,
     Off,
+    /// Added within v1 (m2-solar-divert D7): an image from before it reads the record as
+    /// unreadable, which is mode Off.
+    Solar,
 }
 
 #[derive(Serialize, Deserialize)]

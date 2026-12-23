@@ -6,10 +6,10 @@ mod common;
 use common::rig::*;
 use common::*;
 use config::{
-    decode_installer, encode, encode_version, validate_installer, DecodeError, Installer, Record,
-    RecordKey, RecordStatus,
+    decode_installer, decode_user, encode, encode_version, validate_installer, Completion,
+    DecodeError, Installer, Op, Record, RecordKey, RecordStatus, Step, NORMAL_WRITE_PERIOD_MS,
 };
-use evse_core::charger::Charger;
+use evse_core::charger::{Charger, Mode, UserSettings};
 use evse_core::constraints::Gate;
 use evse_core::shedding;
 use evse_core::solar::{Battery, Reference, Settings};
@@ -273,4 +273,169 @@ fn a_damaged_v4_record_never_lets_a_charge_start() {
     let ch = Charger::new(m.charger_config(), m.boot_settings());
     assert!(ch.state(0).closed.contains(Gate::InstallerConfigInvalid));
     assert_eq!(ch.state(0).permitted_ma, 0);
+}
+
+// ---- 2.2 mode Solar in the user record ----
+
+fn user(mode: Mode) -> UserSettings {
+    UserSettings {
+        mode,
+        permanent_ma: 16_000,
+        temporary: None,
+    }
+}
+
+fn stored_mode(flash: &Flash) -> Mode {
+    decode_user(&flash[&1]).expect("readable").mode
+}
+
+#[test]
+fn mode_solar_is_a_third_value_of_user_record_v1() {
+    let bytes = encode(&Record::User(user(Mode::Solar))).expect("fits");
+    assert_eq!(bytes.as_slice(), user_mode_bytes(2, 16_000, None));
+    assert_eq!(bytes[1], 1, "still version 1");
+    assert_eq!(decode_user(&bytes), Ok(user(Mode::Solar)));
+    let unknown = decode_user(&user_mode_bytes(3, 16_000, None));
+    assert_eq!(unknown, Err(DecodeError::Payload));
+}
+
+#[test]
+fn scenario_mode_solar_restored() {
+    let mut r = Rig::marked(unit(&v4(32_000, 1, shed(9_000), ON)));
+    r.m.observe_settings(0, &user(Mode::Solar));
+    assert_eq!(r.m.next_deadline_ms(), Some(0), "due at once");
+    r.flush();
+    let m = load(&r.flash);
+    assert_eq!(m.boot_settings(), user(Mode::Solar));
+    assert!(!m.warnings().user_settings_lost);
+    let ch = Charger::new(m.charger_config(), m.boot_settings());
+    assert_eq!(ch.state(0).settings.mode, Mode::Solar);
+}
+
+/// The user record as the image before mode Solar reads it.
+mod previous_image {
+    use serde::Deserialize;
+
+    #[derive(Debug, PartialEq, Deserialize)]
+    pub enum Mode {
+        Normal,
+        Off,
+    }
+
+    #[derive(Debug, Deserialize)]
+    pub struct User {
+        pub mode: Mode,
+        pub permanent_ma: u32,
+        pub _temporary: Option<(u32, u64, u64)>,
+    }
+
+    pub fn decode(record: &[u8]) -> Result<User, postcard::Error> {
+        postcard::from_bytes(&record[2..record.len() - 4])
+    }
+}
+
+#[test]
+fn the_previous_image_reads_mode_solar_as_lost_settings() {
+    let record = |mode| encode(&Record::User(user(mode))).expect("fits");
+    for (mode, before) in [
+        (Mode::Normal, previous_image::Mode::Normal),
+        (Mode::Off, previous_image::Mode::Off),
+    ] {
+        let u = previous_image::decode(&record(mode)).expect("readable");
+        assert_eq!((u.mode, u.permanent_ma), (before, 16_000));
+    }
+    assert!(previous_image::decode(&record(Mode::Solar)).is_err());
+    // What a record with an unknown mode gives, here as in that image: Off, never a charge.
+    let mut flash = unit(&v3(32_000, 1, shed(9_000)));
+    flash.insert(1, user_mode_bytes(3, 16_000, None));
+    let m = load(&flash);
+    assert_eq!(m.boot_settings().mode, Mode::Off);
+    assert_eq!(m.boot_settings().permanent_ma, 6_000);
+    assert!(m.warnings().user_settings_lost);
+}
+
+#[test]
+fn scenario_mode_toggling_flood_with_three_modes() {
+    let mut r = Rig::marked(unit(&v4(32_000, 1, shed(9_000), ON)));
+    let cycle = [Mode::Off, Mode::Solar, Mode::Normal];
+    let mut last = Mode::Normal;
+    for i in 0..600 {
+        last = cycle[i % 3];
+        r.now += 100;
+        r.m.observe_settings(r.now, &user(last));
+        r.flush();
+    }
+    assert_ne!(last, Mode::Off);
+    r.now += 100;
+    r.m.observe_settings(r.now, &user(Mode::Off));
+    r.now += 1_000;
+    r.flush();
+    assert_eq!(stored_mode(&r.flash), Mode::Off);
+    r.now += 60_000;
+    r.flush();
+    assert_eq!(stored_mode(&r.flash), Mode::Off);
+    let writes = r.ops.len();
+    assert!((3..=15).contains(&writes), "{writes} user writes");
+}
+
+/// Normal and Solar share one spacing: neither goes around the other's.
+#[test]
+fn a_change_between_normal_and_solar_waits_for_the_write_period() {
+    let mut r = Rig::marked(unit(&v4(32_000, 1, shed(9_000), ON)));
+    let mut stored = None;
+    for mode in [Mode::Solar, Mode::Normal, Mode::Solar] {
+        r.m.observe_settings(r.now, &user(mode));
+        if let Some(at) = stored {
+            assert!(!r.m.user_write_due(r.now), "{mode:?} inside the period");
+            assert_eq!(r.m.next_deadline_ms(), Some(at + NORMAL_WRITE_PERIOD_MS));
+            r.now = at + NORMAL_WRITE_PERIOD_MS;
+        }
+        assert!(r.m.user_write_due(r.now));
+        r.flush();
+        stored = Some(r.now);
+        assert_eq!(stored_mode(&r.flash), mode);
+        r.now += 100;
+    }
+}
+
+/// "Storage latency when heap is low", for mode Solar: only the store in flight delays it, and the
+/// period above when it ends later. The figures of a slow store are measured on L2 for Off.
+#[test]
+fn mode_solar_is_stored_right_after_a_slow_store() {
+    const SLOW_MS: u64 = 2_450;
+    let mut r = Rig::marked(unit(&v4(32_000, 1, shed(9_000), ON)));
+    r.m.stage_shedding(shed(4_000)).expect("staged");
+    let slow = r.start();
+    r.m.observe_settings(50, &user(Mode::Solar));
+    assert!(r.m.poll_write(50).is_none(), "one store at a time");
+    r.now = SLOW_MS;
+    r.complete(&slow);
+    assert!(r.m.next_deadline_ms().is_some_and(|t| t <= r.now));
+    let op = r.start();
+    assert!(matches!(
+        &op,
+        Op::Write { key: RecordKey::User, bytes } if bytes[2] == 2
+    ));
+    r.now += SLOW_MS;
+    r.complete(&op);
+    assert_eq!(r.completions.last(), Some(&Completion::UserStored));
+    assert_eq!(stored_mode(&r.flash), Mode::Solar);
+    assert!(r.now - 50 <= 5_000);
+}
+
+/// A change to Off never waits for the period of a stored Solar.
+#[test]
+fn off_right_after_solar_is_stored_at_once() {
+    let mut r = Rig::marked(unit(&v4(32_000, 1, shed(9_000), ON)));
+    r.m.observe_settings(0, &user(Mode::Solar));
+    let solar = r.start();
+    r.m.observe_settings(10, &user(Mode::Off));
+    r.now = 20;
+    r.complete(&solar);
+    assert!(r.m.user_write_due(r.now));
+    let Some(Step::Run(off)) = r.m.poll_write(r.now) else {
+        panic!("the Off is not written at once");
+    };
+    r.complete(&off);
+    assert_eq!(stored_mode(&r.flash), Mode::Off);
 }

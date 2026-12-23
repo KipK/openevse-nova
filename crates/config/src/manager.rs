@@ -54,7 +54,7 @@ use crate::record::{
 use crate::secret::Secret;
 use crate::validate::{validate_installer, validate_new_shedding};
 
-/// An Off is written at once; a Normal at once, but at most once per this period.
+/// An Off is written at once; a Normal or Solar at once, but at most once per this period.
 pub const NORMAL_WRITE_PERIOD_MS: u64 = 10_000;
 /// A change of limits only is written this long after the first unsaved change.
 pub const LIMIT_WRITE_DELAY_MS: u64 = 30_000;
@@ -328,7 +328,7 @@ enum InFlight {
         value: UserSettings,
         /// Set when this write is the first half of a commissioning.
         commissioning: Option<InstallerTicket>,
-        /// Write start, when it changes the mode to Normal (rate limit).
+        /// Write start, when it changes the mode to Normal or Solar (rate limit).
         normal_at_ms: Option<u64>,
     },
     Installer {
@@ -384,7 +384,7 @@ struct UserWriter {
     hold_limits: bool,
     /// When the candidate started to differ from the reference.
     dirty_since_ms: Option<u64>,
-    /// Start of the last successful write that changed the mode to Normal.
+    /// Start of the last successful write that changed the mode to Normal or Solar.
     last_normal_ms: Option<u64>,
     /// After a failure: the next attempt.
     retry_at_ms: Option<u64>,
@@ -418,7 +418,7 @@ impl UserWriter {
         self.reference().is_none_or(|r| r.mode != value.mode)
     }
 
-    /// Off: at once. Normal: at once, at most once per 10000 ms. Limits only: 30000 ms
+    /// Off: at once. Normal or Solar: at once, at most once per 10000 ms. Limits only: 30000 ms
     /// after the first unsaved change. After a failure: [`RETRY_MS`] after it, but never
     /// before the Normal floor.
     fn due_ms(&self) -> Option<u64> {
@@ -1010,7 +1010,7 @@ impl ConfigManager {
     }
 
     /// A user-settings write is in flight, or a change of mode is due (an Off always, a
-    /// Normal once its rate limit allows). The restart wait of firmware-integration D5
+    /// Normal or Solar once its rate limit allows). The restart wait of firmware-integration D5
     /// uses it: an Off acknowledged to a client must reach flash before Nova restarts, or
     /// the stored Normal would resume after the dwell. A change of limits only (inside its
     /// 30 s window) is not counted: every cap bounds it, as on a power cut. A write that
