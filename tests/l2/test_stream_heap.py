@@ -1,8 +1,8 @@
 """L2: heap with up to four long-lived slots (change `m1-web-ui`, task 3.6, design D19): the free heap and its low-water
 mark (`/debug/stats`) idle and with 1, 2, 3 and 4 open event streams, each figure 6 s after the last change; then
 with 4 streams and an installer upload (refused 503 `too_many_clients`, the slot count is the long-lived total), then
-with 3 streams and an upload (refused 503 `busy`: the free heap, about 56.9 kB, is under the 61,544 B an upload needs,
-work block 5,544 + reserve 56,000; the streams stay up), then with 2 streams and an upload running (one slot each): the requirement (owner 2026-12-19, an upload is admitted
+with 3 streams and an upload (refused 503 `busy`: the free heap, about 56.9 kB, is under the 61,928 B an upload needs,
+work block 5,544 + reserve 56,384; the streams stay up), then with 2 streams and an upload running (one slot each): the requirement (owner 2026-12-19, an upload is admitted
 beside 2 streams on a station unit: HA and the client doing the update), asserted: accepted, running, floor held.
 Since `m1-setup-network` D8 (the access point's boxed socket set and DNS state) plus 352 B of later changes every row is
 6,556 B under the figures of `m1-web-ui` D19, which this supersedes: see `m2-phases-energy-meter` design A16 for the
@@ -27,8 +27,8 @@ controller, so the link is down, no hold can be proven and the full reserve appl
 held rows run on the chain (`test_reset.chain_unit`: the simulator behind nova-rapi-relay `--augment`, no vehicle
 connected, so the hold is proven):
 - 2 streams + a held upload: accepted, `min_free` at or above 32,768 B;
-- 3 streams + a held upload, no other request in flight: accepted (the free heap sits between the held need of 49,256 B
-  and the full need of 61,544 B); with other traffic a 503 `busy` is allowed, not promised (probe 0.2);
+- 3 streams + a held upload, no other request in flight: accepted (the free heap sits between the held need of 49,640 B
+  and the full need of 61,928 B); with other traffic a 503 `busy` is allowed, not promised (probe 0.2);
 - 3 streams + an upload with the link cut: 503 `busy`, the streams kept, no reset;
 and the R7 comparison (design R7 decision rule): 2 streams + an upload + 4 extra sequential requests during a
 collecting store, 12 runs on `main` at 0b89ac66 and 12 on this change, the lowest `min_free` and the number of runs under
@@ -73,7 +73,7 @@ SETTLE_S = 6
 MIN_FREE_FLOOR = 32768  # the free heap's low-water mark must stay above this on every row (D19, `CACHE_HOT_RESERVE`)
 # Streams open at which the heap refuses an upload 503 `busy` on the station (measured, see the table in the module doc
 # and `m2-phases-energy-meter` design A16; current figures: `m2-load-shedding` design D12): free at the work block is
-# about 57,176 B against the 61,544 B it needs.
+# about 57,176 B against the 61,928 B it needs.
 BUSY_AT_STATION = 3
 UPLOAD_BYTES = 100_000
 OTA_0 = 0x10000  # the first app slot of partitions/min_spiffs.csv in a merged image
@@ -314,8 +314,8 @@ def test_scenario_one_long_lived_slot_on_the_access_point(image, chip, workdir):
 
 # ---- the held rows (m2-ota-not-while-charging 6.7) -------------------------------------------------------------------
 
-HELD_NEED = 49_256  # work block 5,544 B + the held reserve 43,712 B (design D7)
-FULL_NEED = 61_544  # work block 5,544 B + the full reserve 56,000 B
+HELD_NEED = 49_640  # work block 5,544 B + the held reserve 44,096 B (design D7)
+FULL_NEED = 61_928  # work block 5,544 B + the full reserve 56,384 B
 R7_RUNS = int(os.environ.get("NOVA_L2_R7_RUNS", "12"))
 R7_SEED = 20261220
 # The comparison with `main` is manual (about 35 min, needs the baseline image of `ci-run.sh nova baseline`).

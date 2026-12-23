@@ -413,6 +413,16 @@ pub fn mqtt_bytes(f: &MqttFields<'_>) -> Vec<u8> {
     envelope(7, 3, &p)
 }
 
+/// v4 MQTT record (m2-solar-divert D8): the v3 fields, then the topics of battery power and solar
+/// power for the car.
+pub fn mqtt_v4_bytes(f: &MqttFields<'_>, battery: &str, solar: &str) -> Vec<u8> {
+    let mut p = mqtt_v2_payload(f);
+    for t in [f.limit_topic, battery, solar] {
+        p.extend(string(t));
+    }
+    envelope(7, 4, &p)
+}
+
 /// The broker host (second field) of an MQTT record of any version, parsed without the crate's decoder;
 /// `None` when the CRC, key or version is wrong.
 pub fn mqtt_host(bytes: &[u8]) -> Option<String> {

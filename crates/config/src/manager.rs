@@ -1794,9 +1794,10 @@ impl ConfigManager {
                 });
             }
         }
-        if let Some(version) = self.write_version(RecordKey::Mqtt) {
+        // Staged only after the image mark, so the version follows the value (m2-solar-divert D8).
+        if self.write_version(RecordKey::Mqtt).is_some() {
             if let Some(m) = self.mqtt_job.take() {
-                return Some(match write(&Record::Mqtt(m.clone()), version) {
+                return Some(match write(&Record::Mqtt(m.clone()), m.newest_version()) {
                     Some(op) => Ok((InFlight::Mqtt(m), op)),
                     None => Err(Completion::MqttRefused),
                 });

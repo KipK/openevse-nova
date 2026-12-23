@@ -292,6 +292,11 @@ pub struct InstallerMeasurementsUpdate {
     /// field never lifts a lowered limit. `""` clears it.
     #[serde(default, deserialize_with = "present")]
     pub grid_power_limit_topic: Option<Text<72>>,
+    /// Absent keeps the stored topic, `""` clears it, as for the limit (m2-solar-divert D8).
+    #[serde(default, deserialize_with = "present")]
+    pub battery_power_topic: Option<Text<72>>,
+    #[serde(default, deserialize_with = "present")]
+    pub solar_power_topic: Option<Text<72>>,
     /// Absent is `false`, the safe default: a client that does not know the option turns it off
     /// rather than keeping it silently (D11).
     #[serde(default)]

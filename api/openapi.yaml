@@ -1876,6 +1876,8 @@ paths:
                     grid_current_l3_topic: ""
                     grid_voltage_topic: meter/volts
                     grid_power_limit_topic: ""
+                    battery_power_topic: ""
+                    solar_power_topic: ""
                     use_retained: false
                     mqtt_state: connected
                     readings:
@@ -1885,6 +1887,8 @@ paths:
                       grid_current_l3: null
                       grid_voltage: null
                       grid_power_limit: null
+                      battery_power: null
+                      solar_power: null
                 retained_reading:
                   summary: "Scenario: Retained reading marked"
                   value:
@@ -1894,6 +1898,8 @@ paths:
                     grid_current_l3_topic: ""
                     grid_voltage_topic: meter/volts
                     grid_power_limit_topic: ""
+                    battery_power_topic: ""
+                    solar_power_topic: ""
                     use_retained: true
                     mqtt_state: connected
                     readings:
@@ -1903,6 +1909,8 @@ paths:
                       grid_current_l3: null
                       grid_voltage: null
                       grid_power_limit: null
+                      battery_power: null
+                      solar_power: null
                 dynamic_power_limit:
                   summary: "Scenario: Dynamic power limit reading"
                   value:
@@ -1912,6 +1920,8 @@ paths:
                     grid_current_l3_topic: ""
                     grid_voltage_topic: meter/volts
                     grid_power_limit_topic: home/meter/power_limit
+                    battery_power_topic: ""
+                    solar_power_topic: ""
                     use_retained: false
                     mqtt_state: connected
                     readings:
@@ -1921,6 +1931,8 @@ paths:
                       grid_current_l3: null
                       grid_voltage: null
                       grid_power_limit: { value_milli: 4000000, age_ms: 5000, retained: true }
+                      battery_power: null
+                      solar_power: null
                 yielded:
                   summary: "Scenario: Measurements during an upload"
                   value:
@@ -1930,6 +1942,8 @@ paths:
                     grid_current_l3_topic: ""
                     grid_voltage_topic: meter/volts
                     grid_power_limit_topic: ""
+                    battery_power_topic: ""
+                    solar_power_topic: ""
                     use_retained: false
                     mqtt_state: yielded
                     readings:
@@ -1939,6 +1953,8 @@ paths:
                       grid_current_l3: null
                       grid_voltage: null
                       grid_power_limit: null
+                      battery_power: null
+                      solar_power: null
                 reading_error:
                   summary: The last payload was not a number
                   value:
@@ -1948,6 +1964,8 @@ paths:
                     grid_current_l3_topic: ""
                     grid_voltage_topic: meter/volts
                     grid_power_limit_topic: ""
+                    battery_power_topic: ""
+                    solar_power_topic: ""
                     use_retained: false
                     mqtt_state: connected
                     readings:
@@ -1957,6 +1975,8 @@ paths:
                       grid_current_l3: null
                       grid_voltage: null
                       grid_power_limit: null
+                      battery_power: null
+                      solar_power: null
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -1972,7 +1992,8 @@ paths:
         a restart: the MQTT session ends, every reading is cleared (the received power limit
         included) and the client reconnects. The stored MQTT connection settings are kept
         (`/api/v1/installer/mqtt`). An empty topic clears it; `grid_power_limit_topic` absent keeps
-        the stored topic, and `use_retained` absent stores `false`. A topic under the stored base
+        the stored topic, as `battery_power_topic` and `solar_power_topic` absent do, and
+        `use_retained` absent stores `false`. A topic under the stored base
         topic is 422 `invalid_field` naming that topic. The 200 comes once the record is stored
         and carries the stored document, as the `GET` does. Refused with 409
         `image_not_confirmed` until the running image is marked valid; nothing is queued.
@@ -2037,6 +2058,8 @@ paths:
                     grid_current_l3_topic: ""
                     grid_voltage_topic: meter/volts
                     grid_power_limit_topic: ""
+                    battery_power_topic: ""
+                    solar_power_topic: ""
                     use_retained: false
                     mqtt_state: connecting
                     readings:
@@ -2046,6 +2069,8 @@ paths:
                       grid_current_l3: null
                       grid_voltage: null
                       grid_power_limit: null
+                      battery_power: null
+                      solar_power: null
                 power_limit_topic_omitted:
                   summary: "Scenario: Topic omitted in a PUT"
                   value:
@@ -2055,6 +2080,8 @@ paths:
                     grid_current_l3_topic: ""
                     grid_voltage_topic: meter/volts
                     grid_power_limit_topic: home/meter/power_limit
+                    battery_power_topic: ""
+                    solar_power_topic: ""
                     use_retained: false
                     mqtt_state: connecting
                     readings:
@@ -2064,6 +2091,8 @@ paths:
                       grid_current_l3: null
                       grid_voltage: null
                       grid_power_limit: null
+                      battery_power: null
+                      solar_power: null
                 retained_option_omitted:
                   summary: "Scenario: Retained option omitted"
                   value:
@@ -2073,6 +2102,8 @@ paths:
                     grid_current_l3_topic: ""
                     grid_voltage_topic: meter/volts
                     grid_power_limit_topic: ""
+                    battery_power_topic: ""
+                    solar_power_topic: ""
                     use_retained: false
                     mqtt_state: connecting
                     readings:
@@ -2082,6 +2113,8 @@ paths:
                       grid_current_l3: null
                       grid_voltage: null
                       grid_power_limit: null
+                      battery_power: null
+                      solar_power: null
         "400":
           description: |
             Not JSON, an unknown or missing field, a wrong type, or a string far beyond its bound.
@@ -5246,6 +5279,8 @@ components:
         - grid_current_l3_topic
         - grid_voltage_topic
         - grid_power_limit_topic
+        - battery_power_topic
+        - solar_power_topic
         - use_retained
         - mqtt_state
         - readings
@@ -5268,6 +5303,12 @@ components:
         grid_power_limit_topic:
           type: string
           maxLength: 52
+        battery_power_topic:
+          type: string
+          maxLength: 52
+        solar_power_topic:
+          type: string
+          maxLength: 52
         use_retained:
           type: boolean
           description: Retained messages are accepted as readings, marked `retained`.
@@ -5276,7 +5317,7 @@ components:
         readings:
           type: object
           additionalProperties: false
-          required: [grid_power, grid_current_l1, grid_current_l2, grid_current_l3, grid_voltage, grid_power_limit]
+          required: [grid_power, grid_current_l1, grid_current_l2, grid_current_l3, grid_voltage, grid_power_limit, battery_power, solar_power]
           properties:
             grid_power:
               oneOf: [{ $ref: "#/components/schemas/MqttReading" }, { type: "null" }]
@@ -5291,6 +5332,12 @@ components:
             grid_power_limit:
               oneOf: [{ $ref: "#/components/schemas/MqttReading" }, { type: "null" }]
               description: The dynamic power limit (milliwatts).
+            battery_power:
+              oneOf: [{ $ref: "#/components/schemas/MqttReading" }, { type: "null" }]
+              description: Home battery power (milliwatts), positive while it discharges.
+            solar_power:
+              oneOf: [{ $ref: "#/components/schemas/MqttReading" }, { type: "null" }]
+              description: Solar power for the car (milliwatts).
     InstallerMeasurementsUpdate:
       type: object
       additionalProperties: false
@@ -5301,8 +5348,9 @@ components:
         - grid_current_l3_topic
         - grid_voltage_topic
       description: |
-        The topics, whole; only `grid_power_limit_topic` may be absent (it then keeps its stored
-        value), and `use_retained` (absent means `false`). The schema states type-level bounds
+        The topics, whole; only `grid_power_limit_topic`, `battery_power_topic` and
+        `solar_power_topic` may be absent (each then keeps its stored value), and `use_retained`
+        (absent means `false`). The schema states type-level bounds
         only; a topic a little over its bound or one that breaks a rule in a `description` is
         422 `invalid_field` naming the field, and one far beyond it is 400. Lengths are UTF-8
         bytes on the server. Every topic: no NUL, `+` or `#`, not starting with `$`, no leading or
@@ -5339,6 +5387,18 @@ components:
             topic left to keep: a PUT without this field stores it empty, answers 200 and ends the
             warning. Same rules as `grid_power_topic`. A retained message on it is read whatever
             `use_retained`.
+        battery_power_topic:
+          type: string
+          maxLength: 72
+          description: |
+            A raw number in watts, positive while the home battery discharges. At most 52 bytes;
+            empty clears the stored topic, absent keeps it. Same rules as `grid_power_topic`.
+        solar_power_topic:
+          type: string
+          maxLength: 72
+          description: |
+            The solar power that the car may use, a raw number in watts. At most 52 bytes; empty
+            clears the stored topic, absent keeps it. Same rules as `grid_power_topic`.
         use_retained:
           type: boolean
           description: |

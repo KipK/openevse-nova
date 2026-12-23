@@ -151,3 +151,12 @@ pub(crate) struct MqttV3 {
     pub v2: MqttV2,
     pub grid_power_limit_topic: String<52>,
 }
+
+/// Record v4 (m2-solar-divert D8): the v3 payload, then the topics of battery power and solar
+/// power for the car. Only written while one of the two is set.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct MqttV4 {
+    pub v3: MqttV3,
+    pub battery_power_topic: String<52>,
+    pub solar_power_topic: String<52>,
+}

@@ -933,6 +933,7 @@ fn mqtt_input() -> MqttInput<'static> {
             grid_voltage_topic: f.topics[4],
             use_retained: f.use_retained,
             grid_power_limit_topic: f.limit_topic,
+            ..MqttMeasurementsInput::default()
         },
     }
 }

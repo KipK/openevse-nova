@@ -6,7 +6,7 @@
 //!
 //! **Staging** ([`stage_mqtt`], [`stage_measurements`]) runs in the task that owns the manager,
 //! merges what the router could not know (the kept password, the default client id, the kept
-//! limit topic) against the record as it is at that moment, and hands one job to the manager,
+//! limit, battery power and solar power topics) against the record as it is at that moment, and hands one job to the manager,
 //! which keeps the other part. The verdict is the next MQTT completion ([`mqtt_result`]): the
 //! manager refuses a second MQTT job until the first ends, so it cannot be another PUT's.
 //! Applying (`ReadingCells::settings_changed`, the task signal) is the applier's, on
@@ -144,9 +144,9 @@ pub fn stage_mqtt(
 }
 
 /// `PUT installer/measurements`, run by the task that owns `config`: the router's topics, with
-/// the stored dynamic power limit topic kept when its field was absent. The stored connection
-/// stays. Refused as [`stage_mqtt`] is (503, 409), then 422 naming a topic under the base topic
-/// or equal to the kept one.
+/// the stored dynamic power limit, battery power and solar power topics each kept when their field
+/// was absent. The stored connection stays. Refused as [`stage_mqtt`] is (503, 409), then 422
+/// naming a topic under the base topic or equal to a kept one.
 pub fn stage_measurements(
     config: &mut ConfigManager,
     slots: &Slots,
@@ -158,11 +158,24 @@ pub fn stage_measurements(
     let MeasurementsUpdate {
         mut measurements,
         keep_power_limit_topic,
+        keep_battery_power_topic,
+        keep_solar_power_topic,
     } = update;
+    let stored = &config.mqtt().measurements;
     if keep_power_limit_topic {
         measurements
             .grid_power_limit_topic
-            .clone_from(&config.mqtt().measurements.grid_power_limit_topic);
+            .clone_from(&stored.grid_power_limit_topic);
+    }
+    if keep_battery_power_topic {
+        measurements
+            .battery_power_topic
+            .clone_from(&stored.battery_power_topic);
+    }
+    if keep_solar_power_topic {
+        measurements
+            .solar_power_topic
+            .clone_from(&stored.solar_power_topic);
     }
     config
         .stage_mqtt_measurements(measurements)
@@ -198,6 +211,8 @@ struct ReadingsDoc {
     grid_current_l3: Option<ReadingDoc>,
     grid_voltage: Option<ReadingDoc>,
     grid_power_limit: Option<ReadingDoc>,
+    battery_power: Option<ReadingDoc>,
+    solar_power: Option<ReadingDoc>,
 }
 
 #[derive(Serialize)]
@@ -239,6 +254,8 @@ struct MeasurementsDoc<'a> {
     grid_current_l3_topic: &'a str,
     grid_voltage_topic: &'a str,
     grid_power_limit_topic: &'a str,
+    battery_power_topic: &'a str,
+    solar_power_topic: &'a str,
     use_retained: bool,
     mqtt_state: &'static str,
     readings: ReadingsDoc,
@@ -283,7 +300,7 @@ fn status_doc(v: &MqttView<'_>) -> StatusDoc {
 }
 
 fn readings_doc(v: &MqttView<'_>) -> ReadingsDoc {
-    // One snapshot for the six readings: a settings change cannot fall between two of them.
+    // One snapshot for all the readings: a settings change cannot fall between two of them.
     let readings = v.cells.snapshot().readings;
     let reading = |q: Quantity| reading_doc(readings[q.index()], v.now_ms);
     ReadingsDoc {
@@ -293,6 +310,8 @@ fn readings_doc(v: &MqttView<'_>) -> ReadingsDoc {
         grid_current_l3: reading(Quantity::GridCurrentL3),
         grid_voltage: reading(Quantity::GridVoltage),
         grid_power_limit: reading(Quantity::GridPowerLimit),
+        battery_power: reading(Quantity::BatteryPower),
+        solar_power: reading(Quantity::SolarPower),
     }
 }
 
@@ -338,6 +357,8 @@ pub fn render_measurements(view: &MqttView<'_>, buf: &mut [u8]) -> Result<Reply,
         grid_current_l3_topic: &m.grid_current_l3_topic,
         grid_voltage_topic: &m.grid_voltage_topic,
         grid_power_limit_topic: &m.grid_power_limit_topic,
+        battery_power_topic: &m.battery_power_topic,
+        solar_power_topic: &m.solar_power_topic,
         use_retained: m.use_retained,
         mqtt_state: view.session.state.as_str(),
         readings: readings_doc(view),

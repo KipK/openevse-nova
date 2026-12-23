@@ -42,7 +42,8 @@ fn largest_mqtt() -> MqttSpec {
     m.user = "u".repeat(32);
     m.password = "p".repeat(64);
     m.use_retained = true;
-    for (i, t) in m.topics.iter_mut().enumerate() {
+    // Six of them: eight this long do not fit beside these texts.
+    for (i, t) in m.topics.iter_mut().enumerate().take(6) {
         *t = format!("m{i}/{}", "x".repeat(49));
     }
     m

@@ -542,6 +542,10 @@ fn scenario_mqtt_record_from_flags_and_a_password_on_stdin() {
     args.extend([
         "--mqtt-topic",
         "grid_power_limit=linky/limit",
+        "--mqtt-topic",
+        "battery_power=home/battery",
+        "--mqtt-topic",
+        "solar_power=home/solar",
         "--mqtt-port",
         "8883",
         "--mqtt-protocol",
@@ -572,7 +576,9 @@ fn scenario_mqtt_record_from_flags_and_a_password_on_stdin() {
             "linky/i2",
             "linky/i3",
             "linky/u",
-            "linky/limit"
+            "linky/limit",
+            "home/battery",
+            "home/solar"
         ]
     );
     assert!(!m.warnings().mqtt_config_unreadable);
@@ -641,7 +647,10 @@ fn scenario_mqtt_refusals_name_the_field_never_the_password() {
     let mut args = MQTT_ARGS.to_vec();
     args.extend(["--mqtt-topic", "grid_powr_limit=a/b"]);
     let err = provision_mqtt(&args, "").unwrap_err();
-    assert!(err.contains("grid_power_limit=<topic>"), "{err}");
+    assert!(
+        err.contains("grid_power_limit|battery_power|solar_power=<topic>"),
+        "{err}"
+    );
     let long = "t".repeat(53);
     let mut args = MQTT_ARGS.to_vec();
     args.extend(["--mqtt-grid-voltage-topic", &long]);

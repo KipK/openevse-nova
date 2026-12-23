@@ -39,6 +39,7 @@ fn input_of<'a>(f: &MqttFields<'a>) -> MqttInput<'a> {
             grid_voltage_topic: f.topics[4],
             use_retained: f.use_retained,
             grid_power_limit_topic: f.limit_topic,
+            ..MqttMeasurementsInput::default()
         },
     }
 }
@@ -156,6 +157,7 @@ fn a_damaged_copy_never_decodes() {
         "mqtt_v1_largest.bin",
         "mqtt_v2_largest.bin",
         "mqtt_v3_largest.bin",
+        "mqtt_v4_largest.bin",
     ] {
         let good = golden(name);
         for at in 0..good.len() {
@@ -172,7 +174,7 @@ fn a_damaged_copy_never_decodes() {
 }
 
 #[test]
-fn versions_and_layouts_outside_v1_to_v3_are_unreadable() {
+fn versions_and_layouts_outside_v1_to_v4_are_unreadable() {
     let v1 = mqtt_v1_bytes(&MqttFields::BASIC);
     let p1 = &v1[2..v1.len() - 4];
     let on = MqttFields {
@@ -191,11 +193,18 @@ fn versions_and_layouts_outside_v1_to_v3_are_unreadable() {
     };
     let v3 = mqtt_bytes(&with_topic);
     let p3 = &v3[2..v3.len() - 4];
-    // scenario_record_from_a_newer_firmware: a v4 envelope.
+    // scenario_record_from_a_newer_firmware: a v5 envelope.
     assert_eq!(
-        decode_mqtt(&envelope(7, 4, p3)),
-        Err(DecodeError::NewerVersion(4))
+        decode_mqtt(&envelope(7, 5, p3)),
+        Err(DecodeError::NewerVersion(5))
     );
+    // v4 with no solar topic bytes, with one of them, with one more byte, and v3 with them.
+    let v4 = mqtt_v4_bytes(&with_topic, "a", "b");
+    let p4 = &v4[2..v4.len() - 4];
+    for bad in [p3, &p4[..p4.len() - 2], &[p4, &[0]].concat()] {
+        assert_eq!(decode_mqtt(&envelope(7, 4, bad)), Err(DecodeError::Payload));
+    }
+    assert_eq!(decode_mqtt(&envelope(7, 3, p4)), Err(DecodeError::Payload));
     // v3 without its topic, with a cut topic, with one more byte, and v2 with a topic.
     for bad in [p2, &p3[..p3.len() - 1], &[p3, &[0]].concat()] {
         assert_eq!(decode_mqtt(&envelope(7, 3, bad)), Err(DecodeError::Payload));
@@ -315,7 +324,7 @@ proptest! {
     #[test]
     fn arbitrary_payloads_never_panic(
         payload in prop::collection::vec(any::<u8>(), 0..=MAX_RECORD_LEN),
-        version in 1u8..=3,
+        version in 1u8..=4,
     ) {
         if let Ok(m) = decode_mqtt(&envelope(7, version, &payload)) {
             let again = encode(&Record::Mqtt(m.clone())).expect("a decoded record re-encodes");
@@ -1196,7 +1205,7 @@ fn scenario_topic_stored() {
 #[test]
 fn scenario_six_topics_of_the_maximum_length() {
     let largest = validate_mqtt(&input_of(&largest_fields()), DEVICE_ID).expect("valid");
-    assert!(largest.topics().iter().all(|(_, t)| t.len() == 52));
+    assert!(largest.topics()[..6].iter().all(|(_, t)| t.len() == 52));
     let mut r = Rig::marked(with_mqtt());
     r.m.stage_mqtt_connection(largest.clone()).expect("staged");
     r.flush();
@@ -1231,6 +1240,7 @@ fn measurements_of(f: &MqttFields<'_>) -> MqttMeasurements {
         grid_voltage_topic: topic(voltage),
         use_retained: f.use_retained,
         grid_power_limit_topic: topic(f.limit_topic),
+        ..MqttMeasurements::default()
     }
 }
 
@@ -1473,6 +1483,8 @@ struct Owned {
     password: String,
     base_topic: String,
     topics: [String; 6],
+    /// Battery power and solar power for the car.
+    solar: [String; 2],
     use_retained: bool,
 }
 
@@ -1508,15 +1520,20 @@ prop_compose! {
         base in "[a-z]{1,27}",
         suffixes in prop::array::uniform6(prop::option::of("[a-z]{1,49}")),
         use_retained in any::<bool>(),
+        solar_suffixes in prop::array::uniform2(prop::option::of("[a-z]{1,16}")),
     ) -> Owned {
         let mut n = 0;
         let topics = suffixes.map(|s| {
             n += 1;
             s.map_or_else(String::new, |s| format!("t{n}/{s}"))
         });
+        let solar = solar_suffixes.map(|s| {
+            n += 1;
+            s.map_or_else(String::new, |s| format!("t{n}/{s}"))
+        });
         Owned {
             enabled, port, protocol, client_id, user, password,
-            base_topic: format!("base/{base}"), topics, use_retained,
+            base_topic: format!("base/{base}"), topics, solar, use_retained,
         }
     }
 }
@@ -1530,18 +1547,37 @@ proptest! {
         next in owned(),
         connection in any::<bool>(),
     ) {
-        let mut r = Rig::marked(flash_of(mqtt_bytes(&before.fields(&before))));
-        let submitted = validate_mqtt(&input_of(&next.fields(&next)), DEVICE_ID).expect("valid");
+        let record = |connection: &Owned, m: &Owned| {
+            let fields = connection.fields(m);
+            match &m.solar {
+                [battery, solar] if battery.is_empty() && solar.is_empty() => mqtt_bytes(&fields),
+                [battery, solar] => mqtt_v4_bytes(&fields, battery, solar),
+            }
+        };
+        let mut r = Rig::marked(flash_of(record(&before, &before)));
+        let fields = next.fields(&next);
+        let submitted = validate_mqtt(
+            &MqttInput {
+                measurements: MqttMeasurementsInput {
+                    battery_power_topic: &next.solar[0],
+                    solar_power_topic: &next.solar[1],
+                    ..input_of(&fields).measurements
+                },
+                ..input_of(&fields)
+            },
+            DEVICE_ID,
+        )
+        .expect("valid");
         let expected = if connection {
             r.m.stage_mqtt_connection(submitted).expect("staged");
-            next.fields(&before)
+            record(&next, &before)
         } else {
             r.m.stage_mqtt_measurements(submitted.measurements).expect("staged");
-            before.fields(&next)
+            record(&before, &next)
         };
         r.flush();
         prop_assert_eq!(&r.completions, &[Completion::MqttStored]);
-        prop_assert_eq!(r.flash.get(&7), Some(&mqtt_bytes(&expected)));
+        prop_assert_eq!(r.flash.get(&7), Some(&expected));
     }
 }
 
@@ -1556,4 +1592,128 @@ fn scenario_return_to_the_previous_image() {
         .expect("staged");
     r.flush();
     assert_eq!(r.flash.get(&7), Some(&mqtt_bytes(&SIX)));
+}
+
+// ---- m2-solar-divert 4.1, 4.2: the topics of the solar measurements ----
+
+const BATTERY: &str = "home/battery/power";
+const SOLAR: &str = "home/solar/for_car";
+
+/// The measurement part of `SIX` with these two topics.
+fn solar_measurements(battery: &str, solar: &str) -> MqttMeasurements {
+    MqttMeasurements {
+        battery_power_topic: topic(battery),
+        solar_power_topic: topic(solar),
+        ..measurements_of(&SIX)
+    }
+}
+
+fn stored_measurements(r: &mut Rig, m: MqttMeasurements) -> &[u8] {
+    r.m.stage_mqtt_measurements(m).expect("staged");
+    r.flush();
+    assert_eq!(r.completions.pop(), Some(Completion::MqttStored));
+    r.flash.get(&7).expect("stored")
+}
+
+#[test]
+fn scenario_battery_power_not_configured() {
+    let grid = validate_mqtt_measurements(&MqttMeasurementsInput {
+        grid_power_topic: "meter/power",
+        ..MqttMeasurementsInput::default()
+    })
+    .expect("valid");
+    let topics = grid.topics();
+    for q in [Quantity::BatteryPower, Quantity::SolarPower] {
+        assert_eq!(topics[q.index()].1, "", "{q:?}");
+    }
+    assert_eq!(
+        topics[Quantity::BatteryPower.index()].0,
+        "battery_power_topic"
+    );
+    assert_eq!(topics[Quantity::SolarPower.index()].0, "solar_power_topic");
+}
+
+#[test]
+fn scenario_unit_without_solar_topics() {
+    let mut r = Rig::marked(flash_of(mqtt_bytes(&SIX)));
+    let other = MqttFields {
+        topics: [
+            "home/other_power",
+            SIX.topics[1],
+            SIX.topics[2],
+            SIX.topics[3],
+            SIX.topics[4],
+        ],
+        ..SIX
+    };
+    let stored = stored_measurements(&mut r, measurements_of(&other));
+    assert_eq!(stored, mqtt_bytes(&other), "the v3 record, byte for byte");
+    assert_eq!(stored[1], 3);
+}
+
+#[test]
+fn scenario_battery_power_topic_stored() {
+    for (battery, solar) in [(BATTERY, ""), ("", SOLAR), (BATTERY, SOLAR)] {
+        let mut r = Rig::marked(flash_of(mqtt_bytes(&SIX)));
+        let m = solar_measurements(battery, solar);
+        let stored = stored_measurements(&mut r, m.clone());
+        assert_eq!(stored, mqtt_v4_bytes(&SIX, battery, solar));
+        let after = load(&r.flash);
+        assert_eq!(
+            after.mqtt(),
+            &MqttSettings {
+                measurements: m,
+                ..basic()
+            }
+        );
+        assert_eq!(
+            after.mqtt().topics()[Quantity::BatteryPower.index()].1,
+            battery
+        );
+        assert_eq!(after.mqtt().topics()[Quantity::SolarPower.index()].1, solar);
+        assert!(!after.warnings().mqtt_config_unreadable);
+    }
+}
+
+#[test]
+fn scenario_record_stored_before_the_solar_topics() {
+    for bytes in [mqtt_v1_bytes(&SIX), mqtt_v2_bytes(&SIX), mqtt_bytes(&SIX)] {
+        let m = load(&flash_of(bytes));
+        assert_eq!(m.mqtt().measurements.battery_power_topic.as_str(), "");
+        assert_eq!(m.mqtt().measurements.solar_power_topic.as_str(), "");
+        assert!(!m.warnings().mqtt_config_unreadable);
+    }
+}
+
+#[test]
+fn scenario_topic_cleared_before_going_back() {
+    let mut r = Rig::marked(flash_of(mqtt_v4_bytes(&SIX, BATTERY, SOLAR)));
+    // What the previous image reads: the v3 record, connection and six topics as stored.
+    let stored = stored_measurements(&mut r, measurements_of(&SIX));
+    assert_eq!(stored, mqtt_bytes(&SIX));
+}
+
+/// The texts of `largest_fields` with all eight topics cut to `len` bytes.
+fn eight(len: usize) -> (MqttSettings, Vec<u8>) {
+    let mut f = largest_fields();
+    f.topics = f.topics.map(|t| &t[..len]);
+    f.limit_topic = &f.limit_topic[..len];
+    let battery = format!("m6/{}", "x".repeat(len - 3));
+    let solar = format!("m7/{}", "x".repeat(len - 3));
+    let mut input = input_of(&f);
+    input.measurements.battery_power_topic = &battery;
+    input.measurements.solar_power_topic = &solar;
+    let settings = validate_mqtt(&input, DEVICE_ID).expect("valid at every field");
+    let bytes = mqtt_v4_bytes(&f, &battery, &solar);
+    (settings, bytes)
+}
+
+#[test]
+fn the_largest_v4_record_is_560_bytes_and_matches_its_golden() {
+    let (settings, built) = eight(40);
+    let bytes = encode(&Record::Mqtt(settings.clone())).expect("fits");
+    assert_eq!(bytes.len(), MAX_RECORD_LEN);
+    assert_eq!(bytes.as_slice(), built);
+    assert_eq!(bytes.as_slice(), golden("mqtt_v4_largest.bin"));
+    assert_eq!(decode_mqtt(&golden("mqtt_v4_largest.bin")), Ok(settings));
 }

@@ -484,6 +484,9 @@ pub struct MqttMeasurementsInput<'a> {
     pub use_retained: bool,
     /// The dynamic power limit (m2-load-shedding D9).
     pub grid_power_limit_topic: &'a str,
+    /// Home battery power and solar power for the car (m2-solar-divert D8).
+    pub battery_power_topic: &'a str,
+    pub solar_power_topic: &'a str,
 }
 
 /// The rules the measurement part can be held to alone (m2-measurements-page D2): lengths, topic
@@ -506,6 +509,8 @@ fn bounded_measurements(i: &MqttMeasurementsInput<'_>) -> Result<MqttMeasurement
         grid_voltage_topic: bounded("grid_voltage_topic", i.grid_voltage_topic, 0)?,
         use_retained: i.use_retained,
         grid_power_limit_topic: bounded("grid_power_limit_topic", i.grid_power_limit_topic, 0)?,
+        battery_power_topic: bounded("battery_power_topic", i.battery_power_topic, 0)?,
+        solar_power_topic: bounded("solar_power_topic", i.solar_power_topic, 0)?,
     })
 }
 

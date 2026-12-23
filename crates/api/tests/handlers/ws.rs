@@ -565,8 +565,8 @@ fn the_worst_case_state_frame_fits_the_frame_buffer() {
         .expect("fits")
         .expect("a state");
     assert!(len <= FRAME_BUF);
-    // `m2-load-shedding` D10: 2,688 B of state and its envelope.
-    assert_eq!((render::STATE_BUF, FRAME_BUF), (2688, 2768));
+    // `m2-solar-divert` D11: 2,880 B of state and its envelope.
+    assert_eq!((render::STATE_BUF, FRAME_BUF), (2880, 2960));
 }
 
 fn all_event_kinds() -> Vec<(&'static str, EventKind)> {

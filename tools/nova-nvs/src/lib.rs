@@ -364,7 +364,7 @@ fn records(spec: &Spec) -> Result<Vec<Record>, String> {
         if m.client_id.is_empty() || m.base_topic.is_empty() {
             return Err("mqtt: --mqtt-client-id and --mqtt-base-topic are required".into());
         }
-        let [power, l1, l2, l3, voltage, power_limit] = &m.topics;
+        let [power, l1, l2, l3, voltage, power_limit, battery, solar] = &m.topics;
         let mqtt = validate_mqtt(
             &MqttInput {
                 enabled: true,
@@ -383,6 +383,8 @@ fn records(spec: &Spec) -> Result<Vec<Record>, String> {
                     grid_voltage_topic: voltage,
                     use_retained: m.use_retained,
                     grid_power_limit_topic: power_limit,
+                    battery_power_topic: battery,
+                    solar_power_topic: solar,
                 },
             },
             [0; 3],

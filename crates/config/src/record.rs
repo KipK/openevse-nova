@@ -5,6 +5,7 @@
 use core::fmt;
 
 use evse_core::charger::{ChargerConfig, Mode, TemporarySetting, UserSettings};
+use evse_core::measurement::Quantity;
 use evse_core::shedding::{Fallback, Settings as Shedding};
 use evse_core::solar::{Battery, Reference, Settings as Solar};
 use heapless::{String, Vec};
@@ -12,7 +13,7 @@ use heapless::{String, Vec};
 use crate::crc::crc32;
 use crate::dto::{
     CredentialsV1, EnergyV1, InstallerV1, InstallerV2, InstallerV3, InstallerV4, ModeV1,
-    MqttProtocolV1, MqttV1, MqttV2, MqttV3, ProvisioningV1, SheddingV1, SolarV1, SystemV1,
+    MqttProtocolV1, MqttV1, MqttV2, MqttV3, MqttV4, ProvisioningV1, SheddingV1, SolarV1, SystemV1,
     TemporaryV1, UserV1,
 };
 use crate::error::{DecodeError, FieldError};
@@ -41,8 +42,9 @@ pub const fn current_version(key: RecordKey) -> u8 {
         | RecordKey::Provisioning
         | RecordKey::Energy => 1,
         // v2 adds `use_retained` (m2-mqtt-client D11), v3 the topic of the dynamic power limit
-        // (m2-load-shedding D9). v1 and v2 are read, never written.
-        RecordKey::Mqtt => 3,
+        // (m2-load-shedding D9), v4 the topics of battery power and solar power for the car
+        // (m2-solar-divert D8). v3 is still written while neither is set, v1 and v2 never.
+        RecordKey::Mqtt => 4,
     }
 }
 /// Nominal voltage when the system record is absent or unreadable (design D4).
@@ -141,14 +143,17 @@ pub struct MqttMeasurements {
     pub use_retained: bool,
     /// The dynamic power limit (m2-load-shedding D9).
     pub grid_power_limit_topic: MqttTopic,
+    /// Home battery power and solar power for the car (m2-solar-divert D8).
+    pub battery_power_topic: MqttTopic,
+    pub solar_power_topic: MqttTopic,
 }
 
 impl MqttMeasurements {
-    /// How many topics [`Self::topics`] holds. The quantities after them have none.
-    pub const TOPIC_COUNT: usize = 6;
+    /// How many topics [`Self::topics`] holds: one per `Quantity`.
+    pub const TOPIC_COUNT: usize = Quantity::COUNT;
 
     /// The measurement topics with their field names, in `Quantity` order: grid power, current
-    /// L1, L2, L3, voltage, dynamic power limit.
+    /// L1, L2, L3, voltage, dynamic power limit, battery power, solar power for the car.
     pub fn topics(&self) -> [(&'static str, &str); Self::TOPIC_COUNT] {
         [
             ("grid_power_topic", &self.grid_power_topic),
@@ -157,6 +162,8 @@ impl MqttMeasurements {
             ("grid_current_l3_topic", &self.grid_current_l3_topic),
             ("grid_voltage_topic", &self.grid_voltage_topic),
             ("grid_power_limit_topic", &self.grid_power_limit_topic),
+            ("battery_power_topic", &self.battery_power_topic),
+            ("solar_power_topic", &self.solar_power_topic),
         ]
     }
 }
@@ -209,6 +216,17 @@ impl MqttSettings {
     /// What a client may see: the password as a flag (A13).
     pub fn password_set(&self) -> bool {
         self.password.is_set()
+    }
+
+    /// The version this value is written in: v4 only when a topic of the solar measurements is
+    /// set, so a unit without them stays readable by the image before them.
+    pub(crate) fn newest_version(&self) -> u8 {
+        let m = &self.measurements;
+        if m.battery_power_topic.is_empty() && m.solar_power_topic.is_empty() {
+            3
+        } else {
+            current_version(RecordKey::Mqtt)
+        }
     }
 
     /// [`MqttMeasurements::topics`] of these settings.
@@ -492,10 +510,11 @@ pub fn charger_config(installer: Option<&Installer>, system: &SystemConfig) -> C
 }
 
 /// Validate, then serialise as the current schema version (an installer record without solar
-/// settings: v3).
+/// settings, or an MQTT record without solar topics: v3).
 pub fn encode(record: &Record) -> Result<RecordBytes, FieldError> {
     let version = match record {
         Record::Installer(i) => i.newest_version(),
+        Record::Mqtt(m) => m.newest_version(),
         _ => current_version(record.key()),
     };
     encode_version(record, version)
@@ -504,11 +523,12 @@ pub fn encode(record: &Record) -> Result<RecordBytes, FieldError> {
 /// Validate, then serialise in `version` (m1-ota D7: before the image mark an existing record
 /// is rewritten in the version it was read in). One payload per version this image writes:
 /// the one of [`current_version`], and installer v1 to v3 for a value they hold whole
-/// (`Installer::fits`).
+/// (`Installer::fits`). An MQTT record has one version per value (`MqttSettings::newest_version`).
 pub fn encode_version(record: &Record, version: u8) -> Result<RecordBytes, FieldError> {
     let unknown = || FieldError::format("record", "unknown version");
     let writable = match record {
         Record::Installer(i) => i.fits(version),
+        Record::Mqtt(m) => version == m.newest_version(),
         _ => version == current_version(record.key()),
     };
     if !writable {
@@ -572,7 +592,13 @@ pub fn encode_version(record: &Record, version: u8) -> Result<RecordBytes, Field
             },
             &mut payload,
         )?,
-        Record::Mqtt(m) => to_payload(&mqtt_to_dto(m)?, &mut payload)?,
+        Record::Mqtt(m) => {
+            let v3 = mqtt_to_dto(m)?;
+            match version {
+                3 => to_payload(&v3, &mut payload)?,
+                _ => to_payload(&mqtt_v4(v3, m), &mut payload)?,
+            }
+        }
     };
     let mut out = RecordBytes::new();
     let too_big = || FieldError::format("record", "does not fit in 560 bytes");
@@ -584,6 +610,14 @@ pub fn encode_version(record: &Record, version: u8) -> Result<RecordBytes, Field
     out.extend_from_slice(&crc.to_le_bytes())
         .map_err(|_| too_big())?;
     Ok(out)
+}
+
+fn mqtt_v4(v3: MqttV3, m: &MqttSettings) -> MqttV4 {
+    MqttV4 {
+        v3,
+        battery_power_topic: m.measurements.battery_power_topic.clone(),
+        solar_power_topic: m.measurements.solar_power_topic.clone(),
+    }
 }
 
 fn to_payload<T: serde::Serialize>(v: &T, buf: &mut [u8]) -> Result<usize, FieldError> {
@@ -797,18 +831,20 @@ pub fn decode_mqtt(bytes: &[u8]) -> Result<MqttSettings, DecodeError> {
     match open(RecordKey::Mqtt, bytes)? {
         // One DTO is live whichever arm runs (A34): the v1 payload is read first, and what follows
         // it says which version it is. A v2 record is that payload plus one bool byte (A31), a v3
-        // record a v2 one plus a topic; a byte other than 0 or 1, a missing one or a longer tail is
+        // record a v2 one plus a topic, a v4 record a v3 one plus two topics; a byte other than 0 or 1, a missing one or a longer tail is
         // `Payload`, as `parse` would say.
-        (v @ 1..=3, payload) => {
+        (v @ 1..=4, payload) => {
             let (v1, rest): (MqttV1, &[u8]) =
                 postcard::take_from_bytes(payload).map_err(|_| DecodeError::Payload)?;
-            let (use_retained, limit_topic) = match (v, rest) {
-                (1, []) => (false, String::new()),
-                (2, [flag @ (0 | 1)]) => (*flag == 1, String::new()),
-                (3, [flag @ (0 | 1), topic @ ..]) => (*flag == 1, parse(topic)?),
+            let none = MqttTopic::new;
+            let (use_retained, later) = match (v, rest) {
+                (1, []) => (false, [none(), none(), none()]),
+                (2, [flag @ (0 | 1)]) => (*flag == 1, [none(), none(), none()]),
+                (3, [flag @ (0 | 1), topic @ ..]) => (*flag == 1, [parse(topic)?, none(), none()]),
+                (4, [flag @ (0 | 1), topics @ ..]) => (*flag == 1, parse(topics)?),
                 _ => return Err(DecodeError::Payload),
             };
-            mqtt_from_dto(v1, use_retained, limit_topic)
+            mqtt_from_dto(v1, use_retained, later)
         }
         (v, _) => Err(DecodeError::UnknownVersion(v)),
     }
@@ -817,7 +853,8 @@ pub fn decode_mqtt(bytes: &[u8]) -> Result<MqttSettings, DecodeError> {
 fn mqtt_from_dto(
     d: MqttV1,
     use_retained: bool,
-    grid_power_limit_topic: MqttTopic,
+    // The topics added after v2: dynamic power limit, battery power, solar power for the car.
+    [grid_power_limit_topic, battery_power_topic, solar_power_topic]: [MqttTopic; 3],
 ) -> Result<MqttSettings, DecodeError> {
     let protocol = match d.protocol {
         MqttProtocolV1::V5 => MqttProtocol::V5,
@@ -840,6 +877,8 @@ fn mqtt_from_dto(
             grid_voltage_topic: d.grid_voltage_topic,
             use_retained,
             grid_power_limit_topic,
+            battery_power_topic,
+            solar_power_topic,
         },
     };
     validate_mqtt_fields(&settings).map_err(DecodeError::Invalid)?;

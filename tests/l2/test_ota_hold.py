@@ -447,8 +447,8 @@ def test_scenario_hold_proven_with_the_controller_already_paused_by_nova(unit, i
 
 
 def test_scenario_held_upload_keeps_its_reserve_at_its_first_sector(unit, images):
-    """3 streams, nothing else in flight, the hold proven: the free heap sits between the held need (49,256 B) and the
-    full need (61,544 B), so the upload passes `Block::take` with the held reserve and must pass `ota::start` with the
+    """3 streams, nothing else in flight, the hold proven: the free heap sits between the held need (49,640 B) and the
+    full need (61,928 B), so the upload passes `Block::take` with the held reserve and must pass `ota::start` with the
     same one: it writes its first sector and runs to its end (422 `sha256`), never 503 `busy` (design D7, I11)."""
     from test_stream_heap import FULL_NEED, HELD_NEED, _connect, _stats
     from ota_chain import STATION_HOST

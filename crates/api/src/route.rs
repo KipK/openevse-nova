@@ -166,12 +166,14 @@ impl fmt::Debug for MqttUpdate {
 }
 
 /// The measurement part of a PUT, validated by `config` as far as it can be alone. An absent
-/// `grid_power_limit_topic` (`keep_power_limit_topic`) is filled in with the stored one by
-/// [`crate::mqtt::resource::stage_measurements`].
+/// `grid_power_limit_topic`, `battery_power_topic` or `solar_power_topic` (the `keep_` flags) is
+/// filled in with the stored one by [`crate::mqtt::resource::stage_measurements`].
 #[derive(Clone, Debug)]
 pub struct MeasurementsUpdate {
     pub measurements: MqttMeasurements,
     pub keep_power_limit_topic: bool,
+    pub keep_battery_power_topic: bool,
+    pub keep_solar_power_topic: bool,
 }
 
 /// A validated Wi-Fi join body (`POST installer/wifi-join`). `psk` is `None` when the request had
@@ -672,11 +674,15 @@ fn parse_measurements(body: &[u8]) -> Result<MeasurementsUpdate, ApiError> {
         grid_voltage_topic: &r.grid_voltage_topic,
         use_retained: r.use_retained,
         grid_power_limit_topic: r.grid_power_limit_topic.as_deref().unwrap_or_default(),
+        battery_power_topic: r.battery_power_topic.as_deref().unwrap_or_default(),
+        solar_power_topic: r.solar_power_topic.as_deref().unwrap_or_default(),
     })
     .map_err(invalid_field)?;
     Ok(MeasurementsUpdate {
         measurements,
         keep_power_limit_topic: r.grid_power_limit_topic.is_none(),
+        keep_battery_power_topic: r.battery_power_topic.is_none(),
+        keep_solar_power_topic: r.solar_power_topic.is_none(),
     })
 }
 

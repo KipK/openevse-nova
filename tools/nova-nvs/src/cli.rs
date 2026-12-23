@@ -44,7 +44,7 @@ options:
   --mqtt-client-id ID --mqtt-base-topic T
   --mqtt-grid-power-topic T --mqtt-grid-current-l1-topic T --mqtt-grid-current-l2-topic T
   --mqtt-grid-current-l3-topic T --mqtt-grid-voltage-topic T
-  --mqtt-topic grid_power_limit=T
+  --mqtt-topic grid_power_limit=T (also battery_power=T, solar_power=T)
                               measurement topics, at most 52 bytes, empty = not subscribed
   --mqtt-use-retained         accept retained messages as marked readings (default off)
   --secrets FILE|-            lines key=value, keys: ap_psk, wifi_psk, installer_pin, mqtt_password
@@ -127,10 +127,16 @@ fn provision(args: &[String], stdin: &mut dyn Read) -> Result<String, String> {
             "--mqtt-grid-voltage-topic" => mqtt.topics[4] = value()?,
             "--mqtt-topic" => {
                 let v = value()?;
-                let Some(topic) = v.strip_prefix("grid_power_limit=") else {
-                    return Err("--mqtt-topic: grid_power_limit=<topic>".into());
+                let (slot, topic) = match v.split_once('=') {
+                    Some(("grid_power_limit", topic)) => (5, topic),
+                    Some(("battery_power", topic)) => (6, topic),
+                    Some(("solar_power", topic)) => (7, topic),
+                    _ => {
+                        let names = "grid_power_limit|battery_power|solar_power";
+                        return Err(format!("--mqtt-topic: {names}=<topic>"));
+                    }
                 };
-                mqtt.topics[5] = topic.into();
+                mqtt.topics[slot] = topic.into();
             }
             "--mqtt-use-retained" => mqtt.use_retained = true,
             "--installer-max-ma" => spec.installer_max_ma = Some(number(&value()?)?),
