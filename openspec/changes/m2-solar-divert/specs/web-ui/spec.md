@@ -251,7 +251,7 @@ While a form of the MQTT, Measurements, Load shedding or Solar section holds an 
 - **THEN** the Solar section says to save first and then open Measurements, with no link
 
 ### Requirement: Help opens in a small window on request
-The Measurements, MQTT, Load shedding and Solar sections SHALL offer a "?" button beside the settings that have a help text. Its accessible name SHALL name that setting. It SHALL open a window over the page with the help text, and closing the window SHALL return the focus to the button and leave the page, with its unsaved edits, as it was. The setup steps SHALL offer no "?" button.
+The Measurements, MQTT, Load shedding and Solar sections SHALL offer a "?" button beside the settings that have a help text. Its accessible name SHALL name that setting. It SHALL open a window over the page with the help text, and closing the window SHALL return the focus to the button and leave the page, with its unsaved edits, as it was. The setup steps SHALL offer no "?" button. While a window of the UI is open, the page behind it SHALL NOT scroll.
 
 #### Scenario: Help of a setting
 - **WHEN** the user presses "?" beside Grid power with the UI in French
