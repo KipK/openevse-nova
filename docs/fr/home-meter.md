@@ -73,7 +73,7 @@ triggers:
 actions:
   - repeat:
       for_each:
-        - key: apparent_power
+        - key: apparent_power # three-phase Linky in standard mode: total_apparent_power
           topic: nova/meter/grid_power
           factor: 1 # -1 if the direction is wrong, 1000 if your meter sends kW
         - key: rms_current
@@ -99,6 +99,7 @@ actions:
 ```
 
 - **Signe et unité** : ne changez `factor` que pour la puissance réseau, jamais pour la tension ou le courant. Mettez `-1000` pour des kW en sens inversé.
+- **Linky triphasé en mode standard** : `apparent_power` ne donne que la phase 1. Remplacez-le par `total_apparent_power`, sinon le délestage ne verra qu’environ un tiers de ce que la maison consomme.
 - **Panneaux solaires** : la puissance apparente d’un Linky ne montre que ce que vous prenez. Voyez [Linky avec panneaux solaires](#linky-avec-panneaux-solaires).
 - **Gardez `retain: false`**, et laissez l’option `retain` de l’appareil désactivée dans zigbee2mqtt.
 - **Anciennes valeurs** : avec l’option `cache_state` de zigbee2mqtt (activée par défaut), chaque message répète toutes les valeurs. Si l’une cesse d’évoluer alors que les autres continuent, Nova ne peut pas le voir.
@@ -115,7 +116,7 @@ advanced:
   output: attribute_and_json
 ```
 
-Utilisez alors des topics comme `zigbee2mqtt/zlinky/apparent_power` ou `zigbee2mqtt/zlinky/rms_current`. Un ZLinky ne lit certaines valeurs que toutes les 600 secondes tant que vous ne changez pas son `measurement_poll_interval` : vérifiez que chaque valeur utilisée arrive environ toutes les 30 secondes. N’utilisez pas `attribute` seul : Home Assistant cesserait de se mettre à jour. Ce réglage concerne tous vos appareils Zigbee et double à peu près leurs messages. Gardez des topics courts (52 caractères au plus) : renommez l’appareil si besoin.
+Utilisez alors des topics comme `zigbee2mqtt/zlinky/apparent_power` (en triphasé, mode standard : `total_apparent_power`) ou `zigbee2mqtt/zlinky/rms_current`. Un ZLinky ne lit certaines valeurs que toutes les 600 secondes tant que vous ne changez pas son `measurement_poll_interval` : vérifiez que chaque valeur utilisée arrive environ toutes les 30 secondes. N’utilisez pas `attribute` seul : Home Assistant cesserait de se mettre à jour. Ce réglage concerne tous vos appareils Zigbee et double à peu près leurs messages. Gardez des topics courts (52 caractères au plus) : renommez l’appareil si besoin.
 
 ## Linky avec panneaux solaires
 
@@ -149,7 +150,7 @@ actions:
 ```
 
 - Vérifiez sur la page de l’appareil que les deux valeurs existent. Elles n’existent qu’avec le Linky en mode standard. Les deux doivent arriver environ toutes les 30 secondes : voyez `measurement_poll_interval` [plus bas](#compteurs-qui-envoient-eux-mêmes).
-- **Linky triphasé** : pour ce que vous prenez, utilisez le total des trois phases, sans doute `total_apparent_power`. Vérifiez sur la page de l’appareil.
+- **Linky triphasé** : pour ce que vous prenez, utilisez `total_apparent_power`. `apparent_power` ne donne que la phase 1.
 - **La batterie d’abord, sans compteur en W** : retirez 300 de ce que vous envoyez. Remplacez les lignes de `payload` par :
 
 ```yaml

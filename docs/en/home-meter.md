@@ -73,7 +73,7 @@ triggers:
 actions:
   - repeat:
       for_each:
-        - key: apparent_power
+        - key: apparent_power # three-phase Linky in standard mode: total_apparent_power
           topic: nova/meter/grid_power
           factor: 1 # -1 if the direction is wrong, 1000 if your meter sends kW
         - key: rms_current
@@ -99,6 +99,7 @@ actions:
 ```
 
 - **Sign and unit**: change `factor` on the grid power only, never on voltage or current. Use `-1000` for both kW and a reversed direction.
+- **Three-phase Linky in standard mode**: `apparent_power` is phase 1 only. Replace it with `total_apparent_power`, or load shedding will see about a third of what the house uses.
 - **Solar panels**: a Linky's apparent power only shows what you take. See [Linky with solar panels](#linky-with-solar-panels).
 - **Keep `retain: false`**, and keep the zigbee2mqtt device's `retain` option off.
 - **Old values**: with zigbee2mqtt's `cache_state` option (on by default), each message repeats all values. If one stops updating while others go on, Nova cannot tell.
@@ -115,7 +116,7 @@ advanced:
   output: attribute_and_json
 ```
 
-Then use topics such as `zigbee2mqtt/zlinky/apparent_power` or `zigbee2mqtt/zlinky/rms_current`. A ZLinky reads some values only every 600 seconds unless you change its `measurement_poll_interval`: check that each value you use arrives about every 30 seconds. Do not use `attribute` alone: Home Assistant would stop updating. This setting applies to all your Zigbee devices and about doubles their messages. Keep topics short (52 characters at most): rename the device if needed.
+Then use topics such as `zigbee2mqtt/zlinky/apparent_power` (three-phase in standard mode: `total_apparent_power`) or `zigbee2mqtt/zlinky/rms_current`. A ZLinky reads some values only every 600 seconds unless you change its `measurement_poll_interval`: check that each value you use arrives about every 30 seconds. Do not use `attribute` alone: Home Assistant would stop updating. This setting applies to all your Zigbee devices and about doubles their messages. Keep topics short (52 characters at most): rename the device if needed.
 
 ## Linky with solar panels
 
@@ -149,7 +150,7 @@ actions:
 ```
 
 - Check on the device page that both values exist. They exist only with the Linky in standard mode. Both must arrive about every 30 seconds: see `measurement_poll_interval` [below](#meters-that-send-by-themselves).
-- **Three-phase Linky**: use the total of the three phases for what you take, probably `total_apparent_power`. Check on the device page.
+- **Three-phase Linky**: use `total_apparent_power` for what you take. `apparent_power` is phase 1 only.
 - **Battery first, with no meter in W**: take 300 off what you send. Replace the `payload` lines with:
 
 ```yaml
