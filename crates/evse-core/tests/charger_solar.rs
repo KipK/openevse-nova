@@ -247,9 +247,9 @@ fn scenario_controller_that_stays_in_state_0x00() {
 fn scenario_start_command_sent_again() {
     let (mut house, from) = until_enable(no_hold(), Some(Override::Mute));
     let sent = house.h.sent[house.h.index_of(from, "FE").unwrap()].at_ms;
-    // No state is read: a new current sends no `$AT`.
+    // The second one is answered, and no pilot is ever read.
     house.h.ctl.at_events = false;
-    house.h.ctl.override_next("FE", Override::Mute);
+    house.h.ctl.awake_state = 0x00;
     house.sun(Sun::Spare(0));
     let mut ended = None;
     let mut again = None;
@@ -262,7 +262,7 @@ fn scenario_start_command_sent_again() {
         }
     });
     assert!(again.expect("not sent again") - sent >= 2_000);
-    assert!(ended.expect("held for ever") - sent <= 15_000);
+    assert_eq!(ended.expect("held for ever") - sent, 15_000);
 }
 
 // ---- the mode and the option -----------------------------------------------------------------
@@ -442,6 +442,25 @@ fn a_reboot_soon_after_the_choice_of_solar_waits_for_a_steady_surplus() {
     house.run(120_000);
     let sb = house.h.index_of(from, "SB").expect("no start");
     assert!(house.h.sent[sb].at_ms >= chosen + 60_000);
+}
+
+/// A start of mode Normal goes on in mode Solar, but proves no sun: the controller reboots before
+/// its outcome is read.
+#[test]
+fn a_start_of_mode_normal_proves_no_sun() {
+    let mut house = House::charging(no_hold());
+    house.command(Command::SetMode(Mode::Off));
+    house.run(35_000);
+    let from = house.h.sent.len();
+    house.command(Command::SetMode(Mode::Normal));
+    assert_eq!(house.h.count(from, "FE"), 1);
+    house.command(Command::SetMode(Mode::Solar));
+    let chosen = house.h.now;
+    assert_eq!(house.cap(), 9_000);
+    let from = house.h.sent.len();
+    house.reboot();
+    house.starts_once(from, 120_000);
+    assert!(house.first_wake(from).unwrap() >= chosen + 60_000);
 }
 
 #[test]

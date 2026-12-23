@@ -183,6 +183,8 @@ enum Op {
     },
     /// The installer's solar option.
     SolarOption(bool),
+    /// An external stop, a `Resume` in the sun whose `$FE` gets no answer, and a gate closes.
+    UnansweredResume,
 }
 
 /// See [`ChargerHarness::crash_nova_blind`].
@@ -456,6 +458,7 @@ fn solar_op() -> impl Strategy<Value = Op> {
         1 => Just(Op::Cmd(Command::Resume)),
         4 => (sun, ms).prop_map(|(spare_w, ms)| Op::Sun { spare_w, ms }),
         1 => prop::bool::weighted(0.8).prop_map(Op::SolarOption),
+        1 => Just(Op::UnansweredResume),
     ]
 }
 
@@ -514,6 +517,23 @@ fn apply(h: &mut ChargerHarness, op: Op) {
                     break;
                 }
             }
+        }
+        Op::UnansweredResume if running => {
+            apply(h, Op::LocalSleep(Cause::Own));
+            apply(
+                h,
+                Op::Sun {
+                    spare_w: Some(3_000),
+                    ms: 100_000,
+                },
+            );
+            h.ctl.override_next("FE", Override::Mute);
+            let _ = h.command(Command::Resume);
+            let max_ma = h.installer_max_ma;
+            h.set_installer_max(0);
+            h.ctl.clear_overrides();
+            h.advance(3_000);
+            h.set_installer_max(max_ma);
         }
         Op::SolarOption(on) => {
             h.grid.as_mut().expect("the solar property").solar.enabled = on;
@@ -1032,13 +1052,13 @@ fn scenario_mode_solar_ends_no_stop() {
     }
     let c = counts.into_inner();
     let pct = |n: u32| f64::from(n) * 100.0 / f64::from(c.cases.max(1));
-    // Minimums at about 60 % of the shares measured over 10 000 cases (34.3 and 1.6 %).
+    // Minimums at about 60 % of the shares measured over 5 000 cases (44.7 and 10.3 %).
     let shares = [
-        ("$FE in mode Solar", pct(c.fe_solar), 20.0),
+        ("$FE in mode Solar", pct(c.fe_solar), 26.0),
         (
             "$FE in mode Solar ending an external stop",
             pct(c.fe_solar_after_external),
-            0.9,
+            6.0,
         ),
     ];
     eprintln!("coverage over {} cases:", c.cases);
