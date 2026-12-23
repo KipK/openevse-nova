@@ -45,6 +45,8 @@ pub struct House {
     pub period_ms: u64,
     next_reading: u64,
     pub car_max_ma: u32,
+    /// `$GG` has no value any more.
+    pub gg_lost: bool,
     /// Times of the readings: the value without the car, `None` for a bad one.
     pub readings: Vec<(u64, Option<i32>)>,
     /// (time, what the car drew) at each step.
@@ -93,6 +95,7 @@ impl House {
             period_ms: 10_000,
             next_reading: 0,
             car_max_ma: 32_000,
+            gg_lost: false,
             readings: Vec::new(),
             car: Vec::new(),
             battery: None,
@@ -165,7 +168,7 @@ impl House {
     /// The car draws, and the meter reads if it is due. Taken by the next control turn.
     fn read(&mut self) {
         let car_ma = self.car_ma();
-        self.h.ctl.gg_ma = Some(car_ma as i32);
+        self.h.ctl.gg_ma = Some(if self.gg_lost { -1 } else { car_ma as i32 });
         self.car.push((self.h.now, car_ma));
         self.read_battery();
         if self.h.now < self.next_reading {
@@ -244,6 +247,15 @@ impl House {
     pub fn command(&mut self, cmd: Command) {
         if let Err(e) = self.h.command(cmd) {
             panic!("{cmd:?} at {}: {e:?}", self.h.now);
+        }
+    }
+
+    /// A vehicle is there or not. A controller that is awake sees it at once.
+    pub fn plug(&mut self, there: bool) {
+        self.h.ctl.awake_state = if there { 0x03 } else { 0x01 };
+        if matches!(self.h.ctl.state, 0x01..=0x03) {
+            let at = self.h.ctl.wake_by_itself(self.h.now);
+            self.h.inject(&at);
         }
     }
 

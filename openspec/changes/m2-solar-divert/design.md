@@ -25,7 +25,7 @@ Evidence is source (file:line, read 2026-12-23), documentation, or a measurement
 | A7 | `BelowMinimum` closes when the permitted current is under 6000 mA; caps tie in declaration order; 6 caps today | `constraints.rs:95-116`, `:350` |
 | A8 | A closing gate cancels a resume decision and latches the external stop again; a pause by a gate is handed over across a restart, panic and watchdog included, whatever the mode | `charger/mod.rs:1011-1036`, `:286-308`; `run_state.rs:502-513`; `m2-pause-across-restart` A8 to A11 [L3 for restarts] |
 | A9 | The code compares with `Mode::Normal` at the mode command, the pause and the resume time of the charger, and at three places of the configuration | `charger/mod.rs:525-539`, `:555`, `:1285`; `config/src/manager.rs:433`, `:1811`; record conversion `record.rs:820`, `:864` (`main`, 84cecb2e) |
-| A10 | `$FE` goes out only when no `$SC` is pending or rate-limited; the boot lock is released only once the target current was accepted | `crates/rapi/src/link/reconcile.rs:74-77`; `link/mod.rs:874` |
+| A10 | `$FE` goes out only when no `$SC` is pending or rate-limited; the boot lock is released only once the `$SC` of the target was answered with the current in force, `$NK n` included | `crates/rapi/src/link/reconcile.rs:74-77`; `link/mod.rs:874` |
 | A11 | `$FS` and `$FE` without a vehicle move neither the relay nor the EEPROM: `Sleep()` and `Enable()` change the state and the pilot only, the relay closes in state C | `../open_evse/firmware/open_evse/J1772EvseController.cpp:710-728`, `:748-768`, `:1917-1938`; same code at 8.2.0 and 8.2.3. L2 2026-12-23 (task 0.3, bcd24070): five pauses and resumes without a vehicle, five `$FS` and five `$FE`, all `$OK`, no `$GS` at 0x03, every `$SC` with ` V`, no flash write (`flash.ops` 0, `nvs` bytes identical). The simulator sends no `$AT` there and skips 0x00: that window is not covered |
 | A12 | The installer record is at version 3 and at most 22 B; a record can be written in the oldest version that holds its values | `config/src/record.rs:30-45`, `:250-256`; `config/tests/shedding.rs:275` |
 | A13 | A record is at most 560 B, the encoder refuses more, and the refusal names the field `record`. Raising the limit or adding a kind was rejected with figures | `config/src/record.rs:25`, `:546-556`; `m2-measurements-page` D1, A3, A4, A8 |
@@ -73,13 +73,19 @@ Evidence is source (file:line, read 2026-12-23), documentation, or a measurement
 
 **Accepted grid power buys the 6 A minimum and nothing more** (owner, 2026-12-23). It fills the gap up to 6 A; above, the car takes the sun alone. SIM, at 1,000 W: 10.2 kWh a day, 2.1 bought; applied at every current, 14.3 and 5.7. Charging at 16 A with sun and grid together is mode Normal with a 16 A limit: the car takes the sun first anyway. The guide says so.
 
-**Enough sun.** A reading is enough when `target >= 6000 mA`, or, with the grid surplus, when `target < 6000 mA` but `G' <= aim + accepted` **and** the car draws 1 A or more. Both tests use the highest current of the pair, like a fall. While `$GG` is silent that value is only the last one known (A30), so the 1 A test then fails; the target test may keep it, because a car that draws shows as import. In the second case the car proves that 6 A buys nothing that was not agreed, and the low target is only a measuring error. Everything else is "not enough" and belongs to the hold (D4). Both halves are needed, SIM:
+**Enough sun.** A reading is enough when `target >= 6000 mA`, or, with the grid surplus, when `target < 6000 mA` but `G' <= aim + accepted` **and** the car draws 1 A or more. Both tests use the highest current of the pair, like a fall. While `$GG` is silent that value is only the last one known (A30), so the 1 A test then fails; the target test keeps it for 15 s only (below). In the second case the car proves that 6 A buys nothing that was not agreed, and the low target is only a measuring error. Everything else is "not enough" and belongs to the hold (D4). Both halves are needed, SIM:
 
 | Rule under 6 A | 1,500 W steady, current sensor 10 % low, 3 h | No car drawing: 6 A offered without the sun for it |
 |---|---|---|
 | keep 6 A while nothing is imported | 1 start | 200 min a day |
 | hold on any target under 6 A | **26 starts** | 37 min a day |
 | **hold on import, or under 1 A** (chosen) | **1 start** | **37 min a day, the hold itself** |
+
+**A lost `$GG` proves no sun for long** (code review of group 3, task 3.8). The first version kept the last current in the target test without a limit, "because a car that draws shows as import". A full car draws nothing and shows nothing: with 16 A as the last value and 0 W on the grid, the charge never paused. Now, once the last valid `$GG` is more than 15 s old (the time of a doubt, no new number), the current counts as 0 A in this test: only the export proves the sun. The first such reading begins a doubt, so the cap is 6 A, then the hold decides.
+- *Why 15 s and not the 2.5 s of "silent":* the window of the highest current goes back 7 s, so a shorter time would drop values that were really measured, and a few lost replies would send every charge to 6 A for 60 s.
+- *A car that goes on in full sun* gives back what it does not take at 6 A: the export shows 6 A or more again, the doubt ends, and the current rises once, to the sun less 6 A. No pause with a hold of 300 s; with 0 s, none with a meter of 10 s, but one is possible with a slower meter or a car that needs more than 15 s to go down.
+- *Cost:* a sun of 6 to 12 A with `$GG` lost looks like a full car. The charge pauses after each hold and starts again: 9 starts in the worst hour at 300 s, 30 at 0 s (`charger_solar_bounds.rs` [L1]), under the bounds of D4. Before, it went on without a pause.
+- The recorded current (`EvCurrent`) and the shedding cap do not change (INV8).
 
 **A doubtful reading** (added in group 3) is not enough, but shows that **nothing is bought**: `G' <= aim + accepted`. The grid meter may show the car before `$GG` does, because `$GG` is the mean of a past second, read once per second. The spare power then looks gone while the car takes it. Such a reading gets 15 s before it counts (D4).
 
@@ -242,6 +248,13 @@ A battery power that is configured and missing or too old is a missing input: no
 
 **Left over:** a car that takes more than 7 A at once, within the delay of `$GG`, goes back to 6 A until the next rise.
 
+**No vehicle when mode Solar is entered** (code review of group 3, task 3.8). 0x01 is awake without a vehicle. Chosen at night in that state, mode Solar gave a hold, and a car plugged in during it drew 6 A without sun. So entering mode Solar, or entering it again after a change of settings (D6), with 0x01 as the last state read gives no hold: 0 mA and `waiting`, with sun too. *Cost:* one `$FS`, then one `$FE` after 60 s of sun and the dwell; the relay does not move (A11). The rule is for the entry only:
+- a charge that already runs in mode Solar keeps its hold when 0x01 is read, because a wake may go through it (0x00, 0x01, 0x03);
+- a start of Nova's in progress goes on;
+- so an offer that the sun has made without a vehicle keeps its hold too, and a car plugged in during it draws 6 A until its end, one hold time at most.
+
+The bounds on `$FE` are the same: an entry can only remove current, and each start needs its 60 s and the dwell. Only a person can enter again.
+
 **What it does.** A reading that is not enough (D1) and not in doubt, or a needed input that is not live (D5) starts the hold: the cap is 6000 mA until the hold time has passed, then 0 and `waiting`. One timer serves both causes. It is the only delay before a stop, and since it starts at the earliest with the charge, it is also the minimum charge time. While a start is in progress the cap stays at 6000 mA even with a hold of 0 s: that lasts until the next state reading, 15 s at most, and a cap of 0 there would add a relay cycle or leave the controller asleep with nobody holding it. When Nova asks for 0 (any other pause), the hold ends and `waiting` begins: a hold never starts a charge.
 
 **What ends it.** A live reading that is enough, when the newest one of **each** needed topic came at least 60 s after the **first** enough grid power (or solar power for the car) since the last reading that was not enough, with no missing value between. Counting from the last bad reading would let one good reading end it: a 75 s meter that alternates bad and good then kept the car at 6 A for 4 h in SIM, 2.8 kWh bought; with this rule the charge pauses after 5 minutes.
@@ -256,6 +269,10 @@ A needed input that is not live never starts or raises anything. During a charge
 
 The first draft paused at once. An `unavailable` every 2 minutes then opened the relay 30 times an hour in full sun. With the hold, SIM, 10 s meter: 1 start in 4 h, and the charge goes on. A dead feed costs one hold at 6 A, 0.12 kWh at 300 s. Bad and good readings that alternate faster than 60 s never end the hold and never allow a start: the charge pauses and stays paused. That includes an `unavailable` every 2 minutes with a meter of 30 s or slower, because two readings and 60 s no longer fit between two failures. **With a hold of 0 s, a bad value every 2 minutes prevents any start, with a 10 s meter too** (deviation 5). *Why:* two readings, the window and the dwell of 30 s do not fit between two failures, and without a hold each failure pauses at once. *Bound:* no charge and no relay cycle, nothing bought, and the reason is shown; a hold of 300 s charges through it. Slower alternation can repeat the hold (D4). Load shedding is a protection and keeps its own fallback: `stop` still pauses at once.
 
+**One look per control turn** (code review of group 3, task 3.9). Nova keeps only the latest reading of each topic (spec `mqtt`) and judges it once per turn:
+- A bad value that a good one replaces before the same turn is not seen, neither by the hold nor by a start. Accepted: the charge then rests on a valid value. A counter of bad values would only add pauses.
+- A grid power and a battery power received before the same turn are one reading, dated by the grid power. If the battery power alone made it enough, the 60 s that end a hold count from that grid power, and not from the next one as in two turns. Accepted: both values were valid at that moment, and the difference is one meter period.
+
 **A restart has no hold**: in mode Solar, Nova starts in `waiting` with 0 mA. The timer is in RAM, so restarts in a row could otherwise charge at 6 A all night. An MQTT settings change keeps the timer and goes through the hold.
 
 **The refresh delay is shared with load shedding.** It describes the meter, not the use, and the inputs keep one run state for one delay (A5). Both pages show it and both write the same field. Rejected: a second delay (two states per input, two settings to explain).
@@ -263,6 +280,7 @@ The first draft paused at once. An `unavailable` every 2 minutes then opened the
 ### D6. Entering and leaving mode Solar
 
 - Outside mode Solar the cap is `Absent` and the module is reset.
+- **Without a vehicle** (0x01), it starts in `waiting` with 0 mA (D4), and so does a change of settings, which then ends a hold that runs.
 - **During a charge**, it starts in `following` with the target of the newest reading: the current falls at once, the hold runs, then the pause. No condition depends on who started the charge (#387, #283). A change of the reference, the battery setting, the accepted grid power or the phase count drops every target and enters again the same way, but **a hold that runs keeps its start**: settings saved again and again cannot prolong it (INV6).
 - **From Off**, a resume decision as for Normal, in `waiting`: see D6b.
 - **Between Normal and Solar** no pause ends.
@@ -337,6 +355,8 @@ Total time over the limit is about a third of mode Normal's (102 against 306 s i
 | 4th (slowest) | 128.5 s | 122.75 s |
 
 No new case for the breaker. Task 3.4 keeps the comparison as a test.
+
+**Compared run by run** (code review of group 3, task 3.8), it is not only sampling. The same loads give more than 5 % more energy in the worst overload with the random solar cap in 36 of 1,500 runs with a 1 s meter, 3 with 10 s, 5 with 30 s and 13 with 60 s [L1]. Cause: the shedding cap falls by the highest current of the 7 s before the reading. When the solar cap has just lowered the car, that current is too high, and the shedding cap falls too little until the next reading after the 7 s. Example (1 s meter): solar takes the car from 30 to 26 A, the house takes 4,900 W more 4 s later, shedding asks for 13 A instead of 9, and 830 W too much last 7 s: 3.1 Wh against 2.7. A lower user limit does the same, and so does a fall of the shedding cap itself in mode Normal. The worst of the 1,500 runs is therefore the same in both modes: 5.3 and 5.5 Wh (1 s), 22.5 and 21.9 (10 s), 61.2 and 62.3 (30 s), 113 and 109 (60 s). The test asks for 95 % of the pairs within 5 %, and for no pair above the worst run of mode Normal by more than 5 %.
 
 `CapSource::Solar` is last, so shedding wins a tie: at 0 mA the user reads the reason that protects the house.
 
@@ -526,7 +546,7 @@ Not relevant: smoothing settings (none here); the shaper waking the car (sheddin
 - INV7. In mode Solar the permitted current is never above the lowest of the other caps of the same turn (3.4).
 - INV8. For the same readings, `$GG` and commanded current, the shedding cap is the same with solar as without, turn by turn (3.4).
 - INV9. Without an accepted resume, a solar pause never ends a user pause or an external stop. No resume decision is still pending after a control turn that ends with a closed gate (3.5).
-- INV10. No `$FE` or `$SB` before the `$SC` of the solar target is accepted (3.5).
+- INV10. No `$FE` or `$SB` before the `$SC` of the solar target is answered with the current in force, and none while that current is above the target. A raise refused with a lower current (`$NK n`) lets the start go on at that current; it is asked again later (3.5, 3.9).
 - INV11. Mode Solar with the option off gives 0 mA (3.4).
 - INV12. With battery first and a grid value in W, a battery that has room and regulates the grid to a value between -150 and +150 W gets its full charge back within the descent and one hold (7.1).
 - INV13. No cap proven under one reference or battery setting is used under another, nor one proven with another accepted grid power or phase count (3.3).
@@ -534,6 +554,8 @@ Not relevant: smoothing settings (none here); the shaper waking the car (sheddin
 - INV15. No first `$FE` or `$SB` of a start leaves in a turn, or after a turn, whose newest needed reading is not enough or not live, until 60 s of enough readings, of each needed topic, have passed again (3.3).
 - INV16. A wake that is not Nova's (delay timer, button, console, end of a fault) never raises the solar cap from 0 mA (3.3).
 - INV17. During a doubt (D4) the cap is at most 6000 mA. A doubt without a new enough grid power lasts 15 s at most, and a reading that shows a purchase above the accepted power, from the grid or from a battery whose power is measured, ends it (3.3).
+- INV18. Mode Solar entered with 0x01 as the last state read, and no start of Nova's in progress, gives 0 mA until 60 s of enough readings (3.8).
+- INV19. A vehicle current without a valid `$GG` for more than 15 s never makes a reading enough (3.8).
 
 ## Failure modes, by step
 
@@ -542,9 +564,9 @@ Steps: S1 a reading is taken; S2 the current falls; S3 the hold ends, `$FS`; S4 
 | Step | Error | Power cut | Restart | Concurrent request | Client gone | Stale or reordered input |
 |---|---|---|---|---|---|---|
 | S1 | Bad payload: error, 6 A for at most one hold, reason shown. With a hold of 0 s: a pause at once, and no start if it comes back every 2 minutes | Readings are RAM: 0 mA, two new ones and 60 s needed | Same | Measurement settings stored: all inputs reset, 6 A for at most one hold | n/a | Retained: never live. Grid and battery out of step: at worst a fall to 6 A, held, back after 60 s |
-| S2 | `$SC` refused: the link sends it again, the cap stays low | Controller boots locked; Nova asks 0 | Controller heartbeat falls back to 6 A, Nova asks 0 at boot | A lower user limit or shedding: the minimum applies | n/a | Current unknown (`$GG` silent): the low target uses 0 A, so no rise. A car slower than the fall, or a `$GG` too high: the next fall comes 15 s later at most |
+| S2 | `$SC` refused: the link sends it again, the cap stays low | Controller boots locked; Nova asks 0 | Controller heartbeat falls back to 6 A, Nova asks 0 at boot | A lower user limit or shedding: the minimum applies | n/a | Current unknown (`$GG` silent): the low target uses 0 A, so a rise needs an export; after 15 s the old current proves no sun, so 6 A and the hold unless the export allows 6 A (D1). A car slower than the fall, or a `$GG` too high: the next fall comes 15 s later at most |
 | S3 | `$FS` lost: sent again as for any pause | Boot lock holds; two readings, 60 s and the dwell before a start. A user pause is lost (A33): only Off is stored | Pause handed over (A8) | Resume by the user: accepted, waits for the sun (S7). Mode Normal at the same time: the charge goes on in Normal, as asked | Same | A sunny reading after `$FS`: a new 60 s and the dwell |
-| S4 | `$SC` refused: no `$FE` (A10). `$FE` refused: "paused externally", as today | Locked, then as at boot | Before `$FE`: pause handed over. After: 0 mA at boot, `$FS`, then a normal start. One more relay cycle | Pause, Off or shedding before `$FE`: cancels it | n/a | Surplus or reading lost before `$FE` leaves, `$SC` pending included: no `$FE`. After it has left: 6 A and the hold; if nothing is bought, the hold begins 15 s after the first such reading at the latest, counted from it. `$GG` lost or late: the same. No outcome read in 15 s: 0 mA, `$FS`. A 0xFE after an unanswered `$FE`: the same 15 s after the command, then the start needs a new 60 s and the dwell |
+| S4 | `$SC` refused without the current in force: no `$FE` (A10). Refused with it (`$NK n`), not above the target: the start goes on at that current. `$FE` refused: "paused externally", as today | Locked, then as at boot | Before `$FE`: pause handed over. After: 0 mA at boot, `$FS`, then a normal start. One more relay cycle | Pause, Off or shedding before `$FE`: cancels it | n/a | Surplus or reading lost before `$FE` leaves, `$SC` pending included: no `$FE`. After it has left: 6 A and the hold; if nothing is bought, the hold begins 15 s after the first such reading at the latest, counted from it. `$GG` lost or late: the same. No outcome read in 15 s: 0 mA, `$FS`. A 0xFE after an unanswered `$FE`: the same 15 s after the command, then the start needs a new 60 s and the dwell |
 | S5 | Write fails: the mode runs unsaved, reported as today | Before the write: the old mode at boot. Normal to Solar is written at once, like Off, so this lasts about 1 s | A restart that Nova plans waits for the write, as for Off | Option turned off at the same time: 0 mA, `option_off` | The mode was accepted: it applies | Repeated command: no change |
 | S6 | Write fails: old settings run and stay | Old or new record, never a mix (`nvs-map`) | Same | Shedding or limits PUT: one writer at a time, each keeps the other's fields. Reference, battery, accepted power or phases changed during a charge: enters again, the hold keeps its start (D6) | The write ends; `solar_rev` shows it | A form older than the stored settings: the page marks the changed fields |
 | S7 | The later `$FE` refused or without effect: "paused externally", as today. Pressed by mistake: "Stay paused" or a second press | Pause and resume are both lost: the pause is Nova's after its `$FS`, and the sun starts the car, as the resume asked | Handed over if confirmed after `$FS` (A27), else "paused externally": no start | Pause or Off after it: they win. A stop at the sleeping controller: not seen, the sun starts the charge (A28). Another gate closes before the conversion: cancelled, the stop is back. Two resumes: the second changes nothing | The resume was accepted: it applies | A button press replayed: at most a second resume. No reading: still 0 mA, no start |

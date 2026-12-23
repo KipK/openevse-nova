@@ -222,7 +222,7 @@ When a reading shows that there is not enough sun for 6 A while Nova asks for a 
 - **THEN** charging pauses at that reading
 
 ### Requirement: Enough sun is a target of 6 A or a car that imports nothing
-A reading SHALL show enough sun when its target is at least 6000 mA. With the grid surplus it SHALL also do so when the grid power is not above the aim plus the accepted grid power while the vehicle draws 1000 mA or more, whatever the target. Any other reading SHALL count as not enough sun.
+A reading SHALL show enough sun when its target is at least 6000 mA. With the grid surplus it SHALL also do so when the grid power is not above the aim plus the accepted grid power while the vehicle draws 1000 mA or more, whatever the target. A vehicle current without a valid value for more than 15000 ms SHALL count as 0 mA here. Any other reading SHALL count as not enough sun.
 
 #### Scenario: Current measured too low
 - **WHEN** the surplus is 1500 W steadily, the vehicle draws 6 A, and the controller measures its current 10 % too low
@@ -235,6 +235,14 @@ A reading SHALL show enough sun when its target is at least 6000 mA. With the gr
 #### Scenario: Charge finished
 - **WHEN** the vehicle is full and draws nothing, and the sun sets
 - **THEN** the solar cap is 0 mA one hold time after the surplus fell below 6 A
+
+#### Scenario: Vehicle current lost, then the vehicle is full
+- **WHEN** the vehicle draws 16000 mA, `$GG` gives no valid value from then on, the vehicle becomes full and the surplus falls to 0 W
+- **THEN** the solar cap is 6000 mA at the first reading more than 15000 ms after the last valid `$GG`, then 0 mA one hold time after that reading, 15000 ms at least
+
+#### Scenario: Vehicle current lost in full sun
+- **WHEN** the vehicle draws all of a steady surplus of 3700 W, `$GG` gives no valid value from then on, and the hold is 300 s, or 0 s with a reading every 10 s
+- **THEN** the current falls to 6 A, rises again to what the grid then shows, and charging never pauses
 
 #### Scenario: Solar power for the car under 6 A
 - **WHEN** the reference is solar power for the car and a reading shows 1300 W during a charge, with no accepted grid power
@@ -325,7 +333,7 @@ A start SHALL be in progress from the moment a `$FE` or `$SB` of Nova's own is s
 - **THEN** the 15000 ms count from the first of them
 
 ### Requirement: Mode Solar always decides the charge it finds
-Choosing mode Solar during a charge SHALL apply the surplus from the first control turn: lower current at once, hold, then pause, whoever started the charge.
+Choosing mode Solar during a charge SHALL apply the surplus from the first control turn: lower current at once, hold, then pause, whoever started the charge. When the controller is read awake without a vehicle (state 0x01), there is no charge to hold: choosing mode Solar, or a change of settings that enters it again, SHALL set the solar cap to 0 mA until a steady surplus. A start of Nova's in progress SHALL go on.
 
 #### Scenario: No sun
 - **WHEN** a charge runs at 16 A in mode Normal, the grid imports 4000 W and the user chooses Solar
@@ -334,6 +342,18 @@ Choosing mode Solar during a charge SHALL apply the surplus from the first contr
 #### Scenario: Car plugged at night
 - **WHEN** the mode is Solar, there is no surplus and a vehicle is plugged in
 - **THEN** no current is offered and no charge starts
+
+#### Scenario: No vehicle yet
+- **WHEN** the controller is awake without a vehicle in mode Normal, the user chooses Solar with no surplus or no live reading, and a vehicle is plugged in 30 s later
+- **THEN** the solar cap is 0 mA from the first control turn, and the vehicle draws nothing until a steady surplus starts the charge
+
+#### Scenario: Settings changed without a vehicle
+- **WHEN** the sun started a charge without a vehicle, its hold runs, the installer changes the accepted grid power, and a vehicle is plugged in 30 s later without a surplus
+- **THEN** the solar cap is 0 mA within one control turn of the change, and the vehicle draws nothing
+
+#### Scenario: State 0x01 during a wake
+- **WHEN** Nova's `$FE` was sent, a cloud comes, and 0x00, 0x01 then 0x03 are read
+- **THEN** the solar cap is 6000 mA until the hold ends
 
 #### Scenario: Enough sun
 - **WHEN** a charge runs at 16 A in mode Normal, the grid exports 200 W and the user chooses Solar
@@ -402,11 +422,26 @@ A solar pause SHALL be a pause by Nova for a closed gate: resumed by itself afte
 - **THEN** exactly one `$FE` is sent in the morning
 
 ### Requirement: The first current is the solar current
-When a solar charge starts, the controller SHALL have accepted the solar current before it is woken or its boot lock released.
+When a solar charge starts, the current in force, known from the controller, SHALL NOT be above the solar current before the controller is woken or its boot lock released. When the controller refuses a raise and answers with the lower current in force (`$NK n`), the start SHALL go on at that current.
 
 #### Scenario: Wake in the morning
 - **WHEN** the charge resumes with a solar cap of 7000 mA, an installer maximum of 32000 mA and 1000 W of accepted grid power
 - **THEN** `$SC 7 V` is answered before `$FE` is sent, and no higher `$SC` is sent before the next rise of the cap
+
+#### Scenario: Raise refused with the current in force
+- **WHEN** the controller sleeps at 6 A, the solar cap becomes 7000 mA, and `$SC 7 V` is answered `$NK 6`
+- **THEN** `$FE` is sent after the dwell, and the charge starts at 6 A
+
+### Requirement: Readings are judged once per control turn
+Nova SHALL judge the latest reading of each needed topic once per control turn. A bad value that a valid one replaced before the turn is not seen: the charge then rests on a valid value. Grid power and battery power received before the same turn SHALL count as one reading, dated by the grid power, also for the end of a hold.
+
+#### Scenario: Bad value replaced before the turn
+- **WHEN** a steady surplus of 3000 W is read every 10 s, and one `unavailable` is followed by a valid value before the next control turn
+- **THEN** charging starts as without the `unavailable`
+
+#### Scenario: Both topics in one turn
+- **WHEN** with car first a hold runs, a grid power that shows a purchase and, 50 ms later, a battery power that makes up for it are read in the same control turn, and the surplus stays
+- **THEN** the 60 s that end the hold count from this grid power; read in two turns, they count from the next one
 
 ### Requirement: Relay cycles are bounded
 A solar pause SHALL be followed by a start at least 60 s of steady surplus and the resume dwell later, so that charge starts are at most 40 per hour with a hold of 0 s and at most 10 per hour with a hold of 300 s, whatever the readings, missing or bad ones included.
@@ -431,8 +466,8 @@ For the same readings, vehicle current and commanded current, the load shedding 
 - **THEN** the load shedding cap is 6521 mA in the turn that reads it
 
 #### Scenario: Overload no worse than in mode Normal
-- **WHEN** the same random house loads run in mode Normal and with a solar cap that changes at random, for 4 hours
-- **THEN** no single time over the limit takes more than 5 % more energy above the limit than the worst one in mode Normal
+- **WHEN** the same random house loads run in mode Normal and with a solar cap that changes at random, in 60 pairs of runs of 4 hours
+- **THEN** in 95 % of the pairs no single time over the limit takes more than 5 % more energy above the limit than the worst one of its run in mode Normal, and in no pair more than 5 % more than the worst one of all runs in mode Normal
 
 #### Scenario: Meter lost with both on
 - **WHEN** load shedding is on with the fallback `stop` and the grid power becomes stale during a solar charge

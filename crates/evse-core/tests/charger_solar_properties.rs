@@ -10,7 +10,7 @@ use std::cell::RefCell;
 use charger_support::config;
 use charger_support::house::{controller, option_on, House, Sun};
 use evse_core::charger::{Command, Mode};
-use evse_core::shedding::Settings as Shedding;
+use evse_core::shedding::{ev_current::HIGH_WINDOW_MS, Settings as Shedding};
 use evse_core::solar::{Battery, Reference, Settings};
 use link_support::{Cause, Override};
 use proptest::prelude::*;
@@ -22,6 +22,8 @@ const STEP_MS: u64 = 500;
 const START_MAX_MS: u64 = 15_000;
 const DOUBT_MS: u64 = 15_000;
 const GG_PERIOD_MS: u64 = 1_000;
+/// Nova has read a state that lasts for longer, some replies lost.
+const STATE_KNOWN_MS: u64 = 20_000;
 /// For how long the current of before may still count.
 const FOLLOW_MS: u64 = 15_000;
 
@@ -48,6 +50,12 @@ enum Op {
     Mute(&'static str, u8),
     /// The car takes what it is offered, or is full.
     Car(bool),
+    /// A vehicle is there or not.
+    Plug(bool),
+    /// Mode Solar is chosen without a vehicle, which comes this long after.
+    PlugAfterSolar(u64),
+    /// `$GG` has a value or not.
+    GgLost(bool),
     Accepted(u32),
     Hold(u16),
     Battery(Battery),
@@ -106,6 +114,9 @@ fn op() -> impl Strategy<Value = Op> {
         1 => Just(Op::Reboot),
         2 => (prop_oneof![Just("FE"), Just("SC"), Just("GS"), Just("FS")], 1u8..3).prop_map(|(n, k)| Op::Mute(n, k)),
         1 => any::<bool>().prop_map(Op::Car),
+        2 => any::<bool>().prop_map(Op::Plug),
+        1 => (0u64..60_000).prop_map(Op::PlugAfterSolar),
+        1 => any::<bool>().prop_map(Op::GgLost),
         1 => (0u32..2_000).prop_map(Op::Accepted),
         1 => prop_oneof![Just(0u16), 0u16..600].prop_map(Op::Hold),
         1 => battery().prop_map(Op::Battery),
@@ -252,6 +263,7 @@ struct Reached {
     paused_by_hold: usize,
     wakes_at_night: usize,
     resumed_without_sun: usize,
+    entered_empty: usize,
 }
 
 /// What the oracle follows from step to step.
@@ -279,6 +291,12 @@ struct Oracle {
     /// The first `$FE` or `$SB` since the cap was last 0.
     woken_at: Option<u64>,
     asleep_since: Option<u64>,
+    /// The last time that `$GG` had no value.
+    gg_lost_at: Option<u64>,
+    /// The controller is awake without a vehicle since then.
+    empty_since: Option<u64>,
+    /// Mode Solar was entered then without a vehicle: the cap has to be 0 first.
+    entered_empty: Option<u64>,
     open_since: Option<u64>,
     reached: Reached,
 }
@@ -305,6 +323,9 @@ impl Oracle {
             other_phases_until: None,
             woken_at: None,
             asleep_since: None,
+            gg_lost_at: None,
+            empty_since: None,
+            entered_empty: None,
             open_since: None,
             reached: Reached::default(),
         }
@@ -418,6 +439,28 @@ impl Oracle {
             self.judged = known.saturating_sub(1);
             self.good_since = None;
         }
+        if house.gg_lost {
+            self.gg_lost_at = Some(now);
+        }
+        self.empty_since = if house.h.ctl.state == 0x01 {
+            self.empty_since.or(Some(now))
+        } else {
+            None
+        };
+        if changed || cap.is_none() {
+            let known = |at| now - at > STATE_KNOWN_MS;
+            self.entered_empty = self.empty_since.is_some_and(known).then_some(now);
+        }
+        if let Some(entered) = self.entered_empty.filter(|_| cap.is_some()) {
+            if cap == Some(0) {
+                self.reached.entered_empty += 1;
+                self.entered_empty = None;
+            } else if self.empty_since.is_none() {
+                self.entered_empty = None;
+            } else {
+                prop_assert!(now - entered <= 1_500, "{cap:?} without a vehicle at {now}");
+            }
+        }
         self.receive(house);
         if cap.is_none() {
             self.bad_since = None;
@@ -440,8 +483,20 @@ impl Oracle {
             }
             let drew = house.car.iter().rev().find(|c| c.0 <= power_at);
             let drew_ma = drew.map_or(0, |c| c.1);
-            let recent = drawn(house, power_at.saturating_sub(FOLLOW_MS), now);
-            let highest_ma = recent.1.max(drew_ma);
+            // A `$GG` that is lost keeps its last value as long, from when it was measured. Once it
+            // is back, that value stays in the window of the highest current, however old it is.
+            let late_ms = if house.gg_lost {
+                GG_PERIOD_MS + STEP_MS
+            } else {
+                0
+            };
+            let recent = drawn(house, power_at.saturating_sub(FOLLOW_MS + late_ms), now);
+            let is_back = |at| !house.gg_lost && power_at <= at + HIGH_WINDOW_MS + 2 * GG_PERIOD_MS;
+            let highest_ma = if self.gg_lost_at.is_some_and(is_back) {
+                32_000
+            } else {
+                recent.1.max(drew_ma)
+            };
             let car_mw = |ma: u32| i64::from(ma) * 230 * i64::from(basis.phases);
             let by_grid = basis.reference == Reference::Grid;
             let spare_w = basis.spare_w(&r);
@@ -756,6 +811,16 @@ fn run_ops(plan: Plan, ops: &[Op]) -> Result<Reached, TestCaseError> {
                 }
             }
             Op::Car(takes) => house.car_max_ma = if takes { 32_000 } else { 0 },
+            Op::Plug(there) => house.plug(there),
+            Op::PlugAfterSolar(ms) => {
+                house.plug(false);
+                let _ = house.h.command(Command::SetMode(Mode::Normal));
+                run(&mut house, &mut oracle, 60_000)?;
+                let _ = house.h.command(Command::SetMode(Mode::Solar));
+                run(&mut house, &mut oracle, ms)?;
+                house.plug(true);
+            }
+            Op::GgLost(lost) => house.gg_lost = lost,
             Op::Accepted(w) => house.settings().accepted_w = w,
             Op::Hold(s) => house.settings().hold_s = s,
             Op::Battery(battery) => house.settings().battery = battery,
@@ -813,6 +878,7 @@ fn property_only_steady_sun_starts_and_no_sun_ends_with_the_hold() {
         sum.paused_by_hold += r.paused_by_hold;
         sum.wakes_at_night += r.wakes_at_night;
         sum.resumed_without_sun += r.resumed_without_sun;
+        sum.entered_empty += r.entered_empty;
         Ok(())
     });
     match result {
@@ -825,6 +891,7 @@ fn property_only_steady_sun_starts_and_no_sun_ends_with_the_hold() {
     let n = cases as usize;
     assert!(r.starts > n / 2 && r.starts_on_two_topics > n / 10, "{r:?}");
     assert!(r.holds > n && r.paused_by_hold > n / 10, "{r:?}");
+    assert!(r.entered_empty > n / 10, "{r:?}");
     assert!(
         r.wakes_at_night > n / 10 && r.resumed_without_sun > n / 20,
         "{r:?}"

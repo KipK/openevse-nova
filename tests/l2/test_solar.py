@@ -490,9 +490,10 @@ def _flash(unit, name: str) -> tuple[int, bytes]:
 
 
 def test_scenario_ten_minutes_without_a_vehicle(unit):
-    """"Relay cycles without a car" and "Solar charging writes nothing by itself", with battery first: no start while
-    the battery takes the whole surplus, then three starts and three pauses as the sun comes and goes, `$SC n V` the
-    only other command; `flash.ops` and the `nvs` bytes are unchanged over 10 minutes."""
+    """"No vehicle yet", "Relay cycles without a car" and "Solar charging writes nothing by itself", with battery first:
+    mode Solar chosen without a vehicle pauses at once; no start while the battery takes the whole surplus, then three
+    starts and three pauses as the sun comes and goes, `$SC n V` the only other command; `flash.ops` and the `nvs`
+    bytes are unchanged over 10 minutes."""
     relay = unit["relay"]
     battery = [-SUN_W]
 
@@ -517,7 +518,12 @@ def test_scenario_ten_minutes_without_a_vehicle(unit):
     sim_post(unit, "/api/ev/disconnect")
     wait_until(lambda: emu_log(unit).count("config: store Energy ok=true") > stores, timeout_s=30,
                what="the session closed and saved")
+    # "No vehicle yet": the pause comes at once, not after the hold.
+    chosen = _now(unit)
     _mode(unit, "solar")
+    relay.wait("FS", chosen, 10)
+    s = try_state(unit)
+    assert s is None or (_cap(s) == 0 and s["solar"]["hold_left_ms"] is None), _brief(s)
     _wait(unit, lambda s: _paused_for_sun(s) and s["solar"]["state"] == "waiting"
           and s["measurements"]["current_ma"]["value"] == 0, "waiting without a vehicle", 60)
     # What the mode command stores is written by now.

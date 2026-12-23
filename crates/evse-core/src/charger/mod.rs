@@ -1137,12 +1137,11 @@ impl Charger {
             now_ms: self.now_ms,
             selected: self.user.settings.mode == Mode::Solar,
             asked_ma,
-            charge: if starting {
-                Charge::Starting
-            } else if state.is_some_and(run_state::is_active) {
-                Charge::Running
-            } else {
-                Charge::None
+            charge: match state {
+                _ if starting => Charge::Starting,
+                Some(run_state::STATE_NO_VEHICLE) => Charge::NoVehicle,
+                Some(state) if run_state::is_active(state) => Charge::Running,
+                _ => Charge::None,
             },
             voltage_mv: self.effective_voltage().value_mv,
             phases: self.cfg.installer_phases,

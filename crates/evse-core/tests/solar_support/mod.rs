@@ -153,7 +153,7 @@ impl Unit {
         }
         self.asked_ma = match self.charge {
             Charge::None => 0,
-            Charge::Starting | Charge::Running => self.cap(),
+            Charge::Starting | Charge::NoVehicle | Charge::Running => self.cap(),
         };
     }
 

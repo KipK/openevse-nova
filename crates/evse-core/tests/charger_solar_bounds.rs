@@ -86,12 +86,15 @@ fn scenario_worst_case() {
             (sun(), 1_000u64..200_000, sun(), 1_000u64..400_000, 1u8..12),
             40,
         ),
+        // `$GG` is lost at the start of this wave, if there are so many.
+        0usize..80,
     );
-    let result = runner.run(&strategy, |(hold_s, period_ms, car_max_ma, waves)| {
+    let result = runner.run(&strategy, |(hold_s, period_ms, car_max_ma, waves, lost)| {
         let mut house = house(hold_s, period_ms);
         house.car_max_ma = car_max_ma;
         let (from, end) = (house.h.sent.len(), house.h.now + RUN_MS);
-        'run: for &(a, a_ms, b, b_ms, times) in waves.iter().cycle() {
+        'run: for (n, &(a, a_ms, b, b_ms, times)) in waves.iter().cycle().enumerate() {
+            house.gg_lost |= n == lost;
             for _ in 0..times {
                 for (sun, ms) in [(a, a_ms), (b, b_ms)] {
                     house.sun = sun;
@@ -140,6 +143,30 @@ fn the_worst_sun_stays_under_the_bound_too() {
         );
         check_bounds(hold_s, &starts).unwrap();
         assert!(starts.len() >= least, "{}", starts.len());
+    }
+}
+
+/// Without `$GG`, a car that takes most of a steady sun looks like a full one: it pauses after each
+/// hold and starts again. That stays under the bound, and a sun of 12 A or more never pauses.
+#[test]
+fn a_lost_vehicle_current_stays_under_the_bound() {
+    for (hold_s, spare_w, starts_at_least) in [(0, 2_000, 100), (300, 2_000, 30), (300, 2_800, 0)] {
+        let mut house = house(hold_s, 10_000);
+        house.sun = Sun::Spare(spare_w);
+        house.until_charging();
+        house.run(60_000);
+        house.gg_lost = true;
+        let from = house.h.sent.len();
+        house.run(RUN_MS);
+        let starts = starts(&house, from);
+        eprintln!(
+            "hold {hold_s} s, {spare_w} W, no `$GG`: {} starts, {} in the worst hour",
+            starts.len(),
+            most_in_an_hour(&starts)
+        );
+        check_bounds(hold_s, &starts).unwrap();
+        assert!(starts.len() >= starts_at_least, "{}", starts.len());
+        assert!(starts_at_least > 0 || starts.is_empty());
     }
 }
 

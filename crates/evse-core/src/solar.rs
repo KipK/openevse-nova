@@ -24,6 +24,7 @@ const BATTERY_FIRST_EXPORT_W: u32 = 200;
 const FOLLOW_MS: u64 = 15_000;
 /// A reading that is not enough but buys nothing is doubtful for this long: a fast meter shows a
 /// car that begins to draw before `$GG` does, and the spare power looks gone (design D4).
+/// A `$GG` that is lost proves the sun for as long (D1).
 const DOUBT_MS: u64 = 15_000;
 /// A car that draws less proves nothing about the sun.
 const DRAWING_MA: u32 = 1_000;
@@ -118,7 +119,9 @@ pub enum Charge {
     None,
     /// Nova's own `$FE` or `$SB` has left, its outcome was not read yet.
     Starting,
-    /// The controller was read awake.
+    /// The controller was read awake, without a vehicle: the way of a wake goes through it too.
+    NoVehicle,
+    /// The controller was read awake, with a vehicle.
     Running,
 }
 
@@ -249,7 +252,8 @@ impl Solar {
         let entering = self.phase == Phase::Off || basis != self.basis;
         if entering {
             self.basis = basis;
-            self.enter(t, runs);
+            // Without a vehicle there is no charge to hold for the next one.
+            self.enter(t, runs && t.charge != Charge::NoVehicle);
         } else if runs && self.cap_ma > 0 {
             self.phase = Phase::Following;
         } else if self.phase == Phase::Following {
@@ -381,7 +385,15 @@ impl Solar {
                 let allowed_ma = whole_amperes(high_ma).max(MIN_CHARGE_MA);
                 self.cap_ma = self.cap_ma.min(allowed_ma);
             }
-            let enough = high_ma >= MIN_CHARGE_MA || self.nothing_bought(r, ev.is_silent(t.now_ms));
+            // A full car whose `$GG` is lost would keep its last current for ever: after a while,
+            // only the export proves the sun.
+            let proves_ma = if ev.is_older(t.now_ms, DOUBT_MS) {
+                0
+            } else {
+                r.high_ma
+            };
+            let enough = self.target_ma(r, proves_ma) >= MIN_CHARGE_MA
+                || self.nothing_bought(r, ev.is_silent(t.now_ms));
             if enough {
                 // Only a new grid or solar power proves it. A new battery power is joined with an
                 // old grid power, and with a vehicle current that has widened since.

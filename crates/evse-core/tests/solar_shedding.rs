@@ -242,21 +242,28 @@ fn worst_overload_mwh(seed: u64, period_ms: u64, delay_ms: u64, solar: bool) -> 
     worst_wms / 3_600
 }
 
+/// The same loads in both modes, compared run by run. A few runs are worse: the solar cap fell in
+/// the 7 s before the reading, whose highest current is then the one of before the fall, so the
+/// shedding cap falls less at first (design D9). A fall of the shedding cap itself does the same in
+/// mode Normal, so the worst of all runs is no worse.
 #[test]
 fn scenario_overload_no_worse_than_in_mode_normal() {
     for (period_ms, delay_ms) in [(1_000, 0), (10_000, 2_000), (30_000, 4_000)] {
-        let worst = |solar| {
-            let runs = (1..=RUNS).map(|seed| worst_overload_mwh(seed, period_ms, delay_ms, solar));
-            runs.max().unwrap()
-        };
-        let (normal, solar) = (worst(false), worst(true));
+        let runs: Vec<_> = (1..=RUNS)
+            .map(|seed| {
+                let worst = |solar| worst_overload_mwh(seed, period_ms, delay_ms, solar);
+                (seed, worst(false), worst(true))
+            })
+            .collect();
+        let normal = runs.iter().map(|r| r.1).max().unwrap();
+        let more = |solar: u64, normal: u64| solar * 100 > normal * 105;
+        let worse: Vec<_> = runs.iter().filter(|r| more(r.2, r.1)).collect();
         eprintln!(
-            "meter {period_ms} ms, delay {delay_ms} ms: normal {normal} mWh, solar {solar} mWh"
+            "meter {period_ms} ms, delay {delay_ms} ms: {normal} mWh at worst in mode Normal, \
+             worse in mode Solar (seed, normal, solar): {worse:?}"
         );
         assert!(normal > 1_000, "the loads never overload");
-        assert!(
-            solar * 100 <= normal * 105,
-            "{solar} mWh against {normal} mWh in mode Normal"
-        );
+        assert!(worse.len() as u64 * 20 <= RUNS, "{worse:?}");
+        assert!(worse.iter().all(|r| !more(r.2, normal)), "{worse:?}");
     }
 }

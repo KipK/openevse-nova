@@ -3,8 +3,9 @@
 #[allow(unused_imports)]
 mod solar_support;
 
+use evse_core::measurement::{PayloadError, RawReading};
 use evse_core::solar::{Battery, Charge, Settings, State};
-use solar_support::{accepted, battery, BatteryPower, GridPower, Unit, STEP_MS};
+use solar_support::{accepted, battery, grid, BatteryPower, GridPower, Unit, STEP_MS};
 
 const HOUR_MS: u64 = 3_600_000;
 
@@ -148,6 +149,8 @@ fn scenario_two_slow_topics() {
         let (grid, battery_topic) = (every(75_000, 0), every(75_000, offset_ms));
         let mut home = Home::new(battery(setting), grid, battery_topic);
         home.run(300_000, |_| 300, |_| 0, |_, _| {});
+        // Each topic has sent two messages of this sun.
+        let second_ms = grid.period_ms + offset_ms;
         let mut opened = None;
         home.run(
             600_000,
@@ -155,12 +158,13 @@ fn scenario_two_slow_topics() {
             |_| 0,
             |u, at| {
                 if u.cap() > 0 {
+                    assert!(at > second_ms, "{at} ms");
                     opened.get_or_insert(at);
                 }
             },
         );
         let opened = opened.expect("never starts");
-        assert!((75_000..=230_000).contains(&opened), "{opened} ms");
+        assert!(opened <= 230_000, "{opened} ms");
     }
 }
 
@@ -329,4 +333,43 @@ fn an_ordinary_start_waits_for_60_s_and_one_period_at_most() {
             assert!(expected.contains(&waited_ms), "{waited_ms} of {period_ms}");
         }
     }
+}
+
+/// During a hold, the grid power still shows a purchase and the battery power, 50 ms later, says that
+/// the battery takes the sun. Read in one turn they are one reading of enough sun, dated by the grid
+/// power; read apart, the next grid power is the first one.
+#[test]
+fn scenario_both_topics_in_one_turn() {
+    let sun = [(GridPower, 1_380), (BatteryPower, -2_300)];
+    for (together, ends_ms) in [(true, 60_000), (false, 70_000)] {
+        let steady = [(GridPower, 0), (BatteryPower, 0)];
+        let mut u = Unit::charging(battery(Battery::CarFirst), 6_000, 6_000, &steady);
+        u.feed(&[(GridPower, 1_380), (BatteryPower, 0)], 10_000, 30_000);
+        assert_eq!(u.state(), State::Holding);
+        let from = u.now;
+        u.put(GridPower, 1_380);
+        if !together {
+            u.turn();
+        }
+        u.now += 50;
+        u.put(BatteryPower, -2_300);
+        u.turn();
+        u.run(9_950);
+        u.feed(&sun, 10_000, ends_ms - 10_000);
+        assert_eq!((u.now - from, u.state()), (ends_ms, State::Holding));
+        u.live(GridPower, 1_380);
+        u.live(BatteryPower, -2_300);
+        assert_eq!(u.state(), State::Following, "together: {together}");
+    }
+}
+
+/// Only the latest value of a topic is kept, so the turn never sees the bad one.
+#[test]
+fn scenario_bad_value_replaced_before_the_turn() {
+    let sun = [(GridPower, -3_000)];
+    let mut u = Unit::new(grid());
+    u.feed(&sun, 10_000, 50_000);
+    u.cells[GridPower.index()] = Some(RawReading::live(Err(PayloadError::NotANumber), u.now));
+    u.feed(&sun, 10_000, 60_000);
+    assert_eq!(u.started_once_at(), 13_000);
 }

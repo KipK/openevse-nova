@@ -16,6 +16,8 @@ const STEP_MS: u64 = 250;
 const GG_LATE_STEPS: usize = 4;
 const DOUBT_MS: u64 = 15_000;
 const HOUR_MS: u64 = 3_600_000;
+/// How long the last valid `$GG` counts once it has no value any more.
+const LAST_CURRENT_MS: u64 = 15_000;
 
 /// A house whose meter reads every second, without delay.
 struct Fast {
@@ -254,6 +256,53 @@ fn scenario_vehicle_current_lost_after_the_start() {
     fast.run_with(5_000, |_| {});
     fast.run_with(9_000, |fast| assert_eq!(fast.house.cap(), 6_000));
     assert_paused(fast.paused_after(started), DOUBT_MS);
+}
+
+/// The last valid `$GG` said 16 A, then the car is full: that current proves no sun for long.
+#[test]
+fn scenario_vehicle_current_lost_then_the_vehicle_is_full() {
+    for (hold_s, period_ms) in [(0, 1_000), (300, 1_000), (300, 10_000), (300, 60_000)] {
+        for spare_w in [0, 800] {
+            let mut fast = Fast::new(hold_s, 3_700);
+            fast.until_start();
+            fast.run_with(HOUR_MS / 6, |_| {});
+            assert_eq!((fast.house.cap(), fast.car_ma[0]), (16_000, 16_000));
+            fast.period_ms = period_ms;
+            (fast.gg_lost, fast.car_max_ma) = (true, 0);
+            fast.spare_w = Some(spare_w);
+            let from = fast.house.h.now;
+            let hold_ms = (u64::from(hold_s) * 1_000).max(DOUBT_MS);
+            let paused = fast.paused_after(from);
+            let latest = LAST_CURRENT_MS + 1_000 + period_ms + hold_ms;
+            assert!((hold_ms..=latest).contains(&paused), "{paused} ms");
+            fast.run_with(HOUR_MS, |fast| assert_eq!(fast.house.cap(), 0));
+        }
+    }
+}
+
+/// The car goes on, and only `$GG` is lost. At 6 A the grid shows the rest of the sun.
+#[test]
+fn scenario_vehicle_current_lost_in_full_sun() {
+    for (hold_s, period_ms) in [(0, 1_000), (0, 10_000), (300, 1_000), (300, 60_000)] {
+        for ramp_ma_per_s in [1_000, 100_000] {
+            let mut fast = Fast {
+                ramp_ma_per_s,
+                ..Fast::new(hold_s, 3_700)
+            };
+            fast.until_start();
+            fast.run_with(HOUR_MS / 6, |_| {});
+            assert_eq!(fast.car_ma[0], 16_000);
+            (fast.gg_lost, fast.period_ms) = (true, period_ms);
+            let from = fast.house.h.sent.len();
+            fast.run_with(HOUR_MS, |fast| assert!(fast.house.cap() >= 6_000));
+            assert_eq!(fast.house.h.count(from, "FS"), 0);
+            // The current settles instead of going up and down.
+            let currents = fast.house.h.sent[from..].iter();
+            let currents = currents.filter(|s| s.body.starts_with("SC")).count();
+            assert!(currents <= 3, "{currents} currents");
+            assert_eq!(fast.car_ma[0], 10_000);
+        }
+    }
 }
 
 /// The car is full, or takes less than the meter can prove, and the sun gives a little.

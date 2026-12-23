@@ -397,6 +397,73 @@ fn scenario_car_plugged_at_night() {
     assert_eq!((house.wakes(from), house.h.ctl.state), (0, 0xFE));
 }
 
+/// The controller is awake without a vehicle: there is no charge to hold.
+#[test]
+fn scenario_no_vehicle_yet() {
+    for sun in [NIGHT, Sun::Spare(1_000), Sun::Bad, Sun::Silent] {
+        let mut house = House::new(option_on(), Mode::Normal, sun);
+        house.plug(false);
+        house.start();
+        house.run(120_000);
+        assert_eq!(house.h.ctl.state, 0x01);
+        let from = house.h.sent.len();
+        house.command(Command::SetMode(Mode::Solar));
+        house.run_with(30_000, |house| assert_eq!(house.cap(), 0, "{sun:?}"));
+        house.plug(true);
+        house.run_with(600_000, |house| {
+            assert_eq!((house.cap(), house.h.ctl.state), (0, 0xFE), "{sun:?}");
+        });
+        assert!(house.car.iter().all(|&(_, ma)| ma == 0), "{sun:?}");
+        assert_eq!((house.h.count(from, "FS"), house.wakes(from)), (1, 0));
+        assert_eq!(house.h.status(), by_nova(PauseCause::Gate));
+        // The sun starts it as after any solar pause.
+        house.sun(Sun::Spare(2_100));
+        house.starts_once(from, 120_000);
+    }
+}
+
+/// The settings enter mode Solar again: no vehicle, no hold, not even what was left of one. A cloud
+/// alone changes nothing to the offer that the sun has made.
+#[test]
+fn scenario_settings_changed_without_a_vehicle() {
+    let mut house = House::new(option_on(), Mode::Solar, Sun::Spare(2_100));
+    house.plug(false);
+    house.start();
+    while house.h.ctl.state != 0x01 || house.cap() == 0 {
+        house.run(1_000);
+        assert!(house.h.now < 200_000, "no start");
+    }
+    house.run(60_000);
+    house.sun(NIGHT);
+    house.run(60_000);
+    assert_eq!((house.cap(), house.state()), (6_000, State::Holding));
+    let from = house.h.sent.len();
+    house.settings().accepted_w = 100;
+    house.run(1_000);
+    assert_eq!((house.cap(), house.state()), (0, State::Waiting));
+    house.run(29_000);
+    house.plug(true);
+    house.run(300_000);
+    assert_eq!((house.h.ctl.state, house.wakes(from)), (0xFE, 0));
+    assert!(house.car.iter().all(|&(_, ma)| ma == 0));
+}
+
+/// The way of a wake goes through 0x01: the charge that it starts keeps its hold.
+#[test]
+fn scenario_state_0x01_during_a_wake() {
+    let (mut house, from) = until_enable(option_on(), None);
+    house.h.ctl.awake_state = 0x01;
+    house.sun(NIGHT);
+    let cloud = house.h.now;
+    house.run(1_000);
+    assert_eq!((house.cap(), house.h.ctl.state), (6_000, 0x01));
+    house.plug(true);
+    house.run(298_000);
+    assert_eq!((house.cap(), house.state()), (6_000, State::Holding));
+    house.run(cloud + 302_000 - house.h.now);
+    assert_eq!((house.cap(), house.h.count(from, "FS")), (0, 1));
+}
+
 #[test]
 fn scenario_enough_sun() {
     let mut house = House::new(option_on(), Mode::Normal, Sun::Spare(3_880));
@@ -464,6 +531,21 @@ fn scenario_wake_in_the_morning() {
     );
     assert!(sc < fe);
     assert_eq!(house.h.count(from, "FE"), 1);
+}
+
+/// The controller keeps its 6 A and says so: the start needs a known current that is not above the
+/// solar one, not the solar one itself.
+#[test]
+fn scenario_raise_refused_with_the_current_in_force() {
+    let mut house = House::at_night(option_on());
+    assert_eq!(house.h.ctl.capacity_a, 6);
+    let from = house.h.sent.len();
+    house.h.ctl.override_next("SC", Override::Nk("6"));
+    house.sun(Sun::Spare(1_700));
+    house.until_charging();
+    // The raise is asked again after the wake only.
+    let frames = house.h.control_frames_from(from);
+    assert_eq!(frames, ["SC 7 V", "FE", "SC 7 V"]);
 }
 
 #[test]

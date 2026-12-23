@@ -31,6 +31,8 @@ use rapi::link::{is_fault_state, RunCommand, RunOp, RunOutcome, Start};
 use super::types::MIN_OFF_MS;
 
 pub(crate) const STATE_BOOT: u8 = 0x00;
+/// J1772 A.
+pub(crate) const STATE_NO_VEHICLE: u8 = 0x01;
 pub(crate) const STATE_SLEEPING: u8 = 0xFE;
 pub(crate) const STATE_DISABLED: u8 = 0xFF;
 

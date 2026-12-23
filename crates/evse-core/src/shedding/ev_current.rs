@@ -96,8 +96,13 @@ impl EvCurrent {
 
     /// No valid `$GG` in the last [`METER_SILENT_MS`] before `now_ms`.
     pub fn is_silent(&self, now_ms: u64) -> bool {
+        self.is_older(now_ms, METER_SILENT_MS)
+    }
+
+    /// No valid `$GG` in the last `ms` before `now_ms`.
+    pub(crate) fn is_older(&self, now_ms: u64, ms: u64) -> bool {
         self.meter_at_ms
-            .is_none_or(|at| now_ms.saturating_sub(at) > METER_SILENT_MS)
+            .is_none_or(|at| now_ms.saturating_sub(at) > ms)
     }
 
     /// The latest `$GG` current as it was read, above what the vehicle is told too; `None` while
