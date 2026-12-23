@@ -22,6 +22,9 @@ const BATTERY_FIRST_EXPORT_W: u32 = 200;
 /// After a fall, the car may draw more than it is told for this long. The recorded range is cut at
 /// what it is told, so its own high covers a slow car for 7 s only.
 const FOLLOW_MS: u64 = 15_000;
+/// A reading that is not enough but buys nothing is doubtful for this long: a fast meter shows a
+/// car that begins to draw before `$GG` does, and the spare power looks gone (design D4).
+const DOUBT_MS: u64 = 15_000;
 /// A car that draws less proves nothing about the sun.
 const DRAWING_MA: u32 = 1_000;
 
@@ -128,8 +131,6 @@ pub struct Turn {
     /// The current asked of the controller, 0 while Nova holds the charge paused.
     pub asked_ma: u32,
     pub charge: Charge,
-    /// Nova's own start command left a moment ago: `$GG` may not show the car's current yet.
-    pub settling: bool,
     /// The effective grid voltage.
     pub voltage_mv: u32,
     /// Phases of the charger, 1 or 3.
@@ -176,8 +177,8 @@ pub struct Solar {
     last_low_ma: u32,
     /// The first enough reading since the last one that was not, or was missing.
     enough_since_ms: Option<u64>,
-    /// The first reading that was not enough, while the start still explains it: the hold starts
-    /// from here if no enough one comes in time.
+    /// The first doubtful reading ([`DOUBT_MS`]) since the last enough one: the hold counts from it
+    /// unless an enough one comes in time.
     doubt_since_ms: Option<u64>,
     /// The start of the hold that runs.
     hold_since_ms: Option<u64>,
@@ -378,10 +379,11 @@ impl Solar {
             self.enough_since_ms = None;
             self.doubt_since_ms.get_or_insert(t.now_ms);
         }
-        // The meter may show the car before `$GG` does. The spare power then looks gone, but
-        // nothing is bought.
-        let explained = t.settling && live && reading.is_none_or(|r| self.buys_nothing(r));
-        if !explained {
+        let in_time = |since_ms| t.now_ms.saturating_sub(since_ms) < DOUBT_MS;
+        let doubtful = live
+            && self.doubt_since_ms.is_some_and(in_time)
+            && reading.is_none_or(|r| self.buys_nothing(r));
+        if !doubtful {
             if let Some(since_ms) = self.doubt_since_ms.take() {
                 self.hold_since_ms.get_or_insert(since_ms);
             }
@@ -465,7 +467,8 @@ impl Solar {
         self.buys_nothing(r) && r.high_ma >= DRAWING_MA && !silent
     }
 
-    /// The grid meter shows no more than what was accepted.
+    /// The home gives no more than was accepted for the car, from the grid nor from a battery that
+    /// has its power measured. With battery first, the export that the battery leaves is there.
     fn buys_nothing(&self, r: Reading) -> bool {
         let bought_milli = i64::from(r.grid_milli) - i64::from(self.aim_milli());
         self.basis.reference == Reference::Grid && bought_milli <= self.accepted_milli()
@@ -501,6 +504,12 @@ impl Solar {
     pub fn hold_until_ms(&self) -> Option<u64> {
         self.hold_since_ms
             .map(|since_ms| since_ms.saturating_add(self.hold_ms()))
+    }
+
+    /// When the cap may fall without a new reading.
+    pub fn next_fall_ms(&self) -> Option<u64> {
+        let doubt_until_ms = self.doubt_since_ms.map(|at| at.saturating_add(DOUBT_MS));
+        doubt_until_ms.into_iter().chain(self.hold_until_ms()).min()
     }
 
     /// The cap for the resolver.

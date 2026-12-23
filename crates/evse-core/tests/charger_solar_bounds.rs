@@ -79,14 +79,17 @@ fn scenario_worst_case() {
     let strategy = (
         prop_oneof![Just(0u16), Just(300u16)],
         prop_oneof![Just(1_000u64), Just(10_000), 1_000u64..80_000],
+        // The car: any current, full, or slow at its end.
+        prop_oneof![3 => Just(32_000u32), 1 => Just(0), 1 => Just(3_000)],
         // Two states of the sun that take turns, and how long each lasts.
         prop::collection::vec(
             (sun(), 1_000u64..200_000, sun(), 1_000u64..400_000, 1u8..12),
             40,
         ),
     );
-    let result = runner.run(&strategy, |(hold_s, period_ms, waves)| {
+    let result = runner.run(&strategy, |(hold_s, period_ms, car_max_ma, waves)| {
         let mut house = house(hold_s, period_ms);
+        house.car_max_ma = car_max_ma;
         let (from, end) = (house.h.sent.len(), house.h.now + RUN_MS);
         'run: for &(a, a_ms, b, b_ms, times) in waves.iter().cycle() {
             for _ in 0..times {

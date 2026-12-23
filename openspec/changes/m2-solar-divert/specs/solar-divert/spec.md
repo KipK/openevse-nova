@@ -183,7 +183,7 @@ The solar cap SHALL rise, and charging SHALL start, only on a live reading, and 
 - **THEN** the cap stays at 8 A until 60 s after that reading
 
 ### Requirement: Clouds hold the charge at 6 A
-When a reading shows that there is not enough sun for 6 A while Nova asks for a charge, the solar cap SHALL be 6000 mA for the hold time, then 0 mA. Only an enough reading at least 60 s after the first enough one since the last that was not, or was missing, SHALL end the hold. With a hold time of 0 s the cap SHALL be 0 mA at once, except just after a start.
+When a reading shows that there is not enough sun for 6 A while Nova asks for a charge, the solar cap SHALL be 6000 mA for the hold time, then 0 mA. Only an enough reading at least 60 s after the first enough one since the last that was not, or was missing, SHALL end the hold. With a hold time of 0 s the cap SHALL be 0 mA at once, except in a doubt.
 
 #### Scenario: Cloud longer than the hold
 - **WHEN** the surplus falls to 0 during a charge at 16 A with a hold of 300 s
@@ -206,11 +206,11 @@ When a reading shows that there is not enough sun for 6 A while Nova asks for a 
 - **THEN** the charge goes on at 6 A or more, because each hold ends in time
 
 #### Scenario: No hold
-- **WHEN** the hold time is 0 s and a reading allows less than 6 A
+- **WHEN** the hold time is 0 s and a reading allows less than 6 A and shows power bought from the grid
 - **THEN** charging pauses at that reading
 
 ### Requirement: Enough sun is a target of 6 A or a car that imports nothing
-A reading SHALL show enough sun when its target is at least 6000 mA. With the grid surplus it SHALL also do so when the grid power is not above the aim plus the accepted grid power while the vehicle draws 1000 mA or more, whatever the target. Any other reading SHALL count as not enough sun, except just after a start.
+A reading SHALL show enough sun when its target is at least 6000 mA. With the grid surplus it SHALL also do so when the grid power is not above the aim plus the accepted grid power while the vehicle draws 1000 mA or more, whatever the target. Any other reading SHALL count as not enough sun.
 
 #### Scenario: Current measured too low
 - **WHEN** the surplus is 1500 W steadily, the vehicle draws 6 A, and the controller measures its current 10 % too low
@@ -218,7 +218,7 @@ A reading SHALL show enough sun when its target is at least 6000 mA. With the gr
 
 #### Scenario: No vehicle drawing
 - **WHEN** 6 A are offered, the vehicle draws nothing, and the grid reads -800 W steadily
-- **THEN** the hold starts at this reading and the solar cap is 0 mA after it
+- **THEN** the solar cap is 6000 mA, then 0 mA one hold time after this reading, 15000 ms at least
 
 #### Scenario: Charge finished
 - **WHEN** the vehicle is full and draws nothing, and the sun sets
@@ -251,20 +251,39 @@ The hold SHALL apply only to a charge that runs, or while a start of Nova's is i
 - **WHEN** `$FE` was sent, no state was read since, and a reading shows power bought from the grid, with a hold of 0 s and no accepted grid power
 - **THEN** the cap is 6000 mA until the next state reading, then 0 mA, and the pause that follows is Nova's own
 
-### Requirement: A meter faster than the vehicle's current does not end a start
-For 15000 ms after a `$FE` or `$SB` of Nova's own, a live grid power reading without enough sun that is not above the aim plus the accepted grid power SHALL NOT start the hold, and the solar cap SHALL then be 6000 mA. The hold SHALL start when these 15000 ms have passed without a reading that shows enough sun, or earlier at a reading above that power or at a missing one, and its time SHALL count from the first of the readings without enough sun. Any other pause or lower cap SHALL act at once.
+### Requirement: A reading without a purchase is in doubt for 15 seconds
+During a charge, a live grid power reading without enough sun that is not above the aim plus the accepted grid power SHALL NOT start the hold for 15000 ms, counted from the first such reading since the last enough one. In this doubt the solar cap SHALL be at most 6000 mA, and a reading with enough sun SHALL end it.
 
 #### Scenario: Fast meter with a hold of 0 s
-- **WHEN** the surplus is 1450 W steadily, the meter reads every second without delay, `$GG` is one second late, the vehicle begins to draw at most 8 s after the start, and the hold is 0 s
+- **WHEN** the surplus is 1450 W steadily, the meter reads every second without delay, `$GG` is one second late, the vehicle begins to draw at most 45 s after the start, and the hold is 0 s
 - **THEN** charging starts once and never pauses
 
 #### Scenario: Surplus gone without a purchase
-- **WHEN** the vehicle draws nothing after the start and the grid reads 0 W from then on, with a hold of 0 s
-- **THEN** the solar cap is 6000 mA, then 0 mA 15000 ms after the start command, and not before
+- **WHEN** the vehicle draws nothing and the grid reads 0 W from then on, with a hold of 0 s
+- **THEN** the solar cap is 6000 mA, then 0 mA 15000 ms after the first of these readings, and not before
 
 #### Scenario: Vehicle current lost after the start
 - **WHEN** `$GG` gives no value any more after the start, the vehicle draws all of a surplus of 1450 W, and the hold is 0 s
-- **THEN** the solar cap is 0 mA 15000 ms after the start command
+- **THEN** the solar cap is 0 mA 15000 ms after the first reading without enough sun
+
+#### Scenario: Doubtful and enough readings take turns
+- **WHEN** for one hour a full vehicle leaves 1000 W of surplus for 14 s and 1500 W for 6 s, by turns, and then draws 6 A with 1000 W of surplus
+- **THEN** the solar cap is 6000 mA for that hour without a relay cycle, and the hold starts at the first reading that shows power bought from the grid
+
+### Requirement: A purchase or a missing value ends the doubt
+When the 15000 ms of a doubt have passed, at a reading above the aim plus the accepted grid power, or when a needed input is not live, the hold SHALL start or go on at once, and its time SHALL count from the first reading of the doubt. The grid power SHALL be corrected for the battery as for the surplus, so measured battery power that the car takes counts like bought power. Any other pause or lower cap SHALL act at once.
+
+#### Scenario: Battery feeding the car leaves no doubt
+- **WHEN** the setting is battery first, the vehicle draws nothing, the grid reads -200 W, and the battery gives 10 W
+- **THEN** the hold starts at this reading
+
+#### Scenario: Battery power lost in a doubt
+- **WHEN** a doubt began 5 s ago, the setting is car first or battery first, and the configured battery power becomes `unavailable`
+- **THEN** the hold starts at once and counts from the first doubtful reading
+
+#### Scenario: Full vehicle with little sun
+- **WHEN** the vehicle becomes full, or draws less than 1000 mA, and the surplus stays at 800 W
+- **THEN** charging pauses once after the hold, or after the doubt when it is longer, and does not start again
 
 ### Requirement: Only Nova's own start command puts a start in progress
 A start SHALL be in progress from the moment a `$FE` or `$SB` of Nova's own is sent, a console one excluded, until the first reading after its reply other than 0x00, a controller reboot, another closed gate or a pause, and at most 15000 ms. A local wake, a console `$FE` or the end of a fault SHALL NOT raise the solar cap from 0 mA.

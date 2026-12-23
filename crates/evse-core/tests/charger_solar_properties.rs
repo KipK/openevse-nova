@@ -20,6 +20,7 @@ const DELAY_MS: u64 = Shedding::DISABLED.refresh_delay_s as u64 * 1_000;
 /// The longest step of [`House::run_with`].
 const STEP_MS: u64 = 500;
 const START_MAX_MS: u64 = 15_000;
+const DOUBT_MS: u64 = 15_000;
 const GG_PERIOD_MS: u64 = 1_000;
 /// For how long the current of before may still count.
 const FOLLOW_MS: u64 = 15_000;
@@ -118,8 +119,11 @@ struct Oracle {
     sent: usize,
     /// The first reading that was certainly not enough, or the moment a reading was missing.
     bad_since: Option<u64>,
-    /// The first of the readings after a start that were not enough but bought nothing.
+    /// The first reading that was not enough but bought nothing, since the last that may have been
+    /// enough.
     doubt_since: Option<u64>,
+    /// The end of the last doubt that no enough reading ended.
+    doubt_ended: u64,
     /// The first reading since that may have been enough.
     good_since: Option<u64>,
     longest_hold_ms: u64,
@@ -142,6 +146,7 @@ impl Oracle {
             sent: 0,
             bad_since: None,
             doubt_since: None,
+            doubt_ended: 0,
             good_since: None,
             longest_hold_ms: 0,
             judged: 0,
@@ -161,8 +166,8 @@ impl Oracle {
         ma(spare_w).max(ma(spare_w + i64::from(accepted_w)).min(6_000))
     }
 
-    /// Every reading since `from`, and the one before, allowed 6 A, and none was missing.
-    fn sunny_since(&self, house: &House, from: u64) -> bool {
+    /// Every reading since `from`, and the one before, allowed 6 A, and none was missing at `until`.
+    fn sunny_since(&self, house: &House, from: u64, until: u64) -> bool {
         let first = house.readings.iter().rposition(|r| r.0 <= from);
         let Some(first) = first else { return false };
         let mut newest = None;
@@ -177,12 +182,13 @@ impl Oracle {
                 return false;
             }
         }
-        newest.is_some_and(|n| house.h.now - n <= DELAY_MS)
+        newest.is_some_and(|n| until.saturating_sub(n) <= DELAY_MS)
     }
 
-    fn no_sun_since_the_first_doubt(&mut self) {
+    fn end_doubt(&mut self, at: u64) {
         if let Some(since) = self.doubt_since.take() {
             self.bad_since.get_or_insert(since);
+            self.doubt_ended = at.min(since + DOUBT_MS);
         }
     }
 
@@ -211,6 +217,9 @@ impl Oracle {
             self.judged = newest.max(self.other_phases);
             // One of another phase count may be enough by the new one.
             self.good_since = (self.judged > newest).then_some(now);
+            if self.good_since.is_some() {
+                self.doubt_since = None;
+            }
         }
         if cap.is_none() {
             self.bad_since = None;
@@ -219,8 +228,6 @@ impl Oracle {
         let first_wake = house.h.sent[self.sent..]
             .iter()
             .find(|f| matches!(f.body.as_str(), "FE" | "SB"));
-        let woken_at = self.woken_at.or(first_wake.map(|w| w.at_ms));
-        let settling = |at: u64| woken_at.is_some_and(|woken| at < woken + START_MAX_MS);
 
         // The readings of this step.
         let mut low = false;
@@ -250,8 +257,8 @@ impl Oracle {
             if certainly_not {
                 self.doubt_since.get_or_insert(at.max(self.unproven_until));
                 self.good_since = None;
-                if buys || !settling(at) {
-                    self.no_sun_since_the_first_doubt();
+                if buys {
+                    self.end_doubt(at);
                 }
             } else {
                 self.doubt_since = None;
@@ -262,8 +269,8 @@ impl Oracle {
             }
         }
         self.judged = house.readings.len();
-        if !settling(now) {
-            self.no_sun_since_the_first_doubt();
+        if self.doubt_since.is_some_and(|at| now >= at + DOUBT_MS) {
+            self.end_doubt(now);
         }
         // INV17, and the fall to 6 A of any other low reading.
         prop_assert!(!low || cap.is_none_or(|ma| ma <= 6_000), "{cap:?} at {now}");
@@ -271,7 +278,7 @@ impl Oracle {
         let live = newest.is_some_and(|at| now - at <= DELAY_MS);
         if !live {
             self.doubt_since.get_or_insert(now);
-            self.no_sun_since_the_first_doubt();
+            self.end_doubt(now);
             self.good_since = None;
         }
 
@@ -290,7 +297,7 @@ impl Oracle {
                 // INV15.
                 let from = wake.at_ms.saturating_sub(60_000);
                 prop_assert!(
-                    self.sunny_since(house, from),
+                    self.sunny_since(house, from, wake.at_ms),
                     "{} at {}",
                     wake.body,
                     wake.at_ms
@@ -341,7 +348,7 @@ impl Oracle {
             if cap > 0 && self.cap == Some(0) {
                 // INV5, INV13 and INV16.
                 let from = now.saturating_sub(60_000);
-                prop_assert!(self.sunny_since(house, from), "opened at {now}");
+                prop_assert!(self.sunny_since(house, from, now), "opened at {now}");
                 prop_assert!(self.unproven_until <= from + STEP_MS, "opened at {now}");
                 self.bad_since = None;
                 self.doubt_since = None;
@@ -388,7 +395,8 @@ impl Oracle {
             if let Some(since) = self.bad_since {
                 self.longest_hold_ms = self.longest_hold_ms.max(hold_ms);
                 let start_ends = self.woken_at.map_or(0, |at| at + START_MAX_MS);
-                let until = (since + self.longest_hold_ms).max(start_ends) + STEP_MS;
+                let until = (since + self.longest_hold_ms).max(start_ends);
+                let until = until.max(self.doubt_ended) + STEP_MS;
                 prop_assert!(
                     cap == 0 || now <= until,
                     "{cap} mA at {now}, no sun since {since}, until {until}"

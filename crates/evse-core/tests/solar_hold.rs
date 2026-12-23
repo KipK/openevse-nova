@@ -164,7 +164,7 @@ fn a_start_in_progress_is_never_under_6_a() {
     u.asked_ma = 10_000;
     u.turn();
     assert_eq!(u.cap(), 10_000);
-    u.live(GridPower, 0);
+    u.live(GridPower, 300);
     assert_eq!((u.cap(), u.state()), (6_000, State::Holding));
     u.run_with(5_000, |u| assert_eq!(u.cap(), 6_000));
     u.charge = Charge::Running;

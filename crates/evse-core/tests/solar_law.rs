@@ -163,13 +163,31 @@ fn scenario_current_measured_too_low() {
 #[test]
 fn scenario_no_vehicle_drawing() {
     let mut u = Unit::charging(grid(), 6_000, 0, &[(GridPower, -1_500)]);
+    // Nothing is bought: doubtful for 15 s, and the hold counts from the first reading.
     u.live(GridPower, -800);
+    u.feed(&[(GridPower, -800)], 10_000, 14_750);
+    assert_eq!((u.cap(), u.state()), (6_000, State::Following));
+    assert_eq!(u.hold_left_ms(), None);
+    u.run(250);
     assert_eq!((u.cap(), u.state()), (6_000, State::Holding));
-    assert_eq!(u.hold_left_ms(), Some(300_000));
-    u.feed(&[(GridPower, -800)], 10_000, 299_750);
+    assert_eq!(u.hold_left_ms(), Some(285_000));
+    u.feed(&[(GridPower, -800)], 10_000, 284_750);
     assert_eq!(u.cap(), 6_000);
     u.run(250);
     assert_eq!((u.cap(), u.state()), (0, State::Waiting));
+}
+
+/// Settings saved again and again do not prolong a doubt.
+#[test]
+fn a_changed_setting_does_not_restart_a_doubt() {
+    let mut u = Unit::charging(grid(), 6_000, 0, &[(GridPower, -1_500)]);
+    for accepted_w in [0, 1, 2] {
+        u.settings.accepted_w = accepted_w;
+        u.live(GridPower, -800);
+        assert_eq!(u.hold_left_ms(), None);
+        u.run(5_000);
+    }
+    assert_eq!(u.hold_left_ms(), Some(285_000));
 }
 
 #[test]
@@ -210,7 +228,9 @@ fn a_silent_current_does_not_prove_that_nothing_is_bought() {
         }
         // 3,000 mA and nothing bought: a target of 3 A, 6 A with the accepted power.
         u.settings.accepted_w = 0;
-        u.live(GridPower, 0);
+        u.feed(&[(GridPower, 0)], 1_000, 14_750);
+        assert_eq!((u.cap(), u.state()), (6_000, State::Following));
+        u.run(250);
         let state = if silent {
             State::Holding
         } else {
@@ -221,6 +241,96 @@ fn a_silent_current_does_not_prove_that_nothing_is_bought() {
 }
 
 // ---- home battery ----------------------------------------------------------------------------
+
+/// What each battery setting takes for "nothing is bought", so for a doubtful reading: a car that
+/// draws nothing, at 6 A, without enough sun.
+#[test]
+fn scenario_battery_feeding_the_car_leaves_no_doubt() {
+    use Battery::{BatteryFirst, CarFirst, None as NoBattery};
+    let sunny = [(GridPower, -1_600), (BatteryPower, 0)];
+    let state = |settings, grid_w, battery_w: Option<i32>| {
+        let mut u = Unit::charging(settings, 6_000, 0, &sunny);
+        if let Some(w) = battery_w {
+            u.put(BatteryPower, w);
+        }
+        u.live(GridPower, grid_w);
+        assert_eq!(u.cap(), 6_000);
+        u.state()
+    };
+    let cases = [
+        // The battery is not in the law: only the grid counts.
+        (battery(NoBattery), -10, 500, State::Following),
+        (battery(NoBattery), 10, 0, State::Holding),
+        // Its charge is for the car, its discharge counts like a purchase.
+        (battery(CarFirst), 300, -310, State::Following),
+        (battery(CarFirst), -300, 290, State::Following),
+        (battery(CarFirst), -300, 310, State::Holding),
+        // Up to the power accepted.
+        (accepted(200, battery(CarFirst)), 0, 200, State::Following),
+        (accepted(200, battery(CarFirst)), 0, 210, State::Holding),
+        // Its discharge counts, and the 200 W that it takes first must be there.
+        (battery(BatteryFirst), -200, 0, State::Following),
+        (battery(BatteryFirst), -200, -500, State::Following),
+        (battery(BatteryFirst), -200, 10, State::Holding),
+        (battery(BatteryFirst), -190, 0, State::Holding),
+        (
+            accepted(500, battery(BatteryFirst)),
+            -190,
+            0,
+            State::Holding,
+        ),
+    ];
+    for (settings, grid_w, battery_w, expected) in cases {
+        assert_eq!(
+            state(settings, grid_w, Some(battery_w)),
+            expected,
+            "{settings:?}: grid {grid_w} W, battery {battery_w} W"
+        );
+    }
+}
+
+/// Battery first without a battery topic: only the 200 W sent to the grid tell that the battery
+/// does not feed the car.
+#[test]
+fn battery_first_without_its_power_doubts_only_an_export() {
+    for (grid_w, expected) in [(-200, State::Following), (-190, State::Holding)] {
+        let mut u = Unit::new(battery(Battery::BatteryFirst));
+        u.configured = 1 << GridPower.index();
+        while u.charge != Charge::Running {
+            u.feed(&[(GridPower, -1_600)], 10_000, 10_000);
+        }
+        u.live(GridPower, grid_w);
+        assert_eq!((u.cap(), u.state()), (6_000, expected), "{grid_w} W");
+    }
+}
+
+/// A battery power that is needed and missing or too old: the hold, at once.
+#[test]
+fn scenario_battery_power_lost_in_a_doubt() {
+    for setting in [Battery::CarFirst, Battery::BatteryFirst] {
+        let charging = || {
+            let sunny = [(GridPower, -1_600), (BatteryPower, 0)];
+            let mut u = Unit::charging(battery(setting), 6_000, 0, &sunny);
+            u.put(BatteryPower, 0);
+            u.live(GridPower, -500);
+            assert_eq!(u.hold_left_ms(), None);
+            u
+        };
+        let mut u = charging();
+        u.run(5_000);
+        u.error(BatteryPower);
+        assert_eq!((u.cap(), u.hold_left_ms()), (6_000, Some(295_000)));
+
+        // Too old, 2 s into a doubt.
+        let mut u = charging();
+        u.feed(&[(GridPower, -1_600)], 8_000, 88_000);
+        u.live(GridPower, -500);
+        u.run(2_000);
+        assert_eq!(u.hold_left_ms(), None, "{setting:?}");
+        u.run(1_000);
+        assert_eq!(u.hold_left_ms(), Some(297_000));
+    }
+}
 
 #[test]
 fn scenario_battery_taking_the_surplus() {

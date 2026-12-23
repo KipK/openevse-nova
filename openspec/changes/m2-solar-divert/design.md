@@ -81,7 +81,7 @@ Evidence is source (file:line, read 2026-12-23), documentation, or a measurement
 | hold on any target under 6 A | **26 starts** | 37 min a day |
 | **hold on import, or under 1 A** (chosen) | **1 start** | **37 min a day, the hold itself** |
 
-**Not judged yet, just after a start** (added in group 3). The grid meter may show the car before `$GG` does, because `$GG` is the mean of a past second, read once per second. The spare power then looks gone while the car takes it: a reading that is not enough, although nothing is bought. For 15 s after Nova's own start command, such a reading gives no verdict (D4).
+**A doubtful reading** (added in group 3) is not enough, but shows that **nothing is bought**: `G' <= aim + accepted`. The grid meter may show the car before `$GG` does, because `$GG` is the mean of a past second, read once per second. The spare power then looks gone while the car takes it. Such a reading gets 15 s before it counts (D4).
 
 With solar power for the car no meter can prove it, so only the first half applies. Left over: at 240 V with 230 V set, a surplus steady between 1,380 and 1,440 W really buys some watts, so the hold runs out about every 7 minutes. Bounded by D4; a voltage topic removes it.
 
@@ -214,19 +214,33 @@ A longer time loses up to a third of the energy and does not reliably cut the st
 
 - **A lost `$FE`** (deviation 4): a 0xFE read after a `$FE` without an answer keeps the latch. *Why:* the reading may be older than the wake, and the link sends the `$FE` again. *Bound:* the same 15 s. The link's later try comes about 30 s after the first ones, so without sun the start is over by then (0 mA, `$FS`). In sun nothing is lost but time: a new 60 s and the dwell.
 
-**The first 15 s of a charge** (coordinator, 2026-12-23, after a measurement). With a 1 s meter without delay and a hold of 0 s, a steady surplus started the charge 37 times an hour, each stopped by the first reading that showed the car before `$GG` did; with a hold of 300 s each start spent 61 s in a hold. The rule:
-- **Within 15 s of Nova's own `$FE` or `$SB`**, a grid reading that is not enough but **buys nothing** (`G' <= aim + accepted`) gives no verdict. It is not counted as enough either: the 60 s that end a hold begin again.
-- The cap is 6000 mA from that reading. Nothing rises: the reading is in the 60 s window like any other.
-- It ends with an enough reading (no hold), or with the hold: at a reading that shows a purchase, at a missing one, or when the 15 s are over, with whatever is known. **The hold counts from the first of these readings**, so a hold of more than 15 s is not longer than before (INV6).
-- Everything else acts at once: a closed gate, a pause, Off, load shedding, every other cap. The reference "solar power for the car" does not use `$GG`, so it is judged at once.
+**The doubt** (coordinator, 2026-12-23, after two measurements). With a 1 s meter without delay and a hold of 0 s, a steady surplus started the charge 37 times an hour, each stopped by the first reading that showed the car before `$GG` did; with a hold of 300 s each start spent 61 s in a hold. The rule, at any time of a charge:
+- A doubtful reading (D1: not enough, nothing bought) puts the cap at 6000 mA and gives no verdict for **15 s, counted from the first one** since the last enough reading. It is not counted as enough either: the 60 s that end a hold begin again. Nothing rises: the reading is in the 60 s window like any other.
+- **An enough reading ends the doubt**, without a hold.
+- **The hold starts, or goes on, at once** at a reading that shows a purchase, at a missing or stale one, and at the end of the 15 s, with whatever is known. It counts from the first doubtful reading, so a hold of more than 15 s is not longer than before (INV6), and a shorter one lasts 15 s here.
+- Everything else acts at once: a closed gate, a pause, Off, load shedding, every other cap. The reference "solar power for the car" does not use `$GG`, so it has no doubt.
 
-*Why 15 s and not the first `$GG` measured after the wake:* a car begins to draw seconds after the pilot, so that `$GG` rightly shows 0 A and says nothing about the reading that comes later. Host model, 1 s meter, `$GG` 1 s late, 1,450 W: 35 to 37 starts an hour with either the old rule or that one, 1 with this one, for a car that begins to draw 0, 3 or 8 s after the wake, at 1 A/s, 3 A/s or at once. *Bound:* 15 s at 6 A while the meter shows no purchase; the first reading that shows one ends it.
+*Why any time, and not only after `$FE`:* cars often take 20 to 30 s to draw. Host model, 1 s meter, `$GG` 1 s late, 1,450 W, hold of 0 s, cars that begin to draw 0 to 45 s after the start, at 1 A/s, 3 A/s or at once: 1 start in all. Counted from `$FE`, a car 20 s late had 31 an hour; judged at the first `$GG` measured after the wake, every car had 35 to 37, because that `$GG` rightly shows 0 A.
 
-**Left over:**
-- **A car that begins to draw later than 15 s after the start command** meets the old behaviour with such a meter: model, 20 s, 31 starts an hour at a hold of 0 s, one hold of 61 s at 300 s. With an exact `$GG` and a car that draws at once, a meter 1 s late or one that reads every 5 s did not show it.
-- A car that takes more than 7 A at once, within the delay of `$GG`, goes back to 6 A until the next rise.
+**What "nothing is bought" means for a home battery.** `G'` and the aim are those of the law (D2), so the power that a battery gives to the car is a purchase wherever Nova can see it:
 
-**What it does.** Apart from these 15 s, a reading that is not enough (D1) or a needed input that is not live (D5) starts the hold: the cap is 6000 mA until the hold time has passed, then 0 and `waiting`. One timer serves both causes. It is the only delay before a stop, and since it starts at the earliest with the charge, it is also the minimum charge time. While a start is in progress the cap stays at 6000 mA even with a hold of 0 s: that lasts until the next state reading, 15 s at most, and a cap of 0 there would add a relay cycle or leave the controller asleep with nobody holding it. When Nova asks for 0 (any other pause), the hold ends and `waiting` begins: a hold never starts a charge.
+| Setting | Doubtful when | The battery feeds the car |
+|---|---|---|
+| none | `G <= accepted` | Not seen, as in the whole law: the setting says that there is none |
+| car first | `G + D <= accepted` | A purchase, above the accepted power, which D2 lets the battery supply |
+| battery first, its power configured | `G + max(D, 0) <= -200 W` | A purchase: each watt that it gives must be covered by one more watt of export |
+| battery first, its power not configured | `G <= -200 W` | A battery that regulates the grid to 0 W does not leave this export while it gives power. One that empties itself into the grid is not seen (D2) |
+
+A battery power that is configured and missing or too old is a missing input: no doubt, the hold at once.
+
+**What it costs at worst:**
+- **One doubt:** 6 A for 15 s that the meter does not show, if a car begins to draw just after the reading of a slow meter: 6 Wh on one phase, 17 on three.
+- **Doubt, enough, doubt:** each enough reading gives the next doubt its own 15 s, so the 6 A have **no limit in time** while an enough reading comes in every 15 s. No reading of such a series shows a purchase, the relay does not move, and the first one that shows a purchase starts the hold. In practice this is a full car with a surplus that moves around 1,380 W; a car that draws its 6 A buys at each low reading, and holds. The simulations of D1 to D6 were run without the doubt.
+- **A full car, or one under 1 A, with a steady surplus that is too small:** the hold ends as before, one pause and no start. A car that takes 1 to 6 A and buys nothing is enough sun (D1), as before; if it buys, it holds.
+
+**Left over:** a car that takes more than 7 A at once, within the delay of `$GG`, goes back to 6 A until the next rise.
+
+**What it does.** A reading that is not enough (D1) and not in doubt, or a needed input that is not live (D5) starts the hold: the cap is 6000 mA until the hold time has passed, then 0 and `waiting`. One timer serves both causes. It is the only delay before a stop, and since it starts at the earliest with the charge, it is also the minimum charge time. While a start is in progress the cap stays at 6000 mA even with a hold of 0 s: that lasts until the next state reading, 15 s at most, and a cap of 0 there would add a relay cycle or leave the controller asleep with nobody holding it. When Nova asks for 0 (any other pause), the hold ends and `waiting` begins: a hold never starts a charge.
 
 **What ends it.** A live reading that is enough, at least 60 s after the **first** enough reading since the last one that was not, with no missing value between. Counting from the last bad reading would let one good reading end it: a 75 s meter that alternates bad and good then kept the car at 6 A for 4 h in SIM, 2.8 kWh bought; with this rule the charge pauses after 5 minutes.
 
@@ -431,7 +445,7 @@ Not relevant: smoothing settings (none here); the shaper waking the car (sheddin
 - INV3. Turns without a new needed reading never lower the target; the hold is the only fall by time (3.2).
 - INV4. With any needed input not live, the cap never rises and is at most 6000 mA, 0 mA when no charge runs and no start of Nova's is in progress (D4). An input that is not needed changes nothing (3.2, 3.3).
 - INV5. The cap never goes from 0 to above 0 in a turn where the last 60 s hold a target under 6000 mA or an input that was not live (3.2).
-- INV6. The cap is 0 mA at the latest one hold time after the first reading that was not enough or input that was not live, unless two enough live readings at least 60 s apart came since, with no other between. Nova's own start command may push this to 15 s after it, never more. The readings of those 15 s that buy nothing do not count when an enough one follows them in that time (D4). No change of settings restarts the time (3.3).
+- INV6. The cap is 0 mA at the latest one hold time after the first reading that was not enough or input that was not live, unless two enough live readings at least 60 s apart came since, with no other between. A start in progress may push this to 15 s after its command, and a doubt to 15 s after its first reading, never more. The readings of a doubt that ends with an enough one do not count (D4). No change of settings restarts the time (3.3).
 - INV7. In mode Solar the permitted current is never above the lowest of the other caps of the same turn (3.4).
 - INV8. For the same readings, `$GG` and commanded current, the shedding cap is the same with solar as without, turn by turn (3.4).
 - INV9. Without an accepted resume, a solar pause never ends a user pause or an external stop. No resume decision is still pending after a control turn that ends with a closed gate (3.5).
@@ -442,7 +456,7 @@ Not relevant: smoothing settings (none here); the shaper waking the car (sheddin
 - INV14. A resume is accepted behind a closed gate only when every cap but the solar one is at least 6000 mA, no other gate is closed and the option is on (3.5).
 - INV15. No first `$FE` or `$SB` of a start leaves in a turn, or after a turn, whose newest needed reading is not enough or not live, until 60 s of enough readings have passed again (3.3).
 - INV16. A wake that is not Nova's (delay timer, button, console, end of a fault) never raises the solar cap from 0 mA (3.3).
-- INV17. A reading that gives no verdict after a start (D4) puts the cap at 6000 mA, and one that shows a purchase above the accepted power is never one of them (3.3).
+- INV17. During a doubt (D4) the cap is at most 6000 mA. A doubt without an enough reading lasts 15 s at most, and a reading that shows a purchase above the accepted power, from the grid or from a battery whose power is measured, ends it (3.3).
 
 ## Failure modes, by step
 
@@ -453,7 +467,7 @@ Steps: S1 a reading is taken; S2 the current falls; S3 the hold ends, `$FS`; S4 
 | S1 | Bad payload: error, 6 A for at most one hold, reason shown. With a hold of 0 s: a pause at once, and no start if it comes back every 2 minutes | Readings are RAM: 0 mA, two new ones and 60 s needed | Same | Measurement settings stored: all inputs reset, 6 A for at most one hold | n/a | Retained: never live. Grid and battery out of step: at worst a fall to 6 A, held, back after 60 s |
 | S2 | `$SC` refused: the link sends it again, the cap stays low | Controller boots locked; Nova asks 0 | Controller heartbeat falls back to 6 A, Nova asks 0 at boot | A lower user limit or shedding: the minimum applies | n/a | Current unknown (`$GG` silent): the low target uses 0 A, so no rise. A car slower than the fall, or a `$GG` too high: the next fall comes 15 s later at most |
 | S3 | `$FS` lost: sent again as for any pause | Boot lock holds; two readings, 60 s and the dwell before a start. A user pause is lost (A33): only Off is stored | Pause handed over (A8) | Resume by the user: accepted, waits for the sun (S7). Mode Normal at the same time: the charge goes on in Normal, as asked | Same | A sunny reading after `$FS`: a new 60 s and the dwell |
-| S4 | `$SC` refused: no `$FE` (A10). `$FE` refused: "paused externally", as today | Locked, then as at boot | Before `$FE`: pause handed over. After: 0 mA at boot, `$FS`, then a normal start. One more relay cycle | Pause, Off or shedding before `$FE`: cancels it | n/a | Surplus or reading lost before `$FE` leaves, `$SC` pending included: no `$FE`. After it has left: 6 A and the hold; if nothing is bought yet, the hold begins 15 s after the command at the latest, counted from the first such reading. `$GG` lost or late: the same 15 s. No outcome read in 15 s: 0 mA, `$FS`. A 0xFE after an unanswered `$FE`: the same 15 s, then the start needs a new 60 s and the dwell |
+| S4 | `$SC` refused: no `$FE` (A10). `$FE` refused: "paused externally", as today | Locked, then as at boot | Before `$FE`: pause handed over. After: 0 mA at boot, `$FS`, then a normal start. One more relay cycle | Pause, Off or shedding before `$FE`: cancels it | n/a | Surplus or reading lost before `$FE` leaves, `$SC` pending included: no `$FE`. After it has left: 6 A and the hold; if nothing is bought, the hold begins 15 s after the first such reading at the latest, counted from it. `$GG` lost or late: the same. No outcome read in 15 s: 0 mA, `$FS`. A 0xFE after an unanswered `$FE`: the same 15 s after the command, then the start needs a new 60 s and the dwell |
 | S5 | Write fails: the mode runs unsaved, reported as today | Before the write: the old mode at boot | Same as power cut | Option turned off at the same time: 0 mA, `option_off` | The mode was accepted: it applies | Repeated command: no change |
 | S6 | Write fails: old settings run and stay | Old or new record, never a mix (`nvs-map`) | Same | Shedding or limits PUT: one writer at a time, each keeps the other's fields. Reference, battery, accepted power or phases changed during a charge: enters again, the hold keeps its start (D6) | The write ends; `solar_rev` shows it | A form older than the stored settings: the page marks the changed fields |
 | S7 | The later `$FE` refused or without effect: "paused externally", as today. Pressed by mistake: "Stay paused" or a second press | Pause and resume are both lost: the pause is Nova's after its `$FS`, and the sun starts the car, as the resume asked | Handed over if confirmed after `$FS` (A27), else "paused externally": no start | Pause or Off after it: they win. A stop at the sleeping controller: not seen, the sun starts the charge (A28). Another gate closes before the conversion: cancelled, the stop is back. Two resumes: the second changes nothing | The resume was accepted: it applies | A button press replayed: at most a second resume. No reading: still 0 mA, no start |

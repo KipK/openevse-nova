@@ -41,6 +41,29 @@ fn scenario_cloud_longer_than_the_hold() {
     assert!((300_000..=302_000).contains(&after), "{after} ms");
 }
 
+/// The end of a doubt is a turn of its own, whatever the turns around it.
+#[test]
+fn a_doubt_ends_to_the_millisecond() {
+    for offset_ms in [1, 250, 337, 613, 999] {
+        let mut house = House::charging(option_on());
+        house.car_max_ma = 0;
+        house.run(20_000 + offset_ms);
+        house.sun(Sun::Spare(500));
+        // The turn that reads it.
+        let doubt = house.h.now;
+        house.run(123);
+        // Moves the turns that come each second.
+        house.command(Command::SetPermanentLimit { limit_ma: 20_000 });
+        house.run(doubt + 14_999 - house.h.now);
+        assert_eq!((house.cap(), house.state()), (6_000, State::Following));
+        assert_eq!(house.h.ch.next_deadline_ms(), Some(doubt + 15_000));
+        house.run(1);
+        assert_eq!(house.state(), State::Holding);
+        let until_ms = house.h.ch.solar_status().hold_until_ms;
+        assert_eq!(until_ms, Some(doubt + 300_000));
+    }
+}
+
 #[test]
 fn scenario_load_shedding_pause_during_a_hold() {
     let mut house = House::new(option_on(), Mode::Solar, Sun::Spare(2_100));
