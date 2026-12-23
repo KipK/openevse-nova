@@ -1,5 +1,7 @@
 # OpenEVSE Nova
 
+**User documentation: [English](docs/en/README.md) | [Français](docs/fr/README.md)**
+
 A from-scratch Rust firmware for the WiFi/network module (ESP32) of
 [OpenEVSE](https://www.openevse.com/) EV chargers: **`no_std`, fully async, built on
 [esp-hal](https://github.com/esp-rs/esp-hal) and [Embassy](https://embassy.dev)**. It has no
@@ -181,7 +183,7 @@ ESP32-S3 builds exist for the emulator used in CI. They are not a hardware targe
 | `api/` | OpenAPI contract of the v1 API (`openapi.yaml`) and its checks |
 | `web-ui/` | The web UI (Svelte 5, French and English), embedded in the firmware. Has its own [README](web-ui/README.md) |
 | `ui/` | Early web UI mockups |
-| `docs/` | User guides: [load shedding](docs/load-shedding.md), [sending meter values over MQTT](docs/mqtt-meter-recipe.md), [https access and the phone app](docs/https-access.md); and `docs/help/`, the short texts behind the "?" of the web UI |
+| `docs/` | User documentation in [English](docs/en/README.md) (`docs/en/`) and [French](docs/fr/README.md) (`docs/fr/`), its pictures (`docs/images/`), and `docs/help/`, the short texts behind the "?" of the web UI |
 | `tools/nova-rapi-relay/` | Python test relay between the emulated ESP32 UART and the controller simulator, with fault injection and real-controller framing |
 | `tools/check.sh` | Runs locally the CI jobs that the changed files concern |
 | `tools/nova-nvs/` | Host tool that builds and inspects `nvs` images (provisioning, test fixtures) |
@@ -264,8 +266,8 @@ An item is ticked once it is done and verified at least on host tests (L1). Deta
 - [x] MQTT client: broker connection, raw measurement topics, minimal state publication
 - [x] Meter input over MQTT (power, current per phase, voltage, power limit), with freshness per source
 - [x] Measured grid voltage used by the energy meter and sent to the controller
-- [x] Measurements page: every meter topic in one place, with its live value and direction ([guide](docs/mqtt-meter-recipe.md))
-- [x] Load shedding (optional): power limit and current limit per phase, fallback when the meter stops ([guide](docs/load-shedding.md))
+- [x] Measurements page: every meter topic in one place, with its live value and direction ([guide](docs/en/home-meter.md))
+- [x] Load shedding (optional): power limit and current limit per phase, fallback when the meter stops ([guide](docs/en/load-shedding.md))
 - [x] Online help: a "?" next to a setting opens a short text read from GitHub, in English or French
 - [x] A load shedding pause resumes by itself after Nova restarts, crashes or is updated
 - [ ] Solar divert (optional)

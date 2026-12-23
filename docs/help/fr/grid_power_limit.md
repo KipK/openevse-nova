@@ -12,4 +12,4 @@ Exemple : votre limite dans Délestage est de 9000. Votre domotique envoie 4000 
 
 Nova oublie la limite reçue quand il redémarre, et quand vous enregistrez MQTT ou Mesures. Tant qu’elle n’est pas revenue, seule la limite de Délestage s’applique. Un message retenu revient tout de suite, même si **Utiliser les valeurs retenues** est décoché.
 
-[Guide complet (en anglais)](../../mqtt-meter-recipe.md#5-power-limit-topic-optional)
+[Guide complet](../../fr/home-meter.md#limite-de-puissance-reçue)

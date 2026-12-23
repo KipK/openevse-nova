@@ -19,4 +19,4 @@ Après avoir enregistré, **Connexion** doit indiquer Connecté. Si la dernière
 
 Ouvrez ensuite **Mesures** pour choisir les valeurs.
 
-[Guide complet (en anglais)](../../mqtt-meter-recipe.md#connect)
+[Guide complet](../../fr/home-meter.md#se-connecter-au-broker)

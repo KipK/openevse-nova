@@ -9,4 +9,4 @@ Saisissez **le nom seul**, un par ligne, quatre au maximum : nova.example.org, s
 
 Appuyez sur **Enregistrer**, puis redémarrez Nova.
 
-[Guide en anglais : Nova en https](../../https-access.md#set-up-nova)
+[Guide : Nova en https](../../fr/https-access.md#régler-nova)

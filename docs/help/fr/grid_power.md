@@ -16,4 +16,4 @@ Pour vérifier, allumez une bouilloire : la valeur doit monter d’environ 2 000
 
 **W ou VA ?** Certains compteurs, comme le Linky, donnent des VA. Envoyez la valeur telle quelle : Nova compte 1 VA pour 1 W. Le nombre de VA n’est jamais plus petit que le nombre de W : Nova ne peut donc être qu’un peu plus prudent.
 
-[Guide complet (en anglais)](../../mqtt-meter-recipe.md#2-recipe-a-home-assistant-automation-recommended-for-json-only-sources)
+[Guide complet](../../fr/home-meter.md#automatisation-home-assistant)

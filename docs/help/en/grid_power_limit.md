@@ -12,4 +12,4 @@ Example: your limit in Load shedding is 9000. Your home automation sends 4000 at
 
 Nova forgets the received limit when it restarts, and when you save MQTT or Measurements. Until it arrives again, only the limit in Load shedding applies. A retained message comes back at once, even with **Use retained values** off.
 
-[Full guide](../../mqtt-meter-recipe.md#5-power-limit-topic-optional)
+[Full guide](../../en/home-meter.md#power-limit-received)

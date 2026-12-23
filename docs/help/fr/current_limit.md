@@ -15,4 +15,4 @@ Si vous êtes en monophasé et que votre compteur donne la puissance, laissez vi
 
 Cette limite a besoin, dans Mesures, du courant de chaque phase utilisée par la borne. Si vous remplissez les deux limites, la plus stricte l’emporte.
 
-[Guide complet (en anglais)](../../load-shedding.md#the-other-settings)
+[Guide complet](../../fr/load-shedding.md#les-autres-réglages)

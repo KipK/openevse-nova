@@ -14,4 +14,4 @@ Example: your limit is 9000 and the house uses 3000 W without the car. Up to 600
 
 This limit needs **Grid power** in Measurements. If you leave the limit empty, Nova does not watch the total power of the house.
 
-[Full guide](../../load-shedding.md#quick-setup)
+[Full guide](../../en/load-shedding.md#quick-setup)

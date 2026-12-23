@@ -11,4 +11,4 @@ Example: an oven switches on and off every minute or so. Without this wait, the 
 
 This wait does not delay the other changes. When the house uses too much, Nova slows the charge at the next meter value. After a pause, it does not wait for this time either.
 
-[Full guide](../../load-shedding.md#the-other-settings)
+[Full guide](../../en/load-shedding.md#the-other-settings)

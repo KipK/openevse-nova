@@ -11,4 +11,4 @@ Exemple : pour 12,5 A, le topic doit envoyer 12.5, avec un point. Si votre compt
 
 Certains compteurs envoient les ampères plusieurs secondes après les watts. Ce retard peut ralentir la charge ou la mettre en pause sans raison. Pour vérifier, pendant que la voiture ne charge pas, allumez une bouilloire, puis éteignez-la : les ampères et les watts doivent changer ensemble. Si les ampères arrivent en retard, utilisez seulement la limite de puissance. En triphasé, aucune phase n’est alors protégée séparément. Le guide explique ce test.
 
-[Guide complet (en anglais)](../../mqtt-meter-recipe.md#7-late-values)
+[Guide complet](../../fr/home-meter.md#valeurs-en-retard)

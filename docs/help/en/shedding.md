@@ -18,4 +18,4 @@ Which limit?
 - **One phase**: the power limit alone is enough for most homes. Example: with a 9 kVA supply, type 9000 in **Power limit (W or VA)** and leave the other settings as they are.
 - **Three phases**: fill in **Current limit per phase (A)** too, if your meter gives the amps of each phase, because one phase can be overloaded while the total looks fine.
 
-[Full guide](../../load-shedding.md#quick-setup)
+[Full guide](../../en/load-shedding.md#quick-setup)

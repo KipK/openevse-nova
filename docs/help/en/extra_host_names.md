@@ -9,4 +9,4 @@ Type **the name only**, one per line, up to four: nova.example.org, without "htt
 
 Press **Save**, then restart Nova.
 
-[Guide: Nova over https](../../https-access.md#set-up-nova)
+[Guide: Nova over https](../../en/https-access.md#set-up-nova)

@@ -19,4 +19,4 @@ After **Save**, **Connection** should say Connected. If the last error is “The
 
 Next, open **Measurements** to choose the values.
 
-[Full guide](../../mqtt-meter-recipe.md#connect)
+[Full guide](../../en/home-meter.md#connect-to-the-broker)

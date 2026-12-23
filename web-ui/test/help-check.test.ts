@@ -102,9 +102,10 @@ describe('the check of docs/help', () => {
   it('resolves every link that the guides already hold, as GitHub names their sections', () => {
     const docs = fileURLToPath(new URL('../../docs/', import.meta.url));
     let count = 0;
-    for (const name of readdirSync(docs).filter(file => file.endsWith('.md'))) {
+    for (const name of ['en', 'fr'].flatMap(lang => readdirSync(join(docs, lang)).map(file => join(lang, file)))) {
       for (const [, file, section] of readFileSync(join(docs, name), 'utf8').matchAll(/\]\(([\w/-]+\.md)?#([^)\s]+)\)/g)) {
-        expect(anchors(readFileSync(join(docs, file || name), 'utf8')), `${name}: #${section}`).toContain(section);
+        const target = file ? join(docs, dirname(name), file) : join(docs, name);
+        expect(anchors(readFileSync(target, 'utf8')), `${name}: #${section}`).toContain(section);
         count += 1;
       }
     }

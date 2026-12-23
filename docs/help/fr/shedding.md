@@ -18,4 +18,4 @@ Quelle limite choisir ?
 - **Monophasé** : la limite de puissance suffit pour la plupart des maisons. Exemple : avec un abonnement de 9 kVA, tapez 9000 dans **Limite de puissance (W ou VA)** et ne changez pas les autres réglages.
 - **Triphasé** : remplissez aussi **Limite de courant par phase (A)**, si votre compteur donne les ampères de chaque phase, car une phase peut être surchargée alors que le total semble correct.
 
-[Guide complet (en anglais)](../../load-shedding.md#quick-setup)
+[Guide complet](../../fr/load-shedding.md#réglage-rapide)

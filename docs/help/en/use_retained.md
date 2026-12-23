@@ -11,4 +11,4 @@ Example: your meter sends a value every 30 seconds. With this option off, the fi
 
 **Power limit received** does not need this option: Nova accepts a retained limit even when it is off.
 
-[Full guide](../../mqtt-meter-recipe.md#retained-measurements)
+[Full guide](../../en/home-meter.md#more-details)
