@@ -1,5 +1,6 @@
 //! Battery power and solar power for the car, as inputs beside those of load shedding (change
 //! `m2-solar-divert`, task 3.1; spec `grid-measurement`).
+#[allow(unused_imports)]
 mod shedding_support;
 
 use evse_core::measurement::{Quantity, RawReading};

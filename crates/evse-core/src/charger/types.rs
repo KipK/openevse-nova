@@ -161,6 +161,8 @@ pub enum Rejected {
     /// A temporary limit needs the wall clock (owner decision Q2).
     ClockNotSet,
     ModeOff,
+    /// Mode Solar while the solar option is off.
+    SolarOff,
     /// The listed gates are closed.
     GateClosed(Gates),
     ControllerDisabled,

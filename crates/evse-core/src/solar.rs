@@ -266,7 +266,7 @@ impl Solar {
         if fresh || entering {
             self.voltage_mv = t.voltage_mv;
         }
-        let reading = Some(self.reading(inputs)).filter(|_| live);
+        let reading = live.then(|| self.reading(inputs));
         // The vehicle's current around the newest reading widens until the next one, so its target
         // may still fall.
         let low_ma = reading.map_or(0, |r| self.target_ma(r, r.low_ma));
@@ -307,7 +307,7 @@ impl Solar {
         // Never above what the charge runs at: only a steady surplus raises it.
         self.cap_ma = whole_amperes(t.asked_ma).max(MIN_CHARGE_MA);
         self.enough_since_ms = None;
-        self.restart_lows(t.now_ms, self.cap_ma);
+        self.restart_lows(t.now_ms);
     }
 
     /// No current until a steady surplus.
@@ -318,13 +318,14 @@ impl Solar {
         self.cap_ma = 0;
         self.enough_since_ms = None;
         self.hold_since_ms = None;
-        self.restart_lows(now_ms, 0);
+        self.restart_lows(now_ms);
     }
 
-    fn restart_lows(&mut self, now_ms: u64, low_ma: u32) {
+    /// Nothing is proven.
+    fn restart_lows(&mut self, now_ms: u64) {
         self.lows = Window::EMPTY;
-        self.lows.push(now_ms / BUCKET_MS, low_ma, u32::min);
-        self.last_low_ma = low_ma;
+        self.lows.push(now_ms / BUCKET_MS, 0, u32::min);
+        self.last_low_ma = 0;
     }
 
     /// One turn of a charge that runs or starts. `reading`: the one that this turn takes.

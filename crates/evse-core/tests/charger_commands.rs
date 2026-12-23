@@ -5,7 +5,7 @@ mod charger_support;
 #[path = "../../rapi/tests/link_support/mod.rs"]
 mod link_support;
 
-use charger_support::{by_nova, config, normal, ChargerHarness, EXTERNAL, INSTALLER_MAX_MA};
+use charger_support::{by_nova, config, normal, ChargerHarness, Grid, EXTERNAL, INSTALLER_MAX_MA};
 use evse_core::charger::{
     ButtonAction, ChargeStatus, ChargerConfig, Command, EventKind, Mode, PauseCause, Rejected,
     TemporarySetting, UserSettings, Warning, MIN_OFF_MS, PLAUSIBLE_UNIX_S,
@@ -1019,21 +1019,27 @@ fn button_takeover_cancelled_by_a_reboot_is_retried_at_the_next_sync() {
     );
 }
 
-/// Without a surplus to follow, mode Solar permits no current: no `$FE`, no `$SB`.
+/// Without a surplus to follow, mode Solar permits no current: no `$FE`, no `$SB`, whatever the
+/// user asks for.
 #[test]
 fn solar_mode_without_a_surplus_never_charges() {
     let mut h = charging(32_000);
+    let mut grid = Grid::new(evse_core::shedding::Settings::DISABLED);
+    grid.solar.enabled = true;
+    h.grid = Some(grid);
+    h.advance(1_000);
+    let from = h.sent.len();
     h.command(Command::SetMode(Mode::Solar)).unwrap();
-    h.advance(120_000);
+    // The hold of a charge without any reading.
+    h.advance(420_000);
     let state = h.ch.state(h.now);
     assert_eq!(state.binding, CapSource::Solar);
     assert_eq!(state.permitted_ma, 0);
-    assert!(matches!(
-        h.command(Command::Resume),
-        Err(Rejected::GateClosed(_))
-    ));
+    h.command(Command::Resume).unwrap();
+    h.advance(120_000);
     h.command(Command::SetMode(Mode::Off)).unwrap();
     h.command(Command::SetMode(Mode::Solar)).unwrap();
     h.advance(600_000);
     assert_eq!(h.ch.state(h.now).permitted_ma, 0);
+    assert_eq!((h.count(from, "FE"), h.count(from, "SB")), (0, 0));
 }

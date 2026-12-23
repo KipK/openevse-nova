@@ -1,0 +1,262 @@
+//! Load shedding beside solar charging, on the real shedder (change `m2-solar-divert`, task 3.4,
+//! design D9): the same cap for the same inputs, and overloads no worse than in mode Normal.
+#[allow(unused_imports)]
+mod solar_support;
+
+use evse_core::measurement::{PayloadError, Quantity, RawReading};
+use evse_core::shedding::shedder::{self, Shedder};
+use evse_core::shedding::{Fallback, Settings as Shedding};
+use evse_core::solar::{Battery, Charge, Reference, Settings, Solar, Turn};
+use proptest::prelude::*;
+use rapi::link::Observed;
+use solar_support::{grid, STEP_MS};
+
+const SHEDDING_TOPICS: u8 =
+    !(1 << Quantity::BatteryPower.index() | 1 << Quantity::SolarPower.index());
+
+#[derive(Clone, Copy, Debug)]
+enum Feed {
+    Value(Quantity, i32),
+    Retained(Quantity, i32),
+    Bad(Quantity),
+    Meter(Option<i32>),
+    Asked(u32),
+    Shedding(Shedding),
+    Solar(Settings),
+    Topics,
+}
+
+fn feed() -> impl Strategy<Value = Feed> {
+    let quantity = || (0..Quantity::COUNT).prop_map(|i| Quantity::ALL[i]);
+    let shedding = (
+        any::<bool>(),
+        0u32..12_000,
+        0u32..40_000,
+        30u16..120,
+        any::<bool>(),
+        0u16..90,
+    );
+    let solar = (0u8..3, any::<bool>(), 0u32..2_000, 0u16..600);
+    prop_oneof![
+        8 => (quantity(), -9_000_000i32..12_000_000).prop_map(|(q, v)| Feed::Value(q, v)),
+        1 => (quantity(), 0i32..9_000_000).prop_map(|(q, v)| Feed::Retained(q, v)),
+        1 => quantity().prop_map(Feed::Bad),
+        2 => proptest::option::of(0i32..32_000).prop_map(Feed::Meter),
+        2 => prop_oneof![Just(0u32), 6_000u32..32_000].prop_map(Feed::Asked),
+        1 => shedding.prop_map(|(enabled, power_limit_w, current_limit_ma, delay, stop, filter)| {
+            Feed::Shedding(Shedding {
+                enabled,
+                power_limit_w,
+                current_limit_ma,
+                refresh_delay_s: delay,
+                fallback: if stop { Fallback::Stop } else { Fallback::Min },
+                rise_filter_s: filter,
+            })
+        }),
+        1 => solar.prop_map(|(battery, by_solar, accepted_w, hold_s)| {
+            Feed::Solar(Settings {
+                enabled: true,
+                reference: if by_solar { Reference::SolarPower } else { Reference::Grid },
+                accepted_w,
+                hold_s,
+                battery: [Battery::None, Battery::BatteryFirst, Battery::CarFirst][usize::from(battery)],
+            })
+        }),
+        1 => Just(Feed::Topics),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(300))]
+
+    /// INV8, turn by turn.
+    #[test]
+    fn property_the_shedding_cap_ignores_solar_charging(
+        phases in prop_oneof![Just(1u8), Just(3u8)],
+        feeds in proptest::collection::vec((feed(), 0u64..20), 1..80),
+    ) {
+        let (mut alone, mut beside) = (Shedder::new(), Shedder::new());
+        let mut solar = Solar::new();
+        let mut settings = grid();
+        let mut shedding = Shedding { enabled: true, power_limit_w: 6_000, rise_filter_s: 0, ..Shedding::DISABLED };
+        let mut cells = [None; Quantity::COUNT];
+        let (mut heard, mut meter, mut asked_ma, mut now, mut rev) = (None, Some(0), 0, 0u64, 1);
+        for (feed, turns) in feeds {
+            match feed {
+                Feed::Value(q, v) => cells[q.index()] = Some(RawReading::live(Ok(v), now)),
+                Feed::Retained(q, v) => cells[q.index()] = Some(RawReading::retained(Ok(v), now)),
+                Feed::Bad(q) => cells[q.index()] = Some(RawReading::live(Err(PayloadError::NotANumber), now)),
+                Feed::Meter(ma) => meter = ma,
+                Feed::Asked(ma) => asked_ma = ma,
+                Feed::Shedding(s) => shedding = s,
+                Feed::Solar(s) => settings = s,
+                Feed::Topics => rev += 1,
+            }
+            let without = {
+                let mut cells = cells;
+                cells[Quantity::BatteryPower.index()] = None;
+                cells[Quantity::SolarPower.index()] = None;
+                cells
+            };
+            for _ in 0..=turns {
+                if now.is_multiple_of(1_000) {
+                    heard = meter.map(|value| Observed { value, observed_at_ms: now }).or(heard);
+                }
+                let turn = shedder::Turn { now_ms: now, meter: heard, commanded_ma: asked_ma, voltage_mv: 230_000, phases };
+                alone.set_settings(shedding);
+                alone.observe(rev, SHEDDING_TOPICS, &without);
+                alone.evaluate(&turn);
+                beside.set_settings(shedding);
+                beside.observe(rev, u8::MAX, &cells);
+                beside.evaluate(&turn);
+                solar.set_settings(settings);
+                let (inputs, ev) = beside.measured();
+                let charge = if asked_ma > 0 { Charge::Running } else { Charge::None };
+                solar.evaluate(&Turn { now_ms: now, selected: true, asked_ma, charge, voltage_mv: 230_000, phases }, inputs, ev);
+                prop_assert_eq!(alone.cap(), beside.cap(), "at {}", now);
+                prop_assert_eq!(alone.status(), beside.status(), "at {}", now);
+                now += STEP_MS;
+            }
+        }
+    }
+}
+
+// ---- the closed loop ---------------------------------------------------------------------------
+
+const LIMIT_W: u32 = 9_000;
+const VOLTAGE: u32 = 230;
+const RUN_MS: u64 = 4 * 3_600_000;
+const DWELL_MS: u64 = 30_000;
+const RUNS: u64 = 60;
+
+/// A small fixed-seed generator (xorshift).
+struct Rng(u64);
+
+impl Rng {
+    fn new(seed: u64) -> Rng {
+        Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 16) % n
+    }
+}
+
+/// A value that changes every 5 to 300 s.
+struct Steps {
+    rng: Rng,
+    until: u64,
+    value: u32,
+}
+
+impl Steps {
+    fn new(seed: u64) -> Steps {
+        Steps {
+            rng: Rng::new(seed),
+            until: 0,
+            value: 0,
+        }
+    }
+
+    fn at(&mut self, now: u64, max: u64) -> u32 {
+        if now >= self.until {
+            self.until = now + 5_000 + self.rng.below(295_000);
+            self.value = self.rng.below(max + 1) as u32;
+        }
+        self.value
+    }
+}
+
+/// The worst energy above the limit of one single time over it in a run, mWh.
+fn worst_overload_mwh(seed: u64, period_ms: u64, delay_ms: u64, solar: bool) -> u64 {
+    let mut house = Steps::new(seed);
+    let mut sun = Steps::new(seed ^ 0xABCD_EF01);
+    let mut shed = Shedder::new();
+    let mut cells = [None; Quantity::COUNT];
+    let mut on_the_way: Vec<(u64, u32)> = Vec::new();
+    let mut heard = None;
+    let (mut asked_ma, mut car_ma) = (0u32, 0u32);
+    let mut open_since = 0u64;
+    let (mut over_wms, mut worst_wms) = (0u64, 0u64);
+    for now in (0..RUN_MS).step_by(STEP_MS as usize) {
+        // The car follows its pilot at 8 A per second.
+        car_ma = if asked_ma >= car_ma {
+            (car_ma + 2_000).min(asked_ma)
+        } else {
+            car_ma.saturating_sub(4_000).max(asked_ma)
+        };
+        let total_w = house.at(now, 8_000) + car_ma * VOLTAGE / 1_000;
+        if total_w > LIMIT_W {
+            over_wms += u64::from(total_w - LIMIT_W) * STEP_MS;
+            worst_wms = worst_wms.max(over_wms);
+        } else {
+            over_wms = 0;
+        }
+
+        if now.is_multiple_of(period_ms) {
+            on_the_way.push((now + delay_ms, total_w));
+        }
+        while on_the_way.first().is_some_and(|r| r.0 <= now) {
+            let (at, w) = on_the_way.remove(0);
+            cells[Quantity::GridPower.index()] = Some(RawReading::live(Ok(w as i32 * 1_000), at));
+        }
+        if now.is_multiple_of(1_000) {
+            heard = Some(Observed {
+                value: car_ma as i32,
+                observed_at_ms: now,
+            });
+        }
+        shed.set_settings(Shedding {
+            enabled: true,
+            power_limit_w: LIMIT_W,
+            rise_filter_s: 0,
+            refresh_delay_s: 90,
+            ..Shedding::DISABLED
+        });
+        shed.observe(1, u8::MAX, &cells);
+        shed.evaluate(&shedder::Turn {
+            now_ms: now,
+            meter: heard,
+            commanded_ma: asked_ma,
+            voltage_mv: VOLTAGE * 1_000,
+            phases: 1,
+        });
+
+        let shedding_ma = shed.cap().value_ma().unwrap_or(0);
+        let sun_ma = if solar {
+            sun.at(now, 32) * 1_000
+        } else {
+            32_000
+        };
+        let allowed_ma = shedding_ma.min(sun_ma).min(32_000) / 1_000 * 1_000;
+        if allowed_ma < 6_000 {
+            asked_ma = 0;
+            open_since = now + STEP_MS;
+        } else if asked_ma > 0 || now >= open_since + DWELL_MS {
+            asked_ma = allowed_ma;
+        }
+    }
+    worst_wms / 3_600
+}
+
+#[test]
+fn scenario_overload_no_worse_than_in_mode_normal() {
+    for (period_ms, delay_ms) in [(1_000, 0), (10_000, 2_000), (30_000, 4_000)] {
+        let worst = |solar| {
+            let runs = (1..=RUNS).map(|seed| worst_overload_mwh(seed, period_ms, delay_ms, solar));
+            runs.max().unwrap()
+        };
+        let (normal, solar) = (worst(false), worst(true));
+        eprintln!(
+            "meter {period_ms} ms, delay {delay_ms} ms: normal {normal} mWh, solar {solar} mWh"
+        );
+        assert!(normal > 1_000, "the loads never overload");
+        assert!(
+            solar * 100 <= normal * 105,
+            "{solar} mWh against {normal} mWh in mode Normal"
+        );
+    }
+}

@@ -59,6 +59,8 @@ pub enum ApiError {
     ClockNotSet,
     /// 409: mode Off.
     ModeOff,
+    /// 409: mode Solar while the solar option is off.
+    SolarOff,
     /// 409: these gates are closed.
     GateClosed(Gates),
     /// 409: the controller was disabled by someone else.
@@ -137,6 +139,7 @@ impl ApiError {
             | Self::RecoveryRequired
             | Self::ClockNotSet
             | Self::ModeOff
+            | Self::SolarOff
             | Self::GateClosed(_)
             | Self::ControllerDisabled
             | Self::TooSoon { .. }
@@ -193,6 +196,7 @@ impl ApiError {
             Self::DurationOutOfRange { .. } => "duration_out_of_range",
             Self::ClockNotSet => "clock_not_set",
             Self::ModeOff => "mode_off",
+            Self::SolarOff => "solar_off",
             Self::GateClosed(_) => "gate_closed",
             Self::ControllerDisabled => "controller_disabled",
             Self::TooSoon { .. } => "too_soon",
@@ -255,6 +259,7 @@ impl From<Rejected> for ApiError {
             }
             Rejected::ClockNotSet => Self::ClockNotSet,
             Rejected::ModeOff => Self::ModeOff,
+            Rejected::SolarOff => Self::SolarOff,
             Rejected::GateClosed(gates) => Self::GateClosed(gates),
             Rejected::ControllerDisabled => Self::ControllerDisabled,
             Rejected::TooSoon { retry_after_s } => Self::TooSoon { retry_after_s },

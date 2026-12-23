@@ -40,11 +40,14 @@ use rapi::link::{
 };
 use rapi::{Feature, Frame};
 
-use crate::constraints::{resolve, CapSource, CapState, ControllerTarget, Gate, Gates, Resolution};
+use crate::constraints::{
+    resolve, CapSource, CapState, ControllerTarget, Gate, Gates, Resolution, MIN_CHARGE_MA,
+};
 use crate::grid::{EffectiveVoltage, VoltageSelector};
 use crate::measurement::{Quantity, RawReading};
 use crate::shedding::shedder::{self, InputView, Shedder};
 use crate::shedding::Settings as SheddingSettings;
+use crate::solar::{self, Charge, Solar};
 use energy::{power_w, EnergyTracker, Turn};
 use events::EventQueue;
 use run_state::{RunLatches, STATE_BOOT, STATE_DISABLED, STATE_SLEEPING};
@@ -128,13 +131,9 @@ pub fn charge_in_progress(
 /// input").
 const REFRESH_MS: u64 = 1000;
 
-/// The solar cap. No surplus is followed yet, so mode Solar permits no current.
-fn solar_cap(mode: Mode) -> CapState {
-    match mode {
-        Mode::Solar => CapState::Fresh { value_ma: 0 },
-        Mode::Normal | Mode::Off => CapState::Absent,
-    }
-}
+/// A start of Nova's counts as in progress this long at most (change `m2-solar-divert`, design
+/// D4): the age at which a state reading is too old.
+const START_MAX_MS: u64 = 15_000;
 
 /// Last values reported by change-only events (D10).
 #[derive(Clone, Copy, Debug, Default)]
@@ -190,6 +189,12 @@ pub struct Charger {
     grid_voltage: VoltageSelector,
     /// Load shedding (`m2-load-shedding`): moved by [`Charger::evaluate`], read by the resolver.
     shedder: Shedder,
+    /// Solar charging (`m2-solar-divert`): moved after the shedder, whose inputs it reads.
+    solar: Solar,
+    /// When the first `$FE` or `$SB` of Nova's own start was taken, until its outcome is read
+    /// (`m2-solar-divert` D4). In progress for [`START_MAX_MS`] only; kept after that, so the same
+    /// `$FE` sent again does not begin a new start.
+    start_sent_ms: Option<u64>,
     /// Sync generation whose `$GE` flags were checked for the button (0: none yet).
     button_checked_gen: u32,
     button_request: Option<RequestId>,
@@ -206,6 +211,9 @@ pub struct Charger {
     /// What the first button resume of a run of presses replaced, kept while its effect
     /// is in force (see [`Charger::button_resume_spent`]) and its wake frame is not sent.
     button_resume_undo: Option<run_state::BeforeResume>,
+    /// The latest resume decision became a wait for the sun
+    /// ([`run_state::RunLatches::wait_for_sun`]) and nothing followed it.
+    resume_waits_for_sun: bool,
     /// Last time every gate except mode Off reopened (D5 dwell).
     gates_open_since_ms: Option<u64>,
     /// See [`Charger::hold_for_update`].
@@ -240,7 +248,9 @@ impl Charger {
             user.limit(),
             user.settings.mode == Mode::Off,
         );
-        inputs.solar = solar_cap(user.settings.mode);
+        if user.settings.mode == Mode::Solar {
+            inputs.solar = CapState::Fresh { value_ma: 0 };
+        }
         let resolution = resolve(&inputs);
         Charger {
             cfg,
@@ -254,12 +264,15 @@ impl Charger {
             energy: EnergyTracker::default(),
             grid_voltage: VoltageSelector::new(),
             shedder: Shedder::new(),
+            solar: Solar::new(),
+            start_sent_ms: None,
             button_checked_gen: 0,
             button_request: None,
             button_failed_on: None,
             button_warned: false,
             local_resume_held: false,
             button_resume_undo: None,
+            resume_waits_for_sun: false,
             gates_open_since_ms: None,
             update_hold: None,
             handover_from_ms: None,
@@ -344,6 +357,19 @@ impl Charger {
     /// installer chose, so [`ChargerConfig::installer_phases`] counts here.
     pub fn set_shedding(&mut self, settings: SheddingSettings) {
         self.shedder.set_settings(settings);
+    }
+
+    /// The installer's solar settings (`m2-solar-divert` D7), a level like
+    /// [`Charger::set_shedding`], which carries the refresh delay of both. Until the first call the
+    /// option is off: mode Solar then permits no current.
+    pub fn set_solar(&mut self, settings: solar::Settings) {
+        self.solar.set_settings(settings);
+    }
+
+    /// What solar charging does, beside its cap in [`ChargerState::caps`]. Not in
+    /// [`ChargerState`], which each stream client keeps a copy of (`m2-solar-divert` D10).
+    pub fn solar_status(&self) -> solar::SolarStatus {
+        self.solar.status(self.shedder.measured().0)
     }
 
     /// The grid inputs that load shedding needs: grid power, then L1, L2 and L3.
@@ -537,6 +563,9 @@ impl Charger {
                     self.button_resume_undo = None;
                 }
                 let changed = self.user.set_mode(mode);
+                if changed {
+                    self.resume_waits_for_sun = false;
+                }
                 match mode {
                     Mode::Off => self.run.cancel_resume(),
                     // A real Off → Normal is an explicit user resume, an external stop
@@ -545,7 +574,7 @@ impl Charger {
                     // resumed and an external stop stays. Deferred to the end of the
                     // minimum off time (D11).
                     Mode::Normal | Mode::Solar if from_off && self.off_to_normal_resumes() => {
-                        self.run.resume()
+                        self.decide_resume()
                     }
                     Mode::Normal | Mode::Solar if from_off => self.run.leave_off(),
                     Mode::Normal | Mode::Solar => {}
@@ -572,7 +601,7 @@ impl Charger {
             Command::Resume => {
                 self.button_resume_undo = None;
                 if let Ok(true) = self.resume_check(&self.resolution) {
-                    self.run.resume();
+                    self.decide_resume();
                 }
                 false
             }
@@ -599,6 +628,7 @@ impl Charger {
                 .check_temporary(self.now_ms, limit_ma, duration_s, max_ma)
                 .map(|_| ()),
             Command::Resume => self.resume_check(&self.resolve_now()).map(|_| ()),
+            Command::SetMode(Mode::Solar) if !self.solar.enabled() => Err(Rejected::SolarOff),
             Command::SetMode(_) | Command::ClearTemporaryLimit | Command::Pause => Ok(()),
         }
     }
@@ -701,6 +731,7 @@ impl Charger {
         } else {
             if is_wake_frame(&frame) {
                 self.button_resume_undo = None;
+                self.start_sent_ms.get_or_insert(self.now_ms);
                 if is_enable_frame(&frame) {
                     self.run.enable_sent();
                 } else {
@@ -747,6 +778,8 @@ impl Charger {
                 .map(|t| after(t, self.cfg.resume_dwell_ms)),
         );
         consider(Some(self.run.min_off_end_ms()));
+        consider(self.solar.hold_until_ms());
+        consider(self.start_sent_ms.map(|t| after(t, START_MAX_MS)));
         // The update hold's bound: the gate reopens then without any other input.
         consider(
             self.update_hold
@@ -895,6 +928,7 @@ impl Charger {
             self.run.controller_rebooted(now);
             // A controller reboot loses the sleep the hint vouches for (design D5).
             self.handover_from_ms = None;
+            self.start_sent_ms = None;
         }
         if self.link.console_sending().is_none() {
             self.run.console_exchange_ended();
@@ -931,6 +965,9 @@ impl Charger {
         }
         if let Some(o) = state.filter(|o| Some(*o) != self.obs.last_state) {
             self.obs.last_state = Some(o);
+            if shows_start_outcome(o.value, rc) {
+                self.start_sent_ms = None;
+            }
             let pause_accepted =
                 rc.is_some_and(|c| c.op == RunOp::Sleep && c.outcome == RunOutcome::Accepted);
             self.obs.pause_confirmed_at_ms =
@@ -1025,7 +1062,9 @@ impl Charger {
         if self.user.expire(now) {
             self.settings_changed();
         }
-        self.shed();
+        let asked_ma = self.asked_ma();
+        self.shed(asked_ma);
+        self.follow_sun(asked_ma);
         let r = self.resolve_now();
         self.resolution = r;
         if self.other_gates_closed().is_empty() {
@@ -1034,8 +1073,13 @@ impl Charger {
             self.gates_open_since_ms = None;
         }
         if !r.closed.is_empty() {
-            // A closing gate (or Off) cancels a resume decision (D5).
-            self.run.cancel_resume();
+            self.start_sent_ms = None;
+            if self.solar_alone_closes(&r) {
+                self.resume_waits_for_sun |= self.run.wait_for_sun();
+            } else {
+                // A closing gate (or Off) cancels a resume decision (D5).
+                self.run.cancel_resume();
+            }
         }
         self.start = self
             .run
@@ -1047,19 +1091,21 @@ impl Charger {
         };
     }
 
-    /// Moves the load shedding cap to `now_ms`.
-    fn shed(&mut self) {
-        let snapshot = self.link.snapshot();
-        // What Nova asked in the previous evaluation: 6 A from the moment the link is down, and
-        // 0 during a pause, its dwell included (`Hold` on a controller that sleeps).
-        let asleep = snapshot
-            .state
-            .is_some_and(|o| matches!(o.value, STATE_SLEEPING | STATE_BOOT));
+    /// The current that Nova asked for in the previous evaluation: 6 A from the moment the link is
+    /// down, and 0 during a pause, its dwell included (`Hold` on a controller that sleeps).
+    fn asked_ma(&self) -> u32 {
+        let state = self.link.snapshot().state;
+        let asleep = state.is_some_and(|o| matches!(o.value, STATE_SLEEPING | STATE_BOOT));
         let held = self.start == Start::Hold && asleep;
-        let commanded_ma = match self.requested {
+        match self.requested {
             ControllerTarget::Run { current_a } if !held => u32::from(current_a) * 1000,
             ControllerTarget::Run { .. } | ControllerTarget::Pause => 0,
-        };
+        }
+    }
+
+    /// Moves the load shedding cap to `now_ms`.
+    fn shed(&mut self, commanded_ma: u32) {
+        let snapshot = self.link.snapshot();
         let turn = shedder::Turn {
             now_ms: self.now_ms,
             meter: snapshot.meter.map(|o| Observed {
@@ -1073,8 +1119,55 @@ impl Charger {
         self.shedder.evaluate(&turn);
     }
 
+    /// Moves the solar cap to `now_ms`, with the readings of the shedder's evaluation.
+    fn follow_sun(&mut self, asked_ma: u32) {
+        if self.run.user_pause() || self.run.external_stop {
+            self.start_sent_ms = None;
+        }
+        let state = self.link.snapshot().state.map(|o| o.value);
+        let starting = self
+            .start_sent_ms
+            .is_some_and(|at| self.now_ms.saturating_sub(at) < START_MAX_MS);
+        // A 0x00 read on the way of a wake starts the off time: nothing is held for that.
+        let asked_ma = match self.requested {
+            ControllerTarget::Run { current_a } if starting => u32::from(current_a) * 1000,
+            _ => asked_ma,
+        };
+        let turn = solar::Turn {
+            now_ms: self.now_ms,
+            selected: self.user.settings.mode == Mode::Solar,
+            asked_ma,
+            charge: if starting {
+                Charge::Starting
+            } else if state.is_some_and(run_state::is_active) {
+                Charge::Running
+            } else {
+                Charge::None
+            },
+            voltage_mv: self.effective_voltage().value_mv,
+            phases: self.cfg.installer_phases,
+        };
+        let (inputs, ev) = self.shedder.measured();
+        self.solar.evaluate(&turn, inputs, ev);
+    }
+
+    /// Only the lack of sun closes the gate (`m2-solar-divert` D6b): a resume is then accepted, and
+    /// waits. Not with the option off, when no sun ever counts. Pure.
+    fn solar_alone_closes(&self, r: &Resolution) -> bool {
+        let others_allow = r
+            .caps
+            .iter()
+            .filter(|cap| cap.source != CapSource::Solar)
+            .filter_map(|cap| cap.state.value_ma())
+            .all(|ma| ma >= MIN_CHARGE_MA);
+        self.user.settings.mode == Mode::Solar
+            && self.solar.enabled()
+            && r.closed.iter().eq([Gate::BelowMinimum])
+            && others_allow
+    }
+
     /// The resolution at `now_ms` from the current snapshot and settings, with the load
-    /// shedding cap of the last evaluation. Pure.
+    /// shedding and solar caps of the last evaluation. Pure.
     fn resolve_now(&self) -> Resolution {
         let mut inputs = resolver_inputs(
             self.link.snapshot(),
@@ -1087,7 +1180,7 @@ impl Charger {
         );
         inputs.firmware_update = self.update_hold_in_force();
         inputs.load_shedding = self.shedder.cap();
-        inputs.solar = solar_cap(self.user.settings.mode);
+        inputs.solar = self.solar.cap();
         resolve(&inputs)
     }
 
@@ -1197,17 +1290,41 @@ impl Charger {
         }
     }
 
+    /// An accepted resume decision.
+    fn decide_resume(&mut self) {
+        self.run.resume();
+        self.resume_waits_for_sun = false;
+    }
+
+    /// The charge waits for the sun because an earlier press ended a user pause or an external
+    /// stop: the next press takes that back (`m2-solar-divert` D6b).
+    fn press_stays_paused(&self) -> bool {
+        self.user.settings.mode == Mode::Solar
+            && self.resume_waits_for_sun
+            && !self.run.external_stop
+            && self.button_resume_undo.is_some_and(|b| b.was_stopped())
+    }
+
     fn button_resume(&mut self) -> ButtonAction {
         if self.local_resume_held {
             return ButtonAction::ResumeHeld;
+        }
+        if self.press_stays_paused() {
+            self.run.pause();
+            return ButtonAction::Paused;
         }
         match self.resume_check(&self.resolution) {
             Ok(something) => {
                 if something {
                     // A second press before the frame is taken keeps the first one's undo:
                     // it is what the hold must restore.
-                    self.button_resume_undo = self.button_resume_undo.or(self.run.before_resume());
-                    self.run.resume();
+                    // Unless that one ended nothing: this one may.
+                    self.button_resume_undo = self
+                        .button_resume_undo
+                        .filter(|first| first.was_stopped())
+                        .or(self.run.before_resume())
+                        .or(self.button_resume_undo);
+                    self.decide_resume();
                 }
                 ButtonAction::Resumed
             }
@@ -1243,7 +1360,7 @@ impl Charger {
         if state == Some(STATE_DISABLED) {
             return Err(Rejected::ControllerDisabled);
         }
-        if !r.closed.is_empty() {
+        if !r.closed.is_empty() && !self.solar_alone_closes(r) {
             return Err(Rejected::GateClosed(r.closed));
         }
         let paused_state = matches!(state, Some(STATE_SLEEPING | STATE_BOOT));
@@ -1428,6 +1545,16 @@ impl Charger {
             self.emit(EventKind::Link(link));
         }
     }
+}
+
+/// The reading tells the outcome of a `$FE` or `$SB` sent before it. Not 0x00, which a wake passes
+/// through; nor a reading taken while the `$FE` waits for its reply, nor a sleep after one that got
+/// none: they may predate the wake, or the `$FE` was lost and is sent again.
+fn shows_start_outcome(state: u8, rc: Option<RunCommand>) -> bool {
+    let enable = rc.filter(|c| c.op == RunOp::Enable).map(|c| c.outcome);
+    state != STATE_BOOT
+        && enable != Some(RunOutcome::Pending)
+        && !(state == STATE_SLEEPING && enable == Some(RunOutcome::Unconfirmed))
 }
 
 /// `$FS`, whatever its sequence id (`$FS :SS^XK\r`).

@@ -94,6 +94,13 @@ pub(crate) struct BeforeResume {
     intent: UserIntent,
 }
 
+impl BeforeResume {
+    /// The resume ended a user pause or an external stop.
+    pub(crate) fn was_stopped(self) -> bool {
+        self.external_stop || self.intent == UserIntent::Pause
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct RunLatches {
     pub(crate) nova_paused: bool,
@@ -504,6 +511,20 @@ impl RunLatches {
             self.intent = UserIntent::None;
             self.restore_stop();
         }
+    }
+
+    /// The solar cap alone closes the gate: a pending resume decision is not cancelled, it becomes
+    /// Nova's own pause for that gate, which the sun ends by the resume rules (change
+    /// `m2-solar-divert`, design D6b). The user pause and the external stop that the decision
+    /// ended stay ended. Returns whether there was one.
+    pub(crate) fn wait_for_sun(&mut self) -> bool {
+        let pending = self.intent == UserIntent::Resume;
+        if pending {
+            self.intent = UserIntent::None;
+            self.resume_ends_stop = false;
+            self.nova_paused = true;
+        }
+        pending
     }
 
     fn restore_stop(&mut self) {

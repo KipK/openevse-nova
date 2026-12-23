@@ -45,6 +45,10 @@
 //! before. It is the first frame after that, within the cap of the turn before, and the new cap
 //! is applied before the harness is quiet again.
 //!
+//! Change `m2-solar-divert` (group 3): the solar settings come with the grid readings, and the solar
+//! cap bounds the frames like the load shedding cap. While it alone closes the gate, a resume is
+//! accepted, ends the external stop for good and is no longer pending: the pause is Nova's.
+//!
 //! Change `m1-debug-console` (task 2.5): debug-console frames are recorded apart
 //! (`console_sent`), not in `sent`, and the state changes they cause are
 //! [`Cause::Console`], so a console `$FS` is an external stop in the oracles. They are
@@ -52,6 +56,7 @@
 #![allow(dead_code)]
 
 pub mod crash;
+pub mod house;
 
 use crate::link_support::{parse_frame, Cause, FakeController};
 use evse_core::charger::{
@@ -62,6 +67,7 @@ use evse_core::charger::{
 use evse_core::constraints::{CapSource, ControllerTarget, Gate};
 use evse_core::measurement::{Quantity, RawReading};
 use evse_core::shedding::Settings;
+use evse_core::solar;
 use rapi::link::{
     ConsoleOutcome, ConsoleRequest, Health, Start, TargetKind, CONSOLE_SEND_WINDOW_MS,
 };
@@ -153,6 +159,7 @@ pub struct Sent {
 #[derive(Clone, Debug)]
 pub struct Grid {
     pub settings: Settings,
+    pub solar: solar::Settings,
     pub rev: u32,
     pub configured: u8,
     pub readings: [Option<RawReading>; Quantity::COUNT],
@@ -163,6 +170,7 @@ impl Grid {
     pub fn new(settings: Settings) -> Grid {
         Grid {
             settings,
+            solar: solar::Settings::DEFAULT,
             rev: 1,
             configured: 0b11_1111,
             readings: [None; Quantity::COUNT],
@@ -265,7 +273,7 @@ pub struct ChargerHarness {
     run_events_from: usize,
     /// `None`: no grid input at all, shedding disabled.
     pub grid: Option<Grid>,
-    /// The load shedding cap before the last controller bytes.
+    /// [`Self::grid_cap_ma`] before the last controller bytes.
     cap_before_rx_ma: Option<u32>,
     /// Frames sent when Nova last learned of a controller reboot.
     sent_at_reboot: Option<usize>,
@@ -427,7 +435,7 @@ impl ChargerHarness {
         let r = self.ch.command(self.now, cmd);
         if r.is_ok() {
             let decides = match cmd {
-                Command::SetMode(Mode::Normal) => was_off,
+                Command::SetMode(Mode::Normal | Mode::Solar) => was_off,
                 Command::Resume => true,
                 Command::Pause => !was_off,
                 _ => false,
@@ -437,14 +445,15 @@ impl ChargerHarness {
             }
             match cmd {
                 Command::SetMode(Mode::Off) => self.mode_off = true,
-                Command::SetMode(Mode::Normal) => {
+                Command::SetMode(Mode::Normal | Mode::Solar) => {
                     self.mode_off = false;
                     if was_off {
                         self.resumes.push(self.now);
                         // The gates are resolver output at this very ms (Off itself is
                         // no longer closed), not a run latch: the oracle still judges
                         // the latches only from the fake's ground truth.
-                        let gates_open = self.ch.state(self.now).closed.is_empty();
+                        let gates_open =
+                            self.ch.state(self.now).closed.is_empty() || self.waits_for_sun();
                         let disabled =
                             self.ch.link().snapshot().state.map(|o| o.value) == Some(0xFF);
                         if gates_open && !disabled {
@@ -481,8 +490,6 @@ impl ChargerHarness {
                     self.drop_pending_stop_resumes();
                 }
                 Command::Pause => {}
-                // The oracle knows no surplus: mode Solar only ends Off here.
-                Command::SetMode(Mode::Solar) => self.mode_off = false,
             }
         }
         self.pump();
@@ -553,6 +560,7 @@ impl ChargerHarness {
     pub fn hand_over_grid(&mut self) {
         if let Some(grid) = &self.grid {
             self.ch.set_shedding(grid.settings);
+            self.ch.set_solar(grid.solar);
             self.ch
                 .observe_grid(grid.rev, grid.configured, &grid.readings);
         }
@@ -560,9 +568,35 @@ impl ChargerHarness {
 
     /// The value of the load shedding cap in the last resolution.
     pub fn shedding_cap_ma(&self) -> Option<u32> {
+        self.cap_ma(CapSource::LoadShedding)
+    }
+
+    pub fn solar_cap_ma(&self) -> Option<u32> {
+        self.cap_ma(CapSource::Solar)
+    }
+
+    fn cap_ma(&self, source: CapSource) -> Option<u32> {
         let caps = self.ch.state(self.now).caps;
-        let cap = caps.iter().find(|c| c.source == CapSource::LoadShedding)?;
+        let cap = caps.iter().find(|c| c.source == source)?;
         cap.state.value_ma()
+    }
+
+    /// The lower of the two caps that follow the grid readings.
+    fn grid_cap_ma(&self) -> Option<u32> {
+        let caps = [self.shedding_cap_ma(), self.solar_cap_ma()];
+        caps.into_iter().flatten().min()
+    }
+
+    /// Only the solar cap closes the gate, with the option on.
+    pub fn waits_for_sun(&self) -> bool {
+        let s = self.ch.state(self.now);
+        let others = s.caps.iter().filter(|c| c.source != CapSource::Solar);
+        s.settings.mode == Mode::Solar
+            && self.grid.as_ref().is_some_and(|g| g.solar.enabled)
+            && s.closed.iter().eq([Gate::BelowMinimum])
+            && others
+                .filter_map(|c| c.state.value_ma())
+                .all(|ma| ma >= MIN_LIMIT_MA)
     }
 
     pub fn set_installer_max(&mut self, max_ma: u32) {
@@ -607,7 +641,7 @@ impl ChargerHarness {
 
     /// Deliver controller bytes without taking any frame. A control turn: the readings first.
     pub fn receive(&mut self, bytes: &[u8]) {
-        self.cap_before_rx_ma = self.shedding_cap_ma();
+        self.cap_before_rx_ma = self.grid_cap_ma();
         self.hand_over_grid();
         self.note_readings(bytes, self.sent.last().is_some_and(|s| s.body == "GS"));
         let known = self.ch.link().snapshot().state;
@@ -844,7 +878,9 @@ impl ChargerHarness {
             self.cov.temporary_active = true;
         }
         self.forget_undoable_after_an_active_read();
-        if !self.ch.state(self.now).closed.is_empty() {
+        if self.waits_for_sun() {
+            self.pending_stop_resumes = 0;
+        } else if !self.ch.state(self.now).closed.is_empty() {
             self.drop_pending_stop_resumes();
         }
         if !self.drain {
@@ -1277,7 +1313,7 @@ impl ChargerHarness {
     /// The end of the exception for the re-send after a reboot (module documentation).
     fn check_resent_corrected(&mut self) {
         if core::mem::take(&mut self.resent_above_cap) {
-            let cap = self.shedding_cap_ma().unwrap_or(u32::MAX);
+            let cap = self.grid_cap_ma().unwrap_or(u32::MAX);
             assert!(
                 u32::from(self.ctl.capacity_a) * 1000 <= cap.max(MIN_LIMIT_MA),
                 "{} A left at {} by the re-send after a reboot, cap {cap} mA",
@@ -1326,7 +1362,7 @@ impl ChargerHarness {
             assert_eq!(tokens.get(2), Some(&"V"), "non-volatile {body}");
             let n: u32 = tokens[1].parse().unwrap();
             let mut bound = self.current_bound_ma();
-            let cap = self.shedding_cap_ma().unwrap_or(u32::MAX);
+            let cap = self.grid_cap_ma().unwrap_or(u32::MAX);
             let first_since_reboot = self.sent_at_reboot == Some(self.sent.len());
             if first_since_reboot && n * 1000 > cap.max(MIN_LIMIT_MA) {
                 let before = self.cap_before_rx_ma.unwrap_or(u32::MAX);
@@ -1362,8 +1398,8 @@ impl ChargerHarness {
         if matches!(name, "FE" | "SB") {
             assert!(!self.mode_off, "{body} while mode Off at {}", self.now);
             assert!(
-                self.shedding_cap_ma().is_none_or(|ma| ma >= MIN_LIMIT_MA),
-                "{body} at {} during a load shedding pause",
+                self.grid_cap_ma().is_none_or(|ma| ma >= MIN_LIMIT_MA),
+                "{body} at {} during a load shedding or a solar pause",
                 self.now
             );
             assert!(
