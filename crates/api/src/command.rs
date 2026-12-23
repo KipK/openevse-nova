@@ -32,6 +32,7 @@ pub fn command_of(call: &Call<'_>) -> Option<Command> {
     Some(match call {
         Call::SetMode(Mode::Normal) => Command::SetMode(ChargerMode::Normal),
         Call::SetMode(Mode::Off) => Command::SetMode(ChargerMode::Off),
+        Call::SetMode(Mode::Solar) => Command::SetMode(ChargerMode::Solar),
         Call::SetPermanentLimit { limit_ma } => Command::SetPermanentLimit {
             limit_ma: *limit_ma,
         },

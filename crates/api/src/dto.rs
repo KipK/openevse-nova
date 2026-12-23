@@ -20,6 +20,7 @@ pub struct Empty {}
 pub enum Mode {
     Normal,
     Off,
+    Solar,
 }
 
 #[derive(Debug, Deserialize)]
@@ -230,6 +231,19 @@ pub struct InstallerSheddingUpdate {
     pub refresh_delay_s: u32,
     pub fallback: Text<8>,
     pub rise_filter_s: u32,
+}
+
+/// `PUT installer/solar` (m2-solar-divert D7): the whole document, bounds as for
+/// [`InstallerSheddingUpdate`].
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstallerSolarUpdate {
+    pub enabled: bool,
+    pub reference: Text<16>,
+    pub accepted_grid_power_w: u32,
+    pub hold_s: u32,
+    pub battery: Text<16>,
+    pub refresh_delay_s: u32,
 }
 
 /// `POST installer/energy/import`: the controller's total the installer read and confirmed.

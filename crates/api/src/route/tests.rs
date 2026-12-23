@@ -266,7 +266,7 @@ fn malformed_bodies_are_400() {
         assert_eq!(post(p, body).unwrap_err(), ApiError::InvalidBody, "{body}");
     }
     assert_eq!(
-        post("/api/v1/commands/mode", r#"{"mode":"solar"}"#).unwrap_err(),
+        post("/api/v1/commands/mode", r#"{"mode":"eco"}"#).unwrap_err(),
         ApiError::InvalidBody
     );
     assert_eq!(
@@ -1005,6 +1005,7 @@ const VALID: &[(&str, &str, &str)] = &[
     ("GET", "/api/v1/installer/mqtt", ""),
     ("GET", "/api/v1/installer/measurements", ""),
     ("GET", "/api/v1/installer/shedding", ""),
+    ("GET", "/api/v1/installer/solar", ""),
     ("POST", "/api/v1/commands/mode", r#"{"mode":"normal"}"#),
     (
         "POST",
@@ -1057,6 +1058,11 @@ const VALID: &[(&str, &str, &str)] = &[
         "PUT",
         "/api/v1/installer/shedding",
         r#"{"enabled":false,"power_limit_w":null,"current_limit_ma":null,"refresh_delay_s":90,"fallback":"stop","rise_filter_s":60}"#,
+    ),
+    (
+        "PUT",
+        "/api/v1/installer/solar",
+        r#"{"enabled":false,"reference":"grid","accepted_grid_power_w":0,"hold_s":300,"battery":"none","refresh_delay_s":90}"#,
     ),
     (
         "PUT",

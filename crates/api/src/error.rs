@@ -64,6 +64,8 @@ pub enum ApiError {
     ModeOff,
     /// 409: mode Solar while the solar option is off.
     SolarOff,
+    /// 409: solar settings with the option off while the mode is Solar.
+    SolarModeActive,
     /// 409: these gates are closed.
     GateClosed(Gates),
     /// 409: the controller was disabled by someone else.
@@ -143,6 +145,7 @@ impl ApiError {
             | Self::ClockNotSet
             | Self::ModeOff
             | Self::SolarOff
+            | Self::SolarModeActive
             | Self::GateClosed(_)
             | Self::ControllerDisabled
             | Self::TooSoon { .. }
@@ -202,6 +205,7 @@ impl ApiError {
             Self::ClockNotSet => "clock_not_set",
             Self::ModeOff => "mode_off",
             Self::SolarOff => "solar_off",
+            Self::SolarModeActive => "solar_mode_active",
             Self::GateClosed(_) => "gate_closed",
             Self::ControllerDisabled => "controller_disabled",
             Self::TooSoon { .. } => "too_soon",

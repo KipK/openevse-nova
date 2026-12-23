@@ -70,6 +70,8 @@ pub struct Rig {
     pub mqtt_results: Vec<Result<(), ApiError>>,
     /// Outcomes of shedding writes, in order.
     pub shedding_results: Vec<Result<(), ApiError>>,
+    /// Outcomes of solar writes, in order.
+    pub solar_results: Vec<Result<(), ApiError>>,
     /// Outcomes of AP password writes, in order.
     pub ap_password_results: Vec<Result<(), ApiError>>,
     /// Completions of the meter jobs, for the energy handlers.
@@ -138,6 +140,7 @@ impl Rig {
             system_results: Vec::new(),
             mqtt_results: Vec::new(),
             shedding_results: Vec::new(),
+            solar_results: Vec::new(),
             ap_password_results: Vec::new(),
             energy: api::energy::EnergyResults::new(),
             writing: None,
@@ -267,6 +270,9 @@ impl Rig {
                 }
                 if let Some(r) = api::installer::shedding_result(&other) {
                     self.shedding_results.push(r);
+                }
+                if let Some(r) = api::installer::solar_result(&other) {
+                    self.solar_results.push(r);
                 }
                 if let Some(r) = api::installer::ap_password_result(&other) {
                     self.ap_password_results.push(r);

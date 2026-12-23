@@ -13,7 +13,7 @@ use core::marker::PhantomData;
 
 use config::{
     Bounds, FieldError, Installer, MqttInput, MqttMeasurements, MqttMeasurementsInput,
-    MqttSettings, Secret, SheddingInput, SystemConfig, SystemInput,
+    MqttSettings, Secret, SheddingInput, SolarInput, SolarUpdate, SystemConfig, SystemInput,
 };
 use evse_core::shedding::Settings as Shedding;
 use serde::de::DeserializeOwned;
@@ -23,8 +23,8 @@ use crate::dto::{
     ConsoleRapiRequest, ConsoleToggle, Empty, EnergyImportRequest, EnergyResetRequest,
     FactoryResetRequest, InstallerApPasswordUpdate, InstallerLimitsUpdate,
     InstallerMeasurementsUpdate, InstallerMqttUpdate, InstallerSheddingUpdate,
-    InstallerSystemUpdate, LoginRequest, Mode, ModeCommand, PermanentLimitCommand, PinRequest,
-    TemporaryLimitCommand, Text, WifiJoinRequest,
+    InstallerSolarUpdate, InstallerSystemUpdate, LoginRequest, Mode, ModeCommand,
+    PermanentLimitCommand, PinRequest, TemporaryLimitCommand, Text, WifiJoinRequest,
 };
 use crate::error::ApiError;
 use crate::guard::{self, HostPolicy};
@@ -236,6 +236,8 @@ pub enum Call<'a> {
     PutInstallerMeasurements(Gated<'a, MeasurementsUpdate, Authorized>),
     GetInstallerShedding(Gated<'a, (), Authorized>),
     PutInstallerShedding(Gated<'a, Shedding, Authorized>),
+    GetInstallerSolar(Gated<'a, (), Authorized>),
+    PutInstallerSolar(Gated<'a, SolarUpdate, Authorized>),
     /// The validated access-point password (`config::validate_ap_psk`).
     PutApPassword(Gated<'a, Secret<63>, Authorized>),
     Restart(Gated<'a, (), Authorized>),
@@ -279,6 +281,8 @@ impl Call<'_> {
             | Self::PutInstallerMeasurements(_)
             | Self::GetInstallerShedding(_)
             | Self::PutInstallerShedding(_)
+            | Self::GetInstallerSolar(_)
+            | Self::PutInstallerSolar(_)
             | Self::PutApPassword(_)
             | Self::Restart(_)
             | Self::WifiScan(_)
@@ -312,6 +316,7 @@ enum Route {
     InstallerMqtt,
     InstallerMeasurements,
     InstallerShedding,
+    InstallerSolar,
     ApPassword,
     Restart,
     WifiScan,
@@ -346,6 +351,7 @@ impl Route {
             | Self::InstallerMqtt
             | Self::InstallerMeasurements
             | Self::InstallerShedding
+            | Self::InstallerSolar
             | Self::ApPassword
             | Self::Restart
             | Self::WifiScan
@@ -412,6 +418,7 @@ const ROUTES: &[(&[u8], Route, &[Method])] = &[
         Route::InstallerShedding,
         GET_PUT,
     ),
+    (b"/api/v1/installer/solar", Route::InstallerSolar, GET_PUT),
     (b"/api/v1/installer/ap-password", Route::ApPassword, PUT),
     (b"/api/v1/installer/restart", Route::Restart, POST),
     (b"/api/v1/installer/wifi-scan", Route::WifiScan, POST),
@@ -522,6 +529,11 @@ fn build<'a>(route: Route, method: Method, req: &Request<'a>) -> Result<Call<'a>
             Method::Put => Ok(Call::PutInstallerShedding(gated(req, parse_shedding))),
             Method::Post => Err(ApiError::MethodNotAllowed),
         },
+        Route::InstallerSolar => match method {
+            Method::Get => Ok(Call::GetInstallerSolar(gated(req, parse_none))),
+            Method::Put => Ok(Call::PutInstallerSolar(gated(req, parse_solar))),
+            Method::Post => Err(ApiError::MethodNotAllowed),
+        },
         Route::ApPassword => Ok(Call::PutApPassword(gated(req, parse_ap_password))),
         Route::Restart => Ok(Call::Restart(gated(req, parse_empty))),
         Route::WifiScan => Ok(Call::WifiScan(gated(req, parse_empty))),
@@ -595,6 +607,20 @@ fn parse_shedding(body: &[u8]) -> Result<Shedding, ApiError> {
         refresh_delay_s: r.refresh_delay_s,
         fallback: &r.fallback,
         rise_filter_s: r.rise_filter_s,
+    })
+    .map_err(invalid_field)
+}
+
+/// Shape (400), then `config`'s rules (422).
+fn parse_solar(body: &[u8]) -> Result<SolarUpdate, ApiError> {
+    let r: InstallerSolarUpdate = parse(body)?;
+    config::validate_solar(&SolarInput {
+        enabled: r.enabled,
+        reference: &r.reference,
+        accepted_grid_power_w: r.accepted_grid_power_w,
+        hold_s: r.hold_s,
+        battery: &r.battery,
+        refresh_delay_s: r.refresh_delay_s,
     })
     .map_err(invalid_field)
 }

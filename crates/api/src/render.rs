@@ -31,7 +31,7 @@ pub const GATE_COUNT: usize = Gate::ALL.len();
 /// every shedding input, every field at the width of its type) is the figure the worst-case test
 /// asserts, 2,613 B; 2,688 B since `m2-load-shedding` (2,048 B before, its D10).
 /// 2,880 B since `m2-solar-divert` (D11): the widest measurements document, with eight topics, is
-/// 2,811 B.
+/// 2,811 B, and the widest state document, with the `solar` object, 2,838 B.
 pub const STATE_BUF: usize = 2880;
 /// Enough for every error envelope (a test renders them all into it).
 pub const ERROR_BUF: usize = 192;
@@ -211,6 +211,17 @@ pub struct InstallerSheddingDoc {
     pub refresh_delay_s: u16,
     pub fallback: &'static str,
     pub rise_filter_s: u16,
+}
+
+/// Body of `GET` and `PUT /installer/solar`; the refresh delay is the shedding one.
+#[derive(Serialize)]
+pub struct InstallerSolarDoc {
+    pub enabled: bool,
+    pub reference: &'static str,
+    pub accepted_grid_power_w: u32,
+    pub hold_s: u16,
+    pub battery: &'static str,
+    pub refresh_delay_s: u16,
 }
 
 /// Body of `GET /installer/system`; secrets are reported only as set or not.

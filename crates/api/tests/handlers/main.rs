@@ -17,6 +17,7 @@ mod installer_ap_password;
 mod installer_measurements;
 mod installer_mqtt;
 mod installer_shedding;
+mod installer_solar;
 mod installer_system;
 mod queue;
 mod reset;

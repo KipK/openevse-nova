@@ -288,3 +288,52 @@ fn resume_while_mode_off_is_409() {
     assert_eq!(ex.status, 409);
     assert_eq!(ex.body, r#"{"error":{"code":"mode_off"}}"#);
 }
+
+// ---- m2-solar-divert 5.2 ----
+
+fn solar_option(h: &mut ChargerHarness, enabled: bool) {
+    h.ch.set_solar(evse_core::solar::Settings {
+        enabled,
+        ..evse_core::solar::Settings::DEFAULT
+    });
+}
+
+#[test]
+fn scenario_choose_solar() {
+    let mut h = charging(16_000);
+    solar_option(&mut h, true);
+    let rev_before = h.ch.state(h.now).settings_rev;
+    let ex = post(
+        &mut h,
+        "/api/v1/commands/mode",
+        r#"{"mode":"solar"}"#,
+        "mode_solar",
+    );
+    let state = h.ch.state(h.now);
+    assert!(state.settings_rev > rev_before);
+    assert_eq!(
+        (ex.status, ex.body),
+        (200, accepted_body(state.settings_rev))
+    );
+    assert_eq!(state.settings.mode, Mode::Solar);
+    let body = crate::state::get_state(&h, h.now, &crate::state::context(), "mode_solar").body;
+    assert!(body.contains(r#""mode":"solar""#), "{body}");
+}
+
+#[test]
+fn scenario_mode_solar_with_the_option_off() {
+    let mut h = charging(16_000);
+    solar_option(&mut h, false);
+    let before = h.ch.state(h.now).settings;
+    let ex = post(
+        &mut h,
+        "/api/v1/commands/mode",
+        r#"{"mode":"solar"}"#,
+        "solar_off",
+    );
+    assert_eq!(
+        (ex.status, ex.body.as_str()),
+        (409, r#"{"error":{"code":"solar_off"}}"#)
+    );
+    assert_eq!(h.ch.state(h.now).settings, before);
+}

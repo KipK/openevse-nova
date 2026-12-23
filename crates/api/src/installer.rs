@@ -1,5 +1,5 @@
 //! The installer resources: `installer/limits` through the [`Applier`] (design D3, "Installer
-//! applier"), `installer/system`, `installer/shedding` and `installer/ap-password`. Sans-IO: callers pass `now_ms` and
+//! applier"), `installer/system`, `installer/shedding`, `installer/solar` and `installer/ap-password`. Sans-IO: callers pass `now_ms` and
 //! the config manager.
 //!
 //! **Goal.** The charger, the stored record and the retry writer converge on one value, the
@@ -59,22 +59,27 @@
 //! **Shedding PUT.** As the system PUT: no ticket, one job at a time, the next shedding
 //! completion is the answer ([`shedding_result`]).
 //!
+//! **Solar PUT.** The same, with [`solar_result`]. Its write also holds the refresh delay shared
+//! with load shedding.
+//!
 //! **Reboot.** Everything here is RAM. At boot `Charger::new` runs the stored maximum and the
 //! applier is seeded from [`ConfigManager::accepted_installer_max_ma`]; an unsaved decrease is
 //! lost with the restart and the stored, larger value runs again (`m1-config` D6 exception).
 
 use config::{
-    Completion, ConfigManager, Installer, InstallerTicket, Secret, StageError, SystemConfig,
-    EXTRA_HOST_NAMES_MAX, INSTALLER_MAX_MA_RANGE,
+    Completion, ConfigManager, Installer, InstallerTicket, Secret, SolarUpdate, StageError,
+    SystemConfig, EXTRA_HOST_NAMES_MAX, INSTALLER_MAX_MA_RANGE,
 };
 use evse_core::charger::{Charger, Command};
 use evse_core::shedding::Settings as Shedding;
+use evse_core::solar::{Battery, Reference, Settings as Solar};
 use heapless::{Deque, Vec};
 
 use crate::error::ApiError;
 use crate::queue::{Slots, SLOTS};
 use crate::render::{
-    self, BufferFull, InstallerLimitsDoc, InstallerSheddingDoc, InstallerSystemDoc, Reply,
+    self, BufferFull, InstallerLimitsDoc, InstallerSheddingDoc, InstallerSolarDoc,
+    InstallerSystemDoc, Reply,
 };
 use crate::route::{invalid_field, SystemUpdate};
 use crate::state::fallback_name;
@@ -463,9 +468,7 @@ pub(crate) fn stage_error(e: StageError) -> ApiError {
         // A three-phase PUT before the image mark (m2-phases-energy-meter D9): nothing queued.
         StageError::ImageNotConfirmed => ApiError::ImageNotConfirmed,
         StageError::LimitsNotSet => ApiError::LimitsNotSet,
-        // No route stages solar settings yet: `solar_mode_active` comes with it (m2-solar-divert
-        // 5.1, 5.2).
-        StageError::SolarModeActive => ApiError::Busy,
+        StageError::SolarModeActive => ApiError::SolarModeActive,
         StageError::TextsTooLong { over_bytes } => ApiError::TextsTooLong { over_bytes },
     }
 }
@@ -556,6 +559,29 @@ pub fn shedding_result(completion: &Completion) -> Option<Result<(), ApiError>> 
     }
 }
 
+/// `PUT installer/solar`, run by the task that owns `config`, as [`stage_shedding`]: one write of
+/// the installer record with the shared refresh delay. The verdict is the next solar completion
+/// ([`solar_result`]). Also 409 `solar_mode_active` for the option off in mode Solar.
+pub fn stage_solar(
+    config: &mut ConfigManager,
+    slots: &Slots,
+    update: SolarUpdate,
+) -> Result<(), ApiError> {
+    if resetting(config, slots) {
+        return Err(ApiError::Busy);
+    }
+    config.stage_solar(update).map_err(stage_error)
+}
+
+/// The outcome of a staged solar PUT, from the manager's completions; `None` for others.
+pub fn solar_result(completion: &Completion) -> Option<Result<(), ApiError>> {
+    match completion {
+        Completion::SolarStored => Some(Ok(())),
+        Completion::SolarRefused => Some(Err(ApiError::StorageError)),
+        _ => None,
+    }
+}
+
 /// `PUT installer/ap-password`, run by the task that owns `config`: stage the `provisioning`
 /// record (`m1-firmware-integration` D8); it applies at the next restart. The verdict is the
 /// next provisioning completion ([`ap_password_result`]): the manager refuses a second
@@ -626,6 +652,44 @@ pub fn render_put_shedding(
 ) -> Result<Reply, BufferFull> {
     match result {
         Ok(()) => render_shedding(settings, buf),
+        Err(e) => render::error(e, buf),
+    }
+}
+
+/// `GET installer/solar`, and the 200 of a stored PUT: the settings in force
+/// (`ConfigManager::solar`) and the refresh delay of `ConfigManager::shedding`.
+pub fn render_solar(
+    settings: &Solar,
+    refresh_delay_s: u16,
+    buf: &mut [u8],
+) -> Result<Reply, BufferFull> {
+    let doc = InstallerSolarDoc {
+        enabled: settings.enabled,
+        reference: match settings.reference {
+            Reference::Grid => "grid",
+            Reference::SolarPower => "solar_power",
+        },
+        accepted_grid_power_w: settings.accepted_w,
+        hold_s: settings.hold_s,
+        battery: match settings.battery {
+            Battery::None => "none",
+            Battery::BatteryFirst => "battery_first",
+            Battery::CarFirst => "car_first",
+        },
+        refresh_delay_s,
+    };
+    render::json(200, &doc, buf)
+}
+
+/// The answer of a solar PUT, as [`render_put_shedding`].
+pub fn render_put_solar(
+    result: Result<(), ApiError>,
+    settings: &Solar,
+    refresh_delay_s: u16,
+    buf: &mut [u8],
+) -> Result<Reply, BufferFull> {
+    match result {
+        Ok(()) => render_solar(settings, refresh_delay_s, buf),
         Err(e) => render::error(e, buf),
     }
 }

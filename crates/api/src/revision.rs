@@ -1,5 +1,5 @@
 //! Revision numbers of the installer resources (`m1-web-ui` A10, design D17). The documents of
-//! `GET installer/limits`, `.../system` and `.../shedding` must never go on the open event stream, so
+//! `GET installer/limits`, `.../system`, `.../shedding` and `.../solar` must never go on the open event stream, so
 //! the state carries only a counter per document: it moves whenever the document changes, and an
 //! installer client that holds the document re-reads it.
 //!
@@ -20,6 +20,7 @@
 
 use config::SystemConfig;
 use evse_core::shedding::{Fallback, Settings as Shedding};
+use evse_core::solar::{Battery, Reference, Settings as Solar};
 
 use crate::installer::LimitsView;
 
@@ -116,6 +117,29 @@ pub fn shedding_digest(settings: &Shedding) -> u64 {
     d.write_u32(u32::from(refresh_delay_s));
     d.write_bool(fallback == Fallback::Min);
     d.write_u32(u32::from(rise_filter_s));
+    d.finish()
+}
+
+/// The digest of the `installer/solar` document, the shared refresh delay included.
+pub fn solar_digest(settings: &Solar, refresh_delay_s: u16) -> u64 {
+    let Solar {
+        enabled,
+        reference,
+        accepted_w,
+        hold_s,
+        battery,
+    } = *settings;
+    let mut d = Digest::new();
+    d.write_bool(enabled);
+    d.write_bool(reference == Reference::SolarPower);
+    d.write_u32(accepted_w);
+    d.write_u32(u32::from(hold_s));
+    d.write(&[match battery {
+        Battery::None => 0,
+        Battery::BatteryFirst => 1,
+        Battery::CarFirst => 2,
+    }]);
+    d.write_u32(u32::from(refresh_delay_s));
     d.finish()
 }
 

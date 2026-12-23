@@ -77,6 +77,8 @@ fn every_error() -> Vec<(&'static str, ApiError)> {
         ),
         ("clock_not_set", Rejected::ClockNotSet.into()),
         ("mode_off", Rejected::ModeOff.into()),
+        ("solar_off", Rejected::SolarOff.into()),
+        ("solar_mode_active", ApiError::SolarModeActive),
         (
             "gate_closed",
             Rejected::GateClosed(gates(&[Gate::HeartbeatUnavailable, Gate::BelowMinimum])).into(),
@@ -481,6 +483,22 @@ fn scenario_response_matches_the_contract_for_every_route() {
         };
         render::json(200, &doc, b)
     });
+    let solar =
+        exchange(|b| api::installer::render_solar(&evse_core::solar::Settings::DEFAULT, 90, b));
+    done(
+        "GET",
+        "/api/v1/installer/solar",
+        "InstallerSolar",
+        "route_get_solar",
+        &solar,
+    );
+    done(
+        "PUT",
+        "/api/v1/installer/solar",
+        "InstallerSolar",
+        "route_put_solar",
+        &solar,
+    );
     done(
         "GET",
         "/api/v1/installer/system",

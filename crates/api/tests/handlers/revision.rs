@@ -171,3 +171,30 @@ fn the_digests_tell_every_field_apart() {
         assert_ne!(limits_digest(&a), limits_digest(&b));
     }
 }
+
+#[test]
+fn the_solar_digest_tells_every_field_apart() {
+    use api::revision::solar_digest;
+    use evse_core::solar::{Battery, Reference, Settings};
+
+    let base = Settings::DEFAULT;
+    let d0 = solar_digest(&base, 90);
+    assert_ne!(solar_digest(&base, 91), d0);
+    let changes: [fn(&mut Settings); 6] = [
+        |s| s.enabled = true,
+        |s| s.reference = Reference::SolarPower,
+        |s| s.accepted_w = 1,
+        |s| s.hold_s += 1,
+        |s| s.battery = Battery::BatteryFirst,
+        |s| s.battery = Battery::CarFirst,
+    ];
+    let mut digests = vec![d0];
+    for change in changes {
+        let mut one = base;
+        change(&mut one);
+        digests.push(solar_digest(&one, 90));
+    }
+    digests.sort_unstable();
+    digests.dedup();
+    assert_eq!(digests.len(), 7);
+}
