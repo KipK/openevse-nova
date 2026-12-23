@@ -343,7 +343,7 @@ No new case for the breaker. Task 3.4 keeps the comparison as a test.
 
 State object `solar` with `enabled` (any client must know if the mode can be chosen), `state`, `reason`, `hold_left_ms`, `grid_power_w`, `battery_power_w`, `solar_power_w`; `limits.caps.solar`; `installer.solar_rev`. The target is shown once, as the cap: upstream shows a raw and a smoothed current that disagree (#685).
 
-In the code (group 5): the solar view has its own cell between the cores, beside the snapshot, as the shedding view does. When the snapshot is older than its maximum age (core 1 stalled), the three power values are `null`: they are not live. The hub slot of a stream was full (1,024 B), so it holds the sum of the four installer revisions (each only increases) and one digest of the shedding and solar views; it is 1,016 B on the host.
+In the code (group 5): the solar view has its own cell between the cores, beside the snapshot, as the shedding view does. When the snapshot is older than its maximum age (core 1 stalled), the three power values are `null`: they are not live. The hub slot of a stream was full (1,024 B), so it holds the sum of the four installer revisions (each only increases) and one digest of the shedding and solar views; it is 1,016 B on the host. The solar settings cross to core 1 in one cell with the shedding settings (`GRID_SETTINGS`, task 5.4), written whole from one read of the configuration and read once at the start of a turn: core 1 never pairs the refresh delay of one store with the settings of another.
 
 The settings page turns each live input into a sentence, "Right now: 1,200 W go to the grid", to compare with the meter: a reversed sign is the most common setup mistake (#106, #387).
 
@@ -400,16 +400,31 @@ The image is not the limit: 120,496 B are free under its gate. The owner accepte
 
 ### D11. Budgets
 
+"Today" is `main` at 7f0f3d22; "This change" is measured with the glue of task 5.4, before the UI of group 6 (esp32s3 rows on esp-emu, L2).
+
 | Item | Today | This change |
 |---|---|---|
-| Image `release esp32` | 1,252,368 B, 120,496 B under the gate | UI + 4,330 B by prototype, + 11,532 B at most (new limit less today's size); code to measure (task 6.3) |
-| Static RAM, classic | margin 1,040 B, 40 B over the floor | 704 B in the probe, to take from `MAIN_BYTES` (`release esp32` back at 1,040 B; `test esp32` at 1,024 B, or 1,040 B with 720). At most 1,280 B were allowed: 576 B are left for what the probe did not hold (A24), measured again in 5.4 |
-| Main stack | 20,920 B used at most | 22,188 B, limit 24,448 B |
-| Image, code of the probe | 1,253,456 B | + 4,144 B |
-| Heap, esp32s3 | 75,400 B free, 6,176 B per stream | 74,504 B, 6,368 B per stream. An upload beside two streams is still accepted. With the hold not proven its margin falls from 1,808 to 336 B (derived), so `MAIN_BYTES` of esp32s3 stays as it is: that chip has 60 KB of spare stack, and the margin would then be about 1,040 B (derived, to measure in 5.4) |
-| State buffer | 2,688 B | widest state 2,838 B (measured, task 5.3 [L1]), so 2,880 B: + 192 B per stream and per reply, + 384 B on the upload reserve (below) |
+| Image `release esp32` (gate 1,372,864 B) | 1,251,952 B [L1] | 1,275,296 B, + 23,344 B, 97,568 B under the gate [L1]. Group 6 adds its UI: + 4,330 B by prototype, + 11,532 B at most |
+| Image `release esp32s3` (same gate) | not rebuilt | 1,301,312 B, 71,552 B under [L1] |
+| Image `test esp32`, `test esp32s3` (gate 1,572,864 B) | 1,284,992 B, 1,310,000 B | 1,308,192 B, 1,333,120 B [L1] |
+| Static RAM, classic (main stack over 32,768 B) | `release` and `test` 1,040 B, 40 B over the floor of 1,000 B | 1,040 B in both, with 912 B (`release`) and 928 B (`test`) off `MAIN_BYTES`; `emu` 5,904 B. At most 1,280 B were allowed. Of them: `config` manager 352 B, `control` charger 336 B, solar view 48 B, readings 40 B, PUT verdict 24 B, settings cell 12 B, the rest section growth [L1] |
+| Static RAM, esp32s3 | | + 928 B; main stack 59,448 B over 32,768 B on `test`, `MAIN_BYTES` unchanged [L1] |
+| Main stack high-water (limit 24,448 B) | 20,920 B used at most | 21,956 of 92,152 B; core 1 2,760 of 7,936 B (`test esp32s3`) [L2]. Classic: L3 |
+| Heap, esp32s3 | 75,400 B free, 6,176 B per stream | 75,208 B, 6,368 B per stream [L2] (table below) |
+| State buffer | 2,688 B | widest state 2,838 B (task 5.3 [L1]), so 2,880 B: + 192 B per stream and per reply, + 384 B on the upload reserve |
 
-**Upload reserves with 2,880 B** (the rows of `m2-load-shedding` D12, worked out again in task 5.3; arithmetic, not measured). HTTP headroom of the read cache 2 x (2,048 + 2,880) + 512 = 10,368 B; hot reserve 32,768 + 10,368 = 43,136 B; held reserve 43,136 + 960 (slot table) = 44,096 B, the figure that `ota.rs` asserts; full reserve 44,096 + 24 x 512 = 56,384 B. With the work block of 5,544 B: held need 49,640 B, full need 61,928 B, the figures of `tests/l2/test_stream_heap.py`. On esp32s3, derived from the rows after the fix of D12, with `MAIN_BYTES` unchanged: 2 streams and an unproven upload keep about 1,040 B of margin (1,808 less 384 of need and 2 x 192 of streams); 3 streams leave a held upload about 56,300 B (needs 49,640) and an unproven one is still refused. To measure on L2 in 5.4.
+**Upload reserves with 2,880 B** (the rows of `m2-load-shedding` D12, worked out again in task 5.3). HTTP headroom of the read cache 2 x (2,048 + 2,880) + 512 = 10,368 B; hot reserve 32,768 + 10,368 = 43,136 B; held reserve 43,136 + 960 (slot table) = 44,096 B, the figure that `ota.rs` asserts; full reserve 44,096 + 24 x 512 = 56,384 B. With the work block of 5,544 B: held need 49,640 B, full need 61,928 B, the figures of `tests/l2/test_stream_heap.py`.
+
+Measured on `test esp32s3`, `test_stream_heap.py` whole (task 5.4, L2; on the classic chip esp-emu runs no network task, so the file skips there and its free heap stays L3):
+
+| Rows of `/debug/stats` | Free |
+|---|---|
+| Idle; 1, 2, 3, 4 streams | 75,208; 68,840, 62,472, 56,104, 49,736 B |
+| Upload running beside 2 streams, hold not proven (MQTT off or yielded) | 52,496 B |
+| Held upload running beside 3 streams | 42,720 B |
+| 3 streams and an upload with the link cut | 503 `busy`, streams kept |
+
+At `Block::take`, derived from those rows as in D12 (the row plus the stats request's buffers, 4,928 B, less the upload connection's 4,432 B): beside 2 streams, hold not proven, 62,968 B, margin **1,040 B**; beside 3 streams, held, 56,600 B, margin 6,960 B. So `MAIN_BYTES` of esp32s3 stays as it is.
 
 ## Simulation
 
