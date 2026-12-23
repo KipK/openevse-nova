@@ -184,7 +184,8 @@ State of the module: the tracked target, the 60 s window of low targets, the pha
 
 - **Fall:** in the turn that takes a needed reading, by the rule of D1, computed with the **highest** current of the pair. Only a new reading moves it.
 - **Fall of a car that follows slowly** (deviation 1, added in group 3): for 15 s after the cap fell, the highest current is also the latest `$GG` as read, not cut at the commanded current. *Why:* the recorded high is cut there and goes back 7 s only, so a car that needs 10 s to go down caused a second fall at a constant sun. *Bound:* it can only delay a fall, by 15 s at most, with the grid reference only, and it never raises anything (test `a_current_read_too_high_delays_a_fall_by_15_s_at_most`).
-- **Rise and start:** in such a turn too, to the lowest target, computed with the **lowest** current, over 60 s, the reading before included. The window is seeded with 0 when waiting begins and while an input is not live (A4).
+- **Rise and start:** in such a turn too, to the lowest target, computed with the **lowest** current, over 60 s and since the reading before the newest one of **each** needed topic. The window is seeded with 0 when waiting begins and while an input is not live (A4).
+- **Each topic proves for itself** (safety review of group 3). A new reading of any needed topic lowers the cap and begins a doubt or a hold, but it says nothing about a topic that has not spoken since: counted for both, a battery that repeats 0 W every 10 s turned one good reading of a 75 s meter into 60 s of sun, and the charge never paused in 4 h (2.8 kWh bought; now 300 s and 58 Wh). *Cost:* a start or a rise needs two readings of the slower topic, so nothing up to a period of 30 s, and 120 s at most instead of 60 with a battery every 60 s. The end of a hold needs its first reading after the 60 s: 90 s at most with a period of 30 s, 120 s with 60 s.
 - **The window is 60 to 65 s long** (deviation 3): 13 buckets of 5 s, the one that it begins in taken whole. *Why:* a fixed 52 bytes instead of every reading of a 1 s meter. *Bound:* never under 60 s; a start or a rise comes 5 s later at most.
 - 60 s is not a setting. SIM, mean of the nine days as recorded, hold 300 s, 10 s meter:
 
@@ -216,7 +217,7 @@ A longer time loses up to a third of the energy and does not reliably cut the st
 
 **The doubt** (coordinator, 2026-12-23, after two measurements). With a 1 s meter without delay and a hold of 0 s, a steady surplus started the charge 37 times an hour, each stopped by the first reading that showed the car before `$GG` did; with a hold of 300 s each start spent 61 s in a hold. The rule, at any time of a charge:
 - A doubtful reading (D1: not enough, nothing bought) puts the cap at 6000 mA and gives no verdict for **15 s, counted from the first one** since the last enough reading. It is not counted as enough either: the 60 s that end a hold begin again. Nothing rises: the reading is in the 60 s window like any other.
-- **An enough reading ends the doubt**, without a hold.
+- **A new enough reading of the grid power ends the doubt**, without a hold. A battery power reading does not: it would pair the old grid power with the current that the car has begun to draw since, and take that for sun. It does not wait for the battery either, so a slow battery topic does not turn the doubt of each start into a hold.
 - **The hold starts, or goes on, at once** at a reading that shows a purchase, at a missing or stale one, and at the end of the 15 s, with whatever is known. It counts from the first doubtful reading, so a hold of more than 15 s is not longer than before (INV6), and a shorter one lasts 15 s here.
 - Everything else acts at once: a closed gate, a pause, Off, load shedding, every other cap. The reference "solar power for the car" does not use `$GG`, so it has no doubt.
 
@@ -242,7 +243,7 @@ A battery power that is configured and missing or too old is a missing input: no
 
 **What it does.** A reading that is not enough (D1) and not in doubt, or a needed input that is not live (D5) starts the hold: the cap is 6000 mA until the hold time has passed, then 0 and `waiting`. One timer serves both causes. It is the only delay before a stop, and since it starts at the earliest with the charge, it is also the minimum charge time. While a start is in progress the cap stays at 6000 mA even with a hold of 0 s: that lasts until the next state reading, 15 s at most, and a cap of 0 there would add a relay cycle or leave the controller asleep with nobody holding it. When Nova asks for 0 (any other pause), the hold ends and `waiting` begins: a hold never starts a charge.
 
-**What ends it.** A live reading that is enough, at least 60 s after the **first** enough reading since the last one that was not, with no missing value between. Counting from the last bad reading would let one good reading end it: a 75 s meter that alternates bad and good then kept the car at 6 A for 4 h in SIM, 2.8 kWh bought; with this rule the charge pauses after 5 minutes.
+**What ends it.** A live reading that is enough, when the newest one of **each** needed topic came at least 60 s after the **first** enough grid power (or solar power for the car) since the last reading that was not enough, with no missing value between. Counting from the last bad reading would let one good reading end it: a 75 s meter that alternates bad and good then kept the car at 6 A for 4 h in SIM, 2.8 kWh bought; with this rule the charge pauses after 5 minutes.
 
 Worst case, missing data included: 60 s window + 30 s dwell + hold. That is 9.2 cycles per hour at 300 s and 40 at 0 s (SIM, worst patterns of sun or of bad readings: 9.2 and 36). On the recorded days: 13 per day at most at 300 s.
 
@@ -446,12 +447,12 @@ Not relevant: smoothing settings (none here); the shaper waking the car (sheddin
 
 ## Invariants (each has a test task)
 
-- INV1. The solar cap rises only to a value that no target of the last 60 s is under (3.2).
+- INV1. The solar cap rises only to a value that no target of the last 60 s, or since the reading before the newest one of any needed topic, is under (3.2).
 - INV2. After a reading with `G' > aim`, the cap is at most `I_high + (aim - G') / (V x phases)` or 6000 mA; with the other reference, at most `S / (V x phases)` or 6000 mA. So accepted grid power never gives more than 6000 mA (3.2).
 - INV3. Turns without a new needed reading never lower the target; the hold is the only fall by time (3.2).
 - INV4. With any needed input not live, the cap never rises and is at most 6000 mA, 0 mA when no charge runs and no start of Nova's is in progress (D4). An input that is not needed changes nothing (3.2, 3.3).
-- INV5. The cap never goes from 0 to above 0 in a turn where the last 60 s hold a target under 6000 mA or an input that was not live (3.2).
-- INV6. The cap is 0 mA at the latest one hold time after the first reading that was not enough or input that was not live, unless two enough live readings at least 60 s apart came since, with no other between. A start in progress may push this to 15 s after its command, and a doubt to 15 s after its first reading, never more. The readings of a doubt that ends with an enough one do not count (D4). No change of settings restarts the time (3.3).
+- INV5. The cap never goes from 0 to above 0 in a turn where that time holds a target under 6000 mA or an input that was not live (3.2).
+- INV6. The cap is 0 mA at the latest one hold time after the first reading that was not enough or input that was not live, unless enough live readings came since, with no other between, and the newest one of each needed topic is at least 60 s after the first grid or solar power among them. A start in progress may push this to 15 s after its command, and a doubt to 15 s after its first reading, never more. The readings of a doubt that ends with an enough one do not count (D4). No change of settings restarts the time (3.3).
 - INV7. In mode Solar the permitted current is never above the lowest of the other caps of the same turn (3.4).
 - INV8. For the same readings, `$GG` and commanded current, the shedding cap is the same with solar as without, turn by turn (3.4).
 - INV9. Without an accepted resume, a solar pause never ends a user pause or an external stop. No resume decision is still pending after a control turn that ends with a closed gate (3.5).
@@ -460,9 +461,9 @@ Not relevant: smoothing settings (none here); the shaper waking the car (sheddin
 - INV12. With battery first and a grid value in W, a battery that has room and regulates the grid to a value between -150 and +150 W gets its full charge back within the descent and one hold (7.1).
 - INV13. No cap proven under one reference or battery setting is used under another, nor one proven with another accepted grid power or phase count (3.3).
 - INV14. A resume is accepted behind a closed gate only when every cap but the solar one is at least 6000 mA, no other gate is closed and the option is on (3.5).
-- INV15. No first `$FE` or `$SB` of a start leaves in a turn, or after a turn, whose newest needed reading is not enough or not live, until 60 s of enough readings have passed again (3.3).
+- INV15. No first `$FE` or `$SB` of a start leaves in a turn, or after a turn, whose newest needed reading is not enough or not live, until 60 s of enough readings, of each needed topic, have passed again (3.3).
 - INV16. A wake that is not Nova's (delay timer, button, console, end of a fault) never raises the solar cap from 0 mA (3.3).
-- INV17. During a doubt (D4) the cap is at most 6000 mA. A doubt without an enough reading lasts 15 s at most, and a reading that shows a purchase above the accepted power, from the grid or from a battery whose power is measured, ends it (3.3).
+- INV17. During a doubt (D4) the cap is at most 6000 mA. A doubt without a new enough grid power lasts 15 s at most, and a reading that shows a purchase above the accepted power, from the grid or from a battery whose power is measured, ends it (3.3).
 
 ## Failure modes, by step
 

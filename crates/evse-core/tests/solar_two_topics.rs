@@ -1,0 +1,270 @@
+//! The grid power and the battery power on two topics with their own periods (change
+//! `m2-solar-divert`, design D3): a reading of one proves nothing about the other.
+#[allow(unused_imports)]
+mod solar_support;
+
+use evse_core::solar::{Battery, Charge, Settings, State};
+use solar_support::{accepted, battery, BatteryPower, GridPower, Unit, STEP_MS};
+
+const HOUR_MS: u64 = 3_600_000;
+
+/// When a topic publishes: every `period_ms`, the first time after `offset_ms`.
+#[derive(Clone, Copy)]
+struct Topic {
+    period_ms: u64,
+    offset_ms: u64,
+}
+
+fn every(period_ms: u64, offset_ms: u64) -> Topic {
+    Topic {
+        period_ms,
+        offset_ms,
+    }
+}
+
+impl Topic {
+    /// The number of the message due now.
+    fn due(self, ms: u64) -> Option<u64> {
+        let since = ms.checked_sub(self.offset_ms)?;
+        (since % self.period_ms == 0).then_some(since / self.period_ms)
+    }
+}
+
+/// A home whose car draws at once all that it is told. The powers are without the car, which the
+/// grid gives.
+struct Home {
+    u: Unit,
+    grid: Topic,
+    battery: Topic,
+    from: u64,
+    bought_mws: u64,
+}
+
+impl Home {
+    fn new(settings: Settings, grid: Topic, battery: Topic) -> Home {
+        Home {
+            u: Unit::new(settings),
+            grid,
+            battery,
+            from: 0,
+            bought_mws: 0,
+        }
+    }
+
+    fn car_w(&self) -> i32 {
+        let draws = self.u.charge == Charge::Running;
+        i32::from(draws) * self.u.asked_ma as i32 / 1_000 * 230
+    }
+
+    /// `grid_w` and `battery_w` by the number of the message; `check` after each turn, with the
+    /// time.
+    fn run(
+        &mut self,
+        ms: u64,
+        grid_w: impl Fn(u64) -> i32,
+        battery_w: impl Fn(u64) -> i32,
+        mut check: impl FnMut(&mut Unit, u64),
+    ) {
+        self.from = self.u.now;
+        for at in (0..ms).step_by(STEP_MS as usize) {
+            let car_w = self.car_w();
+            self.u.meter_ma = Some(car_w * 1_000 / 230);
+            if let Some(n) = self.grid.due(at) {
+                self.u.put(GridPower, grid_w(n) + car_w);
+            }
+            if let Some(n) = self.battery.due(at) {
+                self.u.put(BatteryPower, battery_w(n));
+            }
+            let sun_w = -(grid_w(at.saturating_sub(self.grid.offset_ms) / self.grid.period_ms)
+                + battery_w(at.saturating_sub(self.battery.offset_ms) / self.battery.period_ms));
+            self.bought_mws += (car_w - sun_w).clamp(0, car_w) as u64 * STEP_MS;
+            self.u.run(STEP_MS);
+            let since = self.u.now - self.from;
+            check(&mut self.u, since);
+        }
+    }
+
+    fn bought_wh(&self) -> u64 {
+        self.bought_mws / 3_600_000
+    }
+}
+
+fn charging(hold_s: u16, setting: Battery, grid: Topic, battery_topic: Topic) -> Home {
+    let settings = Settings {
+        hold_s,
+        ..battery(setting)
+    };
+    let mut home = Home::new(settings, grid, battery_topic);
+    home.run(400_000, |_| -4_000, |_| 0, |_, _| {});
+    assert_eq!(home.u.starts.len(), 1);
+    home.bought_mws = 0;
+    home
+}
+
+/// One topic has one good value between two bad ones, the other one repeats its value in the
+/// meantime: that is no 60 s of sun.
+#[test]
+fn scenario_one_good_reading_of_the_slow_topic() {
+    let by_turns = |n: u64| if n % 2 == 1 { -4_000 } else { 0 };
+    for (setting, grid, battery_topic) in [
+        (Battery::CarFirst, every(75_000, 0), every(10_000, 3_000)),
+        (Battery::CarFirst, every(61_000, 0), every(10_000, 3_000)),
+        (
+            Battery::BatteryFirst,
+            every(75_000, 0),
+            every(10_000, 3_000),
+        ),
+        (Battery::CarFirst, every(10_000, 0), every(75_000, 3_000)),
+        (Battery::CarFirst, every(10_000, 0), every(61_000, 3_000)),
+    ] {
+        let slow_grid = grid.period_ms > battery_topic.period_ms;
+        let mut home = charging(300, setting, grid, battery_topic);
+        let mut paused = None;
+        home.run(
+            4 * HOUR_MS,
+            |n| if slow_grid { by_turns(n) } else { 0 },
+            |n| if slow_grid { 0 } else { by_turns(n) },
+            |u, at| {
+                if u.cap() == 0 {
+                    paused.get_or_insert(at);
+                }
+            },
+        );
+        let paused = paused.expect("never pauses");
+        assert!((300_000..=304_000).contains(&paused), "{paused} ms");
+        assert_eq!(home.u.starts.len(), 1);
+        assert!(home.bought_wh() < 70, "{} Wh", home.bought_wh());
+    }
+}
+
+/// The second topic says nothing about the sun that the first one has just shown.
+#[test]
+fn scenario_two_slow_topics() {
+    for (setting, offset_ms) in [
+        (Battery::CarFirst, 2_000),
+        (Battery::BatteryFirst, 2_000),
+        (Battery::CarFirst, 73_000),
+    ] {
+        let (grid, battery_topic) = (every(75_000, 0), every(75_000, offset_ms));
+        let mut home = Home::new(battery(setting), grid, battery_topic);
+        home.run(300_000, |_| 300, |_| 0, |_, _| {});
+        let mut opened = None;
+        home.run(
+            600_000,
+            |_| -5_000,
+            |_| 0,
+            |u, at| {
+                if u.cap() > 0 {
+                    opened.get_or_insert(at);
+                }
+            },
+        );
+        let opened = opened.expect("never starts");
+        assert!((75_000..=230_000).contains(&opened), "{opened} ms");
+    }
+}
+
+/// The car begins to draw after the reading of the grid that began a doubt. That reading does not
+/// become better with the current that came later, however often the battery repeats its value.
+#[test]
+fn scenario_old_grid_power_does_not_end_a_doubt() {
+    for (setting, grid_w) in [(Battery::CarFirst, 0), (Battery::BatteryFirst, -1_000)] {
+        for period_ms in [1_000, 10_000] {
+            let settings = Settings {
+                hold_s: 0,
+                ..battery(setting)
+            };
+            let sunny = [(GridPower, -1_600), (BatteryPower, 0)];
+            let mut u = Unit::charging(settings, 6_000, 0, &sunny);
+            u.run(1_000);
+            u.live(GridPower, grid_w);
+            let from = u.now;
+            u.run(3_000);
+            u.meter_ma = Some(6_000);
+            while u.cap() > 0 {
+                u.feed(&[(BatteryPower, 0)], period_ms, 250);
+                assert!(u.now <= from + 15_000, "{} ms", u.now - from);
+            }
+            assert_eq!(u.now, from + 15_000);
+        }
+    }
+}
+
+/// Topics with their usual periods still start, rise and end a hold: 60 s of sun, and at most the
+/// time that the slower topic needs for two readings and the 60 s for its next one.
+#[test]
+fn scenario_usual_periods() {
+    let first = |home: &mut Home, grid_w: i32, seen: fn(&Unit, u32) -> bool| {
+        let (cap_ma, mut at_ms) = (home.u.cap(), None);
+        home.run(
+            600_000,
+            |_| grid_w,
+            |_| 0,
+            |u, at| {
+                if seen(u, cap_ma) {
+                    at_ms.get_or_insert(at);
+                }
+            },
+        );
+        at_ms.expect("never")
+    };
+    let higher: fn(&Unit, u32) -> bool = |u, cap_ma| u.cap() > cap_ma;
+    for (grid, battery_topic, limit_ms) in [
+        (every(10_000, 0), every(10_000, 3_000), 64_000),
+        (every(10_000, 0), every(30_000, 23_000), 84_000),
+        (every(30_000, 0), every(10_000, 4_000), 65_000),
+        (every(30_000, 0), every(1_000, 0), 61_000),
+        (every(2_000, 0), every(60_000, 1_000), 62_000),
+        (every(2_000, 0), every(60_000, 59_000), 120_000),
+    ] {
+        let mut home = Home::new(battery(Battery::CarFirst), grid, battery_topic);
+        home.run(300_000, |_| 300, |_| 0, |_, _| {});
+        let opened = first(&mut home, -5_000, higher);
+        let raised = first(&mut home, -7_000, higher);
+        home.run(180_000, |_| 300, |_| 0, |_, _| {});
+        assert_eq!(home.u.state(), State::Holding);
+        let ended = first(&mut home, -5_000, |u, _| u.state() == State::Following);
+        for at_ms in [opened, raised, ended] {
+            assert!((60_000..=limit_ms).contains(&at_ms), "{at_ms} ms");
+        }
+        assert_eq!(home.u.starts.len(), 1);
+    }
+}
+
+/// INV13: the reading before a change of the settings is not one of the two that a start needs.
+#[test]
+fn a_changed_setting_needs_two_new_readings() {
+    let sunny = [(GridPower, -6_000)];
+    let mut u = Unit::new(accepted(500, battery(Battery::None)));
+    u.acts = false;
+    u.feed(&sunny, 70_000, 280_000);
+    u.live(GridPower, -6_000);
+    assert!(u.cap() > 0);
+    u.settings.accepted_w = 0;
+    u.run(70_000);
+    u.live(GridPower, -6_000);
+    assert_eq!(u.cap(), 0);
+    u.run(70_000);
+    u.live(GridPower, -6_000);
+    assert!(u.cap() > 0);
+}
+
+/// A slow battery topic does not turn the doubt of a car that begins to draw into a pause: the
+/// next grid power, with the current that is now known, ends it.
+#[test]
+fn a_new_grid_power_ends_a_doubt_without_the_battery() {
+    let settings = Settings {
+        hold_s: 0,
+        ..battery(Battery::CarFirst)
+    };
+    let sunny = [(GridPower, -1_600), (BatteryPower, 0)];
+    let mut u = Unit::charging(settings, 6_000, 0, &sunny);
+    u.run(1_000);
+    u.live(GridPower, 0);
+    u.run(2_000);
+    u.meter_ma = Some(6_000);
+    u.run(8_000);
+    u.live(GridPower, -200);
+    u.feed(&[(GridPower, -200)], 10_000, 60_000);
+    assert_eq!((u.cap(), u.state()), (6_000, State::Following));
+}
