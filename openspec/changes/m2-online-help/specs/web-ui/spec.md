@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: Help opens in a small window on request
-The Measurements, MQTT and Load shedding sections SHALL offer a "?" button beside the settings that have a help text. Its accessible name SHALL name that setting. It SHALL open a window over the page with the help text, and closing the window SHALL return the focus to the button and leave the page, with its unsaved edits, as it was. The setup steps SHALL offer no "?" button.
+The Measurements, MQTT and Load shedding sections SHALL offer a "?" button beside the settings that have a help text. Its accessible name SHALL name that setting. It SHALL open a window over the page with the help text, and closing the window SHALL return the focus to the button and leave the page, with its unsaved edits, as it was. The setup steps SHALL offer no "?" button. While a window of the UI is open, the page behind it SHALL NOT scroll.
 
 #### Scenario: Help of a setting
 - **WHEN** the user presses "?" beside Grid power with the UI in French
@@ -24,6 +24,10 @@ The Measurements, MQTT and Load shedding sections SHALL offer a "?" button besid
 #### Scenario: Screen reader
 - **WHEN** the help text arrives after the window has opened
 - **THEN** it is announced, and it is marked as English when the English text replaces a missing translation
+
+#### Scenario: Page behind the window
+- **WHEN** a short help text is open on a phone and the user scrolls, over the window or over the dimmed page
+- **THEN** the page behind does not move, and it scrolls again once the window is closed
 
 ### Requirement: A help text is read from the project on GitHub, on a click only
 The UI SHALL read a help text only when the user opens it, directly from the project's repository on GitHub, and from no other host. Nova SHALL NOT receive or relay it, and the request SHALL carry no credential of the page. The window SHALL say, whatever the result, that the help comes from GitHub.

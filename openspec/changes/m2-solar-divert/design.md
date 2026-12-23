@@ -359,7 +359,7 @@ The window says only "This help comes from GitHub." (owner): no solar text adds 
 
 **UI size: solar does not fit in 102,400 B.** 3,340 B are free (A18). A throwaway build with the lines above in both languages, the page, the two rows, three modes and the banners, without tests or polish, adds 4,330 B with the compressor of the gate [L1]: about 1,800 B of page, 1,800 B of texts, 700 B elsewhere. That is 103,390 B, 990 B over, before the corrections of the reviews and without `m2-nova-icon`, which takes its share too. Reviews tripled the cost of the help from prototype to product (A18), so 104,000 to 106,000 B are plausible. Sharing the form fields with Load shedding saves only 70 B, and no text is left to cut that prevents nothing.
 
-The image is not the limit: 120,496 B are free under its gate. **Q2 asks the owner for 110,592 B.** Without a yes, group 6 waits.
+The image is not the limit: 120,496 B are free under its gate. The owner accepted 110,592 B on 2026-12-23 (Q2).
 
 ### D11. Budgets
 
@@ -465,7 +465,7 @@ Later work is not blocked: OCPP profiles are one more cap; schedules can choose 
 | # | Question | State |
 |---|---|---|
 | Q1 | The fixed 200 W export of battery first | Design choice, confirmed by an independent review; not a setting |
-| Q2 | "The web page may use 102,400 bytes of the firmware. 99,060 are used, and solar needs at least 4,300 more. May the limit go to 110,592 bytes? The firmware keeps more than 100,000 bytes free." | **Open.** The yes of 2026-12-23 was given on a wrong figure. Needed before group 6 |
+| Q2 | "The web page may use 102,400 bytes of the firmware. 99,060 are used, and solar needs at least 4,300 more. May the limit go to 110,592 bytes? The firmware keeps more than 100,000 bytes free." | **Yes** (2026-12-23), on these corrected figures |
 | Q3 | Solar settings behind the installer PIN, mode Solar free for everyone | Yes, 2026-12-23 |
 | Q4 | Accepted grid power | Bought only up to 6 A, both references, 2026-12-23 |
 | Q5 | Minimum current of the car | Later, a change of its own, 2026-12-23 |
