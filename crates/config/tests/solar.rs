@@ -6,8 +6,9 @@ mod common;
 use common::rig::*;
 use common::*;
 use config::{
-    decode_installer, decode_user, encode, encode_version, validate_installer, Completion,
-    DecodeError, Installer, Op, Record, RecordKey, RecordStatus, Step, NORMAL_WRITE_PERIOD_MS,
+    decode_installer, decode_user, encode, encode_version, validate_installer, validate_solar,
+    Bounds, Completion, DecodeError, FieldError, Installer, Op, Record, RecordKey, RecordStatus,
+    SolarInput, Step, NORMAL_WRITE_PERIOD_MS,
 };
 use evse_core::charger::{Charger, Mode, UserSettings};
 use evse_core::constraints::Gate;
@@ -438,4 +439,174 @@ fn off_right_after_solar_is_stored_at_once() {
     };
     r.complete(&off);
     assert_eq!(stored_mode(&r.flash), Mode::Off);
+}
+
+// ---- 2.3 validation ----
+
+fn input() -> SolarInput<'static> {
+    SolarInput {
+        enabled: true,
+        reference: "grid",
+        accepted_grid_power_w: 0,
+        hold_s: 300,
+        battery: "none",
+        refresh_delay_s: 90,
+    }
+}
+
+fn refused(i: SolarInput<'_>) -> FieldError {
+    validate_solar(&i).expect_err("the settings are refused")
+}
+
+/// Out of range on one numeric field: refused by name with these bounds; both bounds accepted.
+fn check_range(field: &str, min: u32, max: u32, with: impl Fn(u32) -> SolarInput<'static>) {
+    // 65,536 + max: a value cut to 16 bits would pass.
+    let below = min.checked_sub(1);
+    for bad in below.into_iter().chain([max + 1, 65_536 + max, u32::MAX]) {
+        let e = refused(with(bad));
+        let bounds = Bounds::Range {
+            min: min.into(),
+            max: max.into(),
+        };
+        assert_eq!((e.field, e.bounds), (field, bounds), "{bad}");
+    }
+    for ok in [min, max] {
+        assert!(validate_solar(&with(ok)).is_ok(), "{ok}");
+    }
+}
+
+#[test]
+fn the_defaults_are_valid_and_give_the_default_settings() {
+    let off = validate_solar(&SolarInput {
+        enabled: false,
+        ..input()
+    });
+    let update = off.expect("valid");
+    assert_eq!(update.settings, Settings::DEFAULT);
+    assert_eq!(update.refresh_delay_s, 90);
+    assert_eq!(validate_solar(&input()).map(|u| u.settings), Ok(ON));
+}
+
+#[test]
+fn the_reference_is_grid_or_solar_power() {
+    for bad in ["", "Grid", "solar", "grid "] {
+        let e = refused(SolarInput {
+            reference: bad,
+            ..input()
+        });
+        assert_eq!(e.field, "reference", "{bad:?}");
+    }
+    for (text, value) in [
+        ("grid", Reference::Grid),
+        ("solar_power", Reference::SolarPower),
+    ] {
+        let u = validate_solar(&SolarInput {
+            reference: text,
+            ..input()
+        });
+        assert_eq!(u.map(|u| u.settings.reference), Ok(value));
+    }
+}
+
+#[test]
+fn the_accepted_grid_power_is_0_to_5000_w() {
+    check_range("accepted_grid_power_w", 0, 5_000, |w| SolarInput {
+        accepted_grid_power_w: w,
+        ..input()
+    });
+}
+
+#[test]
+fn the_hold_is_0_to_3600_s() {
+    check_range("hold_s", 0, 3_600, |s| SolarInput {
+        hold_s: s,
+        ..input()
+    });
+}
+
+#[test]
+fn scenario_hold_time_too_long() {
+    let e = refused(SolarInput {
+        hold_s: 4_000,
+        ..input()
+    });
+    assert_eq!(e.field, "hold_s");
+}
+
+#[test]
+fn the_battery_setting_is_one_of_three() {
+    for bad in ["", "None", "battery", "car_first "] {
+        let e = refused(SolarInput {
+            battery: bad,
+            ..input()
+        });
+        assert_eq!(e.field, "battery", "{bad:?}");
+    }
+    for (text, value) in [
+        ("none", Battery::None),
+        ("battery_first", Battery::BatteryFirst),
+        ("car_first", Battery::CarFirst),
+    ] {
+        // Kept with either reference, although it only counts with the grid surplus.
+        for reference in ["grid", "solar_power"] {
+            let u = validate_solar(&SolarInput {
+                battery: text,
+                reference,
+                ..input()
+            });
+            assert_eq!(u.map(|u| u.settings.battery), Ok(value));
+        }
+    }
+}
+
+#[test]
+fn the_refresh_delay_is_5_to_600_s() {
+    check_range("refresh_delay_s", 5, 600, |s| SolarInput {
+        refresh_delay_s: s,
+        ..input()
+    });
+}
+
+proptest! {
+    /// Validation accepts exactly what the bounds say, and what it accepts encodes and reads back.
+    #[test]
+    fn accepted_solar_settings_round_trip(
+        enabled in any::<bool>(),
+        reference in 0usize..2,
+        accepted_grid_power_w in prop_oneof![0u32..=5_010, any::<u32>()],
+        hold_s in prop_oneof![0u32..=3_610, any::<u32>()],
+        battery in 0usize..3,
+        refresh_delay_s in prop_oneof![0u32..=610, any::<u32>()],
+    ) {
+        let ok = accepted_grid_power_w <= 5_000
+            && hold_s <= 3_600
+            && (5..=600).contains(&refresh_delay_s);
+        let r = validate_solar(&SolarInput {
+            enabled,
+            reference: ["grid", "solar_power"][reference],
+            accepted_grid_power_w,
+            hold_s,
+            battery: ["none", "battery_first", "car_first"][battery],
+            refresh_delay_s,
+        });
+        prop_assert_eq!(r.is_ok(), ok);
+        if let Ok(u) = r {
+            let fields = SolarFields {
+                enabled,
+                reference: reference as u8,
+                accepted_w: accepted_grid_power_w,
+                hold_s: hold_s as u16,
+                battery: battery as u8,
+            };
+            let value = installer(3).with_solar(u.settings);
+            let bytes = encode(&Record::Installer(value)).expect("fits");
+            let expected = if fields == SolarFields::DEFAULT {
+                installer_v3_bytes(32_000, 3, &SheddingFields::OFF)
+            } else {
+                installer_v4_bytes(32_000, 3, &SheddingFields::OFF, &fields)
+            };
+            prop_assert_eq!(bytes.as_slice(), expected);
+            prop_assert_eq!(decode_installer(&bytes), Ok(value));
+        }
+    }
 }

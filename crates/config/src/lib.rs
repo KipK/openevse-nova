@@ -40,7 +40,8 @@ pub use secret::Secret;
 pub use validate::{
     is_valid_host_name, validate_ap_psk, validate_installer, validate_mqtt,
     validate_mqtt_measurements, validate_nominal_voltage, validate_pin_record, validate_shedding,
-    validate_system, validate_user, validate_wifi_join, MqttInput, MqttMeasurementsInput,
-    SheddingInput, SystemInput, BUILD_FLOOR_UNIX_S, EXTRA_HOST_NAMES_MAX, HOST_NAME_MAX_LEN,
-    INSTALLER_MAX_MA_RANGE, INSTALLER_PHASES, USER_LIMIT_MA_RANGE, VOLTAGE_MV_RANGE,
+    validate_solar, validate_system, validate_user, validate_wifi_join, MqttInput,
+    MqttMeasurementsInput, SheddingInput, SolarInput, SolarUpdate, SystemInput, BUILD_FLOOR_UNIX_S,
+    EXTRA_HOST_NAMES_MAX, HOST_NAME_MAX_LEN, INSTALLER_MAX_MA_RANGE, INSTALLER_PHASES,
+    USER_LIMIT_MA_RANGE, VOLTAGE_MV_RANGE,
 };

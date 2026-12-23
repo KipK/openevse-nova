@@ -5,7 +5,7 @@ use core::ops::RangeInclusive;
 
 use evse_core::charger::{UserSettings, MIN_LIMIT_MA, TEMPORARY_MAX_S, TEMPORARY_MIN_S};
 use evse_core::shedding::{Fallback, Settings as Shedding};
-use evse_core::solar::Settings as Solar;
+use evse_core::solar::{Battery, Reference, Settings as Solar};
 
 use heapless::{String, Vec};
 
@@ -148,6 +148,67 @@ pub(crate) fn validate_stored_shedding(s: &Shedding) -> Result<(), FieldError> {
 // The bounds of m2-solar-divert ("Solar settings are validated").
 const ACCEPTED_GRID_POWER_W_RANGE: RangeInclusive<u32> = 0..=5_000;
 const HOLD_S_RANGE: RangeInclusive<u32> = 0..=3_600;
+
+/// Unvalidated solar settings as submitted by a client (m2-solar-divert D7).
+#[derive(Clone, Copy, Debug)]
+pub struct SolarInput<'a> {
+    pub enabled: bool,
+    /// `"grid"` or `"solar_power"`.
+    pub reference: &'a str,
+    pub accepted_grid_power_w: u32,
+    pub hold_s: u32,
+    /// `"none"`, `"battery_first"` or `"car_first"`.
+    pub battery: &'a str,
+    /// Shared with load shedding.
+    pub refresh_delay_s: u32,
+}
+
+/// One store of the solar resource: its settings and the refresh delay that it shares with load
+/// shedding (m2-solar-divert D5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SolarUpdate {
+    pub settings: Solar,
+    pub refresh_delay_s: u16,
+}
+
+/// The solar rules of m2-solar-divert. Total: any input yields `Ok` or the first broken field.
+pub fn validate_solar(i: &SolarInput<'_>) -> Result<SolarUpdate, FieldError> {
+    let reference = match i.reference {
+        "grid" => Reference::Grid,
+        "solar_power" => Reference::SolarPower,
+        _ => {
+            let rule = "\"grid\" or \"solar_power\"";
+            return Err(FieldError::format("reference", rule));
+        }
+    };
+    let battery = match i.battery {
+        "none" => Battery::None,
+        "battery_first" => Battery::BatteryFirst,
+        "car_first" => Battery::CarFirst,
+        _ => {
+            let rule = "\"none\", \"battery_first\" or \"car_first\"";
+            return Err(FieldError::format("battery", rule));
+        }
+    };
+    let update = SolarUpdate {
+        settings: Solar {
+            enabled: i.enabled,
+            reference,
+            accepted_w: i.accepted_grid_power_w,
+            hold_s: seconds(i.hold_s),
+            battery,
+        },
+        refresh_delay_s: seconds(i.refresh_delay_s),
+    };
+    validate_solar_update(&update)?;
+    Ok(update)
+}
+
+/// The rules of [`validate_solar`] on a built value: the fields are public.
+pub(crate) fn validate_solar_update(u: &SolarUpdate) -> Result<(), FieldError> {
+    validate_stored_solar(&u.settings)?;
+    refresh_delay(u.refresh_delay_s)
+}
 
 /// What an installer record may hold, on write and on read.
 pub(crate) fn validate_stored_solar(s: &Solar) -> Result<(), FieldError> {
