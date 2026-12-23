@@ -276,6 +276,7 @@ An item is ticked once it is done and verified at least on host tests (L1). Deta
 - [ ] MQTT topics, device discovery, vehicle data and SOC limit
 
 **M4: hardware UX and access**
+- [ ] Nova icon (the "N") in the browser tab and on the phone's home screen
 - [ ] RFID, 16×2 LCD, buttons, RGB LED
 - [ ] Installer area and session history
 
