@@ -8,7 +8,7 @@ use common::*;
 use config::{
     decode_installer, decode_user, encode, encode_version, validate_installer, validate_solar,
     Bounds, Completion, DecodeError, FieldError, Installer, Op, Record, RecordKey, RecordStatus,
-    SolarInput, Step, NORMAL_WRITE_PERIOD_MS,
+    SolarInput, SolarUpdate, StageError, Step, SystemConfig, NORMAL_WRITE_PERIOD_MS, RETRY_MS,
 };
 use evse_core::charger::{Charger, Mode, UserSettings};
 use evse_core::constraints::Gate;
@@ -255,7 +255,7 @@ fn limits_and_shedding_stores_keep_the_solar_settings() {
     r.stage_limits(20_000, 3).expect("staged");
     r.flush();
     r.failing = false;
-    r.now += config::RETRY_MS;
+    r.now += RETRY_MS;
     r.flush();
     assert_eq!(r.installer(), v4(20_000, 3, shed(4_000), ON));
     // Before the image mark of a later update: written in the version read.
@@ -608,5 +608,337 @@ proptest! {
             prop_assert_eq!(bytes.as_slice(), expected);
             prop_assert_eq!(decode_installer(&bytes), Ok(value));
         }
+    }
+}
+
+// ---- 2.4 the store job ----
+
+fn update(settings: Settings, refresh_delay_s: u16) -> SolarUpdate {
+    SolarUpdate {
+        settings,
+        refresh_delay_s,
+    }
+}
+
+/// Every solar setting changed.
+const ALL_CHANGED: Settings = Settings {
+    enabled: true,
+    reference: Reference::SolarPower,
+    accepted_w: 400,
+    hold_s: 600,
+    battery: Battery::CarFirst,
+};
+
+/// No field at its default.
+const SHEDDING: shedding::Settings = shedding::Settings {
+    enabled: true,
+    power_limit_w: 9_000,
+    current_limit_ma: 25_000,
+    refresh_delay_s: 60,
+    fallback: shedding::Fallback::Min,
+    rise_filter_s: 120,
+};
+
+#[test]
+fn scenario_solar_stored_beside_shedding() {
+    let mut r = Rig::marked(unit(&v3(32_000, 3, SHEDDING)));
+    r.m.stage_solar(update(ALL_CHANGED, 45)).expect("staged");
+    assert_eq!(r.m.next_deadline_ms(), Some(0), "due at once");
+    let op = r.start();
+    // Staged or in flight is not stored.
+    assert_eq!((r.m.solar(), r.m.shedding()), (Settings::DEFAULT, SHEDDING));
+    r.complete(&op);
+    assert_eq!(r.completions, [Completion::SolarStored]);
+    let shedding = shedding::Settings {
+        refresh_delay_s: 45,
+        ..SHEDDING
+    };
+    assert_eq!((r.m.solar(), r.m.shedding()), (ALL_CHANGED, shedding));
+    assert_eq!(r.installer(), v4(32_000, 3, shedding, ALL_CHANGED));
+    let after = load(&r.flash);
+    assert_eq!((after.solar(), after.shedding()), (ALL_CHANGED, shedding));
+    assert_eq!(after.accepted_installer_max_ma(), 32_000);
+    assert_eq!(after.installer_phases(), 3);
+    // One write, nothing left to do.
+    assert_eq!(r.ops, [RecordKey::Installer]);
+    assert_eq!(r.m.next_deadline_ms(), None);
+    // The shedding page writes the same delay and keeps the solar settings.
+    r.m.stage_shedding(SHEDDING).expect("staged");
+    r.flush();
+    assert_eq!(r.installer(), v4(32_000, 3, SHEDDING, ALL_CHANGED));
+}
+
+/// The way back to the image before solar: every setting at its default again.
+#[test]
+fn solar_settings_back_at_their_defaults_are_stored_in_v3() {
+    let mut r = Rig::marked(unit(&v4(32_000, 1, SHEDDING, ALL_CHANGED)));
+    r.m.stage_solar(update(Settings::DEFAULT, 60))
+        .expect("staged");
+    r.flush();
+    assert_eq!(r.installer(), v3(32_000, 1, SHEDDING));
+    assert_eq!(r.m.solar(), Settings::DEFAULT);
+}
+
+#[test]
+fn scenario_write_failed() {
+    let before = v4(32_000, 3, SHEDDING, ON);
+    let mut r = Rig::marked(unit(&before));
+    r.failing = true;
+    r.m.stage_solar(update(ALL_CHANGED, 45)).expect("staged");
+    r.flush();
+    assert_eq!(r.completions, [Completion::SolarRefused]);
+    assert_eq!((r.m.solar(), r.m.shedding()), (ON, SHEDDING));
+    assert_eq!(r.installer(), before);
+    // Never retried on its own, and the next PUT is not blocked.
+    assert_eq!(r.m.next_deadline_ms(), None);
+    assert!(r.m.poll_write(1_000_000).is_none());
+    r.failing = false;
+    r.m.stage_solar(update(ALL_CHANGED, 45))
+        .expect("free again");
+    r.flush();
+    assert_eq!(r.m.solar(), ALL_CHANGED);
+}
+
+/// A power cut before the write is done leaves the old record whole, after it the new one. The
+/// cuts inside the flash calls are in `tools/nova-nvs/tests/solar_cut.rs`.
+#[test]
+fn a_power_cut_gives_the_old_or_the_new_settings() {
+    let mut r = Rig::marked(unit(&v3(32_000, 3, SHEDDING)));
+    r.m.stage_solar(update(ALL_CHANGED, 45)).expect("staged");
+    let staged = load(&r.flash);
+    let op = r.start();
+    let in_flight = load(&r.flash);
+    for m in [staged, in_flight] {
+        assert_eq!((m.solar(), m.shedding()), (Settings::DEFAULT, SHEDDING));
+        assert_eq!(m.accepted_installer_max_ma(), 32_000);
+    }
+    r.complete(&op);
+    let m = load(&r.flash);
+    assert_eq!((m.solar(), m.shedding()), (r.m.solar(), r.m.shedding()));
+    assert_eq!(m.solar(), ALL_CHANGED);
+}
+
+#[test]
+fn scenario_option_turned_off_in_mode_solar() {
+    let off = Settings {
+        enabled: false,
+        ..ALL_CHANGED
+    };
+    let mut flash = unit(&v4(32_000, 1, SHEDDING, ALL_CHANGED));
+    flash.insert(1, user_mode_bytes(2, 16_000, None));
+    let mut r = Rig::marked(flash);
+    let before = r.flash.clone();
+    // The stored mode counts before the first observation, then the observed one.
+    let refused = Err(StageError::SolarModeActive);
+    assert_eq!(r.m.stage_solar(update(off, 60)), refused);
+    r.m.observe_settings(0, &user(Mode::Solar));
+    assert_eq!(r.m.stage_solar(update(off, 60)), refused);
+    assert_eq!(r.m.stage_solar(update(Settings::DEFAULT, 60)), refused);
+    r.flush();
+    assert_eq!(r.flash, before, "nothing is stored");
+    assert_eq!(r.m.solar(), ALL_CHANGED);
+    // Another change is accepted in mode Solar.
+    r.m.stage_solar(update(ON, 60)).expect("staged");
+    r.flush();
+    assert_eq!(r.m.solar(), ON);
+    // So is the option off in the other modes, stored or not.
+    for mode in [Mode::Normal, Mode::Off] {
+        r.m.observe_settings(r.now, &user(mode));
+        r.m.stage_solar(update(off, 60)).expect("staged");
+        r.flush();
+        assert_eq!(r.m.solar(), off, "{mode:?}");
+        r.m.stage_solar(update(ON, 60)).expect("staged");
+        r.flush();
+    }
+}
+
+#[test]
+fn scenario_unreadable_installer_record() {
+    let mut flash = unit(&damaged(v4(32_000, 1, SHEDDING, ON)));
+    flash.insert(1, user_mode_bytes(2, 16_000, None));
+    let mut r = Rig::marked(flash);
+    assert_eq!(r.m.boot_settings().mode, Mode::Solar);
+    assert_eq!(r.m.solar(), Settings::DEFAULT, "the option reads off");
+    let ch = Charger::new(r.m.charger_config(), r.m.boot_settings());
+    assert!(ch.state(0).closed.contains(Gate::InstallerConfigInvalid));
+    assert_eq!(ch.state(0).permitted_ma, 0);
+    // The limits stored again do not bring the option back.
+    r.stage_limits(20_000, 1).expect("staged");
+    r.flush();
+    let m = load(&r.flash);
+    assert_eq!(m.boot_settings().mode, Mode::Solar);
+    assert_eq!(m.accepted_installer_max_ma(), 20_000);
+    assert!(!m.solar().enabled);
+    assert_eq!(r.installer(), v3(20_000, 1, shedding::Settings::UNREADABLE));
+}
+
+/// A solar store never makes lost shedding settings look disabled.
+#[test]
+fn lost_shedding_settings_stay_lost_after_a_solar_store() {
+    let lost = shedding::Settings::UNREADABLE;
+    let mut r = Rig::marked(unit(&v3(32_000, 1, lost)));
+    r.m.stage_solar(update(ON, 30)).expect("staged");
+    r.flush();
+    let expected = shedding::Settings {
+        refresh_delay_s: 30,
+        ..lost
+    };
+    assert_eq!(r.m.shedding(), expected);
+    assert_eq!(load(&r.flash).shedding(), expected);
+    assert!(expected.enabled && expected.power_limit_w == 0 && expected.current_limit_ma == 0);
+}
+
+#[test]
+fn a_solar_store_is_refused_without_queueing_anything() {
+    let claimed = Flash::from([(4, credentials_bytes(1, 2))]);
+    let invalid = Settings {
+        hold_s: 4_000,
+        ..ON
+    };
+    let v3_unit = unit(&v3(32_000, 3, SHEDDING));
+    let v4_unit = unit(&v4(32_000, 3, SHEDDING, ON));
+    // (what, the unit, the image is marked, the settings, the refusal)
+    let cases = [
+        (
+            "before the mark",
+            v3_unit.clone(),
+            false,
+            ON,
+            StageError::ImageNotConfirmed,
+        ),
+        (
+            "before the mark, over v4",
+            v4_unit,
+            false,
+            ALL_CHANGED,
+            StageError::ImageNotConfirmed,
+        ),
+        (
+            "no installer maximum",
+            claimed,
+            true,
+            ON,
+            StageError::LimitsNotSet,
+        ),
+        (
+            "unreadable record",
+            unit(&damaged(v3(32_000, 3, SHEDDING))),
+            true,
+            ON,
+            StageError::LimitsNotSet,
+        ),
+        (
+            "no chosen phase count",
+            unit(&installer_bytes(32_000)),
+            true,
+            ON,
+            StageError::LimitsNotSet,
+        ),
+        ("unclaimed", Flash::new(), true, ON, StageError::NotClaimed),
+    ];
+    for (what, flash, marked, settings, refusal) in cases {
+        let mut r = Rig::boot(flash.clone());
+        if marked {
+            r.m.image_confirmed();
+        }
+        assert_eq!(
+            r.m.stage_solar(update(settings, 60)),
+            Err(refusal),
+            "{what}"
+        );
+        r.m.image_confirmed();
+        assert_eq!(r.m.next_deadline_ms(), None, "{what}: never queued");
+        r.flush();
+        assert_eq!(r.flash, flash, "{what}: nothing is stored");
+        assert!(r.completions.is_empty(), "{what}");
+    }
+    // Built values are checked too.
+    let mut r = Rig::marked(v3_unit.clone());
+    for (bad, field) in [
+        (update(invalid, 60), "hold_s"),
+        (update(ON, 4), "refresh_delay_s"),
+    ] {
+        assert!(matches!(
+            r.m.stage_solar(bad),
+            Err(StageError::Invalid(e)) if e.field == field
+        ));
+    }
+    r.flush();
+    assert_eq!(r.flash, v3_unit, "nothing is stored");
+}
+
+/// One requested write of the installer record at a time, whichever resource asks.
+#[test]
+fn solar_limits_and_shedding_jobs_are_serialised() {
+    type Stage<'a> = &'a dyn Fn(&mut Rig) -> Result<(), StageError>;
+    let mut r = Rig::marked(unit(&v3(32_000, 3, SHEDDING)));
+    let solar = |r: &mut Rig| r.m.stage_solar(update(ON, 60));
+    let shedding = |r: &mut Rig| r.m.stage_shedding(SHEDDING);
+    let limits = |r: &mut Rig| r.stage_limits(20_000, 3);
+    let stages: [Stage; 3] = [&solar, &shedding, &limits];
+    for first in stages {
+        first(&mut r).expect("free");
+        for other in stages {
+            assert_eq!(other(&mut r), Err(StageError::Busy), "queued");
+        }
+        let op = r.start();
+        for other in stages {
+            assert_eq!(other(&mut r), Err(StageError::Busy), "in flight");
+        }
+        r.complete(&op);
+    }
+    assert_eq!(r.installer(), v4(20_000, 3, SHEDDING, ON));
+}
+
+#[test]
+fn a_solar_store_saves_an_unsaved_lower_maximum() {
+    let mut r = Rig::marked(unit(&v3(32_000, 1, SHEDDING)));
+    r.failing = true;
+    r.stage_limits(16_000, 1).expect("staged");
+    r.flush();
+    assert!(r.m.warnings().installer_not_saved);
+    r.failing = false;
+    r.m.stage_solar(update(ON, 60))
+        .expect("a retry is not a pending request");
+    r.flush();
+    assert_eq!(r.installer(), v4(16_000, 1, SHEDDING, ON));
+    assert!(!r.m.warnings().installer_not_saved);
+    r.now += 10 * RETRY_MS;
+    r.flush();
+    assert_eq!(r.ops.len(), 2, "no retry is left");
+}
+
+#[test]
+fn a_due_off_goes_before_a_solar_store() {
+    let mut r = Rig::marked(unit(&v3(32_000, 1, SHEDDING)));
+    r.m.stage_solar(update(ON, 60)).expect("staged");
+    r.m.observe_settings(0, &user(Mode::Off));
+    r.m.stage_system(SystemConfig::fail_safe(DEVICE_ID))
+        .expect("staged");
+    r.flush();
+    assert_eq!(
+        r.ops,
+        [RecordKey::User, RecordKey::Installer, RecordKey::System]
+    );
+}
+
+#[test]
+fn a_factory_reset_drops_a_solar_store() {
+    for in_flight in [false, true] {
+        let mut r = Rig::marked(unit(&v3(32_000, 1, SHEDDING)));
+        r.m.stage_solar(update(ON, 60)).expect("staged");
+        let op = in_flight.then(|| r.start());
+        r.m.factory_reset(0);
+        assert_eq!(r.m.stage_solar(update(ON, 60)), Err(StageError::Resetting));
+        if let Some(op) = op {
+            r.complete(&op);
+        }
+        r.flush();
+        let count = |c| r.completions.iter().filter(|x| **x == c).count();
+        assert_eq!(count(Completion::SolarRefused), 1);
+        assert_eq!(count(Completion::SolarStored), 0);
+        assert_eq!(r.m.solar(), Settings::DEFAULT, "never applied");
+        assert!(r.m.reset_complete());
+        assert!(!r.flash.contains_key(&2));
     }
 }

@@ -299,7 +299,8 @@ fn stage_error(e: StageError) -> ApiError {
         StageError::Invalid(_)
         | StageError::NotClaimed
         | StageError::ImageNotConfirmed
-        | StageError::LimitsNotSet => ApiError::StorageError,
+        | StageError::LimitsNotSet
+        | StageError::SolarModeActive => ApiError::StorageError,
     }
 }
 
