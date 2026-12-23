@@ -43,16 +43,19 @@ afterEach(async () => {
   sessionStorage.clear();
 });
 
+const sunOff = { enabled: false, reference: 'grid', accepted_grid_power_w: 0, hold_s: 300, battery: 'none', refresh_delay_s: 90 };
+
 type Setup = {
-  reads?: ReturnType<typeof json>[]; mqtt?: Json; shed?: Json; phases?: 1 | 3; state?: Json; hash?: string;
+  reads?: ReturnType<typeof json>[]; mqtt?: Json; shed?: Json; sun?: Json; phases?: 1 | 3; state?: Json; hash?: string;
 };
-async function start({ reads = [json(200, doc())], mqtt = mqttDoc(), shed = off, phases = 3, state = stateFixture('charging'), hash = '#measurements' }: Setup = {}) {
+async function start({ reads = [json(200, doc())], mqtt = mqttDoc(), shed = off, sun = sunOff, phases = 3, state = stateFixture('charging'), hash = '#measurements' }: Setup = {}) {
   history.replaceState(null, '', hash);
   fake.http.on('GET', '/api/v1/state', json(200, state))
     .on('POST', '/api/v1/auth/login', json(200, { token: '0123456789abcdef0123456789abcdef' }))
     .on('GET', path, ...reads)
     .on('GET', mqttPath, json(200, mqtt))
     .on('GET', '/api/v1/installer/shedding', json(200, shed))
+    .on('GET', '/api/v1/installer/solar', json(200, sun))
     .on('GET', '/api/v1/installer/limits', json(200, { ...limits, phases }));
   render(App);
   await advance(0);
@@ -524,7 +527,7 @@ describe.each(['en', 'fr'] as const)('entry points (%s)', lang => {
 describe('what the first review found unproven', () => {
   const six = Object.fromEntries(quantities.map(quantity => [`${quantity}_topic`, `topic/of/${quantity}`]));
 
-  it('shows and saves each of six distinct topics under its own measurement', async () => {
+  it('shows and saves each of eight distinct topics under its own measurement', async () => {
     fake.http.on('PUT', path, json(200, doc(six)));
     await start({ reads: [json(200, doc(six))] });
     for (const quantity of quantities) {
@@ -539,9 +542,11 @@ describe('what the first review found unproven', () => {
     expect(sent(1)).toEqual({ ...Object.fromEntries(quantities.map(quantity => [`${quantity}_topic`, `typed/${quantity}`])), use_retained: false });
   });
 
-  it('shows each of six distinct readings under its own measurement', async () => {
-    const shown = { grid_power: '1,001 W', grid_voltage: '232 V', grid_current_l1: '3 A', grid_current_l2: '4 A', grid_current_l3: '5 A', grid_power_limit: '6,006 W' };
-    const milli = { grid_power: 1001000, grid_voltage: 232000, grid_current_l1: 3000, grid_current_l2: 4000, grid_current_l3: 5000, grid_power_limit: 6006000 };
+  it('shows each of eight distinct readings under its own measurement', async () => {
+    const shown = { grid_power: '1,001 W', grid_voltage: '232 V', grid_current_l1: '3 A', grid_current_l2: '4 A', grid_current_l3: '5 A', grid_power_limit: '6,006 W',
+      battery_power: '7,007 W', solar_power: '8,008 W' };
+    const milli = { grid_power: 1001000, grid_voltage: 232000, grid_current_l1: 3000, grid_current_l2: 4000, grid_current_l3: 5000, grid_power_limit: 6006000,
+      battery_power: 7007000, solar_power: 8008000 };
     await start({ reads: [json(200, doc(six, Object.fromEntries(quantities.map(quantity => [quantity, { value_milli: milli[quantity], age_ms: 1000 }]))))] });
     for (const quantity of quantities) {
       const line = input(quantity)!.closest('.row')!.querySelector('.with-help + div')!.textContent!;

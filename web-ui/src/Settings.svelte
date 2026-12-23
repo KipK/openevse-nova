@@ -1,5 +1,5 @@
 <script module lang="ts">
-  export const planned = ['solar', 'home'] as const;
+  export const planned = ['home'] as const;
 </script>
 
 <script lang="ts">
@@ -77,6 +77,7 @@
     <a class="installer" href="#mqtt"><Icon name="mqtt" />{t('nav.mqtt')}<Icon name="next" /></a>
     <a class="installer" href="#measurements"><Icon name="measurements" />{t('nav.measurements')}<Icon name="next" /></a>
     <a class="installer" href="#shedding"><Icon name="shedding" />{t('nav.shedding')}<Icon name="next" /></a>
+    <a class="installer" href="#solar"><Icon name="solar" />{t('nav.solar')}<Icon name="next" /></a>
   </section>
   <section>
     <h2>{t('nav.later')}</h2>

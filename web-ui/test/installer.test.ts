@@ -311,7 +311,7 @@ it.each(['unclaimed', 'recovery_required'])('scenario_reload_on_a_unit_that_was_
 it('scenario_lock_from_any_page', async () => {
   sessionStorage.setItem('nova.session', token);
   fake.http.on('POST', logout, json(200, {}));
-  for (const name of ['system', 'limits', 'measurements', 'shedding']) fake.http.on('GET', '/api/v1/installer/' + name, apiError(503, 'busy'));
+  for (const name of ['system', 'limits', 'measurements', 'shedding', 'solar']) fake.http.on('GET', '/api/v1/installer/' + name, apiError(503, 'busy'));
   await start();
   for (const page of ['charge', 'history', 'settings', 'status', 'wifi', 'measurements']) {
     await go(page);

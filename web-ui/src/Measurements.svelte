@@ -8,30 +8,36 @@
   import { getLang, t } from './lib/i18n.svelte';
   import { placeRows, toTopics, unitKey, type MeasurementsDocument, type Quantity } from './lib/mqtt';
   import { neededInputs, type SheddingInput } from './lib/shedding';
-  import { createLimits, createShedding, installerWriteError } from './lib/system.svelte';
+  import { solarInputs } from './lib/solar';
+  import { createLimits, createShedding, createSolar, installerWriteError } from './lib/system.svelte';
   import type { createConnection } from './lib/connection.svelte';
 
   let { connection, now }: { connection: ReturnType<typeof createConnection>; now: number } = $props();
   const editor = createEditor<MeasurementsDocument, ReturnType<typeof toTopics>>(untrack(() => connection),
     '/api/v1/installer/measurements', toTopics, form => form, () => connection.confirmSave('measurements'));
-  // The stored load shedding limits and phase count place the rows.
+  // The stored load shedding limits, solar settings and phase count place the rows.
   const shedding = createShedding(untrack(() => connection));
+  const solar = createSolar(untrack(() => connection));
   const limits = createLimits(untrack(() => connection));
   const doc = $derived(editor.view.doc);
   const form = $derived(editor.view.form);
   const disabled = $derived(editor.disabled);
   const saveError = $derived(editor.view.saveError);
-  // Rows are not shown before all three answered, so that none moves under the installer's finger.
-  const ready = $derived((!!shedding.stored || !!shedding.readError) && (!!limits.stored || !!limits.readError));
+  // Rows are not shown before all of them answered, so that none moves under the installer's finger.
+  const ready = $derived([shedding, solar, limits].every(read => !!read.stored || !!read.readError));
   const singlePhase = $derived(limits.stored?.phases === 1);
   const needed: readonly Quantity[] = $derived(shedding.stored ? neededInputs(shedding.stored.enabled,
     shedding.stored.power_limit_w !== null, shedding.stored.current_limit_ma !== null, limits.stored?.phases) : []);
+  const sun = $derived(solarInputs(solar.stored));
   // Without the settings that place them, or after their loss, every row is shown. Rows unfolded for a failed read stay
   // so while the page is open: folding them after a later success could move a field being typed in.
   let readFailed = $state(false);
-  $effect(() => { if (ready && (!shedding.stored || !limits.stored)) readFailed = true; });
-  const rows = $derived(doc && placeRows(doc, needed, singlePhase, connection.lost.measurements || readFailed));
+  $effect(() => { if (ready && (!shedding.stored || !solar.stored || !limits.stored)) readFailed = true; });
+  const rows = $derived(doc && placeRows(doc, [...needed, ...sun.shown], singlePhase, connection.lost.measurements || readFailed));
   const sheddingOn = $derived(!!connection.latest?.shedding && connection.latest.shedding.state !== 'off');
+  const solarMode = $derived(connection.latest?.mode === 'solar');
+  const warnings = $derived([sheddingOn && 'measurement-warning', solarMode && 'measurement-solar-warning']
+    .filter(Boolean).join(' ') || undefined);
   const invalid = $derived(saveError?.code === 'invalid_field' ? String(saveError.details.field) : undefined);
   // A refusal that no row carries is said beside the save button.
   const unplaced = $derived(!!saveError && ![...rows?.shown ?? [], ...rows?.folded ?? []].some(quantity => invalid === quantity + '_topic'));
@@ -39,13 +45,17 @@
 
   const name = (quantity: Quantity) =>
     t(quantity === 'grid_current_l1' && singlePhase ? 'shedding.phase_current' : 'mqtt.' + quantity);
+  // Grid and battery power are said with their direction and never with a minus sign.
+  const directions: Partial<Record<Quantity, [string, string]>> = {
+    grid_power: ['measurements.takes', 'measurements.sends'], battery_power: ['measurements.supplies', 'measurements.charging'],
+  };
   function value(quantity: Quantity, milli: number) {
-    // Grid power is said with its direction and never with a minus sign. A tiny value keeps a decimal: a meter in kW.
-    const power = quantity === 'grid_power';
+    // A tiny value keeps a decimal: a meter in kW.
+    const power = !!directions[quantity];
     const shown = power ? Math.abs(milli) / 1000 : milli / 1000;
     const digits = !power ? 3 : shown < 10 ? 1 : 0;
     const text = t(unitKey[quantity], { value: new Intl.NumberFormat(getLang(), { maximumFractionDigits: digits }).format(shown) });
-    return power && milli ? t(milli > 0 ? 'measurements.takes' : 'measurements.sends', { value: text }) : text;
+    return power && milli ? t(directions[quantity]![milli > 0 ? 0 : 1], { value: text }) : text;
   }
 
   function latest(quantity: Quantity) {
@@ -54,6 +64,12 @@
     if (!reading) return t('measurements.nothing') + (doc!.mqtt_state === 'connected' ? ' ' + t('measurements.ignored') : '');
     const what = reading.value_milli === undefined ? t('mqtt.reading.' + reading.error) : value(quantity, reading.value_milli);
     return `${what} · ${t('mqtt.age', { duration: formatDuration((reading.age_ms + connection.elapsed(now, editor.view.docAtMs)) / 1000) })}`;
+  }
+
+  function usedBy(quantity: Quantity) {
+    const shed = needed.includes(quantity);
+    if (!sun.used.includes(quantity)) return shed ? 'measurements.used' : null;
+    return shed ? 'measurements.used_both' : 'measurements.used_solar';
   }
 
   // Only load shedding knows when a value is too old or impossible, for example 12,000 A from a meter in mA.
@@ -80,8 +96,10 @@
   {@const id = 'measurement-' + quantity}
   {@const field = `${quantity}_topic` as const}
   {@const fault = problem(quantity)}
+  {@const used = usedBy(quantity)}
   <!-- The three current rows share one text. -->
-  {@const topic = quantity.replace(/_l\d/, '') as 'grid_power' | 'grid_voltage' | 'grid_current' | 'grid_power_limit'}
+  {@const topic = quantity.replace(/_l\d/, '') as
+    'grid_power' | 'grid_voltage' | 'grid_current' | 'grid_power_limit' | 'battery_power' | 'solar_power'}
   <div class="row">
     <div class="with-help">
       <h3 {id}>{name(quantity)}</h3>
@@ -92,7 +110,7 @@
       {#if fault}<strong>{t(fault === 'stale' ? 'shedding.input.stale' : 'measurements.refused')}</strong>{/if}
       {#if doc!.readings[quantity]?.retained}<br /><small>{t('mqtt.retained_marker')}</small>{/if}
     </div>
-    {#if needed.includes(quantity)}<strong>{t('measurements.used')}</strong>{/if}
+    {#if used}<strong>{t(used)}</strong>{/if}
     <small id={id + '-hint'}>{t('measurements.hint.' + topic)}</small>
     <label id={id + '-label'} for={id + '-topic'}>{t('measurements.topic')}</label>
     <input id={id + '-topic'} bind:value={form![field]} {disabled} autocapitalize="none" autocomplete="off" spellcheck="false"
@@ -127,13 +145,14 @@
       <Help topic="use_retained" label={t('mqtt.use_retained')} />
     </div>
     <small id="measurement-retained-hint">{t('mqtt.use_retained_hint')}</small>
-    {#if unplaced}<p role="status">{t(installerWriteError(saveError!))}</p>{/if}
+    {#if unplaced}<p role="status">{t(installerWriteError(saveError!), { count: Number(saveError!.details.over_bytes) })}</p>{/if}
     {#if editor.view.saved}<p role="status">{t(doc.mqtt_state === 'disabled' ? 'shedding.saved' : 'mqtt.saved')}</p>{/if}
     {#if !connection.lost.measurements && connection.lost.connection}
       <p data-notice role="status">{t('lost.connection_too')} <PageLink to="mqtt" dirty={editor.dirty} /></p>
     {/if}
     {#if sheddingOn}<p id="measurement-warning" data-notice>{t('mqtt.shedding_save_warning')}</p>{/if}
-    {@render saveButton(disabled, editor.view.saving, sheddingOn ? 'measurement-warning' : undefined)}
+    {#if solarMode}<p id="measurement-solar-warning" data-notice>{t('mqtt.solar_save_warning')}</p>{/if}
+    {@render saveButton(disabled, editor.view.saving, warnings)}
   </InstallerForm>
 {:else}
   <p role="status">{t(editor.view.readError ? 'system.read_failed' : 'app.loading')}</p>

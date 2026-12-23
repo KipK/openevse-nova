@@ -22,7 +22,6 @@
   let limitDialog = $state<ReturnType<typeof ChargeDialog>>();
   let limitDraft = $state<LimitDraft>({ amps: 6, dirty: false, clampNotice: false, temporary: false, duration: 3600, processed: new WeakSet() });
 
-  const modes = ['normal', 'off'] as const;
   const feedbackControls = ['mode', 'main'] as const;
   const symbols = { info: 'ⓘ', success: '✓', warning: warningSymbol, fault: '⨯' };
   const statusSymbols = {
@@ -33,6 +32,9 @@
   const snapshot = $derived(connection.latest);
   const health = $derived(connection.health);
   const action = $derived(mainAction(snapshot));
+  // Solar is offered while the option is on, and while it is the mode in force.
+  const modes = $derived(snapshot?.solar?.enabled || snapshot?.mode === 'solar'
+    ? ['normal', 'solar', 'off'] as const : ['normal', 'off'] as const);
   const current = $derived(measurementView(health, health.currentHidden ? null : snapshot?.measurements.current_ma ?? null));
   const powerView = $derived(measurementView(health, health.currentHidden ? null : snapshot?.measurements.power_w ?? null));
   const energy = $derived(energyView(health, snapshot?.energy.session_wh));
@@ -360,8 +362,9 @@
     border: 1px solid var(--line);
     border-radius: var(--radius);
   }
-  .controls:has(.modes button:nth-child(3)) { grid-template-columns: minmax(0, 1fr); }
-  .controls:has(.modes button:nth-child(3)) .main-action { max-width: none; }
+  /* Three modes: the action beside them is narrower, so that the screen does not grow. */
+  .controls:has(.modes button:nth-child(3)) .main-action { max-width: 7.6em; padding-inline: 4px; }
+  .modes button:nth-child(n) { padding-inline: 4px; }
   .mode-label { margin-bottom: 4px; }
   .modes {
     display: grid;
@@ -405,6 +408,12 @@
   }
   .limit-column h2 { font-size: 1.15rem; margin: 0 0 10px; letter-spacing: normal; }
   .summary { min-width: 0; }
+
+  /* The narrowest phones: each mode keeps its line, the action goes under them. */
+  @media (max-width: 359px) {
+    .controls:has(.modes button:nth-child(3)) { grid-template-columns: minmax(0, 1fr); }
+    .controls:has(.modes button:nth-child(3)) .main-action { max-width: none; }
+  }
 
   @media (min-width: 700px) {
     .hero { grid-template-columns: 1.12fr 1fr; min-height: 215px; }

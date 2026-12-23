@@ -18,6 +18,9 @@
   const disabled = $derived(editor.disabled);
   const saveError = $derived(editor.view.saveError);
   const sheddingOn = $derived(!!connection.latest?.shedding && connection.latest.shedding.state !== 'off');
+  const solarMode = $derived(connection.latest?.mode === 'solar');
+  const warnings = $derived([sheddingOn && 'mqtt-shedding-warning', solarMode && 'mqtt-solar-warning']
+    .filter(Boolean).join(' ') || undefined);
   const shown = ['host', 'port', 'protocol', 'client_id', 'user', 'password', 'base_topic'];
   const invalid = $derived(saveError?.code === 'invalid_field' ? String(saveError.details.field) : undefined);
 
@@ -90,13 +93,14 @@
     {/if}
     {@render fault('password')}
     {@render text('base_topic', 'mqtt.base_topic_hint')}
-    {#if saveError && !shown.includes(invalid ?? '')}<p role="status">{t(installerWriteError(saveError))}</p>{/if}
+    {#if saveError && !shown.includes(invalid ?? '')}<p role="status">{t(installerWriteError(saveError), { count: Number(saveError.details.over_bytes) })}</p>{/if}
     {#if editor.view.saved}<p role="status">{t(doc.enabled ? 'mqtt.saved' : 'shedding.saved')}</p>{/if}
     {#if !connection.lost.connection && connection.lost.measurements}
       <p data-notice role="status">{t('lost.measurements_too')} <PageLink to="measurements" dirty={editor.dirty} /></p>
     {/if}
     {#if sheddingOn}<p id="mqtt-shedding-warning" data-notice>{t('mqtt.shedding_save_warning')}</p>{/if}
-    {@render saveButton(disabled, editor.view.saving, sheddingOn ? 'mqtt-shedding-warning' : undefined)}
+    {#if solarMode}<p id="mqtt-solar-warning" data-notice>{t('mqtt.solar_save_warning')}</p>{/if}
+    {@render saveButton(disabled, editor.view.saving, warnings)}
   </InstallerForm>
   <MqttStatus status={doc.status} protocol={doc.protocol} elapsedMs={connection.elapsed(now, editor.view.docAtMs)} />
 {:else}

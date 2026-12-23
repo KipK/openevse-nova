@@ -22,7 +22,7 @@ export interface Measurement {
 export interface HealthState {
   link: 'syncing' | 'up' | 'down' | 'unsupported';
   status: { kind: 'unknown' | 'disconnected' | 'connected' | 'charging' | 'paused' | 'disabled' | 'fault' };
-  mode: 'normal' | 'off';
+  mode: 'normal' | 'solar' | 'off';
   limits: { permitted_ma: number; binding?: string };
   measurements: Record<string, Measurement | null>;
 }
