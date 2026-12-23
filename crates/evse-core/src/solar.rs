@@ -171,8 +171,10 @@ pub struct Solar {
     cap_ma: u32,
     /// The last time the cap fell during a charge.
     lowered_ms: Option<u64>,
-    /// The target of each reading, computed with the lowest vehicle current, 0 while there is
-    /// none: a rise needs all of them, and those since the reading before of each needed input.
+    /// The target of the last turn, computed with the lowest vehicle current, 0 without readings.
+    low_ma: u32,
+    /// The lowest of these targets, each until the next reading arrived: a rise needs all of them,
+    /// and those since the reading before of each needed input.
     lows: Window<BUCKETS>,
     input_lows: [InputLows; 2],
     /// Receipt of the first enough grid or solar power since the last reading that was not enough,
@@ -208,6 +210,7 @@ impl Solar {
             voltage_mv: 0,
             cap_ma: 0,
             lowered_ms: None,
+            low_ma: 0,
             lows: Window::EMPTY,
             input_lows: [InputLows::NOTHING; 2],
             enough_since_ms: None,
@@ -278,14 +281,19 @@ impl Solar {
         // The vehicle's current around the newest reading widens until the next one, so its target
         // may still fall.
         let low_ma = reading.map_or(0, |r| self.target_ma(r, r.low_ma));
-        let mut fell = false;
         for (lows, input) in self.input_lows.iter_mut().zip(needed) {
-            fell |= input.is_some() && low_ma < lows.newest_ma;
             lows.take(low_ma, input);
         }
-        if fresh || !live || fell {
-            self.lows.push(t.now_ms / BUCKET_MS, low_ma, u32::min);
+        // A slow topic says nothing while its last value is in force.
+        for input in needed.iter().flatten().filter(|input| input.is_fresh()) {
+            let arrived_ms = input.newest().map_or(t.now_ms, |r| r.received_at_ms);
+            let until_ms = arrived_ms.min(t.now_ms).saturating_sub(1);
+            self.push_low(until_ms, self.low_ma);
         }
+        if fresh || low_ma < self.low_ma {
+            self.push_low(t.now_ms, low_ma);
+        }
+        self.low_ma = low_ma;
         let steady_ma = self.steady_ma();
 
         let reading = reading.filter(|_| fresh || entering);
@@ -337,8 +345,12 @@ impl Solar {
     /// Nothing is proven.
     fn restart_lows(&mut self, now_ms: u64) {
         self.lows = Window::EMPTY;
-        self.lows.push(now_ms / BUCKET_MS, 0, u32::min);
+        self.push_low(now_ms, 0);
         self.input_lows = [InputLows::NOTHING; 2];
+    }
+
+    fn push_low(&mut self, at_ms: u64, low_ma: u32) {
+        self.lows.push(at_ms / BUCKET_MS, low_ma, u32::min);
     }
 
     /// One turn of a charge that runs or starts. `reading`: the one that this turn takes.
