@@ -89,6 +89,18 @@ describe('scenario_token_never_persisted', () => {
     expect(sessionStorage.length).toBe(0);
   });
 
+  it('scenario_locked_then_reloaded: Lock empties the tab before its request can leave the queue', async () => {
+    api.http.on('POST', '/api/v1/auth/login', login)
+      .on('GET', '/api/v1/installer/system', json(200, {}, 50)).on('POST', '/api/v1/auth/logout', json(200, {}));
+    await client.login('482916');
+    const read = client.installer('GET', '/api/v1/installer/system');
+    const locked = client.logout();
+    expect(sessionStorage.length).toBe(0);
+    expect(api.http.sent('POST', '/api/v1/auth/logout')).toHaveLength(0);
+    await Promise.all([read, locked]);
+    expect(api.http.sent('POST', '/api/v1/auth/logout')[0]!.headers['authorization']).toBe(`Bearer ${TOKEN}`);
+  });
+
   it('a new page of the tab sends the kept token, and ignores anything that is not one', async () => {
     api.http.on('GET', '/api/v1/installer/system', json(200, {}));
     sessionStorage.setItem('nova.session', TOKEN);

@@ -202,8 +202,9 @@ export class ApiClient {
     return rest;
   }
 
-  /** `POST /api/v1/auth/logout`. The token is dropped whatever the answer. */
+  /** `POST /api/v1/auth/logout`. The token is dropped whatever the answer, and at once from the tab: a reload may come first. */
   async logout(): Promise<void> {
+    storeToken(null);
     try {
       if (this.token !== null) await this.request({ method: 'POST', path: '/api/v1/auth/logout', kind: 'installer', body: {}, bearer: true });
     } finally {

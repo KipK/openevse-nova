@@ -6,7 +6,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Installer access uses a PIN session kept by the tab
-Installer pages SHALL require a PIN login, show a countdown while locked out, show the host on the login form when it is an extra host name, offer a Lock action that logs out, and return to the login on any installer 401. The token SHALL be kept only in page memory and in the session storage of the tab, so that a reload keeps the session. It SHALL be removed from both when the session ends or the unit is no longer claimed.
+Installer pages SHALL require a PIN login, show a countdown while locked out, show the host on the login form when it is an extra host name, offer a Lock action that logs out, and return to the login on any installer 401. The token SHALL be kept only in page memory and in the session storage of the tab, so that a reload keeps the session. It SHALL be removed from the tab as soon as Lock is pressed, the page learns that the session ended, or the unit is no longer claimed.
 
 #### Scenario: Token never persisted
 - **WHEN** the installer logs in and uses installer pages
@@ -21,8 +21,12 @@ Installer pages SHALL require a PIN login, show a countdown while locked out, sh
 - **THEN** the login is shown with "Session ended. Log in again.", and the token is removed
 
 #### Scenario: Locked, then reloaded
-- **WHEN** the installer presses Lock and reloads the page
+- **WHEN** the installer presses Lock and reloads the page, even while another request is under way
 - **THEN** the PIN is asked
+
+#### Scenario: Update after the session ended
+- **WHEN** the page reloads on the firmware page after the session ended, and the installer starts an update
+- **THEN** the login is shown and no image is sent
 
 #### Scenario: Another tab
 - **WHEN** the UI is opened in a new tab while the installer is logged in in the first one

@@ -17,15 +17,17 @@ A reload keeps the session. Not a goal: staying logged in after the tab is close
 ## Decisions
 
 - **D1. `sessionStorage`, key `nova.session`, through `prefs.ts` only.** The lint allows that key in that storage and nothing else. Rejected: `localStorage` (shared by all tabs, survives the browser); a cookie (sent by itself, so it opens CSRF, and a proxy sees it).
-- **D2. The page trusts the kept token until Nova refuses it.** No extra request at load. The first snapshot of a claimed unit keeps it; `unclaimed` or `recovery_required` drops it. A token that is too old gets a 401 at the first installer request, exactly as in a page left open.
+- **D2. The page trusts the kept token until Nova refuses it.** No extra request at load. The first snapshot of a claimed unit keeps it; `unclaimed` or `recovery_required` drops it. A token that is too old gets a 401 at the first installer request, exactly as in a page left open. The firmware page sends none before the upload, and a browser can lose the 401 of an upload, so the upload first reads `installer/limits`.
 - **D3. The stored text is checked against the token format** before it is used in a header.
-- **D4. Dropped with the session**: Lock, a PIN change, any installer 401, an erased unit. When the storage refuses, the session works until the reload, as before.
+- **D4. Dropped when the page learns that the session ended**: Lock (from the tab at once, before its request leaves the queue), a PIN change, any installer 401, an erased unit. When the storage refuses, the session works until the reload, as before.
 
 ## Failure modes
 
 | Case | Result |
 |---|---|
 | Nova restarted, or the session ended, before the reload | The page looks unlocked, the first request gets 401, the login is shown |
+| Lock while another request is under way, then a reload | The logout may never leave, but the tab no longer holds the token. Nova's session ends within 10 minutes |
+| Firmware upload with a session that ended | The read before it gets 401: login, no upload |
 | Lock while another copy of the tab is open | The other copy gets 401 at its next request |
 | Lock without an answer from Nova | The token is gone from the tab; Nova's session ends within 10 minutes |
 | Another charger takes the address | The token is unknown there: 401 |
@@ -33,6 +35,7 @@ A reload keeps the session. Not a goal: staying logged in after the tab is close
 ## Risks / Trade-offs
 
 - Someone who takes the unlocked phone and reloads stays installer, for 10 minutes without use and one hour at most. Without the reload they already could. "Lock" ends it at once.
+- A closed tab that the browser reopens ("reopen closed tab", session restore) can get the token back, within the same limits. Closing the tab used to end the access on that device for sure; "Lock" still does.
 - A page served under a poisoned name can read the token if it opens in the same tab, or in a window that it opened from there, while the session lives. It could already capture a PIN typed into it. A factory reset, a PIN change and a firmware upload still ask for the PIN.
 
 No RAPI, current or energy path changes.

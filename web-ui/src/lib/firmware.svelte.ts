@@ -58,6 +58,10 @@ export function createFirmware({ api, beginUpload, endUpload, expireSession }: T
     foreign = isForeign;
     let outcome: 'response' | 'network_error' | undefined;
     try {
+      // A browser can lose the 401 of a refused upload (the connection closes under the image), and a reload keeps a
+      // session that may have ended: ask first. Any other failure is for the upload itself to report.
+      await api.installer('GET', '/api/v1/installer/limits').catch((reason: ApiError) => { if (reason.unauthorized) throw reason; });
+      if (signal.aborted) return;
       await beginUpload();
       if (signal.aborted) return;
       const send = () => {
