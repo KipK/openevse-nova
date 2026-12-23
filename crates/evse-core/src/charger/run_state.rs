@@ -648,6 +648,20 @@ mod tests {
     }
 
     #[test]
+    fn a_resume_that_waits_for_the_sun_brings_no_stop_back() {
+        let mut r = charging();
+        r.on_state(10, STATE_SLEEPING, None, true);
+        assert!(r.external_stop);
+        assert!(!r.wait_for_sun(), "no resume was decided");
+        r.resume();
+        assert!(r.resume_ends_stop);
+        assert!(r.wait_for_sun());
+        assert!(!r.resume_ends_stop && r.nova_paused);
+        r.cancel_resume();
+        assert!(!r.external_stop);
+    }
+
+    #[test]
     fn boot_marker_keeps_the_previous_state_across_the_reboot_notice() {
         let mut r = charging();
         r.on_state(10, STATE_BOOT, None, true);

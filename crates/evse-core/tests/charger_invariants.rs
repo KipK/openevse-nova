@@ -48,6 +48,12 @@
 //! P7, P9, P11): Nova crashes too, with the hint only if the pause was offered, and wakes go
 //! through 0x00 whoever causes them. Oracles, and what they do not demand: `charger_support::
 //! crash`.
+//!
+//! Change `m2-solar-divert` task 3.5, `scenario_mode_solar_ends_no_stop` (INV9, INV10, INV14): the
+//! operations of the first property with mode Solar for most changes to Normal, and grid readings
+//! that follow the car. More oracles: a resume is accepted only with every gate open or closed by
+//! the solar cap alone, the solar current is set before any wake, and the bound of the end state
+//! holds the solar cap. A resume that waits for the sun ends the external stop for good.
 mod charger_support;
 #[path = "../../rapi/tests/link_support/mod.rs"]
 mod link_support;
@@ -56,11 +62,13 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use charger_support::crash::{Blind, STOP_DURING_WAKE, WAKE_SENT_AGAIN};
-use charger_support::{by_nova, config, normal, ChargerHarness, CLOCK_END_MS};
+use charger_support::{by_nova, config, normal, ChargerHarness, Grid, CLOCK_END_MS};
 use evse_core::charger::{
     Command, Mode, PauseCause, UserSettings, MIN_LIMIT_MA, MIN_OFF_MS, PLAUSIBLE_UNIX_S,
 };
 use evse_core::constraints::ControllerTarget;
+use evse_core::measurement::{PayloadError, Quantity, RawReading};
+use evse_core::shedding::Settings as Shedding;
 use link_support::{Cause, FakeController, Override};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestCaseError, TestError, TestRunner};
@@ -168,6 +176,13 @@ enum Op {
     RefusedResumeThenCrash {
         crash_ms: u64,
     },
+    /// This much spare power (`None`: `unavailable`) for this long, a reading every 10 s.
+    Sun {
+        spare_w: Option<i32>,
+        ms: u64,
+    },
+    /// The installer's solar option.
+    SolarOption(bool),
 }
 
 /// See [`ChargerHarness::crash_nova_blind`].
@@ -421,6 +436,29 @@ fn crash_op() -> impl Strategy<Value = Op> {
     ]
 }
 
+/// [`op`] in mode Solar, mostly, with grid readings.
+fn solar_op() -> impl Strategy<Value = Op> {
+    let sun = prop_oneof![
+        4 => (1_400i32..8_000).prop_map(Some),
+        3 => (-6_000i32..1_380).prop_map(Some),
+        1 => Just(None),
+    ];
+    let ms = prop_oneof![1 => 0u64..60_000, 2 => 95_000u64..400_000];
+    prop_oneof![
+        8 => (op(), 0u8..4).prop_map(|(op, normal)| match op {
+            Op::Cmd(Command::SetMode(Mode::Normal)) if normal > 0 => {
+                Op::Cmd(Command::SetMode(Mode::Solar))
+            }
+            // The harness reads the reboots, whose re-send a cap excuses, from the events.
+            Op::Drain(_) | Op::Overflow(_) => Op::Advance(1_000),
+            op => op,
+        }),
+        1 => Just(Op::Cmd(Command::Resume)),
+        4 => (sun, ms).prop_map(|(spare_w, ms)| Op::Sun { spare_w, ms }),
+        1 => prop::bool::weighted(0.8).prop_map(Op::SolarOption),
+    ]
+}
+
 /// [`controller`] whose relay opens up to 3 s after a sleep.
 fn crash_controller() -> impl Strategy<Value = FakeController> {
     let sleep_relay_ms = prop_oneof![1 => Just(0u64), 1 => 0u64..3_000];
@@ -448,7 +486,38 @@ fn apply(h: &mut ChargerHarness, op: Op) {
     match op {
         Op::Advance(ms) => h.advance(ms),
         Op::Cmd(cmd) => {
-            let _ = h.command(cmd);
+            // INV14, on the gates of this very ms.
+            h.advance(0);
+            let gates_open = h.ch.state(h.now).closed.is_empty() || h.waits_for_sun();
+            let accepted = h.command(cmd).is_ok();
+            assert!(
+                cmd != Command::Resume || !accepted || gates_open,
+                "{:?}",
+                h.ch.state(h.now)
+            );
+        }
+        Op::Sun { spare_w, ms } => {
+            let end = h.now.saturating_add(ms);
+            loop {
+                let car_ma = match h.ctl.state {
+                    0x03 => i32::from(h.ctl.capacity_a) * 1_000,
+                    _ => 0,
+                };
+                h.ctl.gg_ma = Some(car_ma);
+                let value = spare_w
+                    .map(|w| car_ma * 230 - w * 1_000)
+                    .ok_or(PayloadError::NotANumber);
+                let grid = h.grid.as_mut().expect("the solar property");
+                grid.readings[Quantity::GridPower.index()] = Some(RawReading::live(value, h.now));
+                h.advance(end.saturating_sub(h.now).min(10_000));
+                if h.now >= end || h.now >= CLOCK_END_MS {
+                    break;
+                }
+            }
+        }
+        Op::SolarOption(on) => {
+            h.grid.as_mut().expect("the solar property").solar.enabled = on;
+            h.inject(&[]);
         }
         // A dropped `Button { Resumed }` event would hide a resume decision from the
         // oracle: presses only while events are drained.
@@ -782,6 +851,8 @@ struct Counts {
     handover_refused: u32,
     fe_after_handover: u32,
     fs_after_unseen_closure: u32,
+    fe_solar: u32,
+    fe_solar_after_external: u32,
     /// Cases per path of [`crash::Crashes::hits`].
     crashes: BTreeMap<&'static str, u32>,
 }
@@ -839,7 +910,9 @@ fn run_harness(
     prop_assert!(s.resume_at_ms.is_none_or(|t| t > h.now));
     if !clock_tail {
         prop_assert_eq!(h.health(), Health::Up);
-        let bound_ma = h.current_bound_ma();
+        let bound_ma = h
+            .current_bound_ma()
+            .min(h.solar_cap_ma().unwrap_or(u32::MAX));
         let state = h.ctl.state;
         if state == 0x03 {
             prop_assert!(
@@ -876,6 +949,8 @@ fn run_harness(
     c.handover_refused += u32::from(h.cov.handover_refused);
     c.fe_after_handover += u32::from(h.cov.fe_after_handover);
     c.fs_after_unseen_closure += u32::from(h.cov.fs_after_unseen_closure);
+    c.fe_solar += u32::from(h.cov.fe_solar);
+    c.fe_solar_after_external += u32::from(h.cov.fe_solar_after_external);
     for what in h.crashes.iter().flat_map(|crashes| &crashes.hits) {
         *c.crashes.entry(what).or_default() += 1;
     }
@@ -926,6 +1001,71 @@ fn scenario_arbitrary_control_sequences() {
     for (what, share, min) in shares {
         assert!(share >= min, "coverage of {what}: {share:.1} % < {min} %");
     }
+}
+
+/// Change `m2-solar-divert` task 3.5, 5 000 cases: see the module documentation.
+#[test]
+fn scenario_mode_solar_ends_no_stop() {
+    let config = Config {
+        cases: CASES / 2,
+        source_file: Some(file!()),
+        ..Config::default()
+    };
+    let mut runner = TestRunner::new(config);
+    let counts = RefCell::new(Counts::default());
+    let strategy = (
+        controller(),
+        prop_oneof![1 => Just(Mode::Off), 1 => Just(Mode::Normal), 4 => Just(Mode::Solar)],
+        origin(),
+        prop::collection::vec(solar_op(), 1..40),
+    );
+    let result = runner.run(&strategy, |(ctl, mode, origin, ops)| {
+        run_harness(solar_harness(ctl, mode, origin), ops, &counts)
+    });
+    match result {
+        Ok(()) => {}
+        Err(TestError::Fail(reason, (ctl, mode, origin, ops))) => panic!(
+            "Test failed: {reason}.\nminimal failing input: ctl = {ctl:#?}, mode = {mode:?}, \
+             origin = {origin}, ops = {ops:#?}\n\tsuccesses: 0"
+        ),
+        Err(e) => panic!("{e}"),
+    }
+    let c = counts.into_inner();
+    let pct = |n: u32| f64::from(n) * 100.0 / f64::from(c.cases.max(1));
+    // Minimums at about 60 % of the shares measured over 10 000 cases (34.3 and 1.6 %).
+    let shares = [
+        ("$FE in mode Solar", pct(c.fe_solar), 20.0),
+        (
+            "$FE in mode Solar ending an external stop",
+            pct(c.fe_solar_after_external),
+            0.9,
+        ),
+    ];
+    eprintln!("coverage over {} cases:", c.cases);
+    for (what, share, _) in shares {
+        eprintln!("  {what}: {share:.1} %");
+    }
+    for (what, share, min) in shares {
+        assert!(share >= min, "coverage of {what}: {share:.1} % < {min} %");
+    }
+}
+
+/// [`harness`] with the solar option on and a grid meter.
+fn solar_harness(ctl: FakeController, mode: Mode, origin: u64) -> ChargerHarness {
+    let settings = UserSettings {
+        mode,
+        ..normal(32_000)
+    };
+    let mut h = ChargerHarness::new(config(), settings, ctl);
+    h.now = origin;
+    h.nova_start_ms = origin;
+    h.mode_off = mode == Mode::Off;
+    h.ctl.hb_last_pulse_ms = origin;
+    let mut grid = Grid::new(Shedding::DISABLED);
+    grid.solar.enabled = true;
+    grid.configured = 1 << Quantity::GridPower.index();
+    h.grid = Some(grid);
+    h
 }
 
 /// Change `m2-ota-not-while-charging` task 1.4 (I1, I7, I9), 10 000 cases: see the module

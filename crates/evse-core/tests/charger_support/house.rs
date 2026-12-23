@@ -1,11 +1,12 @@
 //! A house with solar panels around the charger (change `m2-solar-divert`, group 3): the grid
 //! reading follows the car, which draws what the controller tells, up to a maximum.
-use super::{config, normal, ChargerHarness, Grid};
-use crate::link_support::FakeController;
-use evse_core::charger::{ChargerConfig, Command, Mode};
+use super::{config, normal, ChargerHarness, Grid, Sent, EXTERNAL};
+use crate::link_support::{Cause, FakeController};
+use evse_core::charger::{ChargeStatus, ChargerConfig, Command, Mode};
 use evse_core::measurement::{PayloadError, Quantity, RawReading};
 use evse_core::shedding::Settings as Shedding;
 use evse_core::solar::{Settings, State};
+use rapi::link::Health;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Sun {
@@ -193,5 +194,81 @@ impl House {
         if let Err(e) = self.h.command(cmd) {
             panic!("{cmd:?} at {}: {e:?}", self.h.now);
         }
+    }
+
+    /// A short press of the button that Nova owns, or that acts on the controller.
+    pub fn press(&mut self) {
+        let at = self.h.ctl.press_button(self.h.now, false);
+        self.h.inject(&at);
+    }
+
+    /// The controller goes to sleep by itself, and Nova reads it.
+    pub fn stop_by_itself(&mut self) {
+        let at = self.h.ctl.sleep_by_itself(self.h.now, Cause::Own);
+        self.h.inject(&at);
+        self.run(1_000);
+        assert_eq!(self.h.status(), EXTERNAL);
+    }
+
+    /// The gate "installer configuration invalid".
+    pub fn gate(&mut self, closed: bool) {
+        self.h.set_installer_max(if closed { 0 } else { 32_000 });
+    }
+
+    /// The controller reboots into its boot lock.
+    pub fn reboot(&mut self) {
+        let at = self.h.ctl.boot(self.h.now, false);
+        self.h.inject(&at);
+        assert!(self.h.ctl.boot_locked);
+    }
+
+    /// The line to the controller is cut until the link is down, then comes back.
+    pub fn link_flap(&mut self) {
+        self.h.ctl.mute = true;
+        while self.h.health() != Health::Down {
+            self.run(500);
+        }
+        self.h.ctl.mute = false;
+        while self.h.health() != Health::Up {
+            self.run(500);
+        }
+    }
+
+    /// The first wake since `from`: its time.
+    pub fn first_wake(&self, from: usize) -> Option<u64> {
+        let wake = |f: &&Sent| matches!(f.body.as_str(), "FE" | "SB");
+        self.h.sent[from..].iter().find(wake).map(|f| f.at_ms)
+    }
+
+    /// One wake since `from`, that worked, `ms` from now at the latest and none after it.
+    pub fn starts_once(&mut self, from: usize, ms: u64) {
+        let end = self.h.now + ms;
+        while self.first_wake(from).is_none() {
+            assert!(
+                self.h.now < end,
+                "no wake: {:?}",
+                self.h.ch.state(self.h.now)
+            );
+            self.run(500);
+        }
+        self.run(60_000);
+        // A sleep under the boot lock takes both.
+        let frames = self.h.control_frames_from(from);
+        let wakes = (self.h.count(from, "SB"), self.h.count(from, "FE"));
+        assert!(wakes.0 <= 1 && wakes.1 <= 1, "{frames:?}");
+        assert_eq!(self.h.status(), ChargeStatus::Charging);
+    }
+
+    /// No wake for this long.
+    pub fn stays_asleep(&mut self, ms: u64) {
+        let from = self.h.sent.len();
+        self.run(ms);
+        assert_eq!(
+            self.wakes(from),
+            0,
+            "{:?}",
+            self.h.control_frames_from(from)
+        );
+        assert!(matches!(self.h.ctl.state, 0x00 | 0xFE));
     }
 }

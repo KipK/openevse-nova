@@ -124,6 +124,9 @@ pub struct Coverage {
     /// Nova's `$FS` opened a relay whose closure it had not read: its last reading was the
     /// 0x00 of the wake (change `m2-pause-across-restart`, P9).
     pub fs_after_unseen_closure: bool,
+    /// `$FE` in mode Solar, and one that ends an external stop.
+    pub fe_solar: bool,
+    pub fe_solar_after_external: bool,
 }
 
 /// One of Nova's run frames (`$FS`, `$FE`) as sent. `sent_idx` (its index in `sent`) and
@@ -295,7 +298,7 @@ pub fn normal(permanent_ma: u32) -> UserSettings {
     }
 }
 
-pub fn by_nova(cause: PauseCause) -> ChargeStatus {
+pub const fn by_nova(cause: PauseCause) -> ChargeStatus {
     ChargeStatus::Paused {
         by: PausedBy::Nova(cause),
     }
@@ -1328,6 +1331,14 @@ impl ChargerHarness {
         }
     }
 
+    /// The latest state change is a reboot, after Nova's latest reading.
+    fn reboot_unread(&self) -> bool {
+        let read = self.ch.link().snapshot().state;
+        self.ctl.transitions.last().is_some_and(|t| {
+            t.cause == Cause::Boot && read.is_none_or(|r| r.observed_at_ms <= t.at_ms)
+        })
+    }
+
     pub fn check_frame(&mut self, body: &str) {
         let tokens: Vec<&str> = body.split(' ').collect();
         let name = tokens[0];
@@ -1335,7 +1346,10 @@ impl ChargerHarness {
             "FE" => {
                 self.cov.fe = true;
                 self.cov.fe_after_handover |= self.cov.handover_applied;
-                self.cov.fe_after_external |= self.external_stop_truth().is_some();
+                let external = self.external_stop_truth().is_some();
+                self.cov.fe_after_external |= external;
+                self.cov.fe_solar |= self.solar_cap_ma().is_some();
+                self.cov.fe_solar_after_external |= external && self.solar_cap_ma().is_some();
             }
             "FS" => {
                 let read = self.ch.link().snapshot().state.map(|o| o.value);
@@ -1402,6 +1416,15 @@ impl ChargerHarness {
                 "{body} at {} during a load shedding or a solar pause",
                 self.now
             );
+            // The solar current was applied before. A reboot that Nova has not read is not judged.
+            if let Some(cap) = self.solar_cap_ma().filter(|_| !self.reboot_unread()) {
+                assert!(
+                    u32::from(self.ctl.capacity_a) * 1000 <= cap,
+                    "{body} at {} with {} A set, cap {cap} mA",
+                    self.now,
+                    self.ctl.capacity_a
+                );
+            }
             assert!(
                 !self.hold_in_force(),
                 "{body} at {} during the update hold {:?}",
