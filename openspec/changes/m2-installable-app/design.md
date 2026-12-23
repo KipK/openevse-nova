@@ -30,6 +30,10 @@ Read or measured 2026-12-23. "Chromium" is the source of 159.0.8154.112, the ver
 | F20 | `build.rs` embeds every file of `ui/` and gives `webmanifest` the type `application/json` | `firmware/esp32/build.rs:103-117` |
 | F21 | The policy has no `default-src` and no `manifest-src`: a manifest is allowed | `crates/api/src/ui.rs`; prototype, no installability error [L1] |
 | F22 | Size with the gate's compressor: 100,072 B today, **101,654 B** with the prototype (page and texts 534 B, manifest 191 B, icon 857 B). Group 1 as coded, link colours included: 101,229 B. Groups 1 and 2 as coded: **101,929 B** (D8 not needed); with the ages that tick every second (a fix of its own) and the review fixes: 102,074 B, 326 B under the gate | the gate's code on the builds [L1] |
+| F23 | The nginx example of the guide works as written, only the charger's address changed: 403 `origin_rejected` before the name is stored, then page, `wss` open for 123 s (longest gap 1.55 s), installer login, save, and an upload of 1,313,680 B (202 after 36 s) after which the page goes live by itself. nginx keeps the whole file first, so the page shows 100% meanwhile | task 3.1, 2026-12-23, `test esp32s3` of 37e0c716 in esp-emu, nginx 1.31.11, Chromium 160 [L2] |
+| F24 | Chromium finds the page installable there and sends `beforeinstallprompt`. Manifest served as `application/json`, icon as `image/png` | same run [L2] |
+| F25 | With cookies passed on and a body of 1,024 B, the largest cookie is 335 B from a computer and 313 B from an emulated Android phone; one byte more gives 413 `body_too_large`. From about 1.4 kB the page itself is refused with 400 | same run [L2]. A real phone sends more headers, so less: unverified |
+| F26 | nginx checks the login only when the stream opens: after it expired, the stream stayed open and live for the 75 s of the test, a pause got a redirect and was not applied, and "Reload the page" led to the login, then to Nova | same run, `auth_request` [L2] |
 
 ## Decisions
 
@@ -83,9 +87,9 @@ What the user then sees in the installed app:
 
 | Event | Result |
 |---|---|
-| Charger restarts or is updated | As in the browser: greyed values, then live again; the page reloads itself for a new build. The return of the page through a proxy was not watched: tasks 3.1 and 4.1 |
+| Charger restarts or is updated | As in the browser: greyed values, then live again; the page reloads itself for a new build. Through a proxy: F23; on a phone: task 4.1 |
 | Login expired, stream cut | Connection lost. "Reload the page" shows the login |
-| Login expired, stream still open (a proxy normally checks the login only when the stream opens: assumed) | Values stay live, commands fail. "Reload the page" beside the failed command shows the login |
+| Login expired, stream still open (a proxy checks the login only when the stream opens, F26) | Values stay live, commands fail. "Reload the page" beside the failed command shows the login |
 | Login expired, app opened from its icon | The login page. If it is on another host, the browser's controls show until it returns (F19) |
 | "Full guide" of a help window | Opens apart from the app; closing it returns to Nova, as today. On a phone: task 4.1 |
 | Charger off when the app opens | The proxy's error page |

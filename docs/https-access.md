@@ -32,7 +32,7 @@ This part is for whoever runs the proxy. It must:
 - pass WebSocket connections on: the live values use one;
 - accept requests of at least 2 MB, for firmware updates;
 - if it asks for a login, use a **login page**. A password window made by the browser (HTTP Basic) does not work, because Nova's installer session needs the same header;
-- not pass cookies on to Nova. Nova does not use them and has little room for them;
+- not pass cookies on to Nova. Nova does not use them, and has room for only about 300 bytes of them beside its largest save;
 - ask for a login if it can be reached from the Internet.
 
 An example for nginx, to adapt: your name, your certificate files and the address of your charger. It has **no login**: add yours before you open it to the Internet.
@@ -89,8 +89,9 @@ If you added Nova to your home screen before, over `http://` or with an older No
 | What you see | Why | What to do |
 |---|---|---|
 | Only a short error with `origin_rejected` instead of the page | Nova does not know the name, or the proxy changes `Host` | Add the name in **Extra host names** and restart Nova. Check that the proxy keeps `Host` |
-| The connection is lost, or a command fails, and **Reload the page** appears | Your login on the proxy may have expired, or the charger is off | Press **Reload the page**. Log in if asked. An error page means the proxy cannot reach the charger |
+| **No connection to the charger**, **The charger refused the live connection** or **Outcome unknown**, with **Reload the page** | Your login on the proxy may have expired, or the charger is off | Press **Reload the page**. Log in if asked. An error page means the proxy cannot reach the charger |
 | The page opens but never shows live values | The proxy does not pass WebSocket on | Check the `Upgrade` and `Connection` lines |
+| A firmware update stays at 100% for up to a minute | The proxy receives the whole file first, then passes it on | Wait: the page comes back by itself |
 | A firmware update fails with `Connection reset or unexpected reply` | The proxy refuses large requests | Allow at least 2 MB, or update from the `http://` address |
-| Some actions fail, others work | The login cookie is passed on to Nova and takes too much room | Remove cookies in the proxy (`proxy_set_header Cookie "";`) |
+| Some saves fail, or the page shows only `Unexpected EOF while reading request` | The login cookie is passed on to Nova and takes too much room | Remove cookies in the proxy (`proxy_set_header Cookie "";`) |
 | The browser asks for a password again and again in the installer pages | The proxy uses a browser password window | Use a login page instead |
