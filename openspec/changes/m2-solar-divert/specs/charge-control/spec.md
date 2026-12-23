@@ -1,0 +1,278 @@
+# Spec Delta
+
+## ADDED Requirements
+
+### Requirement: Mode Solar needs the solar option
+A change to mode Solar SHALL be refused, with nothing changed, while the solar option is off. A change to another mode SHALL never depend on it. Turning the option off SHALL be refused while the mode is Solar, because Nova never changes the mode by itself.
+
+#### Scenario: Option off
+- **WHEN** the solar option is off and a client asks for mode Solar
+- **THEN** the command is refused with reason "solar option off" and the mode is unchanged
+
+#### Scenario: Option turned off in mode Solar
+- **WHEN** the mode is Solar and the installer turns the solar option off
+- **THEN** it is refused, nothing is stored, and charging follows the surplus as before
+
+#### Scenario: Both at once
+- **WHEN** a change to mode Solar is accepted while the option is being turned off, so that Nova ends in mode Solar with the option off
+- **THEN** the solar cap is 0 mA with the reason "option off", and modes Normal and Off are accepted
+
+### Requirement: A resume in mode Solar waits for the sun
+While the solar cap alone closes the gate (only "below minimum current" is closed, every other cap is at least 6000 mA, and the solar option is on), Nova SHALL accept a resume command, a short press and a change from Off to Solar as with every gate open. An accepted one, and one overtaken by a cloud before its `$FE`, SHALL end the user pause and the external stop and become a pause by Nova for this gate, resumed by itself when there is enough sun. No other closed gate SHALL be treated so.
+
+#### Scenario: Resume at night in mode Solar
+- **WHEN** the user paused at 17:00 in mode Solar and sends resume at 21:00 with no surplus
+- **THEN** the command is accepted, no `$FE` is sent in the night, and the status is a pause by Nova for lack of sun
+
+#### Scenario: Short press at night in mode Solar
+- **WHEN** a short press paused the charge and another arrives an hour later with no surplus
+- **THEN** the pause of the user ends, no `$FE` is sent, and the charge starts when the surplus is steady
+
+#### Scenario: Cloud before the resume is sent
+- **WHEN** a resume that ends an external stop is accepted with enough sun, and the surplus is lost before `$FE` is sent, with `$SC` still pending
+- **THEN** no `$FE` is sent, the external stop does not come back, and exactly one `$FE` is sent when the surplus is steady again
+
+#### Scenario: Load shedding too
+- **WHEN** the solar cap is 0 mA, the load shedding cap 4000 mA, and the user sends resume
+- **THEN** the command is refused and the pause of the user stays
+
+#### Scenario: Another gate closes before the sun
+- **WHEN** a resume was accepted at night and the heartbeat is lost for 60 s before the morning
+- **THEN** charging still starts by itself in the morning, by the rules of a pause by Nova
+
+#### Scenario: Stop after the resume
+- **WHEN** a resume was accepted at night, and the controller is then read awake by its own action and asleep again before any new `$FS` of Nova
+- **THEN** the status is "paused externally" and the sun does not resume it
+
+#### Scenario: Another gate closes after `$FE`
+- **WHEN** a resume of an external stop is accepted in mode Solar, `$FE` is sent and not answered, and the heartbeat gate closes
+- **THEN** the external stop stays latched, as in mode Normal
+
+#### Scenario: Option off
+- **WHEN** Nova is in mode Solar with the option off and the user sends resume
+- **THEN** the command is refused with the closed gate, and no pause ends
+
+#### Scenario: Pause after the resume
+- **WHEN** a resume was accepted at night and the user then sends pause
+- **THEN** the morning sun starts nothing
+
+#### Scenario: Nova restarts while waiting
+- **WHEN** a resume was accepted at night and Nova restarts before the morning, with no confirmed `$FS` of its own to hand over
+- **THEN** the status is "paused externally" and nothing starts without a new resume
+
+### Requirement: A resume that waits for the sun can be undone in place
+While a charge waits for the sun, until its `$FE` is sent, a pause command SHALL become a user pause. So SHALL a short press, when an earlier press had ended a user pause or an external stop and nothing followed it but the wait. Any other short press SHALL stay a resume.
+
+#### Scenario: Second press at night
+- **WHEN** a press at 21:00 ended a user pause without sun, and a second press comes at 21:01
+- **THEN** the status is "paused by Nova (user pause)", and the morning sun starts nothing
+
+#### Scenario: External stop ended by mistake
+- **WHEN** a press without sun ended an external stop, and a second press or a pause command follows
+- **THEN** the status is a user pause, not "paused externally", and only a new resume ends it
+
+#### Scenario: Second press during the dwell
+- **WHEN** a press ended a user pause at night and a second press comes in the morning, during the resume dwell
+- **THEN** no `$FE` is sent and the status is a user pause
+
+#### Scenario: Press with nothing to undo
+- **WHEN** Nova waits for the sun, the user has paused nothing, and one or two short presses arrive
+- **THEN** the charge still starts by itself when the surplus is steady
+
+#### Scenario: Third press
+- **WHEN** a third press follows the second one
+- **THEN** it is a resume again, and the charge waits for the sun
+
+## MODIFIED Requirements
+
+### Requirement: Explicit pause and resume commands
+A pause command in mode Normal or Solar SHALL pause at once until a resume and SHALL NOT be persisted. A resume command SHALL be refused while the mode is Off, any gate is closed (the reason lists them; exception: "A resume in mode Solar waits for the sun") or the controller is disabled. An accepted resume SHALL end a user pause or an external stop and request an immediate resume, cancelled by a closing gate, a new external stop, a pause or mode Off.
+
+#### Scenario: User pause
+- **WHEN** the controller charges in mode Normal and the user sends pause
+- **THEN** `$FS` is the next control frame, the status is "paused by Nova (user pause)", and no `$FE` is sent after the resume dwell
+
+#### Scenario: User resumes an external stop
+- **WHEN** the controller went to sleep by itself and the user sends resume with every gate open
+- **THEN** `$FE` is sent and the status becomes "charging" once the controller reports state 0x03
+
+#### Scenario: Resume with a closed gate
+- **WHEN** the heartbeat is unavailable and the user sends resume
+- **THEN** the command is refused with reason "gate closed: heartbeat unavailable" and nothing is sent
+
+#### Scenario: Resume cancelled by a closing gate
+- **WHEN** resume is accepted while `$SC 16 V` is still pending, and the fault reading goes stale before `$FE` is sent
+- **THEN** no `$FE` is sent, and none is sent later without a new resume or the dwell
+
+### Requirement: Nova owns the controller button
+After each resync, when the controller settings show its button enabled, Nova SHALL request once the read-verified `$FF B 0`, so presses arrive as `$AN`. In mode Normal or Solar a short press SHALL pause in states 0x02/0x03 and act as a resume in any paused or held state (exception: "A resume that waits for the sun can be undone in place"); otherwise (state 0x01, a fault, 0x00 not held), in mode Off, and for a long press it SHALL only be reported.
+
+#### Scenario: Button disabled at sync
+- **WHEN** a resync completes and `$GE` shows flag 0x8000 clear
+- **THEN** `$FF B 0` is sent once, then verified with `$GE`, and no `$FF` is sent when the flag is already set
+
+#### Scenario: Short press while charging
+- **WHEN** the controller charges in mode Normal and `$AN 0` arrives
+- **THEN** `$FS` is the next control frame and the status is "paused by Nova (user pause)"
+
+#### Scenario: Short press while paused by the button
+- **WHEN** the controller was paused by a short press more than 30000 ms ago and `$AN 0` arrives with every gate open
+- **THEN** `$FE` is sent without waiting for the dwell
+
+#### Scenario: Short press with a closed gate
+- **WHEN** Nova holds the controller because the heartbeat is unavailable and `$AN 0` arrives
+- **THEN** no control frame is sent and a "resume refused: heartbeat unavailable" event is emitted
+
+#### Scenario: Short press while held after a reboot
+- **WHEN** an external stop is latched, the controller rebooted into state 0x00 with the boot lock, and `$AN 0` arrives with every gate open
+- **THEN** `$SB` is sent
+
+#### Scenario: Short press while unplugged
+- **WHEN** the controller is in state 0x01 and `$AN 0` arrives
+- **THEN** no control frame is sent and the press is reported
+
+#### Scenario: Short press in mode Off
+- **WHEN** the mode is Off and `$AN 0` arrives
+- **THEN** no control frame is sent and a "button ignored: mode Off" event is emitted
+
+#### Scenario: Long press
+- **WHEN** `$AN 1` arrives
+- **THEN** a "long press" event is emitted and no control frame is sent
+
+#### Scenario: Button cannot be disabled
+- **WHEN** `$FF B 0` is refused with `$NK` (controller built without `BTN_MENU`) and a local press later makes the controller report state 0xFE
+- **THEN** a "controller button not under Nova control" warning was emitted and the stop is latched as external
+
+#### Scenario: Local resume ends a user pause
+- **WHEN** the button is not owned, the user paused with a pause command whose `$FS` was accepted in this controller boot, Nova read state 0xFE after that command, and a local press makes the controller report state 0x03
+- **THEN** the user pause ends and no `$FS` is sent again
+
+#### Scenario: Controller wake does not end a user pause
+- **WHEN** the button is owned, the user paused with a pause command, and the controller reports state 0x03 on its own (delay timer)
+- **THEN** the user pause stays and `$FS` is sent again within 1000 ms
+
+#### Scenario: Short press during a fault
+- **WHEN** the controller is in fault state 0x06 and `$AN 0` arrives
+- **THEN** no control frame is sent and the press is reported
+
+### Requirement: Nova resumes only what it paused or the user resumes
+Nova SHALL end a pause (by `$FE`, or by releasing the boot lock while a pause is held) only in mode Normal or Solar with every gate open and no user pause, and either after an accepted resume or mode change from Off, or, with no external stop, when Nova paused it itself and every gate has stayed open for the resume dwell (default 30000 ms) since they last reopened. Pausing SHALL never wait.
+
+#### Scenario: Resume after Off
+- **WHEN** Nova paused the controller for mode Off more than 30000 ms ago and the user sets mode Normal with every gate open
+- **THEN** `$FE` is sent without waiting for the dwell
+
+#### Scenario: Automatic resume waits for the dwell
+- **WHEN** Nova paused the controller at t = 0 because the fault reading went stale, and the reading is fresh and clear again at t = 5000 ms
+- **THEN** no `$FE` is sent before t = 35000 ms, and `$FE` is sent after it if every gate stayed open
+
+#### Scenario: Flapping gate
+- **WHEN** the fault reading goes stale then fresh 5 times within 50000 ms
+- **THEN** at most one `$FS` and no `$FE` are sent in that window
+
+#### Scenario: Controller reboot during the dwell
+- **WHEN** Nova paused the controller, the dwell is running, and the controller reboots with the boot lock enabled (state 0x00)
+- **THEN** `$SB` is not sent before the dwell has passed
+
+### Requirement: Off then Normal is a resume
+A mode change from Off to Normal or Solar accepted with every other gate open, on a controller not reported disabled, SHALL count as a resume decision that also ends an external stop; with a gate closed other than for lack of sun it SHALL end only a user pause. No other mode change SHALL end a pause. Nova SHALL NOT change the persisted mode itself. A resume decision cancelled before its `$FE` (not one that waits for the sun) SHALL leave the external stop latched.
+
+#### Scenario: Normal after Off resumes an external stop
+- **WHEN** the status is "paused externally" because Nova started with the controller asleep, and the user sets mode Off then mode Normal more than 30000 ms after the off time started, with every gate open
+- **THEN** exactly one `$FE` is sent and the status becomes "charging" once the controller reports state 0x03
+
+#### Scenario: Normal without Off keeps an external stop
+- **WHEN** the status is "paused externally" in mode Normal and the user sets mode Normal again
+- **THEN** no `$FE` and no `$SB` are sent and the status stays "paused externally"
+
+#### Scenario: Normal after Off with a closed gate keeps an external stop
+- **WHEN** the status is "paused externally", mode Off is set, and mode Normal is set while the state reading is stale
+- **THEN** no `$FE` is sent, and none and no `$SB` once the reading is fresh again, nor after a controller reboot into its boot lock
+
+#### Scenario: Normal after Off on a disabled controller resumes nothing
+- **WHEN** the status is "paused externally", mode Off is set, the controller reports state 0xFF, and mode Normal is set
+- **THEN** no `$FE` and no `$SB` are sent, and the stop still holds the boot lock after a controller reboot
+
+#### Scenario: Deferred resume cancelled by a gate keeps the external stop
+- **WHEN** the status is "paused externally", mode Off then mode Normal are set inside the minimum off time, and a gate closes before the deferred `$FE` is sent, then reopens
+- **THEN** the status stays "paused externally", no `$FE` and no `$SB` are sent, also after a controller reboot into its boot lock, and a later Off then Normal sends exactly one `$FE`
+
+#### Scenario: Solar after Off with enough sun
+- **WHEN** the status is "paused externally", mode Off is set, and mode Solar is set more than 30000 ms later while the surplus allows 8 A steadily
+- **THEN** exactly one `$FE` is sent once 60 s of surplus and the resume dwell have passed, after `$SC` was applied for the solar target
+
+#### Scenario: Solar after Off at night
+- **WHEN** the status is "paused externally", mode Off is set, and mode Solar is set at night
+- **THEN** no `$FE` is sent in the night, the status is a pause by Nova for lack of sun, and exactly one `$FE` is sent when the surplus is steady
+
+#### Scenario: Normal to Solar keeps every pause
+- **WHEN** a user pause or an external stop is in force in mode Normal and the user sets mode Solar, then mode Normal
+- **THEN** the pause stays and no `$FE` is sent
+
+#### Scenario: Solar after Off with another gate closed
+- **WHEN** the status is "paused externally", mode Off is set, and mode Solar is set while the state reading is stale
+- **THEN** no `$FE` is sent, also when the reading is fresh and the sun comes back, and the status stays "paused externally" until a resume
+
+### Requirement: Pause ownership survives a link cut
+A link cut alone SHALL NOT change who paused the controller. Each resume decision SHALL send at most one `$FE` that gets a final answer; a controller still sleeping after it is then a stop only a new resume decision ends (a resume command, a short press, or a mode change from Off to Normal or Solar).
+
+#### Scenario: Nova pause survives a link flap
+- **WHEN** Nova paused the controller for mode Off, the link goes down and resyncs, and the user sets mode Normal after the minimum off time
+- **THEN** the status after the resync is "paused by Nova (mode Off)", and `$FE` is sent when mode Normal is accepted
+
+#### Scenario: One resume per decision
+- **WHEN** Nova resumes its own pause after the dwell and the controller answers `$FE` with `$OK` (or `$NK`) but stays in state 0xFE
+- **THEN** exactly one `$FE` is sent, the status becomes "paused externally", and a later resume command sends one more `$FE`
+
+### Requirement: Minimum off time before a resume
+Nova SHALL NOT send `$FE`, nor release the boot lock while a pause is held, within 30000 ms of the start of the off time, whatever the path (command, button, mode change, automatic resume). A resume command inside that time SHALL be refused with the remaining seconds; a mode change to Normal or Solar SHALL be accepted and its resume deferred. Pausing SHALL never wait.
+
+#### Scenario: Resume right after a pause
+- **WHEN** the user sends pause at t = 0 and resume at t = 10000 ms with every gate open
+- **THEN** the resume is refused with reason "too soon" and retry_after_s 20, and no `$FE` is sent
+
+#### Scenario: Normal right after Off
+- **WHEN** mode Off is set at t = 0 during a charge and mode Normal at t = 10000 ms with every gate open
+- **THEN** mode Normal is accepted, the state shows a resume time of t = 30000 ms, and `$FE` is not sent before it
+
+#### Scenario: Button resume too soon
+- **WHEN** a short press paused the charge at t = 0 and another short press arrives at t = 5000 ms
+- **THEN** no `$FE` is sent and a "resume refused: too soon" button event is emitted
+
+#### Scenario: Pause-resume flood
+- **WHEN** a client alternates pause and resume every 100 ms for 600000 ms
+- **THEN** at most 20 `$FE` frames are sent
+
+### Requirement: Pause cause is reported
+A controller held only by the minimum off time SHALL be reported as paused by Nova for that cause, with the time the hold ends. From an accepted `$FE` until the next state reading, a sleeping controller SHALL be reported as paused by Nova (resuming). A sleeping controller that Nova neither paused nor is resuming SHALL be reported as paused externally, since only a resume decision ends it.
+
+#### Scenario: Power restore with the boot lock
+- **WHEN** Nova and the controller start together, the controller in state 0x00 with its boot lock, every gate open
+- **THEN** the status is "paused by Nova (minimum off time)" with a resume time 30000 ms after Nova's start, and `$SB` is sent at that time, not before
+
+#### Scenario: Cancelled resume leaves an external stop
+- **WHEN** the user resumed an external stop and a closing gate, other than the solar cap alone, cancelled the resume before `$FE` was sent
+- **THEN** once the gate reopens the status is "paused externally" with no resume time, and no `$FE` is sent
+
+#### Scenario: Resume accepted before the state report
+- **WHEN** Nova resumes its pause and `$FE` is answered `$OK` before any `$AT` or `$GS` reply shows the new state
+- **THEN** the status is "paused by Nova (resuming)" until the next state reading, which decides between "charging" and "paused externally"
+
+#### Scenario: Resume that waits for the sun
+- **WHEN** the user resumed an external stop in mode Solar and the solar cap alone closed the gate before `$FE` was sent
+- **THEN** the status is "paused by Nova (gate)", not "paused externally", and one `$FE` is sent when the surplus is steady
+
+### Requirement: A resume cancelled without a final answer keeps the external stop
+A resume decision that ended an external stop and is cancelled (closing gate, mode Off, pause) before its `$FE` got a final answer (`$OK` or `$NK`) SHALL leave the external stop latched, whether or not that `$FE` was sent. A resume that waits for the sun is not cancelled. A later active state reading SHALL still end it.
+
+#### Scenario: Resume cancelled after its `$FE` got no answer
+- **WHEN** the controller went to sleep by itself, the user sends resume with every gate open, the `$FE` is sent and gets no reply (timeout) or a bare `$NK`, and a gate closes before `$FE` is sent again, then Nova's `$FS` is accepted with the controller still in state 0xFE
+- **THEN** the status is "paused externally" at the latest from the next state reading (0xFE), and once the gate reopens no `$FE` is sent, even after the resume dwell, until a new resume decision
+
+#### Scenario: Lost `$FE` that did wake the controller
+- **WHEN** the user resumed an external stop, the controller woke on the `$FE` but its reply was lost, and a gate closes before Nova reads the new state
+- **THEN** the next state reading (0x03) ends the external stop, and Nova's `$FS` for the gate is Nova's pause, resumed after the dwell once the gate reopens
+
+#### Scenario: Cloud after an unanswered `$FE`
+- **WHEN** a resume of an external stop is accepted in mode Solar, its `$FE` is sent and not answered, and the surplus is lost
+- **THEN** the solar cap is 6000 mA and the gate stays open until the outcome is read, 15000 ms at most, so the resume is not cancelled

@@ -1,0 +1,466 @@
+# Design: m2-solar-divert
+
+Safety-relevant (current, persistence of the mode, pause and resume): `safety-reviewer` gates this design (task 0.6) and the diff.
+
+## Context
+
+Load shedding already turns a signed grid power into a current cap, with pairing of each reading and the vehicle's current, freshness per input, and pauses that survive a restart. Solar charging needs the same chain with another aim: bring the grid power to a chosen value instead of keeping it under a limit. Upstream has had solar divert for years and its users report failures; "Upstream failures" lists each one and what prevents it here.
+
+**Prerequisite:** `m2-measurements-page` (owner, 2026-12-23). It owns the page and the API resource; the topics stay in the `mqtt` record. This change adds two measurements to it (D8). `m2-online-help` comes next: this page follows its rule of one short line per field and uses its "?" button (D10).
+
+Crates: `evse-core` (the law, the cap, the mode), `config` (records), `api` (contract), `firmware/esp32` (glue), `web-ui`, `tools/nova-nvs`.
+
+## Assumptions
+
+Evidence is source (file:line, read 2026-12-23), documentation, or a measurement with its level. SIM is a throwaway model of this design (see "Simulation"), not a test of code. "Unverified" rows that a decision rests on have a task.
+
+| # | Fact | Evidence |
+|---|---|---|
+| A1 | Each grid reading keeps the range of the vehicle's current around it, extended every turn until the next reading | `crates/evse-core/src/shedding/inputs.rs:194`, `ev_current.rs` (10 s low, 7 s high window) |
+| A2 | The shedder records the current and evaluates the inputs even while shedding is disabled | `shedding/shedder.rs:214-220` |
+| A3 | A cap from power is `ev + (limit - grid) / (V x phases)`, floor division; shedding raises it only in a turn with a new reading, to the lowest of a window and of the reading before | `shedder.rs:98-131`, `move_cap` |
+| A4 | An empty `Window` bucket reads as "no limit" | `shedding/window.rs` |
+| A5 | Input states come from one refresh delay, passed to `observe` and `evaluate`; two spaced readings make an input live | `inputs.rs` (`N1_SPAN_MS`) |
+| A6 | The current asked by Nova is 0 while the controller is **held** asleep or paused, 6 A when the link is down. It is already above 0 on a sleeping controller once the start is decided (`Start::Wake`), while `$SC` or `$FE` still waits | `charger/mod.rs:1039-1062`; `link/reconcile.rs:74-77` |
+| A7 | `BelowMinimum` closes when the permitted current is under 6000 mA; caps tie in declaration order; 6 caps today | `constraints.rs:95-116`, `:350` |
+| A8 | A closing gate cancels a resume decision and latches the external stop again; a pause by a gate is handed over across a restart, panic and watchdog included, whatever the mode | `charger/mod.rs:1011-1036`, `:286-308`; `run_state.rs:502-513`; `m2-pause-across-restart` A8 to A11 [L3 for restarts] |
+| A9 | The code compares with `Mode::Normal` at the mode command, the pause and the resume time of the charger, and at three places of the configuration | `charger/mod.rs:525-539`, `:555`, `:1285`; `config/src/manager.rs:433`, `:1008`, `:1780` |
+| A10 | `$FE` goes out only when no `$SC` is pending or rate-limited; the boot lock is released only once the target current was accepted | `crates/rapi/src/link/reconcile.rs:74-77`; `link/mod.rs:874` |
+| A11 | `$FS` and `$FE` without a vehicle move neither the relay nor the EEPROM: `Sleep()` and `Enable()` change the state and the pilot only, the relay closes in state C | `../open_evse/firmware/open_evse/J1772EvseController.cpp:710-728`, `:748-768`, `:1917-1938` |
+| A12 | The installer record is at version 3 and at most 22 B; a record can be written in the oldest version that holds its values | `config/src/record.rs:30-45`, `:250-256`; `config/tests/shedding.rs:275` |
+| A13 | A record is at most 560 B, the encoder refuses more, and the refusal names the field `record`. Raising the limit or adding a kind was rejected with figures | `config/src/record.rs:25`, `:536-550`; `m2-measurements-page` D1, A3, A4, A8 |
+| A14 | The MQTT record is 17 B fixed, at most 215 B of connection texts, and 1 + 52 B per topic: 550 B with six topics, 656 B with eight. A newer version makes this one record unreadable to an older image, broker included | `m2-measurements-page` A2, A6 |
+| A15 | The user record must keep version 1 to stay readable after a rollback; an unknown mode makes it unreadable, which gives mode Off | `config/src/formats.rs:86-93`; `manager.rs:721` |
+| A16 | State buffer 2,688 B, widest document 2,613 B. The upload reserve is asserted at compile time and depends on that buffer | `api/src/render.rs:33`; `m2-load-shedding` D10, D12; `firmware/esp32/src/ota.rs:114`, `storage.rs:261` |
+| A17 | `release esp32` image 1,242,960 B (gate 1,372,864 B); classic main-stack margin 1,088 B, floor 1,000 B | `m2-pause-across-restart` design, "Budgets" [L1 size] |
+| A18 | UI 97,298 B of 102,400 B today with the Measurements page, 97,906 B with the prototype of `m2-online-help`. `size.mjs` says about 4,100 B more: it uses zlib, the gate uses zopfli | `firmware/esp32/ui_pack.rs`; `m2-online-help` F15 [L1]; 97,318 B measured again on the working tree |
+| A19 | Home Assistant's standard signs: grid positive = import, battery positive = discharging | https://www.home-assistant.io/docs/energy/faq |
+| A20 | Quantities: 6 today, their "configured" bits are a `u8`. Two more fill it | `evse-core/src/measurement.rs:15-41` |
+| A21 | A battery's own controller keeps the grid within some tens of W of 0 | **Unverified.** SIM tried a constant error up to 150 W. Real homes: `v1-real-charger-validation` |
+| A22 | Nova publishes the charge power on `<base>/power_w`, at most once per 5 s and at least once per 60 s, when it is known | `openspec/specs/mqtt/spec.md`, "Nova publishes a minimal state at a bounded rate" [L1] |
+| A23 | The recorded solar days upstream have no licence of their own next to them, so the repository's GPL-3 applies | search of the repository, 2026-12-23; not legal advice |
+| A24 | Static RAM of two quantities, the solar settings and state: about 1 KB | **Unverified**, from the 1,008 B that a sixth topic and 570 B of state needed (`m2-load-shedding` 0.3). Probe 0.2 |
+| A25 | `BelowMinimum` closes on the minimum of all caps and does not say which one caused it; the resolution holds every cap and every closed gate | `constraints.rs:95-116`, `Resolution` |
+| A26 | A resume is refused with any gate closed, and a gate that closes cancels a pending one and latches the external stop again. From Off, a closed gate ends only the user pause | `charger/mod.rs:524-541`, `:1011-1036`, `:1225-1246`; `run_state.rs` `cancel_resume`, `leave_off` |
+| A27 | A pause is handed over to the next start only when the status is a pause by Nova for a gate and a sleep reading confirmed it after an accepted `$FS` | `charger/mod.rs:286-308` |
+| A28 | A stop on a controller already read asleep makes no transition, so Nova cannot see it. It latches an external stop only on: awake then asleep with no `$FS` of Nova's, a first reading asleep after a reboot, or an `$AT FE` while the link is down | `run_state.rs:305`, `sleep_reported_while_down`, `controller_rebooted` |
+| A29 | The watch on a wake that exists is not limited to Nova's starts: a fault, 0x00 after 0xFE (delay timer, unowned button) and a console `$FE` set `closure_unseen`, and 0x00 never ends it. `wake_unconfirmed` is also set by a console `$FE` and ends at 0x00 | `run_state.rs:255-280`, `wake_sent`, `enable_sent`; `charger/mod.rs:664-697`; main spec "A wake counts as charging until its outcome is seen" |
+| A30 | With `$GG` silent for more than 2.5 s, the range's low is 0 and its high keeps the last value, cut at the commanded current | `ev_current.rs:15`, `:59-86`; `is_silent` |
+| A31 | The shedder reads the commanded current, `$GG` and the readings, never the reason of the command. A pause or a lower current from solar is the same input as one from the user limit | `shedding/shedder.rs:84-95`; `charger/mod.rs:1039-1062` |
+| A32 | After `$FE`, the controller stays in 0x00 for 25 ms (state A) or 250 ms. `$GS` is polled every 5 s, a reply is awaited 2 s, a reading is too old after 3 periods, 15 s | `../open_evse/firmware/open_evse/open_evse.h:548-551`; `rapi/src/link/config.rs`; `charger/inputs.rs:8` |
+| A33 | A user pause is RAM only. After a power cut the controller boots in 0x00, not 0xFE, so nothing latches a stop: in mode Normal it charges again after 30 s, today | main spec "Explicit pause and resume commands", "Power restore with the boot lock"; `run_state.rs` `on_state` |
+| A34 | A Linky with production gives two unsigned apparent powers in VA, computed every second: drawn when the active power is 0 or more, sent when it is negative. So the sign of "drawn minus sent" is the true direction, and near 0 W the value is the reactive power of the house, not 0 | Enedis-NOI-CPT_54E v3 (kept unchanged by Enedis-MOP-CPT_002E, 2025), 6.2.3.10, https://www.enedis.fr/media/2035/download |
+| A35 | The reactive power of a home at rest is 100 to 300 var | **Unverified**, a plausible range used in SIM (D2b). Real homes: `v1-real-charger-validation` |
+
+## Goals / Non-Goals
+
+**Goals:** one number to follow, one delay before a stop, no way to keep charging without sun, load shedding untouched.
+
+**Non-Goals:** prediction, battery state of charge, control of the battery, phase switching, a number of phases per vehicle (owner, 2026-12-18), and a minimum current of the car. Some cars (Zoe) charge badly at 6 A and want 8 to 10 A: a later change for the whole charger, load shedding included (owner). The guide states the limit. The solar cap is not a protection: a wrong value costs energy, never safety.
+
+**Not in this change: a trial start for zero-export homes** (owner, 2026-12-23: the home automation publishes the available power instead). Such an inverter hides its spare power, so Nova would have to charge at 6 A for about 2 minutes and look whether the house starts to import. SIM, zero export without a battery, one try per 30 minutes: 7.1 of the 9.1 kWh lost each day, 1.0 bought, but 13.8 relay cycles a day (max 21). A later change would need an allowed import of one amp to climb (about 300 W on one phase), the battery power in homes with a battery (without it, the trial empties the battery at night), and a probe of how fast real inverters ramp up: at 60 s the trial fails.
+
+## Decisions
+
+### D1. The law: an aim, not a PI controller
+
+| Reference | Sun alone, `T0` | With the accepted power, `Ta` | Falls when |
+|---|---|---|---|
+| grid surplus | `I_ev + (aim - G') / (V x phases)` | `T0 + accepted / (V x phases)` | `G' > aim` |
+| solar power for the car | `max(S, 0) / (V x phases)` | `(max(S, 0) + accepted) / (V x phases)` | the target is lower than the cap, always |
+
+**`target = max(T0, min(6000 mA, Ta))`**, with both references. `G'` is the grid power corrected for the battery, and `aim` is 0 W, or an export of 200 W with battery first (D2). `S` is the received value, taken as it is. The voltage is the one in force when the reading is taken.
+
+**Accepted grid power buys the 6 A minimum and nothing more** (owner, 2026-12-23). It fills the gap up to 6 A; above, the car takes the sun alone. SIM, at 1,000 W: 10.2 kWh a day, 2.1 bought; applied at every current, 14.3 and 5.7. Charging at 16 A with sun and grid together is mode Normal with a 16 A limit: the car takes the sun first anyway. The guide says so.
+
+**Enough sun.** A reading is enough when `target >= 6000 mA`, or, with the grid surplus, when `target < 6000 mA` but `G' <= aim + accepted` **and** the car draws 1 A or more. Both tests use the highest current of the pair, like a fall. While `$GG` is silent that value is only the last one known (A30), so the 1 A test then fails; the target test may keep it, because a car that draws shows as import. In the second case the car proves that 6 A buys nothing that was not agreed, and the low target is only a measuring error. Everything else is "not enough" and belongs to the hold (D4). Both halves are needed, SIM:
+
+| Rule under 6 A | 1,500 W steady, current sensor 10 % low, 3 h | No car drawing: 6 A offered without the sun for it |
+|---|---|---|
+| keep 6 A while nothing is imported | 1 start | 200 min a day |
+| hold on any target under 6 A | **26 starts** | 37 min a day |
+| **hold on import, or under 1 A** (chosen) | **1 start** | **37 min a day, the hold itself** |
+
+With solar power for the car no meter can prove it, so only the first half applies. Left over: at 240 V with 230 V set, a surplus steady between 1,380 and 1,440 W really buys some watts, so the hold runs out about every 7 minutes. Bounded by D4; a voltage topic removes it.
+
+**Departure from the plan** (M2 item 3, "bounded PI controller"). The vehicle's current is measured, so the target is computed in one step instead of being approached: the measured current plays the part of the integral. There is no gain to tune, no wind-up when another cap limits the car, and a reading applied twice gives the same target, because it is always paired with the current of its own time (A1). Whole amps give a dead band of about 230 W on one phase, 690 W on three. A PI would need gains that fit meters from 1 s to 60 s: the source of upstream's tuning settings.
+
+**The two rows need two fall rules.** With the grid, a car that draws less than allowed must not lower the cap. With the second reference there is no measured current in the law; the grid's rule used there never falls (found in SIM).
+
+### D1b. The two references, and which home each fits
+
+The second reference is **not a panel measurement**: it is the power that the car may use, whoever worked it out. Checked, no rule assumes otherwise: a negative value is normal (the house uses more than the sun gives) and counts as 0; it is never compared with the grid; no rule ties it to daylight, and losing it at night is only `no_data`.
+
+Its name is "Solar power for the car" ("Puissance solaire pour la voiture"), `solar_power` in the API. The line under it says that Nova does not subtract the house (D10).
+
+A zero-export inverter turns the panels down to the present load: 5 kW possible, house at 500 W, production reads 500 W. The unused sun is on no meter.
+
+| Home | Grid surplus | Solar power = raw production | Solar power = worked out by the home automation |
+|---|---|---|---|
+| Export visible at the house meter | **Works** (default) | Works, buys more: the house is not subtracted | Works |
+| (a) Export exists, the house meter does not show it | Never starts | **Works**, the house is not subtracted | Works, better if the house is subtracted |
+| Export limited under 1,380 W, or 1,580 W with battery first (4,140 and 4,340 W on three phases) | Never starts by itself. **Works** once accepted grid power fills the gap to 1,380 W (not with battery first) | Do not use: the panels are turned down | Works |
+| (b) Zero export, no battery | Never starts | Do not use: starts only by chance, when the house itself takes 1.4 kW of sun | **The only way** |
+| (c) Zero export with a battery | Battery first: never starts. Car first: only while the battery charges | Do not use: only while the battery charges | **The only way** once the battery is full |
+
+The page and the guide promise the bold cells and no more.
+
+SIM, kWh a day to the car (bought for it), starts a day: six solar-only days, raw production 9.5 (2.0) against grid surplus 6.5 (0.4); case (b), a right computed value 6.6 (0.4), 5.2 starts, against 0 with the grid surplus; export limited to 1,000 W, 0 without and 7.9 (0.8) with 400 W accepted, because the panels open up once the car draws.
+
+**What the guide must say about a computed value:**
+- `available = what the panels could give now - the house without the car`. What they could give: an inverter that reports its potential power, a production forecast for the hour, or an irradiance sensor scaled to the panels. **A curtailed production is not it.**
+- **Leave the car out of the house.** A house meter includes it. Subtracting it makes the charge stop itself: 32 starts a day (max 56) instead of 5 in SIM. Nova publishes the car's power (A22), so the automation can remove it.
+- The battery: subtract what it needs to go first; leave it out for the car to go first. Not both the automation and Nova: with this reference Nova ignores its own battery setting.
+- Nova adds the accepted grid power up to 6 A, so the automation must not.
+- Two chargers: the automation splits the power between them.
+- Publish at a fixed interval, and only while the source itself is alive: a timer that repeats an old forecast or a dead sensor keeps the car charging from the grid. A forecast is an estimate: subtract a margin.
+- Every recipe is marked "not verified on hardware".
+
+### D2. Home battery (grid surplus only)
+
+| Setting | `G'` | aim | Battery power |
+|---|---|---|---|
+| none | G | 0 W | not used |
+| car first | G + D | 0 W | needed |
+| battery first | G, or G + max(D, 0) when it is configured | -200 W, accepted power not used | optional; needed once configured |
+
+With the other reference the setting has no effect, is hidden, and stays stored.
+
+**The hole (upstream #184).** A battery keeps the grid at 0 W by itself. With an aim of 0 W, once the car charges, the battery takes less, the grid stays at 0 W, and nothing tells the car to give way. SIM (nine days, 10 kWh battery at 20 %, 30 s meter): if the battery exports a constant 50 W, it ends the day at 30 % instead of 89 %, with 6.7 kWh lost to the car (panels x 2).
+
+**The fix.** Aim for a small steady export. A battery with room takes that export, so the car goes down about 1 A per reading, holds, then pauses. When the battery is full or at its maximum power, the export stays and the car may charge. The reserve must exceed the battery controller's own error.
+
+| Battery's constant export error | aim 0 W | 100 W | **200 W** | 200 W with battery power |
+|---|---|---|---|---|
+| 0 W: energy taken from the battery, kWh/day | 0.54 | 0.35 | 0.27 | 0.16 |
+| 50 W | **6.72** | 0.39 | 0.32 | 0.18 |
+| 150 W | **8.47** | **7.15** | 0.37 | 0.20 |
+| 0 W: energy to the car, kWh/day | 11.6 | 10.9 | 10.5 | 10.4 |
+
+**200 W is a design choice**, not a setting, confirmed by an independent model: it costs the car 0.4 kWh a day against 100 W and stays right with an error of 190 W, where the battery ends the day as full as without a car. From 16 A the car needs 100 s with a 10 s meter, 300 s with a 30 s meter, to reach 6 A, then the hold: 0.19 and 0.35 kWh taken once.
+
+- **Accepted grid power is not used with battery first**, and the UI hides it. It asks for the opposite of the reserve, and the battery would supply it, not the grid.
+- **Battery power is optional**: the grid meter is enough for the reserve. With it, a discharge lowers the car at the next reading instead of 1 A per reading, and a battery that empties itself into the grid (tariff programs) does not start the car: 2.7 kWh in one hour without it, 0 with it.
+- **A start** needs the reserve plus 6 A, 1,580 W of export on one phase, for the whole 60 s. A 2 kW load that switches every 20 to 90 s never started the car in SIM, with a battery answering in 3 s or 30 s.
+- **Car first** may use the battery to supply the accepted power; the guide says so.
+- Grid and battery values out of step by 15 s cost 1 % of the energy.
+- **A water-heater diverter** hides the export like a battery. With battery first it keeps its priority until it is hot; the guide names it.
+
+Rejected: a state-of-charge threshold (one more topic and setting, and the balance is still wrong under it); comparing the battery's charge with its rating (it varies with temperature and charge).
+
+### D2b. Meters that give VA (the Linky)
+
+The project counts 1 VA as 1 W. For load shedding this only errs on the careful side. For solar it does not: a VA is at least a W **in both directions**, so an export is overstated, and near 0 W the meter shows the reactive power of the house, with a sign that flips (A34). With a constant reactive load Q, the reading is `±sqrt(P² + Q²)`.
+
+- **The start is hardly early.** At 1,380 VA with 300 var, the real surplus is 1,347 W: 33 W less.
+- **At constant sun the current moves up and down**, because the reading jumps from +Q to -Q. This costs changes of current, not energy.
+- **The reserve of battery first can fail.** A battery that sends 50 W out reads 206 VA with 200 var: the reserve of 200 W looks met, and the car keeps power that the battery should get.
+
+SIM, nine days, constant Q, the true watts counted as bought. Batteries: 10 kWh, 30 s meter, panels x 2, a constant export error of 50 W; the battery's own power in W.
+
+| Setting | Meter in W | 100 var | 200 var | 300 var |
+|---|---|---|---|---|
+| no battery: kWh to the car (bought) | 6.6 (0.45) | 6.6 (0.45) | 6.6 (0.46) | 6.4 (0.47) |
+| no battery: starts, changes of current a day | 5.2, 58 | 5.2, 75 | 5.3, 186 | 5.9, 265 |
+| car first: kWh taken from the battery | 0.55 | 0.66 | 0.95 | 1.42 |
+| battery first, grid meter alone: kWh taken from the battery | 0.32 | 0.31 | **5.96** | **6.17** |
+| battery first, with battery power | 0.18 | 0.18 | 0.21 | 0.28 |
+
+Battery power does not close the hole. When the sun falls from 6 to 3 kW, with a battery limited to 3 kW and the same error of 50 W, the car takes the charge that the battery should get, and no discharge shows it: the battery gains 6.6 kWh instead of 11.8 from 200 var, with or without battery power.
+
+**So: no battery and car first work with a Linky as they are. Battery first needs a grid value in W.** No new setting:
+- a home battery has its own grid meter, in W and with a sign, because it regulates on it. That is the value to publish;
+- without it, the home automation takes 300 off the VA sent to the grid before it publishes them (drawn power unchanged). In SIM this gives the battery its 11.8 kWh back at 200 and 300 var, for about 1 kWh a day less to the car.
+
+Rejected: a "my meter gives VA" switch (Nova cannot know Q, so it would only be the same 300, hidden); a larger reserve for everybody (it costs homes with a meter in W).
+
+**What the guide and the help say:** publish one signed value, drawn minus sent, never the two values on two topics; prefer a meter in W when there is one; with battery first, only a value in W, or the correction above. **Words on the page:** "W or VA" in the labels, values in W, as `m2-online-help` decided with the owner.
+
+### D3. Falling, rising, starting
+
+State of the module: the tracked target, the 60 s window of low targets, the phase (`waiting` or `following`), the time of the first enough reading since the last that was not, and the start of the hold.
+
+- **Fall:** in the turn that takes a needed reading, by the rule of D1, computed with the **highest** current of the pair. Only a new reading moves it.
+- **Rise and start:** in such a turn too, to the lowest target, computed with the **lowest** current, over 60 s, the reading before included. The window is seeded with 0 when waiting begins and while an input is not live (A4).
+- 60 s is not a setting. SIM, mean of the nine days as recorded, hold 300 s, 10 s meter:
+
+| Time before a start | Car, kWh/day | Bought, kWh/day | Starts/day, mean (max) | Same with panels x 2: kWh, starts |
+|---|---|---|---|---|
+| **60 s** | 6.6 | 0.45 | 5.2 (10) | 18.3, 5.1 (13) |
+| 120 s | 6.0 | 0.31 | 4.4 (8) | 17.3, 5.4 (14) |
+| 300 s | 5.0 | 0.21 | 4.9 (8) | 14.8, 7.1 (12) |
+| 600 s | 4.2 | 0.16 | 3.4 (6) | 12.8, 4.3 (7) |
+
+An independent model gives 6.4 kWh, 0.38 bought and 5.0 starts for the chosen row.
+
+A longer time loses up to a third of the energy and does not reliably cut the starts. The hold does: 0 s gives 10.8 starts a day (max 21, 48 with double panels), 300 s 5.2, 600 s 3.3. So the setting that the owner chose is the right one, and the guide says to raise it for cars that give up after several pauses (#587, #684).
+
+### D4. The hold
+
+**When it applies.** Only to a charge that runs, or whose start command has left:
+- the last state read is awake (not 0xFE nor 0x00) and Nova asks for a current; or
+- **a start of Nova's is in progress**, a latch of its own in the charger.
+
+"Asked above 0" alone is not enough: it is already true while `$SC` waits before `$FE` (A6), so a hold would keep the gate open and `$FE` would go out without sun. There, a reading that is not enough, or a missing one, gives 0 mA and `waiting`: the `$FE` never leaves.
+
+**The latch "start in progress".** The watch that exists cannot serve (A29): at night, a delay timer that wakes the controller would have opened the solar gate for a whole hold, and a controller that stays in 0x00 would never have ended it.
+- **Set** only when a `$FE` or `$SB` of Nova's own is taken by the UART, never by a console frame, a local wake or a fault. A re-sent `$FE` does not move its start.
+- **Cleared** by the first reading after the reply that is not 0x00 (awake: the hold goes on from the state; asleep: "paused externally", as today), by a controller reboot, by any other closed gate, by a user pause, Off or an external stop, and **15 s** after it was set.
+- **Why 15 s:** it is the age at which a state reading is too old (A32), so no new number. It leaves room for one lost poll: 2 s of `$FE` unanswered + 5 s + 2 s of a lost `$GS` + 5 s = 14 s. The controller itself needs 250 ms. After it, a controller still in 0x00 is treated as not started: without enough sun, 0 mA and `$FS`.
+
+**What it does.** A reading that is not enough (D1) or a needed input that is not live (D5) starts the hold: the cap is 6000 mA until the hold time has passed, then 0 and `waiting`. One timer serves both causes. It is the only delay before a stop, and since it starts at the earliest with the charge, it is also the minimum charge time. While a start is in progress the cap stays at 6000 mA even with a hold of 0 s: that lasts until the next state reading, 15 s at most, and a cap of 0 there would add a relay cycle or leave the controller asleep with nobody holding it. When Nova asks for 0 (any other pause), the hold ends and `waiting` begins: a hold never starts a charge.
+
+**What ends it.** A live reading that is enough, at least 60 s after the **first** enough reading since the last one that was not, with no missing value between. Counting from the last bad reading would let one good reading end it: a 75 s meter that alternates bad and good then kept the car at 6 A for 4 h in SIM, 2.8 kWh bought; with this rule the charge pauses after 5 minutes.
+
+Worst case, missing data included: 60 s window + 30 s dwell + hold. That is 9.2 cycles per hour at 300 s and 40 at 0 s (SIM, worst patterns of sun or of bad readings: 9.2 and 36). On the recorded days: 13 per day at most at 300 s.
+
+**What it does not bound.** A bit more than 60 s of sun in every 5 minutes ends each hold just in time, so the car stays at 6 A as long as that lasts (SIM, 4 h: 6.7 kWh, 4.4 bought). INV6 allows it: the sun is really there each time, and the user chose the hold time. The same holds for a feed that fails for less than the hold.
+
+### D5. Missing data
+
+A needed input that is not live never starts or raises anything. During a charge it uses the hold: 6 A, then the pause. The state is `no_data` with the shedding reason from the first turn, so the user reads the true cause while the car still charges. When readings come back, the same timer goes on until 60 s of them were enough.
+
+The first draft paused at once. An `unavailable` every 2 minutes then opened the relay 30 times an hour in full sun. With the hold, SIM, 10 s meter: 1 start in 4 h, and the charge goes on. A dead feed costs one hold at 6 A, 0.12 kWh at 300 s. Bad and good readings that alternate faster than 60 s never end the hold and never allow a start: the charge pauses and stays paused. That includes an `unavailable` every 2 minutes with a meter of 30 s or slower, because two readings and 60 s no longer fit between two failures. Slower alternation can repeat the hold (D4). Load shedding is a protection and keeps its own fallback: `stop` still pauses at once.
+
+**A restart has no hold**: in mode Solar, Nova starts in `waiting` with 0 mA. The timer is in RAM, so restarts in a row could otherwise charge at 6 A all night. An MQTT settings change keeps the timer and goes through the hold.
+
+**The refresh delay is shared with load shedding.** It describes the meter, not the use, and the inputs keep one run state for one delay (A5). Both pages show it and both write the same field. Rejected: a second delay (two states per input, two settings to explain).
+
+### D6. Entering and leaving mode Solar
+
+- Outside mode Solar the cap is `Absent` and the module is reset.
+- **During a charge**, it starts in `following` with the target of the newest reading: the current falls at once, the hold runs, then the pause. No condition depends on who started the charge (#387, #283). A change of the reference, the battery setting, the accepted grid power or the phase count drops every target and enters again the same way, but **a hold that runs keeps its start**: settings saved again and again cannot prolong it (INV6).
+- **From Off**, a resume decision as for Normal, in `waiting`: see D6b.
+- **Between Normal and Solar** no pause ends.
+- Every place of A9 treats Solar as Normal, through one helper, "the mode allows charging".
+
+### D6b. A resume without sun
+
+Today a closed gate refuses a resume, and a gate that closes cancels it (A26). In mode Solar that locks the car out: paused at 17:00, Resume at 21:00 is refused, and the sun of the next day changes nothing. From Off it is worse: Solar always starts at 0 mA, so an external stop could never end, even at noon.
+
+- **"Solar alone closes the gate"** is a pure test on the resolution (A25): `BelowMinimum` is the only closed gate, the lowest cap without Solar is at least 6000 mA, and the reason is not `option_off`: then no sun would ever count, and the resume is refused. No new gate, no new state.
+- **Accepted.** Resume, a short press and Off to Solar are accepted when no gate is closed or solar alone closes it. The 30 s rule and every other refusal stay. If load shedding is under 6 A too, it is not solar alone: refused, as its spec says.
+- **Converted.** In the control turn, when solar alone closes the gate, a pending resume is not cancelled: it becomes Nova's own pause for a closed gate. The user pause and the external stop are over, nothing stays pending, and `resume_ends_stop` is cleared, or a later cancel would bring the old stop back. From there the known rules apply: sun for 60 s, dwell, `$SC`, one `$FE`. The same happens when a cloud comes between an accepted resume and its `$FE`. Any other closed gate cancels as today, and the external stop is back.
+- **Once `$FE` has left**, solar does not close the gate while the start is in progress (D4), so there is nothing to convert. If the 15 s pass with no outcome, a decision still pending is converted like before `$FE`. Another gate that closes then follows the rule of today: no final answer, the external stop stays; a final answer, the next reading decides. The three requirements that say "a closing gate leaves the external stop" get the solar exception (`charge-control` delta).
+- **A later stop wins when Nova can see it**: a pause or Off in Nova always; a stop at the controller only if it was read awake first, after its reboot, or reported while the link is down (A28). The controller sleeps during the wait, so its own timer that "stops" it changes nothing Nova can read, and the sun starts the charge. The same is true today of any pause by Nova. Nova owns the button, so its press is a decision of the user, not a stop (below).
+- **A resume by mistake can be undone in place.** While the charge waits for the sun, its dwell included: the screen offers "Stay paused", which sends the pause command; and a second short press does the same **if the first one had ended a user pause or an external stop**. Both give a user pause, whatever was there before: an external stop comes back as a user pause, which holds at least as well, since a local wake ends an external stop but not a user pause when Nova owns the button. The mark is the button's undo that exists today (`button_resume_undo`), kept until `$FE` leaves instead of cleared; the factory reset may still use it, on the safe side. A press while nothing was paused by the user changes nothing: someone who presses to start the car in the evening must not lock it out of the morning's sun.
+- **Across a restart of Nova alone:** the pause is Nova's, so the existing hand-over applies when a sleep reading confirmed it after `$FS` (A27). If not, "paused externally": a refusal to start. A user pause always gives "paused externally", so it lasts.
+- **Across a power cut:** every pause is lost, the user's too (A33). The controller boots in 0x00, Nova's `$FS` makes the pause its own, and the sun starts the car, as mode Normal starts it today after 30 s. Only **Off** is stored. The guide says to choose Off for a stop that must last. Storing the user pause would be a change of its own, for both modes.
+- **The user is told**: the answer is 200, the banner says that charging starts when there is enough sun.
+
+A charge can thus start hours after the resume, with nobody near. That is what mode Solar means, and it already does so after each night. `safety-reviewer` checks it (0.6).
+
+Rejected: a second press that always pauses while waiting (one press to start the car would keep it off the next day); keeping the decision pending until the sun comes (a state that lives for hours, beside the pause that says the same); refusing with a clearer message (the car stays uncharged until someone is there in full sun).
+
+### D7. Option, mode and their storage
+
+- **Solar settings:** `installer` record v4 = v3 + `{enabled, reference, accepted_w, hold_s, battery}`, at most 29 B, written as v4 only when they differ from the defaults (A12), so a unit that does not use solar can always go back. Rejected: a record of its own (a new kind, A13), the user record (A15). They need the installer PIN; the choice of the mode is free for everyone (owner).
+- **Mode:** a third value in the user record v1. An image older than this change reads it as a lost record: mode Off, 6 A, warning `user_settings_lost`. That is a stop, never a charge. A solar option can only be stored after the image marked itself valid, so a first trial boot never meets it.
+- **Mode Solar is refused while the option is off** (`solar_off`), and **turning the option off is refused in mode Solar** (`solar_mode_active`). Rejected: switching to Normal (an unattended full-power charge, and Nova never changes the mode by itself), switching to Off (a silent stop). The checks sit on two cores, so mode Solar with the option off can still happen: 0 mA, reason `option_off`.
+- The charger receives the solar settings as a level each turn, as for shedding. Factory reset stores Off first: unchanged.
+- Flash: one write per change made by a person, 0 per day otherwise.
+
+### D8. What this change adds to `m2-measurements-page`
+
+Two measurements, `battery_power` and `solar_power`, each with one topic of at most 52 B: `battery_power_topic` and `solar_power_topic` in the measurements resource, two rows on the page, shown when the solar settings need them. A PUT without one of these fields keeps the stored topic, as for the received power limit, so a client that does not know them erases nothing. If that change is not archived, group 4 waits.
+
+**Storage:** `mqtt` record v4 = v3 + the two topics, written as v4 only when one is set. A unit without them keeps v3, readable by the image before.
+
+**The texts may not fit together** (A13, A14). The record stays at 560 B:
+- eight topics of 52 B always fit when host, client id, user, password and base topic take 119 B or less together;
+- with all of these at their longest, eight topics share 320 B, 40 B each.
+
+Past that, either PUT (measurements, or MQTT with topics stored) can be the one refused. Today the error names `record`, a field no page has. It becomes 422 `texts_too_long` with `over_bytes`, and both pages say how many characters to remove, and that the texts of the MQTT and Measurements pages count together. Nothing is stored, and no single field is marked.
+
+The solar settings themselves are 7 B in the installer record (D7), 22 B become 29 B.
+
+### D9. Code layout
+
+`evse-core/src/solar.rs`: settings, state, `evaluate`, cap, status. It uses `GridInput`, `EvRange`, `Window` and the power arithmetic where they are, in `shedding::`, made visible in the crate; battery power and solar power are two more `GridInput` of `GridInputs`. The shedder keeps owning the inputs and lends them. No trait, no shared "controller".
+
+**Is the shedding cap still safe when solar pauses or lowers the charge?** Yes. In homes that use both, that cap can be higher in mode Solar than in mode Normal at the same moment, and rightly:
+- The cap estimates limit minus house load, from readings that include the car. A review case, "the same 8,000 W reading gives 10,347 mA at 6 A and 20,347 mA at 16 A", describes two different houses. With one house at 4,320 W, the real `Shedder` gives 20,347 mA at 16 A, at 6 A and paused.
+- Nothing is new for the shedder (A31): a solar cap acts on it like a user limit or a pause that an automation changes. Its rules for a vehicle that starts, slows down or stops already cover it, and a solar pause does not set its "shedding stop", so the rise filter still applies.
+- After a solar pause with the house at 4,000 W of 9,000 W, a load of 7,500 W lowers the cap from 21,739 to 6,521 mA in the turn that reads it.
+
+Measured on the real `Shedder` at commit 674e0960, throwaway harness [L1]: random house loads, a random current from 0 to 32 A in place of the solar cap, changed every 5 to 300 s (harsher than any sun), 3,000 runs of 4 h per case without rise filter, against the same loads in mode Normal.
+
+| Meter period, delay | Worst single overload, Normal / Solar | Longest over the limit by more than 1 kW |
+|---|---|---|
+| 1 s, 0 s | 11.1 / 11.0 Wh | 8.5 / 10.2 s |
+| 10 s, 2 s | 32.0 / 30.7 Wh | 19.5 / 22.2 s |
+| 30 s, 4 s | 73.4 / 72.0 Wh | 67.2 / 66.8 s |
+
+Total time over the limit is about a third of mode Normal's (102 against 306 s in 4 h on average, 10 s meter, 60 s filter, 300 runs), because the car draws less. The 2 to 3 s more in two cases are not a rule. The safety review ran its own closed loop on the real `Shedder`: 1,500 runs of 4 h per case, solar starts and drops timed on the house steps. The worst energy is never above Normal's, and it reads the difference as sampling:
+
+| Longest over the limit by more than 1 kW, four meters from 1 to 60 s | Normal | Worst solar |
+|---|---|---|
+| 1st (fastest) | 9.75 s | 9.25 s |
+| 2nd | 26 s | 22.75 s |
+| 3rd | 66 s | 66.25 s |
+| 4th (slowest) | 128.5 s | 122.75 s |
+
+No new case for the breaker. Task 3.4 keeps the comparison as a test.
+
+`CapSource::Solar` is last, so shedding wins a tie: at 0 mA the user reads the reason that protects the house.
+
+### D10. API and UI
+
+State object `solar` with `enabled` (any client must know if the mode can be chosen), `state`, `reason`, `hold_left_ms`, `grid_power_w`, `battery_power_w`, `solar_power_w`; `limits.caps.solar`; `installer.solar_rev`. The target is shown once, as the cap: upstream shows a raw and a smoothed current that disagree (#685).
+
+The settings page turns each live input into a sentence, "Right now: 1,200 W go to the grid", to compare with the meter: a reversed sign is the most common setup mistake (#106, #387).
+
+From 1,380 W of accepted grid power (4,140 W on three phases) the car charges at 6 A without any sun, at night too, with either reference. This is what the setting asks for; the page and the guide say it.
+
+On three phases, the page says that charging starts at about 4,100 W of sun, also for a car that uses one phase only: Nova does not know the car's phases.
+
+A week without sun leaves the car uncharged. The waiting banner says that the car is not charging, and to choose Normal to charge now. No notification in this change.
+
+While the charge waits for the sun, the main button is "Stay paused" ("Maintenir la pause", the label that exists), and "Resume" after it (D6b).
+
+The refresh delay goes up to 600 s and is shared: the Solar page says that a longer one makes load shedding react later when the meter stops.
+
+**One short line per field, at most 90 characters; the rest is in the help** (rule of `m2-online-help`, owner 2026-12-23). The lines:
+
+| Field | English | French |
+|---|---|---|
+| Enable solar charging | Charges the car with your spare solar power, in mode Solar of the Charging screen. | Charge la voiture avec votre surplus solaire, en mode Solaire de l’écran de charge. |
+| What Nova follows: power sent to the grid | Charging starts only if your meter shows power going to the grid. | La charge ne démarre que si votre compteur montre un envoi vers le réseau. |
+| What Nova follows: solar power for the car | Nova uses this value as it is: it does not subtract the house. | Nova prend cette valeur telle quelle : il ne retire pas ce que la maison consomme. |
+| Home battery: battery first | Nova leaves about 200 W to the grid, so that the battery keeps priority. | Nova laisse partir environ 200 W au réseau, pour que la batterie reste prioritaire. |
+| Home battery: car first | The power that charges the battery counts for the car too. | La puissance qui charge la batterie compte aussi pour la voiture. |
+| Accepted grid power (W or VA) | Only to reach the 6 A that a car needs. Above that, the sun alone. | Seulement pour atteindre les 6 A qu’il faut à une voiture. Au-dessus, le soleil seul. |
+| Keep charging when the sun drops | Charging goes on at 6 A, partly from the grid, then pauses. | La charge continue à 6 A, en partie sur le réseau, puis se met en pause. |
+| Meter value is too old after | Shared with Load shedding: longer, it reacts later if the meter stops. | Partagé avec le délestage : plus long, il réagit plus tard si le compteur s’arrête. |
+| Measurements, battery power | In W or VA (not kW). Positive if the battery supplies the house, negative if it charges. | En W ou VA (pas en kW). Positif : elle alimente la maison. Négatif : elle se charge. |
+| Measurements, solar power for the car | In W or VA (not kW). Your panels’ output, or a power worked out by your home automation. | En W ou VA (pas en kW). Production des panneaux, ou puissance calculée par la domotique. |
+
+**Notices**, only when they apply, never moved to the help: the car charges at 6 A without sun, at night too (accepted grid power of 6 A or more); charging starts at about 4,100 W on three phases; a missing measurement; the option cannot be turned off in mode Solar; a save drops the solar charge to 6 A. The live sentences and the banners stay whole.
+
+**Help topics**, each `docs/help/en/<topic>.md` and `docs/help/fr/<topic>.md`:
+
+| Topic | Beside | What it answers | Guide section |
+|---|---|---|---|
+| `solar` | Enable solar charging | What it does, the order of the steps, the check of the sign | solar, quick setup |
+| `solar_reference` | What Nova follows | Which one for which home; panels that never export | solar, which reference |
+| `home_battery` | Home battery | Battery first or car first; a battery that stays low; battery first needs a grid value in W | solar, home battery |
+| `accepted_grid_power` | Accepted grid power | Up to 6 A only; charges at night from 6 A; 16 A with sun and grid is mode Normal | solar, accepted grid power |
+| `solar_hold` | Keep charging when the sun drops | Clouds, 0 for none, longer for cars that give up | solar, clouds |
+| `battery_power` | its Measurements row | Sign, when it is needed | recipe, battery power |
+| `solar_power` | its Measurements row | Production or computed power, the car left out of the house | recipe, solar power for the car |
+
+`refresh_delay` exists: the Solar page shows the same button. `grid_power` exists too: this change adds to it, in both languages, "drawn minus sent" for a Linky with production.
+
+**UI size: the budget of 102,400 B is not enough.** A throwaway build with the lines above in both languages, the page, the two rows, three modes and the banners, without tests or polish, adds 4,330 B with the compressor of the gate [L1]: about 1,800 B of page, 1,800 B of texts, 700 B elsewhere. With `m2-online-help` at 97,906 B that is about 102,230 B: 170 B left, before the corrections that reviews bring. Sharing the form fields with Load shedding saves only 70 B. The budget goes to 110,592 B as the owner agreed; about 103,000 B are expected, and the rest is for M3. The owner agreed on a zlib estimate (5 to 6 KB, 900 B left) and is told the right one.
+
+### D11. Budgets
+
+| Item | Today | This change |
+|---|---|---|
+| Image `release esp32` | 129,904 B under the gate | UI about 4,330 B (+ 8,192 B at most), code to measure (task 6.3) |
+| Static RAM, classic | 88 B over the floor | about 1 KB, to take from `MAIN_BYTES` (probe 0.2) |
+| State buffer | 2,688 B | about 2,845 B needed, so 2,880 B: + 192 B per stream and per reply, + 384 B on the upload reserve. The assert of A16 stops the build until the rows of `m2-load-shedding` D12 are worked out again (task 5.3) |
+
+## Simulation
+
+Throwaway Python model of D1 to D5 with a 1 s step, meters of 1 to 60 s with 2 s of delay, a vehicle that follows at 1 A/s or 0.2 A/s, and a battery that regulates the grid to 0 W. Data: the nine recorded days of `divert_sim/data` with a step of 2 minutes or less, as recorded and with double panels; house load derived from the recorded grid power for three days, invented for the six solar-only ones. The numbers compare rules; they do not predict a real home. They were run again on 2026-12-23 with the rules of D1, D4 and D5 as they now stand; the trial start (Non-Goals) and the upstream comparison are from the first run. Task 7.2 replays the same days through the real code.
+
+- Meters of 1, 5, 10, 30, 60 s: 6.6 kWh a day each, 5.2, 5.2, 5.2, 5.7, 5.0 starts (max 13). A slow vehicle changes less than 1 %. Slower meters need a longer refresh delay: 75 s, 6.4 kWh and 4.6 starts; 120 s, 6.1 and 4.8; 540 s, 5.3 and 2.8.
+- Accepted grid power 0, 300, 500, 1,000 W: 6.6, 7.6, 8.3, 10.2 kWh to the car, of which 0.5, 0.7, 1.0, 2.1 bought; 5.2, 6.0, 6.8, 5.8 starts.
+- `unavailable` every 2 minutes on the recorded days: 5.7 starts (max 11) and 5.4 kWh; pausing at once gave 94 starts and 0.1 kWh.
+- Nobody plugged in, or a full car: 5 pauses a day (max 10, 13 with double panels).
+- Grid power averaged by the meter over 60, 120, 300 s: 5.3, 6.0, 5.7 starts, 0.49, 0.58, 0.91 kWh bought, and 63, 108, 166 changes of current a day against 58.
+- Two chargers in mode Solar on one meter: 32 starts a day for one of them (max 56) and 2.8 kWh bought, against 5.2 and 0.5.
+- Reversed sign: the current climbs to its maximum, 65 of 72 kWh bought.
+- A single-phase car on a three-phase charger, panels x 5: 0.3 kWh bought a day, no oscillation, but 4.1 kW are needed to start.
+- **Upstream**, own model written from audit 2.2 and the issue texts. On recorded days its energy is about the same as Nova's (grid 6.5 against 6.6 kWh; raw production 9.9 against 9.5): what it loses, it loses in the failures. Surplus to 0 at 16 A: Nova stops after 310 s; upstream after 630 s, still at the old current all that time in the frozen case (0.65 against 0.13 kWh bought). A 30 s reading applied again every 5 s: the current reaches 23 A for a surplus of 8.7 A.
+
+## Upstream failures and what prevents them here
+
+| # | Upstream failure | Here | Scenario or test |
+|---|---|---|---|
+| 1 | Charge never stops if divert did not start it (#387, #283, #691) | D6: the cap applies to any charge | "Mode Solar always decides the charge it finds", "Nova restarts during a solar charge" |
+| 2 | Current frozen above the surplus (#513) | Every reading can lower it, to 6 A, and 6 A without the sun for it ends with the hold (D1) | "Cloud"; INV2 |
+| 3 | Two delays in series, 16 min and more | One delay, the hold | "Cloud longer than the hold" |
+| 4 | Raw and smoothed currents disagree (#685) | One target, no smoothing setting | contract test |
+| 5 | Old reading applied to a new current, or a reading of the other type used (#901, #1409) | A1, D3; one reference | "Reading held for 30 s", "Slow vehicle", "Both topics received"; INV3 |
+| 6 | Dead or very slow feed (#1397, #203, #199) | D5: 6 A for one hold, then a pause; the screen says at once that the value is too old | "Meter stops", "Slow meter", "Bad value every two minutes" |
+| 7 | Full current at the start (#388, #312) | A10 | "Wake in the morning" |
+| 8 | Relay clicks without a car (#774) | A11: no relay. 1 to 13 `$FS`/`$FE` pairs a day without a car (mean 5), no flash, no EEPROM: a rule on vehicle presence is not worth its states | L2 task 7.3 counts them |
+| 9 | Cars that give up after pauses (#587, #684) | Hold, for missing data too, and 60 s before a start; at most 10 starts/h at 300 s. A car that needs more than 6 A is a later change | "Worst case", "Bad value every two minutes" |
+| 10 | Mode lost at restart (#481, #1342) | Mode in the user record | "Mode Solar restored" |
+| 11 | Hidden timers win (#676, #812, #492) | The banner names what decides, and a resume works without sun too (D6b) | "Paused by the user in mode Solar", "Resume at night in mode Solar" |
+| 12 | Reversed sign (#106, #387), wrong voltage topic | Sentence on the page, and a check step in the guide's quick setup. No automatic warning (R8) | "Exporting" |
+| 13 | Battery never charges again (#184) | D2 | "Car charging when the battery wants power" |
+
+Not relevant: smoothing settings (none here); the shaper waking the car (shedding has its own rules). Accepted limit: a hybrid inverter that dislikes a drop from 24 to 6 A (#685); a slower fall would buy grid power for every other home.
+
+## Invariants (each has a test task)
+
+- INV1. The solar cap rises only to a value that no target of the last 60 s is under (3.2).
+- INV2. After a reading with `G' > aim`, the cap is at most `I_high + (aim - G') / (V x phases)` or 6000 mA; with the other reference, at most `S / (V x phases)` or 6000 mA. So accepted grid power never gives more than 6000 mA (3.2).
+- INV3. Turns without a new needed reading never lower the target; the hold is the only fall by time (3.2).
+- INV4. With any needed input not live, the cap never rises and is at most 6000 mA, 0 mA when no charge runs and no start of Nova's is in progress (D4). An input that is not needed changes nothing (3.2, 3.3).
+- INV5. The cap never goes from 0 to above 0 in a turn where the last 60 s hold a target under 6000 mA or an input that was not live (3.2).
+- INV6. The cap is 0 mA at the latest one hold time after the first reading that was not enough or input that was not live, unless two enough live readings at least 60 s apart came since, with no other between. A start in progress may push this to 15 s after its command, never more. No change of settings restarts the time (3.3).
+- INV7. In mode Solar the permitted current is never above the lowest of the other caps of the same turn (3.4).
+- INV8. For the same readings, `$GG` and commanded current, the shedding cap is the same with solar as without, turn by turn (3.4).
+- INV9. Without an accepted resume, a solar pause never ends a user pause or an external stop. No resume decision is still pending after a control turn that ends with a closed gate (3.5).
+- INV10. No `$FE` or `$SB` before the `$SC` of the solar target is accepted (3.5).
+- INV11. Mode Solar with the option off gives 0 mA (3.4).
+- INV12. With battery first and a grid value in W, a battery that has room and regulates the grid to a value between -150 and +150 W gets its full charge back within the descent and one hold (7.1).
+- INV13. No cap proven under one reference or battery setting is used under another, nor one proven with another accepted grid power or phase count (3.3).
+- INV14. A resume is accepted behind a closed gate only when every cap but the solar one is at least 6000 mA, no other gate is closed and the option is on (3.5).
+- INV15. No first `$FE` or `$SB` of a start leaves in a turn, or after a turn, whose newest needed reading is not enough or not live, until 60 s of enough readings have passed again (3.3).
+- INV16. A wake that is not Nova's (delay timer, button, console, end of a fault) never raises the solar cap from 0 mA (3.3).
+
+## Failure modes, by step
+
+Steps: S1 a reading is taken; S2 the current falls; S3 the hold ends, `$FS`; S4 the start, `$SC` then `$FE`; S5 the mode command and its record; S6 the solar settings record; S7 a resume without sun (D6b). The record of the topics keeps the failure modes of `m2-measurements-page`, plus the refusal of D8, which stores nothing.
+
+| Step | Error | Power cut | Restart | Concurrent request | Client gone | Stale or reordered input |
+|---|---|---|---|---|---|---|
+| S1 | Bad payload: error, 6 A for at most one hold, reason shown | Readings are RAM: 0 mA, two new ones and 60 s needed | Same | Measurement settings stored: all inputs reset, 6 A for at most one hold | n/a | Retained: never live. Grid and battery out of step: at worst a fall to 6 A, held, back after 60 s |
+| S2 | `$SC` refused: the link sends it again, the cap stays low | Controller boots locked; Nova asks 0 | Controller heartbeat falls back to 6 A, Nova asks 0 at boot | A lower user limit or shedding: the minimum applies | n/a | Current unknown (`$GG` silent): the low target uses 0 A, so no rise |
+| S3 | `$FS` lost: sent again as for any pause | Boot lock holds; two readings, 60 s and the dwell before a start. A user pause is lost (A33): only Off is stored | Pause handed over (A8) | Resume by the user: accepted, waits for the sun (S7). Mode Normal at the same time: the charge goes on in Normal, as asked | Same | A sunny reading after `$FS`: a new 60 s and the dwell |
+| S4 | `$SC` refused: no `$FE` (A10). `$FE` refused: "paused externally", as today | Locked, then as at boot | Before `$FE`: pause handed over. After: 0 mA at boot, `$FS`, then a normal start. One more relay cycle | Pause, Off or shedding before `$FE`: cancels it | n/a | Surplus or reading lost before `$FE` leaves, `$SC` pending included: no `$FE`. After it has left: 6 A and the hold. No outcome read in 15 s: 0 mA, `$FS` |
+| S5 | Write fails: the mode runs unsaved, reported as today | Before the write: the old mode at boot | Same as power cut | Option turned off at the same time: 0 mA, `option_off` | The mode was accepted: it applies | Repeated command: no change |
+| S6 | Write fails: old settings run and stay | Old or new record, never a mix (`nvs-map`) | Same | Shedding or limits PUT: one writer at a time, each keeps the other's fields. Reference, battery, accepted power or phases changed during a charge: enters again, the hold keeps its start (D6) | The write ends; `solar_rev` shows it | A form older than the stored settings: the page marks the changed fields |
+| S7 | The later `$FE` refused or without effect: "paused externally", as today. Pressed by mistake: "Stay paused" or a second press | Pause and resume are both lost: the pause is Nova's after its `$FS`, and the sun starts the car, as the resume asked | Handed over if confirmed after `$FS` (A27), else "paused externally": no start | Pause or Off after it: they win. A stop at the sleeping controller: not seen, the sun starts the charge (A28). Another gate closes before the conversion: cancelled, the stop is back. Two resumes: the second changes nothing | The resume was accepted: it applies | A button press replayed: at most a second resume. No reading: still 0 mA, no start |
+
+Damaged installer record: charging is already stopped by the missing installer maximum. Damaged user record: mode Off.
+
+## Risks / Trade-offs
+
+- **R1. A battery with an error above 200 W** (A21) loses its charge to the car once the car charges. Battery power is only a part of the answer: Nova then sees the battery empty itself into the car and stops that, but not the charge that the battery does not get. SIM, 250 W, sun falling from 6 to 3 kW: the battery gets 2.5 of 12.5 kWh with it, 0.6 without. The guide tells how to see it (the battery stays low on sunny days) and to use mode Normal or Off until it is full. Real errors are measured in `v1-real-charger-validation`.
+- **R2. A car bought at 6 A.** Holds buy about 0.5 kWh a day on the recorded days. It is the owner's choice, and adjustable to 0.
+- **R3. Shared measurement code.** INV8, the comparison of D9, and the shedding suite unchanged.
+- **R4. RAM of the classic chip.** Probe 0.2 before any code; the levers are those of `m2-load-shedding` D12.
+- **R5. A car asleep after a long night** may ignore the morning's pilot. Only real vehicles can tell.
+- **R6. No solar panels on the bench.** L2 and fed topics cover the logic, not a real roof.
+- **R7. Zero-export homes depend on their home automation** (D1b). A wrong or repeated value buys grid power; the hold and the refresh delay bound a lost value, not a wrong one. Said on the page and in the guide.
+- **R8. Reversed sign, or a meter that does not see the car:** the current climbs to the installer maximum or the load shedding cap and buys from the grid. No automatic warning: with a home battery the grid power does not move when the car starts, so a test would cry wolf. The guide's quick setup has a check step: start a charge and see the page's figure move toward "from the grid".
+- **R9. Two chargers in mode Solar on one meter** chase each other. The guide: one at a time in mode Solar, or an automation that splits the power.
+- **R10. A meter that sends averages** over more than about a minute makes the current swing. The guide: send raw values.
+- **R11. A stop at the charger during a solar wait is not seen** (A28). Nova owns the button, so only the controller's own timer or menu is concerned. The guide: choose Off in Nova.
+- **R12. A pause does not survive a power cut** (A33), in both modes. The guide: Off for a stop that must last.
+- **R13. Battery first with a meter in VA** loses the battery's charge to the car (D2b). Nova cannot see it: the help, the guide and the check "the battery stays low on sunny days" (R1) are the only defence.
+
+## Migration Plan
+
+Additive: defaults for old records, `api_version` unchanged. Before going back to an older image: choose Normal and set the solar page back to its defaults, option off. Otherwise the older image finds an installer record of a newer version and stops charging until the installer saves the limits again. **Clear the topics of battery power and solar power for the car too**, before the update: with one of them stored, the older image cannot read the MQTT record and loses the broker and every topic, load shedding's included. The guide says both.
+
+Later work is not blocked: OCPP profiles are one more cap; schedules can choose the mode; HTTP measurements feed the same inputs.
+
+## Owner decisions
+
+| # | Question | State |
+|---|---|---|
+| Q1 | The fixed 200 W export of battery first | Design choice, confirmed by an independent review; not a setting |
+| Q2 | UI budget 110,592 B | Yes, 2026-12-23, on a wrong estimate. Still needed with the right one (D10): tell the owner before task 6.1 |
+| Q3 | Solar settings behind the installer PIN, mode Solar free for everyone | Yes, 2026-12-23 |
+| Q4 | Accepted grid power | Bought only up to 6 A, both references, 2026-12-23 |
+| Q5 | Minimum current of the car | Later, a change of its own, 2026-12-23 |
+| Q6 | Fed topics on the test charger (group 9): publishing to the owner's broker | **Open.** Ask on the day; nothing is published without a yes |
+
+Decided 2026-12-23: the Measurements page comes first, as its own change; the second reference; the home automation publishes the available power for zero-export homes, no trial start.
