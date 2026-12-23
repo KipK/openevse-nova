@@ -100,6 +100,12 @@ impl EvCurrent {
             .is_none_or(|at| now_ms.saturating_sub(at) > METER_SILENT_MS)
     }
 
+    /// The latest `$GG` current as it was read, above what the vehicle is told too; `None` while
+    /// silent.
+    pub(crate) fn latest_ma(&self, now_ms: u64) -> Option<u32> {
+        Some(self.meter_ma).filter(|_| !self.is_silent(now_ms))
+    }
+
     /// The range recorded from the two windows before `received_at_ms` until now. Each window
     /// starts with the whole second it falls in, so it covers up to 1 s more, never less.
     pub fn since(&self, received_at_ms: u64) -> EvRange {

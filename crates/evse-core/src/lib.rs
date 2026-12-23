@@ -16,6 +16,8 @@
 //!
 //! [`shedding`] holds the load shedding settings (change `m2-load-shedding`).
 //!
+//! [`solar`] sizes the charge on spare solar power (change `m2-solar-divert`).
+//!
 //! [`measurement`] holds the raw readings that MQTT hands to the meter input (change
 //! `m2-mqtt-client`, design D4).
 // Cargo `[lints]` do not reach doctests (design D13).
