@@ -262,6 +262,9 @@ test('Details and the limit sheet trap focus, close on Escape and restore focus'
     await expect(close).toBeFocused();
     await page.keyboard.press('Escape');
     await expect(dialog).toHaveCount(0);
+    // The browser gives the focus back at once, the `close` event of the window again a moment later: after it, the
+    // window is empty. Without this wait, that second time can take the focus from the next button.
+    await expect(page.locator('dialog .body > *')).toHaveCount(0);
     await expect(trigger).toBeFocused();
   }
   await page.setViewportSize({ width: 1280, height: 720 });
