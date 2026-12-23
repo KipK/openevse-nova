@@ -186,6 +186,7 @@ State of the module: the tracked target, the 60 s window of low targets, the pha
 - **Fall of a car that follows slowly** (deviation 1, added in group 3): for 15 s after the cap fell, the highest current is also the latest `$GG` as read, not cut at the commanded current. *Why:* the recorded high is cut there and goes back 7 s only, so a car that needs 10 s to go down caused a second fall at a constant sun. *Bound:* it can only delay a fall, by 15 s at most, with the grid reference only, and it never raises anything (test `a_current_read_too_high_delays_a_fall_by_15_s_at_most`).
 - **Rise and start:** in such a turn too, to the lowest target, computed with the **lowest** current, over 60 s and since the reading before the newest one of **each** needed topic. The window is seeded with 0 when waiting begins and while an input is not live (A4).
 - **Each topic proves for itself** (safety review of group 3). A new reading of any needed topic lowers the cap and begins a doubt or a hold, but it says nothing about a topic that has not spoken since: counted for both, a battery that repeats 0 W every 10 s turned one good reading of a 75 s meter into 60 s of sun, and the charge never paused in 4 h (2.8 kWh bought; now 300 s and 58 Wh). *Cost:* a start or a rise needs two readings of the slower topic, so nothing up to a period of 30 s, and 120 s at most instead of 60 with a battery every 60 s. The end of a hold needs its first reading after the 60 s: 90 s at most with a period of 30 s, 120 s with 60 s.
+- **A value counts until the next one arrives** (task 7.1). The window held the values received only: a meter that publishes on change, quiet for 61 to 90 s after a low value, opened the cap 5 s after the sun came. Now each new reading of a needed topic first counts the target that was in force until it arrived. *Cost:* a start or a rise comes one meter period later at most, measured from the first good value: 60 to 65 s with a meter of 1 or 5 s, 70 s at most with 10 s, 90 s with 30 s, 120 s with 60 s (60 s before, for the last three). On the recorded days: 7.0 instead of 7.1 kWh with a 10 s meter, 6.8 instead of 7.1 with 30 s, 6.6 instead of 7.0 with 60 s, for as many starts or fewer and as much bought or less. The bounds of D4 are the same, measured again: 38 and 10 starts in the worst hour at holds of 0 and 300 s.
 - **The window is 60 to 65 s long** (deviation 3): 13 buckets of 5 s, the one that it begins in taken whole. *Why:* a fixed 52 bytes instead of every reading of a 1 s meter. *Bound:* never under 60 s; a start or a rise comes 5 s later at most.
 - 60 s is not a setting. SIM, mean of the nine days as recorded, hold 300 s, 10 s meter:
 
@@ -443,6 +444,57 @@ Throwaway Python model of D1 to D5 with a 1 s step, meters of 1 to 60 s with 2 s
 - A single-phase car on a three-phase charger, panels x 5: 0.3 kWh bought a day, no oscillation, but 4.1 kW are needed to start.
 - **Upstream**, own model written from audit 2.2 and the issue texts. On recorded days its energy is about the same as Nova's (grid 6.5 against 6.6 kWh; raw production 9.9 against 9.5): what it loses, it loses in the failures. Surplus to 0 at 16 A: Nova stops after 310 s; upstream after 630 s, still at the old current all that time in the frozen case (0.65 against 0.13 kWh bought). A 30 s reading applied again every 5 s: the current reaches 23 A for a surplus of 8.7 A.
 
+### The real code on whole days (tasks 7.1 and 7.2, 2026-12-23) [L1]
+
+The real `Charger` with the fake controller, a step of 500 ms, `$GG` 1 s late, a car at 1 A/s. Tests: `charger_solar_days.rs` (invented days) and `charger_solar_recorded.rs` (upstream's days, read in place, run by hand; one missing directory and it says why it skips).
+
+**Recorded days**, grid value every 10 s and 2 s late, hold 300 s, mean per day: kWh to the car (bought), starts (max). The house load of the six solar-only days is invented, and not the one of the model.
+
+| | Real code | Model above | Upstream, model from audit 2.2 |
+|---|---|---|---|
+| Grid surplus, nine days | 7.0 (0.4), 5.2 (10) | 6.6 (0.45), 5.2 (10) | 7.7 (0.6), 5.0 (12) |
+| Same with double panels | 18.7 (0.4), 5.4 (14) | 18.3, 5.1 (13) | 20.6 (0.6), 2.9 (7) |
+| Raw production, six solar-only days | 9.7 (1.7), 3.8 (7) | 9.5 (2.0) | 10.1 (1.8), 2.8 (7) |
+| Grid surplus, meter of 1, 5, 30, 60 s | 7.1, 7.1, 6.8, 6.6 kWh; 5.2, 5.2, 4.0, 4.0 starts | 6.6 kWh each; 5.2, 5.2, 5.7, 5.0 starts | |
+
+Failures 2, 3 and 5, same tests:
+
+| Case | Nova | Upstream's model |
+|---|---|---|
+| Surplus from 16 A to 0 | stops after 302 s at 6 A, 120 Wh bought | after 553 s: 216 Wh at 6 A, 564 Wh when frozen at 16 A |
+| Surplus from 32 A to 0 | 302 s, 141 Wh | 963 s, 394 Wh: the smoothing alone |
+| 8.7 A of sun, a 30 s reading applied again every 5 s | 8 A at most | 32 A |
+
+The audit does not say what upstream asks for under 6 A, so both ways are shown. It says that the 600 s of minimum charge run beside the smoothing, so the 16 minutes come from 32 A here, not from two delays one after the other. The PV ratio is 1.
+
+**Invented days**, a clear day and two of broken clouds, panels of 6 kW (12 on three phases, 9 with a battery); each cell has the three days:
+
+| Home | Starts | From the sun, kWh | Bought, kWh | Changes of current |
+|---|---|---|---|---|
+| meter 1 s, 4 s late | 1, 20, 15 | 35.1, 16.1, 16.3 | 0.0, 2.2, 1.8 | 51, 520, 540 |
+| meter 10 s, 4 s late | 1, 20, 14 | 35.1, 15.6, 15.9 | 0.0, 2.3, 1.9 | 55, 229, 246 |
+| meter 30 s, 4 s late | 1, 20, 14 | 35.1, 15.2, 15.6 | 0.0, 2.7, 2.2 | 52, 138, 155 |
+| meter 60 s, 4 s late | 1, 20, 14 | 35.1, 13.6, 14.2 | 0.0, 3.0, 2.8 | 49, 120, 132 |
+| car at 0.2 A/s | 1, 20, 14 | 35.1, 15.1, 15.4 | 0.0, 2.6, 2.3 | 53, 239, 274 |
+| meter on change of 10 W | 1, 20, 15 | 35.1, 16.0, 16.2 | 0.0, 2.1, 1.8 | 49, 473, 482 |
+| meter on change of 50 W | 3, 10, 12 | **2.4, 1.8, 2.2** | 0.0, 0.6, 0.5 | 6, 50, 50 |
+| three phases, car on one | 1, 5, 4 | 58.9, 27.5, 27.2 | 0.0, 1.4, 1.2 | 47, 561, 555 |
+| three phases, car on three | 1, 20, 17 | 70.6, 32.9, 31.5 | 0.0, 6.0, 5.4 | 33, 159, 168 |
+| 200 var | 1, 20, 14 | 35.3, 15.8, 16.0 | 0.0, 2.2, 1.9 | 371, 318, 345 |
+| 300 var | 1, 20, 15 | 34.1, 15.5, 15.7 | 0.1, 2.2, 1.9 | 607, 372, 419 |
+| 300 var, 300 VA off | 1, 19, 13 | 33.7, 14.8, 14.8 | 0.0, 2.0, 1.6 | 36, 203, 217 |
+| car first | 1, 13, 10 | 54.1, 27.6, 27.3 | 0.1, 0.3, 0.3 | 61, 324, 321 |
+| car first, battery power every 60 s | 1, 20, 16 | 53.3, 24.8, 24.6 | 0.1, 0.4, 0.4 | 162, 334, 296 |
+| battery first | 1, 21, 20 | 44.0, 17.6, 17.6 | 0.0, 0.1, 0.1 | 45, 215, 251 |
+
+"From the sun" includes what the car takes from a battery. A meter on change of 50 W is often quiet for more than the 90 s of the refresh delay, because the car itself keeps the grid power steady: each silence is a missing value (D5).
+
+**Constant sun and load:** no change of current in the second hour, one start, and the current that the sun allows, without a battery and with a full one behind battery first (meters of 1 to 60 s, cars of 0.2 and 1 A/s, holds of 0 and 300 s, accepted grid power, three phases). The hole of D2b is there from 200 var, and closed by the 300 VA.
+
+**Two limits found with car first, not solved** (figures of throwaway scans over meters, delays and batteries). The grid power and the battery power are never measured at the same moment. While the battery gives way to a car that starts or rises, an older grid power joined with a newer battery power shows a purchase that is not there. Seen with a surplus of 1,500 W: the car takes 1,380 W, the grid value of 4 s ago says +501 W and the battery value of 3 s ago -489 W, so 12 W look bought.
+- *At constant sun the current can move by 1 A*, down at such a reading and up after 60 s: up to 18 changes in 10 minutes, no relay cycle, 4 % of the energy on average in the worst set of meters.
+- *With a short hold and a small surplus (1,400 to 1,700 W) the charge stops and starts*: up to 34 starts an hour at 0 s, 22 at 60 s, 15 at 120 s, 11 at 180 s, none at 240 s or with the default 300 s. The 40 an hour of the bound hold. The doubt (D4) does not help, because it needs a reading without a purchase. Ignored test: `car_first_without_a_hold_starts_once`.
+
 ## Upstream failures and what prevents them here
 
 | # | Upstream failure | Here | Scenario or test |
@@ -465,7 +517,7 @@ Not relevant: smoothing settings (none here); the shaper waking the car (sheddin
 
 ## Invariants (each has a test task)
 
-- INV1. The solar cap rises only to a value that no target of the last 60 s, or since the reading before the newest one of any needed topic, is under (3.2).
+- INV1. The solar cap rises only to a value that no target in force in the last 60 s, or since the reading before the newest one of any needed topic, is under (3.2).
 - INV2. After a reading with `G' > aim`, the cap is at most `I_high + (aim - G') / (V x phases)` or 6000 mA; with the other reference, at most `S / (V x phases)` or 6000 mA. So accepted grid power never gives more than 6000 mA (3.2).
 - INV3. Turns without a new needed reading never lower the target; the hold is the only fall by time (3.2).
 - INV4. With any needed input not live, the cap never rises and is at most 6000 mA, 0 mA when no charge runs and no start of Nova's is in progress (D4). An input that is not needed changes nothing (3.2, 3.3).
