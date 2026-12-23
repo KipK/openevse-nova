@@ -87,7 +87,10 @@ export function sheddingBanner(state: State): { key: string; why?: string } | nu
   return { key: needsInstaller.includes(shedding.reason ?? '') ? 'shedding.banner.paused_fix' : 'shedding.banner.paused', why };
 }
 
-/** Load shedding closes no gate of its own: its pause is a cap below 6 A, so it is named instead of "below minimum". */
+/** Load shedding and solar charging close no gate of their own: their pause is a cap below 6 A, so they are named
+ * instead of "below minimum". */
 export function gateKey(gate: string, state: State | null): string {
-  return `charge.gate.${gate === 'below_minimum' && state?.limits.binding === 'load_shedding' ? 'load_shedding' : gate}`;
+  const binding = state?.limits.binding;
+  const named = gate === 'below_minimum' && (binding === 'load_shedding' || binding === 'solar');
+  return `charge.gate.${named ? binding : gate}`;
 }

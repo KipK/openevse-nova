@@ -1,6 +1,6 @@
 //! The embedded UI's size gate on the host (`m1-web-ui` design D13, task 3.4): all of
 //! `firmware/esp32/ui/*` together, gzipped by the firmware build's own compressor, fits in
-//! 102,400 B. The compressor, its options and the sum are `firmware/esp32/ui_pack.rs`, the one
+//! 110,592 B. The compressor, its options and the sum are `firmware/esp32/ui_pack.rs`, the one
 //! source file that `build.rs` includes too, so this gate and the firmware build cannot disagree.
 
 include!("../../../firmware/esp32/ui_pack.rs");
@@ -87,15 +87,15 @@ fn incompressible(n: usize, seed: u64) -> Vec<u8> {
 
 #[test]
 fn scenario_oversized_ui() {
-    // 110 KB that does not compress: past the budget by about 10 KB, refused with the numbers.
-    let dummy = gzip(&incompressible(110 * 1024, 0x9E37_79B9_7F4A_7C15)).expect("gzip");
+    // 120 KB that does not compress: past the budget by about 12 KB, refused with the numbers.
+    let dummy = gzip(&incompressible(120 * 1024, 0x9E37_79B9_7F4A_7C15)).expect("gzip");
     assert!(dummy.len() > UI_BUDGET_BYTES);
     let sizes = vec![
         ("index.html".to_string(), 365),
         ("dummy.bin".to_string(), dummy.len()),
     ];
     let refusal = check_budget(&sizes).expect_err("over the budget");
-    assert!(refusal.contains("over the budget of 102400 B"), "{refusal}");
+    assert!(refusal.contains("over the budget of 110592 B"), "{refusal}");
     assert!(
         refusal.contains("dummy.bin"),
         "the refusal names the file: {refusal}"

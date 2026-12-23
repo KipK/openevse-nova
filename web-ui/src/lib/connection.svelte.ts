@@ -4,6 +4,7 @@ import { ApiClient } from './api';
 import { createInstaller, type PinStatus } from './installer.svelte';
 import { createBuildCheck } from './build-check';
 import type { Shedding } from './shedding';
+import type { Solar } from './solar';
 import { allowsRequest, deriveHealth, SILENCE_MS } from './health';
 import type { Connection, HealthState } from './health';
 
@@ -15,15 +16,17 @@ const RECENT_HTTP_MS = 5_000;
 const CLOSE_GRACE_MS = 3_000;
 const RETRY_MS = [0, 1_000, 2_000, 4_000, 8_000, 10_000];
 
-export const capSources = ['comms_loss', 'cable', 'controller_max', 'installer', 'user', 'load_shedding'] as const;
+export const capSources = ['comms_loss', 'cable', 'controller_max', 'installer', 'user', 'load_shedding', 'solar'] as const;
 type CapSource = typeof capSources[number];
 
 export interface State extends HealthState {
   seq: number;
-  installer: { pin_status: PinStatus; commissioned: boolean; limits_rev?: number; system_rev?: number; shedding_rev?: number };
+  installer: { pin_status: PinStatus; commissioned: boolean; limits_rev?: number; system_rev?: number; shedding_rev?: number; solar_rev?: number };
   settings_rev: number;
   /** Absent from a unit without load shedding, as are its cap and `installer.shedding_rev`. */
   shedding?: Shedding;
+  /** Absent from a unit without solar charging, as are its cap and `installer.solar_rev`. */
+  solar?: Solar;
   /** Nova's own meter (`energy.*`), never the controller's `$GU`. */
   energy: { session_wh: number; session_charge_time_s: number; session_open: boolean; total_wh: number };
   vehicle_connected: boolean | null;

@@ -13,6 +13,7 @@
   import MqttEditor from './MqttEditor.svelte';
   import Measurements from './Measurements.svelte';
   import SheddingEditor from './SheddingEditor.svelte';
+  import SolarEditor from './SolarEditor.svelte';
   import { setBuild } from './Help.svelte';
   import Icon from './Icon.svelte';
   import Reload from './Reload.svelte';
@@ -22,7 +23,7 @@
   import { formatDuration } from './lib/charge';
 
   const tabs = ['charge', 'history', 'settings'] as const;
-  const sections: readonly string[] = ['status', 'installer', 'wifi', 'mqtt', 'measurements', 'shedding', 'update', ...planned];
+  const sections: readonly string[] = ['status', 'installer', 'wifi', 'mqtt', 'measurements', 'shedding', 'solar', 'update', ...planned];
   const pages = [...tabs, ...sections];
 
   // Fragments allow Back and Forward without loading an asset or reopening the stream.
@@ -178,7 +179,7 @@
       <FirmwareUpdate {connection} {now} />
     {:else if page === 'wifi'}
       <Wifi {connection} {now} />
-    {:else if page === 'mqtt' || page === 'measurements' || page === 'shedding'}
+    {:else if page === 'mqtt' || page === 'measurements' || page === 'shedding' || page === 'solar'}
       <!-- Installer sections: the password page stands in for them without a session. -->
       {#if !connection.installer.unlocked}
         <Installer {connection} {now} />
@@ -186,8 +187,10 @@
         <MqttEditor {connection} {now} />
       {:else if page === 'measurements'}
         <Measurements {connection} {now} />
-      {:else}
+      {:else if page === 'shedding'}
         <SheddingEditor {connection} {now} />
+      {:else}
+        <SolarEditor {connection} />
       {/if}
     {:else if page === 'status'}
       <Status {connection} {now} />

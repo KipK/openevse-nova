@@ -1,12 +1,14 @@
 /** The installer MQTT and measurements documents of the Nova v1 API. */
 export const quantities = [
   'grid_power', 'grid_voltage', 'grid_current_l1', 'grid_current_l2', 'grid_current_l3', 'grid_power_limit',
+  'battery_power', 'solar_power',
 ] as const;
 export type Quantity = typeof quantities[number];
 /** Unit message key per quantity (watts positive = import, amperes, volts line to neutral). */
 export const unitKey: Record<Quantity, string> = {
   grid_power: 'unit.watts', grid_voltage: 'unit.voltage', grid_current_l1: 'unit.amps', grid_current_l2: 'unit.amps',
   grid_current_l3: 'unit.amps', grid_power_limit: 'unit.watts',
+  battery_power: 'unit.watts', solar_power: 'unit.watts',
 };
 
 export type Reading = { value_milli?: number; error?: 'too_long' | 'not_a_number' | 'out_of_range'; age_ms: number; retained?: boolean };

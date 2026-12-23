@@ -1,6 +1,9 @@
+import { untrack } from 'svelte';
 import { ApiError } from './api';
 import type { createConnection } from './connection.svelte';
+import type { MeasurementsDocument } from './mqtt';
 import { toForm, toUpdate, type SheddingForm, type SheddingSettings } from './shedding';
+import { toSolarUpdate, type SolarForm, type SolarSettings } from './solar';
 
 type Connection = ReturnType<typeof createConnection>;
 type SystemFields = {
@@ -32,13 +35,14 @@ export function installerWriteError(error: ApiError) {
   if (error.code === 'busy') return 'system.busy';
   if (error.code === 'image_not_confirmed') return 'installer.image_not_confirmed';
   if (error.code === 'storage_error') return 'system.storage';
+  if (error.code === 'texts_too_long') return 'system.texts_too_long';
   return uncertain(error) ? 'system.save_unknown' : 'system.save_failed';
 }
 
 /** Keep served values separate from drafts. The revision is sampled when the queued GET is dispatched. */
 function createResource<Document extends object, Draft extends object>(
   connection: Connection,
-  resource: 'system' | 'limits' | 'shedding',
+  resource: 'system' | 'limits' | 'shedding' | 'solar',
   storedFields: (document: Document) => Draft,
   enabled?: () => boolean,
 ) {
@@ -177,4 +181,28 @@ export function createShedding(connection: Connection) {
         connection.api.installer<SheddingSettings>('PUT', shedding.path, toUpdate({ ...toForm(document), ...edits })));
     },
   });
+}
+
+export function createSolar(connection: Connection) {
+  const solar = createResource<SolarSettings, SolarForm>(connection, 'solar', document => document);
+  return Object.assign(solar, {
+    save() {
+      return solar.write((document, edits) =>
+        connection.api.installer<SolarSettings>('PUT', solar.path, toSolarUpdate({ ...document, ...edits })));
+    },
+  });
+}
+
+/** The measurements document, read once by a page that only names what is not set up: a failed read says nothing. */
+export function createMeter(connection: Connection) {
+  let document = $state.raw<MeasurementsDocument>();
+  let asked = false;
+  $effect(() => {
+    if (asked || !connection.health.installerActions || !connection.installer.unlocked) return;
+    asked = true;
+    untrack(() => connection.api.installer<MeasurementsDocument>('GET', '/api/v1/installer/measurements'))
+      .then(answer => { document = answer; })
+      .catch(() => {});
+  });
+  return { get document() { return document; } };
 }

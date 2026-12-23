@@ -31,6 +31,8 @@ async function open(page: Page, hash: string, lost: boolean) {
   }));
   await page.route('/api/v1/installer/measurements', route => route.fulfill({ json: measurements }));
   await page.route('/api/v1/installer/mqtt', route => route.fulfill({ json: mqtt }));
+  await page.route('/api/v1/installer/solar', route => route.fulfill(
+    { json: { enabled: false, reference: 'grid', accepted_grid_power_w: 0, hold_s: 300, battery: 'none', refresh_delay_s: 60 } }));
   await page.route('/api/v1/installer/limits', route => route.fulfill(
     { json: { max_current_ma: 32000, phases: 3, phases_defaulted: false, saved: true, apply_pending: false } }));
   await page.route('/api/v1/installer/shedding', route => route.fulfill(
@@ -87,7 +89,7 @@ test('French measurements after a damaged record, 360×640: every row unfolded',
   try {
     await open(page, '#measurements', true);
     await expect(page.locator('details')).toHaveCount(0);
-    await expect(page.locator('input[id$=-topic]')).toHaveCount(6);
+    await expect(page.locator('input[id$=-topic]')).toHaveCount(8);
     await check(page, 'measurements-lost-fr-360');
   } finally {
     await page.close();

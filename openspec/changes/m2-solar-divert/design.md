@@ -414,6 +414,8 @@ The image is not the limit: 120,496 B are free under its gate. The owner accepte
 | Heap, esp32s3 | 75,400 B free, 6,176 B per stream | 75,208 B, 6,368 B per stream [L2] (table below) |
 | State buffer | 2,688 B | widest state 2,838 B (task 5.3 [L1]), so 2,880 B: + 192 B per stream and per reply, + 384 B on the upload reserve |
 
+**UI measured (task 6.3, 2026-12-23, compressor of the gate [L1]):** 103,112 B, +4,739 B over `main` at 98,373 B (6.2 +4,139 B, 6.3 +600 B), 7,480 B free under 110,592 B. `release esp32` image: to measure after the merge.
+
 **Upload reserves with 2,880 B** (the rows of `m2-load-shedding` D12, worked out again in task 5.3). HTTP headroom of the read cache 2 x (2,048 + 2,880) + 512 = 10,368 B; hot reserve 32,768 + 10,368 = 43,136 B; held reserve 43,136 + 960 (slot table) = 44,096 B, the figure that `ota.rs` asserts; full reserve 44,096 + 24 x 512 = 56,384 B. With the work block of 5,544 B: held need 49,640 B, full need 61,928 B, the figures of `tests/l2/test_stream_heap.py`.
 
 Measured on `test esp32s3`, `test_stream_heap.py` whole (task 5.4, L2; on the classic chip esp-emu runs no network task, so the file skips there and its free heap stays L3):

@@ -15,8 +15,10 @@ const help = (body: string, last = '[Guide](../../load-shedding.md#quick-setup)'
 const meters = {
   grid_power_topic: 'meter/power', grid_current_l1_topic: '', grid_current_l2_topic: '', grid_current_l3_topic: '',
   grid_voltage_topic: '', grid_power_limit_topic: '', use_retained: false, mqtt_state: 'connected',
-  readings: { grid_power: null, grid_voltage: null, grid_current_l1: null, grid_current_l2: null, grid_current_l3: null, grid_power_limit: null },
+  readings: { grid_power: null, grid_voltage: null, grid_current_l1: null, grid_current_l2: null, grid_current_l3: null, grid_power_limit: null,
+    battery_power: null, solar_power: null },
 };
+const sun = { enabled: true, reference: 'grid', accepted_grid_power_w: 0, hold_s: 300, battery: 'car_first', refresh_delay_s: 90 };
 const mqtt = {
   enabled: true, host: 'broker.lan', port: 1883, protocol: '5', client_id: 'nova', user: '', base_topic: 'nova/garage', password_set: false,
   status: { state: 'connected', last_error: null, last_error_age_ms: null, connected_for_ms: 800, dropped: { retained: 0, unknown_topic: 0, oversized: 0 } },
@@ -59,6 +61,7 @@ async function start(hash: string, { build = 'main', phases = 3, state = stateFi
     .on('GET', '/api/v1/installer/measurements', json(200, meters))
     .on('GET', '/api/v1/installer/mqtt', json(200, mqtt))
     .on('GET', '/api/v1/installer/shedding', json(200, settings))
+    .on('GET', '/api/v1/installer/solar', json(200, sun))
     .on('GET', '/api/v1/installer/limits', json(200, { ...limits, phases }))
     .on('GET', '/api/v1/installer/system', json(200, system));
   render(App);
@@ -102,12 +105,18 @@ const pages: Record<string, [string, Topic][]> = {
     ['Help: Measurements', 'measurements'], ['Help: Grid power', 'grid_power'], ['Help: Voltage', 'grid_voltage'],
     ['Help: Grid current L1', 'grid_current'], ['Help: Grid current L2', 'grid_current'], ['Help: Grid current L3', 'grid_current'],
     ['Help: Power limit received', 'grid_power_limit'], ['Help: Use retained values', 'use_retained'],
+    ['Help: Battery power', 'battery_power'], ['Help: Solar power for the car', 'solar_power'],
   ],
   '#mqtt': [['Help: Enable MQTT', 'mqtt']],
   '#shedding': [
     ['Help: Enable load shedding', 'shedding'], ['Help: Power limit (W or VA)', 'power_limit'],
     ['Help: Current limit per phase (A)', 'current_limit'], ['Help: Meter value is too old after (seconds)', 'refresh_delay'],
     ['Help: When meter values stop arriving', 'fallback'], ['Help: Wait before raising the current (seconds)', 'rise_filter'],
+  ],
+  '#solar': [
+    ['Help: Enable solar charging', 'solar'], ['Help: What Nova follows', 'solar_reference'], ['Help: Home battery', 'home_battery'],
+    ['Help: Accepted grid power (W or VA)', 'accepted_grid_power'], ['Help: Keep charging when the sun drops (seconds)', 'solar_hold'],
+    ['Help: Meter value is too old after (seconds)', 'refresh_delay'],
   ],
   '#installer': [['Help: Extra host names', 'extra_host_names']],
 };

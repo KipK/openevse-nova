@@ -46,7 +46,7 @@ it('scenario_open_a_planned_section', async () => {
   const tabs = within(screen.getByRole('navigation')).getAllByRole('link');
   expect(tabs.map(tab => tab.getAttribute('href'))).toEqual(['#charge', '#history', '#settings']);
   for (const [hash, heading] of Object.entries({
-    solar: 'Solar', home: 'Home Assistant', history: 'History',
+    home: 'Home Assistant', history: 'History',
   })) {
     await navigate('settings');
     expect(screen.getByRole('link', { name: heading }).getAttribute('href')).toBe('#' + hash);

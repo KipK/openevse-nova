@@ -24,8 +24,23 @@ for (const reason of schemas.Shedding.properties.reason.enum.filter(Boolean)) {
 }
 states.shedding_min = { ...sheddingFallback, shedding: { ...sheddingFallback.shedding, fallback: 'min' } };
 states.stopping = { ...states.charging, mode: 'off' };
+// Every solar banner, with three modes: the contract has the waiting, holding and dead meter states.
+const { solarHolding, solarWaiting } = states;
+const sun = (base: typeof solarHolding, over: object) => ({ ...base, solar: { ...base.solar, ...over } });
+states.solar_following = sun(solarHolding, { state: 'following', hold_left_ms: null });
+states.solar_option_off = sun(solarWaiting, { state: 'no_data', reason: 'option_off' });
+for (const reason of schemas.Solar.properties.reason.enum.filter((reason: string | null) => reason && reason !== 'option_off')) {
+  states[`solar_hold_${reason}`] = sun(solarHolding, { state: 'no_data', reason });
+  states[`solar_paused_${reason}`] = sun(solarWaiting, { state: 'no_data', reason, hold_left_ms: null });
+}
+for (const by of ['user_pause', 'external']) {
+  states[`solar_${by}`] = { ...solarWaiting, status: { ...solarWaiting.status, paused_by: by } };
+}
+states.solar_dwell = { ...sun(solarWaiting, { state: 'following' }), resume_in_ms: 30000 };
 // The setup scenarios cover snapshots that route away from Charge.
-const situations = Object.keys(states).filter(name => !name.startsWith('warning_') && states[name].installer.commissioned);
+// The solar ones first: the lost and refused stream checks keep the last situation they had before them.
+const situations = Object.keys(states).filter(name => !name.startsWith('warning_') && states[name].installer.commissioned)
+  .sort((a, b) => Number(b.startsWith('solar')) - Number(a.startsWith('solar')));
 const screens = [[360, 640], [390, 844], [430, 932], [390, 740], [430, 830], [1280, 720], [1366, 768], [1920, 1080]] as const;
 const languages = ['fr', 'en'] as const;
 const themes = ['light', 'dark'] as const;
@@ -194,6 +209,32 @@ test('scenario_smallest_phone_french_all_warnings', async ({ page }) => {
   await expectViewportFit(page, 'cable and all French warnings');
 });
 
+test('scenario_smallest_phone, the solar banners in French with three modes', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  await page.addInitScript(() => localStorage.setItem('nova.lang', 'fr'));
+  const charger = await fakeCharger(page);
+  for (const scheme of themes) {
+    await page.emulateMedia({ colorScheme: scheme });
+    for (const name of situations.filter(name => name.startsWith('solar'))) {
+      await charger.send(name);
+      await expect(page.locator('.modes button')).toHaveText(['Normal', 'Solaire', 'Arrêt']);
+      await page.screenshot({ path: `test-results/screens/charge-${name}-fr-360-${scheme}.png` });
+      await expectViewportFit(page, name);
+    }
+  }
+  // The narrowest phones: each mode on one line.
+  await page.setViewportSize({ width: 320, height: 640 });
+  await charger.send('solarWaiting');
+  for (const button of await page.locator('.modes button').all()) {
+    expect(await button.evaluate(element => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      return range.getClientRects().length;
+    })).toBe(1);
+  }
+  await page.screenshot({ path: 'test-results/screens/charge-waiting-fr-320.png' });
+});
+
 test('scenario_greyscale_reading', async ({ page }) => {
   const charger = await fakeCharger(page);
   await page.addStyleTag({ content: 'html { filter: grayscale(1); }' });
@@ -301,7 +342,7 @@ test('keyboard navigation preserves one stream and opens the live status without
   await page.getByLabel('Language').selectOption('fr');
   await page.getByLabel('Thème').selectOption('dark');
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-  await page.getByRole('link', { name: 'Solaire' }).click();
+  await page.getByRole('link', { name: 'Home Assistant' }).click();
   await expect(page.getByText('Prévu dans une prochaine version.')).toBeVisible();
   await links.first().click();
   await expect(page.locator('.live-charge')).toBeVisible();

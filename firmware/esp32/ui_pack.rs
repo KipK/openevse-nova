@@ -4,8 +4,8 @@
 // options or what counts. It holds items only (no inner attributes, no `use`: every path is
 // spelled out). Needs `zopfli` (`gzip`, `std`) on both sides.
 
-/// All UI assets together, gzipped, at most this many bytes (100 KB, owner, 2026-12-21).
-pub const UI_BUDGET_BYTES: usize = 102_400;
+/// All UI assets together, gzipped, at most this many bytes (108 KB, owner, 2026-12-23): a limit, not a target.
+pub const UI_BUDGET_BYTES: usize = 110_592;
 
 /// Standard gzip, zopfli, default options: deterministic (the header carries no mtime and no file
 /// name), readable by every browser.

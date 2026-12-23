@@ -68,6 +68,7 @@ async function open(hash: string) {
     .on('GET', '/api/v1/installer/mqtt', ...reads.map(ms => json(200, mqtt(ms))))
     .on('GET', '/api/v1/installer/shedding',
       json(200, { enabled: true, power_limit_w: 9000, current_limit_ma: null, refresh_delay_s: 60, fallback: 'stop', rise_filter_s: 60 }))
+    .on('GET', '/api/v1/installer/solar', json(200, { enabled: false, reference: 'grid', accepted_grid_power_w: 0, hold_s: 300, battery: 'none', refresh_delay_s: 90 }))
     .on('GET', '/api/v1/installer/limits', json(200, { max_current_ma: 32000, phases: 1, phases_defaulted: false, saved: true, apply_pending: false }));
   history.replaceState(null, '', '#installer');
   render(App);

@@ -145,7 +145,7 @@ edge-dhcp = { version = "=0.8.1", default-features = false, features = ["io", "l
 nvs-map = { path = "../../crates/nvs-map" }
 
 # Task 5.9, `m1-web-ui` task 3.4: `build.rs` gzips the files of `ui/` into the image and fails above
-# the 102,400 B budget. Build host only, so it adds nothing to the firmware. zopfli (Apache-2.0,
+# the 110,592 B budget. Build host only, so it adds nothing to the firmware. zopfli (Apache-2.0,
 # maintained; decided by probe 0.9, 3.3 % smaller than flate2's best): pure Rust, no C compiler,
 # deterministic output. `ui_pack.rs` holds the one compressor call and is `include!`d by the host
 # test `crates/api/tests/ui_budget.rs` too, so CI and the build cannot disagree.

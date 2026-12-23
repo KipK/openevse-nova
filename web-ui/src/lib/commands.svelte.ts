@@ -67,7 +67,7 @@ function confirms(state: State, command: Command, revision: number): boolean {
   switch (command.kind) {
     case 'mode':
       return hasRevision && state.mode === command.mode
-        && (command.mode === 'normal' || state.requested.kind === 'pause');
+        && (command.mode !== 'off' || state.requested.kind === 'pause');
     case 'permanent-limit':
       return hasRevision && state.limits.permanent_ma === command.limitMa;
     case 'temporary-limit':
@@ -79,7 +79,8 @@ function confirms(state: State, command: Command, revision: number): boolean {
     case 'stay-paused':
       return pausedBy === 'user_pause';
     case 'resume':
-      return state.requested.kind === 'run' || pausedBy === 'resuming';
+      // In mode Solar a resume without sun ends as Nova's own pause, which the sun ends.
+      return state.requested.kind === 'run' || pausedBy === 'resuming' || (state.mode === 'solar' && pausedBy === 'gate');
   }
 }
 
