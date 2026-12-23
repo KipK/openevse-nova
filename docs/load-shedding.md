@@ -12,9 +12,9 @@ Do the steps in this order. Load shedding saved before its meter values arrive p
 2. Choose the measurements. Open **Settings, Measurements**. A **topic** is the name under which one value is sent. In the **Grid power** row, type the topic of the power of your whole house, car included, for example `nova/meter/grid_power`, then press **Save**. The row should soon say something like `The house takes 1,240 W from the grid`. Whoever set up your smart home can send these values with [the meter recipe](mqtt-meter-recipe.md). If your meter sends MQTT by itself, type the meter's own topic.
 
    Then check the value. Switch on a kettle: at the next values, the figure should rise by about 2,000 W. Without solar panels, the row must never say `The house sends`. If either check fails, do not turn load shedding on yet: ask whoever set up your smart home.
-3. Open **Settings, Installer**. **Maximum current (A)** and **Phase count** describe your electrical installation: they must match what the electrician installed. Ask them if you are not sure. For example, a 32 A single-phase charger: 32 and **Single-phase**. Then press **Save**. Nova cannot save load shedding before this.
+3. Open **Settings, Installer**. **Maximum current (A)** and **Phase count** are those of the charger, not of the house: they must match what the electrician installed. Ask them if you are not sure. For example, a 32 A single-phase charger: 32 and **Single-phase**. Then press **Save**. Nova cannot save load shedding before this.
 4. Open **Settings, Load shedding** and turn on **Enable load shedding**.
-5. Fill in **Power limit (W)**: the power of your subscription.
+5. Fill in **Power limit (W or VA)**: the power of your subscription.
 
    | Your subscription | Type |
    |---|---|
@@ -24,7 +24,8 @@ Do the steps in this order. Load shedding saved before its meter values arrive p
 
    Nova adds no margin of its own. If you want one, type a lower number.
 
-6. Press **Save**. Leave the other settings as they are. For a 9 kVA subscription, you have typed one number: 9000.
+6. If your home has three phases and your meter gives the amps of each phase, fill in **Current limit per phase (A)** too: one phase can be overloaded while the total looks fine. See [The other settings](#the-other-settings).
+7. Press **Save**. Leave the other settings as they are. With one phase and a 9 kVA subscription, you have typed one number: 9000.
 
 That is all most homes need. These settings pages ask for the installer password.
 
@@ -74,6 +75,8 @@ In a few cases, Nova is not sure that it had paused the charge itself. It then s
 - Your home has one phase and your meter gives amps but no power. For example, type 45 for a 45 A main breaker.
 - Your home has three phases, where one phase can be overloaded while the total looks fine. For example, type 25 for a 3 × 25 A main breaker.
 
+Use the main breaker of the house, not the breaker of the charger. A mark such as 15/45 or 30/60 is a range, not the setting: look at what the breaker is set to. If your subscription is lower than the breaker, type the amps of your subscription. For example, 45 for 9 kVA on one phase, or 20 for 12 kVA on three phases.
+
 It counts everything on the phase, car included. Nova then needs the current topic on **Settings, Measurements**, one for each phase the charger uses; without it, charging pauses or drops to 6 A, whichever you chose for a meter that stops. With both limits set, the stricter one wins. Some meters send their current (amps) later than their power (watts). Then use the power limit alone ([how to check](mqtt-meter-recipe.md#7-late-values)).
 
 **Meter value is too old after (seconds).** Choose about three times the time between two values of your meter: 90 for a meter that sends every 30 seconds. One missing value then does no harm. With a longer delay, Nova also takes longer to notice that the meter has stopped.
@@ -82,7 +85,7 @@ It counts everything on the phase, car included. Nova then needs the current top
 
 **A limit that changes during the day (optional).** Your home automation can send Nova a lower power limit, for example at peak hours ([how](mqtt-meter-recipe.md#5-power-limit-topic-optional)). Nova uses the lower of the two. To cancel it, your home automation sends your normal limit again. Sending 0 pauses charging. When Nova restarts, or when you save **Settings, MQTT** or **Settings, Measurements**, it forgets the limit your home automation sent, even a 0. It uses your normal limit until a new one arrives. To avoid this, publish the limit as **retained** (the broker keeps the last message): Nova then receives it again. [The recipe](mqtt-meter-recipe.md#5-power-limit-topic-optional) already asks for this.
 
-Some meters, such as the French Linky, give VA instead of W. Then type your subscription as in the table above (6000 for 6 kVA). Do not convert anything.
+**W or VA.** Some meters, such as the French Linky, give VA instead of W. Nova counts 1 VA as 1 W, because the two are very close in a home. Type your subscription as in the table above (6000 for 6 kVA). Do not convert anything.
 
 ## Two examples
 

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
+  import Help from './Help.svelte';
   import InstallerForm from './InstallerForm.svelte';
   import PageLink from './PageLink.svelte';
   import { formatDuration } from './lib/charge';
@@ -79,15 +80,20 @@
   {@const id = 'measurement-' + quantity}
   {@const field = `${quantity}_topic` as const}
   {@const fault = problem(quantity)}
+  <!-- The three current rows share one text. -->
+  {@const topic = quantity.replace(/_l\d/, '') as 'grid_power' | 'grid_voltage' | 'grid_current' | 'grid_power_limit'}
   <div class="row">
-    <h3 {id}>{name(quantity)}</h3>
+    <div class="with-help">
+      <h3 {id}>{name(quantity)}</h3>
+      <Help {topic} label={name(quantity)} />
+    </div>
     <div>
       {latest(quantity)}
       {#if fault}<strong>{t(fault === 'stale' ? 'shedding.input.stale' : 'measurements.refused')}</strong>{/if}
       {#if doc!.readings[quantity]?.retained}<br /><small>{t('mqtt.retained_marker')}</small>{/if}
     </div>
     {#if needed.includes(quantity)}<strong>{t('measurements.used')}</strong>{/if}
-    <small id={id + '-hint'}>{t('measurements.hint.' + quantity.replace(/_l\d/, ''))}</small>
+    <small id={id + '-hint'}>{t('measurements.hint.' + topic)}</small>
     <label id={id + '-label'} for={id + '-topic'}>{t('measurements.topic')}</label>
     <input id={id + '-topic'} bind:value={form![field]} {disabled} autocapitalize="none" autocomplete="off" spellcheck="false"
       aria-labelledby="{id} {id}-label" aria-invalid={invalid === field}
@@ -105,7 +111,10 @@
     {/if}
     {#if editor.view.readError}<p role="status">{t('system.read_failed')}</p>{/if}
     <p>{t('measurements.intro')}</p>
-    <h2>{t('measurements.group')}</h2>
+    <div class="with-help">
+      <h2>{t('measurements.group')}</h2>
+      <Help topic="measurements" label={t('nav.measurements')} />
+    </div>
     {#each rows.shown as quantity (quantity)}{@render row(quantity)}{/each}
     {#if rows.folded.length}
       <details {open}>
@@ -113,7 +122,10 @@
         {#each rows.folded as quantity (quantity)}{@render row(quantity)}{/each}
       </details>
     {/if}
-    <label class="check"><input type="checkbox" bind:checked={form.use_retained} {disabled} aria-describedby="measurement-retained-hint" />{t('mqtt.use_retained')}</label>
+    <div class="with-help">
+      <label class="check"><input type="checkbox" bind:checked={form.use_retained} {disabled} aria-describedby="measurement-retained-hint" />{t('mqtt.use_retained')}</label>
+      <Help topic="use_retained" label={t('mqtt.use_retained')} />
+    </div>
     <small id="measurement-retained-hint">{t('mqtt.use_retained_hint')}</small>
     {#if unplaced}<p role="status">{t(installerWriteError(saveError!))}</p>{/if}
     {#if editor.view.saved}<p role="status">{t(doc.mqtt_state === 'disabled' ? 'shedding.saved' : 'mqtt.saved')}</p>{/if}
@@ -129,7 +141,8 @@
 {/if}
 
 <style>
-  h2, h3 { margin: 8px 0 0; font-size: 1.06rem; }
+  h2, h3 { margin: 0; font-size: 1.06rem; }
+  .with-help { margin-top: 9px; }
   .row { display: grid; gap: 6px; border-top: 1px solid var(--line); }
   summary { cursor: pointer; min-height: var(--target); align-content: center; }
 </style>

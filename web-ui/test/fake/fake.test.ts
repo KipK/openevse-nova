@@ -125,6 +125,24 @@ describe('fake fetch', () => {
     api.http.violations.length = 0; // this test is the one that expects it
   });
 
+  it('applies one at a time to Nova only: another host runs beside it, and two Nova requests still fail', async () => {
+    const help = 'https://raw.githubusercontent.com/a.md';
+    api.http.on('GET', help, silence()).on('GET', '/one', json(200, {}, 100)).on('GET', '/two', json(200, {}));
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const away = fetch(help, { signal: controller.signal });
+    const first = fetch('/one');
+    expect(api.http.violations).toEqual([]);
+    await expect(fetch('/two')).rejects.toThrow('overlapping');
+    controller.abort();
+    await expect(away).rejects.toMatchObject({ name: 'AbortError' });
+    await vi.advanceTimersByTimeAsync(100);
+    await first;
+    expect(api.http.sent('GET', help)).toHaveLength(1);
+    expect(api.http.violations).toHaveLength(1);
+    api.http.violations.length = 0;
+  });
+
   it('allows requests one after the other', async () => {
     api.http.on('GET', '/one', json(200, {})).on('GET', '/two', json(200, {}));
     await fetch('/one');

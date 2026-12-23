@@ -1,0 +1,24 @@
+# ci.yml skips a push that changes only docs/**, and the help texts in docs/help/ link to the guides: check them
+# here (change m2-online-help, design D9). tools/check.sh runs the same step (area `help`).
+name: docs
+on:
+  push:
+    paths:
+      - "docs/**"
+  pull_request:
+    paths:
+      - "docs/**"
+
+permissions:
+  contents: read
+
+jobs:
+  help:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+      # Plain Node, nothing to install.
+      - run: node web-ui/scripts/help.mjs

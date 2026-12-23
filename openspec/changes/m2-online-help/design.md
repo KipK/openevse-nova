@@ -4,7 +4,7 @@ Not on the safety path: no request to Nova, and in the firmware only the build s
 
 ## Context
 
-See proposal.md. Touched: `web-ui`, `docs/` with `docs/help/` (new), `tools/check.sh`, one workflow, `firmware/esp32/build.rs` and `build.sh`. Based on the result of `m2-measurements-page`.
+See proposal.md. Touched: `web-ui`, `docs/` with `docs/help/` (new), `tools/check.sh`, one workflow, `firmware/esp32/build.rs` and `build.sh`. Based on `m2-measurements-page` as committed (`ca316044`): its mark "Refused by Load shedding" and the `factor` of recipe A are kept and used by the help.
 
 ## Facts
 
@@ -28,10 +28,10 @@ Read or measured 2026-12-23. "Prototype" is a throwaway build of D1 to D8, all b
 | F12 | The setup access point answers every name with its own address (TTL 10 s). Nova has no listener on port 443; smoltcp then answers a reset | `crates/api/src/captive.rs:16-36`; `smoltcp` 0.13.1 `src/iface/interface/tcp.rs:52-54`. On the unit: **unverified**, task 4.2. No decision rests on it: D5 covers an answer, a refusal and a silence |
 | F13 | A `const` array that only gives its type is absent from the built `app.js` | prototype [L1] |
 | F14 | Node runs a `.ts` file that has only erasable types. The check can use the parser of the UI itself | ran on 24.22.1 [L1]; on by default from 22.18 (Node changelog), **not run on 22**: task 1.1 checks it in CI |
-| F15 | UI size with the compressor of the gate (zopfli, `firmware/esp32/ui_pack.rs`): today **97,298 B**, prototype **97,906 B**, limit 102,400 B: 4,494 B stay free. `size.mjs` (zlib) says 101,410 and 102,012 B: it is only early feedback, about 4,100 B too high. The help costs about 1,380 B, the shorter texts give back about 770 B | both compressors on the same builds [L1] |
+| F15 | UI size with the compressor of the gate (zopfli, `firmware/esp32/ui_pack.rs`): before this change **97,349 B** of 102,400 B; **built, task 2.5: 98,826 B**, 3,574 B stay free. That is 1,477 B more, above the 608 B that the prototype added (97,298 to 97,906 B); the difference was not broken down. `size.mjs` (zlib) says about 4,100 B more for the same build: it is only early feedback, about 4,100 B too high | both compressors on the builds [L1] |
 | F16 | At 360x640 in French the window works in the three browsers: one request, focus on "Close" then back to "?", typed text kept, HTML shown as characters, English fallback marked `lang="en"` | prototype, with a fake GitHub [L1] |
 | F17 | The repository is public: its address answers without an account | GitHub API, 200 without credentials |
-| F18 | The project counts 1 VA as 1 W. A VA is at least a W, so load shedding can only be more careful | `docs/load-shedding.md:85`; `docs/mqtt-meter-recipe.md`, recipe A notes |
+| F18 | The project counts 1 VA as 1 W. For a **measured** value, a VA is at least a W, so load shedding can only be more careful. For a **limit** this reason does not hold (a limit in VA with a meter in W is slightly generous): the help says there that the two are very close in a home | `docs/load-shedding.md:85`; `docs/mqtt-meter-recipe.md`, recipe A notes |
 | F19 | At 360x640 in French the three shortened pages do not scroll sideways. The accessibility check finds one fault, on Load shedding, that exists today: an `h3` right after the `h1` | prototype and current build, Chromium [L1]; `web-ui/src/SheddingStatus.svelte:30` |
 
 No probe is left before the review: F1 to F4, F8 and F15 were the ones that decisions needed.
@@ -84,7 +84,7 @@ A topic is a fixed name in one list of the UI code. The type checker refuses a b
 
 The page takes `build` from the last `info` message (F7). `vX.Y.Z` alone gives that tag, anything else gives `main`. Without any `info` it is `main`; the "?" pages open only after an unlock, when `info` has normally arrived.
 
-- **The build script** asks `git` for the exact tag first (`--exact-match --tags --match 'v[0-9]*'`, F8), annotated or not, and otherwise gives the hash as today (`--exclude '*'`, so that a tag further back does not enter the name). The hash form never contains a tag name, so the version stays within 32 bytes after the first tag (F8c). It runs again when tags change (`refs/tags`, `packed-refs`).
+- **The build script** asks `git` for the exact tag first (`--exact-match --tags --match 'v[0-9]*' --exclude '*-*'`, F8), annotated or not, a pre-release tag such as `v0.1.0-rc1` left out, and otherwise gives the hash as today (`--exclude '*'`, so that a tag further back does not enter the name). The hash form never contains a tag name, so the version stays within 32 bytes after the first tag (F8c). It runs again when tags change (`refs/tags`, `packed-refs`), and when the tree turns dirty or clean outside `src` (`build.sh` passes `NOVA_TREE_STATE`).
 - **`build.sh release` prints `help: v0.1.0` or `help: main`**, read from the app descriptor of the image it just wrote, not asked to `git` again: a stale build then shows. It does not fail on `main`, since most release images are not published.
 - **A release needs a tag `vX.Y.Z` on a clean commit, pushed before the image is published.** Written in `firmware/esp32/README.md`, with the line to look for.
 - **The tag does not exist on GitHub:** 404, then the failure text. No second try on `main`: it could describe another version without saying so, and pushing the tag repairs every unit at once.
@@ -112,7 +112,7 @@ None of our own. The browser keeps a file 5 minutes (F1). Browser storage stays 
 
 ### D7. Privacy, and the policy
 
-GitHub sees the user's Internet address and the address of the page (F4), on a click only. The window says so in its last line, always, failure included: "This help comes from GitHub, which sees your Internet address and this page's address." Rejected: a consent before the first help (a stored choice and one more window, for what any link to GitHub does too).
+GitHub sees the user's Internet address and the address of the page (F4), on a click only. The last line of the window names the source, always, failure included: "This help comes from GitHub." The owner removed the end of that sentence, which named the two addresses (2026-12-23). Rejected: a consent before the first help (a stored choice and one more window, for what any link to GitHub does too).
 
 **The Content-Security-Policy does not change.** Naming `raw.githubusercontent.com` needs a `connect-src`, which would then have to list everything else the page reaches: the event stream in both schemes and any port behind a proxy (F5), and the station address of the end page, unknown in advance (F6). The list would end as `http: https: ws: wss:`, which protects nothing. It would also touch the constant, its test, the `http-server` spec and the L2 suite. What protects is that no foreign script can run (`script-src 'self'`) and that a file only gives text (D2). Instead, a browser test counts the foreign requests: none before a click, one after.
 
@@ -141,7 +141,7 @@ GitHub sees the user's Internet address and the address of the page (F4), on a c
 | When meter values stop arriving | 6 A = 1400 W, or 4100 W on three phases. If in doubt, pause. | 6 A = 1400 W, ou 4100 W en triphasé. Dans le doute, la pause. |
 | Wait before raising the current | Keep 60: shorter, the house can go over the limit. | Gardez 60 : plus court, la maison peut dépasser la limite. |
 
-- **Voltage, same numbers in both languages:** French is also spoken where chargers get 240 V. "Phase to neutral" would lead the owner of a US 240 V charger to send 120 V, and the car could take 50 A instead of 26.
+- **Voltage, same numbers in both languages:** French is also spoken where chargers get 240 V. The help says which value belongs to which region: naming them in the line would pass 90 characters in French. "Phase to neutral" would lead the owner of a US 240 V charger to send 120 V, and the car could take 50 A instead of 26.
 - **"Main breaker", not "breaker":** the charger has its own, often larger than one phase of the house.
 - **`mqtt.intro` is removed** (topic `mqtt`). The switch of load shedding keeps one sentence, the only text of the page while the option is off: "Slows or pauses charging so the house stays within your supply." / "Ralentit ou met en pause la charge pour ne pas dépasser votre abonnement." The password lines, the base topic line and `mqtt.try_311` stay: they are a state, a short line and a diagnosis.
 - **Whole, unchanged:** live values in words, the warning before a save, refusals, notices, lost settings.
@@ -165,8 +165,8 @@ The script is part of `npm run check` (job `ui`). Because CI skips `docs/` (F10)
 
 | Topic | Beside | What it answers | Guide section |
 |---|---|---|---|
-| `measurements` | Measurements, group title | What is a topic, which rows do I need, in which order | recipe, `#choose-the-measurements` |
-| `grid_power` | Grid power | Which value to send; for a power limit only; wrong direction; kW; why 1 VA counts as 1 W | recipe, `#1-the-contract-one-raw-number-per-topic` |
+| `measurements` | Measurements, group title | What is a topic (one plain number), which rows do I need, leave the others empty, in which order | recipe, `#choose-the-measurements` |
+| `grid_power` | Grid power | Which value to send; for a power limit only; wrong direction and kW, with `factor` of recipe A; why 1 VA counts as 1 W | recipe, `#2-recipe-a-home-assistant-automation-recommended-for-json-only-sources` |
 | `grid_voltage` | Voltage | Which voltage, why 120 V or 400 V is wrong, its two uses, what applies without it | recipe, `#6-voltage` |
 | `grid_current` | Each current row | When it is needed, which phase, amps that arrive late | recipe, `#7-late-values` |
 | `grid_power_limit` | Power limit received | It only lowers the limit; what applies until it arrives; why retained: a save or a restart forgets it; W or VA | recipe, `#5-power-limit-topic-optional` |

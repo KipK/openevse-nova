@@ -1,8 +1,10 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
+  import Help from './Help.svelte';
   import InstallerForm from './InstallerForm.svelte';
   import PageLink from './PageLink.svelte';
   import SheddingStatus from './SheddingStatus.svelte';
+  import type { Topic } from './lib/help';
   import { getLang, t } from './lib/i18n.svelte';
   import type { MeasurementsDocument } from './lib/mqtt';
   import { neededInputs, toForm, type SheddingForm } from './lib/shedding';
@@ -99,9 +101,12 @@
   {#if invalid === field}<p id={'shedding-' + field + '-error'} data-error role="status">{reason(field)}</p>{/if}
 {/snippet}
 
-{#snippet numeric(field: Numeric, hint = `shedding.${field}_hint`)}
+{#snippet numeric(field: Numeric, topic: Topic, hint = `shedding.${field}_hint`)}
   {@const id = 'shedding-' + field}
-  <label for={id}>{t('shedding.' + field)}</label>
+  <div class="with-help">
+    <label for={id}>{t('shedding.' + field)}</label>
+    <Help {topic} label={t('shedding.' + field)} />
+  </div>
   <input {id} type="number" step={field === 'current_limit_a' ? 0.001 : 1} min="0" inputmode="decimal" {disabled}
     value={settings.value(field) ?? ''} aria-invalid={invalid === field}
     aria-describedby={invalid === field ? `${id}-hint ${id}-error` : id + '-hint'}
@@ -117,22 +122,28 @@
 <SheddingStatus {connection} {now} {singlePhase} />
 {#if settings.stored}
   <InstallerForm novalidate onsubmit={submit}>
-    <label class="check"><input type="checkbox" checked={enabled} {disabled} aria-invalid={invalid === 'enabled'}
-      aria-describedby={invalid === 'enabled' ? 'shedding-enabled-hint shedding-enabled-error' : 'shedding-enabled-hint'}
-      onchange={event => turn(event.currentTarget.checked)} />{t('shedding.enabled')}</label>
+    <div class="with-help">
+      <label class="check"><input type="checkbox" checked={enabled} {disabled} aria-invalid={invalid === 'enabled'}
+        aria-describedby={invalid === 'enabled' ? 'shedding-enabled-hint shedding-enabled-error' : 'shedding-enabled-hint'}
+        onchange={event => turn(event.currentTarget.checked)} />{t('shedding.enabled')}</label>
+      <Help topic="shedding" label={t('shedding.enabled')} />
+    </div>
     <small id="shedding-enabled-hint">{t('shedding.enabled_hint')}</small>
     {@render extra('enabled')}
     {#if enabled}
       <small>{t('shedding.limits_hint')}</small>
       {#if meter?.mqtt_state === 'disabled'}{@render notice('shedding.mqtt_off', 'mqtt', 'link.save_first_mqtt')}{/if}
-      {@render numeric('power_limit_w')}
+      {@render numeric('power_limit_w', 'power_limit')}
       {#if missing.includes('grid_power')}{@render notice('shedding.needs_power', 'measurements')}{/if}
-      {@render numeric('current_limit_a', singlePhase ? 'shedding.current_limit_a_hint_single' : undefined)}
+      {@render numeric('current_limit_a', 'current_limit', singlePhase ? 'shedding.current_limit_a_hint_single' : undefined)}
       {#if needsCurrent}
         {@render notice(singlePhase ? 'shedding.needs_current' : 'shedding.needs_currents', 'measurements')}
       {/if}
-      {@render numeric('refresh_delay_s')}
-      <label for="shedding-fallback">{t('shedding.fallback')}</label>
+      {@render numeric('refresh_delay_s', 'refresh_delay')}
+      <div class="with-help">
+        <label for="shedding-fallback">{t('shedding.fallback')}</label>
+        <Help topic="fallback" label={t('shedding.fallback')} />
+      </div>
       <select id="shedding-fallback" value={settings.value('fallback')} {disabled} aria-invalid={invalid === 'fallback'}
         aria-describedby={invalid === 'fallback' ? 'shedding-fallback-hint shedding-fallback-error' : 'shedding-fallback-hint'}
         onchange={event => edit('fallback', event.currentTarget.value as 'stop' | 'min')}>
@@ -141,7 +152,7 @@
       </select>
       <small id="shedding-fallback-hint">{t('shedding.fallback_hint')}</small>
       {@render extra('fallback')}
-      {@render numeric('rise_filter_s')}
+      {@render numeric('rise_filter_s', 'rise_filter')}
     {/if}
     {#if (enabled && limits.stored?.phases_defaulted) || settings.saveError?.code === 'limits_not_set'}
       {@render notice('shedding.limits_not_set', 'installer')}

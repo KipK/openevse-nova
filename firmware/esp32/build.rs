@@ -19,6 +19,11 @@ mod ui_pack {
     include!("ui_pack.rs");
 }
 
+/// The revision in the version, shared with the host test that gates CI (`m2-online-help` D4).
+mod revision {
+    include!("revision.rs");
+}
+
 /// 2026-01-01T00:00:00Z: a build time below this means "no clock", never a real date.
 const BUILD_UNIX_S_FLOOR: u64 = 1_767_225_600;
 
@@ -245,9 +250,9 @@ fn fail_boot_ms(seconds: &str) -> Option<u32> {
     (1..=3_600_000).contains(&ms).then_some(ms)
 }
 
-/// `NOVA_VERSION=<crate version>+<git describe>` and `BUILD_UNIX_S`. Both are a function of the
-/// commit (and, for the version, of whether the tree is dirty), never of the wall clock: two
-/// builds of one clean commit embed identical values.
+/// `NOVA_VERSION=<crate version>+<revision>` and `BUILD_UNIX_S`. Both are a function of the
+/// commit (and, for the version, of its version tag and of whether the tree is dirty), never of the
+/// wall clock: two builds of one clean commit with the same tags embed identical values.
 fn export_version() {
     let git = |args: &[&str]| -> Option<String> {
         let out = Command::new("git").args(args).output().ok()?;
@@ -256,8 +261,7 @@ fn export_version() {
             .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
             .filter(|s| !s.is_empty())
     };
-    let describe = git(&["describe", "--always", "--dirty", "--abbrev=7"])
-        .unwrap_or_else(|| "nogit".to_owned());
+    let describe = revision::revision(git).unwrap_or_else(|| "nogit".to_owned());
     // Test images only (check_image_kind): a build-time suffix, so two test images of one commit
     // differ in their app descriptor version (the OTA probe, `m1-ota` task 3.0).
     let suffix = match std::env::var("NOVA_VERSION_SUFFIX") {
@@ -283,8 +287,11 @@ fn export_version() {
     println!("cargo:rustc-env=BUILD_UNIX_S={build_unix_s}");
 
     println!("cargo:rerun-if-changed=src");
-    // New commits move `logs/HEAD` (also in a worktree, where `.git` is a file).
-    for name in ["HEAD", "logs/HEAD"] {
+    // Set by `build.sh`: the tree can turn dirty outside `src`, which would leave a stale clean version.
+    println!("cargo:rerun-if-env-changed=NOVA_TREE_STATE");
+    // New commits move `logs/HEAD`; a tag moves neither it nor `HEAD`, only `refs/tags` (or
+    // `packed-refs`). All are asked to git: in a worktree `.git` is a file.
+    for name in ["HEAD", "logs/HEAD", "refs/tags", "packed-refs"] {
         if let Some(path) = git(&["rev-parse", "--git-path", name])
             && std::path::Path::new(&path).exists()
         {

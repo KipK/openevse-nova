@@ -67,6 +67,8 @@ for (const colorScheme of ['light', 'dark'] as const) {
       await expect(summary).toBeFocused();
       await page.keyboard.press('Enter');
       await expect(page.locator('#measurement-grid_power_limit-topic')).toBeVisible();
+      // Each row starts with its "?", which WebKit, as Safari by default, tabs to like any button here.
+      await page.keyboard.press('Tab');
       await page.keyboard.press('Tab');
       await expect(page.locator('#measurement-grid_current_l1-topic')).toBeFocused();
       await check(page, `measurements-fr-360-${colorScheme}`);

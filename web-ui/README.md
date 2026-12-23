@@ -6,13 +6,13 @@ Design: `openspec/changes/m1-web-ui/design.md` (D1 build, D11 i18n, D12 tokens).
 
 ## Commands
 
-Node >= 22.12. Run from `web-ui/`.
+Node >= 22.18. Run from `web-ui/`.
 
 | What | Command |
 |---|---|
 | Install exactly the lockfile | `npm ci` |
 | Dev server with hot reload against a real unit: put `NOVA_TARGET=http://<unit address>` in `web-ui/.env.local` (ignored by git) or the environment, then open the printed URL; `-- --host` serves it on the LAN for a phone. `/api` and `/debug`, the event stream included, go to the unit with its Host and without Origin (Nova refuses a foreign Origin) | `npm run dev` |
-| Type check and lints | `npm run check` |
+| Type check, lints, contrast and the help texts of `docs/help/` | `npm run check` |
 | Unit and component tests | `npm test` |
 | Build into `firmware/esp32/ui/` and print the zlib-9 size line | `npm run build` |
 | Fixtures as contract samples, validated by `api/check.sh` (needs Python 3.10+ and network the first time) | `npm run fixtures:check` |
@@ -45,6 +45,10 @@ One runtime dependency: `svelte`. Everything else is a dev dependency and never 
 - `src/tokens.css`: design tokens, a light set and a dark set. It is imported with `?inline` and injected once at
   start, so the build emits no CSS file (D1).
 - `src/lib/i18n.svelte.ts`, `src/locales/{en,fr}.json`: `t(key, params)`, plurals as `<key>.one` / `<key>.other`, fallback fr, en, key.
+- `src/lib/help.ts`, `src/Help.svelte`, `scripts/help.mjs`: the "?" help (change `m2-online-help`). A topic is a name in the list of `help.ts`, with `docs/help/en/<topic>.md` and `docs/help/fr/<topic>.md`; the window reads them from GitHub.
+  To add one: add the name to `topics`, put `<Help topic="name" label={...} />` beside the label or heading (in a
+  `div.with-help`), and write both files, at most 1,500 characters: a `# ` title, an empty line, paragraphs, `- ` lists
+  and `**bold**` only, and last one link `[text](../../<guide>.md#<section>)`. `node scripts/help.mjs` checks them.
 - `src/lib/prefs.ts`: the only module that uses browser storage (`nova.lang`, `nova.theme`).
 - `src/tokens.pairs.json`: the text/background token pairs `npm run check` holds to WCAG AA (4.5:1 text, 3:1 large text and graphics).
 - `scripts/lint.mjs`: no literal text in templates, no `{@html}`, storage only through `prefs.ts`. Fixtures that break each lint are in `test/lint-fixtures/`.

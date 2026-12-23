@@ -14,20 +14,22 @@ Nova does not know or care what produces the numbers. Any source works if it pub
 
 Leave a topic empty and Nova does not subscribe to it. Which ones you need depends on [load shedding](load-shedding.md):
 
-- **Power limit (W)** set in load shedding: the grid power is required.
+- **Power limit (W or VA)** set in load shedding: the grid power is required.
 - **Current limit per phase (A)** set: the grid current is required, L1 alone on a single-phase charger, L1, L2 and L3 on a three-phase charger.
 - Everything else is optional.
 
 | Row on **Settings, Measurements** | Unit | What to send |
 |---|---|---|
-| **Grid power** | W | the power of the whole house, car included. Positive when the house takes power from the grid, negative when it sends power to it |
+| **Grid power** | W or VA | the power of the whole house, car included. Positive when the house takes power from the grid, negative when it sends power to it |
 | **Voltage** | V | the voltage of one phase at the charger (see [Voltage](#6-voltage)) |
 | **Grid current L1**; on a single-phase charger it is named **Current of the phase the charger is on** | A | the current on phase 1, or on the phase the charger is on |
 | **Grid current L2** | A | three-phase only |
 | **Grid current L3** | A | three-phase only |
-| **Power limit received** (optional) | W | the most the whole house may draw, car included (see [section 5](#5-power-limit-topic-optional)) |
+| **Power limit received** (optional) | W or VA | the most the whole house may draw, car included (see [section 5](#5-power-limit-topic-optional)) |
 
 Each row has one box, **MQTT topic**. Some rows are folded under **Other measurements**.
+
+**W or VA.** Some meters, such as the French Linky, give VA (apparent power) instead of W. Send that value as it is: Nova counts 1 VA as 1 W and shows it in W. The VA figure is never lower than the W figure, so load shedding can only be a little more careful.
 
 **Watts, not kilowatts.** Nova reads watts. If your meter sends kW, multiply by 1000 before you send the value. Example: a house takes 1.24 kW, so send `1240`. If you send `1.24`, Nova reads about 1 W, and load shedding never slows the charge.
 
@@ -130,7 +132,7 @@ Notes:
 - **Missing values.** A message without a value publishes nothing for it. The age of that value then keeps growing.
 - **Keep the z2m device's `retain` option off** (the default). A retained message would be an old value, processed again when Home Assistant restarts.
 - **Another source than zigbee2mqtt.** If your sensors are MQTT sensors that you define yourself, set [`force_update: true`](https://www.home-assistant.io/integrations/sensor.mqtt/) on them and use a `state` trigger. Home Assistant then sends an update even when the value is the same. For other integrations, check that the sensor really updates at a fixed interval, even when the value stays the same. If it does not, this automation does not suit that sensor: use the meter's own MQTT messages if it has some.
-- **Power on a Linky without production.** The Linky reports apparent power (VA), not active power. On a site without solar the grid power is always import, and VA is at least W, so it is a safe stand-in for W. With solar production, compute import minus export in the automation and publish the result: positive when the house takes power from the grid, negative when it sends power to it.
+- **Power on a Linky.** The Linky reports VA, which you can send as it is (see [W or VA](#1-the-contract-one-raw-number-per-topic)). On a site without solar the grid power is always import. With solar production, compute import minus export in the automation and publish the result: positive when the house takes power from the grid, negative when it sends power to it.
 - **Three-phase.** Uncomment the `_ph_b` and `_ph_c` lines and fill the **MQTT topic** boxes of **Grid current L2** and **Grid current L3** on **Settings, Measurements**. **Grid power** stays a single total.
 - **Retain.** Keep `retain: false` on the published values.
 - **Check it.** Run `mosquitto_sub -h <broker> -t 'nova/meter/#' -v` and keep the appliances steady. Each topic must appear again and again at a steady pace. **Meter value is too old after (seconds)** should be about three times the time between two messages.
@@ -211,19 +213,19 @@ mosquitto_pub -h <broker> -r -t nova/meter/grid_current_l1 -m 12.5
 If Nova shows the warning `MQTT settings unreadable`, the broker settings and all the topics are gone. MQTT is off.
 
 1. Open **Settings, MQTT**, enter the connection again and save.
-2. Open **Settings, Measurements**, enter every topic again and save. Do not forget **Power limit received**: for example, you had 4000 W sent there and a **Power limit (W)** of 9000. Without its topic, Nova allows 9000 W, and no message tells you.
+2. Open **Settings, Measurements**, enter every topic again and save. Do not forget **Power limit received**: for example, you had 4000 W sent there and a **Power limit (W or VA)** of 9000. Without its topic, Nova allows 9000 W, and no message tells you.
 
 ## 5. Power limit topic (optional)
 
 Use this to lower the power limit of load shedding from your home automation, for example at peak hours. On **Settings, Measurements**, open **Other measurements** and find **Power limit received**. Type in its **MQTT topic** box the name of the topic your home automation uses, not a number. Leave it empty if you do not need it.
 
-- Publish a number of watts. Nova uses the lower of this number and **Power limit (W)** of load shedding. It can only lower the limit, never raise it. `0` pauses charging.
-- **Publish it retained.** "Retained" means the broker keeps the last message and hands it to Nova again when Nova reconnects. Nova forgets the received limit at each restart and each time you save **Settings, MQTT** or **Settings, Measurements**. Until it arrives again, only **Power limit (W)** applies. Nova accepts this retained value even with **Use retained values** off.
+- Publish a number in W or VA. Nova uses the lower of this number and **Power limit (W or VA)** of load shedding. It can only lower the limit, never raise it. `0` pauses charging.
+- **Publish it retained.** "Retained" means the broker keeps the last message and hands it to Nova again when Nova reconnects. Nova forgets the received limit at each restart and each time you save **Settings, MQTT** or **Settings, Measurements**. Until it arrives again, only **Power limit (W or VA)** applies. Nova accepts this retained value even with **Use retained values** off.
 - The limit never expires. To go back to your normal limit, publish your normal limit again. A text such as `unavailable` keeps the last limit.
 
 To check it, open **Settings, Load shedding**. Under **What Nova sees**, **Power limit in use** shows the limit Nova applies now.
 
-Example: your **Power limit (W)** is 9000 and you want 4000 W at peak hours. Put `nova/meter/grid_power_limit` in the box, then publish:
+Example: your **Power limit (W or VA)** is 9000 and you want 4000 W at peak hours. Put `nova/meter/grid_power_limit` in the box, then publish:
 
 ```sh
 mosquitto_pub -h <broker> -r -t nova/meter/grid_power_limit -m 4000
@@ -250,4 +252,4 @@ Some meters send their amps later than their watts. Old amps slow load shedding 
 2. Switch on a large appliance, such as a kettle. Switch it off a minute later.
 3. After each switch, multiply the amps by the volts (about 230) and compare the result with the watts. With three phases, do this for each phase and add the results. The result may be a little above the watts, but both must go up and down together.
 
-Example: you switch the kettle off and the power drops to 500 W, but several seconds later the current still shows 7 A (about 1,600 W). The amps are late. In that case, leave **Current limit per phase (A)** empty in load shedding and use only **Power limit (W)**. With three phases, no single phase is then protected.
+Example: you switch the kettle off and the power drops to 500 W, but several seconds later the current still shows 7 A (about 1,600 W). The amps are late. In that case, leave **Current limit per phase (A)** empty in load shedding and use only **Power limit (W or VA)**. With three phases, no single phase is then protected.

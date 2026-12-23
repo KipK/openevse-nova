@@ -1,5 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
+  import Help from './Help.svelte';
   import InstallerForm from './InstallerForm.svelte';
   import MqttStatus from './MqttStatus.svelte';
   import PageLink from './PageLink.svelte';
@@ -60,9 +61,11 @@
   <InstallerForm onsubmit={submit}>
     {#if connection.lost.connection}<p data-notice role="status">{t('lost.connection')}</p>{/if}
     {#if editor.view.readError}<p role="status">{t('system.read_failed')}</p>{/if}
-    <p>{t('mqtt.intro')}</p>
     <p data-notice={noTopic || undefined}>{noTopic ? t('mqtt.no_measurement') : ''} <PageLink to="measurements" dirty={editor.dirty} /></p>
-    <label class="check"><input type="checkbox" bind:checked={form.enabled} {disabled} />{t('mqtt.enabled')}</label>
+    <div class="with-help">
+      <label class="check"><input type="checkbox" bind:checked={form.enabled} {disabled} />{t('mqtt.enabled')}</label>
+      <Help topic="mqtt" label={t('mqtt.enabled')} />
+    </div>
     {@render text('host')}
     <label for="mqtt-port">{t('mqtt.port')}</label>
     <input id="mqtt-port" type="number" min="1" max="65535" step="1" inputmode="numeric" bind:value={form.port} {disabled}

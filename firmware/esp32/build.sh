@@ -20,6 +20,7 @@
 #         never ship and never carry TLS (`m1-web-ui` design D13). NOVA_SIZE_GATE overrides the gate of any kind
 #         (to lower it, for the "Oversized image" check). build.rs also fails when the embedded UI exceeds
 #         102,400 B gzipped.
+# A `release` build ends with `help: vX.Y.Z` (the commit has this version tag and the tree is clean) or `help: main`.
 # Every build also checks the hand-over note's address (`.rtc_slow.persistent` = the note alone, 12 B, at
 #         `_rtc_slow_persistent_start`; needs `xtensa-esp32-elf-nm`, or NOVA_NM).
 # NOVA_SIZE_REPORT=<file> appends one line per build (kind, chip, size, gate, headroom, extra cargo args) to <file>.
@@ -87,6 +88,11 @@ if [ -z "${SOURCE_DATE_EPOCH:-}" ]; then
   SOURCE_DATE_EPOCH=$(git log -1 --format=%ct 2>/dev/null || true)
 fi
 export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-1767225600}
+
+# build.rs watches `src` and the refs, not the rest of the tree. This makes it run again when the tree turns
+# dirty or clean, so that `-dirty`, and so `help:`, never comes from an earlier build.
+NOVA_TREE_STATE=$(git describe --always --dirty 2>/dev/null || true)
+export NOVA_TREE_STATE
 
 # Machine-independent paths in panic locations and debug info: no home directory in the image, and
 # the same bytes whatever the checkout and target directory. RUSTFLAGS replaces `.cargo/config.toml`
@@ -174,3 +180,12 @@ if [ -n "$nvs" ]; then
   echo "nvs image $nvs ($nvs_size B) written at $off"
 fi
 ls -l "$app" "$merged"
+# The online help that this image reads (`m2-online-help` D4), taken from the image itself (app descriptor:
+# version, 32 bytes at offset 48) and not asked to git again, so that a stale build shows. Same rule as the
+# UI (`helpRef`): `vX.Y.Z` alone is that tag, anything else is `main`. Publish only an image that names its tag.
+if [ "$kind" = release ]; then
+  revision=$(dd if="$app" bs=1 skip=48 count=32 status=none | tr -d '\0')
+  revision=${revision#*+}
+  [[ $revision =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || revision=main
+  echo "help: $revision"
+fi

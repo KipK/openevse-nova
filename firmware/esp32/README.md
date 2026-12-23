@@ -107,9 +107,10 @@ app image is unchanged. `NOVA_SIZE_REPORT=<file>` appends one size line per buil
 the hook routes on any chip) and `-- --features no-handover-note` (the image never reads, clears or writes the hand-over note, as an image
 from before `m2-ota-not-while-charging`: the downgrade image of `tests/l2/test_ota_handover.py`, built by `ci-run.sh nova build` with
 `--version-suffix m`; it implies `test-hooks`, so `build.rs` and `check-guard.sh` refuse it in release and emu images); `NOVA_SNTP_PORT=<port>` (test and emu images only) moves the SNTP port for L2, a release image always uses 123.
-`NOVA_VERSION` (crate version + git describe, also in the app descriptor) and `BUILD_UNIX_S`
-(`SOURCE_DATE_EPOCH`, else the commit time, never below 2026-01-01) are functions of the commit, not of the
-wall clock; `build.sh` exports `SOURCE_DATE_EPOCH` (the bootloader crate's build time follows it) and remaps
+`NOVA_VERSION` (crate version + `+` + revision, also in the app descriptor) and `BUILD_UNIX_S`
+(`SOURCE_DATE_EPOCH`, else the commit time, never below 2026-01-01) are functions of the commit and of its version
+tag, not of the wall clock. The revision is the tag `vX.Y.Z` of the commit, else its hash, with `-dirty` after either
+when a tracked file differs (`revision.rs`, tested by `crates/api/tests/version_revision.rs`); `build.sh` exports `SOURCE_DATE_EPOCH` (the bootloader crate's build time follows it) and remaps
 the home, checkout, target and toolchain paths, so a clean build of one commit is byte-identical anywhere.
 
 `test` images only: `--version-suffix <s>` (<= 8 chars of `[A-Za-z0-9.-]`) makes `NOVA_VERSION` and the app descriptor version
@@ -120,6 +121,21 @@ boots loop (m1-ota design D5/D7 residual, scenario 13). Their images are named `
 `check-guard.sh` refuse all three in release and emu images. The `test-hooks` routes `/debug/ota-reset`, `/debug/ota-hold` and
 `/debug/ota-flip` (`src/hooks.rs`) cut an update between two flash calls, hold its switch between the `otadata` erase and write, and
 flip a byte before a read-back (m1-ota task 3.5).
+
+## Version of a release
+
+A version is a tag `vX.Y.Z` on a clean commit, pushed before its image is published. The UI of that image reads its
+help texts and guide links from that tag on GitHub (`m2-online-help` D4); any other build reads `main`.
+
+```sh
+git tag -a v0.1.0 -m v0.1.0 && git push origin v0.1.0   # on the clean commit to publish
+firmware/esp32/build.sh release esp32                    # ends with "help: v0.1.0"
+```
+
+Publish only an image whose build printed `help: vX.Y.Z`. The line is read from the image itself: `help: main` means
+that the commit has no such tag, or that the tree is not clean. A tag that is only local gives the same line but no
+help on the units (GitHub answers 404) until it is pushed. Do not move a pushed tag: a mistake in a help text stays
+until the next version.
 
 ## Over-the-air update (change m1-ota)
 

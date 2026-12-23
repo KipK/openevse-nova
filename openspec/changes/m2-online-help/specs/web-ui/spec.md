@@ -26,7 +26,7 @@ The Measurements, MQTT and Load shedding sections SHALL offer a "?" button besid
 - **THEN** it is announced, and it is marked as English when the English text replaces a missing translation
 
 ### Requirement: A help text is read from the project on GitHub, on a click only
-The UI SHALL read a help text only when the user opens it, directly from the project's repository on GitHub, and from no other host. Nova SHALL NOT receive or relay it, and the request SHALL carry no credential of the page. The window SHALL say, whatever the result, that the help comes from GitHub, which sees the Internet address of the user and the address of the page.
+The UI SHALL read a help text only when the user opens it, directly from the project's repository on GitHub, and from no other host. Nova SHALL NOT receive or relay it, and the request SHALL carry no credential of the page. The window SHALL say, whatever the result, that the help comes from GitHub.
 
 #### Scenario: Nothing before the click
 - **WHEN** the user opens each section that has "?" buttons and presses none
@@ -225,7 +225,7 @@ A row SHALL always say its unit, and the voltage and the received power limit th
 - **THEN** the voltage row says that it is optional, and its help says that Nova then uses the voltage set by the installer
 
 ### Requirement: The voltage row names both of its uses
-The voltage row SHALL say which voltage to send, with an example of a right and of a wrong one. Its help SHALL say that the energy count and the power limit of load shedding both use it.
+The voltage row SHALL say to send the voltage that the charger receives, with the usual values in Europe and in the US (230 V and 240 V) and the two usual mistakes (120 V and 400 V). Its help SHALL say that it is the voltage of one phase, which value belongs to which region, and that the energy count and the power limit of load shedding both use it.
 
 #### Scenario: Voltage used by the power limit
 - **WHEN** load shedding is on with a power limit of 9000 W and the installer opens Measurements

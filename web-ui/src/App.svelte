@@ -13,6 +13,7 @@
   import MqttEditor from './MqttEditor.svelte';
   import Measurements from './Measurements.svelte';
   import SheddingEditor from './SheddingEditor.svelte';
+  import { setBuild } from './Help.svelte';
   import Icon from './Icon.svelte';
   import { createConnection } from './lib/connection.svelte';
   import { createCommandRunner } from './lib/commands.svelte';
@@ -50,6 +51,7 @@
   // The stream may not deliver `info` in the captive window (L3-1): read it over HTTP on the access point.
   const connection = createConnection({ loadInfo: inPortal || location.hostname === AP_ADDRESS });
   const runner = createCommandRunner(connection);
+  setBuild(() => connection.info?.build);
   const health = $derived(connection.health);
   const access = connection.installer;
   // The stored SSID is private. On the AP, offer login before deciding whether setup is incomplete.

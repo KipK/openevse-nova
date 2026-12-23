@@ -1,10 +1,14 @@
-// A scriptable `fetch`. It answers what the test scripted, records every request, and fails on two requests in
-// flight at once (I13: a third connection makes the access point reset the request).
+// A scriptable `fetch`. It answers what the test scripted, records every request, and fails on two requests to Nova
+// in flight at once (I13: a third connection makes the access point reset the request). The help's host takes no
+// slot of the charger: its requests are recorded under their whole URL and may run beside Nova's.
 import type { Json } from './fixtures';
 
 export type Reply =
   | { kind: 'json'; status: number; body?: Json; delayMs?: number }
   | { kind: 'network_error' }
+  | { kind: 'text'; status: number; body: string; delayMs?: number }
+  /** Status 200, then the same chunk for as long as it is read; an empty chunk is a body that never comes. */
+  | { kind: 'stream'; chunk: string }
   /** The request never ends by itself; only an abort ends it (a browser timeout or a stalled Nova). */
   | { kind: 'silence' };
 
@@ -13,6 +17,13 @@ export interface RecordedRequest {
   path: string;
   headers: Record<string, string>;
   body: string | null;
+  /** Recorded for the help's host only. */
+  credentials?: RequestCredentials;
+  referrerPolicy?: ReferrerPolicy;
+  /** Set when the caller aborted the request or cancelled its body. */
+  aborted?: boolean;
+  /** Characters of a `stream` reply taken by the reader. */
+  taken?: number;
 }
 
 interface Rule {
@@ -29,6 +40,8 @@ export const tooManyClients = (): Reply => apiError(503, 'too_many_clients');
 export const outcomeUnknown = (): Reply => apiError(504, 'outcome_unknown');
 export const networkError = (): Reply => ({ kind: 'network_error' });
 export const silence = (): Reply => ({ kind: 'silence' });
+export const text = (status: number, body: string, delayMs?: number): Reply => ({ kind: 'text', status, body, delayMs });
+export const stream = (chunk: string): Reply => ({ kind: 'stream', chunk });
 
 export class FakeFetch {
   readonly requests: RecordedRequest[] = [];
@@ -39,7 +52,7 @@ export class FakeFetch {
 
   /**
    * Script the answer to `METHOD path`. Several replies are used in order and the last one repeats.
-   * The path is the pathname and query as sent.
+   * The path is the pathname and query as sent for Nova, and the whole URL for the help's host.
    */
   on(method: string, path: string, ...replies: Reply[]): this {
     this.rules.push({ method: method.toUpperCase(), path, replies });
@@ -58,16 +71,19 @@ export class FakeFetch {
 
   readonly fetch = (input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> => {
     const url = new URL(input instanceof Request ? input.url : String(input), 'http://nova.local');
+    // Nova also answers on its station address, so only the help's host is not Nova.
+    const nova = url.host !== 'raw.githubusercontent.com';
     const request: RecordedRequest = {
       method: (init.method ?? 'GET').toUpperCase(),
-      path: url.pathname + url.search,
+      path: nova ? url.pathname + url.search : url.href,
       headers: Object.fromEntries(new Headers(init.headers).entries()),
       body: typeof init.body === 'string' ? init.body : null,
     };
+    if (!nova) Object.assign(request, { credentials: init.credentials, referrerPolicy: init.referrerPolicy });
     this.requests.push(request);
     const label = `${request.method} ${request.path}`;
 
-    if (this.inFlight !== null) {
+    if (nova && this.inFlight !== null) {
       this.violations.push(`two requests in flight (I13): ${this.inFlight} and ${label}`);
       return Promise.reject(new TypeError('fake API: overlapping requests'));
     }
@@ -78,17 +94,20 @@ export class FakeFetch {
     }
     const reply = rule.replies.length > 1 ? (rule.replies.shift() as Reply) : rule.replies[0]!;
 
-    this.inFlight = label;
+    if (nova) this.inFlight = label;
     return new Promise<Response>((resolve, reject) => {
       const signal = init.signal ?? null;
       let timer: ReturnType<typeof setTimeout> | undefined;
       const end = (settle: () => void): void => {
         clearTimeout(timer);
         signal?.removeEventListener('abort', onAbort);
-        this.inFlight = null;
+        if (nova) this.inFlight = null;
         settle();
       };
-      const onAbort = (): void => end(() => reject(new DOMException('The operation was aborted.', 'AbortError')));
+      const onAbort = (): void => end(() => {
+        request.aborted = true;
+        reject(new DOMException('The operation was aborted.', 'AbortError'));
+      });
       if (signal?.aborted) return onAbort();
       signal?.addEventListener('abort', onAbort);
 
@@ -97,9 +116,28 @@ export class FakeFetch {
         timer = setTimeout(() => end(() => reject(new TypeError('Failed to fetch'))), 0);
         return;
       }
+      if (reply.kind === 'stream') {
+        const chunk = new TextEncoder().encode(reply.chunk);
+        request.taken = 0;
+        const body = new ReadableStream<Uint8Array>({
+          start: (controller) => signal?.addEventListener('abort', () => {
+            request.aborted = true;
+            controller.error(new DOMException('The operation was aborted.', 'AbortError'));
+          }),
+          pull: (controller) => {
+            if (!chunk.length) return new Promise<void>(() => {});
+            // A reader that never stops would hang the test: it ends far beyond every limit instead.
+            if (request.taken! > 100_000) return controller.close();
+            request.taken! += reply.chunk.length;
+            controller.enqueue(chunk);
+          },
+          cancel: () => { request.aborted = true; },
+        }, { highWaterMark: 0 });
+        return end(() => resolve(new Response(body)));
+      }
       const respond = (): void =>
         end(() =>
-          resolve(
+          resolve(reply.kind === 'text' ? new Response(reply.body, { status: reply.status }) :
             new Response(reply.body === undefined ? null : JSON.stringify(reply.body), {
               status: reply.status,
               headers: reply.body === undefined ? {} : { 'content-type': 'application/json' },

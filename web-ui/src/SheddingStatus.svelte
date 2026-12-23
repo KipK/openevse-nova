@@ -27,7 +27,7 @@
 
 {#if shedding && shedding.state !== 'off'}
   <section aria-labelledby="shedding-status-title" class:historical={health.layer !== 'charger'}>
-    <h3 id="shedding-status-title">{t('shedding.status')}</h3>
+    <h2 id="shedding-status-title">{t('shedding.status')}</h2>
     <p><strong>{t('shedding.state.' + shedding.state)}</strong></p>
     {#if shedding.state === 'fallback'}
       <p>{t('shedding.because', { why: t('shedding.why.' + reasonName(shedding.reason)) })}</p>
@@ -62,7 +62,7 @@
 
 <style>
   section { margin-bottom: 14px; padding: 14px 16px; border: 1px solid var(--line); background: var(--paper); border-radius: var(--radius); }
-  h3 { margin: 0 0 8px; font-size: 1.06rem; }
+  h2 { margin: 0 0 8px; font-size: 1.06rem; }
   p { margin: 6px 0 0; }
   dl { display: grid; grid-template-columns: fit-content(45%) minmax(0, 1fr); gap: 6px 16px; margin: 10px 0 0; }
   dt, small { color: var(--muted); }

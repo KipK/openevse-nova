@@ -5,7 +5,7 @@
 # Usage: tools/check.sh [--list] [--all] [--since <ref>] [area...]
 #   Without an area: compares the tree (uncommitted and untracked files included) with the merge
 #   base of <ref> (default origin/main) and picks the areas; --all takes every area.
-#   Areas: soak host api relay ui firmware l2      --list prints the areas and stops
+#   Areas: soak host api relay ui firmware l2 help      --list prints the areas and stops
 #
 # Phase 1, in parallel: host then api (one cargo target dir), relay then ui, soak.
 # Phase 2: the firmware images, lint and guard. Phase 3: the L2 push smokes, alone on the
@@ -14,14 +14,14 @@
 # an earlier phase failed. Never flashes, pushes or touches a unit.
 set -uo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd); cd "$root" || exit 2
-all_areas="soak host api relay ui firmware l2"
+all_areas="soak host api relay ui firmware l2 help"
 since=origin/main; list=; areas=
 while [ $# -gt 0 ]; do
   case "$1" in
     --list) list=1 ;;
     --all) areas=$all_areas ;;
     --since) since=${2:?--since needs a ref}; shift ;;
-    soak|host|api|relay|ui|firmware|l2) areas="$areas $1" ;;
+    soak|host|api|relay|ui|firmware|l2|help) areas="$areas $1" ;;
     -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
@@ -44,6 +44,7 @@ if [ -z "$areas" ]; then
   hit '^(web-ui/|api/|firmware/esp32/ui/)' && areas="$areas ui"
   [ -n "$fw" ] && areas="$areas firmware l2"
   hit '^(tests/l2/|tools/nova-rapi-relay/)' && areas="$areas firmware l2"
+  hit '^docs/' && areas="$areas help"
 fi
 want() { case " $areas " in *" $1 "*) return 0 ;; esac; return 1; }
 echo "areas:$(for a in $all_areas; do want "$a" && printf ' %s' "$a"; done)"
@@ -54,6 +55,7 @@ echo "areas:$(for a in $all_areas; do want "$a" && printf ' %s' "$a"; done)"
 logs="$root/target/check"; mkdir -p "$logs"; rm -f "$logs"/*.log "$logs"/*.rc
 
 do_soak() { tests/l2/check-no-soak.sh; }
+do_help() { node web-ui/scripts/help.mjs; } # the job of docs.yml
 do_host() {
   cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings \
     && cargo test --workspace && RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps
@@ -112,8 +114,8 @@ run() { # one area, in a subshell, its output in its log
 lane() { for a in "$@"; do want "$a" && run "$a"; done; }
 collect() { for a in "$@"; do want "$a" && [ "$(cat "$logs/$a.rc" 2>/dev/null)" != 0 ] && failed="$failed $a"; done; }
 
-lane host api & lane relay ui & lane soak & wait
-collect soak host api relay ui
+lane host api & lane relay ui & lane soak help & wait
+collect soak host api relay ui help
 lane firmware; collect firmware
 if want l2; then
   if [ -n "$failed" ]; then echo "skip  l2 (failed:$failed)"; else lane l2; collect l2; fi

@@ -252,35 +252,30 @@ describe.each(['en', 'fr'] as const)('Measurements page (%s)', lang => {
 
   it('scenario_required_and_optional_topics', async () => {
     await start();
-    expect(rowText('grid_power')).toContain(is('In W, car included. Needed for a power limit.', 'En W, voiture comprise. Nécessaire pour une limite de puissance.'));
+    expect(rowText('grid_power')).toContain(is('In W or VA (not kW), car included. Positive = taken from the grid.', 'En W ou VA (pas en kW), voiture comprise. Positif = pris au réseau.'));
     for (const quantity of ['grid_current_l1', 'grid_current_l2', 'grid_current_l3'] as const) {
-      expect(rowText(quantity)).toContain(is('In A, car included. Needed for a current limit, otherwise leave empty.',
-        'En A, voiture comprise. Nécessaire pour une limite de courant, sinon laissez vide.'));
+      expect(rowText(quantity)).toContain(is('In A, car included.', 'En A, voiture comprise.'));
     }
-    expect(rowText('grid_voltage')).toContain(is('In V, optional.', 'En V, facultatif.'));
+    expect(rowText('grid_voltage')).toContain(is('Optional, in V.', 'Facultatif, en V.'));
   });
 
   it('scenario_power_limit_row', async () => {
     await start();
     expect(rowText('grid_power_limit')).toContain(is('Power limit received', 'Limite de puissance reçue'));
-    expect(rowText('grid_power_limit')).toContain(is('Do not type a limit: give the topic where your home automation sends it, as a retained message.',
-      'Ne tapez pas une limite : indiquez le topic où votre domotique l’envoie, en message retenu.'));
-    expect(rowText('grid_power_limit')).toContain(is(
-      'It can only lower the Load shedding limit, which applies alone until a value arrives. A save or a restart forgets it.',
-      'Elle ne peut que baisser la limite du délestage, qui s’applique seule tant que rien n’arrive. Un enregistrement ou un redémarrage l’oublie.'));
+    expect(rowText('grid_power_limit')).toContain(is('Optional. Enter a topic, not a number. Value in W or VA, as a retained message.',
+      'Facultatif. Indiquez un topic, pas un nombre. Valeur en W ou VA, en message retenu.'));
   });
 
   it('scenario_voltage_not_set', async () => {
     await start();
     expect(rowText('grid_voltage')).toContain(t('shedding.input.missing'));
-    expect(rowText('grid_voltage')).toContain(is('Without it, Nova uses the voltage set by the installer.', 'Sans elle, Nova utilise la tension réglée par l’installateur.'));
+    expect(rowText('grid_voltage')).toContain(is('Optional, in V.', 'Facultatif, en V.'));
   });
 
   it('scenario_voltage_used_by_the_power_limit', async () => {
     await start({ shed: shedding({ power_limit_w: 9000 }) });
-    expect(rowText('grid_voltage')).toContain(is(
-      'The voltage of one phase at the charger: 230 V in Europe, 240 V in the US. Used by the energy count and by the power limit of Load shedding.',
-      'La tension d’une phase à la borne : 230 V en Europe, 240 V aux États-Unis. Utilisée par le comptage d’énergie et par la limite de puissance du délestage.'));
+    expect(rowText('grid_voltage')).toContain(is('What the charger receives, for example 230 or 240, not 120 or 400.',
+      'Celle que reçoit la borne, par exemple 230 ou 240, pas 120 ni 400.'));
   });
 
   it('scenario_limit_forgotten_by_a_save', async () => {
@@ -289,8 +284,6 @@ describe.each(['en', 'fr'] as const)('Measurements page (%s)', lang => {
     await start({ reads: [json(200, doc(stored, { grid_power_limit: { value_milli: 4000000, age_ms: 1000 } }))] });
     await save();
     expect(rowText('grid_power_limit')).toContain(is('Nothing arrived yet.', 'Rien reçu pour le moment.'));
-    expect(rowText('grid_power_limit')).toContain(is('the Load shedding limit, which applies alone until a value arrives',
-      'la limite du délestage, qui s’applique seule tant que rien n’arrive'));
   });
 
   it('scenario_retained_limit_with_the_option_off', async () => {
@@ -348,7 +341,7 @@ describe.each(['en', 'fr'] as const)('Measurements page (%s)', lang => {
   const power = async (milli: number) => {
     await start({ reads: [json(200, doc({}, { grid_power: { value_milli: milli, age_ms: 4000 } }))] });
     // The value line only: the hint below has its own words.
-    return input('grid_power')!.closest('.row')!.querySelector('h3 + div')!.textContent!.replace(/\s+/g, ' ').trim();
+    return input('grid_power')!.closest('.row')!.querySelector('.with-help + div')!.textContent!.replace(/\s+/g, ' ').trim();
   };
 
   it('scenario_import', async () => {
@@ -367,9 +360,7 @@ describe.each(['en', 'fr'] as const)('Measurements page (%s)', lang => {
 
   it('scenario_meter_that_sends_kw', async () => {
     expect(await power(1240)).toContain(is('The house takes 1.2 W from the grid', 'La maison consomme 1,2 W du réseau'));
-    expect(rowText('grid_power')).toContain(is('1000 times too small? Your meter sends kW: convert to W.',
-      '1000 fois trop petit ? Votre compteur envoie des kW : convertissez en W.'));
-    expect(rowText('grid_power')).toContain(is('Flip the sign in your home automation.', 'Inversez le signe dans votre domotique.'));
+    expect(rowText('grid_power')).toContain(is('(not kW)', '(pas en kW)'));
   });
 
   const warning = () => is(
@@ -553,7 +544,7 @@ describe('what the first review found unproven', () => {
     const milli = { grid_power: 1001000, grid_voltage: 232000, grid_current_l1: 3000, grid_current_l2: 4000, grid_current_l3: 5000, grid_power_limit: 6006000 };
     await start({ reads: [json(200, doc(six, Object.fromEntries(quantities.map(quantity => [quantity, { value_milli: milli[quantity], age_ms: 1000 }]))))] });
     for (const quantity of quantities) {
-      const line = input(quantity)!.closest('.row')!.querySelector('h3 + div')!.textContent!;
+      const line = input(quantity)!.closest('.row')!.querySelector('.with-help + div')!.textContent!;
       expect(line.match(/[\d,]+ [AVW]/)![0], quantity).toBe(shown[quantity]);
     }
   });

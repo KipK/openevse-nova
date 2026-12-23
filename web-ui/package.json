@@ -4,12 +4,12 @@
   "private": true,
   "type": "module",
   "engines": {
-    "node": ">=22.12"
+    "node": ">=22.18"
   },
   "scripts": {
     "dev": "vite",
     "build": "vite build && node scripts/size.mjs",
-    "check": "svelte-check --tsconfig ./tsconfig.json && node scripts/lint.mjs && node scripts/contrast.mjs",
+    "check": "svelte-check --tsconfig ./tsconfig.json && node scripts/lint.mjs && node scripts/contrast.mjs && node scripts/help.mjs",
     "test": "vitest run",
     "test:e2e": "playwright test",
     "fixtures:check": "node scripts/fixtures.mjs && ../api/check.sh .samples"

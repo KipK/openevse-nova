@@ -79,13 +79,13 @@ describe('Load shedding section', () => {
     expect(screen.getByRole('heading', { name: 'Load shedding' })).toBeTruthy();
     expect(screen.queryByText('Planned for a later version.')).toBeNull();
     expect(field('Enable load shedding').checked).toBe(true);
-    expect(field('Power limit (W)').value).toBe('9000');
+    expect(field('Power limit (W or VA)').value).toBe('9000');
     expect(field('Current limit per phase (A)').value).toBe('');
     expect(field(delayLabel).value).toBe('60');
     expect(field('When meter values stop arriving').value).toBe('stop');
     expect(field('Wait before raising the current (seconds)').value).toBe('60');
-    expect(screen.getByText(/For a 9 kVA supply, enter 9000\./)).toBeTruthy();
-    expect(screen.getByText(/leave this empty and use the power limit\./)).toBeTruthy();
+    expect(screen.getByText(/9 kVA: 9000\./)).toBeTruthy();
+    expect(screen.getByText(/45 A main breaker: 45\./)).toBeTruthy();
     expect(panel().textContent).toContain('Watching the house supply');
     expect(panel().textContent).toContain('25 A');
     expect(panel().textContent).toContain('3,000 W');
@@ -103,22 +103,22 @@ describe('Load shedding section', () => {
     off.shedding = { state: 'off', fallback: null, reason: null, power_limit_w: null, inputs: {} };
     await section({ ...stored, enabled: false }, off);
     expect(field('Enable load shedding').checked).toBe(false);
-    expect(screen.queryByLabelText('Power limit (W)')).toBeNull();
+    expect(screen.queryByLabelText('Power limit (W or VA)')).toBeNull();
     expect(panel()).toBeNull();
     await fireEvent.click(field('Enable load shedding'));
-    expect(field('Power limit (W)').value).toBe('9000');
+    expect(field('Power limit (W or VA)').value).toBe('9000');
     // An edit made before turning the option off again is dropped, the stored value comes back.
-    await fireEvent.input(field('Power limit (W)'), { target: { value: '-5' } });
+    await fireEvent.input(field('Power limit (W or VA)'), { target: { value: '-5' } });
     await fireEvent.click(field('Enable load shedding'));
-    expect(screen.queryByLabelText('Power limit (W)')).toBeNull();
+    expect(screen.queryByLabelText('Power limit (W or VA)')).toBeNull();
     await fireEvent.click(field('Enable load shedding'));
-    expect(field('Power limit (W)').value).toBe('9000');
+    expect(field('Power limit (W or VA)').value).toBe('9000');
   });
 
   it('asks for the installer password without a session', async () => {
     await open('#shedding', stateFixture('charging'));
     expect(screen.getByLabelText('Installer password')).toBeTruthy();
-    expect(screen.queryByLabelText('Power limit (W)')).toBeNull();
+    expect(screen.queryByLabelText('Power limit (W or VA)')).toBeNull();
   });
 
   it('scenario_power_limit_without_a_power_topic', async () => {
@@ -151,12 +151,12 @@ describe('Load shedding section', () => {
   it('gives no link to turn MQTT on while an edit is unsaved', async () => {
     await section(stored, stateFixture('sheddingActive'), { mqtt_state: 'disabled' });
     expect(screen.getByRole('link', { name: 'Open MQTT' })).toBeTruthy();
-    await fireEvent.input(field('Power limit (W)'), { target: { value: '8000' } });
+    await fireEvent.input(field('Power limit (W or VA)'), { target: { value: '8000' } });
     expect(screen.queryByRole('link', { name: 'Open MQTT' })).toBeNull();
     expect(document.querySelector('main')!.textContent).toContain('Save first, then turn MQTT on.');
   });
 
-  it.each([[1, /^Useful if your meter gives amps but no power\./], [3, /^Keeps each phase from being overloaded\./]] as const)(
+  it.each([[1, /^If your meter gives only amps\. 45 A main breaker: 45\.$/], [3, /^Car included\. 3 × 25 A main breaker: 25\.$/]] as const)(
     'scenario_current_limit_on_one_phase (%i)', async (phases, text) => {
       fake.http.on('GET', limitsPath, json(200, { ...limits, phases }));
       await section();
@@ -182,16 +182,16 @@ describe('Load shedding section', () => {
   it('shows the unit’s value, not the draft, when another client stores the settings', async () => {
     fake.http.on('GET', path, json(200, stored), json(200, { ...stored, power_limit_w: 8000 }));
     await section();
-    await fireEvent.input(field('Power limit (W)'), { target: { value: '7000' } });
+    await fireEvent.input(field('Power limit (W or VA)'), { target: { value: '7000' } });
     const next = stateFixture('sheddingActive');
     next.installer.shedding_rev = 1;
     fake.ws.last.sendState(next);
     await advance(0);
     expect(fake.http.sent('GET', path)).toHaveLength(2);
     expect(screen.getByText('Changed on the charger: 8,000')).toBeTruthy();
-    expect(field('Power limit (W)').value).toBe('7000');
-    await fireEvent.click(screen.getByRole('button', { name: 'Use the charger’s value: Power limit (W)' }));
-    expect(field('Power limit (W)').value).toBe('8000');
+    expect(field('Power limit (W or VA)').value).toBe('7000');
+    await fireEvent.click(screen.getByRole('button', { name: 'Use the charger’s value: Power limit (W or VA)' }));
+    expect(field('Power limit (W or VA)').value).toBe('8000');
   });
 
   it.each([
@@ -201,25 +201,25 @@ describe('Load shedding section', () => {
   ])('keeps the edits after %i %s', async (status, code, message) => {
     fake.http.on('PUT', path, apiError(status as number, code as string));
     await section();
-    await fireEvent.input(field('Power limit (W)'), { target: { value: '8000' } });
-    await fireEvent.submit(field('Power limit (W)').form!);
+    await fireEvent.input(field('Power limit (W or VA)'), { target: { value: '8000' } });
+    await fireEvent.submit(field('Power limit (W or VA)').form!);
     await advance(0);
     expect(screen.getByText(message as string)).toBeTruthy();
-    expect(field('Power limit (W)').value).toBe('8000');
+    expect(field('Power limit (W or VA)').value).toBe('8000');
   });
 
   // As the other installer forms: the section closes with the session, and the edits with it.
   it('asks for the password again after a 401', async () => {
     fake.http.on('PUT', path, apiError(401, 'unauthorized'));
     await section();
-    await fireEvent.submit(field('Power limit (W)').form!);
+    await fireEvent.submit(field('Power limit (W or VA)').form!);
     await advance(0);
     expect(screen.getByLabelText('Installer password')).toBeTruthy();
-    expect(screen.queryByLabelText('Power limit (W)')).toBeNull();
+    expect(screen.queryByLabelText('Power limit (W or VA)')).toBeNull();
   });
 
   it.each([
-    ['Power limit (W)', '-5'],
+    ['Power limit (W or VA)', '-5'],
     ['Current limit per phase (A)', '-1'],
     [delayLabel, ''],
     ['Wait before raising the current (seconds)', '-1'],
@@ -241,7 +241,7 @@ describe('Load shedding section', () => {
     fake.http.on('PUT', path, json(200, { ...stored, current_limit_ma: 45000 }));
     await section();
     await fireEvent.input(field('Current limit per phase (A)'), { target: { value: '45' } });
-    await fireEvent.submit(field('Power limit (W)').form!);
+    await fireEvent.submit(field('Power limit (W or VA)').form!);
     await advance(0);
     expect(JSON.parse(fake.http.sent('PUT', path)[0]!.body!)).toEqual({ ...stored, current_limit_ma: 45000 });
     expect(screen.getByText('Saved and applied.')).toBeTruthy();
@@ -250,27 +250,27 @@ describe('Load shedding section', () => {
   it('scenario_refused_by_validation', async () => {
     fake.http.on('PUT', path, apiError(422, 'invalid_field', { field: 'refresh_delay_s', min: 5, max: 600 }));
     await section();
-    await fireEvent.input(field('Power limit (W)'), { target: { value: '8000' } });
+    await fireEvent.input(field('Power limit (W or VA)'), { target: { value: '8000' } });
     await fireEvent.input(field(delayLabel), { target: { value: '2' } });
-    await fireEvent.submit(field('Power limit (W)').form!);
+    await fireEvent.submit(field('Power limit (W or VA)').form!);
     await advance(0);
     const delay = field(delayLabel);
     expect(delay.getAttribute('aria-invalid')).toBe('true');
     expect(document.getElementById('shedding-refresh_delay_s-error')!.textContent).toBe('Enter a number from 5 to 600.');
     expect(delay.value).toBe('2');
-    expect(field('Power limit (W)').value).toBe('8000');
-    expect(field('Power limit (W)').getAttribute('aria-invalid')).toBe('false');
+    expect(field('Power limit (W or VA)').value).toBe('8000');
+    expect(field('Power limit (W or VA)').getAttribute('aria-invalid')).toBe('false');
   });
 
   it('explains a save with no limit, and one before the installer limits', async () => {
     fake.http.on('PUT', path, apiError(422, 'invalid_field', { field: 'power_limit_w', min: 1000, max: 500000 }),
       apiError(409, 'limits_not_set'));
     await section();
-    await fireEvent.input(field('Power limit (W)'), { target: { value: '' } });
-    await fireEvent.submit(field('Power limit (W)').form!);
+    await fireEvent.input(field('Power limit (W or VA)'), { target: { value: '' } });
+    await fireEvent.submit(field('Power limit (W or VA)').form!);
     await advance(0);
     expect(screen.getByText('Set a power limit or a current limit, or turn load shedding off.')).toBeTruthy();
-    await fireEvent.submit(field('Power limit (W)').form!);
+    await fireEvent.submit(field('Power limit (W or VA)').form!);
     await advance(0);
     expect(screen.getByText(/Save the charger’s maximum current and number of phases first\./)).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Open Installer' })).toBeTruthy();
@@ -316,7 +316,7 @@ describe('Load shedding section', () => {
     delete snapshot.limits.caps.load_shedding;
     delete snapshot.installer.shedding_rev;
     await section(stored, snapshot);
-    expect(field('Power limit (W)').value).toBe('9000');
+    expect(field('Power limit (W or VA)').value).toBe('9000');
     expect(panel()).toBeNull();
   });
 });
