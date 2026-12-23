@@ -28,9 +28,9 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 
 ## 1. Shared types (`rust-dev`)
 
-- [ ] 1.1 Quantities battery power and solar power for the car (W, thousandths), 8 in all; the `configured` bits stay a `u8`, asserted at compile time (A20). Verify: "Battery power", "Solar power for the car"; existing measurement tests pass [L1]
-- [ ] 1.2 `CapSource::Solar`, last in the tie order, and its input in the resolver. Verify: "Solar below the user limit", "Solar and load shedding tie", "Tie with the solar cap", "Optional cap absent"; resolver properties extended [L1]
-- [ ] 1.3 `solar::Settings` with its default and `Mode::Solar`, with one helper "the mode allows charging" used at every place of A9. Verify: the existing `charge-control` tests pass, and no comparison with `Mode::Normal` is left in `charger/` or `config/` outside that helper and the defaults [L1]
+- [x] 1.1 Quantities battery power and solar power for the car (W, thousandths), 8 in all; the `configured` bits stay a `u8`, asserted at compile time (A20). Verify: "Battery power", "Solar power for the car"; existing measurement tests pass [L1]
+- [x] 1.2 `CapSource::Solar`, last in the tie order, and its input in the resolver. Verify: "Solar below the user limit", "Solar and load shedding tie", "Tie with the solar cap", "Optional cap absent"; resolver properties extended [L1]
+- [x] 1.3 `solar::Settings` with its default and `Mode::Solar`, with one helper "the mode allows charging" used at every place of A9. Verify: the existing `charge-control` tests pass, and no comparison with `Mode::Normal` is left in `charger/` or `config/` outside that helper and the defaults [L1]
 - [ ] 1.4 Code review by a read-only `rust-dev`. Verify: findings fixed or answered
 
 ## 2. `config`: installer record v4 and the mode (`senior-dev`, parallel with 3)

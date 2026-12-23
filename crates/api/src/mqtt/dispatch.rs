@@ -291,6 +291,31 @@ mod tests {
         time_of(r)
     }
 
+    fn store_one(quantity: Quantity, payload: &str) -> Option<RawReading> {
+        let cells = ReadingCells::new();
+        let mut rx = session(&cells, false);
+        let topics = [("meter/solar", quantity)];
+        let p = payload.as_bytes();
+        dispatch(&cells, &mut rx, &topics, "meter/solar", p, false, 10);
+        reading(&cells, quantity)
+    }
+
+    #[test]
+    fn scenario_battery_power() {
+        assert_eq!(
+            store_one(Quantity::BatteryPower, "-800"),
+            Some(RawReading::live(Ok(-800_000), 10))
+        );
+    }
+
+    #[test]
+    fn scenario_solar_power_for_the_car() {
+        assert_eq!(
+            store_one(Quantity::SolarPower, "3120.5"),
+            Some(RawReading::live(Ok(3_120_500), 10))
+        );
+    }
+
     #[test]
     fn scenario_retained_value_at_subscription() {
         let cells = ReadingCells::new();

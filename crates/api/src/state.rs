@@ -380,6 +380,7 @@ pub(crate) const fn mode_name(m: Mode) -> &'static str {
     match m {
         Mode::Normal => "normal",
         Mode::Off => "off",
+        Mode::Solar => "solar",
     }
 }
 
@@ -391,6 +392,7 @@ pub(crate) const fn cap_name(c: CapSource) -> &'static str {
         CapSource::Installer => "installer",
         CapSource::User => "user",
         CapSource::LoadShedding => "load_shedding",
+        CapSource::Solar => "solar",
     }
 }
 

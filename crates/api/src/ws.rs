@@ -348,8 +348,9 @@ pub struct Session {
     last_info_hash: u64,
     /// Where the console subscription reads next; `None` when the client is not subscribed.
     console: Option<Cursor>,
-    /// When the last console message was sent (at most one per [`CONSOLE_MIN_INTERVAL_MS`]).
-    last_console_ms: Option<u64>,
+    /// The earliest time of the next console message (at most one per
+    /// [`CONSOLE_MIN_INTERVAL_MS`]). Not an `Option`: the hub slot is full.
+    console_due_ms: u64,
 }
 
 impl Session {
@@ -366,7 +367,7 @@ impl Session {
             last_info_ms: 0,
             last_info_hash: 0,
             console: None,
-            last_console_ms: None,
+            console_due_ms: 0,
         }
     }
 
@@ -418,17 +419,14 @@ impl Session {
         let Some(cursor) = self.console else {
             return Ok(None);
         };
-        if self
-            .last_console_ms
-            .is_some_and(|last| now_ms.saturating_sub(last) < CONSOLE_MIN_INTERVAL_MS)
-        {
+        if now_ms < self.console_due_ms {
             return Ok(None);
         }
         let Some(message) = render_message(console, cursor, buf)? else {
             return Ok(None);
         };
         self.console = Some(Cursor::Next(message.next));
-        self.last_console_ms = Some(now_ms);
+        self.console_due_ms = now_ms.saturating_add(CONSOLE_MIN_INTERVAL_MS);
         Ok(Some(message.len))
     }
 

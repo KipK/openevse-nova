@@ -5,7 +5,6 @@
 use core::fmt;
 
 use evse_core::charger::{ChargerConfig, Mode, TemporarySetting, UserSettings};
-use evse_core::measurement::Quantity;
 use evse_core::shedding::{Fallback, Settings as Shedding};
 use heapless::{String, Vec};
 
@@ -142,9 +141,12 @@ pub struct MqttMeasurements {
 }
 
 impl MqttMeasurements {
+    /// How many topics [`Self::topics`] holds. The quantities after them have none.
+    pub const TOPIC_COUNT: usize = 6;
+
     /// The measurement topics with their field names, in `Quantity` order: grid power, current
     /// L1, L2, L3, voltage, dynamic power limit.
-    pub fn topics(&self) -> [(&'static str, &str); Quantity::COUNT] {
+    pub fn topics(&self) -> [(&'static str, &str); Self::TOPIC_COUNT] {
         [
             ("grid_power_topic", &self.grid_power_topic),
             ("grid_current_l1_topic", &self.grid_current_l1_topic),
@@ -207,7 +209,7 @@ impl MqttSettings {
     }
 
     /// [`MqttMeasurements::topics`] of these settings.
-    pub fn topics(&self) -> [(&'static str, &str); Quantity::COUNT] {
+    pub fn topics(&self) -> [(&'static str, &str); MqttMeasurements::TOPIC_COUNT] {
         self.measurements.topics()
     }
 }
@@ -819,6 +821,8 @@ fn user_to_dto(u: &UserSettings) -> UserV1 {
         mode: match u.mode {
             Mode::Normal => ModeV1::Normal,
             Mode::Off => ModeV1::Off,
+            // Record v1 cannot say Solar yet: Off can never start a charge.
+            Mode::Solar => ModeV1::Off,
         },
         permanent_ma: u.permanent_ma,
         temporary: u.temporary.map(|t| TemporaryV1 {

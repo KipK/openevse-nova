@@ -602,7 +602,7 @@ fn scenario_mqtt_settings_saved_during_a_low_cap() {
     u.settle(&[(GridPower, 8_310)]);
     assert_eq!(u.state(), CapState::Fresh { value_ma: 3_000 });
     u.rev += 1;
-    u.cells = [None; 6];
+    u.cells = [None; Quantity::COUNT];
     u.turn();
     // In the same turn: the fallback, at the cap in force.
     assert_eq!(u.state(), CapState::Stale { value_ma: 3_000 });
@@ -618,7 +618,7 @@ fn a_rev_change_after_live_readings_gives_the_fallback_in_the_same_turn() {
     let mut u = Unit::charging(with_stop(), 16_000);
     u.settle(&[(GridPower, 5_000)]);
     u.rev += 1;
-    u.cells = [None; 6];
+    u.cells = [None; Quantity::COUNT];
     u.turn();
     assert_eq!(u.state(), CapState::Stale { value_ma: 0 });
 }

@@ -430,7 +430,9 @@ impl UserWriter {
             since.saturating_add(LIMIT_WRITE_DELAY_MS)
         };
         let floor = match (mode_changed, value.mode, self.last_normal_ms) {
-            (true, Mode::Normal, Some(t)) => t.saturating_add(NORMAL_WRITE_PERIOD_MS),
+            (true, mode, Some(t)) if mode.allows_charging() => {
+                t.saturating_add(NORMAL_WRITE_PERIOD_MS)
+            }
             _ => 0,
         };
         Some(self.retry_at_ms.unwrap_or(base).max(floor))
@@ -1808,7 +1810,7 @@ impl ConfigManager {
             return None;
         };
         let normal_at_ms =
-            (self.user.mode_changed(&value) && value.mode == Mode::Normal).then_some(now_ms);
+            (self.user.mode_changed(&value) && value.mode.allows_charging()).then_some(now_ms);
         self.user.in_flight = Some(value);
         self.user.retry_at_ms = None;
         self.user.refresh_dirty(now_ms);

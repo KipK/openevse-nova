@@ -1018,3 +1018,22 @@ fn button_takeover_cancelled_by_a_reboot_is_retried_at_the_next_sync() {
         "the next sync asks again: the cancelled request is not a verdict"
     );
 }
+
+/// Without a surplus to follow, mode Solar permits no current: no `$FE`, no `$SB`.
+#[test]
+fn solar_mode_without_a_surplus_never_charges() {
+    let mut h = charging(32_000);
+    h.command(Command::SetMode(Mode::Solar)).unwrap();
+    h.advance(120_000);
+    let state = h.ch.state(h.now);
+    assert_eq!(state.binding, CapSource::Solar);
+    assert_eq!(state.permitted_ma, 0);
+    assert!(matches!(
+        h.command(Command::Resume),
+        Err(Rejected::GateClosed(_))
+    ));
+    h.command(Command::SetMode(Mode::Off)).unwrap();
+    h.command(Command::SetMode(Mode::Solar)).unwrap();
+    h.advance(600_000);
+    assert_eq!(h.ch.state(h.now).permitted_ma, 0);
+}

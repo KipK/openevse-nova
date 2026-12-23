@@ -40,7 +40,7 @@ use rapi::link::{
 };
 use rapi::{Feature, Frame};
 
-use crate::constraints::{resolve, CapSource, ControllerTarget, Gate, Gates, Resolution};
+use crate::constraints::{resolve, CapSource, CapState, ControllerTarget, Gate, Gates, Resolution};
 use crate::grid::{EffectiveVoltage, VoltageSelector};
 use crate::measurement::{Quantity, RawReading};
 use crate::shedding::shedder::{self, InputView, Shedder};
@@ -127,6 +127,14 @@ pub fn charge_in_progress(
 /// The target is refreshed at least this often without input (spec "Target follows every
 /// input").
 const REFRESH_MS: u64 = 1000;
+
+/// The solar cap. No surplus is followed yet, so mode Solar permits no current.
+fn solar_cap(mode: Mode) -> CapState {
+    match mode {
+        Mode::Solar => CapState::Fresh { value_ma: 0 },
+        Mode::Normal | Mode::Off => CapState::Absent,
+    }
+}
 
 /// Last values reported by change-only events (D10).
 #[derive(Clone, Copy, Debug, Default)]
@@ -223,7 +231,7 @@ impl Charger {
         let link = Link::new(cfg.link);
         let ages = MaxAges::from_link(link.config());
         let (user, clamped_at_start) = UserState::restored(settings, cfg.installer_max_ma);
-        let resolution = resolve(&resolver_inputs(
+        let mut inputs = resolver_inputs(
             link.snapshot(),
             link.health(),
             ages,
@@ -231,7 +239,9 @@ impl Charger {
             cfg.installer_max_ma,
             user.limit(),
             user.settings.mode == Mode::Off,
-        ));
+        );
+        inputs.solar = solar_cap(user.settings.mode);
+        let resolution = resolve(&inputs);
         Charger {
             cfg,
             ages,
@@ -522,7 +532,7 @@ impl Charger {
         // Validated above: the setters cannot refuse any more.
         let changed = match cmd {
             Command::SetMode(mode) => {
-                let from_off = self.user.settings.mode == Mode::Off && mode == Mode::Normal;
+                let from_off = self.user.settings.mode == Mode::Off && mode.allows_charging();
                 if from_off {
                     self.button_resume_undo = None;
                 }
@@ -534,9 +544,11 @@ impl Charger {
                     // or a disabled controller (where `Resume` is refused) nothing is
                     // resumed and an external stop stays. Deferred to the end of the
                     // minimum off time (D11).
-                    Mode::Normal if from_off && self.off_to_normal_resumes() => self.run.resume(),
-                    Mode::Normal if from_off => self.run.leave_off(),
-                    Mode::Normal => {}
+                    Mode::Normal | Mode::Solar if from_off && self.off_to_normal_resumes() => {
+                        self.run.resume()
+                    }
+                    Mode::Normal | Mode::Solar if from_off => self.run.leave_off(),
+                    Mode::Normal | Mode::Solar => {}
                 }
                 changed
             }
@@ -552,7 +564,7 @@ impl Charger {
                 .unwrap_or(false),
             Command::ClearTemporaryLimit => self.user.clear_temporary(),
             Command::Pause => {
-                if self.user.settings.mode == Mode::Normal {
+                if self.user.settings.mode.allows_charging() {
                     self.run.pause();
                 }
                 false
@@ -1075,6 +1087,7 @@ impl Charger {
         );
         inputs.firmware_update = self.update_hold_in_force();
         inputs.load_shedding = self.shedder.cap();
+        inputs.solar = solar_cap(self.user.settings.mode);
         resolve(&inputs)
     }
 
@@ -1282,7 +1295,7 @@ impl Charger {
     /// covers a controller held in 0x00 only by the minimum off time, e.g. at power-on.
     fn resume_at_ms(&self, now_ms: u64) -> Option<u64> {
         let r = &self.run;
-        let open = self.user.settings.mode == Mode::Normal && self.resolution.closed.is_empty();
+        let open = self.user.settings.mode.allows_charging() && self.resolution.closed.is_empty();
         if !open || r.user_pause() || r.external_stop {
             return None;
         }

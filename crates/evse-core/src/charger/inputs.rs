@@ -77,6 +77,8 @@ pub fn resolver_inputs(
         firmware_update: false,
         // Not wired yet: the shedder sets it in the charger (`m2-load-shedding` group 3).
         load_shedding: CapState::Absent,
+        // Set by the charger from its mode.
+        solar: CapState::Absent,
     }
 }
 

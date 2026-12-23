@@ -26,7 +26,6 @@ use config::{
     DEFAULT_NOMINAL_VOLTAGE_MV,
 };
 use evse_core::charger::{Mode, UserSettings};
-use evse_core::measurement::Quantity;
 use evse_core::shedding::Settings;
 use nvs_map::{RamFlash, RecordMap, FLASH_SECTOR};
 
@@ -74,7 +73,7 @@ pub struct MqttSpec {
     pub base_topic: String,
     /// Grid power, current L1, L2, L3, voltage, dynamic power limit (`Quantity` order); empty =
     /// not subscribed.
-    pub topics: [String; Quantity::COUNT],
+    pub topics: [String; config::MqttMeasurements::TOPIC_COUNT],
     /// Accept retained messages as marked readings (D11); off by default.
     pub use_retained: bool,
 }

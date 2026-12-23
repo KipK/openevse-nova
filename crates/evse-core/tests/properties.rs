@@ -102,6 +102,7 @@ prop_compose! {
         mode_off in any::<bool>(),
         firmware_update in any::<bool>(),
         load_shedding in shedding_cap(),
+        solar in shedding_cap(),
     ) -> Inputs {
         Inputs {
             now_ms,
@@ -116,6 +117,7 @@ prop_compose! {
             mode_off,
             firmware_update,
             load_shedding,
+            solar,
         }
     }
 }
@@ -211,6 +213,16 @@ proptest! {
             "load shedding: {:?} {:?}", inputs, resolution
         );
 
+        let solar_bound = match inputs.solar {
+            CapState::Fresh { value_ma } => value_ma,
+            CapState::Stale { value_ma } => value_ma.min(SAFE_CAP_MA),
+            CapState::Absent => u32::MAX,
+        };
+        prop_assert!(
+            resolution.permitted_ma <= solar_bound,
+            "solar: {:?} {:?}", inputs, resolution
+        );
+
         // Permitted <= every active cap (stale caps carry their safe value).
         for cap in resolution.caps {
             if let Some(value_ma) = cap.state.value_ma() {
@@ -293,6 +305,12 @@ proptest! {
             CapState::Absent => CapState::Absent,
         };
         not_raised(&inputs, &Inputs { load_shedding: shedding, ..inputs })?;
+        let solar = match inputs.solar {
+            CapState::Fresh { value_ma } => CapState::Fresh { value_ma: lower(value_ma) },
+            CapState::Stale { value_ma } => CapState::Stale { value_ma: lower(value_ma) },
+            CapState::Absent => CapState::Absent,
+        };
+        not_raised(&inputs, &Inputs { solar, ..inputs })?;
         if let Some(reading) = inputs.controller_max_ma {
             not_raised(&inputs, &Inputs {
                 controller_max_ma: Some(Reading { value: lower(reading.value), ..reading }),
@@ -318,6 +336,12 @@ proptest! {
                 ..inputs
             })?;
         }
+        if inputs.solar == CapState::Absent {
+            not_raised(&inputs, &Inputs {
+                solar: CapState::Fresh { value_ma: cable_ma },
+                ..inputs
+            })?;
+        }
         not_raised(&inputs, &Inputs { link_up: false, ..inputs })?;
         if let Some(reading) = inputs.cable_cap_ma {
             if reading.value.is_none() {
@@ -335,6 +359,12 @@ proptest! {
         if let CapState::Fresh { value_ma } = inputs.load_shedding {
             not_raised(&inputs, &Inputs {
                 load_shedding: CapState::Stale { value_ma },
+                ..inputs
+            })?;
+        }
+        if let CapState::Fresh { value_ma } = inputs.solar {
+            not_raised(&inputs, &Inputs {
+                solar: CapState::Stale { value_ma },
                 ..inputs
             })?;
         }

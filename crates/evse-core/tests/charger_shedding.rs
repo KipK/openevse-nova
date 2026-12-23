@@ -19,7 +19,8 @@ use proptest::prelude::*;
 use proptest::test_runner::TestRunner;
 use std::cell::RefCell;
 use Quantity::{
-    GridCurrentL1, GridCurrentL2, GridCurrentL3, GridPower, GridPowerLimit, GridVoltage,
+    BatteryPower, GridCurrentL1, GridCurrentL2, GridCurrentL3, GridPower, GridPowerLimit,
+    GridVoltage, SolarPower,
 };
 
 const DWELL_MS: u64 = DEFAULT_RESUME_DWELL_MS as u64;
@@ -43,7 +44,7 @@ fn controller() -> FakeController {
 fn milli(q: Quantity, value: i32) -> i32 {
     match q {
         GridCurrentL1 | GridCurrentL2 | GridCurrentL3 | GridVoltage => value,
-        GridPower | GridPowerLimit => value * 1000,
+        GridPower | GridPowerLimit | BatteryPower | SolarPower => value * 1000,
     }
 }
 

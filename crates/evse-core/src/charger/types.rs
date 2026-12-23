@@ -64,6 +64,15 @@ pub enum Mode {
     Normal,
     /// Persistent "do not charge": the target is a pause.
     Off,
+    /// Charges with spare solar power, under the solar cap.
+    Solar,
+}
+
+impl Mode {
+    /// Whether this mode lets the charger charge, gates and caps permitting.
+    pub const fn allows_charging(self) -> bool {
+        !matches!(self, Mode::Off)
+    }
 }
 
 /// A temporary user limit as persisted: wall-clock bounds (design D7).

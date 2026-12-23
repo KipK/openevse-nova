@@ -19,7 +19,7 @@ use crate::samples::{error_exchange, exchange, sample, Exchange};
 const PATH: &str = "/api/v1/installer/measurements";
 
 /// Field name, quantity and a topic of each measurement, all distinct.
-const SIX: [(&str, Quantity, &str); Quantity::COUNT] = [
+const SIX: [(&str, Quantity, &str); 6] = [
     ("grid_power_topic", Quantity::GridPower, "meter/power"),
     ("grid_current_l1_topic", Quantity::GridCurrentL1, "meter/l1"),
     ("grid_current_l2_topic", Quantity::GridCurrentL2, "meter/l2"),

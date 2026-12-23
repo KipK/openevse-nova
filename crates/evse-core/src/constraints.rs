@@ -18,7 +18,7 @@ pub const SAFE_CAP_MA: u32 = 6000;
 pub const COMMS_LOSS_CAP_MA: u32 = 6000;
 
 /// Number of cap sources, i.e. the length of [`Resolution::caps`].
-pub const CAP_COUNT: usize = 6;
+pub const CAP_COUNT: usize = 7;
 
 /// A measured value with its observation time and the maximum age it may be used for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +90,9 @@ pub struct Inputs {
     /// Load shedding cap, already judged for freshness by the shedder (change
     /// `m2-load-shedding`, design D5). Below [`MIN_CHARGE_MA`] it pauses like any other cap.
     pub load_shedding: CapState,
+    /// Solar cap (change `m2-solar-divert`), already judged for freshness; absent outside
+    /// mode Solar. Below [`MIN_CHARGE_MA`] it pauses like any other cap.
+    pub solar: CapState,
 }
 
 /// Source of a current cap. The declaration order is the tie order: when several caps share the
@@ -102,6 +105,8 @@ pub enum CapSource {
     Installer,
     User,
     LoadShedding,
+    /// Last, so that load shedding wins a tie.
+    Solar,
 }
 
 impl CapSource {
@@ -113,6 +118,7 @@ impl CapSource {
         CapSource::Installer,
         CapSource::User,
         CapSource::LoadShedding,
+        CapSource::Solar,
     ];
 
     /// Limiting reason shown to the user.
@@ -124,6 +130,7 @@ impl CapSource {
             CapSource::Installer => "installer maximum",
             CapSource::User => "user limit",
             CapSource::LoadShedding => "load shedding",
+            CapSource::Solar => "solar",
         }
     }
 }
@@ -313,11 +320,11 @@ pub fn resolve(inputs: &Inputs) -> Resolution {
         },
         CapStatus {
             source: CapSource::LoadShedding,
-            state: match inputs.load_shedding {
-                // A stale cap is never above the safe value, whatever the shedder passes.
-                CapState::Stale { value_ma } => stale_value(Some(value_ma)),
-                state => state,
-            },
+            state: clamp_stale(inputs.load_shedding),
+        },
+        CapStatus {
+            source: CapSource::Solar,
+            state: clamp_stale(inputs.solar),
         },
     ];
 
@@ -380,6 +387,14 @@ fn stale_value(last_ma: Option<u32>) -> CapState {
         None => SAFE_CAP_MA,
     };
     CapState::Stale { value_ma }
+}
+
+/// A stale cap is never above the safe value, whatever its producer passes.
+fn clamp_stale(state: CapState) -> CapState {
+    match state {
+        CapState::Stale { value_ma } => stale_value(Some(value_ma)),
+        state => state,
+    }
 }
 
 fn measured_cap_state(reading: Option<Reading<u32>>, now_ms: u64) -> CapState {
@@ -508,6 +523,7 @@ mod tests {
             mode_off: false,
             firmware_update: false,
             load_shedding: CapState::Absent,
+            solar: CapState::Absent,
         };
         let resolution = resolve(&inputs);
         for (cap, source) in resolution.caps.iter().zip(CapSource::ALL) {

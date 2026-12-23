@@ -39,6 +39,7 @@ fn baseline() -> Inputs {
         mode_off: false,
         firmware_update: false,
         load_shedding: CapState::Absent,
+        solar: CapState::Absent,
     }
 }
 
@@ -516,4 +517,48 @@ fn scenario_fallback_min_after_a_low_cap() {
 fn scenario_tie_with_the_user_limit() {
     let resolution = resolve(&shedding(16000, CapState::Fresh { value_ma: 16000 }));
     assert_eq!(resolution.binding, CapSource::User);
+}
+
+/// The user limit at 16 A with the two power caps.
+fn solar(load_shedding: CapState, solar: CapState) -> Inputs {
+    Inputs {
+        solar,
+        ..shedding(16000, load_shedding)
+    }
+}
+
+#[test]
+fn scenario_solar_below_the_user_limit() {
+    let resolution = resolve(&solar(
+        CapState::Fresh { value_ma: 20000 },
+        CapState::Fresh { value_ma: 9000 },
+    ));
+    assert_eq!(resolution.permitted_ma, 9000);
+    assert_eq!(resolution.binding, CapSource::Solar);
+    assert_eq!(resolution.binding.reason(), "solar");
+}
+
+#[test]
+fn scenario_solar_and_load_shedding_tie() {
+    let zero = CapState::Fresh { value_ma: 0 };
+    let resolution = resolve(&solar(zero, zero));
+    assert_eq!(resolution.binding, CapSource::LoadShedding);
+}
+
+#[test]
+fn scenario_tie_with_the_solar_cap() {
+    let six = CapState::Fresh { value_ma: 6000 };
+    let resolution = resolve(&solar(six, six));
+    assert_eq!(resolution.binding, CapSource::LoadShedding);
+    assert_eq!(resolution.permitted_ma, 6000);
+}
+
+#[test]
+fn a_stale_solar_cap_is_never_above_the_safe_value() {
+    let resolution = resolve(&solar(
+        CapState::Absent,
+        CapState::Stale { value_ma: 16000 },
+    ));
+    assert_eq!(resolution.permitted_ma, 6000);
+    assert_eq!(resolution.binding, CapSource::Solar);
 }

@@ -481,6 +481,8 @@ impl ChargerHarness {
                     self.drop_pending_stop_resumes();
                 }
                 Command::Pause => {}
+                // The oracle knows no surplus: mode Solar only ends Off here.
+                Command::SetMode(Mode::Solar) => self.mode_off = false,
             }
         }
         self.pump();

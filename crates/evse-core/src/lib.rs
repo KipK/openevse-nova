@@ -28,3 +28,4 @@ pub mod energy;
 pub mod grid;
 pub mod measurement;
 pub mod shedding;
+pub mod solar;
