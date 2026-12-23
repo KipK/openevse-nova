@@ -18,6 +18,27 @@ pub enum Sun {
     Silent,
 }
 
+impl Sun {
+    /// The message in W, `None` without one.
+    fn told(self) -> Option<Result<i32, PayloadError>> {
+        match self {
+            Sun::Spare(w) => Some(Ok(w)),
+            Sun::Bad => Some(Err(PayloadError::NotANumber)),
+            Sun::Silent => None,
+        }
+    }
+}
+
+/// The topic of a home battery, apart from the grid's.
+pub struct Battery {
+    /// Its discharge, in the place of the spare power.
+    pub power: Sun,
+    pub period_ms: u64,
+    next_reading: u64,
+    /// Times of the readings: the discharge, `None` for a bad one.
+    pub readings: Vec<(u64, Option<i32>)>,
+}
+
 pub struct House {
     pub h: ChargerHarness,
     pub sun: Sun,
@@ -28,6 +49,7 @@ pub struct House {
     pub readings: Vec<(u64, Option<i32>)>,
     /// (time, what the car drew) at each step.
     pub car: Vec<(u64, u32)>,
+    pub battery: Option<Battery>,
 }
 
 pub fn option_on() -> Settings {
@@ -73,7 +95,22 @@ impl House {
             car_max_ma: 32_000,
             readings: Vec::new(),
             car: Vec::new(),
+            battery: None,
         }
+    }
+
+    /// A battery that neither gives nor takes yet, first read after `offset_ms`, and the topic of
+    /// the solar power for the car, which tells the same sun as the grid meter.
+    pub fn with_every_topic(mut self, period_ms: u64, offset_ms: u64) -> House {
+        self.battery = Some(Battery {
+            power: Sun::Spare(0),
+            period_ms,
+            next_reading: self.h.now + offset_ms,
+            readings: Vec::new(),
+        });
+        let more = [Quantity::BatteryPower, Quantity::SolarPower];
+        self.h.grid.as_mut().unwrap().configured |= more.iter().fold(0, |m, q| m | 1 << q.index());
+        self
     }
 
     /// Mode Solar in full sun, 9 A, charging for a minute.
@@ -130,6 +167,7 @@ impl House {
         let car_ma = self.car_ma();
         self.h.ctl.gg_ma = Some(car_ma as i32);
         self.car.push((self.h.now, car_ma));
+        self.read_battery();
         if self.h.now < self.next_reading {
             return;
         }
@@ -137,23 +175,34 @@ impl House {
         self.reading();
     }
 
+    fn read_battery(&mut self) {
+        let now = self.h.now;
+        let Some(battery) = self.battery.as_mut().filter(|b| now >= b.next_reading) else {
+            return;
+        };
+        battery.next_reading = now + battery.period_ms;
+        let Some(discharge) = battery.power.told() else {
+            return;
+        };
+        battery.readings.push((now, discharge.ok()));
+        self.put(Quantity::BatteryPower, discharge.map(|w| w * 1_000));
+    }
+
+    fn put(&mut self, quantity: Quantity, value: Result<i32, PayloadError>) {
+        let reading = RawReading::live(value, self.h.now);
+        self.h.grid.as_mut().unwrap().readings[quantity.index()] = Some(reading);
+    }
+
     /// A reading now, whatever the period.
     pub fn reading(&mut self) {
-        let value = match self.sun {
-            Sun::Spare(w) => {
-                let phases = u32::from(self.h.ch.config().installer_phases);
-                Ok((self.car_ma() * 230 * phases) as i32 - w * 1_000)
-            }
-            Sun::Bad => Err(PayloadError::NotANumber),
-            Sun::Silent => return,
+        let Some(spare) = self.sun.told() else {
+            return;
         };
-        let spare = match self.sun {
-            Sun::Spare(w) => Some(w),
-            _ => None,
-        };
-        self.readings.push((self.h.now, spare));
-        let grid = self.h.grid.as_mut().unwrap();
-        grid.readings[Quantity::GridPower.index()] = Some(RawReading::live(value, self.h.now));
+        self.readings.push((self.h.now, spare.ok()));
+        let phases = u32::from(self.h.ch.config().installer_phases);
+        let car_mw = (self.car_ma() * 230 * phases) as i32;
+        self.put(Quantity::GridPower, spare.map(|w| car_mw - w * 1_000));
+        self.put(Quantity::SolarPower, spare.map(|w| w * 1_000));
     }
 
     /// The sun changes, and the meter tells it now.
@@ -172,7 +221,9 @@ impl House {
         let end = self.h.now + ms;
         while self.h.now < end {
             self.read();
-            let next = self.next_reading.max(self.h.now + 1);
+            let battery = self.battery.as_ref().map(|b| b.next_reading);
+            let next = battery.map_or(self.next_reading, |at| at.min(self.next_reading));
+            let next = next.max(self.h.now + 1);
             self.h.advance((next.min(end) - self.h.now).min(500));
             check(self);
         }

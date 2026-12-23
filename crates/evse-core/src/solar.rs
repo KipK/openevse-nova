@@ -10,7 +10,7 @@ use crate::constraints::{CapState, MIN_CHARGE_MA};
 use crate::shedding::ev_current::EvCurrent;
 use crate::shedding::inputs::{GridInput, GridInputs, InputStatus};
 use crate::shedding::shedder::{self, not_live, Limit};
-use crate::shedding::window::Window;
+use crate::shedding::window::{Window, NO_LIMIT_MA};
 
 /// A start, a rise and the end of a hold need this much steady sun.
 const STEADY_MS: u64 = 60_000;
@@ -172,13 +172,14 @@ pub struct Solar {
     /// The last time the cap fell during a charge.
     lowered_ms: Option<u64>,
     /// The target of each reading, computed with the lowest vehicle current, 0 while there is
-    /// none: a rise needs all of them, and the newest but one.
+    /// none: a rise needs all of them, and those since the reading before of each needed input.
     lows: Window<BUCKETS>,
-    last_low_ma: u32,
-    /// The first enough reading since the last one that was not, or was missing.
+    input_lows: [InputLows; 2],
+    /// Receipt of the first enough grid or solar power since the last reading that was not enough,
+    /// or was missing.
     enough_since_ms: Option<u64>,
-    /// The first doubtful reading ([`DOUBT_MS`]) since the last enough one: the hold counts from it
-    /// unless an enough one comes in time.
+    /// The first doubtful reading ([`DOUBT_MS`]) since the last enough grid power: the hold counts
+    /// from it unless an enough one comes in time.
     doubt_since_ms: Option<u64>,
     /// The start of the hold that runs.
     hold_since_ms: Option<u64>,
@@ -208,7 +209,7 @@ impl Solar {
             cap_ma: 0,
             lowered_ms: None,
             lows: Window::EMPTY,
-            last_low_ma: 0,
+            input_lows: [InputLows::NOTHING; 2],
             enough_since_ms: None,
             doubt_since_ms: None,
             hold_since_ms: None,
@@ -277,16 +278,20 @@ impl Solar {
         // The vehicle's current around the newest reading widens until the next one, so its target
         // may still fall.
         let low_ma = reading.map_or(0, |r| self.target_ma(r, r.low_ma));
-        if fresh || !live || low_ma < self.last_low_ma {
+        let mut fell = false;
+        for (lows, input) in self.input_lows.iter_mut().zip(needed) {
+            fell |= input.is_some() && low_ma < lows.newest_ma;
+            lows.take(low_ma, input);
+        }
+        if fresh || !live || fell {
             self.lows.push(t.now_ms / BUCKET_MS, low_ma, u32::min);
         }
-        let steady_ma = self.steady_ma().min(whole_amperes(low_ma));
-        self.last_low_ma = low_ma;
+        let steady_ma = self.steady_ma();
 
         let reading = reading.filter(|_| fresh || entering);
         if self.phase == Phase::Following {
             let before_ma = self.cap_ma;
-            self.follow(t, reading, steady_ma, live, entering, ev);
+            self.follow(t, reading, steady_ma, &needed, entering, ev);
             if self.cap_ma < before_ma {
                 self.lowered_ms = Some(t.now_ms);
             }
@@ -333,7 +338,7 @@ impl Solar {
     fn restart_lows(&mut self, now_ms: u64) {
         self.lows = Window::EMPTY;
         self.lows.push(now_ms / BUCKET_MS, 0, u32::min);
-        self.last_low_ma = 0;
+        self.input_lows = [InputLows::NOTHING; 2];
     }
 
     /// One turn of a charge that runs or starts. `reading`: the one that this turn takes.
@@ -342,10 +347,12 @@ impl Solar {
         t: &Turn,
         reading: Option<Reading>,
         steady_ma: u32,
-        live: bool,
+        needed: &[Option<&GridInput>; 2],
         entering: bool,
         ev: &EvCurrent,
     ) {
+        let live = self.reason.is_none();
+        let mut buys = false;
         if let Some(mut r) = reading {
             let follows = |at_ms| t.now_ms.saturating_sub(at_ms) < FOLLOW_MS;
             let by_grid = self.basis.reference == Reference::Grid;
@@ -364,12 +371,22 @@ impl Solar {
             }
             let enough = high_ma >= MIN_CHARGE_MA || self.nothing_bought(r, ev.is_silent(t.now_ms));
             if enough {
-                self.doubt_since_ms = None;
-                let since_ms = *self.enough_since_ms.get_or_insert(t.now_ms);
-                if t.now_ms.saturating_sub(since_ms) >= STEADY_MS {
+                // Only a new grid or solar power proves it. A new battery power is joined with an
+                // old grid power, and with a vehicle current that has widened since.
+                let first = needed[0].filter(|input| input.is_fresh());
+                if let Some(power) = first.and_then(GridInput::newest) {
+                    self.doubt_since_ms = None;
+                    self.enough_since_ms.get_or_insert(power.received_at_ms);
+                }
+                let steady = |since_ms| {
+                    let mut newest = needed.iter().flatten().filter_map(|input| input.newest());
+                    newest.all(|r| r.received_at_ms.saturating_sub(since_ms) >= STEADY_MS)
+                };
+                if self.enough_since_ms.is_some_and(steady) {
                     self.hold_since_ms = None;
                 }
             } else {
+                buys = !self.buys_nothing(r);
                 self.enough_since_ms = None;
                 self.doubt_since_ms.get_or_insert(t.now_ms);
                 self.cap_ma = MIN_CHARGE_MA;
@@ -380,9 +397,7 @@ impl Solar {
             self.doubt_since_ms.get_or_insert(t.now_ms);
         }
         let in_time = |since_ms| t.now_ms.saturating_sub(since_ms) < DOUBT_MS;
-        let doubtful = live
-            && self.doubt_since_ms.is_some_and(in_time)
-            && reading.is_none_or(|r| self.buys_nothing(r));
+        let doubtful = live && !buys && self.doubt_since_ms.is_some_and(in_time);
         if !doubtful {
             if let Some(since_ms) = self.doubt_since_ms.take() {
                 self.hold_since_ms.get_or_insert(since_ms);
@@ -400,9 +415,11 @@ impl Solar {
         }
     }
 
-    /// The highest current that every target of the last 60 s allowed.
+    /// The highest current that every target allowed, over the last 60 s and since the reading
+    /// before of each needed input.
     fn steady_ma(&self) -> u32 {
-        whole_amperes(self.lows.values().fold(self.last_low_ma, u32::min))
+        let inputs = self.input_lows.iter().map(InputLows::min_ma);
+        whole_amperes(self.lows.values().chain(inputs).fold(NO_LIMIT_MA, u32::min))
     }
 
     /// The needed inputs. The battery power is optional with battery first, but needed once it is
@@ -544,6 +561,44 @@ impl Solar {
             battery_power_w: live_w(inputs.battery()),
             solar_power_w: live_w(inputs.solar()),
         }
+    }
+}
+
+/// The lowest targets around the last two readings of one needed input.
+#[derive(Clone, Copy, Debug)]
+struct InputLows {
+    /// Since its newest reading.
+    newest_ma: u32,
+    /// Between the reading before and that one.
+    before_ma: u32,
+}
+
+impl InputLows {
+    const NOTHING: InputLows = InputLows {
+        newest_ma: 0,
+        before_ma: 0,
+    };
+
+    /// The target of this turn. An input that is not needed limits nothing.
+    fn take(&mut self, low_ma: u32, input: Option<&GridInput>) {
+        *self = match input {
+            None => InputLows {
+                newest_ma: NO_LIMIT_MA,
+                before_ma: NO_LIMIT_MA,
+            },
+            Some(input) if input.is_fresh() => InputLows {
+                newest_ma: low_ma,
+                before_ma: self.newest_ma,
+            },
+            Some(_) => InputLows {
+                newest_ma: self.newest_ma.min(low_ma),
+                ..*self
+            },
+        };
+    }
+
+    fn min_ma(&self) -> u32 {
+        self.newest_ma.min(self.before_ma)
     }
 }
 

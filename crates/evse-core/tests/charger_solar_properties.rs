@@ -1,6 +1,6 @@
 //! Solar charging on the charger under random sun, meters, commands, wakes and faults (change
-//! `m2-solar-divert`): INV4 to INV7, INV11, INV13, INV15 and INV16 (task 3.3 and 3.4). The oracle
-//! knows the readings given, what the car drew and the commands, not the state of the cap.
+//! `m2-solar-divert`): INV1, INV4 to INV7, INV11, INV13 and INV15 to INV17 (task 3.3 and 3.4). The
+//! oracle knows the readings given on each topic, what the car drew and the commands, not the state of the cap.
 mod charger_support;
 #[path = "../../rapi/tests/link_support/mod.rs"]
 mod link_support;
@@ -11,7 +11,7 @@ use charger_support::config;
 use charger_support::house::{controller, option_on, House, Sun};
 use evse_core::charger::{Command, Mode};
 use evse_core::shedding::Settings as Shedding;
-use evse_core::solar::Settings;
+use evse_core::solar::{Battery, Reference, Settings};
 use link_support::{Cause, Override};
 use proptest::prelude::*;
 use proptest::test_runner::{TestError, TestRunner};
@@ -29,6 +29,12 @@ const FOLLOW_MS: u64 = 15_000;
 enum Op {
     Run(u64),
     Sun(Sun, u64),
+    /// What the battery gives.
+    Discharge(Sun, u64),
+    /// The messages of one topic, the battery's or the other, say by turns no sun and 4 kW.
+    Turns(bool, u8),
+    /// The sun falls to this while nothing is drawn, and the car draws again this long after.
+    LateCar(i32, u64),
     Cmd(Command),
     Press,
     LocalWake,
@@ -44,6 +50,8 @@ enum Op {
     Car(bool),
     Accepted(u32),
     Hold(u16),
+    Battery(Battery),
+    Reference(Reference),
     Phases(u8),
     PowerLimit(Option<u32>),
     Restart,
@@ -58,10 +66,34 @@ fn sun() -> impl Strategy<Value = Sun> {
     ]
 }
 
+fn discharge() -> impl Strategy<Value = Sun> {
+    prop_oneof![
+        3 => Just(Sun::Spare(0)),
+        6 => (-3_000i32..3_000).prop_map(Sun::Spare),
+        1 => Just(Sun::Bad),
+        1 => Just(Sun::Silent),
+    ]
+}
+
+fn battery() -> impl Strategy<Value = Battery> {
+    prop_oneof![
+        Just(Battery::None),
+        Just(Battery::CarFirst),
+        Just(Battery::BatteryFirst)
+    ]
+}
+
+fn reference() -> impl Strategy<Value = Reference> {
+    prop_oneof![5 => Just(Reference::Grid), 1 => Just(Reference::SolarPower)]
+}
+
 fn op() -> impl Strategy<Value = Op> {
     let mode = prop_oneof![4 => Just(Mode::Solar), 1 => Just(Mode::Off), 1 => Just(Mode::Normal)];
     prop_oneof![
         8 => (sun(), 1_000u64..250_000).prop_map(|(sun, ms)| Op::Sun(sun, ms)),
+        3 => (discharge(), 1_000u64..250_000).prop_map(|(power, ms)| Op::Discharge(power, ms)),
+        1 => (any::<bool>(), 4u8..12).prop_map(|(battery, times)| Op::Turns(battery, times)),
+        1 => (0i32..1_379, 500u64..12_000).prop_map(|(w, ms)| Op::LateCar(w, ms)),
         4 => (1_000u64..60_000).prop_map(Op::Run),
         2 => mode.prop_map(|m| Op::Cmd(Command::SetMode(m))),
         2 => prop_oneof![Just(Command::Pause), Just(Command::Resume), Just(Command::Resume)].prop_map(Op::Cmd),
@@ -76,6 +108,8 @@ fn op() -> impl Strategy<Value = Op> {
         1 => any::<bool>().prop_map(Op::Car),
         1 => (0u32..2_000).prop_map(Op::Accepted),
         1 => prop_oneof![Just(0u16), 0u16..600].prop_map(Op::Hold),
+        1 => battery().prop_map(Op::Battery),
+        1 => reference().prop_map(Op::Reference),
         1 => prop_oneof![Just(1u8), Just(3u8)].prop_map(Op::Phases),
         1 => proptest::option::of(2_000u32..12_000).prop_map(Op::PowerLimit),
         1 => Just(Op::Restart),
@@ -95,14 +129,125 @@ fn a_car_that_stops_as_the_current_rises() {
         Op::Car(false),
         Op::Sun(Sun::Spare(1_400), 1_000),
     ];
-    if let Err(e) = run_ops(1_000, 0, &ops) {
+    let plan = Plan {
+        power_ms: 1_000,
+        hold_s: 0,
+        reference: Reference::Grid,
+        battery: Battery::None,
+        battery_ms: 10_000,
+        offset_ms: 0,
+    };
+    if let Err(e) = run_ops(plan, &ops) {
         panic!("{e}");
     }
+}
+
+/// The settings and the two topics at the start of a run.
+#[derive(Clone, Copy, Debug)]
+struct Plan {
+    power_ms: u64,
+    hold_s: u16,
+    reference: Reference,
+    battery: Battery,
+    battery_ms: u64,
+    offset_ms: u64,
+}
+
+prop_compose! {
+    fn plan()(
+        power_ms in period_ms(),
+        hold_s in prop_oneof![Just(0u16), Just(300), 0u16..600],
+        reference in reference(),
+        battery in battery(),
+        battery_ms in period_ms(),
+        offset in 0u64..1_000,
+    ) -> Plan {
+        let offset_ms = battery_ms * offset / 1_000;
+        Plan { power_ms, hold_s, reference, battery, battery_ms, offset_ms }
+    }
+}
+
+fn period_ms() -> impl Strategy<Value = u64> {
+    prop_oneof![Just(1_000u64), Just(10_000), 1_000u64..120_000]
+}
+
+/// The two topics, by index: the grid power or the solar power for the car, then the battery.
+const TOPICS: [usize; 2] = [0, 1];
+
+/// One or two messages of the same moment, and the newest value of each topic after them.
+#[derive(Clone, Copy, Debug)]
+struct Reading {
+    at: u64,
+    new: [bool; 2],
+    /// Receipt and value in W, `None` for a bad one.
+    newest: [Option<(u64, Option<i32>)>; 2],
+}
+
+/// What the targets are computed with.
+#[derive(Clone, Copy, PartialEq)]
+struct Basis {
+    reference: Reference,
+    battery: Battery,
+    accepted_w: u32,
+    phases: u8,
+}
+
+impl Basis {
+    fn needs(&self, topic: usize) -> bool {
+        topic == 0 || self.reference == Reference::Grid && self.battery != Battery::None
+    }
+
+    fn battery_first(&self) -> bool {
+        self.needs(1) && self.battery == Battery::BatteryFirst
+    }
+
+    fn accepted_w(&self) -> i64 {
+        if self.battery_first() {
+            0
+        } else {
+            i64::from(self.accepted_w)
+        }
+    }
+
+    /// The needed messages of `r`.
+    fn has_new(&self, r: &Reading) -> bool {
+        r.new[0] || r.new[1] && self.needs(1)
+    }
+
+    /// What is there for the car, W: `None` with a bad or missing value.
+    fn spare_w(&self, r: &Reading) -> Option<i32> {
+        let value = |topic: usize| r.newest[topic]?.1;
+        let power_w = value(0)?;
+        Some(match (self.reference, self.battery) {
+            (Reference::SolarPower, _) => power_w.max(0),
+            (Reference::Grid, Battery::None) => power_w,
+            (Reference::Grid, Battery::CarFirst) => power_w - value(1)?,
+            (Reference::Grid, Battery::BatteryFirst) => power_w - value(1)?.max(0) - 200,
+        })
+    }
+
+    /// mA that the sun alone, or 6 A with the accepted power, allows a car that draws nothing.
+    fn target(&self, spare_w: i32) -> i64 {
+        let ma = |w: i64| w * 1_000 / 230 / i64::from(self.phases);
+        let spare_w = i64::from(spare_w);
+        ma(spare_w).max(ma(spare_w + self.accepted_w()).min(6_000))
+    }
+}
+
+/// What the car drew, mA, from `from` to `to`: the least and the most.
+fn drawn(house: &House, from: u64, to: u64) -> (u32, u32) {
+    let before = house.car.iter().rev().skip_while(|c| c.0 > to);
+    before
+        .take_while(|c| c.0 >= from)
+        .fold((u32::MAX, 0), |(least, most), c| {
+            (least.min(c.1), most.max(c.1))
+        })
 }
 
 #[derive(Clone, Copy, Debug, Default)]
 struct Reached {
     starts: usize,
+    starts_on_two_topics: usize,
     holds: usize,
     paused_by_hold: usize,
     wakes_at_night: usize,
@@ -114,7 +259,8 @@ struct Oracle {
     /// The last time something else than the sun allowed no proof: a restart, another mode, a
     /// change of what the targets are computed with.
     unproven_until: u64,
-    basis: (u32, u8),
+    basis: Basis,
+    readings: Vec<Reading>,
     cap: Option<u32>,
     sent: usize,
     /// The first reading that was certainly not enough, or the moment a reading was missing.
@@ -124,12 +270,12 @@ struct Oracle {
     doubt_since: Option<u64>,
     /// The end of the last doubt that no enough reading ended.
     doubt_ended: u64,
-    /// The first reading since that may have been enough.
+    /// The first reading of the first topic since that may have been enough.
     good_since: Option<u64>,
     longest_hold_ms: u64,
     judged: usize,
-    /// The readings before this one were of a charger with another phase count.
-    other_phases: usize,
+    /// The readings until then were of a charger with another phase count.
+    other_phases_until: Option<u64>,
     /// The first `$FE` or `$SB` since the cap was last 0.
     woken_at: Option<u64>,
     asleep_since: Option<u64>,
@@ -141,7 +287,13 @@ impl Oracle {
     fn new(house: &House) -> Oracle {
         Oracle {
             unproven_until: house.h.now,
-            basis: (0, 0),
+            basis: Basis {
+                reference: Reference::Grid,
+                battery: Battery::None,
+                accepted_w: 0,
+                phases: 0,
+            },
+            readings: Vec::new(),
             cap: None,
             sent: 0,
             bad_since: None,
@@ -150,7 +302,7 @@ impl Oracle {
             good_since: None,
             longest_hold_ms: 0,
             judged: 0,
-            other_phases: 0,
+            other_phases_until: None,
             woken_at: None,
             asleep_since: None,
             open_since: None,
@@ -158,31 +310,70 @@ impl Oracle {
         }
     }
 
-    /// mA that the sun alone, or 6 A with the accepted power, allows a car that draws nothing.
-    fn target(&self, spare_w: i32) -> i64 {
-        let (accepted_w, phases) = self.basis;
-        let ma = |w: i64| w * 1_000 / 230 / i64::from(phases);
-        let spare_w = i64::from(spare_w);
-        ma(spare_w).max(ma(spare_w + i64::from(accepted_w)).min(6_000))
+    /// The messages of this step, joined by their time.
+    fn receive(&mut self, house: &House) {
+        let none = Vec::new();
+        let batteries = house.battery.as_ref().map_or(&none, |b| &b.readings);
+        let topics = [&house.readings, batteries];
+        loop {
+            let newest = self.readings.last().map_or([None; 2], |r| r.newest);
+            let next = TOPICS.map(|topic| {
+                let after = newest[topic].map_or(0, |(at, _)| at + 1);
+                let fresh = topics[topic].iter().rev().take_while(|r| r.0 >= after);
+                fresh.last()
+            });
+            let Some(at) = next.iter().flatten().map(|r| r.0).min() else {
+                return;
+            };
+            let new = next.map(|r| r.is_some_and(|r| r.0 == at));
+            self.readings.push(Reading {
+                at,
+                new,
+                newest: TOPICS.map(|t| if new[t] { next[t].copied() } else { newest[t] }),
+            });
+        }
     }
 
-    /// Every reading since `from`, and the one before, allowed 6 A, and none was missing at `until`.
-    fn sunny_since(&self, house: &House, from: u64, until: u64) -> bool {
-        let first = house.readings.iter().rposition(|r| r.0 <= from);
-        let Some(first) = first else { return false };
-        let mut newest = None;
-        for &(at, spare) in &house.readings[first..] {
-            if newest.is_some_and(|n| at - n > DELAY_MS) {
-                return false;
+    /// The place of the reading before the newest one of each needed topic.
+    fn proof(&self) -> Option<usize> {
+        let needed = TOPICS.into_iter().filter(|&topic| self.basis.needs(topic));
+        let before = needed.map(|topic| {
+            let mut readings = self.readings.iter().enumerate().rev();
+            let newest = readings.by_ref().find(|(_, r)| r.new[topic]);
+            newest.and(readings.find(|(_, r)| r.new[topic]).map(|(n, _)| n))
+        });
+        before.min().flatten()
+    }
+
+    /// Every reading since `from`, and since the one before the newest of each needed topic,
+    /// allowed 6 A. No topic had a gap since its last reading at `from`, nor up to `until`.
+    fn sunny_since(&self, from: u64, until: u64) -> bool {
+        let Some(proof) = self.proof() else {
+            return false;
+        };
+        let enough = self.readings.iter().enumerate().rev();
+        let enough = enough
+            .take_while(|(n, r)| *n >= proof || r.at > from)
+            .filter(|(_, r)| self.basis.has_new(r))
+            .all(|(_, r)| {
+                let spare_w = self.basis.spare_w(r);
+                spare_w.is_some_and(|w| self.basis.target(w) >= 6_000)
+            });
+        let unbroken = |topic: usize| {
+            let mut next = until;
+            for r in self.readings.iter().rev().filter(|r| r.new[topic]) {
+                if next.saturating_sub(r.at) > DELAY_MS {
+                    return false;
+                }
+                if r.at <= from {
+                    return true;
+                }
+                next = r.at;
             }
-            newest = Some(at);
-            // The one before may be a low one that `from` is just past.
-            let enough = spare.is_some_and(|w| self.target(w) >= 6_000);
-            if !enough && at > from {
-                return false;
-            }
-        }
-        newest.is_some_and(|n| until.saturating_sub(n) <= DELAY_MS)
+            false
+        };
+        let mut needed = TOPICS.into_iter().filter(|&topic| self.basis.needs(topic));
+        enough && needed.all(unbroken)
     }
 
     fn end_doubt(&mut self, at: u64) {
@@ -202,25 +393,26 @@ impl Oracle {
             // INV7.
             prop_assert!(s.permitted_ma <= other);
         }
-        let basis = (settings.accepted_w, house.h.ch.config().installer_phases);
+        let basis = Basis {
+            reference: settings.reference,
+            battery: settings.battery,
+            accepted_w: settings.accepted_w,
+            phases: house.h.ch.config().installer_phases,
+        };
         let changed = basis != self.basis;
-        if basis.1 != self.basis.1 {
-            self.other_phases = house.readings.len();
+        let known = self.readings.len();
+        if basis.phases != self.basis.phases {
+            self.other_phases_until = self.readings.last().map(|r| r.at);
         }
         self.basis = basis;
         if changed || cap.is_none() {
             self.unproven_until = now;
+            // The newest reading is judged again, by the new settings or the new mode. It may be
+            // too low now, but proves nothing.
+            self.judged = known.saturating_sub(1);
+            self.good_since = None;
         }
-        if changed || cap.is_none() {
-            // The newest reading is judged again, by the new settings or the new mode.
-            let newest = house.readings.len().saturating_sub(1);
-            self.judged = newest.max(self.other_phases);
-            // One of another phase count may be enough by the new one.
-            self.good_since = (self.judged > newest).then_some(now);
-            if self.good_since.is_some() {
-                self.doubt_since = None;
-            }
-        }
+        self.receive(house);
         if cap.is_none() {
             self.bad_since = None;
             self.doubt_since = None;
@@ -231,50 +423,67 @@ impl Oracle {
 
         // The readings of this step.
         let mut low = false;
-        for &(at, spare) in &house.readings[self.judged..] {
-            let drew_ma = house
-                .car
-                .iter()
-                .rev()
-                .find(|c| c.0 <= at)
-                .map_or(0, |c| c.1);
-            let recent = house.car.iter().rev().take_while(|c| c.0 + FOLLOW_MS >= at);
-            let highest_ma = recent.map(|c| c.1).max().unwrap_or(drew_ma);
-            // Any current of the last seconds may be taken for the one in the reading.
-            let certainly_not = spare.is_none_or(|w| {
-                let sun_ma = self.target(w);
-                let phases = i64::from(basis.1);
-                let extra_w = i64::from(highest_ma - drew_ma) * 230 * phases / 1_000;
-                let may_be = i64::from(w) + extra_w;
-                sun_ma < 6_000 && self.target(may_be as i32) < 6_000
+        for n in self.judged..self.readings.len() {
+            let r = self.readings[n];
+            let again = n < known;
+            // The current that is in the reading, and any that may be taken for it: of the last
+            // seconds before it, and until it was judged.
+            let power_at = r.newest[0].map_or(r.at, |(at, _)| at);
+            if !again && !basis.has_new(&r) || Some(power_at) <= self.other_phases_until {
+                continue;
+            }
+            let drew = house.car.iter().rev().find(|c| c.0 <= power_at);
+            let drew_ma = drew.map_or(0, |c| c.1);
+            let recent = drawn(house, power_at.saturating_sub(FOLLOW_MS), now);
+            let highest_ma = recent.1.max(drew_ma);
+            let car_mw = |ma: u32| i64::from(ma) * 230 * i64::from(basis.phases);
+            let by_grid = basis.reference == Reference::Grid;
+            let spare_w = basis.spare_w(&r);
+            let certainly_not = spare_w.is_none_or(|w| {
+                let extra_mw = car_mw(highest_ma) - car_mw(drew_ma);
+                let may_be = i64::from(w) + if by_grid { extra_mw / 1_000 } else { 0 };
+                basis.target(w) < 6_000 && basis.target(may_be as i32) < 6_000
             });
-            low = certainly_not;
-            let bought_mw = |w| {
-                let car_mw = i64::from(drew_ma) * 230 * i64::from(basis.1);
-                car_mw - i64::from(w) * 1_000
-            };
-            let buys = spare.is_none_or(|w| bought_mw(w) > i64::from(basis.0) * 1_000);
+            // New settings act at the next turn, which may not have come yet.
+            low = certainly_not && !again;
+            let buys = spare_w.is_none_or(|w| {
+                !by_grid || car_mw(drew_ma) - i64::from(w) * 1_000 > basis.accepted_w() * 1_000
+            });
             if certainly_not {
-                self.doubt_since.get_or_insert(at.max(self.unproven_until));
+                self.doubt_since
+                    .get_or_insert(r.at.max(self.unproven_until));
                 self.good_since = None;
                 if buys {
-                    self.end_doubt(at);
+                    self.end_doubt(r.at);
                 }
-            } else {
-                self.doubt_since = None;
-                let since = *self.good_since.get_or_insert(at);
-                if at + STEP_MS - since >= 60_000 {
+            } else if !again {
+                if r.new[0] {
+                    self.doubt_since = None;
+                    self.good_since.get_or_insert(r.at);
+                }
+                let steady = |since: u64| {
+                    let mut needed = TOPICS.into_iter().filter(|&topic| basis.needs(topic));
+                    needed.all(|topic| r.newest[topic].is_some_and(|(at, _)| at >= since + 60_000))
+                };
+                if self.good_since.is_some_and(steady) {
                     self.bad_since = None;
                 }
             }
         }
-        self.judged = house.readings.len();
-        if self.doubt_since.is_some_and(|at| now >= at + DOUBT_MS) {
+        self.judged = self.readings.len();
+        // A reading at the very end of a doubt still ends it: the next step has it.
+        if self.doubt_since.is_some_and(|at| now > at + DOUBT_MS) {
             self.end_doubt(now);
         }
         // INV17, and the fall to 6 A of any other low reading.
         prop_assert!(!low || cap.is_none_or(|ma| ma <= 6_000), "{cap:?} at {now}");
-        let newest = house.readings.last().filter(|r| r.1.is_some()).map(|r| r.0);
+        // The oldest of the newest good values that are needed.
+        let needed = TOPICS.into_iter().filter(|&topic| basis.needs(topic));
+        let good_at = |topic: usize| {
+            let (at, value) = self.readings.last()?.newest[topic]?;
+            value.map(|_| at)
+        };
+        let newest = needed.map(good_at).min().flatten();
         let live = newest.is_some_and(|at| now - at <= DELAY_MS);
         if !live {
             self.doubt_since.get_or_insert(now);
@@ -297,7 +506,7 @@ impl Oracle {
                 // INV15.
                 let from = wake.at_ms.saturating_sub(60_000);
                 prop_assert!(
-                    self.sunny_since(house, from, wake.at_ms),
+                    self.sunny_since(from, wake.at_ms),
                     "{} at {}",
                     wake.body,
                     wake.at_ms
@@ -310,6 +519,7 @@ impl Oracle {
                 );
                 self.woken_at = Some(wake.at_ms);
                 self.reached.starts += 1;
+                self.reached.starts_on_two_topics += usize::from(basis.needs(1));
             }
         }
         if first_pause.is_some() && !paused_first {
@@ -348,24 +558,26 @@ impl Oracle {
             if cap > 0 && self.cap == Some(0) {
                 // INV5, INV13 and INV16.
                 let from = now.saturating_sub(60_000);
-                prop_assert!(self.sunny_since(house, from, now), "opened at {now}");
+                prop_assert!(self.sunny_since(from, now), "opened at {now}");
                 prop_assert!(self.unproven_until <= from + STEP_MS, "opened at {now}");
                 self.bad_since = None;
                 self.doubt_since = None;
             }
             if cap > 6_000 && self.cap.is_some_and(|before| before < cap) {
-                // `$GG` still shows a car that stopped a moment ago.
-                let cars = house.car.iter().rev();
-                let shown = cars.take_while(|c| c.0 + GG_PERIOD_MS + STEP_MS >= now);
-                let (least, most) = shown.fold((u32::MAX, 0), |(least, most), c| {
-                    (least.min(c.1), most.max(c.1))
+                // INV1, by each reading since the one before the newest of each needed topic.
+                let proof = self.proof().map_or(&[][..], |n| &self.readings[n..]);
+                let highest = proof.iter().filter(|r| basis.has_new(r)).map(|r| {
+                    // `$GG` still shows a car that stopped a moment ago.
+                    let at = r.newest[0].map_or(r.at, |(at, _)| at);
+                    let shown = drawn(house, at.saturating_sub(GG_PERIOD_MS + STEP_MS), now);
+                    let gone_w = shown.1.saturating_sub(shown.0) * 230 * u32::from(basis.phases);
+                    let gone_w = match basis.reference {
+                        Reference::Grid => gone_w as i32 / 1_000,
+                        Reference::SolarPower => 0,
+                    };
+                    basis.spare_w(r).map_or(0, |w| basis.target(w + gone_w))
                 });
-                let gone_w = most.saturating_sub(least) * 230 * u32::from(basis.1) / 1_000;
-                let highest = house
-                    .readings
-                    .last()
-                    .and_then(|r| r.1)
-                    .map_or(0, |w| self.target(w + gone_w as i32));
+                let highest = highest.min().unwrap_or(0);
                 prop_assert!(
                     live && i64::from(cap) <= highest,
                     "{cap} mA at {now}, {highest} mA of sun"
@@ -414,9 +626,11 @@ impl Oracle {
     }
 }
 
-fn run_ops(period_ms: u64, hold_s: u16, ops: &[Op]) -> Result<Reached, TestCaseError> {
+fn run_ops(plan: Plan, ops: &[Op]) -> Result<Reached, TestCaseError> {
     let settings = Settings {
-        hold_s,
+        hold_s: plan.hold_s,
+        reference: plan.reference,
+        battery: plan.battery,
         ..option_on()
     };
     let mut house = House::with(
@@ -425,8 +639,9 @@ fn run_ops(period_ms: u64, hold_s: u16, ops: &[Op]) -> Result<Reached, TestCaseE
         Mode::Solar,
         Sun::Spare(2_500),
         controller(),
-    );
-    house.period_ms = period_ms;
+    )
+    .with_every_topic(plan.battery_ms, plan.offset_ms);
+    house.period_ms = plan.power_ms;
     house.start();
     let mut oracle = Oracle::new(&house);
     let mut result = Ok(());
@@ -445,6 +660,42 @@ fn run_ops(period_ms: u64, hold_s: u16, ops: &[Op]) -> Result<Reached, TestCaseE
             Op::Sun(sun, ms) => {
                 house.sun = sun;
                 run(&mut house, &mut oracle, ms)?;
+            }
+            Op::Discharge(power, ms) => {
+                house.battery.as_mut().unwrap().power = power;
+                run(&mut house, &mut oracle, ms)?;
+            }
+            Op::Turns(battery, times) => {
+                let steady = Sun::Spare(0);
+                house.sun = steady;
+                house.battery.as_mut().unwrap().power = steady;
+                for n in 0..times {
+                    let on = n % 2 == 1;
+                    let ms = if battery {
+                        let battery = house.battery.as_mut().unwrap();
+                        battery.power = Sun::Spare(if on { -4_000 } else { 0 });
+                        battery.period_ms
+                    } else {
+                        house.sun = Sun::Spare(if on { 4_000 } else { 0 });
+                        house.period_ms
+                    };
+                    run(&mut house, &mut oracle, ms)?;
+                }
+            }
+            Op::LateCar(w, ms) => {
+                house.car_max_ma = 0;
+                run(&mut house, &mut oracle, 2_000)?;
+                house.sun = Sun::Spare(w);
+                let read = house.readings.len();
+                for _ in 0..240 {
+                    if house.readings.len() > read {
+                        break;
+                    }
+                    run(&mut house, &mut oracle, 500)?;
+                }
+                run(&mut house, &mut oracle, ms)?;
+                house.car_max_ma = 32_000;
+                run(&mut house, &mut oracle, 20_000)?;
             }
             Op::Cmd(cmd) => {
                 let accepted = house.h.command(cmd).is_ok();
@@ -501,6 +752,8 @@ fn run_ops(period_ms: u64, hold_s: u16, ops: &[Op]) -> Result<Reached, TestCaseE
             Op::Car(takes) => house.car_max_ma = if takes { 32_000 } else { 0 },
             Op::Accepted(w) => house.settings().accepted_w = w,
             Op::Hold(s) => house.settings().hold_s = s,
+            Op::Battery(battery) => house.settings().battery = battery,
+            Op::Reference(reference) => house.settings().reference = reference,
             Op::Phases(phases) => {
                 let max_ma = house.h.installer_max_ma;
                 house.h.set_installer(max_ma, phases);
@@ -544,13 +797,12 @@ fn property_only_steady_sun_starts_and_no_sun_ends_with_the_hold() {
         ..ProptestConfig::with_cases(cases)
     });
     let sum = RefCell::new(Reached::default());
-    let period_ms = prop_oneof![Just(1_000u64), Just(10_000), 1_000u64..120_000];
-    let hold_s = prop_oneof![Just(0u16), Just(300), 0u16..600];
-    let strategy = (period_ms, hold_s, prop::collection::vec(op(), 5..40));
-    let result = runner.run(&strategy, |(period_ms, hold_s, ops)| {
-        let r = run_ops(period_ms, hold_s, &ops)?;
+    let strategy = (plan(), prop::collection::vec(op(), 5..40));
+    let result = runner.run(&strategy, |(plan, ops)| {
+        let r = run_ops(plan, &ops)?;
         let mut sum = sum.borrow_mut();
         sum.starts += r.starts;
+        sum.starts_on_two_topics += r.starts_on_two_topics;
         sum.holds += r.holds;
         sum.paused_by_hold += r.paused_by_hold;
         sum.wakes_at_night += r.wakes_at_night;
@@ -565,7 +817,7 @@ fn property_only_steady_sun_starts_and_no_sun_ends_with_the_hold() {
     let r = sum.into_inner();
     eprintln!("{cases} cases: {r:?}");
     let n = cases as usize;
-    assert!(r.starts > n / 2, "{r:?}");
+    assert!(r.starts > n / 2 && r.starts_on_two_topics > n / 10, "{r:?}");
     assert!(r.holds > n && r.paused_by_hold > n / 10, "{r:?}");
     assert!(
         r.wakes_at_night > n / 10 && r.resumed_without_sun > n / 20,

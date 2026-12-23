@@ -648,7 +648,7 @@ enum Feed {
     Silence,
 }
 
-/// A house, its sun and its meters, in steps of one meter period.
+/// A house, its sun and its meters, in steps of one period of the grid meter.
 #[derive(Clone, Debug)]
 struct Day {
     settings: Settings,
@@ -656,7 +656,8 @@ struct Day {
     voltage_mv: u32,
     delay_s: u16,
     period_ms: u64,
-    /// Of the battery feed against the grid feed.
+    /// The battery has its own topic: how often, and the first time.
+    battery_ms: u64,
     shift_ms: u64,
     /// mA per second.
     ramp: i32,
@@ -699,25 +700,32 @@ fn settings() -> impl Strategy<Value = Settings> {
         })
 }
 
+fn period_ms() -> impl Strategy<Value = u64> {
+    prop_oneof![
+        Just(1_000u64),
+        Just(10_000),
+        (1u64..120).prop_map(|s| s * 1_000)
+    ]
+}
+
 prop_compose! {
     fn day()(
         settings in settings(),
         three in proptest::bool::weighted(0.2),
         voltage_mv in 210_000u32..250_000,
         delay_s in prop_oneof![Just(90u16), 10u16..600],
-        period_ms in prop_oneof![Just(1_000u64), Just(10_000), 1u64..120],
-        shift_ms in 0u64..5_000,
+        period_ms in period_ms(),
+        battery_ms in period_ms(),
+        shift in 0u64..1_000,
         ramp in 200i32..10_000,
         ev_max_ma in prop_oneof![2 => Just(32_000i32), 1 => 0i32..32_000],
         gg_permille in 900i32..1_100,
         surplus in prop::collection::vec((feed(-3_000..7_000), 1u8..20), 5..25),
         battery in prop::collection::vec(feed(-1_500..1_500), 1..20),
     ) -> Day {
-        // Below 120 the period was drawn in seconds.
-        let period_ms = if period_ms < 1_000 { period_ms * 1_000 } else { period_ms };
         Day {
-            settings, phases: if three { 3 } else { 1 }, voltage_mv, delay_s, period_ms, shift_ms, ramp,
-            ev_max_ma, gg_permille, surplus, battery,
+            settings, phases: if three { 3 } else { 1 }, voltage_mv, delay_s, period_ms, battery_ms,
+            shift_ms: battery_ms * shift / 1_000, ramp, ev_max_ma, gg_permille, surplus, battery,
         }
     }
 }
@@ -791,12 +799,25 @@ fn allowed(u: &Unit, mv: u32) -> Option<Allowed> {
     })
 }
 
-fn fresh(u: &Unit) -> bool {
+/// The needed inputs that have a new reading in this turn; `None`: not needed.
+fn fresh(u: &Unit) -> [Option<bool>; 2] {
     let (inputs, _) = u.shed.measured();
+    let battery = inputs.battery().is_fresh();
     match (u.settings.reference, u.settings.battery) {
-        (Reference::SolarPower, _) => inputs.solar().is_fresh(),
-        (Reference::Grid, Battery::None) => inputs.power().is_fresh(),
-        (Reference::Grid, _) => inputs.power().is_fresh() || inputs.battery().is_fresh(),
+        (Reference::SolarPower, _) => [Some(inputs.solar().is_fresh()), None],
+        (Reference::Grid, Battery::None) => [Some(inputs.power().is_fresh()), None],
+        (Reference::Grid, _) => [Some(inputs.power().is_fresh()), Some(battery)],
+    }
+}
+
+fn tell(u: &mut Unit, q: evse_core::measurement::Quantity, feed: Feed) {
+    match feed {
+        Feed::Value(w) => u.put(q, w),
+        Feed::Bad => {
+            let bad = Err(evse_core::measurement::PayloadError::NotANumber);
+            u.cells[q.index()] = Some(evse_core::measurement::RawReading::live(bad, u.now));
+        }
+        Feed::Silence => {}
     }
 }
 
@@ -814,12 +835,12 @@ fn run_day(day: &Day) -> Result<Reached, TestCaseError> {
     let mut seen: Vec<Seen> = Vec::new();
     let mut ev_ma = 0i32;
     let mut battery = day.battery.iter().cycle();
-    let mut due: Vec<(u64, evse_core::measurement::Quantity, Feed)> = Vec::new();
+    let mut next_battery = day.shift_ms;
+    // Times of the last two readings of each needed input, the newest first.
+    let mut readings = [[None; 2]; 2];
     let mut bad_since_0 = false;
     for &(surplus, periods) in &day.surplus {
         for _ in 0..periods.min((240_000 / day.period_ms + 1) as u8) {
-            let discharge = *battery.next().unwrap();
-            due.push((u.now + day.shift_ms, BatteryPower, discharge));
             let grid = match surplus {
                 Feed::Value(w) => {
                     let car_w = i64::from(ev_ma) * i64::from(day.voltage_mv) / 1_000_000;
@@ -827,25 +848,14 @@ fn run_day(day: &Day) -> Result<Reached, TestCaseError> {
                 }
                 other => other,
             };
-            due.push((u.now, GridPower, grid));
-            due.push((u.now, SolarPower, surplus));
+            tell(&mut u, GridPower, grid);
+            tell(&mut u, SolarPower, surplus);
             let end = u.now + day.period_ms;
             while u.now < end {
-                due.retain(|&(at, q, feed)| {
-                    if at <= u.now {
-                        match feed {
-                            Feed::Value(w) => u.put(q, w),
-                            Feed::Bad => {
-                                u.cells[q.index()] = Some(evse_core::measurement::RawReading::live(
-                                    Err(evse_core::measurement::PayloadError::NotANumber),
-                                    u.now,
-                                ))
-                            }
-                            Feed::Silence => {}
-                        }
-                    }
-                    at > u.now
-                });
+                if u.now >= next_battery {
+                    next_battery = u.now + day.battery_ms;
+                    tell(&mut u, BatteryPower, *battery.next().unwrap());
+                }
                 // The vehicle follows what it was asked.
                 let wanted = if u.charge == Charge::Running {
                     (u.asked_ma as i32).min(day.ev_max_ma)
@@ -871,7 +881,16 @@ fn run_day(day: &Day) -> Result<Reached, TestCaseError> {
                 // One target per reading, at its turn, and what the vehicle's current makes of it
                 // until the next one.
                 let low_ma = now.as_ref().map(|a| a.low_ma);
-                if fresh(&u) || low_ma.is_none() || seen.last().is_none_or(|s| s.low_ma != low_ma) {
+                let new = fresh(&u);
+                for (input, _) in new
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, new)| **new == Some(true))
+                {
+                    readings[input] = [Some(u.now), readings[input][0]];
+                }
+                let fresh = new.contains(&Some(true));
+                if fresh || low_ma.is_none() || seen.last().is_none_or(|s| s.low_ma != low_ma) {
                     seen.push(Seen { at: u.now, low_ma });
                 }
                 prop_assert!(cap == 0 || cap >= 6_000 && cap % 1_000 == 0, "{} mA", cap);
@@ -880,10 +899,14 @@ fn run_day(day: &Day) -> Result<Reached, TestCaseError> {
                 let last_minute = || seen.iter().rev().take_while(|s| s.at >= from);
                 if cap > before {
                     // INV1 and INV4: every target of the last 60 s, and live throughout.
-                    prop_assert!(fresh(&u), "raised without a reading at {}", u.now);
-                    // The reading before this one too, however old.
-                    let before_it = seen.iter().rev().nth(1);
-                    for s in last_minute().chain(before_it) {
+                    prop_assert!(fresh, "raised without a reading at {}", u.now);
+                    // And since the reading before the newest of each needed input, however old.
+                    let needed = readings.iter().zip(new).filter(|(_, new)| new.is_some());
+                    let Some(proof) = needed.map(|(times, _)| times[1]).min().flatten() else {
+                        return Err(TestCaseError::fail("raised without two readings of each"));
+                    };
+                    let proven = |s: &&Seen| s.at >= proof.min(from);
+                    for s in seen.iter().rev().take_while(proven) {
                         let low_ma = s.low_ma.unwrap_or(-1);
                         prop_assert!(
                             low_ma >= cap,
@@ -908,13 +931,13 @@ fn run_day(day: &Day) -> Result<Reached, TestCaseError> {
                         prop_assert!(cap == 0 || was != Charge::None, "at {}", u.now);
                         bad_since_0 |= cap == 0;
                     }
-                    Some(a) if fresh(&u) && a.falls && was != Charge::None => {
+                    Some(a) if fresh && a.falls && was != Charge::None => {
                         // INV2.
                         let bound = floor_amps(a.high_ma).max(6_000);
                         prop_assert!(cap <= bound, "{cap} mA above {bound} at {}", u.now);
                         reached.falls += usize::from(cap < before);
                     }
-                    Some(_) if !fresh(&u) && cap < before => {
+                    Some(_) if !fresh && cap < before => {
                         // INV3: only the end of the hold.
                         prop_assert!(
                             before == 6_000 && cap == 0,
