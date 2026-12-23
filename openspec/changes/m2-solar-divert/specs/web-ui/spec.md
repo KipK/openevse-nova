@@ -273,6 +273,10 @@ The Measurements, MQTT, Load shedding and Solar sections SHALL offer a "?" butto
 - **WHEN** the help text arrives after the window has opened
 - **THEN** it is announced, and it is marked as English when the English text replaces a missing translation
 
+#### Scenario: Page behind the window
+- **WHEN** a short help text is open on a phone and the user scrolls, over the window or over the dimmed page
+- **THEN** the page behind does not move, and it scrolls again once the window is closed
+
 #### Scenario: Help of a solar setting
 - **WHEN** the user presses "?" beside Home battery with the UI in French
 - **THEN** a window shows the French text of that topic, which says that battery first needs a grid value in W and not in VA

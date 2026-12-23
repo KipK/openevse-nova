@@ -38,7 +38,7 @@ The probes are done (design F1 to F4, F8, F15).
 - [x] 4.1 After the merge, on a phone with the test charger: open five "?" in French, follow a guide link, come back to a form being typed. Then the same with the Internet of the network cut. Verify: texts, failure text, form kept [L3]
   - 2026-12-23, first finding of the owner on .147: the page behind a short help text scrolled. Fixed for every window of the UI (`App.svelte`), e2e test in three browsers
   - 2026-12-23: the owner reports the help OK on .147 (image ebe2c3f, before the scroll fix). The report does not detail the part without Internet: 4.2 covers the failure text
-- [ ] 4.2 On a bench board with its access point on, open a "?" on Measurements from a phone without mobile data. Verify: failure text within 10 s, page still live (F12) [L3]
+- [x] 4.2 Moved to `v1-real-charger-validation` 6.6 (owner, 2026-12-23): a "?" opened from a phone without mobile data, on the access point of a bench board
 - [x] 4.3 Protect the tags `v*` on GitHub (R2). 2026-12-23: ruleset active on `refs/tags/v*`, update, deletion and force push refused, no bypass (read back through the API)
 
 ## 5. Documentation
