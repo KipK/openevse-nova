@@ -11,4 +11,4 @@ Example: for 12.5 A, the topic must send 12.5. If your meter sends milliamps, th
 
 Some meters send their amps several seconds after their watts. Late amps can slow or pause the charge for no reason. To check, while the car is not charging, switch a kettle on, then off: the amps and the watts must change together. If the amps are late, use the power limit alone. On three phases, no single phase is then protected. The guide explains the test.
 
-[Full guide](../../mqtt-meter-recipe.md#7-late-values)
+[Full guide](../../en/home-meter.md#late-values)

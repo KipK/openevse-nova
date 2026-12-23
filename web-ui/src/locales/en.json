@@ -286,7 +286,7 @@
   "auth.locked": "Protected access",
   "auth.open": "Access unlocked",
   "auth.intro": "Enter the installer password to access the charger settings.",
-  "auth.hint": "Lock this session when you’re finished.",
+  "auth.hint": "Tap the padlock at the top of the page when you’re finished.",
   "auth.host": "Check the address before entering your password.",
   "auth.pin": "Installer password",
   "auth.current": "Current password",

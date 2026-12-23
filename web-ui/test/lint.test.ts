@@ -19,7 +19,9 @@ const failing: [file: string, path: string, rule: string][] = [
   ['local-storage-outside.ts.fixture', 'src/lib/fixture.ts', 'local-storage'],
   ['local-storage-key.prefs.fixture', PREFS_PATH, 'local-storage'],
   ['local-storage-variable-key.prefs.fixture', PREFS_PATH, 'local-storage'],
-  ['session-storage.ts.fixture', 'src/lib/fixture.ts', 'storage-api'],
+  ['session-storage.ts.fixture', 'src/lib/fixture.ts', 'local-storage'],
+  ['session-storage.ts.fixture', PREFS_PATH, 'local-storage'],
+  ['session-token-in-local-storage.prefs.fixture', PREFS_PATH, 'local-storage'],
   ['indexeddb.ts.fixture', 'src/lib/fixture.ts', 'storage-api'],
   ['cookie.ts.fixture', 'src/lib/fixture.ts', 'storage-api'],
   // forms the old text scan missed or got wrong

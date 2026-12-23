@@ -11,4 +11,4 @@ Une valeur fausse a de vraies conséquences. Exemple : votre limite est de 9000 
 
 Si vous laissez cette ligne vide, Nova utilise la tension réglée dans **Réglages, Installateur**. C’est aussi le cas après un redémarrage ou un enregistrement, tant qu’aucune valeur n’est arrivée.
 
-[Guide complet (en anglais)](../../mqtt-meter-recipe.md#6-voltage)
+[Guide complet](../../fr/home-meter.md#tension)

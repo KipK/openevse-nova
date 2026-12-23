@@ -22,6 +22,26 @@ Install browsers with `npx playwright install chromium firefox webkit`. Playwrig
 
 The size line is early feedback. The gate is the firmware host test, which uses the firmware's own compressor (D13).
 
+After building, run `tools/ui-size.sh HEAD` from the repository root to compare the working tree with the last
+commit, or pass another revision such as `origin/main`. The host job publishes the same gzip comparison in the
+GitHub Actions summary against the PR base (first parent on pushes). A missing base UI leaves the current size
+and remaining budget visible. A negative remaining budget fails the job.
+
+## Keeping the UI small
+
+Every byte of the UI ships in the firmware image, and the size gate is hard. For every change of the UI:
+
+- **Reuse the shared pieces before writing new ones**: `InstallerForm` and its `saveButton` snippet for a settings form,
+  the class `credentials` of `tokens.css` for a PIN or password form, `formatNumber` (up to three decimals) and
+  `formatTime` of `lib/i18n.svelte.ts`. Create an `Intl` formatter only for another precision or style.
+- **Styles**: what two components share goes to `tokens.css` or `InstallerForm`, once. Write plain `<style>` blocks:
+  the build packs, minifies and scopes them. Never go back to `css: 'injected'` or `?inline`.
+- **Texts**: short lines, both languages. Explanations go behind "?" (`docs/help/`), which costs the image nothing.
+  Reuse an existing key when the words are the same.
+- **No new runtime dependency, font or picture.**
+- **Measure**: run `tools/ui-size.sh origin/main` after the build and give the signed difference in the task or commit.
+  A difference larger than planned is looked into before the review. Raising the limit is the owner's decision.
+
 ## Dependencies
 
 One runtime dependency: `svelte`. Everything else is a dev dependency and never ships. Versions are pinned.
@@ -30,7 +50,7 @@ One runtime dependency: `svelte`. Everything else is a dev dependency and never 
 |---|---|
 | `svelte` | The framework. Compiles to a small runtime plus the components. |
 | `vite` | Bundler and dev server. Vite 8 `codeSplitting: false` gives one `app.js`. |
-| `@sveltejs/vite-plugin-svelte` | Compiles `.svelte` files in Vite and Vitest (`css: 'injected'`). |
+| `@sveltejs/vite-plugin-svelte` | Compiles `.svelte` files in Vite and Vitest with external styles. |
 | `typescript` | Types for components and modules (`svelte-check`, `vite`). |
 | `svelte-check` | Type and a11y diagnostics for `.svelte` files (`npm run check`). |
 | `vitest` | Test runner (shares the Vite config). |
@@ -42,14 +62,16 @@ One runtime dependency: `svelte`. Everything else is a dev dependency and never 
 
 ## Layout
 
-- `src/tokens.css`: design tokens, a light set and a dark set. It is imported with `?inline` and injected once at
-  start, so the build emits no CSS file (D1).
+- `src/tokens.css`: design tokens, a light set and a dark set. It loads before component styles. For production,
+  `scripts/scopes.mjs` numbers sorted component paths under `src/`. Vite minifies all styles together, then
+  `packStyles` in `vite.config.ts` embeds the stylesheet once in `app.js` and removes the CSS link and file (D1).
+  Keep scratch components outside `src/` to reproduce the same scope numbers.
 - `src/lib/i18n.svelte.ts`, `src/locales/{en,fr}.json`: `t(key, params)`, plurals as `<key>.one` / `<key>.other`, fallback fr, en, key.
 - `src/lib/help.ts`, `src/Help.svelte`, `scripts/help.mjs`: the "?" help (change `m2-online-help`). A topic is a name in the list of `help.ts`, with `docs/help/en/<topic>.md` and `docs/help/fr/<topic>.md`; the window reads them from GitHub.
   To add one: add the name to `topics`, put `<Help topic="name" label={...} />` beside the label or heading (in a
   `div.with-help`), and write both files, at most 1,500 characters: a `# ` title, an empty line, paragraphs, `- ` lists
   and `**bold**` only, and last one link `[text](../../<guide>.md#<section>)`. `node scripts/help.mjs` checks them.
-- `src/lib/prefs.ts`: the only module that uses browser storage (`nova.lang`, `nova.theme`).
+- `src/lib/prefs.ts`: the only module that uses browser storage: `nova.lang` and `nova.theme`, and in the storage of the tab `nova.session`, the installer token.
 - `src/tokens.pairs.json`: the text/background token pairs `npm run check` holds to WCAG AA (4.5:1 text, 3:1 large text and graphics).
 - `scripts/lint.mjs`: no literal text in templates, no `{@html}`, storage only through `prefs.ts`. Fixtures that break each lint are in `test/lint-fixtures/`.
 - `scripts/fixtures-lib.mjs`: the OpenAPI examples and the variants derived from them (link down, stalled, every `paused_by`, every warning, ...).

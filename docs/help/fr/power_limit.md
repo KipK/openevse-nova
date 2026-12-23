@@ -14,4 +14,4 @@ Exemple : votre limite est de 9000 et la maison consomme 3000 W sans la voiture.
 
 Cette limite a besoin de **Puissance réseau** dans Mesures. Si vous la laissez vide, Nova ne surveille pas la puissance totale de la maison.
 
-[Guide complet (en anglais)](../../load-shedding.md#quick-setup)
+[Guide complet](../../fr/load-shedding.md#réglage-rapide)

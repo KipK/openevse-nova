@@ -2,8 +2,9 @@
 //  literal-text   a literal user-visible text in a Svelte template: a text node, a `{"string"}` child, or a text attribute
 //                 (title, aria-label, placeholder, alt, ...), on an element or on a component prop that is not in COMPONENT_NON_TEXT
 //  html-tag       `{@html}`, `innerHTML`, `outerHTML`, `insertAdjacentHTML` (I11: untrusted strings are rendered as text)
-//  storage-api    sessionStorage, IndexedDB, cookies (I4)
-//  local-storage  localStorage outside src/lib/prefs.ts, or in it with a key other than nova.lang / nova.theme (I4)
+//  storage-api    IndexedDB, cookies (I4)
+//  local-storage  localStorage or sessionStorage outside src/lib/prefs.ts, or in it with another key than nova.lang and
+//                 nova.theme (localStorage) or nova.session (sessionStorage) (I4)
 //  global-access  a computed access on window / globalThis / document / self whose key is not a string literal
 //                 (`window['local' + 'Storage']`), outside the preferences module
 //  hex-colour     a hex colour in a <style> block or a style attribute: colours come from tokens.css (D12)
@@ -15,7 +16,7 @@ import { parse } from 'svelte/compiler';
 import ts from 'typescript';
 
 export const PREFS_PATH = 'src/lib/prefs.ts';
-const ALLOWED_KEYS = new Set(['nova.lang', 'nova.theme']);
+const ALLOWED_KEYS = { localStorage: ['nova.lang', 'nova.theme'], sessionStorage: ['nova.session'] };
 const STORAGE_METHODS = new Set(['getItem', 'setItem', 'removeItem']);
 const TEXT_ATTRIBUTES = new Set(['title', 'aria-label', 'aria-description', 'aria-valuetext', 'aria-placeholder', 'aria-roledescription', 'placeholder', 'alt']);
 /** Component props that carry a code or an identifier, never text. Extend it when a component adds such a prop. */
@@ -26,7 +27,7 @@ const COMPONENT_NON_TEXT = new Set([
 ]);
 const BANNED_NAMES = {
   localStorage: 'local-storage',
-  sessionStorage: 'storage-api',
+  sessionStorage: 'local-storage',
   indexedDB: 'storage-api',
   cookieStore: 'storage-api',
   innerHTML: 'html-tag',
@@ -57,14 +58,14 @@ function isDocument(expr) {
 
 const stringKey = (n) => (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n) ? n.text : null);
 
-/** `localStorage.getItem('nova.lang')` and its two siblings, with a literal allowed key: the only accepted use. */
+/** `localStorage.getItem('nova.lang')` and its siblings, with a literal key allowed for that storage: the only accepted use. */
 function isAllowedStorageUse(id) {
   const access = id.parent;
   if (!ts.isPropertyAccessExpression(access) || access.expression !== id || !STORAGE_METHODS.has(access.name.text)) return false;
   const call = access.parent;
   if (!ts.isCallExpression(call) || call.expression !== access) return false;
   const key = call.arguments[0] && stringKey(call.arguments[0]);
-  return key !== null && key !== undefined && ALLOWED_KEYS.has(key);
+  return key !== null && key !== undefined && ALLOWED_KEYS[id.text].includes(key);
 }
 
 function lintTs(path, text, found) {
@@ -77,7 +78,7 @@ function lintTs(path, text, found) {
     if (ts.isIdentifier(node) && node.text in BANNED_NAMES) {
       const rule = BANNED_NAMES[node.text];
       if (!(rule === 'local-storage' && inPrefs && isAllowedStorageUse(node))) {
-        const detail = inPrefs && rule === 'local-storage' ? 'only getItem, setItem or removeItem with a literal nova.lang or nova.theme key' : null;
+        const detail = inPrefs && rule === 'local-storage' ? `only getItem, setItem or removeItem with a literal key: ${ALLOWED_KEYS[node.text].join(' or ')}` : null;
         report(rule, node.getStart(source), detail ? `${node.text} in prefs: ${detail}` : BANNED_MESSAGE[rule](node.text));
       }
     } else if (ts.isPropertyAccessExpression(node) && node.name.text === 'cookie' && isDocument(node.expression)) {

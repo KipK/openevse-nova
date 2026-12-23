@@ -286,7 +286,7 @@
   "auth.locked": "Accès protégé",
   "auth.open": "Accès déverrouillé",
   "auth.intro": "Saisissez le mot de passe installateur pour accéder aux réglages de la borne.",
-  "auth.hint": "Verrouillez cette session une fois vos réglages terminés.",
+  "auth.hint": "Touchez le cadenas en haut de la page quand vous avez fini.",
   "auth.host": "Vérifiez l’adresse avant de saisir votre mot de passe.",
   "auth.pin": "Mot de passe installateur",
   "auth.current": "Mot de passe actuel",

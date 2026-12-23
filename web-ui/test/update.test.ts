@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/sve
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App from '../src/App.svelte';
 import { setLang } from '../src/lib/i18n.svelte';
-import { infoFixture, installFakeApi, json, stateFixture, type FakeApi } from './fake';
+import { apiError, infoFixture, installFakeApi, json, stateFixture, type FakeApi } from './fake';
 import { FakeUpload } from './fake/xhr';
 
 const advance = vi.advanceTimersByTimeAsync;
@@ -72,9 +72,10 @@ function state(name = 'charging') {
   return { ...snapshot, limits: { ...snapshot.limits, controller_max_ma: 40000, installer_max_ma: 24000 } };
 }
 
-async function start(name = 'charging', login = true, info = oldInfo()) {
+async function start(name = 'charging', login = true, info = oldInfo(), limits = json(200, {})) {
   const snapshot = state(name);
   fake.http.on('GET', '/api/v1/state', json(200, snapshot))
+    .on('GET', '/api/v1/installer/limits', limits)
     .on('POST', '/api/v1/auth/login', json(200, { token: '0123456789abcdef0123456789abcdef' }));
   render(App);
   await advance(0);
@@ -124,6 +125,7 @@ it('scenario_update_through_the_access_point', async () => {
   expect(uploads[0]!.method).toBe('POST');
   expect(uploads[0]!.headers.get('Content-Type')).toBe('application/octet-stream');
   expect(uploads[0]!.path).toBe('/api/v1/installer/firmware');
+  expect(screen.queryByRole('button', { name: 'Lock' })).toBeNull();
   uploads[0]!.progress(1, 4);
   await advance(0);
   expect(screen.getByRole('progressbar').getAttribute('value')).toBe('0.25');
@@ -368,4 +370,16 @@ it('clears a refusal when a different image is selected', async () => {
   await select(image());
   expect(screen.queryByText(/Disconnect the vehicle before installing this image/)).toBeNull();
   expect(uploads).toHaveLength(1);
+});
+
+it('scenario_update_after_the_session_ended', async () => {
+  sessionStorage.setItem('nova.session', '0123456789abcdef0123456789abcdef');
+  await start('charging', false, oldInfo(), apiError(401, 'unauthorized'));
+  await select(image());
+  await review();
+  await install();
+  expect(uploads).toHaveLength(0);
+  expect(screen.getByText('Session ended. Log in again to update the firmware.')).toBeTruthy();
+  expect(button('Unlock')).toBeTruthy();
+  expect(sessionStorage.length).toBe(0);
 });

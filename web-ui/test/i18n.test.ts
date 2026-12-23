@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { getLang, locales, setLang, startLang, t, translate } from '../src/lib/i18n.svelte';
+import { formatNumber, formatTime, getLang, locales, setLang, startLang, t, translate } from '../src/lib/i18n.svelte';
 import en from '../src/locales/en.json';
 import fr from '../src/locales/fr.json';
 
@@ -103,6 +103,15 @@ describe('language choice', () => {
     setNavigatorLanguage('de');
     startLang();
     expect(getLang()).toBe('en');
+  });
+
+  it('updates the shared decimal and clock formatters when the language changes', () => {
+    for (const lang of ['en', 'fr', 'en'] as const) {
+      setLang(lang);
+      expect(formatNumber(12.3456)).toBe(lang === 'fr' ? '12,346' : '12.346');
+      const clock = new Intl.DateTimeFormat(lang, { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+      expect(formatTime(123456)).toBe(clock.format(123456));
+    }
   });
 
   it('switches t() and stores nova.lang', () => {

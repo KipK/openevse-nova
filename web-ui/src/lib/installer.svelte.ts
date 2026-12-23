@@ -23,10 +23,13 @@ function resetMayBeRunning(error: unknown): boolean {
   return error.code === 'bad_response' && error.status >= 200 && error.status < 300;
 }
 
-/** Page-wide access survives navigation and stream reconnects. Only ApiClient holds the token. */
+/**
+ * Page-wide access survives navigation, stream reconnects and a reload of the tab. Only ApiClient holds the token. After
+ * a reload the token may be too old: the first installer request then gets 401, as after any session that ended.
+ */
 export function createInstaller(api: ApiClient) {
   let status = $state<PinStatus>();
-  let unlocked = $state(false);
+  let unlocked = $state(api.hasToken);
   let claimedHere = $state(false);
   let busy = $state<Action | null>(null);
   let blockedUntil = $state(0);
@@ -59,8 +62,11 @@ export function createInstaller(api: ApiClient) {
 
   function observe(next: PinStatus | undefined) {
     if (next === status) return;
-    // The claim response, login and snapshot can arrive in either order.
-    if (!(status === 'unclaimed' && next === 'claimed' && (busy === 'claim' || claimedHere || refused))) reset();
+    // The first snapshot of a claimed unit confirms the session kept by this tab. Later, the claim response, login and
+    // snapshot can arrive in either order.
+    const keepsSession = next === 'claimed' &&
+      (status === undefined || status === 'unclaimed' && (busy === 'claim' || claimedHere || refused));
+    if (!keepsSession) reset();
     status = next;
   }
 

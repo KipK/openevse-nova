@@ -11,4 +11,4 @@ Exemple : votre compteur envoie une valeur toutes les 30 secondes. Avec l’opti
 
 **Limite de puissance reçue** n’a pas besoin de cette option : Nova accepte une limite retenue même si la case est décochée.
 
-[Guide complet (en anglais)](../../mqtt-meter-recipe.md#retained-measurements)
+[Guide complet](../../fr/home-meter.md#pour-aller-plus-loin)

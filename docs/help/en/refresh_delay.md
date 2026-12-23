@@ -14,4 +14,4 @@ To find that time, open **Measurements** and watch the age on the **Grid power**
 
 **Never let your home automation send the last value again on a timer.** A stopped meter would look alive, and Nova would go on charging with an old value.
 
-[Full guide](../../load-shedding.md#the-other-settings)
+[Full guide](../../en/load-shedding.md#the-other-settings)

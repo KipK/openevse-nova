@@ -16,4 +16,4 @@ Faites les réglages dans cet ordre : **MQTT**, puis **Mesures**, puis **Délest
 
 Quand vous enregistrez, Nova oublie les valeurs et en attend de nouvelles. Si le délestage est activé, la charge se met en pause ou passe à 6 A en attendant. Cela peut prendre plus d’une minute.
 
-[Guide complet (en anglais)](../../mqtt-meter-recipe.md#choose-the-measurements)
+[Guide complet](../../fr/home-meter.md#choisir-les-mesures)

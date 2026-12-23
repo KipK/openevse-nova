@@ -13,4 +13,4 @@ If the last values left no room for the car, charging stays paused even with 6 A
 
 When the values come back, charging returns to normal by itself.
 
-[Full guide](../../load-shedding.md#if-the-meter-stops)
+[Full guide](../../en/load-shedding.md#if-the-meter-stops)

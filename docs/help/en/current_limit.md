@@ -15,4 +15,4 @@ If you have one phase and your meter gives the power, leave this empty and use t
 
 This limit needs the current of each phase that the charger uses, in Measurements. With both limits set, the stricter one wins.
 
-[Full guide](../../load-shedding.md#the-other-settings)
+[Full guide](../../en/load-shedding.md#the-other-settings)

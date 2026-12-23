@@ -16,4 +16,4 @@ To check, switch on a kettle: the value should rise by about 2,000 W.
 
 **W or VA?** Some meters, such as the French Linky, give VA. Send that value as it is: Nova counts 1 VA as 1 W. The VA figure is never lower than the W figure, so Nova can only be a little more careful.
 
-[Full guide](../../mqtt-meter-recipe.md#2-recipe-a-home-assistant-automation-recommended-for-json-only-sources)
+[Full guide](../../en/home-meter.md#home-assistant-automation)

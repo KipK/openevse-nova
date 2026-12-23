@@ -391,6 +391,8 @@ The window says only "This help comes from GitHub." (owner): no solar text adds 
 
 **UI size: solar does not fit in 102,400 B.** 3,340 B are free (A18). A throwaway build with the lines above in both languages, the page, the two rows, three modes and the banners, without tests or polish, adds 4,330 B with the compressor of the gate [L1]: about 1,800 B of page, 1,800 B of texts, 700 B elsewhere. That is 103,390 B, 990 B over, before the corrections of the reviews and without `m2-nova-icon`, which takes its share too. Reviews tripled the cost of the help from prototype to product (A18), so 104,000 to 106,000 B are plausible. Sharing the form fields with Load shedding saves only 70 B, and no text is left to cut that prevents nothing.
 
+Since then `m2-ui-size` brought `main` to 98,070 B, icons and app included: 4,330 B are free, exactly what the throwaway build added, so nothing would be left for the corrections. The 110,592 B stay, as a limit and not as a target.
+
 The image is not the limit: 120,496 B are free under its gate. The owner accepted 110,592 B on 2026-12-23 (Q2).
 
 ### D11. Budgets

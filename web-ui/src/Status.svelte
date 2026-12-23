@@ -1,6 +1,6 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
-  import { t, getLang } from './lib/i18n.svelte';
+  import { t, formatNumber } from './lib/i18n.svelte';
   import { formatDuration } from './lib/charge';
   import { energyView, measurementView } from './lib/health';
   import type { createConnection } from './lib/connection.svelte';
@@ -14,14 +14,13 @@
   const offline = $derived(health.layer === 'browser');
   const link = $derived(health.layer === 'nova' ? undefined : state?.link);
   const missing = $derived(t('charge.missing'));
-  const number = $derived(new Intl.NumberFormat(getLang()));
 </script>
 
 {#snippet reading(kind: 'charge' | 'temperature', divisor: number)}
   {@const view = kind === 'charge' ? energyView(health, state?.energy.total_wh) : measurementView(health, state?.measurements.temperature_ddegc ?? null)}
   <div class:old={view.show === 'greyed'} class:accent={kind === 'charge' && view.show === 'live'}>
     <dt><Icon name={kind} />{t(kind === 'charge' ? 'status.energy' : 'status.temperature')}</dt>
-    <dd>{view.show === 'none' ? missing : t(kind === 'charge' ? 'unit.energy' : 'status.temp', { value: number.format(view.value / divisor) })}</dd>
+    <dd>{view.show === 'none' ? missing : t(kind === 'charge' ? 'unit.energy' : 'status.temp', { value: formatNumber(view.value / divisor) })}</dd>
     {#if view.show === 'greyed' && !offline}
       <dd class="age">{t('charge.age', { duration: formatDuration((view.ageMs + connection.elapsed(now)) / 1000) })}</dd>
     {/if}
@@ -69,11 +68,11 @@
         {@render row('ssid', station?.ssid ?? (info ? t('status.inactive') : missing))}
         {#if station}
           {@render row('ip', station.ipv4)}
-          {@render row('signal', t('status.dbm', { value: number.format(station.rssi_dbm) }))}
+          {@render row('signal', t('status.dbm', { value: formatNumber(station.rssi_dbm) }))}
         {/if}
         {@render row('ap', ap?.ssid ?? (info ? t('status.inactive') : missing))}
         {#if ap}
-          {@render row('clients', number.format(ap.clients))}
+          {@render row('clients', formatNumber(ap.clients))}
         {/if}
       </dl>
     </section>

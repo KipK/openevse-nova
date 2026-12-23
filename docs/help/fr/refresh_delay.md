@@ -14,4 +14,4 @@ Pour trouver ce temps, ouvrez **Mesures** et regardez pendant quelques minutes l
 
 **Ne laissez jamais votre domotique renvoyer la dernière valeur à intervalle régulier.** Un compteur arrêté semblerait encore fonctionner, et Nova continuerait la charge avec une ancienne valeur.
 
-[Guide complet (en anglais)](../../load-shedding.md#the-other-settings)
+[Guide complet](../../fr/load-shedding.md#les-autres-réglages)

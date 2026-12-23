@@ -163,7 +163,7 @@ describe('the help window', () => {
     await fireEvent.input(names, { target: { value: 'typed.example.org' } });
     await open('Help: Extra host names');
     expect(shown()).toContain('nova.example.org, without "https"');
-    expect(dialog().querySelector('a')!.getAttribute('href')).toBe('https://github.com/KipK/openevse-nova/blob/main/docs/https-access.md#set-up-nova');
+    expect(dialog().querySelector('a')!.getAttribute('href')).toBe('https://github.com/KipK/openevse-nova/blob/main/docs/en/https-access.md#set-up-nova');
     await close();
     expect(names.value).toBe('typed.example.org');
     // The warning stays in the page, without the window.

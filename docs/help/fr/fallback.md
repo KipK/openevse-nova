@@ -13,4 +13,4 @@ Si les dernières valeurs ne laissaient pas de place à la voiture, la charge re
 
 Quand les valeurs reviennent, la charge redevient normale toute seule.
 
-[Guide complet (en anglais)](../../load-shedding.md#if-the-meter-stops)
+[Guide complet](../../fr/load-shedding.md#si-le-compteur-sarrête)

@@ -90,8 +90,8 @@ test('over https a command passes a login proxy, and the page talks only to its 
   expect(new Set(proxy.sockets)).toEqual(new Set(['wss://nova.example.org/api/v1/events']));
 });
 
-test('the installer token and password stay out of cookies, storage and addresses (INV3)', async ({ context, page, baseURL }) => {
-  await openBehindLogin(context, page, baseURL!);
+test('the installer token stays in its tab, out of cookies and addresses, and the password nowhere (INV3)', async ({ context, page, baseURL, browserName }) => {
+  const proxy = await openBehindLogin(context, page, baseURL!, '', browserName !== 'webkit');
   const addresses: string[] = [];
   page.on('request', request => addresses.push(request.url()));
   await page.getByRole('link', { name: 'Settings' }).click();
@@ -111,8 +111,22 @@ test('the installer token and password stay out of cookies, storage and addresse
     addresses,
   ]);
   expect(kept).toContain('/api/v1/auth/login');
-  expect(kept).not.toContain(token);
+  expect(kept.replace(JSON.stringify({ 'nova.session': token }), '')).not.toContain(token);
   expect(kept).not.toContain(pin);
+
+  // A reload of the tab does not ask for the password. Another tab does, and so does this one after Lock.
+  const logins = () => proxy.reached.filter(({ path }) => path === '/api/v1/auth/login').length;
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Lock', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'System settings' }).click();
+  await expect(page.getByLabel('Time server')).toHaveValue('pool.ntp.org');
+  expect(logins()).toBe(1);
+  const other = await context.newPage();
+  await other.goto(site + '/#installer');
+  await expect(other.getByRole('button', { name: 'Unlock' })).toBeVisible();
+  await page.getByRole('button', { name: 'Lock', exact: true }).click();
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Unlock' })).toBeVisible();
 });
 
 test('the 512 px icon is opaque, is the tab icon, and keeps its letter in the safe circle (INV4)', async ({ page }) => {

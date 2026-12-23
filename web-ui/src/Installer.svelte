@@ -62,13 +62,11 @@
     <InstallerResources {connection} {now} />
     <a class="update" href="#update">{t('nav.update')} <Icon name="next" /></a>
   {/if}
-  <section>
+  <section class="credentials">
     <div class="intro">
       <h2><span><Icon name={access.unlocked ? 'unlocked' : 'lock'} /></span>{t(claim ? 'setup.create_password' : access.unlocked ? 'auth.open' : 'auth.locked')}</h2>
       <p>{t(claim ? 'setup.password_intro' : access.unlocked ? 'auth.hint' : 'auth.intro')}</p>
-      {#if access.unlocked}
-        <button type="button" {disabled} onclick={() => { revealed = ''; access.lock(); }}>{t('auth.lock')}</button>
-      {:else if showHost}
+      {#if !access.unlocked && showHost}
         <p class="host">{t('auth.host')}<strong>{location.host}</strong></p>
       {/if}
     </div>
@@ -115,12 +113,9 @@
   .host strong { display: block; color: var(--ink); overflow-wrap: anywhere; }
   form { display: grid; grid-template-columns: minmax(0, 1fr); align-content: center; gap: 14px; }
   label { display: block; margin-bottom: 5px; font-weight: 700; font-size: .93rem; min-width: 0; }
-  input, button { box-sizing: border-box; border: 1px solid var(--linestrong); border-radius: var(--radius); background: var(--paper); color: var(--ink); min-height: var(--target); padding: 6px 12px; font: inherit; }
   .entry { position: relative; }
   .entry button { position: absolute; inset: 0 0 0 auto; border: 0; background: transparent; font-size: .84rem; }
-  input { width: 100%; padding-right: 5.5rem; font-size: 16px; }
-  button { font-weight: 740; cursor: pointer; }
-  .intro button { margin-top: 16px; }
+  input { padding-right: 5.5rem; }
   .primary { background: var(--lime); color: var(--limeink); }
   button:disabled, input:disabled { background: var(--bg); color: var(--muted); cursor: default; }
   small { color: var(--muted); margin-top: -9px; }

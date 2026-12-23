@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import Help from './Help.svelte';
-  import InstallerForm from './InstallerForm.svelte';
+  import InstallerForm, { saveButton } from './InstallerForm.svelte';
   import MqttStatus from './MqttStatus.svelte';
   import PageLink from './PageLink.svelte';
   import { createEditor } from './lib/editor.svelte';
@@ -96,7 +96,7 @@
       <p data-notice role="status">{t('lost.measurements_too')} <PageLink to="measurements" dirty={editor.dirty} /></p>
     {/if}
     {#if sheddingOn}<p id="mqtt-shedding-warning" data-notice>{t('mqtt.shedding_save_warning')}</p>{/if}
-    <button class="primary" type="submit" {disabled} aria-describedby={sheddingOn ? 'mqtt-shedding-warning' : undefined}>{t(editor.view.saving ? 'auth.busy' : 'system.save')}</button>
+    {@render saveButton(disabled, editor.view.saving, sheddingOn ? 'mqtt-shedding-warning' : undefined)}
   </InstallerForm>
   <MqttStatus status={doc.status} protocol={doc.protocol} elapsedMs={connection.elapsed(now, editor.view.docAtMs)} />
 {:else}

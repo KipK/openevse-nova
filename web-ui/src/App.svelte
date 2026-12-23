@@ -18,7 +18,7 @@
   import Reload from './Reload.svelte';
   import { createConnection } from './lib/connection.svelte';
   import { createCommandRunner } from './lib/commands.svelte';
-  import { t, getLang } from './lib/i18n.svelte';
+  import { t, formatTime } from './lib/i18n.svelte';
   import { formatDuration } from './lib/charge';
 
   const tabs = ['charge', 'history', 'settings'] as const;
@@ -36,8 +36,13 @@
   let charge = $state<ReturnType<typeof Charge>>();
   let heading = $state<HTMLHeadingElement>();
   let now = $state(Date.now());
-  const timeOfDay = $derived(new Intl.DateTimeFormat(getLang(), { hour: 'numeric', minute: '2-digit', second: '2-digit' }));
   const browserSymbol = '⊘';
+
+  function lock() {
+    void access.lock();
+    // The button is gone with the session.
+    heading?.focus({ preventScroll: true });
+  }
 
   async function navigate() {
     page = route();
@@ -66,6 +71,8 @@
   let limitsOpened = $state(false);
   let limitsDone = $state(false);
   let wifiOpened = $state(false);
+  // A charger can stay on its own access point: without this, the Wi-Fi step would hold the page, reloads included.
+  let wifiSkipped = $state(false);
   let ended = $state(false);
   let portalOpen = $state(inPortal);
   const system = createSystem(connection, () => !ended && (limitsDone || commissioned === true) &&
@@ -76,7 +83,7 @@
     if (access.status === 'claimed' && started && access.busy === 'claim') return 'claim';
     if (access.status !== 'claimed') return;
     if (ended || joinedOnAccessPoint) return 'finish';
-    const needsWifi = wifiOpened || system.stored?.wifi_ssid === '';
+    const needsWifi = !wifiSkipped && (wifiOpened || system.stored?.wifi_ssid === '');
     if (!access.unlocked) {
       if (commissioned === false || resume || needsWifi || access.possibleTakeover) return 'login';
       return;
@@ -125,13 +132,16 @@
 <main class:provisioning={!!setupStep}>
   <header>
     {@render brand()}
+    {#if access.unlocked && !setupStep && !connection.firmware.active}
+      <button class="lock" type="button" title={t('auth.lock')} aria-label={t('auth.lock')} disabled={!!access.busy || access.factoryResetBusy} onclick={lock}><Icon name="unlocked" /></button>
+    {/if}
     <span class="connection" class:online={health.layer !== 'browser'}>{t(health.layer === 'browser' ? 'charge.local' : 'charge.online')}</span>
   </header>
   {#if health.layer === 'browser' && (health.banner || health.greyedAsOfMs !== null)}
     <div class="browser-strip" aria-live="polite">
       <strong><span class="browser-symbol" aria-hidden="true">{browserSymbol}</span>{t(health.banner?.key ?? 'charge.status.waiting')}</strong>
       {#if health.greyedAsOfMs !== null}
-        <small>{t('charge.as_of', { time: timeOfDay.format(health.greyedAsOfMs) })}</small>
+        <small>{t('charge.as_of', { time: formatTime(health.greyedAsOfMs) })}</small>
       {/if}
       {#if connection.retryAtMs !== null}
         <small aria-live="off">{t('charge.retry_in', { duration: formatDuration(Math.ceil((connection.retryAtMs - now) / 1000)) })}</small>
@@ -143,10 +153,10 @@
   {#if setupStep}
     <Setup {connection} {now} step={setupStep} {system}
       start={() => { started = true; }} apDone={() => { apDone = true; }}
-      limitsDone={() => { limitsDone = true; }} wifiDone={() => { ended = true; }} portalDone={() => { portalOpen = false; clearPortalQuery(); }} portal={inPortal} />
+      limitsDone={() => { limitsDone = true; }} wifiDone={() => { ended = true; }} wifiSkip={() => { wifiSkipped = true; resume = false; }} portalDone={() => { portalOpen = false; clearPortalQuery(); }} portal={inPortal} />
   {:else}
     {#if offerResume}
-      <button class="resume" type="button" onclick={() => { resume = true; }}>{t('setup.login')}</button>
+      <button class="resume" type="button" onclick={() => { resume = true; wifiSkipped = false; }}>{t('setup.login')}</button>
     {/if}
     <div class="title">
       {#if nested}
@@ -199,6 +209,7 @@
   .brand { gap: 8px; font-size: 1rem; letter-spacing: -.04em; font-weight: 850; }
   .brand span { display: grid; place-items: center; flex: none; width: 30px; height: 30px; border-radius: 7px; background: var(--lime); color: var(--limeink); font-size: 1.25rem; }
   nav .brand { display: none; }
+  header .brand { margin-right: auto; }
   a { text-decoration: none; color: var(--muted); justify-content: center; font-weight: 700; }
   nav a { flex: 1; flex-direction: column; font-size: .79rem; gap: 3px; min-height: 60px; }
   nav a:focus-visible { outline-offset: -3px; }
@@ -212,6 +223,7 @@
   .provisioning header { margin-bottom: 18px; }
   .resume { border: 1px solid var(--linestrong); border-radius: var(--radius); background: var(--lime); color: var(--limeink); min-height: var(--target); padding: 6px 12px; margin: 8px 0; font: inherit; font-weight: 740; cursor: pointer; }
   header { justify-content: space-between; border-bottom: 1px solid var(--line); padding-bottom: 10px; }
+  .lock { display: grid; place-items: center; flex: none; width: var(--target); height: var(--target); margin: -7px -7px -7px -9px; padding: 0; border: 0; background: transparent; color: var(--ink); cursor: pointer; }
   .connection { font-size: .73rem; font-weight: 750; letter-spacing: .075em; text-transform: uppercase; color: var(--muted); }
   .online { color: var(--greenink); background: var(--green); padding: 3px 8px; border-radius: var(--radius); }
   .online::before { content: ''; display: inline-block; width: .43em; height: .43em; margin-inline-end: .48em; border-radius: 50%; background: currentColor; vertical-align: .13em; }
@@ -242,8 +254,8 @@
     main { position: relative; padding: 30px clamp(16px, 3vw, 38px) 18px; }
     header { position: absolute; top: 41px; right: clamp(16px, 3vw, 38px); border: 0; padding: 0; }
     header .brand { display: none; }
-    .title { margin: 0 148px 20px 0; gap: 14px; }
+    .title { margin: 0 196px 20px 0; gap: 14px; }
     .panel-trigger { margin: 0; }
-    .browser-strip { margin: 0 150px 10px 0; }
+    .browser-strip { margin: 0 196px 10px 0; }
   }
 </style>

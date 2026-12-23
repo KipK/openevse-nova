@@ -115,7 +115,7 @@ it('observes a server recovery refusal before the next snapshot', async () => {
   expect(fields()).toHaveLength(0);
 });
 
-it('scenario_token_never_persisted', async () => {
+it('scenario_token_never_persisted: nothing is left after Lock', async () => {
   const log: string[] = [];
   for (const method of ['log', 'info', 'warn', 'error', 'debug'] as const) {
     vi.spyOn(console, method).mockImplementation((...args) => void log.push(args.map(String).join(' ')));
@@ -275,4 +275,54 @@ it('uses the owner’s password wording in French for login, change and validati
   await tick();
   expect(screen.getByRole('status').textContent).toContain('6 à 32 caractères ASCII imprimables');
   expect(document.body.textContent).not.toMatch(/\bPIN\b/i);
+});
+
+it('scenario_reload_keeps_the_session', async () => {
+  sessionStorage.setItem('nova.session', token);
+  fake.http.on('POST', logout, json(200, {}));
+  await start();
+  expect(button('Lock')).toBeTruthy();
+  expect(posts(login)).toHaveLength(0);
+  button('Lock').click();
+  await advance(0);
+  expect(posts(logout)[0]!.headers.authorization).toBe('Bearer ' + token);
+  expect(button('Unlock')).toBeTruthy();
+  expect(sessionStorage.length).toBe(0);
+});
+
+it('scenario_reload_after_the_session_ended', async () => {
+  sessionStorage.setItem('nova.session', token);
+  fake.http.on('GET', '/api/v1/installer/system', apiError(401, 'unauthorized'));
+  await start();
+  button('System settings').click();
+  await advance(0);
+  expect(screen.getByText('Session ended. Log in again.')).toBeTruthy();
+  expect(button('Unlock')).toBeTruthy();
+  expect(sessionStorage.length).toBe(0);
+});
+
+it.each(['unclaimed', 'recovery_required'])('scenario_reload_on_a_unit_that_was_erased: %s drops the kept session', async (status) => {
+  sessionStorage.setItem('nova.session', token);
+  await start(status);
+  expect(sessionStorage.length).toBe(0);
+  expect(screen.queryByRole('button', { name: 'Lock' })).toBeNull();
+});
+
+it('scenario_lock_from_any_page', async () => {
+  sessionStorage.setItem('nova.session', token);
+  fake.http.on('POST', logout, json(200, {}));
+  for (const name of ['system', 'limits', 'measurements', 'shedding']) fake.http.on('GET', '/api/v1/installer/' + name, apiError(503, 'busy'));
+  await start();
+  for (const page of ['charge', 'history', 'settings', 'status', 'wifi', 'measurements']) {
+    await go(page);
+    await advance(0);
+    expect(button('Lock').title, page).toBe('Lock');
+  }
+  button('Lock').click();
+  await advance(0);
+  expect(posts(logout)[0]!.headers.authorization).toBe('Bearer ' + token);
+  expect(screen.queryByRole('button', { name: 'Lock' })).toBeNull();
+  expect(button('Unlock')).toBeTruthy();
+  expect(document.activeElement).toBe(screen.getByRole('heading', { level: 1 }));
+  expect(sessionStorage.length).toBe(0);
 });

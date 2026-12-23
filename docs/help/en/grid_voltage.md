@@ -11,4 +11,4 @@ A wrong value is a real problem. Example: your limit is 9000 and the house uses 
 
 If you leave this row empty, Nova uses the voltage set in **Settings, Installer**. It also does so after a restart or a save, until a value arrives.
 
-[Full guide](../../mqtt-meter-recipe.md#6-voltage)
+[Full guide](../../en/home-meter.md#voltage)

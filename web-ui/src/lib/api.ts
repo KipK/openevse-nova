@@ -1,7 +1,8 @@
 // API client (design D2-D4). One HTTP request in flight page-wide (I13): requests wait in a queue and the next is sent
 // when the previous has ended. Re-reads are coalesced and go last; a queued request is dropped, never sent, once the
-// health layer no longer allows it (I16). The installer token lives in this closure only (I4, never storage, cookie
-// or URL), credentials are never logged (I19). Only Nova v1 routes (`/api/v1/...`) are called.
+// health layer no longer allows it (I16). The installer token lives here and in the storage of this tab (I4, never in
+// a cookie or URL), credentials are never logged (I19). Only Nova v1 routes (`/api/v1/...`) are called.
+import { storedToken, storeToken, tokenFormat } from './prefs';
 
 /** Codes of `api/openapi.yaml` error bodies, plus the three the client itself produces. */
 export type ApiCode =
@@ -55,7 +56,7 @@ export interface Req {
   kind: RequestKind;
   body?: unknown;
   onSend?: () => void;
-  /** Send the in-memory token as a bearer header. */
+  /** Send the installer token as a bearer header. */
   bearer?: boolean;
   /** Step-up installer PIN: sent as `Nova-Installer-Pin`, base64 of its bytes (firmware upload). */
   pin?: string;
@@ -103,7 +104,7 @@ async function decode(res: Response): Promise<unknown> {
 }
 
 export class ApiClient {
-  private token: string | null = null;
+  private token = storedToken();
   private queue: Entry[] = [];
   private busy = false;
   private readonly idleWaiters: (() => void)[] = [];
@@ -190,18 +191,20 @@ export class ApiClient {
     return this.request<T>({ method, path, kind: 'installer', body, bearer: true, onSend }, reread ? `${method} ${path}` : undefined);
   }
 
-  /** `POST /api/v1/auth/login`. The PIN is not kept: only the token it returns, in memory. */
+  /** `POST /api/v1/auth/login`. The PIN is not kept: only the token it returns, in this tab. */
   async login(pin: string): Promise<{ idle_timeout_s: number; expires_in_s: number }> {
     const { token, ...rest } = await this.request<{ token: string; idle_timeout_s: number; expires_in_s: number }>({
       method: 'POST', path: '/api/v1/auth/login', kind: 'installer', body: { pin },
     });
-    if (typeof token !== 'string' || !/^[0-9a-f]{32}$/.test(token)) throw new ApiError('bad_response', 200);
+    if (typeof token !== 'string' || !tokenFormat.test(token)) throw new ApiError('bad_response', 200);
     this.token = token;
+    storeToken(token);
     return rest;
   }
 
-  /** `POST /api/v1/auth/logout`. The token is dropped whatever the answer. */
+  /** `POST /api/v1/auth/logout`. The token is dropped whatever the answer, and at once from the tab: a reload may come first. */
   async logout(): Promise<void> {
+    storeToken(null);
     try {
       if (this.token !== null) await this.request({ method: 'POST', path: '/api/v1/auth/logout', kind: 'installer', body: {}, bearer: true });
     } finally {
@@ -212,6 +215,7 @@ export class ApiClient {
   /** No queued authenticated operation may run after its session ends. */
   forgetSession(): void {
     this.token = null;
+    storeToken(null);
     this.queue = this.queue.filter(entry => {
       if (!entry.req.bearer) return true;
       entry.reject(new ApiError('not_sent', 0));

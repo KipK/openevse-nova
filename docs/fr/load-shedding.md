@@ -1,0 +1,102 @@
+[English](../en/load-shedding.md) · [Tous les guides](README.md)
+
+# Délestage
+
+Avec le délestage, votre voiture charge avec la puissance que la maison n’utilise pas. Nova lit votre compteur électrique. Quand la maison consomme plus, Nova ralentit la charge. Quand elle consomme moins, il l’accélère à nouveau. S’il reste trop peu pour la voiture, la charge se met en pause, puis reprend toute seule.
+
+Il est désactivé tant que vous ne l’activez pas. Il aide à éviter que le disjoncteur général saute. Il réagit après quelques secondes : **il ne remplace pas le disjoncteur**.
+
+![La page Délestage avec une limite de puissance de 9000](../images/fr/load-shedding.png)
+
+## Réglage rapide
+
+Suivez les étapes dans l’ordre. Si vous enregistrez le délestage avant l’arrivée des valeurs du compteur, la charge se met en pause ou passe à 6 A en les attendant. Ces pages demandent le mot de passe installateur.
+
+1. **Envoyez les mesures du compteur à Nova.** Suivez [Envoyer les mesures du compteur à Nova](home-meter.md). Puis vérifiez la valeur : allumez une bouilloire, la **Puissance réseau** doit monter d’environ 2 000 W. Sans panneaux solaires, elle ne doit jamais dire `La maison renvoie`. Si l’un de ces contrôles échoue, arrêtez-vous là et demandez à la personne qui a installé votre domotique (le système qui relie les appareils de la maison, comme Home Assistant).
+2. **Vérifiez les limites de la borne.** Dans **Réglages** > **Installateur** > **Maximum installateur**, vérifiez **Courant maximal (A)** et **Nombre de phases**, puis **Enregistrer**. Ce sont ceux de la borne, pas de la maison : ils doivent correspondre à ce que l’électricien a installé. Sans cela, Nova ne peut pas enregistrer le délestage. Si Nova indique que le nombre de phases n’a jamais été enregistré, vérifiez-le et cochez **Je confirme le nombre de phases.**
+3. Ouvrez **Réglages** > **Délestage** et cochez **Activer le délestage**.
+4. Saisissez dans **Limite de puissance (W ou VA)** la puissance de votre abonnement :
+
+   | Votre abonnement | À saisir |
+   |---|---|
+   | 6 kVA | 6000 |
+   | 9 kVA | 9000 |
+   | 12 kVA | 12000 |
+
+   Nova n’ajoute aucune marge. Si vous en voulez une, saisissez un nombre plus bas.
+
+5. **En triphasé ?** Si votre compteur donne les ampères de chaque phase, remplissez aussi **Limite de courant par phase (A)** : une phase peut être surchargée alors que le total semble correct.
+6. Appuyez sur **Enregistrer**. Laissez les autres réglages tels quels.
+
+En monophasé avec un abonnement de 9 kVA, vous n’avez saisi qu’un nombre : 9000.
+
+## Si le compteur s’arrête
+
+Nova attend 90 secondes par défaut, puis fait ce que vous avez choisi dans **Quand les valeurs du compteur n’arrivent plus** :
+
+- **Mettre la charge en pause** : le choix sûr, et le choix habituel.
+- **Charger à 6 A** : environ 1400 W en monophasé, 4100 W en triphasé. Nova ne voit plus la maison. Ne le choisissez que si la maison et la voiture ensemble ne peuvent jamais dépasser votre limite à cette puissance. Si les dernières valeurs ne laissaient pas de place à la voiture, la charge reste en pause. Mais après un redémarrage, Nova les a oubliées : la voiture peut charger à 6 A même si la maison consomme trop.
+
+Quand le compteur fonctionne à nouveau, la charge redevient normale toute seule.
+
+## Les autres réglages
+
+**Limite de courant par phase (A).** En monophasé avec un compteur qui donne la puissance, laissez vide. Remplissez-la quand :
+
+- vous êtes en monophasé et votre compteur donne les ampères mais pas la puissance. Exemple : disjoncteur général de 45 A, saisissez `45` ;
+- vous êtes en triphasé. Exemple : disjoncteur général 3 × 25 A, saisissez `25`.
+
+Prenez le **disjoncteur général** de la maison, pas celui de la borne. Une inscription comme 15/45 est une plage : regardez sur quelle valeur il est réglé. Si votre abonnement est plus bas que le disjoncteur, saisissez les ampères de l’abonnement (9 kVA en monophasé : 45. 12 kVA en triphasé : 20).
+
+Elle compte tout ce qui passe sur la phase, voiture comprise. Elle a besoin, dans **Mesures**, du courant de chaque phase utilisée par la borne. Avec les deux limites, la plus stricte l’emporte. Si votre compteur envoie les ampères en retard, utilisez seulement la limite de puissance ([comment vérifier](home-meter.md#valeurs-en-retard)).
+
+**Valeur du compteur trop ancienne après (secondes).** Environ trois fois le temps entre deux valeurs de votre compteur : `90` pour une valeur toutes les 30 secondes. Une valeur plus longue fait que Nova remarque plus tard un compteur arrêté.
+
+**Attente avant d’augmenter le courant (secondes).** Gardez `60`. Nova n’accélère qu’après que la puissance est restée libre ce temps-là. Une attente plus courte peut laisser la maison dépasser la limite. Elle ne retarde jamais le ralentissement.
+
+**Une limite qui change dans la journée.** Votre domotique peut baisser la limite de puissance, par exemple aux heures pleines : voyez [Limite de puissance reçue](home-meter.md#limite-de-puissance-reçue).
+
+**W ou VA.** Certains compteurs donnent des VA au lieu de W. Nova compte 1 VA pour 1 W. Ne convertissez rien.
+
+## Si Nova redémarre
+
+Si Nova avait mis la charge en pause, il s’en souvient, et la charge reprend toute seule quand il y a de la place. C’est vrai aussi après une coupure de courant.
+
+Mais une coupure de courant annule une pause faite avec **Mettre en pause**. Pour que la borne reste arrêtée, choisissez le mode **Arrêt**.
+
+Parfois, Nova n’est pas sûr d’avoir lui-même mis la charge en pause. Il affiche alors `Mise en pause par le contrôleur.` et attend **Reprendre**. Cela peut arriver si vous aviez appuyé sur **Mettre en pause** avant le redémarrage, après deux redémarrages rapprochés, ou après une mise à jour ratée.
+
+## La vitesse de réaction
+
+- **Ralentir** : dès la valeur suivante du compteur. Pour un seul appareil allumé, en 15 à 45 secondes environ, selon la fréquence d’envoi du compteur. Plusieurs changements rapprochés peuvent demander jusqu’à 2 minutes environ.
+- **Accélérer** : environ 60 à 90 secondes après que la puissance s’est libérée, parfois plus.
+- **Repartir après une pause** : environ 30 secondes après qu’il y a de nouveau de la place.
+
+Pour que cela fonctionne bien, le compteur doit envoyer une valeur à intervalle fixe, même quand rien ne change, et chaque valeur doit arriver à Nova en moins de 10 secondes. Il ne doit pas envoyer une moyenne sur plusieurs minutes.
+
+## Un exemple
+
+Monophasé, abonnement de 6 kVA (limite 6000, 230 V, borne de 32 A).
+
+| La maison, sans la voiture | La voiture reçoit |
+|---|---|
+| consomme 1 200 W | 20 A |
+| plus un four (2 000 W) | 12 A |
+| plus une bouilloire (2 000 W) | une pause : il reste moins de 6 A |
+| la bouilloire s’arrête | 12 A |
+
+## Quand quelque chose ne va pas
+
+Ces messages s’affichent sur l’écran **Charge**. Pour les autres, comme `Mise en pause par le contrôleur.`, voyez le [guide d’utilisation](user-guide.md#en-cas-de-problème). Si vous avez choisi **Charger à 6 A**, ils peuvent commencer par `Charge à 6 A :` ou `Limité à 6 A :`.
+
+| Ce que vous voyez | Pourquoi | Que faire |
+|---|---|---|
+| `Charge en pause : le compteur n’a pas envoyé de valeur récente. Reprise automatique.` | Le compteur est éteint, ou envoie trop rarement | Sous **Ce que Nova voit**, regardez l’âge de chaque valeur. Plus rien n’arrive : vérifiez le compteur. Les valeurs arrivent lentement : augmentez **Valeur du compteur trop ancienne après (secondes)** |
+| `Charge en pause : Nova attend une deuxième mesure du compteur. Reprise automatique.` | Nova vient de redémarrer, ou les réglages du compteur ont été enregistrés | Attendez jusqu’à une minute et demie |
+| `Charge en pause : la maison consomme trop. Reprise automatique.` | Une voiture ne peut pas charger sous 6 A | Éteignez un appareil, ou attendez |
+| La charge s’arrête et repart souvent | La place restante est proche de 6 A | Utilisez moins d’appareils pendant la charge |
+| `Charge en pause : une valeur du compteur n’est pas configurée.` ou `aucune valeur du compteur n’est configurée` | Une limite est réglée, mais sa valeur manque | La page **Délestage** dit laquelle. Ajoutez son topic dans **Mesures**, ou videz cette limite |
+| `Charge en pause : le compteur a envoyé une valeur illisible. Reprise automatique.` | Le compteur a envoyé un mot comme « unavailable », ou un nombre impossible | Vérifiez le compteur dans votre domotique |
+| La maison dépasse la limite un moment | Valeurs en retard, ou tension fausse | Voyez [Valeurs en retard](home-meter.md#valeurs-en-retard) et [Tension](home-meter.md#tension) |
+| **Réglages MQTT illisibles** | Les réglages du compteur sont abîmés | [Saisissez-les à nouveau](home-meter.md#si-les-réglages-sont-perdus) |
+| `Charge en pause : les réglages du délestage ont été perdus.` | Les réglages enregistrés sont abîmés | Vérifiez et enregistrez **Maximum installateur**, puis remplissez à nouveau **Délestage** et enregistrez |

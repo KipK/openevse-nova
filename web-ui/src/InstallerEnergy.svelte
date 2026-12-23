@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import InstallerForm from './InstallerForm.svelte';
-  import { getLang, t } from './lib/i18n.svelte';
+  import { t, formatNumber } from './lib/i18n.svelte';
   import { installerError, installerWriteError } from './lib/system.svelte';
   import type { createConnection } from './lib/connection.svelte';
 
@@ -19,8 +19,7 @@
   // read slot frees itself within 5 s: both are retried from the same confirmation, never a final refusal.
   let retryable = $state(false);
   const disabled = $derived(!connection.health.installerActions || busy);
-  const number = $derived(new Intl.NumberFormat(getLang(), { maximumFractionDigits: 3 }));
-  const kwh = (wh: number) => t('unit.energy', { value: number.format(wh / 1000) });
+  const kwh = (wh: number) => t('unit.energy', { value: formatNumber(wh / 1000) });
   const canImport = $derived(meter?.import_allowed === true && meter.controller_total_wh !== null && meter.import_wh !== null);
 
   async function read() {

@@ -16,4 +16,4 @@ Set things up in this order: **MQTT**, then **Measurements**, then **Load sheddi
 
 When you save, Nova forgets the values and waits for new ones. If load shedding is on, charging pauses or drops to 6 A meanwhile. This can take more than a minute.
 
-[Full guide](../../mqtt-meter-recipe.md#choose-the-measurements)
+[Full guide](../../en/home-meter.md#choose-the-measurements)

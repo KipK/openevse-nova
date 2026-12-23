@@ -9,7 +9,7 @@
   import type { createConnection } from './lib/connection.svelte';
   import Icon from './Icon.svelte';
   import { installWay, promptInstall } from './lib/install.svelte';
-  import { t, getLang, setLang } from './lib/i18n.svelte';
+  import { t, getLang, setLang, formatNumber } from './lib/i18n.svelte';
   import type { Lang, ThemeChoice } from './lib/prefs';
   import { getTheme, setTheme } from './lib/theme';
 
@@ -40,7 +40,6 @@
     syncConsole();
   }
   const partitions = ['nvs', 'otadata', 'app', 'other'] as const;
-  const number = $derived(new Intl.NumberFormat(getLang()));
 
   const themes = ['auto', 'light', 'dark'] as const;
   const languages = ['en', 'fr'] as const;
@@ -101,7 +100,7 @@
     <dd>
       {#if connection.info?.flash_erases}
         {#each partitions as partition (partition)}
-          <span>{t('developer.' + (partition === 'other' ? 'other_sectors' : partition))} {number.format(connection.info.flash_erases[partition])}</span>
+          <span>{t('developer.' + (partition === 'other' ? 'other_sectors' : partition))} {formatNumber(connection.info.flash_erases[partition])}</span>
         {/each}
       {:else}
         {t('charge.missing')}

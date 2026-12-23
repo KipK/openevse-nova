@@ -11,4 +11,4 @@ Exemple : un four s’allume et s’éteint toutes les minutes environ. Sans cet
 
 Cette attente ne retarde pas les autres changements. Quand la maison consomme trop, Nova ralentit la charge dès la valeur suivante du compteur. Après une pause, il n’attend pas non plus ce délai.
 
-[Guide complet (en anglais)](../../load-shedding.md#the-other-settings)
+[Guide complet](../../fr/load-shedding.md#les-autres-réglages)

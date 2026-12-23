@@ -121,15 +121,19 @@ Every solar text of the UI SHALL use everyday words and no protocol term, in Eng
 ## MODIFIED Requirements
 
 ### Requirement: The UI is served from the firmware image within its size budget
-The UI SHALL consist of at most two assets served from the firmware image, whose gzip sizes as embedded total at most 110,592 B. It SHALL load no resource from any other origin (no CDN, font or image), with one exception: a help text that the user opens. It SHALL issue no request at load other than its two assets and the API calls of the data flow.
+The page SHALL load at most two assets, served from the firmware image. The image MAY also hold small files that phones and browsers request on their own. The gzip sizes of all these files, as embedded, SHALL total at most 110,592 B. The UI SHALL load no resource from any other origin, except a help text that the user opens. At load it SHALL request only its two assets and the API calls of the data flow, and over `https://` the manifest and its icon.
 
 #### Scenario: UI over the size budget
-- **WHEN** a build produces UI assets totalling more than 110,592 B gzip
+- **WHEN** a build produces UI files totalling more than 110,592 B gzip
 - **THEN** the UI check and the firmware build fail
 
 #### Scenario: Design tokens add no asset
-- **WHEN** the UI is built
-- **THEN** exactly two files are written, `index.html` and `app.js`, and the design tokens apply
+- **WHEN** the page is loaded over `http://`
+- **THEN** it requests exactly two files, `index.html` and `app.js`, and the design tokens apply
+
+#### Scenario: Unexpected file in the build
+- **WHEN** the UI build writes a file other than `index.html`, `app.js`, `success.html`, `apple-touch-icon.png`, `icon-512.png` and `manifest.webmanifest`
+- **THEN** the UI check fails
 
 #### Scenario: Setup without internet
 - **WHEN** a phone joined to the provisioning access point opens `http://192.168.4.1/`
@@ -251,7 +255,7 @@ While a form of the MQTT, Measurements, Load shedding or Solar section holds an 
 - **THEN** the Solar section says to save first and then open Measurements, with no link
 
 ### Requirement: Help opens in a small window on request
-The Measurements, MQTT, Load shedding and Solar sections SHALL offer a "?" button beside the settings that have a help text. Its accessible name SHALL name that setting. It SHALL open a window over the page with the help text, and closing the window SHALL return the focus to the button and leave the page, with its unsaved edits, as it was. The setup steps SHALL offer no "?" button. While a window of the UI is open, the page behind it SHALL NOT scroll.
+The Measurements, MQTT, Load shedding and Solar sections, and the extra host names of the Installer section, SHALL offer a "?" button beside the settings that have a help text. Its accessible name SHALL name that setting. It SHALL open a window over the page with the help text; closing it SHALL return the focus to the button and leave the page and its unsaved edits as they were. The setup steps SHALL offer no "?" button. While a window of the UI is open, the page behind it SHALL NOT scroll.
 
 #### Scenario: Help of a setting
 - **WHEN** the user presses "?" beside Grid power with the UI in French
@@ -276,6 +280,10 @@ The Measurements, MQTT, Load shedding and Solar sections SHALL offer a "?" butto
 #### Scenario: Page behind the window
 - **WHEN** a short help text is open on a phone and the user scrolls, over the window or over the dimmed page
 - **THEN** the page behind does not move, and it scrolls again once the window is closed
+
+#### Scenario: Help for a proxy
+- **WHEN** the installer presses "?" beside Extra host names
+- **THEN** the window says what to type there for an https address, and links to the guide on https access
 
 #### Scenario: Help of a solar setting
 - **WHEN** the user presses "?" beside Home battery with the UI in French
