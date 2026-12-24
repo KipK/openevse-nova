@@ -109,7 +109,7 @@ Any other closed gate keeps the lock: none of them needs to know if the car left
 Found by a random case of 1.11 and its review; older than this change, on `main` too. Nova trusted a current applied before; a controller that has reset unseen since is back at its stored maximum, 32 A for a target of 6 A:
 
 - `$SB` starts a charge in 0x00: about 1 s above the target with the voltage check, up to 10 s without it and with `$AT` lost.
-- `$FE` after a pause, on a unit without boot lock nor voltage check, with `$AT` lost: the controller has restarted by itself and Nova's `$FS` paused it, nothing said "reboot". Up to 30 s, until the next `$GC`.
+- `$FE` after a pause, on a unit without boot lock nor voltage check, with `$AT` lost: the controller has restarted by itself and Nova's `$FS` paused it, nothing said "reboot". Until the next `$GC`: at most 5 s after Nova reads the 0x03, longer when that `$GC` fails.
 
 Load shedding, the user's limit and the installer maximum are exposed alike: the link knows only the target.
 
