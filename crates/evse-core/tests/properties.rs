@@ -101,6 +101,7 @@ prop_compose! {
         controller_supported in any::<bool>(),
         mode_off in any::<bool>(),
         firmware_update in any::<bool>(),
+        session_limit_reached in any::<bool>(),
         load_shedding in shedding_cap(),
         solar in shedding_cap(),
     ) -> Inputs {
@@ -116,6 +117,7 @@ prop_compose! {
             controller_supported,
             mode_off,
             firmware_update,
+            session_limit_reached,
             load_shedding,
             solar,
         }
@@ -394,6 +396,7 @@ proptest! {
         not_raised(&inputs, &Inputs { heartbeat_available: false, ..inputs })?;
         not_raised(&inputs, &Inputs { controller_supported: false, ..inputs })?;
         not_raised(&inputs, &Inputs { firmware_update: true, ..inputs })?;
+        not_raised(&inputs, &Inputs { session_limit_reached: true, ..inputs })?;
         if let Some(reading) = inputs.controller_fault {
             not_raised(&inputs, &Inputs {
                 controller_fault: Some(Reading { value: true, ..reading }),
@@ -416,5 +419,22 @@ proptest! {
             prop_assert_eq!(held.closed.contains(gate), free.closed.contains(gate));
         }
         prop_assert_eq!(held.target, ControllerTarget::Pause);
+    }
+
+    /// Change `m2-session-limits` INV1: the session limit changes only its own gate, never a cap
+    /// or another gate.
+    #[test]
+    fn session_limit_changes_only_its_gate(inputs in inputs()) {
+        let reached = resolve(&Inputs { session_limit_reached: true, ..inputs });
+        let free = resolve(&Inputs { session_limit_reached: false, ..inputs });
+        prop_assert_eq!(reached.permitted_ma, free.permitted_ma);
+        prop_assert_eq!(reached.binding, free.binding);
+        prop_assert_eq!(reached.caps, free.caps);
+        prop_assert!(reached.closed.contains(Gate::SessionLimit));
+        prop_assert!(!free.closed.contains(Gate::SessionLimit));
+        for gate in Gate::ALL.into_iter().filter(|g| *g != Gate::SessionLimit) {
+            prop_assert_eq!(reached.closed.contains(gate), free.closed.contains(gate));
+        }
+        prop_assert_eq!(reached.target, ControllerTarget::Pause);
     }
 }

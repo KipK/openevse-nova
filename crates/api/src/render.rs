@@ -33,8 +33,8 @@ pub const GATE_COUNT: usize = Gate::ALL.len();
 /// 2,880 B since `m2-solar-divert` (D11): the widest measurements document, with eight topics, is
 /// 2,811 B, and the widest state document, with the `solar` object, 2,838 B.
 pub const STATE_BUF: usize = 2880;
-/// Enough for every error envelope (a test renders them all into it).
-pub const ERROR_BUF: usize = 192;
+/// Enough for every error envelope (a test renders them all into it); 192 B before the eighth gate.
+pub const ERROR_BUF: usize = 208;
 
 pub fn json<T: Serialize>(status: u16, value: &T, buf: &mut [u8]) -> Result<Reply, BufferFull> {
     let len = serde_json_core::to_slice(value, buf).map_err(|_| BufferFull)?;
@@ -55,6 +55,7 @@ pub const fn gate_name(gate: Gate) -> &'static str {
         Gate::InstallerConfigInvalid => "installer_config_invalid",
         Gate::BelowMinimum => "below_minimum",
         Gate::FirmwareUpdate => "firmware_update",
+        Gate::SessionLimit => "session_limit",
     }
 }
 

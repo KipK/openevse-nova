@@ -38,6 +38,7 @@ fn baseline() -> Inputs {
         controller_supported: true,
         mode_off: false,
         firmware_update: false,
+        session_limit_reached: false,
         load_shedding: CapState::Absent,
         solar: CapState::Absent,
     }
@@ -162,6 +163,22 @@ fn scenario_firmware_update_gate() {
     assert_eq!(resolution.target, ControllerTarget::Pause);
     assert_eq!(closed_gates(&inputs), vec![Gate::FirmwareUpdate]);
     assert_eq!(Gate::FirmwareUpdate.reason(), "firmware update");
+    // A gate, not a cap: the permitted current is unchanged.
+    assert_eq!(resolution.permitted_ma, resolve(&baseline()).permitted_ma);
+}
+
+/// Change `m2-session-limits`, spec charge-constraints "Session limit gate".
+#[test]
+fn scenario_session_limit_gate() {
+    let inputs = Inputs {
+        session_limit_reached: true,
+        ..baseline()
+    };
+    let resolution = resolve(&inputs);
+    assert!(!resolution.charging_allowed());
+    assert_eq!(resolution.target, ControllerTarget::Pause);
+    assert_eq!(closed_gates(&inputs), vec![Gate::SessionLimit]);
+    assert_eq!(Gate::SessionLimit.reason(), "session limit reached");
     // A gate, not a cap: the permitted current is unchanged.
     assert_eq!(resolution.permitted_ma, resolve(&baseline()).permitted_ma);
 }

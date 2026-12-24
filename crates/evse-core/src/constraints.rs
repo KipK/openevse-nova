@@ -87,6 +87,9 @@ pub struct Inputs {
     /// A firmware update hold is in force within its bound (change
     /// `m2-ota-not-while-charging`, design D2): closes [`Gate::FirmwareUpdate`].
     pub firmware_update: bool,
+    /// The session limit is reached (change `m2-session-limits`, design D1): closes
+    /// [`Gate::SessionLimit`].
+    pub session_limit_reached: bool,
     /// Load shedding cap, already judged for freshness by the shedder (change
     /// `m2-load-shedding`, design D5). Below [`MIN_CHARGE_MA`] it pauses like any other cap.
     pub load_shedding: CapState,
@@ -172,10 +175,11 @@ pub enum Gate {
     InstallerConfigInvalid,
     BelowMinimum,
     FirmwareUpdate,
+    SessionLimit,
 }
 
 impl Gate {
-    pub const ALL: [Gate; 7] = [
+    pub const ALL: [Gate; 8] = [
         Gate::ModeOff,
         Gate::ControllerFault,
         Gate::HeartbeatUnavailable,
@@ -183,6 +187,7 @@ impl Gate {
         Gate::InstallerConfigInvalid,
         Gate::BelowMinimum,
         Gate::FirmwareUpdate,
+        Gate::SessionLimit,
     ];
 
     /// Reason shown to the user while the gate is closed.
@@ -195,6 +200,7 @@ impl Gate {
             Gate::InstallerConfigInvalid => "installer configuration invalid",
             Gate::BelowMinimum => "below minimum current",
             Gate::FirmwareUpdate => "firmware update",
+            Gate::SessionLimit => "session limit reached",
         }
     }
 
@@ -207,6 +213,7 @@ impl Gate {
             Gate::InstallerConfigInvalid => 1 << 4,
             Gate::BelowMinimum => 1 << 5,
             Gate::FirmwareUpdate => 1 << 6,
+            Gate::SessionLimit => 1 << 7,
         }
     }
 }
@@ -359,6 +366,9 @@ pub fn resolve(inputs: &Inputs) -> Resolution {
     }
     if inputs.firmware_update {
         closed.insert(Gate::FirmwareUpdate);
+    }
+    if inputs.session_limit_reached {
+        closed.insert(Gate::SessionLimit);
     }
 
     let target = if closed.is_empty() {
@@ -522,6 +532,7 @@ mod tests {
             controller_supported: true,
             mode_off: false,
             firmware_update: false,
+            session_limit_reached: false,
             load_shedding: CapState::Absent,
             solar: CapState::Absent,
         };

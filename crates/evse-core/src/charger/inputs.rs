@@ -75,6 +75,8 @@ pub fn resolver_inputs(
         mode_off,
         // Not a link reading: the charger sets it from its update hold.
         firmware_update: false,
+        // Set by the charger too, from its user state.
+        session_limit_reached: false,
         // Not wired yet: the shedder sets it in the charger (`m2-load-shedding` group 3).
         load_shedding: CapState::Absent,
         // Set by the charger, like the one above.
