@@ -12,6 +12,7 @@ Users want a charge that stops by itself after 2 h or 10 kWh (plan M2 item 4). N
 - **It survives a restart (owner),** at most 5 min of charging behind. A reached limit stays reached.
 - **A waiting controller leaves its boot lock.** After a power cut a locked one does not look at the car: Nova would never see it leave.
 - **UI:** progress, time or energy left, "limit reached" and "Resume without limit" on the Charge screen; the third choice of the limit dialog, planned until now, becomes real.
+- **Two older defects fixed,** found by the tests and reviews of this change, both on `main`: the current sent again after a controller reboot could stay above a cap lowered since (1.10); a charge could start at the controller's stored maximum when it had come back unseen (1.12, 1.13, design D4c). The current is now set again right before every start.
 - **Free for everyone on the network (owner),** like pause and resume.
 - **Docs:** user guides and one help text, English and French.
 
@@ -37,7 +38,7 @@ The limit only closes a gate: it never raises a current, and it is a convenience
 ### Modified Capabilities
 - `charge-constraints`: the gate "session limit reached".
 - `charge-control`: a resume with a reached limit; the limit among the user settings; the boot lock during a pause.
-- `rapi-link`: release of the boot lock of a sleeping controller.
+- `rapi-link`: release of the boot lock of a sleeping controller; the current set again before every start; a re-send after a reboot.
 - `solar-divert`: that release is not a start.
 - `firmware-update`: an unconfirmed image may write an older record format.
 - `config`: the limit in the user record.
