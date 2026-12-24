@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: The schedule is an option
-Settings SHALL offer a Schedule section, without an installer session. While the schedule is off it SHALL show only its switch and one line saying what it does, and the mode selector SHALL NOT offer Scheduled.
+Settings SHALL offer a Schedule section, without an installer session. While the schedule is off it SHALL show only its switch, one line saying what it does, and "Clear the schedule" as long as a slot, a goal, the sun option or a zone is stored; the mode selector SHALL NOT offer Scheduled. "Clear the schedule" SHALL put every field back to its default in one request, with the switch on or off.
 
 #### Scenario: First visit
 - **WHEN** the user opens Schedule on a unit that never used it
@@ -14,8 +14,20 @@ Settings SHALL offer a Schedule section, without an installer session. While the
 - **THEN** the mode selector offers Scheduled
 
 #### Scenario: Turned off in mode Scheduled
-- **WHEN** the mode is Scheduled and the user turns the switch off
+- **WHEN** the mode is Scheduled and the user turns the switch off, or presses "Clear the schedule"
 - **THEN** the page says to choose another mode first, and nothing is sent
+
+#### Scenario: Cleared while off
+- **WHEN** the schedule is off with two slots, a goal and a zone stored, the mode is Off, and the user presses "Clear the schedule"
+- **THEN** one request puts the default document, and the action is gone once it is accepted
+
+#### Scenario: Way back to an older version
+- **WHEN** a car waits by a pause of Nova's in mode Scheduled, and the user follows the guide: mode Off, remove the session limit, "Clear the schedule", one minute without "Settings not saved"
+- **THEN** no `$FE` is sent at any step, and the stored record is in the format of the target image, in mode Off
+
+#### Scenario: Schedule off in mode Scheduled
+- **WHEN** a state shows mode `scheduled` with `schedule.enabled` false
+- **THEN** the Charge screen says that the schedule is off and that another mode must be chosen, and offers the other modes
 
 ### Requirement: The Schedule page edits slots in plain words
 The page SHALL edit up to 6 slots with days, start and end, and say when a slot ends the next day. It SHALL offer the goal in kWh, and the sun option only while solar charging is on. It SHALL use the shared form, save and leave rules of the other settings pages.
@@ -33,7 +45,7 @@ The page SHALL edit up to 6 slots with days, start and end, and say when a slot 
 - **THEN** nothing scrolls sideways and every target is at least 44 px
 
 ### Requirement: The time zone is proposed by the browser
-The page SHALL offer the time zones that the browser knows, with the stored one selected, or the browser's own when none is stored. It SHALL work out the summer time rule itself and check it against the browser's own times for three years. It SHALL show the charger's local time, or that the charger does not know the time yet and why the slots wait.
+The page SHALL offer the time zones that the browser knows, with the stored one selected, or the browser's own when none is stored. It SHALL work out the summer time rule itself and check it against the browser's own times for three years. It SHALL show the charger's local time, or that the charger does not know the time yet, where it asks for it, and that the slots wait.
 
 #### Scenario: First use in France
 - **WHEN** a phone set to Paris opens the page for the first time
@@ -49,10 +61,10 @@ The page SHALL offer the time zones that the browser knows, with the stored one 
 
 #### Scenario: Time unknown
 - **WHEN** `clock.state` is `unset`
-- **THEN** the page says that the charger is waiting for the time from the Internet
+- **THEN** the page says that the charger asks the time server set on the Installer page, and that without one the slots do not start; it does not say that the Internet is missing or that waiting is enough
 
 ### Requirement: Boost is one tap away when it helps
-In modes Solar and Scheduled the Charge screen SHALL offer Boost beside the main action, with 1 h, 2 h, 4 h and until unplugged, and one line: charge now, without waiting for the sun or the hours. While one runs it SHALL show the time left, or that it lasts until unplug, and "Stop the Boost". It SHALL NOT be offered in modes Normal and Off.
+In modes Solar and Scheduled the Charge screen SHALL offer Boost beside the main action, with 1 h, 2 h, 4 h and until unplugged, and one line: charge now, without waiting for the sun or the hours. While one runs it SHALL show the time left, or that it lasts until unplug, and "Stop the Boost". While a session limit is reached, the choice SHALL say that the charge goes on without that limit. It SHALL NOT be offered in modes Normal and Off.
 
 #### Scenario: Start
 - **WHEN** the user chooses Boost, then 2 h
@@ -62,28 +74,44 @@ In modes Solar and Scheduled the Charge screen SHALL offer Boost beside the main
 - **WHEN** `boost` is {"left_s": 5400}
 - **THEN** the screen shows 1:30 left and offers to stop the Boost
 
+#### Scenario: Choice with a session limit reached
+- **WHEN** the session limit is reached in mode Solar, no Boost runs, and the user opens the Boost choice
+- **THEN** it says "charge now, without the session limit"
+
+#### Scenario: Session limit reached during a Boost
+- **WHEN** a Boost runs and the closed gates are only `session_limit`
+- **THEN** the screen shows the time left of the Boost, says that the session limit is reached, and offers "Resume without limit"
+
 #### Scenario: Smallest phone
 - **WHEN** Boost, the main action and four modes are shown at 360×640 in French with every warning
 - **THEN** the screen does not scroll
 
 ### Requirement: The Charge screen says what the schedule decides
-In mode Scheduled the banner SHALL say in plain words what decides: charging until the end of the slot, waiting for the next slot with its day and time, goal reached with its value, or time unknown. When the sun decides, the texts of mode Solar SHALL apply. When another cap or pause decides, the banner SHALL name that one.
+In mode Scheduled the banner SHALL say in plain words what decides: charging until the end of the slot, waiting for the next slot with its day and time, goal reached with its value, or time unknown. With the goal reached it SHALL announce no slot. When the sun decides, the texts of mode Solar SHALL apply. When another cap or pause decides, the banner SHALL name that one.
 
 #### Scenario: Waiting
 - **WHEN** `in_slot` is false and the closed gates are only `schedule`
 - **THEN** the banner says that charging starts at 22:00, that Boost charges now, and does not name a gate
 
 #### Scenario: Tomorrow or later
-- **WHEN** the next slot starts in more than 24 h
+- **WHEN** `next_minute` is more than 1440 above `now_minute`
 - **THEN** the banner gives its day
+
+#### Scenario: Slot in the repeated hour
+- **WHEN** `now_minute` is 8815, `next_minute` is 8770 and `in_slot` is false
+- **THEN** the banner says that charging starts at 02:10, without a day
 
 #### Scenario: Time unknown
 - **WHEN** `in_slot` is null and the closed gates are only `schedule`
-- **THEN** the banner says that the charger waits for the time from the Internet, and that Boost charges now
+- **THEN** the banner says that the charger does not know the time yet, and that Boost charges now
 
 #### Scenario: Goal reached
 - **WHEN** `goal_reached` is true in mode Scheduled and the charge is paused for the schedule
-- **THEN** the banner says that the goal of 15 kWh is reached
+- **THEN** the banner says that the goal of 15 kWh is reached, and gives no time of a next slot
+
+#### Scenario: Goal reached and the sun decides
+- **WHEN** `goal_reached` is true in mode Scheduled and `solar.state` is `waiting`, `in_slot` true or false
+- **THEN** the banner says that the goal is reached and that only the sun can go on charging, and gives no time of a next slot
 
 ### Requirement: Schedule and Boost texts are written for non-technical users
 Every text of the schedule, the time zone and Boost SHALL exist in English and French, use the reader's words, and leave the detail to one "?" help each for the schedule, the goal, the time zone and Boost, and to the guides.
@@ -153,7 +181,7 @@ Settings SHALL offer the sections Schedule, Wi-Fi, Status, Installer, MQTT, Meas
 - **THEN** the page offers the schedule option, not a placeholder and not a PIN
 
 ### Requirement: The Charging screen says what the sun allows
-While the sun decides, in mode Solar or outside the slots of mode Scheduled, the banner SHALL say in plain words what decides the current when solar binds: following the surplus, holding 6 A with the time left, waiting for enough sun, or no recent meter value with its reason. When another cap or pause decides, the banner SHALL name that one. The details SHALL list the solar cap.
+While the sun decides, in mode Solar or Scheduled, the banner SHALL say in plain words what decides the current when solar binds: following the surplus, holding 6 A with the time left, waiting for enough sun, or no recent meter value with its reason. When another cap or pause decides, the banner SHALL name that one. The details SHALL list the solar cap.
 
 #### Scenario: Hold
 - **WHEN** `solar.state` is `holding` with `hold_left_ms` 240000 and solar binds
@@ -180,7 +208,7 @@ While the sun decides, in mode Solar or outside the slots of mode Scheduled, the
 - **THEN** the screen does not scroll
 
 #### Scenario: Outside the slots
-- **WHEN** the mode is Scheduled, the sun decides and there is not enough of it
+- **WHEN** the mode is Scheduled, the goal is not reached, the sun decides and there is not enough of it
 - **THEN** the banner says that charging starts with the sun or at the next slot, with its time
 
 ### Requirement: Saving MQTT or measurement settings warns in mode Solar
@@ -191,5 +219,5 @@ While the sun decides, in mode Solar or Scheduled, the MQTT section and the Meas
 - **THEN** the solar warning is shown beside the save button, and the one of load shedding is not
 
 #### Scenario: Save in a slot
-- **WHEN** the mode is Scheduled with the sun option on, and the installer opens the MQTT section during a slot
-- **THEN** the solar warning is not shown
+- **WHEN** the mode is Scheduled with the sun option on, and the installer opens the MQTT section during a slot whose goal is not reached
+- **THEN** the solar warning is not shown; it is once the goal is reached and the sun decides

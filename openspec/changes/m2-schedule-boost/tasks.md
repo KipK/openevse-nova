@@ -10,19 +10,20 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 - [x] 0.4 Design review by a fresh `architect` (2026-12-24: go with fixes, one round, findings folded: D6b, D7, D8, D11, "until unplug", order of the tasks)
 - [x] 0.5 Safety review by a fresh `safety-reviewer` (2026-12-24: passed with fixes, no high finding; folded: D4b of `m2-session-limits`, D6b, D7, D8). The diff of group 3 gets its own
 - [x] 0.6 The owner agrees to the proposal, the end of a Boost without sun included (D6). Verify: recorded in design.md (2026-12-24)
+- [x] 0.7 Outside review (2026-12-24, Astra, by reading only: 12 findings, none against an owner decision; 11 folded, some with a smaller fix than proposed, 1 already solved by the code of `m2-session-limits` and pinned by scenarios). Where: D1, D2, D4, D6b, D7, D8, S1, S4 to S6, INV3, INV4, INV8 to INV10, the way back
 
 ## 1. `evse-core`: time and slots (`rust-dev`)
 
 - [ ] 1.1 Local time from UTC and a zone rule (D3). Verify: the scenarios of "Local time comes from a stored time zone"; INV11 against a table of about 2,000 instants written by a Node script from `Intl`, both committed [L1]
-- [ ] 1.2 Slots: in a slot, next change (D2). Verify: the scenarios of "Slots are weekly and in local time", "Clock changes shift no slot"; INV6; `next_minute` checked against a minute by minute scan on random schedules [L1]
+- [ ] 1.2 Slots: in a slot, next change (D2). Verify: the scenarios of "Slots are weekly and in local time", "Clock changes shift no slot"; INV6; the scenarios "Next change in the missing hour", "Next change in the repeated hour", "Slot that loses a week"; `next_minute` against a reference that walks the UTC minutes of 15 days and converts each one, on random schedules placed around both changes, with a change of 30 min and a summer over January [L1]
 - [ ] 1.3 Code review by a read-only `rust-dev`. Verify: findings fixed or answered
 
 ## 2. `config`: user record v3 (`senior-dev`)
 
 - [ ] 2.0 `Mode::Scheduled` as a value only, refused by every command until group 3. Verify: the existing suites pass; no command reaches it [L1]
-- [ ] 2.1 Schedule and zone, their validation, record v3 only when needed. Verify: "An invalid time zone is refused", "On without a slot", "Unit that never used a schedule", "Damaged slot", golden v1 and v2 records unchanged, arbitrary bytes [L1]
-- [ ] 2.2 One written value from two owners, urgency of Normal to Scheduled. Verify: the scenarios of "The schedule is stored with the user settings", "Mode Scheduled restored", "Scheduled stored late when heap is low"; INV9, INV10 with power cuts at each step [L1]
-- [ ] 2.3 Before the image mark. Verify: "Scheduled before the image mark"; the session limit scenarios still pass [L1]
+- [ ] 2.1 Schedule and zone, their validation, record v3 only when needed. Verify: "An invalid time zone is refused", "On without a slot", "Unit that never used a schedule", "Damaged slot", "Pair in the stored record", golden v1 and v2 records unchanged, arbitrary bytes [L1]
+- [ ] 2.2 One written value from two owners, the pair reduced when written, urgent changes of mode (D8). Verify: the scenarios of "The schedule is stored with the user settings", "No record pairs mode Scheduled with a missing schedule", "Mode Scheduled restored", "Solar right after Scheduled", "Scheduled right after Solar", "Flood of all modes", "Scheduled stored late when heap is low"; INV9, INV10 on random orders of modes, schedules and observations, with a power cut at each step and Off during a write [L1]
+- [ ] 2.3 Before the image mark: any version up to the one read. Verify: "Scheduled before the image mark", "Cleared before the image mark", "Cleared before the image mark with a session limit", each record decoded by the decoder of the version it must have; the session limit scenarios still pass [L1]
 - [ ] 2.4 `nova-nvs`: the schedule in `provision` and `inspect`, wear with the largest and a typical record. Verify: its tests; D8 updated with measured figures, third row at least 20 years [L1]
 - [ ] 2.5 Code review by a read-only `senior-dev`, and `safety-reviewer`. Verify: findings fixed or answered
 
@@ -30,38 +31,38 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 
 - [ ] 3.0 `Gates` on 16 bits and `Gate::Schedule`. Verify: "Schedule gate"; resolver properties extended [L1]
 - [ ] 3.1 Who decides now (D1) and mode Scheduled. Verify: the scenarios of "Mode Scheduled needs the schedule", "Mode Scheduled charges in the slots", "Nova is in a slot or not at every instant"; INV1, INV2 on random sequences [L1]
-- [ ] 3.1b Time unknown (D4) and a start in progress (D6b). Verify: the scenarios of "Without a known time Nova is outside the slots", "A start in progress finishes first"; INV5, INV12 [L1]
+- [ ] 3.1b Time unknown (D4), a start in progress and one without an answer (D6b). Verify: the scenarios of "Without a known time Nova is outside the slots", "A start in progress finishes first", "A start without an answer gives an external stop back"; INV5, INV12; INV3 on random sequences with lost answers, where no slot starts a charge after an external stop but by a new resume or a wake that was read [L1]
 - [ ] 3.2 Sun outside the slots and the hand-over by the clock (D6). Verify: the scenarios of "The sun may decide outside the slots", "A charge handed over by the clock needs sun at once", "The sun rules hold wherever the sun decides"; the mode Solar suite passes unchanged [L1]
-- [ ] 3.3 "Nova only waits" (D5). Verify: the scenarios of "A resume while waiting for the schedule is accepted", "Waiting for the schedule follows the rules of waiting for the sun", "Normal to Scheduled keeps every pause"; the `charge-control` scenarios run in the four modes; INV3, INV4 [L1]
-- [ ] 3.4 Goal. Verify: the scenarios of "A goal ends what the slots add", the power cut included [L1]
+- [ ] 3.3 "Nova only waits" (D5). Verify: the scenarios of "A resume while waiting for the schedule is accepted", "Waiting for the schedule follows the rules of waiting for the sun", "Normal to Scheduled keeps every pause"; the `charge-control` scenarios run in the four modes; INV3; INV4 with `$FE` frames, final answers and starts read as 0x03 counted apart, one lost answer included, and at least one start in the plain case [L1]
+- [ ] 3.4 Goal. Verify: the scenarios of "A goal ends what the slots add": power cut before and after the save, car swapped behind the lock and after it [L1]
 - [ ] 3.5 Boost, how it starts (D7). Verify: the scenarios of "Boost charges now for a time or until unplug", "Boost never passes a current limit or a protection", "Starting a Boost is a resume", "Boost" of `session-limits` [L1]
-- [ ] 3.5b Boost, how it ends. Verify: the scenarios of "What ends a Boost", "The end of a Boost gives the charge back to the mode", "Boost writes nothing"; INV7, INV8 [L1]
+- [ ] 3.5b Boost, how it ends. Verify: the scenarios of "What ends a Boost", "The end of a Boost gives the charge back to the mode", "Boost writes nothing"; INV7; INV8 by the writes per record against the same run without slots or Boost, the end of a reached session limit tested apart [L1]
 - [ ] 3.6 Vocabulary: "raising temporary limit" in comments, tests and specs. Verify: `grep -ri boost crates` finds only the request to charge now
 - [ ] 3.7 Code review by a read-only `senior-dev`, and `safety-reviewer` on the group. Verify: findings fixed or answered
 
 ## 4. `api` and firmware glue
 
 - [ ] 4.1 Contract first: `openapi.yaml` for the resource, the commands, the mode, the state fields and the codes. Verify: examples validate, `api_version` unchanged [L1]
-- [ ] 4.2 Resource, commands, state (`rust-dev`). Verify: the scenarios of "Schedule resource", "Mode Scheduled in the API", "Boost commands", "State reports the schedule and the Boost", "Sun outside the slots"; the widest state fits its buffer [L1]
+- [ ] 4.2 Resource, commands, state (`rust-dev`). Verify: the scenarios of "Schedule resource", "Mode Scheduled in the API", "Boost commands", "State reports the schedule and the Boost", "Sun outside the slots", "Sun in a slot with the goal reached"; the widest state fits its buffer [L1]
 - [ ] 4.3 Glue: the level cell, buffer, `ota.rs` assert, figures of `test_stream_heap.py` (`esp-firmware-dev`). Verify: both releases build under their gates, margin at least 1,000 B; `test_stream_heap.py` passes [L1 size, L2]
 - [ ] 4.4 Code review by a read-only `rust-dev`. Verify: findings fixed or answered
 
 ## 5. Web UI and docs (`web-ui-dev`)
 
-- [ ] 5.1 Zone rule from the browser. Verify: for every zone of `Intl.supportedValuesOf`, the rule equals the browser every hour for three years, or the zone is reported as irregular; the number of irregular zones is written in D3 [L1]
+- [ ] 5.1 Zone rule from the browser. Verify: for every zone of `Intl.supportedValuesOf`, the rule equals the browser every hour for three years, and in the minutes before and after each change, or the zone is reported as irregular; the number of irregular zones is written in D3 [L1]
 - [ ] 5.2 Schedule page: switch, slots, goal, sun option. Verify: the scenarios of "The schedule is an option", "The Schedule page edits slots in plain words"; `tools/ui-size.sh origin/main` reported [L1]
-- [ ] 5.2b Time zone and charger time on that page. Verify: the scenarios of "The time zone is proposed by the browser" [L1]
-- [ ] 5.3 Fourth mode and its banners. Verify: the scenarios of "The Charge screen says what the schedule decides", "Waiting for a slot", "Outside the slots", "Save in a slot", in both languages at 360×640 [L1]
+- [ ] 5.2b Time zone and charger time on that page. Verify: the scenarios of "The time zone is proposed by the browser", "Time unknown" with no session [L1]
+- [ ] 5.3 Fourth mode and its banners. Verify: the scenarios of "The Charge screen says what the schedule decides", "Waiting for a slot", "Outside the slots", "Save in a slot", "Schedule off in mode Scheduled", in both languages at 360×640 [L1]
 - [ ] 5.3b Boost on the Charge screen. Verify: the scenarios of "Boost is one tap away when it helps" [L1]
 - [ ] 5.4 Size within the limit set after 0.3. Verify: `tools/ui-size.sh origin/main` in D11
-- [ ] 5.5 Four help topics, the guide page in both languages, links from the start page and from the solar guide. Verify: the help check passes; read once by someone who did not write it
+- [ ] 5.5 Four help topics, the guide page in both languages, links from the start page and from the solar guide, the three warnings of D10. Verify: the help check passes; read once by someone who did not write it; the way back of the guide followed step by step on the emulated unit ("Way back to an older version") [L2]
 - [ ] 5.6 Code review by a fresh `web-ui-dev`. Verify: findings fixed or answered
 
 ## 6. Emulated chain [L2]
 
-- [ ] 6.1 A slot two minutes ahead with a local time server: waits, starts, stops, starts again; no time server: waits, then Boost. Verify: a test in `tests/l2/` passes on `test esp32s3` [L2]
+- [ ] 6.1 A slot two minutes ahead with a local time server: waits, starts, stops, starts again; no answer from the time server, then no server set: waits, then Boost. Verify: a test in `tests/l2/` passes on `test esp32s3` [L2]
 - [ ] 6.2 Power cut and Nova restart: in a slot, outside, during a Boost. Verify: the same test file [L2]
-- [ ] 6.3 Flash operations over a slot start, a slot end and a Boost. Verify: zero, from `/debug/stats` [L2]
+- [ ] 6.3 Flash writes over a slot start, a slot end and a Boost. Verify: no `config: store User` line in the log, and as many of `Energy` as for the same charge in mode Normal [L2]
 - [ ] 6.4 `tools/check.sh` on the merged tree. Verify: it passes [L1, L2]
 
 ## 7. Hardware [L3], owner

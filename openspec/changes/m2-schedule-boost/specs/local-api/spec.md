@@ -21,6 +21,10 @@
 - **WHEN** the mode is Scheduled and a client puts `enabled` false
 - **THEN** the response is 409 with code "schedule_mode_active" and nothing changes
 
+#### Scenario: Cleared
+- **WHEN** a client puts `enabled` false, no slot, `sun_outside` false, `goal_wh` null and `time_zone` null in mode Off
+- **THEN** the response is 200 and `GET` returns the same document
+
 #### Scenario: Largest body
 - **WHEN** a client puts 6 slots, a goal and a zone with a name of 40 characters
 - **THEN** the body fits in the 1024 bytes of a request
@@ -48,11 +52,23 @@
 - **THEN** the response is 409 with code "boost_not_needed"
 
 ### Requirement: State reports the schedule and the Boost
-The state SHALL carry `boost`, null without one and else its `left_s` (null until unplug), and `schedule` with `enabled`, `rev`, `in_slot`, `goal_reached`, and, in minutes of the local week from Monday 00:00, `now_minute` and `next_minute`, the next time at which `in_slot` changes. `in_slot`, `now_minute` and `next_minute` SHALL be null while the time or the zone is unknown, and `next_minute` SHALL be null when nothing changes in a week.
+The state SHALL carry `boost`, null without one and else its `left_s` (null until unplug), and `schedule` with `enabled`, `rev`, `in_slot`, `goal_reached`, and, in local minutes from Monday 00:00 of the present week, `now_minute` and `next_minute`, the next existing time at which `in_slot` changes (10080 or more in a later week). `in_slot` ignores the goal. It and both minutes SHALL be null while the time or the zone is unknown, `next_minute` also when the slots cover the whole week.
 
 #### Scenario: Waiting for the night
 - **WHEN** it is Tuesday 19:00 local time and the only slot is every day 22:00 to 06:00
 - **THEN** `in_slot` is false, `now_minute` is 2580 and `next_minute` is 2760
+
+#### Scenario: Next change in the missing hour
+- **WHEN** it is 01:59 in Paris on Sunday 28 March 2027 and the only slot is every day 02:10 to 02:50
+- **THEN** `now_minute` is 8759 and `next_minute` is 10210, Monday 02:10
+
+#### Scenario: Next change in the repeated hour
+- **WHEN** it is 02:55 for the first time in Paris on Sunday 31 October 2027 and the only slot is Sunday 02:10 to 02:50
+- **THEN** `now_minute` is 8815 and `next_minute` is 8770; at 02:55 for the second time it is 18850
+
+#### Scenario: Slot that loses a week
+- **WHEN** it is 02:55 in Paris on Sunday 21 March 2027 and the only slot is Sunday 02:10 to 02:50
+- **THEN** `next_minute` is 28930, two weeks later
 
 #### Scenario: Time unknown
 - **WHEN** the mode is Scheduled and the clock is unset
@@ -134,4 +150,8 @@ The state SHALL include `solar`: `enabled`; `state` (`off` while the sun does no
 
 #### Scenario: Sun outside the slots
 - **WHEN** the mode is Scheduled, the sun decides, the readings are live and the surplus is too small
-- **THEN** `solar.state` is `waiting`, and it is `off` as soon as a slot or a Boost starts
+- **THEN** `solar.state` is `waiting`, and it is `off` as soon as a Boost starts, or a slot with the goal not reached
+
+#### Scenario: Sun in a slot with the goal reached
+- **WHEN** the goal is reached in a slot, the sun option is on and the surplus allows 8 A
+- **THEN** `in_slot` and `goal_reached` are true and `solar.state` is `following`
