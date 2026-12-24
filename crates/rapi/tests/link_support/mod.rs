@@ -1146,7 +1146,7 @@ pub struct Harness {
     /// The link was synced with a fresh current-generation target when the last bytes
     /// were delivered, i.e. when a reboot in them was detected.
     vouched_at_delivery: bool,
-    /// Bound of the post-reboot re-send: 6 A (comms-loss value) unless vouched.
+    /// Bound of the post-reboot re-send: 6 A (comms-loss value) unless vouched, and for a retry.
     resend_cap_a: u8,
     /// Mirror of the controller state as delivered to the link (`$AT`, or a `$GS` reply
     /// matched within its reply timeout): (state, time). Independent of the link.
@@ -1708,6 +1708,9 @@ impl Harness {
                 if !matches!(body.split(' ').next(), Some("SC" | "FS")) {
                     self.resend_window = false;
                     self.no_fs_resend = false;
+                }
+                if body.starts_with("SC ") {
+                    self.resend_cap_a = 6;
                 }
                 if body != "GY" && !(body.starts_with("SY ") && body.split(' ').count() == 3) {
                     self.gy_mismatch = false;

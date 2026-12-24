@@ -74,7 +74,12 @@ use proptest::prelude::*;
 use proptest::test_runner::{Config, TestCaseError, TestError, TestRunner};
 use rapi::link::Health;
 
-const CASES: u32 = 10_000;
+/// Longer by hand: `PROPTEST_CASES=20000`.
+fn cases() -> u32 {
+    let asked = std::env::var("PROPTEST_CASES").ok();
+    asked.and_then(|n| n.parse().ok()).unwrap_or(10_000)
+}
+
 /// Last 10 minutes of the clock: deadlines saturate, liveness is not required.
 const CLOCK_TAIL_MS: u64 = 600_000;
 
@@ -480,6 +485,15 @@ fn origin() -> impl Strategy<Value = u64> {
     ]
 }
 
+/// One period of the `$GS`, and its reply.
+const READ_MS: u64 = 6_000;
+
+/// The controller moves by itself after a boot that Nova has not read yet: on the wire that may only
+/// repeat the last reading, so the oracle cannot tell what Nova may know. Nova reads the boot first.
+fn read_the_boot(h: &mut ChargerHarness) {
+    h.advance(h.unread_boot_until_ms.saturating_sub(h.now));
+}
+
 fn apply(h: &mut ChargerHarness, op: Op) {
     let live = !h.ctl.mute;
     // A boot-locked controller only serves RAPI and its button until `$SB`: `setup()`
@@ -542,6 +556,7 @@ fn apply(h: &mut ChargerHarness, op: Op) {
         // A dropped `Button { Resumed }` event would hide a resume decision from the
         // oracle: presses only while events are drained.
         Op::Press { long_press } if live && h.drain => {
+            read_the_boot(h);
             // A boot-locked controller woken by a press sits in 0x00 and sends no `$AT`
             // (`press_button`). A second press that sleeps it again before Nova read the
             // 0x00 leaves Nova's last reading, 0xFE, unchanged: no transition on the wire,
@@ -599,15 +614,14 @@ fn apply(h: &mut ChargerHarness, op: Op) {
             let bytes = h.ctl.boot(h.now, asleep);
             h.inject(&bytes);
         }
-        // Every byte of this boot is lost: give the link one `$GS`/`$GG` period to detect
-        // the reboot (relock, voltage reset) before anything else happens. Only with the
-        // boot lock: without it a reboot during a cut is undetectable by design (D5
-        // residual risk, covered by scenario tests), so the oracle cannot tell what Nova
-        // may know.
+        // Every byte of this boot is lost: the link detects it (relock, voltage reset) at its next
+        // `$GS` or `$GG`, and whatever comes from outside may come before. Only with the boot
+        // lock: without it a reboot during a cut is undetectable by design (D5 residual risk,
+        // covered by scenario tests), so the oracle cannot tell what Nova may know.
         Op::Reboot { .. } => {
             h.ctl.boot_lock_enabled = true;
             let _lost = h.ctl.boot(h.now, false);
-            h.advance(6000);
+            h.unread_boot_until_ms = h.now.saturating_add(READ_MS);
         }
         Op::Mute(m) => h.ctl.mute = m,
         Op::Cut(ms) => {
@@ -916,6 +930,9 @@ fn run_harness(
             break;
         }
         apply(&mut h, op);
+        if h.crossed_a_reset {
+            return Ok(());
+        }
         if h.mode_off {
             prop_assert_eq!(h.ch.state(h.now).requested, ControllerTarget::Pause);
         }
@@ -980,7 +997,7 @@ fn run_harness(
 #[test]
 fn scenario_arbitrary_control_sequences() {
     let config = Config {
-        cases: CASES,
+        cases: cases(),
         source_file: Some(file!()),
         ..Config::default()
     };
@@ -1027,7 +1044,7 @@ fn scenario_arbitrary_control_sequences() {
 #[test]
 fn scenario_mode_solar_ends_no_stop() {
     let config = Config {
-        cases: CASES / 2,
+        cases: cases() / 2,
         source_file: Some(file!()),
         ..Config::default()
     };
@@ -1093,7 +1110,7 @@ fn solar_harness(ctl: FakeController, mode: Mode, origin: u64) -> ChargerHarness
 #[test]
 fn scenario_hold_never_raises_the_current() {
     let config = Config {
-        cases: CASES,
+        cases: cases(),
         source_file: Some(file!()),
         ..Config::default()
     };
@@ -1141,7 +1158,7 @@ fn scenario_hold_never_raises_the_current() {
 #[test]
 fn scenario_lost_wake_reports_never_shorten_the_off_time() {
     let config = Config {
-        cases: CASES,
+        cases: cases(),
         source_file: Some(file!()),
         ..Config::default()
     };
@@ -1219,7 +1236,7 @@ fn settled_restart_waits_for_a_wake_sent_in_the_last_ms_of_its_wait() {
 #[test]
 fn scenario_nova_crashes_never_end_a_stop_that_is_not_novas() {
     let config = Config {
-        cases: CASES,
+        cases: cases(),
         source_file: Some(file!()),
         ..Config::default()
     };
@@ -1367,6 +1384,7 @@ fn regression_button_wake_while_boot_locked_closes_no_relay() {
             notice: false,
             boot_lock: false,
         },
+        Op::Advance(READ_MS),
     ];
     let counts = RefCell::new(Counts::default());
     run_case(ctl, false, 0, ops, &counts).unwrap();
@@ -1401,8 +1419,10 @@ fn regression_reboot_during_the_wake_delay_cancels_the_wake() {
         // `$FE` at 170 512; the reboot in the same ms is detected at 171 000.
         Op::Cmd(Command::SetMode(Mode::Normal)),
         reboot_lost.clone(),
+        Op::Advance(READ_MS),
         Op::Advance(MIN_OFF_MS - 6512),
         reboot_lost,
+        Op::Advance(READ_MS),
     ];
     let counts = RefCell::new(Counts::default());
     run_case(ctl, false, 0, ops, &counts).unwrap();
@@ -1434,8 +1454,10 @@ fn regression_button_sleep_after_lost_reboot_cancels_stale_resume() {
         Op::Cut(5000),
         Op::Cmd(Command::Resume),
         reboot_lost.clone(),
+        Op::Advance(READ_MS),
         Op::Press { long_press: false },
         reboot_lost,
+        Op::Advance(READ_MS),
         Op::Advance(0),
     ];
     let counts = RefCell::new(Counts::default());
@@ -1462,6 +1484,7 @@ fn regression_unseen_button_round_trip_while_boot_locked_is_out_of_scope() {
     for ops in [
         vec![
             lost_reboot.clone(),
+            Op::Advance(READ_MS),
             press.clone(),
             press.clone(),
             Op::Advance(60_000),
@@ -1469,6 +1492,7 @@ fn regression_unseen_button_round_trip_while_boot_locked_is_out_of_scope() {
         ],
         vec![
             lost_reboot,
+            Op::Advance(READ_MS),
             press.clone(),
             normal,
             press,
@@ -1555,6 +1579,7 @@ fn regression_button_sleep_after_a_seen_button_wake_is_external() {
             notice: false,
             boot_lock: false,
         },
+        Op::Advance(READ_MS),
         Op::Advance(11_034),
         Op::Press { long_press: false },
         Op::Advance(3006),
@@ -1586,12 +1611,14 @@ fn regression_sleep_reported_while_down_after_an_undetectable_reboot() {
     let ops = vec![
         Op::InstallerMax(0),
         lost_reboot.clone(),
+        Op::Advance(READ_MS),
         Op::Mute(true),
         Op::Advance(1662),
         Op::Advance(3338),
         Op::Mute(false),
         Op::InstallerMax(6000),
         lost_reboot,
+        Op::Advance(READ_MS),
         Op::Press { long_press: false },
         Op::Advance(60_000),
     ];
@@ -1625,6 +1652,7 @@ fn regression_reboot_after_boot_lock_release_from_pressed_0x00_starts_the_window
             notice: false,
             boot_lock: false,
         },
+        Op::Advance(READ_MS),
     ];
     let counts = RefCell::new(Counts::default());
     run_case(ctl, false, 0, ops, &counts).unwrap();
@@ -1653,6 +1681,7 @@ fn regression_unseen_reboot_from_the_enable_0x00_phase_starts_the_window() {
             notice: false,
             boot_lock: false,
         },
+        Op::Advance(READ_MS),
         Op::Advance(60_000),
     ];
     let counts = RefCell::new(Counts::default());
@@ -1801,6 +1830,7 @@ fn regression_relocked_sleep_reported_while_down_is_external() {
             notice: false,
             boot_lock: false,
         },
+        Op::Advance(READ_MS),
         Op::Press { long_press: false },
         Op::Press { long_press: false },
     ];
@@ -1839,6 +1869,7 @@ fn regression_enable_0x00_read_after_the_wake_is_not_a_boot_marker() {
             notice: false,
             boot_lock: false,
         },
+        Op::Advance(READ_MS),
         Op::Advance(MIN_OFF_MS),
     ];
     let counts = RefCell::new(Counts::default());
@@ -1875,6 +1906,7 @@ fn regression_cancelled_press_after_a_gate_drop_keeps_the_command_resume() {
             notice: false,
             boot_lock: false,
         },
+        Op::Advance(READ_MS),
         Op::Hold(true),
     ];
     let counts = RefCell::new(Counts::default());
@@ -1910,6 +1942,7 @@ fn regression_lost_fe_then_unseen_reboot_keeps_the_external_stop() {
             notice: false,
             boot_lock: false,
         },
+        Op::Advance(READ_MS),
         Op::Mute(false),
         Op::Advance(5000),
     ];

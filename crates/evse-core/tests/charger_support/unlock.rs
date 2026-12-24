@@ -14,11 +14,11 @@ pub struct Unlocked {
 }
 
 impl ChargerHarness {
-    /// The frame to come is a `$SB` that must wake nothing. A controller still booting slept when Nova
-    /// read it.
+    /// The frame to come is a `$SB` that must wake nothing. A controller that reset since Nova's
+    /// last reading slept when Nova read it.
     pub(super) fn is_unlock(&self, name: &str) -> bool {
         let target = self.ch.link().target_in_force().map(|t| t.kind);
-        let asleep = self.ctl.state == 0xFE || self.ctl.in_post();
+        let asleep = self.ctl.state == 0xFE || self.ctl.in_post() || self.reboot_unread();
         name == "SB" && target == Some(TargetKind::PauseUnlock) && asleep
     }
 
@@ -30,7 +30,8 @@ impl ChargerHarness {
     /// [`ChargerHarness::crossed_a_reset`].
     pub(super) fn check_unlock(&mut self) {
         let now = self.now;
-        if let Some(reset) = self.ctl.reset_at() {
+        let boot = self.ctl.transitions.last().filter(|_| self.reboot_unread());
+        if let Some(reset) = self.ctl.reset_at().or(boot.map(|t| t.at_ms)) {
             assert!(
                 now.saturating_sub(reset) <= READING_MAX_AGE_MS,
                 "unlock at {now} to a controller silent since its reset at {reset}"

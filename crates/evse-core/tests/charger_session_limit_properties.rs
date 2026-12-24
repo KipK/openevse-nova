@@ -26,9 +26,6 @@ use std::cell::RefCell;
 /// of the minimum off time (`charger_invariants`).
 const WAKE_MS: u64 = 1_000;
 
-/// A period of the `$GS` and more: it shows a reboot whose notices were lost.
-const SEEN_MS: u64 = 6_000;
-
 #[derive(Clone, Copy, Debug)]
 enum Op {
     Run(u64),
@@ -181,9 +178,6 @@ fn run_op(house: &mut House, op: Op) -> Option<Result<(), Rejected>> {
                 without_boot_notice(&boot)
             };
             house.h.inject(&read);
-            // As for `Op::Reboot`, once Nova has found it out: the harness takes no `$SC` that is
-            // sent again after a fall of the cap.
-            house.run(SEEN_MS);
         }
         Op::ResetHold(ms) => {
             house.h.hold_local_resume(true);

@@ -395,6 +395,53 @@ fn controller_reboot_with_a_stale_target_resends_the_comms_loss_value() {
     assert_eq!(h.bodies_from(from)[..2], ["SC 6 V", "GV"]);
 }
 
+/// Spec "Controller reboot is handled immediately" and "Retries of control commands use the current
+/// target" (change `m2-session-limits`, task 1.10): the first re-send went out while the link was
+/// synced, its retry does not.
+#[test]
+fn scenario_re_send_after_a_reboot_gets_no_answer() {
+    let failures = [Override::Mute, Override::ReplyLost, Override::BareNak];
+    for (failure, notified) in failures.iter().flat_map(|f| [(f, true), (f, false)]) {
+        let mut ctl = FakeController::charging_v9();
+        ctl.boot_lock_enabled = false;
+        let mut h = Harness::started(ctl, Some(run(32)));
+        h.advance(3000);
+        for _ in 0..2 {
+            h.ctl.override_next("SC", failure.clone());
+        }
+        let from = h.sent.len();
+        let ab = h.ctl.reboot(h.now, 0x03);
+        if notified {
+            h.inject(&ab);
+        }
+        // The link takes the lower target of the core once synced again.
+        h.core = Some(run(10));
+        h.advance(6000);
+        let at = index_of(&h, from, "SC 32 V").expect("re-sent");
+        let after = h.bodies_from(at);
+        assert_eq!(
+            after[..4],
+            ["SC 32 V", "SC 6 V", "SC 6 V", "GV"],
+            "{failure:?}, notified: {notified}"
+        );
+        assert_eq!((h.link.health(), h.ctl.capacity_a), (Health::Up, 10));
+    }
+}
+
+#[test]
+fn a_failed_fs_after_a_reboot_is_retried() {
+    let mut h = Harness::started(FakeController::charging_v9(), Some(TargetKind::Pause));
+    h.advance(3000);
+    let from = h.sent.len();
+    h.ctl.override_next("FS", Override::Mute);
+    h.ctl.override_next("SC", Override::Mute);
+    let ab = h.ctl.reboot(h.now, 0x03);
+    h.inject(&ab);
+    h.advance(5000);
+    let frames = ["FS", "FS", "SC 6 V", "SC 6 V", "GV"];
+    assert_eq!(h.bodies_from(from)[..5], frames);
+}
+
 /// Scenario "Reboot with a pause target" (change `m1-charge-control`).
 #[test]
 fn scenario_reboot_with_a_pause_target() {
@@ -478,7 +525,7 @@ fn reboot_notice_resets_the_failure_count() {
     h.ctl.mute = false;
     h.advance(5000);
     assert!(!h.has_event(LinkEvent::Down));
-    assert_eq!(h.bodies_from(at_ab)[..3], ["SC 16 V", "SC 16 V", "GV"]);
+    assert_eq!(h.bodies_from(at_ab)[..3], ["SC 16 V", "SC 6 V", "GV"]);
     assert_eq!(h.link.health(), Health::Up);
 }
 

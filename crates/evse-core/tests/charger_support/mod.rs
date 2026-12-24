@@ -303,6 +303,8 @@ pub struct ChargerHarness {
     /// Set by a test whose controller boots without a word to Nova: a `$SB` for a run target may
     /// then wait in its serial port.
     pub unseen_boot: bool,
+    /// Until then Nova may not have read the last boot of the controller, for the tests that care.
+    pub unread_boot_until_ms: u64,
     /// Such a `$SB` was sent, or an unlock went to a controller that had reset less than a second
     /// before: the accepted case where it starts a charge. Nothing more is judged of this run: the
     /// test ends there.
@@ -386,6 +388,7 @@ impl ChargerHarness {
             unlocks: Vec::new(),
             unlocked: None,
             unseen_boot: false,
+            unread_boot_until_ms: 0,
             crossed_a_reset: false,
             last_rev: 0,
         }
