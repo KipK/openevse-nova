@@ -187,7 +187,7 @@ Steps: S1 the limit is set; S2 it counts; S3 it is reached, `$FS`; S4 it ends; S
 
 ## Migration Plan
 
-Additive; `api_version` unchanged. Records are not rewritten by the update. Before going back to an older image: remove the limit, then wait 30 s. Otherwise that image starts in mode Off at 6 A with "user settings lost", and one tap on Normal restores the charge.
+Additive; `api_version` unchanged. Records are not rewritten by the update. Before going back to an older image: choose Off first (removing a reached limit starts the charge again), remove the limit, then wait 30 s with no "not saved" warning on the page. Otherwise that image starts in mode Off at 6 A with "user settings lost", and one tap on Normal restores the charge.
 
 ## Owner decisions (2026-12-24)
 
