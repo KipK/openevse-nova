@@ -285,7 +285,9 @@ impl Charger {
     }
 
     /// The session limit as last stored, given right after [`Charger::with_saved_session`], whose
-    /// session it goes on counting (change `m2-session-limits`, design D5). A reached one closes its
+    /// session it goes on counting (change `m2-session-limits`, design D5). The caller has checked
+    /// its value against [`SESSION_LIMIT_MIN_S`] and the other bounds: here a target of 0 would be
+    /// reached at once. A reached one closes its
     /// gate before anything is sent. If the saved session is behind the limit's start, that start
     /// moves back to it: a settings change, stored once.
     pub fn with_session_limit(mut self, stored: Option<SessionLimit>) -> Charger {
@@ -1226,6 +1228,7 @@ impl Charger {
     /// have put it to sleep.
     fn pause_unlocks(&self) -> bool {
         self.gates_beyond_waits(&self.resolution).is_empty()
+            // The link asks for more, an accepted `$FS`: kept as the rule itself, on Nova's latch.
             && self.run.nova_paused
             && !self.run.user_pause()
             && !self.run.external_stop

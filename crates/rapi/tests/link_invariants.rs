@@ -120,6 +120,10 @@ enum Step {
     },
     SleepByItself,
     WakeByItself,
+    /// The delay timer is turned on, inside its window, or off.
+    DelayTimer(bool),
+    /// A debug console command.
+    Console(&'static str),
     Stream {
         pieces: Vec<Piece>,
         cuts: Vec<(usize, u64)>,
@@ -399,6 +403,11 @@ fn apply(h: &mut Harness, step: Step) {
             let bytes = h.ctl.wake_by_itself(h.now);
             h.inject(&bytes);
         }
+        Step::DelayTimer(on) => h.ctl.delay_timer_window = on,
+        // A refusal is one of the outcomes.
+        Step::Console(command) => {
+            let _ = h.console(command);
+        }
     }
 }
 
@@ -492,6 +501,8 @@ fn release_step() -> impl Strategy<Value = Step> {
             .prop_map(|(asleep, notified)| Step::FinishBoot { asleep, notified }),
         1 => any::<bool>().prop_map(Step::Mute),
         1 => Just(Step::WakeByItself),
+        1 => prop_oneof![1 => Just(true), 2 => Just(false)].prop_map(Step::DelayTimer),
+        1 => prop::sample::select(vec!["$FE", "$G3"]).prop_map(Step::Console),
         1 => Just(Step::NovaRestart),
     ]
 }
@@ -500,10 +511,11 @@ fn release_step() -> impl Strategy<Value = Step> {
 /// harness judges every `$SB`; here, that there are some.
 #[test]
 fn scenario_random_operation_sequences_for_the_boot_lock_release_under_a_pause() {
-    const CASES: u32 = 2_000;
+    let asked = std::env::var("PROPTEST_CASES").ok();
+    let cases = asked.and_then(|n| n.parse().ok()).unwrap_or(2_000);
     let mut runner = TestRunner::new(ProptestConfig {
         failure_persistence: None,
-        ..ProptestConfig::with_cases(CASES)
+        ..ProptestConfig::with_cases(cases)
     });
     let released = Cell::new(0);
     let strategy = (
@@ -518,6 +530,7 @@ fn scenario_random_operation_sequences_for_the_boot_lock_release_under_a_pause()
         h.core = Some(TargetKind::PauseUnlock);
         h.set_console_limits(ConsoleLimits {
             permitted_ma,
+            ceiling_ma: 32_000,
             ..ConsoleLimits::default()
         });
         let boot = h.ctl.boot(h.now, false);
@@ -534,8 +547,8 @@ fn scenario_random_operation_sequences_for_the_boot_lock_release_under_a_pause()
         Err(TestError::Fail(reason, input)) => panic!("{reason}\n{input:?}"),
         Err(e) => panic!("{e}"),
     }
-    eprintln!("{CASES} cases: {} releases", released.get());
-    assert!(released.get() > CASES / 4, "{} releases", released.get());
+    eprintln!("{cases} cases: {} releases", released.get());
+    assert!(released.get() > cases / 4, "{} releases", released.get());
 }
 
 /// A step after an unnotified controller reboot: time passing, or the next `$GS`/`$GG`

@@ -245,11 +245,12 @@ fn scenario_unplugged_during_a_power_cut() {
         run_until(&mut house, START_MS, |house| !house.h.unlocks.is_empty());
         let gs = |house: &House| house.h.count(house.h.unlocks[0], "GS");
         while house.h.ch.session_limit().is_some() {
-            assert!(gs(&house) <= 2, "still there after two readings");
+            assert!(gs(&house) <= 1, "still there after two readings");
             assert!(reached(&house));
             house.stays_asleep(100);
         }
-        assert_eq!(gs(&house), 2);
+        // The `$AT` of the release was the first reading.
+        assert_eq!(gs(&house), 1);
         next_car_charges(&mut house);
     }
 }

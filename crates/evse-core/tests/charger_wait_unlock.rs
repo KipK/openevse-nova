@@ -9,12 +9,13 @@ use charger_support::house::{controller, option_on, House, Sun};
 use charger_support::{by_nova, config, EXTERNAL};
 use evse_core::charger::{
     ButtonAction, ChargeStatus, ChargerConfig, Command, EventKind, LimitValue, Mode, PauseCause,
-    MIN_OFF_MS,
+    Rejected, MIN_OFF_MS,
 };
 use evse_core::constraints::Gate;
 use evse_core::shedding::Settings as Shedding;
 use evse_core::solar::State;
-use link_support::Override;
+use link_support::{without_boot_notice, Cause, Override};
+use rapi::link::{Health, TargetKind};
 
 const NIGHT: Sun = Sun::Spare(-300);
 const DAY: Sun = Sun::Spare(25_000);
@@ -134,9 +135,12 @@ fn scenario_any_other_gate() {
         (Gate::FirmwareUpdate, |house, closed| {
             house.h.hold_for_update(u32::from(closed));
         }),
-        // Nothing is read any more, the state included.
+        // `$GS` alone gets no answer: the link stays up.
         (Gate::ControllerFault, |house, closed| {
-            house.h.ctl.mute = closed
+            house.h.ctl.clear_overrides();
+            for _ in 0..200 * usize::from(closed) {
+                house.h.ctl.override_next("GS", Override::Mute);
+            }
         }),
         (Gate::BelowMinimum, |house, closed| {
             *house.shedding() = Shedding {
@@ -156,11 +160,93 @@ fn scenario_any_other_gate() {
         let gates = closed(&house);
         assert!(gates.contains(&gate), "{gate:?}: {gates:?}");
         assert!(gates.contains(&Gate::SessionLimit), "{gate:?}: {gates:?}");
+        // Without a fresh reading the link would keep the lock too: the request itself.
+        assert_eq!(house.h.target(), Some(TargetKind::Pause), "{gate:?}");
+        assert_eq!(house.h.health(), Health::Up);
         close(&mut house, false);
         house.stays_asleep(60_000);
         assert_eq!(unlocks(&house), 1, "{gate:?}");
         assert_eq!(closed(&house), [Gate::SessionLimit]);
     }
+}
+
+/// Awake at its boot, in the window of its timer: unlocked, it would wake each second.
+#[test]
+fn scenario_delay_timer_enabled_on_the_controller() {
+    let mut house = stopped_by_the_limit();
+    house.h.ctl.delay_timer_window = true;
+    let from = house.h.sent.len();
+    house.reboot();
+    house.run(600_000);
+    let transitions = house.h.ctl.transitions.iter();
+    let woken = transitions.filter(|t| t.cause == Cause::DelayTimer).count();
+    assert_eq!(woken, 0);
+    assert_eq!(house.h.ctl.state, 0xFE);
+    assert!(house.h.ctl.boot_locked && house.h.count(from, "FS") > 0);
+    assert_eq!(house.h.status(), BY_GATE);
+    let from = house.h.sent.len();
+    house.command(Command::Resume);
+    house.starts_once(from, 60_000);
+}
+
+/// The release becomes due, by the end of the off time or by the last other gate that opens, that
+/// long after a reset which Nova cannot see: the `$SB` would start a charge at the end of that boot.
+#[test]
+fn an_unseen_reset_before_the_release_is_due_gets_no_release() {
+    let race = |mut house: House, due_ms: u64, open: fn(&mut House)| {
+        assert_eq!((unlocks(&house), house.h.ctl.state), (0, 0xFE));
+        house.h.ctl.power_on(house.h.now);
+        house.stays_asleep(due_ms);
+        open(&mut house);
+        house.stays_asleep(8_000);
+        let waiting = house.h.ctl.buffered();
+        assert!(!waiting.is_empty(), "nothing was sent meanwhile");
+        assert!(!waiting.contains(&"SB".to_string()), "{waiting:?}");
+        let boot = house.h.ctl.finish_boot(house.h.now, false);
+        house.h.inject(&without_boot_notice(&boot));
+        is_released(&mut house, UNLOCK_MS);
+    };
+    for due_ms in (1_100..5_000).step_by(300) {
+        let mut house = stopped_by_the_limit();
+        house.power_cut(3_600_000, 0, 0);
+        house.stays_asleep(MIN_OFF_MS - due_ms);
+        race(house, due_ms, |_| {});
+
+        // At any moment of the periods of the polls and of the heartbeat.
+        for phase_ms in (0..15_000).step_by(700) {
+            let mut house = stopped_by_the_limit();
+            house.h.hold_for_update(1);
+            house.reboot();
+            house.stays_asleep(60_000 + phase_ms);
+            race(house, due_ms, |house| {
+                house.h.hold_for_update(0);
+            });
+        }
+    }
+}
+
+/// The outcome of the unlock is not read: it may have reached a controller that was booting, and
+/// started a charge. A reboot before the next reading starts the off time again.
+#[test]
+fn a_reboot_after_an_unanswered_release_starts_the_off_time_again() {
+    let mut house = stopped_by_the_limit();
+    house.reboot();
+    let before = unlocks(&house);
+    house.h.ctl.at_events = false;
+    house.h.ctl.override_next("SB", Override::ReplyLost);
+    while unlocks(&house) == before {
+        house.run(1);
+    }
+    house.reboot();
+    let answer = house.h.command(Command::Resume);
+    assert!(
+        matches!(answer, Err(Rejected::TooSoon { .. })),
+        "{answer:?}"
+    );
+    house.stays_asleep(MIN_OFF_MS);
+    let from = house.h.sent.len();
+    house.command(Command::Resume);
+    house.starts_once(from, 10_000);
 }
 
 /// The delay timer sleeps right after the boot: before Nova's start, or on top of Nova's own pause.
@@ -293,6 +379,7 @@ fn a_factory_reset_after_the_release_takes_the_resume_back() {
         }
     )));
     assert_eq!(house.h.status(), BY_USER);
+    assert!(house.h.user_pause_truth().is_some());
     house.sun(DAY);
     house.stays_asleep(600_000);
 }

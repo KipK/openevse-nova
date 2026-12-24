@@ -2,13 +2,13 @@
 use super::ops::{Op, Poll, Step};
 use super::reconcile::{is_active, is_fault_state};
 use super::snapshot::observed;
-use super::types::RunOutcome;
+use super::types::{RunOp, RunOutcome};
 use super::variant;
 use super::voltage::Reading;
 use super::{
     after, BootLockRefusal, FailReason, Fault, FeatureOutcome, InFlight, Link, LinkEvent, Phase,
     RunState, TargetKind, COMMS_LOSS, HEARTBEAT_FALLBACK_A, STATE_BOOT, STATE_CHARGING,
-    STATE_SLEEPING, VFLAG_BOOT_LOCK,
+    STATE_SLEEPING, VFLAG_BOOT_LOCK, VFLAG_DELAY_TIMER,
 };
 use crate::decode::{correlate, Correlation, DecodeError, Event, Inbound, Reply, ReplyKind};
 use crate::typed::{self, BootLock, CurrentResult};
@@ -27,8 +27,10 @@ fn is_plugged(state: Option<u8>) -> bool {
     matches!(state, Some(0x02 | 0x03))
 }
 
-fn asleep_and_locked(state: u8, vflags: u16) -> bool {
-    state == STATE_SLEEPING && vflags & VFLAG_BOOT_LOCK != 0
+/// Asleep, and a `$SB` would leave it so: unlocked, the delay timer would wake it about once per
+/// second for its whole window (8.2.3 `main.cpp` l.2337).
+fn sleeps_until_released(state: u8, vflags: u16) -> bool {
+    state == STATE_SLEEPING && vflags & VFLAG_BOOT_LOCK != 0 && vflags & VFLAG_DELAY_TIMER == 0
 }
 
 impl Link {
@@ -85,7 +87,7 @@ impl Link {
                 }
                 self.observe_state(at.state);
                 self.observe_vflags(at.vflags);
-                self.boot.asleep_locked_read &= asleep_and_locked(at.state, at.vflags);
+                self.boot.asleep_locked_read &= sleeps_until_released(at.state, at.vflags);
                 self.observe_capacity(at.current_a);
                 if at.state != STATE_CHARGING {
                     self.boot.charge_elapsed_s = None;
@@ -382,6 +384,7 @@ impl Link {
     pub(super) fn observe_capacity(&mut self, current_a: u8) {
         self.console_note_capacity();
         self.boot.capacity_a = Some(current_a);
+        self.boot.capacity_outdated = false;
         self.snapshot.capacity_a = observed(current_a, self.now_ms);
     }
 
@@ -535,10 +538,14 @@ impl Link {
         self.snapshot.status_sent_at_ms = Some(sent_at_ms);
         // One frame in flight at a time: the `$GS` answered is the last one sent.
         self.snapshot.status_reply_to = Some(self.status_sends);
+        let run_command = self.snapshot.run_command;
+        self.boot.capacity_outdated |= run_command.is_some_and(|rc| rc.op == RunOp::Sleep)
+            && status.state == STATE_BOOT
+            && status.vflags & VFLAG_BOOT_LOCK != 0;
         self.observe_state(status.state);
         self.observe_vflags(status.vflags);
         self.boot.lock_release_unanswered = false;
-        self.boot.asleep_locked_read = asleep_and_locked(status.state, status.vflags);
+        self.boot.asleep_locked_read = sleeps_until_released(status.state, status.vflags);
         self.snapshot.elapsed_s = observed(status.elapsed_s, now);
         self.boot.charge_elapsed_s = (status.state == STATE_CHARGING).then_some(status.elapsed_s);
         if status.vflags & VFLAG_BOOT_LOCK == 0 {

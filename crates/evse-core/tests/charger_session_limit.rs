@@ -297,11 +297,12 @@ fn scenario_next_car() {
         let mut house = stopped_by_the_limit();
         house.run(120_000);
         let from = house.h.sent.len();
-        let before = rev(&house);
+        let before = (rev(&house), house.h.settings_events());
         unplug(&mut house);
         let gone = house.h.now;
         assert_eq!(house.h.ch.session_limit(), None);
-        assert_eq!(rev(&house), before + 1);
+        let after = (rev(&house), house.h.settings_events());
+        assert_eq!(after, (before.0 + 1, before.1 + 1));
         assert!(closed(&house).is_empty());
         house.run(gap_ms);
         assert_eq!(house.wakes(from) == 1, sleeping_controller_wakes);
@@ -734,12 +735,21 @@ fn scenario_counting_is_not_a_settings_change() {
     run_until(&mut house, 1_000_000, |house| view(house).used >= 5_000);
     assert_eq!(rev(&house), set_rev);
     assert_eq!(house.h.settings_events(), events);
+    let changes = |house: &House| {
+        let events = (house.h.settings_events() - events) as u32;
+        assert_eq!(events, rev(house) - set_rev);
+        events
+    };
     run_until_reached(&mut house, 200_000);
-    assert_eq!(rev(&house), set_rev + 1, "reached is one");
+    assert_eq!(changes(&house), 1, "reached is one");
     house.run(300_000);
-    assert_eq!(rev(&house), set_rev + 1);
+    assert_eq!(changes(&house), 1);
+    house.command(Command::Resume);
+    assert_eq!(house.h.ch.session_limit(), None);
+    assert_eq!(changes(&house), 2, "ended by a resume");
+    set(&mut house, EnergyWh(6_000));
     house.command(Command::ClearSessionLimit);
-    assert_eq!(rev(&house), set_rev + 2);
+    assert_eq!(changes(&house), 4);
     house.command(Command::ClearSessionLimit);
-    assert_eq!(rev(&house), set_rev + 2, "none to remove");
+    assert_eq!(changes(&house), 4, "none to remove");
 }

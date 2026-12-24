@@ -17,7 +17,7 @@ use evse_core::charger::{
     ButtonAction, ChargeStatus, ChargerConfig, Command, EventKind, LimitValue, Mode, PauseCause,
     PausedBy, Rejected,
 };
-use link_support::Override;
+use link_support::{without_boot_notice, Override};
 use proptest::prelude::*;
 use proptest::test_runner::{TestError, TestRunner};
 use std::cell::RefCell;
@@ -25,6 +25,9 @@ use std::cell::RefCell;
 /// Nova has read a wake that it did not ask for: one lost on a cut line is not judged by the oracle
 /// of the minimum off time (`charger_invariants`).
 const WAKE_MS: u64 = 1_000;
+
+/// A period of the `$GS` and more: it shows a reboot whose notices were lost.
+const SEEN_MS: u64 = 6_000;
 
 #[derive(Clone, Copy, Debug)]
 enum Op {
@@ -37,6 +40,15 @@ enum Op {
     /// A fault, ended by the controller this long after.
     Fault(u64),
     Reboot,
+    /// A boot that lasts, its first and last notices read or lost. The last one was that long
+    /// before, if given: the release of the boot lock may be due by then.
+    SlowBoot {
+        last_ms: Option<u64>,
+        ms: u64,
+        notified: bool,
+    },
+    /// Core 0's factory reset latch, held this long.
+    ResetHold(u64),
     /// The line is cut for this long.
     Cut(u64),
     /// The next frame of this kind gets no reply. Not `$FS`: a stop of its own right after would be
@@ -55,6 +67,15 @@ fn sun() -> impl Strategy<Value = Sun> {
     prop_oneof![4 => Just(Sun::Spare(25_000)), 2 => Just(Sun::Spare(-300)), 1 => Just(Sun::Silent)]
 }
 
+fn slow_boot() -> impl Strategy<Value = Op> {
+    let last_ms = prop_oneof![1 => Just(None), 2 => (1u64..12_000).prop_map(Some)];
+    (last_ms, 1u64..12_000, any::<bool>()).prop_map(|(last_ms, ms, notified)| Op::SlowBoot {
+        last_ms,
+        ms,
+        notified,
+    })
+}
+
 /// Everything but the commands of the session limit.
 fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
@@ -69,6 +90,8 @@ fn op() -> impl Strategy<Value = Op> {
         1 => Just(Op::StopByItself),
         1 => (0u64..20_000).prop_map(Op::Fault),
         1 => Just(Op::Reboot),
+        1 => slow_boot(),
+        1 => (1u64..20_000).prop_map(Op::ResetHold),
         1 => (1_000u64..90_000).prop_map(Op::Cut),
         1 => prop_oneof![Just("FE"), Just("SC"), Just("GS"), Just("GG")].prop_map(Op::Mute),
         2 => prop_oneof![1 => Just(false), 2 => Just(true)].prop_map(Op::Plug),
@@ -125,6 +148,48 @@ fn run_op(house: &mut House, op: Op) -> Option<Result<(), Rejected>> {
             let at = house.h.ctl.boot(now, false);
             house.h.inject(&at);
         }
+        Op::SlowBoot {
+            last_ms,
+            ms,
+            notified,
+        } => {
+            house.h.ctl.clear_overrides();
+            if let Some(last_ms) = last_ms {
+                let at = house.h.ctl.boot(now, false);
+                house.h.inject(&at);
+                house.run(last_ms);
+            }
+            let now = house.h.now;
+            house.h.ctl.power_on(now);
+            if notified {
+                let at = house.h.ctl.boot_report();
+                house.h.inject(&at);
+            }
+            house.h.unseen_boot = !notified;
+            let end = now + ms;
+            while house.h.now < end && !house.h.crossed_a_reset {
+                house.run((end - house.h.now).min(100));
+            }
+            if house.h.crossed_a_reset {
+                return answer;
+            }
+            house.h.unseen_boot = false;
+            let boot = house.h.ctl.finish_boot(house.h.now, false);
+            let read = if notified {
+                boot
+            } else {
+                without_boot_notice(&boot)
+            };
+            house.h.inject(&read);
+            // As for `Op::Reboot`, once Nova has found it out: the harness takes no `$SC` that is
+            // sent again after a fall of the cap.
+            house.run(SEEN_MS);
+        }
+        Op::ResetHold(ms) => {
+            house.h.hold_local_resume(true);
+            house.run(ms);
+            house.h.hold_local_resume(false);
+        }
         Op::Cut(ms) => {
             house.h.ctl.mute = true;
             house.run(ms);
@@ -164,6 +229,9 @@ proptest! {
             }
             run_op(&mut without, op);
             run_op(&mut with, op);
+            if with.h.crossed_a_reset {
+                break;
+            }
             let frames = |house: &House| {
                 let sent = house.h.sent.iter();
                 sent.map(|s| (s.at_ms, s.body.clone())).collect::<Vec<_>>()
@@ -204,6 +272,8 @@ struct Met {
     /// The boot lock released under a reached limit, by the lack of sun alone.
     unlocked_reached: u32,
     unlocked_by_sun: u32,
+    /// Cases ended by a `$SB` that crossed an unseen reset.
+    crossed_a_reset: u32,
 }
 
 fn held_by(house: &House) -> Option<PausedBy> {
@@ -322,6 +392,7 @@ fn a_reached_limit_holds_until_a_resume_and_ends_nothing_else() {
             2 => Just(Op::Cmd(Command::SetMode(Mode::Off))),
             2 => Just(Op::Press),
             2 => Just(Op::Reboot),
+            2 => slow_boot(),
             3 => small_limit(),
             1 => Just(Op::Cmd(Command::ClearSessionLimit)),
         ],
@@ -339,6 +410,10 @@ fn a_reached_limit_holds_until_a_resume_and_ends_nothing_else() {
         let met = &mut *met.borrow_mut();
         for op in core::iter::once(first).chain(ops) {
             step(&mut house, op, met)?;
+            if house.h.crossed_a_reset {
+                met.crossed_a_reset += 1;
+                break;
+            }
         }
         Ok(())
     });
@@ -525,6 +600,9 @@ fn no_plug_in_finds_a_reached_limit() {
             match step {
                 Step::Op(op) => {
                     run_op(&mut house, op);
+                    if house.h.crossed_a_reset {
+                        return Ok(());
+                    }
                 }
                 Step::LimitNotStored {
                     reached: at_the_end,

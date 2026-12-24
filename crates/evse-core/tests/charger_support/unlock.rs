@@ -3,6 +3,9 @@
 //! after it; any other `$SB` is a wake, whatever the core meant.
 use super::*;
 
+/// Greatest age of the `$GS` behind an unlock.
+const READING_MAX_AGE_MS: u64 = 1_000;
+
 /// Since an accepted unlock: the frames and the transitions of the controller before it.
 #[derive(Clone, Copy, Debug)]
 pub struct Unlocked {
@@ -11,18 +14,29 @@ pub struct Unlocked {
 }
 
 impl ChargerHarness {
-    /// The frame to come is a `$SB` that must wake nothing.
+    /// The frame to come is a `$SB` that must wake nothing. A controller still booting slept when Nova
+    /// read it.
     pub(super) fn is_unlock(&self, name: &str) -> bool {
         let target = self.ch.link().target_in_force().map(|t| t.kind);
-        name == "SB" && target == Some(TargetKind::PauseUnlock) && self.ctl.state == 0xFE
+        let asleep = self.ctl.state == 0xFE || self.ctl.in_post();
+        name == "SB" && target == Some(TargetKind::PauseUnlock) && asleep
     }
 
     /// Nova put the controller to sleep, read it asleep since, and only a reached session limit or
     /// the lack of sun closes a gate; a wake of the controller's own would find an allowed current.
     /// Mode Off, a user pause, an external stop, the update hold and the minimum off time are judged
-    /// as for any `$SB`.
-    pub(super) fn check_unlock(&self) {
+    /// as for any `$SB`. The reading is a second old at most, so a reset that Nova could not see is
+    /// too: such a `$SB` is run at the end of the boot (accepted, D4b "Left over"), see
+    /// [`ChargerHarness::crossed_a_reset`].
+    pub(super) fn check_unlock(&mut self) {
         let now = self.now;
+        if let Some(reset) = self.ctl.reset_at() {
+            assert!(
+                now.saturating_sub(reset) <= READING_MAX_AGE_MS,
+                "unlock at {now} to a controller silent since its reset at {reset}"
+            );
+            self.crossed_a_reset = true;
+        }
         let closed = self.ch.state(now).closed;
         let others = closed.without(Gate::SessionLimit);
         let waits = if others.is_empty() {
@@ -46,6 +60,23 @@ impl ChargerHarness {
             read_since && snap.state.is_some_and(|o| o.value == 0xFE),
             "unlock at {now}, not read asleep since {slept:?}"
         );
+        let read_ms = snap.status_sent_at_ms.unwrap_or(0);
+        assert!(
+            now.saturating_sub(read_ms) <= READING_MAX_AGE_MS,
+            "unlock at {now} on a reading of {read_ms}"
+        );
+        let console = self.console_sent.last().map(|f| f.at_ms);
+        assert!(
+            console.is_none_or(|at| at <= read_ms),
+            "unlock at {now} on a reading of {read_ms}, before a console frame at {console:?}"
+        );
+        assert!(
+            !self.ctl.delay_timer_valid && !self.ctl.delay_timer_window,
+            "unlock at {now} of a controller that its delay timer wakes"
+        );
+        if self.crossed_a_reset {
+            return;
+        }
         let bound_ma = self
             .current_bound_ma()
             .min(self.grid_cap_ma().unwrap_or(u32::MAX))
@@ -59,6 +90,10 @@ impl ChargerHarness {
 
     /// The controller took the unlock, or lost it.
     pub(super) fn note_unlock(&mut self, sent_idx: usize) {
+        if self.crossed_a_reset {
+            self.unlocks.push(sent_idx);
+            return;
+        }
         assert_eq!(self.ctl.state, 0xFE, "woken by an unlock at {}", self.now);
         self.unlocks.push(sent_idx);
         if !self.ctl.boot_locked {

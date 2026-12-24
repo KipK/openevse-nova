@@ -6,10 +6,16 @@ use rapi::{typed, ReplyKind};
 pub struct PauseRelease {
     /// A `$FS` was answered `$OK` since the controller's last known boot.
     slept: bool,
-    /// The last `$GS` answered since the last `$FS`/`$FE` reply shows 0xFE with the lock, and no
-    /// `$AT` showed anything else since.
-    asleep_locked: bool,
-    /// The last capacity read, unless a `$SC` got no answer since.
+    /// The last `$FS` or `$FE` of the link is a `$FS`, answered or not.
+    sleep_asked: bool,
+    /// When the last `$GS` answered since the last `$FS`/`$FE` reply was sent, if it shows 0xFE with
+    /// the lock and without the delay timer, no `$AT` showed anything else since, and no console
+    /// frame was sent since.
+    asleep_locked_ms: Option<u64>,
+    /// When the last frame was sent.
+    sent_ms: u64,
+    /// The last capacity read in this boot, unless a `$SC` got no answer since. A `$GS` in 0x00 with
+    /// the lock after a `$FS` may be another boot.
     capacity_a: Option<u8>,
     /// The last frame is a `$SC` with no answer yet.
     current_asked: bool,
@@ -23,11 +29,19 @@ impl PauseRelease {
             // `Init()`: another boot.
             self.slept = false;
         }
-        self.asleep_locked &= state == 0xFE && vflags & 0x4000 != 0;
+        if !releasable(state, vflags) {
+            self.asleep_locked_ms = None;
+        }
         self.capacity_a = Some(capacity_a);
     }
 
-    pub fn frame_sent(&mut self, body: &str) {
+    pub fn frame_sent(&mut self, body: &str, now_ms: u64, console: bool) {
+        self.sent_ms = now_ms;
+        if console {
+            self.asleep_locked_ms = None;
+        } else if matches!(body, "FS" | "FE") {
+            self.sleep_asked = body == "FS";
+        }
         if self.current_asked {
             self.capacity_a = None;
         }
@@ -42,11 +56,15 @@ impl PauseRelease {
         match tokens[..] {
             ["FS" | "FE"] => {
                 self.slept = ok && body == "FS";
-                self.asleep_locked = false;
+                self.asleep_locked_ms = None;
             }
             ["GS"] if ok => {
                 if let Ok(status) = typed::status(data) {
-                    self.asleep_locked = status.state == 0xFE && status.vflags & 0x4000 != 0;
+                    self.asleep_locked_ms =
+                        releasable(status.state, status.vflags).then_some(self.sent_ms);
+                    if self.sleep_asked && status.state == 0x00 && status.vflags & 0x4000 != 0 {
+                        self.capacity_a = None;
+                    }
                 }
             }
             ["GC"] if ok => {
@@ -60,9 +78,9 @@ impl PauseRelease {
                 }
             }
             ["SC", ..] => {
-                if let Ok(a) = data.parse() {
-                    self.capacity_a = Some(a);
-                }
+                // The first field, whatever follows.
+                let current = data.split(' ').next().and_then(|a| a.parse().ok());
+                self.capacity_a = current.or(self.capacity_a);
             }
             ["GY"] if ok => {
                 if let Ok(heartbeat) = typed::heartbeat(data) {
@@ -76,13 +94,21 @@ impl PauseRelease {
     }
 
     /// A `$SB` is taken under a pause whose cap is `cap_a`.
-    pub fn check(&self, cap_a: u8) {
+    pub fn check(&self, now_ms: u64, cap_a: u8) {
         assert!(self.slept, "SB under a pause without a $FS: {self:?}");
-        assert!(self.asleep_locked, "SB under a pause, not asleep: {self:?}");
+        assert!(
+            self.asleep_locked_ms.is_some_and(|at| now_ms <= at + 1000),
+            "SB under a pause at {now_ms}, not read asleep in the last second: {self:?}"
+        );
         assert!(!self.pulse_missed, "SB before the clear: {self:?}");
         assert!(
             self.capacity_a.is_some_and(|a| a <= cap_a),
             "SB under a pause capped at {cap_a} A: {self:?}"
         );
     }
+}
+
+/// 0xFE, `ECVF_BOOT_LOCK` set, `ECVF_TIMER_ON` clear.
+fn releasable(state: u8, vflags: u16) -> bool {
+    state == 0xFE && vflags & 0x5000 == 0x4000
 }

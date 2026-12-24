@@ -71,6 +71,8 @@ use ops::{Op, Poll, Step};
 
 /// `$GS`/`$AT` vflag: controller locked at boot until `$SB`.
 const VFLAG_BOOT_LOCK: u16 = 0x4000;
+/// `ECVF_TIMER_ON`: the delay timer is enabled, inside its window or not.
+const VFLAG_DELAY_TIMER: u16 = 0x1000;
 /// J1772 state: charging.
 const STATE_CHARGING: u8 = 0x03;
 /// J1772 state: sleeping (`$FS`).
@@ -82,6 +84,9 @@ const STATE_DISABLED: u8 = 0xFF;
 /// Minimum spacing between a failed or refused `$GS` and the next one (spec "Pause only on
 /// a current state reading").
 const STATE_READ_RETRY_MS: u64 = 1000;
+/// Greatest age, from its `$GS`, of the reading behind a `$SB` under a pause: a `$SB` that crosses
+/// an unseen reset starts a charge that nobody asked for (change `m2-session-limits`, D4b).
+const RELEASE_READING_MAX_AGE_MS: u64 = 1000;
 /// Consecutive `$GS` refusals (`$NK` with sequence id) that mark the controller unsupported.
 const STATE_READ_REFUSALS_FOR_UNSUPPORTED: u8 = 3;
 /// The only heartbeat fallback current Nova configures (spec section 21.5).
@@ -165,9 +170,13 @@ struct BootState {
     recheck_below: bool,
     /// Latest state observed after the last `$FS`/`$FE` reply (`None` until one is).
     state_since_run_cmd: Option<u8>,
-    /// The last `$GS` answered after the last `$FS`/`$FE` reply shows 0xFE with the boot lock, and
-    /// so does every `$AT` since: it still sleeps by that `$FS`.
+    /// The last `$GS` answered after the last `$FS`/`$FE` reply shows 0xFE with the boot lock and
+    /// the delay timer off, and so does every `$AT` since; no console frame was sent since: it still
+    /// sleeps by that `$FS`.
     asleep_locked_read: bool,
+    /// A `$GS` showed 0x00 with the boot lock after a `$FS`: a reboot that nobody saw, or a `$FS`
+    /// that was lost. `capacity_a` was read before it, until the next reading.
+    capacity_outdated: bool,
     /// The boot lock was seen released (`$SB` accepted or vflag 0x4000 clear).
     lock_released_seen: bool,
     /// `$SB` accepted in this generation.
@@ -735,7 +744,11 @@ impl Link {
         let encoded = match op {
             // The console guards are checked once more here, at the moment of sending.
             Op::Console => match self.console_take(seq) {
-                Some(frame) => Ok(frame),
+                Some(frame) => {
+                    // It may wake the controller.
+                    self.boot.asleep_locked_read = false;
+                    Ok(frame)
+                }
                 // Ended without a frame: the next operation, if any, takes the slot.
                 None => return self.schedule(),
             },
@@ -884,8 +897,8 @@ impl Link {
         let b = &self.boot;
         target_applied
             && locked
+            // A pending clear of a missed pulse was picked before.
             && b.heartbeat_available
-            && !b.heartbeat_clear_pending
             && b.voltage != VoltageCheck::Unknown
             && !b.lock_release_done
             && !b.lock_release_refused
@@ -895,17 +908,24 @@ impl Link {
             && self.target_fresh()
     }
 
-    /// The controller sleeps by a `$FS` of this generation, thus of this controller boot, with a
-    /// `$GS` read since, and a wake would find it at the cap of the pause: a rebooted controller
-    /// starts at its stored maximum (change `m2-session-limits`, design D4b).
+    /// The controller sleeps by a `$FS` of this generation, thus of this controller boot, as a `$GS`
+    /// sent since and less than [`RELEASE_READING_MAX_AGE_MS`] ago shows, and a wake would find it at
+    /// the cap of the pause: a rebooted controller starts at its stored maximum (change
+    /// `m2-session-limits`, design D4b).
     fn pause_applied(&self) -> bool {
         let accepted = self
             .snapshot
             .run_command
             .is_some_and(|rc| rc.op == RunOp::Sleep && rc.outcome == RunOutcome::Accepted);
+        let recent = self
+            .snapshot
+            .status_sent_at_ms
+            .is_some_and(|sent_ms| self.now_ms <= after(sent_ms, RELEASE_READING_MAX_AGE_MS));
         accepted
             && self.boot.run_applied == Some(RunState::Pause)
             && self.boot.asleep_locked_read
+            && recent
+            && !self.boot.capacity_outdated
             && self.effective_cap_a().is_some()
             // Unknown or above the cap: a `$SC` is due or waits for its rate limit.
             && self.reconcile_pause_cap().is_none()

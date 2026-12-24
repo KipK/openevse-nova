@@ -179,6 +179,8 @@ pub struct FakeController {
     /// controller's serial port is open (v9 `main.cpp` l.2487) but it reads nothing, first
     /// for about 1.5 s before `Init()` (`OnboardDisplay::Init`), then during its POST.
     in_post: bool,
+    /// Time of the last [`FakeController::power_on`].
+    power_on_at_ms: u64,
     /// The `$AT 00` of this boot was sent ([`FakeController::boot_report`]).
     reported: bool,
     /// Frames received during the POST, in order: the boot-lock loop (or `loop()`) runs
@@ -224,6 +226,11 @@ pub struct FakeController {
     /// sleep 1 s after any wake that no one made at the button (`main.cpp` l.2330-2372). A
     /// wake by the controller itself is the start of that window: it ends this.
     pub delay_timer_valid: bool,
+    /// The delay timer is on and inside its window: `CheckTime()` wakes the controller 1 s after any
+    /// sleep that no one made at the button, again and again, but not under the boot lock, whose
+    /// loop never calls it. A cold boot starts awake in 0x00: `Init()` runs before the timer is read
+    /// (8.2.3 `main.cpp` l.2434-2437, l.2337-2352).
+    pub delay_timer_window: bool,
     /// Vflag 0x0100 (EV connected) follows the vehicle of `awake_state`, asleep too, but not under
     /// the boot lock, where the controller never reads its pilot (change `m2-session-limits`,
     /// A12, A13). Off: never set, so that a sleep reads as "no vehicle".
@@ -273,6 +280,7 @@ impl FakeController {
             transitions: Vec::new(),
             silent_presses: Vec::new(),
             in_post: false,
+            power_on_at_ms: 0,
             reported: false,
             post_rx: Vec::new(),
             from_console: false,
@@ -286,6 +294,7 @@ impl FakeController {
             sleep_relay_ms: 0,
             relay_opens_at: None,
             delay_timer_valid: false,
+            delay_timer_window: false,
             ev_flag: false,
         }
     }
@@ -349,7 +358,32 @@ impl FakeController {
         if self.ev_flag && !self.boot_locked && matches!(self.awake_state, 0x02 | 0x03) {
             v |= 0x0100;
         }
+        // Not in the `$AT 00` of `Init()`.
+        if (self.delay_timer_valid || self.delay_timer_window) && !self.in_post {
+            v |= 0x1000;
+        }
         v
+    }
+
+    /// Names of the frames that a booting controller has in its serial port.
+    pub fn buffered(&self) -> Vec<String> {
+        let bodies = self.post_rx.iter().map(|frame| parse_frame(frame).0);
+        bodies.collect()
+    }
+
+    /// When the reset of a controller still booting was.
+    pub fn reset_at(&self) -> Option<u64> {
+        self.in_post.then_some(self.power_on_at_ms)
+    }
+
+    /// When the delay timer wakes the controller (see [`FakeController::delay_timer_window`]).
+    fn timer_wake_at(&self) -> Option<u64> {
+        let last = self.transitions.last()?;
+        (self.delay_timer_window
+            && !self.boot_locked
+            && self.state == 0xFE
+            && last.cause != Cause::Button)
+            .then(|| last.at_ms.saturating_add(1000))
     }
 
     /// When the pending `Enable()` reaches its awake state (see [`FakeController::tick`]).
@@ -357,6 +391,7 @@ impl FakeController {
         self.waking
             .map(|(at_ms, _)| at_ms.saturating_add(self.wake_delay_ms()))
             .or(self.timer_sleep_at())
+            .or(self.timer_wake_at())
     }
 
     /// When the valid delay timer ends the wake in force (see
@@ -427,6 +462,10 @@ impl FakeController {
         if self.timer_sleep_at().is_some_and(|at_ms| now_ms >= at_ms) {
             self.set_state(now_ms, 0xFE, Cause::DelayTimer);
             self.woke = true;
+        }
+        if self.timer_wake_at().is_some_and(|at_ms| now_ms >= at_ms) {
+            self.set_state(now_ms, 0x00, Cause::DelayTimer);
+            self.waking = Some((now_ms, Cause::DelayTimer));
         }
         let interval_ms = u64::from(self.hb_interval_s) * 1000;
         if self.heartbeat_supported
@@ -518,6 +557,7 @@ impl FakeController {
         self.power_cycle(now_ms);
         self.set_state(now_ms, 0x00, Cause::Boot);
         self.in_post = true;
+        self.power_on_at_ms = now_ms;
     }
 
     /// The `$AT 00` that `Init()` forces before its POST (once per boot; empty otherwise).
@@ -1652,7 +1692,8 @@ impl Harness {
                 body: body.clone(),
                 seq,
             };
-            self.pause_release.frame_sent(&sent.body);
+            self.pause_release
+                .frame_sent(&sent.body, self.now, console.is_some());
             self.last_frame = Some((sent, console.is_some()));
             if let Some(c) = console {
                 assert_eq!(c.seq.get(), seq, "console_sending names the frame sent");
@@ -2269,7 +2310,13 @@ impl Harness {
                         assert!(self.limits_handed, "{body} under a pause without a cap");
                         let cap_a = (self.console_limits.permitted_ma / 1000).max(6);
                         self.pause_release
-                            .check(u8::try_from(cap_a).unwrap_or(u8::MAX));
+                            .check(self.now, u8::try_from(cap_a).unwrap_or(u8::MAX));
+                        // Accepted (D4b, "Left over"): a reset in the last second.
+                        assert!(
+                            self.ctl.reset_at().is_none_or(|at| self.now <= at + 1000),
+                            "SB under a pause at {}, in the serial port since the reset",
+                            self.now
+                        );
                     }
                     assert!(
                         !self.boot_reported,

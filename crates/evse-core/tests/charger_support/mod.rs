@@ -300,6 +300,15 @@ pub struct ChargerHarness {
     /// The unlocks ([`unlock`]): index in `sent`.
     pub unlocks: Vec<usize>,
     unlocked: Option<unlock::Unlocked>,
+    /// Set by a test whose controller boots without a word to Nova: a `$SB` for a run target may
+    /// then wait in its serial port.
+    pub unseen_boot: bool,
+    /// Such a `$SB` was sent, or an unlock went to a controller that had reset less than a second
+    /// before: the accepted case where it starts a charge. Nothing more is judged of this run: the
+    /// test ends there.
+    pub crossed_a_reset: bool,
+    /// `settings_rev` when the events were last drained.
+    last_rev: u32,
 }
 
 pub fn config() -> ChargerConfig {
@@ -376,6 +385,9 @@ impl ChargerHarness {
             stored: flash::Stored::default(),
             unlocks: Vec::new(),
             unlocked: None,
+            unseen_boot: false,
+            crossed_a_reset: false,
+            last_rev: 0,
         }
     }
 
@@ -449,6 +461,7 @@ impl ChargerHarness {
         self.active_reads.clear();
         self.last_seq = 0;
         self.last_dropped = 0;
+        self.last_rev = 0;
         self.start();
     }
 
@@ -768,7 +781,8 @@ impl ChargerHarness {
                 answered: false,
             });
         }
-        if matches!(body.as_str(), "FE" | "SB") {
+        // An unlock ends no pause: the resume can still be taken back.
+        if matches!(body.as_str(), "FE" | "SB") && !is_unlock {
             self.forget_button_resumes();
         }
         let is_gs = body == "GS";
@@ -939,6 +953,7 @@ impl ChargerHarness {
         }
         let mut gap = dropped.wrapping_sub(self.last_dropped);
         self.last_dropped = dropped;
+        let (lost, settings_events) = (gap > 0, self.settings_events());
         while let Some(e) = self.ch.poll_event() {
             assert_eq!(
                 e.seq,
@@ -992,6 +1007,14 @@ impl ChargerHarness {
             self.events.push(e);
         }
         self.forget_undoable_after_an_active_read();
+        // Core 0 stores the settings and the session limit on that event.
+        let rev = self.ch.state(self.now).settings_rev;
+        let changed = rev != std::mem::replace(&mut self.last_rev, rev);
+        assert!(
+            lost || changed == (self.settings_events() > settings_events),
+            "settings revision {rev} at {}: changed {changed}",
+            self.now
+        );
         // Its resumes are among the events.
         self.limit.follow(&self.ch, self.now);
         self.flash.follow(&self.ch, self.now);
@@ -1430,11 +1453,14 @@ impl ChargerHarness {
                 self.cov.sb = true;
                 // Run in the boot-lock loop right after `$AB`, before Nova's post-boot
                 // re-send and resync (rapi-link D8; safety review of the boot report).
-                assert!(
-                    !self.ctl.in_post(),
-                    "SB at {} during the controller's POST",
-                    self.now
-                );
+                if self.ctl.in_post() && !self.is_unlock(name) {
+                    assert!(
+                        self.unseen_boot,
+                        "SB at {} during the controller's POST",
+                        self.now
+                    );
+                    self.crossed_a_reset = true;
+                }
             }
             _ => {}
         }
