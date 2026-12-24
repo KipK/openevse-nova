@@ -176,6 +176,7 @@ impl Link {
                 self.boot.run_applied = Some(if f.op == Op::Sleep {
                     RunState::Pause
                 } else {
+                    self.boot.start_failures = 0;
                     RunState::Run
                 });
                 self.boot.state_since_run_cmd = None;
@@ -257,7 +258,7 @@ impl Link {
     }
 
     fn boot_lock_reply(&mut self, reply: &Reply) {
-        self.boot.lock_release_failures = 0;
+        self.boot.start_failures = 0;
         if reply.kind == ReplyKind::Nk {
             self.boot.lock_release_unsupported = true;
             self.emit(LinkEvent::BootLockRefused(BootLockRefusal::NotSupported));
@@ -267,6 +268,8 @@ impl Link {
             Ok(BootLock::Released) => {
                 self.boot.lock_release_done = true;
                 self.boot.lock_released_seen = true;
+                // The `$SC` right before it counts for the `$FE` right after it.
+                self.boot.just_done = Some((JustDone::CurrentSet, self.now_ms));
             }
             // An unreadable answer is treated as a refusal: no blind retry.
             Ok(BootLock::Refused) | Err(_) => {

@@ -17,10 +17,10 @@
 //!   last `$FS`/`$FE` reply shows the controller active again. Before it, a state reading
 //!   older than `status_ms + reply_timeout_ms` is refreshed with `$GS`, since a pause sent
 //!   into a fault would clear the fault.
-//! - `$FE` only for a run target marked [`Start::Wake`], once its current is applied and
-//!   the boot lock released, while the controller sleeps or was paused by Nova in this
-//!   generation, or was running in this generation and then seen sleeping. One `$FE` per
-//!   resume decision: after a final answer (`$OK` or `$NK`) and no active state since, no
+//! - `$FE` only for a run target marked [`Start::Wake`], right after its current is set
+//!   again (`Link::start_action`) and with the boot lock released, while the controller
+//!   sleeps or was paused by Nova in this generation, or was running in this generation
+//!   and then seen sleeping. One `$FE` per resume decision: after a final answer (`$OK` or `$NK`) and no active state since, no
 //!   other `$FE` until the core sets a target not marked wake (a new decision), across
 //!   resyncs too. The link never resumes on its own: not at a new generation, not on a
 //!   pause → run change, not when the controller goes to sleep by itself (local button,
@@ -75,9 +75,18 @@ impl Link {
             }
             // A current command pending or rate-limited holds `$FE` back: never resume
             // with the capacity above the target.
-            TargetKind::Run { current_a, start } => self
-                .reconcile_current(current_a)
-                .or_else(|| self.reconcile_enable(start)),
+            TargetKind::Run { current_a, start } => {
+                self.reconcile_current(current_a).or_else(|| {
+                    let enable = self.reconcile_enable(start)?;
+                    // No `$SC` for a `$FE` that still waits for its own rate limit.
+                    let waits = self.now_ms < enable.ready_at_ms;
+                    Some(if waits {
+                        enable
+                    } else {
+                        self.start_action(enable.op, current_a)
+                    })
+                })
+            }
         }
     }
 
@@ -150,10 +159,11 @@ impl Link {
         })
     }
 
-    /// `start` (`$SB`) as the frame right after a `$SC` applied, otherwise that `$SC` first: the
-    /// controller may have reset unseen, to its stored maximum (spec "The current is set again right
-    /// before a start", change `m2-session-limits`, design D4c). Rate-limited: a runtime whose turns
-    /// always come later than [`JUST_DONE_MS`](super::JUST_DONE_MS) would send nothing else.
+    /// `start` (`$SB` or `$FE`) as the frame right after a `$SC` applied, otherwise that `$SC`
+    /// first: the controller may have reset unseen, to its stored maximum (spec "The current is set
+    /// again right before a start", change `m2-session-limits`, design D4c). Rate-limited: a runtime
+    /// whose turns always come later than [`JUST_DONE_MS`](super::JUST_DONE_MS) would send nothing
+    /// else.
     pub(super) fn start_action(&self, start: Op, current_a: u8) -> Action {
         let action = |op, ready_at_ms| Action {
             op,

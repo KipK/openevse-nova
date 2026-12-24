@@ -1,10 +1,14 @@
 //! Spec `rapi-link`, "A paused controller may be unlocked asleep" and "The sleep behind a release
 //! under a pause" (change `m2-session-limits`, design D4b, tasks 1.6 and 1.9), and "The current is set
-//! again right before a start" (D4c, task 1.12), for a run target too. Every `$SB` also meets
-//! `link_support::pause_release` and `Harness::check_release_current`. L1.
+//! again right before a start" (D4c, tasks 1.12 and 1.13), for a run target and `$FE` too. Every `$SB` also meets
+//! `link_support::pause_release`, and every `$SB` and `$FE` `Harness::check_start_current`. L1.
 mod link_support;
 
+use std::cell::Cell;
+
 use link_support::{line, without_boot_notice, Cause, FakeController, Harness, Override};
+use proptest::prelude::*;
+use proptest::test_runner::{TestError, TestRunner};
 use rapi::link::{
     BootLockRefusal, ConsoleLimits, Health, LinkConfig, LinkEvent, Start, TargetKind,
 };
@@ -439,7 +443,7 @@ fn the_clear_goes_before_the_release() {
     assert_released(&h);
 }
 
-// ---- 1.12: the current is set again right before a start ------------------------------------
+// ---- 1.12, 1.13: the current is set again right before a start ------------------------------
 
 fn wake(current_a: u8) -> TargetKind {
     TargetKind::Run {
@@ -453,6 +457,34 @@ fn reset_unseen(h: &mut Harness) {
     let _lost = h.ctl.boot(h.now, false);
     assert!(h.ctl.boot_locked);
     assert_eq!((h.ctl.state, h.ctl.capacity_a), (0x00, 32));
+}
+
+/// Paused at 10 A, with no boot lock, no voltage check and no `$AT`: nothing but its state tells of a
+/// reset.
+fn paused_without_a_lock() -> Harness {
+    let mut ctl = FakeController::charging_v9();
+    (ctl.voltmeter, ctl.boot_lock_enabled) = (true, false);
+    let mut h = Harness::new(LinkConfig::default(), ctl);
+    h.core = Some(TargetKind::Pause);
+    h.set_console_limits(ConsoleLimits {
+        permitted_ma: 10_000,
+        ..ConsoleLimits::default()
+    });
+    h.start();
+    h.advance(SETTLED_MS);
+    let polls = count(&h, "GC");
+    h.advance_until(40_000, |h| count(h, "GC") > polls);
+    assert_eq!((h.ctl.state, h.ctl.capacity_a), (0xFE, 10));
+    h
+}
+
+/// What may start a charge after an unseen reset, and the frame that does it.
+fn starts() -> [(Harness, TargetKind, &'static str); 3] {
+    [
+        (just_read(|_| {}), TargetKind::PauseUnlock, "SB"),
+        (just_read(|_| {}), wake(10), "SB"),
+        (paused_without_a_lock(), wake(10), "FE"),
+    ]
 }
 
 /// Until the charge starts; the current it starts at.
@@ -504,6 +536,32 @@ fn scenario_unseen_reset_no_voltage_check() {
     assert_eq!(h.bodies_from(from)[..3], ["SC 10 V", "SB", "FE"]);
 }
 
+/// Paused again by Nova, or still charging by itself when the resume comes.
+#[test]
+fn scenario_unseen_reset_without_a_boot_lock() {
+    for paused_again in [true, false] {
+        let mut h = paused_without_a_lock();
+        h.set_console_limits(ConsoleLimits {
+            permitted_ma: 6_000,
+            ..h.console_limits
+        });
+        h.advance(2_000);
+        let _lost = h.ctl.boot(h.now, false);
+        assert_eq!((h.ctl.state, h.ctl.capacity_a), (0x03, 32));
+        if paused_again {
+            h.advance_until(6_000, |h| h.ctl.state == 0xFE);
+        }
+        assert_eq!(h.ctl.capacity_a, 32);
+        assert_eq!(h.link.snapshot().capacity_a.unwrap().value, 6);
+        let from = h.sent.len();
+        ask(&mut h, wake(6));
+        assert_eq!(h.bodies_from(from)[..2], ["SC 6 V", "FE"]);
+        assert_eq!(charge_starts_at(&mut h), 6);
+        let reboot = LinkEvent::ControllerRebooted { lost_notice: true };
+        assert!(!h.has_event(reboot), "seen by something else");
+    }
+}
+
 /// Accepted (D4b, "Left over"): nobody asked for that charge.
 #[test]
 fn scenario_unseen_reset_release_under_a_pause() {
@@ -531,13 +589,12 @@ fn scenario_unseen_reset_release_under_a_pause() {
 /// No answer, or a refusal that does not print the current in force.
 #[test]
 fn scenario_current_not_confirmed() {
-    for target in [TargetKind::PauseUnlock, wake(10)] {
-        for (answer, retry_ms) in [
-            (Override::Mute, 2_000),
-            (Override::BareNak, 0),
-            (Override::Nk(""), 1_000),
-        ] {
-            let mut h = just_read(|_| {});
+    for (answer, retry_ms) in [
+        (Override::Mute, 2_000),
+        (Override::BareNak, 0),
+        (Override::Nk(""), 1_000),
+    ] {
+        for (mut h, target, start) in starts() {
             for _ in 0..2 {
                 h.ctl.override_next("SC", answer.clone());
             }
@@ -545,10 +602,12 @@ fn scenario_current_not_confirmed() {
             ask(&mut h, target);
             h.advance(SETTLED_MS);
             let sent = &h.sent[from..];
-            let sb = sent.iter().position(|s| s.body == "SB").expect("released");
-            let asked = sent[..sb].iter().filter(|s| s.body.starts_with("SC "));
+            let at = sent.iter().position(|s| s.body == start);
+            let asked = sent[..at.expect("started")]
+                .iter()
+                .filter(|s| s.body.starts_with("SC "));
             let asked: Vec<u64> = asked.map(|s| s.at_ms).collect();
-            // The third is the first one applied; `check_release_current` wants it last.
+            // The third is the first one applied; `check_start_current` wants it last.
             assert!(asked.len() >= 3, "{target:?}, {answer:?}: {asked:?}");
             assert!(
                 asked.windows(2).take(2).all(|w| w[1] >= w[0] + retry_ms),
@@ -562,8 +621,7 @@ fn scenario_current_not_confirmed() {
 /// Every turn of Nova comes 200 ms after the answer to a `$SC`, too late for the start.
 #[test]
 fn scenario_slow_turns() {
-    for target in [TargetKind::PauseUnlock, wake(10)] {
-        let mut h = just_read(|_| {});
+    for (mut h, target, start) in starts() {
         let (from, end) = (h.sent.len(), h.now + 60_000);
         while h.now < end {
             h.set_target_only(target);
@@ -576,7 +634,7 @@ fn scenario_slow_turns() {
             let sent = h.sent[from..].iter().filter(|s| s.body.starts_with(name));
             sent.map(|s| s.at_ms).collect()
         };
-        assert_eq!(times("SB"), [0; 0], "{target:?}");
+        assert_eq!(times(start), [0; 0], "{target:?}");
         let currents = times("SC ");
         assert!(currents.len() >= 10, "{target:?}: {currents:?}");
         assert!(currents.windows(2).all(|w| w[1] >= w[0] + 1_000));
@@ -585,7 +643,7 @@ fn scenario_slow_turns() {
         // Turns in time again: the start goes on.
         ask(&mut h, target);
         h.advance(SETTLED_MS);
-        assert_eq!(count(&h, "SB"), 1, "{target:?}");
+        assert_eq!(count(&h, start), 1, "{target:?}");
     }
 }
 
@@ -613,4 +671,100 @@ fn a_release_under_a_pause_keeps_a_lower_current() {
     ask_for_the_release(&mut h);
     assert_eq!(h.bodies_from(from)[..2], ["SC 6 V", "SB"]);
     assert_released(&h);
+}
+
+#[derive(Clone, Debug)]
+enum Step {
+    Pause,
+    Wake(u8),
+    /// The controller restarts by itself at its stored maximum, and says nothing.
+    Reset,
+    Advance(u64),
+    Fail(&'static str, bool),
+}
+
+fn step() -> impl Strategy<Value = Step> {
+    let names = prop::sample::select(vec!["GC", "GS", "SC", "FE"]);
+    prop_oneof![
+        3 => Just(Step::Pause),
+        3 => (6u8..=32).prop_map(Step::Wake),
+        2 => Just(Step::Reset),
+        5 => (0u64..7_000).prop_map(Step::Advance),
+        1 => (names, any::<bool>()).prop_map(|(name, run)| Step::Fail(name, run)),
+    ]
+}
+
+/// "Unseen reset without a boot lock", in any order: each charge that Nova starts begins at the
+/// current of its target, or of a later one. Longer by hand: `PROPTEST_CASES=20000`.
+#[test]
+fn unseen_resets_without_a_boot_lock_start_no_charge_above_the_target() {
+    let asked = std::env::var("PROPTEST_CASES").ok();
+    let cases = asked.and_then(|n| n.parse().ok()).unwrap_or(1_000);
+    let mut runner = TestRunner::new(ProptestConfig {
+        failure_persistence: None,
+        ..ProptestConfig::with_cases(cases)
+    });
+    // Wakes of a controller asleep above the target, when Nova read a lower current last.
+    let met = Cell::new(0);
+    let steps = prop::collection::vec(step(), 1..40);
+    let result = runner.run(&steps, |steps| {
+        let mut h = paused_without_a_lock();
+        let (mut allowed_a, mut wakes, mut transitions) = (0, 0, h.ctl.transitions.len());
+        for step in steps {
+            let mut ms = 0;
+            match step {
+                Step::Pause => ask(&mut h, TargetKind::Pause),
+                Step::Wake(current_a) => {
+                    let read_a = h.link.snapshot().capacity_a.map_or(u8::MAX, |c| c.value);
+                    let unseen =
+                        h.ctl.state == 0xFE && h.ctl.capacity_a > current_a && read_a <= current_a;
+                    let woken = count(&h, "FE");
+                    ask(&mut h, wake(current_a));
+                    allowed_a = allowed_a.max(current_a);
+                    met.set(met.get() + u32::from(unseen && count(&h, "FE") > woken));
+                }
+                Step::Reset => {
+                    let _lost = h.ctl.boot(h.now, false);
+                }
+                Step::Advance(for_ms) => ms = for_ms,
+                Step::Fail(name, run) => h.ctl.override_next(
+                    name,
+                    if run {
+                        Override::ReplyLost
+                    } else {
+                        Override::Mute
+                    },
+                ),
+            }
+            let end = h.now + ms;
+            loop {
+                if count(&h, "FE") > wakes {
+                    wakes = count(&h, "FE");
+                    allowed_a = match h.link.target_in_force().map(|t| t.kind) {
+                        Some(TargetKind::Run { current_a, .. }) => current_a,
+                        _ => allowed_a,
+                    };
+                }
+                for t in &h.ctl.transitions[transitions..] {
+                    if t.to == 0x03 && t.cause == Cause::Nova {
+                        let set_a = h.ctl.capacity_a;
+                        prop_assert!(set_a <= allowed_a, "{set_a} A, {allowed_a} A at {t:?}");
+                    }
+                }
+                transitions = h.ctl.transitions.len();
+                if h.now >= end {
+                    break;
+                }
+                h.advance((end - h.now).min(10));
+            }
+        }
+        Ok(())
+    });
+    match result {
+        Ok(()) => {}
+        Err(TestError::Fail(reason, input)) => panic!("{reason}\n{input:?}"),
+        Err(e) => panic!("{e}"),
+    }
+    eprintln!("{cases} cases: {} such wakes", met.get());
+    assert!(met.get() > cases / 20, "{} such wakes", met.get());
 }

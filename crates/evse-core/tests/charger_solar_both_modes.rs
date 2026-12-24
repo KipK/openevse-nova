@@ -564,14 +564,7 @@ fn scenario_resume_cancelled_after_its_fe_got_no_answer() {
             assert_eq!(house.h.status(), EXTERNAL, "{mode:?} {reply:?}");
             house.gate(false);
             house.run(300_000);
-            // After a `$FS` of Nova's own, which mode Solar sends to a stopped controller too, the
-            // link repeats an unanswered `$FE` at once.
-            let again = mode == Mode::Solar && matches!(reply, Override::BareNak);
-            assert_eq!(
-                house.wakes(from),
-                1 + usize::from(again),
-                "{mode:?} {reply:?}"
-            );
+            assert_eq!(house.wakes(from), 1, "{mode:?} {reply:?}");
             assert_eq!(house.h.status(), EXTERNAL, "{mode:?} {reply:?}");
             let from = house.h.sent.len();
             house.command(Command::Resume);

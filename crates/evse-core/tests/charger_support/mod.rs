@@ -1451,10 +1451,11 @@ impl ChargerHarness {
             self.now
         );
         // `$SB` starts a charge in 0x00 too, so a reset that Nova has not read excuses nothing
-        // (design D4c); `$FE` starts nothing under the lock, and is judged for the sun (task 1.13).
+        // (design D4c); `$FE` wakes a sleeping or disabled controller, and starts nothing under the
+        // lock.
         let starts = match body {
             "SB" => self.ctl.boot_locked,
-            _ => !self.ctl.boot_locked && self.solar_cap_ma().is_some(),
+            _ => matches!(self.ctl.state, 0xFE | 0xFF) && !self.ctl.boot_locked,
         };
         if starts {
             self.check_set_current(body);

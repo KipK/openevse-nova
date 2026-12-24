@@ -2502,3 +2502,48 @@ fn scenario_relay_flag_that_stays_set() {
         }
     }
 }
+
+/// Spec `rapi-link`, "Unseen reset without a boot lock" (change `m2-session-limits`, design D4c):
+/// nothing but its state tells of the reset. The `$GC` of the minimum off time would tell the
+/// current: refused here. The frame check judges the caps at the `$FE`.
+#[test]
+fn scenario_unseen_reset_without_a_boot_lock() {
+    let mut ctl = FakeController::charging_v9();
+    (ctl.voltmeter, ctl.boot_lock_enabled) = (true, false);
+    let mut h = ChargerHarness::started(ctl, 6_000);
+    h.command(Command::SetMode(Mode::Off)).unwrap();
+    h.advance(MIN_OFF_MS);
+    assert_eq!((h.ctl.state, h.ctl.capacity_a), (0xFE, 6));
+    let _lost = h.ctl.boot(h.now, false);
+    assert_eq!((h.ctl.state, h.ctl.capacity_a), (0x03, 32));
+    for _ in 0..2 {
+        h.ctl.override_next("GC", Override::Nk(""));
+    }
+    h.advance_until(6_000, |h| h.ctl.state == 0xFE);
+    let from = h.sent.len();
+    h.command(Command::SetMode(Mode::Normal)).unwrap();
+    // The off time starts at the reading of the sleep, up to 5 s later.
+    h.advance_until(MIN_OFF_MS + 6_000, |h| h.count(from, "FE") == 1);
+    assert_eq!(h.control_frames_from(from), ["SC 6 V", "FE"]);
+    h.advance(1_000);
+    assert_eq!((h.ctl.state, h.ctl.capacity_a), (0x03, 6));
+}
+
+/// Found by `charger_voltage_differential`: a service level change (automatic L1/L2, LCD menu) puts
+/// the current back at the controller's maximum, without a reset and without a word to Nova. After a
+/// pause the charge resumed at 32 A for 6 A allowed (design D4c).
+#[test]
+fn regression_service_level_change_during_a_pause_resumes_at_the_limit() {
+    let mut h = ChargerHarness::started(at_events(FakeController::charging_v9()), 6_000);
+    h.advance(60_000);
+    h.command(Command::Pause).unwrap();
+    h.advance(MIN_OFF_MS);
+    assert_eq!((h.ctl.state, h.ctl.capacity_a), (0xFE, 6));
+    h.ctl.change_service_level();
+    assert_eq!(h.ctl.capacity_a, 32);
+    let from = h.sent.len();
+    h.command(Command::Resume).unwrap();
+    assert_eq!(h.control_frames_from(from), ["SC 6 V", "FE"]);
+    h.jump(250);
+    assert_eq!((h.ctl.state, h.ctl.capacity_a), (0x03, 6));
+}

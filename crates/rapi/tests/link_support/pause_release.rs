@@ -14,8 +14,8 @@ pub struct PauseRelease {
     asleep_locked_ms: Option<u64>,
     /// When the last frame was sent.
     sent_ms: u64,
-    /// The last capacity read in this boot, unless a `$SC` got no answer since. A `$GS` in 0x00 with
-    /// the lock after a `$FS` may be another boot.
+    /// The last capacity read or set in this boot, unless a `$SC` got no answer since. A `$GS` in
+    /// 0x00 with the lock after a `$FS` may be another boot.
     capacity_a: Option<u8>,
     /// The last frame is a `$SC` with no answer yet.
     current_asked: bool,
@@ -77,10 +77,13 @@ impl PauseRelease {
                     self.capacity_a = Some(settings.current_a);
                 }
             }
-            ["SC", ..] => {
-                // The first field, whatever follows.
-                let current = data.split(' ').next().and_then(|a| a.parse().ok());
-                self.capacity_a = current.or(self.capacity_a);
+            ["SC", asked_a, ..] => {
+                // The first field, whatever follows. The controller always prints the current in
+                // force, on `$OK` and `$NK` (`open_evse` `rapi_proc.cpp:503-533`): without a readable
+                // one, `$OK` means that `asked_a` is set, and `$NK` proves nothing.
+                let printed = data.split(' ').next().and_then(|a| a.parse().ok());
+                let set = printed.or(asked_a.parse().ok().filter(|_| ok));
+                self.capacity_a = set.or(self.capacity_a);
             }
             ["GY"] if ok => {
                 if let Ok(heartbeat) = typed::heartbeat(data) {

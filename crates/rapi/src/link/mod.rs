@@ -23,7 +23,8 @@
 //!   are applied, or under a pause that asks for it, to a controller asleep by Nova's `$FS`
 //!   (change `m2-session-limits`, design D4b); right after a `$SC` applied, sent for it even when
 //!   nothing changed: the controller may have reset unseen, and `$SB` starts a charge in 0x00
-//!   (D4c); `$FE` only for a run target marked wake (D4): the link never resumes on its own;
+//!   (D4c); `$FE` by the same rule, or right after that `$SB`, and only for a run target marked
+//!   wake (D4): the link never resumes on its own;
 //! - capacity above the target always corrected, below it never chased (D3);
 //! - a stale target never raises the current: no below-target `$SC`, no `$FE`, and any
 //!   `$SC` it causes is capped at the 6 A comms-loss value; a capacity above that cap is
@@ -205,8 +206,8 @@ struct BootState {
     /// `OnboardDisplay::Init`), and runs them right after `$AB`; that `$GS` is answered
     /// only after its `$AT 00`, which `boot_reported` then shows.
     lock_release_unanswered: bool,
-    /// `$SB` attempts without an answer since the last answered one.
-    lock_release_failures: u8,
+    /// `$SB` and `$FE` attempts without an answer since the last answered one.
+    start_failures: u8,
     /// Elapsed time of the last `$GS` in state 0x03, while no other state was seen.
     charge_elapsed_s: Option<u32>,
     /// When the last `$SV` of this boot was sent, resync one included (re-send spacing).
@@ -224,7 +225,8 @@ enum JustDone {
     /// A `$GG` that matched the voltage check: a synced `$SV` may follow (change
     /// `m2-grid-voltage`, design D3, "A synced SV follows a matching GG").
     VoltageMatched,
-    /// A `$SC` applied: `$SB` may follow (change `m2-session-limits`, design D4c).
+    /// A `$SC` applied, or the `$SB` accepted right after it: `$SB` or `$FE` may follow (change
+    /// `m2-session-limits`, design D4c).
     CurrentSet,
 }
 
@@ -526,9 +528,11 @@ impl Link {
     fn attempt_failed(&mut self, f: InFlight, reason: FailReason) {
         match f.op {
             Op::FeatureWrite(..) => self.feature_written(),
-            Op::Sleep
-            | Op::Enable
-            | Op::RebootResend(TargetKind::Pause | TargetKind::PauseUnlock) => {
+            Op::Sleep | Op::RebootResend(TargetKind::Pause | TargetKind::PauseUnlock) => {
+                self.run_command_outcome(RunOutcome::Unconfirmed);
+            }
+            Op::Enable => {
+                self.boot.start_failures = self.boot.start_failures.saturating_add(1);
                 self.run_command_outcome(RunOutcome::Unconfirmed);
             }
             Op::SetCurrent(_) | Op::RebootResend(TargetKind::Run { .. }) => {
@@ -556,7 +560,7 @@ impl Link {
             }
             Op::ClearBootLock => {
                 self.boot.lock_release_unanswered = true;
-                self.boot.lock_release_failures = self.boot.lock_release_failures.saturating_add(1);
+                self.boot.start_failures = self.boot.start_failures.saturating_add(1);
                 // The `$GS` that re-allows `$SB` is due at once.
                 self.poll_due_ms[Poll::Status.index()] = self.now_ms;
             }
@@ -567,12 +571,10 @@ impl Link {
             return;
         }
         self.consecutive_failures = self.consecutive_failures.saturating_add(1);
-        // The `$GS` answered between two `$SB` attempts resets `consecutive_failures`:
-        // without their own count, a `$SB` that is never answered would be retried with no
-        // end instead of taking the link down.
-        let failures = self
-            .consecutive_failures
-            .max(self.boot.lock_release_failures);
+        // The `$GS` answered between two `$SB` attempts, and the `$SC` before each `$SB` and
+        // `$FE`, reset `consecutive_failures`: without their own count, one that is never
+        // answered would be retried with no end instead of taking the link down.
+        let failures = self.consecutive_failures.max(self.boot.start_failures);
         if failures >= self.cfg.failures_for_down {
             self.emit(LinkEvent::CommandFailed {
                 command: f.op.kind(),

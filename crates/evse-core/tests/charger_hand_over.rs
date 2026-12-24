@@ -335,7 +335,7 @@ fn hold_after_a_refused_resume() -> ChargerHarness {
     h.ctl.override_next("FE", Override::Nk(""));
     h.command(Command::Resume).unwrap();
     h.hold_for_update(1);
-    assert_eq!(h.control_frames_from(from), ["FE", "FS"]);
+    assert_eq!(h.control_frames_from(from), ["SC 32 V", "FE", "FS"]);
     // Only the confirmation is missing.
     assert_eq!(conditions(&h), [true, true, true, false, true]);
     h

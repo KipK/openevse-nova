@@ -2089,14 +2089,19 @@ impl Harness {
     }
 
     /// Change `m2-session-limits`, "The current is set again right before a start": the frame
-    /// before `$SB` is a `$SC` of the link with the current of `target` (under a pause, its cap at
-    /// most), answered with the current in force, and nothing was sent since.
-    fn check_release_current(&self, target: Option<TargetKind>) {
-        let asked_a = self
-            .last_frame
-            .as_ref()
-            .filter(|(_, console)| !console)
-            .and_then(|(s, _)| {
+    /// before `$SB` or `$FE` is a `$SC` of the link with the current of `target` (under a pause, its
+    /// cap at most), answered with the current in force, and nothing was sent since. The `$SB` that
+    /// passed this check may stand between it and `$FE`.
+    fn check_start_current(&self, body: &str, target: Option<TargetKind>) {
+        let last = self.last_frame.as_ref().filter(|(_, console)| !console);
+        let after_release = body == "FE" && last.is_some_and(|(s, _)| s.body == "SB");
+        let current = if after_release {
+            self.sent.iter().nth_back(1)
+        } else {
+            last.map(|(s, _)| s)
+        };
+        let asked_a = current
+            .and_then(|s| {
                 s.body
                     .strip_prefix("SC ")?
                     .strip_suffix(" V")?
@@ -2118,7 +2123,7 @@ impl Harness {
         });
         assert!(
             asked && answered,
-            "SB at {} for {target:?} after {:?}, answered {:?}",
+            "{body} at {} for {target:?} after {:?}, answered {:?}",
             self.now,
             self.last_frame,
             self.last_answer
@@ -2341,12 +2346,12 @@ impl Harness {
                     Some(TargetKind::PauseUnlock) if name == "SB" => None,
                     _ => panic!("{body} with target {target:?}"),
                 };
+                self.check_start_current(body, target.map(|t| t.kind));
                 if name == "FE" {
                     assert_eq!(start, Some(Start::Wake), "FE with target {target:?}");
                     assert!(!self.lock_shown, "FE before the boot lock was released");
                 } else {
                     assert_ne!(start, Some(Start::Hold), "SB with target {target:?}");
-                    self.check_release_current(target.map(|t| t.kind));
                     if start.is_none() {
                         assert!(self.limits_handed, "{body} under a pause without a cap");
                         let cap_a = (self.console_limits.permitted_ma / 1000).max(6);

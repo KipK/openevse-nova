@@ -1329,3 +1329,30 @@ fn scenario_boot_lock_release_never_answered() {
         assert!(h.ctl.boot_locked, "{case}");
     }
 }
+
+/// The same for `$FE`: the `$SC` answered before each one resets the consecutive-failure count
+/// (safety review of `m2-session-limits` 1.13).
+#[test]
+fn scenario_wake_never_answered() {
+    for answer in [Override::BareNak, Override::Mute] {
+        let mut h = Harness::started(FakeController::charging_v9(), Some(TargetKind::Pause));
+        h.advance(3000);
+        for _ in 0..100 {
+            h.ctl.override_next("FE", answer.clone());
+        }
+        let from = h.sent.len();
+        h.core = Some(wake(16));
+        h.set_target(wake(16));
+        h.advance_until(30_000, |h| h.has_event(LinkEvent::Down));
+        let wakes = usize::from(LinkConfig::default().failures_for_down);
+        assert_eq!(count(&h, from, "FE"), wakes, "{:?}", h.bodies_from(from));
+        assert!(h.events.iter().any(|e| matches!(
+            e.event,
+            LinkEvent::CommandFailed {
+                command: CommandKind::Enable,
+                ..
+            }
+        )));
+        assert_eq!(h.ctl.state, 0xFE, "{answer:?}");
+    }
+}

@@ -524,7 +524,8 @@ fn scenario_wake_in_the_morning() {
         .filter(|s| s.body.starts_with("SC"))
         .map(|s| s.body.as_str())
         .collect();
-    assert_eq!(currents, ["SC 7 V"]);
+    // For the sun, then right before the start.
+    assert_eq!(currents, ["SC 7 V", "SC 7 V"]);
     let (sc, fe) = (
         house.h.index_of(from, "SC 7 V"),
         house.h.index_of(from, "FE"),
@@ -540,12 +541,14 @@ fn scenario_raise_refused_with_the_current_in_force() {
     let mut house = House::at_night(option_on());
     assert_eq!(house.h.ctl.capacity_a, 6);
     let from = house.h.sent.len();
-    house.h.ctl.override_next("SC", Override::Nk("6"));
+    for _ in 0..2 {
+        house.h.ctl.override_next("SC", Override::Nk("6"));
+    }
     house.sun(Sun::Spare(1_700));
     house.until_charging();
-    // The raise is asked again after the wake only.
+    // The raise is asked again right before the wake, and after it.
     let frames = house.h.control_frames_from(from);
-    assert_eq!(frames, ["SC 7 V", "FE", "SC 7 V"]);
+    assert_eq!(frames, ["SC 7 V", "SC 7 V", "FE", "SC 7 V"]);
 }
 
 #[test]
