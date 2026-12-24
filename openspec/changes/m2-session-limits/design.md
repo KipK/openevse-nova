@@ -21,7 +21,7 @@ Evidence levels: [code] read in this repository at `d9a86584`; [L1], [L2], [L3] 
 | A9 | Widest state document 2,838 B in a buffer of 2,880 B. A hub slot is 1,016 B, bound 1,024 B, and holds a whole `ChargerState` with the user settings | `render.rs`, `ws.rs` [code, L1] |
 | A10 | UI 103,112 B of 110,592 B; `release esp32` 92,864 B under its gate; classic main-stack margin 1,040 B, floor 1,000 B | `m2-solar-divert` D11 [L1] |
 | A12 | A boot-locked controller only answers RAPI: it never reads its pilot, so it says nothing of the car. Nova sends `$SB` for a run target only, so the lock lasts as long as a closed gate | `open_evse/main.cpp:2507`, `rapi/src/link/mod.rs` `boot_lock_release_due` [code] |
-| A13 | `$SB` only clears the lock. A controller asleep with its relay open then reads its pilot, updates the EV-connected flag and stays asleep. While locked it never read the pilot: the flag is clear, car or not. Its delay timer runs again and may wake it | Tags 8.2.3 (the version of the test charger) and v9 [code]; probe 0.3, relay lock and rewritten flag [L2]; hardware: 6.3 |
+| A13 | `$SB` only clears the lock. A controller asleep with its relay open then reads its pilot, updates the EV-connected flag and stays asleep. While locked it never read the pilot: the flag is clear, car or not. If its delay timer is enabled, the timer then wakes it about once per second for its whole time window: the controller boots before the timer is read, so it starts in 0x00 and does not sleep by itself | Tags 8.2.3 (the version of the test charger) and v9 [code]; probe 0.3, relay lock and rewritten flag [L2]; hardware: 6.3 |
 | A14 | `UserSettings` is inside every `Settings` event: queues of 32, 16, and 8 per hub slot | `types.rs`, `shared.rs`, `ws.rs` [code], design review |
 | A11 | Only a pause by Nova for a gate, confirmed by a reading, is handed over to the next run | `own_pause_to_hand_over` [code] |
 
@@ -80,6 +80,8 @@ The rule "a plug-in never finds a reached limit" must hold after any mix of powe
 | Vehicle | in force | in force, counts from the session's start |
 | None (two readings) | ends | waits for the plug-in |
 
+A session saved closed (car plugged in less than 5 min before the cut) with a car there at the boot: the limit counts in full for that car, and a reached one holds it back until a resume. Both are the safe side.
+
 Left over, accepted: the car plugged in less than 5 min before a power cut and gone during it. The limit then waits for the next car; the screen shows it. Another car plugged in during the power cut looks like the first one, as for the meter. When Nova alone loses power, the hand-over note is lost and the sleeping controller is "paused externally", as today: the unplug ends the limit, not that stop, so the next car needs a resume. The guide says it.
 
 ### D4b. A locked controller cannot say that the car left
@@ -92,13 +94,15 @@ Any other closed gate keeps the lock: none of them needs to know if the car left
 
 - *What the lock protects:* a controller that starts charging before Nova is ready. Here Nova is ready, its heartbeat is set, and the controller sleeps. From then on it is in the state of any ordinary pause: a wake of its own is paused again within 1000 ms, and without Nova the heartbeat applies.
 - `TargetKind::Pause` carries the request. The charger gives it only in that case, with the button owned by Nova: the conditions of the hand-over (A11). An external stop, a user pause and mode Off keep the lock, as every present scenario asks.
-- In the link the release keeps **every** condition of `boot_lock_release_due`, plus: no pending clear of a missed heartbeat, and a capacity read back not above the cap of the pause. A rebooted controller starts at its stored maximum; a wake must not find it there.
+- In the link the release keeps **every** condition of `boot_lock_release_due`, plus: no pending clear of a missed heartbeat, and a capacity read back not above the cap of the pause. A rebooted controller starts at its stored maximum; a wake must not find it there. A `$GS` that shows 0x00 with the lock after an accepted `$FS` tells of a reboot that Nova did not see: the capacity read before it counts no more.
+- **The 0xFE reading is at most 1000 ms old when `$SB` leaves** (safety review of 1.9). A `$SB` that crosses an unseen reset is run in 0x00 and starts the charge, at the stored maximum. For a run target somebody asked for a charge; here nobody did. With readings every 5 s the release thus follows a `$GS` at once. A frame of the debug console makes the reading worthless.
+- **A controller with its delay timer enabled (flag 0x1000 in the same `$GS`) keeps its lock** (safety review of 1.9). Unlocked, the timer would wake it each second of its window: hours of wakes and `$FS`, a relay that may close on one lost `$AT`, a minimum off time that never ends, and a charge at the heartbeat fallback if Nova dies. Price: on such a unit a car that leaves under the lock is not seen, and the next one needs a resume, as with any other closed gate.
 - **This `$SB` is not a start.** Today any `$SB` clears the undo of the button and sets the "start in progress" of the sun (`poll_transmit`). For a pause target it only keeps `wake_sent`, the safe side for the off time. Otherwise a second press, meant as "stay paused", would let the next slot start the car.
 - *Gained too:* the screen knows if a car is there, and such a pause can be handed over to the next Nova run.
 - *Alternative:* open the gate until the car is seen. Each power cut would then close the relay for a moment, and a car swapped during the lock would still be taken for the first one.
 - **Probe 0.3, 2026-12-24: go.** On the chain [L2]: `$FS`, 0xFE locked without the car, `$SB` 30 s later, 0xFE unlocked with the car; twice, once with the car gone; no `$FE`, nothing but 0xFE. Not proven there: a relay that stays open, a real boot in 0x00, the flag of a real sleeping controller (the simulator freezes it, the relay copied the source), the delay timer. All in 6.3.
 - *What changes for solar:* after a power cut at night the start is `$FE` alone, no longer `$SB` then `$FE`. Two solar tests and the test oracle that forbids `$SB` during a solar pause change with it, on purpose (1.7).
-- *The delay timer* of the controller, if someone enabled it, runs again once unlocked. A wake in its window is paused again within 1000 ms, as in any pause today.
+- *Left over, accepted:* a reset in the last second before `$SB`, itself unseen. `$FS` answers the boot notice at once, before the relay closes; only a line dead in Nova's receive direction from that very moment lets the charge go on, at the heartbeat fallback after 30 s.
 
 ### D5. After a restart
 
@@ -157,7 +161,7 @@ The queue, the outcome and the settings revision are those of every other comman
 - INV6. Without a reset by the installer, the session on core 1 and in core 0's meter differ by at most 1 Wh and 1 s, plus one publish period when Nova starts during a charge.
 - INV7. A change to Off is stored as fast as today, whatever the limit, the record version and the image mark.
 - INV8. No write is caused by counting.
-- INV9. `$SB` leaves for a pause target only after 0xFE was read since the last accepted `$FS` of this controller boot, with no user pause, no external stop, and no closed gate but the waits of D4b. It is never a start: no `$FE` follows it but by the resume rules, and the undo of the button stays.
+- INV9. `$SB` leaves for a pause target only when 0xFE was read at most 1000 ms before, since the last accepted `$FS` of this controller boot, with the delay timer off, no user pause, no external stop, and no closed gate but the waits of D4b. It is never a start: no `$FE` follows it but by the resume rules, and the undo of the button stays.
 
 ## Failure modes, by step
 
@@ -169,7 +173,7 @@ Steps: S1 the limit is set; S2 it counts; S3 it is reached, `$FS`; S4 it ends; S
 | S2 | Impossible current: time counts, energy does not (`energy-meter`) | At most 300 s of charging not counted | Same | Meter reset by the installer: the running count goes on; after a restart it begins again in full (D5) | n/a | Link down: nothing counted, and Nova cannot stop the car anyway. `$GG` silent: neither counts, the limit is late by the silence |
 | S3 | `$FS` lost: sent again, as for any gate | Not stored yet: up to 300 s more. Stored: `$FS` at boot, before any charge if the boot lock holds | Handed over (A11), the gate stays closed | A resume in the same instant: before `$FS` is taken it is accepted and the charge does not stop; after it, "too soon" for 30 s | n/a | Link down when it is reached: cannot be, nothing counts |
 | S4 | `$FE` refused: "paused externally", as today | Limit ended, not stored: it may be back at boot, reached; the unplug ends it (D4), or a resume | Same | Remove and resume together: the second finds no limit | n/a | Unplug not seen (flag missing on some controller): the limit stays reached and the next car waits. The screen says why; Resume and the button end it |
-| S4b | `$SB` refused or unanswered: the rules of today; meanwhile the limit stays reached and only a resume, the button or a new limit ends it. A controller that reboots asleep without its boot notice reads as an external stop, as today: the lock stays until a resume | Locked again at the next boot, released again | Same | User pause or Off before the release: the lock stays | n/a | Lock released but the flag of the car wrong: as "unplug not seen" |
+| S4b | `$SB` refused or unanswered: the rules of today; meanwhile the limit stays reached and only a resume, the button or a new limit ends it. A controller that reboots asleep without its boot notice reads as an external stop, as today: the lock stays until a resume. Delay timer enabled: the lock stays | Locked again at the next boot, released again. Reset unseen: "Left over" in D4b | Nova alone, before the release: the sleeping controller reads as an external stop, the lock stays until a resume | User pause or Off before the release: the lock stays | n/a | Reading older than 1000 ms: no `$SB` before the next one. Lock released but the flag of the car wrong: as "unplug not seen" |
 | S5 | Write fails: the limit runs unsaved, warning as today, retried each second | Old or new record, never a mix | Same | Off at the same time: Off is due at once and takes the limit with it | n/a | Damaged record: mode Off, no limit |
 
 ## Risks / Trade-offs

@@ -21,7 +21,7 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 - [x] 1.6 Boot lock in `rapi` (D4b). Verify: the scenarios of "A paused controller may be unlocked asleep"; the random sequences of "Link output invariants for the boot lock release" with the new pause target [L1]
 - [x] 1.7 Boot lock in the charger. Verify: the scenarios of "The boot lock does not outlast a wait", "Lock released at night"; every present scenario on the lock with an external stop, a user pause, mode Off or another gate unchanged; the test oracle allows `$SB` in a wait only on a controller read asleep since Nova's `$FS`, and the two solar tests of a start after a reboot expect `$FE` alone; the factory reset hold after a release; INV9 [L1]
 - [x] 1.8 Restart (D4, D5). Verify: the scenarios of "The limit survives a restart", the restart scenarios of "Unplugging ends the limit"; INV3 on random orders of cut, restart, controller reboot, unplug and plug-in; hand-over of a pause by this gate [L1]
-- [ ] 1.9 Code review by a read-only `senior-dev`, and `safety-reviewer` on the group. Verify: findings fixed or answered
+- [ ] 1.9 Code review by a read-only `senior-dev`, and `safety-reviewer` on the group (2026-12-24: no high finding; three medium ones: delay timer, age of the 0xFE reading, a hollow test leg; D4b and the specs follow). Verify: findings fixed or answered; the scenarios of "The sleep behind a release under a pause" and "Delay timer enabled on the controller"
 
 ## 2. `config` (`rust-dev`)
 
@@ -42,13 +42,13 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 
 - [ ] 4.1 The choice "This charge" in the limit dialog. Verify: "Two hours", "Clock not set", "Smallest phone"; no "Planned" text left there; `tools/ui-size.sh origin/main` reported [L1]
 - [ ] 4.2 Progress, banner and main action. Verify: "In progress", "Reached", "Set before plug-in", "No scrolling", "Session limit reached" in both languages [L1]
-- [ ] 4.3 Help topic and guides, English and French, for non-technicians. Verify: the help check passes; the French says "firmware" and no developer term
+- [ ] 4.3 Help topic and guides, English and French, for non-technicians. The guides say when a new car needs a resume (D4, delay timer) and that a limit reached just before a power cut may count up to 5 min again. Verify: the help check passes; the French says "firmware" and no developer term
 - [ ] 4.4 Code review by a fresh `web-ui-dev`. Verify: findings fixed or answered
 
 ## 5. Emulated chain [L2]
 
 - [ ] 5.1 Limit of 300 s: reached, `$FS`, unplug, next plug-in charges. Verify: a test in `tests/l2/` passes on `test esp32s3` [L2]
-- [ ] 5.2 Power cut and Nova restart with a limit in progress and with a limit reached. Verify: the same test file [L2]
+- [ ] 5.2 Power cut and Nova restart with a limit in progress and with a limit reached. Verify: the same test file, which fails if the glue forgets the saved session or the saved limit [L2]
 - [ ] 5.3 `tools/check.sh` on the merged tree. Verify: it passes [L1, L2]
 
 ## 6. Hardware [L3], owner
@@ -58,3 +58,4 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 - [ ] 6.3 With the limit reached, cut and restore the power of Nova and the controller, unplug the car a minute later, plug it in again: no relay click at power-up nor 30 s later, the page says if the car is there, and it charges by itself (A13). On a real v8.2 controller at least. Verify: owner's report [L3]
 - [ ] 6.4 The page on the owner's phone in French: set, follow, remove. Verify: owner's report [L3]
 - [ ] 6.5 A real car stopped by 2 h or 10 kWh: added to `v1-real-charger-validation`, not needed to archive. Verify: the line is there
+- [ ] 6.6 On the v8.2 controller: (a) its delay timer enabled, power cut inside its window with a limit reached: no relay click, and Resume starts the charge; (b) after a release, Nova unplugged from the controller: it stays asleep for 10 min. Verify: owner's report [L3]

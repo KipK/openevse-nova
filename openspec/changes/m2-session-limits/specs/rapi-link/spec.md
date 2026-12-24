@@ -3,19 +3,11 @@
 ## ADDED Requirements
 
 ### Requirement: A paused controller may be unlocked asleep
-With a pause target that asks for the release of the boot lock, Nova SHALL send `$SB` only by every rule of a release for a run target (heartbeat, voltage, fresh target of the generation, booting controller, refusal, no answer), and only when a `$FS` was accepted since the controller's last boot, a `$GS` answered after it shows 0xFE with the flag, no missed heartbeat waits to be cleared, and the capacity read back is not above the cap of the pause. No `$FE` SHALL follow it.
+With a pause target that asks for the release of the boot lock, Nova SHALL send `$SB` only by every rule of a release for a run target (heartbeat, voltage, fresh target of the generation, booting controller, refusal, no answer), and only to a controller known to sleep by Nova's `$FS` ("The sleep behind a release under a pause"). No `$FE` SHALL follow it.
 
 #### Scenario: Asleep and locked
 - **WHEN** the target is a pause that asks for the release, `$FS` was accepted and the next `$GS` shows 0xFE with flag 0x4000
 - **THEN** `$SB` is sent once, and the following `$GS` shows 0xFE without the flag
-
-#### Scenario: Not asleep yet
-- **WHEN** the same target is given and the last `$GS` shows state 0x00 with the flag
-- **THEN** no `$SB` is sent before a `$GS` shows 0xFE
-
-#### Scenario: Current not lowered yet
-- **WHEN** the controller rebooted to its stored maximum of 32 A, the permitted current is 10 A, and the `$SC` that lowers it was refused and waits for its retry
-- **THEN** no `$SB` is sent before a capacity of 10 A or less is read back
 
 #### Scenario: Pause that does not ask for it
 - **WHEN** the target is a pause without that request and the controller sleeps with its lock
@@ -24,6 +16,41 @@ With a pause target that asks for the release of the boot lock, Nova SHALL send 
 #### Scenario: Release refused
 - **WHEN** the reply to this `$SB` is `$OK 1`
 - **THEN** it is reported and retried only after a later `$GS` shows no fault, and the controller stays paused
+
+### Requirement: The sleep behind a release under a pause
+A release under a pause SHALL need all of these:
+- a `$FS` accepted since the controller's last boot;
+- a `$GS` sent after it, at most 1000 ms before `$SB`, that shows 0xFE with the lock flag 0x4000 and without the delay timer flag 0x1000, and no debug console frame sent since;
+- no missed heartbeat waiting to be cleared;
+- a capacity read back since that boot, not above the cap of the pause.
+
+#### Scenario: Not asleep yet
+- **WHEN** the target is a pause that asks for the release and the last `$GS` shows state 0x00 with the flag
+- **THEN** no `$SB` is sent before a `$GS` shows 0xFE
+
+#### Scenario: Current not lowered yet
+- **WHEN** the controller rebooted to its stored maximum of 32 A, the permitted current is 10 A, and the `$SC` that lowers it was refused and waits for its retry
+- **THEN** no `$SB` is sent before a capacity of 10 A or less is read back
+
+#### Scenario: Old reading
+- **WHEN** the release is asked for 3000 ms after the last `$GS`, which showed 0xFE with the flag
+- **THEN** no `$SB` is sent before the next `$GS` shows it again
+
+#### Scenario: Reboot between the reading and the release
+- **WHEN** the controller resets, unseen, 1500 ms after such a `$GS`, and the release is asked for while it is still silent
+- **THEN** no `$SB` is sent, and the controller finds none in its serial port when it starts
+
+#### Scenario: Delay timer enabled
+- **WHEN** the controller sleeps with its lock, by Nova's `$FS`, and its flags also show 0x1000
+- **THEN** no `$SB` is sent as long as a `$GS` shows 0x1000
+
+#### Scenario: Unseen reboot to the stored maximum
+- **WHEN** `$AT 00` and `$AB` are lost, and the next `$GS` shows 0x00 with the lock after an accepted `$FS`
+- **THEN** the capacity read before that reboot allows no `$SB`: one is set or read back first
+
+#### Scenario: Console frame before the release
+- **WHEN** the debug console sent `$FE` to a controller read asleep and locked, and the `$GS` after it is lost
+- **THEN** no `$SB` is sent before a new `$GS` shows 0xFE
 
 ## MODIFIED Requirements
 

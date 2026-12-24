@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: The boot lock does not outlast a wait
-When Nova pauses a controller that shows its boot lock, and the only closed gates are a reached session limit or a wait for the sun, with no user pause and no external stop, Nova SHALL ask for the release of the lock while the controller sleeps, once the minimum off time has passed. This SHALL NOT be the end of the pause nor a start: `$FE` SHALL follow only by the resume rules. In every other case the lock SHALL stay.
+When Nova pauses a controller that shows its boot lock, and the only closed gates are a reached session limit or a wait for the sun, with no user pause and no external stop, Nova SHALL ask for the release of the lock while the controller sleeps, once the minimum off time has passed. A controller whose delay timer is enabled SHALL keep its lock. This SHALL NOT be the end of the pause nor a start: `$FE` SHALL follow only by the resume rules. In every other case the lock SHALL stay.
 
 #### Scenario: Power cut with a limit reached
 - **WHEN** power returns with a session limit reached, and the controller starts in state 0x00 with its boot lock
@@ -12,6 +12,10 @@ When Nova pauses a controller that shows its boot lock, and the only closed gate
 #### Scenario: Any other gate
 - **WHEN** a session limit is reached and the installer record is unreadable, a firmware update holds the charge, the fault reading is stale, or load shedding allows less than 6000 mA
 - **THEN** no `$SB` is sent while that gate is closed
+
+#### Scenario: Delay timer enabled on the controller
+- **WHEN** power returns with a session limit reached, and the controller boots in 0x00 with its lock and its delay timer enabled, inside its time window
+- **THEN** `$FS` is sent, no `$SB` is sent, the controller stays asleep, and a resume starts the charge
 
 #### Scenario: External stop under the lock
 - **WHEN** an external stop is latched on a controller that shows its boot lock
