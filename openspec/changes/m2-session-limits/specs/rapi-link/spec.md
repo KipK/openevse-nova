@@ -22,7 +22,7 @@ A release under a pause SHALL need all of these:
 - a `$FS` accepted since the controller's last boot;
 - a `$GS` sent after it, at most 1000 ms before `$SB`, that shows 0xFE with the lock flag 0x4000 and without the delay timer flag 0x1000, and no debug console frame sent since;
 - no missed heartbeat waiting to be cleared;
-- a capacity read back since that boot, not above the cap of the pause.
+- a capacity not above the cap of the pause, set again as "The current is set again right before a start" says.
 
 #### Scenario: Not asleep yet
 - **WHEN** the target is a pause that asks for the release and the last `$GS` shows state 0x00 with the flag
@@ -30,7 +30,7 @@ A release under a pause SHALL need all of these:
 
 #### Scenario: Current not lowered yet
 - **WHEN** the controller rebooted to its stored maximum of 32 A, the permitted current is 10 A, and the `$SC` that lowers it was refused and waits for its retry
-- **THEN** no `$SB` is sent before a capacity of 10 A or less is read back
+- **THEN** no `$SB` is sent before 10 A or less is set
 
 #### Scenario: Old reading
 - **WHEN** the release is asked for 3000 ms after the last `$GS`, which showed 0xFE with the flag
@@ -52,8 +52,8 @@ A release under a pause SHALL need all of these:
 - **WHEN** the debug console sent `$FE` to a controller read asleep and locked, and the `$GS` after it is lost
 - **THEN** no `$SB` is sent before a new `$GS` shows 0xFE
 
-### Requirement: The current is set again right before the release
-Before every `$SB` Nova SHALL send `$SC` with the current of the target in force, for a pause its cap or the lower current last read, even when already applied. `$SB` SHALL be the next control frame once that `$SC` is applied. Without an answer, after a refusal, or when the target's current changed meanwhile, no `$SB` SHALL be sent before a new `$SC`.
+### Requirement: The current is set again right before a start
+Before every `$SB` and `$FE` Nova SHALL send `$SC` with the current of the target in force, for a pause its cap or the lower current last read, even when already applied. The `$SB` or `$FE` SHALL be the next control frame once that `$SC` is applied; a `$FE` MAY also follow its `$SB` directly. Otherwise a new `$SC` SHALL come first, the same one at most once per 1000 ms.
 
 #### Scenario: Unseen reset, then a resume
 - **WHEN** a controller asleep with its lock at 6 A resets unseen to 0x00 and its stored maximum of 32 A, and a run target of 6 A marked wake comes before the next reading
@@ -67,9 +67,17 @@ Before every `$SB` Nova SHALL send `$SC` with the current of the target in force
 - **WHEN** the reset comes between the `$GS` and the `$SB` of a release under a pause with a cap of 10 A
 - **THEN** no more than 10 A is set when the charge starts, and `$FS` follows at the first reading that shows it
 
+#### Scenario: Unseen reset without a boot lock
+- **WHEN** a controller without boot lock nor voltage check resets unseen during a pause at 6 A, charges at its stored maximum of 32 A until Nova's `$FS`, and a resume at 6 A comes before the next `$GC`
+- **THEN** `$SC 6 V` is sent and applied before `$FE`, and the charge resumes at 6 A
+
 #### Scenario: Current not confirmed
-- **WHEN** the `$SC` before the release gets no answer
-- **THEN** no `$SB` is sent before a `$SC` is applied
+- **WHEN** the `$SC` before the release or the wake gets no answer
+- **THEN** no `$SB` and no `$FE` is sent before a `$SC` is applied
+
+#### Scenario: Slow turns
+- **WHEN** every turn of Nova comes 200 ms after the reply to `$SC`
+- **THEN** at most one such `$SC` is sent per 1000 ms, and polls and heartbeats go on
 
 ## MODIFIED Requirements
 

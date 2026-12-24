@@ -94,8 +94,8 @@ Any other closed gate keeps the lock: none of them needs to know if the car left
 
 - *What the lock protects:* a controller that starts charging before Nova is ready. Here Nova is ready, its heartbeat is set, and the controller sleeps. From then on it is in the state of any ordinary pause: a wake of its own is paused again within 1000 ms, and without Nova the heartbeat applies.
 - `TargetKind::Pause` carries the request. The charger gives it only in that case, with the button owned by Nova: the conditions of the hand-over (A11). An external stop, a user pause and mode Off keep the lock, as every present scenario asks.
-- In the link the release keeps **every** condition of `boot_lock_release_due`, plus: no pending clear of a missed heartbeat, and a capacity read back not above the cap of the pause. A rebooted controller starts at its stored maximum; a wake must not find it there. A `$GS` that shows 0x00 with the lock after a `$FS`, answered or not, tells of a reboot that Nova did not see, or of a lost `$FS`: the capacity read before it counts no more.
-- **The 0xFE reading is at most 1000 ms old when `$SB` leaves** (safety review of 1.9). A `$SB` that crosses an unseen reset is run in 0x00 and starts the charge, at the stored maximum. For a run target somebody asked for a charge; here nobody did. With readings every 5 s the release thus follows a `$GS` at once. A frame of the debug console makes the reading worthless.
+- In the link the release keeps **every** condition of `boot_lock_release_due`, plus: no pending clear of a missed heartbeat, and a capacity read back not above the cap of the pause. A rebooted controller starts at its stored maximum; a wake must not find it there. A `$GS` that shows 0x00 with the lock after a `$FS`, answered or not, tells of a reboot that Nova did not see, or of a lost `$FS`: the current is set again before `$SB` anyway (D4c).
+- **The 0xFE reading is at most 1000 ms old when `$SB` leaves** (safety review of 1.9). A `$SB` that crosses an unseen reset is run in 0x00 and starts the charge. For a run target somebody asked for a charge; here nobody did. With readings every 5 s the release thus follows a `$GS` at once. A frame of the debug console makes the reading worthless.
 - **A controller with its delay timer enabled (flag 0x1000 in the same `$GS`) keeps its lock** (safety review of 1.9). Unlocked, the timer would wake it each second of its window: hours of wakes and `$FS`, a relay that may close on one lost `$AT`, a minimum off time that never ends, and a charge at the heartbeat fallback if Nova dies. Price: on such a unit a car that leaves under the lock is not seen, and the next one needs a resume, as with any other closed gate.
 - **This `$SB` is not a start.** Today any `$SB` clears the undo of the button and sets the "start in progress" of the sun (`poll_transmit`). For a pause target it only keeps `wake_sent`, the safe side for the off time. Otherwise a second press, meant as "stay paused", would let the next slot start the car.
 - *Gained too:* the screen knows if a car is there, and such a pause can be handed over to the next Nova run.
@@ -104,15 +104,20 @@ Any other closed gate keeps the lock: none of them needs to know if the car left
 - *What changes for solar:* after a power cut at night the start is `$FE` alone, no longer `$SB` then `$FE`. Two solar tests and the test oracle that forbids `$SB` during a solar pause change with it, on purpose (1.7).
 - *Left over, accepted:* a reset in the last second before `$SB`, itself unseen. `$FS` answers the boot notice at once, before the relay closes; only a line dead in Nova's receive direction from that very moment lets the charge go on, at the heartbeat fallback after 30 s. And a reboot between the resync's `$GC` and the first `$FS`, all its notices lost: the capacity rule does not see it, the next `$GG` or `$GC` corrects it within 30 s, and `$SB` alone wakes nothing.
 
-### D4c. The current is set again before every release
+### D4c. The current is set again before every start
 
-Found by a random case of 1.11; older than this change, on `main` too. `$SB` starts a charge in 0x00. The release trusted a current applied before; a controller that has reset unseen since is back at its stored maximum. The charge then starts there, 32 A for a target of 6 A: about 1 s with the voltage check, up to 10 s without it and with `$AT` lost. Load shedding, the user's limit and the installer maximum are exposed alike: the link knows only the target.
+Found by a random case of 1.11 and its review; older than this change, on `main` too. Nova trusted a current applied before; a controller that has reset unseen since is back at its stored maximum, 32 A for a target of 6 A:
 
-So `$SC` with the target goes right before each `$SB`, applied or not. Under a pause: the lower of its cap and the current last read, 6 A at least, since a pause never raises a known current. Cost: one frame per release, about 50 ms.
+- `$SB` starts a charge in 0x00: about 1 s above the target with the voltage check, up to 10 s without it and with `$AT` lost.
+- `$FE` after a pause, on a unit without boot lock nor voltage check, with `$AT` lost: the controller has restarted by itself and Nova's `$FS` paused it, nothing said "reboot". Up to 30 s, until the next `$GC`.
+
+Load shedding, the user's limit and the installer maximum are exposed alike: the link knows only the target.
+
+So `$SC` with the target goes right before each `$SB` and `$FE`, applied or not. Under a pause: the lower of its cap and the current last read, 6 A at least, since a pause never raises a known current. Cost: one frame per start, about 50 ms. When something came between the two, the same `$SC` waits its 1000 ms: a line or a turn that is always slow must not fill the link with `$SC`.
 
 - *Alternative, a fresh `$GG` or `$GC`:* the first says nothing on a unit without the voltage check, the second needs a `$SC` after it.
-- *Not for `$FE`:* it wakes only a sleeping controller. One that resets with its lock off starts by itself, at its stored maximum, whatever Nova sends: the re-send after a reboot corrects it. Left over: an unseen reset into the sleep of the delay timer, then `$FE` before the next reading.
-- *Left over:* a reset between the answer of `$SC` and `$SB`, some milliseconds.
+- *Not covered:* a controller without boot lock that resets during a charge restarts by itself at its stored maximum, whatever Nova sends. The voltage check or `$AT` tells within about 1 s; without both, the next `$GC` corrects it within 30 s.
+- *Not covered:* a reset between the answer to `$SC` and the next frame: some milliseconds, or the length of a stall of core 1, since Nova counts from the moment it reads the answer. And a controller built with `PP_AUTO_AMPACITY`, which sets the cable's own current when a car connects.
 
 ### D5. After a restart
 
