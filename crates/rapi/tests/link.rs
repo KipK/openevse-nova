@@ -689,6 +689,7 @@ fn scenario_reboot_notice_lost_with_boot_lock_enabled() {
     let mut h = Harness::new(cfg, ctl);
     h.core = Some(RUN_16);
     h.start();
+    h.advance(1_000);
     assert!(h.bodies().contains(&"SB"), "lock released");
     h.advance(6000);
     let _lost = h.ctl.reboot(h.now, 0x02);
@@ -1240,6 +1241,7 @@ fn scenario_boot_lock_release_refused() {
     ctl.boot_locked = true;
     ctl.override_next("SB", Override::Ok("1"));
     let mut h = Harness::started(ctl, Some(RUN_16));
+    h.advance(1_000);
     assert_eq!(count(&h, 0, "SB"), 1);
     assert!(h.has_event(LinkEvent::BootLockRefused(BootLockRefusal::ControllerFault)));
     h.ctl.state = 0x05; // ground fault
@@ -1250,8 +1252,8 @@ fn scenario_boot_lock_release_refused() {
     let sb = h.sent.iter().rposition(|s| s.body == "SB").unwrap();
     assert_eq!(count(&h, 0, "SB"), 2);
     assert_eq!(
-        h.sent[sb - 1].body,
-        "GS",
+        h.bodies()[sb - 2..sb],
+        ["GS", "SC 16 V"],
         "retried after a GS without fault"
     );
     assert!(!h.ctl.boot_locked);

@@ -1926,8 +1926,9 @@ fn pause_after_a_boot_lock_release_of_a_controller_last_read_asleep() {
     h.set_installer_max(0);
     h.advance_until(3000, |h| h.index_of(from, "FS").is_some());
     assert!(!h.ctl.drop_next_at, "the `$AT fe` was lost");
-    assert_eq!(h.bodies_from(from)[..2], ["SB", "FS"], "no reading between");
-    let fs_at = h.sent[from + 1].at_ms;
+    let frames = h.bodies_from(from);
+    assert_eq!(frames[..3], ["SC 16 V", "SB", "FS"], "no reading between");
+    let fs_at = h.sent[from + 2].at_ms;
     h.set_installer_max(32_000);
     assert_no_wake_for_one_off_time(&mut h, fs_at, "$FS");
 }

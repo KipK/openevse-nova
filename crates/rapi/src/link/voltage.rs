@@ -6,7 +6,7 @@
 //! charger each turn; the output is the `$SV` frame and the reboot verdict on a `$GG` reply.
 //! Everything except the input and the loop breaker is a fact of one controller boot
 //! (`BootState`), reset on `$AB`, on a detected lost reboot and when the link goes down.
-use super::{after, Link, Phase, VoltageCheck, MAX_VOLTAGE_MV, MIN_VOLTAGE_MV};
+use super::{after, JustDone, Link, Phase, VoltageCheck, MAX_VOLTAGE_MV, MIN_VOLTAGE_MV};
 
 /// Known controller boot defaults of `m_Voltage` (`MV_FOR_L1`, `MV_FOR_L2`, and the 230 V
 /// a build may set, design A4b). A `$SV` never carries one, so a controller back at its
@@ -21,10 +21,6 @@ const RESEND_STEP_MV: u32 = 1000;
 const UNANSWERED_LIMIT: u8 = 3;
 /// Two lost reboots reported by the voltage check alone within this time trip the breaker.
 const BREAKER_WINDOW_MS: u64 = 60_000;
-/// A synced `$SV` is taken at most this long after the matching `$GG` reply: the runtime
-/// asks for the next frame right after feeding the bytes, so a later call means a stalled
-/// turn, and the controller may have reset meanwhile (residual window of design D3).
-pub(super) const WINDOW_MS: u64 = 50;
 
 /// The value on the wire for an effective voltage: a controller default minus 1 mV. The
 /// energy meter keeps the effective voltage; 1 mV is below every display and the re-send
@@ -69,11 +65,11 @@ impl Link {
     }
 
     /// The value of a synced `$SV` due in this slot, if any: only right after a matching
-    /// `$GG` reply (within `WINDOW_MS`, no boot report since), at least 30000 ms after the previous `$SV`, the unresolved value first.
+    /// `$GG` reply (`JUST_DONE_MS`, no boot report since), at least 30000 ms after the previous
+    /// `$SV`, the unresolved value first.
     pub(super) fn voltage_resend(&self) -> Option<u32> {
         let b = &self.boot;
-        let reply_ms = b.voltage_window?;
-        if self.now_ms > after(reply_ms, WINDOW_MS)
+        if !self.just_done(JustDone::VoltageMatched)
             || b.boot_reported
             || self.phase != Phase::Synced
         {

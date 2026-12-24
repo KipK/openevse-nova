@@ -1,5 +1,7 @@
 //! Spec `rapi-link`, "A paused controller may be unlocked asleep" and "The sleep behind a release
-//! under a pause" (change `m2-session-limits`, design D4b, tasks 1.6 and 1.9). Every `$SB` also meets `link_support::pause_release`. L1.
+//! under a pause" (change `m2-session-limits`, design D4b, tasks 1.6 and 1.9), and "The current is set
+//! again right before a start" (D4c, task 1.12), for a run target too. Every `$SB` also meets
+//! `link_support::pause_release` and `Harness::check_release_current`. L1.
 mod link_support;
 
 use link_support::{line, without_boot_notice, Cause, FakeController, Harness, Override};
@@ -257,9 +259,13 @@ fn read_again(mut h: Harness) -> Harness {
     h
 }
 
+fn ask(h: &mut Harness, target: TargetKind) {
+    h.core = Some(target);
+    h.set_target(target);
+}
+
 fn ask_for_the_release(h: &mut Harness) {
-    h.core = Some(TargetKind::PauseUnlock);
-    h.set_target(TargetKind::PauseUnlock);
+    ask(h, TargetKind::PauseUnlock);
 }
 
 /// With the 5000 ms period of the readings.
@@ -352,8 +358,8 @@ fn scenario_unseen_reboot_to_the_stored_maximum() {
         assert_eq!((h.ctl.state, h.ctl.capacity_a), (0x00, 32));
         let from = h.sent.len();
         ask_for_the_release(&mut h);
-        // The `$AT` of the sleep tells the current, or the next poll of `$GC`.
-        h.advance(if at_events { 10_000 } else { 40_000 });
+        // Without the `$AT` of the sleep nothing tells the current before the release.
+        h.advance(10_000);
         let after = h.bodies_from(from);
         let first = |body: &str| after.iter().position(|b| *b == body).unwrap();
         assert!(first("SC 10 V") < first("SB"), "{after:?}");
@@ -389,7 +395,6 @@ fn scenario_console_frame_before_the_release() {
         let from = h.sent.len();
         ask_for_the_release(&mut h);
         assert_eq!(count(&h, "SB"), 0, "{:?}", h.bodies_from(from));
-        // The 0x00 of a `$FE` looks like a reboot: the current is read again too.
         h.advance(2 * SETTLED_MS);
         let after = h.bodies_from(from);
         let sb = after.iter().position(|b| *b == "SB").expect("released");
@@ -429,6 +434,183 @@ fn the_clear_goes_before_the_release() {
     h.link.request_status_now(h.now);
     ask_for_the_release(&mut h);
     h.advance(3_000);
-    assert_eq!(h.bodies_from(from)[..3], ["GS", "SY 30 6", "SB"]);
+    let after = h.bodies_from(from);
+    assert_eq!(after[..4], ["GS", "SY 30 6", "SC 6 V", "SB"]);
+    assert_released(&h);
+}
+
+// ---- 1.12: the current is set again right before a start ------------------------------------
+
+fn wake(current_a: u8) -> TargetKind {
+    TargetKind::Run {
+        current_a,
+        start: Start::Wake,
+    }
+}
+
+/// Every byte of that boot is lost: in 0x00 with its lock, at its stored maximum.
+fn reset_unseen(h: &mut Harness) {
+    let _lost = h.ctl.boot(h.now, false);
+    assert!(h.ctl.boot_locked);
+    assert_eq!((h.ctl.state, h.ctl.capacity_a), (0x00, 32));
+}
+
+/// Until the charge starts; the current it starts at.
+fn charge_starts_at(h: &mut Harness) -> u8 {
+    h.advance_until(SETTLED_MS, |h| h.ctl.state == 0x03);
+    assert_eq!(h.ctl.state, 0x03, "{:?}", h.bodies());
+    h.ctl.capacity_a
+}
+
+/// `$SB` starts that charge: `$FE` does nothing in 0x00.
+#[test]
+fn scenario_unseen_reset_then_a_resume() {
+    for at_events in [false, true] {
+        let mut h = booted(TargetKind::Pause, |ctl| ctl.at_events = at_events);
+        h.set_console_limits(ConsoleLimits {
+            permitted_ma: 6_000,
+            ..h.console_limits
+        });
+        let mut h = read_again(h);
+        assert_eq!(h.ctl.capacity_a, 6);
+        reset_unseen(&mut h);
+        let from = h.sent.len();
+        ask(&mut h, wake(6));
+        assert_eq!(h.bodies_from(from)[..2], ["SC 6 V", "SB"]);
+        assert_eq!(charge_starts_at(&mut h), 6);
+        for _ in 0..60_000 {
+            h.advance(1);
+            assert!(h.ctl.capacity_a <= 6 && h.ctl.state == 0x03);
+        }
+    }
+}
+
+/// Nova read the reboot and paused it again, but nothing told it the current: the next `$GC` would.
+#[test]
+fn scenario_unseen_reset_no_voltage_check() {
+    let mut h = just_read(|ctl| {
+        ctl.voltmeter = true;
+        ctl.at_events = false;
+    });
+    let polls = count(&h, "GC");
+    h.advance_until(40_000, |h| count(h, "GC") > polls);
+    reset_unseen(&mut h);
+    h.advance(20_000);
+    assert_eq!((h.ctl.state, h.ctl.capacity_a), (0xFE, 32));
+    assert_eq!(h.link.snapshot().capacity_a.unwrap().value, 6);
+    let from = h.sent.len();
+    ask(&mut h, wake(10));
+    assert_eq!(charge_starts_at(&mut h), 10);
+    assert_eq!(h.bodies_from(from)[..3], ["SC 10 V", "SB", "FE"]);
+}
+
+/// Accepted (D4b, "Left over"): nobody asked for that charge.
+#[test]
+fn scenario_unseen_reset_release_under_a_pause() {
+    for at_events in [false, true] {
+        let mut h = just_read(|ctl| ctl.at_events = at_events);
+        reset_unseen(&mut h);
+        let (from, reset) = (h.sent.len(), h.now);
+        ask_for_the_release(&mut h);
+        assert_eq!(h.bodies_from(from)[..2], ["SC 6 V", "SB"]);
+        let started = h.ctl.transitions.iter().find(|t| t.to == 0x03);
+        assert_eq!(started.map(|t| t.at_ms), Some(reset));
+        assert_eq!(h.ctl.capacity_a, 6);
+        while !h.bodies_from(from).contains(&"FS") {
+            let read = h.link.snapshot().state.unwrap().value;
+            assert_ne!(read, 0x03, "read, but no $FS");
+            h.advance(1);
+            assert!(h.now < reset + 6_000, "still charging");
+            assert_eq!(h.ctl.capacity_a, 6);
+        }
+        h.advance(SETTLED_MS);
+        assert_eq!((h.ctl.state, count(&h, "FE")), (0xFE, 0));
+    }
+}
+
+/// No answer, or a refusal that does not print the current in force.
+#[test]
+fn scenario_current_not_confirmed() {
+    for target in [TargetKind::PauseUnlock, wake(10)] {
+        for (answer, retry_ms) in [
+            (Override::Mute, 2_000),
+            (Override::BareNak, 0),
+            (Override::Nk(""), 1_000),
+        ] {
+            let mut h = just_read(|_| {});
+            for _ in 0..2 {
+                h.ctl.override_next("SC", answer.clone());
+            }
+            let from = h.sent.len();
+            ask(&mut h, target);
+            h.advance(SETTLED_MS);
+            let sent = &h.sent[from..];
+            let sb = sent.iter().position(|s| s.body == "SB").expect("released");
+            let asked = sent[..sb].iter().filter(|s| s.body.starts_with("SC "));
+            let asked: Vec<u64> = asked.map(|s| s.at_ms).collect();
+            // The third is the first one applied; `check_release_current` wants it last.
+            assert!(asked.len() >= 3, "{target:?}, {answer:?}: {asked:?}");
+            assert!(
+                asked.windows(2).take(2).all(|w| w[1] >= w[0] + retry_ms),
+                "{target:?}, {answer:?}: {asked:?}"
+            );
+            assert!(h.ctl.capacity_a <= 10);
+        }
+    }
+}
+
+/// Every turn of Nova comes 200 ms after the answer to a `$SC`, too late for the start.
+#[test]
+fn scenario_slow_turns() {
+    for target in [TargetKind::PauseUnlock, wake(10)] {
+        let mut h = just_read(|_| {});
+        let (from, end) = (h.sent.len(), h.now + 60_000);
+        while h.now < end {
+            h.set_target_only(target);
+            let slow = h.step() && h.sent.last().is_some_and(|s| s.body.starts_with("SC "));
+            h.now += if slow { 200 } else { 1 };
+            h.ctl.tick(h.now);
+            while h.link.poll_event().is_some() {}
+        }
+        let times = |name: &str| -> Vec<u64> {
+            let sent = h.sent[from..].iter().filter(|s| s.body.starts_with(name));
+            sent.map(|s| s.at_ms).collect()
+        };
+        assert_eq!(times("SB"), [0; 0], "{target:?}");
+        let currents = times("SC ");
+        assert!(currents.len() >= 10, "{target:?}: {currents:?}");
+        assert!(currents.windows(2).all(|w| w[1] >= w[0] + 1_000));
+        let (polls, pulses) = (times("GS").len(), times("SY").len());
+        assert!(polls >= 11 && pulses >= 5, "{polls} GS, {pulses} SY");
+        // Turns in time again: the start goes on.
+        ask(&mut h, target);
+        h.advance(SETTLED_MS);
+        assert_eq!(count(&h, "SB"), 1, "{target:?}");
+    }
+}
+
+/// The target's current changes while the `$SC` before the release waits for its answer.
+#[test]
+fn a_current_lowered_before_the_release_is_set_first() {
+    let mut h = just_read(|_| {});
+    let from = h.sent.len();
+    h.delay_next_reply_ms = Some(500);
+    ask(&mut h, wake(10));
+    ask(&mut h, wake(8));
+    h.advance(1_000);
+    assert_eq!(h.bodies_from(from)[..3], ["SC 10 V", "SC 8 V", "SB"]);
+}
+
+/// A pause raises no current that it knows: the resume does.
+#[test]
+fn a_release_under_a_pause_keeps_a_lower_current() {
+    let mut h = just_read(|_| {});
+    h.set_console_limits(ConsoleLimits {
+        permitted_ma: 32_000,
+        ..h.console_limits
+    });
+    let from = h.sent.len();
+    ask_for_the_release(&mut h);
+    assert_eq!(h.bodies_from(from)[..2], ["SC 6 V", "SB"]);
     assert_released(&h);
 }

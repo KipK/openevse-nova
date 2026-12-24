@@ -206,7 +206,7 @@ fn an_unseen_reset_before_the_release_is_due_gets_no_release() {
         house.h.inject(&without_boot_notice(&boot));
         is_released(&mut house, UNLOCK_MS);
     };
-    for due_ms in (1_100..5_000).step_by(300) {
+    for due_ms in (200..5_000).step_by(300) {
         let mut house = stopped_by_the_limit();
         house.power_cut(3_600_000, 0, 0);
         house.stays_asleep(MIN_OFF_MS - due_ms);
@@ -341,9 +341,11 @@ fn scenario_controller_that_wakes_after_the_release() {
 }
 
 /// Accepted (D4b, "Left over"): the controller resets unseen between the reading and the `$SB`, which
-/// then starts a charge. It ends at the first reading that shows it.
+/// then starts a charge, at the 6 A of the reboot before: a pause raises no current that it knows (spec
+/// `rapi-link`, "The current is set again right before a start"). It ends at the first reading that
+/// shows it.
 #[test]
-fn a_release_that_crosses_an_unseen_reset_starts_a_charge_that_ends_at_once() {
+fn scenario_unseen_reset_release_under_a_pause() {
     let at_night = || {
         let mut house = house(Mode::Solar, NIGHT);
         house.run(120_000);
@@ -356,6 +358,7 @@ fn a_release_that_crosses_an_unseen_reset_starts_a_charge_that_ends_at_once() {
     for (wait, gate) in waits {
         for (at_events, reset_ms) in [(true, 0), (true, 900), (false, 0), (false, 900)] {
             let mut house = wait();
+            house.command(Command::SetPermanentLimit { limit_ma: 10_000 });
             house.h.hold_for_update(1);
             house.reboot();
             house.stays_asleep(60_000);
@@ -366,12 +369,14 @@ fn a_release_that_crosses_an_unseen_reset_starts_a_charge_that_ends_at_once() {
             }
             house.run(reset_ms);
             let _unseen = house.h.ctl.boot(house.h.now, false);
+            assert_eq!(house.h.ctl.capacity_a, 32);
             let (from, crossed) = (house.h.sent.len(), house.h.now);
             house.h.hold_for_update(0);
             assert_eq!(house.h.count(from, "SB"), 1);
             assert!(house.h.crossed_a_reset);
             let charge = |t: &Transition| t.at_ms == crossed && t.to == 0x03;
             assert!(house.h.ctl.transitions.iter().any(charge), "no charge");
+            assert_eq!(house.h.ctl.capacity_a, 6);
 
             // `$AT 03` in that ms, else the resync that the next `$GG` starts.
             while house.h.count(from, "FS") == 0 {

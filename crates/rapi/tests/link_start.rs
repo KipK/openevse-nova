@@ -885,6 +885,7 @@ fn fe_waits_after_a_relock_seen_in_the_same_generation() {
     let mut ctl = FakeController::charging_v9();
     ctl.boot_locked = true;
     let mut h = Harness::started(ctl, Some(unlock(16)));
+    h.advance(1_000);
     assert!(h.bodies().contains(&"SB"));
     h.ctl.at_events = true;
     h.core = Some(TargetKind::Pause);

@@ -162,15 +162,7 @@ fn run_op(house: &mut House, op: Op) -> Option<Result<(), Rejected>> {
                 let at = house.h.ctl.boot_report();
                 house.h.inject(&at);
             }
-            house.h.unseen_boot = !notified;
-            let end = now + ms;
-            while house.h.now < end && !house.h.crossed_a_reset {
-                house.run((end - house.h.now).min(100));
-            }
-            if house.h.crossed_a_reset {
-                return answer;
-            }
-            house.h.unseen_boot = false;
+            house.run(ms);
             let boot = house.h.ctl.finish_boot(house.h.now, false);
             let read = if notified {
                 boot
@@ -223,9 +215,6 @@ proptest! {
             }
             run_op(&mut without, op);
             run_op(&mut with, op);
-            if with.h.crossed_a_reset {
-                break;
-            }
             let frames = |house: &House| {
                 let sent = house.h.sent.iter();
                 sent.map(|s| (s.at_ms, s.body.clone())).collect::<Vec<_>>()
@@ -237,6 +226,7 @@ proptest! {
             };
             prop_assert_eq!(decisions(&without), decisions(&with), "after {:?}", op);
         }
+        prop_assert!(!with.h.crossed_a_reset);
     }
 }
 
@@ -266,8 +256,6 @@ struct Met {
     /// The boot lock released under a reached limit, by the lack of sun alone.
     unlocked_reached: u32,
     unlocked_by_sun: u32,
-    /// Cases ended by a `$SB` that crossed an unseen reset.
-    crossed_a_reset: u32,
 }
 
 fn held_by(house: &House) -> Option<PausedBy> {
@@ -404,11 +392,8 @@ fn a_reached_limit_holds_until_a_resume_and_ends_nothing_else() {
         let met = &mut *met.borrow_mut();
         for op in core::iter::once(first).chain(ops) {
             step(&mut house, op, met)?;
-            if house.h.crossed_a_reset {
-                met.crossed_a_reset += 1;
-                break;
-            }
         }
+        prop_assert!(!house.h.crossed_a_reset);
         Ok(())
     });
     match result {
@@ -594,9 +579,6 @@ fn no_plug_in_finds_a_reached_limit() {
             match step {
                 Step::Op(op) => {
                     run_op(&mut house, op);
-                    if house.h.crossed_a_reset {
-                        return Ok(());
-                    }
                 }
                 Step::LimitNotStored {
                     reached: at_the_end,
@@ -637,6 +619,7 @@ fn no_plug_in_finds_a_reached_limit() {
             }
         }
         next_car(&mut house, cars)?;
+        prop_assert!(!house.h.crossed_a_reset);
         restarts.add(&house.h.limit.restarts);
         Ok(())
     });

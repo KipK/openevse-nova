@@ -18,7 +18,7 @@ impl ChargerHarness {
     /// last reading slept when Nova read it.
     pub(super) fn is_unlock(&self, name: &str) -> bool {
         let target = self.ch.link().target_in_force().map(|t| t.kind);
-        let asleep = self.ctl.state == 0xFE || self.ctl.in_post() || self.reboot_unread();
+        let asleep = self.ctl.state == 0xFE || self.reboot_unread();
         name == "SB" && target == Some(TargetKind::PauseUnlock) && asleep
     }
 
@@ -26,12 +26,12 @@ impl ChargerHarness {
     /// the lack of sun closes a gate; a wake of the controller's own would find an allowed current.
     /// Mode Off, a user pause, an external stop, the update hold and the minimum off time are judged
     /// as for any `$SB`. The reading is a second old at most, so a reset that Nova could not see is
-    /// too: such a `$SB` is run at the end of the boot (accepted, D4b "Left over"), see
-    /// [`ChargerHarness::crossed_a_reset`].
+    /// too: such a `$SB` starts a charge (accepted, D4b "Left over"), within the caps all the same,
+    /// see [`ChargerHarness::crossed_a_reset`].
     pub(super) fn check_unlock(&mut self) {
         let now = self.now;
         let boot = self.ctl.transitions.last().filter(|_| self.reboot_unread());
-        if let Some(reset) = self.ctl.reset_at().or(boot.map(|t| t.at_ms)) {
+        if let Some(reset) = boot.map(|t| t.at_ms) {
             assert!(
                 now.saturating_sub(reset) <= READING_MAX_AGE_MS,
                 "unlock at {now} to a controller silent since its reset at {reset}"
@@ -75,18 +75,7 @@ impl ChargerHarness {
             !self.ctl.delay_timer_valid && !self.ctl.delay_timer_window,
             "unlock at {now} of a controller that its delay timer wakes"
         );
-        if self.crossed_a_reset {
-            return;
-        }
-        let bound_ma = self
-            .current_bound_ma()
-            .min(self.grid_cap_ma().unwrap_or(u32::MAX))
-            .max(MIN_LIMIT_MA);
-        assert!(
-            u32::from(self.ctl.capacity_a) * 1000 <= bound_ma,
-            "unlock at {now} with {} A set, {bound_ma} mA allowed",
-            self.ctl.capacity_a
-        );
+        self.check_set_current("unlock");
     }
 
     /// The controller took the unlock, or lost it.

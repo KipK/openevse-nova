@@ -2,12 +2,12 @@
 use super::ops::{Op, Poll, Step};
 use super::reconcile::{is_active, is_fault_state};
 use super::snapshot::observed;
-use super::types::{RunOp, RunOutcome};
+use super::types::RunOutcome;
 use super::variant;
 use super::voltage::Reading;
 use super::{
-    after, BootLockRefusal, FailReason, Fault, FeatureOutcome, InFlight, Link, LinkEvent, Phase,
-    RunState, TargetKind, COMMS_LOSS, HEARTBEAT_FALLBACK_A, STATE_BOOT, STATE_CHARGING,
+    after, BootLockRefusal, FailReason, Fault, FeatureOutcome, InFlight, JustDone, Link, LinkEvent,
+    Phase, RunState, TargetKind, COMMS_LOSS, HEARTBEAT_FALLBACK_A, STATE_BOOT, STATE_CHARGING,
     STATE_SLEEPING, VFLAG_BOOT_LOCK, VFLAG_DELAY_TIMER,
 };
 use crate::decode::{correlate, Correlation, DecodeError, Event, Inbound, Reply, ReplyKind};
@@ -159,6 +159,7 @@ impl Link {
                 if ok || printed {
                     self.boot.current_applied_for = Some(current_a);
                     self.boot.current_refused_a = None;
+                    self.boot.just_done = Some((JustDone::CurrentSet, self.now_ms));
                 } else {
                     // Refused without the current in force: the controller may still run
                     // an older, higher one (a `$SC` whose reply was lost). Nova's current
@@ -384,7 +385,6 @@ impl Link {
     pub(super) fn observe_capacity(&mut self, current_a: u8) {
         self.console_note_capacity();
         self.boot.capacity_a = Some(current_a);
-        self.boot.capacity_outdated = false;
         self.snapshot.capacity_a = observed(current_a, self.now_ms);
     }
 
@@ -491,7 +491,8 @@ impl Link {
                     self.controller_rebooted(true, false);
                 } else {
                     // Seen not rebooted one frame before a synced `$SV` (H2).
-                    self.boot.voltage_window = (reading == Reading::Matches).then_some(now);
+                    self.boot.just_done =
+                        (reading == Reading::Matches).then_some((JustDone::VoltageMatched, now));
                 }
             }
             Poll::Status => {
@@ -538,10 +539,6 @@ impl Link {
         self.snapshot.status_sent_at_ms = Some(sent_at_ms);
         // One frame in flight at a time: the `$GS` answered is the last one sent.
         self.snapshot.status_reply_to = Some(self.status_sends);
-        let run_command = self.snapshot.run_command;
-        self.boot.capacity_outdated |= run_command.is_some_and(|rc| rc.op == RunOp::Sleep)
-            && status.state == STATE_BOOT
-            && status.vflags & VFLAG_BOOT_LOCK != 0;
         self.observe_state(status.state);
         self.observe_vflags(status.vflags);
         self.boot.lock_release_unanswered = false;

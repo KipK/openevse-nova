@@ -32,8 +32,8 @@
 use super::ops::{Op, Poll};
 use super::types::{RunOp, RunOutcome};
 use super::{
-    after, Link, RunState, Start, TargetKind, HEARTBEAT_FALLBACK_A, STATE_BOOT, STATE_DISABLED,
-    STATE_READ_RETRY_MS, STATE_SLEEPING, VFLAG_BOOT_LOCK,
+    after, JustDone, Link, RunState, Start, TargetKind, HEARTBEAT_FALLBACK_A, STATE_BOOT,
+    STATE_DISABLED, STATE_READ_RETRY_MS, STATE_SLEEPING, VFLAG_BOOT_LOCK,
 };
 
 /// The next control command a target needs.
@@ -119,11 +119,7 @@ impl Link {
         }
         let capacity = b.capacity_a?;
         if capacity > send_a {
-            let ready = match self.last_current_cmd {
-                Some((a, sent_ms)) if a == send_a => after(sent_ms, self.resend_interval_ms()),
-                _ => 0,
-            };
-            return set(true, ready);
+            return set(true, self.current_resend_ready_at(send_a));
         }
         if capacity < send_a && b.recheck_below {
             return set(false, 0);
@@ -147,15 +143,28 @@ impl Link {
         if self.boot.capacity_a.is_some_and(|c| c <= send_a) {
             return None;
         }
-        let ready_at_ms = match self.last_current_cmd {
-            Some((a, sent_ms)) if a == send_a => after(sent_ms, self.resend_interval_ms()),
-            _ => 0,
-        };
         Some(Action {
             op: Op::SetCurrent(send_a),
             decrease: true,
-            ready_at_ms,
+            ready_at_ms: self.current_resend_ready_at(send_a),
         })
+    }
+
+    /// `start` (`$SB`) as the frame right after a `$SC` applied, otherwise that `$SC` first: the
+    /// controller may have reset unseen, to its stored maximum (spec "The current is set again right
+    /// before a start", change `m2-session-limits`, design D4c). Rate-limited: a runtime whose turns
+    /// always come later than [`JUST_DONE_MS`](super::JUST_DONE_MS) would send nothing else.
+    pub(super) fn start_action(&self, start: Op, current_a: u8) -> Action {
+        let action = |op, ready_at_ms| Action {
+            op,
+            decrease: false,
+            ready_at_ms,
+        };
+        if self.just_done(JustDone::CurrentSet) {
+            return action(start, 0);
+        }
+        let ready_at_ms = self.current_resend_ready_at(current_a);
+        action(Op::SetCurrent(current_a), ready_at_ms)
     }
 
     fn reconcile_pause(&self) -> Option<Action> {
@@ -276,6 +285,14 @@ impl Link {
             })
     }
 
+    /// When `$SC current_a V` may leave again: at once after another value.
+    fn current_resend_ready_at(&self, current_a: u8) -> u64 {
+        match self.last_current_cmd {
+            Some((a, sent_ms)) if a == current_a => after(sent_ms, self.resend_interval_ms()),
+            _ => 0,
+        }
+    }
+
     fn run_resend_ready_at(&self) -> u64 {
         self.last_run_cmd_ms
             .map_or(0, |sent_ms| after(sent_ms, self.resend_interval_ms()))
@@ -289,14 +306,18 @@ impl Link {
         self.snapshot.state.map(|s| s.value)
     }
 
+    pub(super) fn due_op(&self, action: Action) -> Option<Op> {
+        (self.now_ms >= action.ready_at_ms).then_some(action.op)
+    }
+
     /// Control command of class `decrease` that may be sent now. A `$FS` on a stale state
     /// reading becomes a `$GS` re-read first, at most once per retry spacing; meanwhile no
     /// `$FS` (spec "Pause only on a current state reading").
     pub(super) fn control_op(&self, kind: TargetKind, decrease: bool) -> Option<Op> {
         let op = self
             .reconcile(kind)
-            .filter(|a| a.decrease == decrease && self.now_ms >= a.ready_at_ms)
-            .map(|a| a.op)?;
+            .filter(|a| a.decrease == decrease)
+            .and_then(|a| self.due_op(a))?;
         if op == Op::Sleep && self.state_reading_stale() {
             return (self.now_ms >= self.state_read_retry_at_ms).then_some(Op::Poll(Poll::Status));
         }

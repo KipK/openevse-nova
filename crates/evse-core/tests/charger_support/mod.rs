@@ -52,7 +52,9 @@
 //! Change `m2-session-limits` (group 1): the oracle of the session limit is in [`limit`]. While the
 //! limit is reached, no `$FE` of Nova's is written, nor a `$SB` that ends the pause (INV2). The `$SB`
 //! of a pause that only waits (D4b) wakes nothing: it is judged by [`unlock`] instead of the caps, and by
-//! every other rule of a `$SB`. A restart takes the stored limit and meter of [`flash`].
+//! every other rule of a `$SB`. Whoever wakes, the current set in the controller at that moment is
+//! within every cap, a reset that Nova could not see included (D4c). A restart takes the stored limit
+//! and meter of [`flash`].
 //!
 //! Change `m1-debug-console` (task 2.5): debug-console frames are recorded apart
 //! (`console_sent`), not in `sent`, and the state changes they cause are
@@ -300,14 +302,10 @@ pub struct ChargerHarness {
     /// The unlocks ([`unlock`]): index in `sent`.
     pub unlocks: Vec<usize>,
     unlocked: Option<unlock::Unlocked>,
-    /// Set by a test whose controller boots without a word to Nova: a `$SB` for a run target may
-    /// then wait in its serial port.
-    pub unseen_boot: bool,
     /// Until then Nova may not have read the last boot of the controller, for the tests that care.
     pub unread_boot_until_ms: u64,
-    /// Such a `$SB` was sent, or an unlock went to a controller that had reset less than a second
-    /// before: the accepted case where it starts a charge. Nothing more is judged of this run: the
-    /// test ends there.
+    /// An unlock went to a controller that had reset less than a second before: the accepted case
+    /// where it starts a charge. Nothing more is judged of this run: the test ends there.
     pub crossed_a_reset: bool,
     /// `settings_rev` when the events were last drained.
     last_rev: u32,
@@ -387,7 +385,6 @@ impl ChargerHarness {
             stored: flash::Stored::default(),
             unlocks: Vec::new(),
             unlocked: None,
-            unseen_boot: false,
             unread_boot_until_ms: 0,
             crossed_a_reset: false,
             last_rev: 0,
@@ -1412,6 +1409,36 @@ impl ChargerHarness {
         })
     }
 
+    /// The controller moves by itself after a boot that Nova has not read yet: on the wire that may
+    /// only repeat the last reading, so the oracle cannot tell what Nova may know. Nova reads the boot
+    /// first, and no more: the press then comes with the resync just done, not seconds later.
+    pub fn read_the_boot(&mut self) {
+        // Counted: the clock of the harness stops at its end.
+        for _ in self.now..self.unread_boot_until_ms {
+            if !self.reboot_unread() {
+                return;
+            }
+            self.advance(1);
+        }
+    }
+
+    /// The lowest of all caps: installer maximum, user limits, controller, load shedding, sun.
+    fn allowed_ma(&self) -> u32 {
+        let grid_ma = self.grid_cap_ma().unwrap_or(u32::MAX);
+        self.current_bound_ma().min(grid_ma)
+    }
+
+    /// The current set in the controller, 6 A at least, whatever Nova knows of it.
+    fn check_set_current(&self, body: &str) {
+        let allowed_ma = self.allowed_ma().max(MIN_LIMIT_MA);
+        assert!(
+            u32::from(self.ctl.capacity_a) * 1000 <= allowed_ma,
+            "{body} at {} with {} A set, {allowed_ma} mA allowed",
+            self.now,
+            self.ctl.capacity_a
+        );
+    }
+
     fn check_wake_caps(&self, body: &str) {
         assert!(
             !self.limit.reached(),
@@ -1419,18 +1446,18 @@ impl ChargerHarness {
             self.now
         );
         assert!(
-            self.grid_cap_ma().is_none_or(|ma| ma >= MIN_LIMIT_MA),
-            "{body} at {} during a load shedding or a solar pause",
+            self.allowed_ma() >= MIN_LIMIT_MA,
+            "{body} at {} during a load shedding or a solar pause, or with no current allowed",
             self.now
         );
-        // The solar current was applied before. A reboot that Nova has not read is not judged.
-        if let Some(cap) = self.solar_cap_ma().filter(|_| !self.reboot_unread()) {
-            assert!(
-                u32::from(self.ctl.capacity_a) * 1000 <= cap,
-                "{body} at {} with {} A set, cap {cap} mA",
-                self.now,
-                self.ctl.capacity_a
-            );
+        // `$SB` starts a charge in 0x00 too, so a reset that Nova has not read excuses nothing
+        // (design D4c); `$FE` starts nothing under the lock, and is judged for the sun (task 1.13).
+        let starts = match body {
+            "SB" => self.ctl.boot_locked,
+            _ => !self.ctl.boot_locked && self.solar_cap_ma().is_some(),
+        };
+        if starts {
+            self.check_set_current(body);
         }
     }
 
@@ -1454,15 +1481,13 @@ impl ChargerHarness {
             "SB" => {
                 self.cov.sb = true;
                 // Run in the boot-lock loop right after `$AB`, before Nova's post-boot
-                // re-send and resync (rapi-link D8; safety review of the boot report).
-                if self.ctl.in_post() && !self.is_unlock(name) {
-                    assert!(
-                        self.unseen_boot,
-                        "SB at {} during the controller's POST",
-                        self.now
-                    );
-                    self.crossed_a_reset = true;
-                }
+                // re-send and resync (rapi-link D8; safety review of the boot report). Unseen
+                // too: that controller did not answer the `$SC` before it (design D4c).
+                assert!(
+                    !self.ctl.in_post(),
+                    "SB at {} during the controller's POST",
+                    self.now
+                );
             }
             _ => {}
         }

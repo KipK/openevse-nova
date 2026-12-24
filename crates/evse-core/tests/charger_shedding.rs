@@ -605,6 +605,8 @@ fn apply(h: &mut ChargerHarness, op: Op) {
             let _ = h.command(cmd);
         }
         Op::Press(long) => {
+            h.read_the_boot();
+            let state = h.ctl.state;
             let bytes = h.ctl.press_button(h.now, long);
             h.inject(&bytes);
             // A press with nothing on the wire is seen by the next `$GS` only.
@@ -625,7 +627,7 @@ fn apply(h: &mut ChargerHarness, op: Op) {
             if notice {
                 h.inject(&bytes);
             } else {
-                h.advance(6_000);
+                h.unread_boot_until_ms = h.now + 6_000;
             }
         }
         Op::Cut(ms) => {

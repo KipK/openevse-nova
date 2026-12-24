@@ -488,19 +488,6 @@ fn origin() -> impl Strategy<Value = u64> {
 /// One period of the `$GS`, and its reply.
 const READ_MS: u64 = 6_000;
 
-/// The controller moves by itself after a boot that Nova has not read yet: on the wire that may only
-/// repeat the last reading, so the oracle cannot tell what Nova may know. Nova reads the boot first,
-/// and no more: the press then comes with the resync just done, not seconds later.
-fn read_the_boot(h: &mut ChargerHarness) {
-    // Counted: the clock of the harness stops at its end.
-    for _ in h.now..h.unread_boot_until_ms {
-        if !h.reboot_unread() {
-            return;
-        }
-        h.advance(1);
-    }
-}
-
 fn apply(h: &mut ChargerHarness, op: Op) {
     let live = !h.ctl.mute;
     // A boot-locked controller only serves RAPI and its button until `$SB`: `setup()`
@@ -563,7 +550,7 @@ fn apply(h: &mut ChargerHarness, op: Op) {
         // A dropped `Button { Resumed }` event would hide a resume decision from the
         // oracle: presses only while events are drained.
         Op::Press { long_press } if live && h.drain => {
-            read_the_boot(h);
+            h.read_the_boot();
             // A boot-locked controller woken by a press sits in 0x00 and sends no `$AT`
             // (`press_button`). A second press that sleeps it again before Nova read the
             // 0x00 leaves Nova's last reading, 0xFE, unchanged: no transition on the wire,
@@ -1974,6 +1961,39 @@ fn regression_lost_fe_then_unseen_reboot_keeps_the_external_stop() {
     let counts = RefCell::new(Counts::default());
     run_case(ctl, false, 0, ops, &counts).unwrap();
     assert_eq!(counts.into_inner().sb, 0, "the lock stays held");
+}
+
+/// Regression (seed b899a650, "FE at 165000 with 32 A set, cap 6000 mA", and "FE at 660818 with 32 A
+/// set, cap 9000 mA" before proptest shrank it): the controller resets unseen into its boot lock, at
+/// its stored maximum, and a resume comes before the next reading. The current of the target was
+/// applied to the boot before, so `$SB` left alone and the charge started at 32 A (task 1.12).
+#[test]
+fn regression_resume_right_after_an_unseen_reset_starts_at_the_solar_current() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.at_events = true;
+    ctl.late_at = true;
+    ctl.boot_lock_enabled = false;
+    ctl.btn_menu = false;
+    let sun = |spare_w| Op::Sun {
+        spare_w: Some(spare_w),
+        ms: 31_000,
+    };
+    let unseen_reset = Op::Reboot {
+        asleep: false,
+        notice: false,
+        boot_lock: false,
+    };
+    let ops = vec![
+        Op::UnansweredResume,
+        sun(2_760),
+        unseen_reset.clone(),
+        sun(1_400),
+        unseen_reset,
+        Op::Cmd(Command::Resume),
+    ];
+    let counts = RefCell::new(Counts::default());
+    run_harness(solar_harness(ctl, Mode::Solar, 0), ops, &counts).unwrap();
+    assert_eq!(counts.into_inner().cases, 1);
 }
 
 /// Regression (seed d4832fb0, "SB at 38001 ends an external stop of 6002 without a resume"):

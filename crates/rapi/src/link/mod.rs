@@ -21,8 +21,9 @@
 //!   current-generation target fresher than the target TTL;
 //! - `$SB` last, after heartbeat, voltage and a run target that does not hold the controller
 //!   are applied, or under a pause that asks for it, to a controller asleep by Nova's `$FS`
-//!   (change `m2-session-limits`, design D4b); `$FE` only for a run target marked wake (D4): the
-//!   link never resumes on its own;
+//!   (change `m2-session-limits`, design D4b); right after a `$SC` applied, sent for it even when
+//!   nothing changed: the controller may have reset unseen, and `$SB` starts a charge in 0x00
+//!   (D4c); `$FE` only for a run target marked wake (D4): the link never resumes on its own;
 //! - capacity above the target always corrected, below it never chased (D3);
 //! - a stale target never raises the current: no below-target `$SC`, no `$FE`, and any
 //!   `$SC` it causes is capped at the 6 A comms-loss value; a capacity above that cap is
@@ -68,6 +69,7 @@ use crate::reader::LineReader;
 use events::EventQueue;
 use feature::FeatureRequest;
 use ops::{Op, Poll, Step};
+use reconcile::Action;
 
 /// `$GS`/`$AT` vflag: controller locked at boot until `$SB`.
 const VFLAG_BOOT_LOCK: u16 = 0x4000;
@@ -87,6 +89,10 @@ const STATE_READ_RETRY_MS: u64 = 1000;
 /// Greatest age, from its `$GS`, of the reading behind a `$SB` under a pause: a `$SB` that crosses
 /// an unseen reset starts a charge that nobody asked for (change `m2-session-limits`, D4b).
 const RELEASE_READING_MAX_AGE_MS: u64 = 1000;
+/// Greatest age of the reply behind a frame that must follow it directly ([`JustDone`]): the runtime
+/// asks for the next frame right after feeding the bytes, so a later call means a stalled turn, and
+/// the controller may have reset meanwhile.
+const JUST_DONE_MS: u64 = 50;
 /// Consecutive `$GS` refusals (`$NK` with sequence id) that mark the controller unsupported.
 const STATE_READ_REFUSALS_FOR_UNSUPPORTED: u8 = 3;
 /// The only heartbeat fallback current Nova configures (spec section 21.5).
@@ -174,9 +180,6 @@ struct BootState {
     /// the delay timer off, and so does every `$AT` since; no console frame was sent since: it still
     /// sleeps by that `$FS`.
     asleep_locked_read: bool,
-    /// A `$GS` showed 0x00 with the boot lock after a `$FS`: a reboot that nobody saw, or a `$FS`
-    /// that was lost. `capacity_a` was read before it, until the next reading.
-    capacity_outdated: bool,
     /// The boot lock was seen released (`$SB` accepted or vflag 0x4000 clear).
     lock_released_seen: bool,
     /// `$SB` accepted in this generation.
@@ -210,11 +213,19 @@ struct BootState {
     voltage_sent_ms: Option<u64>,
     /// Synced `$SV` frames in a row without a final answer.
     voltage_unanswered: u8,
-    /// When the last reply, a `$GG` that matched the voltage check, was received: the next
-    /// frame taken may be a synced `$SV` (design D3, "A synced SV follows a matching GG"), if
-    /// taken within `voltage::WINDOW_MS`. Closed by the next `poll_transmit`, whatever it
-    /// takes.
-    voltage_window: Option<u64>,
+    /// The exchange that just ended and when, see [`Link::just_done`]. Closed by the next
+    /// `poll_transmit`, whatever it takes.
+    just_done: Option<(JustDone, u64)>,
+}
+
+/// An exchange that one frame must follow directly: the controller may reset unseen after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum JustDone {
+    /// A `$GG` that matched the voltage check: a synced `$SV` may follow (change
+    /// `m2-grid-voltage`, design D3, "A synced SV follows a matching GG").
+    VoltageMatched,
+    /// A `$SC` applied: `$SB` may follow (change `m2-session-limits`, design D4c).
+    CurrentSet,
 }
 
 /// The RAPI link. See the module documentation.
@@ -430,10 +441,12 @@ impl Link {
         match self.phase {
             Phase::Down => consider(self.next_probe_ms),
             Phase::Synced => {
-                // A rate-limited correction becomes due.
+                // A rate-limited correction becomes due, or the `$SC` before a `$SB`.
                 let correction = self.control_target().and_then(|k| self.reconcile(k));
-                if let Some(a) = correction.filter(|a| a.ready_at_ms > self.now_ms) {
-                    consider(a.ready_at_ms);
+                for a in [correction, self.boot_lock_release()].into_iter().flatten() {
+                    if a.ready_at_ms > self.now_ms {
+                        consider(a.ready_at_ms);
+                    }
                 }
                 if self.heartbeat_allowed() && !self.boot.heartbeat_clear_pending {
                     if let Some(last) = self.boot.last_pulse_ms {
@@ -737,8 +750,8 @@ impl Link {
             return None;
         }
         let picked = self.pick();
-        // The slot right after a matching `$GG` reply is this one only (design D3).
-        self.boot.voltage_window = None;
+        // The slot right after that exchange is this one only.
+        self.boot.just_done = None;
         let Some(op) = picked else {
             self.console_no_frame();
             return None;
@@ -857,8 +870,8 @@ impl Link {
         {
             return Some(op);
         }
-        if self.boot_lock_release_due() {
-            return Some(Op::ClearBootLock);
+        if let Some(op) = self.boot_lock_release().and_then(|a| self.due_op(a)) {
+            return Some(op);
         }
         if let Some(op) = self.feature_op() {
             return Some(op);
@@ -882,26 +895,34 @@ impl Link {
         self.console_pick()
     }
 
+    /// `what` is the last exchange, and its reply came at most [`JUST_DONE_MS`] ago.
+    fn just_done(&self, what: JustDone) -> bool {
+        self.boot
+            .just_done
+            .is_some_and(|(done, at)| done == what && self.now_ms <= after(at, JUST_DONE_MS))
+    }
+
     /// Spec "Boot lock is released last": never for a held run target (design D4), since
-    /// releasing the lock of a controller rebooted while stopped would start a charge.
-    fn boot_lock_release_due(&self) -> bool {
-        let target_applied = match self.current_target() {
-            Some(TargetKind::Run { current_a, start }) => {
-                start != Start::Hold
+    /// releasing the lock of a controller rebooted while stopped would start a charge. `$SB` only
+    /// as [`Link::start_action`] says.
+    fn boot_lock_release(&self) -> Option<Action> {
+        let current_a = match self.current_target()? {
+            TargetKind::Run { current_a, start } => {
+                let applied = start != Start::Hold
                     && self.boot.current_applied_for == Some(current_a)
                     // Not while a correction above the target waits for its rate limit.
-                    && self.reconcile_current(current_a).is_none()
+                    && self.reconcile_current(current_a).is_none();
+                applied.then_some(current_a)
             }
-            Some(TargetKind::PauseUnlock) => self.pause_applied(),
-            Some(TargetKind::Pause) | None => false,
-        };
+            TargetKind::PauseUnlock => self.pause_applied_a(),
+            TargetKind::Pause => None,
+        }?;
         let locked = self
             .snapshot
             .vflags
             .is_some_and(|v| v.value & VFLAG_BOOT_LOCK != 0);
         let b = &self.boot;
-        target_applied
-            && locked
+        let due = locked
             // A pending clear of a missed pulse was picked before.
             && b.heartbeat_available
             && b.voltage != VoltageCheck::Unknown
@@ -910,14 +931,20 @@ impl Link {
             && !b.lock_release_unsupported
             && !b.boot_reported
             && !b.lock_release_unanswered
-            && self.target_fresh()
+            && self.target_fresh();
+        due.then(|| self.start_action(Op::ClearBootLock, current_a))
     }
 
     /// The controller sleeps by a `$FS` of this generation, thus of this controller boot, as a `$GS`
     /// sent since and less than [`RELEASE_READING_MAX_AGE_MS`] ago shows, and a wake would find it at
     /// the cap of the pause: a rebooted controller starts at its stored maximum (change
-    /// `m2-session-limits`, design D4b).
-    fn pause_applied(&self) -> bool {
+    /// `m2-session-limits`, design D4b). Returns the current to set before its release: that cap, or
+    /// the capacity last read if it is lower, since a pause never raises a known current.
+    fn pause_applied_a(&self) -> Option<u8> {
+        let current_a = self
+            .effective_cap_a()?
+            .min(self.boot.capacity_a?)
+            .max(HEARTBEAT_FALLBACK_A);
         let accepted = self
             .snapshot
             .run_command
@@ -926,14 +953,13 @@ impl Link {
             .snapshot
             .status_sent_at_ms
             .is_some_and(|sent_ms| self.now_ms <= after(sent_ms, RELEASE_READING_MAX_AGE_MS));
-        accepted
+        let applied = accepted
             && self.boot.run_applied == Some(RunState::Pause)
             && self.boot.asleep_locked_read
             && recent
-            && !self.boot.capacity_outdated
-            && self.effective_cap_a().is_some()
-            // Unknown or above the cap: a `$SC` is due or waits for its rate limit.
-            && self.reconcile_pause_cap().is_none()
+            // Above the cap: a `$SC` is due or waits for its rate limit.
+            && self.reconcile_pause_cap().is_none();
+        applied.then_some(current_a)
     }
 
     fn due_poll(&self) -> Option<Poll> {
