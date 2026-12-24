@@ -21,7 +21,7 @@ Evidence levels: [code] read in this repository at `d9a86584`; [L1], [L2], [L3] 
 | A9 | Widest state document 2,838 B in a buffer of 2,880 B. A hub slot is 1,016 B, bound 1,024 B, and holds a whole `ChargerState` with the user settings | `render.rs`, `ws.rs` [code, L1] |
 | A10 | UI 103,112 B of 110,592 B; `release esp32` 92,864 B under its gate; classic main-stack margin 1,040 B, floor 1,000 B | `m2-solar-divert` D11 [L1] |
 | A12 | A boot-locked controller only answers RAPI: it never reads its pilot, so it says nothing of the car. Nova sends `$SB` for a run target only, so the lock lasts as long as a closed gate | `open_evse/main.cpp:2507`, `rapi/src/link/mod.rs` `boot_lock_release_due` [code] |
-| A13 | `$SB` only clears the flag. A controller in 0xFE then reads its pilot, updates the EV-connected flag and stays asleep | `rapi_proc.cpp:496`, `J1772EvseController.cpp` `Update` [code]. Never seen on hardware: probe 0.3, then 6.3 |
+| A13 | `$SB` only clears the lock. A controller asleep with its relay open then reads its pilot, updates the EV-connected flag and stays asleep. While locked it never read the pilot: the flag is clear, car or not. Its delay timer runs again and may wake it | Tags 8.2.3 (the version of the test charger) and v9 [code]; probe 0.3, relay lock and rewritten flag [L2]; hardware: 6.3 |
 | A14 | `UserSettings` is inside every `Settings` event: queues of 32, 16, and 8 per hub slot | `types.rs`, `shared.rs`, `ws.rs` [code], design review |
 | A11 | Only a pause by Nova for a gate, confirmed by a reading, is handed over to the next run | `own_pause_to_hand_over` [code] |
 
@@ -71,7 +71,7 @@ At `used >= target`, `reached` becomes true and stays so: it is a fact of the pa
 
 ### D4. Who saw the car leave
 
-The rule "a plug-in never finds a reached limit" must hold after any mix of power cut and unplug. At the first presence known after a boot:
+The rule "a plug-in never finds a reached limit" must hold after any mix of power cut and unplug. "Presence" is always the debounced one of the energy tracker, which skips the readings of a locked controller. `vehicle_connected` of the state must not be used: with the lock on it says "no" with a car there (probe 0.3), and a reached limit would end before `$SB`. At the first presence known after a boot:
 
 | First presence | Limit reached, or `from > 0`, or saved session open | Otherwise (set before a plug-in) |
 |---|---|---|
@@ -94,7 +94,9 @@ Any other closed gate keeps the lock: none of them needs to know if the car left
 - **This `$SB` is not a start.** Today any `$SB` clears the undo of the button and sets the "start in progress" of the sun (`poll_transmit`). For a pause target it only keeps `wake_sent`, the safe side for the off time. Otherwise a second press, meant as "stay paused", would let the next slot start the car.
 - *Gained too:* the screen knows if a car is there, and such a pause can be handed over to the next Nova run.
 - *Alternative:* open the gate until the car is seen. Each power cut would then close the relay for a moment, and a car swapped during the lock would still be taken for the first one.
-- If the probe says no: the limit stays reached until a resume, and the goal of `m2-schedule-boost` needs another rule. Stop and ask the architect.
+- **Probe 0.3, 2026-12-24: go.** On the chain [L2]: `$FS`, 0xFE locked without the car, `$SB` 30 s later, 0xFE unlocked with the car; twice, once with the car gone; no `$FE`, nothing but 0xFE. Not proven there: a relay that stays open, a real boot in 0x00, the flag of a real sleeping controller (the simulator freezes it, the relay copied the source), the delay timer. All in 6.3.
+- *What changes for solar:* after a power cut at night the start is `$FE` alone, no longer `$SB` then `$FE`. Two solar tests and the test oracle that forbids `$SB` during a solar pause change with it, on purpose (1.7).
+- *The delay timer* of the controller, if someone enabled it, runs again once unlocked. A wake in its window is paused again within 1000 ms, as in any pause today.
 
 ### D5. After a restart
 
@@ -136,12 +138,12 @@ The queue, the outcome and the settings revision are those of every other comman
 | Item | Today | This change |
 |---|---|---|
 | UI gzip | 103,112 B of 110,592 B | + 1.5 to 2 KB [est] |
-| Image `release esp32` | 1,280,000 B, 92,864 B under | + 8 to 12 KB with the UI [est] |
-| State document | 2,838 of 2,880 B | + about 90 B, so a buffer of 2,960 B: + 80 B per stream and per reply, + 160 B on the upload reserve; `ota.rs` assert 44,096 becomes 44,256 [est] |
-| Hub slot | 1,016 of 1,024 B | unchanged: the view enters the digest `shown_views` |
-| Static RAM, classic | margin 1,040 B, floor 1,000 B | + 150 to 250 B (charger, view, four copies in the writer) [est], from `MAIN_BYTES`; probe 0.2 |
-| Heap, esp32s3, 2 streams and an upload | margin 1,040 B [L2] | about 700 B [est]; if short, `MAIN_BYTES` of the esp32s3, whose main stack has room |
-| Heap, classic, 3 streams | 64,584 B for a need of 61,928 B [L3] | about 64,000 B for 62,088 B [est] |
+| Image `release esp32` | 1,280,640 B, 92,224 B under [L1 size] | + 8 to 12 KB with the UI [est]; the empty state of the probe costs 1,248 B |
+| State document | 2,838 of 2,880 B | 2,916 of 2,960 B in the probe [L1], about 2,932 with the gate name: + 80 B per stream and per reply, + 160 B on the upload reserve; `ota.rs` assert 44,256 |
+| Hub slot | 1,016 of 1,024 B | unchanged [L1]: the view enters the digest `shown_views` |
+| Static RAM, classic | margin 1,040 B `release`, 1,024 B `test`; floor 1,000 B | 112 B for the charger, the view and the writer [L1 size], taken from both classic `MAIN_BYTES`: same margins. The gate, the commands and the counting base are not in it: measured in 3.3 |
+| Heap, esp32s3, 2 streams and an upload | margin 1,040 B [L2] | 640 B, upload accepted; held upload beside 3 streams 6,480 B [L2] |
+| Heap, classic, 3 streams | 64,584 B for a need of 61,928 B [L3] | about 64,150 B for 62,088 B [derived] |
 
 ## Invariants (each has a test task)
 
@@ -165,7 +167,7 @@ Steps: S1 the limit is set; S2 it counts; S3 it is reached, `$FS`; S4 it ends; S
 | S2 | Impossible current: time counts, energy does not (`energy-meter`) | At most 300 s of charging not counted | Same | Meter reset by the installer: the running count goes on; after a restart it begins again in full (D5) | n/a | Link down: nothing counted, and Nova cannot stop the car anyway. `$GG` silent: neither counts, the limit is late by the silence |
 | S3 | `$FS` lost: sent again, as for any gate | Not stored yet: up to 300 s more. Stored: `$FS` at boot, before any charge if the boot lock holds | Handed over (A11), the gate stays closed | A resume in the same instant: judged after the turn that closed the gate, so "too soon" for 30 s | n/a | Link down when it is reached: cannot be, nothing counts |
 | S4 | `$FE` refused: "paused externally", as today | Limit ended, not stored: it may be back at boot, reached; the unplug ends it (D4), or a resume | Same | Remove and resume together: the second finds no limit | n/a | Unplug not seen (flag missing on some controller): the limit stays reached and the next car waits. The screen says why; Resume and the button end it |
-| S4b | `$SB` refused or unanswered: the rules of today; meanwhile the limit stays reached and only a resume, the button or a new limit ends it | Locked again at the next boot, released again | Same | User pause or Off before the release: the lock stays | n/a | Lock released but the flag of the car wrong: as "unplug not seen" |
+| S4b | `$SB` refused or unanswered: the rules of today; meanwhile the limit stays reached and only a resume, the button or a new limit ends it. A controller that reboots asleep without its boot notice reads as an external stop, as today: the lock stays until a resume | Locked again at the next boot, released again | Same | User pause or Off before the release: the lock stays | n/a | Lock released but the flag of the car wrong: as "unplug not seen" |
 | S5 | Write fails: the limit runs unsaved, warning as today, retried each second | Old or new record, never a mix | Same | Off at the same time: Off is due at once and takes the limit with it | n/a | Damaged record: mode Off, no limit |
 
 ## Risks / Trade-offs
