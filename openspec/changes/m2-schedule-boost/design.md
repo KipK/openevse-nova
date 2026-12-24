@@ -156,7 +156,7 @@ A typical record (two slots, "Europe/Paris") is about 75 B, half of the worst ca
 | Heap, esp32s3, 2 streams and an upload | about 700 B over the need | about 60 B over: **too thin**, so `MAIN_BYTES` of the esp32s3 is lowered (its main stack has room); probe 0.2 |
 | Static RAM, classic | at the floor | + 400 to 700 B (schedule on core 1, in the level cell, and in the four copies of the writer), from `MAIN_BYTES`; probe 0.2 |
 
-**The UI limit.** Measured before any code by a prototype (task 0.3), with the shared pieces of `m2-ui-size`. If it does not fit, the owner decides then on 118,784 B (+ 8 KiB): the image has the room. Never raised by an agent.
+**The UI limit.** Measured before any code by a prototype (task 0.3), with the shared pieces of `m2-ui-size`. If it does not fit, the limit becomes 118,784 B (+ 8 KiB), accepted by the owner on 2026-12-24 for that case only: the image has the room. More than that is asked again.
 
 ## Invariants (each has a test task)
 
@@ -216,5 +216,6 @@ Later work is not blocked: Home Assistant can write the schedule and start a Boo
 | Restart | Slots and mode kept, Boost lost |
 | Who may change what | Slots and Boost: everyone on the network |
 | Time | The time server exists already; the time zone was missing |
+| UI size limit | 118,784 B (+ 8 KiB) accepted if the prototype of 0.3 shows that 110,592 B is not enough |
 
-Defaults announced, no objection so far: 6 slots, to the minute; a slot belongs to the day it starts; Boost refused in Off, not offered in Normal; a pause ends a Boost. **Changed since:** the end of a Boost without sun stops at once instead of holding 6 A for 5 min (D6), to be confirmed.
+Defaults announced, no objection so far: 6 slots, to the minute; a slot belongs to the day it starts; Boost refused in Off, not offered in Normal; a pause ends a Boost. **Changed, then confirmed by the owner on 2026-12-24:** the end of a slot or of a Boost without sun stops at once, instead of holding 6 A for 5 min (D6).

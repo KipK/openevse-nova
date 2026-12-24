@@ -191,3 +191,4 @@ Additive; `api_version` unchanged. Records are not rewritten by the update. Befo
 | What ends it | Unplug always; once reached: resume, button, Boost, or a new limit |
 | Restart | The limit survives; a reached one stays reached |
 | Who may set it | Everyone on the network |
+| The proposal, the boot lock rule (D4b) included | Agreed on 2026-12-24, after both reviews |

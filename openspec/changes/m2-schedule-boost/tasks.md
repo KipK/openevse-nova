@@ -6,10 +6,10 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 
 - [ ] 0.1 Rebase the spec deltas on the archived `m2-solar-divert` and `m2-session-limits`, word by word. Verify: `openspec validate m2-schedule-boost --strict` passes without a note that the archive would refuse
 - [ ] 0.2 Probe static RAM, heap and buffers on a throwaway branch (`esp-firmware-dev`): the schedule on both cores, a level cell of 64 B, a state buffer of 3,120 B, the four copies of the writer with the schedule. Verify: margin of `release esp32` at least 1,000 B with the `MAIN_BYTES` changes noted, on esp32s3 an upload still accepted beside two streams; figures in D11 [L1 size, L2]
-- [ ] 0.3 UI prototype on a throwaway branch (`web-ui-dev`): zone rule, slots page, Boost, texts in both languages. Verify: gzip size and both image sizes in D11; over 110,592 B the owner decides before group 1 [L1 size]
+- [ ] 0.3 UI prototype on a throwaway branch (`web-ui-dev`): zone rule, slots page, Boost, texts in both languages. Verify: gzip size and both image sizes in D11; over 110,592 B the limit goes to 118,784 B with the figure recorded; over that, ask the owner before group 1 [L1 size]
 - [x] 0.4 Design review by a fresh `architect` (2026-12-24: go with fixes, one round, findings folded: D6b, D7, D8, D11, "until unplug", order of the tasks)
 - [x] 0.5 Safety review by a fresh `safety-reviewer` (2026-12-24: passed with fixes, no high finding; folded: D4b of `m2-session-limits`, D6b, D7, D8). The diff of group 3 gets its own
-- [ ] 0.6 The owner agrees to the proposal, the end of a Boost without sun included (D6). Verify: recorded in design.md
+- [x] 0.6 The owner agrees to the proposal, the end of a Boost without sun included (D6). Verify: recorded in design.md (2026-12-24)
 
 ## 1. `evse-core`: time and slots (`rust-dev`)
 

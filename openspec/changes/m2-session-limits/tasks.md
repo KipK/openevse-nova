@@ -9,7 +9,7 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 - [ ] 0.3 Probe the boot lock (A13, D4b) with a throwaway patch (`esp-firmware-dev`): relay "reboot lock", `$FS`, 0xFE read, `$SB`. Verify: 0xFE stays, no relay closes, the vehicle flag follows an unplug; what the relay cannot prove is listed for 6.3; the source of the v8.2 controller is read too, the reference tree being v9 [L2]. No go: stop, architect
 - [x] 0.4 Design review by a fresh `architect` (2026-12-24: go with fixes, one round, findings folded: D2, D4b, D6, D9, main action)
 - [x] 0.5 Safety review by a fresh `safety-reviewer` (2026-12-24: passed with fixes, no high finding, three medium ones on D4b folded). The diff of 1.6 to 1.8 gets its own
-- [ ] 0.6 The owner agrees to the proposal. Verify: recorded in design.md
+- [x] 0.6 The owner agrees to the proposal. Verify: recorded in design.md (2026-12-24)
 
 ## 1. `evse-core` and `rapi` (`senior-dev`)
 
