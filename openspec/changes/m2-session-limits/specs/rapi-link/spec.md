@@ -45,7 +45,7 @@ A release under a pause SHALL need all of these:
 - **THEN** no `$SB` is sent as long as a `$GS` shows 0x1000
 
 #### Scenario: Unseen reboot to the stored maximum
-- **WHEN** `$AT 00` and `$AB` are lost, and the next `$GS` shows 0x00 with the lock after an accepted `$FS`
+- **WHEN** `$AT 00` and `$AB` are lost, and the next `$GS` shows 0x00 with the lock after a `$FS`, answered or not
 - **THEN** the capacity read before that reboot allows no `$SB`: one is set or read back first
 
 #### Scenario: Console frame before the release
