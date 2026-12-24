@@ -260,6 +260,9 @@ Later work is not blocked: Home Assistant can write the schedule and start a Boo
 | Restart | Slots and mode kept, Boost lost |
 | Who may change what | Slots and Boost: everyone on the network |
 | Time | The time server exists already; the time zone was missing |
+| "Clear the schedule" | Asks for a confirmation: nothing brings the slots back |
+| Boost stopped before the controller answered its start | An external stop stays in force: a resume is needed (D6b) |
+| Wear under a continuous hostile change of mode | About 1.9 years accepted, for a change to a mode that buys less stored at once (D8) |
 | UI size limit | 118,784 B (+ 8 KiB) accepted if the prototype of 0.3 shows that 110,592 B is not enough |
 
 Defaults announced, no objection so far: 6 slots, to the minute; a slot belongs to the day it starts; Boost refused in Off, not offered in Normal; a pause ends a Boost. **Changed, then confirmed by the owner on 2026-12-24:** the end of a slot or of a Boost without sun stops at once, instead of holding 6 A for 5 min (D6).

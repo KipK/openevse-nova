@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: The schedule is an option
-Settings SHALL offer a Schedule section, without an installer session. While the schedule is off it SHALL show only its switch, one line saying what it does, and "Clear the schedule" as long as a slot, a goal, the sun option or a zone is stored; the mode selector SHALL NOT offer Scheduled. "Clear the schedule" SHALL put every field back to its default in one request, with the switch on or off.
+Settings SHALL offer a Schedule section, without an installer session. While the schedule is off it SHALL show only its switch, one line saying what it does, and "Clear the schedule" as long as a slot, a goal, the sun option or a zone is stored; the mode selector SHALL NOT offer Scheduled. "Clear the schedule" SHALL, once confirmed, put every field back to its default in one request, with the switch on or off.
 
 #### Scenario: First visit
 - **WHEN** the user opens Schedule on a unit that never used it
@@ -18,8 +18,12 @@ Settings SHALL offer a Schedule section, without an installer session. While the
 - **THEN** the page says to choose another mode first, and nothing is sent
 
 #### Scenario: Cleared while off
-- **WHEN** the schedule is off with two slots, a goal and a zone stored, the mode is Off, and the user presses "Clear the schedule"
+- **WHEN** the schedule is off with two slots, a goal and a zone stored, the mode is Off, and the user presses "Clear the schedule" and confirms
 - **THEN** one request puts the default document, and the action is gone once it is accepted
+
+#### Scenario: Clearing asks first
+- **WHEN** the user presses "Clear the schedule", then cancels
+- **THEN** the question named what would be lost, no request is sent, and every field is unchanged
 
 #### Scenario: Way back to an older version
 - **WHEN** a car waits by a pause of Nova's in mode Scheduled, and the user follows the guide: mode Off, remove the session limit, "Clear the schedule", one minute without "Settings not saved"
