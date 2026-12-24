@@ -26,7 +26,8 @@ use config::clock::ClockStatus;
 use config::{PinStatus, Warnings};
 use core::cell::RefCell;
 use evse_core::charger::{
-    ButtonAction, ChargerState, ControllerFault, EnergyCounters, Event, EventKind, Value, Warning,
+    ButtonAction, ChargerState, ControllerFault, EnergyCounters, Event, EventKind, LimitValue,
+    SessionLimitView, Value, Warning,
 };
 use evse_core::constraints::Gates;
 use evse_core::grid::VoltageSource;
@@ -260,8 +261,8 @@ struct Shown {
     /// The sum of the installer resource revisions: each only ever increases, so it moves with
     /// any of them, and it is one `u32` in a full hub slot.
     revs: u32,
-    /// [`shown_views`] of the per-input view and the solar view: 4 B in each hub slot, not the
-    /// views (F41).
+    /// [`shown_views`] of the per-input view, the solar view and the session limit: 4 B in each
+    /// hub slot, not the views (F41).
     views: u32,
     energy: EnergyView,
     session_charge_min: u32,
@@ -274,11 +275,12 @@ fn untimed<T>(v: Option<Value<T>>) -> Option<Value<T>> {
     })
 }
 
-/// What a client sees of the two views, ages apart: status, value and `retained` of each shedding
+/// What a client sees of the three views, ages apart: status, value and `retained` of each shedding
 /// input, never the receive time, which moves on every message of the meter; and the solar view,
-/// whose hold ends at a fixed time. A digest: a collision would hold one change back until the
-/// forced refresh.
-fn shown_views(view: &SheddingView, solar: &SolarView) -> u32 {
+/// whose hold ends at a fixed time; and the session limit, what it counted at the granularity of
+/// the meter's values (whole Wh, whole minutes). A digest: a collision would hold one change back
+/// until the forced refresh.
+fn shown_views(view: &SheddingView, solar: &SolarView, limit: Option<SessionLimitView>) -> u32 {
     let mut d = Digest::new();
     for input in &view.0 {
         d.write_bool(input.is_some());
@@ -312,6 +314,17 @@ fn shown_views(view: &SheddingView, solar: &SolarView) -> u32 {
     for w in [grid_power_w, battery_power_w, solar_power_w] {
         d.write_bool(w.is_some());
         d.write_u32(w.unwrap_or(0) as u32);
+    }
+    d.write_bool(limit.is_some());
+    if let Some(SessionLimitView { limit, used }) = limit {
+        let (kind, target, used) = match limit.value {
+            LimitValue::DurationS(target) => (0, target, used / 60),
+            LimitValue::EnergyWh(target) => (1, target, used),
+        };
+        d.write(&[kind]);
+        d.write_u32(target);
+        d.write_u32(used);
+        d.write_bool(limit.reached);
     }
     let h = d.finish();
     (h ^ (h >> 32)) as u32
@@ -348,7 +361,7 @@ fn shown(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> Shown {
             .wrapping_add(ctx.system_rev)
             .wrapping_add(ctx.shedding_rev)
             .wrapping_add(ctx.solar_rev),
-        views: shown_views(&ctx.shedding, &ctx.solar),
+        views: shown_views(&ctx.shedding, &ctx.solar, ctx.session_limit),
         energy: EnergyView {
             session_charge_time_s: 0,
             ..ctx.energy

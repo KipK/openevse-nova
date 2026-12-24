@@ -5,7 +5,8 @@
 use config::clock::ClockStatus;
 use config::{PinStatus, Warnings};
 use evse_core::charger::{
-    ChargeStatus, Charger, ChargerState, LinkStatus, Mode, PauseCause, PausedBy, Value,
+    ChargeStatus, Charger, ChargerState, LimitValue, LinkStatus, Mode, PauseCause, PausedBy,
+    SessionLimitView, Value,
 };
 use evse_core::constraints::{CapSource, CapStatus, ControllerTarget};
 use evse_core::energy::Meter;
@@ -53,6 +54,9 @@ pub struct StateContext {
     pub solar_rev: u32,
     /// What solar charging does, read from its cross-core cell.
     pub solar: SolarView,
+    /// `Charger::session_limit()` of the same publish as the [`Snapshot`], from its own
+    /// cross-core cell (`m2-session-limits` D6).
+    pub session_limit: Option<SessionLimitView>,
     /// Nova's meter as of this read (`m2-phases-energy-meter` D10): core 0 owns it, so it is
     /// taken with the config view, not from the snapshot.
     pub energy: EnergyView,
@@ -133,6 +137,7 @@ pub struct StateDoc {
     mode: &'static str,
     limits: LimitsDoc,
     settings_rev: u32,
+    session_limit: Option<SessionLimitDoc>,
     closed_gates: Vec<&'static str, GATE_COUNT>,
     requested: RequestedDoc,
     measurements: MeasurementsDoc,
@@ -204,6 +209,36 @@ impl CapsDoc {
 pub(crate) struct TemporaryDoc {
     pub(crate) limit_ma: u32,
     pub(crate) until_unix_s: u64,
+}
+
+/// The pair of the limit's kind; the other pair is absent.
+#[derive(Serialize)]
+struct SessionLimitDoc {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target_s: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    used_s: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target_wh: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    used_wh: Option<u32>,
+    reached: bool,
+}
+
+impl SessionLimitDoc {
+    fn of(view: SessionLimitView) -> Self {
+        let (target_s, target_wh) = match view.limit.value {
+            LimitValue::DurationS(s) => (Some(s), None),
+            LimitValue::EnergyWh(wh) => (None, Some(wh)),
+        };
+        SessionLimitDoc {
+            target_s,
+            used_s: target_s.map(|target| view.used.min(target)),
+            target_wh,
+            used_wh: target_wh.map(|target| view.used.min(target)),
+            reached: view.limit.reached,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -607,6 +642,7 @@ pub fn state_doc(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> StateD
             caps: CapsDoc::of(&s.caps),
         },
         settings_rev: s.settings_rev,
+        session_limit: ctx.session_limit.map(SessionLimitDoc::of),
         closed_gates,
         requested: RequestedDoc {
             kind: requested_kind,

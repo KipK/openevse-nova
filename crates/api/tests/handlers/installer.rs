@@ -661,6 +661,7 @@ fn warnings_of(rig: &Rig) -> String {
         shedding: api::state::SheddingView::EMPTY,
         solar_rev: 0,
         solar: api::state::SolarView::EMPTY,
+        session_limit: None,
         energy: Default::default(),
     };
     let snapshot = Snapshot::read(&rig.h.ch, rig.now());

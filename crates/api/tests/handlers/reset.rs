@@ -1007,7 +1007,7 @@ fn scenario_off_answered_during_the_restart_flush_is_stored_first() {
     store_due(&mut config, 0);
     // The restart settled on the `config` task's observation of a Normal snapshot.
     assert!(!config.user_write_due(100));
-    assert!(!waits(&mut config, Some(&normal), 100));
+    assert!(!waits(&mut config, Some((&normal, None)), 100));
     // Core 1 runs the Off, publishes, the handler answers 200; the `config` task has not run yet.
     let off = UserSettings {
         mode: Mode::Off,
@@ -1015,7 +1015,7 @@ fn scenario_off_answered_during_the_restart_flush_is_stored_first() {
     };
     assert!(!config.user_write_due(120), "unseen by the manager");
     assert!(
-        waits(&mut config, Some(&off), 120),
+        waits(&mut config, Some((&off, None)), 120),
         "the last check sees it"
     );
     // The `config` task observes the same snapshot again and starts the store: still held.
@@ -1023,10 +1023,13 @@ fn scenario_off_answered_during_the_restart_flush_is_stored_first() {
     let Some(Step::Run(op)) = config.poll_write(121) else {
         panic!("the Off is due at once")
     };
-    assert!(waits(&mut config, Some(&off), 130), "store in flight");
+    assert!(
+        waits(&mut config, Some((&off, None)), 130),
+        "store in flight"
+    );
     config.done(140, op.key(), true);
     assert!(
-        !waits(&mut config, Some(&off), 150),
+        !waits(&mut config, Some((&off, None)), 150),
         "stored: the restart may go"
     );
 }
@@ -1045,7 +1048,7 @@ fn a_restart_waits_only_for_a_due_user_write() {
         permanent_ma: normal.permanent_ma - 1000,
         ..normal
     };
-    assert!(!waits(&mut config, Some(&lower), 20));
+    assert!(!waits(&mut config, Some((&lower, None)), 20));
 }
 
 /// Safety review of the restart fix: the decision after the log flush. Settled before the flush,
@@ -1064,17 +1067,17 @@ fn the_restart_after_its_log_flush_resets_only_when_still_settled() {
     };
     // Settled before the flush; core 1 published the Off during it.
     assert_eq!(
-        after_log_flush(false, false, || !waits(&mut config, Some(&off), 60)),
+        after_log_flush(false, false, || !waits(&mut config, Some((&off, None)), 60)),
         AfterFlush::Unsettled
     );
     assert_eq!(
-        after_log_flush(false, false, || !waits(&mut config, Some(&off), 70)),
+        after_log_flush(false, false, || !waits(&mut config, Some((&off, None)), 70)),
         AfterFlush::Unsettled,
         "still due"
     );
     store_due(&mut config, 80);
     assert_eq!(
-        after_log_flush(false, false, || !waits(&mut config, Some(&off), 90)),
+        after_log_flush(false, false, || !waits(&mut config, Some((&off, None)), 90)),
         AfterFlush::Reset
     );
     assert_eq!(after_log_flush(true, false, || true), AfterFlush::Held);
@@ -1116,7 +1119,7 @@ fn restart_with_an_off_store(
             config.done(now, op.key(), true);
             stored = true;
         }
-        match wait.check(now, false, || !waits(&mut config, Some(&off), now)) {
+        match wait.check(now, false, || !waits(&mut config, Some((&off, None)), now)) {
             SettleCheck::Settled => return (now, false, stored),
             SettleCheck::GaveUp => return (now, true, stored),
             SettleCheck::CheckAgainIn(ms) => {
@@ -1540,4 +1543,41 @@ fn the_restart_flush_waits_for_the_other_conditions_to_clear() {
     };
     assert!(!flush.holds(&mut config, t_req, late));
     assert_eq!(flush, EnergyFlush::Skipped);
+}
+
+/// `config` spec, "A reached session limit is stored at once": a restart asked right after core 1
+/// published the limit as reached waits, though the `config` task has not observed it yet.
+#[test]
+fn scenario_restart_right_after_the_limit_is_reached() {
+    use api::reset::restart_waits_for_user_write as waits;
+    use evse_core::charger::{LimitValue, SessionLimit, SessionLimitView};
+    let limit = |reached| SessionLimit {
+        value: LimitValue::DurationS(7_200),
+        from: 0,
+        reached,
+    };
+    let view = |reached| SessionLimitView {
+        limit: limit(reached),
+        used: if reached { 7_200 } else { 7_199 },
+    };
+    let mut config = ConfigManager::load(&[], [1, 2, 3]);
+    // Before the image mark the limit is not written at all (design D6).
+    config.image_confirmed();
+    let normal = config.boot_settings();
+    config.observe_user(0, &normal, Some(limit(false)));
+    store_due(&mut config, 0);
+    assert!(!waits(&mut config, Some((&normal, Some(view(false)))), 100));
+    assert!(
+        waits(&mut config, Some((&normal, Some(view(true)))), 120),
+        "the last check sees it"
+    );
+    let Some(Step::Run(op)) = config.poll_write(121) else {
+        panic!("a reached limit is due at once")
+    };
+    assert!(
+        waits(&mut config, Some((&normal, Some(view(true)))), 130),
+        "store in flight"
+    );
+    config.done(140, op.key(), true);
+    assert!(!waits(&mut config, Some((&normal, Some(view(true)))), 150));
 }

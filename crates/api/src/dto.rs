@@ -44,6 +44,17 @@ pub struct TemporaryLimitCommand {
     pub duration_s: u32,
 }
 
+/// Exactly one of the two, checked by the router; the ranges are the charger's (422). An explicit
+/// `null` is a wrong type.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionLimitCommand {
+    #[serde(default, deserialize_with = "present")]
+    pub duration_s: Option<u32>,
+    #[serde(default, deserialize_with = "present")]
+    pub energy_wh: Option<u32>,
+}
+
 /// A JSON string of at most `N` UTF-8 bytes, escapes decoded. `serde-json-core` hands escapes
 /// through verbatim, which would silently alter a PIN or password containing `"` or `\`, so
 /// this decodes them itself (RFC 8259): the two-character escapes, `\uXXXX`, and surrogate

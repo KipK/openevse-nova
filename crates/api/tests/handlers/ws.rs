@@ -28,6 +28,7 @@ use evse_core::charger::{
     PausedBy, UserSettings, Value, Warning,
 };
 use evse_core::charger::{ChargerState, TemporarySetting};
+use evse_core::charger::{LimitValue, SessionLimit, SessionLimitView};
 use evse_core::constraints::{CapSource, ControllerTarget, Gate, Gates};
 use evse_core::grid::{EffectiveVoltage, VoltageSource};
 use proptest::prelude::*;
@@ -554,6 +555,7 @@ fn the_worst_case_state_frame_fits_the_frame_buffer() {
         shedding: crate::state::widest_shedding(),
         solar_rev: u32::MAX,
         solar: crate::state::widest_solar(),
+        session_limit: Some(crate::state::widest_session_limit()),
         energy: api::state::EnergyView {
             session_wh: u64::MAX,
             session_charge_time_s: u32::MAX,
@@ -568,8 +570,8 @@ fn the_worst_case_state_frame_fits_the_frame_buffer() {
         .expect("fits")
         .expect("a state");
     assert!(len <= FRAME_BUF);
-    // `m2-solar-divert` D11: 2,880 B of state and its envelope.
-    assert_eq!((render::STATE_BUF, FRAME_BUF), (2880, 2960));
+    // `m2-session-limits` D9: 2,944 B of state and its envelope.
+    assert_eq!((render::STATE_BUF, FRAME_BUF), (2944, 3024));
 }
 
 fn all_event_kinds() -> Vec<(&'static str, EventKind)> {
@@ -1693,4 +1695,62 @@ fn a_change_of_the_solar_view_is_sent_and_its_countdown_is_not() {
     }
     // Less than the forced refresh later: only the time left has moved.
     assert_eq!(sent(now_ms + 2_000, &ctx), 0);
+}
+
+/// `m2-session-limits` 3.2: what is counted goes out like the meter's values (whole Wh; the time
+/// in whole minutes, the forced refresh carrying the seconds); the target and `reached` like a
+/// change of mode.
+#[test]
+fn the_session_limit_is_sent_at_the_rate_of_its_values() {
+    let view = |value, reached, used| {
+        Some(SessionLimitView {
+            limit: SessionLimit {
+                value,
+                from: 0,
+                reached,
+            },
+            used,
+        })
+    };
+    let wh = LimitValue::EnergyWh(10_000);
+    let s_7200 = LimitValue::DurationS(7_200);
+    let mut session = Session::new();
+    let snap = snapshot(0, 16_000, 0);
+    let mut ctx = context();
+    let mut sent = |now_ms, limit| {
+        ctx.session_limit = limit;
+        let mut snap = snap;
+        snap.read_at_ms = now_ms;
+        without_info(collect(|buf| session.poll(now_ms, &snap, &ctx, info, buf))).len()
+    };
+    assert_eq!(sent(0, None), 1);
+    // Set, another target, another kind, reached, removed: each after the minimum interval.
+    let changes = [
+        view(wh, false, 0),
+        view(LimitValue::EnergyWh(11_000), false, 0),
+        view(s_7200, false, 0),
+        view(s_7200, true, 0),
+        None,
+        view(wh, false, 0),
+    ];
+    let mut now_ms = 0;
+    for limit in changes {
+        assert_eq!(sent(now_ms + STATE_MIN_INTERVAL_MS - 1, limit), 0);
+        now_ms += STATE_MIN_INTERVAL_MS;
+        assert_eq!(sent(now_ms, limit), 1, "{limit:?}");
+    }
+    // One more Wh: not at once, then as the session energy does.
+    assert_eq!(sent(now_ms + 999, view(wh, false, 1)), 0);
+    now_ms += 1_000;
+    assert_eq!(sent(now_ms, view(wh, false, 1)), 1);
+    now_ms += 1_000;
+    assert_eq!(sent(now_ms, view(s_7200, false, 60)), 1);
+    // Seconds within the minute wait for the forced refresh.
+    assert_eq!(sent(now_ms + 1_000, view(s_7200, false, 119)), 0);
+    assert_eq!(
+        sent(now_ms + STATE_MAX_INTERVAL_MS, view(s_7200, false, 119)),
+        1
+    );
+    now_ms += STATE_MAX_INTERVAL_MS + 1_000;
+    assert_eq!(sent(now_ms, view(s_7200, false, 120)), 1, "a new minute");
 }

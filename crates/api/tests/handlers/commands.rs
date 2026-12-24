@@ -3,7 +3,7 @@
 //! harness (which checks every frame against its oracles), the outcome through the renderer.
 use api::command::{command_of, render_outcome, Outcome};
 use api::queue::{Slots, SLOTS};
-use evse_core::charger::{Accepted, Command, Mode};
+use evse_core::charger::{Accepted, Command, LimitValue, Mode};
 
 use crate::charger_support::{by_nova, ChargerHarness};
 use crate::contract::assert_declared;
@@ -246,6 +246,21 @@ fn every_command_route_maps_to_one_command() {
             "{}",
             Command::ClearTemporaryLimit,
         ),
+        (
+            "/api/v1/commands/session-limit",
+            r#"{"duration_s":7200}"#,
+            Command::SetSessionLimit(LimitValue::DurationS(7_200)),
+        ),
+        (
+            "/api/v1/commands/session-limit",
+            r#"{"energy_wh":10000}"#,
+            Command::SetSessionLimit(LimitValue::EnergyWh(10_000)),
+        ),
+        (
+            "/api/v1/commands/clear-session-limit",
+            "{}",
+            Command::ClearSessionLimit,
+        ),
         ("/api/v1/commands/pause", "{}", Command::Pause),
         ("/api/v1/commands/resume", "{}", Command::Resume),
     ];
@@ -336,4 +351,113 @@ fn scenario_mode_solar_with_the_option_off() {
         (409, r#"{"error":{"code":"solar_off"}}"#)
     );
     assert_eq!(h.ch.state(h.now).settings, before);
+}
+
+// ---- m2-session-limits 3.2 ----
+
+const SESSION_LIMIT: &str = "/api/v1/commands/session-limit";
+const CLEAR_SESSION_LIMIT: &str = "/api/v1/commands/clear-session-limit";
+
+#[test]
+fn scenario_ten_kilowatt_hours() {
+    let mut h = charging(16_000);
+    let ex = post(
+        &mut h,
+        SESSION_LIMIT,
+        r#"{"energy_wh": 10000}"#,
+        "session_limit_energy",
+    );
+    assert_eq!(
+        (ex.status, ex.body),
+        (200, accepted_body(h.ch.state(h.now).settings_rev))
+    );
+    let body = crate::state::get_state_with_limit(&h, "session_limit_set").body;
+    assert!(
+        body.contains(r#""session_limit":{"target_wh":10000,"used_wh":0,"reached":false}"#),
+        "{body}"
+    );
+}
+
+#[test]
+fn scenario_both_or_neither() {
+    let mut h = charging(16_000);
+    post(
+        &mut h,
+        SESSION_LIMIT,
+        r#"{"duration_s": 3600}"#,
+        "session_limit_duration",
+    );
+    let before = (h.ch.session_limit(), h.ch.state(h.now).settings_rev);
+    for (case, body) in [
+        (
+            "session_limit_both",
+            r#"{"duration_s": 7200, "energy_wh": 10000}"#,
+        ),
+        ("session_limit_neither", "{}"),
+        (
+            "session_limit_null_beside",
+            r#"{"duration_s": 7200, "energy_wh": null}"#,
+        ),
+    ] {
+        let ex = post(&mut h, SESSION_LIMIT, body, case);
+        assert_eq!(ex.status, 400, "{case}");
+        assert_eq!(ex.body, r#"{"error":{"code":"invalid_body"}}"#, "{case}");
+        assert_eq!(
+            (h.ch.session_limit(), h.ch.state(h.now).settings_rev),
+            before,
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn scenario_too_much_energy() {
+    let mut h = charging(16_000);
+    let ex = post(
+        &mut h,
+        SESSION_LIMIT,
+        r#"{"energy_wh": 250000}"#,
+        "energy_out_of_range",
+    );
+    assert_eq!(ex.status, 422);
+    assert_eq!(
+        ex.body,
+        r#"{"error":{"code":"energy_out_of_range","min_wh":1000,"max_wh":200000}}"#
+    );
+    assert_eq!(h.ch.session_limit(), None);
+}
+
+#[test]
+fn session_limit_duration_outside_its_range_is_422_with_its_own_bounds() {
+    let mut h = charging(16_000);
+    for body in [r#"{"duration_s": 299}"#, r#"{"duration_s": 86401}"#] {
+        let ex = post(&mut h, SESSION_LIMIT, body, "session_duration_out_of_range");
+        assert_eq!(ex.status, 422);
+        assert_eq!(
+            ex.body,
+            r#"{"error":{"code":"duration_out_of_range","min_s":300,"max_s":86400}}"#
+        );
+    }
+    assert_eq!(h.ch.session_limit(), None);
+}
+
+#[test]
+fn clearing_a_session_limit_succeeds_with_or_without_one() {
+    let mut h = charging(16_000);
+    for set in [false, true] {
+        if set {
+            post(
+                &mut h,
+                SESSION_LIMIT,
+                r#"{"duration_s": 7200}"#,
+                "session_limit_duration",
+            );
+        }
+        let ex = post(&mut h, CLEAR_SESSION_LIMIT, "{}", "clear_session_limit");
+        assert_eq!(
+            (ex.status, ex.body),
+            (200, accepted_body(h.ch.state(h.now).settings_rev))
+        );
+        assert_eq!(h.ch.session_limit(), None);
+    }
 }

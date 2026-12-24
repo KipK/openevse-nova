@@ -12,6 +12,7 @@ use evse_core::charger::{
     UserSettings, Value, MIN_OFF_MS,
 };
 use evse_core::charger::{ChargerConfig, TemporarySetting, UpdateHold};
+use evse_core::charger::{LimitValue, SessionLimit, SessionLimitView};
 use evse_core::constraints::{CapSource, CapState, CapStatus, ControllerTarget, Gate, Gates};
 use evse_core::energy::{Meter, Saved};
 use evse_core::grid::{EffectiveVoltage, VoltageSource};
@@ -58,6 +59,7 @@ pub fn context() -> StateContext {
         shedding: api::state::SheddingView::EMPTY,
         solar_rev: 0,
         solar: api::state::SolarView::EMPTY,
+        session_limit: None,
         energy: Default::default(),
     }
 }
@@ -75,6 +77,15 @@ pub fn get_state(h: &ChargerHarness, now_ms: u64, ctx: &StateContext, case: &str
     });
     sample("State", case, &ex);
     ex
+}
+
+/// [`get_state`] with the session limit the glue would publish.
+pub fn get_state_with_limit(h: &ChargerHarness, case: &str) -> Exchange {
+    let ctx = StateContext {
+        session_limit: h.ch.session_limit(),
+        ..context()
+    };
+    get_state(h, h.now, &ctx, case)
 }
 
 #[test]
@@ -280,6 +291,18 @@ pub fn widest_solar() -> SolarView {
     })
 }
 
+/// Energy, the kind with the longer names, at the width of the type.
+pub fn widest_session_limit() -> SessionLimitView {
+    SessionLimitView {
+        limit: SessionLimit {
+            value: LimitValue::EnergyWh(u32::MAX),
+            from: u32::MAX,
+            reached: false,
+        },
+        used: u32::MAX,
+    }
+}
+
 /// Every input needed, retained, `waiting` (the longest status with `missing`), with the widest
 /// value its type holds and received at 0.
 pub fn widest_shedding() -> SheddingView {
@@ -327,6 +350,7 @@ fn the_worst_case_state_serialises_within_the_state_buffer() {
         shedding: widest_shedding(),
         solar_rev: u32::MAX,
         solar: widest_solar(),
+        session_limit: Some(widest_session_limit()),
         energy: api::state::EnergyView {
             session_wh: u64::MAX,
             session_charge_time_s: u32::MAX,
@@ -362,11 +386,19 @@ fn the_worst_case_state_serialises_within_the_state_buffer() {
     )
     .expect("fits");
     assert!(reply.len <= STATE_BUF, "{} bytes", reply.len);
-    // The fixture is the true worst case (2,838 B with solar charging): a shrinking one would
-    // hide growth.
-    assert!(reply.len >= 2838, "{} bytes", reply.len);
+    // The fixture is the true worst case (2,932 B with a session limit and its gate): a
+    // shrinking one would hide growth.
+    assert!(reply.len >= 2932, "{} bytes", reply.len);
     let body = std::str::from_utf8(&buf[..reply.len]).unwrap();
-    for gate in ["mode_off", "below_minimum", "installer_config_invalid"] {
+    assert!(body.contains(
+        r#""session_limit":{"target_wh":4294967295,"used_wh":4294967295,"reached":false}"#
+    ));
+    for gate in [
+        "mode_off",
+        "below_minimum",
+        "installer_config_invalid",
+        "session_limit",
+    ] {
         assert!(body.contains(gate));
     }
     assert!(body.contains("reset_stalled") && body.contains("clock_jump"));
@@ -415,6 +447,7 @@ fn clock_pin_and_warnings_follow_the_config_layer() {
         shedding: api::state::SheddingView::EMPTY,
         solar_rev: 0,
         solar: api::state::SolarView::EMPTY,
+        session_limit: None,
         energy: Default::default(),
     };
     let fresh = get_state(&h, 0, &ctx, "fresh_unit");
@@ -1211,4 +1244,143 @@ fn scenario_contract_carries_the_new_names() {
     ] {
         assert!(ex.body.contains(name), "{name}: {}", ex.body);
     }
+}
+
+// ---- m2-session-limits 3.2: "State reports the session limit" ----
+
+#[test]
+fn scenario_half_way() {
+    let mut h = crate::commands::charging(16_000);
+    h.command(Command::SetSessionLimit(LimitValue::DurationS(7_200)))
+        .unwrap();
+    h.advance_until(3_700_000, |h| {
+        h.ch.session_limit().is_some_and(|v| v.used >= 3_600)
+    });
+    let body = get_state_with_limit(&h, "session_limit_half_way").body;
+    assert!(
+        body.contains(r#""session_limit":{"target_s":7200,"used_s":3600,"reached":false}"#),
+        "{body}"
+    );
+}
+
+#[test]
+fn scenario_reached() {
+    // The EV-connected flag keeps the vehicle seen once the controller sleeps.
+    let mut ctl = FakeController::charging_v9();
+    ctl.at_events = true;
+    ctl.ev_flag = true;
+    let mut h = ChargerHarness::started(ctl, 16_000);
+    h.advance(60_000);
+    h.command(Command::SetSessionLimit(LimitValue::DurationS(300)))
+        .unwrap();
+    h.advance_until(400_000, |h| {
+        h.ch.session_limit().is_some_and(|v| v.limit.reached)
+    });
+    h.advance(5_000);
+    let body = get_state_with_limit(&h, "session_limit_reached").body;
+    for part in [
+        r#""session_limit":{"target_s":300,"used_s":300,"reached":true}"#,
+        r#""kind":"paused","paused_by":"gate""#,
+        r#""closed_gates":["session_limit"]"#,
+    ] {
+        assert!(body.contains(part), "{part}: {body}");
+    }
+}
+
+#[test]
+fn used_is_never_shown_above_the_target() {
+    let h = crate::commands::charging(16_000);
+    for (value, shown) in [
+        (
+            LimitValue::DurationS(300),
+            r#"{"target_s":300,"used_s":300,"reached":false}"#,
+        ),
+        (
+            LimitValue::EnergyWh(1_000),
+            r#"{"target_wh":1000,"used_wh":1000,"reached":false}"#,
+        ),
+    ] {
+        let ctx = StateContext {
+            session_limit: Some(SessionLimitView {
+                limit: SessionLimit {
+                    value,
+                    from: 0,
+                    reached: false,
+                },
+                used: u32::MAX,
+            }),
+            ..context()
+        };
+        let body = get_state(&h, h.now, &ctx, "session_limit_clamped").body;
+        assert!(body.contains(shown), "{body}");
+    }
+}
+
+/// The names of the members of the top-level object; no string of the state has a brace, a
+/// bracket or a quote in it here.
+fn top_level_names(body: &str) -> Vec<&str> {
+    let (mut depth, mut names, mut start) = (0, Vec::new(), None);
+    for (i, c) in body.char_indices() {
+        match c {
+            '"' => match start.take() {
+                None => start = Some(i + 1),
+                Some(from) if depth == 1 && body[i + 1..].starts_with(':') => {
+                    names.push(&body[from..i]);
+                }
+                Some(_) => {}
+            },
+            '{' | '[' if start.is_none() => depth += 1,
+            '}' | ']' if start.is_none() => depth -= 1,
+            _ => {}
+        }
+    }
+    names
+}
+
+#[test]
+fn scenario_client_that_does_not_know_it() {
+    let mut h = crate::commands::charging(16_000);
+    let without = get_state_with_limit(&h, "session_limit_none").body;
+    assert!(without.contains(r#""session_limit":null,"#), "{without}");
+    let today = [
+        "seq",
+        "link",
+        "status",
+        "mode",
+        "limits",
+        "settings_rev",
+        "closed_gates",
+        "requested",
+        "measurements",
+        "energy",
+        "vehicle_connected",
+        "resume_in_ms",
+        "button_owned",
+        "events_dropped",
+        "clock",
+        "installer",
+        "shedding",
+        "solar",
+        "warnings",
+        "firmware_update",
+    ];
+    let mut names = top_level_names(&without);
+    names.retain(|n| *n != "session_limit");
+    assert_eq!(names, today);
+    // With a limit in force, the rest of the document is the same, byte for byte.
+    h.command(Command::SetSessionLimit(LimitValue::EnergyWh(10_000)))
+        .unwrap();
+    let snapshot = Snapshot::read(&h.ch, h.now);
+    let render_with = |session_limit| {
+        let ctx = StateContext {
+            session_limit,
+            ..context()
+        };
+        exchange(|buf| render::json(200, &state_doc(&snapshot, h.now, &ctx), buf)).body
+    };
+    let limit = r#""session_limit":{"target_wh":10000,"used_wh":0,"reached":false},"#;
+    assert_eq!(
+        render_with(h.ch.session_limit()).replace(limit, r#""session_limit":null,"#),
+        render_with(None)
+    );
 }

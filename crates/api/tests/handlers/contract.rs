@@ -68,6 +68,14 @@ fn every_error() -> Vec<(&'static str, ApiError)> {
             .into(),
         ),
         (
+            "energy_out_of_range",
+            Rejected::EnergyOutOfRange {
+                min_wh: 1_000,
+                max_wh: 200_000,
+            }
+            .into(),
+        ),
+        (
             "invalid_field",
             ApiError::InvalidField {
                 field: "max_current_ma",
@@ -324,6 +332,7 @@ fn scenario_response_matches_the_contract_for_every_route() {
         shedding: api::state::SheddingView::EMPTY,
         solar_rev: 0,
         solar: api::state::SolarView::EMPTY,
+        session_limit: None,
         energy: Default::default(),
     };
     let ex = exchange(|b| {
@@ -374,6 +383,8 @@ fn scenario_response_matches_the_contract_for_every_route() {
             r#"{"limit_ma":9000,"duration_s":600}"#,
         ),
         ("/api/v1/commands/clear-temporary-limit", "{}"),
+        ("/api/v1/commands/session-limit", r#"{"energy_wh":10000}"#),
+        ("/api/v1/commands/clear-session-limit", "{}"),
         ("/api/v1/commands/pause", "{}"),
         ("/api/v1/commands/resume", "{}"),
     ];

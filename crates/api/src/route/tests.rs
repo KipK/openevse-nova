@@ -143,6 +143,33 @@ fn every_route_resolves() {
         Ok(Call::ClearTemporaryLimit)
     ));
     assert!(matches!(
+        post("/api/v1/commands/session-limit", r#"{"duration_s":7200}"#),
+        Ok(Call::SetSessionLimit(LimitValue::DurationS(7_200)))
+    ));
+    assert!(matches!(
+        post("/api/v1/commands/session-limit", r#"{"energy_wh":10000}"#),
+        Ok(Call::SetSessionLimit(LimitValue::EnergyWh(10_000)))
+    ));
+    for body in [
+        "{}",
+        r#"{"duration_s":7200,"energy_wh":10000}"#,
+        r#"{"duration_s":null}"#,
+        r#"{"energy_wh":-1}"#,
+        r#"{"energy_kwh":10}"#,
+    ] {
+        assert!(
+            matches!(
+                post("/api/v1/commands/session-limit", body),
+                Err(ApiError::InvalidBody)
+            ),
+            "{body}"
+        );
+    }
+    assert!(matches!(
+        post("/api/v1/commands/clear-session-limit", "{}"),
+        Ok(Call::ClearSessionLimit)
+    ));
+    assert!(matches!(
         post("/api/v1/commands/pause", "{}"),
         Ok(Call::Pause)
     ));
@@ -1018,6 +1045,12 @@ const VALID: &[(&str, &str, &str)] = &[
         r#"{"limit_ma":10000,"duration_s":600}"#,
     ),
     ("POST", "/api/v1/commands/clear-temporary-limit", "{}"),
+    (
+        "POST",
+        "/api/v1/commands/session-limit",
+        r#"{"energy_wh":10000}"#,
+    ),
+    ("POST", "/api/v1/commands/clear-session-limit", "{}"),
     ("POST", "/api/v1/commands/pause", "{}"),
     ("POST", "/api/v1/commands/resume", "{}"),
     ("POST", "/api/v1/auth/login", r#"{"pin":"482916"}"#),

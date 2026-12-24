@@ -44,6 +44,8 @@ pub fn command_of(call: &Call<'_>) -> Option<Command> {
             duration_s: *duration_s,
         },
         Call::ClearTemporaryLimit => Command::ClearTemporaryLimit,
+        Call::SetSessionLimit(value) => Command::SetSessionLimit(*value),
+        Call::ClearSessionLimit => Command::ClearSessionLimit,
         Call::Pause => Command::Pause,
         Call::Resume => Command::Resume,
         _ => return None,

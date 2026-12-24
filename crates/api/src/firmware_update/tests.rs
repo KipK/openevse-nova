@@ -801,6 +801,7 @@ fn context(firmware_update: Option<FirmwareProgress>) -> StateContext {
         shedding: crate::state::SheddingView::EMPTY,
         solar_rev: 0,
         solar: crate::state::SolarView::EMPTY,
+        session_limit: None,
         energy: Default::default(),
     }
 }
@@ -1778,18 +1779,18 @@ mod update_hold {
         let h = Heap {
             free_bytes: 105_000,
             work_block_bytes: 5_544,
-            reserve_full_bytes: 56_384,
-            reserve_held_bytes: 44_096,
+            reserve_full_bytes: 56_512,
+            reserve_held_bytes: 44_224,
         };
-        assert_eq!(h.reserve_bytes(true), 44_096);
-        assert_eq!(h.reserve_bytes(false), 56_384);
-        // Needs 49,640 B with proof, 61,928 B without (m2-load-shedding D12).
+        assert_eq!(h.reserve_bytes(true), 44_224);
+        assert_eq!(h.reserve_bytes(false), 56_512);
+        // Needs 49,768 B with proof, 62,056 B without (`m2-session-limits` D9).
         let tight = |free_bytes| Heap { free_bytes, ..h };
-        assert!(tight(49_640).allows(true));
-        assert!(!tight(49_639).allows(true));
-        assert!(!tight(49_640).allows(false));
-        assert!(tight(61_928).allows(false));
-        assert!(!tight(61_927).allows(false));
+        assert!(tight(49_768).allows(true));
+        assert!(!tight(49_767).allows(true));
+        assert!(!tight(49_768).allows(false));
+        assert!(tight(62_056).allows(false));
+        assert!(!tight(62_055).allows(false));
     }
 
     #[test]

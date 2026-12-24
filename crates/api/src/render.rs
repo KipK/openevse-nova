@@ -32,7 +32,8 @@ pub const GATE_COUNT: usize = Gate::ALL.len();
 /// asserts, 2,613 B; 2,688 B since `m2-load-shedding` (2,048 B before, its D10).
 /// 2,880 B since `m2-solar-divert` (D11): the widest measurements document, with eight topics, is
 /// 2,811 B, and the widest state document, with the `solar` object, 2,838 B.
-pub const STATE_BUF: usize = 2880;
+/// 2,944 B since `m2-session-limits`: 2,932 B with `session_limit` and its gate.
+pub const STATE_BUF: usize = 2944;
 /// Enough for every error envelope (a test renders them all into it); 192 B before the eighth gate.
 pub const ERROR_BUF: usize = 208;
 
@@ -85,6 +86,10 @@ struct Detail {
     #[serde(skip_serializing_if = "Option::is_none")]
     max_s: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    min_wh: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_wh: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     retry_after_s: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     gates: Option<Vec<&'static str, GATE_COUNT>>,
@@ -110,6 +115,8 @@ impl Detail {
             max_ma: None,
             min_s: None,
             max_s: None,
+            min_wh: None,
+            max_wh: None,
             retry_after_s: None,
             gates: None,
             max_bytes: None,
@@ -140,6 +147,10 @@ fn detail(e: ApiError) -> Detail {
         ApiError::DurationOutOfRange { min_s, max_s } => {
             d.min_s = Some(min_s);
             d.max_s = Some(max_s);
+        }
+        ApiError::EnergyOutOfRange { min_wh, max_wh } => {
+            d.min_wh = Some(min_wh);
+            d.max_wh = Some(max_wh);
         }
         ApiError::LockedOut { retry_after_s } | ApiError::TooSoon { retry_after_s } => {
             d.retry_after_s = Some(retry_after_s);

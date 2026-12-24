@@ -15,6 +15,7 @@ use config::{
     Bounds, FieldError, Installer, MqttInput, MqttMeasurements, MqttMeasurementsInput,
     MqttSettings, Secret, SheddingInput, SolarInput, SolarUpdate, SystemConfig, SystemInput,
 };
+use evse_core::charger::LimitValue;
 use evse_core::shedding::Settings as Shedding;
 use serde::de::DeserializeOwned;
 
@@ -24,7 +25,8 @@ use crate::dto::{
     FactoryResetRequest, InstallerApPasswordUpdate, InstallerLimitsUpdate,
     InstallerMeasurementsUpdate, InstallerMqttUpdate, InstallerSheddingUpdate,
     InstallerSolarUpdate, InstallerSystemUpdate, LoginRequest, Mode, ModeCommand,
-    PermanentLimitCommand, PinRequest, TemporaryLimitCommand, Text, WifiJoinRequest,
+    PermanentLimitCommand, PinRequest, SessionLimitCommand, TemporaryLimitCommand, Text,
+    WifiJoinRequest,
 };
 use crate::error::ApiError;
 use crate::guard::{self, HostPolicy};
@@ -213,6 +215,8 @@ pub enum Call<'a> {
         duration_s: u32,
     },
     ClearTemporaryLimit,
+    SetSessionLimit(LimitValue),
+    ClearSessionLimit,
     Pause,
     Resume,
     Events,
@@ -262,6 +266,8 @@ impl Call<'_> {
             | Self::SetPermanentLimit { .. }
             | Self::SetTemporaryLimit { .. }
             | Self::ClearTemporaryLimit
+            | Self::SetSessionLimit(_)
+            | Self::ClearSessionLimit
             | Self::Pause
             | Self::Resume
             | Self::Events => Access::User,
@@ -303,6 +309,8 @@ enum Route {
     PermanentLimit,
     TemporaryLimit,
     ClearTemporaryLimit,
+    SessionLimit,
+    ClearSessionLimit,
     Pause,
     Resume,
     Login,
@@ -338,6 +346,8 @@ impl Route {
             | Self::PermanentLimit
             | Self::TemporaryLimit
             | Self::ClearTemporaryLimit
+            | Self::SessionLimit
+            | Self::ClearSessionLimit
             | Self::Pause
             | Self::Resume => Access::User,
             Self::Login => Access::Open,
@@ -391,6 +401,12 @@ const ROUTES: &[(&[u8], Route, &[Method])] = &[
     (
         b"/api/v1/commands/clear-temporary-limit",
         Route::ClearTemporaryLimit,
+        POST,
+    ),
+    (b"/api/v1/commands/session-limit", Route::SessionLimit, POST),
+    (
+        b"/api/v1/commands/clear-session-limit",
+        Route::ClearSessionLimit,
         POST,
     ),
     (b"/api/v1/commands/pause", Route::Pause, POST),
@@ -493,6 +509,18 @@ fn build<'a>(route: Route, method: Method, req: &Request<'a>) -> Result<Call<'a>
             })
         }
         Route::ClearTemporaryLimit => parse::<Empty>(body).map(|_| Call::ClearTemporaryLimit),
+        Route::SessionLimit => match parse(body)? {
+            SessionLimitCommand {
+                duration_s: Some(s),
+                energy_wh: None,
+            } => Ok(Call::SetSessionLimit(LimitValue::DurationS(s))),
+            SessionLimitCommand {
+                duration_s: None,
+                energy_wh: Some(wh),
+            } => Ok(Call::SetSessionLimit(LimitValue::EnergyWh(wh))),
+            _ => Err(ApiError::InvalidBody),
+        },
+        Route::ClearSessionLimit => parse::<Empty>(body).map(|_| Call::ClearSessionLimit),
         Route::Pause => parse::<Empty>(body).map(|_| Call::Pause),
         Route::Resume => parse::<Empty>(body).map(|_| Call::Resume),
         Route::Login => Ok(Call::Login(gated(req, parse::<LoginRequest>))),
