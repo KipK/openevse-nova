@@ -39,6 +39,7 @@ The limit only closes a gate: it never raises a current, and it is a convenience
 - `charge-control`: a resume with a reached limit; the limit among the user settings; the boot lock during a pause.
 - `rapi-link`: release of the boot lock of a sleeping controller.
 - `solar-divert`: that release is not a start.
+- `firmware-update`: an unconfirmed image may write an older record format.
 - `config`: the limit in the user record.
 - `local-api`: two commands, one state field, one gate name.
 - `web-ui`: setting and following the limit; the main action once it is reached.
