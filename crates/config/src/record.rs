@@ -39,7 +39,7 @@ pub const fn current_version(key: RecordKey) -> u8 {
         // still written while it holds the whole value ([`Installer::fits`]).
         RecordKey::Installer => 4,
         // v2 adds the session limit (m2-session-limits D6). v1 is still written without one.
-        RecordKey::User => 2,
+        RecordKey::User => USER_VERSION_WITH_LIMIT,
         RecordKey::System
         | RecordKey::Credentials
         | RecordKey::Provisioning
@@ -52,6 +52,9 @@ pub const fn current_version(key: RecordKey) -> u8 {
 }
 /// The version of a user record without a session limit, which images from before the limit read.
 pub(crate) const USER_VERSION_WITHOUT_LIMIT: u8 = 1;
+/// The version that holds a session limit (m2-session-limits D6). Not [`current_version`]: a later
+/// version does not move the limit.
+pub(crate) const USER_VERSION_WITH_LIMIT: u8 = 2;
 
 /// The user record's value: what is compared and written as one. The settings and the session limit
 /// reach `config` apart (m2-session-limits D6).
@@ -77,7 +80,7 @@ impl UserRecord {
         if self.limit.is_none() {
             USER_VERSION_WITHOUT_LIMIT
         } else {
-            current_version(RecordKey::User)
+            USER_VERSION_WITH_LIMIT
         }
     }
 }
@@ -754,7 +757,7 @@ pub fn decode_user(bytes: &[u8]) -> Result<UserSettings, DecodeError> {
 pub fn decode_user_record(bytes: &[u8]) -> Result<UserRecord, DecodeError> {
     let (dto, limit) = match open(RecordKey::User, bytes)? {
         (1, payload) => (parse::<UserV1>(payload)?, None),
-        (2, payload) => {
+        (USER_VERSION_WITH_LIMIT, payload) => {
             let v2 = parse::<UserV2>(payload)?;
             (v2.v1, v2.session_limit)
         }

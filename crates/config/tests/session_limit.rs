@@ -159,12 +159,29 @@ fn scenario_limit_out_of_range_in_the_record() {
     assert!(m.warnings().user_settings_lost);
 }
 
+/// What follows the limit tag: the four fields near their bounds, or any bytes.
+fn limit_bytes() -> impl Strategy<Value = Vec<u8>> {
+    let fields =
+        (0u64..3, 0u32..300_000, any::<u32>(), 0u8..3).prop_map(|(kind, target, from, reached)| {
+            let mut p = varint(kind);
+            p.extend(varint(u64::from(target)));
+            p.extend(varint(u64::from(from)));
+            p.push(reached);
+            p
+        });
+    prop_oneof![
+        4 => fields,
+        1 => proptest::collection::vec(any::<u8>(), 0..24),
+    ]
+}
+
 proptest! {
-    /// Arbitrary v2 payloads: no panic, and whatever reads is in range.
+    /// A valid v1 part and the limit tag, then anything: no panic, and whatever reads is in range.
     #[test]
-    fn arbitrary_v2_bytes(head in proptest::collection::vec(0u8..3, 0..8),
-                          tail in proptest::collection::vec(any::<u8>(), 0..64)) {
-        let mut p = head;
+    fn arbitrary_v2_bytes(tail in limit_bytes()) {
+        let mut p = varint(0);
+        p.extend(varint(16_000));
+        p.extend([0, 1]);
         p.extend(tail);
         if let Ok(record) = decode_user_record(&envelope(1, 2, &p)) {
             match record.limit.map(|l| l.value) {
@@ -383,10 +400,8 @@ fn scenario_whole_life_of_a_limit() {
     let at: Vec<u64> = n.writes.iter().map(|w| w.0).collect();
     assert_eq!(at.len(), 3, "{at:?}");
     assert!(at[0] <= set + LIMIT_WRITE_DELAY_MS + 100, "{at:?}");
-    assert!(
-        (reached - 10_000..=reached + LIMIT_WRITE_DELAY_MS).contains(&at[1]),
-        "{at:?}"
-    );
+    // Reached: at once, within the 10 s step that saw it.
+    assert!((reached - 10_000..=reached).contains(&at[1]), "{at:?}");
     assert!(
         (unplugged..=unplugged + 15_000 + LIMIT_WRITE_DELAY_MS).contains(&at[2]),
         "{at:?}"
@@ -404,6 +419,64 @@ fn scenario_limit_changed_every_second() {
     }
     assert!(n.writes.len() <= 21, "{}", n.writes.len());
     assert!(n.writes.len() >= 19, "the last value is not starved");
+    n.advance(LIMIT_WRITE_DELAY_MS);
+    assert_eq!(n.stored().limit, n.limit());
+}
+
+#[test]
+fn scenario_restart_right_after_the_limit_is_reached() {
+    let mut n = Nova::new();
+    n.set_limit(LimitValue::DurationS(300));
+    // A limit that only counts holds no restart.
+    assert!(!n.m.user_write_due(n.h.now));
+    n.advance(31_000);
+    while !n.limit().expect("a limit").reached {
+        assert!(n.h.now < 400_000, "not reached");
+        n.h.advance(100);
+        if !n.limit().expect("a limit").reached {
+            n.flush();
+        }
+    }
+    // The restart sees it before the writer has run.
+    n.observe();
+    assert!(n.m.user_write_due(n.h.now));
+    let writes = n.writes.len();
+    n.flush();
+    assert_eq!(n.writes.len(), writes + 1);
+    assert_eq!(n.writes[writes].0, n.h.now);
+    assert!(!n.m.user_write_due(n.h.now));
+    n.advance(1_000);
+    let mut n = n.power_cut();
+    n.advance(60_000);
+    assert!(n.limit().expect("a limit").reached);
+    assert!(n.h.ch.state(n.h.now).closed.contains(Gate::SessionLimit));
+    assert_ne!(n.h.ctl.state, 0x03, "charging again");
+}
+
+#[test]
+fn a_reached_limit_holds_a_restart_only_while_it_may_be_written_and_is_not() {
+    let reached = Some(energy_limit(1_000, 0, true));
+    let manager = |flash: &Flash| {
+        let mut m = load(flash);
+        let settings = m.boot_settings();
+        m.observe_user(0, &settings, reached);
+        m
+    };
+    // Before the mark over a v1 record it may not be written: no restart waits for it.
+    let m = manager(&commissioned());
+    assert!(!m.user_write_due(0) && !m.user_write_pending());
+    // Over a v2 record it may, and a failed write still holds the restart.
+    let mut flash = commissioned();
+    flash.insert(
+        RecordKey::User as u8,
+        v2_bytes(false, 16_000, ENERGY, 1_000, 0, 0),
+    );
+    let mut m = manager(&flash);
+    assert!(m.user_write_due(0));
+    assert!(matches!(m.poll_write(0), Some(Step::Run(_))));
+    m.done(0, RecordKey::User, false);
+    assert!(m.user_write_due(0));
+    assert_eq!(m.next_deadline_ms(), Some(config::RETRY_MS));
 }
 
 #[test]
@@ -579,6 +652,8 @@ proptest! {
     fn inv7_off_never_waits(
         read in prop_oneof![Just(Read::V1), Just(Read::V2), Just(Read::Absent),
                             Just(Read::Unreadable)],
+        commissioned_unit in any::<bool>(),
+        last_ok in any::<bool>(),
         events in proptest::collection::vec(event(), 0..40),
     ) {
         let mut flash = commissioned();
@@ -593,6 +668,10 @@ proptest! {
             Read::Unreadable => {
                 flash.insert(1, vec![1, 1, 0]);
             }
+        }
+        // Without an installer record the stored currents are held (`hold_limits`).
+        if !commissioned_unit {
+            flash.remove(&(RecordKey::Installer as u8));
         }
         let mut m = load(&flash);
         let mut now = 0;
@@ -644,9 +723,11 @@ proptest! {
         observed.mode = Mode::Off;
         m.observe_user(now, &observed, limit);
         if let Some(bytes) = in_flight.take() {
-            m.done(now, RecordKey::User, true);
-            failed = false;
-            flash.insert(1, bytes);
+            m.done(now, RecordKey::User, last_ok);
+            failed = !last_ok;
+            if last_ok {
+                flash.insert(1, bytes);
+            }
         }
         let wait = if failed { config::RETRY_MS } else { 0 };
         let stored_off = |flash: &Flash| {
@@ -657,9 +738,14 @@ proptest! {
                 prop_assert_eq!(key, RecordKey::User);
                 prop_assert_eq!(decode_user(&bytes).map(|s| s.mode), Ok(Mode::Off));
                 // Before the mark, a format that the previous image reads, unless it was read.
-                if !confirmed && !matches!(read, Read::V2) {
+                let may_hold_it = confirmed || matches!(read, Read::V2);
+                if !may_hold_it {
                     prop_assert_eq!(bytes[1], 1);
                 }
+                // With the limit, when the record may hold it.
+                let expected = limit
+                    .filter(|l| may_hold_it && config::validate_session_limit(l).is_ok());
+                prop_assert_eq!(decode_user_record(&bytes).map(|r| r.limit), Ok(expected));
             }
             // Nothing to write only when an Off is already stored.
             other => prop_assert!(stored_off(&flash), "{:?}", other),
@@ -672,7 +758,7 @@ proptest! {
 /// An image that reads a limit and is not marked valid yet: the limit ends or is removed, with or
 /// without an Off in the same turn.
 #[test]
-fn a_limit_gone_before_the_mark_leaves_the_v1_record() {
+fn scenario_limit_gone_before_the_image_mark() {
     for unplugged in [false, true] {
         for off in [false, true] {
             let mut flash = commissioned();
@@ -733,11 +819,29 @@ proptest! {
         let mut n = Nova::new();
         let value_of = |n: &Nova| (n.h.ch.state(n.h.now).settings, n.limit());
         let mut last = value_of(&n);
-        let mut changes = 0;
-        let mut count = |n: &Nova, changes: &mut usize| {
+        let (mut changes, mut changed_at, mut seen) = (0, n.h.now, 0);
+        let mut stored = n.flash[&(RecordKey::User as u8)].clone();
+        // After each step: a write follows a change by at most 30 s, and stores another value.
+        let mut check = |n: &Nova| -> Result<(), TestCaseError> {
             let value = value_of(n);
-            *changes += usize::from(value != last);
-            last = value;
+            if value != last {
+                changes += 1;
+                changed_at = n.h.now;
+                last = value;
+            }
+            for (at, bytes) in &n.writes[seen..] {
+                prop_assert!(
+                    *at <= changed_at + LIMIT_WRITE_DELAY_MS,
+                    "written at {}, unchanged since {}",
+                    at,
+                    changed_at
+                );
+                prop_assert_ne!(bytes, &stored);
+                stored.clone_from(bytes);
+            }
+            seen = n.writes.len();
+            prop_assert!(seen <= changes, "{} writes, {} changes", seen, changes);
+            Ok(())
         };
         for (command, wait_10_s) in steps {
             match command {
@@ -745,12 +849,11 @@ proptest! {
                 Some(None) => n.command(Command::ClearSessionLimit),
                 None => {}
             }
-            count(&n, &mut changes);
+            check(&n)?;
             for _ in 0..wait_10_s {
                 n.advance(10_000);
-                count(&n, &mut changes);
+                check(&n)?;
             }
         }
-        prop_assert!(n.writes.len() <= changes, "{} writes, {changes} changes", n.writes.len());
     }
 }

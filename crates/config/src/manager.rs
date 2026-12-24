@@ -57,7 +57,7 @@ use crate::record::{
     decode_mqtt, decode_provisioning, decode_system_report, decode_user_record, encode,
     encode_version, envelope_version, mqtt_record_len, Credentials, EnergyBoot, EnergyRecord,
     Installer, MqttMeasurements, MqttSettings, Provisioning, Record, RecordBytes, RecordKey,
-    SystemConfig, UserRecord, MAX_RECORD_LEN,
+    SystemConfig, UserRecord, MAX_RECORD_LEN, USER_VERSION_WITH_LIMIT,
 };
 use crate::secret::Secret;
 use crate::validate::{
@@ -504,6 +504,14 @@ impl UserWriter {
             .is_none_or(|r| r.settings.mode != value.settings.mode)
     }
 
+    /// `value` makes the session limit reached. It is stored at once and a restart waits for it:
+    /// an update waits for the end of the charge, which this limit may be, and a restart without
+    /// it would charge again.
+    fn reaches_limit(&self, value: &UserRecord) -> bool {
+        let reached = |r: &UserRecord| r.limit.is_some_and(|l| l.reached);
+        reached(value) && !self.reference().is_some_and(|r| reached(&r))
+    }
+
     /// A change of mode that never waits: until it is stored, a restart would bring back a mode
     /// that charges with more than the user now wants. Off always, Solar over a stored Normal.
     fn mode_urgent(&self, value: &UserRecord) -> bool {
@@ -517,22 +525,22 @@ impl UserWriter {
             }
     }
 
-    /// Off, or Normal to Solar: at once. Any other change to Normal or Solar: at once, at most
-    /// once per 10000 ms after the last write of either. Limits only, the session limit included:
-    /// 30000 ms
-    /// after the first unsaved change. After a failure: [`RETRY_MS`] after it, but never
-    /// before the Normal floor.
+    /// Off, Normal to Solar, or a limit that becomes reached: at once. Any other change to Normal
+    /// or Solar: at once, at most once per 10000 ms after the last write of either. Limits only,
+    /// the session limit included: 30000 ms after the first unsaved change. After a failure:
+    /// [`RETRY_MS`] after it, but never before the Normal floor.
     fn due_ms(&self) -> Option<u64> {
         let value = self.pending()?;
         let since = self.dirty_since_ms.unwrap_or(0);
         let mode_changed = self.mode_changed(&value);
-        let base = if mode_changed {
+        let reaches = self.reaches_limit(&value);
+        let base = if mode_changed || reaches {
             since
         } else {
             since.saturating_add(LIMIT_WRITE_DELAY_MS)
         };
         let floor = match self.last_normal_ms {
-            Some(t) if mode_changed && !self.mode_urgent(&value) => {
+            Some(t) if mode_changed && !reaches && !self.mode_urgent(&value) => {
                 t.saturating_add(NORMAL_WRITE_PERIOD_MS)
             }
             _ => 0,
@@ -737,7 +745,7 @@ pub struct ConfigManager {
 
 /// Whether the user record may be written in the version that holds a session limit.
 fn limit_fits(formats: &FormatGate) -> bool {
-    formats.may_write(RecordKey::User, current_version(RecordKey::User))
+    formats.may_write(RecordKey::User, USER_VERSION_WITH_LIMIT)
 }
 
 pub(crate) fn status_index(key: RecordKey) -> usize {
@@ -1135,10 +1143,10 @@ impl ConfigManager {
         self.installer.solar
     }
 
-    /// A user-settings write is in flight, or a change of mode is due (an Off, or a Solar
-    /// over a stored Normal, always; another once its rate limit allows). The restart wait of firmware-integration D5
-    /// uses it: an Off acknowledged to a client must reach flash before Nova restarts, or
-    /// the stored Normal would resume after the dwell. A change of limits only (inside its
+    /// A user-settings write is in flight, a session limit that became reached is not stored, or
+    /// a change of mode is due (an Off, or a Solar over a stored Normal, always; another once its
+    /// rate limit allows). The restart wait of firmware-integration D5 uses it: an Off acknowledged to a client must reach flash before Nova restarts, or
+    /// the stored Normal would resume after the dwell. Any other change of limits only (inside its
     /// 30 s window) is not counted: every cap bounds it, as on a power cut. A write that
     /// keeps failing stays due; the caller bounds its wait.
     pub fn user_write_due(&self, now_ms: u64) -> bool {
@@ -1148,8 +1156,10 @@ impl ConfigManager {
         let Some(value) = self.user.pending() else {
             return false;
         };
-        self.user.mode_changed(&value)
-            && (self.user.mode_urgent(&value) || self.user.due_ms().is_some_and(|t| t <= now_ms))
+        self.user.reaches_limit(&value)
+            || self.user.mode_changed(&value)
+                && (self.user.mode_urgent(&value)
+                    || self.user.due_ms().is_some_and(|t| t <= now_ms))
     }
 
     /// A factory reset was started: the API refuses user commands until the restart.

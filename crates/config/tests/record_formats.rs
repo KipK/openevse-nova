@@ -325,3 +325,16 @@ fn factory_reset_refuses_a_deferred_job() {
         Some(Step::Report(Completion::ProvisioningRefused))
     ));
 }
+
+/// The user record's limit is in version 2: it stays writable over a record read in a later one
+/// (m2-session-limits D6).
+#[test]
+fn an_older_version_than_the_one_read_may_be_written() {
+    for (read, limit) in [(1, false), (2, true), (3, true)] {
+        let mut gate = FormatGate::new(ROLLBACK_SAFE);
+        gate.found(RecordKey::User, read);
+        assert_eq!(gate.may_write(RecordKey::User, 2), limit, "read v{read}");
+        assert!(gate.may_write(RecordKey::User, 1));
+        assert!(!gate.may_write(RecordKey::User, read + 1));
+    }
+}

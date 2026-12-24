@@ -31,7 +31,7 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 - [x] 2.2 One value from settings and limit in `UserWriter`; writes before and after the image mark (`candidate`, `user_write`, D6). Verify: "Off before the image mark", "Limit in force when going back", "Off right after a limit"; INV7 with the record read in v1, v2, absent and unreadable [L1]
 - [x] 2.3 Coalescing. Verify: "Limit stored", "Whole life of a limit", "Limit changed every second", "Automation tracking a limit" unchanged; INV8 [L1]
 - [x] 2.4 `nova-nvs`: the limit in `provision` and `inspect`; the wear run with v2 records. Verify: its tests; measured erases per write in D6 [L1]
-- [ ] 2.5 Code review by a read-only `rust-dev` (2026-12-24: low findings only, on tests), and one question to `safety-reviewer`, Off (safe; one medium finding: a restart right after the limit is reached). Verify: findings fixed or answered, "Restart right after the limit is reached"
+- [x] 2.5 Code review by a read-only `rust-dev` (2026-12-24: low findings only, on tests), and one question to `safety-reviewer`, Off (safe; one medium finding: a restart right after the limit is reached). Verify: findings fixed or answered, "Restart right after the limit is reached"
 
 ## 3. `api` and firmware glue
 

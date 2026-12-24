@@ -154,12 +154,13 @@ impl FormatGate {
     }
 
     /// Whether `key` may be written in `version` now: after the mark, or in the version the
-    /// record was read in, or, absent or unreadable, in a rollback-safe format. For a kind
-    /// whose version depends on the job (the installer record, D9).
+    /// record was read in or an older one (the image that wrote it reads those), or, absent or
+    /// unreadable, in a rollback-safe format. For a kind whose version depends on the value (the
+    /// installer record, D9, and the user record).
     pub fn may_write(&self, key: RecordKey, version: u8) -> bool {
         self.confirmed
             || match self.stored[status_index(key)] {
-                Some(read) => read == version,
+                Some(read) => version <= read,
                 None => lists(self.rollback_safe, key, version),
             }
     }
