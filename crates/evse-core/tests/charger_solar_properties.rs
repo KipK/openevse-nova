@@ -277,8 +277,8 @@ struct Oracle {
     sent: usize,
     /// The first reading that was certainly not enough, or the moment a reading was missing.
     bad_since: Option<u64>,
-    /// The first reading that was not enough but bought nothing, since the last that may have been
-    /// enough.
+    /// The first turn with a reading that was not enough but bought nothing, since the last that may
+    /// have been enough: Nova counts from the turn that judges a reading, not from its receipt.
     doubt_since: Option<u64>,
     /// The end of the last doubt that no enough reading ended.
     doubt_ended: u64,
@@ -509,8 +509,7 @@ impl Oracle {
                 !by_grid || car_mw(drew_ma) - i64::from(w) * 1_000 > basis.accepted_w() * 1_000
             });
             if certainly_not {
-                self.doubt_since
-                    .get_or_insert(r.at.max(self.unproven_until));
+                self.doubt_since.get_or_insert(now);
                 self.good_since = None;
                 if buys {
                     self.end_doubt(r.at);
@@ -663,9 +662,9 @@ impl Oracle {
             let hold_ms = u64::from(settings.hold_s) * 1_000;
             if let Some(since) = self.bad_since {
                 self.longest_hold_ms = self.longest_hold_ms.max(hold_ms);
-                let start_ends = self.woken_at.map_or(0, |at| at + START_MAX_MS);
+                let start_ends = self.woken_at.map_or(0, |at| at + START_MAX_MS + STEP_MS);
                 let until = (since + self.longest_hold_ms).max(start_ends);
-                let until = until.max(self.doubt_ended) + STEP_MS;
+                let until = until.max(self.doubt_ended);
                 prop_assert!(
                     cap == 0 || now <= until,
                     "{cap} mA at {now}, no sun since {since}, until {until}"
@@ -892,4 +891,29 @@ fn property_only_steady_sun_starts_and_no_sun_ends_with_the_hold() {
         r.wakes_at_night > n / 10 && r.resumed_without_sun > n / 20,
         "{r:?}"
     );
+}
+
+/// Found by the property above (20,000 cases, seed 1). The low reading of 300040 is judged by the turn
+/// of 300540, where its doubt begins. The good one of 315042 is judged by the turn of 315540, as the
+/// 15 s end: in time.
+#[test]
+fn regression_good_reading_judged_as_the_doubt_ends() {
+    let plan = Plan {
+        power_ms: 7_501,
+        hold_s: 0,
+        reference: Reference::Grid,
+        battery: Battery::CarFirst,
+        battery_ms: 10_000,
+        offset_ms: 0,
+    };
+    let ops = [
+        Op::Plug(false),
+        Op::Sun(Sun::Spare(1_400), 35_524),
+        Op::Discharge(Sun::Spare(0), 6_103),
+        Op::Sun(Sun::Spare(1_400), 100_909),
+        Op::Turns(true, 4),
+    ];
+    if let Err(e) = run_ops(plan, &ops) {
+        panic!("{e}");
+    }
 }
