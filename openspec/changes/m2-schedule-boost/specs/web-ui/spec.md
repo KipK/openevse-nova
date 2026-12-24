@@ -182,3 +182,14 @@ While the sun decides, in mode Solar or outside the slots of mode Scheduled, the
 #### Scenario: Outside the slots
 - **WHEN** the mode is Scheduled, the sun decides and there is not enough of it
 - **THEN** the banner says that charging starts with the sun or at the next slot, with its time
+
+### Requirement: Saving MQTT or measurement settings warns in mode Solar
+While the sun decides, in mode Solar or Scheduled, the MQTT section and the Measurements section SHALL each warn, before saving, that the solar charge drops to 6 A, then pauses after the hold time if no new meter value arrives. The warning of load shedding SHALL stay beside it while load shedding is on.
+
+#### Scenario: Save in mode Solar
+- **WHEN** the mode is Solar, load shedding is off and the installer opens the MQTT or the Measurements section
+- **THEN** the solar warning is shown beside the save button, and the one of load shedding is not
+
+#### Scenario: Save in a slot
+- **WHEN** the mode is Scheduled with the sun option on, and the installer opens the MQTT section during a slot
+- **THEN** the solar warning is not shown

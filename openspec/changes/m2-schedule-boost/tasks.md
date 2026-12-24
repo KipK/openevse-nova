@@ -4,7 +4,7 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 
 ## 0. Gates and probe (before any code)
 
-- [ ] 0.1 Rebase the spec deltas on the archived `m2-solar-divert` and `m2-session-limits`, word by word. Verify: `openspec validate m2-schedule-boost --strict` passes without a note that the archive would refuse
+- [ ] 0.1 (2026-12-24: done for `m2-solar-divert`, four more requirements widened to mode Scheduled; `m2-session-limits` left) Rebase the spec deltas on the archived `m2-solar-divert` and `m2-session-limits`, word by word. Verify: `openspec validate m2-schedule-boost --strict` passes without a note that the archive would refuse
 - [ ] 0.2 Probe static RAM, heap and buffers on a throwaway branch (`esp-firmware-dev`): the schedule on both cores, a level cell of 64 B, a state buffer of 3,120 B, the four copies of the writer with the schedule. Verify: margin of `release esp32` at least 1,000 B with the `MAIN_BYTES` changes noted, on esp32s3 an upload still accepted beside two streams; figures in D11 [L1 size, L2]
 - [ ] 0.3 UI prototype on a throwaway branch (`web-ui-dev`): zone rule, slots page, Boost, texts in both languages. Verify: gzip size and both image sizes in D11; over 110,592 B the limit goes to 118,784 B with the figure recorded; over that, ask the owner before group 1 [L1 size]
 - [x] 0.4 Design review by a fresh `architect` (2026-12-24: go with fixes, one round, findings folded: D6b, D7, D8, D11, "until unplug", order of the tasks)
@@ -21,7 +21,7 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 
 - [ ] 2.0 `Mode::Scheduled` as a value only, refused by every command until group 3. Verify: the existing suites pass; no command reaches it [L1]
 - [ ] 2.1 Schedule and zone, their validation, record v3 only when needed. Verify: "An invalid time zone is refused", "On without a slot", "Unit that never used a schedule", "Damaged slot", golden v1 and v2 records unchanged, arbitrary bytes [L1]
-- [ ] 2.2 One written value from two owners, urgency of Normal to Scheduled. Verify: the scenarios of "The schedule is stored with the user settings", "Mode Scheduled restored"; INV9, INV10 with power cuts at each step [L1]
+- [ ] 2.2 One written value from two owners, urgency of Normal to Scheduled. Verify: the scenarios of "The schedule is stored with the user settings", "Mode Scheduled restored", "Scheduled stored late when heap is low"; INV9, INV10 with power cuts at each step [L1]
 - [ ] 2.3 Before the image mark. Verify: "Scheduled before the image mark"; the session limit scenarios still pass [L1]
 - [ ] 2.4 `nova-nvs`: the schedule in `provision` and `inspect`, wear with the largest and a typical record. Verify: its tests; D8 updated with measured figures, third row at least 20 years [L1]
 - [ ] 2.5 Code review by a read-only `senior-dev`, and `safety-reviewer`. Verify: findings fixed or answered
@@ -42,7 +42,7 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 ## 4. `api` and firmware glue
 
 - [ ] 4.1 Contract first: `openapi.yaml` for the resource, the commands, the mode, the state fields and the codes. Verify: examples validate, `api_version` unchanged [L1]
-- [ ] 4.2 Resource, commands, state (`rust-dev`). Verify: the scenarios of "Schedule resource", "Mode Scheduled in the API", "Boost commands", "State reports the schedule and the Boost"; the widest state fits its buffer [L1]
+- [ ] 4.2 Resource, commands, state (`rust-dev`). Verify: the scenarios of "Schedule resource", "Mode Scheduled in the API", "Boost commands", "State reports the schedule and the Boost", "Sun outside the slots"; the widest state fits its buffer [L1]
 - [ ] 4.3 Glue: the level cell, buffer, `ota.rs` assert, figures of `test_stream_heap.py` (`esp-firmware-dev`). Verify: both releases build under their gates, margin at least 1,000 B; `test_stream_heap.py` passes [L1 size, L2]
 - [ ] 4.4 Code review by a read-only `rust-dev`. Verify: findings fixed or answered
 
@@ -51,7 +51,7 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 - [ ] 5.1 Zone rule from the browser. Verify: for every zone of `Intl.supportedValuesOf`, the rule equals the browser every hour for three years, or the zone is reported as irregular; the number of irregular zones is written in D3 [L1]
 - [ ] 5.2 Schedule page: switch, slots, goal, sun option. Verify: the scenarios of "The schedule is an option", "The Schedule page edits slots in plain words"; `tools/ui-size.sh origin/main` reported [L1]
 - [ ] 5.2b Time zone and charger time on that page. Verify: the scenarios of "The time zone is proposed by the browser" [L1]
-- [ ] 5.3 Fourth mode and its banners. Verify: the scenarios of "The Charge screen says what the schedule decides", "Waiting for a slot", "Outside the slots", in both languages at 360×640 [L1]
+- [ ] 5.3 Fourth mode and its banners. Verify: the scenarios of "The Charge screen says what the schedule decides", "Waiting for a slot", "Outside the slots", "Save in a slot", in both languages at 360×640 [L1]
 - [ ] 5.3b Boost on the Charge screen. Verify: the scenarios of "Boost is one tap away when it helps" [L1]
 - [ ] 5.4 Size within the limit set after 0.3. Verify: `tools/ui-size.sh origin/main` in D11
 - [ ] 5.5 Four help topics, the guide page in both languages, links from the start page and from the solar guide. Verify: the help check passes; read once by someone who did not write it

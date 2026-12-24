@@ -4,7 +4,7 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 
 ## 0. Gates and probe (before any code)
 
-- [ ] 0.1 Rebase the spec deltas on the archived `m2-solar-divert` and `m2-session-after-reload`, word by word. Verify: `openspec validate m2-session-limits --strict` passes and only the differences of this change remain
+- [x] 0.1 (2026-12-24, on eaf0bdb5: the bases were already word for word, archive tried on a copy) Rebase the spec deltas on the archived `m2-solar-divert` and `m2-session-after-reload`, word by word. Verify: `openspec validate m2-session-limits --strict` passes and only the differences of this change remain
 - [x] 0.2 (2026-12-24: **go**, figures in D9) Probe static RAM and buffers on a throwaway branch (`esp-firmware-dev`): 32 B in `Charger`, a view of 16 B, the four copies of the writer 16 B larger, a state buffer of 2,960 B. Verify: margin of `release esp32` at least 1,000 B with the `MAIN_BYTES` change noted, hub slot at most 1,024 B, on esp32s3 an upload still accepted beside two streams; figures in D9 [L1 size, L2]
 - [x] 0.3 (2026-12-24: **go**, D4b and A13) Probe the boot lock (A13, D4b) with a throwaway patch (`esp-firmware-dev`): relay "reboot lock", `$FS`, 0xFE read, `$SB`. Verify: 0xFE stays, no relay closes, the vehicle flag follows an unplug; what the relay cannot prove is listed for 6.3; the source of the v8.2 controller is read too, the reference tree being v9 [L2]. No go: stop, architect
 - [x] 0.4 Design review by a fresh `architect` (2026-12-24: go with fixes, one round, findings folded: D2, D4b, D6, D9, main action)

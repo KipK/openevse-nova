@@ -72,3 +72,14 @@ Nova SHALL store user settings, installer settings, system settings and credenti
 #### Scenario: Mode Scheduled restored
 - **WHEN** the user sets mode Scheduled and Nova restarts 1500 ms later
 - **THEN** Nova starts in mode Scheduled with the stored slots, and waits for the time
+
+### Requirement: Storage latency when heap is low
+While a store in flight compacts the storage with fewer than its 24 hot read cache lines because free heap is low, a change of mode SHALL be stored within 5000 ms of the change (to a mode other than Off, or at the end of the Normal floor, whichever is later), counted from the change and including any user store already in flight, a provisional bound until measured on the target (owner decision 2026-12-12). The failed-write retry and the other bounds keep their values.
+
+#### Scenario: Off stored late when heap is low
+- **WHEN** the user sets mode Off while a store that compacts the storage runs with fewer than 24 read cache lines, a store of mode Normal included
+- **THEN** mode Off is stored within 5000 ms of the change
+
+#### Scenario: Scheduled stored late when heap is low
+- **WHEN** the user sets mode Scheduled more than 10000 ms after the last change of mode, while such a store runs
+- **THEN** mode Scheduled is stored within 5000 ms of the change

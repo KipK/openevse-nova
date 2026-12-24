@@ -101,3 +101,37 @@ A refused command SHALL return 422 for out-of-range values with their bounds, an
 #### Scenario: Mode Scheduled with the schedule off
 - **WHEN** a client posts {"mode": "scheduled"} while the schedule is off
 - **THEN** the response is 409 with code "schedule_off" and the mode is unchanged
+
+### Requirement: A resume waiting for sun is accepted in the API
+While the sun decides, in mode Solar or Scheduled, `POST /api/v1/commands/resume` SHALL be accepted when only the solar cap closes the gate, and the state SHALL then report a pause by Nova with `below_minimum` closed.
+
+#### Scenario: Resume at night
+- **WHEN** the mode is Solar, a user pause older than 30 s is in force, `limits.caps.solar` is 0 and is the only cap under 6000, and a client posts resume
+- **THEN** the response is 200, the state no longer reports a user pause, and `solar.state` is `waiting`
+
+### Requirement: State reports solar charging
+The state SHALL include `solar`: `enabled`; `state` (`off` while the sun does not decide, `waiting`, `following`, `holding`, `no_data`); `reason` in `no_data` (the reasons of `shedding`, and `option_off`), else null; `hold_left_ms` while the hold runs, in `holding` or `no_data`, else null; and, while the option is on, in every mode, the live `grid_power_w`, `battery_power_w` and `solar_power_w`, else null. The cap SHALL be in `limits.caps` only.
+
+#### Scenario: Holding
+- **WHEN** the mode is Solar and Nova has held 6 A for 60 s of a 300 s hold
+- **THEN** `solar.state` is `holding`, `hold_left_ms` is about 240000 and `limits.caps.solar` is 6000
+
+#### Scenario: Meter lost during a charge
+- **WHEN** the grid power becomes stale during a solar charge with a hold of 300 s
+- **THEN** `solar.state` is `no_data` with reason `input_stale` at once, `hold_left_ms` counts down from 300000 and `limits.caps.solar` is 6000
+
+#### Scenario: Waiting for sun
+- **WHEN** the mode is Solar, the readings are live and the surplus is too small
+- **THEN** `solar.state` is `waiting`, `limits.caps.solar` is 0 and `closed_gates` contains `below_minimum`
+
+#### Scenario: Check of the sign in mode Normal
+- **WHEN** the option is on, the mode is Normal and the grid power is live at -1200000
+- **THEN** `solar.state` is `off` and `solar.grid_power_w` is -1200
+
+#### Scenario: Contract carries the new names
+- **WHEN** the host test suite renders the widest state in mode Solar
+- **THEN** it fits the state buffer and validates against `api/openapi.yaml`
+
+#### Scenario: Sun outside the slots
+- **WHEN** the mode is Scheduled, the sun decides, the readings are live and the surplus is too small
+- **THEN** `solar.state` is `waiting`, and it is `off` as soon as a slot or a Boost starts
