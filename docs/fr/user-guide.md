@@ -62,12 +62,55 @@ Après une pause, la borne attend au moins 30 secondes avant de repartir. L’é
 
 **Annuler la limite temporaire** revient à votre limite permanente. Une limite temporaire demande que la borne connaisse l’heure, qu’elle prend sur Internet.
 
+## Arrêter cette charge après une durée ou une énergie
+
+Pour cette fois seulement, vous pouvez demander à la borne de s’arrêter après, par exemple, 2 heures ou 10 kWh.
+
+1. Appuyez sur **Limite de charge** (sur un ordinateur, elle est déjà à droite), puis sur **Cette charge**.
+2. Choisissez **Durée** ou **Énergie**.
+3. Choisissez la valeur avec **−** et **+** : par pas de 30 minutes (jusqu’à 24 heures) ou de 1 kWh (jusqu’à 200 kWh).
+4. Appuyez sur **Définir**.
+
+Tant qu’une limite est réglée, l’écran Charge montre ce qui est fait, par exemple **4,2 sur 10 kWh**, et ce qui reste. Ces chiffres prennent la place de **Énergie fournie** ou de **Durée de charge** ; **Détails** montre toujours les deux.
+
+**Ce qui compte**
+
+- Seulement le temps de charge, ou l’énergie donnée à la voiture. Les pauses ne comptent pas.
+- Le compte commence quand vous appuyez sur **Définir**. Sans voiture branchée, il commence au branchement.
+- L’énergie est une estimation de Nova. La voiture en affiche un peu moins, car une partie se perd en route.
+- La voiture peut s’arrêter d’elle-même avant, par exemple quand sa batterie est pleine.
+
+**Quand la limite est atteinte**, la charge s’arrête et l’écran le dit. Pour charger davantage :
+
+- appuyez sur **Reprendre sans limite**, ou appuyez brièvement sur le bouton de la borne. Dans les 30 secondes qui suivent l’arrêt, ni l’un ni l’autre n’agit encore : patientez un instant ;
+- ou réglez une nouvelle limite : la charge repart alors toute seule, sauf si vous l’aviez mise en pause.
+
+**Ce qui met fin à la limite**
+
+- Débrancher la voiture. La voiture suivante commence sans limite.
+- **Limite de charge** > **Cette charge** > **Enlever la limite**, à tout moment. Enlever une limite atteinte laisse la charge repartir.
+- Une fois atteinte : **Reprendre sans limite**, **Reprendre** (affiché si vous aviez mis en pause, ou si la charge a été arrêtée à la borne), un appui court sur le bouton, ou quitter le mode **Arrêt**.
+
+Une pause, un changement de mode ou un défaut ne met pas fin à une limite pas encore atteinte. Toute personne connectée à votre Wi-Fi peut la régler ou l’enlever. C’est un confort, pas une protection.
+
+**Après une coupure de courant ou un redémarrage**
+
+- La limite est toujours là. Une limite atteinte est enregistrée tout de suite, et la charge reste arrêtée.
+- Une limite pas encore atteinte peut recompter jusqu’à 5 minutes de charge : la voiture reçoit alors un peu plus.
+- Une limite réglée ou enlevée dans les 30 dernières secondes avant la coupure peut être perdue, ou revenir.
+- Si vous avez changé de voiture pendant la coupure, la borne ne peut pas toujours le savoir.
+
+**Quand la voiture suivante ne charge pas.** Normalement, débrancher suffit. Après une coupure de courant ou un redémarrage, la borne peut ne pas avoir vu la voiture partir, par exemple si une minuterie est réglée dans la borne elle-même. Appuyez sur **Reprendre sans limite** ou sur **Reprendre**.
+
+**Avant de revenir à un firmware plus ancien**, dans cet ordre : choisissez le mode **Arrêt**, puis **Enlever la limite**, puis attendez 30 secondes et vérifiez qu’aucune alerte **Réglages non enregistrés** n’est affichée. Choisir **Arrêt** d’abord évite que la charge démarre quand vous enlevez la limite. Si une limite est encore réglée au moment de l’installer, l’ancienne version démarre en mode **Arrêt**, avec une limite de 6 A : choisissez **Normal** pour charger à nouveau, et réglez de nouveau votre limite de charge.
+
 ## Pourquoi la charge est-elle limitée ou en pause ?
 
 La limite la plus basse l’emporte toujours. Le message de l’écran Charge la nomme.
 
 | Message | Signification |
 |---|---|
+| **Arrêtée après …, comme prévu.** | [La limite de cette charge](#arrêter-cette-charge-après-une-durée-ou-une-énergie) est atteinte |
 | **Votre réglage fixe le maximum.** | Vous avez choisi cette limite. Relevez-la si vous voulez |
 | **Limite de l’installation** | Le maximum réglé par l’installateur |
 | **Le câble limite la charge** | Votre câble de recharge ne supporte pas plus |

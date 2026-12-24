@@ -62,12 +62,55 @@ After a pause, the charger waits at least 30 seconds before it starts again. The
 
 **Clear temporary limit** goes back to your permanent limit. A temporary limit needs the charger to know the time, which it gets from the Internet.
 
+## Stop this charge after a time or an energy
+
+For this time only, you can ask the charger to stop after, say, 2 hours or 10 kWh.
+
+1. Press **Charging limit** (on a computer, it is already on the right), then **This charge**.
+2. Choose **Duration** or **Energy**.
+3. Choose the value with **−** and **+**: steps of 30 minutes (up to 24 hours) or of 1 kWh (up to 200 kWh).
+4. Press **Set**.
+
+While a limit is set, the Charging screen shows how much is done, for example **4.2 of 10 kWh**, and how much is left. These figures take the place of **Session energy** or **Charging time**; **Details** still shows both.
+
+**What counts**
+
+- Only charging time, or energy given to the car. Pauses do not count.
+- Counting starts when you press **Set**. With no car plugged in, it starts at plug-in.
+- The energy is Nova's estimate. The car shows a little less, because some is lost on the way.
+- The car may stop earlier by itself, for example when its battery is full.
+
+**When it is reached**, charging stops and the screen says so. To charge more:
+
+- press **Resume without limit**, or press the charger's button briefly. In the first 30 seconds after the stop, neither works yet: wait a moment;
+- or set a new limit: charging then starts again by itself, unless you had paused it.
+
+**What ends the limit**
+
+- Unplugging the car. The next car starts without a limit.
+- **Charging limit** > **This charge** > **Remove the limit**, at any time. Removing a limit that was reached lets charging start again.
+- Once it is reached: **Resume without limit**, **Resume** (shown if you had paused, or if the charge was stopped at the charger), a short press on the button, or leaving the mode **Off**.
+
+A pause, a change of mode or a fault does not end a limit that is not reached yet. Anyone on your home Wi-Fi can set or remove it. It is a convenience, not a safety device.
+
+**After a power cut or a restart**
+
+- The limit is still there. A limit that was reached is saved at once, and the charge stays stopped.
+- A limit not reached yet may count up to 5 minutes of charging again: the car then gets a little more.
+- A limit set or removed in the last 30 seconds before the cut may be lost, or come back.
+- If you swapped cars during the cut, the charger cannot always tell.
+
+**When the next car does not charge.** Normally, unplugging is enough. After a power cut or a restart, the charger may not have seen the car leave, for example when a delay timer is set in the charger itself. Press **Resume without limit** or **Resume**.
+
+**Before going back to an older firmware**, in this order: choose the mode **Off**, then **Remove the limit**, then wait 30 seconds and check that no **Settings not saved** warning is shown. Choosing **Off** first keeps charging from starting when you remove the limit. If a limit is still set when you install it, the older version starts in mode **Off**, with a limit of 6 A: choose **Normal** to charge again, and set your charging limit again.
+
 ## Why is charging limited or paused?
 
 The lowest limit always wins. The message on the Charging screen names it.
 
 | Message | What it means |
 |---|---|
+| **Stopped after …, as asked.** | [The limit of this charge](#stop-this-charge-after-a-time-or-an-energy) is reached |
 | **Your limit sets the maximum.** | You chose this limit. Raise it if you wish |
 | **Installation limit** | The maximum set by the installer |
 | **The cable limits charging** | Your charging cable cannot carry more |
