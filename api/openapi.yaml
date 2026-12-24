@@ -103,7 +103,7 @@ info:
       30000 ms of a pause, whatever the path (`too_soon`).
 
     ## Access levels (D10–D12)
-    - User level (state, info, events and the six commands) is open on the LAN.
+    - User level (state, info, events and the eight commands) is open on the LAN.
     - Installer level needs a session from `POST /api/v1/auth/login`. While the unit is unclaimed,
       `POST /api/v1/auth/pin` sets the first PIN without a session, and installer routes answer
       409 `pin_not_set`. A unit whose credentials were lost answers 409 `recovery_required` and can
@@ -494,6 +494,110 @@ paths:
           $ref: "#/components/responses/Busy"
         "504":
           $ref: "#/components/responses/OutcomeUnknown"
+  /api/v1/commands/session-limit:
+    post:
+      tags: [commands]
+      operationId: setSessionLimit
+      summary: Stop the charge after a time or an energy
+      description: |
+        Maps to `SetSessionLimit`. Takes exactly one of `duration_s` (charging time) or
+        `energy_wh` (energy given to the vehicle); both or neither is 400. The limit counts from
+        the moment it is set, or from plug-in when it is set with no vehicle, and counts only
+        while charging. When it is reached the charge pauses (gate `session_limit`). Unplugging
+        ends it; so does a resume once it is reached. A new limit replaces the previous one,
+        reached or not. It needs no clock. The state shows it as `session_limit`.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SessionLimitCommand"
+            examples:
+              ten_kilowatt_hours:
+                summary: "Scenario: Ten kilowatt-hours"
+                value:
+                  energy_wh: 10000
+              two_hours:
+                summary: Two hours of charging
+                value:
+                  duration_s: 7200
+              too_much_energy:
+                summary: "Scenario: Too much energy (422)"
+                value:
+                  energy_wh: 250000
+              invalid_both:
+                summary: "Scenario: Both or neither (400)"
+                value:
+                  duration_s: 7200
+                  energy_wh: 10000
+              invalid_neither:
+                summary: "Scenario: Both or neither (400)"
+                value: {}
+      responses:
+        "200":
+          $ref: "#/components/responses/CommandAccepted"
+        "400":
+          $ref: "#/components/responses/InvalidBody"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "422":
+          description: Duration or energy out of range, with the bounds. Nothing changed.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorDurationOutOfRange"
+                  - $ref: "#/components/schemas/ErrorEnergyOutOfRange"
+              examples:
+                energy_out_of_range:
+                  summary: "Scenario: Too much energy"
+                  value:
+                    error:
+                      code: energy_out_of_range
+                      min_wh: 1000
+                      max_wh: 200000
+                duration_out_of_range:
+                  summary: Duration of 30 s
+                  value:
+                    error:
+                      code: duration_out_of_range
+                      min_s: 300
+                      max_s: 86400
+        "503":
+          $ref: "#/components/responses/Busy"
+        "504":
+          $ref: "#/components/responses/OutcomeUnknown"
+  /api/v1/commands/clear-session-limit:
+    post:
+      tags: [commands]
+      operationId: clearSessionLimit
+      summary: Remove the session limit
+      description: |
+        Maps to `ClearSessionLimit`. Succeeds when there is no limit. Removing a reached limit
+        lets the charge resume.
+      security: []
+      requestBody:
+        $ref: "#/components/requestBodies/Empty"
+      responses:
+        "200":
+          $ref: "#/components/responses/CommandAccepted"
+        "400":
+          $ref: "#/components/responses/InvalidBody"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "503":
+          $ref: "#/components/responses/Busy"
+        "504":
+          $ref: "#/components/responses/OutcomeUnknown"
   /api/v1/commands/pause:
     post:
       tags: [commands]
@@ -530,7 +634,8 @@ paths:
         disabled, and within 30000 ms of Nova's last pause (`too_soon`, whatever caused the
         pause). A resume with nothing to resume is an accepted no-op. In mode Solar a resume is
         also accepted when only the solar cap closes the gate: the charge then waits for the sun
-        (`below_minimum` closed, `solar.state` `waiting`).
+        (`below_minimum` closed, `solar.state` `waiting`). A reached session limit does not refuse
+        a resume: an accepted resume removes the limit.
       security: []
       requestBody:
         $ref: "#/components/requestBodies/Empty"
@@ -3764,6 +3869,7 @@ components:
             load_shedding: null
             solar: null
         settings_rev: 7
+        session_limit: null
         closed_gates: []
         requested:
           kind: run
@@ -3840,6 +3946,7 @@ components:
             load_shedding: null
             solar: null
         settings_rev: 7
+        session_limit: null
         closed_gates: []
         requested:
           kind: run
@@ -3916,6 +4023,7 @@ components:
             load_shedding: null
             solar: null
         settings_rev: 0
+        session_limit: null
         closed_gates: [installer_config_invalid]
         requested:
           kind: pause
@@ -3986,6 +4094,7 @@ components:
             load_shedding: null
             solar: null
         settings_rev: 9
+        session_limit: null
         closed_gates: [mode_off]
         requested:
           kind: pause
@@ -4062,6 +4171,7 @@ components:
             load_shedding: null
             solar: null
         settings_rev: 0
+        session_limit: null
         closed_gates: [installer_config_invalid]
         requested:
           kind: pause
@@ -4137,6 +4247,7 @@ components:
             load_shedding: null
             solar: null
         settings_rev: 12
+        session_limit: null
         closed_gates: []
         requested:
           kind: run
@@ -4203,6 +4314,7 @@ components:
           binding: load_shedding
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 32000, load_shedding: 25000, solar: null}
         settings_rev: 7
+        session_limit: null
         closed_gates: []
         requested: {kind: run, current_ma: 25000}
         measurements:
@@ -4240,6 +4352,7 @@ components:
           binding: load_shedding
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 32000, load_shedding: 11000, solar: null}
         settings_rev: 7
+        session_limit: null
         closed_gates: []
         requested: {kind: run, current_ma: 11000}
         measurements:
@@ -4277,6 +4390,7 @@ components:
           binding: solar
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 32000, load_shedding: null, solar: 6000}
         settings_rev: 7
+        session_limit: null
         closed_gates: []
         requested: {kind: run, current_ma: 6000}
         measurements:
@@ -4314,6 +4428,7 @@ components:
           binding: solar
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 32000, load_shedding: null, solar: 6000}
         settings_rev: 7
+        session_limit: null
         closed_gates: []
         requested: {kind: run, current_ma: 6000}
         measurements:
@@ -4351,6 +4466,7 @@ components:
           binding: solar
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 32000, load_shedding: null, solar: 0}
         settings_rev: 7
+        session_limit: null
         closed_gates: [below_minimum]
         requested: {kind: pause, current_ma: null}
         measurements:
@@ -4388,6 +4504,7 @@ components:
           binding: load_shedding
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 32000, load_shedding: 0, solar: null}
         settings_rev: 7
+        session_limit: null
         closed_gates: [below_minimum]
         requested: {kind: pause, current_ma: null}
         measurements:
@@ -4425,6 +4542,7 @@ components:
           binding: cable
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 32000, load_shedding: null, solar: null}
         settings_rev: 7
+        session_limit: null
         closed_gates: []
         requested: {kind: run, current_ma: 32000}
         measurements:
@@ -4462,6 +4580,7 @@ components:
           binding: load_shedding
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 32000, load_shedding: 25000, solar: null}
         settings_rev: 7
+        session_limit: null
         closed_gates: []
         requested: {kind: run, current_ma: 25000}
         measurements:
@@ -4497,8 +4616,10 @@ components:
       description: Persistent mode. `off` = do not charge; `solar` = charge with the spare solar power.
     Gate:
       type: string
-      enum: [mode_off, controller_fault, heartbeat_unavailable, unsupported_controller, installer_config_invalid, below_minimum, firmware_update]
-      description: A permission gate. Charging runs only when every gate is open.
+      enum: [mode_off, controller_fault, heartbeat_unavailable, unsupported_controller, installer_config_invalid, below_minimum, firmware_update, session_limit]
+      description: |
+        A permission gate. Charging runs only when every gate is open. `session_limit` is closed
+        once the session limit is reached.
     CapSource:
       type: string
       enum: [comms_loss, cable, controller_max, installer, user, load_shedding, solar]
@@ -4560,6 +4681,44 @@ components:
           type: integer
           minimum: 0
           description: Wall-clock end (Unix seconds).
+    SessionLimitDuration:
+      type: object
+      additionalProperties: false
+      required: [target_s, used_s, reached]
+      description: A limit on the charging time.
+      properties:
+        target_s:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+          description: Charging time asked for, in seconds.
+        used_s:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+          description: Charging time counted so far, never above `target_s`.
+        reached:
+          type: boolean
+          description: The whole time was counted; the charge is paused until the limit ends.
+    SessionLimitEnergy:
+      type: object
+      additionalProperties: false
+      required: [target_wh, used_wh, reached]
+      description: A limit on the energy.
+      properties:
+        target_wh:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+          description: Energy asked for, in Wh.
+        used_wh:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+          description: Energy counted so far (Nova's estimate), never above `target_wh`.
+        reached:
+          type: boolean
+          description: The whole energy was counted; the charge is paused until the limit ends.
     Measurement:
       type: object
       additionalProperties: false
@@ -4656,11 +4815,11 @@ components:
       type: object
       additionalProperties: false
       description: |
-        Canonical charger state (design D6). Serialised size ≤ 2880 bytes (`m2-solar-divert` D11; `m2-load-shedding` D10; `m1-web-ui` D9: 1.1 adds
+        Canonical charger state (design D6). Serialised size ≤ 2944 bytes (`m2-session-limits` adds `session_limit`; `m2-solar-divert` D11; `m2-load-shedding` D10; `m1-web-ui` D9: 1.1 adds
         `vehicle_connected`, `limits.caps` and `installer.limits_rev` / `installer.system_rev`;
         `m2-phases-energy-meter` adds `measurements.power_w` and `energy`, and drops the
         controller-sourced `charge_time_s`, `session_energy_wh` and `lifetime_energy_wh`).
-      required: [seq, link, status, mode, limits, settings_rev, closed_gates, requested, measurements, energy, vehicle_connected, resume_in_ms, button_owned, events_dropped, clock, installer, shedding, solar, warnings, firmware_update]
+      required: [seq, link, status, mode, limits, settings_rev, session_limit, closed_gates, requested, measurements, energy, vehicle_connected, resume_in_ms, button_owned, events_dropped, clock, installer, shedding, solar, warnings, firmware_update]
       properties:
         seq:
           type: integer
@@ -4720,9 +4879,19 @@ components:
           minimum: 0
           maximum: 4294967295
           description: Change hint for the user settings. May restart from 0 after a Nova restart.
+        session_limit:
+          description: |
+            The session limit in force (`POST /api/v1/commands/session-limit`), `null` when there is
+            none. On the event stream, a change of the target or of `reached` is sent like a change
+            of mode; a change of `used_wh` or `used_s` alone follows the rate of the session energy
+            and charging time.
+          oneOf:
+            - $ref: "#/components/schemas/SessionLimitDuration"
+            - $ref: "#/components/schemas/SessionLimitEnergy"
+            - type: "null"
         closed_gates:
           type: array
-          maxItems: 7
+          maxItems: 8
           uniqueItems: true
           items:
             $ref: "#/components/schemas/Gate"
@@ -5165,6 +5334,23 @@ components:
           minimum: 0
           maximum: 4294967295
           description: 60 to 86400 s; outside that, 422 `duration_out_of_range`.
+    SessionLimitCommand:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      maxProperties: 1
+      description: Exactly one of `duration_s` or `energy_wh`.
+      properties:
+        duration_s:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+          description: Charging time, 300 to 86400 s; outside that, 422 `duration_out_of_range`.
+        energy_wh:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+          description: Energy, 1000 to 200000 Wh; outside that, 422 `energy_out_of_range`.
     CommandAccepted:
       type: object
       additionalProperties: false
@@ -6055,6 +6241,7 @@ components:
                 load_shedding: null
                 solar: null
             settings_rev: 0
+            session_limit: null
             closed_gates: [controller_fault]
             requested:
               kind: pause
@@ -6120,6 +6307,7 @@ components:
                 load_shedding: null
                 solar: null
             settings_rev: 0
+            session_limit: null
             closed_gates: []
             requested:
               kind: run
@@ -6203,6 +6391,7 @@ components:
                 load_shedding: null
                 solar: null
             settings_rev: 0
+            session_limit: null
             closed_gates: []
             requested:
               kind: run
@@ -6421,7 +6610,7 @@ components:
           const: gates
         closed_gates:
           type: array
-          maxItems: 7
+          maxItems: 8
           uniqueItems: true
           items:
             $ref: "#/components/schemas/Gate"
@@ -6500,7 +6689,7 @@ components:
           enum: [paused, resumed, resume_refused, resume_refused_too_soon, resume_held, resume_cancelled, ignored_mode_off, reported]
         gates:
           type: array
-          maxItems: 7
+          maxItems: 8
           uniqueItems: true
           items:
             $ref: "#/components/schemas/Gate"
@@ -6540,6 +6729,7 @@ components:
         - $ref: "#/components/schemas/ErrorLockedOut"
         - $ref: "#/components/schemas/ErrorLimitOutOfRange"
         - $ref: "#/components/schemas/ErrorDurationOutOfRange"
+        - $ref: "#/components/schemas/ErrorEnergyOutOfRange"
         - $ref: "#/components/schemas/ErrorInvalidField"
         - $ref: "#/components/schemas/ErrorTextsTooLong"
         - $ref: "#/components/schemas/ErrorClockNotSet"
@@ -6896,6 +7086,25 @@ components:
             max_s:
               type: integer
               minimum: 0
+    ErrorEnergyOutOfRange:
+      description: 422. Energy outside its bounds.
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code, min_wh, max_wh]
+          properties:
+            code:
+              const: energy_out_of_range
+            min_wh:
+              type: integer
+              minimum: 0
+            max_wh:
+              type: integer
+              minimum: 0
     ErrorInvalidField:
       description: |
         422. A configuration value outside its range or format. `min` and `max` are the value
@@ -7011,7 +7220,7 @@ components:
             gates:
               type: array
               minItems: 1
-              maxItems: 7
+              maxItems: 8
               uniqueItems: true
               items:
                 $ref: "#/components/schemas/Gate"
