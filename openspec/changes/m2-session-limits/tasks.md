@@ -44,10 +44,10 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 
 ## 4. Web UI and docs (`web-ui-dev`)
 
-- [ ] 4.1 The choice "This charge" in the limit dialog. Verify: "Two hours", "Clock not set", "Smallest phone"; no "Planned" text left there; `tools/ui-size.sh origin/main` reported [L1]
-- [ ] 4.2 Progress, banner and main action. Verify: "In progress", "Reached", "Set before plug-in", "No scrolling", "Session limit reached" in both languages [L1]
-- [ ] 4.3 Help topic and guides, English and French, for non-technicians. The guides say when a new car needs a resume (D4, delay timer) and that a limit reached just before a power cut may count up to 5 min again. The way back to an older firmware starts with Off (Migration Plan). Verify: the help check passes; the French says "firmware" and no developer term
-- [ ] 4.4 Code review by a fresh `web-ui-dev`. Verify: findings fixed or answered
+- [x] 4.1 (2026-12-24; UI +1,442 B gzip against origin/main) The choice "This charge" in the limit dialog. Verify: "Two hours", "Clock not set", "Smallest phone"; no "Planned" text left there; `tools/ui-size.sh origin/main` reported [L1]
+- [x] 4.2 (2026-12-24) Progress, banner and main action. Verify: "In progress", "Reached", "Set before plug-in", "No scrolling", "Session limit reached" in both languages [L1]
+- [x] 4.3 (2026-12-24) Help topic and guides, English and French, for non-technicians. The guides say when a new car needs a resume (D4, delay timer) and that a limit reached just before a power cut may count up to 5 min again. The way back to an older firmware starts with Off (Migration Plan). Verify: the help check passes; the French says "firmware" and no developer term
+- [x] 4.4 (2026-12-24: review by reading, no high finding, findings fixed) Code review by a fresh `web-ui-dev`. Verify: findings fixed or answered
 
 ## 5. Emulated chain [L2]
 
