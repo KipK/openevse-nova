@@ -456,7 +456,7 @@ impl Unit {
         if now.saturating_sub(self.snapshot.read_at_ms) >= PUBLISH_PERIOD_MS {
             self.snapshot = Snapshot::read(&self.h.ch, now);
             let settings = self.snapshot.state.settings;
-            self.config.observe_settings(now, &settings);
+            self.config.observe_user(now, &settings, None);
         }
     }
 

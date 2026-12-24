@@ -303,7 +303,7 @@ fn mode_solar_is_a_third_value_of_user_record_v1() {
 #[test]
 fn scenario_mode_solar_restored() {
     let mut r = Rig::marked(unit(&v4(32_000, 1, shed(9_000), ON)));
-    r.m.observe_settings(0, &user(Mode::Solar));
+    r.m.observe_user(0, &user(Mode::Solar), None);
     assert_eq!(r.m.next_deadline_ms(), Some(0), "due at once");
     r.flush();
     let m = load(&r.flash);
@@ -364,12 +364,12 @@ fn scenario_mode_toggling_flood_with_three_modes() {
     for i in 0..600 {
         last = cycle[i % 3];
         r.now += 100;
-        r.m.observe_settings(r.now, &user(last));
+        r.m.observe_user(r.now, &user(last), None);
         r.flush();
     }
     assert_ne!(last, Mode::Off);
     r.now += 100;
-    r.m.observe_settings(r.now, &user(Mode::Off));
+    r.m.observe_user(r.now, &user(Mode::Off), None);
     r.now += 1_000;
     r.flush();
     assert_eq!(stored_mode(&r.flash), Mode::Off);
@@ -386,21 +386,21 @@ fn scenario_mode_toggling_flood_with_three_modes() {
 #[test]
 fn scenario_solar_right_after_normal() {
     let mut r = Rig::marked(unit(&v4(32_000, 1, shed(9_000), ON)));
-    r.m.observe_settings(r.now, &user(Mode::Off));
+    r.m.observe_user(r.now, &user(Mode::Off), None);
     r.flush();
-    r.m.observe_settings(r.now, &user(Mode::Normal));
+    r.m.observe_user(r.now, &user(Mode::Normal), None);
     r.flush();
     assert_eq!(stored_mode(&r.flash), Mode::Normal);
 
     r.now += 3_000;
-    r.m.observe_settings(r.now, &user(Mode::Solar));
+    r.m.observe_user(r.now, &user(Mode::Solar), None);
     assert!(r.m.user_write_due(r.now), "a restart waits for it");
     r.flush();
     assert_eq!(stored_mode(&r.flash), Mode::Solar);
 
     let stored = r.now;
     r.now += 100;
-    r.m.observe_settings(r.now, &user(Mode::Normal));
+    r.m.observe_user(r.now, &user(Mode::Normal), None);
     assert!(!r.m.user_write_due(r.now));
     assert_eq!(
         r.m.next_deadline_ms(),
@@ -415,12 +415,12 @@ fn scenario_solar_right_after_normal() {
 #[test]
 fn solar_after_off_waits_for_the_write_period() {
     let mut r = Rig::marked(unit(&v4(32_000, 1, shed(9_000), ON)));
-    r.m.observe_settings(r.now, &user(Mode::Solar));
+    r.m.observe_user(r.now, &user(Mode::Solar), None);
     r.flush();
     let stored = r.now;
-    r.m.observe_settings(r.now, &user(Mode::Off));
+    r.m.observe_user(r.now, &user(Mode::Off), None);
     r.flush();
-    r.m.observe_settings(r.now, &user(Mode::Solar));
+    r.m.observe_user(r.now, &user(Mode::Solar), None);
     assert!(!r.m.user_write_due(r.now));
     assert_eq!(
         r.m.next_deadline_ms(),
@@ -436,7 +436,7 @@ fn mode_solar_is_stored_right_after_a_slow_store() {
     let mut r = Rig::marked(unit(&v4(32_000, 1, shed(9_000), ON)));
     r.m.stage_shedding(shed(4_000)).expect("staged");
     let slow = r.start();
-    r.m.observe_settings(50, &user(Mode::Solar));
+    r.m.observe_user(50, &user(Mode::Solar), None);
     assert!(r.m.poll_write(50).is_none(), "one store at a time");
     r.now = SLOW_MS;
     r.complete(&slow);
@@ -457,9 +457,9 @@ fn mode_solar_is_stored_right_after_a_slow_store() {
 #[test]
 fn off_right_after_solar_is_stored_at_once() {
     let mut r = Rig::marked(unit(&v4(32_000, 1, shed(9_000), ON)));
-    r.m.observe_settings(0, &user(Mode::Solar));
+    r.m.observe_user(0, &user(Mode::Solar), None);
     let solar = r.start();
-    r.m.observe_settings(10, &user(Mode::Off));
+    r.m.observe_user(10, &user(Mode::Off), None);
     r.now = 20;
     r.complete(&solar);
     assert!(r.m.user_write_due(r.now));
@@ -760,7 +760,7 @@ fn scenario_option_turned_off_in_mode_solar() {
     // The stored mode counts before the first observation, then the observed one.
     let refused = Err(StageError::SolarModeActive);
     assert_eq!(r.m.stage_solar(update(off, 60)), refused);
-    r.m.observe_settings(0, &user(Mode::Solar));
+    r.m.observe_user(0, &user(Mode::Solar), None);
     assert_eq!(r.m.stage_solar(update(off, 60)), refused);
     assert_eq!(r.m.stage_solar(update(Settings::DEFAULT, 60)), refused);
     r.flush();
@@ -772,7 +772,7 @@ fn scenario_option_turned_off_in_mode_solar() {
     assert_eq!(r.m.solar(), ON);
     // So is the option off in the other modes, stored or not.
     for mode in [Mode::Normal, Mode::Off] {
-        r.m.observe_settings(r.now, &user(mode));
+        r.m.observe_user(r.now, &user(mode), None);
         r.m.stage_solar(update(off, 60)).expect("staged");
         r.flush();
         assert_eq!(r.m.solar(), off, "{mode:?}");
@@ -941,7 +941,7 @@ fn a_solar_store_saves_an_unsaved_lower_maximum() {
 fn a_due_off_goes_before_a_solar_store() {
     let mut r = Rig::marked(unit(&v3(32_000, 1, SHEDDING)));
     r.m.stage_solar(update(ON, 60)).expect("staged");
-    r.m.observe_settings(0, &user(Mode::Off));
+    r.m.observe_user(0, &user(Mode::Off), None);
     r.m.stage_system(SystemConfig::fail_safe(DEVICE_ID))
         .expect("staged");
     r.flush();

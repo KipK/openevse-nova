@@ -534,7 +534,7 @@ fn user_write_pending_counts_a_limits_change_inside_its_window() {
     assert!(!u.m.user_write_pending());
     let mut s = u.m.boot_settings();
     s.permanent_ma = 10_000;
-    u.m.observe_settings(u.now, &s);
+    u.m.observe_user(u.now, &s, None);
     assert!(!u.m.user_write_due(u.now), "a limits change is not due yet");
     assert!(u.m.user_write_pending());
 }
@@ -589,7 +589,7 @@ fn energy_is_written_after_every_other_job_even_with_no_user_write_pending() {
     // A limits change becomes due with the energy save: the user record goes first.
     let mut s = u.m.boot_settings();
     s.permanent_ma = 10_000;
-    u.m.observe_settings(u.now - 29_000, &s);
+    u.m.observe_user(u.now - 29_000, &s, None);
     u.run_for(1_000);
     let order: Vec<RecordKey> = u.attempts.iter().map(|a| a.key).collect();
     assert_eq!(order, [RecordKey::User, RecordKey::Energy]);
@@ -644,7 +644,7 @@ fn scenario_off_during_a_meter_save() {
     assert_eq!(op.key(), RecordKey::Energy);
     // During the store: Off, and a session close that makes another meter save due 60 s after
     // the store's start.
-    u.m.observe_settings(u.now, &u.settings(Mode::Off));
+    u.m.observe_user(u.now, &u.settings(Mode::Off), None);
     u.now += 1;
     u.core1.reading(u.now, false);
     u.now += 1;
@@ -683,7 +683,7 @@ fn a_reset_job_is_never_replaced_by_a_periodic_save() {
     u.power_uw = P16_UW;
     u.run_for(1_000);
     // A user write in flight holds the queue while the periodic save comes due.
-    u.m.observe_settings(u.now, &u.settings(Mode::Off));
+    u.m.observe_user(u.now, &u.settings(Mode::Off), None);
     let user = match u.m.poll_write(u.now) {
         Some(Step::Run(op)) => op,
         other => panic!("expected the Off, got {other:?}"),
@@ -714,7 +714,7 @@ fn a_session_close_behind_a_queued_reset_is_saved_right_after_the_apply() {
     let mut u = plugged_unit(energy_bytes(1_235_000_000, 2_000_000, 600, true, false));
     u.run_for(1_000);
     let user_op = {
-        u.m.observe_settings(u.now, &u.settings(Mode::Off));
+        u.m.observe_user(u.now, &u.settings(Mode::Off), None);
         match u.m.poll_write(u.now) {
             Some(Step::Run(op)) => op,
             other => panic!("expected the Off, got {other:?}"),
@@ -823,7 +823,7 @@ proptest! {
                 }
                 Act::Off(off) => {
                     let mode = if off { Mode::Off } else { Mode::Normal };
-                    u.m.observe_settings(u.now, &u.settings(mode));
+                    u.m.observe_user(u.now, &u.settings(mode), None);
                 }
                 Act::Start => {
                     if in_flight.is_none() {
@@ -1166,7 +1166,7 @@ fn scenario_factory_reset_during_a_charge() {
     let before = u.attempts.len();
     let total = u.m.energy_meter().total_wh();
     assert!(u.m.energy_save_pending(), "unsaved values");
-    u.m.observe_settings(u.now, &u.settings(Mode::Off));
+    u.m.observe_user(u.now, &u.settings(Mode::Off), None);
     u.m.factory_reset(u.now);
     // Observations are ignored from now on, and nothing is flushed.
     u.run_for(400_000);

@@ -104,7 +104,7 @@ fn scenario_turned_off_in_mode_solar() {
         ..normal(32_000)
     };
     let now_ms = rig.now();
-    rig.config.observe_settings(now_ms, &solar);
+    rig.config.observe_user(now_ms, &solar, None);
     rig.flash_all(true);
     let off = DOC.replace("true", "false");
     let ex = refused(
@@ -116,7 +116,7 @@ fn scenario_turned_off_in_mode_solar() {
     sample("InstallerSolar", "solar_mode_active", &ex);
     // Other settings are stored in mode Solar, and the option goes off in mode Normal.
     assert_eq!(put(&mut rig, &DOC.replace("300", "600"), true).status, 200);
-    rig.config.observe_settings(now_ms, &normal(32_000));
+    rig.config.observe_user(now_ms, &normal(32_000), None);
     rig.flash_all(true);
     assert_eq!(put(&mut rig, &off, true).body, off);
 }

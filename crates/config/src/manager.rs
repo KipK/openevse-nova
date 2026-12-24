@@ -4,7 +4,7 @@
 //! [`ConfigManager::load`] at boot, then loops on [`ConfigManager::poll_write`]: a
 //! [`Step::Run`] is performed on flash and reported with [`ConfigManager::done`]; a
 //! [`Step::Report`] is delivered as is. It polls again after every `done`,
-//! `observe_settings`, `stage_*` and `factory_reset` (staged writes are due at once), and
+//! `observe_user`, `stage_*` and `factory_reset` (staged writes are due at once), and
 //! at [`ConfigManager::next_deadline_ms`]. One operation is in flight at a time, so records
 //! reach flash in the order chosen here. There is no cancellation: an operation in flight
 //! completes or fails before the next one starts. A reboot drops everything not yet
@@ -1215,12 +1215,6 @@ impl ConfigManager {
     }
 
     // ---- inputs ----
-
-    /// [`ConfigManager::observe_user`] for the settings alone: the session limit stays as last
-    /// observed.
-    pub fn observe_settings(&mut self, now_ms: u64, settings: &UserSettings) {
-        self.observe_user(now_ms, settings, self.user.limit);
-    }
 
     /// The charger's live settings (`state().settings`) and session limit (`session_limit()`,
     /// without its count), of one turn, at any rate: a user write is staged when they differ in

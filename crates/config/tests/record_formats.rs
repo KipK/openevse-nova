@@ -136,7 +136,7 @@ fn scenario_change_during_the_first_30_s() {
     // in the version it was read in.
     for set in [ROLLBACK_SAFE, &[][..]] {
         let mut m = load(&commissioned()).with_rollback_safe(set);
-        m.observe_settings(5_000, &settings(Mode::Normal, 20_000));
+        m.observe_user(5_000, &settings(Mode::Normal, 20_000), None);
         assert!(drain(&mut m, 5_000).0.is_empty(), "limits wait 30 s");
         let (ops, completions) = drain(&mut m, 35_000);
         let [op] = ops.as_slice() else {
@@ -258,12 +258,13 @@ fn off_store_is_never_deferred() {
                 .expect("valid");
             m.stage_provisioning(Secret::from_bytes(PSK.as_bytes()).expect("fits"))
                 .expect("valid");
-            m.observe_settings(
+            m.observe_user(
                 100,
                 &UserSettings {
                     mode: Mode::Off,
                     ..boot
                 },
+                None,
             );
             assert!(m.user_write_due(100));
             assert!(m.next_deadline_ms().is_some_and(|t| t <= 100));

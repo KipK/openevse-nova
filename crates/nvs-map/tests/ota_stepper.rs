@@ -92,7 +92,7 @@ fn settings(mode: Mode) -> UserSettings {
 /// A manager whose stored user record is Normal, with nothing due.
 fn manager() -> ConfigManager {
     let mut m = ConfigManager::load(&[], [0xa1, 0xb2, 0xc3]);
-    m.observe_settings(0, &settings(Mode::Normal));
+    m.observe_user(0, &settings(Mode::Normal), None);
     while let Some(step) = m.poll_write(0) {
         if let Step::Run(op) = step {
             m.done(0, op.key(), true);
@@ -276,7 +276,7 @@ impl Sim {
         for _ in 0..100_000 {
             // Inputs at `now`: the observation first, as the glue does before each `next`.
             if !self.off_seen && self.off_at.is_some_and(|t| t <= self.now) {
-                self.m.observe_settings(self.now, &settings(Mode::Off));
+                self.m.observe_user(self.now, &settings(Mode::Off), None);
                 self.off_seen = true;
             }
             if self.feed_at.is_some_and(|t| t <= self.now) {

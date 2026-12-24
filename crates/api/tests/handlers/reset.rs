@@ -1003,7 +1003,7 @@ fn scenario_off_answered_during_the_restart_flush_is_stored_first() {
     let mut config = ConfigManager::load(&[], [1, 2, 3]);
     let normal = config.boot_settings();
     assert_eq!(normal.mode, Mode::Normal);
-    config.observe_settings(0, &normal);
+    config.observe_user(0, &normal, None);
     store_due(&mut config, 0);
     // The restart settled on the `config` task's observation of a Normal snapshot.
     assert!(!config.user_write_due(100));
@@ -1019,7 +1019,7 @@ fn scenario_off_answered_during_the_restart_flush_is_stored_first() {
         "the last check sees it"
     );
     // The `config` task observes the same snapshot again and starts the store: still held.
-    config.observe_settings(121, &off);
+    config.observe_user(121, &off, None);
     let Some(Step::Run(op)) = config.poll_write(121) else {
         panic!("the Off is due at once")
     };
@@ -1041,7 +1041,7 @@ fn a_restart_waits_only_for_a_due_user_write() {
     use api::reset::restart_waits_for_user_write as waits;
     let mut config = ConfigManager::load(&[], [1, 2, 3]);
     let normal = config.boot_settings();
-    config.observe_settings(0, &normal);
+    config.observe_user(0, &normal, None);
     store_due(&mut config, 0);
     assert!(!waits(&mut config, None, 10));
     let lower = UserSettings {
@@ -1059,7 +1059,7 @@ fn the_restart_after_its_log_flush_resets_only_when_still_settled() {
     use api::reset::{after_log_flush, restart_waits_for_user_write as waits, AfterFlush};
     let mut config = ConfigManager::load(&[], [1, 2, 3]);
     let normal = config.boot_settings();
-    config.observe_settings(0, &normal);
+    config.observe_user(0, &normal, None);
     store_due(&mut config, 0);
     let off = UserSettings {
         mode: Mode::Off,
@@ -1100,14 +1100,14 @@ fn restart_with_an_off_store(
     let t_req = 1_000;
     let mut config = ConfigManager::load(&[], [1, 2, 3]);
     let normal = config.boot_settings();
-    config.observe_settings(0, &normal);
+    config.observe_user(0, &normal, None);
     store_due(&mut config, 0);
     // A user's Off, answered just before the request; its store starts at once and is slow.
     let off = UserSettings {
         mode: Mode::Off,
         ..normal
     };
-    config.observe_settings(t_req, &off);
+    config.observe_user(t_req, &off, None);
     let Some(Step::Run(op)) = config.poll_write(t_req) else {
         panic!("the Off is due at once")
     };
@@ -1222,7 +1222,7 @@ fn unit_with_unsaved_energy() -> ConfigManager {
     use evse_core::charger::EnergyCounters;
     let mut config = ConfigManager::load(&[], [1, 2, 3]);
     let normal = config.boot_settings();
-    config.observe_settings(0, &normal);
+    config.observe_user(0, &normal, None);
     store_due(&mut config, 0);
     config.image_confirmed();
     store_due(&mut config, 0);
@@ -1347,7 +1347,7 @@ fn the_restart_flush_is_skipped_when_a_gate_fails() {
     // Before the image mark, `flush_energy` refuses.
     let mut config = ConfigManager::load(&[], [1, 2, 3]);
     let normal = config.boot_settings();
-    config.observe_settings(0, &normal);
+    config.observe_user(0, &normal, None);
     store_due(&mut config, 0);
     let mut flush = EnergyFlush::default();
     assert!(!flush.holds(&mut config, 1_000, flush_inputs(2_000)));
@@ -1375,7 +1375,7 @@ fn a_pending_user_write_defers_the_restart_flush() {
             mode: Mode::Off,
             ..config.boot_settings()
         };
-        config.observe_settings(1_000, &off);
+        config.observe_user(1_000, &off, None);
         let mut flush = EnergyFlush::default();
         assert!(!flush.holds(&mut config, 1_000, flush_inputs(2_000)));
         assert_eq!(flush, EnergyFlush::Undecided);
@@ -1524,7 +1524,7 @@ fn the_restart_flush_waits_for_the_other_conditions_to_clear() {
         mode: Mode::Off,
         ..config.boot_settings()
     };
-    config.observe_settings(t_req + 5, &off);
+    config.observe_user(t_req + 5, &off, None);
     assert!(!flush.holds(&mut config, t_req, flush_inputs(1_990)));
     assert_eq!(flush, EnergyFlush::Undecided);
     let Some(Step::Run(op)) = config.poll_write(t_req + 5) else {

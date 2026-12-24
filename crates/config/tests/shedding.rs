@@ -844,13 +844,14 @@ fn scenario_no_chosen_phase_count_yet() {
 fn a_due_off_goes_before_a_shedding_store() {
     let mut r = Rig::marked(unit(&installer_v2_bytes(32_000, 1)));
     r.m.stage_shedding(limit(9_000)).expect("staged");
-    r.m.observe_settings(
+    r.m.observe_user(
         0,
         &UserSettings {
             mode: Mode::Off,
             permanent_ma: 16_000,
             temporary: None,
         },
+        None,
     );
     r.m.stage_system(SystemConfig::fail_safe(DEVICE_ID))
         .expect("staged");

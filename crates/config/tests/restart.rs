@@ -675,7 +675,7 @@ impl Sim {
         if !allowed.settings_seen.contains(&s) {
             allowed.settings_seen.push(s);
         }
-        self.m.observe_settings(self.now, &s);
+        self.m.observe_user(self.now, &s, None);
         // Ignored while a factory reset runs; a snapshot seen twice is stale, also harmless.
         let _ = self
             .m

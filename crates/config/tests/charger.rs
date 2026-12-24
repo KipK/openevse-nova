@@ -68,7 +68,7 @@ fn scenario_stored_limit_above_the_installer_maximum() {
         clamped |= e.kind == EventKind::Warning(Warning::SettingsClamped);
     }
     assert!(clamped, "the clamp raises a warning");
-    m.observe_settings(0, &ch.state(0).settings);
+    m.observe_user(0, &ch.state(0).settings, None);
     let Some(Step::Run(Op::Write { bytes, .. })) = m.poll_write(30_000) else {
         panic!("the clamped limit is stored")
     };
