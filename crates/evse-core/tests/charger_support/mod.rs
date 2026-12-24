@@ -49,6 +49,9 @@
 //! cap bounds the frames like the load shedding cap. While it alone closes the gate, a resume is
 //! accepted, ends the external stop for good and is no longer pending: the pause is Nova's.
 //!
+//! Change `m2-session-limits` (group 1): the oracle of the session limit is in [`limit`]. While the
+//! limit is reached, no `$FE` or `$SB` of Nova's is written (INV2).
+//!
 //! Change `m1-debug-console` (task 2.5): debug-console frames are recorded apart
 //! (`console_sent`), not in `sent`, and the state changes they cause are
 //! [`Cause::Console`], so a console `$FS` is an external stop in the oracles. They are
@@ -58,6 +61,7 @@
 pub mod crash;
 pub mod day;
 pub mod house;
+pub mod limit;
 
 use crate::link_support::{parse_frame, Cause, FakeController};
 use evse_core::charger::{
@@ -285,6 +289,7 @@ pub struct ChargerHarness {
     resent_above_cap: bool,
     /// The oracles of [`crash`]; `None`: off.
     pub crashes: Option<crash::Crashes>,
+    pub limit: limit::Limit,
 }
 
 pub fn config() -> ChargerConfig {
@@ -356,6 +361,7 @@ impl ChargerHarness {
             sent_at_reboot: None,
             resent_above_cap: false,
             crashes: None,
+            limit: limit::Limit::default(),
         }
     }
 
@@ -419,6 +425,7 @@ impl ChargerHarness {
         self.first_seen_state = None;
         // A user pause is not persisted: the new run starts without one.
         self.pauses.clear();
+        self.limit = limit::Limit::default();
         self.run_frames.clear();
         self.active_reads.clear();
         self.last_seq = 0;
@@ -452,6 +459,7 @@ impl ChargerHarness {
                 Command::SetMode(Mode::Normal | Mode::Solar) => {
                     self.mode_off = false;
                     if was_off {
+                        self.limit.resumed();
                         self.resumes.push(self.now);
                         // The gates are resolver output at this very ms (Off itself is
                         // no longer closed), not a run latch: the oracle still judges
@@ -467,6 +475,7 @@ impl ChargerHarness {
                     }
                 }
                 Command::Resume => {
+                    self.limit.resumed();
                     self.resumes.push(self.now);
                     self.stop_resumes.push(self.now);
                     self.pending_stop_resumes += 1;
@@ -489,6 +498,11 @@ impl ChargerHarness {
                     });
                 }
                 Command::ClearTemporaryLimit => self.temporary = None,
+                Command::SetSessionLimit(value) => {
+                    let counters = self.ch.state(self.now).energy;
+                    self.limit.set(value, &counters);
+                }
+                Command::ClearSessionLimit => self.limit.clear(),
                 Command::Pause if !was_off => {
                     self.pauses.push(self.now);
                     self.drop_pending_stop_resumes();
@@ -881,6 +895,7 @@ impl ChargerHarness {
         if self.temporary_active() {
             self.cov.temporary_active = true;
         }
+        self.limit.follow(&self.ch, self.now);
         self.forget_undoable_after_an_active_read();
         if self.waits_for_sun() {
             self.pending_stop_resumes = 0;
@@ -914,6 +929,7 @@ impl ChargerHarness {
                         "button resume decided at {} while held",
                         self.now
                     );
+                    self.limit.resumed();
                     self.resumes.push(self.now);
                     self.stop_resumes.push(self.now);
                     self.pending_stop_resumes += 1;
@@ -1412,6 +1428,11 @@ impl ChargerHarness {
         }
         if matches!(name, "FE" | "SB") {
             assert!(!self.mode_off, "{body} while mode Off at {}", self.now);
+            assert!(
+                !self.limit.reached(),
+                "{body} at {} with the session limit reached",
+                self.now
+            );
             assert!(
                 self.grid_cap_ma().is_none_or(|ma| ma >= MIN_LIMIT_MA),
                 "{body} at {} during a load shedding or a solar pause",

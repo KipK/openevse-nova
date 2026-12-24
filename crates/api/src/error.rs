@@ -58,6 +58,8 @@ pub enum ApiError {
     LimitOutOfRange { min_ma: u32, max_ma: u32 },
     /// 422: a temporary-limit duration outside its range.
     DurationOutOfRange { min_s: u32, max_s: u32 },
+    /// 422: a session limit in energy outside its range.
+    EnergyOutOfRange { min_wh: u32, max_wh: u32 },
     /// 409: a temporary limit needs the wall clock.
     ClockNotSet,
     /// 409: mode Off.
@@ -166,6 +168,7 @@ impl ApiError {
             Self::TextsTooLong { .. }
             | Self::LimitOutOfRange { .. }
             | Self::DurationOutOfRange { .. }
+            | Self::EnergyOutOfRange { .. }
             | Self::InvalidImage { .. } => 422,
             Self::LengthRequired => 411,
             Self::ImageTooLarge { .. } => 413,
@@ -202,6 +205,7 @@ impl ApiError {
             Self::StorageError => "storage_error",
             Self::LimitOutOfRange { .. } => "limit_out_of_range",
             Self::DurationOutOfRange { .. } => "duration_out_of_range",
+            Self::EnergyOutOfRange { .. } => "energy_out_of_range",
             Self::ClockNotSet => "clock_not_set",
             Self::ModeOff => "mode_off",
             Self::SolarOff => "solar_off",
@@ -265,6 +269,9 @@ impl From<Rejected> for ApiError {
             }
             Rejected::DurationOutOfRange { min_s, max_s } => {
                 Self::DurationOutOfRange { min_s, max_s }
+            }
+            Rejected::EnergyOutOfRange { min_wh, max_wh } => {
+                Self::EnergyOutOfRange { min_wh, max_wh }
             }
             Rejected::ClockNotSet => Self::ClockNotSet,
             Rejected::ModeOff => Self::ModeOff,

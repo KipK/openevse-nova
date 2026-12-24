@@ -13,9 +13,9 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 
 ## 1. `evse-core` and `rapi` (`senior-dev`)
 
-- [ ] 1.1 "Session so far" in `EnergyTracker` with the restored base (D2). Verify: INV6 as a property test against `Meter`, with plug-ins, unplugs, restarts and link cuts [L1]
+- [x] 1.1 "Session so far" in `EnergyTracker` with the restored base (D2). Verify: INV6 as a property test against `Meter`, with plug-ins, unplugs, restarts and link cuts [L1]
 - [x] 1.2 `Gate::SessionLimit` and its resolver input. Verify: "Session limit gate"; resolver properties extended [L1]
-- [ ] 1.3 The limit, published in a view of its own under the settings revision (D6), its two commands, counting and reaching. Verify: the scenarios of "One session limit at a time", "The limit counts charging from when it is set", "A reached limit pauses the charge", "Counting is not a settings change"; INV1 [L1]
+- [x] 1.3 The limit, published in a view of its own under the settings revision (D6), its two commands, counting and reaching. Verify: the scenarios of "One session limit at a time", "The limit counts charging from when it is set", "A reached limit pauses the charge", "Counting is not a settings change"; INV1 [L1]
 - [ ] 1.4 What ends it: unplug, remove, replace (D3). Verify: the scenarios of "Unplugging ends the limit" without a restart, "Removing or replacing a reached limit reopens its gate"; INV5 [L1]
 - [ ] 1.5 What ends it: resume, button, leaving Off. Verify: the scenarios of "A resume ends a reached limit"; INV2, INV4 on random sequences in the three modes [L1]
 - [ ] 1.6 Boot lock in `rapi` (D4b). Verify: the scenarios of "A paused controller may be unlocked asleep"; the random sequences of "Link output invariants for the boot lock release" with the new pause target [L1]

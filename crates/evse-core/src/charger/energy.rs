@@ -5,6 +5,7 @@
 use rapi::link::{Health, Observed, Snapshot, MAX_VOLTAGE_MV};
 
 use super::{vehicle_presence, STATE_C, VFLAG_BOOT_LOCK};
+use crate::energy::{Saved, NJ_PER_MWH, NJ_PER_WH};
 
 /// Longest interval between two `$GG` readings that counts (D2): the rest of a gap is lost.
 pub const MAX_STEP_MS: u64 = 3000;
@@ -35,6 +36,13 @@ pub struct EnergyCounters {
     pub reading_at_ms: Option<u64>,
 }
 
+/// The open session so far, rounded down (change `m2-session-limits`, design D2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Session {
+    pub energy_wh: u32,
+    pub charge_s: u32,
+}
+
 /// The two status observations a reading is made of, to tell a new reading from the last.
 type StatusKey = (Option<Observed<u8>>, Option<Observed<u16>>);
 
@@ -42,6 +50,9 @@ type StatusKey = (Option<Observed<u8>>, Option<Observed<u16>>);
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct EnergyTracker {
     counters: EnergyCounters,
+    /// `(energy_nj, charge_ms)` at the start of the open session, by the rules of core 0's
+    /// `Meter`: before 0, wrapping, for one that the previous run began. `None`: no session.
+    session_from: Option<(u64, u64)>,
     /// A resync of the current generation was seen done: readings before it never count.
     baselined: bool,
     generation: u32,
@@ -66,6 +77,33 @@ pub(super) struct Turn<'a> {
 }
 
 impl EnergyTracker {
+    /// The tracker at boot, with the session that core 0's meter saved: an open one goes on until
+    /// a reading shows no vehicle.
+    pub(super) fn restored(saved: &Saved) -> EnergyTracker {
+        // 2.5 GWh at most: a damaged record cannot wrap.
+        let energy_nj =
+            (u128::from(saved.session_mwh) * NJ_PER_MWH).min(u128::from(u64::MAX / 2)) as u64;
+        let charge_ms = u64::from(saved.session_time_s) * 1000;
+        EnergyTracker {
+            session_from: saved
+                .session_open
+                .then(|| (energy_nj.wrapping_neg(), charge_ms.wrapping_neg())),
+            ..EnergyTracker::default()
+        }
+    }
+
+    /// The session so far; `None` without a vehicle, and before the first reading when the saved
+    /// session was closed.
+    pub(super) fn session(&self) -> Option<Session> {
+        let (from_nj, from_ms) = self.session_from?;
+        let energy_nj = self.counters.energy_nj.wrapping_sub(from_nj);
+        let charge_ms = self.counters.charge_ms.wrapping_sub(from_ms);
+        Some(Session {
+            energy_wh: u32::try_from(energy_nj / NJ_PER_WH as u64).unwrap_or(u32::MAX),
+            charge_s: u32::try_from(charge_ms / 1000).unwrap_or(u32::MAX),
+        })
+    }
+
     pub(super) fn counters(&self) -> EnergyCounters {
         self.counters
     }
@@ -170,6 +208,7 @@ impl EnergyTracker {
                 c.at_plug_in = Some((c.energy_nj, c.charge_ms));
             }
             c.presence = Some(true);
+            self.session_from.get_or_insert((c.energy_nj, c.charge_ms));
             self.pending_unplug = false;
         } else if c.presence == Some(false) {
             self.pending_unplug = false;
@@ -177,6 +216,7 @@ impl EnergyTracker {
             self.pending_unplug = true;
         } else {
             c.presence = Some(false);
+            self.session_from = None;
             self.pending_unplug = false;
         }
         c.settled = c.presence == Some(raw) && !self.pending_unplug;
@@ -198,6 +238,9 @@ pub(super) fn power_w(current_ma: i32, voltage_mv: u32, phases: u8) -> Option<i3
     // At most 480000 × 80000 × 3 / 1e6 = 115200, inside `i32`.
     power_uw(current_ma, voltage_mv, phases).and_then(|uw| i32::try_from(uw / 1_000_000).ok())
 }
+
+#[cfg(test)]
+mod session_tests;
 
 #[cfg(test)]
 mod tests {

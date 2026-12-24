@@ -14,6 +14,11 @@ pub const MIN_LIMIT_MA: u32 = MIN_CHARGE_MA;
 /// Duration range of a temporary limit (design D7).
 pub const TEMPORARY_MIN_S: u32 = 60;
 pub const TEMPORARY_MAX_S: u32 = 86_400;
+/// Ranges of a session limit (change `m2-session-limits`): charging time, energy.
+pub const SESSION_LIMIT_MIN_S: u32 = 300;
+pub const SESSION_LIMIT_MAX_S: u32 = 86_400;
+pub const SESSION_LIMIT_MIN_WH: u32 = 1_000;
+pub const SESSION_LIMIT_MAX_WH: u32 = 200_000;
 /// Default dwell before an automatic resume (design D5; tuning is an open question).
 pub const DEFAULT_RESUME_DWELL_MS: u32 = 30_000;
 /// Capacity of the event queue (design D10).
@@ -85,7 +90,8 @@ pub struct TemporarySetting {
 }
 
 /// User settings, persisted by the config change whenever
-/// [`ChargerState::settings_rev`] changes. A user pause is not part of them.
+/// [`ChargerState::settings_rev`] changes. A user pause is not part of them; the session limit is
+/// published apart, under the same revision ([`SessionLimitView`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UserSettings {
     pub mode: Mode,
@@ -102,6 +108,34 @@ impl UserSettings {
             temporary: None,
         }
     }
+}
+
+/// What a session limit counts, and how much of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LimitValue {
+    /// Charging time.
+    DurationS(u32),
+    EnergyWh(u32),
+}
+
+/// The session limit as persisted (change `m2-session-limits`, design D2, D6). Not in
+/// [`UserSettings`], which every settings event carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SessionLimit {
+    pub value: LimitValue,
+    /// The session when the limit was set, in the unit of `value`: 0 with no vehicle.
+    pub from: u32,
+    /// The whole value was counted: stays so until the limit ends.
+    pub reached: bool,
+}
+
+/// The session limit in force, a view of its own beside [`ChargerState`]
+/// ([`Charger::session_limit`](super::Charger::session_limit)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SessionLimitView {
+    pub limit: SessionLimit,
+    /// Counted so far, in the unit of the limit and never above its value.
+    pub used: u32,
 }
 
 /// What the previous run left for this start (changes `m2-ota-not-while-charging` D5 and
@@ -135,6 +169,9 @@ pub enum Command {
         duration_s: u32,
     },
     ClearTemporaryLimit,
+    /// Replaces the session limit in force, reached or not, and counts from now.
+    SetSessionLimit(LimitValue),
+    ClearSessionLimit,
     /// Transient: pause until a resume, never persisted.
     Pause,
     /// Transient: end a user pause or an external stop.
@@ -157,6 +194,10 @@ pub enum Rejected {
     DurationOutOfRange {
         min_s: u32,
         max_s: u32,
+    },
+    EnergyOutOfRange {
+        min_wh: u32,
+        max_wh: u32,
     },
     /// A temporary limit needs the wall clock (owner decision Q2).
     ClockNotSet,

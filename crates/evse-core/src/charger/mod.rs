@@ -17,6 +17,7 @@ mod energy;
 mod events;
 mod inputs;
 mod run_state;
+mod session_limit;
 mod types;
 mod user;
 
@@ -27,10 +28,11 @@ pub(crate) use energy::{MAX_CURRENT_MA, MAX_STEP_MS};
 pub use inputs::{resolver_inputs, MaxAges, READING_POLL_PERIODS};
 pub use types::{
     Accepted, ButtonAction, ChargeStatus, ChargerConfig, ChargerState, Command, ControllerFault,
-    Event, EventKind, LinkStatus, Mode, PauseCause, PausedBy, Rejected, StartHint,
-    TemporarySetting, UpdateHold, UserSettings, Value, Warning, DEFAULT_RESUME_DWELL_MS,
-    EVENT_QUEUE_CAP, HANDOVER_MAX_MS, HOLD_MAX_MS, MIN_LIMIT_MA, MIN_OFF_MS, PLAUSIBLE_UNIX_S,
-    TEMPORARY_MAX_S, TEMPORARY_MIN_S,
+    Event, EventKind, LimitValue, LinkStatus, Mode, PauseCause, PausedBy, Rejected, SessionLimit,
+    SessionLimitView, StartHint, TemporarySetting, UpdateHold, UserSettings, Value, Warning,
+    DEFAULT_RESUME_DWELL_MS, EVENT_QUEUE_CAP, HANDOVER_MAX_MS, HOLD_MAX_MS, MIN_LIMIT_MA,
+    MIN_OFF_MS, PLAUSIBLE_UNIX_S, SESSION_LIMIT_MAX_S, SESSION_LIMIT_MAX_WH, SESSION_LIMIT_MIN_S,
+    SESSION_LIMIT_MIN_WH, TEMPORARY_MAX_S, TEMPORARY_MIN_S,
 };
 
 use rapi::link::{
@@ -43,6 +45,7 @@ use rapi::{Feature, Frame};
 use crate::constraints::{
     resolve, CapSource, CapState, ControllerTarget, Gate, Gates, Resolution, MIN_CHARGE_MA,
 };
+use crate::energy::Saved;
 use crate::grid::{EffectiveVoltage, VoltageSelector};
 use crate::measurement::{Quantity, RawReading};
 use crate::shedding::shedder::{self, InputView, Shedder};
@@ -286,6 +289,13 @@ impl Charger {
         }
     }
 
+    /// The session that core 0's meter saved, given right after the creation (change
+    /// `m2-session-limits`, design D2): the session so far goes on from it.
+    pub fn with_saved_session(mut self, saved: &Saved) -> Charger {
+        self.energy = EnergyTracker::restored(saved);
+        self
+    }
+
     /// The previous run's hand-over (changes `m2-ota-not-while-charging` D5, I7, and
     /// `m2-pause-across-restart` D2), with `now_ms`, the time of this creation on the clock of
     /// every later call. The first state observation decides: a reading received with the link
@@ -370,6 +380,17 @@ impl Charger {
     /// [`ChargerState`], which each stream client keeps a copy of (`m2-solar-divert` D10).
     pub fn solar_status(&self) -> solar::SolarStatus {
         self.solar.status(self.shedder.measured().0)
+    }
+
+    /// The session limit in force and what it has counted. Not in [`ChargerState`], like
+    /// [`Charger::solar_status`], but under the same [`ChargerState::settings_rev`]: setting,
+    /// reaching and ending it change the revision, counting does not.
+    pub fn session_limit(&self) -> Option<SessionLimitView> {
+        let limit = self.user.session_limit?;
+        Some(SessionLimitView {
+            limit,
+            used: limit.used(self.energy.session()),
+        })
     }
 
     /// The grid inputs that load shedding needs: grid power, then L1, L2 and L3.
@@ -592,6 +613,11 @@ impl Charger {
                 .set_temporary(now, limit_ma, duration_s, max_ma)
                 .unwrap_or(false),
             Command::ClearTemporaryLimit => self.user.clear_temporary(),
+            Command::SetSessionLimit(value) => {
+                let session = self.energy.session();
+                self.user.set_session_limit(value, session)
+            }
+            Command::ClearSessionLimit => self.user.end_session_limit(),
             Command::Pause => {
                 if self.user.settings.mode.allows_charging() {
                     self.run.pause();
@@ -629,7 +655,11 @@ impl Charger {
                 .map(|_| ()),
             Command::Resume => self.resume_check(&self.resolve_now()).map(|_| ()),
             Command::SetMode(Mode::Solar) if !self.solar.enabled() => Err(Rejected::SolarOff),
-            Command::SetMode(_) | Command::ClearTemporaryLimit | Command::Pause => Ok(()),
+            Command::SetSessionLimit(value) => value.check(),
+            Command::SetMode(_)
+            | Command::ClearTemporaryLimit
+            | Command::ClearSessionLimit
+            | Command::Pause => Ok(()),
         }
     }
 
@@ -1062,6 +1092,9 @@ impl Charger {
         if self.user.expire(now) {
             self.settings_changed();
         }
+        if self.user.follow_session(self.energy.session()) {
+            self.settings_changed();
+        }
         let asked_ma = self.asked_ma();
         self.shed(asked_ma);
         self.follow_sun(asked_ma);
@@ -1178,6 +1211,7 @@ impl Charger {
             self.user.settings.mode == Mode::Off,
         );
         inputs.firmware_update = self.update_hold_in_force();
+        inputs.session_limit_reached = self.user.session_limit_reached();
         inputs.load_shedding = self.shedder.cap();
         inputs.solar = self.solar.cap();
         resolve(&inputs)

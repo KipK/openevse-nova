@@ -221,6 +221,10 @@ pub struct FakeController {
     /// sleep 1 s after any wake that no one made at the button (`main.cpp` l.2330-2372). A
     /// wake by the controller itself is the start of that window: it ends this.
     pub delay_timer_valid: bool,
+    /// Vflag 0x0100 (EV connected) follows the vehicle of `awake_state`, asleep too, but not under
+    /// the boot lock, where the controller never reads its pilot (change `m2-session-limits`,
+    /// A12, A13). Off: never set, so that a sleep reads as "no vehicle".
+    pub ev_flag: bool,
 }
 
 impl FakeController {
@@ -279,6 +283,7 @@ impl FakeController {
             sleep_relay_ms: 0,
             relay_opens_at: None,
             delay_timer_valid: false,
+            ev_flag: false,
         }
     }
 
@@ -337,6 +342,9 @@ impl FakeController {
         }
         if self.state == 0x03 || (self.state == 0xFE && self.relay_opens_at.is_some()) {
             v |= 0x0040;
+        }
+        if self.ev_flag && !self.boot_locked && matches!(self.awake_state, 0x02 | 0x03) {
+            v |= 0x0100;
         }
         v
     }

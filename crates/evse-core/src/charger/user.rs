@@ -5,9 +5,10 @@
 //! clock and immune to later clock jumps. A restored limit whose image is not known yet
 //! applies as the lower of the permanent and temporary limits: never extended, never
 //! silently raised (architecture spec section 5.2).
+use super::energy::Session;
 use super::types::{
-    Mode, Rejected, TemporarySetting, UserSettings, MIN_LIMIT_MA, PLAUSIBLE_UNIX_S,
-    TEMPORARY_MAX_S, TEMPORARY_MIN_S,
+    LimitValue, Mode, Rejected, SessionLimit, TemporarySetting, UserSettings, MIN_LIMIT_MA,
+    PLAUSIBLE_UNIX_S, TEMPORARY_MAX_S, TEMPORARY_MIN_S,
 };
 use crate::constraints::{TemporaryLimit, UserLimit};
 
@@ -20,6 +21,8 @@ struct WallClock {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct UserState {
     pub(crate) settings: UserSettings,
+    pub(super) session_limit: Option<SessionLimit>,
+    /// Bumped by every change of the two above.
     pub(crate) rev: u32,
     /// Monotonic end of `settings.temporary`; `None` while a restored one waits for a
     /// plausible clock.
@@ -41,6 +44,7 @@ impl UserState {
     pub(crate) fn restored(settings: UserSettings, installer_max_ma: u32) -> (UserState, bool) {
         let mut user = UserState {
             settings,
+            session_limit: None,
             rev: 0,
             until_ms: None,
             clock: None,
@@ -216,6 +220,42 @@ impl UserState {
 
     pub(crate) fn clear_temporary(&mut self) -> bool {
         self.drop_temporary()
+    }
+
+    /// Every change of the session limit goes through here; `rev` + 1 if it is one.
+    fn put_session_limit(&mut self, limit: Option<SessionLimit>) -> bool {
+        let changed = self.session_limit != limit;
+        if changed {
+            self.session_limit = limit;
+            self.rev = self.rev.wrapping_add(1);
+        }
+        changed
+    }
+
+    /// A valid `value`, counted from the session as it is now.
+    pub(super) fn set_session_limit(
+        &mut self,
+        value: LimitValue,
+        session: Option<Session>,
+    ) -> bool {
+        self.put_session_limit(Some(SessionLimit::new(value, session)))
+    }
+
+    pub(super) fn end_session_limit(&mut self) -> bool {
+        self.put_session_limit(None)
+    }
+
+    pub(super) fn session_limit_reached(&self) -> bool {
+        self.session_limit.is_some_and(|limit| limit.reached)
+    }
+
+    /// The session limit is reached once the session has counted all of it.
+    pub(super) fn follow_session(&mut self, session: Option<Session>) -> bool {
+        let mut limit = self.session_limit;
+        if let Some(limit) = &mut limit {
+            limit.follow(session);
+        }
+        self.put_session_limit(limit)
     }
 }
 
