@@ -27,6 +27,10 @@ fn is_plugged(state: Option<u8>) -> bool {
     matches!(state, Some(0x02 | 0x03))
 }
 
+fn asleep_and_locked(state: u8, vflags: u16) -> bool {
+    state == STATE_SLEEPING && vflags & VFLAG_BOOT_LOCK != 0
+}
+
 impl Link {
     pub(super) fn handle_inbound(&mut self, decoded: Result<Inbound, DecodeError>) {
         let c = &mut self.counters;
@@ -81,6 +85,7 @@ impl Link {
                 }
                 self.observe_state(at.state);
                 self.observe_vflags(at.vflags);
+                self.boot.asleep_locked_read &= asleep_and_locked(at.state, at.vflags);
                 self.observe_capacity(at.current_a);
                 if at.state != STATE_CHARGING {
                     self.boot.charge_elapsed_s = None;
@@ -131,7 +136,7 @@ impl Link {
                     TargetKind::Run { current_a, .. } => {
                         let _ = self.current_reply(current_a, reply);
                     }
-                    TargetKind::Pause => {
+                    TargetKind::Pause | TargetKind::PauseUnlock => {
                         self.run_command_outcome(run_outcome(ok));
                         // The reboot reset the current to the EEPROM maximum and a pause
                         // target carries none: cap it too, so a wake by the controller
@@ -171,6 +176,7 @@ impl Link {
                     RunState::Run
                 });
                 self.boot.state_since_run_cmd = None;
+                self.boot.asleep_locked_read = false;
                 self.run_command_outcome(run_outcome(ok));
             }
             Op::FeatureRead => {
@@ -532,6 +538,7 @@ impl Link {
         self.observe_state(status.state);
         self.observe_vflags(status.vflags);
         self.boot.lock_release_unanswered = false;
+        self.boot.asleep_locked_read = asleep_and_locked(status.state, status.vflags);
         self.snapshot.elapsed_s = observed(status.elapsed_s, now);
         self.boot.charge_elapsed_s = (status.state == STATE_CHARGING).then_some(status.elapsed_s);
         if status.vflags & VFLAG_BOOT_LOCK == 0 {

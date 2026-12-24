@@ -20,8 +20,9 @@
 //! - pulses only while synced, with the heartbeat verified in this controller boot and a
 //!   current-generation target fresher than the target TTL;
 //! - `$SB` last, after heartbeat, voltage and a run target that does not hold the controller
-//!   are applied; `$FE` only for a run target marked wake (D4): the link never resumes on its
-//!   own;
+//!   are applied, or under a pause that asks for it, to a controller asleep by Nova's `$FS`
+//!   (change `m2-session-limits`, design D4b); `$FE` only for a run target marked wake (D4): the
+//!   link never resumes on its own;
 //! - capacity above the target always corrected, below it never chased (D3);
 //! - a stale target never raises the current: no below-target `$SC`, no `$FE`, and any
 //!   `$SC` it causes is capped at the 6 A comms-loss value; a capacity above that cap is
@@ -164,6 +165,9 @@ struct BootState {
     recheck_below: bool,
     /// Latest state observed after the last `$FS`/`$FE` reply (`None` until one is).
     state_since_run_cmd: Option<u8>,
+    /// The last `$GS` answered after the last `$FS`/`$FE` reply shows 0xFE with the boot lock, and
+    /// so does every `$AT` since: it still sleeps by that `$FS`.
+    asleep_locked_read: bool,
     /// The boot lock was seen released (`$SB` accepted or vflag 0x4000 clear).
     lock_released_seen: bool,
     /// `$SB` accepted in this generation.
@@ -500,7 +504,9 @@ impl Link {
     fn attempt_failed(&mut self, f: InFlight, reason: FailReason) {
         match f.op {
             Op::FeatureWrite(..) => self.feature_written(),
-            Op::Sleep | Op::Enable | Op::RebootResend(TargetKind::Pause) => {
+            Op::Sleep
+            | Op::Enable
+            | Op::RebootResend(TargetKind::Pause | TargetKind::PauseUnlock) => {
                 self.run_command_outcome(RunOutcome::Unconfirmed);
             }
             Op::SetCurrent(_) | Op::RebootResend(TargetKind::Run { .. }) => {
@@ -602,7 +608,9 @@ impl Link {
                 current_a: current_a.min(HEARTBEAT_FALLBACK_A),
                 start,
             },
-            Some(TargetKind::Pause) if post_failed || lost_notice => COMMS_LOSS,
+            Some(TargetKind::Pause | TargetKind::PauseUnlock) if post_failed || lost_notice => {
+                COMMS_LOSS
+            }
             Some(kind) => kind,
             // Nova just started: with the boot lock off the controller would otherwise
             // charge at its EEPROM maximum until the resync and the first target.
@@ -783,7 +791,7 @@ impl Link {
             // POST failure included, into sleeping, i.e. a fault clear by RAPI.
             let in_fault = self.observed_state().is_some_and(reconcile::is_fault_state);
             let kind = match kind {
-                TargetKind::Pause if in_fault => COMMS_LOSS,
+                TargetKind::Pause | TargetKind::PauseUnlock if in_fault => COMMS_LOSS,
                 kind => kind,
             };
             return Some(Op::RebootResend(kind));
@@ -859,21 +867,23 @@ impl Link {
     /// Spec "Boot lock is released last": never for a held run target (design D4), since
     /// releasing the lock of a controller rebooted while stopped would start a charge.
     fn boot_lock_release_due(&self) -> bool {
-        let Some(TargetKind::Run { current_a, start }) = self.current_target() else {
-            return false;
+        let target_applied = match self.current_target() {
+            Some(TargetKind::Run { current_a, start }) => {
+                start != Start::Hold
+                    && self.boot.current_applied_for == Some(current_a)
+                    // Not while a correction above the target waits for its rate limit.
+                    && self.reconcile_current(current_a).is_none()
+            }
+            Some(TargetKind::PauseUnlock) => self.pause_applied(),
+            Some(TargetKind::Pause) | None => false,
         };
-        if start == Start::Hold {
-            return false;
-        }
         let locked = self
             .snapshot
             .vflags
             .is_some_and(|v| v.value & VFLAG_BOOT_LOCK != 0);
         let b = &self.boot;
-        locked
-            && b.current_applied_for == Some(current_a)
-            // Not while a correction above the target waits for its rate limit.
-            && self.reconcile_current(current_a).is_none()
+        target_applied
+            && locked
             && b.heartbeat_available
             && !b.heartbeat_clear_pending
             && b.voltage != VoltageCheck::Unknown
@@ -883,6 +893,22 @@ impl Link {
             && !b.boot_reported
             && !b.lock_release_unanswered
             && self.target_fresh()
+    }
+
+    /// The controller sleeps by a `$FS` of this generation, thus of this controller boot, with a
+    /// `$GS` read since, and a wake would find it at the cap of the pause: a rebooted controller
+    /// starts at its stored maximum (change `m2-session-limits`, design D4b).
+    fn pause_applied(&self) -> bool {
+        let accepted = self
+            .snapshot
+            .run_command
+            .is_some_and(|rc| rc.op == RunOp::Sleep && rc.outcome == RunOutcome::Accepted);
+        accepted
+            && self.boot.run_applied == Some(RunState::Pause)
+            && self.boot.asleep_locked_read
+            && self.effective_cap_a().is_some()
+            // Unknown or above the cap: a `$SC` is due or waits for its rate limit.
+            && self.reconcile_pause_cap().is_none()
     }
 
     fn due_poll(&self) -> Option<Poll> {

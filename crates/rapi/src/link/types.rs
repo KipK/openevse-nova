@@ -18,6 +18,9 @@ pub enum TargetKind {
     Run { current_a: u8, start: Start },
     /// `$FS`. Never `$SB`.
     Pause,
+    /// `$FS`, then `$SB` once the controller sleeps by it: a boot-locked controller cannot say
+    /// whether a vehicle is there. Never `$FE` (change `m2-session-limits`, design D4b).
+    PauseUnlock,
 }
 
 /// Start policy of a run target: whether the link may release the boot lock (`$SB`) and

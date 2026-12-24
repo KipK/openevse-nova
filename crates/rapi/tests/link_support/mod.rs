@@ -19,6 +19,7 @@
 //! `#[path]` and drive the link with the constraint resolver through [`CoreFn`].
 #![allow(dead_code)]
 
+mod pause_release;
 pub mod voltage;
 
 use rapi::link::{
@@ -27,6 +28,8 @@ use rapi::link::{
 };
 use rapi::{checksum, decode, Event, Inbound, LineReader, ReplyKind};
 use rapi::{ConsoleCommand, Feature};
+
+use pause_release::PauseRelease;
 
 /// `$FF` letter → (`$GE` bit, bit set means disabled, safety check), from the ECF defines
 /// of the controller headers (see `rapi::link::variant`). Independent copy for the fake
@@ -1121,6 +1124,10 @@ pub struct Harness {
     /// A `$SB` was sent and got no final answer (a reply with its sequence id), and no
     /// `$GS` was answered since, nor a reboot handled.
     sb_unanswered: bool,
+    /// The oracle of a `$SB` under a pause.
+    pause_release: PauseRelease,
+    /// How many of them were sent.
+    pub pause_releases: u32,
     /// Last frame sent, link or console, and whether it was the console's: replies are
     /// matched against it.
     last_frame: Option<(Sent, bool)>,
@@ -1215,6 +1222,8 @@ impl Harness {
             synced_at_ms: None,
             boot_reported: false,
             sb_unanswered: false,
+            pause_release: PauseRelease::default(),
+            pause_releases: 0,
             last_frame: None,
             console_sent: Vec::new(),
             console_outcomes: Vec::new(),
@@ -1268,6 +1277,7 @@ impl Harness {
         self.synced_at_ms = None;
         self.boot_reported = false;
         self.sb_unanswered = false;
+        self.pause_release = PauseRelease::default();
         self.last_frame = None;
         self.flood_pending = None;
         self.console_floor = self.console_sent.len();
@@ -1474,12 +1484,15 @@ impl Harness {
                     self.seen_state = Some((at.state, self.now));
                     self.lock_shown = at.vflags & 0x4000 != 0;
                     self.boot_reported |= at.state == 0x00 && self.lock_shown;
+                    self.pause_release
+                        .state_event(at.state, at.vflags, at.current_a);
                     continue;
                 }
                 Some(Ok(Inbound::Event(Event::Boot(boot)))) => {
                     self.lock_shown = true;
                     self.boot_reported = false;
                     self.sb_unanswered = false;
+                    self.pause_release = PauseRelease::default();
                     self.outstanding_since_ms = None;
                     self.pending_ge = None;
                     self.gy_mismatch = false;
@@ -1517,6 +1530,11 @@ impl Harness {
                     Some("SB") if reply.data == "0" => self.lock_shown = false,
                     _ => {}
                 }
+            }
+            let judged = last_any.filter(|(s, console)| !console || s.body.starts_with("SC "));
+            if let Some((last, _)) = judged.filter(|_| live) {
+                self.pause_release
+                    .reply(&last.body, reply.kind, &reply.data);
             }
             if live {
                 self.last_answer = Some((self.now, reply.kind, reply.data.as_str().to_string()));
@@ -1634,6 +1652,7 @@ impl Harness {
                 body: body.clone(),
                 seq,
             };
+            self.pause_release.frame_sent(&sent.body);
             self.last_frame = Some((sent, console.is_some()));
             if let Some(c) = console {
                 assert_eq!(c.seq.get(), seq, "console_sending names the frame sent");
@@ -1658,6 +1677,9 @@ impl Harness {
                     self.last_ff = Some(index);
                 }
                 self.sb_unanswered |= body == "SB";
+                let kind = self.accepted.map(|t| t.kind);
+                self.pause_releases +=
+                    u32::from(body == "SB" && kind == Some(TargetKind::PauseUnlock));
                 self.pending_ge =
                     (synced && body == "GE").then(|| (self.link.snapshot().sync_generation, index));
                 if let Some(id) = self.link.console_reapplied() {
@@ -1732,6 +1754,7 @@ impl Harness {
                     self.resend_window = true;
                     self.boot_reported = false;
                     self.sb_unanswered = false;
+                    self.pause_release = PauseRelease::default();
                     if lost_notice {
                         self.no_fs_resend = true;
                     } else if let Some(postcode) = self.last_ab_postcode {
@@ -2201,9 +2224,11 @@ impl Harness {
                 }
             }
             "FS" => {
-                assert_eq!(
-                    target.map(|t| t.kind),
-                    Some(TargetKind::Pause),
+                assert!(
+                    matches!(
+                        target.map(|t| t.kind),
+                        Some(TargetKind::Pause | TargetKind::PauseUnlock)
+                    ),
                     "FS: {target:?}"
                 );
                 if up {
@@ -2225,19 +2250,27 @@ impl Harness {
             }
             // Change `m1-charge-control` (design D4): the link never resumes on its own.
             // `$FE` only for a fresh current-generation run target marked wake, after the
-            // boot lock was released; `$SB` never for a held run target.
+            // boot lock was released; `$SB` never for a held run target, and for a pause only
+            // when it asks for it (change `m2-session-limits`, design D4b).
             "FE" | "SB" => {
                 assert!(up, "{body} while not synced");
                 assert!(fresh, "{body} with a stale target at {}", self.now);
                 let start = match current_gen.map(|t| t.kind) {
-                    Some(TargetKind::Run { start, .. }) => start,
+                    Some(TargetKind::Run { start, .. }) => Some(start),
+                    Some(TargetKind::PauseUnlock) if name == "SB" => None,
                     _ => panic!("{body} with target {target:?}"),
                 };
                 if name == "FE" {
-                    assert_eq!(start, Start::Wake, "FE with target {target:?}");
+                    assert_eq!(start, Some(Start::Wake), "FE with target {target:?}");
                     assert!(!self.lock_shown, "FE before the boot lock was released");
                 } else {
-                    assert_ne!(start, Start::Hold, "SB with target {target:?}");
+                    assert_ne!(start, Some(Start::Hold), "SB with target {target:?}");
+                    if start.is_none() {
+                        assert!(self.limits_handed, "{body} under a pause without a cap");
+                        let cap_a = (self.console_limits.permitted_ma / 1000).max(6);
+                        self.pause_release
+                            .check(u8::try_from(cap_a).unwrap_or(u8::MAX));
+                    }
                     assert!(
                         !self.boot_reported,
                         "SB between a boot report ($AT 00) and its reboot handling"

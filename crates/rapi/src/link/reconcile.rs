@@ -62,14 +62,17 @@ impl Link {
     pub(super) fn reconcile(&self, kind: TargetKind) -> Option<Action> {
         match kind {
             // Both are decreases: the one ready first, `$FS` on a tie (it stops a charge).
-            TargetKind::Pause => match (self.reconcile_pause(), self.reconcile_pause_cap()) {
-                (Some(sleep), Some(cap))
-                    if cap.ready_at_ms.max(self.now_ms) < sleep.ready_at_ms.max(self.now_ms) =>
-                {
-                    Some(cap)
+            TargetKind::Pause | TargetKind::PauseUnlock => {
+                match (self.reconcile_pause(), self.reconcile_pause_cap()) {
+                    (Some(sleep), Some(cap))
+                        if cap.ready_at_ms.max(self.now_ms)
+                            < sleep.ready_at_ms.max(self.now_ms) =>
+                    {
+                        Some(cap)
+                    }
+                    (sleep, cap) => sleep.or(cap),
                 }
-                (sleep, cap) => sleep.or(cap),
-            },
+            }
             // A current command pending or rate-limited holds `$FE` back: never resume
             // with the capacity above the target.
             TargetKind::Run { current_a, start } => self
@@ -134,7 +137,7 @@ impl Link {
     /// It never raises a known capacity; an unknown one is set to the cap (round 5
     /// decision; design D3). A stale target caps it at the
     /// comms-loss value, as a run target's (D7).
-    fn reconcile_pause_cap(&self) -> Option<Action> {
+    pub(super) fn reconcile_pause_cap(&self) -> Option<Action> {
         let cap_a = self.effective_cap_a()?.max(HEARTBEAT_FALLBACK_A);
         let send_a = if self.target_fresh() {
             cap_a
@@ -306,7 +309,7 @@ impl Link {
             Op::SetCurrent(a) | Op::RebootResend(TargetKind::Run { current_a: a, .. }) => {
                 self.last_current_cmd = Some((a, self.now_ms));
             }
-            Op::Sleep | Op::RebootResend(TargetKind::Pause) => {
+            Op::Sleep | Op::RebootResend(TargetKind::Pause | TargetKind::PauseUnlock) => {
                 self.last_run_cmd_ms = Some(self.now_ms);
                 self.run_command_sent(RunOp::Sleep);
             }

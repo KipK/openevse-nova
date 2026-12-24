@@ -884,7 +884,7 @@ impl Link {
             ConsoleCommand::Sleep => ConsoleEffect::Kept,
             ConsoleCommand::Enable if self.boot_locked() => ConsoleEffect::Kept,
             ConsoleCommand::Enable => match target {
-                Some(TargetKind::Pause) => ConsoleEffect::Restored,
+                Some(TargetKind::Pause | TargetKind::PauseUnlock) => ConsoleEffect::Restored,
                 _ => ConsoleEffect::Kept,
             },
             ConsoleCommand::Disable => ConsoleEffect::NotUndone,

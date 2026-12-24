@@ -25,6 +25,10 @@
 //! The checker then rules out, from the fake's ground truth, a `$SB` buffered after a
 //! delivered `$AT 00` or retried after a failed one without a `$GS` answered since.
 //!
+//! Change `m2-session-limits` (task 1.6): the pause that asks for the release of the boot lock is
+//! among the targets, and `link_support::pause_release` says when its `$SB` may leave. A second
+//! property boots a controller under it, which the long random sequences rarely do.
+//!
 //! Change `m2-grid-voltage` (task 1.6): the effective voltage (`Link::set_voltage`, in and
 //! out of range, controller defaults included) is among the inputs, and the checker adds the
 //! `$SV` rules: in range, never a controller default, and while synced 30000 ms after the
@@ -36,8 +40,10 @@ use link_support::{
     hold_gg_then, line, without_boot_notice, Cause, FakeController, Harness, Override,
 };
 use proptest::prelude::*;
-use rapi::link::{Health, LinkConfig, LinkEvent, Start, TargetKind};
+use proptest::test_runner::{TestError, TestRunner};
+use rapi::link::{ConsoleLimits, Health, LinkConfig, LinkEvent, Start, TargetKind};
 use rapi::Feature;
+use std::cell::Cell;
 
 /// One element of a received byte stream.
 #[derive(Clone, Debug)]
@@ -70,6 +76,8 @@ enum Step {
         gen_delta: i8,
     },
     Core(Option<TargetKind>),
+    /// The charger's current permitted by its caps, handed in from then on.
+    Permitted(u32),
     Reboot {
         notified: bool,
         state_after: u8,
@@ -231,8 +239,13 @@ fn start() -> impl Strategy<Value = Start> {
 fn kind() -> impl Strategy<Value = TargetKind> {
     prop_oneof![
         Just(TargetKind::Pause),
+        Just(TargetKind::PauseUnlock),
         (0u8..=40, start()).prop_map(|(current_a, start)| TargetKind::Run { current_a, start }),
     ]
+}
+
+fn permitted_ma() -> impl Strategy<Value = u32> {
+    prop_oneof![Just(0u32), 6_000u32..=32_000]
 }
 
 fn step() -> impl Strategy<Value = Step> {
@@ -249,6 +262,7 @@ fn step() -> impl Strategy<Value = Step> {
         2 => (kind(), 80_000u32..=480_000).prop_map(|(kind, mv)| Step::HeldGg { kind, mv }),
         2 => (kind(), -1i8..=1).prop_map(|(kind, gen_delta)| Step::Target { kind, gen_delta }),
         2 => prop::option::of(kind()).prop_map(Step::Core),
+        1 => permitted_ma().prop_map(Step::Permitted),
         1 => (
             any::<bool>(),
             prop::sample::select(vec![0x01u8, 0x02, 0x03]),
@@ -304,6 +318,10 @@ fn apply(h: &mut Harness, step: Step) {
             h.set_target_gen(u32::try_from(g.max(0)).unwrap(), kind);
         }
         Step::Core(core) => h.core = core,
+        Step::Permitted(permitted_ma) => h.set_console_limits(ConsoleLimits {
+            permitted_ma,
+            ..h.console_limits
+        }),
         Step::Reboot {
             notified,
             state_after,
@@ -451,6 +469,73 @@ proptest! {
         // `$AB` followed.
         prop_assert!(matches!(h.link.health(), Health::Up | Health::Unsupported));
     }
+}
+
+/// What follows a boot under a pause that asks for the release, on a line that fails at times.
+fn release_step() -> impl Strategy<Value = Step> {
+    let names = prop::sample::select(vec!["GS", "GC", "GY", "SY", "SC", "FS", "SB"]);
+    let another = prop_oneof![
+        3 => Just(TargetKind::PauseUnlock),
+        1 => kind(),
+    ];
+    prop_oneof![
+        6 => (0u64..12_000).prop_map(Step::Advance),
+        2 => (names, 0u8..5).prop_map(|(n, o)| Step::Override(n, o)),
+        2 => another.prop_map(|kind| Step::Core(Some(kind))),
+        1 => permitted_ma().prop_map(Step::Permitted),
+        1 => Just(Step::MissedPulse),
+        2 => (any::<bool>(), any::<bool>())
+            .prop_map(|(asleep, notified)| Step::Boot { asleep, notified }),
+        1 => Just(Step::PowerOn),
+        1 => any::<bool>().prop_map(|notified| Step::BootReport { notified }),
+        1 => (any::<bool>(), any::<bool>())
+            .prop_map(|(asleep, notified)| Step::FinishBoot { asleep, notified }),
+        1 => any::<bool>().prop_map(Step::Mute),
+        1 => Just(Step::WakeByItself),
+        1 => Just(Step::NovaRestart),
+    ]
+}
+
+/// Spec "Random operation sequences for the boot lock release", for the release under a pause: the
+/// harness judges every `$SB`; here, that there are some.
+#[test]
+fn scenario_random_operation_sequences_for_the_boot_lock_release_under_a_pause() {
+    const CASES: u32 = 2_000;
+    let mut runner = TestRunner::new(ProptestConfig {
+        failure_persistence: None,
+        ..ProptestConfig::with_cases(CASES)
+    });
+    let released = Cell::new(0);
+    let strategy = (
+        permitted_ma(),
+        prop::collection::vec(release_step(), 1..40),
+        versions(),
+    );
+    let result = runner.run(&strategy, |(permitted_ma, steps, version)| {
+        let mut ctl = FakeController::charging_v9();
+        ctl.version = version;
+        let mut h = Harness::new(LinkConfig::default(), ctl);
+        h.core = Some(TargetKind::PauseUnlock);
+        h.set_console_limits(ConsoleLimits {
+            permitted_ma,
+            ..ConsoleLimits::default()
+        });
+        let boot = h.ctl.boot(h.now, false);
+        h.start();
+        h.inject(&boot);
+        for step in steps {
+            apply(&mut h, step);
+        }
+        released.set(released.get() + h.pause_releases);
+        Ok(())
+    });
+    match result {
+        Ok(()) => {}
+        Err(TestError::Fail(reason, input)) => panic!("{reason}\n{input:?}"),
+        Err(e) => panic!("{e}"),
+    }
+    eprintln!("{CASES} cases: {} releases", released.get());
+    assert!(released.get() > CASES / 4, "{} releases", released.get());
 }
 
 /// A step after an unnotified controller reboot: time passing, or the next `$GS`/`$GG`

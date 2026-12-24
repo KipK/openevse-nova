@@ -81,7 +81,9 @@ impl Op {
             Op::RebootResend(TargetKind::Run { current_a, .. }) | Op::SetCurrent(current_a) => {
                 Command::SetCurrentVolatile(current_a)
             }
-            Op::RebootResend(TargetKind::Pause) | Op::Sleep => Command::Sleep,
+            Op::RebootResend(TargetKind::Pause | TargetKind::PauseUnlock) | Op::Sleep => {
+                Command::Sleep
+            }
             Op::Resync(Step::Gv) => Command::GetVersion,
             Op::Resync(Step::Gy) => Command::GetHeartbeat,
             Op::Resync(Step::Sy) | Op::HeartbeatClear => heartbeat,
@@ -107,7 +109,9 @@ impl Op {
             Op::RebootResend(TargetKind::Run { current_a, .. }) | Op::SetCurrent(current_a) => {
                 CommandKind::SetCurrent { current_a }
             }
-            Op::RebootResend(TargetKind::Pause) | Op::Sleep => CommandKind::Sleep,
+            Op::RebootResend(TargetKind::Pause | TargetKind::PauseUnlock) | Op::Sleep => {
+                CommandKind::Sleep
+            }
             Op::Resync(Step::Gv) => CommandKind::GetVersion,
             Op::Resync(Step::Gy) => CommandKind::GetHeartbeat,
             Op::Resync(Step::Sy) | Op::HeartbeatClear => CommandKind::SetHeartbeat,
