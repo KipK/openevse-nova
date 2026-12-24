@@ -109,7 +109,7 @@ Any other closed gate keeps the lock: none of them needs to know if the car left
 `used` is worked out again from the saved session, so it is at most one save period (300 s of charging) behind: no write while counting. If the restored session is lower than `from` (cut before the save, meter reset by the installer, damaged meter record), `from` becomes the restored value and the limit counts again in full. That is stored once, so a series of restarts cannot repeat it for ever: the next boot finds `from` equal to or lower than the session.
 *Alternative:* treat a lost meter as "reached". It would leave a car empty in the morning for a damaged record.
 
-A limit reached less than 30 s before a power cut is not stored yet: up to 300 s more charging, then it is reached again.
+A limit reached is stored at once. A power cut before that write ends: up to 300 s more charging, then it is reached again.
 
 ### D6. User record v2, written only when needed
 
@@ -122,7 +122,7 @@ v2 = v1 plus an optional limit (kind, target `u32`, from `u32`, reached), at mos
 
 | Moment | Writes |
 |---|---|
-| Set, reached, ended | 1 each, each at most 30 s late; nothing while counting |
+| Set, reached, ended | 1 each: reached at once, the others at most 30 s late; nothing while counting |
 | Two uses a day | 6 writes, about 0.06 sector erases of about 2.5 in total for a day with 18 h of charging |
 | An automation setting a new limit every second | 1 write per 30 s, the bound of today: 2,880 a day, about 51 years; about 35 with a temporary limit in the record too |
 
@@ -173,7 +173,7 @@ Steps: S1 the limit is set; S2 it counts; S3 it is reached, `$FS`; S4 it ends; S
 |---|---|---|---|---|---|---|
 | S1 | Out of range: refused, nothing changed | Within 30 s: the new limit is lost, the previous stored one may be back | Same, a planned one too: only a change of mode is waited for, as for the current limits. The page shows it after the restart | Two clients: the last one wins, both see it | Accepted: it applies | Presence unknown: counts from the session so far |
 | S2 | Impossible current: time counts, energy does not (`energy-meter`) | At most 300 s of charging not counted | Same | Meter reset by the installer: the running count goes on; after a restart it begins again in full (D5) | n/a | Link down: nothing counted, and Nova cannot stop the car anyway. `$GG` silent: neither counts, the limit is late by the silence |
-| S3 | `$FS` lost: sent again, as for any gate | Not stored yet: up to 300 s more. Stored: `$FS` at boot, before any charge if the boot lock holds | Handed over (A11), the gate stays closed | A resume in the same instant: before `$FS` is taken it is accepted and the charge does not stop; after it, "too soon" for 30 s | n/a | Link down when it is reached: cannot be, nothing counts |
+| S3 | `$FS` lost: sent again, as for any gate | Not stored yet (one write, about a second): up to 300 s more. Stored: `$FS` at boot, before any charge if the boot lock holds | Handed over (A11), the gate stays closed: a planned restart waits for the write, since an update waits for the end of the charge, which this limit may be (safety review of group 2) | A resume in the same instant: before `$FS` is taken it is accepted and the charge does not stop; after it, "too soon" for 30 s | n/a | Link down when it is reached: cannot be, nothing counts |
 | S4 | `$FE` refused: "paused externally", as today | Limit ended, not stored: it may be back at boot, reached; the unplug ends it (D4), or a resume | Same | Remove and resume together: the second finds no limit | n/a | Unplug not seen (flag missing on some controller): the limit stays reached and the next car waits. The screen says why; Resume and the button end it |
 | S4b | `$SB` refused or unanswered: the rules of today; meanwhile the limit stays reached and only a resume, the button or a new limit ends it. A controller that reboots asleep without its boot notice reads as an external stop, as today: the lock stays until a resume. Delay timer enabled: the lock stays | Locked again at the next boot, released again. Reset unseen: "Left over" in D4b | Nova alone, before the release: the sleeping controller reads as an external stop, the lock stays until a resume | User pause or Off before the release: the lock stays | n/a | Reading older than 1000 ms: no `$SB` before the next one. Lock released but the flag of the car wrong: as "unplug not seen" |
 | S5 | Write fails: the limit runs unsaved, warning as today, retried each second | Old or new record, never a mix | Same | Off at the same time: Off is due at once and takes the limit with it | n/a | Damaged record: mode Off, no limit |
