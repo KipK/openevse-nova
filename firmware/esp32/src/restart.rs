@@ -8,8 +8,9 @@
 //! below) in total, until (1) the `config` task has taken a snapshot read at or after `t_req`
 //! (`CONFIG_OBSERVED_AT`), (2) no configuration `Op` is in
 //! flight and (3) no user write is due (`api::reset::restart_waits_for_user_write`, which first
-//! gives the manager the settings of the latest published snapshot), then resets. Why: a mode
-//! Off answered 200 must reach flash first, or the stored Normal would resume after the dwell.
+//! gives the manager the settings and the session limit of the latest publish), then resets.
+//! Why: a mode Off answered 200 must reach flash first, or the stored Normal would resume after
+//! the dwell.
 //! Past the bound it resets anyway, as a power cut would (`settings_not_saved` was shown).
 //!
 //! A fourth condition: (4) every command core 1 applied is in a published snapshot
@@ -97,7 +98,7 @@ use embassy_time::{Duration, Instant, Timer};
 use log::{info, warn};
 
 use crate::config_task::{CONFIG_WAKE, OP_IN_FLIGHT, last_op_ms, with_config};
-use crate::shared::{CONFIG_OBSERVED_AT, CORE1_WAKE, PUBLISH_REQ, SLOTS, SNAPSHOT};
+use crate::shared::{CONFIG_OBSERVED_AT, CORE1_WAKE, PUBLISH_REQ, SLOTS, published_user};
 use crate::validity::OTADATA_REWRITE;
 
 /// Time for the console drain to print the last line before the reset.
@@ -234,8 +235,11 @@ impl Waited {
         };
         let flush = &mut self.flush;
         let (user_write, energy) = with_config(|c| {
-            let latest = SNAPSHOT.lock(|s| s.get()).map(|s| s.state.settings);
-            let user_write = restart_waits_for_user_write(c, latest.as_ref(), now_ms());
+            let latest = published_user();
+            let latest = latest
+                .as_ref()
+                .map(|(s, limit)| (&s.state.settings, *limit));
+            let user_write = restart_waits_for_user_write(c, latest, now_ms());
             // After the settings above, so a write they made pending defers the flush.
             (user_write, flush.holds(c, t_req_ms, inputs))
         })

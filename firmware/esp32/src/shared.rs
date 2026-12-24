@@ -22,7 +22,7 @@ use config::ConfigManager;
 use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex as CS};
 use embassy_sync::channel::Channel;
 use embassy_sync::signal::Signal;
-use evse_core::charger::Event;
+use evse_core::charger::{Event, SessionLimitView};
 use evse_core::shedding::Settings as SheddingSettings;
 use evse_core::solar::Settings as SolarSettings;
 use rapi::link::{ConsoleOutcome, ConsoleRequest, Health, Observed, Snapshot as LinkSnapshot};
@@ -64,24 +64,45 @@ static SHEDDING_VIEW: Mutex<CS, Cell<SheddingView>> = Mutex::new(Cell::new(Shedd
 /// What solar charging does, of the same publish (`m2-solar-divert` D10), as `SHEDDING_VIEW`.
 static SOLAR_VIEW: Mutex<CS, Cell<SolarView>> = Mutex::new(Cell::new(SolarView::EMPTY));
 
+/// The session limit of the same publish (`m2-session-limits` D6), as `SHEDDING_VIEW`. It is
+/// stored with the snapshot's user settings, so whoever observes those takes it with them
+/// ([`published_user`]): settings read without it would say "limit removed".
+static SESSION_LIMIT_VIEW: Mutex<CS, Cell<Option<SessionLimitView>>> = Mutex::new(Cell::new(None));
+
 /// Core 1: every part of one publish.
-pub fn publish_state(snapshot: Snapshot, shedding: SheddingView, solar: SolarView) {
+pub fn publish_state(
+    snapshot: Snapshot,
+    shedding: SheddingView,
+    solar: SolarView,
+    session_limit: Option<SessionLimitView>,
+) {
     SNAPSHOT.lock(|s| {
         s.set(Some(snapshot));
         SHEDDING_VIEW.lock(|v| v.set(shedding));
         SOLAR_VIEW.lock(|v| v.set(solar));
+        SESSION_LIMIT_VIEW.lock(|v| v.set(session_limit));
     });
 }
 
 /// Core 0: what the state document is rendered from; `None` before the first publish.
-pub fn published_state() -> Option<(Snapshot, SheddingView, SolarView)> {
+pub fn published_state() -> Option<(Snapshot, SheddingView, SolarView, Option<SessionLimitView>)> {
     SNAPSHOT.lock(|s| {
         let snapshot = s.get()?;
         Some((
             snapshot,
             SHEDDING_VIEW.lock(Cell::get),
             SOLAR_VIEW.lock(Cell::get),
+            SESSION_LIMIT_VIEW.lock(Cell::get),
         ))
+    })
+}
+
+/// Core 0: the latest snapshot with the session limit of the same publish, for the observers of
+/// the user settings (the `config` task and the restart wait); `None` before the first publish.
+pub fn published_user() -> Option<(Snapshot, Option<SessionLimitView>)> {
+    SNAPSHOT.lock(|s| {
+        let snapshot = s.get()?;
+        Some((snapshot, SESSION_LIMIT_VIEW.lock(Cell::get)))
     })
 }
 

@@ -68,10 +68,14 @@ const RECLAIMED_BYTES: usize = 65_552;
 // state and two more measured inputs in the `control` charger (336 B), and the solar view, the
 // readings, the settings cell, the PUT verdict and section growth (the rest). Both classic images
 // are back at 1,040 B over the floor. The esp32s3 keeps its heap (that change's design, D11).
+// 288 B less in the release image and 272 B less in the test images since `m2-session-limits` (task
+// 3.3): the HTTP connection task pools (+160 B), the `config` manager (+64 B), the `control` charger
+// (+40 B), the published session limit (+20 B) and alignment. The classic images are back at 1,040 B
+// (release) and 1,024 B (test) over the floor. The esp32s3 keeps its heap.
 #[cfg(all(feature = "esp32", not(feature = "test-hooks")))]
-const MAIN_BYTES: usize = 44 * 1024 - 2304 - 128 + 1280 - 912;
+const MAIN_BYTES: usize = 44 * 1024 - 2304 - 128 + 1280 - 912 - 288;
 #[cfg(all(feature = "esp32", feature = "test-hooks"))]
-const MAIN_BYTES: usize = 44 * 1024 - 2048 - 1536 + 1280 - 928;
+const MAIN_BYTES: usize = 44 * 1024 - 2048 - 1536 + 1280 - 928 - 272;
 // esp32s3: the same 1,280 B for the same reason, from a main stack of about 94 KB (bound 24,576 B).
 #[cfg(feature = "esp32s3")]
 const MAIN_BYTES: usize = 80 * 1024 + 1280;

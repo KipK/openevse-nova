@@ -9,7 +9,7 @@
 //!
 //! One turn, on every wake (a new snapshot, `CONFIG_WAKE`, the manager's deadline):
 //! 1. the latest snapshot: `CONFIG_OBSERVED_AT` is set first, whatever the manager does with
-//!    it (the restart wait reads it, design D5), then `observe_settings` and `observe_energy`
+//!    it (the restart wait reads it, design D5), then `observe_user` and `observe_energy`
 //!    (core 1's meter counters, `m2-phases-energy-meter` D1);
 //! 2. `SLOTS.erase_ordered()` → `factory_reset(now)` (idempotent; the only path to it);
 //! 3. `poll_write` until nothing is due: a `Step::Run` is performed on flash and reported with
@@ -57,7 +57,7 @@ use static_cell::StaticCell;
 
 use crate::ota::{Mailbox, Next, ToConfig, Updater};
 use crate::shared::{
-    APPLIER, CONFIG_OBSERVED_AT, SLOTS, SNAPSHOT, SNAPSHOT_TO_CONFIG, SUBMIT_WAKE,
+    APPLIER, CONFIG_OBSERVED_AT, SLOTS, SNAPSHOT_TO_CONFIG, SUBMIT_WAKE, published_user,
     store_grid_settings,
 };
 use crate::storage::{self, Records};
@@ -224,7 +224,7 @@ fn record_energy(config: &ConfigManager, completion: &Completion) {
 
 /// Step 1: the latest published snapshot (observing one twice is harmless).
 fn observe() {
-    let Some(snapshot) = SNAPSHOT.lock(|s| s.get()) else {
+    let Some((snapshot, limit)) = published_user() else {
         return;
     };
     // Truncated to the atomic's width; the restart wait compares with wrapping arithmetic.
@@ -233,7 +233,7 @@ fn observe() {
     crate::hooks::note_observed_mode(&snapshot);
     let observation = with_config(|c| {
         let now = now_ms();
-        c.observe_settings(now, &snapshot.state.settings);
+        c.observe_user(now, &snapshot.state.settings, limit.map(|view| view.limit));
         // Core 1's counters (m2-phases-energy-meter D1): a snapshot not later than the last
         // one is ignored by the meter, so observing one twice is harmless here too.
         c.observe_energy(now, snapshot.read_at_ms, &snapshot.state.energy)

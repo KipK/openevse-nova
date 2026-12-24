@@ -10,7 +10,7 @@
 //! 429, `Retry-After`.
 //!
 //! Memory (design D14): a task's static part is its two socket buffers (1 KB each way). The request
-//! buffer (2048 B: request line, headers and body, design D12) and the reply buffer (the 2880 B
+//! buffer (2048 B: request line, headers and body, design D12) and the reply buffer (the 2944 B
 //! `STATE_BUF`, `m1-web-ui` D9) come from the heap while a connection or a request needs them, so nine idle
 //! tasks cost 9 x 4.3 KB of DRAM and nine busy ones add at most 9 x 4 KB of heap for as long as
 //! their requests last. Without memory, or when a buffer would leave less than 32 KB of free heap
@@ -77,6 +77,7 @@ use api::ws::{self, Hub, Interface};
 use config::clock::ClockStatus;
 use embassy_net::{Stack, tcp::TcpSocket};
 use embassy_time::{Duration, Instant};
+use evse_core::charger::SessionLimitView;
 use heapless::{String, Vec};
 use log::warn;
 use picoserve::io::Read;
@@ -846,8 +847,9 @@ impl Api {
     fn serve_call(&self, call: Call<'_>, buf: &mut [u8]) -> Result<Reply, ApiError> {
         match call {
             Call::GetState => {
-                let (snapshot, shedding, solar) = published_state().ok_or(ApiError::Busy)?;
-                let ctx = state_context(shedding, solar)?;
+                let (snapshot, shedding, solar, session_limit) =
+                    published_state().ok_or(ApiError::Busy)?;
+                let ctx = state_context(shedding, solar, session_limit)?;
                 let now_ms = Instant::now().as_millis();
                 #[cfg(feature = "test-hooks")]
                 crate::hooks::note_snapshot_age(now_ms, snapshot.read_at_ms);
@@ -877,11 +879,13 @@ fn is_websocket_handshake(parts: &RequestParts<'_>) -> bool {
         && headers.get("sec-websocket-key").is_some()
 }
 
-/// What `state_doc` takes from the configuration layer and the clock, plus the shedding and solar
-/// views of the same publish as the snapshot it renders (`shared::published_state`).
+/// What `state_doc` takes from the configuration layer and the clock, plus the shedding, solar
+/// and session limit views of the same publish as the snapshot it renders
+/// (`shared::published_state`).
 pub(crate) fn state_context(
     shedding_view: SheddingView,
     solar_view: SolarView,
+    session_limit: Option<SessionLimitView>,
 ) -> Result<StateContext, ApiError> {
     // One config critical section: the limits view is copied out under it, the applier's lock
     // nested inside in the one order (config -> applier, `installer_path`), and hashed after
@@ -924,6 +928,7 @@ pub(crate) fn state_context(
         shedding: shedding_view,
         solar_rev,
         solar: solar_view,
+        session_limit,
         energy,
     })
 }

@@ -69,6 +69,9 @@ pub fn build(config: &ConfigManager, hint: Option<StartHint>) -> &'static mut Ch
         charger = charger.with_start_hint(hint, now_ms());
     }
     let charger = CHARGER.init(charger);
+    // In place, on the static: a builder would move the `Charger` through this frame
+    // (`m2-session-limits` D9).
+    charger.restore_session(&config.boot_session(), config.boot_session_limit());
     let applier = api::installer::Applier::new(
         config.accepted_installer_max_ma(),
         config.installer_phases(),
@@ -427,7 +430,13 @@ impl Turn {
         let runs = SLOTS.runs();
         let shedding = SheddingView::read(self.charger);
         let solar = SolarView::read(self.charger);
-        publish_state(Snapshot::read(self.charger, now), shedding, solar);
+        let session_limit = self.charger.session_limit();
+        publish_state(
+            Snapshot::read(self.charger, now),
+            shedding,
+            solar,
+            session_limit,
+        );
         SLOTS.published(runs);
         SNAPSHOT_TO_CONFIG.signal(());
         self.next_publish_ms = now.saturating_add(PUBLISH_PERIOD_MS);

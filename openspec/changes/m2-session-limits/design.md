@@ -158,15 +158,19 @@ The queue, the outcome and the settings revision are those of every other comman
 
 ### D9. Budgets
 
-| Item | Today | This change |
+Measured in 3.3 (2026-12-24): before = `b5197d88`, after = the glue of 3.3, without the UI change of group 4 (both sides embed the same 103,323 B of UI).
+
+| Item | Before | This change |
 |---|---|---|
-| UI gzip | 103,112 B of 110,592 B | + 1.5 to 2 KB [est] |
-| Image `release esp32` | 1,280,640 B, 92,224 B under [L1 size] | + 8 to 12 KB with the UI [est]; the empty state of the probe costs 1,248 B |
-| State document | 2,838 of 2,880 B | 2,916 of 2,960 B in the probe [L1], about 2,932 with the gate name: + 80 B per stream and per reply, + 160 B on the upload reserve; `ota.rs` assert 44,256 |
-| Hub slot | 1,016 of 1,024 B | unchanged [L1]: the view enters the digest `shown_views` |
-| Static RAM, classic | margin 1,040 B `release`, 1,024 B `test`; floor 1,000 B | 112 B for the charger, the view and the writer [L1 size], taken from both classic `MAIN_BYTES`: same margins. The gate, the commands and the counting base are not in it: measured in 3.3 |
-| Heap, esp32s3, 2 streams and an upload | margin 1,040 B [L2] | 640 B, upload accepted; held upload beside 3 streams 6,480 B [L2] |
-| Heap, classic, 3 streams | 64,584 B for a need of 61,928 B [L3] | about 64,150 B for 62,088 B [derived] |
+| UI gzip | 103,112 B of 110,592 B | + 1.5 to 2 KB [est]; not measured in 3.3 |
+| Image `release esp32` | 1,280,624 B, 92,240 B under its gate | 1,288,384 B, 84,480 B under: + 7,760 B without the UI [measured, L1 size] |
+| State document | 2,838 of 2,880 B | 2,932 of 2,944 B [measured, L1]; `FRAME_BUF` 3,024: + 64 B per stream and per reply, + 128 B on the upload reserve, `ota.rs` assert 44,224 [derived, checked at compile time] |
+| Hub slot | 1,016 of 1,024 B | unchanged: the view enters the digest `shown_views` [measured in 0.2, L1] |
+| Static RAM, classic | main stack over the 32,768 B floor: 1,040 B `release`, 1,024 B `test`; margin floor 1,000 B | + 288 B `release`, + 272 B `test` (HTTP connection task pools + 160, `config` manager + 64, charger + 40, published limit + 20, alignment), taken from both classic `MAIN_BYTES`: 1,040 and 1,024 B again; esp32s3 59,160 B over, heap unchanged [measured, L1 size] |
+| Boot stack: frame of `control::build` | 2,336 B | 2,288 B, with `Charger::restore_session` in place and `first_resolution` always inline. Two by-value builders gave 11,952 B; in place without the inlining, 4,416 B [measured, L1 size] |
+| Boot stack: main stack high-water | emulated classic boot 13,128 B; esp32s3 17,596 B, 21,956 B with MQTT (bound 24,576) | classic 13,176 B, the same with a stored reached limit (no fixture holds an open session); esp32s3 17,596 B, 22,052 B with MQTT [measured, L2] |
+| Heap, esp32s3, 2 streams and an upload | 62,472 B free for a need of 61,928 B: margin 544 B | 62,280 B for 62,056 B: margin **224 B**, upload accepted, 3 streams refused. Held upload beside 3 streams: 55,848 B for 49,768 B, margin 6,080 B (6,464 before) [measured, L2] |
+| Heap, classic, 3 streams | 64,584 B for a need of 61,928 B [L3, `m2-solar-divert`] | about 64,100 B for 62,056 B (- 288 B of `MAIN_BYTES`, - 3 x 64 B of streams) [derived] |
 
 ## Invariants (each has a test task)
 

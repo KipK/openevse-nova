@@ -39,7 +39,7 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 
 - [x] 3.1 Contract first: `openapi.yaml` for the two commands, `session_limit`, the gate name and `energy_out_of_range`. Verify: examples validate, `api_version` unchanged [L1]
 - [x] 3.2 Routes, commands, state field, stream comparison (`rust-dev`). Verify: the scenarios of "Session limit commands" and "State reports the session limit"; the widest state fits its buffer; a change of `used` alone follows the stream rate of today [L1]
-- [ ] 3.3 Glue: the saved session and the saved limit given to the charger at boot, in place (`Charger::restore_session`); settings and limit from one snapshot to `observe_user` in `config_task.rs`, and to `api::reset::restart_waits_for_user_write`; buffer, `ota.rs` assert and the figures of `test_stream_heap.py` (`esp-firmware-dev`). Verify: `release esp32` and `test esp32s3` build under their gates, margin at least 1,000 B; `test_stream_heap.py` passes [L1 size, L2]
+- [x] 3.3 (2026-12-24: figures in D9; `test_stream_heap.py` 4 passed and `smoke-pr` 7 passed on `test esp32s3` [L2]) Glue: the saved session and the saved limit given to the charger at boot, in place (`Charger::restore_session`); settings and limit from one snapshot to `observe_user` in `config_task.rs`, and to `api::reset::restart_waits_for_user_write`; buffer, `ota.rs` assert and the figures of `test_stream_heap.py` (`esp-firmware-dev`). Verify: `release esp32` and `test esp32s3` build under their gates, margin at least 1,000 B; `test_stream_heap.py` passes [L1 size, L2]
 - [ ] 3.4 Code review by a read-only `rust-dev`. Verify: findings fixed or answered
 
 ## 4. Web UI and docs (`web-ui-dev`)
