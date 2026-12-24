@@ -53,7 +53,7 @@ A release under a pause SHALL need all of these:
 - **THEN** no `$SB` is sent before a new `$GS` shows 0xFE
 
 ### Requirement: The current is set again right before the release
-Before every `$SB` Nova SHALL send `$SC` with the current of the target in force, for a pause its cap, even when that current is already applied. `$SB` SHALL be the next control frame once that `$SC` is applied. Without an answer, after a refusal, or when the target's current changed meanwhile, no `$SB` SHALL be sent before a new `$SC`.
+Before every `$SB` Nova SHALL send `$SC` with the current of the target in force, for a pause its cap or the lower current last read, even when already applied. `$SB` SHALL be the next control frame once that `$SC` is applied. Without an answer, after a refusal, or when the target's current changed meanwhile, no `$SB` SHALL be sent before a new `$SC`.
 
 #### Scenario: Unseen reset, then a resume
 - **WHEN** a controller asleep with its lock at 6 A resets unseen to 0x00 and its stored maximum of 32 A, and a run target of 6 A marked wake comes before the next reading

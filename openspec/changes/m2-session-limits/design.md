@@ -108,7 +108,7 @@ Any other closed gate keeps the lock: none of them needs to know if the car left
 
 Found by a random case of 1.11; older than this change, on `main` too. `$SB` starts a charge in 0x00. The release trusted a current applied before; a controller that has reset unseen since is back at its stored maximum. The charge then starts there, 32 A for a target of 6 A: about 1 s with the voltage check, up to 10 s without it and with `$AT` lost. Load shedding, the user's limit and the installer maximum are exposed alike: the link knows only the target.
 
-So `$SC` with the target goes right before each `$SB`, applied or not. Cost: one frame per release, about 50 ms.
+So `$SC` with the target goes right before each `$SB`, applied or not. Under a pause: the lower of its cap and the current last read, 6 A at least, since a pause never raises a known current. Cost: one frame per release, about 50 ms.
 
 - *Alternative, a fresh `$GG` or `$GC`:* the first says nothing on a unit without the voltage check, the second needs a `$SC` after it.
 - *Not for `$FE`:* it wakes only a sleeping controller. One that resets with its lock off starts by itself, at its stored maximum, whatever Nova sends: the re-send after a reboot corrects it. Left over: an unseen reset into the sleep of the delay timer, then `$FE` before the next reading.
