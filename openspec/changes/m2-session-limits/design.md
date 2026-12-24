@@ -65,6 +65,8 @@ At `used >= target`, `reached` becomes true and stays so: it is a fact of the pa
 
 **Resume.** `resume_check` ignores `SessionLimit` in the closed gates, so the answer is the one that would be given without the limit; the limit is dropped only when the resume is accepted, in the same call. The generalisation of D6b of `m2-solar-divert` is direct: the remaining test is still "solar alone closes the gate".
 
+A refusal for another closed gate does not name `session_limit`: the resume would have ended it.
+
 **Button.** The same check. The undo of a button resume (factory reset hold) gives back the pause of the user or the external stop, not the limit: the reset ends with everything erased anyway.
 
 **Several reasons at once.** A reached limit comes first on the screen: "Resume without limit" ends it, then the charge waits for the sun if it must (the resume is judged without the limit).
@@ -165,7 +167,7 @@ Steps: S1 the limit is set; S2 it counts; S3 it is reached, `$FS`; S4 it ends; S
 |---|---|---|---|---|---|---|
 | S1 | Out of range: refused, nothing changed | Within 30 s: the new limit is lost, the previous stored one may be back | Planned restart: stored first, as today | Two clients: the last one wins, both see it | Accepted: it applies | Presence unknown: counts from the session so far |
 | S2 | Impossible current: time counts, energy does not (`energy-meter`) | At most 300 s of charging not counted | Same | Meter reset by the installer: the running count goes on; after a restart it begins again in full (D5) | n/a | Link down: nothing counted, and Nova cannot stop the car anyway. `$GG` silent: neither counts, the limit is late by the silence |
-| S3 | `$FS` lost: sent again, as for any gate | Not stored yet: up to 300 s more. Stored: `$FS` at boot, before any charge if the boot lock holds | Handed over (A11), the gate stays closed | A resume in the same instant: judged after the turn that closed the gate, so "too soon" for 30 s | n/a | Link down when it is reached: cannot be, nothing counts |
+| S3 | `$FS` lost: sent again, as for any gate | Not stored yet: up to 300 s more. Stored: `$FS` at boot, before any charge if the boot lock holds | Handed over (A11), the gate stays closed | A resume in the same instant: before `$FS` is taken it is accepted and the charge does not stop; after it, "too soon" for 30 s | n/a | Link down when it is reached: cannot be, nothing counts |
 | S4 | `$FE` refused: "paused externally", as today | Limit ended, not stored: it may be back at boot, reached; the unplug ends it (D4), or a resume | Same | Remove and resume together: the second finds no limit | n/a | Unplug not seen (flag missing on some controller): the limit stays reached and the next car waits. The screen says why; Resume and the button end it |
 | S4b | `$SB` refused or unanswered: the rules of today; meanwhile the limit stays reached and only a resume, the button or a new limit ends it. A controller that reboots asleep without its boot notice reads as an external stop, as today: the lock stays until a resume | Locked again at the next boot, released again | Same | User pause or Off before the release: the lock stays | n/a | Lock released but the flag of the car wrong: as "unplug not seen" |
 | S5 | Write fails: the limit runs unsaved, warning as today, retried each second | Old or new record, never a mix | Same | Off at the same time: Off is due at once and takes the limit with it | n/a | Damaged record: mode Off, no limit |
