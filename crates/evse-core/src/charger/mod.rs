@@ -1640,6 +1640,8 @@ impl Charger {
 }
 
 /// The resolution before any input: no reading, and no sun proven.
+// Always inline, for the boot stack of the firmware: `control::build` is 2,288 B with it, 4,416 B without.
+#[inline(always)]
 fn first_resolution(
     cfg: &ChargerConfig,
     ages: MaxAges,
