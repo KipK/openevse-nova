@@ -53,7 +53,7 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 
 - [x] 5.1 Limit of 300 s: reached, `$FS`, unplug, next plug-in charges. Verify: a test in `tests/l2/` passes on `test esp32s3` [L2] (`test_session_limit.py`: reached after 301 s of guest time; the simulator reads no pilot while asleep, so the test wakes it to read the unplug)
 - [x] 5.2 Power cut and Nova restart with a limit in progress and with a limit reached. Verify: the same test file, which fails if the glue forgets the saved session or the saved limit [L2] (checked by dropping each in `control::build`: no limit after the restart, then a count back at 0)
-- [ ] 5.3 `tools/check.sh` on the merged tree. Verify: it passes [L1, L2]
+- [x] 5.3 `tools/check.sh` on the merged tree. Verify: it passes [L1, L2] (2026-12-24, 1037 s: soak, host, api, ui, firmware, l2, help)
 
 ## 6. Hardware [L3], owner
 
