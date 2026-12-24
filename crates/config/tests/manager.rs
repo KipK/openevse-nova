@@ -379,12 +379,13 @@ fn scenario_record_from_a_newer_firmware() {
     let mut p = varint(0);
     p.extend(varint(20_000));
     p.push(0);
-    flash.insert(1, envelope(1, 2, &p));
+    let newer = config::current_version(RecordKey::User) + 1;
+    flash.insert(1, envelope(1, newer, &p));
     let mut n = Nova::boot(flash, FakeController::idle_v9());
-    assert!(matches!(
+    assert_eq!(
         n.m.boot_status(RecordKey::User),
-        RecordStatus::Unreadable(config::DecodeError::NewerVersion(2))
-    ));
+        RecordStatus::Unreadable(config::DecodeError::NewerVersion(newer))
+    );
     assert_eq!(n.settings().mode, Mode::Off);
     // Replaced by the next user settings write.
     n.advance(1_000);

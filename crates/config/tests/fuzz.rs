@@ -16,7 +16,7 @@ use config::{
     decode, decode_credentials, decode_installer, decode_system, decode_user, encode,
     encode_version, Record, RecordKey, MAX_RECORD_LEN,
 };
-use evse_core::charger::{Mode, TemporarySetting, UserSettings};
+use evse_core::charger::{LimitValue, Mode, TemporarySetting, UserSettings};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestRunner};
 
@@ -24,18 +24,27 @@ const KEYS: [RecordKey; 7] = RecordKey::ALL;
 const CASES: u32 = 10_000;
 const FLOOR_S: u64 = 1_767_225_600;
 
+fn assert_valid_user(u: &UserSettings) {
+    assert!((6_000..=80_000).contains(&u.permanent_ma));
+    assert!(matches!(u.mode, Mode::Normal | Mode::Off | Mode::Solar));
+    if let Some(t) = u.temporary {
+        assert!((6_000..=80_000).contains(&t.limit_ma));
+        assert!(t.set_at_unix_s >= FLOOR_S);
+        let d = t.until_unix_s - t.set_at_unix_s;
+        assert!((60..=86_400).contains(&d));
+    }
+}
+
 /// Whatever decodes must be inside every D3 range (literal bounds, not the crate's
 /// constants), and must re-encode to the same bytes it decodes from again.
 fn assert_valid(rec: &Record) {
     match rec {
         Record::User(u) => {
-            assert!((6_000..=80_000).contains(&u.permanent_ma));
-            assert!(matches!(u.mode, Mode::Normal | Mode::Off | Mode::Solar));
-            if let Some(t) = u.temporary {
-                assert!((6_000..=80_000).contains(&t.limit_ma));
-                assert!(t.set_at_unix_s >= FLOOR_S);
-                let d = t.until_unix_s - t.set_at_unix_s;
-                assert!((60..=86_400).contains(&d));
+            assert_valid_user(&u.settings);
+            match u.limit.map(|l| l.value) {
+                Some(LimitValue::DurationS(s)) => assert!((300..=86_400).contains(&s)),
+                Some(LimitValue::EnergyWh(wh)) => assert!((1_000..=200_000).contains(&wh)),
+                None => {}
             }
         }
         Record::Installer(i) => assert!((6_000..=80_000).contains(&i.max_current_ma())),

@@ -189,10 +189,11 @@ fn codec_record_from_a_newer_firmware() {
     let mut payload = varint(1);
     payload.extend(varint(12_000));
     payload.push(0);
-    let newer = envelope(RecordKey::User as u8, 2, &payload);
+    let version = config::current_version(RecordKey::User) + 1;
+    let newer = envelope(RecordKey::User as u8, version, &payload);
     assert_eq!(
         decode_user(&newer).err(),
-        Some(DecodeError::NewerVersion(2))
+        Some(DecodeError::NewerVersion(version))
     );
     assert_eq!(
         decode_user(&envelope(1, 0, &payload)).err(),
@@ -229,7 +230,7 @@ fn short_and_long_inputs() {
 #[test]
 fn encode_decode_round_trip() {
     let recs = [
-        Record::User(user(Mode::Normal, 6_000)),
+        Record::User(user(Mode::Normal, 6_000).into()),
         Record::Installer(validate_installer(80_000, 1).unwrap()),
         Record::Installer(validate_installer(6_000, 3).unwrap()),
         Record::System(config::validate_system(&sys_input()).unwrap()),

@@ -292,7 +292,7 @@ fn stored_mode(flash: &Flash) -> Mode {
 
 #[test]
 fn mode_solar_is_a_third_value_of_user_record_v1() {
-    let bytes = encode(&Record::User(user(Mode::Solar))).expect("fits");
+    let bytes = encode(&Record::User(user(Mode::Solar).into())).expect("fits");
     assert_eq!(bytes.as_slice(), user_mode_bytes(2, 16_000, None));
     assert_eq!(bytes[1], 1, "still version 1");
     assert_eq!(decode_user(&bytes), Ok(user(Mode::Solar)));
@@ -337,7 +337,7 @@ mod previous_image {
 
 #[test]
 fn the_previous_image_reads_mode_solar_as_lost_settings() {
-    let record = |mode| encode(&Record::User(user(mode))).expect("fits");
+    let record = |mode| encode(&Record::User(user(mode).into())).expect("fits");
     for (mode, before) in [
         (Mode::Normal, previous_image::Mode::Normal),
         (Mode::Off, previous_image::Mode::Off),

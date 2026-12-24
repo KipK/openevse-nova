@@ -3,7 +3,11 @@
 //! are not made here: the charger clamps (review item 4).
 use core::ops::RangeInclusive;
 
-use evse_core::charger::{UserSettings, MIN_LIMIT_MA, TEMPORARY_MAX_S, TEMPORARY_MIN_S};
+use evse_core::charger::{
+    LimitValue, SessionLimit, UserSettings, MIN_LIMIT_MA, SESSION_LIMIT_MAX_S,
+    SESSION_LIMIT_MAX_WH, SESSION_LIMIT_MIN_S, SESSION_LIMIT_MIN_WH, TEMPORARY_MAX_S,
+    TEMPORARY_MIN_S,
+};
 use evse_core::shedding::{Fallback, Settings as Shedding};
 use evse_core::solar::{Battery, Reference, Settings as Solar};
 
@@ -264,6 +268,25 @@ pub fn validate_user(s: &UserSettings) -> Result<(), FieldError> {
         }
     }
     Ok(())
+}
+
+/// The value of a session limit, in the bounds of `evse-core`, which does not check a restored one.
+/// Any `from` and `reached` is a state the charger handles: a `from` above the session moves back to
+/// it (m2-session-limits D5).
+pub fn validate_session_limit(limit: &SessionLimit) -> Result<(), FieldError> {
+    let (field, value, range) = match limit.value {
+        LimitValue::DurationS(s) => (
+            "session_limit_duration_s",
+            s,
+            SESSION_LIMIT_MIN_S..=SESSION_LIMIT_MAX_S,
+        ),
+        LimitValue::EnergyWh(wh) => (
+            "session_limit_energy_wh",
+            wh,
+            SESSION_LIMIT_MIN_WH..=SESSION_LIMIT_MAX_WH,
+        ),
+    };
+    range_u32(field, value, &range)
 }
 
 pub fn validate_pin_record(p: &PinRecord) -> Result<(), FieldError> {

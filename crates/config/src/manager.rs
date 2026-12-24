@@ -23,6 +23,10 @@
 //! Every staged installer, system or credentials job ends with exactly one completion,
 //! through `done` or a [`Step::Report`]; retries carry no ticket.
 //!
+//! The user record holds the user settings and the session limit, which the charger publishes
+//! apart (m2-session-limits D6): [`ConfigManager::observe_user`] takes both, and they are compared
+//! and written as one [`UserRecord`].
+//!
 //! The installer record also holds the load shedding settings (m2-load-shedding D8) and the solar
 //! settings (m2-solar-divert D7), each with its own job ([`ConfigManager::stage_shedding`],
 //! [`ConfigManager::stage_solar`]). Requested writes of limits, shedding or solar settings never
@@ -38,7 +42,9 @@
 //! before a restart ([`ConfigManager::flush_energy`]). A meter reset or import is a staged job
 //! with an [`EnergyTicket`], applied when its store completes. Energy writes wait for the image
 //! mark, whether a record exists or not (D4).
-use evse_core::charger::{ChargerConfig, EnergyCounters, Mode, UserSettings, MIN_LIMIT_MA};
+use evse_core::charger::{
+    ChargerConfig, EnergyCounters, Mode, SessionLimit, UserSettings, MIN_LIMIT_MA,
+};
 use evse_core::energy::{self, Meter, Observation, Saved};
 use evse_core::shedding::Settings as Shedding;
 use evse_core::solar::Settings as Solar;
@@ -48,14 +54,15 @@ use crate::error::{DecodeError, FieldError};
 use crate::formats::{FormatGate, RecordFormat, ROLLBACK_SAFE};
 use crate::record::{
     charger_config, current_version, decode_credentials, decode_energy, decode_installer,
-    decode_mqtt, decode_provisioning, decode_system_report, decode_user, encode, encode_version,
-    envelope_version, mqtt_record_len, Credentials, EnergyBoot, EnergyRecord, Installer,
-    MqttMeasurements, MqttSettings, Provisioning, Record, RecordBytes, RecordKey, SystemConfig,
-    MAX_RECORD_LEN,
+    decode_mqtt, decode_provisioning, decode_system_report, decode_user_record, encode,
+    encode_version, envelope_version, mqtt_record_len, Credentials, EnergyBoot, EnergyRecord,
+    Installer, MqttMeasurements, MqttSettings, Provisioning, Record, RecordBytes, RecordKey,
+    SystemConfig, UserRecord, MAX_RECORD_LEN,
 };
 use crate::secret::Secret;
 use crate::validate::{
-    validate_installer, validate_new_shedding, validate_solar_update, SolarUpdate,
+    validate_installer, validate_new_shedding, validate_session_limit, validate_solar_update,
+    SolarUpdate,
 };
 
 /// An Off is written at once; a Normal or Solar at once, but at most once per this period.
@@ -380,7 +387,7 @@ impl SettingsJob {
 #[derive(Clone, Debug)]
 enum InFlight {
     User {
-        value: UserSettings,
+        value: UserRecord,
         /// Set when this write is the first half of a commissioning.
         commissioning: Option<InstallerTicket>,
         /// Write start, when it changes the mode to Normal or Solar (rate limit).
@@ -430,13 +437,19 @@ impl InFlight {
 /// a dropped event or a restarted `settings_rev` cannot hide a change.
 #[derive(Clone, Copy, Debug)]
 struct UserWriter {
-    /// Settings at boot, until the first observation.
-    boot: UserSettings,
+    /// The record at boot, for the charger.
+    boot: UserRecord,
+    /// The settings last observed; `None` before the first observation.
     observed: Option<UserSettings>,
+    /// The session limit last observed; the one of the boot before any.
+    limit: Option<SessionLimit>,
+    /// A record with a session limit may be written now: its format can be read by the image
+    /// that a rollback would bring back, or there is no rollback any more (m1-ota D7).
+    limit_fits: bool,
     /// Last value known complete in flash (on a fresh unit: the boot settings, which an
     /// absent record gives again); `None` when absent or unreadable.
-    stored: Option<UserSettings>,
-    in_flight: Option<UserSettings>,
+    stored: Option<UserRecord>,
+    in_flight: Option<UserRecord>,
     /// The installer maximum is below 6000 mA (absent or unreadable): the charger's clamp
     /// is not the user's choice, so only mode changes are stored, with the stored limits.
     hold_limits: bool,
@@ -450,45 +463,63 @@ struct UserWriter {
 }
 
 impl UserWriter {
-    fn reference(&self) -> Option<UserSettings> {
+    fn reference(&self) -> Option<UserRecord> {
         self.in_flight.or(self.stored)
     }
 
+    /// `settings` with the session limit, as it can be written now: a limit whose format waits for
+    /// the image mark is left out here, so that what is stored is what `user_done` records, and the
+    /// mark makes the limit unsaved again. A limit that the record could not hold (a charger gives
+    /// none) is left out too: it must never keep an Off from being written.
+    fn record(&self, settings: UserSettings) -> UserRecord {
+        UserRecord {
+            settings,
+            limit: self
+                .limit
+                .filter(|l| self.limit_fits && validate_session_limit(l).is_ok()),
+        }
+    }
+
     /// What would be written now: the observed settings, or with `hold_limits` the
-    /// reference limits with the observed mode.
-    fn candidate(&self) -> Option<UserSettings> {
+    /// reference limits with the observed mode, and the session limit.
+    fn candidate(&self) -> Option<UserRecord> {
         let observed = self.observed?;
-        Some(match (self.hold_limits, self.reference()) {
+        let settings = match (self.hold_limits, self.reference()) {
             (true, Some(r)) => UserSettings {
                 mode: observed.mode,
-                ..r
+                ..r.settings
             },
             _ => observed,
-        })
+        };
+        Some(self.record(settings))
     }
 
     /// The candidate, if it differs from the reference.
-    fn pending(&self) -> Option<UserSettings> {
+    fn pending(&self) -> Option<UserRecord> {
         self.candidate().filter(|c| self.reference() != Some(*c))
     }
 
-    fn mode_changed(&self, value: &UserSettings) -> bool {
-        self.reference().is_none_or(|r| r.mode != value.mode)
+    fn mode_changed(&self, value: &UserRecord) -> bool {
+        self.reference()
+            .is_none_or(|r| r.settings.mode != value.settings.mode)
     }
 
     /// A change of mode that never waits: until it is stored, a restart would bring back a mode
     /// that charges with more than the user now wants. Off always, Solar over a stored Normal.
-    fn mode_urgent(&self, value: &UserSettings) -> bool {
+    fn mode_urgent(&self, value: &UserRecord) -> bool {
         self.mode_changed(value)
-            && match value.mode {
+            && match value.settings.mode {
                 Mode::Off => true,
-                Mode::Solar => self.reference().is_some_and(|r| r.mode == Mode::Normal),
+                Mode::Solar => self
+                    .reference()
+                    .is_some_and(|r| r.settings.mode == Mode::Normal),
                 Mode::Normal => false,
             }
     }
 
     /// Off, or Normal to Solar: at once. Any other change to Normal or Solar: at once, at most
-    /// once per 10000 ms after the last write of either. Limits only: 30000 ms
+    /// once per 10000 ms after the last write of either. Limits only, the session limit included:
+    /// 30000 ms
     /// after the first unsaved change. After a failure: [`RETRY_MS`] after it, but never
     /// before the Normal floor.
     fn due_ms(&self) -> Option<u64> {
@@ -704,6 +735,11 @@ pub struct ConfigManager {
     formats: FormatGate,
 }
 
+/// Whether the user record may be written in the version that holds a session limit.
+fn limit_fits(formats: &FormatGate) -> bool {
+    formats.may_write(RecordKey::User, current_version(RecordKey::User))
+}
+
 pub(crate) fn status_index(key: RecordKey) -> usize {
     match key {
         RecordKey::User => 0,
@@ -746,7 +782,7 @@ impl ConfigManager {
     /// 3 MAC bytes, for the fail-safe hostname.
     pub fn load(stored: &[(RecordKey, &[u8])], device_id: [u8; 3]) -> ConfigManager {
         let find = |key: RecordKey| stored.iter().rev().find(|(k, _)| *k == key).map(|e| e.1);
-        let user = find(RecordKey::User).map(decode_user);
+        let user = find(RecordKey::User).map(decode_user_record);
         let installer = find(RecordKey::Installer).map(decode_installer);
         let system = find(RecordKey::System).map(decode_system_report);
         let credentials = find(RecordKey::Credentials).map(decode_credentials);
@@ -792,11 +828,11 @@ impl ConfigManager {
             // Fresh: Normal; the limit follows the installer maximum (0, so 6000 mA). An
             // absent record gives these settings again, so there is nothing to write.
             (None, false) => {
-                let fresh = fail_safe_user(Mode::Normal);
+                let fresh = UserRecord::from(fail_safe_user(Mode::Normal));
                 (fresh, Some(fresh), false)
             }
             // Absent and unreadable are indistinguishable after a fault: Off.
-            _ => (fail_safe_user(Mode::Off), None, true),
+            _ => (fail_safe_user(Mode::Off).into(), None, true),
         };
         let pin = match (&credentials, present) {
             (Some(Ok(_)), _) => PinStatus::Claimed,
@@ -815,6 +851,7 @@ impl ConfigManager {
             ..Warnings::default()
         };
         let energy_boot = EnergyBoot::from_decoded(energy);
+        let limit_fits = limit_fits(&formats);
         ConfigManager {
             statuses,
             energy_boot,
@@ -834,6 +871,8 @@ impl ConfigManager {
             user: UserWriter {
                 boot,
                 observed: None,
+                limit: boot.limit,
+                limit_fits,
                 stored: stored_user,
                 in_flight: None,
                 hold_limits: accepted_ma < MIN_LIMIT_MA,
@@ -873,6 +912,7 @@ impl ConfigManager {
     /// rule with a fake new kind or version.
     pub fn with_rollback_safe(mut self, rollback_safe: &'static [RecordFormat]) -> ConfigManager {
         self.formats = self.formats.with_rollback_safe(rollback_safe);
+        self.user.limit_fits = limit_fits(&self.formats);
         self
     }
 
@@ -881,6 +921,7 @@ impl ConfigManager {
     /// `poll_write` after it. Idempotent.
     pub fn image_confirmed(&mut self) {
         self.formats.confirm();
+        self.user.limit_fits = true;
     }
 
     pub fn is_image_confirmed(&self) -> bool {
@@ -952,20 +993,18 @@ impl ConfigManager {
 
     /// The mode last observed; the one of the boot before any observation.
     fn live_mode(&self) -> Mode {
-        self.user.observed.unwrap_or(self.user.boot).mode
+        self.user.observed.unwrap_or(self.user.boot.settings).mode
     }
 
     /// The user record is never deferred: it carries the Off (m1-config D6), and a deferred
-    /// Off would let a stored Normal resume after a restart. Before the mark it is written in
-    /// the version it was read in when the image can, else in this image's version: one the
-    /// previous image cannot read comes back "unreadable" there, which starts Off (m1-config
-    /// D4). `ROLLBACK_SAFE` must list it anyway (const assert in `formats`).
-    fn user_write(&self, value: UserSettings) -> Option<Op> {
-        let record = Record::User(value);
-        let version = self
-            .write_version(RecordKey::User)
-            .unwrap_or(current_version(RecordKey::User));
-        write(&record, version).or_else(|| write(&record, current_version(RecordKey::User)))
+    /// Off would let a stored Normal resume after a restart. Its version follows its value, so
+    /// `value` holds only what may be written now.
+    fn user_write(&self, value: UserRecord) -> Option<Op> {
+        let bytes = encode(&Record::User(value)).ok()?;
+        Some(Op::Write {
+            key: RecordKey::User,
+            bytes,
+        })
     }
 
     // ---- boot results and status ----
@@ -980,7 +1019,19 @@ impl ConfigManager {
 
     /// For `Charger::new`: the stored user settings, or the D4 fail-safe.
     pub fn boot_settings(&self) -> UserSettings {
-        self.user.boot
+        self.user.boot.settings
+    }
+
+    /// For `Charger::with_session_limit`, after `with_saved_session` with
+    /// [`ConfigManager::boot_session`]: the stored session limit, in range; `None` without one or
+    /// without a readable record.
+    pub fn boot_session_limit(&self) -> Option<SessionLimit> {
+        self.user.boot.limit
+    }
+
+    /// For `Charger::with_saved_session`: the saved meter at boot.
+    pub fn boot_session(&self) -> Saved {
+        saved_of(self.energy_boot.record)
     }
 
     /// The meter saved before this boot (D4): zeros when absent or unreadable.
@@ -1156,13 +1207,26 @@ impl ConfigManager {
 
     // ---- inputs ----
 
-    /// The charger's live settings (`state().settings`), at any rate: a user write is
-    /// staged when they differ in value from the last stored or in-flight settings.
+    /// [`ConfigManager::observe_user`] for the settings alone: the session limit stays as last
+    /// observed.
     pub fn observe_settings(&mut self, now_ms: u64, settings: &UserSettings) {
+        self.observe_user(now_ms, settings, self.user.limit);
+    }
+
+    /// The charger's live settings (`state().settings`) and session limit (`session_limit()`,
+    /// without its count), of one turn, at any rate: a user write is staged when they differ in
+    /// value from the last stored or in-flight record.
+    pub fn observe_user(
+        &mut self,
+        now_ms: u64,
+        settings: &UserSettings,
+        limit: Option<SessionLimit>,
+    ) {
         if self.reset.is_some() {
             return;
         }
         self.user.observed = Some(*settings);
+        self.user.limit = limit;
         self.user.refresh_dirty(now_ms);
     }
 
@@ -1510,8 +1574,10 @@ impl ConfigManager {
             // wait together), and staging is refused from now on.
             let _ = self.reports.push_back(c);
         }
-        let live = self.user.observed.unwrap_or(self.user.boot);
+        let live = self.user.observed.unwrap_or(self.user.boot.settings);
         self.user.observed = None;
+        // Everything goes: the Off of a reset carries no session limit.
+        self.user.limit = None;
         self.user.dirty_since_ms = None;
         self.user.retry_at_ms = None;
         self.reset = Some(Reset {
@@ -1757,8 +1823,8 @@ impl ConfigManager {
             if let Some(off) = r.off {
                 // The live settings always encode; the fail-safe keeps the reset moving if not.
                 let op = self
-                    .user_write(off)
-                    .or_else(|| self.user_write(fail_safe_user(Mode::Off)))?;
+                    .user_write(off.into())
+                    .or_else(|| self.user_write(fail_safe_user(Mode::Off).into()))?;
                 return Some(Ok((InFlight::ResetOff, op)));
             }
             let key = *RESET_ORDER.get(r.next)?;
@@ -1767,7 +1833,7 @@ impl ConfigManager {
         // A due change to Off goes before every other job, so at most the operation in
         // flight delays it (design D6). Commissioning needs no exception: an Off stored
         // between its halves keeps the commissioning limits, and a cut there leaves fresh.
-        if let Some(off) = self.user.pending().filter(|v| v.mode == Mode::Off) {
+        if let Some(off) = self.user.pending().filter(|v| v.settings.mode == Mode::Off) {
             let due = self.user.due_ms().is_some_and(|t| t <= now_ms);
             if due && self.user.mode_changed(&off) {
                 return self.user_op(now_ms, off, None).map(Ok);
@@ -1877,11 +1943,11 @@ impl ConfigManager {
             max_ma: job.max_ma,
         });
         if commissioning && !job.user_written {
-            let value = UserSettings {
+            let value = self.user.record(UserSettings {
                 mode: self.live_mode(),
                 permanent_ma: job.max_ma,
                 temporary: None,
-            };
+            });
             if let Some(started) = self.user_op(now_ms, value, job.ticket) {
                 return Some(Ok(started));
             }
@@ -1920,7 +1986,7 @@ impl ConfigManager {
     fn user_op(
         &mut self,
         now_ms: u64,
-        value: UserSettings,
+        value: UserRecord,
         commissioning: Option<InstallerTicket>,
     ) -> Option<(InFlight, Op)> {
         let Some(op) = self.user_write(value) else {
@@ -1929,8 +1995,9 @@ impl ConfigManager {
             self.user.retry_at_ms = Some(now_ms.saturating_add(RETRY_MS));
             return None;
         };
-        let normal_at_ms =
-            (self.user.mode_changed(&value) && value.mode.allows_charging()).then_some(now_ms);
+        let normal_at_ms = (self.user.mode_changed(&value)
+            && value.settings.mode.allows_charging())
+        .then_some(now_ms);
         self.user.in_flight = Some(value);
         self.user.retry_at_ms = None;
         self.user.refresh_dirty(now_ms);
@@ -1945,7 +2012,7 @@ impl ConfigManager {
     fn user_done(
         &mut self,
         now_ms: u64,
-        value: UserSettings,
+        value: UserRecord,
         commissioning: Option<InstallerTicket>,
         normal_at_ms: Option<u64>,
         ok: bool,

@@ -346,7 +346,7 @@ fn records(spec: &Spec) -> Result<Vec<Record>, String> {
             temporary: None,
         };
         validate_user(&user).map_err(|e| format!("user: {e:?}"))?;
-        out.push(Record::User(user));
+        out.push(Record::User(user.into()));
     }
     if let Some(s) = &spec.system {
         let system = validate_system(&SystemInput {
@@ -470,7 +470,7 @@ pub fn inspect_image(image: &[u8]) -> Result<Vec<String>, String> {
 /// What a record says about solar charging, in the words of the options; empty when it says nothing.
 fn solar_of(record: &Record) -> String {
     match record {
-        Record::User(user) if user.mode == Mode::Solar => ", mode solar".into(),
+        Record::User(user) if user.settings.mode == Mode::Solar => ", mode solar".into(),
         Record::Installer(i) if i.solar() != solar::Settings::DEFAULT => {
             let s = i.solar();
             let option = if s.enabled { "on" } else { "off" };

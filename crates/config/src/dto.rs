@@ -29,6 +29,26 @@ pub(crate) struct UserV1 {
 }
 
 #[derive(Serialize, Deserialize)]
+pub(crate) enum LimitValueV1 {
+    DurationS(u32),
+    EnergyWh(u32),
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct SessionLimitV1 {
+    pub value: LimitValueV1,
+    pub from: u32,
+    pub reached: bool,
+}
+
+/// v1 plus the session limit (m2-session-limits D6). Written only with a limit.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct UserV2 {
+    pub v1: UserV1,
+    pub session_limit: Option<SessionLimitV1>,
+}
+
+#[derive(Serialize, Deserialize)]
 pub(crate) struct InstallerV1 {
     pub max_current_ma: u32,
 }

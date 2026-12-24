@@ -153,7 +153,7 @@ fn user_record(i: u32, pattern: Pattern) -> Vec<u8> {
             until_unix_s: set_at + u64::from(TEMPORARY_MAX_S),
         }),
     };
-    encode(&Record::User(user))
+    encode(&Record::User(user.into()))
         .expect("a valid user record")
         .to_vec()
 }

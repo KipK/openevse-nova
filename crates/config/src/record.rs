@@ -4,7 +4,9 @@
 //! covering everything before it.
 use core::fmt;
 
-use evse_core::charger::{ChargerConfig, Mode, TemporarySetting, UserSettings};
+use evse_core::charger::{
+    ChargerConfig, LimitValue, Mode, SessionLimit, TemporarySetting, UserSettings,
+};
 use evse_core::measurement::Quantity;
 use evse_core::shedding::{Fallback, Settings as Shedding};
 use evse_core::solar::{Battery, Reference, Settings as Solar};
@@ -12,16 +14,16 @@ use heapless::{String, Vec};
 
 use crate::crc::crc32;
 use crate::dto::{
-    CredentialsV1, EnergyV1, InstallerV1, InstallerV2, InstallerV3, InstallerV4, ModeV1,
-    MqttProtocolV1, MqttV1, MqttV2, MqttV3, MqttV4, ProvisioningV1, SheddingV1, SolarV1, SystemV1,
-    TemporaryV1, UserV1,
+    CredentialsV1, EnergyV1, InstallerV1, InstallerV2, InstallerV3, InstallerV4, LimitValueV1,
+    ModeV1, MqttProtocolV1, MqttV1, MqttV2, MqttV3, MqttV4, ProvisioningV1, SessionLimitV1,
+    SheddingV1, SolarV1, SystemV1, TemporaryV1, UserV1, UserV2,
 };
 use crate::error::{DecodeError, FieldError};
 use crate::secret::Secret;
 use crate::validate::{
     is_valid_host_name, validate_ap_psk, validate_installer, validate_mqtt_fields,
-    validate_pin_record, validate_stored_shedding, validate_stored_solar, validate_system,
-    validate_user, SystemInput,
+    validate_pin_record, validate_session_limit, validate_stored_shedding, validate_stored_solar,
+    validate_system, validate_user, SystemInput,
 };
 
 /// Largest record (envelope included); also the buffer size the backend must provide.
@@ -36,8 +38,9 @@ pub const fn current_version(key: RecordKey) -> u8 {
         // (m2-load-shedding D8), v4 the solar settings (m2-solar-divert D7). An older version is
         // still written while it holds the whole value ([`Installer::fits`]).
         RecordKey::Installer => 4,
-        RecordKey::User
-        | RecordKey::System
+        // v2 adds the session limit (m2-session-limits D6). v1 is still written without one.
+        RecordKey::User => 2,
+        RecordKey::System
         | RecordKey::Credentials
         | RecordKey::Provisioning
         | RecordKey::Energy => 1,
@@ -47,6 +50,38 @@ pub const fn current_version(key: RecordKey) -> u8 {
         RecordKey::Mqtt => 4,
     }
 }
+/// The version of a user record without a session limit, which images from before the limit read.
+pub(crate) const USER_VERSION_WITHOUT_LIMIT: u8 = 1;
+
+/// The user record's value: what is compared and written as one. The settings and the session limit
+/// reach `config` apart (m2-session-limits D6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UserRecord {
+    pub settings: UserSettings,
+    pub limit: Option<SessionLimit>,
+}
+
+/// Without a session limit.
+impl From<UserSettings> for UserRecord {
+    fn from(settings: UserSettings) -> UserRecord {
+        UserRecord {
+            settings,
+            limit: None,
+        }
+    }
+}
+
+impl UserRecord {
+    /// The oldest version that holds this value.
+    fn version(&self) -> u8 {
+        if self.limit.is_none() {
+            USER_VERSION_WITHOUT_LIMIT
+        } else {
+            current_version(RecordKey::User)
+        }
+    }
+}
+
 /// Nominal voltage when the system record is absent or unreadable (design D4).
 pub const DEFAULT_NOMINAL_VOLTAGE_MV: u32 = 230_000;
 
@@ -475,7 +510,7 @@ impl EnergyBoot {
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug)]
 pub enum Record {
-    User(UserSettings),
+    User(UserRecord),
     Installer(Installer),
     System(SystemConfig),
     Credentials(Credentials),
@@ -510,10 +545,11 @@ pub fn charger_config(installer: Option<&Installer>, system: &SystemConfig) -> C
     cfg
 }
 
-/// Validate, then serialise as the current schema version (an installer record without solar
-/// settings, or an MQTT record without solar topics: v3).
+/// Validate, then serialise as the current schema version (a user record without a session limit:
+/// v1; an installer record without solar settings, or an MQTT record without solar topics: v3).
 pub fn encode(record: &Record) -> Result<RecordBytes, FieldError> {
     let version = match record {
+        Record::User(u) => u.version(),
         Record::Installer(i) => i.newest_version(),
         Record::Mqtt(m) => m.newest_version(),
         _ => current_version(record.key()),
@@ -524,10 +560,12 @@ pub fn encode(record: &Record) -> Result<RecordBytes, FieldError> {
 /// Validate, then serialise in `version` (m1-ota D7: before the image mark an existing record
 /// is rewritten in the version it was read in). One payload per version this image writes:
 /// the one of [`current_version`], and installer v1 to v3 for a value they hold whole
-/// (`Installer::fits`). An MQTT record has one version per value (`MqttSettings::newest_version`).
+/// (`Installer::fits`). A user or MQTT record has one version per value (`UserRecord::version`,
+/// `MqttSettings::newest_version`).
 pub fn encode_version(record: &Record, version: u8) -> Result<RecordBytes, FieldError> {
     let unknown = || FieldError::format("record", "unknown version");
     let writable = match record {
+        Record::User(u) => version == u.version(),
         Record::Installer(i) => i.fits(version),
         Record::Mqtt(m) => version == m.newest_version(),
         _ => version == current_version(record.key()),
@@ -538,8 +576,19 @@ pub fn encode_version(record: &Record, version: u8) -> Result<RecordBytes, Field
     let mut payload = [0u8; MAX_RECORD_LEN - HEADER_LEN - CRC_LEN];
     let used = match record {
         Record::User(u) => {
-            validate_user(u)?;
-            to_payload(&user_to_dto(u), &mut payload)?
+            validate_user(&u.settings)?;
+            let v1 = user_to_dto(&u.settings);
+            match u.limit {
+                None => to_payload(&v1, &mut payload)?,
+                Some(limit) => {
+                    validate_session_limit(&limit)?;
+                    let v2 = UserV2 {
+                        v1,
+                        session_limit: Some(limit_to_dto(&limit)),
+                    };
+                    to_payload(&v2, &mut payload)?
+                }
+            }
         }
         Record::Installer(i) => {
             validate_installer(i.max_current_ma, i.phases)?;
@@ -681,7 +730,7 @@ pub(crate) fn envelope_version(bytes: &[u8]) -> Option<u8> {
 /// Kept for fuzzing and generic code; prefer the typed decoders.
 pub fn decode(key: RecordKey, bytes: &[u8]) -> Result<Record, DecodeError> {
     match key {
-        RecordKey::User => decode_user(bytes).map(Record::User),
+        RecordKey::User => decode_user_record(bytes).map(Record::User),
         RecordKey::Installer => decode_installer(bytes).map(Record::Installer),
         RecordKey::System => decode_system(bytes).map(Record::System),
         RecordKey::Credentials => decode_credentials(bytes).map(Record::Credentials),
@@ -691,20 +740,35 @@ pub fn decode(key: RecordKey, bytes: &[u8]) -> Result<Record, DecodeError> {
     }
 }
 
-/// The user record. One arm per released version (design D5).
+/// The settings of the user record; [`decode_user_record`] gives the rest too.
+pub fn decode_user(bytes: &[u8]) -> Result<UserSettings, DecodeError> {
+    decode_user_record(bytes).map(|u| u.settings)
+}
+
+/// The user record. One arm per released version (design D5). A session limit out of range or of an
+/// unknown kind makes the whole record unreadable.
 // The decoders and the `*_to_dto` builders are `#[inline(never)]`: boot code and rare writes, which
 // `ConfigManager::load` and `encode_version` would otherwise carry as inlined copies (about 5.4 KB of
 // image on `release esp32`, m2-mqtt-client D2, task 5.9).
 #[inline(never)]
-pub fn decode_user(bytes: &[u8]) -> Result<UserSettings, DecodeError> {
-    match open(RecordKey::User, bytes)? {
-        (1, payload) => {
-            let u = user_from_dto(parse::<UserV1>(payload)?);
-            validate_user(&u).map_err(DecodeError::Invalid)?;
-            Ok(u)
+pub fn decode_user_record(bytes: &[u8]) -> Result<UserRecord, DecodeError> {
+    let (dto, limit) = match open(RecordKey::User, bytes)? {
+        (1, payload) => (parse::<UserV1>(payload)?, None),
+        (2, payload) => {
+            let v2 = parse::<UserV2>(payload)?;
+            (v2.v1, v2.session_limit)
         }
-        (v, _) => Err(DecodeError::UnknownVersion(v)),
+        (v, _) => return Err(DecodeError::UnknownVersion(v)),
+    };
+    let record = UserRecord {
+        settings: user_from_dto(dto),
+        limit: limit.map(|d| limit_from_dto(&d)),
+    };
+    validate_user(&record.settings).map_err(DecodeError::Invalid)?;
+    if let Some(limit) = &record.limit {
+        validate_session_limit(limit).map_err(DecodeError::Invalid)?;
     }
+    Ok(record)
 }
 
 /// The installer record. v1 predates the phase count: it reads as single-phase, defaulted (D9). v1
@@ -924,6 +988,28 @@ fn user_to_dto(u: &UserSettings) -> UserV1 {
             set_at_unix_s: t.set_at_unix_s,
             until_unix_s: t.until_unix_s,
         }),
+    }
+}
+
+fn limit_to_dto(l: &SessionLimit) -> SessionLimitV1 {
+    SessionLimitV1 {
+        value: match l.value {
+            LimitValue::DurationS(s) => LimitValueV1::DurationS(s),
+            LimitValue::EnergyWh(wh) => LimitValueV1::EnergyWh(wh),
+        },
+        from: l.from,
+        reached: l.reached,
+    }
+}
+
+fn limit_from_dto(d: &SessionLimitV1) -> SessionLimit {
+    SessionLimit {
+        value: match d.value {
+            LimitValueV1::DurationS(s) => LimitValue::DurationS(s),
+            LimitValueV1::EnergyWh(wh) => LimitValue::EnergyWh(wh),
+        },
+        from: d.from,
+        reached: d.reached,
     }
 }
 

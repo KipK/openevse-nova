@@ -26,8 +26,8 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 
 ## 2. `config` (`rust-dev`)
 
-- [ ] 2.1 User record v2, written only with a limit; the assert of A6 reworded. Verify: "Unit that never used a session limit" with the golden v1 record unchanged, "Limit gone before going back", "Limit out of range in the record", arbitrary bytes, a golden v2 record [L1]
-- [ ] 2.2 One value from settings and limit in `UserWriter`; writes before and after the image mark (`candidate`, `user_write`, D6). Verify: "Off before the image mark", "Limit in force when going back", "Off right after a limit"; INV7 with the record read in v1, v2, absent and unreadable [L1]
+- [x] 2.1 User record v2, written only with a limit; the assert of A6 reworded. Verify: "Unit that never used a session limit" with the golden v1 record unchanged, "Limit gone before going back", "Limit out of range in the record", arbitrary bytes, a golden v2 record [L1]
+- [x] 2.2 One value from settings and limit in `UserWriter`; writes before and after the image mark (`candidate`, `user_write`, D6). Verify: "Off before the image mark", "Limit in force when going back", "Off right after a limit"; INV7 with the record read in v1, v2, absent and unreadable [L1]
 - [ ] 2.3 Coalescing. Verify: "Limit stored", "Whole life of a limit", "Limit changed every second", "Automation tracking a limit" unchanged; INV8 [L1]
 - [ ] 2.4 `nova-nvs`: the limit in `provision` and `inspect`; the wear run with v2 records. Verify: its tests; measured erases per write in D6 [L1]
 - [ ] 2.5 Code review by a read-only `rust-dev`. Verify: findings fixed or answered

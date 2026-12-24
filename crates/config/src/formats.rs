@@ -16,7 +16,7 @@
 //! mark (design D9). An encoder of each version an image still reads is kept, so an existing
 //! record can be rewritten in its own version before the mark.
 use crate::manager::status_index;
-use crate::record::{current_version, RecordKey};
+use crate::record::{RecordKey, USER_VERSION_WITHOUT_LIMIT};
 
 /// A record kind and the version of its envelope.
 pub type RecordFormat = (RecordKey, u8);
@@ -81,16 +81,13 @@ const fn lists(set: &[RecordFormat], key: RecordKey, version: u8) -> bool {
 }
 
 // The user record carries the mode: an Off must reach flash at once (m1-config D6), so the
-// user record this image writes must always be rollback-safe. The manager never defers it
-// anyway (see `ConfigManager`), but a format the previous image cannot read would come back
-// as "unreadable" (Off, `user_settings_lost`) after a rollback.
+// manager never defers it (see `ConfigManager`), and a format the previous image cannot read would
+// come back as "unreadable" (Off, `user_settings_lost`) after a rollback. So a value without a
+// session limit is written in a rollback-safe version, and before the mark the limit is left out
+// unless its own version may be written (`ConfigManager`, m2-session-limits D6).
 const _: () = assert!(
-    lists(
-        ROLLBACK_SAFE,
-        RecordKey::User,
-        current_version(RecordKey::User)
-    ),
-    "the user record this image writes must be in ROLLBACK_SAFE (m1-ota D7)"
+    lists(ROLLBACK_SAFE, RecordKey::User, USER_VERSION_WITHOUT_LIMIT),
+    "a user record without a session limit must be in ROLLBACK_SAFE (m1-ota D7)"
 );
 
 /// The D7 rule for one boot: which version a record may be written in now.

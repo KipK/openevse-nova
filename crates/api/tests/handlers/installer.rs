@@ -101,7 +101,10 @@ impl Rig {
                 RecordKey::Installer as u8,
                 record(&Record::Installer(installer)),
             );
-            flash.insert(RecordKey::User as u8, record(&Record::User(normal(max))));
+            flash.insert(
+                RecordKey::User as u8,
+                record(&Record::User(normal(max).into())),
+            );
         }
         if let Some(system) = system {
             flash.insert(
