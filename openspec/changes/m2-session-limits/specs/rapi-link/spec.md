@@ -79,6 +79,13 @@ Before every `$SB` and `$FE` Nova SHALL send `$SC` with the current of the targe
 - **WHEN** every turn of Nova comes 200 ms after the reply to `$SC`
 - **THEN** at most one such `$SC` is sent per 1000 ms, and polls and heartbeats go on
 
+### Requirement: A start that gets no answer takes the link down
+Failures of `$SB` and of `$FE` SHALL count toward "link down" on their own: the answer to the `$SC` that goes before each retry SHALL NOT reset them.
+
+#### Scenario: Wake never answered
+- **WHEN** `$SC` is answered and `$FE` gets no reply, or only `$NK` without sequence id, each time
+- **THEN** three `$FE` are sent, the failure is reported, and the link goes down
+
 ## MODIFIED Requirements
 
 ### Requirement: Retries of control commands use the current target
