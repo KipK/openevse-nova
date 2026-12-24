@@ -44,7 +44,7 @@ Nova SHALL connect with a last will of `offline` on `<base>/availability`, retai
 - **THEN** `<base>/availability` holds `online`, retained
 
 ### Requirement: Measurement payloads are raw numbers
-Nova SHALL subscribe at QoS 0 to each configured measurement topic: grid power, grid current on L1, L2 and L3, grid voltage, and the dynamic power limit. It SHALL parse each payload as a raw decimal number: optional ASCII whitespace (space, tab, CR, LF), an optional sign, digits, an optional fraction, then optional whitespace. The value SHALL be in thousandths of the unit, with extra decimals truncated toward zero, and the parse SHALL use no floating point.
+Nova SHALL subscribe at QoS 0 to each configured measurement topic: grid power, grid current on L1, L2 and L3, grid voltage, the dynamic power limit, battery power and solar power for the car. It SHALL parse each payload as a raw decimal number: optional ASCII whitespace (space, tab, CR, LF), an optional sign, digits, an optional fraction, then optional whitespace. The value SHALL be in thousandths of the unit, with extra decimals truncated toward zero, and the parse SHALL use no floating point.
 
 #### Scenario: Integer current
 - **WHEN** the payload `12` arrives on the grid current L1 topic
@@ -57,6 +57,14 @@ Nova SHALL subscribe at QoS 0 to each configured measurement topic: grid power, 
 #### Scenario: Dynamic power limit
 - **WHEN** the payload `6000` arrives on the dynamic power limit topic
 - **THEN** the dynamic power limit reading is 6000000
+
+#### Scenario: Battery power
+- **WHEN** the payload `-800` arrives on the battery power topic
+- **THEN** the battery power reading is -800000
+
+#### Scenario: Solar power for the car
+- **WHEN** the payload `3120.5` arrives on the topic of the solar power for the car
+- **THEN** its reading is 3120500
 
 ### Requirement: Other payloads give an error code
 Any payload outside that grammar SHALL give an error code: `too_long` above 32 bytes, `out_of_range` beyond the 32-bit signed range, otherwise `not_a_number`. The parser SHALL never panic.
@@ -85,7 +93,7 @@ For each quantity Nova SHALL keep only the latest reading in RAM, with its value
 - **THEN** every reading is empty until a new message arrives
 
 #### Scenario: Ten minutes of readings
-- **WHEN** the six measurement topics receive one message per second for 10 minutes
+- **WHEN** every measurement topic receives one message per second for 10 minutes
 - **THEN** no record store runs and the `nvs` erase count is unchanged
 
 ### Requirement: Retained replays are dropped unless the installer allows them
@@ -157,10 +165,10 @@ A topic SHALL be published when its value changes, at most once per 5000 ms, and
 - **THEN** `status` publishes `unknown` and the numeric topics are not published
 
 ### Requirement: MQTT never acts on the charger
-Messages received over MQTT SHALL only update the readings and the MQTT status. The MQTT client SHALL NOT send RAPI frames, queue commands, or change a cap, a gate, a mode or a setting. Only the control turn SHALL act on the readings, by the rules of `grid-measurement`, `rapi-link` and `load-shedding`.
+Messages received over MQTT SHALL only update the readings and the MQTT status. The MQTT client SHALL NOT send RAPI frames, queue commands, or change a cap, a gate, a mode or a setting. Only the control turn SHALL act on the readings, by the rules of `grid-measurement`, `rapi-link`, `load-shedding` and `solar-divert`.
 
 #### Scenario: Message on a measurement topic during a charge
-- **WHEN** load shedding is disabled, a charge runs and measurement messages arrive on topics other than the voltage
+- **WHEN** load shedding is disabled, a charge runs in mode Normal and measurement messages arrive on topics other than the voltage
 - **THEN** the RAPI frames sent are those of the polling and control schedule alone, and the charge current is unchanged
 
 ### Requirement: An MQTT session never takes the heap below the floor

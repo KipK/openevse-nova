@@ -179,7 +179,7 @@ With a rise filter of W s, a rise SHALL never take the shedding cap above any va
 - **THEN** the applied cap stays 10000 mA, and rises with the next grid power reading that comes after the rise filter time
 
 ### Requirement: A restart after a shedding stop never waits for the rise filter
-After a shedding stop (the fallback `stop`, or a shedding cap below 6000 mA), the shedding cap SHALL be the cap computed from fresh data in the first control turn where it is at least 6000 mA and every needed input is live. The restart SHALL wait only for Nova's resume rules, never for the rise filter.
+After a shedding stop (the fallback `stop`, or a shedding cap below 6000 mA), the shedding cap SHALL be the cap computed from fresh data in the first control turn where it is at least 6000 mA and every needed input is live. The restart SHALL wait only for Nova's resume rules, never for the rise filter. In mode Solar, the solar cap SHALL also ask for its 60 s of steady surplus.
 
 #### Scenario: Meter back after a stop
 - **WHEN** the rise filter is 300 s, the fallback `stop` paused the charge, and grid power becomes live again with a computed cap of 16000 mA
@@ -192,6 +192,10 @@ After a shedding stop (the fallback `stop`, or a shedding cap below 6000 mA), th
 #### Scenario: Rise after the restart
 - **WHEN** the charge resumed at 12 A after a shedding stop with a rise filter of 60 s, and the computed cap then becomes 20000 mA
 - **THEN** the applied cap stays at most 12000 mA until 60 s after the end of the stop
+
+#### Scenario: Meter back after a stop in mode Solar
+- **WHEN** the mode is Solar with a steady surplus of 10 A, the rise filter is 300 s, and the grid power becomes live again after the fallback `stop` paused the charge
+- **THEN** the shedding cap is back in that turn, and the charge resumes at 10 A after 60 s of steady surplus and the resume dwell, not after 300 s
 
 ### Requirement: Missing data applies the installer's fallback
 When a set limit needs an input that is not live, a missing one included, or MQTT is disabled, unconfigured or unreadable, or the shedding settings are unreadable, the fallback SHALL apply: with `stop`, the shedding cap is 0 mA, so charging pauses; with `min`, the shedding cap is 6000 mA, or the cap in force when that is lower. The fallback SHALL apply within the refresh delay plus 1000 ms of the last live reading, and within 1000 ms of an error.

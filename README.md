@@ -65,9 +65,9 @@ Nova takes another route. It is one `no_std` Rust program running directly on th
   time. The RAM budget is part of the design, and the build checks it:
   - the linker refuses a main stack under 32 KB;
   - the build refuses an image over its size gate.
-- **Small and reproducible images.** The release image is about 1.25 MB today. That covers Wi-Fi
+- **Small and reproducible images.** The release image is about 1.28 MB today. That covers Wi-Fi
   with access-point fallback, DHCP, mDNS, SNTP, MQTT, power-cut-safe storage, the HTTP and
-  WebSocket API, the web UI, over-the-air updates and load shedding. Two builds of the same commit are byte-identical on any machine.
+  WebSocket API, the web UI, over-the-air updates, load shedding and solar charging. Two builds of the same commit are byte-identical on any machine.
 - **The same code on a PC and on the chip.** The domain crates are plain `no_std` libraries:
   - the RAPI codec;
   - the charger state machine;
@@ -176,7 +176,7 @@ ESP32-S3 builds exist for the emulator used in CI. They are not a hardware targe
 |---|---|
 | `firmware/esp32/` | The firmware: esp-hal + esp-rtos (Embassy) + esp-radio, `no_std`. Has its own Cargo workspace and [README](firmware/esp32/README.md) |
 | `crates/rapi/` | `no_std`, allocation-free RAPI codec: framing, checksums, sequence ids, typed replies, controller variant detection, link manager |
-| `crates/evse-core/` | Charger state, modes, constraint resolver (every current cap combined with `min`), energy meter, grid measurements, load shedding |
+| `crates/evse-core/` | Charger state, modes, constraint resolver (every current cap combined with `min`), energy meter, grid measurements, load shedding, solar charging |
 | `crates/config/` | Configuration records, Wi-Fi policy, wall clock and SNTP client, as sans-IO logic |
 | `crates/nvs-map/` | Power-cut-safe record map in the `nvs` partition, shared by the firmware and `tools/nova-nvs` |
 | `crates/api/` | HTTP API v1 handlers, installer authentication, sessions, over-the-air update steps, web UI asset table |
@@ -270,7 +270,7 @@ An item is ticked once it is done and verified at least on host tests (L1). Deta
 - [x] Load shedding (optional): power limit and current limit per phase, fallback when the meter stops ([guide](docs/en/load-shedding.md))
 - [x] Online help: a "?" next to a setting opens a short text read from GitHub, in English or French
 - [x] A load shedding pause resumes by itself after Nova restarts, crashes or is updated
-- [ ] Solar divert (optional)
+- [x] Solar charging (optional): charges with the power your panels would send to the grid, home battery included ([guide](docs/en/solar-charging.md)); checked on a charger without a vehicle, not yet in a home with panels
 - [ ] Scheduled mode, boost and session limits
 
 **M3: Home Assistant and MQTT**
@@ -282,6 +282,8 @@ An item is ticked once it is done and verified at least on host tests (L1). Deta
 - [x] Nova icon (the "N") in the browser tab, on the phone's home screen and while the page loads
 - [x] Installable as a phone app from its own page when opened over https, through your own reverse proxy (checked on Android; iPhone not yet)
 - [ ] RFID, 16×2 LCD, buttons, RGB LED
+- [x] Installer session kept when the page is reloaded, and a padlock in the header to end it from any page
+- [x] Smaller web UI: compact styles, and the size of every UI change reported
 - [ ] Installer area and session history
 
 **M5: hardening**

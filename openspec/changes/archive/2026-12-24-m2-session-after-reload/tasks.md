@@ -15,5 +15,5 @@ Levels: [L1] host and local browsers, [L3] real device (owner only; agents never
 
 ## 2. Owner
 
-- [ ] 2.2 The padlock, on the phone: seen from any page once logged in, locks at once [L3]
+- [x] 2.2 The padlock, on the phone: seen from any page once logged in, locks at once [L3]. Owner, 2026-12-24, `c0a3ab6` on the test charger: works
 - [x] 2.1 On the test charger, by its address and through the proxy: log in as installer, reload, no password asked; Lock, reload, password asked [L3]. Owner, 2026-12-23, b84fb00 on the test charger: works

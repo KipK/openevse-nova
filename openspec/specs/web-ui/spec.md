@@ -7,10 +7,10 @@ Defines the embedded web interface of Nova: how it loads and stays in sync with 
 ## Requirements
 
 ### Requirement: The UI is served from the firmware image within its size budget
-The page SHALL load at most two assets, served from the firmware image. The image MAY also hold small files that phones and browsers request on their own. The gzip sizes of all these files, as embedded, SHALL total at most 102,400 B. The UI SHALL load no resource from any other origin, except a help text that the user opens. At load it SHALL request only its two assets and the API calls of the data flow, and over `https://` the manifest and its icon.
+The page SHALL load at most two assets, served from the firmware image. The image MAY also hold small files that phones and browsers request on their own. The gzip sizes of all these files, as embedded, SHALL total at most 110,592 B. The UI SHALL load no resource from any other origin, except a help text that the user opens. At load it SHALL request only its two assets and the API calls of the data flow, and over `https://` the manifest and its icon.
 
 #### Scenario: UI over the size budget
-- **WHEN** a build produces UI files totalling more than 102,400 B gzip
+- **WHEN** a build produces UI files totalling more than 110,592 B gzip
 - **THEN** the UI check and the firmware build fail
 
 #### Scenario: Design tokens add no asset
@@ -211,11 +211,23 @@ The limit control SHALL edit a draft in whole amperes from 6 A to the installer 
 - **THEN** the temporary option is disabled with an explanation
 
 ### Requirement: The main action matches the situation
-The main button SHALL offer "Switch back to Normal" in mode Off, "Pause" while Nova requests charging with a vehicle connected, "Resume" when paused by the user or externally, a countdown with "Stay paused" during an automatic resume, and SHALL be hidden when no action applies. It SHALL never be a clickable placeholder.
+The main button SHALL offer "Switch back to Normal" in mode Off, "Pause" while Nova requests charging with a vehicle connected, "Resume" when paused by the user or externally, a countdown with "Stay paused" during an automatic resume, "Stay paused" while the charge waits for the sun, and SHALL be hidden when no action applies. It SHALL never be a clickable placeholder.
 
 #### Scenario: Automatic resume pending
 - **WHEN** `paused_by` is `min_off_time` with `resume_in_ms: 42000`
 - **THEN** the screen shows "Resumes in 0:42" and the action "Stay paused"
+
+#### Scenario: Paused by the user without sun
+- **WHEN** the mode is Solar, the user paused the charge and only the solar cap is under 6000 mA
+- **THEN** "Resume" is offered, as with enough sun
+
+#### Scenario: Waiting for sun
+- **WHEN** the mode is Solar, a vehicle is connected and the charge is paused by Nova because the surplus is too small
+- **THEN** "Stay paused" is offered without a countdown, and the mode selector stays available to charge now in mode Normal
+
+#### Scenario: Resume undone
+- **WHEN** the user presses Resume without sun, then "Stay paused"
+- **THEN** the screen says that the user paused the charge, and offers "Resume"
 
 ### Requirement: Durations use one format
 Every duration SHALL be shown as `m:ss` below one hour and `h:mm:ss` from one hour, in every screen and language.
@@ -232,10 +244,10 @@ The Charge screen SHALL fit without vertical scrolling on portrait viewports fro
 - **THEN** its document height does not exceed the viewport
 
 ### Requirement: Settings are split into sections with planned placeholders
-Settings SHALL offer the sections Wi-Fi, Status, Installer, MQTT, Measurements, Load shedding and Developer, plus Home Assistant and Solar as placeholders, and the History tab as a placeholder. A placeholder SHALL show only that it is planned, with no control and no sample data.
+Settings SHALL offer the sections Wi-Fi, Status, Installer, MQTT, Measurements, Load shedding, Solar and Developer, plus Home Assistant as a placeholder, and the History tab as a placeholder. A placeholder SHALL show only that it is planned, with no control and no sample data.
 
 #### Scenario: Open a planned section
-- **WHEN** the user opens Solar
+- **WHEN** the user opens Home Assistant
 - **THEN** the page says it is planned for a later version and offers no control
 
 #### Scenario: Open MQTT
@@ -249,6 +261,10 @@ Settings SHALL offer the sections Wi-Fi, Status, Installer, MQTT, Measurements, 
 #### Scenario: Open Load shedding
 - **WHEN** the installer opens Load shedding
 - **THEN** the page offers the shedding settings and the shedding status, not a placeholder
+
+#### Scenario: Open Solar
+- **WHEN** the installer opens Solar
+- **THEN** the page offers the solar option, not a placeholder
 
 ### Requirement: Status shows live and static diagnostics
 The Status section SHALL show the controller link, clock, temperature, the total energy of Nova's meter (`energy.total_wh`) and warnings from the live state, and the Nova version and build, controller firmware, hostname, device id and network from the latest `info` message of the stream, with no request and no refresh control.
@@ -265,12 +281,36 @@ The Status section SHALL show the controller link, clock, temperature, the total
 - **WHEN** a state shows `energy.total_wh` 1235000
 - **THEN** Status shows 1235 kWh
 
-### Requirement: Installer access uses a PIN session held in memory
-Installer pages SHALL require a PIN login, show a countdown while locked out, show the host on the login form when it is an extra host name, offer a Lock action that logs out, and return to the login on any installer 401. The token SHALL be kept in memory only, never in browser storage, a cookie or the URL.
+### Requirement: Installer access uses a PIN session kept by the tab
+Installer pages SHALL require a PIN login, show a countdown while locked out, show the host on the login form when it is an extra host name, offer a Lock action that logs out, and return to the login on any installer 401. The token SHALL be kept only in page memory and in the session storage of the tab, so that a reload keeps the session. It SHALL be removed from the tab as soon as Lock is pressed, the page learns that the session ended, or the unit is no longer claimed.
 
 #### Scenario: Token never persisted
 - **WHEN** the installer logs in and uses installer pages
-- **THEN** no storage area, cookie or URL contains the token
+- **THEN** the token is in the session storage of that tab, and no other storage area, cookie or URL contains it
+
+#### Scenario: Reload keeps the session
+- **WHEN** the installer reloads the page while the session is live
+- **THEN** the installer pages are open without asking for the PIN
+
+#### Scenario: Reload after the session ended
+- **WHEN** the page reloads after Nova restarted, and the installer opens a settings page
+- **THEN** the login is shown with "Session ended. Log in again.", and the token is removed
+
+#### Scenario: Locked, then reloaded
+- **WHEN** the installer presses Lock and reloads the page, even while another request is under way
+- **THEN** the PIN is asked
+
+#### Scenario: Update after the session ended
+- **WHEN** the page reloads on the firmware page after the session ended, and the installer starts an update
+- **THEN** the login is shown and no image is sent
+
+#### Scenario: Another tab
+- **WHEN** the UI is opened in a new tab while the installer is logged in in the first one
+- **THEN** the new tab asks for the PIN
+
+#### Scenario: Storage refused
+- **WHEN** the browser refuses the session storage
+- **THEN** the login works, and a reload asks for the PIN again
 
 #### Scenario: Lockout
 - **WHEN** a login answers 429 with `retry_after_s: 30`
@@ -292,11 +332,15 @@ On an unclaimed unit the UI SHALL run setup in this order: create the PIN and lo
 - **THEN** the UI stays on the Wi-Fi step, says the password was refused, keeps the chosen network and asks for the password again
 
 ### Requirement: Setup resumes on a claimed unit that is not set up
-On a claimed unit that is not commissioned, or has no stored Wi-Fi network as read with the installer session from `installer/system`, the UI SHALL offer to continue setup after an installer login: at the installer maximum step when not commissioned, else at the Wi-Fi step. Opened through the access point while `info.network.join` shows a successful join, the UI SHALL show the end page without asking for a login first.
+On a claimed unit that is not commissioned, or has no stored Wi-Fi network as read with the installer session from `installer/system`, the UI SHALL offer to continue setup, after an installer login unless the tab still holds a live session: at the installer maximum step when not commissioned, else at the Wi-Fi step. Opened through the access point while `info.network.join` shows a successful join, the UI SHALL show the end page without asking for a login first.
 
 #### Scenario: Reload mid-setup
-- **WHEN** the page reloads after the installer maximum was set and before any Wi-Fi network was stored
-- **THEN** after login, `installer/system` shows no SSID and setup resumes at the Wi-Fi step
+- **WHEN** the page reloads after the installer maximum was set and before any Wi-Fi network was stored, with the session still live
+- **THEN** `installer/system` shows no SSID and setup resumes at the Wi-Fi step, without asking for the PIN
+
+#### Scenario: Setup continued in another browser
+- **WHEN** the UI is opened in another browser after the installer maximum was set and before any Wi-Fi network was stored
+- **THEN** after login, setup resumes at the Wi-Fi step
 
 #### Scenario: Browser opened after the join
 - **WHEN** the UI is opened at `http://192.168.4.1/` in another window or browser after a successful join
@@ -717,7 +761,7 @@ The Measurements section SHALL offer one row per measurement, with its name, one
 - **THEN** the typed topic is kept and no row moves
 
 ### Requirement: Useful measurement rows come first
-Grid power, the voltage, every measurement that a limit of load shedding needs and every measurement whose topic is stored SHALL be shown unfolded. The others SHALL be folded under one line that names them. On a single-phase unit the L1 row SHALL be named as the phase the charger is on, and L2 or L3 SHALL appear only while its topic is stored, so that it can be cleared.
+Grid power, the voltage, every measurement that a limit of load shedding or the stored solar settings use and every measurement whose topic is stored SHALL be shown unfolded. The others SHALL be folded under one line that names them. On a single-phase unit the L1 row SHALL be named as the phase the charger is on, and L2 or L3 SHALL appear only while its topic is stored, so that it can be cleared.
 
 #### Scenario: Load shedding off
 - **WHEN** load shedding is off, and only the grid power topic is stored
@@ -735,8 +779,20 @@ Grid power, the voltage, every measurement that a limit of load shedding needs a
 - **WHEN** the installer phase count is 1 and no L2 or L3 topic is stored
 - **THEN** the L1 row is named as the current of the phase the charger is on, and no L2 or L3 row exists
 
+#### Scenario: Car first
+- **WHEN** the solar option is on with the grid surplus and car first
+- **THEN** grid power and battery power are unfolded, and solar power for the car is folded
+
+#### Scenario: Battery first without battery power
+- **WHEN** the solar option is on with battery first and no battery power topic is stored
+- **THEN** the battery power row is unfolded and not marked as used, because battery first works without it
+
+#### Scenario: Solar option off
+- **WHEN** the solar option is off and no topic of battery power or solar power for the car is stored
+- **THEN** both rows are folded with the others
+
 ### Requirement: Each measurement row says what it is for
-A row SHALL always say its unit, and the voltage and the received power limit that they are optional. It SHALL be marked as used by load shedding while a stored limit needs it. Its help SHALL say when it is needed and when to leave it empty.
+A row SHALL always say its unit, and the voltage and the received power limit that they are optional. It SHALL be marked as used by load shedding while a stored limit needs it, and as used by solar charging while the stored solar settings need it. Its help SHALL say when it is needed and when to leave it empty.
 
 #### Scenario: Grid power needed
 - **WHEN** load shedding is on with a power limit
@@ -753,6 +809,10 @@ A row SHALL always say its unit, and the voltage and the received power limit th
 #### Scenario: Voltage not set
 - **WHEN** no voltage topic is stored
 - **THEN** the voltage row says that it is optional, and its help says that Nova then uses the voltage set by the installer
+
+#### Scenario: Used by both
+- **WHEN** load shedding is on with a power limit, and the solar option is on with the grid surplus
+- **THEN** the grid power row is marked as used by both
 
 ### Requirement: The voltage row names both of its uses
 The voltage row SHALL say to send the voltage that the charger receives, with the usual values in Europe and in the US (230 V and 240 V) and the two usual mistakes (120 V and 400 V). Its help SHALL say that it is the voltage of one phase, which value belongs to which region, and that the energy count and the power limit of load shedding both use it.
@@ -830,7 +890,7 @@ While load shedding is on, the MQTT section and the Measurements section SHALL e
 - **THEN** the warning shown before the save says that charging stays paused or at 6 A without it
 
 ### Requirement: Links between the settings pages never drop unsaved edits
-While a form of the MQTT, Measurements or Load shedding section holds an unsaved edit, the section SHALL show, in place of each link to MQTT or Measurements, that the installer must save first. In Load shedding it SHALL add that charging pauses or drops to 6 A until the values arrive.
+While a form of the MQTT, Measurements, Load shedding or Solar section holds an unsaved edit, the section SHALL show, in place of each link to MQTT or Measurements, that the installer must save first. In Load shedding it SHALL add that charging pauses or drops to 6 A until the values arrive.
 
 #### Scenario: Limit typed but not saved
 - **WHEN** the installer types a current limit, no current topic is stored, and nothing is saved yet
@@ -843,6 +903,10 @@ While a form of the MQTT, Measurements or Load shedding section holds an unsaved
 #### Scenario: Topic typed while MQTT is off
 - **WHEN** MQTT is off and the installer has typed a topic without saving
 - **THEN** the page says to save first and then turn MQTT on, with no link
+
+#### Scenario: Solar setting typed but not saved
+- **WHEN** the installer chooses car first, no battery power topic is stored, and nothing is saved yet
+- **THEN** the Solar section says to save first and then open Measurements, with no link
 
 ### Requirement: A save after lost settings points to the other page
 Once the web UI has seen the warning `mqtt_config_unreadable` become active, the MQTT and the Measurements section SHALL each say that its settings were lost, until a save of that section is confirmed, even if the warning ends before. After a save, the page SHALL link to the other section while that one is still lost. While the measurements are lost, every measurement row SHALL be unfolded and the notice SHALL name "Power limit received".
@@ -905,7 +969,7 @@ The MQTT section SHALL show the connection status with its state, the last error
 - **THEN** no measurement value is shown, and a link opens Measurements
 
 ### Requirement: Help opens in a small window on request
-The Measurements, MQTT and Load shedding sections, and the extra host names of the Installer section, SHALL offer a "?" button beside the settings that have a help text. Its accessible name SHALL name that setting. It SHALL open a window over the page with the help text, and closing the window SHALL return the focus to the button and leave the page, with its unsaved edits, as it was. The setup steps SHALL offer no "?" button. While a window of the UI is open, the page behind it SHALL NOT scroll.
+The Measurements, MQTT, Load shedding and Solar sections, and the extra host names of the Installer section, SHALL offer a "?" button beside the settings that have a help text. Its accessible name SHALL name that setting. It SHALL open a window over the page with the help text; closing it SHALL return the focus to the button and leave the page and its unsaved edits as they were. The setup steps SHALL offer no "?" button. While a window of the UI is open, the page behind it SHALL NOT scroll.
 
 #### Scenario: Help of a setting
 - **WHEN** the user presses "?" beside Grid power with the UI in French
@@ -934,6 +998,10 @@ The Measurements, MQTT and Load shedding sections, and the extra host names of t
 #### Scenario: Help for a proxy
 - **WHEN** the installer presses "?" beside Extra host names
 - **THEN** the window says what to type there for an https address, and links to the guide on https access
+
+#### Scenario: Help of a solar setting
+- **WHEN** the user presses "?" beside Home battery with the UI in French
+- **THEN** a window shows the French text of that topic, which says that battery first needs a grid value in W and not in VA
 
 ### Requirement: A help text is read from the project on GitHub, on a click only
 The UI SHALL read a help text only when the user opens it, directly from the project's repository on GitHub, and from no other host. Nova SHALL NOT receive or relay it, and the request SHALL carry no credential of the page. The window SHALL say, whatever the result, that the help comes from GitHub.
@@ -1031,7 +1099,7 @@ The project check SHALL fail when a "?" button has no English or no French text,
 - **THEN** the window shows the English text
 
 ### Requirement: Each field keeps one short line
-Each field of the Measurements, MQTT and Load shedding sections SHALL have at most one explanation line, of at most 90 characters, in English and in French. The line SHALL say what to know to type the right value without Internet; the rest SHALL be in the help. Live values, states, warnings before a save, refusals, notices and lost settings SHALL stay whole.
+Each field of the Measurements, MQTT, Load shedding and Solar sections SHALL have at most one explanation line, of at most 90 characters, in English and in French. The line SHALL say what to know to type the right value without Internet; the rest SHALL be in the help. Live values, states, warnings before a save, refusals, notices and lost settings SHALL stay whole.
 
 #### Scenario: Measurements without help
 - **WHEN** the installer opens Measurements without Internet
@@ -1048,6 +1116,10 @@ Each field of the Measurements, MQTT and Load shedding sections SHALL have at mo
 #### Scenario: Save without help
 - **WHEN** load shedding is on and the installer opens MQTT or Measurements without Internet
 - **THEN** the whole warning is shown before the save
+
+#### Scenario: Solar settings without help
+- **WHEN** the installer turns the solar option on without Internet
+- **THEN** every line and notice of "The installer configures solar charging" is shown, and each "?" says that the help is on the Internet
 
 ### Requirement: Power fields accept W or VA in words
 The labels and lines of the fields that take a power SHALL say "W or VA" ("W ou VA" in French), never "W/VA". Displayed values SHALL stay in W. The help of these fields SHALL say that Nova counts 1 VA as 1 W, and why.
@@ -1165,3 +1237,163 @@ The page SHALL send the cookies of its own site with every request to Nova, so t
 #### Scenario: Token stays out of cookies
 - **WHEN** the installer logs in and saves a setting over https
 - **THEN** no cookie, storage area or address contains the token or the password
+
+### Requirement: The installer session is locked from any page
+While an installer session is open, the header of every page SHALL offer the Lock action as one padlock button, also when the connection to Nova is lost. It SHALL NOT be shown during the first setup or a firmware upload.
+
+#### Scenario: Lock from any page
+- **WHEN** the installer is logged in and presses the padlock on the Measurements page
+- **THEN** the session ends, the page asks for the PIN, and the padlock is gone
+
+#### Scenario: No padlock without a session
+- **WHEN** nobody is logged in as installer
+- **THEN** the header has no padlock
+
+### Requirement: The Wi-Fi step of the setup can be skipped
+The Wi-Fi step SHALL offer to skip it, because a charger can be used through its own access point alone. Skipping SHALL store nothing and open the normal pages, where the Wi-Fi section and "Continue setup" stay available.
+
+#### Scenario: Wi-Fi step skipped
+- **WHEN** an installer opens a commissioned unit with no stored Wi-Fi network through its access point, and presses "Skip this step"
+- **THEN** the normal pages open, with Pause and the modes
+
+#### Scenario: Setup asked for again
+- **WHEN** the Wi-Fi step was skipped, the session is locked, and the installer presses "Continue setup" and logs in
+- **THEN** the Wi-Fi step is shown
+
+### Requirement: Compact production styles
+The production UI SHALL minify component styles together and bundle them in app.js with deterministic, distinct scopes. The local console SHALL remain available offline.
+
+#### Scenario: Repeat build
+- **WHEN** the same sources are built in different checkout paths
+- **THEN** the generated assets match and no separate CSS request is needed
+
+#### Scenario: Invalid packaging
+- **WHEN** the expected stylesheet is missing
+- **THEN** the production build fails
+
+### Requirement: Review embedded size changes
+CI SHALL report the base and proposed compressed UI sizes, signed change and remaining budget in bytes for pull requests using the firmware gzip algorithm.
+
+#### Scenario: PR with a baseline
+- **WHEN** a pull request changes the embedded UI
+- **THEN** its job summary compares both totals including every embedded file
+
+#### Scenario: No baseline
+- **WHEN** the base revision contains no UI
+- **THEN** the report identifies the missing comparison and the size gate still applies
+
+### Requirement: Solar charging is an option
+Solar charging SHALL be an option that the installer turns on, off by default. While it is off, the Solar section SHALL show only the switch with its explanation and keep the stored settings, and the Charging screen SHALL NOT offer mode Solar unless it is the mode in force.
+
+#### Scenario: Option off
+- **WHEN** the installer opens the Solar section with the option off
+- **THEN** only the switch and its explanation are shown
+
+#### Scenario: Mode offered
+- **WHEN** a state arrives with `solar.enabled` true
+- **THEN** the Charging screen offers Normal, Solar and Off without a reload
+
+#### Scenario: Turned off in mode Solar
+- **WHEN** the installer saves the option off and the answer is 409 `solar_mode_active`
+- **THEN** the page says to choose Normal or Off on the Charging screen first
+
+### Requirement: The installer configures solar charging
+While the option is on, the Solar section SHALL offer the reference, accepted grid power, hold time, home battery and the refresh delay, each with one short line and a "?" help. It SHALL say that load shedding shares the refresh delay and reacts later to a dead meter when it is longer, SHALL hide the battery with the reference solar power for the car and accepted grid power with battery first, and SHALL say which measurement is missing, with a link to where it is set.
+
+#### Scenario: Battery first
+- **WHEN** the installer chooses battery first
+- **THEN** accepted grid power is not shown, and the page says that Nova leaves about 200 W to the grid so that the battery keeps priority
+
+#### Scenario: Battery power missing
+- **WHEN** car first is chosen and the battery power is not configured
+- **THEN** a notice says that the battery power is needed and links to where it is set
+
+#### Scenario: Solar power for the car
+- **WHEN** the installer chooses this reference
+- **THEN** its line says that Nova uses the value as it is, without subtracting the house, and the battery choice is not shown
+
+#### Scenario: Accepted grid power enough to charge alone
+- **WHEN** the accepted grid power is at least 6 A of the configured phases
+- **THEN** the page says that the car can then charge at 6 A without any sun, at night too
+
+#### Scenario: What accepted grid power does
+- **WHEN** the installer reads the line of accepted grid power
+- **THEN** it says that Nova buys it only to reach the 6 A that a car needs, and that above it the car takes the sun alone
+
+#### Scenario: Three-phase charger
+- **WHEN** the installer phase count is 3
+- **THEN** the page says that charging starts at about 4,100 W of surplus, also for a car that uses one phase
+
+#### Scenario: Panels that never export
+- **WHEN** the reference is the grid surplus
+- **THEN** its line says that Nova follows what the meter shows going to the grid, and its help says that with panels limited to zero export a home automation must work out the spare power, with a link to the guide
+
+### Requirement: The Solar section shows the meter in words
+While the option is on, the Solar section SHALL show the live value of each input it uses as a sentence, naming the direction of the grid and battery power, and how to check them, so that a reversed sign is seen.
+
+#### Scenario: Exporting
+- **WHEN** `solar.grid_power_w` is -1200
+- **THEN** the page says "Right now: 1,200 W go to the grid", and tells to compare it with the meter
+
+#### Scenario: Battery charging
+- **WHEN** `solar.battery_power_w` is -800
+- **THEN** the page says that the battery is charging with 800 W
+
+#### Scenario: No value
+- **WHEN** `solar.grid_power_w` is null
+- **THEN** the page says that no recent value arrives and links to where the measurement is set
+
+### Requirement: Battery power is shown with its direction
+The Measurements page SHALL have the rows "Battery power" and "Solar power for the car", with the topics and readings of the installer measurements resource. The battery power row SHALL say in words whether the battery supplies power or charges, with the power as a positive number in W.
+
+#### Scenario: Battery that charges
+- **WHEN** the battery power reading is -800000 mW
+- **THEN** the row says that the battery is charging with 800 W, with no minus sign
+
+### Requirement: Saving MQTT or measurement settings warns in mode Solar
+In mode Solar, the MQTT section and the Measurements section SHALL each warn, before saving, that the solar charge drops to 6 A, then pauses after the hold time if no new meter value arrives. The warning of load shedding SHALL stay beside it while load shedding is on.
+
+#### Scenario: Save in mode Solar
+- **WHEN** the mode is Solar, load shedding is off and the installer opens the MQTT or the Measurements section
+- **THEN** the solar warning is shown beside the save button, and the one of load shedding is not
+
+### Requirement: Texts too long together are explained
+When a save of the MQTT or the Measurements section is answered 422 `texts_too_long`, the page SHALL say that the texts of both pages are too long together and how many characters to remove, with every input kept and no single field marked as wrong.
+
+#### Scenario: Topics too long
+- **WHEN** a save of Measurements is answered `texts_too_long` with `over_bytes` 12
+- **THEN** the page says to shorten the topics, or the texts of the MQTT page, by 12 characters, and every row keeps its input
+
+### Requirement: The Charging screen says what the sun allows
+In mode Solar the banner SHALL say in plain words what decides the current when solar binds: following the surplus, holding 6 A with the time left, waiting for enough sun, or no recent meter value with its reason. When another cap or pause decides, the banner SHALL name that one. The details SHALL list the solar cap.
+
+#### Scenario: Hold
+- **WHEN** `solar.state` is `holding` with `hold_left_ms` 240000 and solar binds
+- **THEN** the banner says that there is not enough sun, and that charging goes on at 6 A for 4:00 more, then pauses
+
+#### Scenario: Waiting
+- **WHEN** `solar.state` is `waiting` and `binding` is `solar`
+- **THEN** the banner says that the car is not charging, that Nova starts by itself when there is enough sun, and that Normal charges now; it does not say "below minimum current"
+
+#### Scenario: Paused by the user in mode Solar
+- **WHEN** the mode is Solar and the status is a user pause
+- **THEN** the banner says that the user paused the charge, and offers Resume
+
+#### Scenario: Resume without sun
+- **WHEN** the user presses Resume in mode Solar and only the sun is missing
+- **THEN** no error is shown, and the banner says that charging starts by itself when there is enough sun
+
+#### Scenario: No recent value
+- **WHEN** `solar.state` is `no_data` with reason `input_stale`
+- **THEN** the banner says that no recent value has arrived and, while `hold_left_ms` is present, that charging goes on at 6 A and pauses in that time, else that charging is paused
+
+#### Scenario: Smallest phone
+- **WHEN** each of these banners is shown at 360×640 in French with three modes
+- **THEN** the screen does not scroll
+
+### Requirement: Solar texts are written for non-technical users
+Every solar text of the UI SHALL use everyday words and no protocol term, in English and French, and SHALL say "firmware" in French.
+
+#### Scenario: Review
+- **WHEN** the solar texts are reviewed by a reader without technical background
+- **THEN** each is understood without a glossary
