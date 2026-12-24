@@ -43,6 +43,15 @@ pub(super) struct Session {
     pub charge_s: u32,
 }
 
+/// The readings of a turn say that the vehicle is gone (change `m2-session-limits`, design D4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Departure {
+    /// The open session ended, one that the previous run began included.
+    SessionEnded,
+    /// The first presence known since boot is an absence, and the saved session was closed.
+    AbsentAtBoot,
+}
+
 /// The two status observations a reading is made of, to tell a new reading from the last.
 type StatusKey = (Option<Observed<u8>>, Option<Observed<u16>>);
 
@@ -108,13 +117,21 @@ impl EnergyTracker {
         self.counters
     }
 
-    /// Takes the readings of this turn; whether the session ended with them.
+    /// Takes the readings of this turn; whether they show that the vehicle is gone.
     #[must_use]
-    pub(super) fn observe(&mut self, t: &Turn<'_>) -> bool {
+    pub(super) fn observe(&mut self, t: &Turn<'_>) -> Option<Departure> {
         let open = self.session_from.is_some();
+        let presence = self.counters.presence;
         self.take(t);
         // One reading at most is taken: no other session began in the same turn.
-        open && self.session_from.is_none()
+        if self.counters.presence != Some(false) || presence == Some(false) {
+            return None;
+        }
+        Some(if open {
+            Departure::SessionEnded
+        } else {
+            Departure::AbsentAtBoot
+        })
     }
 
     fn take(&mut self, t: &Turn<'_>) {

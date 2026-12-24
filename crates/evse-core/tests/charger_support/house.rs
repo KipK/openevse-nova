@@ -285,6 +285,17 @@ impl House {
         assert!(self.h.ctl.boot_locked);
     }
 
+    /// Nova and the controller lose their power for `ms`, a hand-over note too. Nova finds its meter
+    /// and the session limit as they were stored, so long before the cut.
+    pub fn power_cut(&mut self, ms: u64, meter_age_ms: u64, limit_age_ms: u64) {
+        let now = self.h.now;
+        self.h.stored = self.h.flash.stored(now, meter_age_ms, limit_age_ms);
+        let settings = self.h.ch.settings();
+        self.h.now += ms;
+        let _lost = self.h.ctl.boot(self.h.now, false);
+        self.h.restart_nova(settings);
+    }
+
     /// The line to the controller is cut until the link is down, then comes back.
     pub fn link_flap(&mut self) {
         self.h.ctl.mute = true;

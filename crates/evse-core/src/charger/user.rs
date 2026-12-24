@@ -245,6 +245,14 @@ impl UserState {
         self.put_session_limit(None)
     }
 
+    /// No vehicle at the first presence known since boot, and no session to end: a limit that a
+    /// session began to count, or reached, ends as if Nova had seen the car leave. One set before a
+    /// plug-in goes on waiting for it (design D4).
+    pub(super) fn end_limit_of_a_past_session(&mut self) -> bool {
+        let past = |limit: SessionLimit| limit.reached || limit.from > 0;
+        self.session_limit.is_some_and(past) && self.end_session_limit()
+    }
+
     /// What a resume does: a limit still counting stays.
     pub(super) fn end_reached_limit(&mut self) -> bool {
         self.session_limit_reached() && self.end_session_limit()

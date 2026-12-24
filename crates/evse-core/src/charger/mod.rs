@@ -51,7 +51,7 @@ use crate::measurement::{Quantity, RawReading};
 use crate::shedding::shedder::{self, InputView, Shedder};
 use crate::shedding::Settings as SheddingSettings;
 use crate::solar::{self, Charge, Solar};
-use energy::{power_w, EnergyTracker, Turn};
+use energy::{power_w, Departure, EnergyTracker, Turn};
 use events::EventQueue;
 use run_state::{RunLatches, STATE_BOOT, STATE_DISABLED, STATE_SLEEPING};
 
@@ -242,19 +242,7 @@ impl Charger {
         let link = Link::new(cfg.link);
         let ages = MaxAges::from_link(link.config());
         let (user, clamped_at_start) = UserState::restored(settings, cfg.installer_max_ma);
-        let mut inputs = resolver_inputs(
-            link.snapshot(),
-            link.health(),
-            ages,
-            0,
-            cfg.installer_max_ma,
-            user.limit(),
-            user.settings.mode == Mode::Off,
-        );
-        if user.settings.mode == Mode::Solar {
-            inputs.solar = CapState::Fresh { value_ma: 0 };
-        }
-        let resolution = resolve(&inputs);
+        let resolution = first_resolution(&cfg, ages, &link, &user);
         Charger {
             cfg,
             ages,
@@ -293,6 +281,17 @@ impl Charger {
     /// `m2-session-limits`, design D2): the session so far goes on from it.
     pub fn with_saved_session(mut self, saved: &Saved) -> Charger {
         self.energy = EnergyTracker::restored(saved);
+        self
+    }
+
+    /// The session limit as last stored, given right after [`Charger::with_saved_session`], whose
+    /// session it goes on counting (change `m2-session-limits`, design D5). A reached one closes its
+    /// gate before anything is sent. If the saved session is behind the limit's start, that start
+    /// moves back to it: a settings change, stored once.
+    pub fn with_session_limit(mut self, stored: Option<SessionLimit>) -> Charger {
+        self.user.session_limit = stored;
+        self.user.follow_session(self.energy.session());
+        self.resolution = first_resolution(&self.cfg, self.ages, &self.link, &self.user);
         self
     }
 
@@ -1032,7 +1031,7 @@ impl Charger {
             }
         }
         self.obs.last_rc = rc;
-        let session_ended = self.energy.observe(&Turn {
+        let departure = self.energy.observe(&Turn {
             snapshot: snap,
             health: self.link.health(),
             now_ms: now,
@@ -1040,7 +1039,12 @@ impl Charger {
             voltage_mv: self.effective_voltage().value_mv,
             phases: self.cfg.installer_phases,
         });
-        if session_ended && self.user.end_session_limit() {
+        let limit_ended = match departure {
+            Some(Departure::SessionEnded) => self.user.end_session_limit(),
+            Some(Departure::AbsentAtBoot) => self.user.end_limit_of_a_past_session(),
+            None => false,
+        };
+        if limit_ended {
             self.settings_changed();
         }
         for e in link_events {
@@ -1632,6 +1636,29 @@ impl Charger {
             self.emit(EventKind::Link(link));
         }
     }
+}
+
+/// The resolution before any input: no reading, and no sun proven.
+fn first_resolution(
+    cfg: &ChargerConfig,
+    ages: MaxAges,
+    link: &Link,
+    user: &UserState,
+) -> Resolution {
+    let mut inputs = resolver_inputs(
+        link.snapshot(),
+        link.health(),
+        ages,
+        0,
+        cfg.installer_max_ma,
+        user.limit(),
+        user.settings.mode == Mode::Off,
+    );
+    inputs.session_limit_reached = user.session_limit_reached();
+    if user.settings.mode == Mode::Solar {
+        inputs.solar = CapState::Fresh { value_ma: 0 };
+    }
+    resolve(&inputs)
 }
 
 /// The reading tells the outcome of a `$FE` or `$SB` sent before it. Not 0x00, which a wake passes

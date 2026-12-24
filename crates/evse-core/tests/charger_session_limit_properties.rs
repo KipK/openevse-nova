@@ -2,13 +2,17 @@
 //! modes (change `m2-session-limits`, group 1): INV1, INV2, INV4, INV5, INV9. Every frame and every
 //! state also meet the oracles of `charger_support`: `charger_support::limit` follows the limit, and
 //! no `$FE` or `$SB` leaves while it is reached, nor during a user pause or an external stop, but
-//! the release of the boot lock (`charger_support::unlock`), which wakes nothing. L1.
+//! the release of the boot lock (`charger_support::unlock`), which wakes nothing. INV3 with restarts of
+//! Nova, from copies of the limit and of the meter as old as they may be. L1.
 mod charger_support;
 #[path = "../../rapi/tests/link_support/mod.rs"]
 mod link_support;
 
-use charger_support::config;
+use charger_support::crash::Blind;
+use charger_support::flash::{LIMIT_AGE_MS, METER_AGE_MS};
 use charger_support::house::{controller, option_on, House, Sun};
+use charger_support::limit::Restarts;
+use charger_support::{by_nova, config};
 use evse_core::charger::{
     ButtonAction, ChargeStatus, ChargerConfig, Command, EventKind, LimitValue, Mode, PauseCause,
     PausedBy, Rejected,
@@ -358,4 +362,238 @@ fn a_reached_limit_holds_until_a_resume_and_ends_nothing_else() {
     assert!(share(met.during_external_stop) > 0.05, "{met:?}");
     assert!(share(met.unlocked_reached) > 0.02, "{met:?}");
     assert!(share(met.unlocked_by_sun) > 0.02, "{met:?}");
+}
+
+/// Which run of Nova comes to an end.
+#[derive(Clone, Copy, Debug)]
+enum End {
+    /// Nova alone, its hand-over note kept: a crash or a planned restart.
+    Restart,
+    /// Nova alone loses its power, and the note.
+    NovaOff,
+    /// The controller too.
+    PowerCut,
+}
+
+/// Nova is away for this long, and starts from copies of this age.
+#[derive(Clone, Copy, Debug)]
+struct Away {
+    end: End,
+    ms: u64,
+    /// A vehicle there from then on, or none.
+    plug: Option<bool>,
+    meter_age_ms: u64,
+    limit_age_ms: u64,
+}
+
+fn away() -> impl Strategy<Value = Away> {
+    (
+        prop_oneof![1 => Just(End::Restart), 1 => Just(End::NovaOff), 2 => Just(End::PowerCut)],
+        1u64..100_000,
+        prop_oneof![2 => Just(None), 2 => Just(Some(false)), 1 => Just(Some(true))],
+        prop_oneof![1 => Just(0), 2 => 0..=METER_AGE_MS],
+        prop_oneof![1 => Just(0), 2 => 0..=LIMIT_AGE_MS],
+    )
+        .prop_map(|(end, ms, plug, meter_age_ms, limit_age_ms)| Away {
+            end,
+            ms,
+            plug,
+            meter_age_ms,
+            limit_age_ms,
+        })
+}
+
+fn go_away(house: &mut House, away: Away) {
+    let now = house.h.now;
+    if let Some(there) = away.plug {
+        house.h.ctl.awake_state = if there { 0x03 } else { 0x01 };
+        if matches!(house.h.ctl.state, 0x01..=0x03) {
+            let _lost = house.h.ctl.wake_by_itself(now);
+        }
+    }
+    let (meter, limit) = (away.meter_age_ms, away.limit_age_ms);
+    if matches!(away.end, End::PowerCut) {
+        house.power_cut(away.ms, meter, limit);
+        return;
+    }
+    house.h.stored = house.h.flash.stored(now, meter, limit);
+    if matches!(away.end, End::Restart) {
+        house.h.crash_nova_blind(away.ms, Blind::Nothing, 0, false);
+    } else {
+        let settings = house.h.ch.settings();
+        house.h.jump(away.ms);
+        house.h.restart_nova(settings);
+    }
+}
+
+/// What the cases met beside `charger_support::limit::Restarts`.
+#[derive(Debug, Default)]
+struct NextCar {
+    /// The lock is kept by a stop of the user's: nothing can be said of the car.
+    locked: u32,
+    held: u32,
+    charges: u32,
+    /// The limit was still reached before the last unplug, and then with the lock released before.
+    ends_reached: u32,
+    ends_reached_after_an_unlock: u32,
+    /// The pause of a reached limit was handed over.
+    handed_over: u32,
+    /// A restart found the limit as it was before it was reached.
+    reached_not_stored: u32,
+}
+
+/// The car leaves and another one comes, with nothing in the way of Nova any more.
+fn next_car(house: &mut House, met: &mut NextCar) -> Result<(), TestCaseError> {
+    house.h.ctl.clear_overrides();
+    house.gate(false);
+    house.sun(Sun::Spare(25_000));
+    house.run(60_000);
+    let was_reached = reached(house);
+    let unlocked = !house.h.unlocks.is_empty();
+    house.plug(false);
+    house.run(150_000);
+    let held = match house.h.status() {
+        ChargeStatus::Paused { by } => by != PausedBy::Nova(PauseCause::Gate),
+        _ => false,
+    };
+    if house.h.ctl.boot_locked {
+        prop_assert!(held, "{:?}", house.h.status());
+        met.locked += 1;
+        return Ok(());
+    }
+    prop_assert_eq!(house.h.ch.state(house.h.now).energy.presence, Some(false));
+    prop_assert!(!reached(house));
+    met.ends_reached += u32::from(was_reached);
+    met.ends_reached_after_an_unlock += u32::from(was_reached && unlocked);
+    house.plug(true);
+    house.run(20_000);
+    prop_assert!(!reached(house));
+    if held {
+        met.held += 1;
+    } else {
+        prop_assert_eq!(house.h.status(), ChargeStatus::Charging);
+        met.charges += 1;
+    }
+    Ok(())
+}
+
+/// INV3: a plug-in that Nova sees never finds a reached limit, for any order of power cuts, restarts
+/// of Nova, reboots of the controller, unplugs and plug-ins; and the next car charges by itself.
+/// The oracle goes on over each restart from what is stored. Longer by hand:
+/// `PROPTEST_CASES=20000`.
+#[test]
+fn no_plug_in_finds_a_reached_limit() {
+    #[derive(Clone, Copy, Debug)]
+    enum Step {
+        Op(Op),
+        Away(Away),
+        /// The power goes before a change of the limit is stored: it is reached, or the car leaves
+        /// and the meter is saved at once.
+        LimitNotStored {
+            reached: bool,
+        },
+    }
+    let steps = proptest::collection::vec(
+        prop_oneof![
+            // Long enough to reach a limit, or a car that leaves just before a restart.
+            8 => (100_000u64..300_000).prop_map(|ms| Step::Op(Op::Run(ms))),
+            3 => (1_000u64..20_000).prop_map(|ms| Step::Op(Op::Run(ms))),
+            2 => Just(Step::Op(Op::Plug(false))),
+            3 => Just(Step::Op(Op::Plug(true))),
+            5 => away().prop_map(Step::Away),
+            2 => any::<bool>().prop_map(|reached| Step::LimitNotStored { reached }),
+            3 => (1_000u32..2_000)
+                .prop_map(|wh| Step::Op(Op::Cmd(Command::SetSessionLimit(LimitValue::EnergyWh(wh))))),
+            1 => small_limit().prop_map(Step::Op),
+            1 => Just(Step::Op(Op::Reboot)),
+            2 => op().prop_map(Step::Op),
+        ],
+        3..30,
+    );
+    let asked = std::env::var("PROPTEST_CASES").ok();
+    let cases = asked.and_then(|n| n.parse().ok()).unwrap_or(1_000);
+    let mut runner = TestRunner::new(ProptestConfig {
+        failure_persistence: None,
+        ..ProptestConfig::with_cases(cases)
+    });
+    let met = RefCell::new((Restarts::default(), NextCar::default()));
+    let result = runner.run(&(mode(), small_limit(), steps), |(mode, first, steps)| {
+        let mut house = house(mode);
+        let (restarts, cars) = &mut *met.borrow_mut();
+        run_op(&mut house, first);
+        for step in steps {
+            match step {
+                Step::Op(op) => {
+                    run_op(&mut house, op);
+                }
+                Step::LimitNotStored {
+                    reached: at_the_end,
+                } => {
+                    if at_the_end {
+                        for _ in 0..200 {
+                            if !reached(&house) {
+                                house.run(1_000);
+                            }
+                        }
+                    } else {
+                        run_op(&mut house, Op::Plug(false));
+                        house.run(15_000);
+                    }
+                    let was_reached = reached(&house);
+                    let away = Away {
+                        end: End::PowerCut,
+                        ms: 1_000,
+                        plug: None,
+                        meter_age_ms: if at_the_end { METER_AGE_MS } else { 0 },
+                        limit_age_ms: LIMIT_AGE_MS,
+                    };
+                    go_away(&mut house, away);
+                    let counts = house.h.ch.session_limit().is_some() && !reached(&house);
+                    cars.reached_not_stored += u32::from(was_reached && counts);
+                    house.run(1);
+                }
+                Step::Away(away) => {
+                    let was_reached = reached(&house);
+                    let note =
+                        matches!(away.end, End::Restart) && house.h.ch.own_pause_to_hand_over();
+                    go_away(&mut house, away);
+                    house.run(1);
+                    let by_gate = house.h.status() == by_nova(PauseCause::Gate);
+                    let kept = was_reached && reached(&house) && by_gate;
+                    cars.handed_over += u32::from(note && kept);
+                }
+            }
+        }
+        next_car(&mut house, cars)?;
+        restarts.add(&house.h.limit.restarts);
+        Ok(())
+    });
+    match result {
+        Ok(()) => {}
+        Err(TestError::Fail(reason, input)) => panic!("{reason}\n{input:?}"),
+        Err(e) => panic!("{e}"),
+    }
+    let (restarts, cars) = met.into_inner();
+    eprintln!("{cases} cases: {restarts:?} {cars:?}");
+    // A third at most of the shares measured over 20,000 cases.
+    let restarts = [
+        ("reached", restarts.reached, 0.08),
+        ("counting", restarts.counting, 0.5),
+        ("behind", restarts.behind, 0.01),
+        ("gone, saved open", restarts.gone_open, 0.08),
+        ("gone, reached", restarts.gone_reached, 0.004),
+        ("gone, counting", restarts.gone_counting, 0.003),
+        ("waits for the car", restarts.waits, 0.08),
+    ];
+    let cars = [
+        ("next car", cars.charges, 0.3),
+        ("ends reached", cars.ends_reached, 0.02),
+        ("after an unlock", cars.ends_reached_after_an_unlock, 0.01),
+        ("handed over", cars.handed_over, 0.001),
+        ("reached, not stored", cars.reached_not_stored, 0.01),
+    ];
+    let cars = cars.map(|(what, n, min)| (what, n as usize, min));
+    for (what, n, min) in restarts.into_iter().chain(cars) {
+        assert!(n as f64 > min * f64::from(cases), "{what}: {n} of {cases}");
+    }
 }

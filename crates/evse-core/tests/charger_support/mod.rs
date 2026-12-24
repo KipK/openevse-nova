@@ -52,7 +52,7 @@
 //! Change `m2-session-limits` (group 1): the oracle of the session limit is in [`limit`]. While the
 //! limit is reached, no `$FE` of Nova's is written, nor a `$SB` that ends the pause (INV2). The `$SB`
 //! of a pause that only waits (D4b) wakes nothing: it is judged by [`unlock`] instead of the caps, and by
-//! every other rule of a `$SB`.
+//! every other rule of a `$SB`. A restart takes the stored limit and meter of [`flash`].
 //!
 //! Change `m1-debug-console` (task 2.5): debug-console frames are recorded apart
 //! (`console_sent`), not in `sent`, and the state changes they cause are
@@ -62,6 +62,7 @@
 
 pub mod crash;
 pub mod day;
+pub mod flash;
 pub mod house;
 pub mod limit;
 pub mod unlock;
@@ -293,6 +294,9 @@ pub struct ChargerHarness {
     /// The oracles of [`crash`]; `None`: off.
     pub crashes: Option<crash::Crashes>,
     pub limit: limit::Limit,
+    pub flash: flash::Flash,
+    /// What the next restart finds stored: nothing, unless a test says so.
+    pub stored: flash::Stored,
     /// The unlocks ([`unlock`]): index in `sent`.
     pub unlocks: Vec<usize>,
     unlocked: Option<unlock::Unlocked>,
@@ -368,6 +372,8 @@ impl ChargerHarness {
             resent_above_cap: false,
             crashes: None,
             limit: limit::Limit::default(),
+            flash: flash::Flash::new(flash::Stored::default()),
+            stored: flash::Stored::default(),
             unlocks: Vec::new(),
             unlocked: None,
         }
@@ -411,7 +417,10 @@ impl ChargerHarness {
     }
 
     fn restart(&mut self, cfg: ChargerConfig, settings: UserSettings, hint: Option<u64>) {
-        let ch = Charger::new(cfg, settings);
+        let stored = core::mem::take(&mut self.stored);
+        let ch = Charger::new(cfg, settings)
+            .with_saved_session(&stored.meter)
+            .with_session_limit(stored.limit);
         self.ch = match hint {
             Some(created_ms) => ch.with_start_hint(StartHint::OwnPause, created_ms),
             None => ch,
@@ -433,7 +442,9 @@ impl ChargerHarness {
         self.first_seen_state = None;
         // A user pause is not persisted: the new run starts without one.
         self.pauses.clear();
-        self.limit = limit::Limit::default();
+        self.limit.restart(&stored);
+        self.limit.follow(&self.ch, self.now);
+        self.flash = flash::Flash::new(stored);
         self.run_frames.clear();
         self.active_reads.clear();
         self.last_seq = 0;
@@ -983,6 +994,7 @@ impl ChargerHarness {
         self.forget_undoable_after_an_active_read();
         // Its resumes are among the events.
         self.limit.follow(&self.ch, self.now);
+        self.flash.follow(&self.ch, self.now);
     }
 
     /// The first reading of a run that started with the hand-over hint: whether the hint may

@@ -62,8 +62,12 @@ impl SessionLimit {
         self.value.of(session).saturating_sub(self.from).min(target)
     }
 
-    /// Latches `reached` once the whole target is counted.
+    /// Latches `reached` once the whole target is counted. After a restart the session may be
+    /// behind the one that the limit counted from: it then counts again from there, in full (D5).
     pub(super) fn follow(&mut self, session: Option<Session>) {
+        if session.is_some() && !self.reached {
+            self.from = self.from.min(self.value.of(session));
+        }
         self.reached = self.used(session) >= self.value.target();
     }
 }

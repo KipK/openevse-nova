@@ -87,16 +87,23 @@ fn press(house: &mut House) -> ButtonAction {
 
 // ---- The boot lock does not outlast a wait ------------------------------------------------------
 
-/// Nova kept its power.
+/// The controller alone, then Nova too.
 #[test]
 fn scenario_power_cut_with_a_limit_reached() {
-    for there in [true, false] {
+    for (nova_too, there) in [(false, true), (false, false), (true, true), (true, false)] {
         let mut house = stopped_by_the_limit();
         let from = house.h.sent.len();
-        house.reboot();
         house.h.ctl.awake_state = if there { 0x03 } else { 0x01 };
-        is_released(&mut house, 20_000);
-        assert!(house.h.index_of(from, "FS") < house.h.index_of(from, "SB"));
+        if nova_too {
+            house.power_cut(3_600_000, 0, 0);
+        } else {
+            house.reboot();
+        }
+        let on = house.h.now;
+        is_released(&mut house, if nova_too { UNLOCK_MS } else { 20_000 });
+        let sb = house.h.index_of(from, "SB").unwrap();
+        assert!(house.h.index_of(from, "FS").unwrap() < sb);
+        assert!(!nova_too || house.h.sent[sb].at_ms >= on + MIN_OFF_MS);
         assert_eq!(vehicle_connected(&house), Some(there));
         let limit = house.h.ch.session_limit();
         assert_eq!(limit.is_some_and(|v| v.limit.reached), there);

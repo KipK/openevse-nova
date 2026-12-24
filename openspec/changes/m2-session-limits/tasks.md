@@ -20,7 +20,7 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 - [x] 1.5 What ends it: resume, button, leaving Off. Verify: the scenarios of "A resume ends a reached limit"; INV2, INV4 on random sequences in the three modes [L1]
 - [x] 1.6 Boot lock in `rapi` (D4b). Verify: the scenarios of "A paused controller may be unlocked asleep"; the random sequences of "Link output invariants for the boot lock release" with the new pause target [L1]
 - [x] 1.7 Boot lock in the charger. Verify: the scenarios of "The boot lock does not outlast a wait", "Lock released at night"; every present scenario on the lock with an external stop, a user pause, mode Off or another gate unchanged; the test oracle allows `$SB` in a wait only on a controller read asleep since Nova's `$FS`, and the two solar tests of a start after a reboot expect `$FE` alone; the factory reset hold after a release; INV9 [L1]
-- [ ] 1.8 Restart (D4, D5). Verify: the scenarios of "The limit survives a restart", the restart scenarios of "Unplugging ends the limit"; INV3 on random orders of cut, restart, controller reboot, unplug and plug-in; hand-over of a pause by this gate [L1]
+- [x] 1.8 Restart (D4, D5). Verify: the scenarios of "The limit survives a restart", the restart scenarios of "Unplugging ends the limit"; INV3 on random orders of cut, restart, controller reboot, unplug and plug-in; hand-over of a pause by this gate [L1]
 - [ ] 1.9 Code review by a read-only `senior-dev`, and `safety-reviewer` on the group. Verify: findings fixed or answered
 
 ## 2. `config` (`rust-dev`)
