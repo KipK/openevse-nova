@@ -104,6 +104,16 @@ Any other closed gate keeps the lock: none of them needs to know if the car left
 - *What changes for solar:* after a power cut at night the start is `$FE` alone, no longer `$SB` then `$FE`. Two solar tests and the test oracle that forbids `$SB` during a solar pause change with it, on purpose (1.7).
 - *Left over, accepted:* a reset in the last second before `$SB`, itself unseen. `$FS` answers the boot notice at once, before the relay closes; only a line dead in Nova's receive direction from that very moment lets the charge go on, at the heartbeat fallback after 30 s. And a reboot between the resync's `$GC` and the first `$FS`, all its notices lost: the capacity rule does not see it, the next `$GG` or `$GC` corrects it within 30 s, and `$SB` alone wakes nothing.
 
+### D4c. The current is set again before every release
+
+Found by a random case of 1.11; older than this change, on `main` too. `$SB` starts a charge in 0x00. The release trusted a current applied before; a controller that has reset unseen since is back at its stored maximum. The charge then starts there, 32 A for a target of 6 A: about 1 s with the voltage check, up to 10 s without it and with `$AT` lost. Load shedding, the user's limit and the installer maximum are exposed alike: the link knows only the target.
+
+So `$SC` with the target goes right before each `$SB`, applied or not. Cost: one frame per release, about 50 ms.
+
+- *Alternative, a fresh `$GG` or `$GC`:* the first says nothing on a unit without the voltage check, the second needs a `$SC` after it.
+- *Not for `$FE`:* it wakes only a sleeping controller. One that resets with its lock off starts by itself, at its stored maximum, whatever Nova sends: the re-send after a reboot corrects it. Left over: an unseen reset into the sleep of the delay timer, then `$FE` before the next reading.
+- *Left over:* a reset between the answer of `$SC` and `$SB`, some milliseconds.
+
 ### D5. After a restart
 
 `used` is worked out again from the saved session, so it is at most one save period (300 s of charging) behind: no write while counting. If the restored session is lower than `from` (cut before the save, meter reset by the installer, damaged meter record), `from` becomes the restored value and the limit counts again in full. That is stored once, so a series of restarts cannot repeat it for ever: the next boot finds `from` equal to or lower than the session.

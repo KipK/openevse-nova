@@ -52,6 +52,25 @@ A release under a pause SHALL need all of these:
 - **WHEN** the debug console sent `$FE` to a controller read asleep and locked, and the `$GS` after it is lost
 - **THEN** no `$SB` is sent before a new `$GS` shows 0xFE
 
+### Requirement: The current is set again right before the release
+Before every `$SB` Nova SHALL send `$SC` with the current of the target in force, for a pause its cap, even when that current is already applied. `$SB` SHALL be the next control frame once that `$SC` is applied. Without an answer, after a refusal, or when the target's current changed meanwhile, no `$SB` SHALL be sent before a new `$SC`.
+
+#### Scenario: Unseen reset, then a resume
+- **WHEN** a controller asleep with its lock at 6 A resets unseen to 0x00 and its stored maximum of 32 A, and a run target of 6 A marked wake comes before the next reading
+- **THEN** `$SC 6 V` then `$SB` are sent, and the charge starts at 6 A
+
+#### Scenario: Unseen reset, no voltage check
+- **WHEN** the same happens 20 s after the reset, with a controller that measures its voltage itself, `$AT` lost, and a target of 10 A
+- **THEN** the charge starts at 10 A
+
+#### Scenario: Unseen reset, release under a pause
+- **WHEN** the reset comes between the `$GS` and the `$SB` of a release under a pause with a cap of 10 A
+- **THEN** no more than 10 A is set when the charge starts, and `$FS` follows at the first reading that shows it
+
+#### Scenario: Current not confirmed
+- **WHEN** the `$SC` before the release gets no answer
+- **THEN** no `$SB` is sent before a `$SC` is applied
+
 ## MODIFIED Requirements
 
 ### Requirement: Retries of control commands use the current target
