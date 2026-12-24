@@ -9,9 +9,13 @@ use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
 use config::{
-    encode, validate_system, EnergyRecord, Record, RecordKey, SystemInput, BUILD_FLOOR_UNIX_S,
+    encode, validate_system, EnergyRecord, Record, RecordKey, SystemInput, UserRecord,
+    BUILD_FLOOR_UNIX_S,
 };
-use evse_core::charger::{Mode, TemporarySetting, UserSettings, TEMPORARY_MAX_S};
+use evse_core::charger::{
+    LimitValue, Mode, SessionLimit, TemporarySetting, UserSettings, SESSION_LIMIT_MAX_WH,
+    TEMPORARY_MAX_S,
+};
 use nova_nvs::{build_image, MqttSpec, SheddingSpec, SolarSpec, Spec, SystemSpec};
 use nvs_map::{CacheAdmit, FlashStats, RamFlash, RecordMap, CACHE_HOT_LINES, CACHE_LINE};
 
@@ -113,13 +117,16 @@ fn unit(largest: bool) -> Vec<u8> {
 /// `test_wear_of_user_writes_through_the_api`: Off at the previous limit, then Normal with a new
 /// limit of 6 to 31 A, no temporary limit. The others toggle Off and Normal with a new limit of 6
 /// to 79 A each write, and a temporary limit (the largest user record) never, on every third write
-/// or on every write. Smaller items fit more per page, so a garbage collection rescans more.
+/// or on every write. The last two (m2-session-limits) put the largest session limit in every
+/// record, so it is in v2: alone, or with `Always`'s temporary limit. Smaller items fit more per page, so a garbage collection rescans more.
 #[derive(Clone, Copy, Debug)]
 enum Pattern {
     L2Wear,
     Never,
     EveryThird,
     Always,
+    Limit,
+    LimitAndTemporary,
 }
 
 const PATTERNS: [Pattern; 4] = [
@@ -140,9 +147,9 @@ fn user_record(i: u32, pattern: Pattern) -> Vec<u8> {
         _ => 6_000 + (i * 1_000) % 74_000,
     };
     let temporary = match pattern {
-        Pattern::L2Wear | Pattern::Never => false,
+        Pattern::L2Wear | Pattern::Never | Pattern::Limit => false,
         Pattern::EveryThird => i.is_multiple_of(3),
-        Pattern::Always => true,
+        Pattern::Always | Pattern::LimitAndTemporary => true,
     };
     let user = UserSettings {
         mode: if off { Mode::Off } else { Mode::Normal },
@@ -153,9 +160,18 @@ fn user_record(i: u32, pattern: Pattern) -> Vec<u8> {
             until_unix_s: set_at + u64::from(TEMPORARY_MAX_S),
         }),
     };
-    encode(&Record::User(user.into()))
-        .expect("a valid user record")
-        .to_vec()
+    let limit =
+        matches!(pattern, Pattern::Limit | Pattern::LimitAndTemporary).then_some(SessionLimit {
+            value: LimitValue::EnergyWh(SESSION_LIMIT_MAX_WH),
+            from: u32::MAX - i,
+            reached: true,
+        });
+    encode(&Record::User(UserRecord {
+        settings: user,
+        limit,
+    }))
+    .expect("a valid user record")
+    .to_vec()
 }
 
 /// Flash calls of a run of user stores.
@@ -238,6 +254,42 @@ fn scenario_wear_of_user_writes_is_measured() {
             assert!(run.erases * 1000 <= WRITES * 11, "{} erases", run.erases);
             assert!(run.erases >= WRITES / 200, "no garbage collection measured");
             assert_eq!(run.worst_erases_per_store, 1);
+        }
+    }
+}
+
+/// m2-session-limits D6 wear with user records in v2: 10,000 writes with the largest session
+/// limit cost at most 0.0135 sector erases each with a temporary limit too (the largest user
+/// record, 0.0124 to 0.0134 measured), 0.0093 without (0.0086 to 0.0092), and no store does more than the bounds of `worst_store_operation_counts`
+/// and `worst_store_reads_with_the_hot_lines_only`. The figures are printed for design D6
+/// (`--nocapture`).
+#[test]
+fn scenario_wear_of_user_writes_with_a_session_limit_is_measured() {
+    const WRITES: u32 = 10_000;
+    for largest in [false, true] {
+        for (pattern, per_10k) in [(Pattern::Limit, 93), (Pattern::LimitAndTemporary, 135)] {
+            let run = user_stores(largest, pattern, WRITES);
+            let hot = user_stores_with(largest, pattern, 1_000, lines::<CACHE_HOT_LINES>);
+            println!(
+                "largest={largest} pattern={pattern:?} ({} B): {} sector erases, {:.4} per write; worst store {} write/erase calls, {} reads, {} with the hot lines only",
+                user_record(1, pattern).len(),
+                run.erases,
+                f64::from(run.erases) / f64::from(WRITES),
+                run.worst_ops,
+                run.worst_reads,
+                hot.worst_reads
+            );
+            assert!(
+                run.erases * 10_000 <= WRITES * per_10k,
+                "{} erases",
+                run.erases
+            );
+            assert!(run.erases >= WRITES / 200, "no garbage collection measured");
+            assert_eq!(run.worst_erases_per_store, 1);
+            assert!(run.worst_plain_ops <= 5, "{} calls", run.worst_plain_ops);
+            assert!(run.worst_ops <= 24, "{} calls", run.worst_ops);
+            assert!(run.worst_reads <= 60, "{}", run.worst_reads);
+            assert!(hot.worst_reads <= 300, "{}", hot.worst_reads);
         }
     }
 }

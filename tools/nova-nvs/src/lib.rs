@@ -20,12 +20,13 @@ use std::task::{Context, Poll, Waker};
 use std::{format, vec};
 
 use config::{
-    encode, encode_version, validate_ap_psk, validate_installer, validate_mqtt, validate_shedding,
-    validate_solar, validate_system, validate_user, Credentials, EnergyRecord, Installer,
-    MqttInput, MqttMeasurementsInput, Provisioning, Record, RecordKey, Secret, SheddingInput,
-    SolarInput, SystemInput, DEFAULT_NOMINAL_VOLTAGE_MV,
+    encode, encode_version, validate_ap_psk, validate_installer, validate_mqtt,
+    validate_session_limit, validate_shedding, validate_solar, validate_system, validate_user,
+    Credentials, EnergyRecord, Installer, MqttInput, MqttMeasurementsInput, Provisioning, Record,
+    RecordKey, Secret, SheddingInput, SolarInput, SystemInput, UserRecord,
+    DEFAULT_NOMINAL_VOLTAGE_MV,
 };
-use evse_core::charger::{Mode, UserSettings};
+use evse_core::charger::{LimitValue, Mode, SessionLimit, UserSettings};
 use evse_core::shedding::Settings;
 use evse_core::solar::{self, Battery, Reference};
 use nvs_map::{RamFlash, RecordMap, FLASH_SECTOR};
@@ -166,6 +167,8 @@ pub struct Spec {
     /// Mode Solar in the user record, whatever `solar` says; exclusive with `user_off`.
     pub user_solar: bool,
     pub user_limit_ma: Option<u32>,
+    /// The session limit of the user record, which is then written in v2 (m2-session-limits D6).
+    pub session_limit: Option<SessionLimit>,
     pub installer_pin: Option<String>,
     /// Salt of the credentials record. `None`: 16 bytes of the host's `/dev/urandom`.
     pub pin_salt: Option<[u8; 16]>,
@@ -333,7 +336,7 @@ fn records(spec: &Spec) -> Result<Vec<Record>, String> {
         (false, true) => Mode::Solar,
         (false, false) => Mode::Normal,
     };
-    if mode != Mode::Normal || spec.user_limit_ma.is_some() {
+    if mode != Mode::Normal || spec.user_limit_ma.is_some() || spec.session_limit.is_some() {
         // Without a limit the user record follows the installer maximum, as
         // `UserSettings::defaults` does.
         let permanent_ma = spec
@@ -346,7 +349,13 @@ fn records(spec: &Spec) -> Result<Vec<Record>, String> {
             temporary: None,
         };
         validate_user(&user).map_err(|e| format!("user: {e:?}"))?;
-        out.push(Record::User(user.into()));
+        if let Some(limit) = &spec.session_limit {
+            validate_session_limit(limit).map_err(|e| format!("session limit: {e:?}"))?;
+        }
+        out.push(Record::User(UserRecord {
+            settings: user,
+            limit: spec.session_limit,
+        }));
     }
     if let Some(s) = &spec.system {
         let system = validate_system(&SystemInput {
@@ -448,17 +457,18 @@ pub fn ap_psk_matches(image: &[u8], ap_psk: &str) -> Result<Option<bool>, String
 }
 
 /// One line per record of an image, without any secret: the key, whether it decodes and, when it
-/// does, its version; then mode Solar and the solar settings where they are stored.
+/// does, its version; then mode Solar, the session limit and the solar settings where they are
+/// stored.
 pub fn inspect_image(image: &[u8]) -> Result<Vec<String>, String> {
     let mut lines: Vec<String> = load_records(image)?
         .iter()
         .map(|(key, bytes)| {
             // The version byte follows the key; it means something only once the record decoded.
-            let (state, solar) = match (config::decode(*key, bytes), bytes.get(1)) {
-                (Ok(record), Some(version)) => (format!("ok, v{version}"), solar_of(&record)),
+            let (state, details) = match (config::decode(*key, bytes), bytes.get(1)) {
+                (Ok(record), Some(version)) => (format!("ok, v{version}"), details_of(&record)),
                 _ => ("unreadable".into(), String::new()),
             };
-            format!("{key:?}: {state} ({} B){solar}", bytes.len())
+            format!("{key:?}: {state} ({} B){details}", bytes.len())
         })
         .collect();
     if lines.is_empty() {
@@ -467,10 +477,28 @@ pub fn inspect_image(image: &[u8]) -> Result<Vec<String>, String> {
     Ok(lines)
 }
 
-/// What a record says about solar charging, in the words of the options; empty when it says nothing.
-fn solar_of(record: &Record) -> String {
+/// What a record says about solar charging and a session limit, in the words of the options; empty
+/// when it says nothing.
+fn details_of(record: &Record) -> String {
     match record {
-        Record::User(user) if user.settings.mode == Mode::Solar => ", mode solar".into(),
+        Record::User(user) => {
+            let mut out = String::new();
+            if user.settings.mode == Mode::Solar {
+                out.push_str(", mode solar");
+            }
+            if let Some(limit) = user.limit {
+                let (value, unit) = match limit.value {
+                    LimitValue::DurationS(s) => (s, "s"),
+                    LimitValue::EnergyWh(wh) => (wh, "Wh"),
+                };
+                let reached = if limit.reached { ", reached" } else { "" };
+                out.push_str(&format!(
+                    ", session limit {value} {unit} from {}{reached}",
+                    limit.from
+                ));
+            }
+            out
+        }
         Record::Installer(i) if i.solar() != solar::Settings::DEFAULT => {
             let s = i.solar();
             let option = if s.enabled { "on" } else { "off" };

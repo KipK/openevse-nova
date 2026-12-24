@@ -3,6 +3,8 @@ use std::format;
 use std::io::Read;
 use std::prelude::v1::*;
 
+use evse_core::charger::{LimitValue, SessionLimit};
+
 use crate::{
     ap_psk_matches, build_image, inspect_image, table, MqttSpec, SheddingSpec, SolarSpec, Spec,
     SystemSpec,
@@ -32,6 +34,11 @@ options:
                               delay is --shedding-refresh-delay-s)
   --user-off | --user-solar   user record in mode Off or Solar (else Normal)
   --user-limit-ma N           permanent limit of the user record
+  --session-limit-s N | --session-limit-wh N
+                              session limit of the user record (v2): 300 to 86400 s of charging
+                              or 1000 to 200000 Wh
+  --session-limit-from N      the session when it was set, in its unit (default 0)
+  --session-limit-reached     the limit is reached
   --aged-for-installer-ma N   store the user record again until the next store of an
                               installer maximum of N mA collects garbage (L2 tests)
   --with-energy               write a zero energy record (the sixth key of the map)
@@ -98,6 +105,7 @@ fn provision(args: &[String], stdin: &mut dyn Read) -> Result<String, String> {
     let (mut fixture, mut ssid, mut hostname, mut sntp) = (false, None, None, None);
     let mut mqtt = MqttSpec::new("", "", "");
     let mut mqtt_flags = false;
+    let (mut limit, mut from, mut reached) = (None, None, false);
     let mut it = args.iter();
     while let Some(flag) = it.next() {
         let mut value = || it.next().cloned().ok_or(format!("{flag} needs a value"));
@@ -168,6 +176,19 @@ fn provision(args: &[String], stdin: &mut dyn Read) -> Result<String, String> {
             "--solar-hold-s" => solar(&mut spec).hold_s = number(&value()?)?,
             "--solar-battery" => solar(&mut spec).battery = value()?,
             "--user-limit-ma" => spec.user_limit_ma = Some(number(&value()?)?),
+            "--session-limit-s" | "--session-limit-wh" => {
+                let n = number(&value()?)?;
+                let value = if flag == "--session-limit-s" {
+                    LimitValue::DurationS(n)
+                } else {
+                    LimitValue::EnergyWh(n)
+                };
+                if limit.replace(value).is_some() {
+                    return Err("give one of --session-limit-s and --session-limit-wh".into());
+                }
+            }
+            "--session-limit-from" => from = Some(number(&value()?)?),
+            "--session-limit-reached" => reached = true,
             "--with-energy" => spec.with_energy = true,
             "--aged-for-energy" => spec.aged_for_energy = true,
             "--user-off" => spec.user_off = true,
@@ -176,6 +197,17 @@ fn provision(args: &[String], stdin: &mut dyn Read) -> Result<String, String> {
             other => return Err(format!("unknown argument {other:?}\n{USAGE}")),
         }
     }
+    spec.session_limit = match limit {
+        Some(value) => Some(SessionLimit {
+            value,
+            from: from.unwrap_or(0),
+            reached,
+        }),
+        None if from.is_some() || reached => {
+            return Err("--session-limit-from and -reached need a session limit".into())
+        }
+        None => None,
+    };
     let out = out.ok_or("--out is required")?;
     let mut offset = None;
     let size = match (size, table_path) {

@@ -678,3 +678,69 @@ fn scenario_inspect_reports_whether_the_mqtt_record_decodes_never_a_value() {
     let lines = inspect_image(&damaged).unwrap().join("\n");
     assert!(lines.contains("Mqtt: unreadable"), "{lines}");
 }
+
+/// m2-session-limits 2.4: the `--session-limit-*` flags write a user record in v2, which a boot
+/// reads back and `inspect` shows; without them the record is v1.
+#[test]
+fn session_limit_options_write_a_v2_user_record() {
+    use evse_core::charger::{LimitValue, SessionLimit};
+    let out = temp("limit.bin");
+    let provision = |extra: &[&str]| {
+        let mut args = vec!["provision", "--out", &out, "--size", "0x5000"];
+        args.extend_from_slice(&["--installer-max-ma", "32000"]);
+        args.extend_from_slice(extra);
+        run(&args, "")?;
+        let image = std::fs::read(&out).unwrap();
+        let lines = run(&["inspect", &out], "").unwrap();
+        let user = lines.lines().find(|l| l.starts_with("User"));
+        Ok::<_, String>((manager(&image), user.map(String::from)))
+    };
+
+    let (m, line) = provision(&["--session-limit-wh", "10000"]).expect("valid");
+    let limit = SessionLimit {
+        value: LimitValue::EnergyWh(10_000),
+        from: 0,
+        reached: false,
+    };
+    assert_eq!(m.boot_session_limit(), Some(limit));
+    assert_eq!(m.boot_settings().permanent_ma, 32_000);
+    assert!(!m.warnings().user_settings_lost);
+    assert_eq!(
+        line.as_deref(),
+        Some("User: ok, v2 (17 B), session limit 10000 Wh from 0")
+    );
+
+    let reached = [
+        "--session-limit-s",
+        "7200",
+        "--session-limit-from",
+        "60",
+        "--session-limit-reached",
+        "--user-solar",
+    ];
+    let (m, line) = provision(&reached).expect("valid");
+    let limit = SessionLimit {
+        value: LimitValue::DurationS(7_200),
+        from: 60,
+        reached: true,
+    };
+    assert_eq!(m.boot_session_limit(), Some(limit));
+    assert_eq!(
+        line.as_deref(),
+        Some("User: ok, v2 (17 B), mode solar, session limit 7200 s from 60, reached")
+    );
+
+    let (m, line) = provision(&["--user-limit-ma", "16000"]).expect("valid");
+    assert_eq!(m.boot_session_limit(), None);
+    assert!(line.expect("a user record").starts_with("User: ok, v1"));
+
+    for refused in [
+        &["--session-limit-s", "299"][..],
+        &["--session-limit-wh", "200001"],
+        &["--session-limit-s", "300", "--session-limit-wh", "1000"],
+        &["--session-limit-from", "1"],
+        &["--session-limit-reached"],
+    ] {
+        assert!(provision(refused).is_err(), "{refused:?}");
+    }
+}

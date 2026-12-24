@@ -123,8 +123,10 @@ v2 = v1 plus an optional limit (kind, target `u32`, from `u32`, reached), at mos
 | Moment | Writes |
 |---|---|
 | Set, reached, ended | 1 each, each at most 30 s late; nothing while counting |
-| Two uses a day | 6 writes, about 0.06 sector erases [est from A8] of about 2.5 in total for a day with 18 h of charging |
-| An automation setting a new limit every second | 1 write per 30 s, the bound of today: 2,880 a day, about 43 years |
+| Two uses a day | 6 writes, about 0.06 sector erases of about 2.5 in total for a day with 18 h of charging |
+| An automation setting a new limit every second | 1 write per 30 s, the bound of today: 2,880 a day, about 51 years; about 35 with a temporary limit in the record too |
+
+Wear of one user write in v2, measured (`tools/nova-nvs/tests/wear.rs`, 10,000 writes, L2 fixture's unit and unit with every record at its largest) [L1]: 0.0086 to 0.0092 sector erases with the largest session limit (21 B record), 0.0124 to 0.0134 with a temporary limit too (34 B, the largest user record). In v1 it stays 0.0062 to 0.0099 (`m1-config` D6), so A8 does not hold for v2. Mode toggled without pause (2 writes per 10 s, limit and temporary limit in the record): about 6 years of continuous attack, against 8 today.
 
 ### D7. API
 
