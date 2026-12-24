@@ -277,24 +277,22 @@ impl Charger {
         }
     }
 
-    /// The session that core 0's meter saved, given right after the creation (change
-    /// `m2-session-limits`, design D2): the session so far goes on from it.
-    pub fn with_saved_session(mut self, saved: &Saved) -> Charger {
+    /// The session that core 0's meter saved and the session limit as last stored (change
+    /// `m2-session-limits`, design D2, D5): the session so far goes on from the first, and the
+    /// limit goes on counting it. Call it right after the creation, before any other input.
+    ///
+    /// The caller has checked the limit's value against [`SESSION_LIMIT_MIN_S`] and the other
+    /// bounds: here a target of 0 would be reached at once. A reached limit closes its gate before
+    /// anything is sent. If the saved session is behind the limit's start, that start moves back to
+    /// it: a settings change, stored once.
+    ///
+    /// It takes `&mut self` and is not a builder: moves of the [`Charger`] are not elided, and two
+    /// by-value builders cost 9.8 KB of the firmware's boot stack.
+    pub fn restore_session(&mut self, saved: &Saved, limit: Option<SessionLimit>) {
         self.energy = EnergyTracker::restored(saved);
-        self
-    }
-
-    /// The session limit as last stored, given right after [`Charger::with_saved_session`], whose
-    /// session it goes on counting (change `m2-session-limits`, design D5). The caller has checked
-    /// its value against [`SESSION_LIMIT_MIN_S`] and the other bounds: here a target of 0 would be
-    /// reached at once. A reached one closes its
-    /// gate before anything is sent. If the saved session is behind the limit's start, that start
-    /// moves back to it: a settings change, stored once.
-    pub fn with_session_limit(mut self, stored: Option<SessionLimit>) -> Charger {
-        self.user.session_limit = stored;
+        self.user.session_limit = limit;
         self.user.follow_session(self.energy.session());
         self.resolution = first_resolution(&self.cfg, self.ages, &self.link, &self.user);
-        self
     }
 
     /// The previous run's hand-over (changes `m2-ota-not-while-charging` D5, I7, and

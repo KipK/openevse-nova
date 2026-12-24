@@ -433,9 +433,8 @@ impl ChargerHarness {
 
     fn restart(&mut self, cfg: ChargerConfig, settings: UserSettings, hint: Option<u64>) {
         let stored = core::mem::take(&mut self.stored);
-        let ch = Charger::new(cfg, settings)
-            .with_saved_session(&stored.meter)
-            .with_session_limit(stored.limit);
+        let mut ch = Charger::new(cfg, settings);
+        ch.restore_session(&stored.meter, stored.limit);
         self.ch = match hint {
             Some(created_ms) => ch.with_start_hint(StartHint::OwnPause, created_ms),
             None => ch,

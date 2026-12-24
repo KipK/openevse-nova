@@ -1030,14 +1030,13 @@ impl ConfigManager {
         self.user.boot.settings
     }
 
-    /// For `Charger::with_session_limit`, after `with_saved_session` with
-    /// [`ConfigManager::boot_session`]: the stored session limit, in range; `None` without one or
-    /// without a readable record.
+    /// For `Charger::restore_session`, with [`ConfigManager::boot_session`]: the stored session
+    /// limit, in range; `None` without one or without a readable record.
     pub fn boot_session_limit(&self) -> Option<SessionLimit> {
         self.user.boot.limit
     }
 
-    /// For `Charger::with_saved_session`: the saved meter at boot.
+    /// For `Charger::restore_session`: the saved meter at boot.
     pub fn boot_session(&self) -> Saved {
         saved_of(self.energy_boot.record)
     }
