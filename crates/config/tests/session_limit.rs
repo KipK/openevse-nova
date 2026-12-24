@@ -666,3 +666,91 @@ proptest! {
         }
     }
 }
+
+// ---- a v2 record read before the mark ----
+
+/// An image that reads a limit and is not marked valid yet: the limit ends or is removed, with or
+/// without an Off in the same turn.
+#[test]
+fn a_limit_gone_before_the_mark_leaves_the_v1_record() {
+    for unplugged in [false, true] {
+        for off in [false, true] {
+            let mut flash = commissioned();
+            flash.insert(
+                RecordKey::User as u8,
+                v2_bytes(false, 16_000, ENERGY, 10_000, 0, 0),
+            );
+            let mut n = Nova::boot_at(flash, charging_car(), 0, false);
+            n.advance(40_000);
+            assert!(n.limit().is_some() && n.writes.is_empty());
+            let at = n.h.now;
+            if off {
+                n.h.command(Command::SetMode(Mode::Off)).expect("accepted");
+                // A removal comes in the same turn, before the writer sees either.
+                if unplugged {
+                    n.flush();
+                }
+            }
+            if unplugged {
+                n.unplug();
+            } else {
+                n.command(Command::ClearSessionLimit);
+            }
+            assert_eq!(n.limit(), None);
+            n.advance(LIMIT_WRITE_DELAY_MS);
+            let v1 = user_bytes(off, 16_000, None);
+            let case = (unplugged, off);
+            if off {
+                // At once, whatever the format.
+                assert_eq!(n.writes[0].0, at, "{case:?}");
+            }
+            // An unplug is seen a few seconds after the Off, which was then stored with the
+            // limit still in force.
+            let writes = 1 + usize::from(off && unplugged);
+            assert_eq!(n.writes.len(), writes, "{case:?}");
+            assert_eq!(n.writes[writes - 1].1, v1, "{case:?}");
+            n.confirm();
+            n.advance(60_000);
+            assert!(!n.m.user_write_pending(), "{case:?}");
+            assert_eq!(n.writes.len(), writes, "{case:?}");
+            assert_eq!(n.flash[&(RecordKey::User as u8)], v1, "{case:?}");
+        }
+    }
+}
+
+// ---- INV8: counting writes nothing ----
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(32))]
+    /// Over limits set, removed, reached and counting for any time, a write follows a change of
+    /// the settings or of the limit, never the count.
+    #[test]
+    fn inv8_counting_writes_nothing(
+        steps in proptest::collection::vec(
+            (proptest::option::weighted(0.4, proptest::option::of(300u32..900)), 1u64..60),
+            1..12),
+    ) {
+        let mut n = Nova::new();
+        let value_of = |n: &Nova| (n.h.ch.state(n.h.now).settings, n.limit());
+        let mut last = value_of(&n);
+        let mut changes = 0;
+        let mut count = |n: &Nova, changes: &mut usize| {
+            let value = value_of(n);
+            *changes += usize::from(value != last);
+            last = value;
+        };
+        for (command, wait_10_s) in steps {
+            match command {
+                Some(Some(s)) => n.set_limit(LimitValue::DurationS(s)),
+                Some(None) => n.command(Command::ClearSessionLimit),
+                None => {}
+            }
+            count(&n, &mut changes);
+            for _ in 0..wait_10_s {
+                n.advance(10_000);
+                count(&n, &mut changes);
+            }
+        }
+        prop_assert!(n.writes.len() <= changes, "{} writes, {changes} changes", n.writes.len());
+    }
+}
