@@ -288,7 +288,8 @@ paths:
         Maps to `SetMode`. A persisted, idempotent setting. `off` is the persistent "do not charge"
         and pauses at once. `normal` or `solar` from `off` is accepted; its implied resume waits
         for the end of the minimum off time (`resume_in_ms` in the state). `solar` charges with the
-        spare solar power and is refused while the solar option is off.
+        spare solar power and is refused while the solar option is off. Leaving `off` (for `normal`
+        or `solar`) removes a reached session limit; one still counting stays.
       security: []
       requestBody:
         required: true
@@ -504,8 +505,9 @@ paths:
         `energy_wh` (energy given to the vehicle); both or neither is 400. The limit counts from
         the moment it is set, or from plug-in when it is set with no vehicle, and counts only
         while charging. When it is reached the charge pauses (gate `session_limit`). Unplugging
-        ends it; so does a resume once it is reached. A new limit replaces the previous one,
-        reached or not. It needs no clock. The state shows it as `session_limit`.
+        ends it. Once it is reached, it also ends by a resume, by the button of the charger, or
+        when the mode leaves `off` (`off`, then `normal` or `solar`). A new limit replaces the
+        previous one, reached or not. It needs no clock. The state shows it as `session_limit`.
       security: []
       requestBody:
         required: true
@@ -635,7 +637,7 @@ paths:
         pause). A resume with nothing to resume is an accepted no-op. In mode Solar a resume is
         also accepted when only the solar cap closes the gate: the charge then waits for the sun
         (`below_minimum` closed, `solar.state` `waiting`). A reached session limit does not refuse
-        a resume: an accepted resume removes the limit.
+        a resume: an accepted resume removes a reached limit; one still counting stays.
       security: []
       requestBody:
         $ref: "#/components/requestBodies/Empty"
