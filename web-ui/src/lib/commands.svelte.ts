@@ -1,5 +1,6 @@
 // D4: the HTTP response accepts an intent, and a later stream state confirms it.
 import { ApiError } from './api';
+import { limitTarget } from './charge';
 import type { ApiCode } from './api';
 import type { createConnection, State } from './connection.svelte';
 
@@ -11,7 +12,8 @@ export type Command =
   | { kind: 'mode'; mode: State['mode'] }
   | { kind: 'permanent-limit'; limitMa: number }
   | { kind: 'temporary-limit'; limitMa: number; durationS: number }
-  | { kind: 'clear-temporary-limit' | 'pause' | 'stay-paused' | 'resume' };
+  | { kind: 'session-limit'; byEnergy: boolean; target: number }
+  | { kind: 'clear-temporary-limit' | 'clear-session-limit' | 'pause' | 'stay-paused' | 'resume' };
 
 export interface CommandFailure {
   code: ApiCode;
@@ -57,6 +59,7 @@ function bodyFor(command: Command) {
     case 'mode': return { mode: command.mode };
     case 'permanent-limit': return { limit_ma: command.limitMa };
     case 'temporary-limit': return { limit_ma: command.limitMa, duration_s: command.durationS };
+    case 'session-limit': return command.byEnergy ? { energy_wh: command.target } : { duration_s: command.target };
     default: return {};
   }
 }
@@ -74,6 +77,10 @@ function confirms(state: State, command: Command, revision: number): boolean {
       return hasRevision && state.limits.temporary?.limit_ma === command.limitMa;
     case 'clear-temporary-limit':
       return hasRevision && state.limits.temporary === null;
+    case 'session-limit':
+      return hasRevision && limitTarget(state.session_limit, command.byEnergy) === command.target;
+    case 'clear-session-limit':
+      return hasRevision && state.session_limit === null;
     case 'pause':
       return state.requested.kind === 'pause' && pausedBy === 'user_pause';
     case 'stay-paused':

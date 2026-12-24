@@ -209,6 +209,47 @@ test('scenario_smallest_phone_french_all_warnings', async ({ page }) => {
   await expectViewportFit(page, 'cable and all French warnings');
 });
 
+test('scenario_no_scrolling, a limit in progress or reached, French, every warning, three modes', async ({ page }) => {
+  test.setTimeout(60_000);
+  await page.setViewportSize({ width: 360, height: 640 });
+  await page.addInitScript(() => localStorage.setItem('nova.lang', 'fr'));
+  const charger = await fakeCharger(page);
+  for (const name of ['energy', 'time', 'waiting', 'reached_energy', 'reached_time']) {
+    const base = states[`session_limit_${name}`];
+    for (const mode of ['normal', 'solar', 'off']) {
+      const status = base.status.kind === 'disconnected' ? base.status : { ...base.status, kind: 'paused', paused_by: 'mode_off' };
+      states.limited = {
+        ...base, mode, solar: states.solarHolding.solar,
+        // A solar sentence beside the figures of a limit, the longest page.
+        ...mode === 'solar' && { limits: { ...base.limits, binding: 'solar' } },
+        ...mode === 'off' && { status, closed_gates: ['mode_off', ...base.closed_gates] },
+      };
+      await charger.send('limited', true);
+      await expect(page.locator('.modes button')).toHaveCount(3);
+      await expect(page.locator('.facts small')).toBeVisible();
+      await page.screenshot({ path: `test-results/screens/charge-limit-${name}-${mode}-fr-360.png` });
+      await expectViewportFit(page, `${name}, ${mode}`);
+    }
+  }
+});
+
+test('scenario_smallest_phone, the limit of this charge in French', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  await page.addInitScript(() => localStorage.setItem('nova.lang', 'fr'));
+  await fakeCharger(page, 'session_limit_energy', true);
+  await page.getByRole('button', { name: 'Limite de charge' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Limite de charge' });
+  await dialog.getByRole('button', { name: 'Cette charge' }).click();
+  await expect(dialog.getByRole('button', { name: 'Enlever la limite' })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
+  expect(await dialog.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
+  for (const target of await dialog.locator('button').all()) {
+    const box = (await target.boundingBox())!;
+    expect(Math.min(box.width, box.height), await target.textContent() ?? '').toBeGreaterThanOrEqual(44);
+  }
+  await page.screenshot({ path: 'test-results/screens/limit-this-charge-fr-360.png' });
+});
+
 test('scenario_smallest_phone, the solar banners in French with three modes', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 640 });
   await page.addInitScript(() => localStorage.setItem('nova.lang', 'fr'));

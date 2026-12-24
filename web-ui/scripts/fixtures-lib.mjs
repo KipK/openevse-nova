@@ -127,6 +127,24 @@ function stateVariants(schemas, base) {
     s.limits.caps.user = 10000;
     s.requested.current_ma = 10000;
   });
+  // Session limits, with the longest figures the screen must hold.
+  add('session_limit_energy', (s) => {
+    s.session_limit = { target_wh: 200000, used_wh: 199900, reached: false };
+  });
+  add('session_limit_time', (s) => {
+    s.session_limit = { target_s: 86400, used_s: 84000, reached: false };
+  });
+  add('session_limit_waiting', (s) => {
+    Object.assign(s, clone(out.status_disconnected));
+    s.session_limit = { target_wh: 10000, used_wh: 0, reached: false };
+  });
+  function reached(s, limit) {
+    s.status = { kind: 'paused', paused_by: 'gate', fault_state: null };
+    pause(s, ['session_limit']);
+    s.session_limit = limit;
+  }
+  add('session_limit_reached_energy', s => reached(s, { target_wh: 200000, used_wh: 200000, reached: true }));
+  add('session_limit_reached_time', s => reached(s, { target_s: 7200, used_s: 7200, reached: true }));
   add('firmware_update', (s) => {
     s.firmware_update = { received_bytes: 524288, total_bytes: 1310720 };
   });

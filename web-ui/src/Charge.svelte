@@ -3,7 +3,7 @@
   import ChargeDialog from './ChargeDialog.svelte';
   import ChargeLimit, { type LimitDraft } from './ChargeLimit.svelte';
   import Reload from './Reload.svelte';
-  import { formatDuration, mainAction, warningSymbol } from './lib/charge';
+  import { formatDuration, limitTexts, mainAction, warningSymbol } from './lib/charge';
   import type { createConnection } from './lib/connection.svelte';
   import type { ControlState, createCommandRunner } from './lib/commands.svelte';
   import { getLang, t, formatNumber } from './lib/i18n.svelte';
@@ -21,7 +21,8 @@
   const desktop = $derived((width ?? 0) >= 900);
   let detailsDialog: ReturnType<typeof ChargeDialog>;
   let limitDialog = $state<ReturnType<typeof ChargeDialog>>();
-  let limitDraft = $state<LimitDraft>({ amps: 6, dirty: false, clampNotice: false, temporary: false, duration: 3600, processed: new WeakSet() });
+  let limitDraft = $state<LimitDraft>({ amps: 6, dirty: false, clampNotice: false, kind: 'permanent', duration: 3600, byEnergy: null,
+    seconds: null, wh: null, processed: new WeakSet() });
 
   const feedbackControls = ['mode', 'main'] as const;
   const symbols = { info: 'ⓘ', success: '✓', warning: warningSymbol, fault: '⨯' };
@@ -77,22 +78,31 @@
     ? symbols[health.banner.level]
     : statusKey === 'charge.status.off' ? '■' : snapshot ? statusSymbols[snapshot.status.kind] : '○');
 
-  const shedding = $derived(snapshot && health.layer === 'charger' ? sheddingBanner(snapshot) : null);
-  const solar = $derived(snapshot && health.layer === 'charger' ? solarBanner(snapshot) : null);
+  const limit = $derived(snapshot?.session_limit ? limitTexts(snapshot.session_limit) : null);
+  // A reached limit comes before every other reason, a fault apart. One still waiting for the car is said only when
+  // neither shedding nor solar speaks: a missing meter value stays visible.
+  const reached = $derived(health.layer === 'charger' && snapshot?.session_limit?.reached === true
+    && snapshot.status.kind !== 'fault');
+  const shedding = $derived(snapshot && health.layer === 'charger' && !reached ? sheddingBanner(snapshot) : null);
+  const solar = $derived(snapshot && health.layer === 'charger' && !reached ? solarBanner(snapshot) : null);
+  const limitKey = $derived(reached ? 'charge.limit.reached'
+    : snapshot?.session_limit?.reached === false && snapshot.vehicle_connected === false && !shedding && !solar
+      ? 'charge.limit.unplugged' : null);
   const bindingKey = $derived(snapshot && health.layer === 'charger'
-    ? shedding?.key ?? solar?.key ?? `charge.binding.${snapshot.limits.binding}` : null);
+    ? limitKey ?? shedding?.key ?? solar?.key ?? `charge.binding.${snapshot.limits.binding}` : null);
   const why = $derived.by(() => {
     const key = shedding?.why ?? solar?.why;
     return key ? t(key) : '';
   });
-  // Shedding and solar sentences wrap.
-  const sentence = $derived(!!shedding || !!solar);
+  // Limit, shedding and solar sentences wrap.
+  const sentence = $derived(!!limitKey || !!shedding || !!solar);
   const holdLeft = $derived(!shedding && solar?.holdMs !== undefined
     ? formatDuration(Math.ceil((solar.holdMs - elapsedMs) / 1000)) : '');
-  const gate = $derived(snapshot?.closed_gates.find(gate => gate !== 'mode_off'));
+  // A reached limit is not named where the banner says it in plain words.
+  const gate = $derived(snapshot?.closed_gates.find(gate => gate !== 'mode_off' && !(gate === 'session_limit' && reached)));
   // A shedding or solar pause closes "below minimum": the banner already names it, so it is not an "other item".
   const otherCount = $derived((snapshot?.closed_gates.filter(gate => gate !== 'mode_off'
-    && solar?.key !== `charge.gate.${gate}`
+    && solar?.key !== `charge.gate.${gate}` && !(gate === 'session_limit' && limitKey)
     && !(gate === 'below_minimum' && (snapshot.limits.binding === 'load_shedding' || snapshot.limits.binding === 'solar'))).length ?? 0)
     + (snapshot?.warnings.length ?? 0));
   const bannerLevel = $derived.by(() => {
@@ -122,10 +132,10 @@
   }
 </script>
 
-{#snippet fact(label: string, value: string, view: MeasurementView)}
+{#snippet fact(label: string, value: string, view: MeasurementView, of?: string)}
   <div class="tile" class:old={view.show === 'greyed'}>
-    <dt>{t(label)}</dt>
-    <dd>{value}</dd>
+    <dt>{label}</dt>
+    <dd>{value}{#if of}{' '}<small>{of}</small>{/if}</dd>
     {#if view.show === 'greyed' && health.layer !== 'browser'}
       <dd class="age">{t('charge.age', { duration: formatDuration((view.ageMs + connection.elapsed(now)) / 1000) })}</dd>
     {/if}
@@ -158,6 +168,8 @@
           <p class={{ repeated: sentence && gate === 'below_minimum' }}>{t(gateKey(gate, snapshot))}</p>
         {:else if bindingKey === `charge.paused.${snapshot?.status.paused_by}`}
           <!-- In mode Solar the banner says who paused. -->
+        {:else if reached && snapshot?.status.paused_by === 'gate'}
+          <!-- The banner says why. -->
         {:else if snapshot?.status.kind === 'paused' && snapshot.status.paused_by && snapshot.mode !== 'off' && resumeMs === null}
           <p>{t(`charge.paused.${snapshot.status.paused_by}`)}</p>
         {:else if gate && health.layer === 'charger'}
@@ -214,7 +226,7 @@
       <!-- Before the text: the styles count on the text being last, or just before the count. -->
       {#if holdLeft}<span class="sr-only">{t(`${bindingKey}.said`, { why })}</span>{/if}
       <strong class={{ wrap: sentence }} aria-hidden={holdLeft ? 'true' : undefined}>{t(bindingKey, { current: amps(health.allowedMaxMa),
-        why, time: holdLeft })}</strong>
+        why, time: holdLeft, value: limit?.target ?? '' })}</strong>
       {#if otherCount}
         <span class="banner-count">
           <span aria-hidden="true">{t('charge.more', { count: number.format(otherCount) })}</span>
@@ -225,9 +237,18 @@
   {/if}
 
   <dl class="facts">
-    {@render fact('charge.current', amps(current.show === 'none' ? null : current.value), current)}
-    {@render fact('charge.energy', energy.show === 'none' ? missing : t('unit.energy', { value: number.format(energy.value / 1000) }), energy)}
-    {@render fact('charge.time', time.show === 'none' ? missing : formatDuration(time.value + chargingElapsed), time)}
+    {@render fact(t('charge.current'), amps(current.show === 'none' ? null : current.value), current)}
+    <!-- A session limit takes the place of the figure it counts, so that the screen keeps its height. -->
+    {#if limit && !limit.time}
+      {@render fact(t('charge.limit.left', { left: limit.left }), limit.used, energy, t('charge.limit.of', { target: limit.target }))}
+    {:else}
+      {@render fact(t('charge.energy'), energy.show === 'none' ? missing : t('unit.energy', { value: number.format(energy.value / 1000) }), energy)}
+    {/if}
+    {#if limit?.time}
+      {@render fact(t('charge.limit.left', { left: limit.left }), limit.used, time, t('charge.limit.of', { target: limit.target }))}
+    {:else}
+      {@render fact(t('charge.time'), time.show === 'none' ? missing : formatDuration(time.value + chargingElapsed), time)}
+    {/if}
   </dl>
 
   <div class="controls">
@@ -367,6 +388,11 @@
   .live-charge .power-unit { font-size: .43em; }
   .flow { display: block; width: min(100%, 22rem); height: 30px; margin-block-start: 10px; }
   dd { margin: 1px 0 0; font-size: clamp(1.2rem, 3vw, 2rem); font-weight: 780; letter-spacing: -.045em; font-variant-numeric: tabular-nums; }
+  /* A limit's figure is longer: the columns follow their content. */
+  .facts:has(small) { grid-template-columns: repeat(3, auto); }
+  .facts:has(small) .tile { min-width: auto; }
+  .facts:has(small) dd:not(.age) { white-space: nowrap; }
+  dd small { font-size: .65em; font-weight: 600; letter-spacing: normal; }
   .age { font-size: .75rem; font-weight: 500; letter-spacing: normal; }
   .tile.old dd:not(.age) { text-decoration: underline dashed; text-underline-offset: .15em; }
   .controls {

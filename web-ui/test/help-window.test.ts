@@ -119,6 +119,7 @@ const pages: Record<string, [string, Topic][]> = {
     ['Help: Meter value is too old after (seconds)', 'refresh_delay'],
   ],
   '#installer': [['Help: Extra host names', 'extra_host_names']],
+  '#charge': [['Help: This charge', 'session_limit']],
 };
 
 describe('the "?" buttons', () => {
@@ -130,6 +131,10 @@ describe('the "?" buttons', () => {
     for (const [hash, table] of Object.entries(pages)) {
       await go(hash);
       if (hash === '#installer') await unfold();
+      if (hash === '#charge') {
+        await fireEvent.click(screen.getByRole('button', { name: 'This charge' }));
+        await settle();
+      }
       expect(helpButtons().map(b => b.getAttribute('aria-label')).sort(), hash).toEqual(table.map(([name]) => name).sort());
       const ids = new Set<string>();
       for (const [name, topic] of table) {
@@ -164,6 +169,15 @@ describe('the "?" buttons', () => {
 });
 
 describe('the help window', () => {
+  it('scenario_help: the French text of the limit of this charge', async () => {
+    setLang('fr');
+    fake.http.on('GET', raw('session_limit', 'fr'), text(200, help('Ce qui compte.')));
+    await start('#charge');
+    await fireEvent.click(screen.getByRole('button', { name: 'Cette charge' }));
+    await open('Aide : Cette charge');
+    expect(shown()).toContain('Ce qui compte.');
+  });
+
   it('Help for a proxy: says what to type for an https address, links to the guide and keeps the unsaved edit', async () => {
     fake.http.on('GET', raw('extra_host_names', 'en'), text(200, written));
     await start('#installer');
