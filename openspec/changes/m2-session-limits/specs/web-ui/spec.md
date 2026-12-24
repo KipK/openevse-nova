@@ -71,3 +71,14 @@ The main button SHALL offer "Switch back to Normal" in mode Off, "Pause" while N
 #### Scenario: Session limit reached at night in mode Solar
 - **WHEN** the session limit is reached in mode Solar and there is no sun either
 - **THEN** "Resume without limit" is offered, not "Stay paused"
+
+### Requirement: Durations use one format
+Every duration SHALL be shown as `m:ss` below one hour and `h:mm:ss` from one hour, in every screen and language, except the time of a session limit, which the user sets in steps of 30 min: it, its used part and its rest SHALL be shown in hours and minutes, as "45 min", "2 h" or "1 h 10".
+
+#### Scenario: Long session
+- **WHEN** `energy.session_charge_time_s` is 6120
+- **THEN** the charging time reads `1:42:00`
+
+#### Scenario: Time of a session limit
+- **WHEN** a session limit of 7200 s has 4210 s counted
+- **THEN** the screen shows "1 h 10 of 2 h" and "50 min left"
