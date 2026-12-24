@@ -54,6 +54,17 @@ A release under a pause SHALL need all of these:
 
 ## MODIFIED Requirements
 
+### Requirement: Retries of control commands use the current target
+A retried `$SC`, `$FS` or `$FE` SHALL be rebuilt from the target in force at re-send time, not copied from the failed attempt. A target change SHALL be able to pre-empt the retry of any lower-priority command.
+
+#### Scenario: Decrease during a retry window
+- **WHEN** `$SC 16 V` timed out and the target becomes 10 A before the re-send
+- **THEN** the next frame is `$SC 10 V`, not `$SC 16 V`
+
+#### Scenario: Re-send after a reboot gets no answer
+- **WHEN** the boot lock is disabled, the target in force is 32 A, `$AB` arrives, and the `$SC 32 V` sent at once gets no answer
+- **THEN** the next `$SC` is `$SC 6 V`, and no more than 6 A is asked for before the resync ends and a target of the new generation is given
+
 ### Requirement: Boot lock is released last
 When `$GS` shows the boot-lock flag 0x4000, Nova SHALL send `$SB` only after the heartbeat is available, the voltage is set, and a run target of the current generation that does not hold the controller has been applied, or by "A paused controller may be unlocked asleep". Otherwise `$SB` SHALL NOT be sent.
 
