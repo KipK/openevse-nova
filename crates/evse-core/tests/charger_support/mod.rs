@@ -1406,7 +1406,7 @@ impl ChargerHarness {
     }
 
     /// The latest state change is a reboot, after Nova's latest reading.
-    fn reboot_unread(&self) -> bool {
+    pub fn reboot_unread(&self) -> bool {
         let read = self.ch.link().snapshot().state;
         self.ctl.transitions.last().is_some_and(|t| {
             t.cause == Cause::Boot && read.is_none_or(|r| r.observed_at_ms <= t.at_ms)

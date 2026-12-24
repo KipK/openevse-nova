@@ -14,7 +14,7 @@ use evse_core::charger::{
 use evse_core::constraints::Gate;
 use evse_core::shedding::Settings as Shedding;
 use evse_core::solar::State;
-use link_support::{without_boot_notice, Cause, Override};
+use link_support::{without_boot_notice, Cause, Override, Transition};
 use rapi::link::{Health, TargetKind};
 
 const NIGHT: Sun = Sun::Spare(-300);
@@ -337,6 +337,57 @@ fn scenario_controller_that_wakes_after_the_release() {
         assert!(house.h.sent[fs].at_ms <= woken + 1_000);
         house.stays_asleep(600_000);
         assert_eq!(closed(&house), [Gate::SessionLimit]);
+    }
+}
+
+/// Accepted (D4b, "Left over"): the controller resets unseen between the reading and the `$SB`, which
+/// then starts a charge. It ends at the first reading that shows it.
+#[test]
+fn a_release_that_crosses_an_unseen_reset_starts_a_charge_that_ends_at_once() {
+    let at_night = || {
+        let mut house = house(Mode::Solar, NIGHT);
+        house.run(120_000);
+        house
+    };
+    let waits: [(fn() -> House, Gate); 2] = [
+        (stopped_by_the_limit, Gate::SessionLimit),
+        (at_night, Gate::BelowMinimum),
+    ];
+    for (wait, gate) in waits {
+        for (at_events, reset_ms) in [(true, 0), (true, 900), (false, 0), (false, 900)] {
+            let mut house = wait();
+            house.h.hold_for_update(1);
+            house.reboot();
+            house.stays_asleep(60_000);
+            house.h.ctl.at_events = at_events;
+            let from = house.h.sent.len();
+            while house.h.count(from, "GS") == 0 {
+                house.run(1);
+            }
+            house.run(reset_ms);
+            let _unseen = house.h.ctl.boot(house.h.now, false);
+            let (from, crossed) = (house.h.sent.len(), house.h.now);
+            house.h.hold_for_update(0);
+            assert_eq!(house.h.count(from, "SB"), 1);
+            assert!(house.h.crossed_a_reset);
+            let charge = |t: &Transition| t.at_ms == crossed && t.to == 0x03;
+            assert!(house.h.ctl.transitions.iter().any(charge), "no charge");
+
+            // `$AT 03` in that ms, else the resync that the next `$GG` starts.
+            while house.h.count(from, "FS") == 0 {
+                let read = house.h.ch.link().snapshot().state;
+                assert!(read.is_none_or(|s| s.value != 0x03), "read, but no $FS");
+                assert!(house.h.now < crossed + 1_000, "still charging");
+                house.run(1);
+            }
+            house.run(1);
+            house.stays_asleep(600_000);
+            assert_eq!(house.h.count(from, "FE"), 0);
+            assert_eq!(closed(&house), [gate]);
+            // Asleep again before Nova sees the boot: read as an external stop (design, S4b).
+            let by = if at_events { EXTERNAL } else { BY_GATE };
+            assert_eq!(house.h.status(), by);
+        }
     }
 }
 

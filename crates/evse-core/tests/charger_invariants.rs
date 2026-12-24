@@ -489,9 +489,16 @@ fn origin() -> impl Strategy<Value = u64> {
 const READ_MS: u64 = 6_000;
 
 /// The controller moves by itself after a boot that Nova has not read yet: on the wire that may only
-/// repeat the last reading, so the oracle cannot tell what Nova may know. Nova reads the boot first.
+/// repeat the last reading, so the oracle cannot tell what Nova may know. Nova reads the boot first,
+/// and no more: the press then comes with the resync just done, not seconds later.
 fn read_the_boot(h: &mut ChargerHarness) {
-    h.advance(h.unread_boot_until_ms.saturating_sub(h.now));
+    // Counted: the clock of the harness stops at its end.
+    for _ in h.now..h.unread_boot_until_ms {
+        if !h.reboot_unread() {
+            return;
+        }
+        h.advance(1);
+    }
 }
 
 fn apply(h: &mut ChargerHarness, op: Op) {
@@ -874,7 +881,10 @@ fn local_wake_cause(h: &ChargerHarness) -> Cause {
 /// Coverage: cases that exercised each path.
 #[derive(Default, Debug)]
 struct Counts {
+    /// Cases judged to their end.
     cases: u32,
+    /// Cases ended by a `$SB` that crossed an unseen reset.
+    crossed_a_reset: u32,
     fe: u32,
     sb: u32,
     fe_after_external: u32,
@@ -889,6 +899,15 @@ struct Counts {
     fe_solar_after_external: u32,
     /// Cases per path of [`crash::Crashes::hits`].
     crashes: BTreeMap<&'static str, u32>,
+}
+
+impl Counts {
+    /// What is not judged stays rare: 1 case of 270 000 measured.
+    fn check_crossed_resets(&self) {
+        let (ended, all) = (self.crossed_a_reset, self.cases + self.crossed_a_reset);
+        eprintln!("ended by a `$SB` that crossed a reset: {ended} of {all} cases");
+        assert!(ended * 1_000 <= all, "more than 0.1 % of the cases");
+    }
 }
 
 fn run_case(
@@ -931,6 +950,7 @@ fn run_harness(
         }
         apply(&mut h, op);
         if h.crossed_a_reset {
+            counts.borrow_mut().crossed_a_reset += 1;
             return Ok(());
         }
         if h.mode_off {
@@ -1021,6 +1041,7 @@ fn scenario_arbitrary_control_sequences() {
         Err(e) => panic!("{e}"),
     }
     let c = counts.into_inner();
+    c.check_crossed_resets();
     let pct = |n: u32| f64::from(n) * 100.0 / f64::from(c.cases.max(1));
     // Minimums at about 60 % of the shares measured over 10 000 cases (13.5, 10.6, 2.3,
     // 24.8 and 7.0 %): a strategy change that starves a path fails here.
@@ -1068,6 +1089,7 @@ fn scenario_mode_solar_ends_no_stop() {
         Err(e) => panic!("{e}"),
     }
     let c = counts.into_inner();
+    c.check_crossed_resets();
     let pct = |n: u32| f64::from(n) * 100.0 / f64::from(c.cases.max(1));
     // Minimums at about 60 % of the shares measured over 5 000 cases (44.7 and 10.3 %).
     let shares = [
@@ -1134,6 +1156,7 @@ fn scenario_hold_never_raises_the_current() {
         Err(e) => panic!("{e}"),
     }
     let c = counts.into_inner();
+    c.check_crossed_resets();
     let pct = |n: u32| f64::from(n) * 100.0 / f64::from(c.cases.max(1));
     // Minimums at about 60 % of the shares measured over 10 000 cases (89.5, 68.0, 25.5 and
     // 17.8 %).
@@ -1182,6 +1205,7 @@ fn scenario_lost_wake_reports_never_shorten_the_off_time() {
         Err(e) => panic!("{e}"),
     }
     let c = counts.into_inner();
+    c.check_crossed_resets();
     let share = f64::from(c.fs_after_unseen_closure) * 100.0 / f64::from(c.cases.max(1));
     eprintln!(
         "coverage over {} cases: $FS after an unseen closure: {share:.1} %",
@@ -1262,6 +1286,7 @@ fn scenario_nova_crashes_never_end_a_stop_that_is_not_novas() {
         Err(e) => panic!("{e}"),
     }
     let c = counts.into_inner();
+    c.check_crossed_resets();
     eprintln!("coverage over {} cases:", c.cases);
     for (what, n) in &c.crashes {
         eprintln!("  {what}: {n}");
