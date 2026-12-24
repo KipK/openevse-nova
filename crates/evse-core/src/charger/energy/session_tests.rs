@@ -83,7 +83,7 @@ impl Both {
     }
 
     fn observe(&mut self) {
-        self.tracker.observe(&Turn {
+        let _ = self.tracker.observe(&Turn {
             snapshot: &self.snapshot,
             health: self.health,
             now_ms: self.now_ms,

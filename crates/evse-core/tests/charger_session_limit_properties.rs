@@ -1,15 +1,21 @@
-//! Session limits under random sun, commands, presses, wakes, faults and cuts, in the three
-//! modes (change `m2-session-limits`, group 1): INV1. Every frame and every state also meet the
-//! oracles of `charger_support`, of which `charger_support::limit` follows the limit. L1.
+//! Session limits under random sun, commands, presses, wakes, faults, plugs and cuts, in the three
+//! modes (change `m2-session-limits`, group 1): INV1, INV2, INV4, INV5. Every frame and every state
+//! also meet the oracles of `charger_support`: `charger_support::limit` follows the limit, and no
+//! `$FE` or `$SB` leaves while it is reached, nor during a user pause or an external stop. L1.
 mod charger_support;
 #[path = "../../rapi/tests/link_support/mod.rs"]
 mod link_support;
 
 use charger_support::config;
 use charger_support::house::{controller, option_on, House, Sun};
-use evse_core::charger::{ChargerConfig, Command, LimitValue, Mode};
+use evse_core::charger::{
+    ButtonAction, ChargeStatus, ChargerConfig, Command, EventKind, LimitValue, Mode, PauseCause,
+    PausedBy, Rejected,
+};
 use link_support::Override;
 use proptest::prelude::*;
+use proptest::test_runner::{TestError, TestRunner};
+use std::cell::RefCell;
 
 /// Nova has read a wake that it did not ask for: one lost on a cut line is not judged by the oracle
 /// of the minimum off time (`charger_invariants`).
@@ -31,6 +37,7 @@ enum Op {
     /// The next frame of this kind gets no reply. Not `$FS`: a stop of its own right after would be
     /// taken for Nova's (D5 "Attribution"), which the oracle knows on a cut line only.
     Mute(&'static str),
+    Plug(bool),
     /// The gate "installer configuration invalid".
     Gate(bool),
 }
@@ -59,6 +66,7 @@ fn op() -> impl Strategy<Value = Op> {
         1 => Just(Op::Reboot),
         1 => (1_000u64..90_000).prop_map(Op::Cut),
         1 => prop_oneof![Just("FE"), Just("SC"), Just("GS"), Just("GG")].prop_map(Op::Mute),
+        2 => prop_oneof![1 => Just(false), 2 => Just(true)].prop_map(Op::Plug),
         1 => prop_oneof![1 => Just(true), 2 => Just(false)].prop_map(Op::Gate),
     ]
 }
@@ -77,14 +85,16 @@ fn house(mode: Mode) -> House {
     house
 }
 
-fn run_op(house: &mut House, op: Op) {
+/// The answer to the command, if `op` is one.
+fn run_op(house: &mut House, op: Op) -> Option<Result<(), Rejected>> {
     let now = house.h.now;
+    let mut answer = None;
     match op {
         Op::Run(ms) => house.run(ms),
         Op::Sun(sun) => house.sun(sun),
         Op::Cmd(cmd) => {
             // A refusal is one of the outcomes.
-            let _ = house.h.command(cmd);
+            answer = Some(house.h.command(cmd).map(|_| ()));
         }
         Op::Press => house.press(),
         Op::LocalWake => {
@@ -116,9 +126,11 @@ fn run_op(house: &mut House, op: Op) {
             house.h.ctl.mute = false;
         }
         Op::Mute(name) => house.h.ctl.override_next(name, Override::Mute),
+        Op::Plug(there) => house.plug(there),
         Op::Gate(closed) => house.gate(closed),
     }
     house.run(1);
+    answer
 }
 
 /// A session limit command between the others, that no sequence reaches.
@@ -159,4 +171,165 @@ proptest! {
             prop_assert_eq!(decisions(&without), decisions(&with), "after {:?}", op);
         }
     }
+}
+
+/// Reached within a few steps of a charge.
+fn small_limit() -> impl Strategy<Value = Op> {
+    let value = prop_oneof![
+        (300u32..900).prop_map(LimitValue::DurationS),
+        (1_000u32..4_000).prop_map(LimitValue::EnergyWh),
+    ];
+    value.prop_map(|value| Op::Cmd(Command::SetSessionLimit(value)))
+}
+
+/// What the sequences met, over all cases.
+#[derive(Debug, Default)]
+struct Met {
+    reached_normal: u32,
+    reached_solar: u32,
+    ended_by_command: u32,
+    ended_by_press: u32,
+    ended_by_leaving_off: u32,
+    command_refused: u32,
+    press_refused: u32,
+    off_while_reached: u32,
+    /// A limit set, replaced or removed during a user pause, during an external stop.
+    during_user_pause: u32,
+    during_external_stop: u32,
+}
+
+fn held_by(house: &House) -> Option<PausedBy> {
+    match house.h.status() {
+        ChargeStatus::Paused {
+            by: by @ (PausedBy::External | PausedBy::Nova(PauseCause::UserPause)),
+        } => Some(by),
+        _ => None,
+    }
+}
+
+/// One step, with what INV4 and INV5 say of it.
+fn step(house: &mut House, op: Op, met: &mut Met) -> Result<(), TestCaseError> {
+    let reached = |house: &House| house.h.ch.session_limit().is_some_and(|v| v.limit.reached);
+    let before = reached(house);
+    let times = house.h.limit.times_reached;
+    let was_off = house.h.mode_off;
+    let held = held_by(house);
+    let events = house.h.events.len();
+    let answer = run_op(house, op);
+    let after = reached(house);
+
+    let times = (house.h.limit.times_reached - times) as u32;
+    match house.h.ch.settings().mode {
+        Mode::Normal => met.reached_normal += times,
+        Mode::Solar => met.reached_solar += times,
+        Mode::Off => {}
+    }
+    let (Op::Cmd(cmd), Some(answer)) = (op, answer) else {
+        if before && matches!(op, Op::Press) {
+            // The press is read within a second.
+            house.run(1_000);
+            for event in &house.h.events[events..] {
+                let EventKind::Button { action, .. } = event.kind else {
+                    continue;
+                };
+                match action {
+                    ButtonAction::Resumed => {
+                        prop_assert_eq!(house.h.ch.session_limit(), None);
+                        met.ended_by_press += 1;
+                    }
+                    ButtonAction::ResumeRefused(_) | ButtonAction::ResumeRefusedTooSoon => {
+                        prop_assert!(reached(house));
+                        met.press_refused += 1;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        return Ok(());
+    };
+    match cmd {
+        Command::Resume if before && answer.is_ok() => {
+            prop_assert_eq!(house.h.ch.session_limit(), None);
+            met.ended_by_command += 1;
+        }
+        Command::Resume if before => {
+            prop_assert!(after, "{:?}", answer);
+            met.command_refused += 1;
+        }
+        Command::SetMode(Mode::Normal | Mode::Solar) if before && was_off => {
+            prop_assert_eq!(house.h.ch.session_limit(), None);
+            met.ended_by_leaving_off += 1;
+        }
+        Command::SetMode(mode) if before => {
+            prop_assert!(after, "{:?}", mode);
+            met.off_while_reached += u32::from(mode == Mode::Off);
+        }
+        Command::SetSessionLimit(_) | Command::ClearSessionLimit => {
+            prop_assert_eq!(answer, Ok(()));
+            prop_assert!(!after);
+            let Some(by) = held else { return Ok(()) };
+            prop_assert_eq!(held_by(house), Some(by));
+            match by {
+                PausedBy::External => met.during_external_stop += 1,
+                PausedBy::Nova(_) => met.during_user_pause += 1,
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// INV2: no `$FE`, no `$SB` while the limit is reached. INV4: an accepted resume of a reached limit
+/// leaves none, a refused one leaves it reached. INV5: a limit set, reached, replaced, removed or
+/// ended by an unplug never ends a user pause or an external stop. Longer by hand:
+/// `PROPTEST_CASES=20000`.
+#[test]
+fn a_reached_limit_holds_until_a_resume_and_ends_nothing_else() {
+    let ops = proptest::collection::vec(
+        prop_oneof![
+            20 => op(),
+            // A charge that goes on, a resume, and mode Off for a while: more often than for INV1.
+            8 => (100_000u64..400_000).prop_map(Op::Run),
+            4 => Just(Op::Cmd(Command::Resume)),
+            2 => mode().prop_map(|m| Op::Cmd(Command::SetMode(m))),
+            2 => Just(Op::Cmd(Command::SetMode(Mode::Off))),
+            2 => Just(Op::Press),
+            3 => small_limit(),
+            1 => Just(Op::Cmd(Command::ClearSessionLimit)),
+        ],
+        5..60,
+    );
+    let asked = std::env::var("PROPTEST_CASES").ok();
+    let cases = asked.and_then(|n| n.parse().ok()).unwrap_or(1_000);
+    let mut runner = TestRunner::new(ProptestConfig {
+        failure_persistence: None,
+        ..ProptestConfig::with_cases(cases)
+    });
+    let met = RefCell::new(Met::default());
+    let result = runner.run(&(mode(), small_limit(), ops), |(mode, first, ops)| {
+        let mut house = house(mode);
+        let met = &mut *met.borrow_mut();
+        for op in core::iter::once(first).chain(ops) {
+            step(&mut house, op, met)?;
+        }
+        Ok(())
+    });
+    match result {
+        Ok(()) => {}
+        Err(TestError::Fail(reason, input)) => panic!("{reason}\n{input:?}"),
+        Err(e) => panic!("{e}"),
+    }
+    let met = met.into_inner();
+    eprintln!("{cases} cases: {met:?}");
+    let share = |n: u32| f64::from(n) / f64::from(cases);
+    assert!(share(met.reached_normal) > 0.1, "{met:?}");
+    assert!(share(met.reached_solar) > 0.1, "{met:?}");
+    assert!(share(met.ended_by_command) > 0.05, "{met:?}");
+    assert!(share(met.ended_by_press) > 0.03, "{met:?}");
+    assert!(share(met.ended_by_leaving_off) > 0.005, "{met:?}");
+    assert!(share(met.command_refused) > 0.03, "{met:?}");
+    assert!(share(met.press_refused) > 0.003, "{met:?}");
+    assert!(share(met.off_while_reached) > 0.02, "{met:?}");
+    assert!(share(met.during_user_pause) > 0.1, "{met:?}");
+    assert!(share(met.during_external_stop) > 0.05, "{met:?}");
 }

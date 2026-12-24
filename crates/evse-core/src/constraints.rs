@@ -231,6 +231,13 @@ impl Gates {
         self.bits |= gate.bit();
     }
 
+    /// The set as it would be with `gate` open.
+    pub fn without(self, gate: Gate) -> Gates {
+        Gates {
+            bits: self.bits & !gate.bit(),
+        }
+    }
+
     pub fn contains(self, gate: Gate) -> bool {
         self.bits & gate.bit() != 0
     }

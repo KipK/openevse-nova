@@ -16,6 +16,8 @@ struct InForce {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Limit {
     in_force: Option<InForce>,
+    vehicle: bool,
+    plug_ins: u32,
     /// How often a limit was reached.
     pub times_reached: usize,
 }
@@ -46,11 +48,17 @@ impl Limit {
         self.in_force.is_some_and(|limit| limit.reached)
     }
 
-    /// After every call into the charger.
+    /// After every call into the charger and its events.
     pub fn follow(&mut self, ch: &Charger, now_ms: u64) {
         let state = ch.state(now_ms);
         let c = state.energy;
         let vehicle = c.presence == Some(true);
+        let left = self.vehicle && (!vehicle || c.plug_ins != self.plug_ins);
+        self.vehicle = vehicle;
+        self.plug_ins = c.plug_ins;
+        if left {
+            self.in_force = None;
+        }
         let closed = state.closed.contains(Gate::SessionLimit);
         let view = ch.session_limit();
         assert_eq!(

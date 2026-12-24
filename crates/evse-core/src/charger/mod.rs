@@ -582,6 +582,7 @@ impl Charger {
                 let from_off = self.user.settings.mode == Mode::Off && mode.allows_charging();
                 if from_off {
                     self.button_resume_undo = None;
+                    self.end_reached_limit();
                 }
                 let changed = self.user.set_mode(mode);
                 if changed {
@@ -626,6 +627,7 @@ impl Charger {
             }
             Command::Resume => {
                 self.button_resume_undo = None;
+                self.end_reached_limit();
                 if let Ok(true) = self.resume_check(&self.resolution) {
                     self.decide_resume();
                 }
@@ -1026,7 +1028,7 @@ impl Charger {
             }
         }
         self.obs.last_rc = rc;
-        self.energy.observe(&Turn {
+        let session_ended = self.energy.observe(&Turn {
             snapshot: snap,
             health: self.link.health(),
             now_ms: now,
@@ -1034,6 +1036,9 @@ impl Charger {
             voltage_mv: self.effective_voltage().value_mv,
             phases: self.cfg.installer_phases,
         });
+        if session_ended && self.user.end_session_limit() {
+            self.settings_changed();
+        }
         for e in link_events {
             self.on_link_event(e);
         }
@@ -1329,6 +1334,15 @@ impl Charger {
         self.resume_waits_for_sun = false;
     }
 
+    /// An accepted resume, or the end of mode Off, comes with no limit left if it was reached (change
+    /// `m2-session-limits`, design D3). The resolution in force then no longer holds its gate.
+    fn end_reached_limit(&mut self) {
+        if self.user.end_reached_limit() {
+            self.settings_changed();
+            self.resolution = self.resolve_now();
+        }
+    }
+
     /// The charge waits for the sun because an earlier press ended a user pause or an external
     /// stop: the next press takes that back (`m2-solar-divert` D6b).
     fn press_stays_paused(&self) -> bool {
@@ -1357,6 +1371,7 @@ impl Charger {
                         .filter(|first| first.was_stopped())
                         .or(self.run.before_resume())
                         .or(self.button_resume_undo);
+                    self.end_reached_limit();
                     self.decide_resume();
                 }
                 ButtonAction::Resumed
@@ -1385,6 +1400,10 @@ impl Charger {
     /// `Resume` (D8, D11) against `r`: refused in Off, on a disabled controller, with a
     /// closed gate or inside the minimum off time; `Ok(false)`: an accepted no-op, nothing
     /// to resume. Pure.
+    ///
+    /// A reached session limit is a pause that the resume ends: its gate does not count, and the
+    /// answer is the one that would be given without the limit (`m2-session-limits` D3). The caller
+    /// drops the limit when it accepts.
     fn resume_check(&self, r: &Resolution) -> Result<bool, Rejected> {
         if self.user.settings.mode == Mode::Off {
             return Err(Rejected::ModeOff);
@@ -1393,12 +1412,23 @@ impl Charger {
         if state == Some(STATE_DISABLED) {
             return Err(Rejected::ControllerDisabled);
         }
+        let r = &Resolution {
+            closed: r.closed.without(Gate::SessionLimit),
+            ..*r
+        };
         if !r.closed.is_empty() && !self.solar_alone_closes(r) {
             return Err(Rejected::GateClosed(r.closed));
         }
         let paused_state = matches!(state, Some(STATE_SLEEPING | STATE_BOOT));
         let run = &self.run;
-        if !(run.user_pause() || run.external_stop || run.nova_paused || paused_state) {
+        // Reached with its `$FS` sent and not read yet: the minimum off time counts all the same.
+        let limit_reached = self.user.session_limit_reached();
+        if !(run.user_pause()
+            || run.external_stop
+            || run.nova_paused
+            || paused_state
+            || limit_reached)
+        {
             return Ok(false);
         }
         let retry_after_s = run.too_soon_s(self.now_ms);

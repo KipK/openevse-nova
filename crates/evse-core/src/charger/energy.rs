@@ -108,7 +108,16 @@ impl EnergyTracker {
         self.counters
     }
 
-    pub(super) fn observe(&mut self, t: &Turn<'_>) {
+    /// Takes the readings of this turn; whether the session ended with them.
+    #[must_use]
+    pub(super) fn observe(&mut self, t: &Turn<'_>) -> bool {
+        let open = self.session_from.is_some();
+        self.take(t);
+        // One reading at most is taken: no other session began in the same turn.
+        open && self.session_from.is_none()
+    }
+
+    fn take(&mut self, t: &Turn<'_>) {
         let snap = t.snapshot;
         let status = (snap.state, snap.vflags);
         if t.health != Health::Up {

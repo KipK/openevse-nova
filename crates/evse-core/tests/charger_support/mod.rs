@@ -895,7 +895,6 @@ impl ChargerHarness {
         if self.temporary_active() {
             self.cov.temporary_active = true;
         }
-        self.limit.follow(&self.ch, self.now);
         self.forget_undoable_after_an_active_read();
         if self.waits_for_sun() {
             self.pending_stop_resumes = 0;
@@ -964,6 +963,8 @@ impl ChargerHarness {
             self.events.push(e);
         }
         self.forget_undoable_after_an_active_read();
+        // Its resumes are among the events.
+        self.limit.follow(&self.ch, self.now);
     }
 
     /// The first reading of a run that started with the hand-over hint: whether the hint may

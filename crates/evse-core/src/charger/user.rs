@@ -245,6 +245,11 @@ impl UserState {
         self.put_session_limit(None)
     }
 
+    /// What a resume does: a limit still counting stays.
+    pub(super) fn end_reached_limit(&mut self) -> bool {
+        self.session_limit_reached() && self.end_session_limit()
+    }
+
     pub(super) fn session_limit_reached(&self) -> bool {
         self.session_limit.is_some_and(|limit| limit.reached)
     }
