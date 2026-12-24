@@ -102,7 +102,7 @@ Any other closed gate keeps the lock: none of them needs to know if the car left
 - *Alternative:* open the gate until the car is seen. Each power cut would then close the relay for a moment, and a car swapped during the lock would still be taken for the first one.
 - **Probe 0.3, 2026-12-24: go.** On the chain [L2]: `$FS`, 0xFE locked without the car, `$SB` 30 s later, 0xFE unlocked with the car; twice, once with the car gone; no `$FE`, nothing but 0xFE. Not proven there: a relay that stays open, a real boot in 0x00, the flag of a real sleeping controller (the simulator freezes it, the relay copied the source), the delay timer. All in 6.3.
 - *What changes for solar:* after a power cut at night the start is `$FE` alone, no longer `$SB` then `$FE`. Two solar tests and the test oracle that forbids `$SB` during a solar pause change with it, on purpose (1.7).
-- *Left over, accepted:* a reset in the last second before `$SB`, itself unseen. `$FS` answers the boot notice at once, before the relay closes; only a line dead in Nova's receive direction from that very moment lets the charge go on, at the heartbeat fallback after 30 s.
+- *Left over, accepted:* a reset in the last second before `$SB`, itself unseen. `$FS` answers the boot notice at once, before the relay closes; only a line dead in Nova's receive direction from that very moment lets the charge go on, at the heartbeat fallback after 30 s. And a reboot between the resync's `$GC` and the first `$FS`, all its notices lost: the capacity rule does not see it, the next `$GG` or `$GC` corrects it within 30 s, and `$SB` alone wakes nothing.
 
 ### D5. After a restart
 
