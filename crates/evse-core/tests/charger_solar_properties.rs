@@ -466,9 +466,7 @@ impl Oracle {
             self.bad_since = None;
             self.doubt_since = None;
         }
-        let first_wake = house.h.sent[self.sent..]
-            .iter()
-            .find(|f| matches!(f.body.as_str(), "FE" | "SB"));
+        let first_wake = house.h.wakes_from(self.sent).next();
 
         // The readings of this step.
         let mut low = false;
@@ -553,10 +551,8 @@ impl Oracle {
         }
 
         let first_pause = house.h.index_of(self.sent, "FS");
-        let paused_first = first_pause.is_some_and(|fs| {
-            let wake = ["FE", "SB"].map(|f| house.h.index_of(self.sent, f));
-            wake.into_iter().flatten().all(|wake| fs < wake)
-        });
+        let paused_first =
+            first_pause.is_some_and(|fs| (self.sent..fs).all(|i| !house.h.is_wake(i)));
         // A pause ends the start before it.
         if paused_first {
             self.woken_at = None;

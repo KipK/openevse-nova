@@ -50,7 +50,9 @@
 //! accepted, ends the external stop for good and is no longer pending: the pause is Nova's.
 //!
 //! Change `m2-session-limits` (group 1): the oracle of the session limit is in [`limit`]. While the
-//! limit is reached, no `$FE` or `$SB` of Nova's is written (INV2).
+//! limit is reached, no `$FE` of Nova's is written, nor a `$SB` that ends the pause (INV2). The `$SB`
+//! of a pause that only waits (D4b) wakes nothing: it is judged by [`unlock`] instead of the caps, and by
+//! every other rule of a `$SB`.
 //!
 //! Change `m1-debug-console` (task 2.5): debug-console frames are recorded apart
 //! (`console_sent`), not in `sent`, and the state changes they cause are
@@ -62,6 +64,7 @@ pub mod crash;
 pub mod day;
 pub mod house;
 pub mod limit;
+pub mod unlock;
 
 use crate::link_support::{parse_frame, Cause, FakeController};
 use evse_core::charger::{
@@ -69,7 +72,7 @@ use evse_core::charger::{
     PauseCause, PausedBy, Rejected, StartHint, UserSettings, HANDOVER_MAX_MS, HOLD_MAX_MS,
     MIN_LIMIT_MA, MIN_OFF_MS, PLAUSIBLE_UNIX_S, TEMPORARY_MAX_S,
 };
-use evse_core::constraints::{CapSource, ControllerTarget, Gate};
+use evse_core::constraints::{CapSource, ControllerTarget, Gate, Gates};
 use evse_core::measurement::{Quantity, RawReading};
 use evse_core::shedding::Settings;
 use evse_core::solar;
@@ -290,6 +293,9 @@ pub struct ChargerHarness {
     /// The oracles of [`crash`]; `None`: off.
     pub crashes: Option<crash::Crashes>,
     pub limit: limit::Limit,
+    /// The unlocks ([`unlock`]): index in `sent`.
+    pub unlocks: Vec<usize>,
+    unlocked: Option<unlock::Unlocked>,
 }
 
 pub fn config() -> ChargerConfig {
@@ -362,6 +368,8 @@ impl ChargerHarness {
             resent_above_cap: false,
             crashes: None,
             limit: limit::Limit::default(),
+            unlocks: Vec::new(),
+            unlocked: None,
         }
     }
 
@@ -607,11 +615,15 @@ impl ChargerHarness {
 
     /// Only the solar cap closes the gate, with the option on.
     pub fn waits_for_sun(&self) -> bool {
+        self.sun_alone_closes(self.ch.state(self.now).closed)
+    }
+
+    fn sun_alone_closes(&self, closed: Gates) -> bool {
         let s = self.ch.state(self.now);
         let others = s.caps.iter().filter(|c| c.source != CapSource::Solar);
         s.settings.mode == Mode::Solar
             && self.grid.as_ref().is_some_and(|g| g.solar.enabled)
-            && s.closed.iter().eq([Gate::BelowMinimum])
+            && closed.iter().eq([Gate::BelowMinimum])
             && others
                 .filter_map(|c| c.state.value_ma())
                 .all(|ma| ma >= MIN_LIMIT_MA)
@@ -724,7 +736,9 @@ impl ChargerHarness {
             self.drain_events();
             return Some(chunks);
         }
+        self.check_after_unlock();
         self.check_frame(&body);
+        let is_unlock = self.is_unlock(&body);
         assert!(
             !matches!(body.as_str(), "FE" | "SB") || !self.ch.own_pause_to_hand_over(),
             "{body} at {} while the pause is still offered for a hand-over",
@@ -765,6 +779,9 @@ impl ChargerHarness {
         }
         let asleep_before = self.ctl.state == 0xFE;
         let chunks = self.ctl.on_frame_chunks(self.now, frame.as_bytes());
+        if is_unlock {
+            self.note_unlock(sent_idx);
+        }
         if is_fe {
             // A `$FE` that got a final answer (`$OK`/`$NK` with its id, not a bare `$NK`) or
             // woke the controller consumes the pending decisions: a later drop no longer
@@ -818,6 +835,7 @@ impl ChargerHarness {
     }
 
     pub fn pump(&mut self) {
+        self.check_after_unlock();
         self.drain_events();
         for _ in 0..1000 {
             if !self.step() {
@@ -1357,6 +1375,28 @@ impl ChargerHarness {
         })
     }
 
+    fn check_wake_caps(&self, body: &str) {
+        assert!(
+            !self.limit.reached(),
+            "{body} at {} with the session limit reached",
+            self.now
+        );
+        assert!(
+            self.grid_cap_ma().is_none_or(|ma| ma >= MIN_LIMIT_MA),
+            "{body} at {} during a load shedding or a solar pause",
+            self.now
+        );
+        // The solar current was applied before. A reboot that Nova has not read is not judged.
+        if let Some(cap) = self.solar_cap_ma().filter(|_| !self.reboot_unread()) {
+            assert!(
+                u32::from(self.ctl.capacity_a) * 1000 <= cap,
+                "{body} at {} with {} A set, cap {cap} mA",
+                self.now,
+                self.ctl.capacity_a
+            );
+        }
+    }
+
     pub fn check_frame(&mut self, body: &str) {
         let tokens: Vec<&str> = body.split(' ').collect();
         let name = tokens[0];
@@ -1412,7 +1452,7 @@ impl ChargerHarness {
                 // controller above it (`m1-rapi-link-and-constraints` D3), never a run.
                 let paused = matches!(
                     self.ch.link().target_in_force().map(|t| t.kind),
-                    Some(TargetKind::Pause)
+                    Some(TargetKind::Pause | TargetKind::PauseUnlock)
                 );
                 assert!(
                     n == 6 && (self.ch.link().health() != Health::Up || paused),
@@ -1429,24 +1469,10 @@ impl ChargerHarness {
         }
         if matches!(name, "FE" | "SB") {
             assert!(!self.mode_off, "{body} while mode Off at {}", self.now);
-            assert!(
-                !self.limit.reached(),
-                "{body} at {} with the session limit reached",
-                self.now
-            );
-            assert!(
-                self.grid_cap_ma().is_none_or(|ma| ma >= MIN_LIMIT_MA),
-                "{body} at {} during a load shedding or a solar pause",
-                self.now
-            );
-            // The solar current was applied before. A reboot that Nova has not read is not judged.
-            if let Some(cap) = self.solar_cap_ma().filter(|_| !self.reboot_unread()) {
-                assert!(
-                    u32::from(self.ctl.capacity_a) * 1000 <= cap,
-                    "{body} at {} with {} A set, cap {cap} mA",
-                    self.now,
-                    self.ctl.capacity_a
-                );
+            if self.is_unlock(name) {
+                self.check_unlock();
+            } else {
+                self.check_wake_caps(body);
             }
             assert!(
                 !self.hold_in_force(),

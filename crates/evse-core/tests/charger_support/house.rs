@@ -1,6 +1,6 @@
 //! A house with solar panels around the charger (change `m2-solar-divert`, group 3): the grid
 //! reading follows the car, which draws what the controller tells, up to a maximum.
-use super::{config, normal, ChargerHarness, Grid, Sent, EXTERNAL};
+use super::{config, normal, ChargerHarness, Grid, EXTERNAL};
 use crate::link_support::{Cause, FakeController};
 use evse_core::charger::{ChargeStatus, ChargerConfig, Command, Mode};
 use evse_core::measurement::{PayloadError, Quantity, RawReading};
@@ -241,7 +241,7 @@ impl House {
     }
 
     pub fn wakes(&self, from: usize) -> usize {
-        self.h.count(from, "FE") + self.h.count(from, "SB")
+        self.h.wakes_from(from).count()
     }
 
     pub fn command(&mut self, cmd: Command) {
@@ -299,8 +299,7 @@ impl House {
 
     /// The first wake since `from`: its time.
     pub fn first_wake(&self, from: usize) -> Option<u64> {
-        let wake = |f: &&Sent| matches!(f.body.as_str(), "FE" | "SB");
-        self.h.sent[from..].iter().find(wake).map(|f| f.at_ms)
+        self.h.wakes_from(from).next().map(|f| f.at_ms)
     }
 
     /// One wake since `from`, that worked, `ms` from now at the latest and none after it.
@@ -317,12 +316,13 @@ impl House {
         self.run(60_000);
         // A sleep under the boot lock takes both.
         let frames = self.h.control_frames_from(from);
-        let wakes = (self.h.count(from, "SB"), self.h.count(from, "FE"));
+        let wakes = |name| self.h.wakes_from(from).filter(|f| f.body == name).count();
+        let wakes = (wakes("SB"), wakes("FE"));
         assert!(wakes.0 <= 1 && wakes.1 <= 1, "{frames:?}");
         assert_eq!(self.h.status(), ChargeStatus::Charging);
     }
 
-    /// No wake for this long.
+    /// No wake for this long, but maybe the release of the boot lock.
     pub fn stays_asleep(&mut self, ms: u64) {
         let from = self.h.sent.len();
         self.run(ms);

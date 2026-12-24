@@ -351,19 +351,25 @@ fn scenario_one_reading_without_a_vehicle() {
     assert!(reached(&house));
 }
 
-/// The state shows "no vehicle" for an unknown time under the boot lock; the limit follows the
-/// debounced presence, which skips those readings (design D4).
+/// Until the lock is released, the state shows "no vehicle"; the limit follows the debounced
+/// presence, which skips those readings (design D4).
 #[test]
 fn a_boot_locked_controller_does_not_end_the_limit() {
     let mut house = stopped_by_the_limit();
     house.run(120_000);
     house.reboot();
-    house.run(60_000);
-    let state = house.h.ch.state(house.h.now);
-    assert_eq!(state.vehicle_connected, Some(false), "locked and asleep");
-    assert_eq!(vehicle(&house), Some(true));
-    assert!(reached(&house));
+    let connected = |house: &House| house.h.ch.state(house.h.now).vehicle_connected;
+    let mut hidden = 0;
+    while house.h.unlocks.is_empty() {
+        house.stays_asleep(100);
+        hidden += u32::from(connected(&house) == Some(false));
+        assert_eq!(vehicle(&house), Some(true));
+        assert!(reached(&house));
+    }
+    assert!(hidden > 0, "never read locked and asleep");
     house.stays_asleep(600_000);
+    assert_eq!(connected(&house), Some(true));
+    assert!(reached(&house));
 }
 
 // ---- Removing or replacing a reached limit reopens its gate ---------------------------------------

@@ -537,6 +537,14 @@ fn scenario_power_restore_with_the_boot_lock() {
         }
         house.starts_once(0, SUN_MS);
         assert!(house.first_wake(0).unwrap() >= MIN_OFF_MS);
+        // The wait for the sun releases the lock once, and the start is then `$FE` alone. Mode
+        // Normal never slept: its `$SB` is the start.
+        let at = |i: &usize| house.h.sent[*i].at_ms;
+        let unlocks: Vec<u64> = house.h.unlocks.iter().map(at).collect();
+        assert_eq!(unlocks.len(), usize::from(mode == Mode::Solar));
+        assert!(unlocks.iter().all(|at| *at >= MIN_OFF_MS));
+        assert_eq!(house.h.count(0, "SB"), 1);
+        assert_eq!(house.h.count(0, "FE"), unlocks.len());
     });
 }
 

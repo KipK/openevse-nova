@@ -762,8 +762,12 @@ impl Charger {
             self.update();
         } else {
             if is_wake_frame(&frame) {
-                self.button_resume_undo = None;
-                self.start_sent_ms.get_or_insert(self.now_ms);
+                // The `$SB` under a pause starts nothing (`m2-session-limits` D4b): a second press
+                // still means "stay paused", and no sun is expected.
+                if self.requested != ControllerTarget::Pause {
+                    self.button_resume_undo = None;
+                    self.start_sent_ms.get_or_insert(self.now_ms);
+                }
                 if is_enable_frame(&frame) {
                     self.run.enable_sent();
                 } else {
@@ -1203,6 +1207,28 @@ impl Charger {
             && others_allow
     }
 
+    /// The closed gates of `r` that are more than a wait: neither a reached session limit nor the
+    /// lack of sun alone. A resume ends the first and waits for the second. Pure.
+    fn gates_beyond_waits(&self, r: &Resolution) -> Gates {
+        let closed = r.closed.without(Gate::SessionLimit);
+        if self.solar_alone_closes(&Resolution { closed, ..*r }) {
+            return Gates::NONE;
+        }
+        closed
+    }
+
+    /// The pause target only waits, and the controller sleeps by Nova alone: its boot lock would
+    /// hide for hours that the car left (`m2-session-limits` D4b). As for a hand-over, no press may
+    /// have put it to sleep.
+    fn pause_unlocks(&self) -> bool {
+        self.gates_beyond_waits(&self.resolution).is_empty()
+            && self.run.nova_paused
+            && !self.run.user_pause()
+            && !self.run.external_stop
+            && self.button_owned()
+            && self.now_ms >= self.run.min_off_end_ms()
+    }
+
     /// The resolution at `now_ms` from the current snapshot and settings, with the load
     /// shedding and solar caps of the last evaluation. Pure.
     fn resolve_now(&self) -> Resolution {
@@ -1233,6 +1259,7 @@ impl Charger {
                 current_a,
                 start: self.start,
             },
+            ControllerTarget::Pause if self.pause_unlocks() => TargetKind::PauseUnlock,
             ControllerTarget::Pause => TargetKind::Pause,
         };
         let generation = self.link.snapshot().sync_generation;
@@ -1412,12 +1439,9 @@ impl Charger {
         if state == Some(STATE_DISABLED) {
             return Err(Rejected::ControllerDisabled);
         }
-        let r = &Resolution {
-            closed: r.closed.without(Gate::SessionLimit),
-            ..*r
-        };
-        if !r.closed.is_empty() && !self.solar_alone_closes(r) {
-            return Err(Rejected::GateClosed(r.closed));
+        let closed = self.gates_beyond_waits(r);
+        if !closed.is_empty() {
+            return Err(Rejected::GateClosed(closed));
         }
         let paused_state = matches!(state, Some(STATE_SLEEPING | STATE_BOOT));
         let run = &self.run;

@@ -562,8 +562,10 @@ fn a_reboot_soon_after_the_choice_of_solar_waits_for_a_steady_surplus() {
     let bytes = house.h.ctl.boot(house.h.now, false);
     house.h.inject(&bytes);
     house.run(120_000);
-    let sb = house.h.index_of(from, "SB").expect("no start");
-    assert!(house.h.sent[sb].at_ms >= chosen + 60_000);
+    // The lock is released during the wait: the start is `$FE` alone.
+    assert_eq!((house.h.unlocks.len(), house.h.count(from, "SB")), (1, 1));
+    let fe = house.h.index_of(from, "FE").expect("no start");
+    assert!(house.h.sent[fe].at_ms >= chosen + 60_000);
 }
 
 /// A start of mode Normal goes on in mode Solar, but proves no sun: the controller reboots before

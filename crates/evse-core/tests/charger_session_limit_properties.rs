@@ -1,7 +1,8 @@
 //! Session limits under random sun, commands, presses, wakes, faults, plugs and cuts, in the three
-//! modes (change `m2-session-limits`, group 1): INV1, INV2, INV4, INV5. Every frame and every state
-//! also meet the oracles of `charger_support`: `charger_support::limit` follows the limit, and no
-//! `$FE` or `$SB` leaves while it is reached, nor during a user pause or an external stop. L1.
+//! modes (change `m2-session-limits`, group 1): INV1, INV2, INV4, INV5, INV9. Every frame and every
+//! state also meet the oracles of `charger_support`: `charger_support::limit` follows the limit, and
+//! no `$FE` or `$SB` leaves while it is reached, nor during a user pause or an external stop, but
+//! the release of the boot lock (`charger_support::unlock`), which wakes nothing. L1.
 mod charger_support;
 #[path = "../../rapi/tests/link_support/mod.rs"]
 mod link_support;
@@ -196,6 +197,9 @@ struct Met {
     /// A limit set, replaced or removed during a user pause, during an external stop.
     during_user_pause: u32,
     during_external_stop: u32,
+    /// The boot lock released under a reached limit, by the lack of sun alone.
+    unlocked_reached: u32,
+    unlocked_by_sun: u32,
 }
 
 fn held_by(house: &House) -> Option<PausedBy> {
@@ -207,17 +211,37 @@ fn held_by(house: &House) -> Option<PausedBy> {
     }
 }
 
+fn reached(house: &House) -> bool {
+    house.h.ch.session_limit().is_some_and(|v| v.limit.reached)
+}
+
+/// A limit that was reached before this step still is, but if the car left in it: the answer to the
+/// `$SC` of a new mode may be the second reading without a vehicle, which ends the limit. Whether it
+/// still is.
+fn still_reached(house: &House) -> Result<bool, TestCaseError> {
+    let gone = house.h.ch.state(house.h.now).energy.presence == Some(false);
+    prop_assert!(!gone || house.h.ctl.awake_state == 0x01, "the car is there");
+    prop_assert_eq!(reached(house), !gone);
+    Ok(!gone)
+}
+
 /// One step, with what INV4 and INV5 say of it.
 fn step(house: &mut House, op: Op, met: &mut Met) -> Result<(), TestCaseError> {
-    let reached = |house: &House| house.h.ch.session_limit().is_some_and(|v| v.limit.reached);
     let before = reached(house);
     let times = house.h.limit.times_reached;
     let was_off = house.h.mode_off;
     let held = held_by(house);
     let events = house.h.events.len();
+    let unlocks = house.h.unlocks.len();
     let answer = run_op(house, op);
     let after = reached(house);
 
+    let unlocks = (house.h.unlocks.len() - unlocks) as u32;
+    if after {
+        met.unlocked_reached += unlocks;
+    } else {
+        met.unlocked_by_sun += unlocks;
+    }
     let times = (house.h.limit.times_reached - times) as u32;
     match house.h.ch.settings().mode {
         Mode::Normal => met.reached_normal += times,
@@ -238,8 +262,7 @@ fn step(house: &mut House, op: Op, met: &mut Met) -> Result<(), TestCaseError> {
                         met.ended_by_press += 1;
                     }
                     ButtonAction::ResumeRefused(_) | ButtonAction::ResumeRefusedTooSoon => {
-                        prop_assert!(reached(house));
-                        met.press_refused += 1;
+                        met.press_refused += u32::from(still_reached(house)?);
                     }
                     _ => {}
                 }
@@ -253,16 +276,15 @@ fn step(house: &mut House, op: Op, met: &mut Met) -> Result<(), TestCaseError> {
             met.ended_by_command += 1;
         }
         Command::Resume if before => {
-            prop_assert!(after, "{:?}", answer);
-            met.command_refused += 1;
+            met.command_refused += u32::from(still_reached(house)?);
         }
         Command::SetMode(Mode::Normal | Mode::Solar) if before && was_off => {
             prop_assert_eq!(house.h.ch.session_limit(), None);
             met.ended_by_leaving_off += 1;
         }
         Command::SetMode(mode) if before => {
-            prop_assert!(after, "{:?}", mode);
-            met.off_while_reached += u32::from(mode == Mode::Off);
+            let still = still_reached(house)?;
+            met.off_while_reached += u32::from(still && mode == Mode::Off);
         }
         Command::SetSessionLimit(_) | Command::ClearSessionLimit => {
             prop_assert_eq!(answer, Ok(()));
@@ -279,7 +301,7 @@ fn step(house: &mut House, op: Op, met: &mut Met) -> Result<(), TestCaseError> {
     Ok(())
 }
 
-/// INV2: no `$FE`, no `$SB` while the limit is reached. INV4: an accepted resume of a reached limit
+/// INV2: no wake while the limit is reached. INV4: an accepted resume of a reached limit
 /// leaves none, a refused one leaves it reached. INV5: a limit set, reached, replaced, removed or
 /// ended by an unplug never ends a user pause or an external stop. Longer by hand:
 /// `PROPTEST_CASES=20000`.
@@ -288,12 +310,14 @@ fn a_reached_limit_holds_until_a_resume_and_ends_nothing_else() {
     let ops = proptest::collection::vec(
         prop_oneof![
             20 => op(),
-            // A charge that goes on, a resume, and mode Off for a while: more often than for INV1.
+            // A charge that goes on, a resume, a reboot, and mode Off for a while: more often than
+            // for INV1.
             8 => (100_000u64..400_000).prop_map(Op::Run),
             4 => Just(Op::Cmd(Command::Resume)),
             2 => mode().prop_map(|m| Op::Cmd(Command::SetMode(m))),
             2 => Just(Op::Cmd(Command::SetMode(Mode::Off))),
             2 => Just(Op::Press),
+            2 => Just(Op::Reboot),
             3 => small_limit(),
             1 => Just(Op::Cmd(Command::ClearSessionLimit)),
         ],
@@ -332,4 +356,6 @@ fn a_reached_limit_holds_until_a_resume_and_ends_nothing_else() {
     assert!(share(met.off_while_reached) > 0.02, "{met:?}");
     assert!(share(met.during_user_pause) > 0.1, "{met:?}");
     assert!(share(met.during_external_stop) > 0.05, "{met:?}");
+    assert!(share(met.unlocked_reached) > 0.02, "{met:?}");
+    assert!(share(met.unlocked_by_sun) > 0.02, "{met:?}");
 }

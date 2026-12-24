@@ -7,6 +7,7 @@ use charger_support::house::{controller, option_on, House, Sun};
 use charger_support::{by_nova, config, EXTERNAL};
 use evse_core::charger::{
     ButtonAction, ChargeStatus, Command, EventKind, Mode, PauseCause, PausedBy, Rejected,
+    MIN_OFF_MS,
 };
 use evse_core::constraints::{Gate, Gates};
 use evse_core::shedding::Settings as Shedding;
@@ -150,7 +151,13 @@ fn scenario_power_cut() {
         let settings = house.h.ch.settings();
         let _lost = house.h.ctl.boot(house.h.now, false);
         house.h.restart_nova(settings);
+        let (cut, from) = (house.h.now, house.h.sent.len());
         house.stays_asleep(HOUR_MS);
+        // The wait for the sun releases the boot lock once; mode Off keeps it.
+        let at = |i: &usize| house.h.sent[*i].at_ms;
+        let unlocks: Vec<u64> = house.h.unlocks.iter().map(at).collect();
+        assert_eq!(unlocks.len(), usize::from(!off));
+        assert!(unlocks.iter().all(|at| *at >= cut + MIN_OFF_MS));
         if off {
             house.sun(DAY);
             house.stays_asleep(600_000);
@@ -158,6 +165,8 @@ fn scenario_power_cut() {
         } else {
             assert_eq!(house.h.status(), BY_SUN);
             morning_starts(&mut house);
+            let starts = (house.h.count(from, "SB"), house.h.count(from, "FE"));
+            assert_eq!(starts, (1, 1), "the start is `$FE` alone");
         }
     }
 }
