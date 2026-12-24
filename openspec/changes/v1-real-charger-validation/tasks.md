@@ -27,6 +27,7 @@ Rules for every task:
 - [ ] 2.13 Vehicle flag while asleep (from `m2-ota-not-while-charging` 9.9, closing `m1-ota` L3 task 6.6): with the vehicle plugged and the controller asleep under Nova's hold, `$GS` keeps `ECVF_EV_CONNECTED` (0x0100) in its flags. Needs: vehicle [L3]
 - [ ] 2.14 Nova restarted during a shedding stop (from `m2-pause-across-restart`, its 8.1 with a vehicle): during a charge, set the load shedding limit under the house load, wait for the pause, restart Nova from the installer page, then restore the limit. Pass: the status stays "paused by Nova", never "Paused by the controller", and the charge resumes by itself about 30 s after room is back, with no Resume. Needs: vehicle, live meter [L3]
 - [ ] 2.15 Relay flag of a sleep (from `m2-pause-across-restart` A34, D7): during a charge, stop it with Nova's pause, then the button, then the delay timer; capture the RAPI lines. Pass: the `$AT fe` shows vflag 0x0040, and a `$GS` sent every 500 ms shows it cleared within 3 s; after each stop a Resume is refused as too soon for 30 s. Needs: vehicle, capture [L3]
+- [ ] 2.16 A charge stopped by its limit (from `m2-session-limits` 6.5): set a limit of 2 h or 10 kWh before or during a charge, and leave the car plugged. Pass: the charge stops by itself at the limit (within 1 min, or 0.1 kWh, of the value the page counts), stays stopped for at least 1 h with no `$FE` on the wire, and the next plug-in charges without being touched. Needs: vehicle [L3]
 
 ## 3. Web UI with a vehicle
 
