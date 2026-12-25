@@ -96,6 +96,10 @@ const RELEASE_READING_MAX_AGE_MS: u64 = 1000;
 const JUST_DONE_MS: u64 = 50;
 /// Consecutive `$GS` refusals (`$NK` with sequence id) that mark the controller unsupported.
 const STATE_READ_REFUSALS_FOR_UNSUPPORTED: u8 = 3;
+/// Wait before a resync command refused once is sent again: the rest of a burst of late answers to
+/// an earlier Nova comes while nothing is in flight and is dropped (change `m2-rapi-late-replies`,
+/// design D1).
+const RESYNC_REPEAT_MS: u64 = 1000;
 /// The only heartbeat fallback current Nova configures (spec section 21.5).
 const HEARTBEAT_FALLBACK_A: u8 = 6;
 /// Post-reboot re-send when Nova has no run target it can vouch for or apply (design D8).
@@ -217,6 +221,11 @@ struct BootState {
     /// The exchange that just ended and when, see [`Link::just_done`]. Closed by the next
     /// `poll_transmit`, whatever it takes.
     just_done: Option<(JustDone, u64)>,
+    /// The current resync step was refused once, maybe by a late answer to an earlier Nova: its
+    /// command leaves again at this time, and a second refusal is final. Ends with the step or this
+    /// `BootState`, never with a failed attempt: a controller that alternates the two would never be
+    /// reported.
+    resync_repeat_at_ms: Option<u64>,
 }
 
 /// An exchange that one frame must follow directly: the controller may reset unseen after it.
@@ -463,7 +472,12 @@ impl Link {
                     consider(self.state_read_retry_at_ms);
                 }
             }
-            Phase::Resync(_) | Phase::Unsupported => {}
+            Phase::Resync(_) => {
+                if let Some(at) = self.resync_wait_until() {
+                    consider(at);
+                }
+            }
+            Phase::Unsupported => {}
         }
         deadline
     }
@@ -676,6 +690,7 @@ impl Link {
         self.boot.run_applied = None;
         self.boot.lock_release_done = false;
         self.boot.lock_release_refused = false;
+        self.boot.resync_repeat_at_ms = None;
         self.state_read_refusals = 0;
         // Requests belong to one generation; resyncs are preceded by a cancel anyway.
         self.finish_feature(FeatureOutcome::Failed);
@@ -832,6 +847,7 @@ impl Link {
         match self.phase {
             Phase::Unsupported => None,
             Phase::Down => (self.now_ms >= self.next_probe_ms).then_some(Op::Resync(Step::Gv)),
+            Phase::Resync(_) if self.resync_wait_until().is_some() => None,
             Phase::Resync(Step::Sv) => Some(Op::SetVoltage {
                 mv: voltage::sent_value(self.voltage_mv),
                 resync: true,
@@ -839,6 +855,11 @@ impl Link {
             Phase::Resync(step) => Some(Op::Resync(step)),
             Phase::Synced => self.pick_synced(),
         }
+    }
+
+    /// When the resync command refused once leaves again, while that is still to come.
+    fn resync_wait_until(&self) -> Option<u64> {
+        self.boot.resync_repeat_at_ms.filter(|at| *at > self.now_ms)
     }
 
     fn pick_synced(&self) -> Option<Op> {

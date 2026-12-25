@@ -7,8 +7,8 @@ use super::variant;
 use super::voltage::Reading;
 use super::{
     after, BootLockRefusal, FailReason, Fault, FeatureOutcome, InFlight, JustDone, Link, LinkEvent,
-    Phase, RunState, TargetKind, COMMS_LOSS, HEARTBEAT_FALLBACK_A, STATE_BOOT, STATE_CHARGING,
-    STATE_SLEEPING, VFLAG_BOOT_LOCK, VFLAG_DELAY_TIMER,
+    Phase, RunState, TargetKind, COMMS_LOSS, HEARTBEAT_FALLBACK_A, RESYNC_REPEAT_MS, STATE_BOOT,
+    STATE_CHARGING, STATE_SLEEPING, VFLAG_BOOT_LOCK, VFLAG_DELAY_TIMER,
 };
 use crate::decode::{correlate, Correlation, DecodeError, Event, Inbound, Reply, ReplyKind};
 use crate::typed::{self, BootLock, CurrentResult};
@@ -286,11 +286,18 @@ impl Link {
         })
     }
 
-    /// Resync reply handling, including the D5 rejection rules.
+    /// Resync reply handling, including the D5 rejection rules. A first refusal of the step is not
+    /// final (change `m2-rapi-late-replies`, design D1); `$SV` does not come here.
     fn resync_reply(&mut self, step: Step, f: InFlight, reply: &Reply) -> Result<(), BadPayload> {
         let ok = reply.kind == ReplyKind::Ok;
         let now = self.now_ms;
         let data = reply.data.as_str();
+        if !ok && self.boot.resync_repeat_at_ms.is_none() {
+            self.boot.resync_repeat_at_ms = Some(after(now, RESYNC_REPEAT_MS));
+            // A refused probe ends `Down`: the controller answers.
+            self.phase = Phase::Resync(step);
+            return Ok(());
+        }
         let next = match step {
             Step::Gv => {
                 if !ok {
@@ -373,6 +380,7 @@ impl Link {
                 return Ok(());
             }
         };
+        self.boot.resync_repeat_at_ms = None;
         self.phase = Phase::Resync(next);
         Ok(())
     }
