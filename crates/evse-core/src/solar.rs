@@ -398,7 +398,14 @@ impl Solar {
             };
             let enough = self.target_ma(r, proves_ma) >= MIN_CHARGE_MA
                 || self.nothing_bought(r, ev.is_silent(t.now_ms));
-            proven = enough;
+            // A reading from before the car drew, taken with its current since, tells that as sun.
+            let lowest = Reading {
+                high_ma: r.low_ma,
+                ..r
+            };
+            proven = enough
+                && (self.target_ma(r, r.low_ma) >= MIN_CHARGE_MA
+                    || self.nothing_bought(lowest, ev.is_silent(t.now_ms)));
             if enough {
                 // Only a new grid or solar power proves it. A new battery power is joined with an
                 // old grid power, and with a vehicle current that has widened since.

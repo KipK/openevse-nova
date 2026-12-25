@@ -504,6 +504,25 @@ fn scenario_boost_ends_in_full_sun() {
     assert_eq!(house.h.count(from, "FS") + house.wakes(from), 0);
 }
 
+/// The newest reading is from before the car drew: its current is no sun.
+#[test]
+fn a_boost_stopped_before_the_meter_saw_the_car_leaves_no_hold() {
+    for sun in [NIGHT, Sun::Spare(500)] {
+        let mut house = House::with_schedule(car(), Mode::Solar, night(), sun, Some(at(0, 19, 0)));
+        house.until(at(0, 19, 10));
+        house.period_ms = 60_000;
+        house.sun(sun);
+        house.command(boost(HOUR_S));
+        house.run(10_000);
+        assert!(house.is_charging());
+        let from = house.h.sent.len();
+        house.command(Command::StopBoost);
+        assert_eq!(house.cap(), 0, "in the same turn");
+        house.run(1_000);
+        assert_eq!(house.h.count(from, "FS"), 1);
+    }
+}
+
 /// The hold is for a charge that the sun gave: a Boost never leaves one behind it.
 #[test]
 fn a_mode_chosen_during_a_boost_keeps_the_rule_of_a_mode_change() {
