@@ -36,12 +36,6 @@ export function hoursMinutes(seconds: number): string {
   return minutes % 60 ? `${hours} h ${String(minutes % 60).padStart(2, '0')}` : `${hours} h`;
 }
 
-/** "1:30": the time left of a Boost, to the minute above. */
-export function hourMinutes(seconds: number): string {
-  const minutes = Math.ceil(Math.max(0, seconds) / 60);
-  return `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, '0')}`;
-}
-
 /** What the screen says of a limit. Used is cut to a minute or 0.1 kWh, and left is the rest, so that they add up. */
 export function limitTexts(limit: SessionLimit) {
   const time = 'target_s' in limit;

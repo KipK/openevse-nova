@@ -252,7 +252,8 @@ describe('the Charge screen in mode Scheduled', () => {
     expect(document.querySelector('.status-card')!.textContent).not.toContain('Waiting for the schedule');
     expect(document.querySelector('.banner-count')).toBeNull();
     expect(main()).toBe('Stay paused');
-    expect(screen.getByRole('button', { name: 'Boost' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Boost' }).className).toContain('accent');
+    expect(document.querySelector('.main-action')!.className).toContain('plain');
     expect(screen.queryByText(/Resumes in/)).toBeNull();
   });
 
@@ -353,7 +354,7 @@ describe('Boost', () => {
 
   it('scenario_running', async () => {
     await start(state('boostTimed'));
-    expect(stop().textContent).toContain('1:30 left');
+    expect(stop().textContent).toContain('1 h 30 left');
     expect(screen.queryByRole('button', { name: 'Boost' })).toBeNull();
     fake.http.on('POST', command('stop-boost'), accepted());
     await fireEvent.click(stop());
@@ -361,6 +362,12 @@ describe('Boost', () => {
     expect(fake.http.sent('POST', command('stop-boost'))).toHaveLength(1);
     await send(state('boostTimed', snapshot => { snapshot.settings_rev = 9; snapshot.boost = null; }));
     expect(screen.getByRole('button', { name: 'Boost' })).toBeTruthy();
+  });
+
+  it.each([['solarWaiting', true], ['scheduleSunOutsideWaiting', true], ['charging', false]])('gives Boost the accent only in a wait: %s', async (name, wait) => {
+    await start(state(name, snapshot => { if (name === 'charging') snapshot.mode = 'solar'; }));
+    expect(screen.getByRole('button', { name: 'Boost' }).classList.contains('accent')).toBe(wait);
+    expect(document.querySelector('.main-action')!.classList.contains('plain')).toBe(wait);
   });
 
   it('says until unplugged', async () => {
@@ -376,7 +383,7 @@ describe('Boost', () => {
 
   it('scenario_session_limit_reached_during_a_boost', async () => {
     await start(state('boostLimitReached'));
-    expect(stop().textContent).toContain('2:00 left');
+    expect(stop().textContent).toContain('2 h left');
     expect(banner()).toContain('as asked');
     expect(main()).toBe('Resume without limit');
   });

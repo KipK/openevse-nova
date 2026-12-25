@@ -25,7 +25,7 @@ Avec la [charge solaire](solar-charging.md) activée, cochez **Charger au soleil
 
 Dans les modes **Solaire** et **Programmé**, appuyez sur **Boost**, gardez 2 heures ou choisissez une autre durée, puis appuyez sur **Démarrer**. Vous pouvez aussi choisir **Jusqu’au débranchement**. **Arrêter le Boost** rend la main au mode choisi.
 
-Un Boost respecte votre limite de courant et le délestage. Une coupure de courant l’oublie.
+Un Boost respecte votre limite de courant et le délestage. Il est oublié après une coupure de courant.
 
 ## Les mots à connaître
 

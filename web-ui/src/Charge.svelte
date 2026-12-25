@@ -6,7 +6,7 @@
   import ChargeDialog from './ChargeDialog.svelte';
   import ChargeLimit, { type LimitDraft } from './ChargeLimit.svelte';
   import Reload from './Reload.svelte';
-  import { formatDuration, hourMinutes, limitTexts, mainAction, warningSymbol } from './lib/charge';
+  import { formatDuration, hoursMinutes, limitTexts, mainAction, warningSymbol } from './lib/charge';
   import type { createConnection } from './lib/connection.svelte';
   import type { ControlState, createCommandRunner } from './lib/commands.svelte';
   import { getLang, t, formatNumber } from './lib/i18n.svelte';
@@ -55,6 +55,8 @@
   const boost = $derived(snapshot?.boost);
   const boostable = $derived((snapshot?.mode === 'solar' || snapshot?.mode === 'scheduled')
     && snapshot.status.kind !== 'fault' && snapshot.status.kind !== 'disabled');
+  // Waiting for the sun or a slot: "Stay paused" by mistake would lose the charge, so Boost has the accent.
+  const waiting = $derived(boostable && !boost && action?.command?.kind === 'stay-paused' && snapshot?.resume_in_ms === null);
   const stacked = $derived(!!boost || boostable || modes.length > 3);
   const current = $derived(measurementView(health, health.currentHidden ? null : snapshot?.measurements.current_ma ?? null));
   const powerView = $derived(measurementView(health, health.currentHidden ? null : snapshot?.measurements.power_w ?? null));
@@ -290,7 +292,7 @@
       {#if action}
         {@const command = action.command}
         {#if command}
-          <button class="main-action" type="button" disabled={!runner.enabled(command)} onclick={() => runner.run(command)}>
+          <button class={['main-action', waiting && 'plain']} type="button" disabled={!runner.enabled(command)} onclick={() => runner.run(command)}>
             {t(action.key)}
           </button>
         {:else}
@@ -301,10 +303,10 @@
         {@const command = { kind: 'stop-boost' as const }}
         <button type="button" disabled={!runner.enabled(command)} onclick={() => runner.run(command)}>
           {t('boost.stop')}
-          <small>{boost.left_s === null ? t('boost.until_unplug') : t('boost.left', { time: hourMinutes(boost.left_s - elapsedMs / 1000) })}</small>
+          <small>{boost.left_s === null ? t('boost.until_unplug') : t('boost.left', { time: hoursMinutes(Math.ceil((boost.left_s - elapsedMs / 1000) / 60) * 60) })}</small>
         </button>
       {:else if boostable}
-        <button type="button" aria-haspopup="dialog" disabled={!health.chargeCommands}
+        <button class={{ accent: waiting }} type="button" aria-haspopup="dialog" disabled={!health.chargeCommands}
           onclick={event => boostDialog?.show(event.currentTarget)}>{t('boost.name')}</button>
       {/if}
     </div>
@@ -485,7 +487,7 @@
   button:disabled { cursor: default; color: var(--muted); }
   button[aria-pressed='true'] { background: var(--ink); color: var(--paper); }
   button.main-action { border-radius: var(--radius); }
-  button.main-action:not(:disabled) { background: var(--lime); color: var(--limeink); }
+  button:is(.main-action:not(.plain), .accent):not(:disabled) { background: var(--lime); color: var(--limeink); }
   button.unavailable[aria-pressed='true'] { background: var(--bg); color: var(--muted); text-decoration: underline; text-underline-offset: .25em; }
   .main-action, .stopping { max-width: 10em; }
   .stopping { align-content: center; }

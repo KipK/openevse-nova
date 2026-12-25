@@ -25,7 +25,7 @@ With [solar charging](solar-charging.md) turned on, tick **Charge with the sun o
 
 In the modes **Solar** and **Scheduled**, press **Boost**, keep 2 hours or choose another time, then press **Start**. You can also choose **Until unplugged**. **Stop the Boost** gives the charge back to the mode.
 
-A Boost respects your current limit and load shedding. A power cut forgets it.
+A Boost respects your current limit and load shedding. After a power cut, it is forgotten.
 
 ## Words to know
 
