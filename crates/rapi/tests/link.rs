@@ -475,9 +475,11 @@ fn scenario_burst_of_late_refusals() {
 #[test]
 fn scenario_refusals_with_something_in_between() {
     let between = [Override::Mute, Override::BareNak, Override::Ok("garbage")];
-    for (name, between) in ["GV", "GY", "GE", "GC", "GS"]
+    for (name, between) in ASKED_TWICE
         .iter()
         .flat_map(|name| between.iter().map(move |b| (*name, b)))
+        // An unreadable `$OK` ends the `$SY` step.
+        .filter(|(name, b)| !(*name == "SY" && matches!(b, Override::Ok(_))))
     {
         let mut h = resync_with(name, &[Override::Nk(""), between.clone(), Override::Nk("")]);
         let repeat = assert_repeated_after_the_wait(&mut h);
@@ -492,7 +494,7 @@ fn scenario_refusals_with_something_in_between() {
         };
         assert_eq!(again.at_ms, h.sent[repeat].at_ms + retry_ms);
         let end = match name {
-            "GY" => LinkEvent::HeartbeatUnavailable,
+            "GY" | "SY" => LinkEvent::HeartbeatUnavailable,
             _ => LinkEvent::Unsupported,
         };
         assert!(h.has_event(end), "{name}, {between:?}");
@@ -540,6 +542,26 @@ fn scenario_reboot_while_the_repeat_waits() {
         assert_eq!(h.link.health(), Health::Up, "{name}");
         assert!(!h.has_event(LinkEvent::Unsupported), "{name}");
     }
+}
+
+/// Design "Failure modes", "`$AT 00` during the 1 s": the wait goes on, and the `$GS` answered after
+/// that boot report shows a reboot whose `$AB` was lost.
+#[test]
+fn boot_report_while_the_repeat_waits() {
+    let mut h = resync_with("GS", &[Override::Nk("")]);
+    let refused = h.sent.len();
+    h.advance(300);
+    h.inject(&line("AT 00 01 16 4000"));
+    assert_eq!(h.link.next_deadline_ms(), Some(1000));
+    h.advance(699);
+    assert_eq!(h.sent.len(), refused, "no frame before 1000 ms");
+    h.ctl.override_next("GV", Override::Nk(""));
+    h.advance(1);
+    assert_eq!(h.bodies_from(refused), ["GS", "SC 6 V", "GV"]);
+    assert!(h.has_event(LinkEvent::ControllerRebooted { lost_notice: true }));
+    assert_repeated_after_the_wait(&mut h);
+    assert_eq!(h.link.health(), Health::Up);
+    assert!(!h.has_event(LinkEvent::Unsupported));
 }
 
 // ---------------------------------------------------------------- 4.2 $AB

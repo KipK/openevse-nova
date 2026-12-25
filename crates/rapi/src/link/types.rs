@@ -86,8 +86,8 @@ pub enum Health {
     Up,
     /// Consecutive failures: only a `$GV` probe is sent, no pulse, no control.
     Down,
-    /// The controller rejected an essential read (`$GV`, `$GE`, `$GC`, `$GS`). Nothing is
-    /// sent until the next `$AB`.
+    /// The controller refused an essential read (`$GV`, `$GE`, `$GC`, `$GS`): twice in a resync
+    /// step, or `$GS` three times in a row while synced. Nothing is sent until the next `$AB`.
     Unsupported,
 }
 
@@ -192,7 +192,8 @@ pub enum LinkEvent {
     HeartbeatMissed {
         while_away: bool,
     },
-    /// `$GY`/`$SY` rejected or not echoing `<interval> 6`: the charging gate must close.
+    /// `$GY`/`$SY` refused (twice in a resync step) or not echoing `<interval> 6`: the charging gate
+    /// must close.
     HeartbeatUnavailable,
     Unsupported,
     /// Reply to `$SC n V`: `applied_a` is the current in force (`None` if the reply
