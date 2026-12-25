@@ -17,12 +17,13 @@ use core::sync::atomic::{AtomicBool, AtomicU32};
 use api::energy::GuAnswer;
 use api::installer::{Applier, Doorbell};
 use api::queue::{Slots, Ticket};
-use api::state::{SheddingView, Snapshot, SolarView};
+use api::state::{ScheduleView, SheddingView, Snapshot, SolarView};
 use config::ConfigManager;
 use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex as CS};
 use embassy_sync::channel::Channel;
 use embassy_sync::signal::Signal;
 use evse_core::charger::{Event, SessionLimitView};
+use evse_core::schedule::Schedule;
 use evse_core::shedding::Settings as SheddingSettings;
 use evse_core::solar::Settings as SolarSettings;
 use rapi::link::{ConsoleOutcome, ConsoleRequest, Health, Observed, Snapshot as LinkSnapshot};
@@ -69,23 +70,35 @@ static SOLAR_VIEW: Mutex<CS, Cell<SolarView>> = Mutex::new(Cell::new(SolarView::
 /// ([`published_user`]): settings read without it would say "limit removed".
 static SESSION_LIMIT_VIEW: Mutex<CS, Cell<Option<SessionLimitView>>> = Mutex::new(Cell::new(None));
 
+/// What the schedule and the Boost do, of the same publish (`m2-schedule-boost` D9), as
+/// `SHEDDING_VIEW`.
+static SCHEDULE_VIEW: Mutex<CS, Cell<ScheduleView>> = Mutex::new(Cell::new(ScheduleView::EMPTY));
+
 /// Core 1: every part of one publish.
 pub fn publish_state(
     snapshot: Snapshot,
     shedding: SheddingView,
     solar: SolarView,
     session_limit: Option<SessionLimitView>,
+    schedule: ScheduleView,
 ) {
     SNAPSHOT.lock(|s| {
         s.set(Some(snapshot));
         SHEDDING_VIEW.lock(|v| v.set(shedding));
         SOLAR_VIEW.lock(|v| v.set(solar));
         SESSION_LIMIT_VIEW.lock(|v| v.set(session_limit));
+        SCHEDULE_VIEW.lock(|v| v.set(schedule));
     });
 }
 
 /// Core 0: what the state document is rendered from; `None` before the first publish.
-pub fn published_state() -> Option<(Snapshot, SheddingView, SolarView, Option<SessionLimitView>)> {
+pub fn published_state() -> Option<(
+    Snapshot,
+    SheddingView,
+    SolarView,
+    Option<SessionLimitView>,
+    ScheduleView,
+)> {
     SNAPSHOT.lock(|s| {
         let snapshot = s.get()?;
         Some((
@@ -93,6 +106,7 @@ pub fn published_state() -> Option<(Snapshot, SheddingView, SolarView, Option<Se
             SHEDDING_VIEW.lock(Cell::get),
             SOLAR_VIEW.lock(Cell::get),
             SESSION_LIMIT_VIEW.lock(Cell::get),
+            SCHEDULE_VIEW.lock(Cell::get),
         ))
     })
 }
@@ -121,6 +135,18 @@ pub static GRID_SETTINGS: Mutex<CS, Cell<(SheddingSettings, SolarSettings)>> = M
 pub fn store_grid_settings(config: &ConfigManager) {
     let settings = (config.shedding(), config.solar());
     GRID_SETTINGS.lock(|s| s.set(settings));
+}
+
+/// The schedule, 0 -> 1 (`m2-schedule-boost` D8): a level that core 1 reads at the start of every
+/// turn and before every command, so that a command sent after a `PUT` was answered finds what it
+/// stored. `None` only before `control::build`, which fills it before core 1 starts.
+pub static SCHEDULE: Mutex<CS, Cell<Option<Schedule>>> = Mutex::new(Cell::new(None));
+
+/// The manager's schedule into [`SCHEDULE`]: at boot (`control::build`), then on every accepted
+/// `PUT` (`schedule_path`). A factory reset clears the manager's and restarts: not followed here.
+pub fn store_schedule(config: &ConfigManager) {
+    let schedule = *config.schedule();
+    SCHEDULE.lock(|s| s.set(Some(schedule)));
 }
 
 /// A new `SNAPSHOT` for the `config` task (latest wins).

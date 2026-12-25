@@ -70,8 +70,8 @@ use api::guard::{HostPolicy, MAX_BODY, check_host_origin};
 use api::render::{self, ERROR_BUF, Reply, STATE_BUF};
 use api::route::{Call, EVENTS_PATH, Request as ApiRequest, dispatch};
 use api::state::{
-    AccessPointLink, ControllerVersion, EnergyView, InfoDoc, NetworkView, SheddingView, SolarView,
-    StateContext, StationLink, info_doc, state_doc,
+    AccessPointLink, ControllerVersion, EnergyView, InfoDoc, NetworkView, ScheduleView,
+    SheddingView, SolarView, StateContext, StationLink, info_doc, state_doc,
 };
 use api::ws::{self, Hub, Interface};
 use config::clock::ClockStatus;
@@ -94,7 +94,7 @@ use crate::http_socket::{Conn, GuardedSocket, RESPONSE_WRITE};
 use crate::net::{AP_HTTP_TASKS, STA_HTTP_TASKS, station_address};
 use crate::reset_path::{self, Held};
 use crate::shared::{APPLIER, published_state};
-use crate::{assets, auth, command_path, events, installer_path, revision};
+use crate::{assets, auth, command_path, events, installer_path, revision, schedule_path};
 use crate::{ota, sntp, storage, wifi};
 
 mod upload;
@@ -847,9 +847,9 @@ impl Api {
     fn serve_call(&self, call: Call<'_>, buf: &mut [u8]) -> Result<Reply, ApiError> {
         match call {
             Call::GetState => {
-                let (snapshot, shedding, solar, session_limit) =
+                let (snapshot, shedding, solar, session_limit, schedule) =
                     published_state().ok_or(ApiError::Busy)?;
-                let ctx = state_context(shedding, solar, session_limit)?;
+                let ctx = state_context(shedding, solar, session_limit, schedule)?;
                 let now_ms = Instant::now().as_millis();
                 #[cfg(feature = "test-hooks")]
                 crate::hooks::note_snapshot_age(now_ms, snapshot.read_at_ms);
@@ -860,6 +860,8 @@ impl Api {
                 let mut scratch = InfoScratch::default();
                 render::json(200, &self.shared.info(&mut scratch), buf).map_err(|_| ApiError::Busy)
             }
+            Call::GetSchedule => schedule_path::get(buf),
+            Call::PutSchedule(body) => schedule_path::put(body, buf),
             // Commands, the installer resources, the auth routes, restart and factory reset never
             // come here (`answer`), nor does the events route (its upgrade is taken before).
             _ => Err(ApiError::NotFound),
@@ -879,37 +881,41 @@ fn is_websocket_handshake(parts: &RequestParts<'_>) -> bool {
         && headers.get("sec-websocket-key").is_some()
 }
 
-/// What `state_doc` takes from the configuration layer and the clock, plus the shedding, solar
-/// and session limit views of the same publish as the snapshot it renders
+/// What `state_doc` takes from the configuration layer and the clock, plus the shedding, solar,
+/// session limit and schedule views of the same publish as the snapshot it renders
 /// (`shared::published_state`).
 pub(crate) fn state_context(
     shedding_view: SheddingView,
     solar_view: SolarView,
     session_limit: Option<SessionLimitView>,
+    schedule_view: ScheduleView,
 ) -> Result<StateContext, ApiError> {
     // One config critical section: the limits view is copied out under it, the applier's lock
     // nested inside in the one order (config -> applier, `installer_path`), and hashed after
     // both are released (design D17). The system record is not copied: its digest is kept by
     // `revision` (it holds the station password, which no render path touches).
-    let (pin_status, commissioned, warnings, limits, shedding, solar, energy) = with_config(|c| {
-        (
-            c.pin_status(),
-            c.is_commissioned(),
-            c.warnings(),
-            APPLIER.lock(|a| a.borrow().view(c)),
-            c.shedding(),
-            c.solar(),
-            // Nova's meter, copied out under the same lock (m2-phases-energy-meter D10).
-            EnergyView::of(c.energy_meter()),
-        )
-    })
-    .ok_or(ApiError::Busy)?;
+    let (pin_status, commissioned, warnings, limits, shedding, solar, energy, schedule) =
+        with_config(|c| {
+            (
+                c.pin_status(),
+                c.is_commissioned(),
+                c.warnings(),
+                APPLIER.lock(|a| a.borrow().view(c)),
+                c.shedding(),
+                c.solar(),
+                // Nova's meter, copied out under the same lock (m2-phases-energy-meter D10).
+                EnergyView::of(c.energy_meter()),
+                *c.schedule(),
+            )
+        })
+        .ok_or(ApiError::Busy)?;
     // No `.await` between the copy above and these observations: on the one core-0 executor no
     // other task observes in between, so the digests are seen in the order the documents were read.
     let limits_rev = revision::observe_limits(&limits);
     let system_rev = revision::observe_system();
     let shedding_rev = revision::observe_shedding(&shedding);
     let solar_rev = revision::observe_solar(&solar, shedding.refresh_delay_s);
+    let schedule_rev = revision::observe_schedule(&schedule);
     // A pending first claim already counts as claimed (m1-api-v1 D12); taken after the config lock
     // is released, never inside it (design D3).
     let pin_status = auth::pin_status().unwrap_or(pin_status);
@@ -929,6 +935,9 @@ pub(crate) fn state_context(
         solar_rev,
         solar: solar_view,
         session_limit,
+        schedule_enabled: schedule.enabled,
+        schedule_rev,
+        schedule: schedule_view,
         energy,
     })
 }
