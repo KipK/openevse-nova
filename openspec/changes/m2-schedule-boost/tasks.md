@@ -6,7 +6,7 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 
 - [x] 0.1 Rebase the spec deltas on `m2-solar-divert` (archived, 2026-12-24) and `m2-session-limits` (its final deltas, 2026-12-25), word by word. Verify: in a copy where `m2-session-limits` is archived, `openspec validate m2-schedule-boost --strict` passes without a note that the archive would refuse, and the change archives. In this worktree the note stays until `m2-session-limits` is archived. Left open: "Cloud in mode Solar" (D6b, A17)
 - [x] 0.2 Probe static RAM, heap and buffers on a throwaway branch (`esp-firmware-dev`): the schedule on both cores, a level cell of 64 B, a state buffer of 3,120 B, the four copies of the writer with the schedule. Verify: margin of `release esp32` at least 1,000 B with the `MAIN_BYTES` changes noted, on esp32s3 an upload still accepted beside two streams; figures in D11 [L1 size, L2]. Known before the probe (`m2-session-limits` D9, measured 2026-12-24): on esp32s3 only 224 B are left for that upload, and a state buffer 176 B larger costs about 880 B; that chip has 59,160 B of static RAM above its floor, so give a part of it to the heap first. Measure also the frame of `control::build` (2,288 B; a `Charger` moved by value costs 9.8 KB, no test sees it)
-- [ ] 0.3 UI prototype on a throwaway branch (`web-ui-dev`): zone rule, slots page, Boost, texts in both languages. Verify: gzip size and both image sizes in D11; over 110,592 B the limit goes to 118,784 B with the figure recorded; over that, ask the owner before group 1 [L1 size]
+- [x] 0.3 UI prototype on a throwaway branch (`web-ui-dev`): zone rule, slots page, Boost, texts in both languages. Verify: gzip size and both image sizes in D11; over 110,592 B the limit goes to 118,784 B with the figure recorded; over that, ask the owner before group 1 [L1 size]
 - [x] 0.4 Design review by a fresh `architect` (2026-12-24: go with fixes, one round, findings folded: D6b, D7, D8, D11, "until unplug", order of the tasks)
 - [x] 0.5 Safety review by a fresh `safety-reviewer` (2026-12-24: passed with fixes, no high finding; folded: D4b of `m2-session-limits`, D6b, D7, D8). The diff of group 3 gets its own
 - [x] 0.6 The owner agrees to the proposal, the end of a Boost without sun included (D6). Verify: recorded in design.md (2026-12-24)
@@ -25,7 +25,7 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 - [x] 2.2 One written value from two owners, the pair reduced when written, urgent changes of mode (D8). Verify: the scenarios of "The schedule is stored with the user settings", "No record pairs mode Scheduled with a missing schedule", "Mode Scheduled restored", "Solar right after Scheduled", "Scheduled right after Solar", "Flood of all modes", "Scheduled stored late when heap is low"; INV9, INV10 on random orders of modes, schedules and observations, with a power cut at each step and Off during a write [L1]
 - [x] 2.3 Before the image mark: any version up to the one read. Verify: "Scheduled before the image mark", "Cleared before the image mark", "Cleared before the image mark with a session limit", each record decoded by the decoder of the version it must have; the scenarios of "A user record without a schedule keeps an older format" and "A user record without a session limit keeps an older format" [L1]
 - [ ] 2.4 `nova-nvs`: the schedule in `provision` and `inspect`, wear with the largest and a typical record. Verify: its tests; D8 updated with measured figures, third row at least 20 years [L1]. Measured: holds for the typical record, 12 years for the largest; waits for the owner (D8)
-- [ ] 2.5 Code review by a read-only `senior-dev`, and `safety-reviewer`. Verify: findings fixed or answered
+- [x] 2.5 Code review by a read-only `senior-dev`, and `safety-reviewer`. Verify: findings fixed or answered
 
 ## 3. `evse-core`: the decision and Boost (`senior-dev`)
 
@@ -70,4 +70,4 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 - [ ] 7.1 On the bench board with the simulated car: a slot, its end, a Boost of 15 min. Verify: owner's report [L3]
 - [ ] 7.2 On the owner's phone in French: first setting of the schedule, zone and time right. Verify: owner's report [L3]
 - [ ] 7.3 Cut the power during a slot, then restore it: the charge starts by itself. Verify: owner's report [L3]
-- [ ] 7.4 A real car charged at night by a slot after hours of waiting (R3): added to `v1-real-charger-validation`, not needed to archive. Verify: the line is there
+- [x] 7.4 A real car charged at night by a slot after hours of waiting (R3): added to `v1-real-charger-validation`, not needed to archive. Verify: the line is there
