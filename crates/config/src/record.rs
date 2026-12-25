@@ -982,7 +982,8 @@ fn user_to_dto(u: &UserSettings) -> UserV1 {
     UserV1 {
         mode: match u.mode {
             Mode::Normal => ModeV1::Normal,
-            Mode::Off => ModeV1::Off,
+            // No format holds mode Scheduled yet; Off never charges at the wrong time.
+            Mode::Off | Mode::Scheduled => ModeV1::Off,
             Mode::Solar => ModeV1::Solar,
         },
         permanent_ma: u.permanent_ma,

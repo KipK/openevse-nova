@@ -50,6 +50,39 @@ fn button_events(h: &ChargerHarness, from: usize) -> Vec<(bool, ButtonAction)> {
 
 // ---- 4.1 validation ----------------------------------------------------------------------
 
+/// `m2-schedule-boost` 2.0: mode Scheduled is only a value, no command reaches it.
+#[test]
+fn mode_scheduled_is_refused_from_every_mode() {
+    let mut h = charging(16_000);
+    for from in [Mode::Normal, Mode::Off] {
+        h.command(Command::SetMode(from)).unwrap();
+        let rev = h.ch.state(h.now).settings_rev;
+        assert_eq!(
+            h.command(Command::SetMode(Mode::Scheduled)),
+            Err(Rejected::ScheduleOff)
+        );
+        let s = h.ch.state(h.now);
+        assert_eq!((s.settings.mode, s.settings_rev), (from, rev));
+    }
+}
+
+/// `m2-schedule-boost` 2.0: a charger restored in mode Scheduled charges nothing yet.
+#[test]
+fn a_restored_mode_scheduled_does_not_charge() {
+    let settings = UserSettings {
+        mode: Mode::Scheduled,
+        ..normal(16_000)
+    };
+    let ctl = at_events(FakeController::charging_v9());
+    let mut h = ChargerHarness::new(config(), settings, ctl);
+    h.start();
+    h.advance(120_000);
+    let s = h.ch.state(h.now);
+    assert_eq!(s.settings.mode, Mode::Scheduled);
+    assert_ne!(h.ctl.state, 0x03);
+    assert!(h.command(Command::Resume).is_err());
+}
+
 #[test]
 fn scenario_limit_below_the_j1772_minimum() {
     let mut h = charging(16_000);

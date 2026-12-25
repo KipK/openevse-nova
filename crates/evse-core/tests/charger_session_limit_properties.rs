@@ -302,7 +302,7 @@ fn step(house: &mut House, op: Op, met: &mut Met) -> Result<(), TestCaseError> {
     match house.h.ch.settings().mode {
         Mode::Normal => met.reached_normal += times,
         Mode::Solar => met.reached_solar += times,
-        Mode::Off => {}
+        Mode::Off | Mode::Scheduled => {}
     }
     let (Op::Cmd(cmd), Some(answer)) = (op, answer) else {
         if before && matches!(op, Op::Press) {

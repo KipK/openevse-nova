@@ -521,7 +521,7 @@ impl UserWriter {
                 Mode::Solar => self
                     .reference()
                     .is_some_and(|r| r.settings.mode == Mode::Normal),
-                Mode::Normal => false,
+                Mode::Normal | Mode::Scheduled => false,
             }
     }
 

@@ -488,6 +488,7 @@ pub(crate) const fn mode_name(m: Mode) -> &'static str {
         Mode::Normal => "normal",
         Mode::Off => "off",
         Mode::Solar => "solar",
+        Mode::Scheduled => "scheduled",
     }
 }
 
