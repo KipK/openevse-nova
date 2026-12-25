@@ -395,7 +395,7 @@ fn the_frame_bound_holds_for_a_text_of_quotes_and_backslashes() {
 fn the_envelope_and_text_bounds_fit_the_frame() {
     const { assert!(2 * CONSOLE_LINE_MAX + ENVELOPE_MAX <= FRAME_BUF) };
     assert_eq!(TEXT_MAX, 1988);
-    assert_eq!(FRAME_BUF, 3024);
+    assert_eq!(FRAME_BUF, 3200);
 }
 
 #[test]

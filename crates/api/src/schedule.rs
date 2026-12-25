@@ -1,7 +1,7 @@
 //! `GET` and `PUT /api/v1/schedule` (change `m2-schedule-boost`, design D9, spec `local-api`
 //! "Schedule resource"): user level, the whole document each time. Sans-IO: the router hands the
 //! body over unparsed, the glue calls [`put`] with the mode core 1 published, stores what it
-//! returns and answers with [`render`].
+//! returns and answers with [`render()`].
 
 use config::{validate_schedule, ScheduleError};
 use evse_core::charger::Mode;

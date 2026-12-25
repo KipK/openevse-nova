@@ -5,7 +5,7 @@ use api::render::{self, STATE_BUF};
 use api::revision::{schedule_digest, RevisionObserver};
 use api::route::Call;
 use api::schedule::{put as put_schedule, render as render_schedule};
-use api::state::{state_doc, ScheduleView, Snapshot, StateContext};
+use api::state::{state_doc, ScheduleView, Snapshot, SolarView, StateContext};
 use evse_core::charger::{BoostView, Command, Mode, ScheduleStatus};
 use evse_core::schedule::{Change, Schedule, Slot, Slots, Summer, Zone, ZoneName};
 use proptest::prelude::*;
@@ -437,7 +437,7 @@ fn every_member_of_the_document_moves_the_revision() {
 /// [`charging`], with the schedule in force and, when given, the clock.
 fn scheduled(schedule: Schedule, unix_s: Option<u64>) -> ChargerHarness {
     let mut h = charging(16_000);
-    h.ch.set_schedule(schedule);
+    h.set_schedule(schedule);
     if let Some(unix_s) = unix_s {
         h.set_wall_clock(unix_s);
     }
@@ -450,6 +450,7 @@ fn state_of(h: &ChargerHarness, enabled: bool, case: &str) -> String {
     let ctx = StateContext {
         schedule_enabled: enabled,
         schedule: ScheduleView::read(&h.ch),
+        solar: SolarView::read(&h.ch),
         ..context()
     };
     get_state(h, h.now, &ctx, case).body
@@ -577,7 +578,7 @@ fn a_boost_is_refused_as_a_resume_would_be() {
     ctl.heartbeat_supported = false;
     let mut h = ChargerHarness::started(ctl, 16_000);
     h.advance(60_000);
-    h.ch.set_schedule(night());
+    h.set_schedule(night());
     post(&mut h, MODE, r#"{"mode":"scheduled"}"#, "mode_scheduled");
     refused(
         &mut h,
@@ -743,7 +744,7 @@ fn scenario_client_that_does_not_know_them() {
 /// Mode Scheduled in Paris, Tuesday 19:00, the sun option on, with a meter.
 fn sunny(schedule: Schedule, unix_s: u64, sun: Sun) -> House {
     let mut house = House::new(option_on(), Mode::Solar, sun);
-    house.h.ch.set_schedule(Schedule {
+    house.h.set_schedule(Schedule {
         sun_outside: true,
         ..schedule
     });
@@ -770,6 +771,20 @@ fn scenario_sun_outside_the_slots() {
     assert_contains(
         &state_of(&house.h, true, "sun_outside_boosted"),
         &[r#""solar":{"enabled":true,"state":"off""#],
+    );
+    // And in a slot: one from 19:00, the goal not reached.
+    house.h.command(Command::StopBoost).unwrap();
+    house.h.set_schedule(Schedule {
+        sun_outside: true,
+        ..on(slot(127, 1140, 1300))
+    });
+    house.run(60_000);
+    assert_contains(
+        &state_of(&house.h, true, "sun_in_a_slot"),
+        &[
+            r#""in_slot":true,"goal_reached":false"#,
+            r#""solar":{"enabled":true,"state":"off""#,
+        ],
     );
 }
 

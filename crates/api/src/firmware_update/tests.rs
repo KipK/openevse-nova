@@ -804,7 +804,7 @@ fn context(firmware_update: Option<FirmwareProgress>) -> StateContext {
         session_limit: None,
         schedule_enabled: false,
         schedule_rev: 0,
-        schedule: api::state::ScheduleView::EMPTY,
+        schedule: crate::state::ScheduleView::EMPTY,
         energy: Default::default(),
     }
 }

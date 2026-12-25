@@ -1770,6 +1770,9 @@ fn a_boost_start_is_sent_and_its_countdown_is_not() {
             schedule: view,
             ..context()
         };
+        // A snapshot published now: an old one would be sent as outdated.
+        let mut snap = snap;
+        snap.read_at_ms = now_ms;
         let mut states = 0;
         while let Some(len) = s.poll(now_ms, &snap, &ctx, info, &mut buf).expect("fits") {
             states += usize::from(buf[..len].starts_with(br#"{"type":"state""#));
