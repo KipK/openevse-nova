@@ -158,26 +158,30 @@ pub fn tree(b: &[u8], i: &mut usize, prefix: &str, out: &mut Vec<String>) {
     }
 }
 
-/// Every `crate::` path of `src` (comments stripped), and a `super::...` entry for each `super::`.
-pub fn crate_paths(src: &str) -> Vec<String> {
+/// Every path of `src` under `root` (`crate::`, `api::`), without it, comments stripped.
+pub fn paths_under(src: &str, root: &str) -> Vec<String> {
     let code = strip_comments(src);
     let b = code.as_bytes();
     let mut out = Vec::new();
-    for root in ["crate::", "super::"] {
-        let mut from = 0;
-        while let Some(at) = code[from..].find(root) {
-            let start = from + at;
-            from = start + root.len();
-            if start > 0 && (b[start - 1].is_ascii_alphanumeric() || b[start - 1] == b'_') {
-                continue;
-            }
-            if root == "super::" {
-                out.push("super::".to_owned());
-                continue;
-            }
-            let mut i = from;
-            tree(b, &mut i, "", &mut out);
+    let mut from = 0;
+    while let Some(at) = code[from..].find(root) {
+        let start = from + at;
+        from = start + root.len();
+        if start > 0 && (b[start - 1].is_ascii_alphanumeric() || b[start - 1] == b'_') {
+            continue;
         }
+        tree(b, &mut { from }, "", &mut out);
     }
+    out
+}
+
+/// Every `crate::` path of `src` (comments stripped), and a `super::` entry for each `super::...`.
+pub fn crate_paths(src: &str) -> Vec<String> {
+    let mut out = paths_under(src, "crate::");
+    out.extend(
+        paths_under(src, "super::")
+            .iter()
+            .map(|_| "super::".to_owned()),
+    );
     out
 }

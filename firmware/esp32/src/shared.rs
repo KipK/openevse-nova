@@ -22,7 +22,7 @@ use config::ConfigManager;
 use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex as CS};
 use embassy_sync::channel::Channel;
 use embassy_sync::signal::Signal;
-use evse_core::charger::{Event, SessionLimitView};
+use evse_core::charger::{Event, LimitValue, SessionLimitView};
 use evse_core::schedule::Schedule;
 use evse_core::shedding::Settings as SheddingSettings;
 use evse_core::solar::Settings as SolarSettings;
@@ -118,6 +118,14 @@ pub fn published_user() -> Option<(Snapshot, Option<SessionLimitView>)> {
         let snapshot = s.get()?;
         Some((snapshot, SESSION_LIMIT_VIEW.lock(Cell::get)))
     })
+}
+
+/// Core 0: the kind of the session limit in the latest publish, for a command that removes only a
+/// limit of its own kind (`m3-mqtt-discovery` D4).
+pub fn published_session_limit() -> Option<LimitValue> {
+    SESSION_LIMIT_VIEW
+        .lock(Cell::get)
+        .map(|view| view.limit.value)
 }
 
 /// The load shedding and solar settings, 0 -> 1 (`m2-load-shedding` D8, `m2-solar-divert` D7): a

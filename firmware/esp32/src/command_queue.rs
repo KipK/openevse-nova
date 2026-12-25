@@ -2,13 +2,15 @@
 //! `m2-pause-across-restart` D4). The channel is private to this module, so that a command has one
 //! way to the control loop, [`queue`], which first clears the hand-over note.
 
-use api::queue::QueuedCommand;
+use api::queue::{QueuedCommand, SLOTS};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex as CS;
 use embassy_sync::channel::Channel;
 
 use crate::shared::CORE1_WAKE;
 
-static CMD: Channel<CS, QueuedCommand, 4> = Channel::new();
+/// One place per reply slot: a command that has its slot finds room, unless the control loop has not
+/// taken yet those whose senders are gone.
+static CMD: Channel<CS, QueuedCommand, SLOTS> = Channel::new();
 
 /// Network side: clears the hand-over note, then queues `queued` and wakes the control loop. False,
 /// with nothing queued, when the queue is full: the caller then drops its `Pending`.
