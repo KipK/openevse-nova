@@ -52,3 +52,14 @@ With an installer session, `PUT /api/v1/installer/mqtt` SHALL validate and store
 #### Scenario: Commands without Home Assistant
 - **WHEN** an installer session PUTs `home_assistant` false and `accept_commands` true
 - **THEN** both are stored, commands are accepted, and nothing is announced to Home Assistant
+
+### Requirement: MQTT status tells when commands are refused by the broker
+The `status` of the installer MQTT resource SHALL hold `commands_refused`, true while a session is connected whose command topic the broker refused, and false otherwise.
+
+#### Scenario: Access rules of the broker
+- **WHEN** commands are accepted in the settings and the broker refuses the command topic
+- **THEN** the status holds `state` `connected`, `last_error` `refused` and `commands_refused` true
+
+#### Scenario: Rules corrected
+- **WHEN** the broker accepts the command topic in the next session
+- **THEN** `commands_refused` is false

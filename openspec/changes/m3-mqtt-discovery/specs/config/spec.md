@@ -78,6 +78,17 @@ The topics of battery power and solar power for the car SHALL be stored with the
 - **WHEN** the installer stores a battery power topic and Nova restarts
 - **THEN** every topic is under its own measurement, and the broker settings are unchanged
 
+### Requirement: The base topic stays out of the topics of Home Assistant
+A store of the connection settings whose base topic is `homeassistant`, or is under it, SHALL be refused as an invalid base topic. A record that already holds such a base topic SHALL still be read as stored.
+
+#### Scenario: Base topic refused
+- **WHEN** the installer stores the base topic `homeassistant`
+- **THEN** the store is refused, naming the base topic, and nothing is stored
+
+#### Scenario: Stored before this rule
+- **WHEN** a unit whose stored base topic is `homeassistant/nova` is updated
+- **THEN** MQTT connects with that base topic and no warning is exposed
+
 ## REMOVED Requirements
 
 ### Requirement: An update or a rollback keeps the MQTT settings

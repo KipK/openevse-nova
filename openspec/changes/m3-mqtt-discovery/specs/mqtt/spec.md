@@ -10,11 +10,15 @@
 ## MODIFIED Requirements
 
 ### Requirement: Nova publishes its state at a bounded rate
-While connected, Nova SHALL publish each value of its state on its own topic under `<base>/`, with a raw payload at QoS 0: `status` retained, every other topic not retained. A topic SHALL be published when its value changes, at most once per 5000 ms, and again 60000 ms after its last publication. A value that becomes null or stale SHALL be published as `None`. Publication SHALL write nothing to flash.
+While connected, Nova SHALL publish each value of its state on its own topic under `<base>/`, with a raw payload at QoS 0: `status` retained, every other topic not retained. A topic SHALL be published when its value changes, at most once per 5000 ms, and again 60000 ms after its last publication. An accepted command SHALL free the topics of the settings from the 5000 ms once. A value that becomes null or stale SHALL be published as `None`. Publication SHALL write nothing to flash.
 
 #### Scenario: Fast-changing current
 - **WHEN** the measured current changes every second for 60 s
 - **THEN** `current_ma` is published at most 12 times in that minute
+
+#### Scenario: Two limits in a row
+- **WHEN** a command changes the current limit 2 s after another one
+- **THEN** `current_limit_ma` publishes the second value within 2000 ms of its command
 
 #### Scenario: Stale snapshot
 - **WHEN** the state's status is `unknown` because the snapshot is stale
@@ -71,7 +75,7 @@ Nova SHALL publish `mode`, `current_limit_ma`, `temporary_limit_ma`, `temporary_
 - **THEN** `session_limit_kind` is `time`, `session_limit_s` 7200, `session_limit_used_s` 1800, and `session_limit_wh` 0
 
 ### Requirement: Topics of the options
-Nova SHALL publish `solar_state`, `solar_reason`, `solar_current_ma`, `solar_power_w` and `battery_power_w` only while solar charging is on; `shedding_state`, `shedding_reason`, `shedding_current_ma` and `shedding_power_limit_w` only while load shedding is on; `grid_power_w` while either is on; and `schedule_in_slot`, `schedule_goal_reached` and `schedule_next_change_s` only while the schedule is on.
+Nova SHALL publish `solar_state`, `solar_reason`, `solar_hold_left_s`, `solar_current_ma`, `solar_power_w` and `battery_power_w` only while solar charging is on; `shedding_state`, `shedding_reason`, `shedding_current_ma` and `shedding_power_limit_w` only while load shedding is on; `grid_power_w` while either is on; and `schedule_in_slot`, `schedule_goal_reached`, `schedule_goal_wh`, `schedule_next_change_s` and `schedule_slots` only while the schedule is on.
 
 #### Scenario: Options off
 - **WHEN** the three options are off
@@ -80,6 +84,13 @@ Nova SHALL publish `solar_state`, `solar_reason`, `solar_current_ma`, `solar_pow
 #### Scenario: Next slot
 - **WHEN** the schedule is on, no slot runs, and the next one starts in 2 h
 - **THEN** `schedule_in_slot` publishes `OFF` and `schedule_next_change_s` publishes `7200`
+
+### Requirement: The schedule slots are published as one line
+`schedule_slots` SHALL hold the stored slots in their order, separated by commas. A slot SHALL be the days it starts, as digits from 1 (Monday) to 7 (Sunday), one space, then its local start and end as `HH:MM-HH:MM`. As in the HTTP API, an end that is not after the start is on the next day.
+
+#### Scenario: Nights and week-end
+- **WHEN** the schedule holds Monday to Friday from 22:00 to 06:00, and Saturday and Sunday from 00:00 to 00:00
+- **THEN** `schedule_slots` publishes `12345 22:00-06:00,67 00:00-00:00`
 
 ### Requirement: Payload formats of the state
 Numbers SHALL be decimal integers in the unit that the topic name ends with, true or false values `ON` or `OFF`, and codes those of the HTTP API. `closed_gates` and `warnings` SHALL be codes separated by commas, or `none`, of at most 255 bytes; codes that do not fit SHALL be replaced by a final `more`.
@@ -93,7 +104,7 @@ Numbers SHALL be decimal integers in the unit that the topic name ends with, tru
 - **THEN** `warnings` is at most 255 bytes, holds whole codes only and ends with `more`
 
 ### Requirement: Durations do not flood the broker
-A remaining time SHALL be published when it starts, when it ends, when it changes by more than 5 s other than by elapsing, and every 60000 ms. A charging time SHALL be published at most once per 60000 ms, and when the charge starts or stops.
+A remaining time SHALL be published when it starts, when it ends, when it changes by more than 5 s other than by elapsing, and every 60000 ms. It SHALL read `0` while nothing runs. A charging time SHALL be published at most once per 60000 ms, and when the charge starts or stops.
 
 #### Scenario: Boost of one hour
 - **WHEN** a Boost of 3600 s runs to its end
@@ -102,3 +113,14 @@ A remaining time SHALL be published when it starts, when it ends, when it change
 #### Scenario: Charging time
 - **WHEN** a charge runs for 600 s without a change of status
 - **THEN** `session_charge_time_s` is published at most 11 times
+
+### Requirement: A refused optional subscription keeps the session
+Nova SHALL subscribe to the measurement topics first. When the broker refuses the command topic or `homeassistant/status`, Nova SHALL keep the session, record the last error `refused`, and go on reading measurements and publishing. It SHALL ask again only in the next session.
+
+#### Scenario: Command topic refused
+- **WHEN** commands are accepted in the settings, load shedding is on, and the broker refuses the command topic
+- **THEN** the session stays connected, load shedding keeps its inputs live, the values are published, and the MQTT status tells that commands are refused
+
+#### Scenario: Start topic refused
+- **WHEN** the broker refuses `homeassistant/status`
+- **THEN** the session stays connected and the announcements are published

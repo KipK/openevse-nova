@@ -27,3 +27,14 @@ When the stored option "Home Assistant" is on and the installer unchecks MQTT, t
 #### Scenario: Option never used
 - **WHEN** "Home Assistant" is stored off and the installer unchecks MQTT
 - **THEN** no such text is shown
+
+### Requirement: The MQTT section tells when the broker refuses commands
+While the status holds `commands_refused`, the MQTT section SHALL say beside the connection status that the broker does not let commands through and that the measurements still work. The text of the last error `refused` SHALL cover a refused topic as well as a refused connection.
+
+#### Scenario: Commands refused
+- **WHEN** the status is `connected` with `commands_refused` true
+- **THEN** the section shows that text, and the connection reads as connected
+
+#### Scenario: Commands accepted
+- **WHEN** `commands_refused` is false
+- **THEN** no such text is shown

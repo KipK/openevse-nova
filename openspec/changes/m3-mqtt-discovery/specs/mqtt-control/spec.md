@@ -114,6 +114,14 @@ Nova SHALL apply commands in the order received. It SHALL apply at most 4 comman
 - **WHEN** `solar` on `mode` and then `PRESS` on `boost` arrive in the same packet
 - **THEN** the mode is Solar and the Boost runs
 
+#### Scenario: Command during the connection
+- **WHEN** a command arrives after Nova subscribed to the command topic and before its connection steps are over
+- **THEN** it is handled like any other command, and not counted as an unknown topic
+
+#### Scenario: Control loop silent
+- **WHEN** the control loop does not answer a command within its time
+- **THEN** the command is refused as `outcome_unknown`, and is not applied when the loop runs again
+
 #### Scenario: Flood of commands during a charge
 - **WHEN** a charge runs with load shedding on, meter values arrive every second, and 200 command messages per second arrive for 300 s
 - **THEN** the worst gap between two RAPI frames stays below 2000 ms, load shedding keeps its inputs live, and a mode Off sent over HTTP is applied and stored within 1000 ms
@@ -123,7 +131,7 @@ Nova SHALL apply commands in the order received. It SHALL apply at most 4 comman
 - **THEN** it is refused as busy and not applied
 
 ### Requirement: A refused command is reported with its reason
-Nova SHALL publish each refusal on `<base>/command_refused`, not retained, as a JSON object with `event_type` `refused`, `command` and `reason`, and with the bounds or the time to wait that the HTTP answer gives. The reason SHALL be the error code of the HTTP API, or `invalid_payload`. At most one refusal per 1000 ms SHALL be published.
+Nova SHALL publish each refusal on `<base>/command_refused`, not retained, as a JSON object with `event_type` `refused`, `command` and `reason`, and with the bounds, the gates or the time to wait that the HTTP answer gives. The reason SHALL be the error code of the HTTP API, or `invalid_payload`. At most one refusal per 1000 ms SHALL be published.
 
 #### Scenario: Resume too soon
 - **WHEN** a resume is refused as "too soon" with 20 s left
@@ -131,4 +139,8 @@ Nova SHALL publish each refusal on `<base>/command_refused`, not retained, as a 
 
 #### Scenario: Accepted command
 - **WHEN** a command is accepted
-- **THEN** nothing is published on `command_refused`, and the changed values are published within 1000 ms unless their own rate limit delays them
+- **THEN** nothing is published on `command_refused`, and the changed settings are published within 2000 ms
+
+#### Scenario: Closed gate
+- **WHEN** a resume is refused because the heartbeat is lost
+- **THEN** `command_refused` carries `resume`, `gate_closed` and the gate `heartbeat_unavailable`

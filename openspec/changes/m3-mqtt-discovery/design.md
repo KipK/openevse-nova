@@ -16,24 +16,38 @@ The dashboard card is a separate, later project. This change fixes the contract 
 | A4 | A session holds 6,056 B of heap (3,584 B of buffers, 2,472 B of future); outside a session, none | `m2-mqtt-client` design, task 6.5 [L2], measured 2026-12-20, not since |
 | A5 | On esp32 every static byte costs a heap byte; the scheduler is a static of the task future | `m2-mqtt-client` A3 |
 | A6 | `command_path::submit` waits at most 1,000 ms plus 50 ms; dropping its future frees the slot, and a copy still queued is refused | `command_path.rs`, `queue.rs` |
-| A7 | `SLOTS` is 4, one per HTTP connection; a fifth user could make HTTP answer 503 | `queue.rs:48` |
+| A7 | `SLOTS` is 4, one per HTTP connection; a fifth user could make HTTP answer 503. The command channel has its own literal 4, and `KEPT_PUTS` copies `SLOTS` | `queue.rs:48`, `command_queue.rs:12`, `installer.rs:95` |
 | A8 | The broker sets the retain flag only on a message sent because of a new subscription | MQTT 3.1.1 §3.3.1.3; MQTT 5 with Retain As Published = 0 |
 | A9 | A session starts clean, so commands sent while Nova is away are not delivered later | `m2-mqtt-client` D3 |
 | A10 | Home Assistant ignores unknown keys in a discovery payload | `extra=REMOVE_EXTRA` in `homeassistant/components/mqtt/{sensor,number,select,binary_sensor,button,event}.py`, read 2026-12-25 |
 | A11 | `None` sets a sensor, a binary sensor, a number and a select to unknown | same files: `PAYLOAD_NONE`, `payload_reset`; `select.py` `_message_received`: a payload equal to `none`, any case, clears the option |
-| A12 | An empty retained payload on a discovery topic removes the entity | Home Assistant MQTT documentation |
+| A12 | An empty retained payload on a discovery topic removes the entity. The registry key is (domain, platform, unique id), so a sensor replaced by a number is another entity: its name chosen by the user does not follow | Home Assistant MQTT documentation; `helpers/entity_registry.py` |
 | A13 | The start message of Home Assistant is `online` on `homeassistant/status`, not retained by default | `mqtt/const.py` `DEFAULT_BIRTH` |
-| A14 | A card can read the unique ids of a device's entities without an administrator account: `config/entity_registry/get_entries` has no `require_admin` | `components/config/entity_registry.py:153`, read 2026-12-25 |
+| A14 | A card can read the unique ids of a device's entities without an administrator account: `config/entity_registry/get_entries` has no `require_admin` and returns `unique_id` | `components/config/entity_registry.py:153`, `helpers/entity_registry.py` `extended_dict`, read 2026-12-25 |
 | A15 | The MQTT record is at most 560 B; v3 is written without a solar topic, v4 with one | `config/src/record.rs:34`, `newest_version` |
 | A16 | A base topic is at most 32 B, a host name at most 32 B | `record.rs`, `openapi.yaml` `Info` |
-| A17 | A SUBSCRIBE refused by the broker's access rules ends the session | `mqtt.rs` `kind_of` |
+| A17 | A refused SUBSCRIBE ends the session today, then a wait of 60 s. This is Nova's choice: `minimq` returns `Peer(Rejected)` and leaves the connection up | `mqtt.rs:653`, `reconnect.rs:123`; `minimq` `session/inbound.rs:21-33`, `:235-246` |
 | A18 | Flash cost of this change | **unverified**, probe 0.1 |
+| A19 | A `value_template` that fails leaves the old value and logs a warning; it runs before the test for `None` | `mqtt/models.py`, `mqtt/sensor.py`, read 2026-12-25 |
+| A20 | A number outside `min` and `max` is logged as an error and ignored | `mqtt/number.py`, read 2026-12-25 |
+| A21 | MQTT `text` accepts no `state_topic` (it then shows the last text sent) and has `pattern` | `mqtt/text.py`, read 2026-12-25 |
+| A22 | `~` is replaced at the start or end of any string value whose key ends with `topic` | Home Assistant MQTT source, read 2026-12-25 |
+| A23 | A QoS 0 publish waits until the broker has acknowledged its bytes: `flush` returns only when the send queue is empty | `minimq` `operations.rs` `send_qos0`; `embassy-net-0.9.1/src/tcp.rs:630`. The time it takes is **unverified** (tasks 2.3, 4.3) |
+| A24 | `Connection::drive()` never reads the socket; only `poll()` does. `select` polls its first future first, and a dropped `poll()` loses nothing | `minimq` `session/drive.rs:59-104`, `:153-175`; `embassy-futures` `select.rs` |
+| A25 | Validation accepts control characters in a base topic, 6 B each in JSON | `config/src/validate.rs:705` |
+| A26 | The permanent limit is clamped to the installer maximum in the same call; a Boost, a session limit and its restored value stay within their command's upper bound | `charge-control` spec; `charger/types.rs:13-27`; `validate.rs:277` |
 
 ## Goals / Non-Goals
 
 **Goals:** one table in code as the single source of topics, entities and documentation; no path from MQTT to the charger other than `command_path`; no more heap per session than the future needs; the shortest gap in meter values after a reconnection.
 
 **Non-Goals:** a general discovery library; a configurable prefix; a queue of commands.
+
+Values the web page shows and MQTT does not, on purpose:
+- the grid current of L1 to L3: only the load shedding section shows it, it takes three rows, and it comes from the user's own broker;
+- each current cap and the source of the voltage: only the details window shows them; `limited_by` and `permitted_current` say what decides;
+- the kind of shedding fallback: `shedding_current` reads 0 A or 6 A;
+- the age of a value: a value too old reads unknown.
 
 ## Decisions
 
@@ -45,49 +59,150 @@ The plan foresaw a single device message. It holds every entity, several kilobyt
 `api::mqtt::publish` keeps one raw topic per value; the entities point to these topics. A template converts units (mA to A, Wh to kWh, ddegC to °C), since topics keep integers with a unit suffix.
 *Rejected:* one JSON state topic: it does not fit the arena, and every client would parse all of it at each change.
 
-- Topic table: name, kind (plain, remaining time, charging time), condition (always, solar, shedding, schedule, solar or shedding).
-- Entity table: key, English name, topic, component without and with commands, device class, unit and template, condition.
+- Topic table, 47 rows: name, kind (plain, remaining time, charging time), setting or not, condition (always, solar, shedding, schedule, solar or shedding).
+- Entity table, 56 rows: the columns of D3. The template is one of a few conversions, an enum, never a string per row (flash).
+- Every conversion passes `None` through, or the last number would stay on screen (A19): `{{ value if value == 'None' else value|int / 1000 }}`. Command templates round before `int`. Minutes are rounded up to a whole number, so a countdown never shows 57.3 min, and reads 0 only at its end.
+- `closed_gates`, `warnings` and `schedule_slots` are written straight into the arena, and digested as they are written; no 255 B buffer lives in the session future.
 
-`Last` shrinks from 32 B to 8 B (32-bit digest, time in s), so 44 topics take 352 B against 160 B today (A5). A digest collision only delays a value to its next refresh, at most 60 s.
+`Last` shrinks from 32 B to 8 B: a 32-bit digest and a wrapping time in ms, so 47 topics take 376 B against 160 B today (A5). For a remaining time, the expected end takes the place of the digest. A digest collision only delays a value to its next refresh, at most 60 s.
 
 ### D3. Contract for the card
-Written in `api/mqtt.md`, beside `openapi.yaml`. An L1 test compares it with the tables: a key, topic or unit that differs fails the build.
+The tables below are the reference of `api/mqtt.md`, beside `openapi.yaml`. An L1 test compares it with the tables in code: a key, topic, unit or range that differs fails the build.
 
-The card's lookup: device, then its registry entries (A14), then the unique id without its `nova_<mac>_` prefix, then the key. It never parses a name or an entity id, which the user can change.
+The card's lookup: device, then its registry entries (A14), then the unique id without its `nova_<mac>_` prefix, then the key, whatever the domain. It never parses a name or an entity id, which the user can change.
 
-A setting keeps one key whether it can be written or not: `current_limit` is a number with commands on, a sensor otherwise. The component not in use is removed in the same pass.
+A setting keeps one key and one unit whether it can be written or not: `current_limit` is a number with commands on, a sensor otherwise. The component not in use is removed in the same pass.
+
+Counts: 47 topics. 49 entities show a value; with commands on, 5 of them can be written and 7 more act: 56 entities. A pass has 61 rows: 56, plus the 5 other components.
+
+"÷" is the conversion of the topic. "s", "b" are sensor and binary sensor. "m" is state class `measurement`, "ti" `total_increasing`. All sensors that hold a code are plain text sensors, with the codes of `openapi.yaml`.
+
+**Charge, always (18)**
+
+| Key | Name | Topic | Type | Unit, conversion | Device class | State |
+|---|---|---|---|---|---|---|
+| `status` | Status | `status` | s | code | | |
+| `charging` | Charging | `status` | b | on: `charging`; unknown: `unknown`; off: any other | `battery_charging` | |
+| `problem` | Problem | `status` | b | on: `fault`; unknown: `unknown`; off: any other | `problem` | |
+| `vehicle_connected` | Vehicle connected | `vehicle_connected` | b | | `plug` | |
+| `pause_reason` | Pause reason | `pause_reason` | s | code of `paused_by`, or `none` | | |
+| `resume_in` | Resumes in | `resume_in_s` | s | s | `duration` | |
+| `closed_gates` | Closed gates | `closed_gates` | s | codes, or `none` | | |
+| `fault_code` | Fault code | `fault_code` | s | number; unknown without a fault | | |
+| `controller_link` | Controller link | `link` | s | code | | |
+| `warnings` | Warnings | `warnings` | s | codes, or `none` | | |
+| `current` | Current | `current_ma` | s | A, ÷1000 | `current` | m |
+| `power` | Power | `power_w` | s | W | `power` | m |
+| `voltage` | Voltage | `voltage_mv` | s | V, ÷1000 | `voltage` | m |
+| `temperature` | Temperature | `temperature_ddegc` | s | °C, ÷10 | `temperature` | m |
+| `session_energy` | Session energy | `session_wh` | s | kWh, ÷1000 | `energy` | ti |
+| `session_charge_time` | Session charging time | `session_charge_time_s` | s | s | `duration` | |
+| `total_energy` | Total energy | `total_wh` | s | kWh, ÷1000 | `energy` | ti |
+| `wifi_signal` | Wi-Fi signal | `wifi_rssi_dbm` | s | dBm | `signal_strength` | m |
+
+`problem` is a fault of the controller and nothing else. A warning, a closed gate or a lost link has its own entity.
+
+**Limits and modes, always (15)**
+
+| Key | Name | Topic | Commands off → on | Unit, conversion | Device class | Range, step |
+|---|---|---|---|---|---|---|
+| `charging_mode` | Charging mode | `mode` | s → select | code | | the modes the web page offers |
+| `current_limit` | Current limit | `current_limit_ma` | s → number | A, ÷1000 | `current` | 6 to the installer maximum, 1 |
+| `temporary_limit` | Temporary limit | `temporary_limit_ma` | s | A, ÷1000; 0: none | `current` | |
+| `temporary_limit_left` | Temporary limit left | `temporary_limit_left_s` | s | s; 0: none; unknown: clock not set | `duration` | |
+| `permitted_current` | Permitted current | `permitted_ma` | s | A, ÷1000 | `current` | |
+| `limited_by` | Limited by | `limited_by` | s | code of `binding` | | |
+| `installer_max_current` | Installer maximum | `installer_max_ma` | s | A, ÷1000 | `current` | |
+| `boost` | Boost | `boost` | b | | | |
+| `boost_time` | Boost time | `boost_left_s` | s → number | min, ÷60; 0: none; unknown: until unplugged | `duration` | 0 to 1440, 5 |
+| `session_limit_kind` | Session limit | `session_limit_kind` | s | `energy`, `time` or `none` | | |
+| `session_limit_energy` | Session energy limit | `session_limit_wh` | s → number | kWh, ÷1000; 0: none | `energy` | 0 to 200, 1 |
+| `session_limit_energy_used` | Session energy limit used | `session_limit_used_wh` | s | kWh, ÷1000 | `energy` | |
+| `session_limit_time` | Session time limit | `session_limit_s` | s → number | min, ÷60; 0: none | `duration` | 0 to 1440, 5 |
+| `session_limit_time_used` | Session time limit used | `session_limit_used_s` | s | min, ÷60 | `duration` | |
+| `session_limit_reached` | Session limit reached | `session_limit_reached` | b | | | |
+
+**Options (16)**
+
+| Key | Name | Topic | Type | Unit, conversion | Device class | State |
+|---|---|---|---|---|---|---|
+| `solar_state` | Solar state | `solar_state` | s | code | | |
+| `solar_reason` | Solar reason | `solar_reason` | s | code, or `none` | | |
+| `solar_hold_left` | Solar hold left | `solar_hold_left_s` | s | s | `duration` | |
+| `solar_current` | Solar current | `solar_current_ma` | s | A, ÷1000; unknown while the sun does not decide | `current` | m |
+| `solar_power` | Solar power for the car | `solar_power_w` | s | W | `power` | m |
+| `battery_power` | Battery power | `battery_power_w` | s | W; positive: the battery supplies the house | `power` | m |
+| `shedding_state` | Load shedding state | `shedding_state` | s | code | | |
+| `shedding_reason` | Load shedding reason | `shedding_reason` | s | code, or `none` | | |
+| `shedding_current` | Load shedding current | `shedding_current_ma` | s | A, ÷1000 | `current` | m |
+| `shedding_power_limit` | Load shedding power limit | `shedding_power_limit_w` | s | W; unknown: none set | `power` | |
+| `grid_power` | Grid power | `grid_power_w` | s | W; positive: import | `power` | m |
+| `schedule_in_slot` | In a schedule slot | `schedule_in_slot` | b | | | |
+| `schedule_goal_reached` | Schedule goal reached | `schedule_goal_reached` | b | | | |
+| `schedule_goal` | Schedule goal | `schedule_goal_wh` | s | kWh, ÷1000; 0: none | `energy` | |
+| `schedule_next_change` | Next schedule change | `schedule_next_change_s` | s | s; unknown: no change to come | `duration` | |
+| `schedule_slots` | Schedule slots | `schedule_slots` | s | text, see the `mqtt` spec | | |
+
+The first six exist while solar charging is on, the next four while load shedding is on, `grid_power` while either is on, the last five while the schedule is on.
+
+**Actions, only with commands on (7)**
+
+| Key | Name | Component | Command topic under `<base>/set/` |
+|---|---|---|---|
+| `pause` | Pause | button | `pause` |
+| `resume` | Resume | button | `resume` |
+| `boost_until_unplugged` | Boost until unplugged | button | `boost` |
+| `stop_boost` | Stop Boost | button | `stop_boost` |
+| `clear_session_limit` | Clear session limit | button | `clear_session_limit` |
+| `temporary_limit_command` | Temporary limit command | text, no state topic (A21), pattern `^(0\|[0-9]{4,5} [0-9]{2,5})$` | `temporary_limit` |
+| `command_refused` | Command refused | event, on `<base>/command_refused` | |
+
+The five settings write to `mode`, `current_limit_ma`, `boost_s`, `session_limit_wh` and `session_limit_s`. So each of the 11 command topics has an entity: a card that knows only the device never needs the base topic.
+
+**Ranges (A20).** 0, "none", is the lower bound of the last three numbers, below the least value their command accepts (15 min, 1 kWh, 5 min): a value in between is refused with its bounds. Every published value lies in its range (A26), with one exception: a limit raised just after the installer maximum was raised. So, with both options on, `current_limit_ma` waits while it is above the maximum last announced in this session, and until the first pass of the session. Below 6 A of installer maximum, `current_limit` stays a sensor.
+
+**Unknown values.** While `status` is `unknown`, these also read `None`: `pause_reason`, `resume_in_s`, `vehicle_connected`, `current_ma`, `power_w`, `temperature_ddegc`, and, when the snapshot is stale, `voltage_mv`, `grid_power_w`, `solar_power_w` and `battery_power_w`. The settings, the energy and the times counted keep their value.
 
 Reserved for `m3-vehicle-data`: `vehicle_soc`, `vehicle_range`, `vehicle_charge_time_left`, `vehicle_charge_limit`, `session_limit_soc`, `session_limit_range`. The four vehicle values are optional and independent (owner): some cars publish only the state of charge. An entity will exist only for a value that has a source, and a limit only with its value.
 
 ### D4. Commands
 - One subscription, `<base>/set/+`, only with the option on. Measurement topics are never under the base topic (existing validation), so the two never mix.
 - `api::mqtt::command`: pure; topic suffix and payload in, `evse_core::charger::Command` or a refusal out. It copies nothing from the receive buffer.
-- `mqtt.rs` awaits `command_path::submit` in the session loop. Order is kept with no queue. The wait is a few ms, and 1,050 ms at worst when core 1 is stalled (A6); measurement messages wait in TCP meanwhile.
+- `mqtt.rs` awaits `command_path::submit` in the session loop. Order is kept with no queue. The wait is a few ms (to be measured, task 3.4), and 1,050 ms at worst when core 1 is stalled (A6); measurement messages wait in TCP meanwhile.
+- The settings revision is read again once a command is parsed, with no `.await` before `SLOTS.submit`. If it moved, the command is dropped: `select` looks at a received message before the wake of a store (A24), so the look at the top of the loop is not enough.
+- One handler serves every place that receives messages, the subscription steps included. `set/` and `homeassistant/status` never count as unknown topics, except an unknown name under `set/`.
 - At most 4 commands per 1,000 ms, else refused as busy without waiting: a flood then costs a parse per message and never a wait.
-- `SLOTS` goes from 4 to 5 (A7).
+- `SLOTS` goes from 4 to 5 (A7). The command channel takes its size from it; `KEPT_PUTS` becomes its own constant, 4.
 - `0` on a session limit topic reads the kind in force from the snapshot. A change between the read and the command can at worst remove a limit set in the same instant.
-- Refusals: `command_refused`, a JSON object, because the event entity of Home Assistant needs one. It is an output only; inputs stay raw values.
+- Refusals: `command_refused`, a JSON object, because the event entity of Home Assistant needs one. It is an output only; inputs stay raw values. It carries the fields of the HTTP answer, `gates` included; no answer in time is `outcome_unknown`.
+- After an accepted command, the setting topics are free of the 5 s limit once, so that a slider does not jump back. They are looked at once per second, so a burst of commands costs one message per topic and second.
 
 *Rejected:* a queue drained by a second task (static RAM, order across tasks, one more owner of the commands). Commands at QoS 1: a duplicate would restart the count of a session limit.
 
-### D5. When announcements are published
-A pass writes every row of the entity table, either its message or an empty one, one row per loop turn, between two `poll()`. Started by: the end of the connection steps, a live `online` on `homeassistant/status`, a change of the inputs of the table (options, commands, installer maximum). At most one pass per 10 s; a request in between waits.
+### D5. When messages are published
+**Session order.** The measurement topics are subscribed first; the session is then `connected`. `set/+` and `homeassistant/status`, each only with its option on, are subscribed after that, from the main loop. A refusal of either is recorded as last error `refused` and the session goes on without it: no reconnection, and the meter values that load shedding needs keep coming (A17). For `set/+`, the status also says `commands_refused` until the session ends. A refused measurement topic still ends the session, as today.
+
+**Loop turn.** Up to 8 messages already received are handled, then at most one message is published, value or announcement. Each publish waits for the broker (A23), so 47 values in a row, as `publish_due` does today with 5, would stop the reading of measurements for as long. While something is due, the turn does not wait for input: `select(poll(), ready)`, `poll()` first. Not `drive()`, which reads nothing (A24).
+
+**Pass.** It writes every row of the entity table, either its message or an empty one. It starts once the two subscriptions are answered, on a live `online` on `homeassistant/status`, and on a change of the inputs of the table (options, commands, installer maximum). At most one pass per 10 s; a request in between waits.
 
 The state scheduler is reset at the end of the pass and once more 10 s later: Home Assistant subscribes to a value only after it has processed the entity, and the values are not retained.
 
-Subscriptions in order: measurements, `set/+`, `homeassistant/status`. So the meter values come back first after a cut.
-
 Announcements are retained: the entities survive a restart of Home Assistant while the charger is off. The price is what remains on the broker when Nova never comes back (R3).
 
+**Message.** The base topic is written once, as `~` (A22, A25). The device link is `http://<host name>.local`, with the host name in force, not one stored for the next restart. A discovery topic is up to 74 B: it has its own buffer, since `topic_under` cuts at 64 B without a word.
+
 ### D6. Removal
-Turning the option off sets a flag in RAM; the next session runs one pass of empty messages and clears it when the pass is complete. A power cut in between leaves the announcements; turning the option on and off again removes them. No flash write for that.
+Turning the option off sets a flag in RAM; the next session runs one pass of empty messages and clears it when the pass is complete. A restart in between leaves the announcements; turning the option on and off again removes them. No flash write for that.
 
 ### D7. Record
-Version 5 of the MQTT record: v4 plus two booleans, always written. `newest_version` and its tests go away: an MQTT record was written in an older version only so that the previous image could read it, and the owner does not want that kept up (2026-12-25: no firmware is published). Versions 1 to 4 are still read.
+Version 5 of the MQTT record: v4 plus two booleans, always written. `MqttSettings::newest_version` and its tests go away (`Installer` keeps its own): an MQTT record was written in an older version only so that the previous image could read it, and the owner does not want that kept up (2026-12-25: no firmware is published). Versions 1 to 4 are still read.
 
 The automatic rollback of a new image that fails its first 30 s is not affected: every MQTT store is refused before the image mark, so the image it returns to finds the record it wrote.
 
 The two bytes count in `mqtt_record_len`: everything at its longest is 98 B too long instead of 96.
+
+A base topic `homeassistant`, or under it, is refused when the connection is stored: Nova's `status` would land, retained, on the start topic of Home Assistant. A record that already holds one is still read.
 
 ### D8. Budgets
 | Resource | Bound |
@@ -95,29 +210,33 @@ The two bytes count in `mqtt_record_len`: everything at its longest is 98 B too 
 | Flash, `release esp32` | +20,000 B at most for the whole change, UI included. Above it: stop and ask the owner |
 | Static RAM, esp32 | +400 B |
 | Session heap | +512 B, in the future only |
-| Largest announcement, 32 B base topic and host name | 900 B, asserted at L1 for every row |
+| Largest announcement, its topic included, 32 B base topic and host name | 900 B, asserted at L1 for every row |
 | UI | the budget of `web-ui`, reported with `tools/ui-size.sh` |
 
 ### D9. What the owner's Home Assistant sees
 Nothing until the option is turned on. No local Home Assistant is set up (owner, 2026-12-25): the checks against a real one are made on the owner's, in group 7, and turning the option on there is theirs to decide. Before that, the announcements are checked at L1 (fields, sizes) and at L2 (a test client on the broker of the suite), and the facts about Home Assistant come from its source and documentation.
 
 ### D10. Owner's agreement
-2026-12-25: the owner agrees to the proposal and to the list of entities. Schedule slots are shown, not edited, over MQTT.
+2026-12-25: the owner agrees to the proposal and to the list of entities. Schedule slots are shown, not edited, over MQTT. The design review then added four entities: `schedule_slots`, `schedule_goal`, `solar_hold_left` and `temporary_limit_command`.
 
 ## Failure modes
 
 | Step | Event | Behaviour |
 |---|---|---|
 | Command received | session lost before the answer | the future is dropped: not yet run, it is never applied; already run, it stays applied and the state shows it |
-| Command received | core 1 stalled | refused after 1,050 ms (`Slots::run` refuses it later) |
+| Command received | core 1 stalled | refused as `outcome_unknown` after 1,050 ms (`Slots::run` refuses it later) |
 | Command received | factory reset holds the latch | refused as busy |
-| Command received | settings stored in the same turn | the session closes before the next message is handled |
+| Command received | settings stored in the same turn | dropped: the revision is read again just before `submit` (D4) |
+| Command received | subscription steps not finished | same handler, same rules (D4) |
 | Broker replays an old command | reconnection | dropped: retain flag set (A8), clean session (A9) |
 | Command delayed in the network | up to 45 s, the bound of a dead session | applied late. Same class as a slow HTTP client; the state shows it. Accepted |
 | Pass under way | cut, or upload | the next session starts a full pass; every row is idempotent |
 | Pass under way | option changes | the inputs differ at the end: another pass |
 | Home Assistant restarts in a loop | many `online` | one pass per 10 s at most |
-| Access rules refuse `set/+` or `homeassistant/status` | A17 | the session ends as `refused`, meter values included: load shedding falls back. Visible at once in the MQTT section; the guide lists the topics to allow |
+| Access rules refuse `set/+` | A17 | the session goes on: values are read and published, no command arrives. The MQTT section says so; the guide lists the topics to allow |
+| Access rules refuse `homeassistant/status` | A17 | the session goes on. After a restart of Home Assistant the values come back at their refresh, within 60 s |
+| The broker drops the connection instead of refusing | a few brokers | reconnection with the backoff, as after any loss: load shedding falls back. The guide says to turn the option off or allow the topics |
+| Values and announcements due while measurements arrive | A23 | one publish per turn: a measurement waits for one publish, not for 47 |
 | Solar, schedule or shedding turned off | rows no longer apply | removed at the next pass |
 | Controller link down | values stale | `None`, `status` `unknown` |
 
@@ -128,6 +247,8 @@ Nothing until the option is turned on. No local Home Assistant is set up (owner,
 - INV3: over any second, at most 4 commands reach `submit`.
 - INV4: for any inputs, each key is announced by at most one component, and every other component of it is emptied in the same pass.
 - INV5: every announcement is valid JSON within the bound of D8, whatever the host name and base topic allowed by validation.
+- INV6: no command is submitted under a settings revision older than the stored one.
+- INV7: every value published on the topic of a number is `None` or within the range last announced in the session.
 
 ## Risks / Trade-offs
 
@@ -136,8 +257,27 @@ Nothing until the option is turned on. No local Home Assistant is set up (owner,
 - [R3] Announcements remain when MQTT is turned off, the broker or the unit is replaced, or after a factory reset → the UI warns; deleting the device in Home Assistant clears them.
 - [R4] `current_ma` and the others now publish `None` instead of nothing. A client that reads them as numbers must accept it → no released version yet; stated in `api/mqtt.md`.
 - [R5] More values recorded by Home Assistant → 5 s and 60 s limits, unchanged values sent once a minute.
-- [R6] `default_entity_id` is recent; an older Home Assistant builds the entity id from the names → no effect on the card (D3).
+- [R6] Turning commands on or off replaces five entities by others with the same key (A12): their names chosen by the user and the automations that use them are lost → said in the guide; the card is not affected (D3).
+- [R7] `default_entity_id` is recent; an older Home Assistant builds the entity id from the names → no effect on the card (D3).
 
 ## Migration Plan
 
 An update changes nothing visible: both options are off, the five topics keep their names, and the stored MQTT settings are read as they are. Going back by hand to an older image is not supported.
+
+## Design review
+
+By a fresh `architect`, 2026-12-25. What each finding led to:
+
+- B1 refused subscription cuts the meter values → D5 "Session order", `commands_refused`, two failure rows.
+- B2 temporary limit and slots out of reach of the card → `temporary_limit_command`, `schedule_slots`.
+- M1 templates on `None` → D2, one guard in every conversion.
+- M2 many publishes in a row → D5 "Loop turn".
+- M3 pass stuck on a quiet broker → D5 "Loop turn". The review proposed `drive()`; it reads nothing from the socket (A24), so `select` with `poll()` first replaces it.
+- M4 command applied after the option is off → D4, INV6.
+- M5 commands during the subscription steps → D4, one handler.
+- M6 fifth slot → D4, the channel follows `SLOTS`, `KEPT_PUTS` stays 4.
+- M7 units and meanings → the tables of D3, and the ranges (A20, INV7).
+- M8 long base topics → `~` in D5.
+- Minor 1 discovery topic buffer → D5. 2 time in ms → D2. 3 and 4 wording of the option and of the removal → `home-assistant-discovery`. 5 base topic `homeassistant` → D7. 6 `gates`, `outcome_unknown` → D4. 7 new entity when commands change → R6. 8 device link → D5. 9 slider → D4. 10 texts → D7 and "Workflow follow-up".
+- Minor 11 → `schedule_goal` and `solar_hold_left` added, both on the main page; the rest in Non-Goals.
+- Scenarios without a task → tasks 3.1 to 3.3, 4.1 and 4.3; "Factory reset under way" is now L1.
