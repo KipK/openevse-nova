@@ -316,20 +316,15 @@ pub fn validate_schedule(s: &Schedule) -> Result<(), FieldError> {
     Ok(())
 }
 
-/// The slots of `s` can decide: mode Scheduled is only stored beside such a schedule
-/// (m2-schedule-boost D8, INV9).
-pub(crate) fn schedule_decides(s: &Schedule) -> bool {
-    s.enabled && s.is_valid()
-}
-
-/// What a user record may hold, on write and on read.
+/// What a user record may hold, on write and on read: mode Scheduled only beside a schedule that is
+/// on (m2-schedule-boost D8, INV9), which has a slot and a zone since it is valid.
 pub(crate) fn validate_user_record(u: &UserRecord) -> Result<(), FieldError> {
     validate_user(&u.settings)?;
     if let Some(limit) = &u.limit {
         validate_session_limit(limit)?;
     }
     validate_schedule(&u.schedule)?;
-    if u.settings.mode == Mode::Scheduled && !schedule_decides(&u.schedule) {
+    if u.settings.mode == Mode::Scheduled && !u.schedule.enabled {
         return Err(FieldError::format("mode", "scheduled needs a schedule"));
     }
     Ok(())

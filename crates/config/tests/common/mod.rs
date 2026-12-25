@@ -184,7 +184,7 @@ fn signed(n: i16) -> Vec<u8> {
     varint(zigzag as u64)
 }
 
-fn schedule_payload(s: &ScheduleFields) -> Vec<u8> {
+pub fn schedule_payload(s: &ScheduleFields) -> Vec<u8> {
     let mut p = vec![u8::from(s.enabled)];
     p.extend(varint(s.slots.len() as u64));
     for (days, start, end) in &s.slots {
