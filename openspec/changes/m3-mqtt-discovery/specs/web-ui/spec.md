@@ -3,11 +3,15 @@
 ## ADDED Requirements
 
 ### Requirement: The MQTT section offers Home Assistant and commands
-The MQTT section SHALL offer two checkboxes, "Home Assistant" and "Accept commands", with the stored values. Beside the second it SHALL say that anyone who can publish on the broker will be able to control the charge. Saving SHALL send both.
+The MQTT section SHALL offer two checkboxes, "Home Assistant" and "Accept commands", with the stored values. Beside the second it SHALL say that anyone who can publish on the broker will be able to control the charge. Saving SHALL send each option only when the installer changed it on this page.
 
 #### Scenario: Turned on
 - **WHEN** the installer checks "Home Assistant" and saves
 - **THEN** the option is stored with the other connection settings, without a restart
+
+#### Scenario: Page left open
+- **WHEN** "Accept commands" is turned off elsewhere, and a page opened before that saves another field
+- **THEN** "Accept commands" stays off
 
 #### Scenario: First visit
 - **WHEN** the installer opens the MQTT section of a unit that never used them
