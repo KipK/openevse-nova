@@ -279,9 +279,10 @@ An item is ticked once it is done and verified at least on host tests (L1). Deta
 - [x] Scheduled charging (optional): weekly slots, an energy goal, the sun outside the slots; and Boost, to charge now ([guide](docs/en/scheduled-charging.md)); checked on a dev board with a simulated car, not yet with a real vehicle
 
 **M3: Home Assistant and MQTT**
-- [ ] "Nova HA" integration (HACS)
+- [ ] MQTT topics and device discovery: Nova appears in Home Assistant by itself (next)
+- [ ] Vehicle data, with a charge limit in state of charge or in range, km or miles (next)
 - [ ] Meter input over the HTTP API
-- [ ] MQTT topics, device discovery, vehicle data and SOC limit
+- [ ] "Nova HA" integration (HACS): later, if MQTT discovery leaves a need for it
 
 **M4: hardware UX and access**
 - [x] Nova icon (the "N") in the browser tab, on the phone's home screen and while the page loads
