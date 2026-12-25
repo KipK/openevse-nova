@@ -1,6 +1,7 @@
 import type { State } from './connection.svelte';
 import type { Command } from './commands.svelte';
 import { formatNumber, t } from './i18n.svelte';
+import { carKinds, type CarKind } from './vehicle';
 import { waitsForSun } from './solar';
 
 /** Whether Nova only waits for a slot: only the user can keep the charge from starting. */
@@ -18,14 +19,25 @@ export function formatDuration(seconds: number): string {
   return hours ? `${hours}:${String(minutes).padStart(2, '0')}:${remainder}` : `${minutes}:${remainder}`;
 }
 
-/** `session_limit` of the state: a time or an energy. */
-export type SessionLimit = { reached: boolean } & ({ target_s: number; used_s: number } | { target_wh: number; used_wh: number });
+/** `session_limit` of the state: a time or an energy, counted, or a value of the car to reach. */
+type CountedLimit = { target_s: number; used_s: number } | { target_wh: number; used_wh: number };
+export type SessionLimit = { reached: boolean }
+  & (CountedLimit | { target_soc_pct: number } | { target_range_km: number } | { target_range_mi: number });
+export type LimitKind = 's' | 'wh' | CarKind;
+
+/** The kind of the limit in force. */
+export function limitKind(limit: SessionLimit | null | undefined): LimitKind | null {
+  return limit ? (['s', 'wh', ...carKinds] as const).find(kind => `target_${kind}` in limit) ?? null : null;
+}
 
 /** The target of the limit in force, if it is of the kind asked for. */
-export function limitTarget(limit: SessionLimit | null | undefined, byEnergy: boolean): number | null {
-  if (!limit) return null;
-  if ('target_wh' in limit) return byEnergy ? limit.target_wh : null;
-  return byEnergy ? null : limit.target_s;
+export function limitTarget(limit: SessionLimit | null | undefined, kind: LimitKind): number | null {
+  return (limit as Record<string, number> | null | undefined)?.[`target_${kind}`] ?? null;
+}
+
+/** The limit in force if it counts a time or an energy. */
+export function countedLimit(limit: SessionLimit | null | undefined): (SessionLimit & CountedLimit) | null {
+  return limit && ('target_s' in limit || 'target_wh' in limit) ? limit : null;
 }
 
 /** "30 min", "2 h", "1 h 05": the same in both languages. */
@@ -37,7 +49,7 @@ export function hoursMinutes(seconds: number): string {
 }
 
 /** What the screen says of a limit. Used is cut to a minute or 0.1 kWh, and left is the rest, so that they add up. */
-export function limitTexts(limit: SessionLimit) {
+export function limitTexts(limit: SessionLimit & CountedLimit) {
   const time = 'target_s' in limit;
   const [target, used] = time ? [limit.target_s, limit.used_s] : [limit.target_wh, limit.used_wh];
   const done = used - used % (time ? 60 : 100);

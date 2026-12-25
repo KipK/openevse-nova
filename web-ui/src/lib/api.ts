@@ -13,7 +13,7 @@ export type ApiCode =
   | 'method_not_allowed' | 'mode_off' | 'not_found' | 'origin_rejected' | 'ota_unavailable' | 'outcome_unknown'
   | 'pause_not_confirmed' | 'pin_already_set' | 'pin_not_set' | 'pin_required' | 'recovery_required' | 'scan_failed'
   | 'storage_error' | 'stored_apply_pending' | 'too_many_clients' | 'too_soon' | 'unauthorized'
-  | 'unsupported_media_type' | 'update_in_progress' | 'upgrade_required' | 'vehicle_connected' | 'wrong_pin'
+  | 'unsupported_media_type' | 'update_in_progress' | 'upgrade_required' | 'vehicle_connected' | 'vehicle_value_unavailable' | 'wrong_pin'
   /** fetch rejected: the request may or may not have reached Nova (outcome unknown, never re-sent). */
   | 'network_error'
   /** An answer that is not the documented JSON error body (or a success body that is not JSON). */

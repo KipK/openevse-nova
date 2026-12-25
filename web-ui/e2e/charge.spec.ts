@@ -214,8 +214,10 @@ test('scenario_no_scrolling, a limit in progress or reached, French, every warni
   await page.setViewportSize({ width: 360, height: 640 });
   await page.addInitScript(() => localStorage.setItem('nova.lang', 'fr'));
   const charger = await fakeCharger(page);
-  for (const name of ['energy', 'time', 'waiting', 'reached_energy', 'reached_time']) {
-    const base = states[`session_limit_${name}`];
+  const limited = ['energy', 'time', 'waiting', 'reached_energy', 'reached_time'].map(name => `session_limit_${name}`);
+  // A limit on a value of the car takes the tile of the measured current; "waiting" adds its line to the banner.
+  for (const name of [...limited, ...['soc', 'waiting', 'no_value', 'reached'].map(name => `vehicle_limit_${name}`)]) {
+    const base = states[name];
     for (const mode of ['normal', 'solar', 'off']) {
       const status = base.status.kind === 'disconnected' ? base.status : { ...base.status, kind: 'paused', paused_by: 'mode_off' };
       states.limited = {
@@ -227,7 +229,10 @@ test('scenario_no_scrolling, a limit in progress or reached, French, every warni
       await charger.send('limited', true);
       await expect(page.locator('.modes button')).toHaveCount(3);
       await expect(page.locator('.facts small')).toBeVisible();
-      await page.screenshot({ path: `test-results/screens/charge-limit-${name}-${mode}-fr-360.png` });
+      if (name === 'vehicle_limit_waiting' && mode === 'normal') {
+        await expect(page.locator('.banner')).toContainText('Attend une nouvelle valeur de la voiture.');
+      }
+      await page.screenshot({ path: `test-results/screens/${name}-${mode}-fr-360.png` });
       await expectViewportFit(page, `${name}, ${mode}`);
     }
   }
@@ -248,6 +253,26 @@ test('scenario_smallest_phone, the limit of this charge in French', async ({ pag
     expect(Math.min(box.width, box.height), await target.textContent() ?? '').toBeGreaterThanOrEqual(44);
   }
   await page.screenshot({ path: 'test-results/screens/limit-this-charge-fr-360.png' });
+});
+
+test('scenario_smallest_phone, a limit of the car in French', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  await page.addInitScript(() => localStorage.setItem('nova.lang', 'fr'));
+  await fakeCharger(page, 'vehicle_limit_soc', true);
+  await page.getByRole('button', { name: 'Limite de charge' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Limite de charge' });
+  await dialog.getByRole('button', { name: 'Cette charge' }).click();
+  for (const kind of ['Autonomie', 'Batterie']) {
+    await dialog.getByRole('button', { name: kind, exact: true }).click();
+    expect(await dialog.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
+    for (const target of await dialog.locator('button').all()) {
+      const box = (await target.boundingBox())!;
+      expect(Math.min(box.width, box.height), await target.textContent() ?? '').toBeGreaterThanOrEqual(44);
+      expect(await target.evaluate(element => element.scrollWidth - element.clientWidth), kind).toBeLessThanOrEqual(1);
+    }
+  }
+  await expect(dialog.getByText('La voiture s’arrête à 90 %.')).toBeVisible();
+  await page.screenshot({ path: 'test-results/screens/limit-car-fr-360.png' });
 });
 
 for (const colorScheme of themes) {

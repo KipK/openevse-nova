@@ -6,7 +6,7 @@
   import ChargeDialog from './ChargeDialog.svelte';
   import ChargeLimit, { type LimitDraft } from './ChargeLimit.svelte';
   import Reload from './Reload.svelte';
-  import { formatDuration, hoursMinutes, limitTexts, mainAction, warningSymbol } from './lib/charge';
+  import { countedLimit, formatDuration, hoursMinutes, limitKind, limitTarget, limitTexts, mainAction, warningSymbol } from './lib/charge';
   import type { createConnection } from './lib/connection.svelte';
   import type { ControlState, createCommandRunner } from './lib/commands.svelte';
   import { getLang, t, formatNumber } from './lib/i18n.svelte';
@@ -14,6 +14,7 @@
   import { createSchedule, scheduleBanner } from './lib/schedule.svelte';
   import { gateKey, sheddingBanner } from './lib/shedding';
   import { solarBanner } from './lib/solar';
+  import { carAge, carText, isCarKind, isRange, rangeKind, type CarKind } from './lib/vehicle';
 
   let { connection, runner, now }: {
     connection: ReturnType<typeof createConnection>;
@@ -25,8 +26,8 @@
   const desktop = $derived((width ?? 0) >= 900);
   let detailsDialog: ReturnType<typeof ChargeDialog>;
   let limitDialog = $state<ReturnType<typeof ChargeDialog>>();
-  let limitDraft = $state<LimitDraft>({ amps: 6, dirty: false, clampNotice: false, kind: 'permanent', duration: 3600, byEnergy: null,
-    seconds: null, wh: null, processed: new WeakSet() });
+  let limitDraft = $state<LimitDraft>({ amps: 6, dirty: false, clampNotice: false, kind: 'permanent', duration: 3600, by: null,
+    targets: {}, processed: new WeakSet() });
 
   let boostDialog = $state<ReturnType<typeof ChargeDialog>>();
   let boostDraft = $state({ timed: true, duration: 7200 });
@@ -100,7 +101,29 @@
     ? symbols[health.banner.level]
     : statusKey === 'charge.status.off' ? '■' : snapshot ? statusSymbols[snapshot.status.kind] : '○');
 
-  const limit = $derived(snapshot?.session_limit ? limitTexts(snapshot.session_limit) : null);
+  const counted = $derived(countedLimit(snapshot?.session_limit));
+  const limit = $derived(counted ? limitTexts(counted) : null);
+  // The car's battery, or else its range, takes the tile of the measured current while a car is connected; a limit on one
+  // of them takes it in any case.
+  const carLimit = $derived.by(() => {
+    const kind = limitKind(snapshot?.session_limit);
+    return kind && isCarKind(kind) ? { kind, target: limitTarget(snapshot!.session_limit, kind)! } : null;
+  });
+  const car = $derived.by(() => {
+    const vehicle = snapshot?.vehicle;
+    const range = rangeKind(vehicle);
+    const kind: CarKind | null = carLimit?.kind ?? (snapshot?.vehicle_connected !== true ? null
+      : vehicle?.soc_pct != null ? 'soc_pct' : range && vehicle?.[range] != null ? range : null);
+    if (!kind) return null;
+    const value = vehicle?.[kind] ?? null;
+    const age = vehicle && carAge(vehicle, kind, elapsedMs);
+    const old = value !== null && (health.layer === 'browser' || age == null || age > 3600);
+    return { kind, value, old };
+  });
+  // At or above the target: only a new value from the car can stop the charge.
+  const waitsForCar = $derived(!!carLimit && snapshot?.session_limit?.reached === false && snapshot.vehicle_connected === true
+    && car?.value != null && car.value >= carLimit.target);
+  const shownTarget = $derived(carLimit ? carText(carLimit.kind, carLimit.target) : limit?.target ?? '');
   // A reached limit comes before every other reason, a fault apart. One still waiting for the car is said only when
   // neither shedding nor solar speaks: a missing meter value stays visible.
   const reached = $derived(health.layer === 'charger' && snapshot?.session_limit?.reached === true
@@ -109,9 +132,10 @@
   const solar = $derived(snapshot && health.layer === 'charger' && !reached ? solarBanner(snapshot) : null);
   const scheduled = $derived(snapshot && health.layer === 'charger' && !reached ? scheduleBanner(snapshot) : null);
   const goal = $derived(stored.stored?.goal_wh ? kwh(stored.stored.goal_wh) : '');
-  const limitKey = $derived(reached ? 'charge.limit.reached'
-    : snapshot?.session_limit?.reached === false && snapshot.vehicle_connected === false && !shedding && !solar
-      ? 'charge.limit.unplugged' : null);
+  const limitKey = $derived(reached ? (carLimit ? 'charge.limit.reached_at' : 'charge.limit.reached')
+    : shedding || solar ? null
+    : waitsForCar && !scheduled ? 'charge.limit.waiting_car'
+    : counted?.reached === false && snapshot?.vehicle_connected === false ? 'charge.limit.unplugged' : null);
   const bindingKey = $derived(snapshot && health.layer === 'charger'
     ? limitKey ?? (scheduled?.key === 'schedule.banner.goal' && !goal ? 'schedule.banner.goal_any' : scheduled?.key) ?? shedding?.key ?? solar?.key ?? `charge.binding.${snapshot.limits.binding}` : null);
   const why = $derived.by(() => {
@@ -156,8 +180,8 @@
   }
 </script>
 
-{#snippet fact(label: string, value: string, view: MeasurementView, of?: string)}
-  <div class="tile" class:old={view.show === 'greyed'}>
+{#snippet fact(label: string, value: string, view: MeasurementView, of?: string, old = view.show === 'greyed')}
+  <div class="tile" class:old>
     <dt>{label}</dt>
     <dd>{value}{#if of}{' '}<small>{of}</small>{/if}</dd>
     {#if view.show === 'greyed' && health.layer !== 'browser'}
@@ -252,7 +276,7 @@
       <!-- Before the text: the styles count on the text being last, or just before the count. -->
       {#if holdLeft}<span class="sr-only">{t(`${bindingKey}.said`, { why })}</span>{/if}
       <strong class={{ wrap: sentence }} aria-hidden={holdLeft ? 'true' : undefined}>{t(bindingKey, { current: amps(health.allowedMaxMa),
-        why, time: holdLeft, when: scheduled?.when ?? '', value: scheduled ? goal : limit?.target ?? '' })}</strong>
+        why, time: holdLeft, when: scheduled?.when ?? '', value: scheduled ? goal : shownTarget })}</strong>
       {#if otherCount}
         <span class="banner-count">
           <span aria-hidden="true">{t('charge.more', { count: number.format(otherCount) })}</span>
@@ -263,7 +287,14 @@
   {/if}
 
   <dl class="facts">
-    {@render fact(t('charge.current'), amps(current.show === 'none' ? null : current.value), current)}
+    {#if car}
+      <!-- An old value of the car is greyed, without its age: the details say it, and the screen keeps its height. -->
+      {@render fact(t(isRange(car.kind) ? 'limit.range' : 'limit.soc'),
+        !carLimit ? carText(car.kind, car.value!) : car.value === null ? '–' : formatNumber(car.value), { show: 'none' },
+        carLimit ? `/ ${shownTarget}` : undefined, car.old)}
+    {:else}
+      {@render fact(t('charge.current'), amps(current.show === 'none' ? null : current.value), current)}
+    {/if}
     <!-- A session limit takes the place of the figure it counts, so that the screen keeps its height. -->
     {#if limit && !limit.time}
       {@render fact(t('charge.limit.left', { left: limit.left }), limit.used, energy, t('charge.limit.of', { target: limit.target }))}
