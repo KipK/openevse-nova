@@ -158,7 +158,7 @@ The settings, the session limit and the schedule are three parts of the one valu
 
 **The version follows the value** (A11): v3 with a schedule that is not at its default or mode Scheduled, v2 with a session limit only, else v1. Before the image mark no version newer than the one read is written (v1 if none was read): what does not fit is left out of the candidate itself, and mode Scheduled is written as Off, the only mode that never charges at the wrong time. An image that reads v3 reads v2 and v1, so a schedule cleared before the mark gives v1 at once and nothing is left to convert. After the mark the comparison by value stores the rest. The code of `m2-session-limits` already keeps a limit for a record read in v2 or later (`limit_fits` asks `may_write`, A11); the schedule needs the same test with its own version.
 
-**Mode and slots in one record.** `UserWriter` compares and writes one value: settings from core 1, schedule from core 0. But core 1 judges a mode by the schedule read at the start of its turn, and core 0 a schedule by the last mode published: inside one turn both can say yes (A12), and one value then holds mode Scheduled with no schedule.
+**Mode and slots in one record.** `UserWriter` compares and writes one value: settings from core 1, schedule from core 0. But core 1 judges a mode by the schedule read at the start of its turn, and core 0 a schedule by the last mode published: inside one turn both can say yes (A12), and one value then holds mode Scheduled with no schedule. The pair can only form with the schedule turned off first: once core 0 has observed mode Scheduled, it refuses to turn the schedule off. While the two do stand together, saving a schedule that is still off is refused too, so the user turns it on or chooses another mode.
 
 | Option | RAM, classic | Result |
 |---|---|---|
@@ -170,14 +170,33 @@ The settings, the session limit and the schedule are three parts of the one valu
 *Alternative:* leave Scheduled to Solar within 10 s and say what comes back. It saves a quarter of the writes in the last row below, a continuous attack.
 *Alternative:* both directions at once. Nothing then bounds the writes of an alternation.
 
-| Case | Writes a day | Sector erases a day [est, 0.02 per write of about 140 B] | Lifetime |
+| Case | Writes a day | Sector erases a day [est, 0.02 per write of about 140 B; too low, see the measured table] | Lifetime |
 |---|---|---|---|
 | Normal use: a few mode changes, one session limit, 3 h of charging | 45, of which 37 for the meter | 0.6 | centuries |
 | Slot edges, goals, Boosts, time samples | 0 | 0 | |
 | Automation that changes a limit every second | 2,880 | 58 | about 23 years |
 | Hostile change of mode without a pause (Normal, Scheduled, Solar, Off in every 10 s) | 34,560 | 691 | about 1.9 years of continuous attack (2.6 without the urgent Scheduled to Solar; before this change about 5 with a v1 record, about 4 with a session and a temporary limit in it) |
 
-A typical record (two slots, "Europe/Paris") is about 75 B, half of the worst case. To be measured with the wear run of `nova-nvs` (task 2.4). If the third row falls under 20 years, the name of the zone leaves the record first: it is the largest part and only for display.
+**Measured** (task 2.4, wear run of `nova-nvs`, 10,000 writes of each record; the range goes from a unit whose other records are small to one where they are at their largest; from an empty partition, so about 1 % better than later on [est]) [L1]. The lengths are those of the longest record of a run:
+
+| User record | Erases per write | Every second (2,880 writes a day) | Hostile change of mode (34,560) |
+|---|---|---|---|
+| Two slots, "Europe/Paris", 53 B | 0.0165 to 0.0178 | 28.8 to 26.7 years | 2.4 to 2.2 years |
+| Largest, 129 B | 0.0357 to 0.0385 | **13.3 to 12.4 years** | 1.1 to 1.0 years |
+| Largest with a zone name of 1 byte, 90 B | 0.0256 to 0.0274 | 18.6 to 17.4 years | 1.5 to 1.4 years |
+
+Normal use stays above 1,800 years in every case. The estimate above was too low: 0.036 to 0.039 erases per write for the largest record, not 0.02. That record misses the target of 20 years for a change every second, and the 1.9 years that the owner accepted for the hostile row; the typical record holds both. The remedy planned first, the zone name out of the record, is not enough alone.
+
+| Option | Result |
+|---|---|
+| **Accept the figures of the largest record (recommended)** | v3 stays as it is. A change every second for 12 years is not a use |
+| A longer pause before a limit or a schedule is stored, about 50 s instead of 30 s | 20 years for a change every second; a power cut loses up to 50 s of changes; the hostile row does not move |
+| A smaller record: 4 bytes per slot, a zone name of 32 bytes at most, packed clock changes | 22 B less together: 14.7 to 15.8 years [review 2.5] |
+| The zone name in a record of its own | About 20 years [review 2.5], for one more record to write, erase and recover |
+
+Nothing cheap reaches 20 years, hence the recommendation.
+
+**Waits for the owner.** Until then the wear test holds the largest record to floors just under the measures, 12 years and 1 year.
 
 ### D9. API, state
 
@@ -204,7 +223,7 @@ The router hands the body of the `PUT` over unparsed, and one synchronous functi
 | Heap, classic, 3 streams | about 64,100 B for a need of 62,056 B [derived] | about 63,500 B for 62,400 B |
 | Heap, esp32s3, 2 streams and an upload | 224 B over the need | about 880 B more needed, so about 650 B **short**, so `MAIN_BYTES` of the esp32s3, its heap, is raised (its main stack has room); probe 0.2 |
 | Outside review (0.7) | | static RAM, state, commands: 0 B; code below 1 KB; the UI texts above |
-| Static RAM, classic | at the floor | + 400 to 700 B (schedule on core 1, in the level cell, and in the four copies of the writer), from `MAIN_BYTES`; probe 0.2 |
+| Static RAM, classic | at the floor | + 400 to 700 B (schedule on core 1, in the level cell, and in the writer: the probe had four copies there, the code of group 2 has three), from `MAIN_BYTES`; probe 0.2 |
 
 **Measured by probe 0.2** (2026-12-25; throwaway code on `b32b1859`: the real types, 6 slots and a 40-byte zone name, the whole `Schedule` on core 1, the `PUT` body unparsed in the call, `STATE_BUF` 3,120 B; the slot and local time logic of D2 and D3 is not in the images).
 
@@ -222,11 +241,11 @@ The router hands the body of the `PUT` over unparsed, and one synchronous functi
 | Heap, classic, 3 streams | about 64,100 B for 62,056 B | 62,600 to 62,800 B for 62,408 B: 200 to 400 B; beside 2 streams, the requirement, about 6.8 KB [derived, L3 to confirm] |
 | Stack high-water, esp32s3 | main 17,596 B, 22,052 B with MQTT | main 17,596 B, 22,100 B with MQTT, of 87,032 B; core 1 2,808 of 7,936 B; no `PUT` of a schedule was sent [measured, L2] |
 
-**`MAIN_BYTES` of this change** (`heap.rs`): esp32 `release` - 768, esp32 test images - 736, esp32s3 + 4,096. With the real code, take what gives the classic margins of 1,040 and 1,024 B again.
+**`MAIN_BYTES` of this change** (`heap.rs`): esp32 `release` - 768, esp32 test images - 736, esp32s3 + 4,096. These are the figures of the probe, whose writer held four schedules; the real one holds three (in force, stored, in flight: + 324 B instead of + 432 B). The final values come from the real build (task 4.3): take what gives the classic margins of 1,040 and 1,024 B again.
 
 **Room left** [derived from the rows above]:
 - Core 1 keeps the whole `Schedule`. Without the zone name it would save about 88 B of classic static RAM; not needed.
-- Schedule: one byte of `Schedule` costs 6 B of classic static RAM (four copies, charger, level cell). 12 slots instead of 6 (+ 216 B) would about use up the 3-stream figure of the classic.
+- Schedule: one byte of `Schedule` costs 5 B of classic static RAM (three copies, charger, level cell). 12 slots instead of 6 (+ 180 B) would about use up the 3-stream figure of the classic.
 - State buffer: one byte costs 5 to 6 B of an upload's margin (twice in the reserve, once per stream and per reply). esp32s3, 2 streams: about 680 B over 3,120 B still fit. Classic, 3 streams: 35 to 80 B; beside 2 streams: about 1 KB.
 
 **The UI limit.** Measured before any code by a prototype (task 0.3), with the shared pieces of `m2-ui-size`. If it does not fit, the limit becomes 118,784 B (+ 8 KiB), accepted by the owner on 2026-12-24 for that case only: the image has the room. More than that is asked again. **Measured (0.3, real code of group 5 after its review, 2026-12-25): 111,509 B**, + 6,744 B against `main`, so the limit is now 118,784 B, with 7,275 B left.

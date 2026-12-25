@@ -20,13 +20,14 @@ use std::task::{Context, Poll, Waker};
 use std::{format, vec};
 
 use config::{
-    encode, encode_version, validate_ap_psk, validate_installer, validate_mqtt,
+    encode, encode_version, validate_ap_psk, validate_installer, validate_mqtt, validate_schedule,
     validate_session_limit, validate_shedding, validate_solar, validate_system, validate_user,
     Credentials, EnergyRecord, Installer, MqttInput, MqttMeasurementsInput, Provisioning, Record,
     RecordKey, Secret, SheddingInput, SolarInput, SystemInput, UserRecord,
     DEFAULT_NOMINAL_VOLTAGE_MV,
 };
 use evse_core::charger::{LimitValue, Mode, SessionLimit, UserSettings};
+use evse_core::schedule::Schedule;
 use evse_core::shedding::Settings;
 use evse_core::solar::{self, Battery, Reference};
 use nvs_map::{RamFlash, RecordMap, FLASH_SECTOR};
@@ -166,9 +167,14 @@ pub struct Spec {
     pub user_off: bool,
     /// Mode Solar in the user record, whatever `solar` says; exclusive with `user_off`.
     pub user_solar: bool,
+    /// Mode Scheduled in the user record, which needs a [`Spec::schedule`] that is on; exclusive
+    /// with the two others.
+    pub user_scheduled: bool,
     pub user_limit_ma: Option<u32>,
     /// The session limit of the user record, which is then written in v2 (m2-session-limits D6).
     pub session_limit: Option<SessionLimit>,
+    /// The schedule of the user record, which is then written in v3 (m2-schedule-boost D8).
+    pub schedule: Option<Schedule>,
     pub installer_pin: Option<String>,
     /// Salt of the credentials record. `None`: 16 bytes of the host's `/dev/urandom`.
     pub pin_salt: Option<[u8; 16]>,
@@ -330,13 +336,19 @@ fn records(spec: &Spec) -> Result<Vec<Record>, String> {
             "--phases, the --shedding and the --solar options need --installer-max-ma".into(),
         );
     }
-    let mode = match (spec.user_off, spec.user_solar) {
-        (true, true) => return Err("--user-off and --user-solar exclude each other".into()),
-        (true, false) => Mode::Off,
-        (false, true) => Mode::Solar,
-        (false, false) => Mode::Normal,
+    let mode = match (spec.user_off, spec.user_solar, spec.user_scheduled) {
+        (false, false, false) => Mode::Normal,
+        (true, false, false) => Mode::Off,
+        (false, true, false) => Mode::Solar,
+        (false, false, true) => Mode::Scheduled,
+        _ => return Err("--user-off, --user-solar and --user-scheduled exclude each other".into()),
     };
-    if mode != Mode::Normal || spec.user_limit_ma.is_some() || spec.session_limit.is_some() {
+    let schedule = spec.schedule.unwrap_or_default();
+    if mode != Mode::Normal
+        || spec.user_limit_ma.is_some()
+        || spec.session_limit.is_some()
+        || spec.schedule.is_some()
+    {
         // Without a limit the user record follows the installer maximum, as
         // `UserSettings::defaults` does.
         let permanent_ma = spec
@@ -352,9 +364,14 @@ fn records(spec: &Spec) -> Result<Vec<Record>, String> {
         if let Some(limit) = &spec.session_limit {
             validate_session_limit(limit).map_err(|e| format!("session limit: {e:?}"))?;
         }
+        validate_schedule(&schedule).map_err(|e| format!("schedule: {e:?}"))?;
+        if mode == Mode::Scheduled && !schedule.enabled {
+            return Err("--user-scheduled needs a schedule that is on".into());
+        }
         out.push(Record::User(UserRecord {
             settings: user,
             limit: spec.session_limit,
+            schedule,
         }));
     }
     if let Some(s) = &spec.system {
@@ -457,8 +474,8 @@ pub fn ap_psk_matches(image: &[u8], ap_psk: &str) -> Result<Option<bool>, String
 }
 
 /// One line per record of an image, without any secret: the key, whether it decodes and, when it
-/// does, its version; then mode Solar, the session limit and the solar settings where they are
-/// stored.
+/// does, its version; then mode Solar or Scheduled, the session limit, the schedule and the solar
+/// settings where they are stored.
 pub fn inspect_image(image: &[u8]) -> Result<Vec<String>, String> {
     let mut lines: Vec<String> = load_records(image)?
         .iter()
@@ -477,14 +494,16 @@ pub fn inspect_image(image: &[u8]) -> Result<Vec<String>, String> {
     Ok(lines)
 }
 
-/// What a record says about solar charging and a session limit, in the words of the options; empty
-/// when it says nothing.
+/// What a record says about solar charging, a session limit and a schedule, in the words of the
+/// options; empty when it says nothing.
 fn details_of(record: &Record) -> String {
     match record {
         Record::User(user) => {
             let mut out = String::new();
-            if user.settings.mode == Mode::Solar {
-                out.push_str(", mode solar");
+            match user.settings.mode {
+                Mode::Solar => out.push_str(", mode solar"),
+                Mode::Scheduled => out.push_str(", mode scheduled"),
+                Mode::Normal | Mode::Off => {}
             }
             if let Some(limit) = user.limit {
                 let (value, unit) = match limit.value {
@@ -496,6 +515,9 @@ fn details_of(record: &Record) -> String {
                     ", session limit {value} {unit} from {}{reached}",
                     limit.from
                 ));
+            }
+            if user.schedule != Schedule::default() {
+                out.push_str(&schedule_details(&user.schedule));
             }
             out
         }
@@ -518,4 +540,27 @@ fn details_of(record: &Record) -> String {
         }
         _ => String::new(),
     }
+}
+
+/// The slots as `days,start,end`, as the option takes them.
+fn schedule_details(s: &Schedule) -> String {
+    let option = if s.enabled { "on" } else { "off" };
+    let mut out = format!(", schedule {option}: slots");
+    for slot in s.slots.as_slice() {
+        out.push_str(&format!(
+            " {},{},{}",
+            slot.days, slot.start_minute, slot.end_minute
+        ));
+    }
+    if let Some(wh) = s.goal_wh {
+        out.push_str(&format!(", goal {wh} Wh"));
+    }
+    if s.sun_outside {
+        out.push_str(", sun outside");
+    }
+    match &s.zone {
+        Some(z) => out.push_str(&format!(", zone {}", z.name.as_str())),
+        None => out.push_str(", no zone"),
+    }
+    out
 }

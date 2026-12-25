@@ -8,22 +8,26 @@ use evse_core::charger::{
     ChargerConfig, LimitValue, Mode, SessionLimit, TemporarySetting, UserSettings,
 };
 use evse_core::measurement::Quantity;
+use evse_core::schedule::{
+    Change, Schedule, Slot, Slots, Summer, Zone, ZoneName, MAX_SLOTS, MAX_ZONE_NAME_BYTES,
+};
 use evse_core::shedding::{Fallback, Settings as Shedding};
 use evse_core::solar::{Battery, Reference, Settings as Solar};
 use heapless::{String, Vec};
 
 use crate::crc::crc32;
 use crate::dto::{
-    CredentialsV1, EnergyV1, InstallerV1, InstallerV2, InstallerV3, InstallerV4, LimitValueV1,
-    ModeV1, MqttProtocolV1, MqttV1, MqttV2, MqttV3, MqttV4, ProvisioningV1, SessionLimitV1,
-    SheddingV1, SolarV1, SystemV1, TemporaryV1, UserV1, UserV2,
+    ChangeV1, CredentialsV1, EnergyV1, InstallerV1, InstallerV2, InstallerV3, InstallerV4,
+    LimitValueV1, ModeV1, MqttProtocolV1, MqttV1, MqttV2, MqttV3, MqttV4, ProvisioningV1,
+    ScheduleV1, SessionLimitV1, SheddingV1, SlotV1, SolarV1, SummerV1, SystemV1, TemporaryV1,
+    UserV1, UserV2, UserV3, ZoneV1,
 };
 use crate::error::{DecodeError, FieldError};
 use crate::secret::Secret;
 use crate::validate::{
     is_valid_host_name, validate_ap_psk, validate_installer, validate_mqtt_fields,
-    validate_pin_record, validate_session_limit, validate_stored_shedding, validate_stored_solar,
-    validate_system, validate_user, SystemInput,
+    validate_pin_record, validate_stored_shedding, validate_stored_solar, validate_system,
+    validate_user_record, SystemInput,
 };
 
 /// Largest record (envelope included); also the buffer size the backend must provide.
@@ -38,8 +42,9 @@ pub const fn current_version(key: RecordKey) -> u8 {
         // (m2-load-shedding D8), v4 the solar settings (m2-solar-divert D7). An older version is
         // still written while it holds the whole value ([`Installer::fits`]).
         RecordKey::Installer => 4,
-        // v2 adds the session limit (m2-session-limits D6). v1 is still written without one.
-        RecordKey::User => USER_VERSION_WITH_LIMIT,
+        // v2 adds the session limit (m2-session-limits D6), v3 the schedule and mode Scheduled
+        // (m2-schedule-boost D8). The oldest one that holds the value is written.
+        RecordKey::User => USER_VERSION_WITH_SCHEDULE,
         RecordKey::System
         | RecordKey::Credentials
         | RecordKey::Provisioning
@@ -52,32 +57,44 @@ pub const fn current_version(key: RecordKey) -> u8 {
 }
 /// The version of a user record without a session limit, which images from before the limit read.
 pub(crate) const USER_VERSION_WITHOUT_LIMIT: u8 = 1;
-/// The version that holds a session limit (m2-session-limits D6). Not [`current_version`]: a later
+/// The version that adds a session limit (m2-session-limits D6). Not [`current_version`]: a later
 /// version does not move the limit.
 pub(crate) const USER_VERSION_WITH_LIMIT: u8 = 2;
+/// The version that adds the schedule (m2-schedule-boost D8).
+pub(crate) const USER_VERSION_WITH_SCHEDULE: u8 = 3;
 
 /// The user record's value: what is compared and written as one. The settings and the session limit
-/// reach `config` apart (m2-session-limits D6).
+/// come from the charger, apart (m2-session-limits D6), the schedule from the API
+/// (m2-schedule-boost D8).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UserRecord {
     pub settings: UserSettings,
     pub limit: Option<SessionLimit>,
+    /// Off and empty in a record from before it.
+    pub schedule: Schedule,
 }
 
-/// Without a session limit.
+/// Without a session limit nor a schedule.
 impl From<UserSettings> for UserRecord {
     fn from(settings: UserSettings) -> UserRecord {
         UserRecord {
             settings,
             limit: None,
+            schedule: Schedule::default(),
         }
     }
 }
 
 impl UserRecord {
-    /// The oldest version that holds this value.
+    pub(crate) fn has_schedule(&self) -> bool {
+        self.schedule != Schedule::default()
+    }
+
+    /// The oldest version that holds this value. Mode Scheduled is only valid with a schedule.
     fn version(&self) -> u8 {
-        if self.limit.is_none() {
+        if self.has_schedule() {
+            USER_VERSION_WITH_SCHEDULE
+        } else if self.limit.is_none() {
             USER_VERSION_WITHOUT_LIMIT
         } else {
             USER_VERSION_WITH_LIMIT
@@ -548,8 +565,8 @@ pub fn charger_config(installer: Option<&Installer>, system: &SystemConfig) -> C
     cfg
 }
 
-/// Validate, then serialise as the current schema version (a user record without a session limit:
-/// v1; an installer record without solar settings, or an MQTT record without solar topics: v3).
+/// Validate, then serialise as the current schema version (a user record without a session limit
+/// nor a schedule: v1, without a schedule: v2; an installer record without solar settings, or an MQTT record without solar topics: v3).
 pub fn encode(record: &Record) -> Result<RecordBytes, FieldError> {
     let version = match record {
         Record::User(u) => u.version(),
@@ -578,21 +595,7 @@ pub fn encode_version(record: &Record, version: u8) -> Result<RecordBytes, Field
     }
     let mut payload = [0u8; MAX_RECORD_LEN - HEADER_LEN - CRC_LEN];
     let used = match record {
-        Record::User(u) => {
-            validate_user(&u.settings)?;
-            let v1 = user_to_dto(&u.settings);
-            match u.limit {
-                None => to_payload(&v1, &mut payload)?,
-                Some(limit) => {
-                    validate_session_limit(&limit)?;
-                    let v2 = UserV2 {
-                        v1,
-                        session_limit: Some(limit_to_dto(&limit)),
-                    };
-                    to_payload(&v2, &mut payload)?
-                }
-            }
-        }
+        Record::User(u) => user_payload(u, version, &mut payload)?,
         Record::Installer(i) => {
             validate_installer(i.max_current_ma, i.phases)?;
             validate_stored_shedding(&i.shedding)?;
@@ -663,6 +666,24 @@ pub fn encode_version(record: &Record, version: u8) -> Result<RecordBytes, Field
     out.extend_from_slice(&crc.to_le_bytes())
         .map_err(|_| too_big())?;
     Ok(out)
+}
+
+#[inline(never)]
+fn user_payload(u: &UserRecord, version: u8, buf: &mut [u8]) -> Result<usize, FieldError> {
+    validate_user_record(u)?;
+    let v1 = user_to_dto(&u.settings);
+    if version == USER_VERSION_WITHOUT_LIMIT {
+        return to_payload(&v1, buf);
+    }
+    let v2 = UserV2 {
+        v1,
+        session_limit: u.limit.as_ref().map(limit_to_dto),
+    };
+    if version == USER_VERSION_WITH_LIMIT {
+        return to_payload(&v2, buf);
+    }
+    let schedule = schedule_to_dto(&u.schedule)?;
+    to_payload(&UserV3 { v2, schedule }, buf)
 }
 
 fn mqtt_v4(v3: MqttV3, m: &MqttSettings) -> MqttV4 {
@@ -749,28 +770,34 @@ pub fn decode_user(bytes: &[u8]) -> Result<UserSettings, DecodeError> {
 }
 
 /// The user record. One arm per released version (design D5). A session limit out of range or of an
-/// unknown kind makes the whole record unreadable.
+/// unknown kind, a slot or a zone that is not valid, or mode Scheduled without a schedule that is on
+/// makes the whole record unreadable.
 // The decoders and the `*_to_dto` builders are `#[inline(never)]`: boot code and rare writes, which
 // `ConfigManager::load` and `encode_version` would otherwise carry as inlined copies (about 5.4 KB of
 // image on `release esp32`, m2-mqtt-client D2, task 5.9).
 #[inline(never)]
 pub fn decode_user_record(bytes: &[u8]) -> Result<UserRecord, DecodeError> {
-    let (dto, limit) = match open(RecordKey::User, bytes)? {
-        (1, payload) => (parse::<UserV1>(payload)?, None),
+    let (dto, limit, schedule) = match open(RecordKey::User, bytes)? {
+        (USER_VERSION_WITHOUT_LIMIT, payload) => {
+            (parse::<UserV1>(payload)?, None, Schedule::default())
+        }
         (USER_VERSION_WITH_LIMIT, payload) => {
             let v2 = parse::<UserV2>(payload)?;
-            (v2.v1, v2.session_limit)
+            (v2.v1, v2.session_limit, Schedule::default())
+        }
+        (USER_VERSION_WITH_SCHEDULE, payload) => {
+            let v3 = parse::<UserV3>(payload)?;
+            let schedule = schedule_from_dto(&v3.schedule)?;
+            (v3.v2.v1, v3.v2.session_limit, schedule)
         }
         (v, _) => return Err(DecodeError::UnknownVersion(v)),
     };
     let record = UserRecord {
         settings: user_from_dto(dto),
         limit: limit.map(|d| limit_from_dto(&d)),
+        schedule,
     };
-    validate_user(&record.settings).map_err(DecodeError::Invalid)?;
-    if let Some(limit) = &record.limit {
-        validate_session_limit(limit).map_err(DecodeError::Invalid)?;
-    }
+    validate_user_record(&record).map_err(DecodeError::Invalid)?;
     Ok(record)
 }
 
@@ -982,9 +1009,9 @@ fn user_to_dto(u: &UserSettings) -> UserV1 {
     UserV1 {
         mode: match u.mode {
             Mode::Normal => ModeV1::Normal,
-            // No format holds mode Scheduled yet; Off never charges at the wrong time.
-            Mode::Off | Mode::Scheduled => ModeV1::Off,
+            Mode::Off => ModeV1::Off,
             Mode::Solar => ModeV1::Solar,
+            Mode::Scheduled => ModeV1::Scheduled,
         },
         permanent_ma: u.permanent_ma,
         temporary: u.temporary.map(|t| TemporaryV1 {
@@ -1015,6 +1042,83 @@ fn limit_from_dto(d: &SessionLimitV1) -> SessionLimit {
         from: d.from,
         reached: d.reached,
     }
+}
+
+fn schedule_to_dto(s: &Schedule) -> Result<ScheduleV1, FieldError> {
+    let change = |c: &Change| ChangeV1 {
+        month: c.month,
+        week: c.week,
+        weekday: c.weekday,
+        minute: c.minute,
+    };
+    let zone = |z: &Zone| -> Result<ZoneV1, FieldError> {
+        // Cannot fail: both names hold as many bytes.
+        let name = String::try_from(z.name.as_str())
+            .map_err(|_| FieldError::length("time_zone", 1, MAX_ZONE_NAME_BYTES))?;
+        Ok(ZoneV1 {
+            name,
+            offset_min: z.offset_min,
+            summer: z.summer.as_ref().map(|s| SummerV1 {
+                offset_min: s.offset_min,
+                start: change(&s.start),
+                end: change(&s.end),
+            }),
+        })
+    };
+    Ok(ScheduleV1 {
+        enabled: s.enabled,
+        // Cannot overflow: the source holds at most `MAX_SLOTS`.
+        slots: s
+            .slots
+            .as_slice()
+            .iter()
+            .map(|s| SlotV1 {
+                days: s.days,
+                start_minute: s.start_minute,
+                end_minute: s.end_minute,
+            })
+            .collect(),
+        sun_outside: s.sun_outside,
+        goal_wh: s.goal_wh,
+        zone: s.zone.as_ref().map(zone).transpose()?,
+    })
+}
+
+/// The values are not checked here, except the name of the zone.
+fn schedule_from_dto(d: &ScheduleV1) -> Result<Schedule, DecodeError> {
+    let change = |c: &ChangeV1| Change {
+        month: c.month,
+        week: c.week,
+        weekday: c.weekday,
+        minute: c.minute,
+    };
+    let zone = |z: &ZoneV1| -> Result<Zone, DecodeError> {
+        Ok(Zone {
+            name: ZoneName::new(&z.name).ok_or(DecodeError::Payload)?,
+            offset_min: z.offset_min,
+            summer: z.summer.as_ref().map(|s| Summer {
+                offset_min: s.offset_min,
+                start: change(&s.start),
+                end: change(&s.end),
+            }),
+        })
+    };
+    let slots: Vec<Slot, MAX_SLOTS> = d
+        .slots
+        .iter()
+        .map(|s| Slot {
+            days: s.days,
+            start_minute: s.start_minute,
+            end_minute: s.end_minute,
+        })
+        .collect();
+    Ok(Schedule {
+        enabled: d.enabled,
+        slots: Slots::new(&slots).ok_or(DecodeError::Payload)?,
+        sun_outside: d.sun_outside,
+        goal_wh: d.goal_wh,
+        zone: d.zone.as_ref().map(zone).transpose()?,
+    })
 }
 
 fn shedding_to_dto(s: &Shedding) -> SheddingV1 {
@@ -1088,6 +1192,7 @@ fn user_from_dto(d: UserV1) -> UserSettings {
             ModeV1::Normal => Mode::Normal,
             ModeV1::Off => Mode::Off,
             ModeV1::Solar => Mode::Solar,
+            ModeV1::Scheduled => Mode::Scheduled,
         },
         permanent_ma: d.permanent_ma,
         temporary: d.temporary.map(|t| TemporarySetting {

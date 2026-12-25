@@ -744,3 +744,108 @@ fn session_limit_options_write_a_v2_user_record() {
         assert!(provision(refused).is_err(), "{refused:?}");
     }
 }
+
+/// m2-schedule-boost 2.4: the `--schedule-*` flags write a user record in v3, which a boot reads
+/// back and `inspect` shows.
+#[test]
+fn schedule_options_write_a_v3_user_record() {
+    use evse_core::charger::Mode;
+    use evse_core::schedule::{Change, Schedule, Slot, Slots, Summer, Zone, ZoneName};
+    let out = temp("schedule.bin");
+    let provision = |extra: &[&str]| {
+        let mut args = vec!["provision", "--out", &out, "--size", "0x5000"];
+        args.extend_from_slice(&["--installer-max-ma", "32000"]);
+        args.extend_from_slice(extra);
+        run(&args, "")?;
+        let image = std::fs::read(&out).unwrap();
+        let lines = run(&["inspect", &out], "").unwrap();
+        let user = lines.lines().find(|l| l.starts_with("User"));
+        Ok::<_, String>((manager(&image), user.map(String::from)))
+    };
+    const PARIS: &str = "Europe/Paris,60,120,3,5,7,120,10,5,7,180";
+    let change = |month, minute| Change {
+        month,
+        week: 5,
+        weekday: 7,
+        minute,
+    };
+    let paris = Zone {
+        name: ZoneName::new("Europe/Paris").unwrap(),
+        offset_min: 60,
+        summer: Some(Summer {
+            offset_min: 120,
+            start: change(3, 120),
+            end: change(10, 180),
+        }),
+    };
+    let slot = |days, start_minute, end_minute| Slot {
+        days,
+        start_minute,
+        end_minute,
+    };
+
+    let (m, line) = provision(&[
+        "--user-scheduled",
+        "--schedule-slot",
+        "127,1320,360",
+        "--schedule-slot",
+        "96,720,840",
+        "--schedule-zone",
+        PARIS,
+        "--schedule-goal-wh",
+        "15000",
+        "--schedule-sun-outside",
+        "--session-limit-wh",
+        "10000",
+    ])
+    .expect("valid");
+    let expected = Schedule {
+        enabled: true,
+        slots: Slots::new(&[slot(127, 1_320, 360), slot(96, 720, 840)]).unwrap(),
+        sun_outside: true,
+        goal_wh: Some(15_000),
+        zone: Some(paris),
+    };
+    assert_eq!(m.schedule(), &expected);
+    assert_eq!(m.boot_settings().mode, Mode::Scheduled);
+    assert!(m.boot_session_limit().is_some());
+    let line = line.expect("a user record");
+    assert!(line.starts_with("User: ok, v3"), "{line}");
+    assert!(
+        line.ends_with(
+            ", mode scheduled, session limit 10000 Wh from 0, schedule on: slots 127,1320,360 \
+             96,720,840, goal 15000 Wh, sun outside, zone Europe/Paris"
+        ),
+        "{line}"
+    );
+
+    // A fixed offset west of UTC, and a schedule that is off.
+    let (m, line) =
+        provision(&["--schedule-disabled", "--schedule-zone", "UTC-3,-180"]).expect("valid");
+    assert_eq!(m.boot_settings().mode, Mode::Normal);
+    assert_eq!(m.schedule().zone.map(|z| z.offset_min), Some(-180));
+    let line = line.expect("a user record");
+    assert!(
+        line.ends_with(", schedule off: slots, zone UTC-3"),
+        "{line}"
+    );
+
+    for refused in [
+        &["--user-scheduled"][..],
+        &["--user-scheduled", "--schedule-disabled"],
+        &["--user-scheduled", "--user-off"],
+        &["--schedule-slot", "127,1320,360"],
+        &["--schedule-zone", PARIS],
+        &["--schedule-slot", "0,1320,360", "--schedule-zone", PARIS],
+        &["--schedule-slot", "256,1320,360", "--schedule-zone", PARIS],
+        &["--schedule-slot", "127,1320", "--schedule-zone", PARIS],
+        &[
+            "--schedule-disabled",
+            "--schedule-zone",
+            "Europe/Paris,60,120",
+        ],
+        &["--schedule-disabled", "--schedule-goal-wh", "999"],
+    ] {
+        assert!(provision(refused).is_err(), "{refused:?}");
+    }
+}

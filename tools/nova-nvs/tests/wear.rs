@@ -16,6 +16,10 @@ use evse_core::charger::{
     LimitValue, Mode, SessionLimit, TemporarySetting, UserSettings, SESSION_LIMIT_MAX_WH,
     TEMPORARY_MAX_S,
 };
+use evse_core::schedule::{
+    Change, Schedule, Slot, Slots, Summer, Zone, ZoneName, MAX_GOAL_WH, MAX_SLOTS,
+    MAX_ZONE_NAME_BYTES, MIN_OFFSET_MIN,
+};
 use nova_nvs::{build_image, MqttSpec, SheddingSpec, SolarSpec, Spec, SystemSpec};
 use nvs_map::{CacheAdmit, FlashStats, RamFlash, RecordMap, CACHE_HOT_LINES, CACHE_LINE};
 
@@ -117,8 +121,11 @@ fn unit(largest: bool) -> Vec<u8> {
 /// `test_wear_of_user_writes_through_the_api`: Off at the previous limit, then Normal with a new
 /// limit of 6 to 31 A, no temporary limit. The others toggle Off and Normal with a new limit of 6
 /// to 79 A each write, and a temporary limit (the largest user record) never, on every third write
-/// or on every write. The last two (m2-session-limits) put the largest session limit in every
-/// record, so it is in v2: alone, or with `Always`'s temporary limit. Smaller items fit more per page, so a garbage collection rescans more.
+/// or on every write. `Limit` and
+/// `LimitAndTemporary` (m2-session-limits) put the largest session limit in every
+/// record, so it is in v2: alone, or with `Always`'s temporary limit. `Schedule` is a typical one (two
+/// slots, "Europe/Paris") and nothing else, `LargestSchedule` the largest one beside those two
+/// limits, the largest user record (m2-schedule-boost D8), both in v3. Smaller items fit more per page, so a garbage collection rescans more.
 #[derive(Clone, Copy, Debug)]
 enum Pattern {
     L2Wear,
@@ -127,6 +134,8 @@ enum Pattern {
     Always,
     Limit,
     LimitAndTemporary,
+    Schedule,
+    LargestSchedule,
 }
 
 const PATTERNS: [Pattern; 4] = [
@@ -135,6 +144,63 @@ const PATTERNS: [Pattern; 4] = [
     Pattern::EveryThird,
     Pattern::Always,
 ];
+
+fn change(month: u8, minute: u16) -> Change {
+    Change {
+        month,
+        week: 5,
+        weekday: 7,
+        minute,
+    }
+}
+
+/// Two slots in Paris.
+fn typical_schedule() -> Schedule {
+    let slot = |days, start_minute, end_minute| Slot {
+        days,
+        start_minute,
+        end_minute,
+    };
+    Schedule {
+        enabled: true,
+        slots: Slots::new(&[slot(127, 1_320, 360), slot(96, 720, 840)]).expect("two"),
+        sun_outside: false,
+        goal_wh: None,
+        zone: Some(Zone {
+            name: ZoneName::new("Europe/Paris").expect("a name"),
+            offset_min: 60,
+            summer: Some(Summer {
+                offset_min: 120,
+                start: change(3, 120),
+                end: change(10, 180),
+            }),
+        }),
+    }
+}
+
+/// Every part present and every number at its longest.
+fn largest_schedule() -> Schedule {
+    let slot = Slot {
+        days: 127,
+        start_minute: 1_438,
+        end_minute: 1_439,
+    };
+    Schedule {
+        enabled: true,
+        slots: Slots::new(&[slot; MAX_SLOTS]).expect("the most slots"),
+        sun_outside: true,
+        goal_wh: Some(MAX_GOAL_WH),
+        zone: Some(Zone {
+            name: ZoneName::new(&"z".repeat(MAX_ZONE_NAME_BYTES)).expect("the longest name"),
+            offset_min: MIN_OFFSET_MIN,
+            summer: Some(Summer {
+                offset_min: MIN_OFFSET_MIN + 60,
+                start: change(3, 1_439),
+                end: change(10, 1_439),
+            }),
+        }),
+    }
+}
 
 /// The `i`-th user write of `pattern`.
 fn user_record(i: u32, pattern: Pattern) -> Vec<u8> {
@@ -147,9 +213,9 @@ fn user_record(i: u32, pattern: Pattern) -> Vec<u8> {
         _ => 6_000 + (i * 1_000) % 74_000,
     };
     let temporary = match pattern {
-        Pattern::L2Wear | Pattern::Never | Pattern::Limit => false,
+        Pattern::L2Wear | Pattern::Never | Pattern::Limit | Pattern::Schedule => false,
         Pattern::EveryThird => i.is_multiple_of(3),
-        Pattern::Always | Pattern::LimitAndTemporary => true,
+        Pattern::Always | Pattern::LimitAndTemporary | Pattern::LargestSchedule => true,
     };
     let user = UserSettings {
         mode: if off { Mode::Off } else { Mode::Normal },
@@ -160,15 +226,24 @@ fn user_record(i: u32, pattern: Pattern) -> Vec<u8> {
             until_unix_s: set_at + u64::from(TEMPORARY_MAX_S),
         }),
     };
-    let limit =
-        matches!(pattern, Pattern::Limit | Pattern::LimitAndTemporary).then_some(SessionLimit {
-            value: LimitValue::EnergyWh(SESSION_LIMIT_MAX_WH),
-            from: u32::MAX - i,
-            reached: true,
-        });
+    let limit = matches!(
+        pattern,
+        Pattern::Limit | Pattern::LimitAndTemporary | Pattern::LargestSchedule
+    )
+    .then_some(SessionLimit {
+        value: LimitValue::EnergyWh(SESSION_LIMIT_MAX_WH),
+        from: u32::MAX - i,
+        reached: true,
+    });
+    let schedule = match pattern {
+        Pattern::Schedule => typical_schedule(),
+        Pattern::LargestSchedule => largest_schedule(),
+        _ => Schedule::default(),
+    };
     encode(&Record::User(UserRecord {
         settings: user,
         limit,
+        schedule,
     }))
     .expect("a valid user record")
     .to_vec()
@@ -188,6 +263,8 @@ struct Run {
     /// Read calls of the worst store, and of the worst store without an erase.
     worst_reads: u32,
     worst_plain_reads: u32,
+    /// The longest record, envelope included.
+    longest: usize,
 }
 
 fn user_stores(largest: bool, pattern: Pattern, writes: u32) -> Run {
@@ -195,13 +272,30 @@ fn user_stores(largest: bool, pattern: Pattern, writes: u32) -> Run {
 }
 
 fn user_stores_with(largest: bool, pattern: Pattern, writes: u32, admit: CacheAdmit) -> Run {
+    user_stores_after(0, largest, pattern, writes, admit)
+}
+
+/// `writes` stores, counted after `skipped` others: the first ones fill sectors that were never
+/// used, and erase nothing.
+fn user_stores_after(
+    skipped: u32,
+    largest: bool,
+    pattern: Pattern,
+    writes: u32,
+    admit: CacheAdmit,
+) -> Run {
     let mut map = RecordMap::new(RamFlash::new(unit(largest)), 0..SIZE).expect("five sectors");
     map.set_cache_admit(admit);
     block_on(map.load(|_, _| {})).expect("the unit loads");
     let mut run = Run::default();
-    for i in 0..writes {
+    for i in 0..skipped + writes {
         let before = map.flash().stats();
-        block_on(map.store(RecordKey::User, &user_record(i, pattern))).expect("the store succeeds");
+        let record = user_record(i, pattern);
+        block_on(map.store(RecordKey::User, &record)).expect("the store succeeds");
+        if i < skipped {
+            continue;
+        }
+        run.longest = run.longest.max(record.len());
         let after: FlashStats = map.flash().stats();
         let (w, e, r) = (
             after.writes - before.writes,
@@ -228,7 +322,7 @@ fn user_stores_with(largest: bool, pattern: Pattern, writes: u32, admit: CacheAd
     .expect("the unit loads");
     assert_eq!(
         user,
-        Some(user_record(writes - 1, pattern)),
+        Some(user_record(skipped + writes - 1, pattern)),
         "the last write reads back"
     );
     run
@@ -285,6 +379,53 @@ fn scenario_wear_of_user_writes_with_a_session_limit_is_measured() {
                 run.erases
             );
             assert!(run.erases >= WRITES / 200, "no garbage collection measured");
+            assert_eq!(run.worst_erases_per_store, 1);
+            assert!(run.worst_plain_ops <= 5, "{} calls", run.worst_plain_ops);
+            assert!(run.worst_ops <= 24, "{} calls", run.worst_ops);
+            assert!(run.worst_reads <= 60, "{}", run.worst_reads);
+            assert!(hot.worst_reads <= 300, "{}", hot.worst_reads);
+        }
+    }
+}
+
+/// m2-schedule-boost D8 wear with user records in v3, 10,000 writes of each after 1,000 others,
+/// against 100,000 erases of each of the five sectors. The typical record holds the owner's 20 years
+/// for an automation that changes a setting every second, a write every 30 s. The floors of the
+/// largest record are only what was measured. The figures are printed for design D8 (`--nocapture`).
+#[test]
+fn scenario_wear_of_user_writes_with_a_schedule_is_measured() {
+    const WRITES: u32 = 10_000;
+    const SECTOR_CYCLES: f64 = 100_000.0 * 5.0;
+    /// `m1-energy-meter`'s 33 B record, `scenario_wear_of_energy_stores_is_measured`.
+    const ENERGY_ERASES: f64 = 0.0118;
+    for largest in [false, true] {
+        // Floors in years: a change every second, then every mode in every 10 s.
+        for (pattern, every_second, every_mode) in [
+            (Pattern::Schedule, 20.0, 1.9),
+            // Measured, waits for the owner's agreement (D8).
+            (Pattern::LargestSchedule, 12.0, 1.0),
+        ] {
+            let run = user_stores_after(1_000, largest, pattern, WRITES, nvs_map::always);
+            let hot = user_stores_with(largest, pattern, 1_000, lines::<CACHE_HOT_LINES>);
+            let per_write = f64::from(run.erases) / f64::from(WRITES);
+            let years = |writes_a_day: f64| SECTOR_CYCLES / (writes_a_day * per_write) / 365.0;
+            let normal_use = 8.0 * per_write + 37.0 * ENERGY_ERASES;
+            println!(
+                "largest={largest} pattern={pattern:?} ({} B): {} sector erases, {per_write:.4} per write; normal use {normal_use:.2} erases a day, {:.0} years; a change every second {:.1} years; every mode in every 10 s {:.1} years; worst store {} write/erase calls, {} reads, {} with the hot lines only",
+                run.longest,
+                run.erases,
+                SECTOR_CYCLES / normal_use / 365.0,
+                years(2_880.0),
+                years(34_560.0),
+                run.worst_ops,
+                run.worst_reads,
+                hot.worst_reads
+            );
+            assert!(run.erases >= WRITES / 200, "no garbage collection measured");
+            for (writes_a_day, floor) in [(2_880.0, every_second), (34_560.0, every_mode)] {
+                let years = years(writes_a_day);
+                assert!(years >= floor, "{pattern:?}: {years:.2} years, not {floor}");
+            }
             assert_eq!(run.worst_erases_per_store, 1);
             assert!(run.worst_plain_ops <= 5, "{} calls", run.worst_plain_ops);
             assert!(run.worst_ops <= 24, "{} calls", run.worst_ops);

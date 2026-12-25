@@ -89,6 +89,7 @@ fn every_error() -> Vec<(&'static str, ApiError)> {
         ("clock_not_set", Rejected::ClockNotSet.into()),
         ("mode_off", Rejected::ModeOff.into()),
         ("solar_off", Rejected::SolarOff.into()),
+        ("schedule_off", Rejected::ScheduleOff.into()),
         ("solar_mode_active", ApiError::SolarModeActive),
         (
             "gate_closed",

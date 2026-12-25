@@ -55,8 +55,13 @@ pub fn user_bytes(off: bool, permanent_ma: u32, temporary: Option<(u32, u64, u64
     user_mode_bytes(u8::from(off), permanent_ma, temporary)
 }
 
-/// [`user_bytes`] with the mode as stored: 0 = Normal, 1 = Off, 2 = Solar; larger is unknown.
+/// [`user_bytes`] with the mode as stored: 0 = Normal, 1 = Off, 2 = Solar, 3 = Scheduled (never
+/// valid in v1); larger is unknown.
 pub fn user_mode_bytes(mode: u8, permanent_ma: u32, temporary: Option<(u32, u64, u64)>) -> Vec<u8> {
+    envelope(1, 1, &user_payload(mode, permanent_ma, temporary))
+}
+
+fn user_payload(mode: u8, permanent_ma: u32, temporary: Option<(u32, u64, u64)>) -> Vec<u8> {
     let mut p = varint(u64::from(mode));
     p.extend(varint(u64::from(permanent_ma)));
     match temporary {
@@ -68,7 +73,156 @@ pub fn user_mode_bytes(mode: u8, permanent_ma: u32, temporary: Option<(u32, u64,
             p.extend(varint(until));
         }
     }
-    envelope(1, 1, &p)
+    p
+}
+
+/// A session limit as stored: kind (0 = time, 1 = energy), target, `from`, reached.
+pub type LimitFields = (u8, u32, u32, bool);
+
+fn user_v2_payload(mode: u8, permanent_ma: u32, limit: Option<LimitFields>) -> Vec<u8> {
+    let mut p = user_payload(mode, permanent_ma, None);
+    p.push(u8::from(limit.is_some()));
+    if let Some((kind, target, from, reached)) = limit {
+        p.push(kind);
+        p.extend(varint(u64::from(target)));
+        p.extend(varint(u64::from(from)));
+        p.push(u8::from(reached));
+    }
+    p
+}
+
+/// v2 user record (m2-session-limits D6): the v1 fields, then the session limit.
+pub fn user_v2_bytes(mode: u8, permanent_ma: u32, limit: LimitFields) -> Vec<u8> {
+    envelope(1, 2, &user_v2_payload(mode, permanent_ma, Some(limit)))
+}
+
+/// A time zone in postcard order: the changes are month, week, weekday, minute.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ZoneFields {
+    pub name: String,
+    pub offset_min: i16,
+    pub summer: Option<(i16, Change, Change)>,
+}
+
+pub type Change = (u8, u8, u8, u16);
+
+impl ZoneFields {
+    pub fn paris() -> ZoneFields {
+        ZoneFields {
+            name: "Europe/Paris".into(),
+            offset_min: 60,
+            summer: Some((120, (3, 5, 7, 120), (10, 5, 7, 180))),
+        }
+    }
+}
+
+/// A schedule in postcard order. A slot is days, start minute, end minute.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScheduleFields {
+    pub enabled: bool,
+    pub slots: Vec<(u8, u16, u16)>,
+    pub sun_outside: bool,
+    pub goal_wh: Option<u32>,
+    pub zone: Option<ZoneFields>,
+}
+
+impl ScheduleFields {
+    /// On: 22:00 to 06:00 every day and 12:00 to 14:00 on Saturday and Sunday, in Paris.
+    pub fn nights() -> ScheduleFields {
+        ScheduleFields {
+            enabled: true,
+            slots: vec![(127, 1_320, 360), (96, 720, 840)],
+            zone: Some(ZoneFields::paris()),
+            ..ScheduleFields::default()
+        }
+    }
+
+    /// The domain value; `None` when a name or a number of slots does not fit in it.
+    pub fn value(&self) -> Option<evse_core::schedule::Schedule> {
+        use evse_core::schedule::{Change, Schedule, Slot, Slots, Summer, Zone, ZoneName};
+        let change = |c: (u8, u8, u8, u16)| Change {
+            month: c.0,
+            week: c.1,
+            weekday: c.2,
+            minute: c.3,
+        };
+        let slots: Vec<Slot> = self
+            .slots
+            .iter()
+            .map(|&(days, start_minute, end_minute)| Slot {
+                days,
+                start_minute,
+                end_minute,
+            })
+            .collect();
+        let zone = match &self.zone {
+            None => None,
+            Some(z) => Some(Zone {
+                name: ZoneName::new(&z.name)?,
+                offset_min: z.offset_min,
+                summer: z.summer.map(|(offset_min, start, end)| Summer {
+                    offset_min,
+                    start: change(start),
+                    end: change(end),
+                }),
+            }),
+        };
+        Some(Schedule {
+            enabled: self.enabled,
+            slots: Slots::new(&slots)?,
+            sun_outside: self.sun_outside,
+            goal_wh: self.goal_wh,
+            zone,
+        })
+    }
+}
+
+/// postcard's signed integers: zigzag, then a varint.
+fn signed(n: i16) -> Vec<u8> {
+    let n = i64::from(n);
+    let zigzag = if n < 0 { -2 * n - 1 } else { 2 * n };
+    varint(zigzag as u64)
+}
+
+pub fn schedule_payload(s: &ScheduleFields) -> Vec<u8> {
+    let mut p = vec![u8::from(s.enabled)];
+    p.extend(varint(s.slots.len() as u64));
+    for (days, start, end) in &s.slots {
+        p.push(*days);
+        p.extend(varint(u64::from(*start)));
+        p.extend(varint(u64::from(*end)));
+    }
+    p.push(u8::from(s.sun_outside));
+    p.push(u8::from(s.goal_wh.is_some()));
+    if let Some(wh) = s.goal_wh {
+        p.extend(varint(u64::from(wh)));
+    }
+    p.push(u8::from(s.zone.is_some()));
+    if let Some(z) = &s.zone {
+        p.extend(string(&z.name));
+        p.extend(signed(z.offset_min));
+        p.push(u8::from(z.summer.is_some()));
+        if let Some((offset, start, end)) = z.summer {
+            p.extend(signed(offset));
+            for (month, week, weekday, minute) in [start, end] {
+                p.extend([month, week, weekday]);
+                p.extend(varint(u64::from(minute)));
+            }
+        }
+    }
+    p
+}
+
+/// v3 user record (m2-schedule-boost D8): the v2 fields, then the schedule.
+pub fn user_v3_bytes(
+    mode: u8,
+    permanent_ma: u32,
+    limit: Option<LimitFields>,
+    s: &ScheduleFields,
+) -> Vec<u8> {
+    let mut p = user_v2_payload(mode, permanent_ma, limit);
+    p.extend(schedule_payload(s));
+    envelope(1, 3, &p)
 }
 
 pub fn installer_bytes(max_ma: u32) -> Vec<u8> {
