@@ -131,6 +131,14 @@ impl House {
         self.run((unix_s - now) * 1_000);
     }
 
+    /// Quiet hours in one step, in which Nova has no turn; then a minute to read everything again.
+    pub fn skip_until(&mut self, unix_s: u64) {
+        let now = self.h.unix_now_s().expect("the time");
+        assert!(unix_s >= now, "already past");
+        self.h.jump((unix_s - now) * 1_000);
+        self.run(60_000);
+    }
+
     /// Until it holds: the time it took.
     pub fn until_it(&mut self, max_ms: u64, holds: impl Fn(&House) -> bool) -> u64 {
         let from = self.h.now;
@@ -156,8 +164,10 @@ impl House {
         self.h.limit.session_wh(&energy).expect("a session")
     }
 
-    /// `cmd` sends a `$FE` whose answer is lost, and the link cannot send it again: the controller
-    /// refuses each `$SC` before it, and still answers the rest.
+    /// `cmd` sends a `$FE` whose answer is lost, and the link never sends it again nor goes down: the
+    /// controller refuses each `$SC` before it without telling its current, and answers the rest. The
+    /// link is written for that answer, but no known controller gives it; the same on a line that
+    /// loses answers is in `charger_schedule`, `a_start_kept_without_an_answer_by_a_noisy_line`.
     pub fn start_unanswered(&mut self, cmd: Command) {
         let from = self.h.sent.len();
         self.h.ctl.override_next("FE", Override::Mute);

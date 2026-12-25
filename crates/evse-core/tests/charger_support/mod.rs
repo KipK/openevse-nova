@@ -91,6 +91,7 @@ use rapi::link::{
     ConsoleOutcome, ConsoleRequest, Health, Start, TargetKind, CONSOLE_SEND_WINDOW_MS,
 };
 use rapi::ConsoleCommand;
+use std::collections::VecDeque;
 
 pub const INSTALLER_MAX_MA: u32 = 32_000;
 /// The harness clock never reaches `u64::MAX`: there every saturated deadline is due at
@@ -278,6 +279,8 @@ pub struct ChargerHarness {
     /// Time the controller takes to answer a `$GS` (the clock runs meanwhile; a wake due in
     /// that time is sent first, as its `$AT`).
     pub gs_latency_ms: u64,
+    /// For each of Nova's next frames, whether the line loses it.
+    pub noise: VecDeque<bool>,
     /// Receive times of the active state readings Nova took (`$GS` replies and `$AT`), in
     /// order, from the link snapshot.
     pub active_read_ms: Vec<u64>,
@@ -379,6 +382,7 @@ impl ChargerHarness {
             console_outcomes: Vec::new(),
             reapplied: Vec::new(),
             gs_latency_ms: 0,
+            noise: VecDeque::new(),
             active_read_ms: Vec::new(),
             next_console_id: 0,
             update_hold: None,
@@ -813,6 +817,8 @@ impl ChargerHarness {
             self.now
         );
         let sent_idx = self.sent.len();
+        let cut = self.ctl.mute;
+        self.ctl.mute |= self.noise.pop_front().unwrap_or(false);
         if let Some(id) = self.ch.console_reapplied() {
             self.reapplied.push((sent_idx, id));
         }
@@ -849,6 +855,7 @@ impl ChargerHarness {
         }
         let asleep_before = self.ctl.state == 0xFE;
         let chunks = self.ctl.on_frame_chunks(self.now, frame.as_bytes());
+        self.ctl.mute = cut;
         if is_unlock {
             self.note_unlock(sent_idx);
         }

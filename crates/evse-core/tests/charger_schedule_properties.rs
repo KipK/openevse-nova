@@ -41,6 +41,8 @@ enum Op {
     Reboot,
     /// The line is cut for this long.
     Cut(u64),
+    /// The line loses about 6 in 10 of the next 60 frames.
+    Noise(u32),
     /// The next frame of this kind gets no reply.
     Mute(&'static str),
     /// The next `$FE` gets no reply, and the `$SC` before its repeats are refused for this long.
@@ -136,6 +138,7 @@ fn schedule_op() -> impl Strategy<Value = Op> {
         3 => any_schedule().prop_map(Op::Schedule),
         2 => (-900i64..900).prop_map(Op::Clock),
         3 => (1_000u64..30_000).prop_map(Op::StartUnanswered),
+        2 => any::<u32>().prop_map(Op::Noise),
         1 => (1u64..100_000).prop_map(Op::PowerCut),
         1 => (1u64..20_000).prop_map(Op::NovaOff),
     ]
@@ -189,6 +192,14 @@ fn run_op(house: &mut House, op: Op) -> Option<Result<(), Rejected>> {
             house.h.ctl.mute = true;
             house.run(ms);
             house.h.ctl.mute = false;
+        }
+        Op::Noise(seed) => {
+            let mut random = seed;
+            let lost = core::iter::repeat_with(|| {
+                random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                random >> 24 < 154
+            });
+            house.h.noise = lost.take(60).collect();
         }
         Op::Mute(name) => house.h.ctl.override_next(name, Override::Mute),
         Op::StartUnanswered(ms) => {

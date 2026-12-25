@@ -70,6 +70,12 @@ impl Nova {
         self.run((unix_s - now) * 1_000);
     }
 
+    /// Quiet hours in one step.
+    fn skip_until(&mut self, unix_s: u64) {
+        self.house.skip_until(unix_s);
+        self.run(1);
+    }
+
     fn command(&mut self, cmd: Command) {
         self.house.command(cmd);
         follow(&mut self.m, &mut self.writes, &self.house);
@@ -79,7 +85,7 @@ impl Nova {
 /// In mode Normal the user starts and ends the same charges.
 #[test]
 fn scenario_a_week_of_slots() {
-    let slots = schedule(&[slot((6, 0), (6, 30)), slot((22, 0), (22, 30))]);
+    let slots = schedule(&[slot((6, 0), (6, 10)), slot((22, 0), (22, 10))]);
     let start = Some(at(0, 5, 0));
     let house = House::scheduled(slots, NIGHT, at(0, 5, 0));
     let mut with = Nova::new(house);
@@ -89,18 +95,21 @@ fn scenario_a_week_of_slots() {
     let rev = with.house.h.ch.state(with.house.h.now).settings_rev;
     for day in 0..7 {
         for hour in [6, 22] {
+            without.skip_until(at(day, hour, 0) - 120);
             without.until(at(day, hour, 0) + 30);
             without.command(Command::Resume);
-            without.until(at(day, hour, 30));
+            without.until(at(day, hour, 10));
             without.command(Command::Pause);
-            with.until(at(day, hour, 10));
+            without.until(at(day, hour, 11));
+            with.skip_until(at(day, hour, 0) - 120);
+            with.until(at(day, hour, 5));
             assert!(with.house.is_charging(), "day {day}, {hour} h");
-            with.until(at(day, hour, 31));
+            with.until(at(day, hour, 11));
             assert_eq!(with.house.closed(), [Gate::Schedule]);
         }
     }
-    with.run(HOUR_MS);
-    without.run(HOUR_MS);
+    with.run(600_000);
+    without.run(600_000);
     assert_eq!((with.writes.0, with.writes.2), (0, 0));
     assert_eq!(with.house.h.ch.state(with.house.h.now).settings_rev, rev);
     assert!(with.writes.1 > 14 && with.writes.1.abs_diff(without.writes.1) <= 14);

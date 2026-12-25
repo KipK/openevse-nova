@@ -214,6 +214,42 @@ fn scenario_slot_ends_no_answer() {
     assert_eq!(house.h.status(), EXTERNAL);
 }
 
+/// A line that loses most frames, but not three in a row: the start gets no answer and the link stays
+/// up. Whatever the frames lost, the stop is back or the pause is Nova's, as the start was answered.
+#[test]
+fn a_start_kept_without_an_answer_by_a_noisy_line() {
+    let mut cut_short = 0;
+    for seed in 1u32..=300 {
+        let mut house = resumed_at_the_end_of_a_slot();
+        let mut random = seed;
+        house.h.noise = core::iter::repeat_with(|| {
+            random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            random >> 24 < 154
+        })
+        .take(60)
+        .collect();
+        let from = house.h.sent.len();
+        house.command(Command::Resume);
+        let mut down = false;
+        house.run_with(20_000, |house| {
+            down |= house.closed().contains(&Gate::HeartbeatUnavailable);
+        });
+        house.h.noise.clear();
+        let cancelled = house.h.decision.seen.stop_back > 0;
+        cut_short += u32::from(cancelled && !down);
+        house.run(60_000);
+        let answered = house
+            .h
+            .active_read_ms
+            .iter()
+            .any(|at| *at >= house.h.sent[from].at_ms);
+        let held = if answered { WAITS } else { EXTERNAL };
+        assert_eq!(house.h.status(), held, "seed {seed}");
+    }
+    eprintln!("{cut_short} starts cut after 15 s with the link up");
+    assert!(cut_short > 0);
+}
+
 /// The answer is lost once: the link sends the start again, and its outcome is read.
 #[test]
 fn a_single_lost_answer_is_not_the_end_of_a_start() {
@@ -797,6 +833,7 @@ fn scenario_internet_lost_later() {
     let mut house = House::scheduled(schedule(&[slot((22, 0), (22, 30))]), NIGHT, at(0, 21, 50));
     house.period_ms = 600_000;
     for day in [0, 6] {
+        house.skip_until(at(day, 21, 55));
         house.until(at(day, 22, 5));
         assert!(house.is_charging(), "day {day}");
         house.until(at(day, 22, 31));
