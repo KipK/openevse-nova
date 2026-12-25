@@ -560,7 +560,7 @@ pub fn mqtt_v2_bytes(f: &MqttFields<'_>) -> Vec<u8> {
     envelope(7, 2, &mqtt_v2_payload(f))
 }
 
-/// v3 MQTT record, what the encoder writes: the v2 fields, then the dynamic limit's topic.
+/// v3 MQTT record: the v2 fields, then the dynamic limit's topic.
 pub fn mqtt_bytes(f: &MqttFields<'_>) -> Vec<u8> {
     let mut p = mqtt_v2_payload(f);
     p.extend(string(f.limit_topic));
@@ -577,6 +577,25 @@ pub fn mqtt_v4_bytes(f: &MqttFields<'_>, battery: &str, solar: &str) -> Vec<u8> 
     envelope(7, 4, &p)
 }
 
+/// v5 MQTT record (m3-mqtt-discovery D7), the only one the encoder writes: the v4 fields, then the
+/// options "Home Assistant" and "accept commands".
+pub fn mqtt_v5_bytes(
+    f: &MqttFields<'_>,
+    battery: &str,
+    solar: &str,
+    options: [bool; 2],
+) -> Vec<u8> {
+    let v4 = mqtt_v4_bytes(f, battery, solar);
+    let mut p = v4[2..v4.len() - 4].to_vec();
+    p.extend(options.map(u8::from));
+    envelope(7, 5, &p)
+}
+
+/// What the encoder writes for `f` alone: no solar topic, both options off.
+pub fn mqtt_stored_bytes(f: &MqttFields<'_>) -> Vec<u8> {
+    mqtt_v5_bytes(f, "", "", [false; 2])
+}
+
 /// The broker host (second field) of an MQTT record of any version, parsed without the crate's decoder;
 /// `None` when the CRC, key or version is wrong.
 pub fn mqtt_host(bytes: &[u8]) -> Option<String> {
@@ -584,7 +603,7 @@ pub fn mqtt_host(bytes: &[u8]) -> Option<String> {
         return None;
     }
     let (body, crc) = bytes.split_at(bytes.len() - 4);
-    if crc32(body).to_le_bytes() != crc || body[0] != 7 || !matches!(body[1], 1..=3) {
+    if crc32(body).to_le_bytes() != crc || body[0] != 7 || !matches!(body[1], 1..=5) {
         return None;
     }
     let p = &body[2..];

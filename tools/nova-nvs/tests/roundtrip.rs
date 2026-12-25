@@ -605,6 +605,27 @@ fn scenario_mqtt_use_retained_flag_is_read_back() {
 }
 
 #[test]
+fn mqtt_option_flags_are_read_back() {
+    let options = |args: &[&str]| {
+        let (_, out) = provision_mqtt(args, "").unwrap();
+        let m = manager(&std::fs::read(&out).unwrap());
+        (m.mqtt().home_assistant, m.mqtt().accept_commands)
+    };
+    assert_eq!(options(&MQTT_ARGS), (false, false));
+    for (flag, expected) in [
+        ("--mqtt-home-assistant", (true, false)),
+        ("--mqtt-accept-commands", (false, true)),
+    ] {
+        let mut args = MQTT_ARGS.to_vec();
+        args.push(flag);
+        assert_eq!(options(&args), expected, "{flag}");
+        // The flag alone, without a host, is refused like the other MQTT options.
+        let err = provision_mqtt(&[flag], "").unwrap_err();
+        assert!(err.contains("--mqtt-host"), "{err}");
+    }
+}
+
+#[test]
 fn scenario_mqtt_password_is_refused_from_a_file_and_the_command_line() {
     let file = temp("mqtt-secrets.txt");
     std::fs::write(&file, "mqtt_password=from-a-file\n").unwrap();
@@ -666,7 +687,7 @@ fn scenario_inspect_reports_whether_the_mqtt_record_decodes_never_a_value() {
     let (_, out) = provision_mqtt(&args, &format!("mqtt_password={pw}\n")).unwrap();
     let image = std::fs::read(&out).unwrap();
     let lines = inspect_image(&image).unwrap().join("\n");
-    assert!(lines.contains("Mqtt: ok, v3"), "{lines}");
+    assert!(lines.contains("Mqtt: ok, v5"), "{lines}");
     assert!(!lines.contains(pw) && !lines.contains("192.168") && !lines.contains("linky"));
     // A damaged record reads as unreadable, still without a value.
     let mut damaged = image.clone();

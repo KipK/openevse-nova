@@ -213,7 +213,7 @@ pub(crate) struct MqttV2 {
 }
 
 /// Record v3 (m2-load-shedding D9): the v2 payload, then the topic of the dynamic power limit.
-/// Largest record: 550 B with the envelope, which is why a topic is bounded at 52 bytes.
+/// Six topics at their 52 bytes and every text at its bound keep the record under 560 B.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct MqttV3 {
     pub v2: MqttV2,
@@ -221,10 +221,18 @@ pub(crate) struct MqttV3 {
 }
 
 /// Record v4 (m2-solar-divert D8): the v3 payload, then the topics of battery power and solar
-/// power for the car. Only written while one of the two is set.
+/// power for the car.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct MqttV4 {
     pub v3: MqttV3,
     pub battery_power_topic: String<52>,
     pub solar_power_topic: String<52>,
+}
+
+/// Record v5 (m3-mqtt-discovery D7): the v4 payload, then the two options. The only one written.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct MqttV5 {
+    pub v4: MqttV4,
+    pub home_assistant: bool,
+    pub accept_commands: bool,
 }

@@ -740,6 +740,8 @@ fn parse_mqtt(body: &[u8]) -> Result<MqttUpdate, ApiError> {
             user: &r.user,
             password: r.password.as_deref().unwrap_or_default(),
             base_topic: &r.base_topic,
+            home_assistant: false,
+            accept_commands: false,
             measurements: MqttMeasurementsInput::default(),
         },
         [0; 3],

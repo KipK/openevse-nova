@@ -716,7 +716,7 @@ fn scenario_topics_too_long_together() {
     receive(&cells, false, "12", false, 0);
     let ex = put_with(&mut rig, &long_topics().1, true, &cells);
     sample("InstallerMeasurements", "texts_too_long", &ex);
-    assert_eq!((ex.status, ex.body), (422, texts_too_long(96)));
+    assert_eq!((ex.status, ex.body), (422, texts_too_long(98)));
     assert!(!rig.flash(true), "nothing stored");
     assert_eq!(rig.config.mqtt(), &before);
     let ex = get(&mut rig, &cells, 0);

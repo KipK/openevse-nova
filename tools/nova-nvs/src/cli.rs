@@ -64,6 +64,8 @@ options:
   --mqtt-topic grid_power_limit=T (also battery_power=T, solar_power=T)
                               measurement topics, at most 52 bytes, empty = not subscribed
   --mqtt-use-retained         accept retained messages as marked readings (default off)
+  --mqtt-home-assistant       announce the charger to Home Assistant (default off)
+  --mqtt-accept-commands      act on commands received over MQTT (default off)
   --secrets FILE|-            lines key=value, keys: ap_psk, wifi_psk, installer_pin, mqtt_password
                               (`-` reads stdin; nothing secret is accepted on the command line,
                               and mqtt_password only on stdin);
@@ -158,6 +160,8 @@ fn provision(args: &[String], stdin: &mut dyn Read) -> Result<String, String> {
                 mqtt.topics[slot] = topic.into();
             }
             "--mqtt-use-retained" => mqtt.use_retained = true,
+            "--mqtt-home-assistant" => mqtt.home_assistant = true,
+            "--mqtt-accept-commands" => mqtt.accept_commands = true,
             "--installer-max-ma" => spec.installer_max_ma = Some(number(&value()?)?),
             "--phases" => {
                 let phases = number(&value()?)?;

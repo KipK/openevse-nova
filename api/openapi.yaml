@@ -2329,7 +2329,7 @@ paths:
                   value:
                     error:
                       code: texts_too_long
-                      over_bytes: 96
+                      over_bytes: 98
                 kept_password_without_user:
                   summary: "Scenario: Kept password without a user"
                   value:
@@ -2688,7 +2688,7 @@ paths:
                   value:
                     error:
                       code: texts_too_long
-                      over_bytes: 96
+                      over_bytes: 98
                 invalid_topic:
                   summary: "Scenario: Invalid topic"
                   value:

@@ -79,6 +79,9 @@ pub struct MqttSpec {
     pub topics: [String; config::MqttMeasurements::TOPIC_COUNT],
     /// Accept retained messages as marked readings (D11); off by default.
     pub use_retained: bool,
+    /// Announce to Home Assistant, act on commands (m3-mqtt-discovery D7); off by default.
+    pub home_assistant: bool,
+    pub accept_commands: bool,
 }
 
 impl MqttSpec {
@@ -93,6 +96,8 @@ impl MqttSpec {
             base_topic: base_topic.into(),
             topics: Default::default(),
             use_retained: false,
+            home_assistant: false,
+            accept_commands: false,
         }
     }
 }
@@ -401,6 +406,8 @@ fn records(spec: &Spec) -> Result<Vec<Record>, String> {
                 user: &m.user,
                 password: &m.password,
                 base_topic: &m.base_topic,
+                home_assistant: m.home_assistant,
+                accept_commands: m.accept_commands,
                 measurements: MqttMeasurementsInput {
                     grid_power_topic: power,
                     grid_current_l1_topic: l1,
