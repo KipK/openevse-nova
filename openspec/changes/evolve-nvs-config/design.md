@@ -109,15 +109,19 @@ A **transition image**: the last revision that reads the old formats, plus a sma
 
 | Start | What it does with the records of an earlier format |
 |---|---|
-| Trial, its own `otadata` entry invalidated and read back (F5) | **Check**: converts each one in memory, decodes the result and compares the values. No write. A crash brings back the previous image and its untouched storage |
-| Image already marked valid when it starts, after a requested restart | The same check of all of them first. Only if all pass, stores them one by one, stops at the first error, then restarts by itself |
+| Trial, its own `otadata` entry invalidated and read back (F5) | **Check**: converts each one in memory, decodes the result with the same functions as a start (0x80 translation, then the decoder of the kind) and compares the values. No write. A crash brings back the previous image and its untouched storage |
+| Image already marked valid when it starts, after a requested restart | The same check of all of them first. Only if all pass, stores them one by one and stops at the first error. It restarts by itself only if it tried at least one store. If a check fails or nothing is left, the start goes on normally |
 | Any other: power-on, panic, watchdog, `otadata` unreadable | Nothing |
 
-Nothing rolls back after the mark, so a fault must not become a crash loop. The requested restart is known by a fourth word in RTC memory (F13, F14): set just before the reset, only for a restart that a user asked for and with no update switched, and cleared at start before anything else. A crash or a cut in the conversion, and the restart that ends it, leave the word clear: the next start converts nothing, reaches the network and takes another upload. That last restart also reloads the records, and judges afresh a map that a flash error made read-only. One attempt for each requested restart.
+Nothing rolls back after the mark, so a fault must not become a crash loop. The requested restart is known by a fourth word in RTC memory (F13, F14), cleared at start before anything else. Set means one fixed 32-bit value, and the reset cause must be 3; anything else is clear. It is set after the last check of `restart_task`, with no await before the reset, only if the image is confirmed and `SLOTS.is_switched()` is false. It needs its own flag, raised by the restart route (`firmware/esp32/src/reset_path.rs:95`), because `restart::request()` also serves the factory reset and updates.
+
+A crash or a cut in the conversion, and the restart that ends it, leave the word clear: the next start converts nothing, reaches the network and takes another upload. That last restart also reloads the records, and judges afresh a map that a flash error made read-only. One attempt for each requested restart.
+
+Just before its own restart, the image writes back the words of the hand-over note it took (`handover_note.rs`, `take`), if they were valid for this entry. Otherwise a controller put to sleep by Nova would read as paused externally.
 
 The rest of the patch:
 1. **Read.** A record of version 0x80 becomes the newest old layout of its kind (same bytes, I1); well-formed entries after the fixed part are skipped. So this image also survives the vehicle-data firmware, if it is installed directly and fails. The manager sees only old version numbers, so its write rules are unchanged.
-2. **Write.** `storage::perform` passes the bytes through `to_baseline(kind, bytes)` if the record loaded for that kind was 0x80, before the mark as after. Any other kind is written as before.
+2. **Write.** `storage::perform` passes the bytes through `to_baseline(kind, bytes)` if the record loaded for that kind was 0x80, before the mark as after. A kind that was absent or unreadable at start is also written in 0x80 when the storage held at least one intact 0x80 record and no intact earlier one. Any other kind is written as before. If `to_baseline` fails, `perform` returns false and never writes the old bytes. The test hooks use the same path.
 3. **`to_baseline`.** From the newest old layout, only the version byte and the CRC change. Older layouts are decoded and encoded.
 4. **Warnings.** From the envelopes alone, at every start: `storage_conversion_pending` while an intact record of an earlier format is left, and what blocks it, `storage_conversion_phase_count` or `storage_conversion_mqtt_texts`. Texts in English and French.
 
@@ -134,10 +138,10 @@ The rest of the patch:
 It costs at most 1,740 B of the storage, so one sector erase, two at most. The start takes up to about 12 s more (calculated from F18: seven stores of 3 to 5 calls, two of them collecting with 18), under the 60 s of the watchdog; task 5.4 measures it. The charger is not driven meanwhile: no vehicle connected. The image is that of `m3-mqtt-discovery` plus 1 to 2 KB (estimate), under the gate.
 
 **On each device:**
-1. Save what the API reads of the settings, and the energy total. Update to the transition image.
+1. Save what the API reads of the settings, the energy total and the charger state. Update to the transition image.
 2. Wait for its version and a confirmed image. If a warning names a blocker, correct it.
-3. Restart with `POST /api/v1/installer/restart`. The unit restarts once more by itself. `storage_conversion_pending` must be gone and the settings equal. If it stays without a named blocker, restart once more, then stop.
-4. Update to the new firmware, wait for a confirmed image, compare again. The other slot now holds the transition image, which reads 0x80, so the automatic rollback works.
+3. Restart with `POST /api/v1/installer/restart`. The unit restarts once more by itself. `storage_conversion_pending` must be gone, the settings and the state equal. If it stays without a named blocker, restart once more, then stop.
+4. Restart once more and check that `storage_conversion_pending` is absent, then update. Wait for a confirmed image, compare again. The other slot now holds the transition image, which reads 0x80, so the automatic rollback works.
 
 Every restart is made over the network; none needs the power cut. Only a new firmware installed before the conversion does (D5).
 
@@ -172,7 +176,7 @@ Decided here, built in `m3-vehicle-data`:
 | Transition image, trial | crash, hang, cut | nothing was converted: the previous image comes back with its storage |
 | Conversion | crash, hang, cut, flash error | each record is old or new, both are read. The next start does not convert, so no loop (D6) |
 | Conversion | Off, upload, factory reset, client | cannot happen: no task runs yet |
-| Save in the transition image before its mark | the image fails | 0x80 stays 0x80 and an old record stays old, so the image that comes back reads what it read before |
+| Save in the transition image before its mark | the image fails | 0x80 stays 0x80 and an old record stays old; a first record is in 0x80 only on a converted storage. So the image that comes back reads what it read before |
 | Converted storage, one slot or `otadata` damaged | the boot loader starts the image from before the transition | it finds every record unreadable: no charge, no login, no upload, and it may write an Off in the old format. Recovery over USB. The new firmware takes the slot of that image, which ends this case |
 | New firmware installed before the end of the conversion | any | installer record unreadable: no charge, no mark, the transition image comes back |
 

@@ -25,7 +25,7 @@ None.
 
 ## Safety impact
 
-Off, the installer maximum, credentials recovery, energy accounting and the behaviour on an unreadable record are kept. An entry never carries, lowers, or changes the meaning of: Off, the installer maximum, the phase count, a load shedding limit, fallback or input (topic, unit, sign), a permission gate, or access.
+Off, the installer maximum, credentials recovery, energy accounting and the behaviour on an unreadable record are kept. An entry never carries, lowers, or changes the meaning of: Off, the installer maximum, the phase count, a load shedding limit, fallback or input (topic, unit, sign), a permission gate, or access. A comfort limit on a session is not such a setting.
 
 ## Impact
 
