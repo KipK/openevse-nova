@@ -472,7 +472,9 @@ impl FakeController {
             self.waking = Some((now_ms, Cause::DelayTimer));
         }
         let interval_ms = u64::from(self.hb_interval_s) * 1000;
+        // `Update()` returns before the check while asleep or disabled (l.1470, l.1484-1546).
         if self.heartbeat_supported
+            && !matches!(self.state, 0xFE | 0xFF)
             && self.hb_interval_s > 0
             && now_ms > self.hb_last_pulse_ms.saturating_add(interval_ms)
         {
