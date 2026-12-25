@@ -199,9 +199,32 @@ The router hands the body of the `PUT` over unparsed, and one synchronous functi
 | Image `release esp32s3` | about 56 KB left [est] | about 27 KB left |
 | State buffer | 2,944 B | + 176 B at most: 3,120 B, + 176 B per stream and per reply, + 352 B on the upload reserve |
 | Heap, classic, 3 streams | about 64,100 B for a need of 62,056 B [derived] | about 63,500 B for 62,400 B |
-| Heap, esp32s3, 2 streams and an upload | 224 B over the need | about 880 B more needed, so about 650 B **short**, so `MAIN_BYTES` of the esp32s3 is lowered (its main stack has room); probe 0.2 |
+| Heap, esp32s3, 2 streams and an upload | 224 B over the need | about 880 B more needed, so about 650 B **short**, so `MAIN_BYTES` of the esp32s3, its heap, is raised (its main stack has room); probe 0.2 |
 | Outside review (0.7) | | static RAM, state, commands: 0 B; code below 1 KB; the UI texts above |
 | Static RAM, classic | at the floor | + 400 to 700 B (schedule on core 1, in the level cell, and in the four copies of the writer), from `MAIN_BYTES`; probe 0.2 |
+
+**Measured by probe 0.2** (2026-12-25; throwaway code on `b32b1859`: the real types, 6 slots and a 40-byte zone name, the whole `Schedule` on core 1, the `PUT` body unparsed in the call, `STATE_BUF` 3,120 B; the slot and local time logic of D2 and D3 is not in the images).
+
+| Item | Before (`m2-session-limits` D9) | Probe |
+|---|---|---|
+| Static RAM, `release esp32`: main stack over its 32,768 B floor | 1,040 B (built again: 1,040) | + 768 B of statics: 272 B with `MAIN_BYTES` unchanged, 1,040 B with 768 B taken from it [measured, L1 size] |
+| Static RAM, `test esp32` | 1,024 B | + 736 B: 288 B unchanged, 1,024 B with 736 B taken [measured, L1 size] |
+| Static RAM, `test esp32s3` | 59,160 B | + 736 B of statics and 4,096 B of heap: 54,328 B [measured, L1 size] |
+| Where the statics go, `release esp32` | | `config` manager + 432 B (four copies of 108 B), charger + 144 B, level cell 108 B, published view 20 B, revision 4 B [measured, L1 size] |
+| The parsed schedule in the routed call instead (D9) | | HTTP task pools + 2,640 B, static + 3,408 B: `release esp32` did not link [measured, L1 size] |
+| Frame of `control::build` | 2,288 B | 2,304 B, all three images [measured, L1 size] |
+| Image `release esp32` / `test esp32` / `test esp32s3` | 1,290,528 / 1,324,240 / 1,349,088 B | 1,316,512 B (56,352 under its gate) / 1,350,384 / 1,375,568 B: about + 26 KB [measured, L1 size] |
+| Heap, esp32s3, 2 streams and an upload | 62,280 B free for 62,056 B: 224 B | 65,848 B for 62,408 B: **3,440 B**, upload accepted, 3 streams refused [measured, L2] |
+| Heap, esp32s3, held upload beside 3 streams | 55,848 B for 49,768 B | 59,240 B for 50,120 B: 9,120 B [measured, L2] |
+| Heap, classic, 3 streams | about 64,100 B for 62,056 B | 62,600 to 62,800 B for 62,408 B: 200 to 400 B; beside 2 streams, the requirement, about 6.8 KB [derived, L3 to confirm] |
+| Stack high-water, esp32s3 | main 17,596 B, 22,052 B with MQTT | main 17,596 B, 22,100 B with MQTT, of 87,032 B; core 1 2,808 of 7,936 B; no `PUT` of a schedule was sent [measured, L2] |
+
+**`MAIN_BYTES` of this change** (`heap.rs`): esp32 `release` - 768, esp32 test images - 736, esp32s3 + 4,096. With the real code, take what gives the classic margins of 1,040 and 1,024 B again.
+
+**Room left** [derived from the rows above]:
+- Core 1 keeps the whole `Schedule`. Without the zone name it would save about 88 B of classic static RAM; not needed.
+- Schedule: one byte of `Schedule` costs 6 B of classic static RAM (four copies, charger, level cell). 12 slots instead of 6 (+ 216 B) would about use up the 3-stream figure of the classic.
+- State buffer: one byte costs 5 to 6 B of an upload's margin (twice in the reserve, once per stream and per reply). esp32s3, 2 streams: about 680 B over 3,120 B still fit. Classic, 3 streams: 35 to 80 B; beside 2 streams: about 1 KB.
 
 **The UI limit.** Measured before any code by a prototype (task 0.3), with the shared pieces of `m2-ui-size`. If it does not fit, the limit becomes 118,784 B (+ 8 KiB), accepted by the owner on 2026-12-24 for that case only: the image has the room. More than that is asked again.
 
