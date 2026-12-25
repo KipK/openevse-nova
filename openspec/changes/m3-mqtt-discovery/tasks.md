@@ -7,12 +7,12 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 - [ ] 0.1 Probe the flash and RAM cost on a throwaway branch (`esp-firmware-dev`): the two tables of D2 with ten entities of each component, the pass, `set/+` with three commands. Verify: `release esp32` size, statics, session future and `test_stream_heap.py` figures extrapolated in D8; above a bound: stop, ask the owner [L1 size, L2]
 - [x] 0.2 Settle A11, A12 and A14 from the source and documentation of Home Assistant, with no local instance (owner, 2026-12-25). Verify: design.md
 - [x] 0.3 Design review by a fresh `architect`. Verify: findings folded or answered
-- [ ] 0.4 Safety review by `safety-reviewer`: D4, D5 "Session order", failure modes, INV1 to INV3, INV6. Verify: findings folded or answered
+- [x] 0.4 Safety review by `safety-reviewer`: D4, D5 "Session order", failure modes, INV1 to INV3, INV6. Verify: findings folded or answered
 - [x] 0.5 The owner agrees to the proposal and to the list of entities. Verify: recorded in design.md
 
 ## 1. Settings (`rust-dev`)
 
-- [ ] 1.1 Record v5, always written, `MqttSettings::newest_version` removed, base topic `homeassistant` refused at the store (D7); `nova-nvs` reads and writes the options. Verify: the scenarios of "The MQTT record holds the Home Assistant and command options", "An update keeps the MQTT settings", "The solar topics are stored in the MQTT record", "MQTT texts that do not fit together are refused as such", "The base topic stays out of the topics of Home Assistant"; golden v1 to v4 records still read, a golden v5, arbitrary bytes [L1]
+- [ ] 1.1 Record v5, always written, `MqttSettings::newest_version` removed, base topic `homeassistant` or ending in `/set` refused at the store (D7); `nova-nvs` reads and writes the options. Verify: the scenarios of "The MQTT record holds the Home Assistant and command options", "An update keeps the MQTT settings", "The solar topics are stored in the MQTT record", "MQTT texts that do not fit together are refused as such", "The base topic stays out of the topics of others"; golden v1 to v4 records still read, a golden v5, arbitrary bytes [L1]
 - [ ] 1.2 `openapi.yaml` first, then `home_assistant` and `accept_commands` in the installer MQTT resource, and `commands_refused` in its status. Verify: the scenarios of "Omitted MQTT options keep their stored value" and "MQTT status tells when commands are refused by the broker", examples validate, `api_version` unchanged [L1]
 - [ ] 1.3 Code review by a read-only `rust-dev`. Verify: findings fixed or answered
 
@@ -20,12 +20,12 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 
 - [ ] 2.1 Topic table (47 rows of D3), observation and scheduler with 8 B per topic (D2). Verify: the scenarios of "Nova publishes its state at a bounded rate", "Topics of the charge", "Topics of the limits and modes", "Topics of the options", "The schedule slots are published as one line", "Payload formats of the state", "Durations do not flood the broker" [L1]
 - [ ] 2.2 `api/mqtt.md`, part "Topics", and the test that compares it with the table (D3). Verify: the test fails when a topic is added to one side only [L1]
-- [ ] 2.3 Firmware glue: the observation from the same sources as the state document, the Wi-Fi signal included; at most one publish per loop turn, after the messages already received (D5). Verify: a new `tests/l2/test_mqtt_state.py` (charge, pause, link cut: `None`; meter values every 100 ms: the longest gap between two readings while all the values go out, and the time of one publish, noted in design.md A23), `test_mqtt.py` adapted [L2]
+- [ ] 2.3 Firmware glue: the observation from the same sources as the state document, the Wi-Fi signal included; received messages read first, one publish at a time, `online` after the first round of values (D5). Verify: a new `tests/l2/test_mqtt_state.py` (charge, pause, link cut: `None`; "State changed during a cut"; meter values every 100 ms that carry their send time: none older than 2 s at its decoding while all the values go out, with a broker that acknowledges slowly too; the time of one publish, noted in design.md A23), `test_mqtt.py` adapted [L2]
 - [ ] 2.4 Code review by a read-only `rust-dev`. Verify: findings fixed or answered
 
 ## 3. Commands (`senior-dev`)
 
-- [ ] 3.1 `api::mqtt::command`: parser, zero rules, rate bound, refusal payload. Verify: INV1, INV2, INV3; arbitrary bytes; the scenarios of `mqtt-control` that need no firmware, and these [L1]:
+- [ ] 3.1 `api::mqtt::command`: the admission of D4 with `Admitted`, parser, zero rules, rate bounds, refusal payload. Verify: INV1, INV2, INV3 and INV6 on arbitrary sequences of messages, stores and times; arbitrary bytes; the scenarios of `mqtt-control` that need no firmware, and these [L1]:
   - "Factory reset under way", "Control loop silent": on `Slots`, with the refusal published;
   - "Automation that moves the limit": the parsed commands and those of HTTP through `ConfigManager` on a simulated clock, same number of writes;
   - "Accepted command", "Two limits in a row": the scheduler on a simulated clock
@@ -33,8 +33,8 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
   - "Option turned off": commands sent without a pause while the option is stored off, repeated 20 times; none sent after the answer to the PUT acts;
   - "Command topic refused", "Start topic refused", "Command during the connection": a broker stub that answers 0x87 (MQTT 5) or 0x80 (3.1.1), or holds back a SUBACK; Mosquitto with an access file never refuses a SUBSCRIBE;
   - five commands at once, four over HTTP and one over MQTT: none answered busy
-- [ ] 3.3 `mqtt_never_acts.rs` rewritten: only the command module names a `Command`, only `command_path::submit` leaves `mqtt.rs`, the measurement dispatch stays as strict as today. Verify: it fails on a queue call planted in `dispatch.rs`, and on a second path planted in `mqtt.rs` [L1]
-- [ ] 3.4 "Flood of commands during a charge". Verify: a case in `test_mqtt_flood.py`, run by hand; figures in design.md, the time of `submit` included (D4) [L2]
+- [ ] 3.3 `mqtt_never_acts.rs` rewritten: only the command module names a `Command`, only `command_path::submit` leaves `mqtt.rs`, the measurement dispatch stays as strict as today. Verify: it fails on a queue call planted in `dispatch.rs`, on a second path planted in `mqtt.rs`, on a submit that skips `Admitted`, and on an `.await` planted between the admission and `submit` [L1]
+- [ ] 3.4 "Flood of commands during a charge". Verify: a case in `test_mqtt_flood.py`, run by hand; figures in design.md, the time of `submit` (D4) and the greatest age of a meter value at its decoding included [L2]
 - [ ] 3.5 `api/mqtt.md`, part "Commands", compared with the table like 2.2. Verify: the test [L1]
 - [ ] 3.6 Code review by a read-only `senior-dev`, and `safety-reviewer` on the group. Verify: findings fixed or answered
 
@@ -48,8 +48,8 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 
 ## 5. Web UI and guides (`web-ui-dev`)
 
-- [ ] 5.1 The two checkboxes, the warning, the text of `commands_refused`, the last error `refused`, and the reason of a refused base topic (not `homeassistant` either). Verify: the scenarios of `web-ui`, English and French; `tools/ui-size.sh origin/main` reported [L1]
-- [ ] 5.2 A guide `home-assistant.md` in English and French, for non-technicians: turn it on, what appears, an example of automation, the topics to allow on a broker with access rules, what changes when commands are turned on or off (R6), how to remove everything. Help text of the MQTT section. Verify: the help check passes; the French says "firmware"
+- [ ] 5.1 The two checkboxes, the warning, the text of `commands_refused`, the last error `refused`, and the reason of a refused base topic (not `homeassistant`, not ending in `/set`). Verify: the scenarios of `web-ui`, English and French; `tools/ui-size.sh origin/main` reported [L1]
+- [ ] 5.2 A guide `home-assistant.md` in English and French, for non-technicians: turn it on, what appears, an example of automation, the topics to allow on a broker with access rules, what changes when commands are turned on or off (R6), the effect of a change of option on load shedding, a lost command, repeated session limits and permanent mode switching (failure modes, R8, R9), how to remove everything. Help text of the MQTT section. Verify: the help check passes; the French says "firmware"
 - [ ] 5.3 Code review by a fresh `web-ui-dev`. Verify: findings fixed or answered
 
 ## 6. Integration

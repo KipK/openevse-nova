@@ -78,11 +78,15 @@ The topics of battery power and solar power for the car SHALL be stored with the
 - **WHEN** the installer stores a battery power topic and Nova restarts
 - **THEN** every topic is under its own measurement, and the broker settings are unchanged
 
-### Requirement: The base topic stays out of the topics of Home Assistant
-A store of the connection settings whose base topic is `homeassistant`, or is under it, SHALL be refused as an invalid base topic. A record that already holds such a base topic SHALL still be read as stored.
+### Requirement: The base topic stays out of the topics of others
+A store of the connection settings whose base topic is `homeassistant`, is under it, or ends with the level `set`, SHALL be refused as an invalid base topic. A record that already holds such a base topic SHALL still be read as stored.
 
 #### Scenario: Base topic refused
 - **WHEN** the installer stores the base topic `homeassistant`
+- **THEN** the store is refused, naming the base topic, and nothing is stored
+
+#### Scenario: Base topic among the commands of another charger
+- **WHEN** the installer stores the base topic `nova/set`
 - **THEN** the store is refused, naming the base topic, and nothing is stored
 
 #### Scenario: Stored before this rule

@@ -50,6 +50,25 @@ For each quantity Nova SHALL keep only the latest reading in RAM, with its value
 - **WHEN** every measurement topic receives one message per second for 10 minutes
 - **THEN** no record store runs and the `nvs` erase count is unchanged
 
+### Requirement: Availability uses a retained last will
+Nova SHALL connect with a last will of `offline` on `<base>/availability`, retained. It SHALL publish `online` there, retained, once the values of its state are published in the session, and at most 10 s after its subscriptions. A settings change SHALL end the session with a normal disconnect, without the will, after publishing `offline` there, retained, on the base topic of the session that ends; a factory reset SHALL do the same when a session is up, on a best effort within one second.
+
+#### Scenario: Nova loses power
+- **WHEN** Nova loses power while connected
+- **THEN** the broker publishes `offline` on `<base>/availability` within 60 s
+
+#### Scenario: Disabled while connected
+- **WHEN** MQTT is disabled, or the broker or base topic changes, while connected
+- **THEN** `offline` is published, retained, on `<old base>/availability` within one second, the session ends with a normal disconnect, and no will is sent
+
+#### Scenario: Connected
+- **WHEN** Nova connects
+- **THEN** `<base>/availability` holds `online`, retained
+
+#### Scenario: State changed during a cut
+- **WHEN** the charge is paused, the session is lost, the charge resumes, and Nova connects again
+- **THEN** `status` publishes `charging` before `availability` publishes `online`
+
 ## ADDED Requirements
 
 ### Requirement: Topics of the charge
@@ -115,7 +134,7 @@ A remaining time SHALL be published when it starts, when it ends, when it change
 - **THEN** `session_charge_time_s` is published at most 11 times
 
 ### Requirement: A refused optional subscription keeps the session
-Nova SHALL subscribe to the measurement topics first. When the broker refuses the command topic or `homeassistant/status`, Nova SHALL keep the session, record the last error `refused`, and go on reading measurements and publishing. It SHALL ask again only in the next session.
+Nova SHALL subscribe to the measurement topics first. When the broker refuses the command topic or `homeassistant/status`, or does not answer within 10 s, Nova SHALL keep the session, record the last error `refused`, and go on reading measurements and publishing. It SHALL ask again only in the next session.
 
 #### Scenario: Command topic refused
 - **WHEN** commands are accepted in the settings, load shedding is on, and the broker refuses the command topic

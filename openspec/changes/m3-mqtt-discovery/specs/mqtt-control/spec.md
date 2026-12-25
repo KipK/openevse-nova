@@ -62,6 +62,10 @@ A command received over MQTT SHALL be accepted or refused by the same rules, bou
 ### Requirement: Zero removes the limit or the Boost of its topic
 `0` on `session_limit_wh` or `session_limit_s` SHALL remove a session limit of that kind and leave one of the other kind in force. `0` on `boost_s` SHALL stop a Boost. `0` on `temporary_limit` SHALL remove the temporary limit. With nothing to remove, `0` SHALL be accepted and change nothing.
 
+#### Scenario: Same limit again
+- **WHEN** a session limit of 10000 Wh has 4000 Wh counted and `10000` is published on `<base>/set/session_limit_wh`
+- **THEN** the limit is 10000 Wh and its count starts again, as over HTTP
+
 #### Scenario: Limit of the other kind
 - **WHEN** a session limit of 10000 Wh is in force and `0` is published on `<base>/set/session_limit_s`
 - **THEN** the limit of 10000 Wh stays in force
@@ -82,7 +86,11 @@ The payload of `temporary_limit` SHALL be a current in mA, one space, and a dura
 - **THEN** the command is refused as an invalid payload and nothing changes
 
 ### Requirement: Malformed commands change nothing
-A value SHALL be decimal digits only, a mode one of `normal`, `off`, `solar` and `scheduled`, and a press exactly `PRESS`. ASCII whitespace around the payload SHALL be ignored. Any other payload, or one above 32 bytes, SHALL be refused as invalid, without a panic and without a change.
+A value SHALL be decimal digits only, a mode one of `normal`, `off`, `solar` and `scheduled`, and a press exactly `PRESS`. ASCII whitespace around the payload SHALL be ignored. Any other payload, one above 32 bytes, whitespace included, or a number above 4294967295 SHALL be refused as invalid, without a panic and without a change.
+
+#### Scenario: Number too large
+- **WHEN** `4294967297` is published on `<base>/set/session_limit_wh`
+- **THEN** it is refused as an invalid payload, and no limit of 1 Wh is set
 
 #### Scenario: Decimal value
 - **WHEN** `10.5` is published on `<base>/set/current_limit_ma`
@@ -93,7 +101,7 @@ A value SHALL be decimal digits only, a mode one of `normal`, `off`, `solar` and
 - **THEN** it is refused and the charge goes on
 
 #### Scenario: Arbitrary bytes
-- **WHEN** any byte sequence of length 0 to 512 arrives on any command topic
+- **WHEN** any byte sequence that fits in a received packet arrives on any command topic
 - **THEN** the parser returns a command or a refusal and never panics
 
 ### Requirement: A retained command is never applied
@@ -108,7 +116,7 @@ A message delivered with the retain flag on a command topic SHALL be dropped, ne
 - **THEN** the mode is unchanged
 
 ### Requirement: Commands apply in order and their rate is bounded
-Nova SHALL apply commands in the order received. It SHALL apply at most 4 commands in any 1000 ms and SHALL refuse the others as busy, without keeping them for later. A command that the control loop does not answer in time SHALL be refused and never applied later.
+Nova SHALL apply commands in the order received. In any 1000 ms it SHALL apply at most 4 stops, which are `pause` and mode `off`, and at most 4 other commands, and SHALL refuse the rest as busy, without keeping them for later. A command that the control loop does not answer in time SHALL be refused and never applied later.
 
 #### Scenario: Two commands together
 - **WHEN** `solar` on `mode` and then `PRESS` on `boost` arrive in the same packet
@@ -122,16 +130,20 @@ Nova SHALL apply commands in the order received. It SHALL apply at most 4 comman
 - **WHEN** the control loop does not answer a command within its time
 - **THEN** the command is refused as `outcome_unknown`, and is not applied when the loop runs again
 
+#### Scenario: Pause after a burst
+- **WHEN** a charge runs, and 10 current limits and then `PRESS` on `pause` arrive within one second
+- **THEN** the charge is paused
+
 #### Scenario: Flood of commands during a charge
 - **WHEN** a charge runs with load shedding on, meter values arrive every second, and 200 command messages per second arrive for 300 s
-- **THEN** the worst gap between two RAPI frames stays below 2000 ms, load shedding keeps its inputs live, and a mode Off sent over HTTP is applied and stored within 1000 ms
+- **THEN** the worst gap between two RAPI frames stays below 2000 ms, load shedding keeps its inputs live, no meter value is older than 2000 ms when Nova decodes it, and a mode Off sent over HTTP is applied and stored within 1000 ms
 
 #### Scenario: Factory reset under way
 - **WHEN** a factory reset holds the command path and a command arrives over MQTT
 - **THEN** it is refused as busy and not applied
 
 ### Requirement: A refused command is reported with its reason
-Nova SHALL publish each refusal on `<base>/command_refused`, not retained, as a JSON object with `event_type` `refused`, `command` and `reason`, and with the bounds, the gates or the time to wait that the HTTP answer gives. The reason SHALL be the error code of the HTTP API, or `invalid_payload`. At most one refusal per 1000 ms SHALL be published.
+Nova SHALL publish each refusal on `<base>/command_refused`, not retained, as a JSON object with `event_type` `refused`, `command` and `reason`, and with the bounds, the gates or the time to wait that the HTTP answer gives. The reason SHALL be the error code of the HTTP API, or `invalid_payload`. At most one refusal of a stop and one of another command SHALL be published per 1000 ms.
 
 #### Scenario: Resume too soon
 - **WHEN** a resume is refused as "too soon" with 20 s left

@@ -33,7 +33,7 @@ MQTT messages can act on the charger for the first time. They take the same comm
 
 ### Modified Capabilities
 - `mqtt`: the published state; measurement messages alone never act.
-- `config`: the two options in the MQTT record, no longer kept readable by the previous image; base topic `homeassistant` refused.
+- `config`: the two options in the MQTT record, no longer kept readable by the previous image; base topics `homeassistant` and `…/set` refused.
 - `local-api`: the two options and `commands_refused` in the installer MQTT resource.
 - `web-ui`: the same in the MQTT section.
 

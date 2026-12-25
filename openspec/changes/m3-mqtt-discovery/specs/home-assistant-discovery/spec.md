@@ -159,7 +159,7 @@ In each pass Nova SHALL remove from the broker the announcement of every entity 
 - **THEN** the entities stay in Home Assistant, unavailable
 
 ### Requirement: Announcing never delays measurements or control
-Nova SHALL subscribe to the measurement topics before any other topic. Between two messages it publishes, values or announcements, it SHALL handle the measurement messages already received. It SHALL NOT delay a control frame.
+Nova SHALL subscribe to the measurement topics before any other topic. It SHALL handle the messages already received before it publishes one of its own, value or announcement, for at most 1000 ms in a row. It SHALL NOT delay a control frame.
 
 #### Scenario: Reconnection with load shedding on
 - **WHEN** the session is lost and comes back with load shedding on, the option on, and meter values every second
