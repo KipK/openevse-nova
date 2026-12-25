@@ -71,8 +71,8 @@ pub enum Mode {
     Off,
     /// Charges with spare solar power, under the solar cap.
     Solar,
-    /// Charges in the slots of the schedule. Only a value for now: every command refuses it, and
-    /// a charger restored in it charges nothing (`m2-schedule-boost` 2.0; group 3 decides).
+    /// Charges in the slots of the schedule, and with the sun outside them if the schedule says so
+    /// (change `m2-schedule-boost`).
     Scheduled,
 }
 
@@ -139,6 +139,21 @@ pub struct SessionLimitView {
     pub limit: SessionLimit,
     /// Counted so far, in the unit of the limit and never above its value.
     pub used: u32,
+}
+
+/// The schedule now (change `m2-schedule-boost`), a view of its own beside [`ChargerState`]
+/// ([`Charger::schedule_status`](super::Charger::schedule_status)). All but `goal_reached` are
+/// `None` while the schedule is off or the time is unknown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScheduleStatus {
+    /// Whatever the goal.
+    pub in_slot: Option<bool>,
+    pub goal_reached: bool,
+    /// Local minutes from Monday 00:00 of this week.
+    pub now_minute: Option<u16>,
+    /// When `in_slot` changes next, on the same scale: past the week for a later one. `None` too if
+    /// it never does.
+    pub next_minute: Option<u32>,
 }
 
 /// What the previous run left for this start (changes `m2-ota-not-while-charging` D5 and

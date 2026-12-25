@@ -86,7 +86,7 @@ pub enum Reason {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
-    /// Another mode.
+    /// The sun does not decide.
     Off,
     /// No charge: it starts after a steady surplus.
     Waiting,
@@ -129,8 +129,11 @@ pub enum Charge {
 #[derive(Clone, Copy, Debug)]
 pub struct Turn {
     pub now_ms: u64,
-    /// The mode is Solar.
+    /// The sun decides: mode Solar, or Scheduled outside the slots, without a Boost.
     pub selected: bool,
+    /// The clock, the goal or the end of a Boost hands the charge over, not the user (change
+    /// `m2-schedule-boost`, design D6): without enough sun in this turn it stops, without the hold.
+    pub handed_over: bool,
     /// The current asked of the controller, 0 while Nova holds the charge paused.
     pub asked_ma: u32,
     pub charge: Charge,
@@ -151,7 +154,7 @@ struct Basis {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
-    /// Another mode, or the option off.
+    /// The sun does not decide, or the option is off.
     Off,
     /// No charge. The cap is 0, or what 60 s of readings allowed.
     Waiting,
@@ -197,7 +200,7 @@ impl Default for Solar {
 }
 
 impl Solar {
-    /// The option off, another mode.
+    /// The option off, the sun does not decide.
     pub const fn new() -> Solar {
         Solar {
             settings: Settings::DEFAULT,
@@ -369,6 +372,7 @@ impl Solar {
     ) {
         let live = self.reason.is_none();
         let mut buys = false;
+        let mut proven = false;
         if let Some(mut r) = reading {
             let follows = |at_ms| t.now_ms.saturating_sub(at_ms) < FOLLOW_MS;
             let by_grid = self.basis.reference == Reference::Grid;
@@ -394,6 +398,7 @@ impl Solar {
             };
             let enough = self.target_ma(r, proves_ma) >= MIN_CHARGE_MA
                 || self.nothing_bought(r, ev.is_silent(t.now_ms));
+            proven = enough;
             if enough {
                 // Only a new grid or solar power proves it. A new battery power is joined with an
                 // old grid power, and with a vehicle current that has widened since.
@@ -419,6 +424,11 @@ impl Solar {
         } else if !live {
             self.enough_since_ms = None;
             self.doubt_since_ms.get_or_insert(t.now_ms);
+        }
+        // The owner wants a slot to end on time: no hold at the price of the peak.
+        if t.handed_over && !proven {
+            self.wait(t.now_ms);
+            return;
         }
         let in_time = |since_ms| t.now_ms.saturating_sub(since_ms) < DOUBT_MS;
         let doubtful = live && !buys && self.doubt_since_ms.is_some_and(in_time);

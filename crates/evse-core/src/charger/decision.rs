@@ -1,0 +1,232 @@
+//! Who decides whether the car charges (change `m2-schedule-boost`, design D1): the table
+//! [`decide`], and the schedule read at the present minute.
+//!
+//! Owner: the [`Charger`](super::Charger), single task. Nothing here is stored nor counts edges: the
+//! same time, schedule and session give the same answer after any past (INV6). Times are passed in.
+use super::energy::Session;
+use super::types::{Mode, ScheduleStatus};
+use crate::schedule::{in_slot, local_time, next_change, Schedule};
+
+/// Who decides in a control turn. The caps and the other gates apply whoever it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Decision {
+    /// As in mode Normal: neither a solar cap nor the schedule gate. Mode Off too, which has its
+    /// own gate.
+    Full,
+    /// The solar cap.
+    Sun,
+    /// The schedule gate is closed.
+    Wait,
+}
+
+/// What mode Scheduled knows of the present instant.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Scheduled {
+    /// The schedule is on, with a slot and a zone.
+    pub on: bool,
+    /// `false` while the time is unknown.
+    pub in_slot: bool,
+    pub goal_reached: bool,
+    /// The sun may decide outside the slots: the option, with solar charging enabled.
+    pub sun: bool,
+}
+
+/// The table of design D1.
+pub(super) fn decide(mode: Mode, boost: bool, schedule: Scheduled) -> Decision {
+    match mode {
+        Mode::Off | Mode::Normal => Decision::Full,
+        _ if boost => Decision::Full,
+        Mode::Solar => Decision::Sun,
+        // Both a mode Scheduled and a schedule turned off were accepted at once (D8): nothing
+        // charges, the sun included.
+        Mode::Scheduled if !schedule.on => Decision::Wait,
+        Mode::Scheduled if schedule.in_slot && !schedule.goal_reached => Decision::Full,
+        Mode::Scheduled if schedule.sun => Decision::Sun,
+        Mode::Scheduled => Decision::Wait,
+    }
+}
+
+/// What the slots say of one minute.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Minute {
+    /// Minutes since 1970, UTC.
+    unix_min: u32,
+    in_slot: bool,
+    now_minute: u16,
+    next_minute: Option<u32>,
+}
+
+/// The schedule as core 0 gives it, and the slots at the present minute.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Slotted {
+    schedule: Schedule,
+    /// Worked out once a minute: [`next_change`] judges hundreds of instants. Offsets and edges are
+    /// whole minutes, so the answer holds for all of it. `None`: schedule off, or no time.
+    minute: Option<Minute>,
+}
+
+impl Slotted {
+    pub(super) fn set(&mut self, schedule: Schedule) {
+        if self.schedule != schedule {
+            self.schedule = schedule;
+            self.minute = None;
+        }
+    }
+
+    /// On, with what the slots need.
+    pub(super) fn on(&self) -> bool {
+        let s = &self.schedule;
+        s.enabled && s.zone.is_some() && !s.slots.as_slice().is_empty()
+    }
+
+    /// Reads the slots at `unix_s`, `None` while the time is unknown.
+    pub(super) fn follow(&mut self, unix_s: Option<u64>) {
+        let zone = self.schedule.zone.filter(|_| self.on());
+        let (Some(unix_s), Some(zone)) = (unix_s, zone) else {
+            self.minute = None;
+            return;
+        };
+        let unix_min = u32::try_from(unix_s / 60).unwrap_or(u32::MAX);
+        if self.minute.is_some_and(|m| m.unix_min == unix_min) {
+            return;
+        }
+        let (local, slots) = (local_time(unix_s, &zone), &self.schedule.slots);
+        self.minute = Some(Minute {
+            unix_min,
+            in_slot: in_slot(local, slots),
+            now_minute: local.week_minute(),
+            next_minute: next_change(unix_s, &zone, slots),
+        });
+    }
+
+    /// Compared at each turn, never latched: a higher goal or the next car starts again.
+    fn goal_reached(&self, session: Option<Session>) -> bool {
+        let goal_wh = self.schedule.goal_wh.filter(|_| self.on());
+        goal_wh.is_some_and(|goal| session.is_some_and(|s| s.energy_wh >= goal))
+    }
+
+    /// The facts for [`decide`], as of the last [`Slotted::follow`].
+    pub(super) fn now(&self, session: Option<Session>, solar_enabled: bool) -> Scheduled {
+        Scheduled {
+            on: self.on(),
+            in_slot: self.minute.is_some_and(|m| m.in_slot),
+            goal_reached: self.goal_reached(session),
+            sun: self.schedule.sun_outside && solar_enabled,
+        }
+    }
+
+    pub(super) fn status(&self, session: Option<Session>) -> ScheduleStatus {
+        ScheduleStatus {
+            in_slot: self.minute.map(|m| m.in_slot),
+            goal_reached: self.goal_reached(session),
+            now_minute: self.minute.map(|m| m.now_minute),
+            next_minute: self.minute.and_then(|m| m.next_minute),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schedule::{Slot, Slots, Zone, ZoneName};
+
+    /// The table of design D1, row by row, for every value of the facts.
+    #[test]
+    fn who_decides() {
+        let mut met = [0; 3];
+        for bits in 0u8..32 {
+            let bit = |n: u8| bits >> n & 1 == 1;
+            let boost = bit(0);
+            let s = Scheduled {
+                on: bit(1),
+                in_slot: bit(2),
+                goal_reached: bit(3),
+                sun: bit(4),
+            };
+            assert_eq!(decide(Mode::Normal, boost, s), Decision::Full);
+            assert_eq!(decide(Mode::Off, boost, s), Decision::Full);
+            let solar = if boost { Decision::Full } else { Decision::Sun };
+            assert_eq!(decide(Mode::Solar, boost, s), solar);
+            let scheduled = match (boost, s.on, s.in_slot, s.goal_reached, s.sun) {
+                (true, ..) | (_, true, true, false, _) => Decision::Full,
+                (_, true, _, _, true) => Decision::Sun,
+                _ => Decision::Wait,
+            };
+            assert_eq!(decide(Mode::Scheduled, boost, s), scheduled, "{s:?}");
+            met[scheduled as usize] += 1;
+        }
+        assert_eq!(met, [18, 3, 11]);
+    }
+
+    fn slotted() -> Slotted {
+        let slot = Slot {
+            days: 0x7f,
+            start_minute: 60,
+            end_minute: 120,
+        };
+        let mut slotted = Slotted::default();
+        slotted.set(Schedule {
+            enabled: true,
+            slots: Slots::new(&[slot]).unwrap(),
+            sun_outside: false,
+            goal_wh: Some(10_000),
+            zone: Some(Zone {
+                name: ZoneName::new("UTC").unwrap(),
+                offset_min: 0,
+                summer: None,
+            }),
+        });
+        slotted
+    }
+
+    #[test]
+    fn a_changed_schedule_forgets_the_minute() {
+        // A Monday, 01:00:05.
+        let monday = 1_798_419_605;
+        let mut s = slotted();
+        s.follow(Some(monday));
+        let status = s.status(None);
+        assert_eq!(
+            (status.in_slot, status.now_minute, status.next_minute),
+            (Some(true), Some(60), Some(120))
+        );
+        let mut later = s.schedule;
+        later.slots = Slots::new(&[Slot {
+            days: 0x7f,
+            start_minute: 61,
+            end_minute: 120,
+        }])
+        .unwrap();
+        s.set(later);
+        s.follow(Some(monday));
+        let status = s.status(None);
+        assert_eq!(
+            (status.in_slot, status.next_minute),
+            (Some(false), Some(61))
+        );
+        // The time is lost: no answer is kept.
+        s.follow(None);
+        assert_eq!(s.status(None).in_slot, None);
+    }
+
+    #[test]
+    fn an_unusable_schedule_says_nothing() {
+        let off = |change: fn(&mut Schedule)| {
+            let mut s = slotted();
+            change(&mut s.schedule);
+            s.follow(Some(1_798_419_605));
+            let session = Some(Session {
+                energy_wh: 20_000,
+                charge_s: 0,
+            });
+            assert_eq!(s.status(session), ScheduleStatus::default());
+            assert_eq!(
+                decide(Mode::Scheduled, false, s.now(session, true)),
+                Decision::Wait
+            );
+        };
+        off(|s| s.enabled = false);
+        off(|s| s.zone = None);
+        off(|s| s.slots = Slots::default());
+    }
+}

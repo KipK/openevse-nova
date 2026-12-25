@@ -13,6 +13,7 @@
 //! every call completes synchronously. A Nova reboot is a new `Charger` (user pause and
 //! latches are lost, a sleeping controller is then an external stop, owner decision Q1),
 //! unless the previous run handed its own pause over ([`Charger::own_pause_to_hand_over`]).
+mod decision;
 mod energy;
 mod events;
 mod inputs;
@@ -28,9 +29,9 @@ pub(crate) use energy::{MAX_CURRENT_MA, MAX_STEP_MS};
 pub use inputs::{resolver_inputs, MaxAges, READING_POLL_PERIODS};
 pub use types::{
     Accepted, ButtonAction, ChargeStatus, ChargerConfig, ChargerState, Command, ControllerFault,
-    Event, EventKind, LimitValue, LinkStatus, Mode, PauseCause, PausedBy, Rejected, SessionLimit,
-    SessionLimitView, StartHint, TemporarySetting, UpdateHold, UserSettings, Value, Warning,
-    DEFAULT_RESUME_DWELL_MS, EVENT_QUEUE_CAP, HANDOVER_MAX_MS, HOLD_MAX_MS, MIN_LIMIT_MA,
+    Event, EventKind, LimitValue, LinkStatus, Mode, PauseCause, PausedBy, Rejected, ScheduleStatus,
+    SessionLimit, SessionLimitView, StartHint, TemporarySetting, UpdateHold, UserSettings, Value,
+    Warning, DEFAULT_RESUME_DWELL_MS, EVENT_QUEUE_CAP, HANDOVER_MAX_MS, HOLD_MAX_MS, MIN_LIMIT_MA,
     MIN_OFF_MS, PLAUSIBLE_UNIX_S, SESSION_LIMIT_MAX_S, SESSION_LIMIT_MAX_WH, SESSION_LIMIT_MIN_S,
     SESSION_LIMIT_MIN_WH, TEMPORARY_MAX_S, TEMPORARY_MIN_S,
 };
@@ -48,9 +49,11 @@ use crate::constraints::{
 use crate::energy::Saved;
 use crate::grid::{EffectiveVoltage, VoltageSelector};
 use crate::measurement::{Quantity, RawReading};
+use crate::schedule::Schedule;
 use crate::shedding::shedder::{self, InputView, Shedder};
 use crate::shedding::Settings as SheddingSettings;
 use crate::solar::{self, Charge, Solar};
+use decision::{decide, Decision, Scheduled, Slotted};
 use energy::{power_w, Departure, EnergyTracker, Turn};
 use events::EventQueue;
 use run_state::{RunLatches, STATE_BOOT, STATE_DISABLED, STATE_SLEEPING};
@@ -194,6 +197,9 @@ pub struct Charger {
     shedder: Shedder,
     /// Solar charging (`m2-solar-divert`): moved after the shedder, whose inputs it reads.
     solar: Solar,
+    /// The schedule (`m2-schedule-boost`), and the mode and who decided at the last evaluation.
+    slotted: Slotted,
+    decided: (Mode, Decision),
     /// When the first `$FE` or `$SB` of Nova's own start was taken, until its outcome is read
     /// (`m2-solar-divert` D4). In progress for [`START_MAX_MS`] only; kept after that, so the same
     /// `$FE` sent again does not begin a new start.
@@ -214,9 +220,9 @@ pub struct Charger {
     /// What the first button resume of a run of presses replaced, kept while its effect
     /// is in force (see [`Charger::button_resume_spent`]) and its wake frame is not sent.
     button_resume_undo: Option<run_state::BeforeResume>,
-    /// The latest resume decision became a wait for the sun
-    /// ([`run_state::RunLatches::wait_for_sun`]) and nothing followed it.
-    resume_waits_for_sun: bool,
+    /// The latest resume decision became a wait for the sun or the schedule
+    /// ([`run_state::RunLatches::wait`]) and nothing followed it.
+    resume_waits: bool,
     /// Last time every gate except mode Off reopened (D5 dwell).
     gates_open_since_ms: Option<u64>,
     /// See [`Charger::hold_for_update`].
@@ -242,6 +248,7 @@ impl Charger {
         let link = Link::new(cfg.link);
         let ages = MaxAges::from_link(link.config());
         let (user, clamped_at_start) = UserState::restored(settings, cfg.installer_max_ma);
+        let mode = user.settings.mode;
         let resolution = first_resolution(&cfg, ages, &link, &user);
         Charger {
             cfg,
@@ -256,6 +263,8 @@ impl Charger {
             grid_voltage: VoltageSelector::new(),
             shedder: Shedder::new(),
             solar: Solar::new(),
+            slotted: Slotted::default(),
+            decided: (mode, decide(mode, false, Scheduled::default())),
             start_sent_ms: None,
             button_checked_gen: 0,
             button_request: None,
@@ -263,7 +272,7 @@ impl Charger {
             button_warned: false,
             local_resume_held: false,
             button_resume_undo: None,
-            resume_waits_for_sun: false,
+            resume_waits: false,
             gates_open_since_ms: None,
             update_hold: None,
             handover_from_ms: None,
@@ -373,6 +382,19 @@ impl Charger {
     /// option is off: mode Solar then permits no current.
     pub fn set_solar(&mut self, settings: solar::Settings) {
         self.solar.set_settings(settings);
+    }
+
+    /// The schedule, checked by core 0 (`m2-schedule-boost` D8), a level like
+    /// [`Charger::set_shedding`]: it acts from the next input call. Until the first call it is off:
+    /// mode Scheduled then charges nothing.
+    pub fn set_schedule(&mut self, schedule: Schedule) {
+        self.slotted.set(schedule);
+    }
+
+    /// The schedule as of the last input call. Not in [`ChargerState`], like
+    /// [`Charger::solar_status`]; no change of it is a settings change.
+    pub fn schedule_status(&self) -> ScheduleStatus {
+        self.slotted.status(self.energy.session())
     }
 
     /// What solar charging does, beside its cap in [`ChargerState::caps`]. Not in
@@ -585,7 +607,7 @@ impl Charger {
                 }
                 let changed = self.user.set_mode(mode);
                 if changed {
-                    self.resume_waits_for_sun = false;
+                    self.resume_waits = false;
                 }
                 match mode {
                     Mode::Off => self.run.cancel_resume(),
@@ -660,7 +682,7 @@ impl Charger {
                 .map(|_| ()),
             Command::Resume => self.resume_check(&self.resolve_now()).map(|_| ()),
             Command::SetMode(Mode::Solar) if !self.solar.enabled() => Err(Rejected::SolarOff),
-            Command::SetMode(Mode::Scheduled) => Err(Rejected::ScheduleOff),
+            Command::SetMode(Mode::Scheduled) if !self.slotted.on() => Err(Rejected::ScheduleOff),
             Command::SetSessionLimit(value) => value.check(),
             Command::SetMode(_)
             | Command::ClearTemporaryLimit
@@ -1115,7 +1137,8 @@ impl Charger {
         }
         let asked_ma = self.asked_ma();
         self.shed(asked_ma);
-        self.follow_sun(asked_ma);
+        let handed_over = self.who_decides();
+        self.follow_sun(asked_ma, handed_over);
         let r = self.resolve_now();
         self.resolution = r;
         if self.other_gates_closed().is_empty() {
@@ -1125,8 +1148,8 @@ impl Charger {
         }
         if !r.closed.is_empty() {
             self.start_sent_ms = None;
-            if self.solar_alone_closes(&r) {
-                self.resume_waits_for_sun |= self.run.wait_for_sun();
+            if self.only_waits(&r) {
+                self.resume_waits |= self.run.wait();
             } else {
                 // A closing gate (or Off) cancels a resume decision (D5).
                 self.run.cancel_resume();
@@ -1170,15 +1193,48 @@ impl Charger {
         self.shedder.evaluate(&turn);
     }
 
-    /// Moves the solar cap to `now_ms`, with the readings of the shedder's evaluation.
-    fn follow_sun(&mut self, asked_ma: u32) {
+    /// Works out who decides now (`m2-schedule-boost` D1). Returns whether the clock or the goal
+    /// takes the decision from mode Normal's to the sun, not the user (D6).
+    fn who_decides(&mut self) -> bool {
+        self.slotted.follow(self.user.known_unix_s(self.now_ms));
         if self.run.user_pause() || self.run.external_stop {
             self.start_sent_ms = None;
         }
+        let mode = self.user.settings.mode;
+        let facts = self
+            .slotted
+            .now(self.energy.session(), self.solar.enabled());
+        let mut decision = decide(mode, false, facts);
+        let (last_mode, last) = self.decided;
+        let was_full = last == Decision::Full;
+        // The sun, chosen by the user, holds the current of a start by its own rules.
+        let sun_chosen = mode != last_mode && decision == Decision::Sun;
+        if was_full && decision != Decision::Full && !sun_chosen {
+            if self.starting() {
+                // A start finishes first (D6b). It only keeps what was: never a decision that was not
+                // Full.
+                decision = Decision::Full;
+            } else if self.start_sent_ms.is_some() {
+                // Its time has passed and no reading told its outcome. What allowed the start is
+                // gone: a resume that has no final answer is cancelled, and gives the external stop
+                // back, rather than wait for the next slot.
+                self.run.cancel_resume();
+            }
+        }
+        self.decided = (mode, decision);
+        was_full && decision == Decision::Sun && mode == last_mode
+    }
+
+    /// A start of Nova's is in progress.
+    fn starting(&self) -> bool {
+        self.start_sent_ms
+            .is_some_and(|at| self.now_ms.saturating_sub(at) < START_MAX_MS)
+    }
+
+    /// Moves the solar cap to `now_ms`, with the readings of the shedder's evaluation.
+    fn follow_sun(&mut self, asked_ma: u32, handed_over: bool) {
         let state = self.link.snapshot().state.map(|o| o.value);
-        let starting = self
-            .start_sent_ms
-            .is_some_and(|at| self.now_ms.saturating_sub(at) < START_MAX_MS);
+        let starting = self.starting();
         // A 0x00 read on the way of a wake starts the off time: nothing is held for that.
         let asked_ma = match self.requested {
             ControllerTarget::Run { current_a } if starting => u32::from(current_a) * 1000,
@@ -1186,7 +1242,8 @@ impl Charger {
         };
         let turn = solar::Turn {
             now_ms: self.now_ms,
-            selected: self.user.settings.mode == Mode::Solar,
+            selected: self.decided.1 == Decision::Sun,
+            handed_over,
             asked_ma,
             charge: match state {
                 _ if starting => Charge::Starting,
@@ -1201,26 +1258,29 @@ impl Charger {
         self.solar.evaluate(&turn, inputs, ev);
     }
 
-    /// Only the lack of sun closes the gate (`m2-solar-divert` D6b): a resume is then accepted, and
-    /// waits. Not with the option off, when no sun ever counts. Pure.
-    fn solar_alone_closes(&self, r: &Resolution) -> bool {
+    /// Nova only waits, for the sun or for the schedule (`m2-solar-divert` D6b, `m2-schedule-boost`
+    /// D5): a resume is then accepted, and waits. Not in mode Solar with the option off, when no sun
+    /// ever counts. Pure.
+    ///
+    /// While the sun does not decide there is no solar cap: with every other cap high enough, the
+    /// gate "below minimum" is then open.
+    fn only_waits(&self, r: &Resolution) -> bool {
         let others_allow = r
             .caps
             .iter()
             .filter(|cap| cap.source != CapSource::Solar)
             .filter_map(|cap| cap.state.value_ma())
             .all(|ma| ma >= MIN_CHARGE_MA);
-        self.user.settings.mode == Mode::Solar
-            && self.solar.enabled()
-            && r.closed.iter().eq([Gate::BelowMinimum])
-            && others_allow
+        let closes = |gate| r.closed.iter().eq([gate]);
+        others_allow
+            && (closes(Gate::Schedule) || (self.solar.enabled() && closes(Gate::BelowMinimum)))
     }
 
-    /// The closed gates of `r` that are more than a wait: neither a reached session limit nor the
-    /// lack of sun alone. A resume ends the first and waits for the second. Pure.
+    /// The closed gates of `r` that are more than a wait: neither a reached session limit nor a
+    /// wait for the sun or the schedule. A resume ends the first and waits for the second. Pure.
     fn gates_beyond_waits(&self, r: &Resolution) -> Gates {
         let closed = r.closed.without(Gate::SessionLimit);
-        if self.solar_alone_closes(&Resolution { closed, ..*r }) {
+        if self.only_waits(&Resolution { closed, ..*r }) {
             return Gates::NONE;
         }
         closed
@@ -1249,10 +1309,11 @@ impl Charger {
             self.now_ms,
             self.cfg.installer_max_ma,
             self.user.limit(),
-            closes_mode_gate(self.user.settings.mode),
+            self.user.settings.mode == Mode::Off,
         );
         inputs.firmware_update = self.update_hold_in_force();
         inputs.session_limit_reached = self.user.session_limit_reached();
+        inputs.waits_for_schedule = self.decided.1 == Decision::Wait;
         inputs.load_shedding = self.shedder.cap();
         inputs.solar = self.solar.cap();
         resolve(&inputs)
@@ -1368,7 +1429,7 @@ impl Charger {
     /// An accepted resume decision.
     fn decide_resume(&mut self) {
         self.run.resume();
-        self.resume_waits_for_sun = false;
+        self.resume_waits = false;
     }
 
     /// An accepted resume, or the end of mode Off, comes with no limit left if it was reached (change
@@ -1380,11 +1441,10 @@ impl Charger {
         }
     }
 
-    /// The charge waits for the sun because an earlier press ended a user pause or an external
-    /// stop: the next press takes that back (`m2-solar-divert` D6b).
+    /// The charge waits for the sun or the schedule because an earlier press ended a user pause or
+    /// an external stop: the next press takes that back (`m2-solar-divert` D6b).
     fn press_stays_paused(&self) -> bool {
-        self.user.settings.mode == Mode::Solar
-            && self.resume_waits_for_sun
+        self.resume_waits
             && !self.run.external_stop
             && self.button_resume_undo.is_some_and(|b| b.was_stopped())
     }
@@ -1644,13 +1704,7 @@ impl Charger {
     }
 }
 
-/// Mode Off, and mode Scheduled until it has its own decision (`m2-schedule-boost`, group 3): a
-/// record that holds it never charges.
-fn closes_mode_gate(mode: Mode) -> bool {
-    matches!(mode, Mode::Off | Mode::Scheduled)
-}
-
-/// The resolution before any input: no reading, and no sun proven.
+/// The resolution before any input: no reading, no sun proven, no schedule.
 // Always inline, for the boot stack of the firmware: `control::build` is 2,288 B with it, 4,416 B without.
 #[inline(always)]
 fn first_resolution(
@@ -1666,9 +1720,10 @@ fn first_resolution(
         0,
         cfg.installer_max_ma,
         user.limit(),
-        closes_mode_gate(user.settings.mode),
+        user.settings.mode == Mode::Off,
     );
     inputs.session_limit_reached = user.session_limit_reached();
+    inputs.waits_for_schedule = user.settings.mode == Mode::Scheduled;
     if user.settings.mode == Mode::Solar {
         inputs.solar = CapState::Fresh { value_ma: 0 };
     }

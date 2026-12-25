@@ -120,11 +120,11 @@ impl UserState {
         self.changed_from(before)
     }
 
-    fn unix_now_s(&self, now_ms: u64) -> Option<u64> {
-        self.clock.map(|c| {
-            c.unix_s
-                .saturating_add(now_ms.saturating_sub(c.at_ms) / 1000)
-        })
+    /// The wall clock now, once a plausible one is set.
+    pub(super) fn known_unix_s(&self, now_ms: u64) -> Option<u64> {
+        let clock = self.clock?;
+        let since_s = now_ms.saturating_sub(clock.at_ms) / 1000;
+        Some(clock.unix_s.saturating_add(since_s)).filter(|s| *s >= PLAUSIBLE_UNIX_S)
     }
 
     /// Store the wall clock; fix the image of a restored temporary limit once a clock
@@ -195,9 +195,7 @@ impl UserState {
                 max_s: TEMPORARY_MAX_S,
             });
         }
-        self.unix_now_s(now_ms)
-            .filter(|s| *s >= PLAUSIBLE_UNIX_S)
-            .ok_or(Rejected::ClockNotSet)
+        self.known_unix_s(now_ms).ok_or(Rejected::ClockNotSet)
     }
 
     pub(crate) fn set_temporary(
