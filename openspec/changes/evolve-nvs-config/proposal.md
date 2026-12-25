@@ -7,7 +7,7 @@ The stored settings are hard to read and rigid. To know what a record holds, a m
 ## What Changes
 
 - One module describes every stored record: a fixed part, then optional entries, each with its own number and default. Incompatible changes stay behind a format version.
-- An image ignores the entries it does not know. It drops them at its next write of that record (design D3: this departs from the first version of this proposal, which kept them).
+- An image ignores the entries it does not know. It drops them at its next write of that record (design D3, agreed by the owner on 2026-12-25; the first version of this proposal kept them).
 - **BREAKING** A new storage baseline. The firmware no longer reads, writes or migrates the earlier formats. Only two devices hold them, the test board and the test charger: their settings are converted once, on a computer, with the owner. The automatic rollback of a failed update works within the new baseline.
 - No unit receives a firmware built after this change is merged before its storage is converted.
 
