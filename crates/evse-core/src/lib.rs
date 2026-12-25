@@ -20,6 +20,8 @@
 //!
 //! [`measurement`] holds the raw readings that MQTT hands to the meter input (change
 //! `m2-mqtt-client`, design D4).
+//!
+//! [`schedule`] turns UTC into local time and judges the weekly slots (change `m2-schedule-boost`).
 // Cargo `[lints]` do not reach doctests (design D13).
 #![doc(test(attr(forbid(unsafe_code))))]
 #![no_std]
@@ -29,5 +31,6 @@ pub mod constraints;
 pub mod energy;
 pub mod grid;
 pub mod measurement;
+pub mod schedule;
 pub mod shedding;
 pub mod solar;
