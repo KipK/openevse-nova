@@ -90,11 +90,14 @@ pub struct Inputs {
     /// The session limit is reached (change `m2-session-limits`, design D1): closes
     /// [`Gate::SessionLimit`].
     pub session_limit_reached: bool,
+    /// The schedule lets nothing charge now (change `m2-schedule-boost`, design D1): closes
+    /// [`Gate::Schedule`].
+    pub waits_for_schedule: bool,
     /// Load shedding cap, already judged for freshness by the shedder (change
     /// `m2-load-shedding`, design D5). Below [`MIN_CHARGE_MA`] it pauses like any other cap.
     pub load_shedding: CapState,
-    /// Solar cap (change `m2-solar-divert`), already judged for freshness; absent outside
-    /// mode Solar. Below [`MIN_CHARGE_MA`] it pauses like any other cap.
+    /// Solar cap (change `m2-solar-divert`), already judged for freshness; absent unless the sun
+    /// decides. Below [`MIN_CHARGE_MA`] it pauses like any other cap.
     pub solar: CapState,
 }
 
@@ -176,10 +179,11 @@ pub enum Gate {
     BelowMinimum,
     FirmwareUpdate,
     SessionLimit,
+    Schedule,
 }
 
 impl Gate {
-    pub const ALL: [Gate; 8] = [
+    pub const ALL: [Gate; 9] = [
         Gate::ModeOff,
         Gate::ControllerFault,
         Gate::HeartbeatUnavailable,
@@ -188,6 +192,7 @@ impl Gate {
         Gate::BelowMinimum,
         Gate::FirmwareUpdate,
         Gate::SessionLimit,
+        Gate::Schedule,
     ];
 
     /// Reason shown to the user while the gate is closed.
@@ -201,10 +206,11 @@ impl Gate {
             Gate::BelowMinimum => "below minimum current",
             Gate::FirmwareUpdate => "firmware update",
             Gate::SessionLimit => "session limit reached",
+            Gate::Schedule => "waiting for the schedule",
         }
     }
 
-    fn bit(self) -> u8 {
+    fn bit(self) -> u16 {
         match self {
             Gate::ModeOff => 1 << 0,
             Gate::ControllerFault => 1 << 1,
@@ -214,6 +220,7 @@ impl Gate {
             Gate::BelowMinimum => 1 << 5,
             Gate::FirmwareUpdate => 1 << 6,
             Gate::SessionLimit => 1 << 7,
+            Gate::Schedule => 1 << 8,
         }
     }
 }
@@ -221,7 +228,7 @@ impl Gate {
 /// Set of closed gates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Gates {
-    bits: u8,
+    bits: u16,
 }
 
 impl Gates {
@@ -377,6 +384,9 @@ pub fn resolve(inputs: &Inputs) -> Resolution {
     if inputs.session_limit_reached {
         closed.insert(Gate::SessionLimit);
     }
+    if inputs.waits_for_schedule {
+        closed.insert(Gate::Schedule);
+    }
 
     let target = if closed.is_empty() {
         // Floor to whole amps, never round up; saturate at the RAPI maximum.
@@ -508,7 +518,7 @@ mod tests {
 
     #[test]
     fn gate_bits_are_distinct() {
-        let mut all = 0u8;
+        let mut all = 0u16;
         for gate in Gate::ALL {
             assert_eq!(all & gate.bit(), 0);
             all |= gate.bit();
@@ -540,6 +550,7 @@ mod tests {
             mode_off: false,
             firmware_update: false,
             session_limit_reached: false,
+            waits_for_schedule: false,
             load_shedding: CapState::Absent,
             solar: CapState::Absent,
         };
