@@ -44,7 +44,7 @@ pub struct Counters {
     /// a consumer watching it never takes a reconnect replay for a refresh.
     pub live_stored: [u32; Quantity::COUNT],
     /// Retained messages that did not reach a cell: all of them with the option off, the
-    /// I13 ones with it on.
+    /// I13 ones with it on. And every retained command (`m3-mqtt-discovery` INV2).
     pub retained_dropped: u32,
     pub unknown_topic: u32,
     /// Inbound packets above the announced maximum (counted by the MQTT task).
@@ -168,6 +168,11 @@ impl ReadingCells {
         self.count(|c| c.oversized = c.oversized.wrapping_add(1));
     }
 
+    /// Counts one retained message that was dropped.
+    pub(super) fn count_retained_dropped(&self) {
+        self.count(|c| c.retained_dropped = c.retained_dropped.wrapping_add(1));
+    }
+
     pub fn counters(&self) -> Counters {
         self.with(|i| i.counters)
     }
@@ -235,7 +240,7 @@ pub fn dispatch(
     // A retained dynamic limit is kept whatever the option: it can only lower (I1 amended).
     let allowed = rx.use_retained || quantity == Quantity::GridPowerLimit;
     if retain && (!allowed || *seen) {
-        cells.count(|c| c.retained_dropped = c.retained_dropped.wrapping_add(1));
+        cells.count_retained_dropped();
         return Dispatched::RetainedDropped;
     }
     let value = parse_raw(payload);

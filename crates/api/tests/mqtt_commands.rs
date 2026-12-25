@@ -1,0 +1,1092 @@
+//! Commands over MQTT (change `m3-mqtt-discovery`, task 3.1, spec `mqtt-control`), L1: the scenarios
+//! that need no firmware, and INV1, INV2, INV3 and INV6 on arbitrary sequences.
+//!
+//! [`Nova`] is a model of the glue: the admission, the `Slots` that HTTP uses, a real `Charger` on a
+//! fake controller. It takes the steps in the order that `mqtt.rs` must take them.
+#[path = "../../evse-core/tests/charger_support/mod.rs"]
+mod charger_support;
+#[path = "../../rapi/tests/link_support/mod.rs"]
+mod link_support;
+
+use api::command::{command_of, Outcome};
+use api::mqtt::command::{Admission, Commands, Message, COMMANDS, PAYLOAD_MAX, PER_WINDOW};
+use api::mqtt::dispatch::ReadingCells;
+use api::mqtt::publish::{observe, Scheduler, Topic};
+use api::queue::Slots;
+use api::state::{EnergyView, ScheduleView, SheddingView, Snapshot, SolarView, StateContext};
+use charger_support::house::House;
+use charger_support::week::{at, car, night, BY_USER, NIGHT};
+use config::clock::ClockStatus;
+use config::{
+    encode, validate_installer, ConfigManager, Op, PinStatus, Record, RecordKey, Step, Warnings,
+};
+use evse_core::charger::{Accepted, Command, LimitValue, Mode, Rejected, PLAUSIBLE_UNIX_S};
+use evse_core::constraints::{Gate, Gates};
+use evse_core::schedule::Schedule;
+use proptest::prelude::*;
+
+const BASE: &str = "nova";
+
+/// What became of a message.
+#[derive(Debug, PartialEq)]
+enum Fate {
+    NotACommand,
+    Settled,
+    Accepted,
+    Refused,
+}
+
+/// The admission and what it works with, without a charger.
+struct Gatekeeper {
+    cells: ReadingCells,
+    commands: Commands,
+}
+
+impl Gatekeeper {
+    /// A session that runs with the option on.
+    fn new() -> Gatekeeper {
+        let cells = ReadingCells::new();
+        let mut commands = Commands::new();
+        commands.start_session(cells.rev(), true);
+        Gatekeeper { cells, commands }
+    }
+
+    fn admit(&mut self, msg: &Message, limit: Option<LimitValue>, now_ms: u64) -> Admission {
+        self.commands.admit(&self.cells, BASE, msg, limit, now_ms)
+    }
+
+    /// The command admitted for `payload` on `<base>/set/<name>`.
+    fn command(&mut self, name: &str, payload: &[u8], now_ms: u64) -> Option<Command> {
+        let topic = format!("{BASE}/set/{name}");
+        let msg = Message {
+            topic: &topic,
+            payload,
+            retained: false,
+        };
+        match self.admit(&msg, None, now_ms) {
+            Admission::Submit(admitted) => Some(admitted.into_parts().0),
+            _ => None,
+        }
+    }
+
+    fn refusal(&mut self, now_ms: u64) -> Option<String> {
+        let refusal = self.commands.next_refusal(now_ms)?;
+        let mut json = String::new();
+        refusal.write(&mut json).unwrap();
+        Some(json)
+    }
+}
+
+struct Nova {
+    house: House,
+    slots: Slots,
+    gate: Gatekeeper,
+}
+
+impl Nova {
+    /// A car that charges at night in mode Normal, at 32 A on three phases, with the time known.
+    fn charging() -> Nova {
+        let mut nova = Nova::with(Mode::Normal);
+        nova.house.run(120_000);
+        assert!(nova.house.is_charging());
+        nova
+    }
+
+    fn with(mode: Mode) -> Nova {
+        Nova {
+            house: House::with_schedule(car(), mode, night(), NIGHT, Some(at(0, 12, 0))),
+            slots: Slots::new(),
+            gate: Gatekeeper::new(),
+        }
+    }
+
+    fn receive(&mut self, topic: &str, payload: &str, retained: bool) -> Fate {
+        let now = self.house.h.now;
+        let msg = Message {
+            topic,
+            payload: payload.as_bytes(),
+            retained,
+        };
+        let limit = self.house.h.ch.session_limit().map(|v| v.limit.value);
+        let (command, sent) = match self.gate.admit(&msg, limit, now) {
+            Admission::NotACommand => return Fate::NotACommand,
+            Admission::Settled => return Fate::Settled,
+            Admission::Submit(admitted) => admitted.into_parts(),
+        };
+        // `command_path::submit`, with core 1 at once.
+        let outcome = match self.slots.submit(command, now) {
+            None => Outcome::QueueFull,
+            Some((pending, queued)) => {
+                self.slots.run(&queued, now, |command| {
+                    let settings_rev = self.house.h.command(command)?;
+                    Ok(Accepted { settings_rev })
+                });
+                pending.finish()
+            }
+        };
+        if self.gate.commands.answered(sent, outcome) {
+            Fate::Accepted
+        } else {
+            Fate::Refused
+        }
+    }
+
+    fn set(&mut self, name: &str, payload: &str) -> Fate {
+        self.receive(&format!("{BASE}/set/{name}"), payload, false)
+    }
+
+    fn refusal(&mut self) -> Option<String> {
+        self.gate.refusal(self.house.h.now)
+    }
+
+    fn mode(&self) -> Mode {
+        self.house.h.ch.settings().mode
+    }
+
+    fn limit_ma(&self) -> u32 {
+        self.house.h.ch.settings().permanent_ma
+    }
+
+    fn session_limit(&self) -> Option<LimitValue> {
+        self.house.h.ch.session_limit().map(|v| v.limit.value)
+    }
+}
+
+/// The command of the same request over HTTP.
+fn http(path: &str, body: &str) -> Command {
+    let policy = api::guard::HostPolicy {
+        hostname: "nova",
+        ipv4: &[],
+        extra_host_names: &[],
+    };
+    let path = format!("/api/v1/commands/{path}");
+    let request = api::route::Request {
+        method: b"POST",
+        path: path.as_bytes(),
+        query: b"",
+        host: Some(b"nova.local"),
+        origin: None,
+        content_type: Some(b"application/json"),
+        authorization: None,
+        websocket_upgrade: false,
+        body: body.as_bytes(),
+    };
+    command_of(&api::route::dispatch(&policy, &request).unwrap()).unwrap()
+}
+
+/// Every command, in the order of the table, with the HTTP request that gives the same one.
+#[test]
+fn every_command_is_the_one_of_the_http_route() {
+    let requests: [(&str, &str, &str, &str); 16] = [
+        ("mode", "normal", "mode", r#"{"mode":"normal"}"#),
+        ("mode", "off", "mode", r#"{"mode":"off"}"#),
+        ("mode", "solar", "mode", r#"{"mode":"solar"}"#),
+        ("mode", "scheduled", "mode", r#"{"mode":"scheduled"}"#),
+        (
+            "current_limit_ma",
+            "10000",
+            "permanent-limit",
+            r#"{"limit_ma":10000}"#,
+        ),
+        (
+            "temporary_limit",
+            "8000 7200",
+            "temporary-limit",
+            r#"{"limit_ma":8000,"duration_s":7200}"#,
+        ),
+        ("temporary_limit", "0", "clear-temporary-limit", "{}"),
+        ("boost_s", "7200", "boost", r#"{"duration_s":7200}"#),
+        ("boost_s", "0", "stop-boost", "{}"),
+        (
+            "session_limit_wh",
+            "10000",
+            "session-limit",
+            r#"{"energy_wh":10000}"#,
+        ),
+        (
+            "session_limit_s",
+            "3600",
+            "session-limit",
+            r#"{"duration_s":3600}"#,
+        ),
+        ("pause", "PRESS", "pause", "{}"),
+        ("resume", "PRESS", "resume", "{}"),
+        ("boost", "PRESS", "boost", r#"{"duration_s":null}"#),
+        ("stop_boost", "PRESS", "stop-boost", "{}"),
+        ("clear_session_limit", "PRESS", "clear-session-limit", "{}"),
+    ];
+    let mut names: Vec<&str> = requests.iter().map(|r| r.0).collect();
+    names.dedup();
+    let table: Vec<&str> = COMMANDS.iter().map(|row| row.suffix).collect();
+    assert_eq!(names, table);
+    for (name, payload, path, body) in requests {
+        let command = Gatekeeper::new().command(name, payload.as_bytes(), 0);
+        assert_eq!(command, Some(http(path, body)), "{name} {payload}");
+        let spaced = format!(" \t{payload}\r\n");
+        let command = Gatekeeper::new().command(name, spaced.as_bytes(), 0);
+        assert_eq!(command, Some(http(path, body)), "{name} {spaced:?}");
+    }
+}
+
+/// The JSON of every refusal of the charger, and of the path to it, word for word.
+#[test]
+fn a_refusal_carries_the_members_of_the_http_answer() {
+    let mut all_gates = Gates::NONE;
+    for gate in Gate::ALL {
+        all_gates.insert(gate);
+    }
+    let mut lost = Gates::NONE;
+    lost.insert(Gate::HeartbeatUnavailable);
+    let rejected = |r| Outcome::Replied(Err(r));
+    for (outcome, members) in [
+        (
+            rejected(Rejected::LimitOutOfRange {
+                min_ma: 6_000,
+                max_ma: 16_000,
+            }),
+            r#""limit_out_of_range","min_ma":6000,"max_ma":16000"#,
+        ),
+        (
+            rejected(Rejected::DurationOutOfRange {
+                min_s: 900,
+                max_s: 86_400,
+            }),
+            r#""duration_out_of_range","min_s":900,"max_s":86400"#,
+        ),
+        (
+            rejected(Rejected::EnergyOutOfRange {
+                min_wh: 1_000,
+                max_wh: 200_000,
+            }),
+            r#""energy_out_of_range","min_wh":1000,"max_wh":200000"#,
+        ),
+        (rejected(Rejected::ClockNotSet), r#""clock_not_set""#),
+        (rejected(Rejected::ModeOff), r#""mode_off""#),
+        (rejected(Rejected::SolarOff), r#""solar_off""#),
+        (rejected(Rejected::ScheduleOff), r#""schedule_off""#),
+        (rejected(Rejected::BoostNotNeeded), r#""boost_not_needed""#),
+        (
+            rejected(Rejected::GateClosed(lost)),
+            r#""gate_closed","gates":["heartbeat_unavailable"]"#,
+        ),
+        (
+            rejected(Rejected::ControllerDisabled),
+            r#""controller_disabled""#,
+        ),
+        (
+            rejected(Rejected::TooSoon { retry_after_s: 20 }),
+            r#""too_soon","retry_after_s":20"#,
+        ),
+        (Outcome::QueueFull, r#""busy""#),
+        (Outcome::NoReply, r#""outcome_unknown""#),
+    ] {
+        assert_eq!(
+            refusal_of(outcome),
+            format!(
+                r#"{{"event_type":"refused","command":"clear_session_limit","reason":{members}}}"#
+            )
+        );
+    }
+    // The longest one, on the longest topic: far from the 1,024 B of a publish.
+    let longest = refusal_of(rejected(Rejected::GateClosed(all_gates)));
+    assert!(
+        longest.ends_with(r#""session_limit","schedule"]}"#),
+        "{longest}"
+    );
+    assert!(longest.len() <= 320, "{}", longest.len());
+}
+
+/// The refusal of a command that got `outcome`.
+fn refusal_of(outcome: Outcome) -> String {
+    let mut gate = Gatekeeper::new();
+    let msg = Message {
+        topic: "nova/set/clear_session_limit",
+        payload: b"PRESS",
+        retained: false,
+    };
+    let Admission::Submit(admitted) = gate.admit(&msg, None, 0) else {
+        panic!("not admitted");
+    };
+    let (_, sent) = admitted.into_parts();
+    assert!(!gate.commands.answered(sent, outcome));
+    gate.refusal(0).unwrap()
+}
+
+// "Commands over MQTT are off until the installer accepts them"
+
+#[test]
+fn scenario_option_off() {
+    let mut nova = Nova::charging();
+    let rev = nova.gate.cells.rev();
+    nova.gate.commands.start_session(rev, false);
+    assert_eq!(nova.set("pause", "PRESS"), Fate::NotACommand);
+    // Nor before any session.
+    nova.gate.commands = Commands::new();
+    assert_eq!(nova.set("pause", "PRESS"), Fate::NotACommand);
+    nova.house.run(60_000);
+    assert!(nova.house.is_charging());
+    assert_eq!(nova.refusal(), None);
+}
+
+#[test]
+fn scenario_option_turned_off() {
+    let mut nova = Nova::charging();
+    // Stored: the session has not seen it yet, and still has the option on.
+    nova.gate.cells.settings_changed(0);
+    assert_eq!(nova.set("pause", "PRESS"), Fate::Settled);
+    assert_eq!(nova.set("mode", "off"), Fate::Settled);
+    assert_eq!(nova.refusal(), None);
+    nova.house.run(60_000);
+    assert!(nova.house.is_charging());
+    assert_eq!(nova.mode(), Mode::Normal);
+    // The next session.
+    let rev = nova.gate.cells.rev();
+    nova.gate.commands.start_session(rev, false);
+    assert_eq!(nova.set("mode", "off"), Fate::NotACommand);
+}
+
+// "Each command has its own topic under the base topic"
+
+#[test]
+fn scenario_mode() {
+    let mut nova = Nova::charging();
+    assert_eq!(nova.set("mode", "off"), Fate::Accepted);
+    assert_eq!(nova.mode(), Mode::Off);
+}
+
+#[test]
+fn scenario_current_limit() {
+    let mut nova = Nova::charging();
+    assert_eq!(nova.set("current_limit_ma", "10000"), Fate::Accepted);
+    assert_eq!(nova.limit_ma(), 10_000);
+}
+
+#[test]
+fn scenario_boost_for_a_time() {
+    let mut nova = Nova::with(Mode::Solar);
+    assert_eq!(nova.set("boost_s", "7200"), Fate::Accepted);
+    let boost = nova.house.h.ch.boost().unwrap();
+    assert_eq!(boost.until_ms, Some(nova.house.h.now + 7_200_000));
+}
+
+#[test]
+fn scenario_boost_until_unplugged() {
+    let mut nova = Nova::with(Mode::Scheduled);
+    assert_eq!(nova.set("boost", "PRESS"), Fate::Accepted);
+    assert_eq!(nova.house.h.ch.boost().unwrap().until_ms, None);
+}
+
+#[test]
+fn scenario_unknown_command() {
+    let mut nova = Nova::charging();
+    let before = nova.house.h.ch.settings();
+    let msg = "installer_max_ma";
+    assert_eq!(nova.set(msg, "48000"), Fate::NotACommand);
+    // What the task does with it: counted as an unknown topic.
+    let cells = &nova.gate.cells;
+    let mut rx = api::mqtt::dispatch::SessionRx::new(cells.rev(), true);
+    let topic = format!("{BASE}/set/{msg}");
+    api::mqtt::dispatch::dispatch(cells, &mut rx, &[], &topic, b"48000", false, 0);
+    assert_eq!(cells.counters().unknown_topic, 1);
+    assert_eq!(nova.house.h.ch.settings(), before);
+    assert_eq!(nova.house.h.ch.config().installer_max_ma, 32_000);
+    assert_eq!(nova.refusal(), None);
+}
+
+// "A command over MQTT follows the rules of the same command over HTTP"
+
+#[test]
+fn scenario_above_the_installer_maximum() {
+    let mut nova = Nova::charging();
+    nova.house.h.set_installer_max(16_000);
+    let before = nova.limit_ma();
+    assert_eq!(nova.set("current_limit_ma", "32000"), Fate::Refused);
+    assert_eq!(nova.limit_ma(), before);
+    assert_eq!(
+        nova.refusal().unwrap(),
+        r#"{"event_type":"refused","command":"current_limit_ma","reason":"limit_out_of_range","min_ma":6000,"max_ma":16000}"#
+    );
+}
+
+#[test]
+fn scenario_resume_too_soon() {
+    let mut nova = Nova::charging();
+    assert_eq!(nova.set("pause", "PRESS"), Fate::Accepted);
+    nova.house.run(10_000);
+    let from = nova.house.h.sent.len();
+    assert_eq!(nova.set("resume", "PRESS"), Fate::Refused);
+    assert_eq!(
+        nova.refusal().unwrap(),
+        r#"{"event_type":"refused","command":"resume","reason":"too_soon","retry_after_s":20}"#
+    );
+    nova.house.run(60_000);
+    assert_eq!(nova.house.wakes(from), 0);
+    assert_eq!(nova.house.h.status(), BY_USER);
+}
+
+/// Counts the writes of the user record.
+fn follow(m: &mut ConfigManager, writes: &mut usize, house: &House) {
+    let now = house.h.now;
+    let state = house.h.ch.state(now);
+    let limit = house.h.ch.session_limit().map(|v| v.limit);
+    m.observe_user(now, &state.settings, limit);
+    while let Some(step) = m.poll_write(now) {
+        if let Step::Run(op @ (Op::Write { .. } | Op::Erase { .. })) = step {
+            *writes += usize::from(op.key() == RecordKey::User);
+            m.done(now, op.key(), true);
+        }
+    }
+}
+
+/// The user record writes of a command every second for 600 s, then ten quiet minutes.
+fn writes_of(mut give: impl FnMut(&mut Nova, u32)) -> usize {
+    let mut nova = Nova::charging();
+    // Commissioned: limits are not stored before.
+    let installer = Record::Installer(validate_installer(32_000, 3).unwrap());
+    let installer = encode(&installer).unwrap();
+    let mut m = ConfigManager::load(&[(RecordKey::Installer, &installer)], [0xa1, 0xb2, 0xc3]);
+    m.image_confirmed();
+    let mut writes = 0;
+    nova.house
+        .run_with(600_000, |house| follow(&mut m, &mut writes, house));
+    writes = 0;
+    for second in 0..600 {
+        let limit_ma = 6_000 + (second * 137) % 26_000;
+        give(&mut nova, limit_ma);
+        assert_eq!(nova.limit_ma(), limit_ma);
+        nova.house
+            .run_with(1_000, |house| follow(&mut m, &mut writes, house));
+    }
+    nova.house
+        .run_with(600_000, |house| follow(&mut m, &mut writes, house));
+    writes
+}
+
+#[test]
+fn scenario_automation_that_moves_the_limit() {
+    let over_mqtt = writes_of(|nova, limit_ma| {
+        let fate = nova.set("current_limit_ma", &limit_ma.to_string());
+        assert_eq!(fate, Fate::Accepted);
+    });
+    let over_http = writes_of(|nova, limit_ma| {
+        let command = http("permanent-limit", &format!(r#"{{"limit_ma":{limit_ma}}}"#));
+        nova.house.command(command);
+    });
+    assert_eq!(over_mqtt, over_http);
+    assert!((1..600).contains(&over_mqtt), "{over_mqtt}");
+}
+
+// "Zero removes the limit or the Boost of its topic"
+
+#[test]
+fn scenario_same_limit_again() {
+    let mut nova = Nova::charging();
+    assert_eq!(nova.set("session_limit_wh", "10000"), Fate::Accepted);
+    let used = |nova: &Nova| nova.house.h.ch.session_limit().unwrap().used;
+    while used(&nova) < 4_000 {
+        nova.house.run(1_000);
+    }
+    assert_eq!(nova.set("session_limit_wh", "10000"), Fate::Accepted);
+    assert_eq!(nova.session_limit(), Some(LimitValue::EnergyWh(10_000)));
+    assert_eq!(used(&nova), 0);
+}
+
+#[test]
+fn scenario_limit_of_the_other_kind() {
+    let mut nova = Nova::charging();
+    nova.set("session_limit_wh", "10000");
+    assert_eq!(nova.set("session_limit_s", "0"), Fate::Settled);
+    assert_eq!(nova.session_limit(), Some(LimitValue::EnergyWh(10_000)));
+    assert_eq!(nova.set("session_limit_wh", "0"), Fate::Accepted);
+    assert_eq!(nova.session_limit(), None);
+
+    nova.house.run(1_000);
+    nova.set("session_limit_s", "3600");
+    assert_eq!(nova.set("session_limit_wh", "0"), Fate::Settled);
+    assert_eq!(nova.session_limit(), Some(LimitValue::DurationS(3_600)));
+    assert_eq!(nova.set("session_limit_s", "0"), Fate::Accepted);
+    assert_eq!(nova.session_limit(), None);
+    assert_eq!(nova.refusal(), None);
+}
+
+#[test]
+fn scenario_boost_stopped() {
+    let mut nova = Nova::with(Mode::Solar);
+    nova.set("boost_s", "7200");
+    assert_eq!(nova.set("boost_s", "0"), Fate::Accepted);
+    assert_eq!(nova.house.h.ch.boost(), None);
+    assert_eq!(nova.mode(), Mode::Solar);
+}
+
+#[test]
+fn zero_with_nothing_to_remove_is_accepted_and_changes_nothing() {
+    let mut nova = Nova::charging();
+    let before = nova.house.h.ch.state(nova.house.h.now).settings_rev;
+    for name in ["session_limit_wh", "session_limit_s"] {
+        assert_eq!(nova.set(name, "0"), Fate::Settled);
+    }
+    for name in ["boost_s", "temporary_limit"] {
+        assert_eq!(nova.set(name, "0"), Fate::Accepted);
+    }
+    let now = nova.house.h.now;
+    assert_eq!(nova.house.h.ch.state(now).settings_rev, before);
+    assert_eq!(nova.refusal(), None);
+}
+
+// "The temporary limit takes a current and a duration in one message"
+
+#[test]
+fn scenario_two_hours_at_8_a() {
+    let mut nova = Nova::charging();
+    assert_eq!(nova.set("temporary_limit", "8000 7200"), Fate::Accepted);
+    let limit = nova.house.h.ch.settings().temporary.unwrap();
+    assert_eq!(limit.limit_ma, 8_000);
+    assert_eq!(limit.until_unix_s - limit.set_at_unix_s, 7_200);
+    assert!(limit.set_at_unix_s > PLAUSIBLE_UNIX_S);
+    assert_eq!(nova.set("temporary_limit", "0"), Fate::Accepted);
+    assert_eq!(nova.house.h.ch.settings().temporary, None);
+}
+
+#[test]
+fn scenario_duration_missing() {
+    let mut nova = Nova::charging();
+    assert_eq!(nova.set("temporary_limit", "8000"), Fate::Settled);
+    assert_eq!(nova.house.h.ch.settings().temporary, None);
+    assert_eq!(
+        nova.refusal().unwrap(),
+        r#"{"event_type":"refused","command":"temporary_limit","reason":"invalid_payload"}"#
+    );
+}
+
+// "Malformed commands change nothing"
+
+/// `payload` on `<base>/set/<name>` is refused as invalid during a charge that goes on.
+fn invalid(name: &str, payload: &str) {
+    let mut nova = Nova::charging();
+    let before = nova.house.h.ch.settings();
+    assert_eq!(nova.set(name, payload), Fate::Settled, "{name} {payload:?}");
+    let expected =
+        format!(r#"{{"event_type":"refused","command":"{name}","reason":"invalid_payload"}}"#);
+    assert_eq!(nova.refusal(), Some(expected), "{name} {payload:?}");
+    nova.house.run(10_000);
+    assert!(nova.house.is_charging());
+    assert_eq!(nova.house.h.ch.settings(), before);
+    assert_eq!(nova.session_limit(), None);
+}
+
+#[test]
+fn scenario_number_too_large() {
+    invalid("session_limit_wh", "4294967297");
+    let mut gate = Gatekeeper::new();
+    let most = LimitValue::EnergyWh(u32::MAX);
+    assert_eq!(
+        gate.command("session_limit_wh", b"4294967295", 0),
+        Some(Command::SetSessionLimit(most))
+    );
+    assert_eq!(gate.command("session_limit_wh", b"4294967296", 0), None);
+}
+
+#[test]
+fn scenario_decimal_value() {
+    invalid("current_limit_ma", "10.5");
+}
+
+#[test]
+fn scenario_empty_payload() {
+    invalid("pause", "");
+}
+
+#[test]
+fn other_malformed_payloads_are_refused() {
+    let spaces = " ".repeat(PAYLOAD_MAX - 4);
+    let mut gate = Gatekeeper::new();
+    let at_most = format!("{spaces}8000");
+    assert!(gate
+        .command("current_limit_ma", at_most.as_bytes(), 0)
+        .is_some());
+    for (name, payload) in [
+        ("current_limit_ma", format!("{spaces} 8000").as_str()),
+        ("current_limit_ma", "+8000"),
+        ("current_limit_ma", "-8000"),
+        ("current_limit_ma", "8 000"),
+        ("current_limit_ma", ""),
+        ("boost_s", "None"),
+        ("temporary_limit", "8000  7200"),
+        ("temporary_limit", "8000\t7200"),
+        ("temporary_limit", "8000 7200 1"),
+        ("temporary_limit", "8000,7200"),
+        ("mode", "Off"),
+        ("mode", ""),
+        ("mode", "None"),
+        ("pause", "press"),
+        ("resume", "PRESSED"),
+        ("resume", "1"),
+    ] {
+        invalid(name, payload);
+    }
+}
+
+proptest! {
+    /// Against `str::parse`: a number is taken exactly when it is digits alone, up to `u32::MAX`.
+    #[test]
+    fn scenario_arbitrary_bytes(
+        payload in prop_oneof![
+            proptest::collection::vec(any::<u8>(), 0..600),
+            "[ \t\r\n]{0,3}[0-9]{0,12}[ \t\r\n]{0,3}([0-9]{1,6})?".prop_map(String::into_bytes),
+            "[ +.0-9A-Zoff-]{0,34}".prop_map(String::into_bytes),
+        ],
+        limit in proptest::option::of(prop_oneof![
+            any::<u32>().prop_map(LimitValue::EnergyWh),
+            any::<u32>().prop_map(LimitValue::DurationS),
+        ]),
+    ) {
+        for row in &COMMANDS {
+            let mut gate = Gatekeeper::new();
+            let topic = format!("{BASE}/set/{}", row.suffix);
+            let msg = Message { topic: &topic, payload: &payload, retained: false };
+            let admission = gate.admit(&msg, limit, 0);
+            let refused = gate.refusal(0).is_some();
+            let command = match admission {
+                Admission::Submit(admitted) => Some(admitted.into_parts().0),
+                _ => None,
+            };
+            prop_assert!(!(refused && command.is_some()));
+            if row.suffix != "current_limit_ma" {
+                continue;
+            }
+            let digits = std::str::from_utf8(&payload)
+                .ok()
+                .map(|s| s.trim_matches([' ', '\t', '\r', '\n', '\x0c']))
+                .filter(|s| payload.len() <= 32 && !s.starts_with('+'));
+            let expected = digits
+                .and_then(|s| s.parse().ok())
+                .map(|limit_ma| Command::SetPermanentLimit { limit_ma });
+            prop_assert_eq!(command, expected);
+            prop_assert_eq!(refused, expected.is_none());
+        }
+    }
+}
+
+// "A retained command is never applied"
+
+#[test]
+fn scenario_old_resume_kept_by_the_broker() {
+    let mut nova = Nova::charging();
+    assert_eq!(nova.set("pause", "PRESS"), Fate::Accepted);
+    nova.house.run(60_000);
+    let rev = nova.gate.cells.rev();
+    nova.gate.commands.start_session(rev, true);
+    let topic = "nova/set/resume";
+    assert_eq!(nova.receive(topic, "PRESS", true), Fate::Settled);
+    nova.house.run(60_000);
+    assert_eq!(nova.house.h.status(), BY_USER);
+    assert_eq!(nova.gate.cells.counters().retained_dropped, 1);
+    assert_eq!(nova.refusal(), None);
+    // The same message, live: the resume was possible.
+    assert_eq!(nova.receive(topic, "PRESS", false), Fate::Accepted);
+}
+
+/// The admission is not given the option "use retained values": on or off, it is the same.
+#[test]
+fn scenario_retained_option_on() {
+    let mut nova = Nova::with(Mode::Off);
+    let fate = nova.receive("nova/set/mode", "normal", true);
+    assert_eq!(fate, Fate::Settled);
+    assert_eq!(nova.mode(), Mode::Off);
+    assert_eq!(nova.gate.cells.counters().retained_dropped, 1);
+}
+
+// "Commands apply in order and their rate is bounded"
+
+#[test]
+fn scenario_two_commands_together() {
+    let mut nova = Nova::charging();
+    assert_eq!(nova.set("mode", "solar"), Fate::Accepted);
+    assert_eq!(nova.set("boost", "PRESS"), Fate::Accepted);
+    assert_eq!(nova.mode(), Mode::Solar);
+    assert!(nova.house.h.ch.boost().is_some());
+}
+
+#[test]
+fn scenario_control_loop_silent() {
+    let mut nova = Nova::charging();
+    let now = nova.house.h.now;
+    let msg = Message {
+        topic: "nova/set/pause",
+        payload: b"PRESS",
+        retained: false,
+    };
+    let Admission::Submit(admitted) = nova.gate.admit(&msg, None, now) else {
+        panic!("not admitted");
+    };
+    let (command, sent) = admitted.into_parts();
+    let (pending, queued) = nova.slots.submit(command, now).unwrap();
+    // Core 1 does not run before the deadline.
+    let outcome = pending.finish();
+    assert!(!nova.gate.commands.answered(sent, outcome));
+    assert_eq!(
+        nova.gate.refusal(queued.deadline_ms).unwrap(),
+        r#"{"event_type":"refused","command":"pause","reason":"outcome_unknown"}"#
+    );
+    let ran = nova
+        .slots
+        .run(&queued, now + 1, |c| panic!("{c:?} applied"));
+    assert!(!ran);
+    assert_eq!(nova.slots.free_count(), api::queue::SLOTS);
+}
+
+#[test]
+fn scenario_factory_reset_under_way() {
+    let busy = r#"{"event_type":"refused","command":"resume","reason":"busy"}"#;
+    let mut nova = Nova::with(Mode::Normal);
+    let latch = nova.slots.submit_exclusive(Command::Pause, 0).unwrap();
+    // `Nova::receive` borrows everything, the latch included: the steps are written out.
+    let msg = Message {
+        topic: "nova/set/resume",
+        payload: b"PRESS",
+        retained: false,
+    };
+    let Admission::Submit(admitted) = nova.gate.admit(&msg, None, 0) else {
+        panic!("not admitted");
+    };
+    let (command, sent) = admitted.into_parts();
+    assert!(nova.slots.submit(command, 0).is_none());
+    assert!(!nova.gate.commands.answered(sent, Outcome::QueueFull));
+    assert_eq!(nova.gate.refusal(0).as_deref(), Some(busy));
+    drop(latch);
+
+    // A command queued just before the latch.
+    let Admission::Submit(admitted) = nova.gate.admit(&msg, None, 1_000) else {
+        panic!("not admitted");
+    };
+    let (command, sent) = admitted.into_parts();
+    let (pending, queued) = nova.slots.submit(command, 1_000).unwrap();
+    let _latch = nova.slots.submit_exclusive(Command::Pause, 1_000).unwrap();
+    let ran = nova.slots.run(&queued, 1_001, |c| panic!("{c:?} applied"));
+    assert!(!ran);
+    assert!(!nova.gate.commands.answered(sent, pending.finish()));
+    assert_eq!(nova.gate.refusal(1_001).as_deref(), Some(busy));
+}
+
+#[test]
+fn scenario_pause_after_a_burst() {
+    let mut nova = Nova::charging();
+    for n in 0..10u32 {
+        let fate = nova.set("current_limit_ma", &(20_000 + n).to_string());
+        let admitted = (n as usize) < PER_WINDOW;
+        assert_eq!(
+            fate,
+            if admitted {
+                Fate::Accepted
+            } else {
+                Fate::Settled
+            }
+        );
+    }
+    assert_eq!(nova.limit_ma(), 20_003);
+    assert_eq!(nova.set("pause", "PRESS"), Fate::Accepted);
+    assert_eq!(
+        nova.refusal().unwrap(),
+        r#"{"event_type":"refused","command":"current_limit_ma","reason":"busy"}"#
+    );
+    nova.house.run(5_000);
+    assert_eq!(nova.house.h.status(), BY_USER);
+}
+
+// "A refused command is reported with its reason"
+
+#[test]
+fn scenario_closed_gate() {
+    let mut nova = Nova::charging();
+    nova.set("pause", "PRESS");
+    nova.house.run(60_000);
+    nova.house.h.ctl.mute = true;
+    nova.house.run(60_000);
+    // A controller that says nothing is not known to be free of a fault either.
+    assert_eq!(
+        nova.house.closed(),
+        [Gate::ControllerFault, Gate::HeartbeatUnavailable]
+    );
+    assert_eq!(nova.set("resume", "PRESS"), Fate::Refused);
+    assert_eq!(
+        nova.refusal().unwrap(),
+        r#"{"event_type":"refused","command":"resume","reason":"gate_closed","gates":["controller_fault","heartbeat_unavailable"]}"#
+    );
+}
+
+/// A refusal of a stop is not hidden by those of other commands, and each kind has its second.
+#[test]
+fn at_most_one_refusal_of_each_kind_per_second() {
+    let mut gate = Gatekeeper::new();
+    let name = |json: Option<String>| json.map(|j| j.split('"').nth(7).unwrap().to_owned());
+    assert_eq!(gate.command("pause", b"", 0), None);
+    for limit in ["current_limit_ma", "boost_s"] {
+        assert_eq!(gate.command(limit, b"x", 0), None);
+    }
+    assert_eq!(name(gate.refusal(0)).as_deref(), Some("pause"));
+    // The latest one of its kind.
+    assert_eq!(name(gate.refusal(0)).as_deref(), Some("boost_s"));
+    assert_eq!(gate.refusal(0), None);
+    gate.command("resume", b"x", 1);
+    gate.command("pause", b"x", 500);
+    assert_eq!(gate.refusal(999), None);
+    assert_eq!(name(gate.refusal(1_000)).as_deref(), Some("pause"));
+    assert_eq!(name(gate.refusal(1_000)).as_deref(), Some("resume"));
+    // Nothing of an earlier session.
+    gate.command("resume", b"x", 1_001);
+    let rev = gate.cells.rev();
+    gate.commands.start_session(rev, true);
+    assert_eq!(gate.refusal(5_000), None);
+}
+
+/// What the task publishes, looked at once per second as [`Scheduler`] asks.
+struct Publisher {
+    scheduler: Scheduler,
+}
+
+impl Publisher {
+    fn look(&mut self, nova: &Nova) -> Vec<(Topic, String)> {
+        let (now, ch) = (nova.house.h.now, &nova.house.h.ch);
+        let ctx = StateContext {
+            clock: ClockStatus::Unset,
+            clock_jumped: false,
+            storage_read_only: false,
+            last_update_failed: false,
+            pin_status: PinStatus::Claimed,
+            commissioned: true,
+            warnings: Warnings::default(),
+            firmware_update: None,
+            limits_rev: 0,
+            system_rev: 0,
+            shedding_rev: 0,
+            shedding: SheddingView::EMPTY,
+            solar_rev: 0,
+            solar: SolarView::EMPTY,
+            session_limit: ch.session_limit(),
+            schedule_enabled: false,
+            schedule_rev: 0,
+            schedule: ScheduleView::read(ch),
+            energy: EnergyView::default(),
+        };
+        let schedule = Schedule::default();
+        let o = observe(&Snapshot::read(ch, now), now, &ctx, &schedule, None, None);
+        let mut out = Vec::new();
+        while let Some(topic) = self.scheduler.next_due(now, &o) {
+            let mut payload = String::new();
+            self.scheduler.write(topic, now, &o, &mut payload).unwrap();
+            out.push((topic, payload));
+        }
+        out
+    }
+}
+
+/// The settings are published within 2000 ms of their command, and no refusal.
+#[test]
+fn scenario_accepted_command() {
+    let mut nova = Nova::charging();
+    let mut publisher = Publisher {
+        scheduler: Scheduler::new(),
+    };
+    publisher.look(&nova);
+    // Published half a second ago, then the command.
+    nova.house.run(500);
+    for (name, payload, topic, expected) in [
+        ("session_limit_wh", "10000", Topic::SessionLimitWh, "10000"),
+        ("current_limit_ma", "10000", Topic::CurrentLimitMa, "10000"),
+        ("mode", "off", Topic::Mode, "off"),
+    ] {
+        assert_eq!(nova.set(name, payload), Fate::Accepted);
+        publisher.scheduler.free_settings();
+        assert_eq!(nova.refusal(), None);
+        let mut published = Vec::new();
+        for _ in 0..2 {
+            nova.house.run(1_000);
+            published.extend(publisher.look(&nova));
+        }
+        let of_topic: Vec<&str> = published
+            .iter()
+            .filter(|(t, _)| *t == topic)
+            .map(|(_, p)| p.as_str())
+            .collect();
+        assert_eq!(of_topic, [expected], "{name}");
+    }
+}
+
+/// Of the spec `mqtt`: the slider of a card does not jump back.
+#[test]
+fn scenario_two_limits_in_a_row() {
+    let mut nova = Nova::charging();
+    let mut publisher = Publisher {
+        scheduler: Scheduler::new(),
+    };
+    publisher.look(&nova);
+    nova.house.run(10_000);
+    for limit in ["16000", "20000"] {
+        assert_eq!(nova.set("current_limit_ma", limit), Fate::Accepted);
+        publisher.scheduler.free_settings();
+        let mut published = Vec::new();
+        for _ in 0..2 {
+            nova.house.run(1_000);
+            published.extend(publisher.look(&nova));
+        }
+        let limits: Vec<&str> = published
+            .iter()
+            .filter(|(t, _)| *t == Topic::CurrentLimitMa)
+            .map(|(_, p)| p.as_str())
+            .collect();
+        assert_eq!(limits, [limit]);
+    }
+}
+
+// The invariants, on arbitrary sequences.
+
+#[derive(Clone, Debug)]
+enum Event {
+    Message {
+        topic: String,
+        payload: Vec<u8>,
+        retained: bool,
+    },
+    /// Settings stored, with this option.
+    Store(bool),
+    /// The session ends and another one starts under the stored settings.
+    Reconnect,
+    Publish,
+    Wait(u64),
+}
+
+/// The names the spec gives, not those of the table.
+const NAMES: [&str; 11] = [
+    "mode",
+    "current_limit_ma",
+    "temporary_limit",
+    "boost_s",
+    "session_limit_wh",
+    "session_limit_s",
+    "pause",
+    "resume",
+    "boost",
+    "stop_boost",
+    "clear_session_limit",
+];
+
+fn event() -> impl Strategy<Value = Event> {
+    let command = proptest::sample::select(&NAMES[..]).prop_map(|n| format!("nova/set/{n}"));
+    let stop = proptest::sample::select(&["nova/set/pause", "nova/set/mode"][..]);
+    let other = prop_oneof![
+        proptest::sample::select(
+            &[
+                "meter/power",
+                "homeassistant/status",
+                "nova/pause",
+                "nova/set/",
+                "nova/set",
+                "nova/set/pause/x",
+                "nova/set/installer_max_ma",
+                "Nova/set/pause",
+                "nova2/set/pause",
+                "x/nova/set/pause",
+                "set/pause",
+                "",
+            ][..]
+        )
+        .prop_map(str::to_owned),
+        ".{0,20}",
+        "nova/set/[a-z_/]{0,12}",
+    ];
+    let topic = prop_oneof![4 => command, 3 => stop.prop_map(str::to_owned), 1 => other];
+    let payload = prop_oneof![
+        4 => Just(b"PRESS".to_vec()),
+        4 => Just(b"off".to_vec()),
+        1 => Just(b"solar".to_vec()),
+        2 => Just(b"7200".to_vec()),
+        1 => Just(b"8000 7200".to_vec()),
+        1 => Just(b"0".to_vec()),
+        1 => proptest::collection::vec(any::<u8>(), 0..40),
+    ];
+    prop_oneof![
+        12 => (topic, payload, proptest::bool::weighted(0.1)).prop_map(
+            |(topic, payload, retained)| Event::Message { topic, payload, retained }
+        ),
+        1 => proptest::bool::weighted(0.8).prop_map(Event::Store),
+        1 => Just(Event::Reconnect),
+        2 => Just(Event::Publish),
+        3 => prop_oneof![0u64..400, Just(999), Just(1_000), Just(1_001)].prop_map(Event::Wait),
+    ]
+}
+
+/// No more than `most` of `times` in any window of 1000 ms.
+fn bounded(times: &[u64], most: usize) -> bool {
+    times.windows(most + 1).all(|w| w[most] - w[0] >= 1_000)
+}
+
+proptest! {
+    /// INV1, INV2, INV3 and INV6, and that a command that breaks none of them is submitted.
+    #[test]
+    fn only_a_live_command_of_the_current_settings_is_submitted_at_a_bounded_rate(
+        events in proptest::collection::vec(event(), 1..200),
+        limit in proptest::option::of(Just(LimitValue::DurationS(3_600))),
+    ) {
+        let mut gate = Gatekeeper::new();
+        let (mut stored, mut option, mut current) = (true, true, true);
+        let mut now = 0;
+        let (mut stops, mut others) = (Vec::new(), Vec::new());
+        let mut refusals: [Vec<u64>; 2] = [Vec::new(), Vec::new()];
+        for event in events {
+            match event {
+                Event::Store(on) => {
+                    gate.cells.settings_changed(0);
+                    stored = on;
+                    current = false;
+                }
+                Event::Reconnect => {
+                    gate.commands.start_session(gate.cells.rev(), stored);
+                    option = stored;
+                    current = true;
+                }
+                Event::Wait(ms) => now += ms,
+                Event::Publish => {
+                    while let Some(json) = gate.refusal(now) {
+                        let name = json.split('"').nth(7).unwrap();
+                        // A refused `mode` is of either kind.
+                        match name {
+                            "pause" => refusals[0].push(now),
+                            "mode" => {}
+                            _ => refusals[1].push(now),
+                        }
+                    }
+                }
+                Event::Message { topic, payload, retained } => {
+                    let name = topic.strip_prefix("nova/set/").filter(|n| NAMES.contains(n));
+                    let msg = Message { topic: &topic, payload: &payload, retained };
+                    let admission = gate.admit(&msg, limit, now);
+                    let allowed = name.is_some() && !retained && current && option;
+                    let is_stop = matches!(
+                        (name, payload.as_slice()),
+                        (Some("pause"), b"PRESS") | (Some("mode"), b"off")
+                    );
+                    match admission {
+                        Admission::Submit(admitted) => {
+                            prop_assert!(allowed, "{:?}", msg);
+                            let (command, _) = admitted.into_parts();
+                            let stop = matches!(command, Command::Pause | Command::SetMode(Mode::Off));
+                            prop_assert_eq!(stop, is_stop);
+                            if stop { &mut stops } else { &mut others }.push(now);
+                        }
+                        Admission::NotACommand => prop_assert!(name.is_none() || !option),
+                        // Only four stops in the last second refuse a stop.
+                        Admission::Settled => if allowed && is_stop {
+                            let recent = stops.iter().filter(|at| now - **at < 1_000).count();
+                            prop_assert_eq!(recent, 4);
+                        },
+                    }
+                }
+            }
+        }
+        prop_assert!(bounded(&stops, 4), "{:?}", stops);
+        prop_assert!(bounded(&others, 4), "{:?}", others);
+        for times in refusals {
+            prop_assert!(bounded(&times, 1), "{:?}", times);
+        }
+    }
+}
