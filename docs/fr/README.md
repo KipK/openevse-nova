@@ -1,30 +1,27 @@
 [English](../en/README.md)
 
-# OpenEVSE Nova : documentation d’utilisation
+# OpenEVSE Nova
 
-Nova est un nouveau logiciel pour la partie Wi-Fi d’une borne de recharge OpenEVSE. Il donne à la borne une page web, sur votre téléphone ou votre ordinateur, pour suivre et piloter la charge. La partie de la borne qui assure la sécurité électrique ne change pas.
+Depuis votre téléphone ou votre ordinateur, suivez la charge de votre voiture et choisissez quand elle se recharge.
 
-> **Avant de vous y fier**
->
-> - Nova est au début de son développement et **pas encore validé avec une vraie voiture**. Ne comptez pas sur lui pour vos recharges de tous les jours.
-> - L’installation électrique doit être faite par un électricien qualifié.
-> - Le **courant maximal** réglé dans Nova doit correspondre au circuit qui alimente la borne. Une valeur trop haute peut faire chauffer les câbles.
-> - Toute personne connectée à votre Wi-Fi peut ouvrir Nova et lancer ou arrêter la charge. Les réglages demandent un mot de passe.
+> **Nova est en développement.** La recharge avec une vraie voiture reste à valider. N’utilisez pas Nova pour vos recharges quotidiennes.
 
-## Par où commencer ?
+## Que souhaitez-vous faire ?
 
-- **Vous utilisez la borne** : commencez par [Retrouver la borne](user-guide.md#retrouver-la-borne).
-- **Vous installez la borne** : suivez le [guide d’installation](installation.md).
-- **Quelque chose ne marche pas** : voyez [En cas de problème](user-guide.md#en-cas-de-problème).
+- [Ouvrir Nova et recharger ma voiture](user-guide.md)
+- [Charger en heures creuses](scheduled-charging.md) ou [démarrer tout de suite avec Boost](scheduled-charging.md#jai-besoin-de-la-voiture-maintenant)
+- [Utiliser le surplus de mes panneaux solaires](solar-charging.md)
+- [Comprendre pourquoi la charge ralentit quand la maison consomme plus](load-shedding.md)
+- [Ajouter Nova à mon téléphone](https-access.md)
+- **[Ma voiture ne charge pas ou je ne retrouve plus la borne](troubleshooting.md)**
 
-Cette documentation commence une fois Nova installé sur la borne. Elle n’explique pas comment l’installer.
+Toute personne connectée à votre Wi-Fi peut démarrer ou arrêter la charge et modifier les horaires. Les paramètres d’installation nécessitent un mot de passe.
 
-## Les guides
+## Configurer une borne déjà équipée de Nova
 
-- [Guide d’utilisation](user-guide.md) : l’usage quotidien.
-- [Guide d’installation](installation.md) : première configuration, mot de passe installateur, mises à jour et remise à zéro.
-- [Délestage](load-shedding.md) : ralentir la charge quand la maison consomme beaucoup, pour éviter que le disjoncteur général ne saute.
-- [Charge solaire](solar-charging.md) : charger la voiture avec l’électricité solaire que la maison n’utilise pas.
-- [Charge programmée](scheduled-charging.md) : charger aux heures de votre choix, et tout de suite avec Boost.
-- [Envoyer les mesures du compteur à Nova](home-meter.md) : à faire avant le délestage ou la charge solaire.
-- [Adresse sécurisée et application sur le téléphone](https-access.md) : ouvrir Nova en `https://` et l’installer sur votre téléphone.
+- [Première configuration, Wi-Fi et mises à jour](installation.md)
+- [Connexion du compteur et domotique](home-meter.md)
+- [Délestage](load-shedding.md#réglage-rapide) et [réglages solaires](solar-charging.md#réglage-rapide)
+- [Accès sécurisé en HTTPS](https-access.md#ce-quil-faut)
+
+Confiez l’installation électrique à un électricien qualifié. Un courant maximal trop élevé pour le circuit peut faire chauffer les câbles.

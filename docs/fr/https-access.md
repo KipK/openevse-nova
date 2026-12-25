@@ -1,21 +1,43 @@
 [English](../en/https-access.md) · [Tous les guides](README.md)
 
-# Adresse sécurisée et application sur le téléphone
+# Ajouter Nova à votre téléphone
 
-Vous n’en avez pas besoin pour utiliser Nova. Chez vous, il fonctionne à son adresse habituelle en `http://`.
+Pour accéder rapidement à la borne, [ouvrez Nova](user-guide.md#retrouver-la-borne) et ajoutez la page à vos favoris.
 
-Avec une adresse sécurisée en `https://`, vous pouvez installer Nova sur votre téléphone comme une application, avec sa propre icône. Nova ne fournit pas le `https` lui-même : il faut un **proxy inverse**, un programme sur un serveur ou une box qui reçoit les demandes et les transmet à Nova.
+Pour installer l’application avec sa propre icône, il vous faut une adresse **https://**. Si votre adresse commence par **http://**, vous pouvez continuer à utiliser votre favori ou demander à la personne qui gère votre réseau de [configurer HTTPS](#ce-quil-faut).
 
-Les exemples utilisent le nom `nova.example.org`. Mettez le vôtre.
+## Installer Nova sur votre téléphone
 
-## Ce qu’il faut
+Ouvrez d’abord votre adresse en `https://`.
+
+**Android, avec Chrome** (pas en navigation privée) :
+
+1. Ouvrez **Réglages** dans Nova.
+2. Appuyez sur **Installer sur mon téléphone**, puis confirmez.
+
+Pas de bouton ? Ouvrez le menu de Chrome et choisissez **Ajouter à l’écran d’accueil**, puis **Installer**. Le bouton est aussi absent quand Nova est déjà installé. Pour créer l’application, Chrome envoie l’adresse de la page à Google.
+
+**iPhone ou iPad, avec Safari** (pas encore vérifié sur un vrai appareil) :
+
+1. Touchez le bouton **Partager**.
+2. Touchez **Sur l’écran d’accueil**.
+
+Si vous aviez déjà ajouté Nova à l’écran d’accueil en `http://`, retirez cette icône et recommencez.
+
+---
+
+## Configurer HTTPS sur le réseau
+
+Nova utilise HTTP. Pour fournir une adresse HTTPS, un serveur ou une box doit relayer les demandes vers Nova. C’est le rôle du **proxy inverse**. Remplacez `nova.example.org` par votre nom de domaine dans les exemples.
+
+### Ce qu’il faut
 
 - Un certificat valable pour ce nom : le navigateur ne doit afficher aucun avertissement.
 - Un nom réservé à Nova : `https://nova.example.org/` fonctionne, `https://example.org/nova/` non.
 
 **Réfléchissez avant de l’ouvrir sur Internet.** Toute personne qui atteint Nova peut lancer et arrêter une charge. Un proxy ouvert sur Internet doit demander sa propre connexion.
 
-## Régler Nova
+### Régler Nova
 
 Faites-le depuis l’adresse habituelle en `http://` de la borne.
 
@@ -25,7 +47,7 @@ Faites-le depuis l’adresse habituelle en `http://` de la borne.
 
 N’ajoutez que des noms que vous contrôlez.
 
-## Régler le proxy
+### Régler le proxy
 
 Pour la personne qui gère le proxy. Il doit :
 
@@ -65,7 +87,7 @@ server {
 }
 ```
 
-### Quand quelque chose ne va pas
+#### Quand quelque chose ne va pas
 
 | Ce que vous voyez | Pourquoi | Que faire |
 |---|---|---|
@@ -76,21 +98,3 @@ server {
 | Une mise à jour échoue avec `Connexion interrompue ou réponse inattendue` | Le proxy refuse les grosses demandes | Autorisez au moins 2 Mo, ou faites la mise à jour depuis l’adresse `http://` |
 | Certains enregistrements échouent, ou la page affiche `Unexpected EOF while reading request` | Le cookie de connexion arrive jusqu’à Nova | Supprimez les cookies dans le proxy (`proxy_set_header Cookie "";`) |
 | Le navigateur redemande sans cesse un mot de passe | Le proxy utilise la fenêtre de mot de passe du navigateur | Utilisez une page de connexion |
-
-## Installer Nova sur votre téléphone
-
-Ouvrez d’abord votre adresse en `https://`.
-
-**Android, avec Chrome** (pas en navigation privée) :
-
-1. Ouvrez **Réglages** dans Nova.
-2. Appuyez sur **Installer sur mon téléphone**, puis confirmez.
-
-Pas de bouton ? Ouvrez le menu de Chrome et choisissez **Ajouter à l’écran d’accueil**, puis **Installer**. Le bouton est aussi absent quand Nova est déjà installé. Pour créer l’application, Chrome envoie l’adresse de la page à Google.
-
-**iPhone ou iPad, avec Safari** (pas encore vérifié sur un vrai appareil) :
-
-1. Touchez le bouton **Partager**.
-2. Touchez **Sur l’écran d’accueil**.
-
-Si vous aviez déjà ajouté Nova à l’écran d’accueil en `http://`, retirez cette icône et recommencez.

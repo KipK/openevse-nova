@@ -1,9 +1,9 @@
 # S’arrêter à un objectif
 
-L’objectif est une énergie en kWh, comptée **depuis le branchement de la voiture**, soleil et Boost compris. Une fois atteint, les plages ne donnent plus rien. Un **Boost** et le mode **Normal** n’en tiennent pas compte. Le soleil peut encore continuer, si vous l’avez choisi. 10 kWh font environ 50 km.
+Choisissez combien de kWh vous souhaitez recevoir à chaque branchement. Nova ne connaît pas le pourcentage de batterie.
 
-L’objectif reste pour les charges suivantes. Ce n’est pas le niveau de la batterie : Nova ne le connaît pas.
+Si vous visez **20 kWh** et avez déjà reçu **8 kWh** depuis le branchement, les plages peuvent ajouter **12 kWh**.
 
-Après une coupure de courant, l’objectif peut être dépassé de 5 minutes de charge au plus.
+Le solaire et le Boost comptent dans le total. Seule la charge programmée s’arrête à l’objectif. Le réglage reste actif pour les prochaines charges.
 
 [Guide complet](../../fr/scheduled-charging.md#les-mots-à-connaître)

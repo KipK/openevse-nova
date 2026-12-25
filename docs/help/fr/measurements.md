@@ -1,19 +1,9 @@
 # Mesures
 
-Nova ne mesure pas votre maison. C’est votre compteur qui le fait, et votre domotique (par exemple Home Assistant) envoie les valeurs à Nova par MQTT. Home Assistant ne le fait pas tout seul : il lui faut une automatisation, c’est la recette A du guide.
+Connectez d’abord Nova à **MQTT**. Dans chaque ligne utile, saisissez le nom du message, appelé **topic**, par exemple nova/meter/grid_power.
 
-Un **topic** est le nom sous lequel une valeur est envoyée, par exemple nova/meter/grid_power. Chaque topic porte un simple nombre, comme 1240, sans unité ni autre texte.
+Pour limiter la puissance, renseignez **Puissance réseau**. Pour limiter le courant, renseignez chaque phase utilisée. Laissez les lignes inutiles vides.
 
-Dans chaque ligne utile, tapez le topic exactement comme il est envoyé :
-
-- Une limite de puissance dans Délestage a besoin de **Puissance réseau**.
-- Une limite de courant a besoin du courant de chaque phase utilisée par la borne.
-- **Tension** et **Limite de puissance reçue** sont facultatives.
-
-Laissez les autres lignes vides.
-
-Faites les réglages dans cet ordre : **MQTT**, puis **Mesures**, puis **Délestage**.
-
-Quand vous enregistrez, Nova oublie les valeurs et en attend de nouvelles. Si le délestage est activé, la charge se met en pause ou passe à 6 A en attendant. Cela peut prendre plus d’une minute.
+Après **Enregistrer**, Nova attend de nouvelles mesures. Le délestage peut suspendre la charge ou la limiter à 6 A en attendant.
 
 [Guide complet](../../fr/home-meter.md#choisir-les-mesures)

@@ -1,18 +1,35 @@
 [Français](../fr/load-shedding.md) · [All guides](README.md)
 
-# Load shedding
+# Why does charging slow down at home?
 
-Load shedding lets your car charge with the power your home is not using. Nova reads your electricity meter. When the house uses more, Nova slows the charge down. When the house uses less, it speeds it up again. If too little is left for the car, charging pauses, then restarts by itself.
+Does charging slow down when you turn on the oven? That’s **load shedding**. When enabled, Nova adjusts charging as your household uses more or less power to help you stay within your supply limit.
 
-It is off until you turn it on. It helps you avoid tripping your main breaker. It reacts after some seconds, so **it does not replace the breaker**.
+If there’s too little power left, charging pauses. **You don’t need to restart it.** Once enough power is available, the car can take about 30 seconds to resume charging.
 
-![The load shedding page with a power limit of 9000](../images/en/load-shedding.png)
+Load shedding takes time to react. **It does not replace your main breaker.**
 
-## Quick setup
+[Understand a meter message](#when-something-looks-wrong) · [Set up load shedding](#quick-setup)
+
+## An example
+
+One phase, a 6 kVA contract (limit 6000, 230 V, a 32 A charger).
+
+| The house, without the car | The car gets |
+|---|---|
+| uses 1,200 W | 20 A |
+| plus an oven (2,000 W) | 12 A |
+| plus a kettle (2,000 W) | a pause: less than 6 A is left |
+| the kettle stops | 12 A |
+
+---
+
+## Load shedding setup for installers
+
+### Quick setup
 
 Do the steps in this order. If you save load shedding before the meter values arrive, charging pauses or drops to 6 A until they do. These pages ask for the installer password.
 
-1. **Send your meter to Nova.** Follow [Send your home's electricity meter to Nova](home-meter.md). Then check the value: switch a kettle on, and **Grid power** should rise by about 2,000 W. Without solar panels, it must never say `The house sends`. If either check fails, stop here and ask whoever set up your home automation (the system that connects your home’s devices, such as Home Assistant).
+1. [Connect the meter](home-meter.md). Switch on a 2,000 W kettle and check that **Grid power** rises by about 2,000 W. Without solar panels, you should never see `The house sends`. If either check fails, have the setup checked before continuing.
 2. **Check the charger's limits.** In **Settings** > **Installer** > **Installer maximum**, check **Maximum current (A)** and **Phase count**, then **Save**. They describe the charger, not the house: they must match what the electrician installed. Nova cannot save load shedding before this. If Nova says the phase count was never saved, check it and tick **I confirm the phase count.**
 3. Open **Settings** > **Load shedding** and turn on **Enable load shedding**.
 4. Fill in **Power limit (W or VA)** with the power of your electricity contract:
@@ -30,7 +47,9 @@ Do the steps in this order. If you save load shedding before the meter values ar
 
 With one phase and a 9 kVA contract, you have typed one number: 9000.
 
-## If the meter stops
+![The load shedding page with a power limit of 9000](../images/en/load-shedding.png)
+
+### If the meter stops
 
 Nova waits 90 seconds by default, then does what you chose under **When meter values stop arriving**:
 
@@ -39,7 +58,7 @@ Nova waits 90 seconds by default, then does what you chose under **When meter va
 
 When the meter works again, charging goes back to normal by itself.
 
-## The other settings
+### The other settings
 
 **Current limit per phase (A).** With one phase and a meter that gives the power, leave it empty. Fill it in when:
 
@@ -58,7 +77,7 @@ It counts everything on the phase, car included. It needs the current of each ph
 
 **W or VA.** Some meters give VA instead of W. Nova counts 1 VA as 1 W. Convert nothing.
 
-## If Nova restarts
+### If Nova restarts
 
 If Nova had paused the charge, it remembers, and charging resumes by itself when there is room. This is also true after a power cut.
 
@@ -66,7 +85,7 @@ But a power cut cancels a pause you made with **Pause**. To keep the charger sto
 
 Sometimes Nova is not sure that it paused the charge itself. It then shows `Paused by the controller.` and waits for **Resume**. This can happen if you had pressed **Pause** before the restart, after two restarts close together, or after a failed update.
 
-## How fast Nova reacts
+### How fast Nova reacts
 
 - **Slowing down**: at once, on the next meter value. With one appliance switched on, within about 15 to 45 seconds, depending on how often your meter sends. Several changes close together can take up to about 2 minutes.
 - **Speeding up**: about 60 to 90 seconds after the power becomes free, sometimes longer.
@@ -74,18 +93,7 @@ Sometimes Nova is not sure that it paused the charge itself. It then shows `Paus
 
 For the meter to work well, it must send a value at a fixed interval, even when nothing changes, and each value must reach Nova within 10 seconds. It must not send an average over several minutes.
 
-## An example
-
-One phase, a 6 kVA contract (limit 6000, 230 V, a 32 A charger).
-
-| The house, without the car | The car gets |
-|---|---|
-| uses 1,200 W | 20 A |
-| plus an oven (2,000 W) | 12 A |
-| plus a kettle (2,000 W) | a pause: less than 6 A is left |
-| the kettle stops | 12 A |
-
-## When something looks wrong
+### When something looks wrong
 
 These messages show on the **Charging** screen. For the others, such as `Paused by the controller.`, see the [user guide](user-guide.md#if-something-is-wrong). If you chose **Charge at 6 A**, they can start with `Charging at 6 A:` or `Limited to 6 A:`.
 

@@ -1,19 +1,21 @@
 [English](../en/home-meter.md) · [Tous les guides](README.md)
 
-# Envoyer les mesures du compteur à Nova
+# Connecter le compteur à Nova
 
-Nova ne mesure pas votre maison : c’est votre compteur électrique qui le fait. Nova reçoit ses valeurs par votre réseau avec **MQTT**, un moyen courant pour les appareils d’une maison de s’échanger des valeurs. Cette page s’adresse à la personne qui installe votre domotique. Elle sert au [délestage](load-shedding.md) et à la [charge solaire](solar-charging.md). Elle rend aussi les chiffres d’énergie plus justes.
+Ce guide s’adresse à la personne qui configure la domotique. Pour comprendre la recharge sans modifier les réglages, consultez [Délestage](load-shedding.md) ou [Charge solaire](solar-charging.md).
 
-> Les exemples ci-dessous ne sont **pas encore testés sur du vrai matériel**. Prenez-les comme un point de départ et vérifiez les valeurs.
+> Les exemples restent à vérifier sur du matériel réel. Contrôlez les mesures avant d’activer le délestage ou la charge solaire.
 
-Quatre mots :
+Dans **Réglages**, utilisez le mot de passe installateur pour [connecter MQTT](#se-connecter-au-broker), puis [choisir les mesures](#choisir-les-mesures). Vérifiez que chaque valeur arrive régulièrement avant de passer à **Délestage** ou **Solaire**.
 
-- **domotique** : le système qui relie les appareils d’une maison, comme Home Assistant ;
-- **broker** : le programme de votre réseau qui transmet les messages, souvent inclus dans la domotique ;
-- **topic** : le nom sous lequel une valeur est envoyée, par exemple `nova/meter/grid_power` ;
-- **retenu** : un message que le broker garde et renvoie à chaque appareil qui se connecte.
+## Quel exemple suivre ?
 
-Réglez dans cet ordre : **MQTT**, puis **Mesures**, puis **Délestage** ou **Solaire**. Ces pages sont dans **Réglages** et demandent le mot de passe installateur.
+- [Compteur qui publie déjà des nombres en MQTT](#compteurs-qui-envoient-eux-mêmes)
+- [Linky avec Home Assistant](#automatisation-home-assistant) et [adaptation pour les panneaux solaires](#linky-avec-panneaux-solaires)
+- [Batterie ou panneaux avec Home Assistant](#envoyer-les-valeurs-de-batterie-et-de-panneaux-depuis-home-assistant)
+- [Installation sans injection sur le réseau](#zéro-injection)
+
+**MQTT** permet aux appareils d’échanger des messages. Le **broker** les transmet. Chaque mesure a un nom, son **topic**, par exemple `nova/meter/grid_power`. Un message **retenu** est conservé par le broker et renvoyé à la connexion.
 
 ## Se connecter au broker
 
@@ -55,6 +57,8 @@ Une limite de puissance a besoin de **Puissance réseau**. Une limite de courant
 3. Appuyez sur **Enregistrer**. Nova oublie les valeurs et en attend de nouvelles. Si le délestage est activé, la charge se met en pause ou passe à 6 A en attendant.
 
 Chaque ligne affiche ensuite la dernière valeur et son âge, par exemple `La maison consomme 1 240 W du réseau`. Vérifiez : allumez une bouilloire, la puissance doit monter d’environ 2 000 W. Si le sens est inversé, changez le signe là où la valeur est envoyée.
+
+**Messages ignorés** regroupe les anciennes valeurs retenues, les topics inconnus et les messages trop volumineux. Quelques messages retenus à la connexion sont habituels.
 
 ## Automatisation Home Assistant
 
@@ -120,8 +124,6 @@ Utilisez alors des topics comme `zigbee2mqtt/zlinky/apparent_power` (en triphas�
 
 ## Linky avec panneaux solaires
 
-> **Non vérifié sur du matériel.**
-
 Pour la charge solaire, la **Puissance réseau** demande une seule valeur avec un signe : ce que vous prenez **moins** ce que vous envoyez. N’envoyez jamais les deux sur deux topics.
 
 Avec un ZLinky dans zigbee2mqtt, ce que vous prenez est `apparent_power` et ce que vous envoyez est `injected_v_a`. Dans l’[automatisation ci-dessus](#automatisation-home-assistant), supprimez les trois lignes de `apparent_power` (`key`, `topic`, `factor`), pour qu’une seule automatisation envoie la **Puissance réseau**. Puis ajoutez celle-ci :
@@ -149,7 +151,7 @@ actions:
           retain: false
 ```
 
-- Vérifiez sur la page de l’appareil que les deux valeurs existent. Elles n’existent qu’avec le Linky en mode standard. Les deux doivent arriver environ toutes les 30 secondes : voyez `measurement_poll_interval` [plus bas](#compteurs-qui-envoient-eux-mêmes).
+- Vérifiez sur la page de l’appareil que les deux valeurs existent. Elles n’existent qu’avec le Linky en mode standard. Les deux doivent arriver environ toutes les 30 secondes : voyez `measurement_poll_interval` [dans les réglages du compteur](#compteurs-qui-envoient-eux-mêmes).
 - **Linky triphasé** : pour ce que vous prenez, utilisez `total_apparent_power`. `apparent_power` ne donne que la phase 1.
 - **La batterie d’abord, sans compteur en W** : retirez 300 de ce que vous envoyez. Remplacez les lignes de `payload` par :
 
@@ -163,24 +165,18 @@ actions:
 
 ## Puissance de la batterie
 
-> **Non vérifié sur du matériel.**
-
 Une seule valeur en W : **positive** quand la batterie alimente la maison, **négative** quand elle se charge. C’est aussi le sens qu’utilise Home Assistant pour son tableau de bord énergie. Si votre capteur fait l’inverse, changez le signe. Pour des kW, multipliez par 1000.
 
 Si votre batterie ou votre onduleur envoie lui-même un simple nombre en MQTT, saisissez son topic dans Nova. Sinon, utilisez l’automatisation plus bas.
 
 ## Puissance solaire pour la voiture
 
-> **Non vérifié sur du matériel.**
-
 Utilisée quand **Ce que Nova suit** est **Puissance solaire pour la voiture**. Nova prend la valeur telle quelle : il ne retire ni la maison ni la batterie.
 
-- **La production de vos panneaux** suffit si vous envoyez du courant au réseau sans que votre compteur le montre. La maison n’est pas retirée : la voiture achète donc davantage.
+- **La production de vos panneaux** suffit si vous envoyez du courant au réseau sans que votre compteur le montre. Nova ne déduit pas la consommation de la maison. Vous risquez donc de consommer davantage d’électricité du réseau.
 - **Si l’envoi au réseau est limité ou nul**, n’envoyez pas la production : voyez [Zéro injection](#zéro-injection).
 
 ## Envoyer les valeurs de batterie et de panneaux depuis Home Assistant
-
-> **Non vérifié sur du matériel.**
 
 Remplacez `sensor.battery_power` et `sensor.solar_power` par vos capteurs, et supprimez la partie inutile.
 
@@ -221,8 +217,6 @@ Essayez : débranchez la source, attendez 3 minutes, et vérifiez dans **Mesures
 Un onduleur qui s’éteint la nuit n’envoie alors rien. Nova indique qu’il n’a pas de valeur récente : c’est normal.
 
 ## Zéro injection
-
-> **Non vérifié sur du matériel.**
 
 Avec zéro injection, le soleil inutilisé n’apparaît sur aucun compteur. Home Assistant doit calculer la puissance que la voiture peut utiliser, et l’envoyer comme **Puissance solaire pour la voiture** :
 

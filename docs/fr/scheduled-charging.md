@@ -1,60 +1,40 @@
 [English](../en/scheduled-charging.md) · [Tous les guides](README.md)
 
-# Charge programmée
+# Charger en heures creuses
 
-La borne peut charger votre voiture aux heures que vous choisissez, par exemple quand l’électricité coûte moins cher. C’est désactivé tant que vous ne l’activez pas. Aucun mot de passe n’est demandé.
+Vous pouvez programmer jusqu’à six plages horaires sans mot de passe.
 
-> La charge programmée est nouvelle. Elle n’a été essayée qu’en simulation, **pas encore avec une vraie voiture**. Certaines voitures s’endorment après des heures d’attente et ne démarrent pas : vérifiez les premières nuits.
+> La programmation a été testée avec une voiture simulée. Certaines voitures se mettent en veille et ne redémarrent pas après une longue attente. Vérifiez la charge les premières nuits.
 
 ## Les heures creuses la nuit
 
-1. Ouvrez **Réglages** > **Programmation** et cochez **Programmer la charge**.
-2. Réglez les jours, le **Début** et la **Fin** d’une plage, par exemple de 22:00 à 06:00. Une plage qui finit à son heure de début, ou avant, finit le lendemain. Vous pouvez avoir jusqu’à 6 plages.
-3. Vérifiez le **Fuseau horaire**, appuyez sur **Enregistrer**, puis vérifiez l’heure de la borne affichée en dessous.
-4. Sur l’écran **Charge**, choisissez le mode **Programmé**.
+1. Dans **Réglages** > **Programmation**, cochez **Programmer la charge**.
+2. Cochez les jours de départ. Pour la nuit du vendredi au samedi, choisissez vendredi, **Début** à 22:00 et **Fin** à 06:00.
+3. Vérifiez le **Fuseau horaire**, appuyez sur **Enregistrer** et contrôlez l’heure affichée.
+4. Sur l’écran **Charge**, choisissez **Programmé**.
 
-Branchez la voiture quand vous voulez. L’écran dit quand la charge commencera. Elle démarre dans la minute qui suit l’heure choisie, et s’arrête à la fin de la plage.
-
-Pour ne charger qu’une certaine quantité, cochez **S’arrêter à un objectif** et choisissez l’énergie.
+Branchez la voiture quand vous voulez. L’écran indique le prochain départ. La charge commence dans la minute qui suit l’heure prévue et s’arrête en fin de plage. Si l’heure de fin est identique ou antérieure au début, la plage finit le lendemain.
 
 ## Le soleil le jour, un complément la nuit
 
-Avec la [charge solaire](solar-charging.md) activée, cochez **Charger au soleil hors des plages**. Le jour, la voiture prend l’électricité solaire que la maison n’utilise pas. La nuit, elle charge pendant vos plages. Avec un objectif, les plages ne complètent que ce que le soleil n’a pas donné.
-
-## J’ai besoin de la voiture maintenant
-
-Dans les modes **Solaire** et **Programmé**, appuyez sur **Boost**, gardez 2 heures ou choisissez une autre durée, puis appuyez sur **Démarrer**. Vous pouvez aussi choisir **Jusqu’au débranchement**. **Arrêter le Boost** rend la main au mode choisi. Il ne rétablit pas une pause que le Boost a levée.
-
-Un Boost respecte votre limite de courant et le délestage. Il est oublié après une coupure de courant.
+Si le [mode solaire](solar-charging.md) est activé, cochez **Charger au soleil hors des plages**. Gardez le mode **Programmé** sur l’écran **Charge**.
 
 ## Les mots à connaître
 
-| Mot | Ce que c’est | Compté |
-|---|---|---|
-| Limite de courant (A) | La vitesse à laquelle la voiture peut charger | à chaque instant |
-| Limite de cette charge | Arrêter cette charge après une durée ou une énergie | à partir du moment où vous la réglez |
-| Objectif | L’énergie que les plages peuvent compléter | à partir du branchement |
-| Boost | Charger tout de suite, sans attendre | à partir de votre appui |
+**S’arrêter à un objectif** limite l’énergie fournie pendant les plages. Avec un objectif de 20 kWh et 8 kWh déjà reçus depuis le branchement, la voiture peut encore recevoir 12 kWh pendant les plages.
 
-Trois choses à savoir sur l’objectif :
+L’objectif reste réglé pour les prochains branchements. Le solaire et le Boost comptent dans le total. La charge solaire peut continuer au-delà de l’objectif, tout comme **Normal** et **Boost**.
 
-- Un **Boost** et le mode **Normal** n’en tiennent pas compte.
-- Après une coupure de courant, il peut être dépassé de 5 minutes de charge au plus.
-- Si une autre voiture a été branchée pendant que le délestage, ou autre chose, retenait la charge après une coupure de courant, Nova la prend pour la première. Un **Boost** ou un objectif plus grand la charge.
+Pour limiter uniquement la recharge en cours, utilisez [**Cette charge**](user-guide.md#arrêter-cette-charge-après-une-durée-ou-une-énergie).
+
+## J’ai besoin de la voiture maintenant
+
+En mode **Solaire** ou **Programmé**, appuyez sur **Boost**, choisissez une durée (2 heures par défaut) ou **Jusqu’au débranchement**, puis **Démarrer**.
+
+Le Boost respecte le courant maximal et le délestage. Il peut lever une pause et efface une limite déjà atteinte. **Arrêter le Boost** rétablit le mode précédent sans rétablir la pause. Une coupure annule le Boost.
 
 ## L’heure et le fuseau horaire
 
-La borne demande l’heure au serveur de temps réglé sur la page **Installateur**. Après une coupure de courant, elle attend de la recevoir : sans Internet, les plages ne démarrent pas, mais le **Boost** et le soleil fonctionnent. Le serveur de temps peut être sur votre réseau : certaines box le peuvent.
+Après une coupure, la programmation attend que la borne reçoive l’heure par Internet ou depuis le serveur local configuré dans **Installateur**. Le solaire et le Boost restent disponibles. Si l’heure affichée est fausse, corrigez le fuseau et enregistrez.
 
-Après l’enregistrement, la page **Programmation** affiche l’heure de la borne, dans le fuseau enregistré. Si elle est fausse, choisissez un autre fuseau et appuyez sur **Enregistrer**.
-
-## Revenir à une version plus ancienne
-
-À faire avant d’installer un firmware plus ancien, dans cet ordre :
-
-1. Choisissez le mode **Arrêt**.
-2. Pour un firmware d’avant les limites de charge, utilisez aussi **Enlever la limite** de cette charge.
-3. Dans **Réglages** > **Programmation**, appuyez sur **Effacer la programmation**.
-4. Attendez une minute et vérifiez qu’aucune alerte « Réglages non enregistrés » n’apparaît.
-
-Sinon, l’ancien firmware démarre en mode Arrêt à 6 A et dit que vos réglages sont perdus. Après l’installation, choisissez de nouveau votre mode.
+[Après une coupure](troubleshooting.md#programmation-après-une-coupure) · [Revenir à une ancienne version](installation.md#revenir-à-un-firmware-plus-ancien)

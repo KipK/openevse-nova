@@ -1,21 +1,43 @@
 [Français](../fr/https-access.md) · [All guides](README.md)
 
-# Secure address and phone app
+# Add Nova to your phone
 
-You do not need this to use Nova. At home, it works at its usual `http://` address.
+For quick access, [open Nova](user-guide.md#find-your-charger-again) and bookmark the page.
 
-With a secure `https://` address, you can install Nova on your phone like an app, with its own icon. Nova cannot provide `https` by itself: you need a **reverse proxy**, a program on a home server or router that receives the requests and passes them on to Nova.
+To install the app with its own icon, you need an **https://** address. If your address starts with **http://**, keep using your bookmark or ask whoever manages your network to [set up HTTPS](#what-you-need).
 
-The examples use the name `nova.example.org`. Use your own.
+## Install Nova on your phone
 
-## What you need
+Open your `https://` address first.
+
+**Android, with Chrome** (not in an incognito tab):
+
+1. Open **Settings** in Nova.
+2. Press **Install on my phone**, then confirm.
+
+No button? Open Chrome's menu and choose **Add to Home screen**, then **Install**. The button also stays away when Nova is already installed. To build the app, Chrome sends the address of the page to Google.
+
+**iPhone or iPad, with Safari** (not yet checked on a real device):
+
+1. Tap the **Share** button.
+2. Tap **Add to Home Screen**.
+
+If you had added Nova to your home screen before, over `http://`, remove that icon and install again.
+
+---
+
+## Set up HTTPS on your network
+
+Nova uses HTTP. To provide an HTTPS address, run a **reverse proxy** on a server or router to forward requests to Nova. Replace `nova.example.org` with your own domain name in the examples.
+
+### What you need
 
 - A valid certificate for the name: the browser must show no warning.
 - A name used only for Nova: `https://nova.example.org/` works, `https://example.org/nova/` does not.
 
 **Think before you open it to the Internet.** Anyone who reaches Nova can start and stop a charge. A proxy open to the Internet must ask for its own login.
 
-## Set up Nova
+### Set up Nova
 
 Do this from the usual `http://` address of your charger.
 
@@ -25,7 +47,7 @@ Do this from the usual `http://` address of your charger.
 
 Only add names you control.
 
-## Set up the proxy
+### Set up the proxy
 
 For whoever runs the proxy. It must:
 
@@ -65,7 +87,7 @@ server {
 }
 ```
 
-### When something looks wrong
+#### When something looks wrong
 
 | What you see | Why | What to do |
 |---|---|---|
@@ -76,21 +98,3 @@ server {
 | A firmware update fails with `Connection reset or unexpected reply` | The proxy refuses large requests | Allow at least 2 MB, or update from the `http://` address |
 | Some saves fail, or the page shows `Unexpected EOF while reading request` | The login cookie reaches Nova | Remove cookies in the proxy (`proxy_set_header Cookie "";`) |
 | The browser asks for a password again and again | The proxy uses the browser's password window | Use a login page |
-
-## Install Nova on your phone
-
-Open your `https://` address first.
-
-**Android, with Chrome** (not in an incognito tab):
-
-1. Open **Settings** in Nova.
-2. Press **Install on my phone**, then confirm.
-
-No button? Open Chrome's menu and choose **Add to Home screen**, then **Install**. The button also stays away when Nova is already installed. To build the app, Chrome sends the address of the page to Google.
-
-**iPhone or iPad, with Safari** (not yet checked on a real device):
-
-1. Tap the **Share** button.
-2. Tap **Add to Home Screen**.
-
-If you had added Nova to your home screen before, over `http://`, remove that icon and install again.
