@@ -196,7 +196,7 @@ Normal use stays above 1,800 years in every case. The estimate above was too low
 
 Nothing cheap reaches 20 years, hence the recommendation.
 
-**Waits for the owner.** Until then the wear test holds the largest record to floors just under the measures, 12 years and 1 year.
+**Accepted by the owner on 2026-12-25:** the figures of the largest record, the first line of the table. v3 stays as it is. The wear test holds that record to floors just under the measures, 12 years and 1 year.
 
 ### D9. API, state
 
@@ -333,7 +333,7 @@ Later work is not blocked: Home Assistant can write the schedule and start a Boo
 | Time | The time server exists already; the time zone was missing |
 | "Clear the schedule" | Asks for a confirmation: nothing brings the slots back |
 | Boost stopped before the controller answered its start | An external stop stays in force: a resume is needed (D6b) |
-| Wear under a continuous hostile change of mode | About 1.9 years accepted, for a change to a mode that buys less stored at once (D8) |
+| Wear under a continuous hostile change of mode | About 1.9 years accepted, for a change to a mode that buys less stored at once; then 1.0 to 1.1 years with the largest record, accepted on 2026-12-25 (D8) |
 | UI size limit | 118,784 B (+ 8 KiB) accepted if the prototype of 0.3 shows that 110,592 B is not enough |
 
 Defaults announced, no objection so far: 6 slots, to the minute; a slot belongs to the day it starts; Boost refused in Off, not offered in Normal; a pause ends a Boost. **Changed, then confirmed by the owner on 2026-12-24:** the end of a slot or of a Boost without sun stops at once, instead of holding 6 A for 5 min (D6).
