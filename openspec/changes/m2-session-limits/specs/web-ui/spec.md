@@ -101,3 +101,14 @@ Every duration SHALL be shown as `m:ss` below one hour and `h:mm:ss` from one ho
 #### Scenario: Time of a session limit
 - **WHEN** a session limit of 7200 s has 4210 s counted
 - **THEN** the screen shows "1 h 10 of 2 h" and "50 min left"
+
+### Requirement: Only charge commands stop while the controller cannot be reached
+The charge commands are the mode, pause and resume, the permanent, temporary and session limits and their removal. While the controller link is not up or Nova is stalled, the UI SHALL disable only them and SHALL keep the installer actions available (login and PIN, installer limits and commissioning, Wi-Fi and system settings, access-point password, restart, factory reset, firmware update), each under its server-side guards.
+
+#### Scenario: Installer actions during a link loss
+- **WHEN** the state reports `link: down` and an installer is logged in
+- **THEN** restart, firmware update, factory reset, Wi-Fi and system settings and the installer limits stay enabled, while mode, pause, resume and the limit controls are disabled
+
+#### Scenario: Commissioning during a link loss
+- **WHEN** an installer sets the installer maximum while the state reports `link: down` and the request answers 200
+- **THEN** the UI says the value is saved and will be used when the controller answers again, and the Charge screen still shows no current figure

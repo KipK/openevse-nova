@@ -42,6 +42,7 @@ The limit only closes a gate: it never raises a current, and it is a convenience
 - `solar-divert`: that release is not a start.
 - `firmware-update`: an unconfirmed image may write an older record format.
 - `config`: the limit in the user record.
+- `api-auth`: the session limit commands are open like the other charge commands.
 - `local-api`: two commands, one state field, one gate name.
 - `web-ui`: setting and following the limit; the main action once it is reached.
 
