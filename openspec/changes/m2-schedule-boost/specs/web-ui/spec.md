@@ -34,7 +34,7 @@ Settings SHALL offer a Schedule section, without an installer session. While the
 - **THEN** the Charge screen says that the schedule is off and that another mode must be chosen, and offers the other modes
 
 ### Requirement: The Schedule page edits slots in plain words
-The page SHALL edit up to 6 slots with days, start and end, and say when a slot ends the next day. It SHALL offer the goal in kWh, and the sun option only while solar charging is on. It SHALL use the shared form, save and leave rules of the other settings pages.
+The page SHALL edit up to 6 slots with days, start and end, and say when a slot ends the next day. It SHALL offer the goal in kWh, set with the control of the limit dialog, and the sun option only while solar charging is on. It SHALL use the shared form, save and leave rules of the other settings pages.
 
 #### Scenario: Overnight slot
 - **WHEN** the user types 22:00 and 06:00
@@ -68,7 +68,7 @@ The page SHALL offer the time zones that the browser knows, with the stored one 
 - **THEN** the page says that the charger asks the time server set on the Installer page, and that without one the slots do not start; it does not say that the Internet is missing or that waiting is enough
 
 ### Requirement: Boost is one tap away when it helps
-In modes Solar and Scheduled the Charge screen SHALL offer Boost beside the main action, with 1 h, 2 h, 4 h and until unplugged, and one line: charge now, without waiting for the sun or the hours. While one runs it SHALL show the time left, or that it lasts until unplug, and "Stop the Boost". While a session limit is reached, the choice SHALL say that the charge goes on without that limit. It SHALL NOT be offered in modes Normal and Off.
+In modes Solar and Scheduled the Charge screen SHALL offer Boost beside the main action, for a duration or until unplugged, and one line: charge now, without waiting for the sun or the hours. While one runs it SHALL show the time left, or that it lasts until unplug, and "Stop the Boost". While a session limit is reached, the choice SHALL say that the charge goes on without that limit. It SHALL NOT be offered in modes Normal and Off.
 
 #### Scenario: Start
 - **WHEN** the user chooses Boost, then 2 h
