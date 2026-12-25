@@ -13,7 +13,10 @@ Two facts shape everything. A car reports rarely, and says nothing while it slee
 | F1 | A reading is `value or error` + `Live/Retained{at_ms}`, 16 B; the value is an `i32` in thousandths. An error replaces the value | `crates/evse-core/src/measurement.rs` (read) |
 | F2 | 8 quantities exist, and `configured` is a `u8`, with an assertion that `COUNT` fits | `measurement.rs`, `crates/api/src/mqtt/dispatch.rs:61`, `shedding/inputs.rs:241` |
 | F3 | A retained message is dropped unless the option is on, except for the dynamic power limit; it never replaces a live value of the same MQTT session | `dispatch.rs:241-247` |
-| F4 | A settings store empties every reading and starts a new session | `dispatch.rs:146` |
+| F3b | The retain flag of a delivery is set only for the replay at a subscription. A publisher that uses `retain: true` still reaches a connected Nova as live | MQTT 3.1.1 § 3.3.1.3; MQTT 5 with "retain as published" at 0, as `minimq` sends it (`types.rs:67`) |
+| F4 | An MQTT store empties every reading and changes one revision, `rev`. The session ends when `rev` moves; old writes and commands are dropped by it; shedding, solar and the voltage forget all they kept when it moves | `dispatch.rs:146, 185`, `command.rs:246`, `firmware/esp32/src/mqtt.rs:261`, `shedding/inputs.rs:247`, `charger/mod.rs:369-379` |
+| F4b | A refused SUBSCRIBE leaves the connection up: `minimq` returns `Peer(Rejected)` | `m3-mqtt-discovery` A17 |
+| F4c | Under MQTT 3.1.1 the broker is not told the 512 B bound: a larger message ends the session, on any topic | `firmware/esp32/src/mqtt.rs:103, 556` |
 | F5 | A session limit is `{value, from, reached}`; `follow()` latches `reached` in the control turn, which closes the gate `session_limit`. Unplug, resume, Boost and Off to another mode end it by existing code | `charger/session_limit.rs`, `user.rs:242-269`, `mod.rs:1121, 1186, 1388` |
 | F6 | The debounced presence is known each turn; an unplug and a plug-in are seen there | `charger/mod.rs:1107-1124`, `charger/energy.rs:22-34` |
 | F7 | After a restart with a car connected, presence goes from unknown to present: no plug-in is seen | `charger/energy.rs:22-24` |
@@ -22,21 +25,28 @@ Two facts shape everything. A car reports rarely, and says nothing while it slee
 | F10 | A parsed settings body carried in `Call` enlarges the HTTP task pools; the schedule passes its raw body for that reason (+2,640 B measured otherwise) | `m2-schedule-boost`, probe 0.2 |
 | F11 | MQTT settings are held up to three times (in force, queued, being written); two topics more cost 352 B of static memory | `crates/config/src/manager.rs`; `m2-solar-divert`, measured |
 | F12 | `Keys(u8)` of the map check uses `1 << key`: key 8 does not fit | `crates/nvs-map/src/map/check.rs:55-86` |
+| F12b | `topics()` pairs the topics of the MQTT record with `Quantity::ALL` in order, and `TOPIC_COUNT` is `Quantity::COUNT`. `configured_bits` is called at the start and after an MQTT store | `record.rs:210, 214`; `firmware/esp32/src/control.rs:88`, `mqtt.rs:210` |
 | F13 | The published topics table holds 47 rows after `m3-mqtt-discovery`, 64 at most | `crates/api/src/mqtt/publish.rs:134-136` |
 | F14 | `release esp32` measured 1,334,928 B before discovery, which may add up to 31,000 B | `m3-mqtt-discovery` design A1 and its budget |
 | F15 | TeslaMate publishes raw values, retained, one topic each: `battery_level` 88, `est_battery_range_km` 372.5, `charge_limit_soc` 90, but `time_to_full_charge` 1.83 in hours. Empty when the car gives none | https://docs.teslamate.org/docs/integrations/mqtt |
 | F16 | How often a car reports, and what each integration does while it sleeps | unverified, differs by brand: D2 is chosen so that it does not matter for safety |
 | F17 | Home Assistant converts a `distance` entity between km and mi; `battery` takes % only | Home Assistant `number/const.py`, dev branch, 2026-12-25 |
+| F18 | The caps of shedding and solar are worked out from the current that the car draws | `shedding/shedder.rs:120-139, 283-359` |
 
 ## Decisions
 
 ### D1. Four more quantities in the existing path
 
-`Quantity` gains `VehicleSoc`, `VehicleRange`, `VehicleChargeTimeLeft` and `VehicleChargeLimit`; `configured` becomes a `u16`. Subscription, parsing, error codes, hand-off between cores and the rule of F4 are reused. The range unit travels with `configured` in `ReadingCells`, so topics, unit and revision change together. Load shedding and solar charging do not read these quantities.
+`Quantity` gains `VehicleSoc`, `VehicleRange`, `VehicleChargeTimeLeft` and `VehicleChargeLimit`, after the eight others; `configured` becomes a `u16`. Parsing, error codes and the hand-off between cores are reused. `TOPIC_COUNT` of the MQTT record becomes the constant 8, no longer `Quantity::COUNT` (F12b). Both callers of `configured_bits` then pass the two records.
 
-A small module `charger/vehicle.rs` in `evse-core` turns readings into available values. API, MQTT and page read its result, never the readings.
+**Two revisions.** `ReadingCells` keeps `rev`, moved by every store, and gains `meter_rev`, moved by an MQTT or measurement store only.
+- The session, its writes and its commands go on using `rev`: after any store the session starts again, and what is late is dropped.
+- `observe_grid` receives `meter_rev`. A store of the vehicle settings clears the four vehicle readings, sets the range unit and moves `rev`, in one critical section. The meter's readings, the dynamic limit, the voltage and what shedding and solar learned stay. The meter is silent for the time of a reconnection, which the refresh delay already covers.
+- `charger/vehicle.rs` follows `rev`. An MQTT or measurement store clears everything, as today.
 
-Vehicle topics are subscribed after the measurement topics.
+`charger/vehicle.rs`, new in `evse-core`, turns readings into available values and judges the limits. API, MQTT and page read its result.
+
+**Subscriptions are optional.** They are sent from the main loop once the session is `connected`, after `set/+` and `homeassistant/status`, by the mechanism of `m3-mqtt-discovery` D5: one at a time, so that a refusal is known to be that topic's (F4b). A refusal, or no answer in 10 s, keeps the session, sets `last_error` `refused` and names the topic in `installer/vehicle` until the session ends. The announcements do not wait for them.
 
 ### D2. When a value is available
 
@@ -49,45 +59,58 @@ A value is available when its last message is a number in range, at most **24 h*
 | Car's charge limit | 0 to 100 % | |
 | Remaining time | 0 to 604,800 s | live, received since the charge last started, still charging |
 
-- **Why 24 h, one constant.** A sleeping car may be silent for a night. A shorter time hides a value that is still true; a longer one shows last week's. Stops do not rest on this age (D3).
+- **Why 24 h, one constant.** A sleeping car may be silent for a night. A shorter time hides a value that is still true; a longer one shows last week's. Stops do not rest on this age (D3). Ages saturate.
 - An unreadable or out-of-range message, `unavailable` or an empty one ends the value at once. So do a restart and any store of MQTT, measurement or vehicle settings.
 - **Unplugging does not clear the values.** The plan said it would. But a car that publishes only on change would then show nothing, and offer no limit, just after it is plugged in. D3 protects the stop instead.
-- **Retained messages are always accepted**, whatever "use retained values": they are how TeslaMate gives a value to a client that connects. Their true age is unknown, so they show a value and offer a limit, but never stop a charge. The 24 h count from reception.
+- **Retained messages are always accepted**, whatever "use retained values": they give a value to a client that connects. Their true age is unknown, so they show a value, marked old, and offer a limit, but never stop a charge. The 24 h count from reception.
 - The remaining time shown is the value less its age, and nothing once it runs out: it is useless when old.
 - Values are shown rounded down to a whole number. Comparisons use thousandths: 79.9 % is shown as 79 % and does not reach 80 %.
 
 ### D3. What stops a charge
 
-A limit is reached when **one live message, received since the vehicle was plugged in**, gives a value at or above the target, in the limit's unit, while a session is open.
+**The plug-in** is the control turn where presence becomes known present: from absent, or from unknown after a start (F6, F7).
 
-- "Plugged in" is the turn where presence becomes known present, the start of Nova included (F7).
+For the state of charge and the range, `vehicle.rs` keeps two numbers:
+
+| | Set by | Erased by |
+|---|---|---|
+| `live`: the last live number in range **received strictly later than the plug-in** | each such message, except a repeat of `known` while `live` is empty | a plug-in, any store that clears the vehicle readings |
+| `known`: what was known without it | the plug-in: the last number received until then, of any kind; then each retained number, while `live` is empty | a store that clears the vehicle readings |
+
+**A limit is reached when `live` is at or above its target**, in the limit's unit, while a session is open.
+
+- A retained, unreadable or out-of-range message does not erase `live`. So a live 62, a reconnection with a retained 62, then a limit of 50 %: reached at once.
+- **A repeat of the known value reaches nothing.** 90 % from yesterday, the car comes home at 40 %, the automation sends 90 again: ignored. The first different number ends this. The price: a car plugged in at 85 %, limit 80 %, stops only when it reports 86.
+- Retained numbers feed `known` for the same reason after a restart of Nova, when nothing was known at the plug-in.
 - **One message, no confirmation.** The next may come an hour later. A false one stops the charge early; the user resumes.
-- **No age rule.** While a car charges its state of charge only rises, so an older message of the same plug-in stays a good reason to stop.
-- A value from before the plug-in may be another car's or yesterday's, and a retained one may be of any age: neither stops anything. A limit set below the present live value is reached at once.
+- **No age rule.** While a car charges its state of charge only rises.
+- The control turn sees only the latest message of each topic: a value replaced within the same turn does not count.
 - Nova cannot know which car is connected. With two cars, the topics tell about one of them only. The guide says so.
 
 ### D4. The new limits are session limits
 
-`LimitValue` gains state of charge (1 to 100 %) and range (10 to 1,000 km, or mi). They use F5 unchanged: one limit at a time, set and removed the same way, ended by unplugging, and once reached by a resume, a Boost or leaving mode Off. Solar, schedule and load shedding do not know them. `from` stays 0: they are absolute, and count nothing.
+`LimitValue` gains state of charge (1 to 100 %) and range (10 to 1,000 km, or mi). They use F5: one limit at a time, set and removed the same way, ended by unplugging, and once reached by a resume, a Boost or leaving mode Off. Solar, schedule and load shedding do not know them. They are absolute, and count nothing.
 
 - **Setting one needs its value available**, for every client: `vehicle_value_unavailable` otherwise. A limit accepted without a source would silently never stop.
+- **A reached limit asked again stays reached.** Same kind and unit, target at or below the one reached: accepted, nothing changes, no revision, no write, value available or not. Otherwise an automation that repeats "80 %" would open the gate, and with a value gone or down to 79 the charge would start again by itself. A higher target or another kind replaces it. After a resume no limit is in force: the same automation then stops the charge again, which the guide says.
 - **Once set, it stays** until unplugged or removed, even with the value gone. The charge goes on, and stops if a message at or above the target arrives later.
+- **It remembers whether it was set with a car connected.** After a power cut during which the car left, such a limit ends, like a time limit that has counted (`user.rs`, `end_limit_of_a_past_session`). One set before the plug-in waits for the car, as today.
 - **No conversion.** The limit keeps the unit it was set in. If the installer changes the unit, the limit finds no value of its unit: same as a missing value.
 
 Rejected: a separate limit beside the time or energy one (two gates, two sets of rules, no request for it).
 
 ### D5. Storage
 
-- **Topics**: record `Vehicle`, key 8, fixed part = four topics of at most 52 B and the unit. About 220 B at most. Absent or unreadable: no topics, a log line, and no warning, as nothing but comfort is lost. Nothing of this kind is written before the image mark, and stores are refused as `image_not_confirmed`, like the MQTT kind. The limits per kind of `evolve-nvs-config` D7 are applied here. The map gets a new map code, and `Keys` becomes a `u16` (F12).
-- **Limit**: entry 1 of the user record: kind (state of charge, km, mi), target, reached. The fixed session limit is then empty; if a damaged record holds both, the fixed one wins. An older image drops the entry: the charge goes on without a limit.
+- **Topics**: record `Vehicle`, key 8, fixed part = four topics of at most 52 B and the unit. About 220 B at most. Absent or unreadable: no topics, a log line, and no warning, as nothing but comfort is lost. Nothing of this kind is written before the image mark, and stores are refused as `image_not_confirmed`, like the MQTT kind: it is not in `ROLLBACK_KINDS`. The limits per kind of `evolve-nvs-config` D7 are applied here. The map gets a new map code, and `Keys` shifts by `key - 1` (F12).
+- **Limit**: entry 1 of the user record: kind (state of charge, km, mi), target, reached, set with a car connected. "If dropped": the charge goes on without a limit. The fixed session limit is then empty. An entry with an invalid value makes the whole record unreadable, by the rule of `evolve-nvs-config` D2; if both limits are present and valid, the fixed one wins.
 - **One job slot for both the MQTT and the vehicle records.** It saves a copy of the topics (F11), and it makes the checks between the two records safe: a store never checks against topics that another store is about to replace. The second is refused as busy.
 - **Checks in both directions**: all topics are distinct across the two records, and none is under the base topic. Otherwise Nova could read its own `vehicle_soc_pct`.
 - Factory reset erases the record after the MQTT one.
 
 ### D6. API
 
-- `GET` and `PUT /api/v1/installer/vehicle`: `soc_topic`, `range_topic`, `range_unit` (`km`, `mi`), `charge_time_left_topic`, `charge_limit_topic`; the reading adds `readings` and `mqtt_state` as in `installer/measurements`. A resource of its own because of F9. The raw body goes through `Call` (F10).
-- State: `vehicle`, `null` without a topic, otherwise `soc_pct`, `range_km` or `range_mi`, `charge_time_left_s`, `charge_limit_pct`, and `age_s`. A member is absent without a topic, `null` when not available. `age_s` is the age of the state of charge, or of the range without one; `null` when that value is retained or missing. Like the other ages, it does not trigger a stream message by itself.
+- `GET` and `PUT /api/v1/installer/vehicle`: `soc_topic`, `range_topic`, `range_unit` (`km`, `mi`), `charge_time_left_topic`, `charge_limit_topic`; `GET` adds `readings` and `mqtt_state` as in `installer/measurements`, and `refused`, the names of the topics that the broker refused. A resource of its own because of F9. The raw body goes through `Call` (F10). `PUT` answers like the measurements: 422 `invalid_field`, 409 `image_not_confirmed`, 503 `busy` (a store of this record or the MQTT one under way) or `storage_error`.
+- State: `vehicle`, `null` without a topic, otherwise `soc_pct`, `range_km` or `range_mi`, `charge_time_left_s`, `charge_limit_pct`, `soc_age_s` and `range_age_s`. A member is absent without its topic, `null` when not available; an age is also `null` when its value is retained. An age that grows and a remaining time that elapses send no stream message: the digest takes whether each age exists, and the expected end of the charge instead of the time left.
 - Session limit: `soc_pct`, `range_km` or `range_mi` in the command; `target_soc_pct`, `target_range_km` or `target_range_mi` with `reached` in the state, and no `used`.
 
 ### D7. MQTT and Home Assistant
@@ -103,13 +126,14 @@ Rejected: a separate limit beside the time or energy one (two gates, two sets of
 
 - Topic and entity exist only while their source topic is configured. They do not follow the availability minute by minute: entities that come and go break dashboards. A value not available is `None`; a limit set at that time is refused with its reason.
 - The two range topics are in the chosen unit, given in the announcement. Always km was rejected: it needs conversions, and a slider in the wrong unit for miles. `session_limit_range` is `None` while a limit in the other unit is in force.
+- The step of 10 is a comfort of the slider: Home Assistant may show the range in the other unit and send a fraction, so the command template rounds to a whole number.
 - `session_limit_kind` gains `soc` and `range`. Commands: `set/session_limit_soc_pct` and `set/session_limit_range`, `0` removes a limit of that kind. 53 topics (F13), 13 commands.
 
 ### D8. Web page
 
-- **Settings, "Vehicle"**: the four topics, each with its last value or a plain error. The unit appears once a range topic is entered. No other text than one line and the help window.
-- **Limit window**: beside duration and energy, "Battery" and "Range", each only while its value is available. Steps of the slider: 5 % and 10 km or mi; − and + move by 1 % and 10. When the car's own limit is known and lower than the target, one line says that the car will stop first. A limit in force stays removable without its value.
-- **Charge screen**: no new line, as it must not scroll. With a state of charge available, the tile of the measured current shows it instead ("62 %"), or the range without one; the current stays in Details. With a new limit in force the tile shows the value and the target ("62 / 80 %", "– / 80 %" without a value). Older than 1 h, the tile uses the existing style of old values.
+- **Settings, "Vehicle"**: the four topics, each with its last value or a plain error. A topic that the broker refused says so on its row. The unit appears once a range topic is entered. No other text than one line and the help window.
+- **Limit window**: beside duration and energy, "Battery" and "Range", each only while its value is available. Steps of the slider: 5 % and 10 km or mi; − and + move by 1 % and 10. When the car's own limit is known and lower than the target, one line says that the car will stop first. A limit in force stays removable without its value. "Counts from plug-in" is said for a time or an energy only. While a limit is reached, asking for the same or a lower target is confirmed by the reached limit in the state (`confirms` in `commands.svelte.ts` compares the target today).
+- **Charge screen**: no new line, as it must not scroll. With a car connected and a state of charge available, the tile of the measured current shows it instead ("62 %"), or the range without one; the current stays in Details. With a new limit in force the tile shows the value and the target ("62 / 80 %", "– / 80 %" without a value). Older than 1 h or of unknown age, the tile uses the existing style of old values. When the value shown is at or above the target and the limit is not reached, the banner says that Nova waits for a new value from the car, in the place and with the priority of "counts from plug-in" today.
 - **Details**: the four values and "updated 3 h ago".
 - Nothing about vehicles appears anywhere else without a topic.
 
@@ -123,7 +147,7 @@ Estimates, from similar changes (`m2-session-limits` +9,904 B, `m2-solar-divert`
 | Page, gzip | +2,500 to 3,000 B | 118,784 B in all |
 | Static memory, esp32 | +700 B | +1,000 B |
 | Heap of an MQTT session | +300 B | +400 B |
-| `STATE_BUF` | +130 to 180 B | +192 B |
+| `STATE_BUF` | +150 to 205 B | +224 B |
 
 With discovery at its full budget the image is at most 1,365,928 B, so this change ends under 1,385,928 B: at least 36,900 B stay under the new gate for what follows. Static memory is taken from `MAIN_BYTES`, so that the main stack keeps its margin.
 
@@ -136,34 +160,47 @@ With discovery at its full budget the image is at most 1,365,928 B, so this chan
 | Reading the values | broker, integration or car silent | shown until 24 h, then not available; the charge goes on |
 | | Nova restarts | no value until a message; a stored limit stays in force |
 | | retained value replayed at a reconnection | shown and offers a limit, never stops (D3) |
+| | old value sent again as live | a repeat of the known value: reaches nothing. Any other old number at or above the target: early stop, one resume ends it |
 | | hostile or absurd payload | an error, or out of range: not available. In range: at worst an early stop, never a current or a start |
 | | flood | the bounds of the measurement topics apply |
 | | another car's value | received before the plug-in: ignored. After it: may stop early, said in the guide |
+| | message received before presence is known, after a start | not `live`: it only becomes the known value |
+| Subscribing | broker refuses a vehicle topic, or no answer in 10 s | the session, the meter's values and shedding go on; the topic is named in `installer/vehicle` |
+| | broker that drops the connection instead of refusing | reconnection with the backoff, shedding on its fallback, as in `m3-mqtt-discovery`; the guide says to remove the topic |
+| | message above 512 B on a vehicle topic, MQTT 3.1.1 | the session ends, and every session if the message is retained: shedding falls back, which lowers or pauses. The status shows the error; the guide says to clear or remove the topic. Under MQTT 5 the broker withholds it |
 | Setting a limit | value just gone, unit just changed | refused, the limit in force unchanged |
+| | the same limit repeated while it is reached | accepted, nothing changes, the gate stays closed (D4) |
 | | client gone after the request | applied once or not at all, visible in the state, as today |
 | | two clients | the last one wins, as today |
 | Limit reached | message during a pause or at a closed gate | latched; the pause stays |
-| | message older than the plug-in, order changed | ignored: receive time against plug-in time |
+| | message older than the plug-in, order changed | ignored: received not later than the plug-in |
 | | restart or power cut before it is stored | the limit is back in force and stops at the next live message at or above the target; until then the charge may go on |
 | | restart after it is stored | still reached, gate closed before anything is sent |
 | | write error | retried like every reached limit; the gate is closed in memory meanwhile |
 | | resume, Boost | the limit ends first, so the same value does not pause again |
 | Unplugging | with or without a value | the limit ends; the next car is not concerned |
+| | during a power cut | a limit reached, or set with a car connected, ends at the first known absence; one set before the plug-in waits |
+| | car swapped while the controller link is down | Nova sees no unplug: the limit goes on for the second car, reached or not, as a time limit does today. Early stop or pause at worst; one resume ends it |
 | Storing the topics | error or power cut | the old or the new record, never a mix |
 | | another store of either record under way | refused as busy |
-| | load shedding on | the readings restart from empty: the existing fallback until the meter's next message, as after any MQTT store |
+| | load shedding on | the session starts again; the meter's readings, the dynamic limit and the caps stay (D1). A reconnection longer than the refresh delay gives the existing fallback |
+| | client gone during the `PUT` | the store goes on; the next `GET` shows it |
+| | factory reset requested | a store under way ends, one that waits is refused, then the records are erased in order |
 | | before the image mark | refused, nothing written |
 | Factory reset | power cut at any step | the existing order goes on from the Off |
 
 ## Invariants
 
-- I1. No vehicle value, for any sequence of messages, raises the permitted current, opens another gate or sends a frame other than those of a session limit reached (task 1.4).
-- I2. A retained message, or one received before the plug-in, never makes a limit reached (tasks 1.3, 1.4).
+- I1. No vehicle value, for any sequence of messages, raises the permitted current, opens a gate or sends a frame other than those of a session limit reached (task 1.4).
+- I2. A limit is reached only by a live number received strictly after the plug-in, that is not a repeat of the known value (tasks 1.2, 1.4).
 - I3. With no message, a limit by state of charge or range never pauses a charge (task 1.3).
 - I4. A new session never starts with a reached limit (task 1.3).
 - I5. No topic read by Nova is under its base topic or used twice, whatever the order of the stores (task 2.3).
 - I6. No item of the vehicle kind is on flash before the image mark (task 2.2).
 - I7. An entity number is `None` or in the range announced (task 3.4).
+- I8. A store of the vehicle settings changes no reading of the meter, no cap and no gate (task 1.1).
+- I9. A reached limit asked again at the same or a lower target never opens its gate (tasks 1.3, 1.4).
+- I10. No answer to a vehicle subscription ends the session (tasks 4.1, 4.2).
 
 ## Rejected
 
@@ -173,7 +210,7 @@ With discovery at its full budget the image is at most 1,365,928 B, so this chan
 
 ## Risks
 
-- A tool that sends again an old value as a live message can stop a charge early. Visible in the banner, and one resume ends it. Said in the guide.
+- A tool that sends an old value other than the last known one can stop a charge early. Visible in the banner, and one resume ends it. The automation of the guide triggers on a change, skips `unavailable` and `unknown`, and uses `retain: true`: Nova gets the value back after a reconnection, and the message still arrives live (F3b).
 - A car that reports every 30 minutes goes past the target by that much. Said in the guide; the car's own limit is the exact one.
 - Many integrations give the remaining time in hours or minutes. The guide has a conversion example.
 - The code of the two other changes may differ from what is written here. Task 0.2 checks it first.
@@ -185,5 +222,5 @@ Each is a small edit, before group 1.
 1. A value stays available 24 h without a message (one constant).
 2. Unplugging does not clear the values; the plan said it would (D2).
 3. A limit is refused while its value is not available, for an automation too (D4).
-4. One live message at or above the target is enough to stop (D3).
+4. One new live message at or above the target is enough to stop (D3).
 5. On the Charge screen the battery replaces the measured current, which stays in Details (D8).

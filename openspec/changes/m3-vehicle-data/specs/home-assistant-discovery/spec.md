@@ -30,6 +30,10 @@ Nova SHALL announce `vehicle_soc`, `vehicle_range`, `vehicle_charge_time_left` a
 - **WHEN** the installer changes the unit from km to miles
 - **THEN** the same two entities announce `mi`
 
+#### Scenario: Range shown in the other unit
+- **WHEN** the unit is km, Home Assistant shows `session_limit_range` in miles, and the user sets it to 200
+- **THEN** Nova receives a whole number of km and the limit is 321 or 322 km
+
 #### Scenario: Car silent
 - **WHEN** the state of charge is not available
 - **THEN** `vehicle_soc` reads unknown, and the entity stays

@@ -43,18 +43,18 @@ The state SHALL carry `session_limit`: `null`, or an object with `reached` and e
 ## ADDED Requirements
 
 ### Requirement: A vehicle limit without its value is refused
-A session limit by state of charge or range SHALL answer 409, `vehicle_value_unavailable`, while that value is not available in the unit of the request.
+A session limit by state of charge or range SHALL answer 409, `vehicle_value_unavailable`, while that value is not available in the unit of the request, except a reached limit asked again (`session-limits`).
 
 #### Scenario: Value not available
 - **WHEN** a client posts {"soc_pct": 80} and no state of charge is available
 - **THEN** the response is 409 with code "vehicle_value_unavailable" and the limit in force is unchanged
 
 ### Requirement: State reports the vehicle values
-The state SHALL carry `vehicle`: `null` without a vehicle topic, otherwise an object with a member per topic set, `soc_pct`, `range_km` or `range_mi`, `charge_time_left_s`, `charge_limit_pct`, each a whole number rounded down or `null` when not available. `age_s` SHALL be the age of the state of charge, or of the range without its topic, and `null` when that value is retained or not available. A change of age alone SHALL cause no stream message.
+The state SHALL carry `vehicle`: `null` without a vehicle topic, otherwise an object with a member per topic set, `soc_pct`, `range_km` or `range_mi`, `charge_time_left_s`, `charge_limit_pct`, each a whole number rounded down or `null` when not available. `soc_age_s` and `range_age_s` SHALL come with the first two, `null` when the value is retained or not available.
 
 #### Scenario: Two topics
 - **WHEN** the state of charge and range topics are set in km, `62.4` arrived 30 s ago and nothing arrived on the range
-- **THEN** the state holds {"soc_pct": 62, "range_km": null, "age_s": 30}
+- **THEN** the state holds {"soc_pct": 62, "range_km": null, "soc_age_s": 30, "range_age_s": null}
 
 #### Scenario: No topic
 - **WHEN** no vehicle topic is set
@@ -64,8 +64,15 @@ The state SHALL carry `vehicle`: `null` without a vehicle topic, otherwise an ob
 - **WHEN** the state of charge stops being available
 - **THEN** every stream client receives, within 1000 ms, a state where `soc_pct` is `null`
 
+### Requirement: Time alone sends no vehicle state
+An age that grows and a remaining charge time that elapses SHALL cause no stream message by themselves. The end of the remaining time, or a message that moves its expected end, SHALL.
+
+#### Scenario: Charge with a remaining time
+- **WHEN** the remaining time is 3600 s, no message arrives for 60 s and nothing else changes
+- **THEN** the stream carries no state because of the vehicle values, and the next state sent holds 3600 s less the time elapsed
+
 ### Requirement: Installer vehicle resource
-With an installer session, `GET /api/v1/installer/vehicle` SHALL return the four topics (empty when not set), `range_unit` (`km` or `mi`), `mqtt_state` and, in `readings`, the latest reading of each topic as in `installer/measurements`. `PUT` SHALL validate and store the topics and the unit in one write, apply them without a restart, and answer the resource as stored. Without an installer session both SHALL be refused.
+With an installer session, `GET /api/v1/installer/vehicle` SHALL return the four topics (empty when not set), `range_unit` (`km` or `mi`), `mqtt_state`, `readings` as in `installer/measurements`, and in `refused` the topics that the broker refused in this session. `PUT` SHALL validate and store the topics and the unit in one write, apply them without a restart, and answer the resource as stored. Without an installer session both SHALL be refused.
 
 #### Scenario: Topics stored
 - **WHEN** an installer puts a state of charge topic and the unit `mi`
@@ -79,6 +86,18 @@ With an installer session, `GET /api/v1/installer/vehicle` SHALL return the four
 - **WHEN** a client without an installer session reads or stores the resource
 - **THEN** it is refused, no topic is shown and nothing is stored
 
-#### Scenario: Topic refused
+#### Scenario: Topic not valid
 - **WHEN** an installer puts `car/#` as the range topic
-- **THEN** the response is 422 naming the range topic, and nothing is stored
+- **THEN** the response is 422 `invalid_field` naming `range_topic`, and nothing is stored
+
+#### Scenario: Refused by the broker
+- **WHEN** the broker refuses the range topic
+- **THEN** `refused` holds `range_topic` until the session ends, and `mqtt_state` is `connected`
+
+#### Scenario: Too early or busy
+- **WHEN** an installer puts topics before the running image is marked valid, or while an MQTT or vehicle store is under way
+- **THEN** the response is 409 `image_not_confirmed`, or 503 `busy`, and nothing is stored
+
+#### Scenario: Write failed
+- **WHEN** the write fails
+- **THEN** the response is 503 `storage_error`, and the topics and values in force are unchanged

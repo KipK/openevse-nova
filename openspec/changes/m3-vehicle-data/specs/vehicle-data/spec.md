@@ -7,7 +7,7 @@ Defines the values of the car that Nova reads over MQTT: state of charge, range,
 ## ADDED Requirements
 
 ### Requirement: Four optional vehicle topics
-Nova SHALL read the state of charge in %, the range in km or in miles, the remaining charge time in s and the car's own charge limit in %, each from its own MQTT topic, as a raw number parsed like a measurement. Each topic SHALL be optional and independent of the others. The unit of the range SHALL be the one chosen with the topics, and Nova SHALL convert none. Vehicle topics SHALL be subscribed after the measurement topics.
+Nova SHALL read the state of charge in %, the range in km or in miles, the remaining charge time in s and the car's own charge limit in %, each from its own MQTT topic, as a raw number parsed like a measurement. Each topic SHALL be optional and independent of the others. The unit of the range SHALL be the one chosen with the topics, and Nova SHALL convert none.
 
 #### Scenario: State of charge only
 - **WHEN** only the state of charge topic is set and `62.4` arrives on it
@@ -22,7 +22,7 @@ Nova SHALL read the state of charge in %, the range in km or in miles, the remai
 - **THEN** no vehicle value, no vehicle limit and no vehicle entity is offered
 
 ### Requirement: A vehicle value is available for 24 hours
-A vehicle value SHALL be available while its latest message is a number in range and was received at most 86400 s ago. The ranges SHALL be 0 to 100 % for the state of charge and the car's limit, 0 to 2000 km or mi for the range, and 0 to 604800 s for the remaining time. Any other message SHALL make the value unavailable at once. Unplugging SHALL change no value.
+A vehicle value SHALL be available while its latest message is a number in range and was received at most 86400 s ago. The ranges SHALL be 0 to 100 % for the state of charge and the car's limit, 0 to 2000 km or mi for the range, and 0 to 604800 s for the remaining time. Any other message SHALL make the value unavailable at once. Unplugging SHALL make no value unavailable.
 
 #### Scenario: Sleeping car
 - **WHEN** the last state of charge, `62`, arrived 20 h ago
@@ -43,6 +43,17 @@ A vehicle value SHALL be available while its latest message is a number in range
 #### Scenario: Car plugged in again
 - **WHEN** the state of charge is available, the car is unplugged and plugged in again
 - **THEN** it is still available
+
+### Requirement: Vehicle settings leave the measurements alone
+A store of the vehicle settings SHALL make every vehicle value unavailable until a new message, and SHALL change no measurement reading, no received power limit, no voltage, and nothing that load shedding or solar charging worked out from them.
+
+#### Scenario: Stored during a charge with load shedding
+- **WHEN** load shedding holds a charge at 10 A, meter values arrive every second, and the installer stores another range topic
+- **THEN** the store changes no permitted current, the meter readings and the received power limit stay, and load shedding falls back only if the next meter value is later than its refresh delay
+
+#### Scenario: Message of the earlier session
+- **WHEN** a message of the session that ends arrives after the store
+- **THEN** it changes no value and no command of that session is applied
 
 ### Requirement: Retained vehicle values are shown
 A retained message on a vehicle topic SHALL give its value, whatever the "use retained values" option, and SHALL be marked retained. It SHALL NOT replace a live value of the same MQTT session, nor give a remaining charge time.

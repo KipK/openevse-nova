@@ -31,7 +31,7 @@ Out of scope: any manufacturer API, JSON payloads, unit conversion, several cars
 
 ## Safety impact
 
-The new limits can only pause a charge. They use the existing gate `session_limit`: no new gate, no cap, no RAPI frame, no change of the resume rules. A wrong, late or hostile value can stop a charge early, or not stop it; it can never start one, raise a current or open another gate. Electrical safety stays with the controller, and the battery's with the car. `safety-reviewer` checks the design and group 1.
+The new limits can only pause a charge. They use the existing gate `session_limit`: no new gate, no cap, no RAPI frame, no change of the resume rules. A wrong, late or hostile value can stop a charge early, or not stop it; it can never start one, raise a current or open another gate. Electrical safety stays with the controller, and the battery's with the car. `safety-reviewer` checks the design, then groups 1 and 2.
 
 ## Impact
 

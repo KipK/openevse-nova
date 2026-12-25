@@ -29,6 +29,10 @@ The limit control SHALL offer, beside permanent and temporary, a limit for this 
 - **WHEN** a limit of 80 % is in force and the state of charge is not available
 - **THEN** the dialog shows the limit and offers to remove it, and offers no new limit by state of charge
 
+#### Scenario: Lower target than the one reached
+- **WHEN** a limit of 80 % is reached and the user confirms 70 %
+- **THEN** the change is shown as done, and the screen still says that the charge stopped at 80 %
+
 #### Scenario: Car that stops first
 - **WHEN** the car's own limit is 80 % and the user chooses 90 %
 - **THEN** one line says that the car stops at 80 %
@@ -45,7 +49,7 @@ While a limit is in force the Charge screen SHALL show what is used and what is 
 - **THEN** the banner says that the charge stopped after 2 h as asked, and that unplugging the car removes the limit
 
 #### Scenario: Set before plug-in
-- **WHEN** a limit is in force and no vehicle is connected
+- **WHEN** a limit in time or energy is in force and no vehicle is connected
 - **THEN** the screen says that it counts from plug-in
 
 #### Scenario: No scrolling
@@ -59,6 +63,10 @@ While a limit is in force the Charge screen SHALL show what is used and what is 
 #### Scenario: State of charge lost
 - **WHEN** a limit of 80 % is in force and the state of charge is not available
 - **THEN** the screen shows the target of 80 % and no present value, and no warning
+
+#### Scenario: Waiting for a new value
+- **WHEN** a limit of 80 % is in force and not reached, the state of charge shown is 85 %, and no other reason holds the banner
+- **THEN** one short line says that Nova waits for a new value from the car
 
 #### Scenario: Eighty percent reached
 - **WHEN** `reached` is true with a target of 80 %
@@ -108,12 +116,16 @@ The Vehicle section SHALL offer to an installer the four topics, each with its l
 - **WHEN** the latest message on the state of charge topic was `unavailable`
 - **THEN** its row says that the value received is not a number
 
+#### Scenario: Topic refused by the broker
+- **WHEN** the broker refused the range topic
+- **THEN** its row says that the broker does not allow this topic
+
 #### Scenario: MQTT off
 - **WHEN** MQTT is not set up
 - **THEN** the section says so and links to the MQTT section
 
 ### Requirement: The Charge screen shows the car's battery
-While the state of charge is available, or else the range, the Charge screen SHALL show it in place of the measured current, which SHALL stay in the details. A value older than 3600 s, or of unknown age, SHALL be marked as old. The details SHALL list the available vehicle values and the age. Without a vehicle topic nothing about them SHALL be shown.
+While a vehicle is connected and the state of charge is available, or else the range, the Charge screen SHALL show it in place of the measured current, which SHALL stay in the details. A value older than 3600 s, or of unknown age, SHALL be marked as old. The details SHALL list the available vehicle values and the age. Without a vehicle topic nothing about them SHALL be shown.
 
 #### Scenario: Battery at sixty-two percent
 - **WHEN** the state of charge is 62 % and a charge runs
@@ -122,6 +134,10 @@ While the state of charge is available, or else the range, the Charge screen SHA
 #### Scenario: Old value
 - **WHEN** the state of charge arrived 3 h ago
 - **THEN** it is marked as old and the details say that it was updated 3 h ago
+
+#### Scenario: Car unplugged
+- **WHEN** the state of charge is available and no vehicle is connected
+- **THEN** the screen shows the measured current, and the details still list the state of charge
 
 #### Scenario: No vehicle topic
 - **WHEN** `vehicle` is `null`

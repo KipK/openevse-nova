@@ -43,7 +43,7 @@ With the option on, Nova SHALL accept on `<base>/set/`: `mode`, `current_limit_m
 ## ADDED Requirements
 
 ### Requirement: Vehicle limits can be set over MQTT
-With "accept commands" on, a number on `<base>/set/session_limit_soc_pct` SHALL set a limit in %, and one on `<base>/set/session_limit_range` a limit in the unit chosen for the range. Each SHALL be refused as `vehicle_value_unavailable` while its value is not available.
+With "accept commands" on, a number on `<base>/set/session_limit_soc_pct` SHALL set a limit in %, and one on `<base>/set/session_limit_range` a limit in the unit chosen for the range. Each SHALL be refused as `vehicle_value_unavailable` while its value is not available, except a reached limit asked again.
 
 #### Scenario: Eighty percent
 - **WHEN** the state of charge is available and `80` is published on `<base>/set/session_limit_soc_pct`
@@ -56,6 +56,10 @@ With "accept commands" on, a number on `<base>/set/session_limit_soc_pct` SHALL 
 #### Scenario: Car silent
 - **WHEN** the state of charge is not available and `80` is published on `<base>/set/session_limit_soc_pct`
 - **THEN** `command_refused` carries `session_limit_soc_pct` and `vehicle_value_unavailable`, and the limit in force is unchanged
+
+#### Scenario: Automation that repeats the limit
+- **WHEN** a limit of 80 % is reached and `80` is published again on `<base>/set/session_limit_soc_pct`, the state of charge being available or not
+- **THEN** nothing is refused, the limit stays reached and the charge stays paused
 
 #### Scenario: Removed without a value
 - **WHEN** a limit of 80 % is in force, the state of charge is not available, and `0` is published on `<base>/set/session_limit_soc_pct`

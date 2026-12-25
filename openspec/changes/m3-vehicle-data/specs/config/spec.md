@@ -77,7 +77,7 @@ Each vehicle topic SHALL be empty or follow the rules of a measurement topic. Me
 - **THEN** the second is refused as busy
 
 ### Requirement: A vehicle limit is stored with the user settings
-A session limit by state of charge or range SHALL be stored in the user record with its kind, its unit, its target and whether it was reached, under the same delays and write limits as a limit in time or energy. An invalid one SHALL follow the rule of an unreadable user record.
+A session limit by state of charge or range SHALL be stored in the user record with its kind, its unit, its target, whether it was reached and whether it was set with a vehicle connected, under the same delays and write limits as a limit in time or energy. An invalid one SHALL follow the rule of an unreadable user record.
 
 #### Scenario: Restart with the limit reached
 - **WHEN** a limit of 80 % was reached 60 s ago and Nova restarts with the car connected
