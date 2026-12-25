@@ -935,8 +935,8 @@ paths:
       summary: Store and apply the schedule
       description: |
         Takes the whole schedule, validates it, applies it at once and answers with what is
-        stored (written to flash within 30 s; a failure raises `settings_not_saved`). While
-        `enabled` is true it needs at least one slot and a time zone. Refused with 409
+        stored. It is written to flash within 30 s, so a restart or a power cut in between loses
+        it; a failed write raises `settings_not_saved`. While `enabled` is true it needs at least one slot and a time zone. Refused with 409
         `schedule_mode_active` when it turns the schedule off while the mode is Scheduled. No
         installer session. "Clear the schedule" is this request with every field at its default.
       security: []
@@ -1059,8 +1059,6 @@ paths:
                       max: 200000
         "503":
           $ref: "#/components/responses/Busy"
-        "504":
-          $ref: "#/components/responses/OutcomeUnknown"
   /api/v1/events:
     get:
       tags: [events]
@@ -5756,7 +5754,7 @@ components:
           type: [boolean, "null"]
           description: |
             The present local time is in a slot, whatever the goal and the mode; null while the
-            time or the time zone is unknown.
+            schedule is off, or the time or the time zone is unknown.
         goal_reached:
           type: boolean
           description: |

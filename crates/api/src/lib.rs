@@ -27,6 +27,7 @@ pub mod render;
 pub mod reset;
 pub mod revision;
 pub mod route;
+pub mod schedule;
 pub mod session;
 pub mod state;
 pub mod supervision;
