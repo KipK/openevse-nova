@@ -42,7 +42,7 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 
 ## 4. `api` and firmware glue
 
-- [ ] 4.1 Contract first: `openapi.yaml` for the resource, the commands, the mode, the state fields and the codes. Verify: examples validate, `api_version` unchanged [L1]
+- [x] 4.1 Contract first: `openapi.yaml` for the resource, the commands, the mode, the state fields and the codes. Verify: examples validate, `api_version` unchanged [L1]
 - [ ] 4.2 Resource, commands, state (`rust-dev`). Verify: the scenarios of "Schedule resource", "Mode Scheduled in the API", "Boost commands", "State reports the schedule and the Boost", "Sun outside the slots", "Sun in a slot with the goal reached"; the widest state fits its buffer [L1]
 - [ ] 4.3 Glue: the level cell, buffer, `ota.rs` assert, figures of `test_stream_heap.py` (`esp-firmware-dev`). Verify: both releases build under their gates, margin at least 1,000 B; `test_stream_heap.py` passes [L1 size, L2]
 - [ ] 4.4 Code review by a read-only `rust-dev`. Verify: findings fixed or answered
