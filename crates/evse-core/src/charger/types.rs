@@ -71,6 +71,9 @@ pub enum Mode {
     Off,
     /// Charges with spare solar power, under the solar cap.
     Solar,
+    /// Charges in the slots of the schedule. Only a value for now: every command refuses it, and
+    /// a charger restored in it charges nothing (`m2-schedule-boost` 2.0; group 3 decides).
+    Scheduled,
 }
 
 impl Mode {
@@ -204,6 +207,8 @@ pub enum Rejected {
     ModeOff,
     /// Mode Solar while the solar option is off.
     SolarOff,
+    /// Mode Scheduled while the schedule is off.
+    ScheduleOff,
     /// The listed gates are closed.
     GateClosed(Gates),
     ControllerDisabled,

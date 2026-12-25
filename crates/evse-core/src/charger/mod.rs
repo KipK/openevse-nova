@@ -594,11 +594,15 @@ impl Charger {
                     // or a disabled controller (where `Resume` is refused) nothing is
                     // resumed and an external stop stays. Deferred to the end of the
                     // minimum off time (D11).
-                    Mode::Normal | Mode::Solar if from_off && self.off_to_normal_resumes() => {
+                    Mode::Normal | Mode::Solar | Mode::Scheduled
+                        if from_off && self.off_to_normal_resumes() =>
+                    {
                         self.decide_resume()
                     }
-                    Mode::Normal | Mode::Solar if from_off => self.run.leave_off(),
-                    Mode::Normal | Mode::Solar => {}
+                    Mode::Normal | Mode::Solar | Mode::Scheduled if from_off => {
+                        self.run.leave_off()
+                    }
+                    Mode::Normal | Mode::Solar | Mode::Scheduled => {}
                 }
                 changed
             }
@@ -656,6 +660,7 @@ impl Charger {
                 .map(|_| ()),
             Command::Resume => self.resume_check(&self.resolve_now()).map(|_| ()),
             Command::SetMode(Mode::Solar) if !self.solar.enabled() => Err(Rejected::SolarOff),
+            Command::SetMode(Mode::Scheduled) => Err(Rejected::ScheduleOff),
             Command::SetSessionLimit(value) => value.check(),
             Command::SetMode(_)
             | Command::ClearTemporaryLimit
@@ -1244,7 +1249,7 @@ impl Charger {
             self.now_ms,
             self.cfg.installer_max_ma,
             self.user.limit(),
-            self.user.settings.mode == Mode::Off,
+            closes_mode_gate(self.user.settings.mode),
         );
         inputs.firmware_update = self.update_hold_in_force();
         inputs.session_limit_reached = self.user.session_limit_reached();
@@ -1639,6 +1644,12 @@ impl Charger {
     }
 }
 
+/// Mode Off, and mode Scheduled until it has its own decision (`m2-schedule-boost`, group 3): a
+/// record that holds it never charges.
+fn closes_mode_gate(mode: Mode) -> bool {
+    matches!(mode, Mode::Off | Mode::Scheduled)
+}
+
 /// The resolution before any input: no reading, and no sun proven.
 // Always inline, for the boot stack of the firmware: `control::build` is 2,288 B with it, 4,416 B without.
 #[inline(always)]
@@ -1655,7 +1666,7 @@ fn first_resolution(
         0,
         cfg.installer_max_ma,
         user.limit(),
-        user.settings.mode == Mode::Off,
+        closes_mode_gate(user.settings.mode),
     );
     inputs.session_limit_reached = user.session_limit_reached();
     if user.settings.mode == Mode::Solar {
