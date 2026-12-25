@@ -20,7 +20,7 @@ The dashboard card is a separate, later project. This change fixes the contract 
 | A8 | The broker sets the retain flag only on a message sent because of a new subscription | MQTT 3.1.1 §3.3.1.3; MQTT 5 with Retain As Published = 0 |
 | A9 | A session starts clean, so commands sent while Nova is away are not delivered later | `m2-mqtt-client` D3 |
 | A10 | Home Assistant ignores unknown keys in a discovery payload | `extra=REMOVE_EXTRA` in `homeassistant/components/mqtt/{sensor,number,select,binary_sensor,button,event}.py`, read 2026-12-25 |
-| A11 | `None` sets a sensor, a binary sensor and a number to unknown | same files: `PAYLOAD_NONE`, `payload_reset`. For a select: **unverified** |
+| A11 | `None` sets a sensor, a binary sensor, a number and a select to unknown | same files: `PAYLOAD_NONE`, `payload_reset`; `select.py` `_message_received`: a payload equal to `none`, any case, clears the option |
 | A12 | An empty retained payload on a discovery topic removes the entity | Home Assistant MQTT documentation |
 | A13 | The start message of Home Assistant is `online` on `homeassistant/status`, not retained by default | `mqtt/const.py` `DEFAULT_BIRTH` |
 | A14 | A card can read the unique ids of a device's entities without an administrator account: `config/entity_registry/get_entries` has no `require_admin` | `components/config/entity_registry.py:153`, read 2026-12-25 |
@@ -99,7 +99,7 @@ The two bytes count in `mqtt_record_len`: everything at its longest is 98 B too 
 | UI | the budget of `web-ui`, reported with `tools/ui-size.sh` |
 
 ### D9. What the owner's Home Assistant sees
-Nothing until the option is turned on. The first check runs against a throwaway Home Assistant container; turning the option on at the owner's home is theirs to decide.
+Nothing until the option is turned on. No local Home Assistant is set up (owner, 2026-12-25): the checks against a real one are made on the owner's, in group 7, and turning the option on there is theirs to decide. Before that, the announcements are checked at L1 (fields, sizes) and at L2 (a test client on the broker of the suite), and the facts about Home Assistant come from its source and documentation.
 
 ### D10. Owner's agreement
 2026-12-25: the owner agrees to the proposal and to the list of entities. Schedule slots are shown, not edited, over MQTT.

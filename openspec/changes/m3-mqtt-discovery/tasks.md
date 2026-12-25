@@ -5,7 +5,7 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 ## 0. Gates and probes (before any code)
 
 - [ ] 0.1 Probe the flash and RAM cost on a throwaway branch (`esp-firmware-dev`): the two tables of D2 with ten entities of each component, the pass, `set/+` with three commands. Verify: `release esp32` size, statics, session future and `test_stream_heap.py` figures extrapolated in D8; above a bound: stop, ask the owner [L1 size, L2]
-- [ ] 0.2 Probe Home Assistant in a local container with Mosquitto, never the owner's: one hand-written announcement per component, `None` on a select (A11), the empty message, a sensor replaced by a number with the same key, the lookup of D3 with a non-administrator account. Verify: A11, A12 and A14 completed in design.md; Home Assistant version noted
+- [x] 0.2 Settle A11, A12 and A14 from the source and documentation of Home Assistant, with no local instance (owner, 2026-12-25). Verify: design.md
 - [ ] 0.3 Design review by a fresh `architect`. Verify: findings folded or answered
 - [ ] 0.4 Safety review by `safety-reviewer`: D4, failure modes, INV1 to INV3. Verify: findings folded or answered
 - [x] 0.5 The owner agrees to the proposal and to the list of entities. Verify: recorded in design.md
@@ -38,8 +38,7 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 - [ ] 4.2 Pass, triggers, removal (D5, D6). Verify: the scenarios of "Announcements follow the settings" and "Entities that no longer apply are removed", on a simulated clock [L1]
 - [ ] 4.3 Firmware glue. Verify: `tests/l2/test_mqtt_discovery.py` with "Option turned on", "Option turned off", "Installer maximum changed", "Reconnection with load shedding on"; sizes against D8 [L2]
 - [ ] 4.4 `api/mqtt.md`, part "Entities", with the lookup for a card and the reserved keys. Verify: the comparison test [L1]
-- [ ] 4.5 Run the emulated charger against the container of 0.2 (`tools/`, by hand, not in CI). Verify: one device, every entity with a value, each action works, a restart of Home Assistant, no error in its log about Nova; version and result in design.md [L2]
-- [ ] 4.6 Code review by a read-only `rust-dev`. Verify: findings fixed or answered
+- [ ] 4.5 Code review by a read-only `rust-dev`. Verify: findings fixed or answered
 
 ## 5. Web UI and guides (`web-ui-dev`)
 
@@ -55,7 +54,7 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 ## 7. Hardware [L3], owner
 
 - [ ] 7.1 On the test charger, with the owner's agreement: update with the options off. Verify: the meter values still arrive, nothing new in Home Assistant [L3]
-- [ ] 7.2 The owner turns on "Home Assistant", then "Accept commands". Verify: the device and its entities appear with their values; pause, resume, mode, current limit, Boost and session limit work from Home Assistant [L3]
+- [ ] 7.2 The owner turns on "Home Assistant", then "Accept commands". Verify: one device, every entity with a value or unknown, no error about Nova in the log of Home Assistant, whose version is noted in design.md; a setting that was a sensor becomes a number or a select under the same key; the lookup of D3 with an account that is not an administrator; pause, resume, mode, current limit, Boost and session limit work from Home Assistant [L3]
 - [ ] 7.3 Restart of Home Assistant, power cut of the charger, both options off again. Verify: values back within 30 s, entities unavailable then back, the device gone at the end [L3]
 
 ## Workflow follow-up
