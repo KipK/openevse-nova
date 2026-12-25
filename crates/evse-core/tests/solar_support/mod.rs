@@ -132,6 +132,7 @@ impl Unit {
         let turn = Turn {
             now_ms: self.now,
             selected: self.selected,
+            handed_over: false,
             asked_ma: self.asked_ma,
             charge: self.charge,
             voltage_mv: self.voltage_mv,

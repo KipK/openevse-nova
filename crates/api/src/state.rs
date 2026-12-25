@@ -5,8 +5,8 @@
 use config::clock::ClockStatus;
 use config::{PinStatus, Warnings};
 use evse_core::charger::{
-    ChargeStatus, Charger, ChargerState, LimitValue, LinkStatus, Mode, PauseCause, PausedBy,
-    SessionLimitView, Value,
+    BoostView, ChargeStatus, Charger, ChargerState, LimitValue, LinkStatus, Mode, PauseCause,
+    PausedBy, ScheduleStatus, SessionLimitView, Value,
 };
 use evse_core::constraints::{CapSource, CapStatus, ControllerTarget};
 use evse_core::energy::Meter;
@@ -57,6 +57,13 @@ pub struct StateContext {
     /// `Charger::session_limit()` of the same publish as the [`Snapshot`], from its own
     /// cross-core cell (`m2-session-limits` D6).
     pub session_limit: Option<SessionLimitView>,
+    /// Whether the schedule is on: core 0 owns the document.
+    pub schedule_enabled: bool,
+    /// `schedule.rev`, the counter of the `GET /api/v1/schedule` document, like `limits_rev`.
+    pub schedule_rev: u32,
+    /// What the schedule and the Boost do, read from their cross-core cell, of the same publish
+    /// as the [`Snapshot`].
+    pub schedule: ScheduleView,
     /// Nova's meter as of this read (`m2-phases-energy-meter` D10): core 0 owns it, so it is
     /// taken with the config view, not from the snapshot.
     pub energy: EnergyView,
@@ -102,6 +109,35 @@ impl SolarView {
     }
 }
 
+/// What the schedule and the Boost do, beside the gate in the [`Snapshot`]. Like [`SolarView`],
+/// filled by core 1 when it publishes and held in its own cross-core cell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScheduleView {
+    pub status: ScheduleStatus,
+    pub boost: Option<BoostView>,
+}
+
+impl ScheduleView {
+    /// Nothing published: the time is unknown and no Boost runs.
+    pub const EMPTY: ScheduleView = ScheduleView {
+        status: ScheduleStatus {
+            in_slot: None,
+            goal_reached: false,
+            now_minute: None,
+            next_minute: None,
+        },
+        boost: None,
+    };
+
+    /// Core 1: read the charger's view, in the turn that publishes the [`Snapshot`].
+    pub fn read(charger: &Charger) -> ScheduleView {
+        ScheduleView {
+            status: charger.schedule_status(),
+            boost: charger.boost(),
+        }
+    }
+}
+
 /// The meter's values the state shows: Wh, seconds and the open flag, never the controller's.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct EnergyView {
@@ -138,6 +174,8 @@ pub struct StateDoc {
     limits: LimitsDoc,
     settings_rev: u32,
     session_limit: Option<SessionLimitDoc>,
+    boost: Option<BoostDoc>,
+    schedule: ScheduleDoc,
     closed_gates: Vec<&'static str, GATE_COUNT>,
     requested: RequestedDoc,
     measurements: MeasurementsDoc,
@@ -238,6 +276,52 @@ impl SessionLimitDoc {
             used_wh: target_wh.map(|target| view.used.min(target)),
             reached: view.limit.reached,
         }
+    }
+}
+
+/// `left_s` is `null` for a Boost that lasts until unplug; a started second counts as left.
+#[derive(Serialize)]
+struct BoostDoc {
+    left_s: Option<u32>,
+}
+
+impl BoostDoc {
+    fn of(view: BoostView, now_ms: u64) -> Self {
+        BoostDoc {
+            left_s: view.until_ms.map(|until_ms| {
+                let left_s = until_ms.saturating_sub(now_ms).div_ceil(1000);
+                u32::try_from(left_s).unwrap_or(u32::MAX)
+            }),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct ScheduleDoc {
+    enabled: bool,
+    rev: u32,
+    in_slot: Option<bool>,
+    goal_reached: bool,
+    now_minute: Option<u16>,
+    next_minute: Option<u32>,
+}
+
+/// The `schedule` object, not inlined, like [`shedding_doc`].
+#[inline(never)]
+fn schedule_doc(ctx: &StateContext) -> ScheduleDoc {
+    let ScheduleStatus {
+        in_slot,
+        goal_reached,
+        now_minute,
+        next_minute,
+    } = ctx.schedule.status;
+    ScheduleDoc {
+        enabled: ctx.schedule_enabled,
+        rev: ctx.schedule_rev,
+        in_slot,
+        goal_reached,
+        now_minute,
+        next_minute,
     }
 }
 
@@ -644,6 +728,8 @@ pub fn state_doc(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> StateD
         },
         settings_rev: s.settings_rev,
         session_limit: ctx.session_limit.map(SessionLimitDoc::of),
+        boost: ctx.schedule.boost.map(|b| BoostDoc::of(b, now_ms)),
+        schedule: schedule_doc(ctx),
         closed_gates,
         requested: RequestedDoc {
             kind: requested_kind,

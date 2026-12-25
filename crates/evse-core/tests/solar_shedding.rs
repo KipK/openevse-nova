@@ -112,7 +112,7 @@ proptest! {
                 solar.set_settings(settings);
                 let (inputs, ev) = beside.measured();
                 let charge = if asked_ma > 0 { Charge::Running } else { Charge::None };
-                solar.evaluate(&Turn { now_ms: now, selected: true, asked_ma, charge, voltage_mv: 230_000, phases }, inputs, ev);
+                solar.evaluate(&Turn { now_ms: now, selected: true, handed_over: false, asked_ma, charge, voltage_mv: 230_000, phases }, inputs, ev);
                 prop_assert_eq!(alone.cap(), beside.cap(), "at {}", now);
                 prop_assert_eq!(alone.status(), beside.status(), "at {}", now);
                 now += STEP_MS;

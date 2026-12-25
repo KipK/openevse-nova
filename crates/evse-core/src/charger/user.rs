@@ -37,8 +37,8 @@ fn clamp_limit(limit_ma: u32, installer_max_ma: u32) -> u32 {
 
 impl UserState {
     /// Restored settings, clamped into range. Returns whether a value was clamped. A
-    /// restored temporary limit above the permanent one (a boost) is dropped (`rev` + 1, not
-    /// a clamp): its end would be fixed from the first plausible wall clock, and a
+    /// restored temporary limit above the permanent one (a raising temporary limit) is
+    /// dropped (`rev` + 1, not a clamp): its end would be fixed from the first plausible wall clock, and a
     /// plausible but wrong SNTP sample could extend it by up to 86400 s (config safety
     /// review). A lowering temporary limit is kept with its clock rule (design D7).
     pub(crate) fn restored(settings: UserSettings, installer_max_ma: u32) -> (UserState, bool) {
@@ -120,11 +120,11 @@ impl UserState {
         self.changed_from(before)
     }
 
-    fn unix_now_s(&self, now_ms: u64) -> Option<u64> {
-        self.clock.map(|c| {
-            c.unix_s
-                .saturating_add(now_ms.saturating_sub(c.at_ms) / 1000)
-        })
+    /// The wall clock now, once a plausible one is set.
+    pub(super) fn known_unix_s(&self, now_ms: u64) -> Option<u64> {
+        let clock = self.clock?;
+        let since_s = now_ms.saturating_sub(clock.at_ms) / 1000;
+        Some(clock.unix_s.saturating_add(since_s)).filter(|s| *s >= PLAUSIBLE_UNIX_S)
     }
 
     /// Store the wall clock; fix the image of a restored temporary limit once a clock
@@ -195,9 +195,7 @@ impl UserState {
                 max_s: TEMPORARY_MAX_S,
             });
         }
-        self.unix_now_s(now_ms)
-            .filter(|s| *s >= PLAUSIBLE_UNIX_S)
-            .ok_or(Rejected::ClockNotSet)
+        self.known_unix_s(now_ms).ok_or(Rejected::ClockNotSet)
     }
 
     pub(crate) fn set_temporary(
@@ -298,7 +296,7 @@ mod tests {
     }
 
     #[test]
-    fn restored_boost_is_dropped_and_a_lowering_limit_kept() {
+    fn restored_raising_limit_is_dropped_and_a_lowering_one_kept() {
         let t = |limit_ma| TemporarySetting {
             limit_ma,
             set_at_unix_s: PLAUSIBLE_UNIX_S,
@@ -310,7 +308,7 @@ mod tests {
         assert_eq!(u.limit().effective_ma(0), 16_000);
         let (u, _) = UserState::restored(settings(16_000, Some(t(10_000))), 32_000);
         assert_eq!((u.settings.temporary, u.rev), (Some(t(10_000)), 0));
-        // Clamped first: a boost above the new installer maximum is still a boost.
+        // Clamped first: a raising limit above the new installer maximum still raises.
         let (u, clamped) = UserState::restored(settings(10_000, Some(t(40_000))), 32_000);
         assert!(clamped);
         assert_eq!(u.settings.temporary, None);

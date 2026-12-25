@@ -70,6 +70,10 @@ pub enum ApiError {
     ScheduleOff,
     /// 409: solar settings with the option off while the mode is Solar.
     SolarModeActive,
+    /// 409: the schedule turned off while the mode is Scheduled.
+    ScheduleModeActive,
+    /// 409: a Boost in mode Normal, where there is nothing to pass over.
+    BoostNotNeeded,
     /// 409: these gates are closed.
     GateClosed(Gates),
     /// 409: the controller was disabled by someone else.
@@ -151,6 +155,8 @@ impl ApiError {
             | Self::SolarOff
             | Self::ScheduleOff
             | Self::SolarModeActive
+            | Self::ScheduleModeActive
+            | Self::BoostNotNeeded
             | Self::GateClosed(_)
             | Self::ControllerDisabled
             | Self::TooSoon { .. }
@@ -214,6 +220,8 @@ impl ApiError {
             Self::SolarOff => "solar_off",
             Self::ScheduleOff => "schedule_off",
             Self::SolarModeActive => "solar_mode_active",
+            Self::ScheduleModeActive => "schedule_mode_active",
+            Self::BoostNotNeeded => "boost_not_needed",
             Self::GateClosed(_) => "gate_closed",
             Self::ControllerDisabled => "controller_disabled",
             Self::TooSoon { .. } => "too_soon",
@@ -281,6 +289,7 @@ impl From<Rejected> for ApiError {
             Rejected::ModeOff => Self::ModeOff,
             Rejected::SolarOff => Self::SolarOff,
             Rejected::ScheduleOff => Self::ScheduleOff,
+            Rejected::BoostNotNeeded => Self::BoostNotNeeded,
             Rejected::GateClosed(gates) => Self::GateClosed(gates),
             Rejected::ControllerDisabled => Self::ControllerDisabled,
             Rejected::TooSoon { retry_after_s } => Self::TooSoon { retry_after_s },

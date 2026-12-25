@@ -26,8 +26,8 @@ use config::clock::ClockStatus;
 use config::{PinStatus, Warnings};
 use core::cell::RefCell;
 use evse_core::charger::{
-    ButtonAction, ChargerState, ControllerFault, EnergyCounters, Event, EventKind, LimitValue,
-    SessionLimitView, Value, Warning,
+    BoostView, ButtonAction, ChargerState, ControllerFault, EnergyCounters, Event, EventKind,
+    LimitValue, ScheduleStatus, SessionLimitView, Value, Warning,
 };
 use evse_core::constraints::Gates;
 use evse_core::grid::VoltageSource;
@@ -43,8 +43,7 @@ use crate::render::{gate_name, BufferFull, GATE_COUNT, STATE_BUF};
 use crate::revision::Digest;
 use crate::state::{
     cap_name, link_name, mode_name, state_doc, status, EnergyView, FirmwareProgress, InfoDoc,
-    SheddingView, Snapshot, SolarView, StateContext, StateDoc, StatusDoc, TemporaryDoc,
-    SNAPSHOT_MAX_AGE_MS,
+    Snapshot, StateContext, StateDoc, StatusDoc, TemporaryDoc, SNAPSHOT_MAX_AGE_MS,
 };
 
 /// The glue polls each session at least this often (see the module documentation).
@@ -261,8 +260,8 @@ struct Shown {
     /// The sum of the installer resource revisions: each only ever increases, so it moves with
     /// any of them, and it is one `u32` in a full hub slot.
     revs: u32,
-    /// [`shown_views`] of the per-input view, the solar view and the session limit: 4 B in each
-    /// hub slot, not the views (F41).
+    /// [`shown_views`] of the per-input view, the solar view, the session limit, the schedule and
+    /// the Boost: 4 B in each hub slot, not the views (F41).
     views: u32,
     energy: EnergyView,
     session_charge_min: u32,
@@ -277,10 +276,12 @@ fn untimed<T>(v: Option<Value<T>>) -> Option<Value<T>> {
 
 /// What a client sees of the three views, ages apart: status, value and `retained` of each shedding
 /// input, never the receive time, which moves on every message of the meter; and the solar view,
-/// whose hold ends at a fixed time; and the session limit, what it counted at the granularity of
-/// the meter's values (whole Wh, whole minutes). A digest: a collision would hold one change back
+/// whose hold ends at a fixed time; the session limit, what it counted at the granularity of the
+/// meter's values (whole Wh, whole minutes); and the schedule and the Boost, but neither the
+/// present minute nor the time left, which the forced refresh carries. A digest: a collision would hold one change back
 /// until the forced refresh.
-fn shown_views(view: &SheddingView, solar: &SolarView, limit: Option<SessionLimitView>) -> u32 {
+fn shown_views(ctx: &StateContext) -> u32 {
+    let (view, solar, limit) = (&ctx.shedding, &ctx.solar, ctx.session_limit);
     let mut d = Digest::new();
     for input in &view.0 {
         d.write_bool(input.is_some());
@@ -326,6 +327,27 @@ fn shown_views(view: &SheddingView, solar: &SolarView, limit: Option<SessionLimi
         d.write_u32(used);
         d.write_bool(limit.reached);
     }
+    // Destructured without `..`, as above.
+    let ScheduleStatus {
+        in_slot,
+        goal_reached,
+        now_minute: _,
+        next_minute,
+    } = ctx.schedule.status;
+    d.write_bool(ctx.schedule_enabled);
+    d.write(&[match in_slot {
+        None => 0,
+        Some(false) => 1,
+        Some(true) => 2,
+    }]);
+    d.write_bool(goal_reached);
+    d.write_bool(next_minute.is_some());
+    d.write_u32(next_minute.unwrap_or(0));
+    d.write_bool(ctx.schedule.boost.is_some());
+    if let Some(BoostView { until_ms }) = ctx.schedule.boost {
+        d.write_bool(until_ms.is_some());
+        d.write(&until_ms.unwrap_or(0).to_be_bytes());
+    }
     let h = d.finish();
     (h ^ (h >> 32)) as u32
 }
@@ -360,8 +382,9 @@ fn shown(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> Shown {
             .limits_rev
             .wrapping_add(ctx.system_rev)
             .wrapping_add(ctx.shedding_rev)
-            .wrapping_add(ctx.solar_rev),
-        views: shown_views(&ctx.shedding, &ctx.solar, ctx.session_limit),
+            .wrapping_add(ctx.solar_rev)
+            .wrapping_add(ctx.schedule_rev),
+        views: shown_views(ctx),
         energy: EnergyView {
             session_charge_time_s: 0,
             ..ctx.energy

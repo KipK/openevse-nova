@@ -14,7 +14,7 @@ use api::render;
 use api::render::BufferFull;
 use api::state::{
     info_doc, state_doc, AccessPointLink, ControllerVersion, FlashErases, InfoDoc, JoinReason,
-    JoinView, NetworkView, Snapshot, StateContext, StationLink,
+    JoinView, NetworkView, ScheduleView, Snapshot, StateContext, StationLink,
 };
 use api::ws::{
     client_frame, render_event, Client, ClientAction, Hub, Interface, Session, FRAME_BUF,
@@ -24,8 +24,8 @@ use api::ws::{
 use config::clock::ClockStatus;
 use config::{PinStatus, Warnings};
 use evse_core::charger::{
-    ButtonAction, ChargeStatus, ControllerFault, Event, EventKind, LinkStatus, Mode, PauseCause,
-    PausedBy, UserSettings, Value, Warning,
+    BoostView, ButtonAction, ChargeStatus, ControllerFault, Event, EventKind, LinkStatus, Mode,
+    PauseCause, PausedBy, UserSettings, Value, Warning,
 };
 use evse_core::charger::{ChargerState, TemporarySetting};
 use evse_core::charger::{LimitValue, SessionLimit, SessionLimitView};
@@ -556,6 +556,9 @@ fn the_worst_case_state_frame_fits_the_frame_buffer() {
         solar_rev: u32::MAX,
         solar: crate::state::widest_solar(),
         session_limit: Some(crate::state::widest_session_limit()),
+        schedule_enabled: false,
+        schedule_rev: u32::MAX,
+        schedule: crate::state::widest_schedule(),
         energy: api::state::EnergyView {
             session_wh: u64::MAX,
             session_charge_time_s: u32::MAX,
@@ -570,8 +573,8 @@ fn the_worst_case_state_frame_fits_the_frame_buffer() {
         .expect("fits")
         .expect("a state");
     assert!(len <= FRAME_BUF);
-    // `m2-session-limits` D9: 2,944 B of state and its envelope.
-    assert_eq!((render::STATE_BUF, FRAME_BUF), (2944, 3024));
+    // `m2-schedule-boost` D11: 3,120 B of state and its envelope.
+    assert_eq!((render::STATE_BUF, FRAME_BUF), (3120, 3200));
 }
 
 fn all_event_kinds() -> Vec<(&'static str, EventKind)> {
@@ -1753,4 +1756,39 @@ fn the_session_limit_is_sent_at_the_rate_of_its_values() {
     );
     now_ms += STATE_MAX_INTERVAL_MS + 1_000;
     assert_eq!(sent(now_ms, view(s_7200, false, 120)), 1, "a new minute");
+}
+
+/// A Boost that starts or ends is sent like a change of mode; the time it has left and the
+/// present minute are not.
+#[test]
+fn a_boost_start_is_sent_and_its_countdown_is_not() {
+    let snap = snapshot(1, 16_000, 0);
+    let mut s = Session::new();
+    let mut buf = [0u8; FRAME_BUF];
+    let mut due = |now_ms, view: ScheduleView| {
+        let ctx = StateContext {
+            schedule: view,
+            ..context()
+        };
+        // A snapshot published now: an old one would be sent as outdated.
+        let mut snap = snap;
+        snap.read_at_ms = now_ms;
+        let mut states = 0;
+        while let Some(len) = s.poll(now_ms, &snap, &ctx, info, &mut buf).expect("fits") {
+            states += usize::from(buf[..len].starts_with(br#"{"type":"state""#));
+        }
+        states
+    };
+    assert_eq!(due(0, ScheduleView::EMPTY), 1);
+    let running = ScheduleView {
+        boost: Some(BoostView {
+            until_ms: Some(900_000),
+        }),
+        ..ScheduleView::EMPTY
+    };
+    assert_eq!(due(STATE_MIN_INTERVAL_MS, running), 1);
+    let mut minute = running;
+    minute.status.now_minute = Some(1);
+    assert_eq!(due(2 * STATE_MIN_INTERVAL_MS, minute), 0);
+    assert_eq!(due(3 * STATE_MIN_INTERVAL_MS, ScheduleView::EMPTY), 1);
 }

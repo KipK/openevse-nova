@@ -64,8 +64,8 @@ use crate::record::{
 };
 use crate::secret::Secret;
 use crate::validate::{
-    schedule_decides, validate_installer, validate_new_shedding, validate_schedule,
-    validate_session_limit, validate_solar_update, SolarUpdate,
+    validate_installer, validate_new_shedding, validate_schedule, validate_session_limit,
+    validate_solar_update, SolarUpdate,
 };
 
 /// A mode that buys less is written at once, another at once too, but at most once per this period.
@@ -448,7 +448,7 @@ impl InFlight {
 
 /// Value-based user persistence (design D6, review item 3): the reference is a value, so
 /// a dropped event or a restarted `settings_rev` cannot hide a change.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 struct UserWriter {
     /// The settings and the session limit at boot, for the charger.
     boot: UserSettings,
@@ -534,7 +534,7 @@ impl UserWriter {
     /// Scheduled without a schedule that is on beside it is written as Off (m2-schedule-boost D8).
     fn as_written(&self, mut settings: UserSettings) -> Candidate<'_> {
         let schedule = self.schedule_fits.then_some(&self.schedule);
-        if settings.mode == Mode::Scheduled && !schedule.is_some_and(schedule_decides) {
+        if settings.mode == Mode::Scheduled && !schedule.is_some_and(|s| s.enabled) {
             settings.mode = Mode::Off;
         }
         Candidate {

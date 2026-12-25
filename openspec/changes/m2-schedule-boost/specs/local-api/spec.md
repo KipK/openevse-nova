@@ -52,7 +52,7 @@
 - **THEN** the response is 409 with code "boost_not_needed"
 
 ### Requirement: State reports the schedule and the Boost
-The state SHALL carry `boost`, null without one and else its `left_s` (null until unplug), and `schedule` with `enabled`, `rev`, `in_slot`, `goal_reached`, and, in local minutes from Monday 00:00 of the present week, `now_minute` and `next_minute`, the next existing time at which `in_slot` changes (10080 or more in a later week). `in_slot` ignores the goal. It and both minutes SHALL be null while the time or the zone is unknown, `next_minute` also when the slots cover the whole week.
+The state SHALL carry `boost`, null without one and else its `left_s` (null until unplug), and `schedule` with `enabled`, `rev`, `in_slot`, `goal_reached`, and, in local minutes from Monday 00:00 of the present week, `now_minute` and `next_minute`, the next existing time at which `in_slot` changes (10080 or more in a later week). `in_slot` ignores the goal. It and both minutes SHALL be null while the schedule is off or the time or zone is unknown, `next_minute` also if slots cover the week.
 
 #### Scenario: Waiting for the night
 - **WHEN** it is Tuesday 19:00 local time and the only slot is every day 22:00 to 06:00

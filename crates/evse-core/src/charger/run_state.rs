@@ -515,11 +515,11 @@ impl RunLatches {
         }
     }
 
-    /// The solar cap alone closes the gate: a pending resume decision is not cancelled, it becomes
-    /// Nova's own pause for that gate, which the sun ends by the resume rules (change
-    /// `m2-solar-divert`, design D6b). The user pause and the external stop that the decision
-    /// ended stay ended. Returns whether there was one.
-    pub(crate) fn wait_for_sun(&mut self) -> bool {
+    /// Nova only waits, for the sun or for the schedule: a pending resume decision is not cancelled,
+    /// it becomes Nova's own pause for that gate, which ends by the resume rules (changes
+    /// `m2-solar-divert` D6b, `m2-schedule-boost` D5). The user pause and the external stop that
+    /// the decision ended stay ended. Returns whether there was one.
+    pub(crate) fn wait(&mut self) -> bool {
         let pending = self.intent == UserIntent::Resume;
         if pending {
             self.intent = UserIntent::None;
@@ -650,14 +650,14 @@ mod tests {
     }
 
     #[test]
-    fn a_resume_that_waits_for_the_sun_brings_no_stop_back() {
+    fn a_resume_that_waits_brings_no_stop_back() {
         let mut r = charging();
         r.on_state(10, STATE_SLEEPING, None, true);
         assert!(r.external_stop);
-        assert!(!r.wait_for_sun(), "no resume was decided");
+        assert!(!r.wait(), "no resume was decided");
         r.resume();
         assert!(r.resume_ends_stop);
-        assert!(r.wait_for_sun());
+        assert!(r.wait());
         assert!(!r.resume_ends_stop && r.nova_paused);
         r.cancel_resume();
         assert!(!r.external_stop);

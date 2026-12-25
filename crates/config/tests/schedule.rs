@@ -443,6 +443,21 @@ fn scenario_pair_in_the_stored_record() {
     }
 }
 
+/// A whole valid payload and one byte more, its check correct.
+#[test]
+fn a_v3_record_with_a_byte_too_many_is_unreadable() {
+    let whole = user_v3_bytes(SCHEDULED, 16_000, Some(LIMIT), &ScheduleFields::nights());
+    assert!(decode_user_record(&whole).is_ok());
+    for extra in [0, 1, 0xff] {
+        let mut payload = whole[2..whole.len() - 4].to_vec();
+        payload.push(extra);
+        assert_eq!(
+            decode_user_record(&envelope(1, 3, &payload)),
+            Err(DecodeError::Payload)
+        );
+    }
+}
+
 /// `charge-schedule` "On without a slot" and `wall-clock` "An invalid time zone is refused"
 /// ("Thirteenth month" among them): refused by name, and nothing changes.
 #[test]
@@ -901,6 +916,50 @@ fn the_off_of_a_factory_reset_carries_no_schedule() {
     assert_eq!(key, RecordKey::User);
     assert_eq!(bytes.to_vec(), user_bytes(true, 16_000, None));
     assert_eq!(u.r.m.schedule(), &Schedule::default());
+}
+
+/// The write in flight ends first, in flash or not; the Off without a schedule follows it, and what
+/// it wrote does not come back.
+#[test]
+fn a_factory_reset_during_a_write_with_a_schedule() {
+    for written in [true, false] {
+        let mut u = Unit::new();
+        u.r.m.set_schedule(u.r.now, &nights()).expect("accepted");
+        u.live.mode = Mode::Scheduled;
+        u.observe();
+        let op = u.r.start();
+        let Op::Write { bytes, .. } = &op else {
+            panic!("no write");
+        };
+        let nights = ScheduleFields::nights();
+        assert_eq!(
+            bytes.to_vec(),
+            user_v3_bytes(SCHEDULED, 16_000, None, &nights)
+        );
+        // The API applies Off, then starts the reset.
+        u.live.mode = Mode::Off;
+        u.observe();
+        u.r.m.factory_reset(u.r.now);
+        assert!(u.r.m.poll_write(u.r.now).is_none(), "one at a time");
+        if written {
+            u.r.complete(&op);
+        } else {
+            let _ = u.r.m.done(u.r.now, RecordKey::User, false);
+        }
+        let off = u.r.start();
+        let Op::Write { bytes, .. } = &off else {
+            panic!("no write");
+        };
+        assert_eq!(bytes.to_vec(), user_bytes(true, 16_000, None));
+        u.r.complete(&off);
+        let m = u.power_cut();
+        assert_eq!(m.boot_settings().mode, Mode::Off);
+        assert_eq!(m.schedule(), &Schedule::default());
+        u.r.flush();
+        assert!(u.r.m.reset_complete());
+        assert!(!u.r.flash.contains_key(&1));
+        assert_eq!(u.r.m.schedule(), &Schedule::default());
+    }
 }
 
 // ---- 2.3 before the image mark ----

@@ -3,16 +3,16 @@ use api::render::{self, STATE_BUF};
 use api::route::Call;
 use api::state::{
     info_doc, state_doc, ControllerVersion, EnergyView, FlashErases, InfoDoc, NetworkView,
-    SheddingView, Snapshot, SolarView, StateContext, StationLink,
+    ScheduleView, SheddingView, Snapshot, SolarView, StateContext, StationLink,
 };
 use config::clock::ClockStatus;
 use config::{PinStatus, Warnings};
 use evse_core::charger::{
-    ChargeStatus, ChargerState, Command, EnergyCounters, LinkStatus, Mode, PauseCause, PausedBy,
-    UserSettings, Value, MIN_OFF_MS,
+    BoostView, ChargeStatus, ChargerState, Command, EnergyCounters, LinkStatus, Mode, PauseCause,
+    PausedBy, UserSettings, Value, MIN_OFF_MS,
 };
 use evse_core::charger::{ChargerConfig, TemporarySetting, UpdateHold};
-use evse_core::charger::{LimitValue, SessionLimit, SessionLimitView};
+use evse_core::charger::{LimitValue, ScheduleStatus, SessionLimit, SessionLimitView};
 use evse_core::constraints::{CapSource, CapState, CapStatus, ControllerTarget, Gate, Gates};
 use evse_core::energy::{Meter, Saved};
 use evse_core::grid::{EffectiveVoltage, VoltageSource};
@@ -60,6 +60,9 @@ pub fn context() -> StateContext {
         solar_rev: 0,
         solar: api::state::SolarView::EMPTY,
         session_limit: None,
+        schedule_enabled: false,
+        schedule_rev: 0,
+        schedule: api::state::ScheduleView::EMPTY,
         energy: Default::default(),
     }
 }
@@ -228,7 +231,7 @@ pub fn full_state() -> ChargerState {
             by: PausedBy::Nova(PauseCause::MinOffTime),
         },
         settings: UserSettings {
-            mode: Mode::Normal,
+            mode: Mode::Scheduled,
             permanent_ma: u32::MAX,
             temporary: Some(TemporarySetting {
                 limit_ma: u32::MAX,
@@ -303,6 +306,22 @@ pub fn widest_session_limit() -> SessionLimitView {
     }
 }
 
+/// Off (`false` is the wider boolean), every number at the width of its type, a Boost that ends
+/// at `u64::MAX`.
+pub fn widest_schedule() -> ScheduleView {
+    ScheduleView {
+        status: ScheduleStatus {
+            in_slot: Some(false),
+            goal_reached: false,
+            now_minute: Some(u16::MAX),
+            next_minute: Some(u32::MAX),
+        },
+        boost: Some(BoostView {
+            until_ms: Some(u64::MAX),
+        }),
+    }
+}
+
 /// Every input needed, retained, `waiting` (the longest status with `missing`), with the widest
 /// value its type holds and received at 0.
 pub fn widest_shedding() -> SheddingView {
@@ -351,6 +370,9 @@ fn the_worst_case_state_serialises_within_the_state_buffer() {
         solar_rev: u32::MAX,
         solar: widest_solar(),
         session_limit: Some(widest_session_limit()),
+        schedule_enabled: false,
+        schedule_rev: u32::MAX,
+        schedule: widest_schedule(),
         energy: api::state::EnergyView {
             session_wh: u64::MAX,
             session_charge_time_s: u32::MAX,
@@ -386,9 +408,9 @@ fn the_worst_case_state_serialises_within_the_state_buffer() {
     )
     .expect("fits");
     assert!(reply.len <= STATE_BUF, "{} bytes", reply.len);
-    // The fixture is the true worst case (2,932 B with a session limit and its gate): a
+    // The fixture is the true worst case (3,103 B with the schedule, a Boost and their gate): a
     // shrinking one would hide growth.
-    assert!(reply.len >= 2932, "{} bytes", reply.len);
+    assert!(reply.len >= 3103, "{} bytes", reply.len);
     let body = std::str::from_utf8(&buf[..reply.len]).unwrap();
     assert!(body.contains(
         r#""session_limit":{"target_wh":4294967295,"used_wh":4294967295,"reached":false}"#
@@ -398,6 +420,7 @@ fn the_worst_case_state_serialises_within_the_state_buffer() {
         "below_minimum",
         "installer_config_invalid",
         "session_limit",
+        "schedule",
     ] {
         assert!(body.contains(gate));
     }
@@ -448,6 +471,9 @@ fn clock_pin_and_warnings_follow_the_config_layer() {
         solar_rev: 0,
         solar: api::state::SolarView::EMPTY,
         session_limit: None,
+        schedule_enabled: false,
+        schedule_rev: 0,
+        schedule: api::state::ScheduleView::EMPTY,
         energy: Default::default(),
     };
     let fresh = get_state(&h, 0, &ctx, "fresh_unit");
@@ -1365,7 +1391,7 @@ fn scenario_client_that_does_not_know_it() {
         "firmware_update",
     ];
     let mut names = top_level_names(&without);
-    names.retain(|n| *n != "session_limit");
+    names.retain(|n| !["session_limit", "boost", "schedule"].contains(n));
     assert_eq!(names, today);
     // With a limit in force, the rest of the document is the same, byte for byte.
     h.command(Command::SetSessionLimit(LimitValue::EnergyWh(10_000)))

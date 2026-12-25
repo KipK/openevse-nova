@@ -77,7 +77,8 @@ An edge is seen within one turn, 1 s at most (A3); `$FS` follows as for any gate
 Nova stores `{name, offset_min, summer: {offset_min, start, end}}`, each change being "the Nth or last weekday of a month, at this local minute". This holds the same information as a POSIX zone rule, already split into numbers: strict validation and no text to parse on the charger. Local time is about 60 lines of integer arithmetic, no dependency.
 
 - **The browser gives the rule.** It knows all zones; the UI samples the offsets of the chosen zone, finds the two changes of a year, and checks the rule against the browser for three years. No zone table in the 110 KB of the UI, none in the firmware.
-- **Zones with no yearly rule** (Morocco, Israel and a few others, counted by the tests): the present offset, and a sentence that says to save again after a change.
+- **Zones with no yearly rule** (one in the browser's list with tzdata 2026e, `America/Santiago`, whose changes at 24:00 no rule of ours can say; counted by the tests): the present offset, and a sentence that says to save again after a change.
+- **How far the rule is checked:** three years from the day it is saved. A few zones (Israel, Greenland, Egypt) have a rule that ours follows for three years and misses by one week in a later one: checked over six years they would keep a fixed offset, an hour wrong for half of each year until someone saves again, which is the greater harm (tried in 5.6).
 - **A law that changes** (the European Union dropping summer time): save the page once with an up-to-date phone. The guide says so.
 - **Who may change it:** everyone, like the slots; it changes nothing but their meaning. So it is stored and sent with them, and not in the installer's system settings beside the time server.
 - **Proof for the user:** the page shows the charger's own local time, from the state. A wrong zone is seen at once.
@@ -104,18 +105,20 @@ When Wait becomes Sun or Full in between, nothing special happens: the pause is 
 ### D6. End of a slot, of the goal, of a Boost
 
 The owner wants the stop on time. But `Solar` enters a running charge with its hold: 5 min at 6 A at the peak price, every morning. So when the clock hands a running charge to the sun:
-- the needed readings are live and the newest are enough: the charge goes on, as if mode Solar had been chosen, hold included for later clouds;
+- the needed readings are live and the newest are enough, with the lowest current that the car may have drawn in them: the charge goes on, as if mode Solar had been chosen, hold included for later clouds. With the highest one, as in mode Solar, a Boost stopped before the meter saw the car took the car's own current for sun, and held 6 A for 5 min at night (found in group 3). So a hand-over may stop once without need when the car's current is not read or still rises (`$GG` silent for 2.5 s, or about 10 s after a start): the cost is one pause, until the sun has been steady again;
 - otherwise the cap is 0 mA in the same turn.
 
 `solar::Turn` gets one flag, "the previous turn was Full with the same mode". A change of mode by the user keeps its present rule. The same applies to the end of a Boost: one rule for the three ends. After a goal reached in a slot, the sun decides until the next plug-in, hold included: a later cloud does not give the slot its current back.
 
 ### D6b. A start in progress finishes first
 
-`$FE` may have left 1 s before the slot ends or the Boost is stopped. Closing the gate then breaks two rules at once: `solar-divert` keeps the cap at 6 A or more until the outcome of a start is read, and a resume cut before its answer must keep the external stop it ended. So a decision that **was already Full** is kept while a start is in progress (the latch of `m2-solar-divert`, 15 s at most), then changes. The latch never makes a decision Full, and the release of the boot lock of a sleeping controller does not set it (`m2-session-limits` D4b). A pause, Off, the other gates and the caps never wait.
+`$FE` may have left 1 s before the slot ends or the Boost is stopped. Closing the gate then breaks two rules at once: `solar-divert` keeps the cap at 6 A or more until the outcome of a start is read, and a resume cut before its answer must keep the external stop it ended. So a decision that **was already Full** is kept while a start is in progress (the latch of `m2-solar-divert`, 15 s at most), then changes. So is Sun when nothing would decide after it (safety review of group 3): the user takes mode Scheduled outside the slots, or turns the sun option off, just after the sun started the charge. Closing the gate at once would send `$FS`, and the 0xFE read next would look like a start that failed, an external stop: the night slot would start nothing. The exception is solar charging disabled by the installer: there is no cap left to hold the start at, so the gate closes at once. A start without an answer is then cancelled at once as well, and gives an external stop back, as behind any other closed gate; an answered one is decided by the next reading, so a controller that Nova puts to sleep before it was read awake counts as stopped externally. The latch never makes a decision Full, and the release of the boot lock of a sleeping controller does not set it (`m2-session-limits` D4b). A pause, Off, the other gates and the caps never wait.
 
-**No answer.** The decision leaves Full, and the start command (`$FE`, or `$SB` for a run) still has no final answer, 15 s after the first one. The resume behind it is then cancelled (`cancel_resume`, as for any other closed gate) and does not become a wait: an external stop that it was to end is in force again. What allowed the start is gone, and nobody knows what the controller did. The next slot starts nothing. If a later reading shows the controller awake, the wake is proved: the stop ends (`on_state`), `$FS` is sent, the pause is Nova's.
+**No answer.** The decision leaves Full, or Sun for Wait, and the start command (`$FE`, or `$SB` for a run) still has no final answer, 15 s after the first one. The resume behind it is then cancelled (`cancel_resume`, as for any other closed gate) and does not become a wait: an external stop that it was to end is in force again. What allowed the start is gone, and nobody knows what the controller did. The next slot starts nothing. If a later reading shows the controller awake, the wake is proved: the stop ends (`on_state`), `$FS` is sent, the pause is Nova's.
 
-Most often the link is down before those 15 s (A17): its closed gate already cancels the resume, with the same result. The rule above is for what is left: a `$FE` lost once whose repeat waits, for a refused `$SC` for example.
+Most often the link is down before those 15 s (A17): its closed gate already cancels the resume, with the same result. Losses alone never get that far: with every pattern of losses over the first 16 frames of a start (65,536), it was answered or the link was down within 11.1 s, since a lost `$SC` is sent again at once and three misses take the link down [L1]. The 15 s are reached only with a refused `$SC` that does not tell the current in force, which none of the controllers read (v7, v8, v9) sends. The rule stays as the bound of the latch.
+
+**A resume made during the latch.** The Boost is stopped, `$FE` has no answer, and the user resumes: it is accepted, since the decision kept is still Full. What allowed the start was gone when they did, so the end of the start says nothing of it: it is not cancelled, it waits, as one made in the evening does. A Boost is no such resume: its own end takes it back.
 
 Not concerned:
 - A resume whose start command has not left: it waits, as one made in the evening does.
@@ -167,14 +170,33 @@ The settings, the session limit and the schedule are three parts of the one valu
 *Alternative:* leave Scheduled to Solar within 10 s and say what comes back. It saves a quarter of the writes in the last row below, a continuous attack.
 *Alternative:* both directions at once. Nothing then bounds the writes of an alternation.
 
-| Case | Writes a day | Sector erases a day [est, 0.02 per write of about 140 B] | Lifetime |
+| Case | Writes a day | Sector erases a day [est, 0.02 per write of about 140 B; too low, see the measured table] | Lifetime |
 |---|---|---|---|
 | Normal use: a few mode changes, one session limit, 3 h of charging | 45, of which 37 for the meter | 0.6 | centuries |
 | Slot edges, goals, Boosts, time samples | 0 | 0 | |
 | Automation that changes a limit every second | 2,880 | 58 | about 23 years |
 | Hostile change of mode without a pause (Normal, Scheduled, Solar, Off in every 10 s) | 34,560 | 691 | about 1.9 years of continuous attack (2.6 without the urgent Scheduled to Solar; before this change about 5 with a v1 record, about 4 with a session and a temporary limit in it) |
 
-A typical record (two slots, "Europe/Paris") is about 75 B, half of the worst case. To be measured with the wear run of `nova-nvs` (task 2.4). If the third row falls under 20 years, the name of the zone leaves the record first: it is the largest part and only for display.
+**Measured** (task 2.4, wear run of `nova-nvs`, 10,000 writes of each record; the range goes from a unit whose other records are small to one where they are at their largest; from an empty partition, so about 1 % better than later on [est]) [L1]. The lengths are those of the longest record of a run:
+
+| User record | Erases per write | Every second (2,880 writes a day) | Hostile change of mode (34,560) |
+|---|---|---|---|
+| Two slots, "Europe/Paris", 53 B | 0.0165 to 0.0178 | 28.8 to 26.7 years | 2.4 to 2.2 years |
+| Largest, 129 B | 0.0357 to 0.0385 | **13.3 to 12.4 years** | 1.1 to 1.0 years |
+| Largest with a zone name of 1 byte, 90 B | 0.0256 to 0.0274 | 18.6 to 17.4 years | 1.5 to 1.4 years |
+
+Normal use stays above 1,800 years in every case. The estimate above was too low: 0.036 to 0.039 erases per write for the largest record, not 0.02. That record misses the target of 20 years for a change every second, and the 1.9 years that the owner accepted for the hostile row; the typical record holds both. The remedy planned first, the zone name out of the record, is not enough alone.
+
+| Option | Result |
+|---|---|
+| **Accept the figures of the largest record (recommended)** | v3 stays as it is. A change every second for 12 years is not a use |
+| A longer pause before a limit or a schedule is stored, about 50 s instead of 30 s | 20 years for a change every second; a power cut loses up to 50 s of changes; the hostile row does not move |
+| A smaller record: 4 bytes per slot, a zone name of 32 bytes at most, packed clock changes | 22 B less together: 14.7 to 15.8 years [review 2.5] |
+| The zone name in a record of its own | About 20 years [review 2.5], for one more record to write, erase and recover |
+
+Nothing cheap reaches 20 years, hence the recommendation.
+
+**Waits for the owner.** Until then the wear test holds the largest record to floors just under the measures, 12 years and 1 year.
 
 ### D9. API, state
 
@@ -199,11 +221,34 @@ The router hands the body of the `PUT` over unparsed, and one synchronous functi
 | Image `release esp32s3` | about 56 KB left [est] | about 27 KB left |
 | State buffer | 2,944 B | + 176 B at most: 3,120 B, + 176 B per stream and per reply, + 352 B on the upload reserve |
 | Heap, classic, 3 streams | about 64,100 B for a need of 62,056 B [derived] | about 63,500 B for 62,400 B |
-| Heap, esp32s3, 2 streams and an upload | 224 B over the need | about 880 B more needed, so about 650 B **short**, so `MAIN_BYTES` of the esp32s3 is lowered (its main stack has room); probe 0.2 |
+| Heap, esp32s3, 2 streams and an upload | 224 B over the need | about 880 B more needed, so about 650 B **short**, so `MAIN_BYTES` of the esp32s3, its heap, is raised (its main stack has room); probe 0.2 |
 | Outside review (0.7) | | static RAM, state, commands: 0 B; code below 1 KB; the UI texts above |
-| Static RAM, classic | at the floor | + 400 to 700 B (schedule on core 1, in the level cell, and in the four copies of the writer), from `MAIN_BYTES`; probe 0.2 |
+| Static RAM, classic | at the floor | + 400 to 700 B (schedule on core 1, in the level cell, and in the writer: the probe had four copies there, the code of group 2 has three), from `MAIN_BYTES`; probe 0.2 |
 
-**The UI limit.** Measured before any code by a prototype (task 0.3), with the shared pieces of `m2-ui-size`. If it does not fit, the limit becomes 118,784 B (+ 8 KiB), accepted by the owner on 2026-12-24 for that case only: the image has the room. More than that is asked again.
+**Measured by probe 0.2** (2026-12-25; throwaway code on `b32b1859`: the real types, 6 slots and a 40-byte zone name, the whole `Schedule` on core 1, the `PUT` body unparsed in the call, `STATE_BUF` 3,120 B; the slot and local time logic of D2 and D3 is not in the images).
+
+| Item | Before (`m2-session-limits` D9) | Probe |
+|---|---|---|
+| Static RAM, `release esp32`: main stack over its 32,768 B floor | 1,040 B (built again: 1,040) | + 768 B of statics: 272 B with `MAIN_BYTES` unchanged, 1,040 B with 768 B taken from it [measured, L1 size] |
+| Static RAM, `test esp32` | 1,024 B | + 736 B: 288 B unchanged, 1,024 B with 736 B taken [measured, L1 size] |
+| Static RAM, `test esp32s3` | 59,160 B | + 736 B of statics and 4,096 B of heap: 54,328 B [measured, L1 size] |
+| Where the statics go, `release esp32` | | `config` manager + 432 B (four copies of 108 B), charger + 144 B, level cell 108 B, published view 20 B, revision 4 B [measured, L1 size] |
+| The parsed schedule in the routed call instead (D9) | | HTTP task pools + 2,640 B, static + 3,408 B: `release esp32` did not link [measured, L1 size] |
+| Frame of `control::build` | 2,288 B | 2,304 B, all three images [measured, L1 size] |
+| Image `release esp32` / `test esp32` / `test esp32s3` | 1,290,528 / 1,324,240 / 1,349,088 B | 1,316,512 B (56,352 under its gate) / 1,350,384 / 1,375,568 B: about + 26 KB [measured, L1 size] |
+| Heap, esp32s3, 2 streams and an upload | 62,280 B free for 62,056 B: 224 B | 65,848 B for 62,408 B: **3,440 B**, upload accepted, 3 streams refused [measured, L2] |
+| Heap, esp32s3, held upload beside 3 streams | 55,848 B for 49,768 B | 59,240 B for 50,120 B: 9,120 B [measured, L2] |
+| Heap, classic, 3 streams | about 64,100 B for 62,056 B | 62,600 to 62,800 B for 62,408 B: 200 to 400 B; beside 2 streams, the requirement, about 6.8 KB [derived, L3 to confirm] |
+| Stack high-water, esp32s3 | main 17,596 B, 22,052 B with MQTT | main 17,596 B, 22,100 B with MQTT, of 87,032 B; core 1 2,808 of 7,936 B; no `PUT` of a schedule was sent [measured, L2] |
+
+**`MAIN_BYTES` of this change** (`heap.rs`): esp32 `release` - 768, esp32 test images - 736, esp32s3 + 4,096. These are the figures of the probe, whose writer held four schedules; the real one holds three (in force, stored, in flight: + 324 B instead of + 432 B). The final values come from the real build (task 4.3): take what gives the classic margins of 1,040 and 1,024 B again.
+
+**Room left** [derived from the rows above]:
+- Core 1 keeps the whole `Schedule`. Without the zone name it would save about 88 B of classic static RAM; not needed.
+- Schedule: one byte of `Schedule` costs 5 B of classic static RAM (three copies, charger, level cell). 12 slots instead of 6 (+ 180 B) would about use up the 3-stream figure of the classic.
+- State buffer: one byte costs 5 to 6 B of an upload's margin (twice in the reserve, once per stream and per reply). esp32s3, 2 streams: about 680 B over 3,120 B still fit. Classic, 3 streams: 35 to 80 B; beside 2 streams: about 1 KB.
+
+**The UI limit.** Measured before any code by a prototype (task 0.3), with the shared pieces of `m2-ui-size`. If it does not fit, the limit becomes 118,784 B (+ 8 KiB), accepted by the owner on 2026-12-24 for that case only: the image has the room. More than that is asked again. **Measured (0.3, real code of group 5 after its review, 2026-12-25): 111,509 B**, + 6,744 B against `main`, so the limit is now 118,784 B, with 7,275 B left.
 
 ## Invariants (each has a test task)
 
@@ -217,7 +262,7 @@ The router hands the body of the `PUT` over unparsed, and one synchronous functi
 - INV8. No flash write is caused by time, a goal, a slot or a Boost: the user record is written as often as without them, the end of a reached session limit apart, and the meter as often as for the same charge in mode Normal.
 - INV9. No stored record holds mode Scheduled with a schedule that is off or has no slot or zone, for any order of commands and schedule changes and a power cut at any step.
 - INV10. A change to Off is stored as fast as today, and so is every change to a mode that buys less (D8).
-- INV12. While a start of Nova's is in progress, 15 s at most, a decision that was Full stays Full, unless the user chooses a mode in which the sun decides, and one that was not never becomes Full because of it.
+- INV12. While a start of Nova's is in progress, 15 s at most, a decision that was Full stays Full, unless the user chooses a mode in which the sun decides, and Sun stays Sun when nothing would decide after it and solar charging is enabled. No decision becomes Full because of it. A resume accepted while only the start keeps the decision is never cancelled by its end.
 - INV11. Local time in Rust equals the browser's for every zone with a yearly rule, for three years.
 
 ## Failure modes, by step

@@ -22,8 +22,8 @@ impl ChargerHarness {
         name == "SB" && target == Some(TargetKind::PauseUnlock) && asleep
     }
 
-    /// Nova put the controller to sleep, read it asleep since, and only a reached session limit or
-    /// the lack of sun closes a gate; a wake of the controller's own would find an allowed current.
+    /// Nova put the controller to sleep, read it asleep since, and only a reached session limit,
+    /// the lack of sun or the schedule closes a gate; a wake of the controller's own would find an allowed current.
     /// Mode Off, a user pause, an external stop, the update hold and the minimum off time are judged
     /// as for any `$SB`. The reading is a second old at most, so a reset that Nova could not see is
     /// too: such a `$SB` starts a charge (accepted, D4b "Left over"), within the caps all the same,
@@ -43,7 +43,7 @@ impl ChargerHarness {
         let waits = if others.is_empty() {
             self.limit.reached()
         } else {
-            self.sun_alone_closes(others)
+            self.wait_alone_closes(others)
         };
         assert!(waits, "unlock at {now} with {closed:?} closed");
         assert!(self.button_is_novas(), "unlock at {now}, not its button");

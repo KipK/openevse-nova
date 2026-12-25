@@ -75,6 +75,9 @@ fn every_error() -> Vec<(&'static str, ApiError)> {
             }
             .into(),
         ),
+        ("schedule_off", ApiError::ScheduleOff),
+        ("schedule_mode_active", ApiError::ScheduleModeActive),
+        ("boost_not_needed", ApiError::BoostNotNeeded),
         (
             "invalid_field",
             ApiError::InvalidField {
@@ -86,6 +89,7 @@ fn every_error() -> Vec<(&'static str, ApiError)> {
         ("clock_not_set", Rejected::ClockNotSet.into()),
         ("mode_off", Rejected::ModeOff.into()),
         ("solar_off", Rejected::SolarOff.into()),
+        ("schedule_off", Rejected::ScheduleOff.into()),
         ("solar_mode_active", ApiError::SolarModeActive),
         (
             "gate_closed",
@@ -333,6 +337,9 @@ fn scenario_response_matches_the_contract_for_every_route() {
         solar_rev: 0,
         solar: api::state::SolarView::EMPTY,
         session_limit: None,
+        schedule_enabled: false,
+        schedule_rev: 0,
+        schedule: api::state::ScheduleView::EMPTY,
         energy: Default::default(),
     };
     let ex = exchange(|b| {
@@ -398,6 +405,41 @@ fn scenario_response_matches_the_contract_for_every_route() {
         }
         done("POST", path, "CommandAccepted", &case, &ex);
     }
+
+    // A Boost is refused in mode Normal: in mode Solar.
+    h.ch.set_solar(evse_core::solar::Settings {
+        enabled: true,
+        ..evse_core::solar::Settings::DEFAULT
+    });
+    h.command(evse_core::charger::Command::SetMode(
+        evse_core::charger::Mode::Solar,
+    ))
+    .unwrap();
+    for (path, body) in [
+        ("/api/v1/commands/boost", r#"{"duration_s":7200}"#),
+        ("/api/v1/commands/stop-boost", "{}"),
+    ] {
+        let case = format!("route{}", path.replace('/', "_"));
+        let ex = post(&mut h, path, body, &case);
+        done("POST", path, "CommandAccepted", &case, &ex);
+    }
+
+    let schedule =
+        exchange(|b| api::schedule::render(&evse_core::schedule::Schedule::default(), b));
+    done(
+        "GET",
+        "/api/v1/schedule",
+        "Schedule",
+        "route_get_schedule",
+        &schedule,
+    );
+    done(
+        "PUT",
+        "/api/v1/schedule",
+        "Schedule",
+        "route_put_schedule",
+        &schedule,
+    );
 
     let empty = exchange(|b| render::json(200, &EmptyDoc {}, b));
     let accepted = exchange(|b| render::json(202, &EmptyDoc {}, b));

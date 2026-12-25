@@ -19,6 +19,9 @@ pub const SESSION_LIMIT_MIN_S: u32 = 300;
 pub const SESSION_LIMIT_MAX_S: u32 = 86_400;
 pub const SESSION_LIMIT_MIN_WH: u32 = 1_000;
 pub const SESSION_LIMIT_MAX_WH: u32 = 200_000;
+/// Duration range of a Boost with a time (change `m2-schedule-boost`, design D7).
+pub const BOOST_MIN_S: u32 = 900;
+pub const BOOST_MAX_S: u32 = 86_400;
 /// Default dwell before an automatic resume (design D5; tuning is an open question).
 pub const DEFAULT_RESUME_DWELL_MS: u32 = 30_000;
 /// Capacity of the event queue (design D10).
@@ -71,8 +74,8 @@ pub enum Mode {
     Off,
     /// Charges with spare solar power, under the solar cap.
     Solar,
-    /// Charges in the slots of the schedule. Only a value for now: every command refuses it, and
-    /// a charger restored in it charges nothing (`m2-schedule-boost` 2.0; group 3 decides).
+    /// Charges in the slots of the schedule, and with the sun outside them if the schedule says so
+    /// (change `m2-schedule-boost`).
     Scheduled,
 }
 
@@ -141,6 +144,29 @@ pub struct SessionLimitView {
     pub used: u32,
 }
 
+/// The schedule now (change `m2-schedule-boost`), a view of its own beside [`ChargerState`]
+/// ([`Charger::schedule_status`](super::Charger::schedule_status)). All but `goal_reached` are
+/// `None` while the schedule is off or the time is unknown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScheduleStatus {
+    /// Whatever the goal.
+    pub in_slot: Option<bool>,
+    pub goal_reached: bool,
+    /// Local minutes from Monday 00:00 of this week.
+    pub now_minute: Option<u16>,
+    /// When `in_slot` changes next, on the same scale: past the week for a later one. `None` too if
+    /// it never does.
+    pub next_minute: Option<u32>,
+}
+
+/// A Boost that runs (change `m2-schedule-boost`, design D7), a view of its own beside
+/// [`ChargerState`] ([`Charger::boost`](super::Charger::boost)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BoostView {
+    /// Its end on the charger's clock; `None`: when the vehicle is unplugged.
+    pub until_ms: Option<u64>,
+}
+
 /// What the previous run left for this start (changes `m2-ota-not-while-charging` D5 and
 /// `m2-pause-across-restart` D2), given with the charger's creation time
 /// ([`Charger::with_start_hint`](super::Charger::with_start_hint)).
@@ -179,6 +205,13 @@ pub enum Command {
     Pause,
     /// Transient: end a user pause or an external stop.
     Resume,
+    /// Transient: a resume, then the charge of mode Normal in mode Solar or Scheduled, for this long;
+    /// `None`: until the vehicle is unplugged. Replaces the Boost that runs.
+    Boost {
+        duration_s: Option<u32>,
+    },
+    /// Gives the charge back to the mode; accepted without a Boost too.
+    StopBoost,
 }
 
 /// The intent is recorded and applied to the target; the controller state confirms it.
@@ -209,6 +242,8 @@ pub enum Rejected {
     SolarOff,
     /// Mode Scheduled while the schedule is off.
     ScheduleOff,
+    /// A Boost in mode Normal, which waits for nothing.
+    BoostNotNeeded,
     /// The listed gates are closed.
     GateClosed(Gates),
     ControllerDisabled,

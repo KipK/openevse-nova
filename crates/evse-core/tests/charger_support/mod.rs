@@ -56,6 +56,11 @@
 //! within every cap, a reset that Nova could not see included (D4c). A restart takes the stored limit
 //! and meter of [`flash`].
 //!
+//! Change `m2-schedule-boost` (group 3): the schedule comes with the grid readings, and [`decision`]
+//! judges who decides. A wait for the schedule is a wait like the one for the sun. When the rules of
+//! mode Normal stop deciding, by the clock, the goal or a Boost, a resume whose `$FE` got no final
+//! answer is dropped: the external stop is back (D6b).
+//!
 //! Change `m1-debug-console` (task 2.5): debug-console frames are recorded apart
 //! (`console_sent`), not in `sent`, and the state changes they cause are
 //! [`Cause::Console`], so a console `$FS` is an external stop in the oracles. They are
@@ -64,10 +69,12 @@
 
 pub mod crash;
 pub mod day;
+pub mod decision;
 pub mod flash;
 pub mod house;
 pub mod limit;
 pub mod unlock;
+pub mod week;
 
 use crate::link_support::{parse_frame, Cause, FakeController};
 use evse_core::charger::{
@@ -77,12 +84,15 @@ use evse_core::charger::{
 };
 use evse_core::constraints::{CapSource, ControllerTarget, Gate, Gates};
 use evse_core::measurement::{Quantity, RawReading};
+use evse_core::schedule::Schedule;
 use evse_core::shedding::Settings;
 use evse_core::solar;
 use rapi::link::{
-    ConsoleOutcome, ConsoleRequest, Health, Start, TargetKind, CONSOLE_SEND_WINDOW_MS,
+    ConsoleOutcome, ConsoleRequest, Health, Observed, RunCommand, RunOp, RunOutcome, Start,
+    TargetKind, CONSOLE_SEND_WINDOW_MS,
 };
 use rapi::ConsoleCommand;
+use std::collections::VecDeque;
 
 pub const INSTALLER_MAX_MA: u32 = 32_000;
 /// The harness clock never reaches `u64::MAX`: there every saturated deadline is due at
@@ -101,7 +111,7 @@ pub struct TemporaryTruth {
     pub until_ms: Option<u64>,
 }
 
-/// A restored temporary limit: end unknown until a plausible clock; a boost is dropped
+/// A restored temporary limit: end unknown until a plausible clock; a raising one is dropped
 /// (design D7).
 fn restored_temporary(settings: UserSettings) -> Option<TemporaryTruth> {
     settings
@@ -270,6 +280,10 @@ pub struct ChargerHarness {
     /// Time the controller takes to answer a `$GS` (the clock runs meanwhile; a wake due in
     /// that time is sent first, as its `$AT`).
     pub gs_latency_ms: u64,
+    /// For each of Nova's next frames, whether the line loses it.
+    pub noise: VecDeque<bool>,
+    /// Nova's latest state reading that tells nothing of its last start.
+    read_before_start: Option<Observed<u8>>,
     /// Receive times of the active state readings Nova took (`$GS` replies and `$AT`), in
     /// order, from the link snapshot.
     pub active_read_ms: Vec<u64>,
@@ -287,6 +301,9 @@ pub struct ChargerHarness {
     run_events_from: usize,
     /// `None`: no grid input at all, shedding disabled.
     pub grid: Option<Grid>,
+    /// Handed over with the grid readings; off unless a test says so.
+    pub schedule: Schedule,
+    pub decision: decision::Oracle,
     /// [`Self::grid_cap_ma`] before the last controller bytes.
     cap_before_rx_ma: Option<u32>,
     /// Frames sent when Nova last learned of a controller reboot.
@@ -368,6 +385,8 @@ impl ChargerHarness {
             console_outcomes: Vec::new(),
             reapplied: Vec::new(),
             gs_latency_ms: 0,
+            noise: VecDeque::new(),
+            read_before_start: None,
             active_read_ms: Vec::new(),
             next_console_id: 0,
             update_hold: None,
@@ -376,6 +395,8 @@ impl ChargerHarness {
             run_transitions_from: 0,
             run_events_from: 0,
             grid: None,
+            schedule: Schedule::default(),
+            decision: decision::Oracle::new(settings.mode),
             cap_before_rx_ma: None,
             sent_at_reboot: None,
             resent_above_cap: false,
@@ -453,6 +474,7 @@ impl ChargerHarness {
         self.first_seen_state = None;
         // A user pause is not persisted: the new run starts without one.
         self.pauses.clear();
+        self.decision.restart(settings.mode);
         self.limit.restart(&stored);
         self.limit.follow(&self.ch, self.now);
         self.flash = flash::Flash::new(stored);
@@ -474,20 +496,22 @@ impl ChargerHarness {
 
     pub fn command(&mut self, cmd: Command) -> Result<u32, Rejected> {
         let was_off = self.mode_off;
+        let outlives_start = cmd == Command::Resume && self.only_a_start_keeps();
         let r = self.ch.command(self.now, cmd);
         if r.is_ok() {
             let decides = match cmd {
-                Command::SetMode(Mode::Normal | Mode::Solar) => was_off,
-                Command::Resume => true,
+                Command::SetMode(Mode::Normal | Mode::Solar | Mode::Scheduled) => was_off,
+                Command::Resume | Command::Boost { .. } => true,
                 Command::Pause => !was_off,
                 _ => false,
             };
             if decides {
                 self.forget_button_resumes();
+                self.decision.resumed(outlives_start);
             }
             match cmd {
                 Command::SetMode(Mode::Off) => self.mode_off = true,
-                Command::SetMode(Mode::Normal | Mode::Solar) => {
+                Command::SetMode(Mode::Normal | Mode::Solar | Mode::Scheduled) => {
                     self.mode_off = false;
                     if was_off {
                         self.limit.resumed();
@@ -496,7 +520,7 @@ impl ChargerHarness {
                         // no longer closed), not a run latch: the oracle still judges
                         // the latches only from the fake's ground truth.
                         let gates_open =
-                            self.ch.state(self.now).closed.is_empty() || self.waits_for_sun();
+                            self.ch.state(self.now).closed.is_empty() || self.only_waits();
                         let disabled =
                             self.ch.link().snapshot().state.map(|o| o.value) == Some(0xFF);
                         if gates_open && !disabled {
@@ -505,7 +529,10 @@ impl ChargerHarness {
                         }
                     }
                 }
-                Command::Resume => {
+                Command::Resume | Command::Boost { .. } => {
+                    if let Command::Boost { duration_s } = cmd {
+                        self.decision.boost(self.now, duration_s);
+                    }
                     self.limit.resumed();
                     self.resumes.push(self.now);
                     self.stop_resumes.push(self.now);
@@ -534,7 +561,9 @@ impl ChargerHarness {
                     self.limit.set(value, &counters);
                 }
                 Command::ClearSessionLimit => self.limit.clear(),
+                Command::StopBoost => self.decision.stop_boost(),
                 Command::Pause if !was_off => {
+                    self.decision.paused();
                     self.pauses.push(self.now);
                     self.drop_pending_stop_resumes();
                 }
@@ -607,12 +636,21 @@ impl ChargerHarness {
 
     /// The start of a control turn: the levels, then the readings of one snapshot.
     pub fn hand_over_grid(&mut self) {
+        self.ch.set_schedule(self.schedule);
         if let Some(grid) = &self.grid {
             self.ch.set_shedding(grid.settings);
             self.ch.set_solar(grid.solar);
             self.ch
                 .observe_grid(grid.rev, grid.configured, &grid.readings);
         }
+    }
+
+    /// Core 0 stored this schedule: a control turn.
+    pub fn set_schedule(&mut self, schedule: Schedule) {
+        self.schedule = schedule;
+        self.hand_over_grid();
+        self.ch.handle_tick(self.now);
+        self.pump();
     }
 
     /// The value of the load shedding cap in the last resolution.
@@ -641,15 +679,32 @@ impl ChargerHarness {
         self.sun_alone_closes(self.ch.state(self.now).closed)
     }
 
+    /// Only the lack of sun or the schedule closes a gate.
+    pub fn only_waits(&self) -> bool {
+        self.wait_alone_closes(self.ch.state(self.now).closed)
+    }
+
     fn sun_alone_closes(&self, closed: Gates) -> bool {
-        let s = self.ch.state(self.now);
-        let others = s.caps.iter().filter(|c| c.source != CapSource::Solar);
-        s.settings.mode == Mode::Solar
-            && self.grid.as_ref().is_some_and(|g| g.solar.enabled)
+        self.solar_cap_ma().is_some()
+            && self.solar_enabled()
             && closed.iter().eq([Gate::BelowMinimum])
-            && others
-                .filter_map(|c| c.state.value_ma())
-                .all(|ma| ma >= MIN_LIMIT_MA)
+            && self.other_caps_allow()
+    }
+
+    fn wait_alone_closes(&self, closed: Gates) -> bool {
+        let schedule = closed.iter().eq([Gate::Schedule]) && self.other_caps_allow();
+        schedule || self.sun_alone_closes(closed)
+    }
+
+    /// Every cap but the solar one is 6 A at least.
+    fn other_caps_allow(&self) -> bool {
+        let caps = self.ch.state(self.now).caps;
+        let mut others = caps.iter().filter(|c| c.source != CapSource::Solar);
+        others.all(|c| c.state.value_ma().is_none_or(|ma| ma >= MIN_LIMIT_MA))
+    }
+
+    fn solar_enabled(&self) -> bool {
+        self.grid.as_ref().is_some_and(|g| g.solar.enabled)
     }
 
     pub fn set_installer_max(&mut self, max_ma: u32) {
@@ -681,7 +736,7 @@ impl ChargerHarness {
         self.pump();
     }
 
-    fn unix_now_s(&self) -> Option<u64> {
+    pub fn unix_now_s(&self) -> Option<u64> {
         self.wall_clock
             .map(|(at_ms, unix_s)| unix_s.saturating_add(self.now.saturating_sub(at_ms) / 1000))
     }
@@ -768,6 +823,9 @@ impl ChargerHarness {
             self.now
         );
         let sent_idx = self.sent.len();
+        let cut = self.ctl.mute;
+        let lost = self.noise.pop_front().unwrap_or(false);
+        self.ctl.mute |= lost;
         if let Some(id) = self.ch.console_reapplied() {
             self.reapplied.push((sent_idx, id));
         }
@@ -786,6 +844,7 @@ impl ChargerHarness {
         }
         let is_gs = body == "GS";
         let is_fe = body == "FE";
+        let is_sb = body == "SB";
         self.sent.push(Sent {
             at_ms: self.now,
             body,
@@ -801,8 +860,14 @@ impl ChargerHarness {
                 self.receive(&at);
             }
         }
+        if is_fe || (is_sb && !is_unlock) {
+            self.read_before_start = self.ch.link().snapshot().state;
+        }
         let asleep_before = self.ctl.state == 0xFE;
         let chunks = self.ctl.on_frame_chunks(self.now, frame.as_bytes());
+        if lost {
+            self.ctl.mute = cut;
+        }
         if is_unlock {
             self.note_unlock(sent_idx);
         }
@@ -820,9 +885,13 @@ impl ChargerHarness {
             if chunks.iter().any(|c| c.starts_with(b"$NK ")) {
                 self.note_refused_wake();
             }
-            if answered || (asleep_before && self.ctl.state != 0xFE) {
+            let done = answered || (asleep_before && self.ctl.state != 0xFE);
+            if done {
                 self.pending_stop_resumes = 0;
             }
+            self.decision.start_sent(self.now, Some(done));
+        } else if is_sb && !is_unlock {
+            self.decision.start_sent(self.now, None);
         }
         let at_active = chunks.iter().any(|c| {
             c.windows(7)
@@ -938,10 +1007,16 @@ impl ChargerHarness {
             self.cov.temporary_active = true;
         }
         self.forget_undoable_after_an_active_read();
-        if self.waits_for_sun() {
+        let closed = !self.ch.state(self.now).closed.is_empty();
+        let cancels = self.decision.cancels_the_start(&self.ch, self.now);
+        if !cancels && self.only_waits() {
             self.pending_stop_resumes = 0;
-        } else if !self.ch.state(self.now).closed.is_empty() {
+        } else if cancels || closed {
+            self.decision.seen.stop_back += usize::from(cancels && self.pending_stop_resumes > 0);
             self.drop_pending_stop_resumes();
+        }
+        if cancels || closed || self.start_outcome_read() {
+            self.decision.start_ended();
         }
         if !self.drain {
             return;
@@ -972,6 +1047,7 @@ impl ChargerHarness {
                         self.now
                     );
                     self.limit.resumed();
+                    self.decision.resumed(self.only_a_start_keeps());
                     self.resumes.push(self.now);
                     self.stop_resumes.push(self.now);
                     self.pending_stop_resumes += 1;
@@ -994,11 +1070,13 @@ impl ChargerHarness {
                     action: ButtonAction::Paused,
                     ..
                 } => {
+                    self.decision.paused();
                     self.pauses.push(self.now);
                     self.forget_button_resumes();
                     self.drop_pending_stop_resumes();
                 }
                 EventKind::ControllerRebooted { .. } => {
+                    self.decision.start_ended();
                     self.sent_at_reboot = Some(self.sent.len());
                 }
                 _ => {}
@@ -1017,6 +1095,41 @@ impl ChargerHarness {
         // Its resumes are among the events.
         self.limit.follow(&self.ch, self.now);
         self.flash.follow(&self.ch, self.now);
+        let given = decision::Given {
+            now_ms: self.now,
+            unix_s: self.unix_now_s(),
+            schedule: &self.schedule,
+            solar_enabled: self.solar_enabled(),
+            session_wh: self.limit.session_wh(&self.ch.state(self.now).energy),
+        };
+        self.decision.follow(&self.ch, given);
+    }
+
+    fn only_a_start_keeps(&self) -> bool {
+        self.decision.only_a_start_keeps(decision::Given {
+            now_ms: self.now,
+            unix_s: self.unix_now_s(),
+            schedule: &self.schedule,
+            solar_enabled: self.solar_enabled(),
+            session_wh: None,
+        })
+    }
+
+    /// Nova read what became of its last `$FE` or `$SB`: any state but the 0x00 on the way, or the
+    /// sleep that a `$FE` without a final answer may not have ended. Nor what is read while the `$FE`
+    /// waits for its reply: on the wire, it may be from before the wake (`m2-solar-divert` D4).
+    fn start_outcome_read(&mut self) -> bool {
+        let snapshot = self.ch.link().snapshot();
+        let read = snapshot.state;
+        let waits = |c: RunCommand| c.op == RunOp::Enable && c.outcome == RunOutcome::Pending;
+        if snapshot.run_command.is_some_and(waits) {
+            self.read_before_start = read;
+        }
+        self.decision.start_in_progress()
+            && read != self.read_before_start
+            && read.is_some_and(|o| {
+                o.value != 0x00 && !(o.value == 0xFE && self.decision.start_unanswered())
+            })
     }
 
     /// The first reading of a run that started with the hand-over hint: whether the hint may

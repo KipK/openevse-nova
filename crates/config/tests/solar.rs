@@ -296,8 +296,11 @@ fn mode_solar_is_a_third_value_of_user_record_v1() {
     assert_eq!(bytes.as_slice(), user_mode_bytes(2, 16_000, None));
     assert_eq!(bytes[1], 1, "still version 1");
     assert_eq!(decode_user(&bytes), Ok(user(Mode::Solar)));
-    let unknown = decode_user(&user_mode_bytes(3, 16_000, None));
+    let unknown = decode_user(&user_mode_bytes(4, 16_000, None));
     assert_eq!(unknown, Err(DecodeError::Payload));
+    // Scheduled, which only a v3 record may hold (m2-schedule-boost D8).
+    let scheduled = decode_user(&user_mode_bytes(3, 16_000, None));
+    assert!(matches!(scheduled, Err(DecodeError::Invalid(_))));
 }
 
 #[test]

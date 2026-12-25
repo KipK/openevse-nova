@@ -102,6 +102,7 @@ prop_compose! {
         mode_off in any::<bool>(),
         firmware_update in any::<bool>(),
         session_limit_reached in any::<bool>(),
+        waits_for_schedule in any::<bool>(),
         load_shedding in shedding_cap(),
         solar in shedding_cap(),
     ) -> Inputs {
@@ -118,6 +119,7 @@ prop_compose! {
             mode_off,
             firmware_update,
             session_limit_reached,
+            waits_for_schedule,
             load_shedding,
             solar,
         }
@@ -397,6 +399,7 @@ proptest! {
         not_raised(&inputs, &Inputs { controller_supported: false, ..inputs })?;
         not_raised(&inputs, &Inputs { firmware_update: true, ..inputs })?;
         not_raised(&inputs, &Inputs { session_limit_reached: true, ..inputs })?;
+        not_raised(&inputs, &Inputs { waits_for_schedule: true, ..inputs })?;
         if let Some(reading) = inputs.controller_fault {
             not_raised(&inputs, &Inputs {
                 controller_fault: Some(Reading { value: true, ..reading }),
@@ -436,5 +439,22 @@ proptest! {
             prop_assert_eq!(reached.closed.contains(gate), free.closed.contains(gate));
         }
         prop_assert_eq!(reached.target, ControllerTarget::Pause);
+    }
+
+    /// Change `m2-schedule-boost`: waiting for the schedule changes only its own gate, never a cap
+    /// or another gate.
+    #[test]
+    fn schedule_changes_only_its_gate(inputs in inputs()) {
+        let waits = resolve(&Inputs { waits_for_schedule: true, ..inputs });
+        let free = resolve(&Inputs { waits_for_schedule: false, ..inputs });
+        prop_assert_eq!(waits.permitted_ma, free.permitted_ma);
+        prop_assert_eq!(waits.binding, free.binding);
+        prop_assert_eq!(waits.caps, free.caps);
+        prop_assert!(waits.closed.contains(Gate::Schedule));
+        prop_assert!(!free.closed.contains(Gate::Schedule));
+        for gate in Gate::ALL.into_iter().filter(|g| *g != Gate::Schedule) {
+            prop_assert_eq!(waits.closed.contains(gate), free.closed.contains(gate));
+        }
+        prop_assert_eq!(waits.target, ControllerTarget::Pause);
     }
 }

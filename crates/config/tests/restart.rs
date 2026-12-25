@@ -30,6 +30,11 @@
 //! shedding settings, v4 is written only for settings that differ from the defaults, and none
 //! turns the option off while mode Solar is observed.
 //!
+//! The schedule (user record v3, change `m2-schedule-boost` D8) runs alongside: a user record holds
+//! exactly the schedule in force, or none while its format waits for the image mark, a boot gives the
+//! schedule of the record, and no record pairs mode Scheduled with a schedule that is not on. Core 1
+//! publishes mode Scheduled whatever the schedule is, as when both change in one turn.
+//!
 //! Oracles never use the crate's decoder: an own v1 parser (`common` CRC, own varints, own
 //! D3 ranges and D4 table) checks every boot, every operation when it starts, and the
 //! flash after every step. A coverage table asserts that cuts hit every kind of operation
@@ -39,11 +44,12 @@ mod common;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use common::{crc32, energy_value, mqtt_host, Core1, SheddingFields, SolarFields};
+use common::{crc32, energy_value, mqtt_host, Core1, ScheduleFields, SheddingFields, SolarFields};
 use config::{
     validate_mqtt, validate_shedding, validate_solar, validate_system, Completion, ConfigManager,
     Credentials, MqttInput, MqttMeasurements, MqttMeasurementsInput, Op, PinRecord, PinStatus,
-    RecordKey, SheddingInput, SolarInput, StageError, Step, SystemInput, RESET_ORDER,
+    RecordKey, ScheduleError, SheddingInput, SolarInput, StageError, Step, SystemInput,
+    RESET_ORDER,
 };
 use evse_core::charger::{Charger, Command, Mode, TemporarySetting, UserSettings};
 use evse_core::constraints::Gate;
@@ -59,6 +65,28 @@ const METERS: [(&str, &str); 3] = [
     ("b/power", ""),
     ("c/power", "c/limit"),
 ];
+const SCHEDULES: usize = 4;
+/// Mode Scheduled as stored.
+const SCHEDULED: u8 = 3;
+
+/// The schedules of this model; 0 is none at all.
+fn schedule(i: usize) -> ScheduleFields {
+    let nights = ScheduleFields::nights();
+    match i {
+        0 => ScheduleFields::default(),
+        1 => ScheduleFields {
+            enabled: false,
+            ..nights
+        },
+        2 => nights,
+        _ => ScheduleFields {
+            sun_outside: true,
+            goal_wh: Some(20_000),
+            ..nights
+        },
+    }
+}
+
 /// 230 V × 16 A, µW: what core 1 counts while a vehicle is present.
 const POWER_UW: u64 = 230_000 * 16_000;
 
@@ -104,12 +132,20 @@ enum Action {
     Shedding(u32),
     /// Stage solar settings: the option, the hold and the shared refresh delay, s.
     Solar(bool, u32, u32),
+    /// Save [`schedule`] of this number.
+    Schedule(usize),
 }
 
 fn action() -> impl Strategy<Value = Action> {
     prop_oneof![
-        3 => prop_oneof![Just(Mode::Normal), Just(Mode::Off), Just(Mode::Solar)]
-            .prop_map(Action::Mode),
+        4 => prop_oneof![
+            Just(Mode::Normal),
+            Just(Mode::Off),
+            Just(Mode::Solar),
+            Just(Mode::Scheduled)
+        ]
+        .prop_map(Action::Mode),
+        3 => (0..SCHEDULES).prop_map(Action::Schedule),
         3 => (6_000u32..=40_000).prop_map(Action::Permanent),
         2 => (6_000u32..=40_000, 30u32..=4_000).prop_map(|(l, d)| Action::Temporary(l, d)),
         1 => Just(Action::ClearTemporary),
@@ -273,11 +309,18 @@ fn installer_value(bytes: &[u8]) -> Option<u32> {
 }
 
 fn user_value(bytes: &[u8]) -> Option<UserSettings> {
-    let mut p = payload(1, bytes)?;
+    user_fields(bytes).map(|(settings, _)| settings)
+}
+
+/// The settings and the number of the schedule of a v1 or v3 user record (this model has no session
+/// limit, so no v2). Mode Scheduled without a schedule that is on is no record.
+fn user_fields(bytes: &[u8]) -> Option<(UserSettings, usize)> {
+    let (version, mut p) = payload_any(1, bytes)?;
     let mode = match take_varint(&mut p)? {
         0 => Mode::Normal,
         1 => Mode::Off,
         2 => Mode::Solar,
+        3 => Mode::Scheduled,
         _ => return None,
     };
     let permanent = take_varint(&mut p).filter(|ma| limit_ok(*ma))?;
@@ -301,11 +344,31 @@ fn user_value(bytes: &[u8]) -> Option<UserSettings> {
         }
         _ => return None,
     };
-    p.is_empty().then_some(UserSettings {
+    let number = match (version, p) {
+        (1, []) => 0,
+        // The 0 is no session limit.
+        (3, [0, rest @ ..]) => {
+            (1..SCHEDULES).find(|i| common::schedule_payload(&schedule(*i)) == rest)?
+        }
+        _ => return None,
+    };
+    if mode == Mode::Scheduled && !schedule(number).enabled {
+        return None;
+    }
+    let settings = UserSettings {
         mode,
         permanent_ma: permanent as u32,
         temporary,
-    })
+    };
+    Some((settings, number))
+}
+
+/// INV9: a whole user record in mode Scheduled has a schedule that is on. A torn one has no check.
+fn assert_no_pair(flash: &Flash) {
+    let Some(bytes) = flash.get(&1) else { return };
+    if let Some((_, [SCHEDULED, ..])) = payload_any(1, bytes) {
+        assert!(user_fields(bytes).is_some(), "a pair in flash: {bytes:?}");
+    }
 }
 
 /// The hostname (second field) of a system record.
@@ -423,6 +486,12 @@ struct Sim {
     /// The shedding and solar settings that must be in force, and the ones a store staged.
     settings: SettingsFields,
     settings_staged: Option<SettingsFields>,
+    /// The number of the schedule in force.
+    schedule: usize,
+    /// The user record at boot was in v3, so v3 may be written before the mark.
+    v3_at_boot: bool,
+    /// Core 1 publishes mode Scheduled in the place of the charger's.
+    scheduled: bool,
 }
 
 fn boot(flash: Flash, now: u64, allowed: &mut Allowed) -> Sim {
@@ -434,9 +503,13 @@ fn boot(flash: Flash, now: u64, allowed: &mut Allowed) -> Sim {
     let mut ch = Charger::new(m.charger_config(), m.boot_settings());
     ch.handle_tick(now);
     check_boot(&flash, &m, &ch, now, allowed);
-    if let Parsed::Valid(u) = parse(&flash, 1, user_value) {
-        allowed.users_written.push(u);
-    }
+    let schedule = match parse(&flash, 1, user_fields) {
+        Parsed::Valid((u, number)) => {
+            allowed.users_written.push(u);
+            number
+        }
+        _ => 0,
+    };
     let installer_at_boot = parse(&flash, 2, installer_fields);
     let settings = match installer_at_boot {
         Parsed::Valid(i) => i.settings,
@@ -464,6 +537,9 @@ fn boot(flash: Flash, now: u64, allowed: &mut Allowed) -> Sim {
         erased_ok: 0,
         core1: Core1::default(),
         marked: false,
+        schedule,
+        v3_at_boot: schedule > 0,
+        scheduled: false,
     }
 }
 
@@ -471,8 +547,9 @@ fn boot(flash: Flash, now: u64, allowed: &mut Allowed) -> Sim {
 /// installer value must be one that completed as stored, or was written by a cut.
 fn check_boot(flash: &Flash, m: &ConfigManager, ch: &Charger, now: u64, allowed: &Allowed) {
     check_flash(flash);
+    assert_no_pair(flash);
     let installer = parse(flash, 2, installer_value);
-    let user = parse(flash, 1, user_value);
+    let user = parse(flash, 1, user_fields);
     if let Parsed::Valid(ma) = installer {
         assert!(
             allowed.installer_stored.contains(&ma),
@@ -484,7 +561,7 @@ fn check_boot(flash: &Flash, m: &ConfigManager, ch: &Charger, now: u64, allowed:
         _ => 0,
     };
     let mut expect = match (user, installer) {
-        (Parsed::Valid(u), _) => u,
+        (Parsed::Valid((u, _)), _) => u,
         (Parsed::Absent, Parsed::Absent) => UserSettings {
             mode: Mode::Normal,
             permanent_ma: 6_000,
@@ -500,7 +577,7 @@ fn check_boot(flash: &Flash, m: &ConfigManager, ch: &Charger, now: u64, allowed:
     if let Some(t) = expect.temporary.as_mut() {
         t.limit_ma = clamp(t.limit_ma, max_ma);
     }
-    // Charge-control D7: a restored boost (clamped temporary above the clamped permanent
+    // Charge-control D7: a restored raising limit (clamped temporary above the clamped permanent
     // limit) is dropped at the restart.
     if expect
         .temporary
@@ -510,6 +587,11 @@ fn check_boot(flash: &Flash, m: &ConfigManager, ch: &Charger, now: u64, allowed:
     }
     let st = ch.state(now);
     assert_eq!(st.settings, expect, "flash {flash:?}");
+    let number = match user {
+        Parsed::Valid((_, number)) => number,
+        _ => 0,
+    };
+    assert_eq!(Some(*m.schedule()), schedule(number).value());
     assert_eq!(ch.config().installer_max_ma, max_ma);
     if st.settings.mode != Mode::Off {
         let fresh = user == Parsed::Absent && installer == Parsed::Absent;
@@ -583,6 +665,7 @@ fn check_boot(flash: &Flash, m: &ConfigManager, ch: &Charger, now: u64, allowed:
 fn op_kind(op: &Op) -> &'static str {
     match op {
         Op::Write { key, bytes } => match key {
+            RecordKey::User if bytes[1] == 3 => "write user v3",
             RecordKey::User => "write user",
             RecordKey::Installer if bytes[1] == 4 => "write installer v4",
             RecordKey::Installer => "write installer",
@@ -670,8 +753,20 @@ impl Sim {
         }
     }
 
+    /// The settings that core 1 publishes.
+    fn published(&self) -> UserSettings {
+        let settings = self.ch.state(self.now).settings;
+        if !self.scheduled {
+            return settings;
+        }
+        UserSettings {
+            mode: Mode::Scheduled,
+            ..settings
+        }
+    }
+
     fn observe(&mut self, allowed: &mut Allowed) {
-        let s = self.ch.state(self.now).settings;
+        let s = self.published();
         if !allowed.settings_seen.contains(&s) {
             allowed.settings_seen.push(s);
         }
@@ -727,9 +822,17 @@ impl Sim {
                 }
             }
             RecordKey::User => {
-                let u = user_value(bytes).expect("valid user record");
-                let seen_mode = allowed.settings_seen.iter().any(|s| s.mode == u.mode);
-                let live = allowed.settings_seen.contains(&u);
+                let (u, number) = user_fields(bytes).expect("valid user record, no pair");
+                let fits = self.marked || self.v3_at_boot;
+                assert_eq!(number, if fits { self.schedule } else { 0 }, "schedule");
+                // Mode Scheduled is written as Off when the schedule beside it is not on.
+                let reduced = u.mode == Mode::Off && !schedule(number).enabled;
+                let from =
+                    |s: &UserSettings| s.mode == u.mode || (reduced && s.mode == Mode::Scheduled);
+                let seen_mode = allowed.settings_seen.iter().any(from);
+                let live = allowed.settings_seen.iter().any(|s| {
+                    from(s) && s.permanent_ma == u.permanent_ma && s.temporary == u.temporary
+                });
                 let kept_limits = seen_mode
                     && allowed
                         .users_written
@@ -897,8 +1000,15 @@ impl Sim {
 
     fn command(&mut self, cmd: Command) {
         // Nova refuses user commands while a reset runs (design D8).
-        if !self.m.is_resetting() {
-            let _ = self.ch.command(self.now, cmd);
+        if self.m.is_resetting() {
+            return;
+        }
+        let accepted = self.ch.command(self.now, cmd).is_ok();
+        match cmd {
+            // Published even if the charger refuses it.
+            Command::SetMode(Mode::Scheduled) => self.scheduled = true,
+            Command::SetMode(_) if accepted => self.scheduled = false,
+            _ => {}
         }
     }
 }
@@ -963,6 +1073,10 @@ fn start_flash(start: u8) -> Flash {
             let v4 = common::installer_v4_bytes(32_000, 1, &limit, &solar);
             flash.insert(1, common::user_mode_bytes(2, 16_000, None));
             flash.insert(2, v4);
+        }
+        if start >= 5 {
+            let v3 = common::user_v3_bytes(SCHEDULED, 16_000, None, &schedule(2));
+            flash.insert(1, v3);
         }
     }
     flash
@@ -1040,6 +1154,8 @@ fn run_case(start: u8, actions: &[Action], coverage: &RefCell<Coverage>) {
             Action::FactoryReset => {
                 // The API applies Off, then starts the reset (design D8).
                 let _ = sim.ch.command(sim.now, Command::SetMode(Mode::Off));
+                sim.scheduled = false;
+                sim.schedule = 0;
                 if !sim.m.is_resetting() {
                     sim.erased_ok = 0;
                 }
@@ -1126,7 +1242,7 @@ fn run_case(start: u8, actions: &[Action], coverage: &RefCell<Coverage>) {
                 })
                 .expect("valid");
                 sim.observe(&mut allowed);
-                let mode = sim.ch.state(sim.now).settings.mode;
+                let mode = sim.published().mode;
                 match sim.m.stage_solar(update) {
                     Ok(()) => {
                         assert!(sim.marked && sim.settings_staged.is_none());
@@ -1143,6 +1259,20 @@ fn run_case(start: u8, actions: &[Action], coverage: &RefCell<Coverage>) {
                         let mode_active = e == StageError::SolarModeActive;
                         assert!(!mode_active || (!enabled && mode == Mode::Solar));
                     }
+                }
+                sim.write(0, &mut allowed)
+            }
+            Action::Schedule(number) => {
+                sim.observe(&mut allowed);
+                let s = schedule(number).value().expect("fits");
+                let active = !s.enabled && sim.published().mode == Mode::Scheduled;
+                match sim.m.set_schedule(sim.now, &s) {
+                    Ok(()) => {
+                        assert!(!active, "turned off in mode Scheduled");
+                        sim.schedule = number;
+                    }
+                    Err(ScheduleError::ScheduledModeActive) => assert!(active),
+                    Err(e) => assert!(sim.m.is_resetting(), "{e:?}"),
                 }
                 sim.write(0, &mut allowed)
             }
@@ -1199,7 +1329,7 @@ fn scenario_random_power_cuts() {
         cases: CASES,
         ..Config::default()
     });
-    let strategy = (0u8..=4, prop::collection::vec(action(), 1..40));
+    let strategy = (0u8..=5, prop::collection::vec(action(), 1..40));
     runner
         .run(&strategy, |(start, actions)| {
             run_case(start, &actions, &coverage);
@@ -1210,6 +1340,7 @@ fn scenario_random_power_cuts() {
     eprintln!("power cuts by in-flight operation and outcome: {coverage:?}");
     let kinds = [
         "write user",
+        "write user v3",
         "write installer",
         "write installer v4",
         "write system",

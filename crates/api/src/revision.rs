@@ -19,6 +19,7 @@
 //! hold one change back until the next one; it can never show a change that did not happen.
 
 use config::SystemConfig;
+use evse_core::schedule::{Schedule, Summer, Zone};
 use evse_core::shedding::{Fallback, Settings as Shedding};
 use evse_core::solar::{Battery, Reference, Settings as Solar};
 
@@ -117,6 +118,53 @@ pub fn shedding_digest(settings: &Shedding) -> u64 {
     d.write_u32(u32::from(refresh_delay_s));
     d.write_bool(fallback == Fallback::Min);
     d.write_u32(u32::from(rise_filter_s));
+    d.finish()
+}
+
+/// The digest of the `schedule` document, the source of `schedule.rev` in the state.
+pub fn schedule_digest(schedule: &Schedule) -> u64 {
+    // Destructured without `..`: a new setting fails to compile here until it is digested.
+    let Schedule {
+        enabled,
+        slots,
+        sun_outside,
+        goal_wh,
+        zone,
+    } = *schedule;
+    let mut d = Digest::new();
+    d.write_bool(enabled);
+    d.write_u32(u32::try_from(slots.as_slice().len()).unwrap_or(u32::MAX));
+    for slot in slots.as_slice() {
+        d.write(&[slot.days]);
+        d.write(&slot.start_minute.to_be_bytes());
+        d.write(&slot.end_minute.to_be_bytes());
+    }
+    d.write_bool(sun_outside);
+    d.write_bool(goal_wh.is_some());
+    d.write_u32(goal_wh.unwrap_or(0));
+    d.write_bool(zone.is_some());
+    if let Some(Zone {
+        name,
+        offset_min,
+        summer,
+    }) = zone
+    {
+        d.write_str(name.as_str());
+        d.write(&offset_min.to_be_bytes());
+        d.write_bool(summer.is_some());
+        if let Some(Summer {
+            offset_min,
+            start,
+            end,
+        }) = summer
+        {
+            d.write(&offset_min.to_be_bytes());
+            for change in [start, end] {
+                d.write(&[change.month, change.week, change.weekday]);
+                d.write(&change.minute.to_be_bytes());
+            }
+        }
+    }
     d.finish()
 }
 

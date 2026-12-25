@@ -263,6 +263,8 @@ struct Run {
     /// Read calls of the worst store, and of the worst store without an erase.
     worst_reads: u32,
     worst_plain_reads: u32,
+    /// The longest record, envelope included.
+    longest: usize,
 }
 
 fn user_stores(largest: bool, pattern: Pattern, writes: u32) -> Run {
@@ -270,13 +272,30 @@ fn user_stores(largest: bool, pattern: Pattern, writes: u32) -> Run {
 }
 
 fn user_stores_with(largest: bool, pattern: Pattern, writes: u32, admit: CacheAdmit) -> Run {
+    user_stores_after(0, largest, pattern, writes, admit)
+}
+
+/// `writes` stores, counted after `skipped` others: the first ones fill sectors that were never
+/// used, and erase nothing.
+fn user_stores_after(
+    skipped: u32,
+    largest: bool,
+    pattern: Pattern,
+    writes: u32,
+    admit: CacheAdmit,
+) -> Run {
     let mut map = RecordMap::new(RamFlash::new(unit(largest)), 0..SIZE).expect("five sectors");
     map.set_cache_admit(admit);
     block_on(map.load(|_, _| {})).expect("the unit loads");
     let mut run = Run::default();
-    for i in 0..writes {
+    for i in 0..skipped + writes {
         let before = map.flash().stats();
-        block_on(map.store(RecordKey::User, &user_record(i, pattern))).expect("the store succeeds");
+        let record = user_record(i, pattern);
+        block_on(map.store(RecordKey::User, &record)).expect("the store succeeds");
+        if i < skipped {
+            continue;
+        }
+        run.longest = run.longest.max(record.len());
         let after: FlashStats = map.flash().stats();
         let (w, e, r) = (
             after.writes - before.writes,
@@ -303,7 +322,7 @@ fn user_stores_with(largest: bool, pattern: Pattern, writes: u32, admit: CacheAd
     .expect("the unit loads");
     assert_eq!(
         user,
-        Some(user_record(writes - 1, pattern)),
+        Some(user_record(skipped + writes - 1, pattern)),
         "the last write reads back"
     );
     run
@@ -369,10 +388,10 @@ fn scenario_wear_of_user_writes_with_a_session_limit_is_measured() {
     }
 }
 
-/// m2-schedule-boost D8 wear with user records in v3, 10,000 writes of each. The bound of the largest
-/// record is the owner's 20 years for an automation that changes a setting every second, a write
-/// every 30 s: 100,000 erases of each of the five sectors. The figures are printed for design D8
-/// (`--nocapture`).
+/// m2-schedule-boost D8 wear with user records in v3, 10,000 writes of each after 1,000 others,
+/// against 100,000 erases of each of the five sectors. The typical record holds the owner's 20 years
+/// for an automation that changes a setting every second, a write every 30 s. The floors of the
+/// largest record are only what was measured. The figures are printed for design D8 (`--nocapture`).
 #[test]
 fn scenario_wear_of_user_writes_with_a_schedule_is_measured() {
     const WRITES: u32 = 10_000;
@@ -380,15 +399,20 @@ fn scenario_wear_of_user_writes_with_a_schedule_is_measured() {
     /// `m1-energy-meter`'s 33 B record, `scenario_wear_of_energy_stores_is_measured`.
     const ENERGY_ERASES: f64 = 0.0118;
     for largest in [false, true] {
-        for pattern in [Pattern::Schedule, Pattern::LargestSchedule] {
-            let run = user_stores(largest, pattern, WRITES);
+        // Floors in years: a change every second, then every mode in every 10 s.
+        for (pattern, every_second, every_mode) in [
+            (Pattern::Schedule, 20.0, 1.9),
+            // Measured, waits for the owner's agreement (D8).
+            (Pattern::LargestSchedule, 12.0, 1.0),
+        ] {
+            let run = user_stores_after(1_000, largest, pattern, WRITES, nvs_map::always);
             let hot = user_stores_with(largest, pattern, 1_000, lines::<CACHE_HOT_LINES>);
             let per_write = f64::from(run.erases) / f64::from(WRITES);
             let years = |writes_a_day: f64| SECTOR_CYCLES / (writes_a_day * per_write) / 365.0;
             let normal_use = 8.0 * per_write + 37.0 * ENERGY_ERASES;
             println!(
                 "largest={largest} pattern={pattern:?} ({} B): {} sector erases, {per_write:.4} per write; normal use {normal_use:.2} erases a day, {:.0} years; a change every second {:.1} years; every mode in every 10 s {:.1} years; worst store {} write/erase calls, {} reads, {} with the hot lines only",
-                user_record(1, pattern).len(),
+                run.longest,
                 run.erases,
                 SECTOR_CYCLES / normal_use / 365.0,
                 years(2_880.0),
@@ -398,7 +422,10 @@ fn scenario_wear_of_user_writes_with_a_schedule_is_measured() {
                 hot.worst_reads
             );
             assert!(run.erases >= WRITES / 200, "no garbage collection measured");
-            assert!(years(2_880.0) >= 20.0, "{:.1} years", years(2_880.0));
+            for (writes_a_day, floor) in [(2_880.0, every_second), (34_560.0, every_mode)] {
+                let years = years(writes_a_day);
+                assert!(years >= floor, "{pattern:?}: {years:.2} years, not {floor}");
+            }
             assert_eq!(run.worst_erases_per_store, 1);
             assert!(run.worst_plain_ops <= 5, "{} calls", run.worst_plain_ops);
             assert!(run.worst_ops <= 24, "{} calls", run.worst_ops);

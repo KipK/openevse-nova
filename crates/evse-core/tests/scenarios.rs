@@ -39,6 +39,7 @@ fn baseline() -> Inputs {
         mode_off: false,
         firmware_update: false,
         session_limit_reached: false,
+        waits_for_schedule: false,
         load_shedding: CapState::Absent,
         solar: CapState::Absent,
     }
@@ -179,6 +180,23 @@ fn scenario_session_limit_gate() {
     assert_eq!(resolution.target, ControllerTarget::Pause);
     assert_eq!(closed_gates(&inputs), vec![Gate::SessionLimit]);
     assert_eq!(Gate::SessionLimit.reason(), "session limit reached");
+    // A gate, not a cap: the permitted current is unchanged.
+    assert_eq!(resolution.permitted_ma, resolve(&baseline()).permitted_ma);
+}
+
+/// Change `m2-schedule-boost`, spec charge-constraints "Schedule gate"; who closes it is tested in
+/// `charger_schedule.rs`.
+#[test]
+fn scenario_schedule_gate() {
+    let inputs = Inputs {
+        waits_for_schedule: true,
+        ..baseline()
+    };
+    let resolution = resolve(&inputs);
+    assert!(!resolution.charging_allowed());
+    assert_eq!(resolution.target, ControllerTarget::Pause);
+    assert_eq!(closed_gates(&inputs), vec![Gate::Schedule]);
+    assert_eq!(Gate::Schedule.reason(), "waiting for the schedule");
     // A gate, not a cap: the permitted current is unchanged.
     assert_eq!(resolution.permitted_ma, resolve(&baseline()).permitted_ma);
 }

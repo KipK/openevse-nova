@@ -23,6 +23,7 @@ mod queue;
 mod reset;
 mod revision;
 mod samples;
+mod schedule;
 mod state;
 mod status;
 mod update_hold;
