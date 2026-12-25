@@ -177,7 +177,8 @@ A typical record (two slots, "Europe/Paris") is about 75 B, half of the worst ca
 ### D10. UI
 
 - **Settings, Schedule**, first in the list because it needs no PIN: switch; slots (days as seven toggles, two native time fields); goal; sun option; time zone and charger time; save. "Clear the schedule" puts everything back to its default in one request; it is there as long as something is stored, with the switch off too.
-- **Charge screen:** fourth mode "Scheduled" ("Programmé"); the banner of the spec; Boost as a second button beside the main action, which opens a small choice: 1 h, 2 h, 4 h, until unplugged.
+- **Charge screen:** fourth mode "Scheduled" ("Programmé"); the banner of the spec; Boost as a second button beside the main action, which opens a small choice: a duration, or until unplugged.
+- **One control for every duration and energy** (owner, 2026-12-25): the goal and the duration of a Boost use the control of the limit dialog (`m2-session-limits` 4.5: value, − and +, slider), not another list or field.
 - French words: "Programmation", "Plage", "Boost", "Charger maintenant, sans attendre le soleil ni l'horaire".
 - Help topics: `schedule`, `goal`, `time_zone`, `boost`. Guides: a page `scheduled-charging.md` in both languages with three examples (cheap night hours; sun by day and top-up at night; "I need the car now"), and the vocabulary in one table: current limit (A), session limit (from when it is set), goal (from plug-in), Boost. Three warnings: after a power cut the goal can be passed by up to 5 minutes of charging; if a car was swapped while load shedding, or another cause, held the charge after a power cut, Nova takes it for the first one, and Boost or a higher goal charges it; how to go back to an older version.
 
