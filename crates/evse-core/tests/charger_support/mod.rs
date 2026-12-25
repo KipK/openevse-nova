@@ -88,7 +88,8 @@ use evse_core::schedule::Schedule;
 use evse_core::shedding::Settings;
 use evse_core::solar;
 use rapi::link::{
-    ConsoleOutcome, ConsoleRequest, Health, Observed, Start, TargetKind, CONSOLE_SEND_WINDOW_MS,
+    ConsoleOutcome, ConsoleRequest, Health, Observed, RunCommand, RunOp, RunOutcome, Start,
+    TargetKind, CONSOLE_SEND_WINDOW_MS,
 };
 use rapi::ConsoleCommand;
 use std::collections::VecDeque;
@@ -281,7 +282,7 @@ pub struct ChargerHarness {
     pub gs_latency_ms: u64,
     /// For each of Nova's next frames, whether the line loses it.
     pub noise: VecDeque<bool>,
-    /// Nova's latest state reading when its last `$FE` or `$SB` of a start left.
+    /// Nova's latest state reading that tells nothing of its last start.
     read_before_start: Option<Observed<u8>>,
     /// Receive times of the active state readings Nova took (`$GS` replies and `$AT`), in
     /// order, from the link snapshot.
@@ -1115,9 +1116,15 @@ impl ChargerHarness {
     }
 
     /// Nova read what became of its last `$FE` or `$SB`: any state but the 0x00 on the way, or the
-    /// sleep that a `$FE` without a final answer may not have ended.
-    fn start_outcome_read(&self) -> bool {
-        let read = self.ch.link().snapshot().state;
+    /// sleep that a `$FE` without a final answer may not have ended. Nor what is read while the `$FE`
+    /// waits for its reply: on the wire, it may be from before the wake (`m2-solar-divert` D4).
+    fn start_outcome_read(&mut self) -> bool {
+        let snapshot = self.ch.link().snapshot();
+        let read = snapshot.state;
+        let waits = |c: RunCommand| c.op == RunOp::Enable && c.outcome == RunOutcome::Pending;
+        if snapshot.run_command.is_some_and(waits) {
+            self.read_before_start = read;
+        }
         self.decision.start_in_progress()
             && read != self.read_before_start
             && read.is_some_and(|o| {

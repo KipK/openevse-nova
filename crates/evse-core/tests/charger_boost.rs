@@ -17,7 +17,7 @@ use evse_core::constraints::{Gate, Gates};
 use evse_core::measurement::Quantity;
 use evse_core::shedding::Settings as Shedding;
 use evse_core::solar::Reference;
-use link_support::Override;
+use link_support::{Cause, Override};
 
 const HOUR_S: u32 = 3_600;
 
@@ -606,6 +606,30 @@ fn scenario_boost_stopped_at_once() {
     house.run(15_000);
     assert!(house.h.active_read_ms.len() > reads);
     assert_eq!(house.h.count(from, "FS"), 1);
+    assert_eq!(house.h.status(), WAITS);
+}
+
+/// Solar-divert, "Only Nova's own start command puts a start in progress": a wake at the charger, read
+/// while the `$FE` waits for its reply, ends no start; the next reading does. Found by `any_sequence`.
+#[test]
+fn a_wake_read_before_the_reply_does_not_end_the_start() {
+    let mut house = waiting();
+    house.h.ctl.override_next("FE", Override::Mute);
+    house.h.ctl.override_next("GS", Override::Mute);
+    let (start, from) = (house.h.now, house.h.sent.len());
+    let reads = house.h.active_read_ms.len();
+    house.command(boost(HOUR_S));
+    house.command(Command::StopBoost);
+    house.h.ctl.wake_locally(house.h.now, Cause::Own);
+    house.run(1_000);
+    assert_eq!(house.h.count(from, "FE"), 1);
+    assert_eq!(house.h.active_read_ms.len(), reads + 1);
+    house.run(2_000);
+    assert_eq!((house.closed(), house.h.count(from, "FS")), (vec![], 0));
+    house.until_it(15_000, |house| house.h.count(from, "FS") > 0);
+    assert!(house.h.active_read_ms.len() > reads + 1);
+    assert!(house.h.now - start <= 15_500);
+    house.run(1_000);
     assert_eq!(house.h.status(), WAITS);
 }
 
