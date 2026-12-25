@@ -1,9 +1,9 @@
 # Stop at a goal
 
-A goal is an energy in kWh, counted **from the moment the car is plugged in**, sun and Boost included. Once it is reached, the slots give nothing more. A **Boost** and the mode **Normal** ignore it. The sun may still go on, if you chose that. 10 kWh is roughly 50 km.
+Choose how many kWh you want each time you plug in. Nova doesn’t know your battery percentage.
 
-The goal stays for the next charges. It is not the battery level: Nova does not know it.
+With a **20 kWh** goal and **8 kWh** already delivered since plug-in, scheduled slots can add **12 kWh**.
 
-After a power cut, the goal can be passed by up to 5 minutes of charging.
+Solar and Boost count towards the total. Only scheduled charging stops at the goal. The setting stays active for future sessions.
 
 [Full guide](../../en/scheduled-charging.md#words-to-know)

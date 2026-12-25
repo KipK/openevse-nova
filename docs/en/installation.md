@@ -1,8 +1,8 @@
 [Français](../fr/installation.md) · [All guides](README.md)
 
-# Installation guide
+# Set up and maintain your charger
 
-For whoever sets up and looks after the charger.
+Start here once Nova is installed. [First setup](#first-setup) · [Updates](#update-the-firmware) · [Lost password](#you-lost-the-installer-password)
 
 > A qualified electrician does the electrical installation. The **maximum current** set in Nova must match the circuit: too high can overheat the wiring.
 
@@ -55,9 +55,11 @@ If the file is not a Nova firmware, Nova asks you to confirm. Unplug the car fir
 
 ## Go back to an older firmware
 
-If a [limit for this charge](user-guide.md#stop-this-charge-after-a-time-or-an-energy) is set, first choose the mode **Off**, remove the limit, wait 30 seconds, and check that no **Settings not saved** warning is shown.
+If a [limit for this charge](user-guide.md#stop-this-charge-after-a-time-or-an-energy) is set, first choose the mode **Off**, tap **Remove the limit**, wait 30 seconds, and check that no **Settings not saved** warning is shown.
 
 If you have used [scheduled charging](scheduled-charging.md), first choose the mode **Off**, open **Settings** > **Schedule**, press **Clear the schedule**, wait one minute, and check that no **Settings not saved** warning is shown.
+
+These steps prevent charging from restarting when you remove the limit. An older version that cannot read the saved limit or schedule may start in **Off** at 6 A and report lost settings. After installation, check your limit and select your mode again.
 
 If you have used [solar charging](solar-charging.md), do this **before** you install an older version, in this order:
 
@@ -83,7 +85,24 @@ There is no way to read it or reset it from the page. The charger's Wi-Fi module
 | What you see | Likely cause | What to do |
 |---|---|---|
 | The `nova-` Wi-Fi network is back | The charger cannot reach the home Wi-Fi for more than a minute | Check the router. To change network, join `nova-`, open `http://192.168.4.1`, then **Settings** > **Wi-Fi** |
-| Only an error with `origin_rejected` | You use a name Nova does not know | Open Nova with its number, then add the name in **Extra host names** and restart |
+| Only an error with `origin_rejected` | You use a name Nova does not know | Open Nova with its IP address, then add the name in **Extra host names** and restart |
 | **Installer settings unreadable** | Stored settings are damaged | Set the installer maximum again |
 
-For daily problems, see the [user guide](user-guide.md#if-something-is-wrong).
+For daily problems, see the [troubleshooting guide](troubleshooting.md).
+
+## Settings
+
+![The Settings screen](../images/en/settings.png)
+
+| On the Settings screen | What you find there | Password |
+|---|---|---|
+| **Charger status** | total energy, temperature, network, versions, warnings | no |
+| **Preferences** (on the screen itself) | **Language** and **Theme**: **Automatic**, **Light** or **Dark** | no |
+| **Schedule** | [charge at the hours you choose](scheduled-charging.md) | no |
+| **Wi-Fi** | the network in use; changing it | to change |
+| **Installer** | [the charger's main settings and updates](installation.md#the-installer-page) | yes |
+| **MQTT** and **Measurements** | [your home's meter](home-meter.md) | yes |
+| **Load shedding** | [protect your main breaker](load-shedding.md) | yes |
+| **Solar** | [charge with your solar surplus](solar-charging.md) | yes |
+
+Pages under **Coming later** do nothing yet. **Developer** is not needed to use the charger. The password is the [installer password](installation.md#the-installer-password).

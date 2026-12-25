@@ -1,19 +1,12 @@
 # Battery power
 
-The power of your home battery, in W (not kW). Type the **topic**, not a number. Example: nova/meter/battery_power.
+With **Car first**, enter the battery’s MQTT topic, for example nova/meter/battery_power. With **Battery first**, this reading is optional.
 
-- **Positive**: the battery supplies the house.
-- **Negative**: the battery charges.
+Send watts at regular intervals while the sensor is reporting.
 
-Check it: the row in **Measurements** must say "supplies" or "is charging with" as your battery does. If it is the other way round, change the sign where the value is sent.
+- Use **positive** values when the battery supplies the home.
+- Use **negative** values when the battery charges.
 
-When it is needed:
-
-- **Car first**: required. Without it, solar charging does not start.
-- **Battery first**: optional. With it, Nova reacts faster when the battery supplies the house.
-
-Otherwise, leave it empty.
-
-Send it at a fixed interval, and only while the battery is still reporting. An old value would mislead Nova.
+Check the direction under **Measurements**.
 
 [Full guide](../../en/home-meter.md#battery-power)

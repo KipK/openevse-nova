@@ -1,30 +1,27 @@
 [Français](../fr/README.md)
 
-# OpenEVSE Nova: user documentation
+# OpenEVSE Nova
 
-Nova is new software for the Wi-Fi part of an OpenEVSE electric car charger. It gives the charger a web page, on your phone or computer, to follow and control charging. The part of the charger that handles electrical safety stays as it is.
+Check your car’s charging progress and choose when to charge from your phone or computer.
 
-> **Before you rely on it**
->
-> - Nova is in early development and **not yet validated with a real car**. Do not rely on it for your daily charging.
-> - A qualified electrician must do the electrical installation.
-> - The **maximum current** set in Nova must match the circuit that feeds the charger. A value too high can overheat the wiring.
-> - Anyone on your home Wi-Fi can open Nova and start or stop charging. Settings need a password.
+> **Nova is in development.** Charging with a real car still needs validation. Do not rely on Nova for daily charging.
 
-## Where do I start?
+## What would you like to do?
 
-- **You use the charger**: start with [Find your charger again](user-guide.md#find-your-charger-again).
-- **You set up the charger**: follow the [installation guide](installation.md).
-- **Something does not work**: see [If something is wrong](user-guide.md#if-something-is-wrong).
+- [Open Nova and charge my car](user-guide.md)
+- [Charge overnight](scheduled-charging.md) or [start now with Boost](scheduled-charging.md#i-need-the-car-now)
+- [Use spare solar power](solar-charging.md)
+- [Find out why charging slows down when my home uses more power](load-shedding.md)
+- [Add Nova to my phone](https-access.md)
+- **[My car won’t charge or I can’t find my charger](troubleshooting.md)**
 
-This documentation starts once Nova is installed on the charger. It does not cover how to install it.
+Anyone on your Wi-Fi can start or stop charging and change the schedule. Installer settings require a password.
 
-## Guides
+## Set up a charger that already has Nova
 
-- [User guide](user-guide.md): daily use.
-- [Installation guide](installation.md): first setup, installer password, updates and reset.
-- [Load shedding](load-shedding.md): slow charging down when your house uses a lot, so the main breaker does not trip.
-- [Solar charging](solar-charging.md): charge your car with the solar power your home does not use.
-- [Scheduled charging](scheduled-charging.md): charge at the hours you choose, and charge now with Boost.
-- [Send your home's electricity meter to Nova](home-meter.md): what load shedding and solar charging need first.
-- [Secure address and phone app](https-access.md): open Nova with `https://` and install it on your phone.
+- [First setup, Wi-Fi and updates](installation.md)
+- [Connect your electricity meter and home automation](home-meter.md)
+- [Load shedding](load-shedding.md#quick-setup) and [solar settings](solar-charging.md#quick-setup)
+- [Secure access over HTTPS](https-access.md#what-you-need)
+
+Have a qualified electrician install the charger. Setting the maximum current too high for the circuit can overheat the wiring.

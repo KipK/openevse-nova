@@ -1,17 +1,9 @@
 # Arrêter cette charge après une durée ou une énergie
 
-Choisissez une **Durée** ou une **Énergie** avec le curseur, ou avec **−** et **+** (5 minutes ou 1 kWh), puis appuyez sur **Appliquer la limite**. La charge s’arrête quand c’est atteint.
+Limitez cette recharge en heures ou en kWh. Nova compte dès **Appliquer la limite**, ou au branchement si la voiture est débranchée. Les pauses sont exclues. La voiture peut s’arrêter plus tôt.
 
-**Ce qui compte :** le temps de charge, ou l’énergie donnée à la voiture, à partir du moment où vous appuyez sur **Appliquer la limite**. Sans voiture branchée, le compte commence au branchement. Les pauses ne comptent pas. L’énergie est une estimation de Nova : la voiture en affiche un peu moins.
+Débranchez ou choisissez **Enlever la limite** pour l’effacer. Une nouvelle limite la remplace.
 
-**Ce qui met fin à la limite :**
-
-- débrancher la voiture ;
-- **Enlever la limite** ;
-- une fois atteinte : **Reprendre sans limite** ou **Reprendre**, un appui court sur le bouton de la borne, ou quitter le mode **Arrêt**.
-
-Une nouvelle limite remplace l’ancienne. La voiture peut aussi s’arrêter d’elle-même avant.
-
-C’est un confort, pas une protection.
+Une fois atteinte, elle s’efface aussi en reprenant la charge, par appui court sur la borne, avec **Boost** ou en quittant **Arrêt**.
 
 [Guide complet](../../fr/user-guide.md#arrêter-cette-charge-après-une-durée-ou-une-énergie)

@@ -1,18 +1,35 @@
 [English](../en/load-shedding.md) · [Tous les guides](README.md)
 
-# Délestage
+# Pourquoi la charge ralentit-elle à la maison ?
 
-Avec le délestage, votre voiture charge avec la puissance que la maison n’utilise pas. Nova lit votre compteur électrique. Quand la maison consomme plus, Nova ralentit la charge. Quand elle consomme moins, il l’accélère à nouveau. S’il reste trop peu pour la voiture, la charge se met en pause, puis reprend toute seule.
+Vous allumez le four et la voiture charge moins vite ? C’est le **délestage**. Quand cette fonction est activée, Nova adapte la charge à la consommation de la maison pour éviter de dépasser la puissance de votre abonnement.
 
-Il est désactivé tant que vous ne l’activez pas. Il aide à éviter que le disjoncteur général saute. Il réagit après quelques secondes : **il ne remplace pas le disjoncteur**.
+Si la puissance disponible devient trop faible, la charge se met en pause. **Vous n’avez rien à faire.** La voiture repart automatiquement quand la consommation baisse. La reprise peut prendre une trentaine de secondes.
 
-![La page Délestage avec une limite de puissance de 9000](../images/fr/load-shedding.png)
+Le délestage réagit avec un délai. **Il ne remplace pas le disjoncteur général.**
 
-## Réglage rapide
+[Comprendre un message sur le compteur](#quand-quelque-chose-ne-va-pas) · [Configurer le délestage](#réglage-rapide)
+
+## Un exemple
+
+Monophasé, abonnement de 6 kVA (limite 6000, 230 V, borne de 32 A).
+
+| La maison, sans la voiture | La voiture reçoit |
+|---|---|
+| consomme 1 200 W | 20 A |
+| plus un four (2 000 W) | 12 A |
+| plus une bouilloire (2 000 W) | une pause : il reste moins de 6 A |
+| la bouilloire s’arrête | 12 A |
+
+---
+
+## Configuration du délestage pour l’installateur
+
+### Réglage rapide
 
 Suivez les étapes dans l’ordre. Si vous enregistrez le délestage avant l’arrivée des valeurs du compteur, la charge se met en pause ou passe à 6 A en les attendant. Ces pages demandent le mot de passe installateur.
 
-1. **Envoyez les mesures du compteur à Nova.** Suivez [Envoyer les mesures du compteur à Nova](home-meter.md). Puis vérifiez la valeur : allumez une bouilloire, la **Puissance réseau** doit monter d’environ 2 000 W. Sans panneaux solaires, elle ne doit jamais dire `La maison renvoie`. Si l’un de ces contrôles échoue, arrêtez-vous là et demandez à la personne qui a installé votre domotique (le système qui relie les appareils de la maison, comme Home Assistant).
+1. [Connectez le compteur](home-meter.md). Allumez une bouilloire de 2 000 W et vérifiez que **Puissance réseau** augmente d’environ 2 000 W. Sans panneaux, la mention `La maison renvoie` ne doit jamais apparaître. En cas d’anomalie, faites vérifier la configuration avant de continuer.
 2. **Vérifiez les limites de la borne.** Dans **Réglages** > **Installateur** > **Maximum installateur**, vérifiez **Courant maximal (A)** et **Nombre de phases**, puis **Enregistrer**. Ce sont ceux de la borne, pas de la maison : ils doivent correspondre à ce que l’électricien a installé. Sans cela, Nova ne peut pas enregistrer le délestage. Si Nova indique que le nombre de phases n’a jamais été enregistré, vérifiez-le et cochez **Je confirme le nombre de phases.**
 3. Ouvrez **Réglages** > **Délestage** et cochez **Activer le délestage**.
 4. Saisissez dans **Limite de puissance (W ou VA)** la puissance de votre abonnement :
@@ -30,7 +47,9 @@ Suivez les étapes dans l’ordre. Si vous enregistrez le délestage avant l’a
 
 En monophasé avec un abonnement de 9 kVA, vous n’avez saisi qu’un nombre : 9000.
 
-## Si le compteur s’arrête
+![La page Délestage avec une limite de puissance de 9000](../images/fr/load-shedding.png)
+
+### Si le compteur s’arrête
 
 Nova attend 90 secondes par défaut, puis fait ce que vous avez choisi dans **Quand les valeurs du compteur n’arrivent plus** :
 
@@ -39,7 +58,7 @@ Nova attend 90 secondes par défaut, puis fait ce que vous avez choisi dans **Qu
 
 Quand le compteur fonctionne à nouveau, la charge redevient normale toute seule.
 
-## Les autres réglages
+### Les autres réglages
 
 **Limite de courant par phase (A).** En monophasé avec un compteur qui donne la puissance, laissez vide. Remplissez-la quand :
 
@@ -58,7 +77,7 @@ Elle compte tout ce qui passe sur la phase, voiture comprise. Elle a besoin, dan
 
 **W ou VA.** Certains compteurs donnent des VA au lieu de W. Nova compte 1 VA pour 1 W. Ne convertissez rien.
 
-## Si Nova redémarre
+### Si Nova redémarre
 
 Si Nova avait mis la charge en pause, il s’en souvient, et la charge reprend toute seule quand il y a de la place. C’est vrai aussi après une coupure de courant.
 
@@ -66,7 +85,7 @@ Mais une coupure de courant annule une pause faite avec **Mettre en pause**. Pou
 
 Parfois, Nova n’est pas sûr d’avoir lui-même mis la charge en pause. Il affiche alors `Mise en pause par le contrôleur.` et attend **Reprendre**. Cela peut arriver si vous aviez appuyé sur **Mettre en pause** avant le redémarrage, après deux redémarrages rapprochés, ou après une mise à jour ratée.
 
-## La vitesse de réaction
+### La vitesse de réaction
 
 - **Ralentir** : dès la valeur suivante du compteur. Pour un seul appareil allumé, en 15 à 45 secondes environ, selon la fréquence d’envoi du compteur. Plusieurs changements rapprochés peuvent demander jusqu’à 2 minutes environ.
 - **Accélérer** : environ 60 à 90 secondes après que la puissance s’est libérée, parfois plus.
@@ -74,18 +93,7 @@ Parfois, Nova n’est pas sûr d’avoir lui-même mis la charge en pause. Il af
 
 Pour que cela fonctionne bien, le compteur doit envoyer une valeur à intervalle fixe, même quand rien ne change, et chaque valeur doit arriver à Nova en moins de 10 secondes. Il ne doit pas envoyer une moyenne sur plusieurs minutes.
 
-## Un exemple
-
-Monophasé, abonnement de 6 kVA (limite 6000, 230 V, borne de 32 A).
-
-| La maison, sans la voiture | La voiture reçoit |
-|---|---|
-| consomme 1 200 W | 20 A |
-| plus un four (2 000 W) | 12 A |
-| plus une bouilloire (2 000 W) | une pause : il reste moins de 6 A |
-| la bouilloire s’arrête | 12 A |
-
-## Quand quelque chose ne va pas
+### Quand quelque chose ne va pas
 
 Ces messages s’affichent sur l’écran **Charge**. Pour les autres, comme `Mise en pause par le contrôleur.`, voyez le [guide d’utilisation](user-guide.md#en-cas-de-problème). Si vous avez choisi **Charger à 6 A**, ils peuvent commencer par `Charge à 6 A :` ou `Limité à 6 A :`.
 

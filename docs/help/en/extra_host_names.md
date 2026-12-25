@@ -1,12 +1,9 @@
 # Extra host names
 
-Nova answers only to the names it knows. Add here any other name you use to open it, such as a name given by your router or the name of your https address.
+To reach Nova at another address, enter just the name, for example **nova.example.org**, without "https" or slashes.
 
-Type **the name only**, one per line, up to four: nova.example.org, without "https" and without any slash.
+Enter one name per line, up to four. Tap **Save**, then restart Nova.
 
-- Only add names you control.
-- A reverse proxy that can be reached from the Internet must ask for its own login.
-
-Press **Save**, then restart Nova.
+Use only names you control. If the proxy is accessible from the Internet, it must require a login.
 
 [Guide: Nova over https](../../en/https-access.md#set-up-nova)

@@ -1,8 +1,8 @@
 [English](../en/installation.md) · [Tous les guides](README.md)
 
-# Guide d’installation
+# Configurer et entretenir la borne
 
-Pour la personne qui met en service la borne et s’en occupe.
+Ce guide commence une fois Nova installé. [Première configuration](#première-configuration) · [Mise à jour](#mettre-à-jour-le-firmware) · [Mot de passe perdu](#mot-de-passe-installateur-perdu)
 
 > L’installation électrique est faite par un électricien qualifié. Le **courant maximal** réglé dans Nova doit correspondre au circuit : trop haut, il peut faire chauffer les câbles.
 
@@ -55,9 +55,11 @@ Si le fichier n’est pas un firmware Nova, Nova vous demande de confirmer. Déb
 
 ## Revenir à un firmware plus ancien
 
-Si une [limite pour cette charge](user-guide.md#arrêter-cette-charge-après-une-durée-ou-une-énergie) est réglée, choisissez d’abord le mode **Arrêt**, enlevez la limite, attendez 30 secondes et vérifiez qu’aucune alerte **Réglages non enregistrés** n’est affichée.
+Si une [limite pour cette charge](user-guide.md#arrêter-cette-charge-après-une-durée-ou-une-énergie) est réglée, choisissez d’abord le mode **Arrêt**, appuyez sur **Enlever la limite**, attendez 30 secondes et vérifiez qu’aucune alerte **Réglages non enregistrés** n’est affichée.
 
 Si vous avez utilisé la [charge programmée](scheduled-charging.md), choisissez d’abord le mode **Arrêt**, ouvrez **Réglages** > **Programmation**, appuyez sur **Effacer la programmation**, attendez une minute et vérifiez qu’aucune alerte **Réglages non enregistrés** n’est affichée.
+
+Ces étapes évitent une reprise au retrait de la limite. Si l’ancienne version ne reconnaît pas la limite ou la programmation encore enregistrée, elle peut démarrer en **Arrêt** à 6 A et signaler des réglages perdus. Après installation, vérifiez votre limite et choisissez à nouveau votre mode.
 
 Si vous avez utilisé la [charge solaire](solar-charging.md), faites ceci **avant** d’installer une version plus ancienne, dans cet ordre :
 
@@ -83,7 +85,24 @@ La page ne permet ni de le relire ni de le réinitialiser. Il faut brancher la p
 | Ce que vous voyez | Cause probable | Que faire |
 |---|---|---|
 | Le réseau Wi-Fi `nova-` est revenu | La borne ne joint plus le Wi-Fi de la maison depuis plus d’une minute | Vérifiez la box. Pour changer de réseau, rejoignez `nova-`, ouvrez `http://192.168.4.1`, puis **Réglages** > **Wi-Fi** |
-| Seulement une erreur `origin_rejected` | Vous utilisez un nom que Nova ne connaît pas | Ouvrez Nova avec son numéro, ajoutez le nom dans **Noms d’hôte supplémentaires**, puis redémarrez |
+| Seulement une erreur `origin_rejected` | Vous utilisez un nom que Nova ne connaît pas | Ouvrez Nova avec son adresse IP, ajoutez le nom dans **Noms d’hôte supplémentaires**, puis redémarrez |
 | **Réglages installateur illisibles** | Les réglages enregistrés sont abîmés | Réglez de nouveau le maximum installateur |
 
-Pour les problèmes du quotidien, voyez le [guide d’utilisation](user-guide.md#en-cas-de-problème).
+Pour les problèmes du quotidien, voyez le [guide de dépannage](troubleshooting.md).
+
+## Les réglages
+
+![L’écran Réglages](../images/fr/settings.png)
+
+| Sur l’écran Réglages | Ce qu’on y trouve | Mot de passe |
+|---|---|---|
+| **État de la borne** | énergie totale, température, réseau, versions, avertissements | non |
+| **Préférences** (sur l’écran même) | **Langue** et **Thème** : **Automatique**, **Clair** ou **Sombre** | non |
+| **Programmation** | [charger aux heures que vous choisissez](scheduled-charging.md) | non |
+| **Wi-Fi** | le réseau utilisé ; en changer | pour changer |
+| **Installateur** | [les réglages principaux de la borne et les mises à jour](installation.md#la-page-installateur) | oui |
+| **MQTT** et **Mesures** | [le compteur de la maison](home-meter.md) | oui |
+| **Délestage** | [protéger le disjoncteur général](load-shedding.md) | oui |
+| **Solaire** | [charger avec le surplus solaire](solar-charging.md) | oui |
+
+Les pages sous **À venir** ne font rien pour l’instant. **Développeur** n’est pas nécessaire pour utiliser la borne. Le mot de passe demandé est le [mot de passe installateur](installation.md#le-mot-de-passe-installateur).

@@ -1,19 +1,21 @@
 [Français](../fr/home-meter.md) · [All guides](README.md)
 
-# Send your home's electricity meter to Nova
+# Connect your electricity meter to Nova
 
-Nova does not measure your house: your electricity meter does. Nova receives its values over your home network using **MQTT**, a common way for devices at home to share values. This page is for whoever sets up your home automation. You need it for [load shedding](load-shedding.md) and [solar charging](solar-charging.md). It also makes energy figures more accurate.
+This guide is for the person setting up home automation. To understand charging without changing settings, see [Load shedding](load-shedding.md) or [Solar charging](solar-charging.md).
 
-> The examples below are **not yet tested on real hardware**. Take them as a starting point and check the values.
+> These examples still need testing on real hardware. Check readings before enabling load shedding or solar charging.
 
-Four words:
+In **Settings**, use the installer password to [connect MQTT](#connect-to-the-broker), then [choose measurements](#choose-the-measurements). Check that readings arrive regularly before moving on to **Load shedding** or **Solar**.
 
-- **home automation**: the system that connects the devices of a house, such as Home Assistant;
-- **broker**: the program on your network that passes messages on, often part of the home automation;
-- **topic**: the name under which one value is sent, for example `nova/meter/grid_power`;
-- **retained**: a message the broker keeps and sends again to whoever connects.
+## Which example fits your setup?
 
-Set things up in this order: **MQTT**, then **Measurements**, then **Load shedding** or **Solar**. All are in **Settings** and ask for the installer password.
+- [Meters that already publish numbers over MQTT](#meters-that-send-by-themselves)
+- [Linky with Home Assistant](#home-assistant-automation) and [changes for solar panels](#linky-with-solar-panels)
+- [Home battery or solar panels with Home Assistant](#send-battery-and-panel-values-from-home-assistant)
+- [Solar with zero export](#zero-export)
+
+**MQTT** lets devices exchange messages. The **broker** forwards them. Each reading has a name, its **topic**, such as `nova/meter/grid_power`. The broker stores **retained** messages and sends them again on connection.
 
 ## Connect to the broker
 
@@ -55,6 +57,8 @@ A power limit needs **Grid power**. A current limit needs the current of each ph
 3. Press **Save**. Nova forgets the values and waits for new ones. With load shedding on, charging pauses or drops to 6 A meanwhile.
 
 Each row then shows the last value and its age, for example `The house takes 1,240 W from the grid`. Check it: switch a kettle on, and the power should rise by about 2,000 W. If the direction is reversed, change the sign where the value is sent.
+
+**Ignored messages** includes retained readings, unknown topics and oversized messages. A few retained messages on connection are normal.
 
 ## Home Assistant automation
 
@@ -120,8 +124,6 @@ Then use topics such as `zigbee2mqtt/zlinky/apparent_power` (three-phase in stan
 
 ## Linky with solar panels
 
-> **Not verified on hardware.**
-
 For solar charging, **Grid power** needs one value with a sign: what you take **minus** what you send. Never send the two on two topics.
 
 With a ZLinky in zigbee2mqtt, what you take is `apparent_power` and what you send is `injected_v_a`. In the [automation above](#home-assistant-automation), delete the three lines of `apparent_power` (`key`, `topic`, `factor`), so that only one automation sends **Grid power**. Then add this one:
@@ -149,7 +151,7 @@ actions:
           retain: false
 ```
 
-- Check on the device page that both values exist. They exist only with the Linky in standard mode. Both must arrive about every 30 seconds: see `measurement_poll_interval` [below](#meters-that-send-by-themselves).
+- Check on the device page that both values exist. They exist only with the Linky in standard mode. Both must arrive about every 30 seconds: see `measurement_poll_interval` [in the meter settings](#meters-that-send-by-themselves).
 - **Three-phase Linky**: use `total_apparent_power` for what you take. `apparent_power` is phase 1 only.
 - **Battery first, with no meter in W**: take 300 off what you send. Replace the `payload` lines with:
 
@@ -163,24 +165,18 @@ actions:
 
 ## Battery power
 
-> **Not verified on hardware.**
-
 One value in W: **positive** when the battery supplies the house, **negative** when it charges. This is also the sign Home Assistant uses for its energy dashboard. If your sensor does the opposite, change the sign. For kW, multiply by 1000.
 
 If your battery or inverter sends a plain number over MQTT itself, just type its topic in Nova. If not, use the automation below.
 
 ## Solar power for the car
 
-> **Not verified on hardware.**
-
 Used when **What Nova follows** is **Solar power for the car**. Nova uses the value as it is: it does not subtract the house or the battery.
 
-- **The power of your panels** is enough if you send power to the grid but your meter does not show it. The house is not subtracted, so the car buys more.
+- **The power of your panels** is enough if you send power to the grid but your meter does not show it. Nova does not deduct household use, so you may draw more grid power.
 - **With a limited or zero export**, do not send the panels' power: see [Zero export](#zero-export).
 
 ## Send battery and panel values from Home Assistant
-
-> **Not verified on hardware.**
 
 Replace `sensor.battery_power` and `sensor.solar_power` with your sensors, and delete the part you do not need.
 
@@ -221,8 +217,6 @@ Test it: unplug the source, wait 3 minutes, and check in **Measurements** that t
 An inverter that switches off at night sends nothing then. Nova says that it has no recent value: this is normal.
 
 ## Zero export
-
-> **Not verified on hardware.**
 
 With zero export, the unused sun shows on no meter. Home Assistant must work out the power the car may use, and send it as **Solar power for the car**:
 
