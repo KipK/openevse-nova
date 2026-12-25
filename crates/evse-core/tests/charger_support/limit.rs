@@ -89,6 +89,12 @@ impl Limit {
         self.in_force = None;
     }
 
+    /// Energy of the open session, whole Wh.
+    pub fn session_wh(&self, c: &EnergyCounters) -> Option<i128> {
+        let (from_nj, _) = self.session?;
+        Some((now_at(c).0 - from_nj).div_euclid(NJ_PER_WH))
+    }
+
     /// A resume was accepted, or mode Off was left.
     pub fn resumed(&mut self) {
         self.in_force = self.in_force.filter(|limit| !limit.reached);
