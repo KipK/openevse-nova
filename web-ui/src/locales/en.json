@@ -798,5 +798,6 @@
   "vehicle.charge_limit": "The car’s limit (%)",
   "vehicle.unit": "Range unit",
   "vehicle.refused": "The broker does not allow this topic.",
-  "command.error.vehicle_value_unavailable": "The car’s value is no longer available."
+  "command.error.vehicle_value_unavailable": "The car’s value is no longer available.",
+  "vehicle.shedding_save_warning": "Nova reconnects; charging may slow or pause if the meter value is late."
 }

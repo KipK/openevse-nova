@@ -45,13 +45,20 @@
   const canEdit = $derived(health.chargeCommands && hasRange && control.phase !== 'pending');
   const choice = $derived(draft.kind === 'temporary' ? temporary?.limit_ma ?? snapshot?.limits.permanent_ma
     : snapshot?.limits.permanent_ma);
-  // A value of the car is offered while it is there, or while its limit is in force, to remove it.
+  // A value of the car is offered while it is there, while its limit is in force, to remove it, and once chosen, so
+  // that a value that goes never turns Apply into another limit.
   const vehicle = $derived(snapshot?.vehicle);
   const inForce = $derived(limitKind(snapshot?.session_limit));
-  const range = $derived(inForce && isRange(inForce) ? inForce : rangeKind(vehicle));
+  // One range choice: the one chosen, else the unit read now, else that of the limit in force.
+  const range = $derived.by(() => {
+    if (draft.by && isRange(draft.by)) return draft.by;
+    const read = rangeKind(vehicle);
+    if (read && vehicle?.[read] != null) return read;
+    return inForce && isRange(inForce) ? inForce : null;
+  });
   const offered = $derived((['s', 'wh', 'soc_pct', ...range ? [range] : []] as LimitKind[])
-    .filter(kind => !isCarKind(kind) || kind === inForce || vehicle?.[kind] != null));
-  const by: LimitKind = $derived([draft.by, inForce].find(kind => kind && offered.includes(kind)) ?? 's');
+    .filter(kind => !isCarKind(kind) || kind === draft.by || kind === inForce || vehicle?.[kind] != null));
+  const by: LimitKind = $derived(draft.by ?? (inForce && isRange(inForce) ? range : inForce) ?? 's');
   const usable = $derived(!isCarKind(by) || vehicle?.[by] != null);
   const target = $derived(draft.targets[by] ?? limitTarget(snapshot?.session_limit, by)
     ?? { s: 7200, wh: 10_000, soc_pct: 80, range_km: 200, range_mi: 200 }[by]);
@@ -65,6 +72,11 @@
   // The removal that belongs to the choice shown: never two buttons of the same name.
   const removal = $derived(draft.kind === 'session' && snapshot?.session_limit ? remove
     : draft.kind === 'temporary' && temporary ? clear : null);
+
+  // A choice whose value is gone is not kept for the next opening of the window.
+  untrack(() => {
+    if (draft.by && isCarKind(draft.by) && connection.latest?.vehicle?.[draft.by] == null) draft.by = null;
+  });
 
   const kindName = (kind: LimitKind) => kind === 's' ? 'limit.duration' : kind === 'wh' ? 'limit.energy'
     : isRange(kind) ? 'limit.range' : 'limit.soc';

@@ -134,7 +134,8 @@
   const goal = $derived(stored.stored?.goal_wh ? kwh(stored.stored.goal_wh) : '');
   const limitKey = $derived(reached ? (carLimit ? 'charge.limit.reached_at' : 'charge.limit.reached')
     : shedding || solar ? null
-    : waitsForCar && !scheduled ? 'charge.limit.waiting_car'
+    // The line never takes the place of what limits the current, or of a fault.
+    : waitsForCar && !scheduled && snapshot?.limits.binding === 'user' && snapshot.status.kind !== 'fault' ? 'charge.limit.waiting_car'
     : counted?.reached === false && snapshot?.vehicle_connected === false ? 'charge.limit.unplugged' : null);
   const bindingKey = $derived(snapshot && health.layer === 'charger'
     ? limitKey ?? (scheduled?.key === 'schedule.banner.goal' && !goal ? 'schedule.banner.goal_any' : scheduled?.key) ?? shedding?.key ?? solar?.key ?? `charge.binding.${snapshot.limits.binding}` : null);

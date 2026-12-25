@@ -798,5 +798,6 @@
   "vehicle.charge_limit": "Limite de la voiture (%)",
   "vehicle.unit": "Unité de l’autonomie",
   "vehicle.refused": "Le broker n’autorise pas ce topic.",
-  "command.error.vehicle_value_unavailable": "La valeur de la voiture n’est plus disponible."
+  "command.error.vehicle_value_unavailable": "La valeur de la voiture n’est plus disponible.",
+  "vehicle.shedding_save_warning": "Nova se reconnecte : la charge peut ralentir ou se mettre en pause si la mesure du compteur tarde."
 }

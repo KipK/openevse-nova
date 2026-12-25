@@ -80,7 +80,7 @@
     {/each}
     {#if unplaced}<p role="status">{t(installerWriteError(saveError!))}</p>{/if}
     {#if editor.view.saved}<p role="status">{t(doc.mqtt_state === 'disabled' ? 'shedding.saved' : 'mqtt.saved')}</p>{/if}
-    {#if sheddingOn}<p id="vehicle-warning" data-notice>{t('mqtt.shedding_save_warning')}</p>{/if}
+    {#if sheddingOn}<p id="vehicle-warning" data-notice>{t('vehicle.shedding_save_warning')}</p>{/if}
     {@render saveButton(disabled, editor.view.saving, sheddingOn ? 'vehicle-warning' : undefined)}
   </InstallerForm>
 {:else}

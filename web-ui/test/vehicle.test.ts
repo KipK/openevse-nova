@@ -147,6 +147,21 @@ describe('the Charge screen', () => {
     expect(tiles()).toContain('Battery80/80%');
   });
 
+  it('shows 62 of 100 percent and no value of 1000 miles', async () => {
+    await start(state(car(), { session_limit: { target_soc_pct: 100, reached: false } }));
+    expect(tiles()).toContain('Battery62/100%');
+    await send(state({ range_mi: null, range_age_s: null }, { session_limit: { target_range_mi: 1000, reached: false } }));
+    expect(tiles()).toContain('Range–/1,000mi');
+  });
+
+  it('never replaces the reason that limits the current with the wait for the car', async () => {
+    const waiting = { vehicle: car({ soc_pct: 85 }), session_limit: { target_soc_pct: 80, reached: false } };
+    await start({ ...stateFixture('cableLimited'), ...waiting });
+    expect(banner()).toContain('The cable limits charging');
+    await send({ ...stateFixture('link_down'), ...waiting });
+    expect(banner()).not.toContain('Waiting for a new value');
+  });
+
   it('keeps a range limit in its unit after the installer changed it, and says nothing of the plug-in', async () => {
     await start({ ...stateFixture('status_disconnected'), vehicle: { range_mi: 190, range_age_s: 5 },
       session_limit: { target_range_km: 300, reached: false } });
@@ -239,6 +254,64 @@ describe('the limit window', () => {
     expect(note()).toBe('The car stops at 80%.');
   });
 
+  it.each([[80, true], [90, false]] as const)('a limit reached at 80 asked again at %i: confirmed %s', async (asked, confirmed) => {
+    fake.http.on('POST', command, json(200, { settings_rev: 7 }));
+    await open({ ...stateFixture('session_limit_reached_time'), vehicle: car({ soc_pct: 80 }),
+      session_limit: { target_soc_pct: 80, reached: true } });
+    for (let i = 80; i < asked; i++) await fireEvent.click(button('Increase: Battery')!);
+    await fireEvent.click(button('Apply limit')!);
+    await advance(0);
+    expect(post()).toEqual({ soc_pct: asked });
+    // With no new state at all.
+    expect(screen.queryByText('In progress…') === null).toBe(confirmed);
+    await advance(6000);
+    expect(screen.queryByText(t('command.not_confirmed')) === null).toBe(confirmed);
+  });
+
+  it('sends a range in km', async () => {
+    fake.http.on('POST', command, json(200, { settings_rev: 9 }));
+    await open(state({ range_km: 312, range_age_s: 3 }));
+    await fireEvent.click(button('Range')!);
+    await fireEvent.click(button('Apply limit')!);
+    await advance(0);
+    expect(post()).toEqual({ range_km: 200 });
+  });
+
+  it('keeps the chosen kind, with Apply disabled, when its value goes, and drops it at the next opening', async () => {
+    await open(state(car()));
+    await fireEvent.click(button('Battery')!);
+    await send(state(car({ soc_pct: null, soc_age_s: null })));
+    expect(button('Battery')!.getAttribute('aria-pressed')).toBe('true');
+    expect(value()).toBe('80%');
+    expect(button('Apply limit')!.disabled).toBe(true);
+    // The window of the desktop layout is made again with the page.
+    for (const hash of ['#status', '#charge']) {
+      history.replaceState(null, '', hash);
+      window.dispatchEvent(new HashChangeEvent('hashchange'));
+      await settle();
+    }
+    await fireEvent.click(button('This charge')!);
+    expect(button('Battery')).toBeNull();
+    expect(button('Duration')!.getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('keeps a chosen range when the unit changes, and offers the unit read now over that of a limit in force', async () => {
+    await open(state({ range_km: 312, range_age_s: 3 }));
+    await fireEvent.click(button('Range')!);
+    await send(state({ range_mi: 190, range_age_s: 3 }));
+    expect(value()).toBe('200 km');
+    expect(button('Apply limit')!.disabled).toBe(true);
+    cleanup();
+    fake.uninstall();
+    fake = installFakeApi();
+    fake.http.on('POST', command, json(200, { settings_rev: 9 }));
+    await open(state({ range_mi: 190, range_age_s: 3 }, { session_limit: { target_range_km: 300, reached: false } }));
+    expect(value()).toBe('200 mi');
+    await fireEvent.click(button('Apply limit')!);
+    await advance(0);
+    expect(post()).toEqual({ range_mi: 200 });
+  });
+
   it('says in words that the value is gone when the charger refuses', async () => {
     fake.http.on('POST', command, apiError(409, 'vehicle_value_unavailable'));
     await open(state(car()));
@@ -319,7 +392,7 @@ describe('the Vehicle section', () => {
   it('shows a refused topic on its field and warns while load shedding is on', async () => {
     fake.http.on('PUT', path, apiError(422, 'invalid_field', { field: 'range_topic' }));
     await section(doc(), stateFixture('sheddingActive'));
-    expect(document.getElementById('vehicle-warning')!.textContent).toBe(t('mqtt.shedding_save_warning'));
+    expect(document.getElementById('vehicle-warning')!.textContent).toBe('Nova reconnects; charging may slow or pause if the meter value is late.');
     await fireEvent.input(field('range'), { target: { value: 'car/#' } });
     await save();
     expect(field('range').getAttribute('aria-invalid')).toBe('true');
