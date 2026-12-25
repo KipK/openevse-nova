@@ -4,7 +4,7 @@ Owner, 2026-12-25: on a desktop, a click outside a window such as Boost should c
 
 ## What Changes
 
-- A click on the dimmed page around the Boost or limit window closes it, like its Close button.
+- A click on the dimmed page around a window closes it, like its Close button: limit, Boost, help, charge details, warnings, installation on an iPhone. They share one component.
 
 ## Capabilities
 
@@ -14,7 +14,7 @@ None.
 
 ### Modified Capabilities
 
-- `web-ui`: how the windows of the Charging screen close.
+- `web-ui`: how the windows close.
 
 ## Impact
 
