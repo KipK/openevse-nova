@@ -2,46 +2,145 @@
 
 ## Context
 
-Implement on the merged m3-mqtt-discovery tree, after its spec sync. Its D7 adds MQTT v5 with home_assistant and accept_commands. The post-discovery maximum case is 658 bytes, 98 over the 560-byte limit. In crates/nvs-map/src/map.rs the page assertion budgets seven maximum frames in 4088 bytes. The design keeps both constraints.
+Starts from the merge of `m3-mqtt-discovery` into `main`; it does not wait for the hardware checks or the archive of that change. It is archived after it, because it modifies requirements that change adds.
 
-## Goals / Non-Goals
+`m3-vehicle-data` comes next and is the first user of this format.
 
-A reader should find each persisted setting, type, default or required status, and storage identity in crates/config/src/schema.rs. Adding a harmless optional field should require one schema declaration plus its behavior and tests. Existing business validation stays explicit. No generated source tree, heap allocation in config, new storage keys, in-firmware conversion or downgrade promise to pre-transition binaries.
+## Facts
+
+| # | Fact | Evidence |
+|---|---|---|
+| F1 | An image that reads a version above its own finds the record unreadable | `config/src/record.rs:728-732` |
+| F2 | A read-only map gives the manager every record as unreadable: installer maximum 0 mA, mode Off, PIN recovery | `firmware/esp32/src/storage.rs:82-90` |
+| F3 | A read-only map is never marked valid, and refuses every later store and erase | `firmware/esp32/src/validity.rs:205`; `nvs-map/src/map.rs`, `write_records` |
+| F4 | Loading a map may finish a collection that a power cut interrupted. No record changes | `nvs-map/src/map.rs`, module doc "first recovery rule" |
+| F5 | A trial image invalidates its own `otadata` entry early in boot; any reset before the mark boots the previous image. Without a previous image, nothing rolls back | `firmware/esp32/src/validity.rs:8-19`, L2 `test_image_validity.py` |
+| F6 | Before the mark, MQTT, shedding and solar stores are refused. User, limits, system, credentials and provisioning are written | `config/src/manager.rs:1511-1526`, `1626`; `formats.rs:28` |
+| F7 | The user record is never deferred: it carries the Off | `config/src/manager.rs:1080-1089` |
+| F8 | Limits over an unreadable installer record are refused before the mark only because no older version can hold "shedding settings lost" | `config/src/manager.rs:1467`, `record.rs:354` |
+| F9 | postcard writes a nested structure inline, so a flat one with the same field order gives the same bytes | `config/src/dto.rs:207`; proved by the golden files in task 2.1 |
+| F10 | `postcard::take_from_bytes` returns the bytes that follow the value | used at `config/src/record.rs:935` |
+| F11 | Largest records, envelope included: user 163 B, installer 30, system 467, credentials 60, provisioning 70, energy 33. MQTT 658, over the 560 allowed | calculated, except MQTT (L1); task 2.3 tests them |
+| F12 | `Secret` has no serde implementation, on purpose | `config/src/secret.rs:3-5` |
+| F13 | No device still holds a version-1 installer record | **unverified**: the converter stops on one (D6) |
+| F14 | One host program can depend on both versions of the `config` crate, the old one as a git dependency at a pinned revision | **unverified**: task 5.1 tries it first; otherwise two programs |
 
 ## Decisions
 
-### D1. One visible schema
+### D1. One module for the stored format
 
-Move the current record declarations into schema.rs, retaining validated constructors, secret wrappers and public re-exports. Keep domain types independent of wire order. Declare fixed fields in wire order with their units and constraints. For additions use a small local macro over named typed fields with literal IDs and default expressions. Generate the bounded read, size and write dispatch from that same list. Reject duplicate or reserved IDs at compile time. Keep retired IDs reserved. Demonstrate with two test schemas, without adding a product setting. Delete historical DTO chains, decoders, encoders and value-dependent version selection from the embedded dependency graph. A pinned pre-change host checkout supplies the old reader for the two test devices. Keep validation in validate.rs, scheduling in manager.rs and envelope handling in codec.rs.
+`crates/config/src/schema.rs` declares each record once: the fixed fields in wire order with their units, then its optional entries. The nested version chain, `dto.rs` and the selection of a version by value go away.
 
-### D2. Compact baseline and optional tail
+These structures stay private to the crate (F12). Domain types stay apart, so a change in `evse-core` cannot change the flash format. A new option is therefore one line in the schema, plus its domain field, its conversion and its validation.
 
-Keep the existing key byte and CRC-32 LE coverage. Reserve version byte 0x80 as the first extensible major for each kind. Freeze the baseline payload at the latest post-discovery postcard layout for that kind (User 3, Installer 4, MQTT 5, others 1). Write one flat declaration per baseline. Check payload sizes using synthetic fixtures. Preserve enum discriminants and explicit field conversions. For Installer include a required phases_defaulted boolean to carry the source provenance supplied by the host. Accept a defaulted flag only with one phase and default shedding and solar. Continue counting a defaulted phase count as three for power limits. Use postcard prefix decoding to locate the tail before the CRC, never infer a baseline length from re-encoding normalized values.
+Validation stays in `validate.rs`, scheduling of writes in `manager.rs`.
 
-Each optional entry is a nonzero u8 ID, a u16 little-endian byte length and exactly that many bytes of one postcard value. An empty tail costs zero. Check all arithmetic and bounds, reject duplicates with a 256-bit seen set and require complete consumption of known values. Accept any order. Skip unknown values without interpreting their bytes. Emit known non-default additions in ID order, then unchanged unknown entries in original order. Scope IDs to the record, including additions logically belonging to nested settings. Freeze defaults, units and wire types. An optional value must remain valid after every permitted edit of the older fields. Reject such a schema addition at review if this independence fails. Use another major for incompatible semantics, especially constraints and permissions. Never introduce a permission or secret as an ignorable flag. Restoring an opaque field after a broker change or credential rotation must never restore access.
+### D2. Record format
 
-Full tagging or CBOR maps would add overhead to the existing MQTT boundary cases. A frozen prefix preserves their exact sizes and avoids a second serialization library. The cost is that baseline fields cannot be reordered on wire. Golden vectors enforce this. Compare prefix bytes with historical fixtures without retaining duplicate current DTO chains.
+`key u8 | version u8 | fixed part | entries | CRC-32 LE`
 
-### D3. Preserve unknown bytes on every ordinary edit
+- **Version** is 0x80 for every kind. An older image reads it as newer, hence unreadable (F1).
+- **Fixed part**: the postcard bytes of the newest layout today (user 3, installer 4, MQTT 5, the others 1), unchanged. Golden files freeze it.
+- **Entry**: number `u8`, never 0; length `u16` LE; one postcard value of exactly that length. Numbers strictly ascend in a record. An entry at its default is not written.
+- **Reading**: absent gives the default, unknown is skipped, known is validated. A number out of order, a wrong length, bytes left over or an invalid value make the whole record unreadable, with the existing rule of its kind.
+- **Size**: 560 B in all. `over_bytes` of the MQTT record counts its entries. Every other kind fits with everything at its maximum, so an Off, a lower installer maximum or an energy save is never refused for its size.
 
-At load separate opaque entries from typed values into private bounded storage owned by ConfigManager per kind. Keep the aggregate budget explicit. Prefer one bounded arena with per-kind ranges if it reduces measured RAM. Never put bytes in Debug, logs, inspect output or public API values. Carry the retained slice through size checks, staging, retries, coalescing and encoding. A failed operation leaves the committed bytes intact. Invalidate retained data on successful erase, including factory reset, before reuse. Reboot reconstructs it from flash. Fresh provisioning starts empty. Existing-image edits in tools/nova-nvs must use the same path or refuse a lossy operation.
+A small local macro lists the entries of a record (number, type, default) and gives the read, the write and the size. A constant assertion checks that the numbers ascend.
 
-For each kind reserve the encoded maximum of all mandatory writes including the envelope before admitting extensions. Freeze each budget across the major and charge both known and unknown entries to it. Derive and test bounds for User (all slots, limit and Off), Installer (lower maximum), Energy and credential updates. Reject a tail outside that published per-kind budget as malformed. For MQTT use the actual full encoded size including retained bytes, with no static reservation for optional growth. Use the same length calculation before staging either half and during encoding, including for over_bytes. At 560 bytes there is no space for a non-default addition. No automatic truncation. Measure stack, static RAM and binary size before switching writers.
+Rules for whoever adds an option, checked in review:
+- A number is allocated above the last one used in that record, and is never reused or given another meaning, unit or type.
+- An entry never lowers the installer maximum, closes a permission gate, or grants or revokes access: that needs a new version. A comfort limit on a session (time, energy, state of charge, range) may be an entry.
+- An entry stays valid whatever an older image changes in the rest of the record.
+- The fixed part never changes, and its enums get no new variant: an older image would find the whole record unreadable. The fixed part holds what an older image must apply (for example Off), an entry holds the rest.
 
-### D4. Transition and failure paths
+### D3. An older image drops the options it does not know
 
-Keep the existing per-kind validation, warnings and fail-safe behavior on corruption, unknown major or invalid data. Unknown optional entries are allowed only after the envelope passes integrity and key checks. Keep credential recovery, the defaulted-phase rule, and energy reconciliation. Stale measurements and communications loss retain the existing control policy and never trigger migration. Power loss during a save leaves one complete record through the existing RecordMap. No map changes to key coding, poisoning or collection.
+**Decision.** Unknown entries are skipped on read and are not written back. The first version of this proposal kept them through every edit.
 
-Use one writer for fresh and confirmed saves. Recognize old envelope version bytes only to reject unsupported storage before scheduling any write, including erase and background energy saves. Never decode their payload. Reject mixed maps as a unit. Keep the installer gate closed, user Off and installer access in recovery. A pre-transition binary cannot be an OTA fallback for this cutover. Install a matching firmware and NVS pair with a known compatible boot target before trials. Later trials use the same major, including immediate Off and lower installer limits. Preserve unknown fields, existing MQTT refusal and restrictions on new record kinds until confirmation. Remove the numeric historical version comparison and obsolete projections from formats.rs and manager.rs.
+**Why.** After the mark there is no automatic rollback of that image, and before it the MQTT, shedding and solar settings cannot be stored (F6). So an older image meets an unknown entry only if a new image stored it in the user, limits, system or access-point record during its first 30 s, and then failed. Keeping the bytes needs a store of up to about 3 KB of static memory (estimate), a size budget per record, and care in every write path.
 
-### D5. Agent-operated handover on the host
+**What is lost.** In that case, one comfort setting chosen during those 30 s goes back to its default at the next change. Going back by hand to an earlier firmware loses more options, and is not supported before publication.
 
-Before retiring the old reader, pin the merged Discovery revision in a separate host checkout. Use its RecordMap and config decoder in an isolated offline helper. Export validated logical records into a private pipe to a host importer using the new codec and RamFlash. Keep the helper out of firmware and the normal build. The current nova-nvs inspect output, HTTP views with masked values and provision defaults cannot reproduce a complete unit. Do not infer missing secrets or reset a meter. Copy the stored PIN verifier and salt without recovering a PIN. Compare record presence and every field, including phase provenance, access state, secrets, temporary limits and timestamps, schedules, shedding, solar, MQTT flags and topics, and energy counters. Preserve absent records. Reject unreadable or lossy inputs.
+**Adding it later** needs no new format: an entry carries its number and length, so an image can copy it without understanding it. As numbers only grow, the unknown ones are the last of the record. An image from before that addition would still drop them.
 
-The agent handles both backups before either device changes. Identify the test charger and test board independently by verified hardware ID and actual partition table. Exclude the production unit. With charging inactive and writes quiesced, capture fresh, consistent NVS snapshots and matching firmware recovery references. Save under separate private ignored .local/backups directories (0700, files 0600), with source revision, partition geometry and integrity digest. Never log secrets, pass them as arguments or commit dumps. Refuse mismatched targets, changed source, partial snapshots or ambiguous identity.
+### D4. Before the image mark
 
-The agent restores each backup into a fresh matching NVS image and checks a full readback before deployment. Use the test board first. For group 6 only, the owner authorizes the agent to flash both test devices, including their matching NVS images and same-device recovery. Immediately before each flash, verify the connected hardware ID and partition table against the backup manifest. Follow the board-specific power and UART precautions in AGENTS.md. Install the matching pair without booting mismatched firmware and data. The agent verifies the device identity, readback and effective configuration after reboot with the owner, accounting for time progression. Stop on mismatch. Recover only with the original firmware and snapshot for that same device. Keep both backups private. No production operation and no generic remote import endpoint.
+All images from this baseline on write the same version, so the choice of a version by value goes away: a session limit, a schedule or a three-phase count is stored at once. What stays:
+- the kinds the previous image knows (`ROLLBACK_KINDS`), and nothing of the MQTT kind before the mark;
+- MQTT, shedding and solar changes refused, energy saves waiting;
+- the Off never waiting.
 
-## Risks / Trade-offs
+One refusal becomes explicit (F8): before the mark, installer limits over a record found unreadable at start are refused with `ImageNotConfirmed`. Otherwise a new image with stricter rules would replace a record that the previous image still reads.
 
-Check mandatory writes, RAM, stack and image size before deployment. Keep the existing size bound and accepted inputs. The first transition requires paired recovery media. A lost or stale backup cannot be reconstructed by the firmware.
+### D5. Storage from an earlier format
+
+After loading the map, `storage.rs` looks for a record with a valid CRC, its own key and a version from 0x01 to 0x7F. If there is one, it logs it and calls `map.set_read_only()`. F2 and F3 give the rest: nothing written, no charge, no login or claim, no mark. A damaged record is not an old one and keeps the rule of its kind.
+
+What this means for a unit that was not converted:
+
+| Installed by | Result |
+|---|---|
+| OTA, any later version | The new image starts, writes no record, does not charge and is not marked. It has lost its Wi-Fi settings: it opens its own access point with the default password. It refuses a new upload, and a factory reset cannot finish. The next restart, a power cycle, brings back the previous image with all its settings |
+| USB | The same state, with nothing to go back to. It stays until the storage is replaced over USB |
+
+**Rule: no unit receives a firmware built after this change is merged before its storage is converted.**
+
+### D6. Conversion of the two devices, on a computer
+
+A throwaway program, outside the workspace and the firmware. It reads an image of the `nvs` partition, decodes each record with the `config` crate at the last revision that knows the old formats, encodes it with the new one into a blank image, reads that back and compares every field, absent records included.
+
+It refuses the whole image if a record is unreadable, or if the installer record is of version 1: that one does not say whether the phase count was chosen. The installer then stores the limits on the device, and the reading starts again. So the new format needs no "defaulted" mark; only an unreadable installer record gives it.
+
+It prints record names and results, never a value. Images hold secrets: they stay in `.local/backups/`, mode 0700, never committed.
+
+On the device, with the owner, the controller powered off as `AGENTS.md` asks:
+1. Check the hardware ID and the partition table. Read the whole flash: it is the way back, for this device only.
+2. Convert its `nvs`.
+3. Write the application in the first slot.
+4. Erase `otadata` and the first sector of the second slot, so that no older image can start on the new storage.
+5. Write the converted `nvs`, read it back, start.
+
+A cut before step 5 leaves the state "USB" of D5, one during it a blank or damaged storage: no charge in either. Write it again.
+
+### D7. Room for the vehicle data
+
+Decided here, built in `m3-vehicle-data`:
+- The topics of the vehicle go in an eighth record kind, `Vehicle`, key 8. The MQTT record has no room: four topics more would need 882 B.
+- A new kind is not a format change. Its records wait for the image mark, as the MQTT kind did when it was added.
+- One page of the map must hold the newest item of every kind. Eight kinds of 560 B do not fit (4,608 B for 4,088), so a limit per kind replaces the common one: MQTT, system and vehicle 560 B, user 384, the four others 128. That takes 2,704 B, calculated from `nvs-map/src/map.rs:213`.
+- A charge limit by state of charge or range is an entry of the user record, with its unit, not a new variant of the session limit.
+
+## Failure modes
+
+| Step | Event | Result, and why it is safe |
+|---|---|---|
+| Any save | power cut | the old or the new record, never a mix: the record map is unchanged |
+| Any save | write error | the existing rules: retried for the user record and a lower maximum, otherwise refused |
+| Any save | restart or factory reset requested | the existing order: the Off first |
+| Save of Off or a lower maximum during a trial | the image fails | the previous image reads both: they are in the fixed part |
+| Save of a new option during a trial | the image fails | the previous image ignores it, then drops it (D3): a comfort setting only |
+| Limits over an unreadable record during a trial | any | refused, nothing queued (D4) |
+| Start | valid CRC, malformed entries | unreadable: user Off, installer 0 mA with the gate closed, credentials in recovery, MQTT disabled, energy at 0 with its warning |
+| Start | record damaged | the same, for that record only |
+| Start | one or more records of an earlier format | read-only (D5): no charge, no write, no mark |
+| Conversion on the device | cut, wrong device | no charge until step 5 is done; the check of step 1 and the full copy of the flash |
+
+## Invariants
+
+- I1. The fixed part of every kind equals, byte for byte, the payload of the newest earlier layout (task 2.1).
+- I2. Any byte sequence, valid CRC included, loads without panic to values in range (task 4.1).
+- I3. Every kind except MQTT fits in 560 B with everything at its maximum (task 2.3).
+- I4. An Off accepted at any time, before the mark included, is stored without waiting for the mark (task 3.1).
+- I5. With a record of an earlier format present, no record is written or erased and the image is not marked (tasks 3.3, 6.1).
+- I6. A start or the image mark alone rewrites no readable record (task 3.1).
+
+## Rejected
+
+- **Everything tagged, or CBOR**: larger, and a full MQTT record of today would no longer fit.
+- **Appending fields without numbers**: simpler still, but an option could never be retired, and an unknown value in the middle could not be skipped.
+- **Reading the old formats in the firmware for one more version**: it keeps what this change removes, for two devices.
+
+## Risks
+
+- Image size: `release esp32` has a gate of 1,372,864 B, and the vehicle data comes next. The change should make the image smaller or leave it equal (estimate: 0 to -2 KB). Above +1,024 B, or with more static memory than before: stop and ask.
+- A firmware sent by mistake to a unit that was not converted: D5. Nothing is lost, but the unit needs a power cycle.
