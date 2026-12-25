@@ -25,6 +25,7 @@ Les noms sont en anglais, quelle que soit la langue de Home Assistant. Quand la 
 - **Avec la charge solaire** : Solar state, Solar reason, Solar hold left, Solar current, Solar power for the car, Battery power.
 - **Avec le délestage** : Load shedding state, Load shedding reason, Load shedding current, Load shedding power limit.
 - **Avec l’un des deux** : Grid power.
+- **Avec des [topics du véhicule](vehicle.md)** : Vehicle battery, Vehicle range, Vehicle charge time left, Vehicle charge limit, et les deux réglages Session battery limit et Session range limit.
 - **Avec la programmation** : In a schedule slot, Schedule goal reached, Schedule goal, Next schedule change, Schedule slots. Les plages se modifient dans Nova, pas dans Home Assistant.
 
 **Current limit** est votre choix. **Permitted current** est ce que Nova autorise en ce moment, et **Limited by** dit pourquoi. **Current** est ce que la voiture prend vraiment.
@@ -59,6 +60,8 @@ Avec **Accepter les commandes**, vous avez en plus :
 
 Cinq valeurs deviennent des réglages modifiables : **Charging mode** (une liste), **Current limit** (de 6 A au maximum installateur), **Boost time**, **Session energy limit** et **Session time limit**. Pour les trois derniers, `0` veut dire aucun. Sinon, mettez au moins 15 minutes pour le Boost, 1 kWh pour l’énergie et 5 minutes pour la durée. Si le maximum installateur est sous 6 A, **Current limit** ne se modifie pas.
 
+Avec des [topics du véhicule](vehicle.md), **Session battery limit** (%) et **Session range limit** (km ou mi) arrêtent la charge à cette valeur. `0` veut dire aucune. La limite est refusée tant que Nova n’a pas la valeur de la voiture. Cocher ou décocher **Accepter les commandes** remplace aussi ces deux-là.
+
 Les limites de Nova et de votre installateur s’appliquent toujours. Aucun réglage installateur n’est modifiable.
 
 **Quand vous cochez ou décochez Accepter les commandes**, ces cinq entités sont remplacées par de nouvelles. Les noms que vous leur aviez donnés et les automatisations qui les utilisent sont perdus : vérifiez ensuite vos automatisations. Choisissez donc tôt.
@@ -82,7 +85,7 @@ Remplacez `nova/garage` par le **Topic de base des valeurs publiées** de la pag
 
 - écrire dans `nova/garage/#` et `homeassistant/#` ;
 - lire `nova/garage/set/+` (les commandes) et `homeassistant/status` ;
-- lire vos [topics de mesure](home-meter.md#choisir-les-mesures), si vous en utilisez.
+- lire vos [topics de mesure](home-meter.md#choisir-les-mesures) et [topics du véhicule](vehicle.md#quand-le-broker-refuse), si vous en utilisez.
 
 Pour un fichier d’accès Mosquitto :
 
@@ -99,7 +102,7 @@ Si la page de Nova dit `Le broker ne laisse pas passer les commandes`, autorisez
 
 En MQTT 3.1.1, un message de plus de 512 octets sur un topic de commande coupe la connexion. S’il était retenu, effacez-le sur le broker.
 
-Les topics de commande, sous `nova/garage/set/`, sont `mode`, `current_limit_ma`, `temporary_limit`, `boost_s`, `session_limit_wh`, `session_limit_s`, puis `pause`, `resume`, `boost`, `stop_boost`, `clear_session_limit` (envoyez `PRESS`).
+Les topics de commande, sous `nova/garage/set/`, sont `mode`, `current_limit_ma`, `temporary_limit`, `boost_s`, `session_limit_wh`, `session_limit_s`, `session_limit_soc_pct`, `session_limit_range`, puis `pause`, `resume`, `boost`, `stop_boost`, `clear_session_limit` (envoyez `PRESS`).
 
 ## Tout supprimer
 

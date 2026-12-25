@@ -9,6 +9,7 @@ On the **Charging** screen, tap a warning or open **Details** to see what’s ho
 - [My car is waiting for sunshine](solar-charging.md#messages-on-the-charging-screen) or [a scheduled slot](scheduled-charging.md#time-and-time-zone)
 - [The charger is waiting for meter readings](load-shedding.md#when-something-looks-wrong)
 - [The next car won’t charge](#session-limits-and-power-cuts)
+- [My car’s battery is missing or the charge does not stop](vehicle.md#when-a-limit-does-not-stop-or-stops-late)
 - [I forgot the installer password](installation.md#you-lost-the-installer-password)
 
 ## If something is wrong
@@ -36,6 +37,8 @@ The lowest limit always wins. The message on the Charging screen names it.
 | Message | What it means |
 |---|---|
 | **Stopped after …, as asked.** | [The limit of this charge](user-guide.md#stop-this-charge-after-a-time-or-an-energy) is reached |
+| **Stopped at …, as asked.** | [The battery level or range you chose](vehicle.md#stop-at-a-battery-level-or-a-range) is reached |
+| **Waiting for a new value from the car.** | [Nova stops at the car’s next new value](vehicle.md#when-a-limit-does-not-stop-or-stops-late) |
 | **Your limit sets the maximum.** | You chose this limit. Raise it if you wish |
 | **Installation limit** | The maximum set by the installer |
 | **The cable limits charging** | Your charging cable cannot carry more |

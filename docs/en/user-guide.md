@@ -58,6 +58,8 @@ Counting starts now or when you next plug in if the car is unplugged. Pauses don
 
 Once you reach the limit, wait 30 seconds before tapping **Resume without limit**. Unplugging normally clears the limit. [What happens after a power cut?](troubleshooting.md#session-limits-and-power-cuts)
 
+If Nova receives your car’s values, you can also choose **Battery** or **Range**, for example to stop at 80 %: see [My car’s battery](vehicle.md).
+
 Anyone on your Wi-Fi can start or stop charging and change this limit. Never rely on it for electrical safety.
 
 ## The Charging screen
@@ -72,6 +74,7 @@ The top of the screen says what is happening, for example **No vehicle connected
 | **Allowed maximum** | the most current the car may take right now |
 | **Chosen limit** | the limit you chose |
 | **Measured current** | what the car takes now |
+| **Battery** or **Range** | your car’s value, in place of the measured current, if [Nova receives it](vehicle.md) |
 | **Session energy** | energy given since the car was plugged in |
 | **Charging time** | time spent charging since the car was plugged in |
 
