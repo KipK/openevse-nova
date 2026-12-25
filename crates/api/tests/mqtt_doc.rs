@@ -1,5 +1,9 @@
-//! `api/mqtt.md` and the topic table say the same (change `m3-mqtt-discovery`, design D3).
+//! `api/mqtt.md` says the same as the topic table and the command table (change
+//! `m3-mqtt-discovery`, design D3).
 
+use api::mqtt::command::{
+    Accepts, COMMANDS, FILTER_SUFFIX, PAYLOAD_MAX, PER_WINDOW, REFUSED_SUFFIX, WINDOW_MS,
+};
 use api::mqtt::publish::{Cond, Kind, Topic, TOPICS};
 
 const DOC: &str = include_str!("../../../api/mqtt.md");
@@ -19,18 +23,25 @@ fn unit(suffix: &str) -> &'static str {
     }
 }
 
-#[test]
-fn the_topics_of_the_document_are_those_of_the_table() {
-    let section = DOC
-        .split("\n## Topics\n")
+/// The text of a `##` part of the document.
+fn part(title: &str) -> &'static str {
+    DOC.split(&format!("\n## {title}\n"))
         .nth(1)
         .and_then(|rest| rest.split("\n## ").next())
-        .expect("a Topics section");
-    let documented: Vec<String> = section
-        .lines()
+        .unwrap_or_else(|| panic!("no part {title}"))
+}
+
+/// The cells of the table rows whose first cell is a code.
+fn rows(part: &'static str) -> impl Iterator<Item = Vec<&'static str>> {
+    part.lines()
         .filter(|line| line.starts_with("| `"))
-        .map(|line| {
-            let cells: Vec<&str> = line.split('|').map(str::trim).collect();
+        .map(|line| line.split('|').map(str::trim).collect())
+}
+
+#[test]
+fn the_topics_of_the_document_are_those_of_the_table() {
+    let documented: Vec<String> = rows(part("Topics"))
+        .map(|cells| {
             // Every column but "Values".
             format!(
                 "{} unit={} while={} update={} setting={}",
@@ -68,6 +79,48 @@ fn the_topics_of_the_document_are_those_of_the_table() {
         })
         .collect();
     assert_eq!(documented, table);
+}
+
+#[test]
+fn the_commands_of_the_document_are_those_of_the_table() {
+    let commands = part("Commands");
+    let documented: Vec<String> = rows(commands)
+        .map(|cells| {
+            // Without what follows the payload of an action.
+            let payload = cells[2].split(':').next().unwrap();
+            let route = cells[3].trim_matches('`');
+            let path = format!("\n  /api/v1/commands/{route}:\n");
+            assert!(OPENAPI.contains(&path), "no route {route} in openapi.yaml");
+            let zero = !cells[4].is_empty();
+            format!("{} payload={payload} zero={zero}", cells[1])
+        })
+        .collect();
+    let table: Vec<String> = COMMANDS
+        .iter()
+        .map(|row| {
+            let (payload, zero) = match row.accepts {
+                Accepts::Press(_) => ("`PRESS`", false),
+                Accepts::Mode => ("code", false),
+                Accepts::CurrentLimitMa => ("number, mA", false),
+                Accepts::TemporaryLimit => ("number, mA, one space, number, s", true),
+                Accepts::BoostS | Accepts::SessionLimitS => ("number, s", true),
+                Accepts::SessionLimitWh => ("number, Wh", true),
+            };
+            format!("`{}` payload={payload} zero={zero}", row.suffix)
+        })
+        .collect();
+    assert_eq!(documented, table);
+
+    assert_eq!(WINDOW_MS, 1_000);
+    for text in [
+        format!("`<base>/{FILTER_SUFFIX}`"),
+        format!("`<base>/{REFUSED_SUFFIX}`"),
+        format!("at most {PAYLOAD_MAX} bytes"),
+        format!("at most {PER_WINDOW} stops"),
+        format!("at most {PER_WINDOW} other commands"),
+    ] {
+        assert!(commands.contains(&text), "not in the document: {text}");
+    }
 }
 
 #[test]

@@ -1,8 +1,8 @@
 # Nova MQTT contract
 
-What Nova publishes over MQTT, for people who write a card or an automation. It goes with
-[`openapi.yaml`](openapi.yaml): the values and codes are those of the state document of the HTTP
-API (`GET /api/v1/state`), and the lists of codes are the schemas of that file.
+What Nova publishes over MQTT and the commands it accepts, for people who write a card or an
+automation. It goes with [`openapi.yaml`](openapi.yaml): the values and codes are those of the state
+document of the HTTP API (`GET /api/v1/state`), and the lists of codes are the schemas of that file.
 
 `<base>` is the base topic of the MQTT settings.
 
@@ -92,3 +92,58 @@ energy and the times counted keep their value.
 | `schedule_goal_wh` | Wh | energy goal; `0`: none | schedule | value | |
 | `schedule_next_change_s` | s | time until a slot starts or ends, to the minute, as wall-clock time: a change to or from daylight saving time in between is not counted; `None`: no change to come, or the time is unknown | schedule | remaining time | |
 | `schedule_slots` | | schedule slots, see "Formats" | schedule | value | |
+
+## Commands
+
+Nova accepts commands only while the installer option "accept commands" is on. It then subscribes to
+`<base>/set/+`. A command does what the same request of the HTTP API does, with the same limits and
+the same refusals: `POST /api/v1/commands/...` of `openapi.yaml`.
+
+### Sending
+
+- One raw value per topic, never JSON: decimal digits for a number, `PRESS` for an action. Spaces and
+  line ends around it are ignored. A payload has at most 32 bytes, with them.
+- Do not set the retain flag: Nova drops a retained command, whatever the option "use retained
+  values".
+- Use QoS 0. Nova keeps no command for later: one sent while it is away is lost.
+- Commands apply in the order received. In any second, Nova applies at most 4 stops (`pause`, and
+  `off` on `mode`) and at most 4 other commands. The others are refused as `busy`.
+- To know whether a command was applied, look at the state topics, not at the command.
+- A session limit sent again starts its count again, even with the same value.
+
+### List
+
+| Topic under `<base>/set/` | Payload | Same as `commands/...` | `0` |
+|---|---|---|---|
+| `mode` | code: `components.schemas.Mode` | `mode` | |
+| `current_limit_ma` | number, mA | `permanent-limit` | |
+| `temporary_limit` | number, mA, one space, number, s | `temporary-limit` | clears the temporary limit |
+| `boost_s` | number, s | `boost` | stops the Boost |
+| `session_limit_wh` | number, Wh | `session-limit` | clears a limit in energy, not one in time |
+| `session_limit_s` | number, s | `session-limit` | clears a limit in time, not one in energy |
+| `pause` | `PRESS` | `pause` | |
+| `resume` | `PRESS` | `resume` | |
+| `boost` | `PRESS`: until the vehicle is unplugged | `boost` | |
+| `stop_boost` | `PRESS` | `stop-boost` | |
+| `clear_session_limit` | `PRESS` | `clear-session-limit` | |
+
+Example: `8000 7200` on `<base>/set/temporary_limit` allows 8 A for two hours. A `0` with nothing to
+remove is accepted and changes nothing.
+
+### Refusals
+
+A refused command changes nothing, and Nova publishes why on `<base>/command_refused`, QoS 0, not
+retained:
+
+```json
+{"event_type":"refused","command":"resume","reason":"too_soon","retry_after_s":20}
+```
+
+- `command` is the topic under `<base>/set/`.
+- `reason` is `invalid_payload`, or the `code` of the HTTP error (`components.schemas.Error`).
+  `outcome_unknown` means that the charger did not answer in time: the command will not be applied
+  later.
+- The other members are those of the HTTP error: `min_ma` and `max_ma`, `min_s` and `max_s`, `min_wh`
+  and `max_wh`, `retry_after_s`, `gates`.
+- In any second, at most one refusal of a stop and one of another command are published: the latest.
+- An unknown name under `<base>/set/` and a retained command are ignored without a refusal.
