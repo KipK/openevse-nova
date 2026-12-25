@@ -28,12 +28,13 @@ pub(crate) use energy::{MAX_CURRENT_MA, MAX_STEP_MS};
 #[doc(hidden)]
 pub use inputs::{resolver_inputs, MaxAges, READING_POLL_PERIODS};
 pub use types::{
-    Accepted, ButtonAction, ChargeStatus, ChargerConfig, ChargerState, Command, ControllerFault,
-    Event, EventKind, LimitValue, LinkStatus, Mode, PauseCause, PausedBy, Rejected, ScheduleStatus,
-    SessionLimit, SessionLimitView, StartHint, TemporarySetting, UpdateHold, UserSettings, Value,
-    Warning, DEFAULT_RESUME_DWELL_MS, EVENT_QUEUE_CAP, HANDOVER_MAX_MS, HOLD_MAX_MS, MIN_LIMIT_MA,
-    MIN_OFF_MS, PLAUSIBLE_UNIX_S, SESSION_LIMIT_MAX_S, SESSION_LIMIT_MAX_WH, SESSION_LIMIT_MIN_S,
-    SESSION_LIMIT_MIN_WH, TEMPORARY_MAX_S, TEMPORARY_MIN_S,
+    Accepted, BoostView, ButtonAction, ChargeStatus, ChargerConfig, ChargerState, Command,
+    ControllerFault, Event, EventKind, LimitValue, LinkStatus, Mode, PauseCause, PausedBy,
+    Rejected, ScheduleStatus, SessionLimit, SessionLimitView, StartHint, TemporarySetting,
+    UpdateHold, UserSettings, Value, Warning, BOOST_MAX_S, BOOST_MIN_S, DEFAULT_RESUME_DWELL_MS,
+    EVENT_QUEUE_CAP, HANDOVER_MAX_MS, HOLD_MAX_MS, MIN_LIMIT_MA, MIN_OFF_MS, PLAUSIBLE_UNIX_S,
+    SESSION_LIMIT_MAX_S, SESSION_LIMIT_MAX_WH, SESSION_LIMIT_MIN_S, SESSION_LIMIT_MIN_WH,
+    TEMPORARY_MAX_S, TEMPORARY_MIN_S,
 };
 
 use rapi::link::{
@@ -53,7 +54,7 @@ use crate::schedule::Schedule;
 use crate::shedding::shedder::{self, InputView, Shedder};
 use crate::shedding::Settings as SheddingSettings;
 use crate::solar::{self, Charge, Solar};
-use decision::{decide, Decision, Scheduled, Slotted};
+use decision::{decide, Boost, Decision, Scheduled, Slotted};
 use energy::{power_w, Departure, EnergyTracker, Turn};
 use events::EventQueue;
 use run_state::{RunLatches, STATE_BOOT, STATE_DISABLED, STATE_SLEEPING};
@@ -200,6 +201,8 @@ pub struct Charger {
     /// The schedule (`m2-schedule-boost`), and the mode and who decided at the last evaluation.
     slotted: Slotted,
     decided: (Mode, Decision),
+    /// In RAM only: a restart ends it.
+    boost: Option<Boost>,
     /// When the first `$FE` or `$SB` of Nova's own start was taken, until its outcome is read
     /// (`m2-solar-divert` D4). In progress for [`START_MAX_MS`] only; kept after that, so the same
     /// `$FE` sent again does not begin a new start.
@@ -265,6 +268,7 @@ impl Charger {
             solar: Solar::new(),
             slotted: Slotted::default(),
             decided: (mode, decide(mode, false, Scheduled::default())),
+            boost: None,
             start_sent_ms: None,
             button_checked_gen: 0,
             button_request: None,
@@ -395,6 +399,12 @@ impl Charger {
     /// [`Charger::solar_status`]; no change of it is a settings change.
     pub fn schedule_status(&self) -> ScheduleStatus {
         self.slotted.status(self.energy.session())
+    }
+
+    /// The Boost that runs. Not in [`ChargerState`], like [`Charger::solar_status`]; none of its
+    /// changes is a settings change.
+    pub fn boost(&self) -> Option<BoostView> {
+        self.boost.map(Boost::view)
     }
 
     /// What solar charging does, beside its cap in [`ChargerState::caps`]. Not in
@@ -589,7 +599,8 @@ impl Charger {
     }
 
     /// Validate and apply a command in this call (D8). A refused command changes nothing:
-    /// it is validated before the call evaluates anything (no expiry, no event).
+    /// it is validated before the call evaluates anything (no expiry, no event). A Boost is judged
+    /// again after that, and refused if the evaluation closed a gate.
     pub fn command(&mut self, now_ms: u64, cmd: Command) -> Result<Accepted, Rejected> {
         self.begin(now_ms);
         self.validate(cmd)?;
@@ -608,6 +619,7 @@ impl Charger {
                 let changed = self.user.set_mode(mode);
                 if changed {
                     self.resume_waits = false;
+                    self.boost = None;
                 }
                 match mode {
                     Mode::Off => self.run.cancel_resume(),
@@ -646,7 +658,7 @@ impl Charger {
             Command::ClearSessionLimit => self.user.end_session_limit(),
             Command::Pause => {
                 if self.user.settings.mode.allows_charging() {
-                    self.run.pause();
+                    self.pause_by_user();
                 }
                 false
             }
@@ -656,6 +668,26 @@ impl Charger {
                 if let Ok(true) = self.resume_check(&self.resolution) {
                     self.decide_resume();
                 }
+                false
+            }
+            Command::Boost { duration_s } => {
+                let resumes = match self.boost_check(duration_s) {
+                    Ok(resumes) => resumes,
+                    Err(refused) => {
+                        self.update();
+                        return Err(refused);
+                    }
+                };
+                self.button_resume_undo = None;
+                self.end_reached_limit();
+                self.boost = Some(Boost::starting(now, duration_s));
+                if resumes {
+                    self.decide_resume();
+                }
+                false
+            }
+            Command::StopBoost => {
+                self.boost = None;
                 false
             }
         };
@@ -684,9 +716,11 @@ impl Charger {
             Command::SetMode(Mode::Solar) if !self.solar.enabled() => Err(Rejected::SolarOff),
             Command::SetMode(Mode::Scheduled) if !self.slotted.on() => Err(Rejected::ScheduleOff),
             Command::SetSessionLimit(value) => value.check(),
+            Command::Boost { duration_s } => self.boost_check(duration_s).map(|_| ()),
             Command::SetMode(_)
             | Command::ClearTemporaryLimit
             | Command::ClearSessionLimit
+            | Command::StopBoost
             | Command::Pause => Ok(()),
         }
     }
@@ -1058,6 +1092,7 @@ impl Charger {
             }
         }
         self.obs.last_rc = rc;
+        let was_present = self.energy.counters().presence == Some(true);
         let departure = self.energy.observe(&Turn {
             snapshot: snap,
             health: self.link.health(),
@@ -1066,6 +1101,10 @@ impl Charger {
             voltage_mv: self.effective_voltage().value_mv,
             phases: self.cfg.installer_phases,
         });
+        // Not `departure`, which also tells an absence found at boot: no vehicle left then.
+        if was_present && self.energy.counters().presence == Some(false) {
+            self.boost = None;
+        }
         let limit_ended = match departure {
             Some(Departure::SessionEnded) => self.user.end_session_limit(),
             Some(Departure::AbsentAtBoot) => self.user.end_limit_of_a_past_session(),
@@ -1193,18 +1232,20 @@ impl Charger {
         self.shedder.evaluate(&turn);
     }
 
-    /// Works out who decides now (`m2-schedule-boost` D1). Returns whether the clock or the goal
-    /// takes the decision from mode Normal's to the sun, not the user (D6).
+    /// Works out who decides now (`m2-schedule-boost` D1), without a Boost whose time has passed.
+    /// Returns whether the clock, the goal or the end of a Boost hands the charge to the sun, not a
+    /// mode that the user chose (D6).
     fn who_decides(&mut self) -> bool {
         self.slotted.follow(self.user.known_unix_s(self.now_ms));
         if self.run.user_pause() || self.run.external_stop {
             self.start_sent_ms = None;
         }
+        self.boost = self.boost.filter(|boost| boost.runs(self.now_ms));
         let mode = self.user.settings.mode;
         let facts = self
             .slotted
             .now(self.energy.session(), self.solar.enabled());
-        let mut decision = decide(mode, false, facts);
+        let mut decision = decide(mode, self.boost.is_some(), facts);
         let (last_mode, last) = self.decided;
         let was_full = last == Decision::Full;
         // The sun, chosen by the user, holds the current of a start by its own rules.
@@ -1300,8 +1341,13 @@ impl Charger {
     }
 
     /// The resolution at `now_ms` from the current snapshot and settings, with the load
-    /// shedding and solar caps of the last evaluation. Pure.
+    /// shedding and solar caps and the decision of the last evaluation. Pure.
     fn resolve_now(&self) -> Resolution {
+        self.resolve_as(self.decided.1)
+    }
+
+    /// [`Charger::resolve_now`] if this were the decision.
+    fn resolve_as(&self, decision: Decision) -> Resolution {
         let mut inputs = resolver_inputs(
             self.link.snapshot(),
             self.link.health(),
@@ -1313,9 +1359,11 @@ impl Charger {
         );
         inputs.firmware_update = self.update_hold_in_force();
         inputs.session_limit_reached = self.user.session_limit_reached();
-        inputs.waits_for_schedule = self.decided.1 == Decision::Wait;
+        inputs.waits_for_schedule = decision == Decision::Wait;
         inputs.load_shedding = self.shedder.cap();
-        inputs.solar = self.solar.cap();
+        if decision == Decision::Sun {
+            inputs.solar = self.solar.cap();
+        }
         resolve(&inputs)
     }
 
@@ -1415,7 +1463,7 @@ impl Charger {
         let held_boot = state == Some(STATE_BOOT) && self.start == Start::Hold;
         match state {
             Some(0x02 | 0x03) => {
-                self.run.pause();
+                self.pause_by_user();
                 ButtonAction::Paused
             }
             // Sleeping covers a Nova pause in its dwell or behind a closed gate.
@@ -1424,6 +1472,12 @@ impl Charger {
             // Unplugged, a fault, 0x00 about to be released, or no fresh state.
             _ => ButtonAction::Reported,
         }
+    }
+
+    /// A pause by command or by the button; it ends a Boost.
+    fn pause_by_user(&mut self) {
+        self.boost = None;
+        self.run.pause();
     }
 
     /// An accepted resume decision.
@@ -1454,7 +1508,7 @@ impl Charger {
             return ButtonAction::ResumeHeld;
         }
         if self.press_stays_paused() {
-            self.run.pause();
+            self.pause_by_user();
             return ButtonAction::Paused;
         }
         match self.resume_check(&self.resolution) {
@@ -1530,6 +1584,20 @@ impl Charger {
             return Err(Rejected::TooSoon { retry_after_s });
         }
         Ok(true)
+    }
+
+    /// `Boost` (`m2-schedule-boost` D7): a resume judged as if the Boost already ran, so on a
+    /// resolution without the solar cap and the schedule gate that it passes over. The minimum off
+    /// time defers it. `Ok(false)`: nothing to resume, the Boost runs all the same. Pure.
+    fn boost_check(&self, duration_s: Option<u32>) -> Result<bool, Rejected> {
+        Boost::check(duration_s)?;
+        if self.user.settings.mode == Mode::Normal {
+            return Err(Rejected::BoostNotNeeded);
+        }
+        match self.resume_check(&self.resolve_as(Decision::Full)) {
+            Err(Rejected::TooSoon { .. }) => Ok(true),
+            answer => answer,
+        }
     }
 
     /// Off → Normal is a resume decision (D5, D6): every gate but Off open and the

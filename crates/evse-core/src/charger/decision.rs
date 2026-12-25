@@ -1,10 +1,12 @@
-//! Who decides whether the car charges (change `m2-schedule-boost`, design D1): the table
-//! [`decide`], and the schedule read at the present minute.
+//! Who decides whether the car charges (change `m2-schedule-boost`, design D1, D7): the table
+//! [`decide`], the schedule read at the present minute, and Boost.
 //!
 //! Owner: the [`Charger`](super::Charger), single task. Nothing here is stored nor counts edges: the
 //! same time, schedule and session give the same answer after any past (INV6). Times are passed in.
+use core::num::NonZeroU64;
+
 use super::energy::Session;
-use super::types::{Mode, ScheduleStatus};
+use super::types::{BoostView, Mode, Rejected, ScheduleStatus, BOOST_MAX_S, BOOST_MIN_S};
 use crate::schedule::{in_slot, local_time, next_change, Schedule};
 
 /// Who decides in a control turn. The caps and the other gates apply whoever it is.
@@ -125,6 +127,39 @@ impl Slotted {
     }
 }
 
+/// A Boost that runs (design D7): when it ends on the charger's clock, `u64::MAX` for one that only
+/// the departure of the vehicle ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Boost(NonZeroU64);
+
+impl Boost {
+    pub(super) fn check(duration_s: Option<u32>) -> Result<(), Rejected> {
+        match duration_s {
+            None | Some(BOOST_MIN_S..=BOOST_MAX_S) => Ok(()),
+            Some(_) => Err(Rejected::DurationOutOfRange {
+                min_s: BOOST_MIN_S,
+                max_s: BOOST_MAX_S,
+            }),
+        }
+    }
+
+    /// A checked duration, from now.
+    pub(super) fn starting(now_ms: u64, duration_s: Option<u32>) -> Boost {
+        let until_ms = duration_s.map_or(u64::MAX, |s| super::after(now_ms, u64::from(s) * 1000));
+        Boost(NonZeroU64::new(until_ms).unwrap_or(NonZeroU64::MAX))
+    }
+
+    pub(super) fn runs(self, now_ms: u64) -> bool {
+        now_ms < self.0.get()
+    }
+
+    pub(super) fn view(self) -> BoostView {
+        BoostView {
+            until_ms: Some(self.0.get()).filter(|until| *until != u64::MAX),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -228,5 +263,16 @@ mod tests {
         off(|s| s.enabled = false);
         off(|s| s.zone = None);
         off(|s| s.slots = Slots::default());
+    }
+
+    #[test]
+    fn a_boost_ends_at_its_time_or_never() {
+        let timed = Boost::starting(5_000, Some(900));
+        assert_eq!(timed.view().until_ms, Some(905_000));
+        assert!(timed.runs(904_999) && !timed.runs(905_000));
+        let until_unplug = Boost::starting(5_000, None);
+        assert_eq!(until_unplug.view().until_ms, None);
+        assert!(until_unplug.runs(u64::MAX - 1));
+        assert_eq!(size_of::<Option<Boost>>(), 8);
     }
 }
