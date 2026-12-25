@@ -4,7 +4,7 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 
 ## 0. Gates and probes (before any code)
 
-- [ ] 0.1 Probe the flash and RAM cost on a throwaway branch (`esp-firmware-dev`): the two tables of D2 with ten entities of each component, the pass, `set/+` with three commands. Verify: `release esp32` size, statics, session future and `test_stream_heap.py` figures extrapolated in D8; above a bound: stop, ask the owner [L1 size, L2]
+- [x] 0.1 Probe the flash and RAM cost on a throwaway branch (`esp-firmware-dev`): the two tables of D2 with ten entities of each component, the pass, `set/+` with three commands. Verify: `release esp32` size, statics, session future and `test_stream_heap.py` figures extrapolated in D8; above a bound: stop, ask the owner [L1 size, L2]
 - [x] 0.2 Settle A11, A12 and A14 from the source and documentation of Home Assistant, with no local instance (owner, 2026-12-25). Verify: design.md
 - [x] 0.3 Design review by a fresh `architect`. Verify: findings folded or answered
 - [x] 0.4 Safety review by `safety-reviewer`: D4, D5 "Session order", failure modes, INV1 to INV3, INV6. Verify: findings folded or answered

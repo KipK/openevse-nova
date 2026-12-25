@@ -209,9 +209,9 @@ A base topic `homeassistant`, or under it, is refused when the connection is sto
 ### D8. Budgets
 | Resource | Bound |
 |---|---|
-| Flash, `release esp32` | +20,000 B at most for the whole change, UI included. Above it: stop and ask the owner |
+| Flash, `release esp32` | +31,000 B at most for the whole change, UI included (raised from 20,000 B by the owner, 2026-12-25, after D11). Above it: stop and ask the owner |
 | Static RAM, esp32 | +400 B |
-| Session heap | +512 B, in the future only |
+| Session heap | +600 B, in the future only (raised from 512 B by the owner, 2026-12-25) |
 | Largest announcement, its topic included, 32 B base topic and host name | 900 B, asserted at L1 for every row |
 | UI | the budget of `web-ui`, reported with `tools/ui-size.sh` |
 
@@ -222,14 +222,14 @@ Nothing until the option is turned on. No local Home Assistant is set up (owner,
 2026-12-25: the owner agrees to the proposal and to the list of entities. Schedule slots are shown, not edited, over MQTT. The design review then added four entities: `schedule_slots`, `schedule_goal`, `solar_hold_left` and `temporary_limit_command`.
 
 ### D11. Results of the probe (0.1)
-| Resource | Measured, MQTT part only | Bound of D8 |
+| Resource | Measured, MQTT part only | Bound at the time |
 |---|---|---|
 | Flash, `release esp32` | +20,576 B; 24,400 to 27,900 B for the whole change (A18) | +20,000 B: exceeded |
 | Static RAM, esp32 | +352 B | +400 B |
 | Session heap | +544 B; about +580 B at the end | +512 B: exceeded by about 70 B, with `min_free` at 54,720 B for a floor of 32,768 B |
 | Largest announcement, topic included | 844 B | 900 B |
 
-Fewer entities would not help: 20 rows less save 1,200 B. The bounds are the owner's to raise.
+Fewer entities would not help: 20 rows less save 1,200 B. The owner raised both bounds on 2026-12-25 and keeps the full list.
 
 Two points found on the way: core 0 has no Unix time for `temporary_limit_left_s` (an accessor on the clock anchor, `config/src/clock.rs:160`), and the 8 B of `Last` need one flag more for the charging time that is due when the charge starts or stops.
 
@@ -270,7 +270,7 @@ Two points found on the way: core 0 has no Unix time for `temporary_limit_left_s
 ## Risks / Trade-offs
 
 - [R1] Anyone who can publish on the broker controls the charge, without TLS until M6 → off by default, said beside the checkbox, installer settings out of reach.
-- [R2] Flash: after this change about 18 KB may remain for `m3-vehicle-data` and M4 → probe first (0.1), budget D8. The planned way out stays the UI in the file system partition.
+- [R2] Flash: after this change 7,000 to 13,500 B may remain for `m3-vehicle-data` and M4 → budget D8; to be settled with the owner before `m3-vehicle-data`: a smaller TLS reserve (200,000 B today) or the UI in the file system partition.
 - [R3] Announcements remain when MQTT is turned off, the broker or the unit is replaced, or after a factory reset → the UI warns; deleting the device in Home Assistant clears them.
 - [R4] `current_ma` and the others now publish `None` instead of nothing. A client that reads them as numbers must accept it → no released version yet; stated in `api/mqtt.md`.
 - [R5] More values recorded by Home Assistant → 5 s and 60 s limits, unchanged values sent once a minute.
