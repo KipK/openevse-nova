@@ -33,7 +33,7 @@ When an image writes a record that holds options it does not know, it SHALL writ
 - **THEN** the new limit applies, and the option has its default
 
 ### Requirement: Safety settings are never optional entries
-An optional entry SHALL never carry, lower, or change the meaning of: Off, the installer maximum, the phase count, a load shedding limit, fallback or input (topic, unit, sign), a permission gate, or access. An image SHALL find a record of a format version above its own unreadable.
+An optional entry SHALL never carry, lower, or change the meaning of: Off, the installer maximum, the phase count, a load shedding limit, fallback or input (topic, unit, sign), a permission gate, or access. A comfort limit on a session (time, energy, state of charge, range), with whether it was reached, is not such a setting and MAY be an entry, although it closes the gate `session_limit`. An image SHALL find a record of a format version above its own unreadable.
 
 #### Scenario: Installer record of a newer format
 - **WHEN** an image reads an installer record of a format version above its own
