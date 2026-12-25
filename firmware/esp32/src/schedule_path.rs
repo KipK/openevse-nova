@@ -12,7 +12,6 @@ use core::sync::atomic::Ordering;
 
 use api::error::ApiError;
 use api::render::{Reply, STATE_BUF};
-use config::ScheduleError;
 use embassy_time::Instant;
 
 use crate::config_task::{CONFIG_WAKE, read_config, with_config};
@@ -47,23 +46,16 @@ pub fn put(body: &[u8], buf: &mut [u8]) -> Result<Reply, ApiError> {
             &snapshot.state.settings,
             limit.map(|view| view.limit),
         );
-        c.set_schedule(now_ms, &new).map_err(refusal)?;
+        c.set_schedule(now_ms, &new)?;
         store_schedule(c);
         Ok(())
     })
     .unwrap_or(Err(ApiError::Busy))?;
+    // Observed now as on a `GET`: a later `PUT` that reverts this one still moves the revision.
+    revision::observe_schedule(&new);
     CONFIG_WAKE.signal(());
     // Core 1 takes it now and publishes what it makes of it, for the next state.
     PUBLISH_REQ.store(true, Ordering::Release);
     CORE1_WAKE.signal(());
     api::schedule::render(&new, buf).map_err(|_| ApiError::Busy)
-}
-
-fn refusal(e: ScheduleError) -> ApiError {
-    match e {
-        ScheduleError::ScheduledModeActive => ApiError::ScheduleModeActive,
-        ScheduleError::Resetting => ApiError::Busy,
-        // `api::schedule::put` holds the same rules: not reachable.
-        ScheduleError::Invalid(_) => ApiError::InvalidBody,
-    }
 }

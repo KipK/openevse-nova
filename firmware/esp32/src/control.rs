@@ -34,9 +34,9 @@ use crate::handover_note;
 use crate::rapi_link::{RxPipe, write_frame};
 use crate::shared::{
     APPLIER, CONSOLE_DONE, CONSOLE_REQ, CORE1_ALIVE, CORE1_WAKE, DOORBELL, ENERGY_READ, EVENTS,
-    EnergyStep, GRID_SETTINGS, MQTT_READINGS, PUBLISH_REQ, REPLY_WAKE, SCHEDULE, SLOTS,
-    SNAPSHOT_TO_CONFIG, STATUS_READING, STATUS_REQ, STATUS_WATCH_MS, SUBMIT_WAKE, StatusReading,
-    WALL_CLOCK, publish_state, store_grid_settings, store_schedule,
+    EnergyStep, GRID_SETTINGS, MQTT_READINGS, PUBLISH_REQ, REPLY_WAKE, SLOTS, SNAPSHOT_TO_CONFIG,
+    STATUS_READING, STATUS_REQ, STATUS_WATCH_MS, SUBMIT_WAKE, StatusReading, WALL_CLOCK,
+    publish_state, store_grid_settings, store_schedule, take_schedule,
 };
 
 static CHARGER: StaticCell<Charger> = StaticCell::new();
@@ -264,6 +264,11 @@ impl Turn {
             info!("control: wall clock set, unix {} s", unix_now);
             self.transmit().await;
         }
+        self.tick().await;
+    }
+
+    /// The charger's turn at the present time, the latch and the hold read just before.
+    async fn tick(&mut self) {
         self.hold_local_resume();
         self.ticked_ms = now_ms();
         self.charger.handle_tick(self.ticked_ms);
@@ -275,9 +280,13 @@ impl Turn {
     async fn commands(&mut self) {
         let mut woken: [Option<Ticket>; SLOT_COUNT] = [None; SLOT_COUNT];
         while let Some(queued) = crate::command_queue::take() {
+            if follow_schedule(self.charger) {
+                // A new schedule: its minute is worked out by a turn of the charger here, never by
+                // the command inside the critical section of `SLOTS.run` (up to 504 edges).
+                self.tick().await;
+            }
             // Before the time is read for the command: the hold applied at that time.
             self.hold_update();
-            follow_schedule(self.charger);
             let now = now_ms();
             let charger = &mut *self.charger;
             #[cfg(feature = "test-hooks")]
@@ -505,13 +514,16 @@ async fn hook_step() {
     }
 }
 
-/// The schedule level into the charger (`m2-schedule-boost` D8). A plain function, so that the
-/// copy of the schedule stays on the stack and never joins the `control_task` future.
+/// The schedule level into the charger (`m2-schedule-boost` D8); `true` if it was stored since the
+/// last call. A plain function, so that the copy of the schedule stays on the stack and never joins
+/// the `control_task` future.
 #[inline(never)]
-fn follow_schedule(charger: &mut Charger) {
-    if let Some(schedule) = SCHEDULE.lock(|s| s.get()) {
+fn follow_schedule(charger: &mut Charger) -> bool {
+    let (schedule, stored) = take_schedule();
+    if let Some(schedule) = schedule {
         charger.set_schedule(schedule);
     }
+    stored
 }
 
 /// The schedule, the shedding and solar settings and the grid readings for this turn

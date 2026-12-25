@@ -139,14 +139,24 @@ pub fn store_grid_settings(config: &ConfigManager) {
 
 /// The schedule, 0 -> 1 (`m2-schedule-boost` D8): a level that core 1 reads at the start of every
 /// turn and before every command, so that a command sent after a `PUT` was answered finds what it
-/// stored. `None` only before `control::build`, which fills it before core 1 starts.
-pub static SCHEDULE: Mutex<CS, Cell<Option<Schedule>>> = Mutex::new(Cell::new(None));
+/// stored. `None` only before `control::build`, which fills it before core 1 starts. With it,
+/// whether it was stored since core 1 last took it.
+static SCHEDULE: Mutex<CS, Cell<(Option<Schedule>, bool)>> = Mutex::new(Cell::new((None, false)));
 
 /// The manager's schedule into [`SCHEDULE`]: at boot (`control::build`), then on every accepted
 /// `PUT` (`schedule_path`). A factory reset clears the manager's and restarts: not followed here.
 pub fn store_schedule(config: &ConfigManager) {
     let schedule = *config.schedule();
-    SCHEDULE.lock(|s| s.set(Some(schedule)));
+    SCHEDULE.lock(|s| s.set((Some(schedule), true)));
+}
+
+/// Core 1: the schedule level, and whether it was stored since the last call.
+pub fn take_schedule() -> (Option<Schedule>, bool) {
+    SCHEDULE.lock(|s| {
+        let (schedule, stored) = s.get();
+        s.set((schedule, false));
+        (schedule, stored)
+    })
 }
 
 /// A new `SNAPSHOT` for the `config` task (latest wins).
