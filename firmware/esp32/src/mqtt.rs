@@ -1,6 +1,6 @@
 //! The MQTT task on core 0 (change `m2-mqtt-client`, design D3 to D8, tasks 5.1 to 5.5): one
 //! station TCP socket, `minimq` on top of it, the readings of the eight measured quantities in
-//! `shared::MQTT_READINGS`, a minimal state published under `<base>/`.
+//! `shared::MQTT_READINGS`, the state published under `<base>/`.
 //!
 //! Every decision L1 can test lives in `api::mqtt` (the backoff, the dispatch with its retain
 //! rules (D11) and rev-tagged writes, the publication scheduler, the installer resource). This file owns
@@ -60,11 +60,10 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use api::error::ApiError;
 use api::mqtt::dispatch::{SessionRx, configured_bits, dispatch};
-use api::mqtt::publish::{Observation, Scheduler, observe};
+use api::mqtt::publish::{Observation, Scheduler, SliceWriter, Topic, observe};
 use api::mqtt::reconnect::{ErrorKind, Reconnect, connack_error, cut_closing_session};
 use api::mqtt::resource::{ConnectionState, SessionStatus, mqtt_result};
 use api::mqtt::upload_yield::{Resume, UploadMemory, YieldGate};
-use api::state::EnergyView;
 use config::{Completion, MqttProtocol, MqttSettings};
 use embassy_futures::select::{Either, Either3, select, select3};
 use embassy_futures::yield_now;
@@ -78,15 +77,17 @@ use evse_core::measurement::Quantity;
 use heapless::String;
 use log::{info, warn};
 use minimq::{
-    ConfigBuilder, Error as MqError, InboundPublish, PeerError, Protocol, Publication, Session,
-    TopicFilter, Will,
+    ConfigBuilder, Error as MqError, InboundPublish, PeerError, Protocol, PubError, Publication,
+    Session, ToPayload, TopicFilter, Will,
 };
 
 use crate::config_task::read_config;
-use crate::http::{try_box_with, try_buffer};
+use crate::http::{state_context, try_box_with, try_buffer};
 use crate::net;
 use crate::rng::{self, Purpose};
-use crate::shared::{MQTT_READINGS, SNAPSHOT};
+use crate::shared::{MQTT_READINGS, published_state};
+use crate::sntp::unix_s;
+use crate::wifi::station_rssi_dbm;
 
 /// TCP buffers of one session (D5, A29).
 const TCP_RX: usize = 1024;
@@ -544,7 +545,7 @@ fn counted_kind<E>(e: &MqError<E>) -> ErrorKind {
 /// `<base>/<suffix>`, within the 64 B of the string (a 32 B base and a 13 B suffix at most).
 fn topic_under(base: &str, suffix: &str) -> String<64> {
     let mut t = String::new();
-    // Cannot overflow: base <= 32 and every suffix <= 13 bytes.
+    // Cannot overflow: base <= 32 and every suffix <= 22 bytes.
     let _ = write!(t, "{base}/{suffix}");
     t
 }
@@ -559,6 +560,41 @@ fn on_message(rx: &mut SessionRx, topics: &[(&str, Quantity)], msg: &InboundPubl
         msg.retained(),
         now_ms(),
     );
+}
+
+/// Every payload Nova publishes: one type, so that the client's publish path exists once
+/// (`m3-mqtt-discovery` D2).
+enum Payload<'a> {
+    Bytes(&'a [u8]),
+    /// A state topic, observed and written in one synchronous step straight into the transmit
+    /// arena: nothing of the observation is held across the publish.
+    State {
+        topic: Topic,
+        now_ms: u64,
+        scheduler: &'a mut Scheduler,
+    },
+}
+
+impl ToPayload for Payload<'_> {
+    type Error = ();
+
+    fn serialize(self, buf: &mut [u8]) -> Result<usize, ()> {
+        match self {
+            Payload::Bytes(bytes) => bytes.serialize(buf),
+            Payload::State {
+                topic,
+                now_ms,
+                scheduler,
+            } => {
+                let observation = observation_now(now_ms).ok_or(())?;
+                let mut w = SliceWriter::new(buf);
+                scheduler
+                    .write(topic, now_ms, &observation, &mut w)
+                    .map_err(|_| ())?;
+                Ok(w.written())
+            }
+        }
+    }
 }
 
 /// The session: TCP connect, CONNECT with the will, `online`, one SUBSCRIBE per configured topic,
@@ -626,10 +662,10 @@ async fn session(
     }
 
     // `online`, retained (D3 step 6).
-    let online = Publication::bytes(&availability, b"online").retain();
+    let online = Publication::new(&availability, Payload::Bytes(b"online")).retain();
     match with_timeout(WRITE_TIMEOUT, conn.publish(online)).await {
         Ok(Ok(_)) => {}
-        Ok(Err(minimq::PubError::Session(e))) => return Outcome::Failed(kind_of(&e)),
+        Ok(Err(PubError::Session(e))) => return Outcome::Failed(kind_of(&e)),
         Ok(Err(_)) => return Outcome::Failed(ErrorKind::Protocol),
         Err(_) => return Outcome::Failed(ErrorKind::Timeout),
     }
@@ -705,7 +741,7 @@ async fn close_in_order<IO: minimq::Io>(
     conn: &mut minimq::Connection<'_, '_, IO>,
     availability: &str,
 ) {
-    let offline = Publication::bytes(availability, b"offline").retain();
+    let offline = Publication::new(availability, Payload::Bytes(b"offline")).retain();
     if matches!(
         with_timeout(OFFLINE_TIMEOUT, conn.publish(offline)).await,
         Ok(Ok(_))
@@ -714,37 +750,47 @@ async fn close_in_order<IO: minimq::Io>(
     }
 }
 
-/// What the scheduler needs now, read in one synchronous step so the snapshot and the meter copy
-/// are not held across the awaits of the publishes. `None` when there is no snapshot yet or no
-/// config: nothing is published (a missing meter must not read as 0 Wh).
-fn observation_now(now: u64) -> Option<Observation<'static>> {
-    let snapshot = SNAPSHOT.lock(|s| s.get())?;
-    let energy = read_config(|c| EnergyView::of(c.energy_meter()))?;
-    Some(observe(&snapshot, now, &energy))
+/// The values of `GET /api/v1/state`, from the same sources, with the station's signal of
+/// `GET /api/v1/info`. One synchronous step. `None` when there is no snapshot yet or no config:
+/// nothing is published (a missing meter must not read as 0 Wh).
+fn observation_now(now: u64) -> Option<Observation> {
+    let (snapshot, shedding, solar, session_limit, schedule_view) = published_state()?;
+    let ctx = state_context(shedding, solar, session_limit, schedule_view).ok()?;
+    let schedule = read_config(|c| *c.schedule())?;
+    Some(observe(
+        &snapshot,
+        now,
+        &ctx,
+        &schedule,
+        unix_s(),
+        station_rssi_dbm(),
+    ))
 }
 
-/// Publish what the scheduler says is due (D8): the observation is the snapshot and the meter the
-/// state renderer reads (A26), never a JSON render. Each publish is bounded; a failure or a timeout
-/// ends the session (a dropped `publish()` leaves the client unusable).
+/// Publish what the scheduler says is due (D5). Each publish is bounded; a failure or a timeout
+/// ends the session (a dropped `publish()` leaves the client unusable). A message that does not
+/// fit is skipped (D2).
 async fn publish_due<IO: minimq::Io>(
     conn: &mut minimq::Connection<'_, '_, IO>,
     scheduler: &mut Scheduler,
     base: &str,
 ) -> Result<(), ErrorKind> {
     let now = now_ms();
-    let Some(observation) = observation_now(now) else {
-        return Ok(());
-    };
-    while let Some(due) = scheduler.poll(now, &observation) {
-        let topic = topic_under(base, due.topic.suffix());
-        let mut message = Publication::bytes(&topic, due.payload.as_bytes());
-        if due.retain {
+    while let Some(topic) = observation_now(now).and_then(|o| scheduler.next_due(now, &o)) {
+        let name = topic_under(base, topic.suffix());
+        let payload = Payload::State {
+            topic,
+            now_ms: now,
+            scheduler: &mut *scheduler,
+        };
+        let mut message = Publication::new(&name, payload);
+        if topic.retained() {
             message = message.retain();
         }
         match with_timeout(WRITE_TIMEOUT, conn.publish(message)).await {
             Ok(Ok(_)) => {}
-            Ok(Err(minimq::PubError::Session(e))) => return Err(kind_of(&e)),
-            Ok(Err(_)) => return Err(ErrorKind::Protocol),
+            Ok(Err(PubError::Payload(()))) => warn!("mqtt: {} skipped", topic.suffix()),
+            Ok(Err(PubError::Session(e))) => return Err(kind_of(&e)),
             Err(_) => return Err(ErrorKind::Timeout),
         }
     }

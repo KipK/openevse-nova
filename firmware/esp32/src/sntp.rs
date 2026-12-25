@@ -108,6 +108,12 @@ pub fn clock_status() -> Option<ClockStatus> {
     with_client(|c| c.status(now))
 }
 
+/// The Unix time now, `None` before a first sample.
+pub fn unix_s() -> Option<u64> {
+    let now = now_ms();
+    with_client(|c| c.unix_s(now)).flatten()
+}
+
 /// `jump_count() > 0`: the API warns about a clock jump for the rest of the run (m1-api-v1 D6).
 pub fn clock_jumped() -> bool {
     with_client(|c| c.jump_count() > 0).unwrap_or(false)

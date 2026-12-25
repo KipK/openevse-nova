@@ -52,12 +52,15 @@ const FIRMWARE_ALLOWED: &[&str] = &[
     "config_task::read_config",
     "heap::free",
     "http::HEAP_FLOOR_BYTES",
+    "http::state_context",
     "http::try_box_with",
     "http::try_buffer",
     "net",
     "rng",
     "shared::MQTT_READINGS",
-    "shared::SNAPSHOT",
+    "shared::published_state",
+    "sntp::unix_s",
+    "wifi::station_rssi_dbm",
 ];
 
 fn forbidden(ident: &str) -> bool {
