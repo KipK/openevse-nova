@@ -51,7 +51,7 @@ For each quantity Nova SHALL keep only the latest reading in RAM, with its value
 - **THEN** no record store runs and the `nvs` erase count is unchanged
 
 ### Requirement: Availability uses a retained last will
-Nova SHALL connect with a last will of `offline` on `<base>/availability`, retained. It SHALL publish `online` there, retained, once the values of its state are published in the session, and at most 10 s after its subscriptions, or as soon as the message being sent at that time is out. A settings change SHALL end the session with a normal disconnect, without the will, after publishing `offline` there, retained, on the base topic of the session that ends; a factory reset SHALL do the same when a session is up, on a best effort within one second.
+Nova SHALL connect with a last will of `offline` on `<base>/availability`, retained. It SHALL publish `online` there, retained, once the values of its state are published in the session, and at most 10 s after its subscriptions. A settings change SHALL end the session with a normal disconnect, without the will, after publishing `offline` there, retained, on the base topic of the session that ends; a factory reset SHALL do the same when a session is up, on a best effort within one second.
 
 #### Scenario: Nova loses power
 - **WHEN** Nova loses power while connected
@@ -68,6 +68,10 @@ Nova SHALL connect with a last will of `offline` on `<base>/availability`, retai
 #### Scenario: State changed during a cut
 - **WHEN** the charge is paused, the session is lost, the charge resumes, and Nova connects again
 - **THEN** `status` publishes `charging` before `availability` publishes `online`
+
+#### Scenario: Slow broker
+- **WHEN** the values are not all out 10 s after the subscriptions
+- **THEN** `online` is the next message, right after the one being sent at that time
 
 ## ADDED Requirements
 
