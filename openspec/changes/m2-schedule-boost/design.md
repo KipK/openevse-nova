@@ -6,7 +6,7 @@ The charger decides on core 1 with one resolver (caps min-combined, gates AND-ed
 
 Crates touched: `evse-core` (time, slots, decision, Boost), `config` (user record, validation), `api` (resource, commands, state). `firmware/esp32` only wires them.
 
-Evidence levels: [code] read at `d9a86584`; [L1], [L2], [L3] as usual; [est] estimated, to be measured.
+Evidence levels: [code] read at `d9a86584`, the facts of `m2-session-limits` read again at `782786fa` (task 0.1); [L1], [L2], [L3] as usual; [est] estimated, to be measured.
 
 | # | Fact or assumption | Evidence |
 |---|---|---|
@@ -16,16 +16,18 @@ Evidence levels: [code] read at `d9a86584`; [L1], [L2], [L3] as usual; [est] est
 | A4 | Settings owned by core 0 reach core 1 as a level, read at every turn (`GRID_SETTINGS`), and a stored mode Solar with the option off is harmless | `shared.rs`, `control.rs` [code], `m2-solar-divert` D7 |
 | A5 | `Solar` starts again from `Off` whenever it is not selected, and enters a running charge as "following" | `solar.rs` [code] |
 | A6 | `Gates` is a `u8`, full after `m2-session-limits` | `constraints.rs` [code] |
-| A7 | A user write of about 25 B costs at most 0.0099 sector erases; the owner's target is 20 years in normal use | `m1-config` D6 [L1] |
-| A8 | UI: 7,480 B free before `m2-session-limits`; `release esp32` 92,864 B under its gate | `m2-solar-divert` D11 [L1] |
+| A7 | A user write costs at most 0.0099 sector erases in v1, 0.0092 with a session limit, 0.0134 with a temporary limit too (34 B, the largest record today); the owner's target is 20 years in normal use | `m1-config` D6, `m2-session-limits` D6 [L1] |
+| A8 | After `m2-session-limits`, its last task on the web UI (4.5) not counted: UI 5,827 B free, `release esp32` 82,336 B under its gate | `m2-session-limits` D9 [L1 size] |
 | A9 | The browser knows every zone and its changes (`Intl`); the zone list needs a browser of 2022 or later | MDN; to be checked by the tests of 4.2 |
 | A10 | The mode selector was drawn for up to four modes | `web-ui` spec |
-| A11 | The version of a user record follows its value, before the image mark too: a v2 record whose limit ends is written in v1 at once | `UserRecord::version`, `user_write` [code, `34fd0a6f`], tests of `502a992b` [L1] |
+| A11 | The version of a user record follows its value, before the image mark too: a v2 record whose limit ends is written in v1. Before the mark a record may be written in the version read or any older one, in v1 if none was read | `UserRecord::version`, `user_write`, `FormatGate::may_write` [code], tests of `502a992b` [L1] |
 | A12 | A mode command and a schedule change can both be accepted only inside one control turn: core 1 reads the settings of core 0 at the start of the turn, and publishes the new mode before it wakes the handler | `observe_grid`, `Turn::commands` in `control.rs` [code] |
 | A13 | Without an installer session a page sees `clock.state` (`unset` or `synced`), not the time server | `state.rs`, `openapi.yaml` [code] |
 | A14 | The meter is saved every 300 s while it changes; a pause does not end the session nor save it sooner | `ENERGY_SAVE_PERIOD_MS`, `save_due_ms` [code] |
-| A15 | A planned restart waits for a change of mode that is due, not for the other user settings | `user_write_due`, `restart_waits_for_user_write` [code] |
-| A16 | After a change to a mode that charges, only Off, and Solar over a stored Normal, are stored at once; any other change of mode waits up to 10 s | `mode_urgent`, `due_ms` [code] |
+| A15 | A planned restart waits for a change of mode that is due and for a session limit that became reached, not for the other user settings | `user_write_due`, `restart_waits_for_user_write` [code] |
+| A16 | After a change to a mode that charges, only Off, and Solar over a stored Normal, are stored at once; any other change of mode waits up to 10 s. A session limit that becomes reached is stored at once too | `mode_urgent`, `reaches_limit`, `due_ms` [code] |
+| A17 | Three `$FE` or `$SB` in a row without an answer take the link down, about 6 s after the first one (2 s each), sooner with a bare `$NK`; the `$SC` answered before each one no longer hides them. The heartbeat gate then closes, which cancels the resume: an external stop that it had ended is back, in mode Solar too | `attempt_failed`, `go_down`, `reset_boot`, `evaluate` [code], `scenario_wake_never_answered` [L1, link alone] |
+| A18 | `$FE` and `$SB` leave right after a `$SC` that was applied; a target that changes between the two is taken into account, so no `$FE` leaves after the end of a slot | `start_action`, `poll_transmit` [code], `m2-session-limits` D4c |
 
 ## Goals / Non-Goals
 
@@ -93,9 +95,9 @@ A Nova restart inside a slot, during a charge, therefore costs one pause until t
 
 D6b of `m2-solar-divert` is generalised, not copied: "solar alone closes the gate" becomes "Nova only waits":
 - the closed gates are exactly `Schedule`, every cap at least 6000 mA; or
-- the closed gates are exactly `BelowMinimum`, the sun decides, and every cap but the solar one is at least 6000 mA.
+- the closed gates are exactly `BelowMinimum`, the sun decides, the solar option is on, and every cap but the solar one is at least 6000 mA.
 
-`resume_waits_for_sun`, `wait_for_sun` and `press_stays_paused` keep their logic with this test, and lose "sun" in their names. The mode Solar suite must pass unchanged.
+The test is `solar_alone_closes` today. `gates_beyond_waits` puts a reached session limit aside before it, for the resume check and for the release of the boot lock (`pause_unlocks`): both then take the schedule gate with no rule of their own. `resume_waits_for_sun`, `wait_for_sun` and `press_stays_paused` keep their logic with this test, and lose "sun" in their names. The mode Solar suite must pass unchanged.
 
 When Wait becomes Sun or Full in between, nothing special happens: the pause is Nova's, and ends by the same rules. When Full ends under a start without an answer, D6b applies first.
 
@@ -113,10 +115,12 @@ The owner wants the stop on time. But `Solar` enters a running charge with its h
 
 **No answer.** The decision leaves Full, and the start command (`$FE`, or `$SB` for a run) still has no final answer, 15 s after the first one. The resume behind it is then cancelled (`cancel_resume`, as for any other closed gate) and does not become a wait: an external stop that it was to end is in force again. What allowed the start is gone, and nobody knows what the controller did. The next slot starts nothing. If a later reading shows the controller awake, the wake is proved: the stop ends (`on_state`), `$FS` is sent, the pause is Nova's.
 
+Most often the link is down before those 15 s (A17): its closed gate already cancels the resume, with the same result. The rule above is for what is left: a `$FE` lost once whose repeat waits, for a refused `$SC` for example.
+
 Not concerned:
 - A resume whose start command has not left: it waits, as one made in the evening does.
 - An answered one: the next reading decides, as today.
-- Mode Solar, where a cloud takes nothing back of what the user asked: the wait of today, unchanged.
+- Mode Solar, where a cloud takes nothing back of what the user asked: the wait of today, unchanged. **Open (task 0.1):** with A17, a `$FE` that is never answered gives the external stop back there too, so the scenario "Cloud in mode Solar" holds only while the link stays up.
 
 A resume by command, cut by the end of a slot, could be said to stand as under a cloud. One rule for every end of Full is smaller, and errs on the side of a car that waits, with "paused externally" on the screen.
 
@@ -147,7 +151,7 @@ The schedule belongs to core 0 (validated there, sent to core 1 as a level, A4) 
 
 The settings, the session limit and the schedule are three parts of the one value that `UserWriter` compares and writes (`m2-session-limits` D6). User record v3 = v2 plus the schedule.
 
-**The version follows the value** (A11): v3 with a schedule that is not at its default or mode Scheduled, v2 with a session limit only, else v1. Before the image mark no version newer than the one read is written (v1 if none was read): what does not fit is left out of the candidate itself, and mode Scheduled is written as Off, the only mode that never charges at the wrong time. An image that reads v3 reads v2 and v1, so a schedule cleared before the mark gives v1 at once and nothing is left to convert. After the mark the comparison by value stores the rest. One thing to change in the code of `m2-session-limits`: `limit_fits` wants the version read to be exactly the one of the limit, and would drop a limit from a record read in v3; any version from v2 on must do.
+**The version follows the value** (A11): v3 with a schedule that is not at its default or mode Scheduled, v2 with a session limit only, else v1. Before the image mark no version newer than the one read is written (v1 if none was read): what does not fit is left out of the candidate itself, and mode Scheduled is written as Off, the only mode that never charges at the wrong time. An image that reads v3 reads v2 and v1, so a schedule cleared before the mark gives v1 at once and nothing is left to convert. After the mark the comparison by value stores the rest. The code of `m2-session-limits` already keeps a limit for a record read in v2 or later (`limit_fits` asks `may_write`, A11); the schedule needs the same test with its own version.
 
 **Mode and slots in one record.** `UserWriter` compares and writes one value: settings from core 1, schedule from core 0. But core 1 judges a mode by the schedule read at the start of its turn, and core 0 a schedule by the last mode published: inside one turn both can say yes (A12), and one value then holds mode Scheduled with no schedule.
 
@@ -166,7 +170,7 @@ The settings, the session limit and the schedule are three parts of the one valu
 | Normal use: a few mode changes, one session limit, 3 h of charging | 45, of which 37 for the meter | 0.6 | centuries |
 | Slot edges, goals, Boosts, time samples | 0 | 0 | |
 | Automation that changes a limit every second | 2,880 | 58 | about 23 years |
-| Hostile change of mode without a pause (Normal, Scheduled, Solar, Off in every 10 s) | 34,560 | 691 | about 1.9 years of continuous attack (2.6 without the urgent Scheduled to Solar; about 5 today) |
+| Hostile change of mode without a pause (Normal, Scheduled, Solar, Off in every 10 s) | 34,560 | 691 | about 1.9 years of continuous attack (2.6 without the urgent Scheduled to Solar; before this change about 5 with a v1 record, about 4 with a session and a temporary limit in it) |
 
 A typical record (two slots, "Europe/Paris") is about 75 B, half of the worst case. To be measured with the wear run of `nova-nvs` (task 2.4). If the third row falls under 20 years, the name of the zone leaves the record first: it is the largest part and only for display.
 
@@ -184,14 +188,14 @@ A typical record (two slots, "Europe/Paris") is about 75 B, half of the worst ca
 
 ### D11. Budgets
 
-| Item | After `m2-session-limits` [est] | This change [est] |
+| Item | After `m2-session-limits` [measured, its D9, unless est] | This change [est] |
 |---|---|---|
-| UI gzip, limit 110,592 B | about 105,000 B | + 5.5 to 6.5 KB: **at or just over the limit**. The outside review adds about 0.4 KB of it: "Clear the schedule", schedule off in mode Scheduled, goal reached with sun, Boost without the session limit |
-| Image `release esp32`, gate 1,372,864 B | about 1,290,000 B | + 25 to 30 KB, about 50 KB left |
-| Image `release esp32s3` | about 56 KB left | about 27 KB left |
-| State buffer | 2,960 B | + about 160 B: 3,120 B, + 160 B per stream and per reply, + 320 B on the upload reserve |
-| Heap, classic, 3 streams | about 64,000 B for a need of 62,088 B | about 63,500 B for 62,400 B |
-| Heap, esp32s3, 2 streams and an upload | about 700 B over the need | about 60 B over: **too thin**, so `MAIN_BYTES` of the esp32s3 is lowered (its main stack has room); probe 0.2 |
+| UI gzip, limit 110,592 B | 104,765 B, its task 4.5 not counted | + 5.5 to 6.5 KB: **at or just over the limit**. The outside review adds about 0.4 KB of it: "Clear the schedule", schedule off in mode Scheduled, goal reached with sun, Boost without the session limit |
+| Image `release esp32`, gate 1,372,864 B | 1,290,528 B | + 25 to 30 KB, about 50 KB left |
+| Image `release esp32s3` | about 56 KB left [est] | about 27 KB left |
+| State buffer | 2,944 B | + 176 B at most: 3,120 B, + 176 B per stream and per reply, + 352 B on the upload reserve |
+| Heap, classic, 3 streams | about 64,100 B for a need of 62,056 B [derived] | about 63,500 B for 62,400 B |
+| Heap, esp32s3, 2 streams and an upload | 224 B over the need | about 880 B more needed, so about 650 B **short**, so `MAIN_BYTES` of the esp32s3 is lowered (its main stack has room); probe 0.2 |
 | Outside review (0.7) | | static RAM, state, commands: 0 B; code below 1 KB; the UI texts above |
 | Static RAM, classic | at the floor | + 400 to 700 B (schedule on core 1, in the level cell, and in the four copies of the writer), from `MAIN_BYTES`; probe 0.2 |
 

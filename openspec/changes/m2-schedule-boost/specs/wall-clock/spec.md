@@ -31,3 +31,16 @@ A time zone with a value out of range, an unknown field, a summer time that star
 #### Scenario: Thirteenth month
 - **WHEN** a client sends a summer time that starts in month 13
 - **THEN** it is refused and the stored zone is unchanged
+
+## MODIFIED Requirements
+
+### Requirement: Wall clock is unset until a valid sample
+After every start the wall clock SHALL be unset until a valid SNTP sample is accepted. While it is unset, time-based features SHALL behave as charge-control and charge-schedule specify for a missing clock, and the clock status SHALL be reported as unset.
+
+#### Scenario: Temporary limit before the first sync
+- **WHEN** Nova has started, no SNTP reply was accepted, and the user requests a temporary limit
+- **THEN** the request is refused with reason "clock not set" and the clock status is "unset"
+
+#### Scenario: First valid reply
+- **WHEN** a valid SNTP reply is accepted
+- **THEN** the charger receives the wall-clock time and the clock status becomes "synced" with a sync age of 0 s

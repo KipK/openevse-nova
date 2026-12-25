@@ -40,11 +40,11 @@ A user record SHALL never hold mode Scheduled with a schedule that is off, or th
 - **WHEN** the stored record holds mode Scheduled and a schedule without a slot
 - **THEN** Nova starts by the rules of "Unreadable or missing records fail safe"
 
-### Requirement: The user record changes format only for a schedule
-A user record SHALL be written in the oldest format that holds its value, so one with a default schedule (off, no slot, no goal, no sun option, no zone) SHALL be in a format that the image before this change reads. Before the running image is marked valid, no format newer than the one read SHALL be written: the schedule SHALL be left out, mode Scheduled written as mode Off, and both stored after the mark. A change to Off SHALL never wait for it.
+### Requirement: A user record without a schedule keeps an older format
+A user record SHALL be written in the oldest format that holds its value, so one with a default schedule (off, no slot, no goal, no sun option, no zone) SHALL be in a format that an image older than the schedule reads. Before the running image is marked valid, no format newer than the one read SHALL be written: the schedule SHALL be left out, mode Scheduled written as mode Off, and both stored after the mark. A change to Off SHALL never wait for it.
 
 #### Scenario: Unit that never used a schedule
-- **WHEN** a unit without a schedule changes its mode and limits, then goes back to the image before this change
+- **WHEN** a unit without a schedule changes its mode and limits, then goes back to an image older than the schedule
 - **THEN** that image reads them
 
 #### Scenario: Scheduled before the image mark
@@ -57,12 +57,12 @@ A user record SHALL be written in the oldest format that holds its value, so one
 
 #### Scenario: Cleared before the image mark with a session limit
 - **WHEN** the same record also holds a session limit
-- **THEN** the image before this change reads the record written, session limit included
+- **THEN** an image that knows session limits but no schedule reads the record written, session limit included
 
 ## MODIFIED Requirements
 
 ### Requirement: Settings survive a restart
-Nova SHALL store user settings, installer settings, system settings and credentials as separate records and restore them at start. User settings SHALL be stored whenever they differ in value from the last stored settings, latest value first: a change to Off within 1000 ms (except as in "Storage latency when heap is low"), Normal to Scheduled or Solar and Scheduled to Solar within 1000 ms, any other change of mode within 1000 ms but at most once per 10000 ms, any other change within 30000 ms.
+Nova SHALL store user settings, installer settings, system settings and credentials as separate records and restore them at start. User settings SHALL be stored whenever they differ in value from the last stored settings, latest value first: a change to Off within 1000 ms (except "Storage latency when heap is low"), Normal to Scheduled or Solar and Scheduled to Solar within 1000 ms, any other change of mode within 1000 ms but at most once per 10000 ms, a limit or schedule change within 30000 ms.
 
 #### Scenario: Limit restored after restart
 - **WHEN** the user sets a permanent limit of 10000 mA, 30000 ms pass, and Nova restarts
@@ -118,3 +118,31 @@ While a store in flight compacts the storage with fewer than its 24 hot read cac
 #### Scenario: Scheduled stored late when heap is low
 - **WHEN** the user sets mode Scheduled more than 10000 ms after the last change of mode, while such a store runs
 - **THEN** mode Scheduled is stored within 5000 ms of the change
+
+### Requirement: A user record without a session limit keeps an older format
+A user record with neither a session limit nor a schedule SHALL be written in a format that an image older than session limits reads. Until the running image is marked valid, a record SHALL be written in no newer format than the one it was read in, without the session limit when that format has no room for it, and the limit SHALL be stored once the image is marked valid.
+
+#### Scenario: Unit that never used a session limit
+- **WHEN** a unit with neither a session limit nor a schedule changes its mode and its limits, then goes back to an image older than session limits
+- **THEN** that image reads its mode and limits
+
+#### Scenario: Limit gone before going back
+- **WHEN** a session limit was stored, has ended, there is no schedule, and the unit goes back to an image older than session limits
+- **THEN** that image reads the mode and the limits
+
+#### Scenario: Limit gone before the image mark
+- **WHEN** an updated image reads a record with a session limit and no schedule, and the limit ends before that image is marked valid
+- **THEN** the record is written without it, in the format that an image older than session limits reads, and the mark causes no write
+
+#### Scenario: Off before the image mark
+- **WHEN** a session limit is set and mode Off is chosen before the updated image is marked valid, and the unit then rolls back
+- **THEN** the previous image starts in mode Off with the stored limits, and no warning about lost user settings
+
+#### Scenario: Limit in force when going back
+- **WHEN** a session limit is stored in the new format and the installer installs an image older than session limits
+- **THEN** that image starts in mode Off at 6000 mA with the warning about lost user settings
+
+## RENAMED Requirements
+
+- FROM: `### Requirement: The user record changes format only for a session limit`
+- TO: `### Requirement: A user record without a session limit keeps an older format`
