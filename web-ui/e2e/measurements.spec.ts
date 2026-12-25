@@ -18,7 +18,7 @@ const measurements = {
   },
 };
 const mqtt = {
-  enabled: true, host: 'broker.lan', port: 1883, protocol: '5', client_id: 'nova', user: '', base_topic: 'nova/garage', password_set: false,
+  enabled: true, host: 'broker.lan', port: 1883, protocol: '5', client_id: 'nova', user: '', base_topic: 'nova/garage', home_assistant: false, accept_commands: false, password_set: false,
   status: { state: 'backoff', last_error: 'refused_auth', last_error_age_ms: 1000, connected_for_ms: null, dropped: { retained: 12, unknown_topic: 0, oversized: 0 } },
 };
 

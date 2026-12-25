@@ -48,9 +48,9 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 
 ## 5. Web UI and guides (`web-ui-dev`)
 
-- [ ] 5.1 The two checkboxes, sent only when the user changed them (a page left open must not turn commands on again; test in `web-ui/test/mqtt.test.ts`), the warning, the text of `commands_refused`, the last error `refused`, and the reason of a refused base topic (not `homeassistant`, not ending in `/set`). Verify: the scenarios of `web-ui`, English and French; `tools/ui-size.sh origin/main` reported [L1]
-- [ ] 5.2 A guide `home-assistant.md` in English and French, for non-technicians: turn it on, what appears, an example of automation, the topics to allow on a broker with access rules, what changes when commands are turned on or off (R6), the effect of a change of option on load shedding, a lost command, repeated session limits and permanent mode switching (failure modes, R8, R9), how to remove everything. Help text of the MQTT section. Verify: the help check passes; the French says "firmware"
-- [ ] 5.3 Code review by a fresh `web-ui-dev`. Verify: findings fixed or answered
+- [x] 5.1 The two checkboxes, sent only when the user changed them (a page left open must not turn commands on again; test in `web-ui/test/mqtt.test.ts`), the warning, the text of `commands_refused`, the last error `refused`, and the reason of a refused base topic (not `homeassistant`, not ending in `/set`). Verify: the scenarios of `web-ui`, English and French; `tools/ui-size.sh origin/main` reported [L1]
+- [x] 5.2 A guide `home-assistant.md` in English and French, for non-technicians: turn it on, what appears, an example of automation, the topics to allow on a broker with access rules, what changes when commands are turned on or off (R6), the effect of a change of option on load shedding, a lost command, repeated session limits and permanent mode switching (failure modes, R8, R9), how to remove everything. Help text of the MQTT section. Verify: the help check passes; the French says "firmware"
+- [ ] 5.3 Code review by a fresh `web-ui-dev`, once group 4 is in, so that the guide is compared with the code. Verify: findings fixed or answered
 
 ## 6. Integration
 

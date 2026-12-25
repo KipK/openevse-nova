@@ -20,7 +20,8 @@
   const saveError = $derived(editor.view.saveError);
   const sheddingOn = $derived(!!connection.latest?.shedding && connection.latest.shedding.state !== 'off');
   const solarMode = $derived(!!connection.latest && sunDecides(connection.latest));
-  const warnings = $derived([sheddingOn && 'mqtt-shedding-warning', solarMode && 'mqtt-solar-warning']
+  const entitiesStay = $derived(!!doc?.home_assistant && !form?.enabled);
+  const warnings = $derived([entitiesStay && 'mqtt-entities-warning', sheddingOn && 'mqtt-shedding-warning', solarMode && 'mqtt-solar-warning']
     .filter(Boolean).join(' ') || undefined);
   const shown = ['host', 'port', 'protocol', 'client_id', 'user', 'password', 'base_topic'];
   const invalid = $derived(saveError?.code === 'invalid_field' ? String(saveError.details.field) : undefined);
@@ -44,7 +45,7 @@
   function reason(field: string) {
     if (field === 'host') return 'mqtt.invalid_host';
     if (field === 'password') return 'mqtt.invalid_password';
-    return field === 'base_topic' ? 'mqtt.base_topic_hint' : 'mqtt.invalid_field';
+    return field === 'base_topic' ? 'mqtt.invalid_base_topic' : 'mqtt.invalid_field';
   }
 </script>
 
@@ -94,11 +95,18 @@
     {/if}
     {@render fault('password')}
     {@render text('base_topic', 'mqtt.base_topic_hint')}
+    <div class="with-help">
+      <label class="check"><input type="checkbox" bind:checked={form.home_assistant} {disabled} />{t('mqtt.home_assistant')}</label>
+      <Help topic="home_assistant" label={t('mqtt.home_assistant')} />
+    </div>
+    <label class="check"><input type="checkbox" bind:checked={form.accept_commands} {disabled} aria-describedby="mqtt-commands-hint" />{t('mqtt.accept_commands')}</label>
+    <small id="mqtt-commands-hint">{t('mqtt.commands_hint')}</small>
     {#if saveError && !shown.includes(invalid ?? '')}<p role="status">{t(installerWriteError(saveError), { count: Number(saveError.details.over_bytes) })}</p>{/if}
     {#if editor.view.saved}<p role="status">{t(doc.enabled ? 'mqtt.saved' : 'shedding.saved')}</p>{/if}
     {#if !connection.lost.connection && connection.lost.measurements}
       <p data-notice role="status">{t('lost.measurements_too')} <PageLink to="measurements" dirty={editor.dirty} /></p>
     {/if}
+    {#if entitiesStay}<p id="mqtt-entities-warning" data-notice>{t('mqtt.entities_stay')}</p>{/if}
     {#if sheddingOn}<p id="mqtt-shedding-warning" data-notice>{t('mqtt.shedding_save_warning')}</p>{/if}
     {#if solarMode}<p id="mqtt-solar-warning" data-notice>{t('mqtt.solar_save_warning')}</p>{/if}
     {@render saveButton(disabled, editor.view.saving, warnings)}

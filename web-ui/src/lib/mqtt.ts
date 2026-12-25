@@ -18,6 +18,7 @@ export type MqttStatus = {
   last_error: 'dns' | 'tcp' | 'timeout' | 'refused_auth' | 'refused' | 'protocol' | 'no_memory' | null;
   last_error_age_ms: number | null;
   connected_for_ms: number | null;
+  commands_refused: boolean;
   dropped: { retained: number; unknown_topic: number; oversized: number };
 };
 
@@ -29,6 +30,8 @@ export type MqttSettings = {
   client_id: string;
   user: string;
   base_topic: string;
+  home_assistant: boolean;
+  accept_commands: boolean;
 };
 export type MqttDocument = MqttSettings & { password_set: boolean; status: MqttStatus };
 
@@ -36,15 +39,24 @@ export type MeasurementSettings = Record<`${Quantity}_topic`, string> & { use_re
 export type MeasurementsDocument = MeasurementSettings & { mqtt_state: MqttState; readings: Record<Quantity, Reading | null> };
 
 /** A number input binds a number, or null when it is emptied; an empty port is sent as 0 and refused by the device. */
-export type MqttForm = Omit<MqttSettings, 'port'> & { port: number | null; password: string; clear_password: boolean };
+export type MqttForm = Omit<MqttSettings, 'port'> & {
+  port: number | null; password: string; clear_password: boolean;
+  /** `home_assistant` and `accept_commands` as they were when the form was filled. */
+  was: Pick<MqttSettings, 'home_assistant' | 'accept_commands'>;
+};
 
 export function toForm({ password_set: _, status: __, ...settings }: MqttDocument): MqttForm {
-  return { ...settings, password: '', clear_password: false };
+  return { ...settings, password: '', clear_password: false, was: { home_assistant: settings.home_assistant, accept_commands: settings.accept_commands } };
 }
 
-/** The whole document; `password` only when the installer typed one or chose to clear it. Without a user the password goes too. */
-export function toUpdate({ password, clear_password, port, ...settings }: MqttForm): Record<string, unknown> {
+/**
+ * The whole document; `password` only when the installer typed one or chose to clear it. Without a user the password goes too.
+ * `home_assistant` and `accept_commands` only when changed here: a page left open must not turn commands on again.
+ */
+export function toUpdate({ password, clear_password, port, home_assistant, accept_commands, was, ...settings }: MqttForm): Record<string, unknown> {
   const update: Record<string, unknown> = { ...settings, port: Number.isInteger(port) ? port : 0 };
+  if (home_assistant !== was.home_assistant) update.home_assistant = home_assistant;
+  if (accept_commands !== was.accept_commands) update.accept_commands = accept_commands;
   if (!settings.user || (!password && clear_password)) update.password = '';
   else if (password) update.password = password;
   return update;

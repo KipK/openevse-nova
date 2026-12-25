@@ -1,0 +1,111 @@
+[English](../en/home-assistant.md) · [Tous les guides](README.md)
+
+# Nova dans Home Assistant
+
+Home Assistant peut afficher votre borne, et la piloter si vous l’autorisez. Rien n’est ajouté tant que vous ne l’activez pas.
+
+## Activer
+
+Il faut Home Assistant avec son intégration **MQTT**, et Nova [connecté au même broker](home-meter.md#se-connecter-au-broker).
+
+1. Dans Nova, ouvrez **Réglages** > **MQTT** avec le mot de passe installateur.
+2. Cochez **Home Assistant** et appuyez sur **Enregistrer**.
+3. En moins de 30 secondes, Home Assistant affiche un nouvel appareil dans **Paramètres** > **Appareils et services** > **MQTT**. Il porte le nom de votre borne.
+
+Pour piloter la borne depuis Home Assistant, cochez aussi **Accepter les commandes**. **Toute personne qui peut publier sur le broker peut alors piloter la charge.** La connexion n’est pas chiffrée : gardez-la dans votre réseau domestique, avec un mot de passe sur le broker.
+
+Si le délestage est activé, lisez [ceci](#avant-de-changer-une-option) avant d’enregistrer.
+
+## Ce qui apparaît
+
+Les noms sont en anglais, quelle que soit la langue de Home Assistant. Quand la borne n’a plus de courant ou de réseau, tout s’affiche comme indisponible.
+
+- **La charge** : Status, Charging, Problem, Vehicle connected, Pause reason, Resumes in, Closed gates, Fault code, Controller link, Warnings, Current, Power, Voltage, Temperature, Session energy, Session charging time, Total energy, Wi-Fi signal.
+- **Les limites et les modes** : Charging mode, Current limit, Temporary limit, Temporary limit left, Permitted current, Limited by, Installer maximum, Boost, Boost time, Session limit, Session energy limit, Session energy limit used, Session time limit, Session time limit used, Session limit reached.
+- **Avec la charge solaire** : Solar state, Solar reason, Solar hold left, Solar current, Solar power for the car, Battery power.
+- **Avec le délestage** : Load shedding state, Load shedding reason, Load shedding current, Load shedding power limit.
+- **Avec l’un des deux** : Grid power.
+- **Avec la programmation** : In a schedule slot, Schedule goal reached, Schedule goal, Next schedule change, Schedule slots. Les plages se modifient dans Nova, pas dans Home Assistant.
+
+**Current limit** est votre choix. **Permitted current** est ce que Nova autorise en ce moment, et **Limited by** dit pourquoi. **Current** est ce que la voiture prend vraiment.
+
+**Total energy** peut être ajouté au tableau de bord Énergie.
+
+## Un exemple : être prévenu quand la charge s’arrête
+
+Créez une automatisation, ouvrez-la en YAML et collez ceci. Remplacez `a1b2c3` par la fin des noms de vos entités, visibles sur la page de l’appareil, et `notify.mobile_app_my_phone` par votre téléphone.
+
+```yaml
+alias: La voiture ne charge plus
+triggers:
+  - trigger: state
+    entity_id: binary_sensor.nova_a1b2c3_charging
+    from: "on"
+    to: "off"
+actions:
+  - action: notify.mobile_app_my_phone
+    data:
+      message: >
+        Charge arrêtée : {{ states('sensor.nova_a1b2c3_session_energy') }} kWh ajoutés.
+```
+
+## Accepter les commandes
+
+Avec **Accepter les commandes**, vous avez en plus :
+
+- Des boutons : **Pause**, **Resume**, **Boost until unplugged**, **Stop Boost**, **Clear session limit**.
+- **Temporary limit command** : un courant en mA, une espace, une durée en secondes. `8000 7200` veut dire 8 A pendant 2 heures. `0` la supprime.
+- **Command refused** : un évènement qui dit pourquoi une commande n’a pas été appliquée.
+
+Cinq valeurs deviennent des réglages modifiables : **Charging mode** (une liste), **Current limit** (de 6 A au maximum installateur), **Boost time**, **Session energy limit** et **Session time limit**. Pour les trois derniers, `0` veut dire aucun. Sinon, mettez au moins 15 minutes pour le Boost, 1 kWh pour l’énergie et 5 minutes pour la durée. Si le maximum installateur est sous 6 A, **Current limit** ne se modifie pas.
+
+Les limites de Nova et de votre installateur s’appliquent toujours. Aucun réglage installateur n’est modifiable.
+
+**Quand vous cochez ou décochez Accepter les commandes**, ces cinq entités sont remplacées par de nouvelles. Les noms que vous leur aviez donnés et les automatisations qui les utilisent sont perdus : vérifiez ensuite vos automatisations. Choisissez donc tôt.
+
+## Les bons réflexes
+
+- **Une commande peut se perdre**, sans message. Vérifiez **Status** après une commande importante. Sur un mauvais réseau, elle peut aussi arriver avec jusqu’à 45 secondes de retard.
+- **Ne renvoyez pas sans cesse la même limite de session.** Le compte repart de zéro à chaque fois : la limite peut ne jamais être atteinte.
+- **Ne changez pas le mode ou la limite de courant en permanence** (toutes les quelques secondes ou minutes, toute la journée). Chaque changement peut être écrit dans la mémoire de la borne, qui s’use.
+- Si vous publiez vous-même des commandes, n’utilisez jamais `retain` : Nova ignore les commandes retenues.
+
+## Avant de changer une option
+
+Enregistrer les réglages **MQTT**, y compris ces deux cases, fait oublier à Nova les mesures du compteur, puis il se reconnecte. Avec le délestage, la charge se met en pause ou passe à 6 A, selon vos réglages, jusqu’à l’arrivée de nouvelles mesures. Cela peut prendre plus d’une minute. Une charge solaire est touchée de la même façon. Choisissez un moment où cela ne gêne pas.
+
+## Si votre broker a des règles d’accès
+
+Inutile avec le module complémentaire Mosquitto et ses réglages d’origine.
+
+Remplacez `nova/garage` par le **Topic de base des valeurs publiées** de la page **MQTT**. Nova doit pouvoir :
+
+- écrire dans `nova/garage/#` et `homeassistant/#` ;
+- lire `nova/garage/set/+` (les commandes) et `homeassistant/status` ;
+- lire vos [topics de mesure](home-meter.md#choisir-les-mesures), si vous en utilisez.
+
+Pour un fichier d’accès Mosquitto :
+
+```text
+user nova
+topic write nova/garage/#
+topic read nova/garage/set/+
+topic write homeassistant/#
+topic read homeassistant/status
+topic read nova/meter/#
+```
+
+Si la page de Nova dit `Le broker ne laisse pas passer les commandes`, autorisez la lecture de `set/+`. Les mesures fonctionnent toujours. Si au contraire la connexion tombe sans arrêt, décochez les deux cases ou corrigez les règles.
+
+En MQTT 3.1.1, un message de plus de 512 octets sur un topic de commande coupe la connexion. S’il était retenu, effacez-le sur le broker.
+
+Les topics de commande, sous `nova/garage/set/`, sont `mode`, `current_limit_ma`, `temporary_limit`, `boost_s`, `session_limit_wh`, `session_limit_s`, puis `pause`, `resume`, `boost`, `stop_boost`, `clear_session_limit` (envoyez `PRESS`).
+
+## Tout supprimer
+
+1. Laissez MQTT activé. Dans **Réglages** > **MQTT**, décochez **Home Assistant** (et **Accepter les commandes**) et appuyez sur **Enregistrer**.
+2. Attendez 30 secondes : l’appareil disparaît de Home Assistant.
+
+S’il reste (la borne a redémarré entre-temps), cochez **Home Assistant**, enregistrez, puis décochez et enregistrez à nouveau.
+
+Si vous avez d’abord désactivé MQTT, changé de broker, remplacé ou réinitialisé la borne, supprimez l’appareil dans Home Assistant : **Paramètres** > **Appareils et services** > **MQTT**, ouvrez l’appareil, puis **Supprimer** dans son menu.
