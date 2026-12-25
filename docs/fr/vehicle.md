@@ -56,13 +56,50 @@ mode: queued
 - Elle envoie une valeur quand celle-ci change, et ignore `unavailable` et `unknown`.
 - `retain: true` demande au broker de garder la dernière valeur, pour que Nova l’affiche après un redémarrage.
 
-Si votre voiture donne le temps restant en **heures**, convertissez-le en secondes :
+### Le temps restant
+
+Nova attend des **secondes**. Si votre voiture donne des **heures**, créez une **seconde** automatisation, pour le temps restant seulement, sans modifier la première :
 
 ```yaml
+alias: Envoyer le temps restant à Nova
+triggers:
+  - trigger: state
+    entity_id: sensor.ma_voiture_temps_restant
+    to:
+conditions:
+  - condition: template
+    value_template: "{{ trigger.to_state.state not in ['unavailable', 'unknown'] }}"
+actions:
+  - action: mqtt.publish
+    data:
+      topic: car/time_left
       payload: "{{ (trigger.to_state.state | float * 3600) | round | int }}"
+      retain: true
+mode: queued
 ```
 
-TeslaMate envoie déjà `battery_level`, `est_battery_range_km` et `charge_limit_soc` sous forme de nombres : saisissez ses topics dans Nova. Son `time_to_full_charge` est en heures : convertissez-le comme ci-dessus.
+Saisissez ensuite `car/time_left` dans Nova.
+
+### Avec TeslaMate
+
+TeslaMate envoie déjà `battery_level`, `est_battery_range_km` et `charge_limit_soc` sous forme de nombres : saisissez ses topics dans Nova. Son `time_to_full_charge` est en heures. Convertissez-le avec cette automatisation, puis saisissez `car/time_left` dans Nova :
+
+```yaml
+alias: Envoyer le temps restant de TeslaMate à Nova
+triggers:
+  - trigger: mqtt
+    topic: teslamate/cars/1/time_to_full_charge
+conditions:
+  - condition: template
+    value_template: "{{ trigger.payload not in ['', 'unavailable', 'unknown'] }}"
+actions:
+  - action: mqtt.publish
+    data:
+      topic: car/time_left
+      payload: "{{ (trigger.payload | float * 3600) | round | int }}"
+      retain: true
+mode: queued
+```
 
 ## Ce que vous voyez
 
@@ -88,7 +125,7 @@ Nova arrête seulement sur une **nouvelle** valeur envoyée après le branchemen
 
 - **La voiture envoie rarement ses valeurs**, ou dort. La charge s’arrête à l’envoi suivant, parfois bien au-delà de votre limite.
 - **La voiture répète la valeur d’avant.** Branchée à 85 % avec une limite de 80 %, la charge ne s’arrête que lorsque la voiture annonce un autre nombre, par exemple 86 %. L’écran indique **Attend une nouvelle valeur de la voiture**.
-- **La valeur est celle que le broker a gardée** (`retain`). Elle est affichée, mais n’arrête jamais une charge.
+- **Nova vient de se reconnecter au broker.** La valeur que le broker lui redonne alors (gardée grâce à `retain: true`) est affichée, mais n’arrête jamais une charge. Les nouveaux messages, eux, l’arrêtent.
 - **L’unité de l’autonomie a changé.** Enlevez la limite et réglez-la à nouveau.
 
 Après **Reprendre sans limite**, il ne reste aucune limite. Si une de vos automatisations règle la limite encore et encore, elle arrêtera de nouveau la charge.

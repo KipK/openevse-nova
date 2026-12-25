@@ -56,13 +56,50 @@ mode: queued
 - It sends a value when it changes, and skips `unavailable` and `unknown`.
 - `retain: true` lets the broker keep the last value, so that Nova shows it after a restart.
 
-If your car gives the time left in **hours**, turn it into seconds:
+### Time left
+
+Nova expects **seconds**. If your car gives **hours**, create a **second** automation for the time left only, and do not change the first one:
 
 ```yaml
+alias: Send my car’s time left to Nova
+triggers:
+  - trigger: state
+    entity_id: sensor.my_car_time_to_full
+    to:
+conditions:
+  - condition: template
+    value_template: "{{ trigger.to_state.state not in ['unavailable', 'unknown'] }}"
+actions:
+  - action: mqtt.publish
+    data:
+      topic: car/time_left
       payload: "{{ (trigger.to_state.state | float * 3600) | round | int }}"
+      retain: true
+mode: queued
 ```
 
-TeslaMate already sends `battery_level`, `est_battery_range_km` and `charge_limit_soc` as numbers: enter its topics in Nova. Its `time_to_full_charge` is in hours: convert it as above.
+Then enter `car/time_left` in Nova.
+
+### With TeslaMate
+
+TeslaMate already sends `battery_level`, `est_battery_range_km` and `charge_limit_soc` as numbers: enter its topics in Nova. Its `time_to_full_charge` is in hours. Convert it with this automation, then enter `car/time_left` in Nova:
+
+```yaml
+alias: Send TeslaMate time left to Nova
+triggers:
+  - trigger: mqtt
+    topic: teslamate/cars/1/time_to_full_charge
+conditions:
+  - condition: template
+    value_template: "{{ trigger.payload not in ['', 'unavailable', 'unknown'] }}"
+actions:
+  - action: mqtt.publish
+    data:
+      topic: car/time_left
+      payload: "{{ (trigger.payload | float * 3600) | round | int }}"
+      retain: true
+mode: queued
+```
 
 ## What you see
 
@@ -88,7 +125,7 @@ Nova stops only on a **new** value sent after you plug in.
 
 - **The car reports rarely**, or sleeps. The charge stops at the next report, possibly well above your limit.
 - **The car repeats the value from before.** Plugged in at 85 % with a limit of 80 %, the charge stops only when the car reports another number, such as 86 %. The screen says **Waiting for a new value from the car**.
-- **The value is the one the broker kept** (`retain`). It is shown, but never stops a charge.
+- **Nova has just reconnected to the broker.** The value that the broker gives back then (kept thanks to `retain: true`) is shown, but never stops a charge. New messages do.
 - **The unit of the range was changed.** Remove the limit and set it again.
 
 After **Resume without limit**, no limit is left. If an automation of yours sets the limit again and again, it will stop the charge again.
