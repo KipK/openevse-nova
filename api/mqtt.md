@@ -20,7 +20,8 @@ Each value has its own topic under `<base>/`. The payload is raw text, never JSO
 - A **remaining time** (column "Update") is published when it starts, when it ends, when its
   expected end moves by more than 5 seconds, and every 60 seconds. It is `0` while nothing runs.
   Do not expect one message per second: count down yourself.
-- A **charging time** is published once every 60 seconds, and when the charge starts or stops.
+- A **charging time** is published once every 60 seconds, when the charge starts or stops, and when
+  its count goes down.
 - A topic of an option is published only while that option is on (column "Published while").
 - When Nova connects, `status` is the first of the values.
 
@@ -89,5 +90,5 @@ energy and the times counted keep their value.
 | `schedule_in_slot` | | `ON`, `OFF`; `None` while the time is unknown | schedule | value | |
 | `schedule_goal_reached` | | `ON`, `OFF` | schedule | value | |
 | `schedule_goal_wh` | Wh | energy goal; `0`: none | schedule | value | |
-| `schedule_next_change_s` | s | time until a slot starts or ends, to the minute; `None`: no change to come | schedule | remaining time | |
+| `schedule_next_change_s` | s | time until a slot starts or ends, to the minute, as wall-clock time: a change to or from daylight saving time in between is not counted; `None`: no change to come, or the time is unknown | schedule | remaining time | |
 | `schedule_slots` | | schedule slots, see "Formats" | schedule | value | |

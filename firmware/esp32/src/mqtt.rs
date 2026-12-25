@@ -862,7 +862,9 @@ async fn close_in_order<IO: minimq::Io>(
 
 /// The values of `GET /api/v1/state`, from the same sources, with the station's signal of
 /// `GET /api/v1/info`. One synchronous step. `None` when there is no snapshot yet or no config:
-/// nothing is published (a missing meter must not read as 0 Wh).
+/// nothing is published (a missing meter must not read as 0 Wh). Not inlined: the snapshot, the
+/// views and the context stay out of the frame of the publish.
+#[inline(never)]
 fn observation_now(now: u64) -> Option<Observation> {
     let (snapshot, shedding, solar, session_limit, schedule_view) = published_state()?;
     let ctx = state_context(shedding, solar, session_limit, schedule_view).ok()?;

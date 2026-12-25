@@ -46,7 +46,8 @@ pub enum Kind {
     Plain,
     /// It starts, ends, or its expected end moves by more than 5 s: elapsing is no change.
     Remaining,
-    /// The charge starts or stops: the count itself is only refreshed.
+    /// The charge starts or stops, or the count goes down (another session or limit): counting up
+    /// is only refreshed.
     ChargingTime,
 }
 
@@ -246,6 +247,15 @@ impl Observation {
         }
     }
 
+    /// The seconds of a charging time.
+    fn counted_s(&self, topic: Topic) -> u32 {
+        if topic == Topic::SessionChargeTimeS {
+            return self.doc.energy.session_charge_time_s;
+        }
+        let limit = self.doc.session_limit.as_ref();
+        limit.and_then(|l| l.used_s).unwrap_or(0)
+    }
+
     /// What the scheduler remembers of a remaining time: its expected end, which elapsing does not
     /// move, or one of [`IDLE`] and [`UNKNOWN`].
     fn end_of(&self, topic: Topic, now_ms: u32) -> u32 {
@@ -401,7 +411,7 @@ pub fn write_payload(topic: Topic, o: &Observation, w: &mut dyn Write) -> fmt::R
         ),
         Topic::TemperatureDdegc => number(w, o.reading(&doc.measurements.temperature_ddegc)),
         Topic::SessionWh => number(w, Some(doc.energy.session_wh)),
-        Topic::SessionChargeTimeS => number(w, Some(doc.energy.session_charge_time_s)),
+        Topic::SessionChargeTimeS | Topic::SessionLimitUsedS => number(w, Some(o.counted_s(topic))),
         Topic::TotalWh => number(w, Some(doc.energy.total_wh)),
         Topic::WifiRssiDbm => number(w, o.rssi_dbm),
         Topic::Mode => w.write_str(doc.mode),
@@ -422,7 +432,6 @@ pub fn write_payload(topic: Topic, o: &Observation, w: &mut dyn Write) -> fmt::R
         Topic::SessionLimitWh => number(w, Some(limit.and_then(|l| l.target_wh).unwrap_or(0))),
         Topic::SessionLimitUsedWh => number(w, Some(limit.and_then(|l| l.used_wh).unwrap_or(0))),
         Topic::SessionLimitS => number(w, Some(limit.and_then(|l| l.target_s).unwrap_or(0))),
-        Topic::SessionLimitUsedS => number(w, Some(limit.and_then(|l| l.used_s).unwrap_or(0))),
         Topic::SessionLimitReached => w.write_str(flag(limit.is_some_and(|l| l.reached))),
         Topic::SolarState => w.write_str(doc.solar.state),
         Topic::SolarReason => w.write_str(doc.solar.reason.unwrap_or("none")),
@@ -457,7 +466,8 @@ impl Write for Digest {
 /// What is kept of the last publication of one topic.
 #[derive(Clone, Copy)]
 struct Last {
-    /// The digest of the payload, or for a remaining time [`Observation::end_of`].
+    /// The digest of the payload, for a remaining time [`Observation::end_of`], for a charging
+    /// time its count.
     value: u32,
     /// The wrapping time in ms: every interval compared with it is far below its 49 days. A topic
     /// whose option stayed off for that long waits at most [`REFRESH_MS`].
@@ -551,7 +561,9 @@ impl Scheduler {
         }
         match TOPICS[topic as usize].kind {
             Kind::Plain => digest(topic, o) != last.value,
-            Kind::ChargingTime => charging(o) != (self.charging & bit != 0),
+            Kind::ChargingTime => {
+                charging(o) != (self.charging & bit != 0) || o.counted_s(topic) < last.value
+            }
             Kind::Remaining => {
                 let end = o.end_of(topic, now_ms);
                 if end >= IDLE || last.value >= IDLE {
@@ -612,7 +624,8 @@ impl Scheduler {
         let bit = topic.bit();
         let value = match TOPICS[topic as usize].kind {
             Kind::Remaining => o.end_of(topic, now_ms),
-            _ => digest(topic, o),
+            Kind::ChargingTime => o.counted_s(topic),
+            Kind::Plain => digest(topic, o),
         };
         self.last[topic as usize] = Last {
             value,

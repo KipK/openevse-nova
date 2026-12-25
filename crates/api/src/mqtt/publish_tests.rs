@@ -369,12 +369,159 @@ fn solar_shedding_and_schedule_topics_follow_their_options() {
     let mut s = String::new();
     write_payload(Topic::GridPowerW, &o, &mut s).unwrap();
     assert_eq!(s, "None");
+    // Solar on without a live grid reading of its own: still that of load shedding.
+    rig.ctx.solar = solar_on();
+    rig.ctx.solar.0.grid_power_w = None;
+    assert_eq!(rig.payload(Topic::GridPowerW), "2500");
     rig.ctx.shedding.0[0] = Some(InputView {
         status: InputStatus::Stale,
         reading: Some((2_500_000, 0)),
         retained: false,
     });
     assert_eq!(rig.payload(Topic::GridPowerW), "None");
+}
+
+/// A value of its own for every source: a topic that reads the source of another one fails.
+#[test]
+fn every_topic_publishes_its_own_source() {
+    use evse_core::constraints::{CapSource, CapState, CapStatus};
+    use evse_core::shedding::shedder::{Reason, SheddingState, SheddingStatus};
+    use evse_core::shedding::Fallback;
+
+    fn fresh<T>(value: T) -> Option<Value<T>> {
+        Some(Value {
+            value,
+            observed_at_ms: 0,
+            stale: false,
+        })
+    }
+    let mut rig = Rig::new();
+    let s = &mut rig.snapshot.state;
+    s.status = ChargeStatus::Fault { state: 6 };
+    s.link = LinkStatus::Syncing;
+    s.settings = UserSettings {
+        mode: evse_core::charger::Mode::Scheduled,
+        permanent_ma: 21_000,
+        temporary: Some(TemporarySetting {
+            limit_ma: 11_000,
+            set_at_unix_s: 500,
+            until_unix_s: 1_500,
+        }),
+    };
+    s.shedding = SheddingStatus {
+        state: SheddingState::Fallback {
+            kind: Fallback::Stop,
+            reason: Reason::InputMissing,
+        },
+        power_limit_w: Some(9_100),
+    };
+    s.permitted_ma = 13_000;
+    s.binding = CapSource::Cable;
+    for (source, ma) in [
+        (CapSource::LoadShedding, 14_000),
+        (CapSource::Solar, 15_000),
+    ] {
+        let cap = s.caps.iter_mut().find(|c| c.source == source).unwrap();
+        *cap = CapStatus {
+            source,
+            state: CapState::Fresh { value_ma: ma },
+        };
+    }
+    s.closed.insert(Gate::ControllerFault);
+    s.measured_current_ma = fresh(16_100);
+    s.power_w = fresh(3_700);
+    s.voltage.value_mv = 231_000;
+    s.temperature_dc = fresh(255);
+    s.vehicle_connected = Some(true);
+    s.vehicle_fresh_until_ms = Some(u64::MAX);
+    s.resume_at_ms = Some(41_500);
+    rig.snapshot.installer_max_ma = 25_000;
+    rig.ctx.clock_jumped = true;
+    rig.ctx.energy = EnergyView {
+        session_wh: 101,
+        session_charge_time_s: 102,
+        session_open: true,
+        total_wh: 103,
+    };
+    rig.ctx.session_limit = session_limit(LimitValue::EnergyWh(8_000), 104);
+    rig.ctx.schedule.boost = Some(BoostView {
+        until_ms: Some(105_000),
+    });
+    rig.ctx.solar = SolarView(SolarStatus {
+        enabled: true,
+        state: solar::State::NoData(solar::Reason::OptionOff),
+        hold_until_ms: Some(106_000),
+        grid_power_w: Some(107),
+        battery_power_w: Some(108),
+        solar_power_w: Some(109),
+    });
+    scheduled(&mut rig, 100, 102);
+    rig.ctx.schedule.status.in_slot = Some(true);
+    rig.schedule.goal_wh = Some(5_000);
+    rig.unix_s = Some(1_390);
+
+    let out = rig.drain(0);
+    let warnings = state_doc(&rig.snapshot, 0, &rig.ctx).warnings.join(",");
+    let expected = [
+        (Topic::Status, "fault"),
+        (Topic::PauseReason, "none"),
+        (Topic::ResumeIn, "42"),
+        (Topic::VehicleConnected, "ON"),
+        (Topic::ClosedGates, "controller_fault"),
+        (Topic::FaultCode, "6"),
+        (Topic::Link, "syncing"),
+        (Topic::Warnings, warnings.as_str()),
+        (Topic::CurrentMa, "16100"),
+        (Topic::PowerW, "3700"),
+        (Topic::VoltageMv, "231000"),
+        (Topic::TemperatureDdegc, "255"),
+        (Topic::SessionWh, "101"),
+        (Topic::SessionChargeTimeS, "102"),
+        (Topic::TotalWh, "103"),
+        (Topic::WifiRssiDbm, "-60"),
+        (Topic::Mode, "scheduled"),
+        (Topic::CurrentLimitMa, "21000"),
+        (Topic::TemporaryLimitMa, "11000"),
+        (Topic::TemporaryLimitLeftS, "110"),
+        (Topic::PermittedMa, "13000"),
+        (Topic::LimitedBy, "cable"),
+        (Topic::InstallerMaxMa, "25000"),
+        (Topic::Boost, "ON"),
+        (Topic::BoostLeftS, "105"),
+        (Topic::SessionLimitKind, "energy"),
+        (Topic::SessionLimitWh, "8000"),
+        (Topic::SessionLimitUsedWh, "104"),
+        (Topic::SessionLimitS, "0"),
+        (Topic::SessionLimitUsedS, "0"),
+        (Topic::SessionLimitReached, "OFF"),
+        (Topic::SolarState, "no_data"),
+        (Topic::SolarReason, "option_off"),
+        (Topic::SolarHoldLeftS, "106"),
+        (Topic::SolarCurrentMa, "15000"),
+        (Topic::SolarPowerW, "109"),
+        (Topic::BatteryPowerW, "108"),
+        (Topic::SheddingState, "fallback"),
+        (Topic::SheddingReason, "input_missing"),
+        (Topic::SheddingCurrentMa, "14000"),
+        (Topic::SheddingPowerLimitW, "9100"),
+        (Topic::GridPowerW, "107"),
+        (Topic::ScheduleInSlot, "ON"),
+        (Topic::ScheduleGoalReached, "OFF"),
+        (Topic::ScheduleGoalWh, "5000"),
+        (Topic::ScheduleNextChangeS, "120"),
+        (Topic::ScheduleSlots, "none"),
+    ];
+    assert_eq!(expected.map(|(t, _)| t), Topic::ALL);
+    for (topic, payload) in expected {
+        assert_eq!(get(&out, topic), Some(payload), "{topic:?}");
+    }
+    assert!(warnings.contains("clock"), "{warnings}");
+
+    // The two flags that read `OFF` above.
+    rig.ctx.schedule.status.goal_reached = true;
+    rig.ctx.session_limit.as_mut().unwrap().limit.reached = true;
+    assert_eq!(rig.payload(Topic::ScheduleGoalReached), "ON");
+    assert_eq!(rig.payload(Topic::SessionLimitReached), "ON");
 }
 
 /// A schedule that is on, with no slot running and the next one in `next_in_min`.
@@ -563,6 +710,23 @@ fn scenario_charging_time() {
     ] {
         rig.snapshot.state.status = status;
         assert!(get(&rig.drain(now), Topic::SessionChargeTimeS).is_some());
+    }
+}
+
+/// A count that goes down is a change; its refresh would show the old one for up to 60 s.
+#[test]
+fn a_time_limit_cleared_during_a_charge_reads_zero_within_5_s() {
+    for next in [None, session_limit(LimitValue::DurationS(3_600), 0)] {
+        let mut rig = Rig::new();
+        rig.snapshot.state.status = ChargeStatus::Charging;
+        rig.ctx.session_limit = session_limit(LimitValue::DurationS(7_200), 1_800);
+        let out = rig.drain(0);
+        assert_eq!(get(&out, Topic::SessionLimitUsedS), Some("1800"));
+        rig.ctx.session_limit = session_limit(LimitValue::DurationS(7_200), 1_806);
+        assert_eq!(get(&rig.drain(6_000), Topic::SessionLimitUsedS), None);
+        rig.ctx.session_limit = next;
+        let out = rig.publications_of(Topic::SessionLimitUsedS, 6_100, 11_100, 100);
+        assert_eq!(out, [(6_100, "0".to_string())]);
     }
 }
 
