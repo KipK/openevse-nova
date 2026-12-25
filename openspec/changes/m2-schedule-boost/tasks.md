@@ -71,3 +71,12 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 - [ ] 7.2 On the owner's phone in French: first setting of the schedule, zone and time right. Verify: owner's report [L3] **Run 2026-12-25** by the agent with a phone-sized browser on the board: it found that the zone rule was right only on whole minutes (fixed in `2dcd776`); then the rule of Paris is stored with its summer time, and the charger time is right. The owner's phone is still to do.
 - [ ] 7.3 Cut the power during a slot, then restore it: the charge starts by itself. Verify: owner's report [L3] **Run 2026-12-25** with a restart of Nova only: `$FS`, then `$FE` 37 s later. A real power cut is still to do.
 - [x] 7.4 A real car charged at night by a slot after hours of waiting (R3): added to `v1-real-charger-validation`, not needed to archive. Verify: the line is there
+
+## Found on the way, not part of this change
+
+An older defect of the RAPI link, present on `main` before this change (`crates/rapi` is untouched here). Found on 2026-12-25 by the random draw of `scenario_random_voltage_sequences` after 4,607 cases [L1]; it needs its own fix and safety review.
+
+- A link starts its sequence ids at 1. When Nova restarts while the controller holds unanswered frames in its boot, the late answers to the frames of the old link carry ids that the new link uses again.
+- In the case found, the late `$NK :07` to an old `$SV` is taken as the answer to the seventh `$GV` of the new link. The link then reports the controller unsupported, and only an `$AB` or a restart of Nova leaves that state. The `$AB` of that boot was lost.
+- Effect: the "unsupported controller" gate stays closed, no charge starts, no control command is sent.
+- Seed, to put back in `crates/rapi/tests/link_voltage_props.proptest-regressions` with the fix: `cc fe20467cb6af94fe981491665508dc7d319c4f2ebb969ee19785fc5274a315fe`. Until then that test can fail by chance.
