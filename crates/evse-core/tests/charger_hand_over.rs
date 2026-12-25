@@ -84,17 +84,8 @@ fn resyncing() -> ChargerHarness {
     let mut h = paused_by_a_gate(vehicle_in_b());
     h.ctl.mute = true;
     h.advance_until(15_000, |h| h.health() == Health::Down);
-    h.ctl.mute = false;
-    for _ in 0..1000 {
-        if h.health() == Health::Syncing {
-            return h;
-        }
-        if !h.step() {
-            h.now += 10;
-            h.ch.handle_tick(h.now);
-        }
-    }
-    panic!("no resync");
+    assert!(h.start_resync());
+    h
 }
 
 /// The control loop did not run for longer than a state reading is valid.

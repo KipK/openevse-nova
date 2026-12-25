@@ -7,8 +7,9 @@
 //! - A transition into sleeping (0xFE) is Nova's when the latest `$FS` of the current
 //!   controller boot is pending, or answered (accepted or unconfirmed) with no state other
 //!   than sleeping (0x00 included) received after its outcome; otherwise it latches an
-//!   external stop. An `$AT FE` received while the link is down latches one too, unless
-//!   Nova's `$FS` was still unsettled when the link dropped (task 6.7). The first
+//!   external stop. An `$AT FE` received from the moment the link goes down until it is
+//!   synced again or a controller reboot is handled latches one too, unless Nova's `$FS` was
+//!   still unsettled when the link dropped (task 6.7, `m2-stop-while-resyncing`). The first
 //!   observation after Nova starts, or after a controller reboot whose `$AT 00` boot marker
 //!   was not seen (lost `$AB`, or a reboot during a link cut detected by the link), has no
 //!   known previous state: a sleeping controller is then an external stop (owner decision
@@ -130,6 +131,10 @@ pub(crate) struct RunLatches {
     /// be a reboot Nova did not detect (boot lock disabled, D5 residual risk) as well as a
     /// local press, so it is not a local resume (safe side: the user pause stays).
     after_cut: bool,
+    /// The link went down, and since then it was not synced and no controller reboot was
+    /// handled: a 0xFE reading goes to [`RunLatches::sleep_reported_while_down`] (change
+    /// `m2-stop-while-resyncing`, D1). Unlike `after_cut`, a reading does not end it.
+    pub(crate) in_cut: bool,
     /// Nova's `$FE` (or the `$SB` releasing the boot lock) was taken and no state was read
     /// after its reply: the relay may have closed, so a reboot now (e.g. a supply dip at
     /// the closure, its `$AT 03` not read yet) starts the minimum off time like a reboot
@@ -186,6 +191,7 @@ impl RunLatches {
             closure_unseen: false,
             asleep_closed_since_ms: None,
             after_cut: false,
+            in_cut: false,
             resume_ends_stop: false,
             console_wake: ConsoleWake::None,
         }
@@ -211,13 +217,22 @@ impl RunLatches {
         self.closure_unseen = false;
         self.asleep_closed_since_ms = None;
         self.boot_marker = false;
+        // The link sends `$SC` and Nova's `$FS` again: their `$AT FE` is no local stop.
+        self.in_cut = false;
     }
 
-    /// A 0xFE reading received while the link is down, after [`RunLatches::on_state`]. Only
-    /// an unsolicited `$AT` arrives then (the probe `$GV` changes nothing), and a
-    /// controller sends one only for a change of its own: it slept by itself during the
-    /// cut, even when Nova's last reading was 0xFE already, e.g. a press after a reboot
-    /// Nova cannot detect (task 6.7). It latches an external stop and cancels a pending
+    /// The link is synced. Called before the reading of the same line is judged: the `$GS`
+    /// that ends a resync only repeats Nova's own pause.
+    pub(crate) fn link_synced(&mut self) {
+        self.in_cut = false;
+    }
+
+    /// A 0xFE reading received while the link is down or resyncs after that (`in_cut`), after
+    /// [`RunLatches::on_state`]. Only an unsolicited `$AT` arrives then (no command of a
+    /// resync changes what it tells, and the `$GS` comes with the link synced or a reboot
+    /// handled), and a controller sends one only for a change of its own: it slept by itself
+    /// during the cut, even when Nova's last reading was 0xFE already, e.g. a press after a
+    /// reboot Nova cannot detect (task 6.7). It latches an external stop and cancels a pending
     /// resume, unless Nova's `$FS` was still unsettled when the link dropped (pending, or
     /// unconfirmed with no other state read since): that is the `$AT` of its own pause.
     /// The other source of such an `$AT`, a vehicle plugged or unplugged while asleep
@@ -442,6 +457,7 @@ impl RunLatches {
     /// relay shown closed after the cut may end another charge than the one before it.
     pub(crate) fn link_cut(&mut self) {
         self.after_cut = true;
+        self.in_cut = true;
         self.asleep_closed_since_ms = None;
     }
 

@@ -995,6 +995,24 @@ impl ChargerHarness {
         }
     }
 
+    /// The line is back after a cut: exchange frames up to the first one of the resync that the
+    /// controller answers, and no further. `false`: none is, because the link never went down, is
+    /// "unsupported", or the clock is at its end.
+    pub fn start_resync(&mut self) -> bool {
+        self.ctl.mute = false;
+        for _ in 0..1000 {
+            if self.health() == Health::Syncing {
+                return true;
+            }
+            if !self.step() {
+                self.jump(10);
+                self.ch.handle_tick(self.now);
+                self.drain_events();
+            }
+        }
+        false
+    }
+
     /// Jump the clock without waking anything.
     pub fn jump(&mut self, ms: u64) {
         self.now = self.now.saturating_add(ms).min(CLOCK_END_MS);

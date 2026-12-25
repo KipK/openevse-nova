@@ -1040,7 +1040,11 @@ impl Charger {
         let snap = self.link.snapshot();
         let rc = snap.run_command;
         let state = snap.state;
-        let down = self.link.health() == Health::Down;
+        // After the cut and the reboot of this call, before its reading is judged
+        // (`m2-stop-while-resyncing` D1).
+        if self.link.health() == Health::Up {
+            self.run.link_synced();
+        }
         // A new run command or answer voids a confirmation: only a reading received after it
         // (in wire order, one line per call) can show its effect.
         let rc_changed = rc != self.obs.last_rc;
@@ -1095,7 +1099,7 @@ impl Charger {
             if handed_over {
                 self.run.handed_over();
             }
-            if o.value == STATE_SLEEPING && down {
+            if o.value == STATE_SLEEPING && self.run.in_cut {
                 self.run.sleep_reported_while_down(rc);
             }
         }

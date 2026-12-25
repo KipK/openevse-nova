@@ -1434,6 +1434,227 @@ fn scenario_own_pause_reported_while_the_link_is_down() {
     assert!(h.index_of(from, "FE").is_some());
 }
 
+// ---- `m2-stop-while-resyncing`: the cut lasts until the link is synced or a reboot is handled
+
+/// Nova holds the controller for a closed gate, the link is down, and a press woke the
+/// controller unseen.
+fn local_wake_lost_on_a_cut() -> ChargerHarness {
+    let mut h = charging_local_button();
+    h.set_installer_max(0);
+    h.advance(6_000);
+    assert_eq!(h.status(), by_nova(PauseCause::Gate));
+    h.ctl.mute = true;
+    h.advance_until(20_000, |h| h.health() == Health::Down);
+    let _lost = h.ctl.press_button(h.now, false);
+    assert_eq!(h.ctl.state, 0x03);
+    h
+}
+
+/// A press stops the controller during the resync; Nova last read 0xFE.
+fn local_stop_in_the_resync(h: &mut ChargerHarness) {
+    assert_eq!(h.health(), Health::Syncing);
+    let known = h.ch.link().snapshot().state.map(|o| o.value);
+    assert_eq!(known, Some(0xFE), "the wake was not read");
+    local_stop(h);
+}
+
+/// The gate opens: no wake until a resume decision.
+fn held_until_a_resume(h: &mut ChargerHarness) {
+    let from = h.sent.len();
+    h.set_installer_max(INSTALLER_MAX_MA);
+    h.advance(2 * RESUME_AT_MS + MIN_OFF_MS);
+    assert_eq!(h.count(from, "FE") + h.count(from, "SB"), 0);
+    assert_eq!((h.health(), h.status()), (Health::Up, EXTERNAL));
+    h.command(Command::Resume).unwrap();
+    h.advance(5_000);
+    assert_eq!(h.ctl.state, 0x03);
+}
+
+#[test]
+fn scenario_local_stop_during_the_resync_after_a_cut() {
+    // At each step of the resync, up to the `$GS` not yet sent.
+    for frames in 0..5 {
+        let mut h = local_wake_lost_on_a_cut();
+        assert!(h.start_resync());
+        for _ in 0..frames {
+            assert!(h.step());
+        }
+        assert_eq!(h.sent.last().unwrap().body == "GC", frames == 4);
+        local_stop_in_the_resync(&mut h);
+        held_until_a_resume(&mut h);
+    }
+}
+
+/// The first `$NK` of a probe is not final: the link waits 1 s and asks again.
+#[test]
+fn local_stop_after_a_refused_probe_is_external() {
+    let mut h = local_wake_lost_on_a_cut();
+    h.ctl.override_next("GV", Override::Nk(""));
+    assert!(h.start_resync());
+    let from = h.sent.len();
+    h.advance(500);
+    local_stop_in_the_resync(&mut h);
+    assert_eq!(h.bodies_from(from), Vec::<&str>::new(), "within the 1 s");
+    held_until_a_resume(&mut h);
+}
+
+#[test]
+fn local_stop_after_a_resync_that_failed_is_external() {
+    let mut h = local_wake_lost_on_a_cut();
+    assert!(h.start_resync());
+    h.ctl.mute = true;
+    h.advance_until(20_000, |h| h.health() == Health::Down);
+    assert!(h.start_resync());
+    local_stop_in_the_resync(&mut h);
+    held_until_a_resume(&mut h);
+}
+
+/// Only `$AB` leaves "unsupported": a stop before it is still one of the cut.
+#[test]
+fn local_stop_after_a_resync_that_ended_unsupported_is_external() {
+    let mut h = local_wake_lost_on_a_cut();
+    h.ctl.override_next("GV", Override::Nk(""));
+    h.ctl.override_next("GV", Override::Nk(""));
+    assert!(h.start_resync());
+    h.advance_until(5_000, |h| h.health() == Health::Unsupported);
+    local_stop(&mut h);
+    let boot = h.ctl.boot(h.now, false);
+    h.inject(&boot);
+    held_until_a_resume(&mut h);
+}
+
+#[test]
+fn scenario_reboot_handled_during_the_resync_after_a_cut() {
+    for boot_lock in [false, true] {
+        let mut h = charging();
+        h.command(Command::SetMode(Mode::Off)).unwrap();
+        h.advance(5_000);
+        h.ctl.mute = true;
+        h.advance_until(20_000, |h| h.health() == Health::Down);
+        assert!(h.start_resync());
+        let from = h.sent.len();
+        h.ctl.boot_lock_enabled = boot_lock;
+        let boot = h.ctl.boot(h.now, false);
+        h.inject(&boot);
+        assert_eq!(h.sent[from].body, "FS", "sent again");
+        h.advance(10_000);
+        assert_eq!(h.ctl.sleep_cause(), Some(Cause::Nova));
+        assert_eq!(h.health(), Health::Up);
+        assert_eq!(h.status(), by_nova(PauseCause::ModeOff), "{boot_lock}");
+    }
+}
+
+/// `$AB` with its `$AT 00` lost: the state before the sleep is not known, so the sleep of the
+/// `$FS` sent again is external, as without a cut ("External stops are respected").
+#[test]
+fn reboot_without_its_boot_report_during_the_resync_after_a_cut() {
+    let mut h = charging();
+    h.command(Command::SetMode(Mode::Off)).unwrap();
+    h.advance(5_000);
+    h.ctl.mute = true;
+    h.advance_until(20_000, |h| h.health() == Health::Down);
+    assert!(h.start_resync());
+    let from = h.sent.len();
+    let ab = h.ctl.reboot(h.now, 0x03);
+    h.inject(&ab);
+    assert_eq!(h.sent[from].body, "FS", "sent again");
+    h.advance(10_000);
+    assert_eq!(h.ctl.sleep_cause(), Some(Cause::Nova));
+    assert_eq!((h.health(), h.status()), (Health::Up, EXTERNAL));
+}
+
+#[test]
+fn scenario_own_pause_reported_during_the_resync_after_a_cut() {
+    let mut h = charging();
+    h.ctl.mute = true;
+    h.command(Command::SetMode(Mode::Off)).unwrap();
+    h.advance_until(20_000, |h| h.health() == Health::Down);
+    assert!(h.start_resync());
+    let at = h.ctl.sleep_by_itself(h.now, Cause::Own);
+    h.receive(&at);
+    assert_eq!(h.health(), Health::Syncing);
+    h.advance(5_000);
+    assert_eq!(h.health(), Health::Up);
+    assert_eq!(h.status(), by_nova(PauseCause::ModeOff));
+    let from = h.sent.len();
+    h.command(Command::SetMode(Mode::Normal)).unwrap();
+    h.advance(180_000);
+    assert!(h.index_of(from, "FE").is_some());
+}
+
+/// A first 0xFE read while down does not end the cut. Nova's own late `$AT FE` comes first, then
+/// the controller reboots unseen into its boot lock and a press sleeps it during the resync. The
+/// next press wakes it with nothing on the wire, so the `$GS` shows no sleep: only that `$AT FE`
+/// tells the stop.
+#[test]
+fn local_stop_in_the_resync_after_another_sleep_read_while_down() {
+    let mut h = charging_local_button();
+    h.ctl.mute = true;
+    h.set_installer_max(0);
+    h.advance_until(20_000, |h| h.health() == Health::Down);
+    let rc = h.ch.link().snapshot().run_command.unwrap();
+    assert_eq!((rc.op, rc.outcome), (RunOp::Sleep, RunOutcome::Unconfirmed));
+    h.ctl.mute = false;
+    let own = h.ctl.sleep_by_itself(h.now, Cause::Own);
+    h.receive(&own);
+    assert_eq!(h.health(), Health::Down);
+    h.ctl.boot_lock_enabled = true;
+    let _lost = h.ctl.boot(h.now, false);
+    assert!(h.start_resync());
+    let at = h.ctl.press_button(h.now, false);
+    h.receive(&at);
+    assert_eq!(h.health(), Health::Syncing);
+    assert!(h.ctl.press_button(h.now, false).is_empty());
+    assert_eq!(h.ctl.state, 0x00);
+    held_until_a_resume(&mut h);
+}
+
+/// `Charger::request_energy_read` checks the timers of the link and observes nothing: a line that
+/// comes before the next `poll_transmit` brings the link going down and the `$AB` of a reboot
+/// together. The reboot is the later one: the `$FS` sent again is Nova's pause.
+#[test]
+fn reboot_notice_observed_with_the_link_going_down_ends_the_cut() {
+    let mut h = charging();
+    h.command(Command::SetMode(Mode::Off)).unwrap();
+    h.advance(5_000);
+    h.ctl.mute = true;
+    let from = h.sent.len();
+    h.advance_until(20_000, |h| h.sent.len() == from + 3);
+    h.jump(2_500);
+    assert_eq!(h.health(), Health::Up);
+    assert!(h.ch.request_energy_read(h.now).is_err());
+    assert_eq!(h.health(), Health::Down);
+    h.ctl.mute = false;
+    h.ctl.boot_lock_enabled = false;
+    let boot = h.ctl.boot(h.now, false);
+    // The `$AT 00` is lost, and an `$AT 03` follows the `$AB`.
+    let ab = boot.windows(4).position(|w| w == b"$AB ").unwrap();
+    h.inject(&boot[ab..]);
+    h.advance(10_000);
+    assert_eq!(h.ctl.sleep_cause(), Some(Cause::Nova));
+    assert_eq!(h.health(), Health::Up);
+    assert_eq!(h.status(), by_nova(PauseCause::ModeOff));
+}
+
+#[test]
+fn scenario_link_flap_over_a_pause_of_nova() {
+    let mut h = charging();
+    h.set_installer_max(0);
+    h.advance(6_000);
+    for _ in 0..2 {
+        h.ctl.mute = true;
+        h.advance_until(20_000, |h| h.health() == Health::Down);
+        h.ctl.mute = false;
+        h.advance_until(20_000, |h| h.health() == Health::Up);
+        assert_eq!(h.status(), by_nova(PauseCause::Gate));
+    }
+    let from = h.sent.len();
+    h.set_installer_max(INSTALLER_MAX_MA);
+    h.advance(RESUME_AT_MS + MIN_OFF_MS);
+    assert_eq!(h.count(from, "FE"), 1);
+    assert_eq!(h.ctl.state, 0x03);
+}
+
 // ---- Off → Normal resumes an external stop (owner decision 2026-12-13, Q1 reversed) ----
 
 /// The controller already sleeps when Nova starts with mode Normal persisted (another

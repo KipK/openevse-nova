@@ -18,7 +18,7 @@ From A4 to A7: until a reboot is handled, an `$AT FE` over a known 0xFE after a 
 
 `RunLatches` keeps "the link went down and has not come back" (one new flag): set by `link_cut`, cleared by `controller_rebooted` and when the health is `Up`. A 0xFE reading while it is set calls `sleep_reported_while_down`, in place of the test of `Down`, which it includes.
 
-- **Order in one `observe` call,** which can carry several of them: `Down` sets, then `ControllerRebooted` clears, then health `Up` clears, and only then the reading is tested, after `on_state`. Tested before the clearing, the `$GS` that ends each resync would turn Nova's pause into an external stop at every link flap.
+- **Order in one `observe` call:** `Down` sets, `ControllerRebooted` clears, health `Up` clears, and only then the reading is tested, after `on_state`. `Down` and a reboot come in the same call when the link went down in `Charger::request_energy_read`, which observes nothing, and `$AB` is the next input: the reboot is the later one, so it must clear what `Down` set. Tested before the clearing, the `$GS` that ends each resync would turn Nova's pause into an external stop at every link flap.
 - **A reboot clears it** (A7): after `$AB` the link sends `$SC 6 V` and Nova's `$FS` again; their `$AT FE` are not local stops, and the ordinary rules decide.
 - **The first resync after Nova's start is not one of them:** no cut before it, and its first reading already counts as external, or as the hand-over's.
 - **The unsettled `$FS`** (pending or unconfirmed at the drop) keeps its exception, unchanged.
@@ -26,7 +26,7 @@ From A4 to A7: until a reboot is handled, an `$AT FE` over a known 0xFE after a 
 *Not chosen:*
 - *Every `$AT FE` over 0xFE, link up included.* A vehicle plugged in during a solar or schedule pause sends one (A6): it would block the charge until a Resume.
 - *Any `Syncing`.* It would take the `$AT FE` after the re-send of a reboot for a local stop.
-- *The present `after_cut`.* It ends at the first reading: Nova's own late `$AT FE` read while down, then an unseen reboot and a sleep reported during the resync with the boot lock shown again, would be missed.
+- *The present `after_cut`.* It ends at the first reading: Nova's own late `$AT FE` read while down, then an unseen reboot into the boot lock and a press that sleeps it during the resync, would be missed if a second press, with nothing on the wire, wakes the controller before the `$GS`. Without that press the ordinary rules latch the stop.
 
 ## Failure modes
 
