@@ -311,7 +311,7 @@ When the 15000 ms of a doubt have passed, at a reading above the aim plus the ac
 - **THEN** charging pauses once after the hold, or after the doubt when it is longer, and does not start again
 
 ### Requirement: Only Nova's own start command puts a start in progress
-A start SHALL be in progress from the moment a `$FE` or `$SB` of Nova's own is sent, a console one excluded, until the first reading after its reply other than 0x00, a controller reboot, another closed gate or a pause, and at most 15000 ms. A local wake, a console `$FE` or the end of a fault SHALL NOT raise the solar cap from 0 mA.
+A start SHALL be in progress from the moment a `$FE` or `$SB` of Nova's own is sent, a console one and the unlocking of a sleeping controller excluded, until the first reading after its reply other than 0x00, a controller reboot, another closed gate or a pause, and at most 15000 ms. A local wake, a console `$FE` or the end of a fault SHALL NOT raise the solar cap from 0 mA.
 
 #### Scenario: Delay timer at night
 - **WHEN** during a solar pause at night the controller wakes by itself, and 0x00 then 0x03 are read
@@ -332,6 +332,10 @@ A start SHALL be in progress from the moment a `$FE` or `$SB` of Nova's own is s
 #### Scenario: Start command sent again
 - **WHEN** Nova's `$FE` gets no reply and is sent again 2000 ms later, with no state read and no surplus
 - **THEN** the 15000 ms count from the first of them
+
+#### Scenario: Lock released at night
+- **WHEN** Nova releases the boot lock of a controller that sleeps for lack of sun
+- **THEN** no start is in progress, and the solar cap stays 0 mA in every turn
 
 ### Requirement: Mode Solar always decides the charge it finds
 Choosing mode Solar during a charge SHALL apply the surplus from the first control turn: lower current at once, hold, then pause, whoever started the charge. When the controller is read awake without a vehicle (state 0x01), there is no charge to hold: choosing mode Solar, or a change of settings that enters it again, SHALL set the solar cap to 0 mA until a steady surplus. A start of Nova's in progress SHALL go on.

@@ -67,7 +67,8 @@ Nova takes another route. It is one `no_std` Rust program running directly on th
   - the build refuses an image over its size gate.
 - **Small and reproducible images.** The release image is about 1.28 MB today. That covers Wi-Fi
   with access-point fallback, DHCP, mDNS, SNTP, MQTT, power-cut-safe storage, the HTTP and
-  WebSocket API, the web UI, over-the-air updates, load shedding and solar charging. Two builds of the same commit are byte-identical on any machine.
+  WebSocket API, the web UI, over-the-air updates, load shedding, solar charging and session limits.
+  Two builds of the same commit are byte-identical on any machine.
 - **The same code on a PC and on the chip.** The domain crates are plain `no_std` libraries:
   - the RAPI codec;
   - the charger state machine;
@@ -271,7 +272,8 @@ An item is ticked once it is done and verified at least on host tests (L1). Deta
 - [x] Online help: a "?" next to a setting opens a short text read from GitHub, in English or French
 - [x] A load shedding pause resumes by itself after Nova restarts, crashes or is updated
 - [x] Solar charging (optional): charges with the power your panels would send to the grid, home battery included ([guide](docs/en/solar-charging.md)); checked on a charger without a vehicle, not yet in a home with panels
-- [ ] Scheduled mode, boost and session limits
+- [x] Session limits: stop a charge after a time or an energy, kept across a restart ([guide](docs/en/user-guide.md)); checked on a dev board with a simulated car, not yet with a real vehicle
+- [ ] Scheduled mode and Boost
 
 **M3: Home Assistant and MQTT**
 - [ ] "Nova HA" integration (HACS)
