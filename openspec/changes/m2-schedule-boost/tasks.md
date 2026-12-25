@@ -38,7 +38,7 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 - [x] 3.5 Boost, how it starts (D7). Verify: the scenarios of "Boost charges now for a time or until unplug", "Boost never passes a current limit or a protection", "Starting a Boost is a resume", "Boost" of `session-limits` [L1]
 - [x] 3.5b Boost, how it ends. Verify: the scenarios of "What ends a Boost", "The end of a Boost gives the charge back to the mode", "Boost writes nothing"; INV7; INV8 by the writes per record against the same run without slots or Boost, the end of a reached session limit tested apart [L1]
 - [x] 3.6 Vocabulary: "raising temporary limit" in comments, tests and specs. Verify: `grep -ri boost crates` finds only the request to charge now
-- [ ] 3.7 Code review by a read-only `senior-dev`, and `safety-reviewer` on the group. Verify: findings fixed or answered
+- [x] 3.7 Code review by a read-only `senior-dev`, and `safety-reviewer` on the group. Verify: findings fixed or answered
 
 ## 4. `api` and firmware glue
 
@@ -63,7 +63,7 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 - [x] 6.1 A slot two minutes ahead with a local time server: waits, starts, stops, starts again; no answer from the time server, then no server set: waits, then Boost. Verify: a test in `tests/l2/` passes on `test esp32s3` [L2]
 - [x] 6.2 Power cut and Nova restart: in a slot, outside, during a Boost. Verify: the same test file [L2]
 - [x] 6.3 Flash writes over a slot start, a slot end and a Boost. Verify: no `config: store User` line in the log, and as many of `Energy` as for the same charge in mode Normal [L2]
-- [ ] 6.4 `tools/check.sh` on the merged tree. Verify: it passes [L1, L2]
+- [x] 6.4 `tools/check.sh` on the merged tree. Verify: it passes [L1, L2]
 
 ## 7. Hardware [L3], owner
 
