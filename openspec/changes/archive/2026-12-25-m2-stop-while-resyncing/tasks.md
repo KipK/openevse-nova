@@ -11,8 +11,8 @@
 
 ## 2. End
 
-- [ ] 2.1 `tools/check.sh` on the merged tree, push, CI green [L1, L2]
-- [ ] 2.2 Archive with `README.md`
+- [x] 2.1 `tools/check.sh` on the merged tree, push (`47bb73be`), CI green, 2026-12-25 [L1, L2]
+- [x] 2.2 Archive with `README.md`
 
 ## Safety self-check (1.1, 1.2)
 
