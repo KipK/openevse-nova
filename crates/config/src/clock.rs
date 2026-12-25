@@ -289,6 +289,12 @@ impl SntpClient {
         }
     }
 
+    /// The Unix time now, run on from the last accepted sample; `None` without one.
+    pub fn unix_s(&self, now_ms: u64) -> Option<u64> {
+        self.anchor
+            .map(|(at_ms, unix_ms)| unix_ms.saturating_add(now_ms.saturating_sub(at_ms)) / 1000)
+    }
+
     /// The "clock jump" warning: the latest accepted sample stepped the clock by more
     /// than 60 s. Cleared by the next sample that does not.
     pub fn jump_warning(&self) -> bool {
