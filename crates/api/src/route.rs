@@ -144,15 +144,18 @@ impl fmt::Debug for SystemUpdate {
 }
 
 /// The MQTT connection settings of a PUT, validated by `config`; `settings.measurements` is
-/// empty, the stored part stays. The router knows no device id and reads no record, so two fields
-/// wait for [`crate::mqtt::resource::stage_mqtt`]: `settings.password` is empty when the field was
-/// absent (`keep_password`: the stored one is kept, against the record as it is when the job is
-/// staged), and `settings.client_id` is a placeholder when `client_id` was empty
+/// empty, the stored part stays. The router knows no device id and reads no record, so these
+/// fields wait for [`crate::mqtt::resource::stage_mqtt`]: `settings.password` is empty when the
+/// field was absent (`keep_password`: the stored one is kept, against the record as it is when the
+/// job is staged), `settings.home_assistant` and `settings.accept_commands` likewise (`keep_`
+/// flags), and `settings.client_id` is a placeholder when `client_id` was empty
 /// (`default_client_id`: `nova-<device id>`).
 #[derive(Clone)]
 pub struct MqttUpdate {
     pub settings: MqttSettings,
     pub keep_password: bool,
+    pub keep_home_assistant: bool,
+    pub keep_accept_commands: bool,
     pub default_client_id: bool,
 }
 
@@ -162,6 +165,8 @@ impl fmt::Debug for MqttUpdate {
         f.debug_struct("MqttUpdate")
             .field("settings", &self.settings)
             .field("keep_password", &self.keep_password)
+            .field("keep_home_assistant", &self.keep_home_assistant)
+            .field("keep_accept_commands", &self.keep_accept_commands)
             .field("default_client_id", &self.default_client_id)
             .finish()
     }
@@ -740,8 +745,8 @@ fn parse_mqtt(body: &[u8]) -> Result<MqttUpdate, ApiError> {
             user: &r.user,
             password: r.password.as_deref().unwrap_or_default(),
             base_topic: &r.base_topic,
-            home_assistant: false,
-            accept_commands: false,
+            home_assistant: r.home_assistant.unwrap_or_default(),
+            accept_commands: r.accept_commands.unwrap_or_default(),
             measurements: MqttMeasurementsInput::default(),
         },
         [0; 3],
@@ -750,6 +755,8 @@ fn parse_mqtt(body: &[u8]) -> Result<MqttUpdate, ApiError> {
     Ok(MqttUpdate {
         settings,
         keep_password: r.password.is_none(),
+        keep_home_assistant: r.home_assistant.is_none(),
+        keep_accept_commands: r.accept_commands.is_none(),
         default_client_id: r.client_id.is_empty(),
     })
 }

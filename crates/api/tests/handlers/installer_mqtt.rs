@@ -170,11 +170,17 @@ fn scenario_status_during_an_upload() {
         state: ConnectionState::Yielded,
         last_error: None,
         connected_since_ms: Some(500),
+        commands_refused: true,
     };
     let ex = get_with(&mut rig, session, &ReadingCells::new(), 21_000);
     sample("InstallerMqtt", "yielded", &ex);
     assert!(ex.body.contains(r#""state":"yielded""#), "{}", ex.body);
-    // The session is not up: no uptime is claimed.
+    // The session is not up: no uptime and no refused command topic is claimed.
+    assert!(
+        ex.body.contains(r#""commands_refused":false"#),
+        "{}",
+        ex.body
+    );
     assert!(
         ex.body.contains(r#""connected_for_ms":null"#),
         "{}",
@@ -346,6 +352,11 @@ fn other_field_rules_name_their_field() {
             "base_topic",
         ),
         (
+            doc("").replace("nova/garage", "homeassistant"),
+            "base_topic",
+        ),
+        (doc("").replace("nova/garage", "nova/set"), "base_topic"),
+        (
             doc(r#","password":"x""#).replace(r#""user":"nova""#, r#""user":"""#),
             "password",
         ),
@@ -372,6 +383,8 @@ fn scenario_malformed_body() {
         doc(r#","extra":1"#),
         doc(r#","password":null"#),
         doc(r#","password":5"#),
+        doc(r#","home_assistant":null"#),
+        doc(r#","accept_commands":1"#),
         doc("").replace(r#""enabled":true"#, r#""enabled":"yes""#),
         doc("").replace(r#""host":"broker.lan","#, ""),
         doc("").replace(r#""port":1883"#, r#""port":-1"#),
@@ -528,6 +541,7 @@ fn the_widest_document_fits_its_buffer() {
         state: ConnectionState::WaitingNetwork,
         last_error: Some((ErrorKind::RefusedAuth, 0)),
         connected_since_ms: Some(0),
+        commands_refused: false,
     };
     let ex = get_with(&mut rig, session, &ReadingCells::new(), u64::MAX);
     // The three counters stay at 1 digit (u32::MAX would add 27 B).
@@ -608,4 +622,103 @@ fn scenario_base_topic_above_a_stored_topic() {
     );
     assert!(!rig.flash(true), "nothing stored");
     assert_eq!(stored(&rig), before);
+}
+
+// ---- m3-mqtt-discovery 1.2: the options and the refused command topic ----
+
+fn options_in(body: &str, home_assistant: bool, accept_commands: bool) -> bool {
+    body.contains(&format!(
+        r#""home_assistant":{home_assistant},"accept_commands":{accept_commands},"#
+    ))
+}
+
+/// PUT both options and check the 200 answer and the record.
+fn put_options(rig: &mut Rig, name: &str, home_assistant: bool, accept_commands: bool) {
+    let body = doc(&format!(
+        r#","home_assistant":{home_assistant},"accept_commands":{accept_commands}"#
+    ));
+    let ex = put(rig, &body, true, &mut Vec::new());
+    sample("InstallerMqtt", name, &ex);
+    assert_eq!(ex.status, 200, "{}", ex.body);
+    assert!(
+        options_in(&ex.body, home_assistant, accept_commands),
+        "{}",
+        ex.body
+    );
+    let s = stored(rig);
+    assert_eq!(
+        (s.home_assistant, s.accept_commands),
+        (home_assistant, accept_commands)
+    );
+}
+
+#[test]
+fn scenario_options_stored() {
+    let mut rig = rig();
+    assert!(options_in(&get(&mut rig).body, false, false));
+    put_options(&mut rig, "options_stored", true, false);
+    assert!(options_in(&get(&mut rig).body, true, false));
+}
+
+#[test]
+fn scenario_options_omitted() {
+    let mut rig = rig();
+    put_options(&mut rig, "both_options", true, true);
+    let ex = put(&mut rig, &doc(""), true, &mut Vec::new());
+    assert_eq!(ex.status, 200, "{}", ex.body);
+    assert!(options_in(&ex.body, true, true), "{}", ex.body);
+    // Each one is kept on its own.
+    for (extra, expected) in [
+        (r#","home_assistant":false"#, (false, true)),
+        (r#","accept_commands":false"#, (false, false)),
+        (r#","home_assistant":true"#, (true, false)),
+    ] {
+        let ex = put(&mut rig, &doc(extra), true, &mut Vec::new());
+        assert_eq!(ex.status, 200, "{}", ex.body);
+        let s = stored(&rig);
+        assert_eq!((s.home_assistant, s.accept_commands), expected, "{extra}");
+    }
+}
+
+#[test]
+fn scenario_commands_without_home_assistant() {
+    let mut rig = rig();
+    put_options(&mut rig, "commands_only", false, true);
+}
+
+/// The status as the MQTT task reports it while connected.
+fn connected_status(rig: &mut Rig, commands_refused: bool) -> Exchange {
+    let session = SessionStatus {
+        state: ConnectionState::Connected,
+        last_error: commands_refused.then_some((ErrorKind::Refused, 600)),
+        connected_since_ms: Some(100),
+        commands_refused,
+    };
+    get_with(rig, session, &ReadingCells::new(), 1_000)
+}
+
+#[test]
+fn scenario_access_rules_of_the_broker() {
+    let mut rig = rig();
+    let ex = connected_status(&mut rig, true);
+    sample("InstallerMqtt", "commands_refused", &ex);
+    for field in [
+        r#""state":"connected""#,
+        r#""last_error":"refused""#,
+        r#""commands_refused":true"#,
+    ] {
+        assert!(ex.body.contains(field), "{field}: {}", ex.body);
+    }
+}
+
+#[test]
+fn scenario_rules_corrected() {
+    let mut rig = rig();
+    let ex = connected_status(&mut rig, false);
+    sample("InstallerMqtt", "rules_corrected", &ex);
+    assert!(
+        ex.body.contains(r#""commands_refused":false"#),
+        "{}",
+        ex.body
+    );
 }

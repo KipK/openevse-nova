@@ -350,7 +350,8 @@ pub struct InstallerSystemUpdate {
 /// or `use_retained` here is a 400 (m2-measurements-page D3). Every string has a little more
 /// room than `config`'s bound, so a value that is only too long is a 422 naming its field and
 /// bounds, and a value far beyond is a 400. `password` absent keeps the stored one, a string
-/// replaces it and `""` clears it; `SecretText` redacts its `Debug` and wipes on drop (I13).
+/// replaces it and `""` clears it; `SecretText` redacts its `Debug` and wipes on drop (I13). An
+/// absent option keeps its stored value too (m3-mqtt-discovery D7).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InstallerMqttUpdate {
@@ -364,6 +365,10 @@ pub struct InstallerMqttUpdate {
     #[serde(default, deserialize_with = "present")]
     pub password: Option<SecretText<96>>,
     pub base_topic: Text<48>,
+    #[serde(default, deserialize_with = "present")]
+    pub home_assistant: Option<bool>,
+    #[serde(default, deserialize_with = "present")]
+    pub accept_commands: Option<bool>,
 }
 
 /// `PUT installer/measurements` (m2-measurements-page D3): the topics, whole. Bounds as for
