@@ -207,6 +207,9 @@ pub struct Charger {
     /// (`m2-solar-divert` D4). In progress for [`START_MAX_MS`] only; kept after that, so the same
     /// `$FE` sent again does not begin a new start.
     start_sent_ms: Option<u64>,
+    /// The latest resume decision was made while only a start in progress kept who decides: what
+    /// allowed the start was gone already, so its end cancels nothing (`m2-schedule-boost` D6b).
+    resume_outlives_start: bool,
     /// Sync generation whose `$GE` flags were checked for the button (0: none yet).
     button_checked_gen: u32,
     button_request: Option<RequestId>,
@@ -270,6 +273,7 @@ impl Charger {
             decided: (mode, decide(mode, false, Scheduled::default())),
             boost: None,
             start_sent_ms: None,
+            resume_outlives_start: false,
             button_checked_gen: 0,
             button_request: None,
             button_failed_on: None,
@@ -631,7 +635,7 @@ impl Charger {
                     Mode::Normal | Mode::Solar | Mode::Scheduled
                         if from_off && self.off_to_normal_resumes() =>
                     {
-                        self.decide_resume()
+                        self.decide_resume(false)
                     }
                     Mode::Normal | Mode::Solar | Mode::Scheduled if from_off => {
                         self.run.leave_off()
@@ -666,7 +670,7 @@ impl Charger {
                 self.button_resume_undo = None;
                 self.end_reached_limit();
                 if let Ok(true) = self.resume_check(&self.resolution) {
-                    self.decide_resume();
+                    self.decide_resume(self.only_a_start_keeps());
                 }
                 false
             }
@@ -682,7 +686,7 @@ impl Charger {
                 self.end_reached_limit();
                 self.boost = Some(Boost::starting(now, duration_s));
                 if resumes {
-                    self.decide_resume();
+                    self.decide_resume(false);
                 }
                 false
             }
@@ -1242,28 +1246,43 @@ impl Charger {
         }
         self.boost = self.boost.filter(|boost| boost.runs(self.now_ms));
         let mode = self.user.settings.mode;
-        let facts = self
-            .slotted
-            .now(self.energy.session(), self.solar.enabled());
-        let mut decision = decide(mode, self.boost.is_some(), facts);
+        let mut decision = self.decision_now();
         let (last_mode, last) = self.decided;
         let was_full = last == Decision::Full;
-        // The sun, chosen by the user, holds the current of a start by its own rules.
-        let sun_chosen = mode != last_mode && decision == Decision::Sun;
-        if was_full && decision != Decision::Full && !sun_chosen {
-            if self.starting() {
-                // A start finishes first (D6b). It only keeps what was: never a decision that was not
-                // Full.
-                decision = Decision::Full;
-            } else if self.start_sent_ms.is_some() {
-                // Its time has passed and no reading told its outcome. What allowed the start is
-                // gone: a resume that has no final answer is cancelled, and gives the external stop
-                // back, rather than wait for the next slot.
+        let ends = match last {
+            // The sun, chosen by the user, holds the current of a start by its own rules.
+            Decision::Full if decision == Decision::Sun => mode == last_mode,
+            Decision::Full | Decision::Sun => decision == Decision::Wait,
+            Decision::Wait => false,
+        };
+        if ends {
+            // Solar charging disabled has no current to hold a start at.
+            let holds = was_full || self.solar.enabled();
+            if holds && self.starting() {
+                // A start finishes first (D6b). It only keeps what was: it makes no decision Full.
+                decision = last;
+            } else if self.start_sent_ms.is_some() && !self.resume_outlives_start {
+                // No reading told its outcome in time. What allowed the start is gone: a resume that
+                // has no final answer is cancelled, and gives the external stop back, rather than
+                // wait for the next slot.
                 self.run.cancel_resume();
             }
         }
         self.decided = (mode, decision);
         was_full && decision == Decision::Sun && mode == last_mode
+    }
+
+    /// The table of D1 at the last minute read.
+    fn decision_now(&self) -> Decision {
+        let facts = self
+            .slotted
+            .now(self.energy.session(), self.solar.enabled());
+        decide(self.user.settings.mode, self.boost.is_some(), facts)
+    }
+
+    /// Right after an evaluation: who decides is only kept by a start in progress (D6b).
+    fn only_a_start_keeps(&self) -> bool {
+        self.decided.1 != self.decision_now()
     }
 
     /// A start of Nova's is in progress.
@@ -1481,9 +1500,10 @@ impl Charger {
     }
 
     /// An accepted resume decision.
-    fn decide_resume(&mut self) {
+    fn decide_resume(&mut self, outlives_start: bool) {
         self.run.resume();
         self.resume_waits = false;
+        self.resume_outlives_start = outlives_start;
     }
 
     /// An accepted resume, or the end of mode Off, comes with no limit left if it was reached (change
@@ -1523,7 +1543,7 @@ impl Charger {
                         .or(self.run.before_resume())
                         .or(self.button_resume_undo);
                     self.end_reached_limit();
-                    self.decide_resume();
+                    self.decide_resume(self.only_a_start_keeps());
                 }
                 ButtonAction::Resumed
             }

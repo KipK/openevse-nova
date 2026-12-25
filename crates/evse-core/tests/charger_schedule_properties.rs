@@ -10,19 +10,18 @@ mod link_support;
 
 use charger_support::decision::Seen;
 use charger_support::house::{House, Sun};
-use charger_support::week::{at, car, schedule, DAY, NIGHT, SOME};
-use evse_core::charger::{Command, LimitValue, Mode, Rejected, BOOST_MAX_S, BOOST_MIN_S};
+use charger_support::week::{at, car, schedule, shed, DAY, HEAVY, NIGHT, SOME};
+use evse_core::charger::{
+    Command, LimitValue, Mode, Rejected, BOOST_MAX_S, BOOST_MIN_S, MIN_OFF_MS,
+};
 use evse_core::constraints::CapSource;
 use evse_core::schedule::{Schedule, Slot, MAX_SLOTS};
-use evse_core::shedding::Settings as Shedding;
 use link_support::{Cause, Override};
 use proptest::prelude::*;
 use proptest::test_runner::{TestError, TestRunner};
 use std::cell::RefCell;
 
 const WAKE_MS: u64 = 1_000;
-/// Nothing is left for the car.
-const HEAVY: Sun = Sun::Spare(-9_500);
 
 #[derive(Clone, Copy, Debug)]
 enum Op {
@@ -45,13 +44,16 @@ enum Op {
     Noise(u32),
     /// The next frame of this kind gets no reply.
     Mute(&'static str),
-    /// The next `$FE` gets no reply, and the `$SC` before its repeats are refused for this long.
-    StartUnanswered(u64),
+    /// On a car stopped by itself, the `$FE` of a resume, or of a Boost stopped at once, gets no reply,
+    /// and the `$SC` before its repeats are refused for this long.
+    StartUnanswered(bool, u64),
     Plug(bool),
     /// The gate "installer configuration invalid".
     Gate(bool),
     /// Load shedding with nothing left, or off.
     Shed(bool),
+    /// The installer's option.
+    Solar(bool),
     /// Nova and the controller, or Nova alone, lose their power this long, and the time.
     PowerCut(u64),
     NovaOff(u64),
@@ -127,6 +129,9 @@ fn op() -> impl Strategy<Value = Op> {
         2 => prop_oneof![1 => Just(false), 2 => Just(true)].prop_map(Op::Plug),
         1 => prop_oneof![1 => Just(true), 2 => Just(false)].prop_map(Op::Gate),
         1 => prop_oneof![1 => Just(true), 2 => Just(false)].prop_map(Op::Shed),
+        1 => prop_oneof![1 => Just(false), 2 => Just(true)].prop_map(Op::Solar),
+        1 => (1u64..100_000).prop_map(Op::PowerCut),
+        1 => (1u64..20_000).prop_map(Op::NovaOff),
     ]
 }
 
@@ -137,10 +142,9 @@ fn schedule_op() -> impl Strategy<Value = Op> {
         3 => Just(Op::Cmd(Command::StopBoost)),
         3 => any_schedule().prop_map(Op::Schedule),
         2 => (-900i64..900).prop_map(Op::Clock),
-        3 => (1_000u64..30_000).prop_map(Op::StartUnanswered),
+        3 => (any::<bool>(), 1_000u64..30_000).prop_map(|(boost, ms)| Op::StartUnanswered(boost, ms)),
+        3 => (900_000u64..1_600_000).prop_map(Op::Run),
         2 => any::<u32>().prop_map(Op::Noise),
-        1 => (1u64..100_000).prop_map(Op::PowerCut),
-        1 => (1u64..20_000).prop_map(Op::NovaOff),
     ]
 }
 
@@ -202,12 +206,24 @@ fn run_op(house: &mut House, op: Op) -> Option<Result<(), Rejected>> {
             house.h.noise = lost.take(60).collect();
         }
         Op::Mute(name) => house.h.ctl.override_next(name, Override::Mute),
-        Op::StartUnanswered(ms) => {
-            // The resume that has just been accepted, or the next one.
+        Op::StartUnanswered(boost, ms) => {
+            if house.h.ctl.state != 0xFE {
+                let at = house.h.ctl.sleep_by_itself(now, Cause::Own);
+                house.h.inject(&at);
+                house.run(MIN_OFF_MS + 1_000);
+            }
             house.h.ctl.override_next("FE", Override::Mute);
-            answer = Some(house.h.command(Command::Resume).map(|_| ()));
+            let cmd = match boost {
+                true => Command::Boost { duration_s: None },
+                false => Command::Resume,
+            };
+            answer = Some(house.h.command(cmd).map(|_| ()));
             for _ in 0..200 {
                 house.h.ctl.override_next("SC", Override::Nk(""));
+            }
+            if boost {
+                house.run(500);
+                house.command(Command::StopBoost);
             }
             house.run(ms);
             house.h.ctl.clear_overrides();
@@ -215,14 +231,10 @@ fn run_op(house: &mut House, op: Op) -> Option<Result<(), Rejected>> {
         Op::Plug(there) => house.plug(there),
         Op::Gate(closed) => house.gate(closed),
         Op::Shed(heavy) => {
-            *house.shedding() = Shedding {
-                enabled: true,
-                power_limit_w: 9_000,
-                rise_filter_s: 0,
-                ..Shedding::DISABLED
-            };
+            shed(house);
             house.sun(if heavy { HEAVY } else { NIGHT });
         }
+        Op::Solar(enabled) => house.settings().enabled = enabled,
         Op::PowerCut(ms) => {
             house.h.ctl.clear_overrides();
             house.power_cut(ms, 0, 0);
@@ -284,6 +296,11 @@ fn a_schedule_decides_nothing_in_another_mode() {
             }
             run_op(&mut without, op);
             run_op(&mut with, op);
+            if matches!(op, Op::PowerCut(_) | Op::NovaOff(_)) {
+                for house in [&mut without, &mut with] {
+                    house.h.set_wall_clock(at(0, 22, 0) + house.h.now / 1_000);
+                }
+            }
             let frames = |house: &House| {
                 let sent = house.h.sent.iter();
                 sent.map(|s| (s.at_ms, s.body.clone())).collect::<Vec<_>>()
@@ -320,6 +337,8 @@ struct Met {
     boost_accepted: usize,
     boost_refused: usize,
     wakes_scheduled: usize,
+    /// Steps in mode Scheduled without the time.
+    time_unknown: usize,
     /// A resume was cut without an answer, and the stop was back.
     stop_back: usize,
 }
@@ -386,6 +405,7 @@ fn step(house: &mut House, op: Op, met: &mut Met) -> Result<(), TestCaseError> {
     prop_assert!(writes || limited || state.settings_rev == rev, "{op:?}");
     if state.settings.mode == Mode::Scheduled {
         met.wakes_scheduled += house.wakes(from);
+        met.time_unknown += usize::from(house.h.unix_now_s().is_none());
     }
     if let (Op::Cmd(Command::Boost { .. }), Some(answer)) = (op, answer) {
         met.boost_accepted += usize::from(answer.is_ok());
@@ -423,6 +443,7 @@ fn any_sequence() {
         ("Boost accepted", met.boost_accepted, 0.5),
         ("Boost refused", met.boost_refused, 0.2),
         ("wakes in mode Scheduled", met.wakes_scheduled, 0.5),
+        ("time unknown", met.time_unknown, 0.1),
         ("stop back", met.stop_back, 0.01),
     ];
     for (what, n, min) in floors {

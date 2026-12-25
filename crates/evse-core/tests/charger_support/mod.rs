@@ -88,7 +88,7 @@ use evse_core::schedule::Schedule;
 use evse_core::shedding::Settings;
 use evse_core::solar;
 use rapi::link::{
-    ConsoleOutcome, ConsoleRequest, Health, Start, TargetKind, CONSOLE_SEND_WINDOW_MS,
+    ConsoleOutcome, ConsoleRequest, Health, Observed, Start, TargetKind, CONSOLE_SEND_WINDOW_MS,
 };
 use rapi::ConsoleCommand;
 use std::collections::VecDeque;
@@ -281,6 +281,8 @@ pub struct ChargerHarness {
     pub gs_latency_ms: u64,
     /// For each of Nova's next frames, whether the line loses it.
     pub noise: VecDeque<bool>,
+    /// Nova's latest state reading when its last `$FE` or `$SB` of a start left.
+    read_before_start: Option<Observed<u8>>,
     /// Receive times of the active state readings Nova took (`$GS` replies and `$AT`), in
     /// order, from the link snapshot.
     pub active_read_ms: Vec<u64>,
@@ -383,6 +385,7 @@ impl ChargerHarness {
             reapplied: Vec::new(),
             gs_latency_ms: 0,
             noise: VecDeque::new(),
+            read_before_start: None,
             active_read_ms: Vec::new(),
             next_console_id: 0,
             update_hold: None,
@@ -492,6 +495,7 @@ impl ChargerHarness {
 
     pub fn command(&mut self, cmd: Command) -> Result<u32, Rejected> {
         let was_off = self.mode_off;
+        let outlives_start = cmd == Command::Resume && self.only_a_start_keeps();
         let r = self.ch.command(self.now, cmd);
         if r.is_ok() {
             let decides = match cmd {
@@ -502,6 +506,7 @@ impl ChargerHarness {
             };
             if decides {
                 self.forget_button_resumes();
+                self.decision.resumed(outlives_start);
             }
             match cmd {
                 Command::SetMode(Mode::Off) => self.mode_off = true,
@@ -818,7 +823,8 @@ impl ChargerHarness {
         );
         let sent_idx = self.sent.len();
         let cut = self.ctl.mute;
-        self.ctl.mute |= self.noise.pop_front().unwrap_or(false);
+        let lost = self.noise.pop_front().unwrap_or(false);
+        self.ctl.mute |= lost;
         if let Some(id) = self.ch.console_reapplied() {
             self.reapplied.push((sent_idx, id));
         }
@@ -853,9 +859,14 @@ impl ChargerHarness {
                 self.receive(&at);
             }
         }
+        if is_fe || (is_sb && !is_unlock) {
+            self.read_before_start = self.ch.link().snapshot().state;
+        }
         let asleep_before = self.ctl.state == 0xFE;
         let chunks = self.ctl.on_frame_chunks(self.now, frame.as_bytes());
-        self.ctl.mute = cut;
+        if lost {
+            self.ctl.mute = cut;
+        }
         if is_unlock {
             self.note_unlock(sent_idx);
         }
@@ -996,8 +1007,7 @@ impl ChargerHarness {
         }
         self.forget_undoable_after_an_active_read();
         let closed = !self.ch.state(self.now).closed.is_empty();
-        let cancels =
-            self.decision.leaves_normal(&self.ch, self.now) && self.decision.start_unanswered();
+        let cancels = self.decision.cancels_the_start(&self.ch, self.now);
         if !cancels && self.only_waits() {
             self.pending_stop_resumes = 0;
         } else if cancels || closed {
@@ -1036,6 +1046,7 @@ impl ChargerHarness {
                         self.now
                     );
                     self.limit.resumed();
+                    self.decision.resumed(self.only_a_start_keeps());
                     self.resumes.push(self.now);
                     self.stop_resumes.push(self.now);
                     self.pending_stop_resumes += 1;
@@ -1093,22 +1104,25 @@ impl ChargerHarness {
         self.decision.follow(&self.ch, given);
     }
 
+    fn only_a_start_keeps(&self) -> bool {
+        self.decision.only_a_start_keeps(decision::Given {
+            now_ms: self.now,
+            unix_s: self.unix_now_s(),
+            schedule: &self.schedule,
+            solar_enabled: self.solar_enabled(),
+            session_wh: None,
+        })
+    }
+
     /// Nova read what became of its last `$FE` or `$SB`: any state but the 0x00 on the way, or the
     /// sleep that a `$FE` without a final answer may not have ended.
     fn start_outcome_read(&self) -> bool {
-        if !self.decision.start_in_progress() {
-            return false;
-        }
-        let start = |s: &Sent| s.body == "FE" || s.body == "SB";
-        let Some(sent) = self.sent.iter().rposition(start) else {
-            return false;
-        };
         let read = self.ch.link().snapshot().state;
-        read.is_some_and(|o| {
-            o.observed_at_ms >= self.sent[sent].at_ms
-                && o.value != 0x00
-                && !(o.value == 0xFE && self.decision.start_unanswered())
-        })
+        self.decision.start_in_progress()
+            && read != self.read_before_start
+            && read.is_some_and(|o| {
+                o.value != 0x00 && !(o.value == 0xFE && self.decision.start_unanswered())
+            })
     }
 
     /// The first reading of a run that started with the hand-over hint: whether the hint may

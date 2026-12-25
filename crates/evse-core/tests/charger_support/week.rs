@@ -1,11 +1,14 @@
 //! A house that knows the time and has a schedule (change `m2-schedule-boost`, group 3): Paris, a
 //! week of January, 32 A on three phases (22 kW), and the vehicle shown by the EV-connected flag too.
 use super::house::{controller, option_on, House, Sun};
-use super::{by_nova, config};
+use super::{by_nova, config, EXTERNAL};
 use crate::link_support::{Cause, FakeController, Override};
-use evse_core::charger::{ChargeStatus, ChargerConfig, Command, Mode, PauseCause, UserSettings};
+use evse_core::charger::{
+    ButtonAction, ChargeStatus, ChargerConfig, Command, EventKind, Mode, PauseCause, UserSettings,
+};
 use evse_core::constraints::Gate;
 use evse_core::schedule::{Change, Schedule, Slot, Slots, Summer, Zone, ZoneName};
+use evse_core::shedding::Settings as Shedding;
 
 /// Monday 18 January 2027, 00:00 UTC.
 const MONDAY: u64 = 1_800_230_400;
@@ -16,6 +19,8 @@ pub const BY_USER: ChargeStatus = by_nova(PauseCause::UserPause);
 pub const NIGHT: Sun = Sun::Spare(-300);
 /// 25 kW: 32 A.
 pub const DAY: Sun = Sun::Spare(25_000);
+/// Nothing is left for the car with [`shed`].
+pub const HEAVY: Sun = Sun::Spare(-9_500);
 /// 8 A.
 pub const SOME: Sun = Sun::Spare(5_600);
 pub const HOUR_MS: u64 = 3_600_000;
@@ -166,8 +171,8 @@ impl House {
 
     /// `cmd` sends a `$FE` whose answer is lost, and the link never sends it again nor goes down: the
     /// controller refuses each `$SC` before it without telling its current, and answers the rest. The
-    /// link is written for that answer, but no known controller gives it; the same on a line that
-    /// loses answers is in `charger_schedule`, `a_start_kept_without_an_answer_by_a_noisy_line`.
+    /// link is written for that answer, but no known controller gives it. Lost answers alone take the
+    /// link down before: `charger_schedule`, `a_noisy_line_leaves_no_start_without_an_answer_for_15_s`.
     pub fn start_unanswered(&mut self, cmd: Command) {
         let from = self.h.sent.len();
         self.h.ctl.override_next("FE", Override::Mute);
@@ -196,4 +201,58 @@ impl House {
             ..self.h.ch.settings()
         }
     }
+}
+
+/// Mode Scheduled, on Monday at 19:00: Nova waits for the slot of [`night`] for minutes.
+pub fn waiting() -> House {
+    let mut house = House::scheduled(night(), NIGHT, at(0, 18, 50));
+    house.until(at(0, 19, 0));
+    assert_eq!(
+        (house.h.status(), house.closed()),
+        (WAITS, vec![Gate::Schedule])
+    );
+    house
+}
+
+/// The same with an external stop.
+pub fn stopped() -> House {
+    let start = Some(at(0, 18, 50));
+    let mut house = House::with_schedule(stopped_car(), Mode::Scheduled, night(), NIGHT, start);
+    house.until(at(0, 19, 0));
+    assert_eq!(house.h.status(), EXTERNAL);
+    house
+}
+
+/// The slot of [`night`] on that Monday starts the charge by itself.
+pub fn next_slot_starts(house: &mut House) {
+    house.until(at(0, 21, 59));
+    let from = house.h.sent.len();
+    house.until(at(0, 22, 0));
+    assert_eq!(house.wakes(from), 0, "before the slot");
+    house.starts_once(from, 60_000);
+}
+
+pub fn next_slot_starts_nothing(house: &mut House) {
+    let unix_s = house.h.unix_now_s().expect("the time");
+    house.stays_asleep((at(0, 22, 30) - unix_s) * 1_000);
+}
+
+pub fn press(house: &mut House) -> ButtonAction {
+    let from = house.h.events.len();
+    house.press();
+    let mut actions = house.h.events[from..].iter().filter_map(|e| match e.kind {
+        EventKind::Button { action, .. } => Some(action),
+        _ => None,
+    });
+    actions.next().expect("no button event")
+}
+
+/// Load shedding that leaves nothing with [`HEAVY`], and everything with [`NIGHT`].
+pub fn shed(house: &mut House) {
+    *house.shedding() = Shedding {
+        enabled: true,
+        power_limit_w: 9_000,
+        rise_filter_s: 0,
+        ..Shedding::DISABLED
+    };
 }

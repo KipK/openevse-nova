@@ -1,14 +1,17 @@
-//! Who decides, as it must be (change `m2-schedule-boost`, D1, D6b, D7): from the accepted commands,
-//! the presses, the schedule and the clock handed in, and the published session, never from the
-//! decision of the core. It is compared with what the core publishes: a solar cap where the sun
-//! decides, the schedule gate where nothing does, neither where the rules of mode Normal do.
+//! Who decides, as it must be (change `m2-schedule-boost`, D1, D6b, D7), worked out apart from the
+//! core's decision and compared with what the core publishes: a solar cap where the sun decides, the
+//! schedule gate where nothing does, neither where the rules of mode Normal do.
+//!
+//! It shares four things with the core, tested elsewhere: `in_slot` and `local_time` (`schedule`),
+//! the mode in force, the debounced presence of the vehicle, and the goal reached, which must be that
+//! of the harness's own counters to 1 Wh.
 use evse_core::charger::{Charger, Mode, PLAUSIBLE_UNIX_S};
 use evse_core::constraints::{CapSource, Gate};
 use evse_core::schedule::{in_slot, local_time, Schedule};
 
 /// What the clock decides must show within this time (spec `charge-schedule`).
 const EDGE_MS: u64 = 2_000;
-/// A start in progress keeps the rules of mode Normal for this long at most (D6b).
+/// A start in progress keeps who decides for this long at most (D6b).
 const START_MAX_MS: u64 = 15_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,7 +24,7 @@ pub enum Decides {
 /// What the property tests count.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Seen {
-    /// Turns in which only a start in progress kept the rules of mode Normal.
+    /// Turns in which only a start in progress kept who decides.
     pub held_by_a_start: usize,
     /// The clock, the goal or the end of a Boost took a charge from the rules of mode Normal.
     pub to_sun: usize,
@@ -48,6 +51,8 @@ pub struct Oracle {
     start_ms: Option<u64>,
     /// That start sent a `$FE`, and none got a final answer.
     unanswered: bool,
+    /// The latest resume was accepted while only that start kept who decides.
+    outlives_start: bool,
     goal_reached: bool,
     pub seen: Seen,
 }
@@ -77,6 +82,14 @@ pub fn shown(ch: &Charger, now_ms: u64) -> Decides {
     }
 }
 
+/// `a` charges in fewer cases than `b`.
+fn less(a: Decides, b: Decides) -> bool {
+    matches!(
+        (a, b),
+        (Decides::Sun | Decides::Nothing, Decides::Normal) | (Decides::Nothing, Decides::Sun)
+    )
+}
+
 impl Oracle {
     pub fn new(mode: Mode) -> Oracle {
         Oracle {
@@ -87,6 +100,7 @@ impl Oracle {
             since_ms: None,
             start_ms: None,
             unanswered: false,
+            outlives_start: false,
             goal_reached: false,
             seen: Seen::default(),
         }
@@ -101,7 +115,8 @@ impl Oracle {
     }
 
     pub fn boost(&mut self, now_ms: u64, duration_s: Option<u32>) {
-        self.boost = Some(duration_s.map_or(u64::MAX, |s| now_ms + u64::from(s) * 1_000));
+        self.boost =
+            Some(duration_s.map_or(u64::MAX, |s| now_ms.saturating_add(u64::from(s) * 1_000)));
     }
 
     pub fn stop_boost(&mut self) {
@@ -110,6 +125,7 @@ impl Oracle {
 
     pub fn paused(&mut self) {
         self.seen.boost_paused += usize::from(self.boost.take().is_some());
+        self.start_ended();
     }
 
     /// `answered`: a `$FE` got its final answer, or woke the controller; `None` for a `$SB`.
@@ -133,12 +149,29 @@ impl Oracle {
         self.unanswered
     }
 
-    /// The rules of mode Normal decided at the last look, and `ch` shows that they do no more, by
-    /// something else than the user who chose a mode where the sun decides (D6b).
-    pub fn leaves_normal(&self, ch: &Charger, now_ms: u64) -> bool {
+    /// What allowed a start without an answer is gone since the last look, and the resume behind it
+    /// too (D6b): not by the user who chose a mode where the sun decides, and not a resume made
+    /// after that.
+    pub fn cancels_the_start(&self, ch: &Charger, now_ms: u64) -> bool {
         let now = shown(ch, now_ms);
         let sun_chosen = ch.settings().mode != self.mode && now == Decides::Sun;
-        self.shown == Some(Decides::Normal) && now != Decides::Normal && !sun_chosen
+        let gone = self.shown.is_some_and(|was| less(now, was)) && !sun_chosen;
+        gone && self.unanswered && !self.outlives_start
+    }
+
+    /// Before the core hears of a resume: only a start in progress keeps who decides.
+    pub fn only_a_start_keeps(&self, given: Given) -> bool {
+        let boost = self.boost.filter(|until| given.now_ms < *until);
+        let expected = Oracle { boost, ..*self }.expected(given, self.goal_reached);
+        let starting = self
+            .start_ms
+            .is_some_and(|at| given.now_ms - at < START_MAX_MS);
+        starting && self.shown.is_some_and(|was| less(expected, was))
+    }
+
+    /// An accepted resume, by a command, the button, a Boost or the end of mode Off.
+    pub fn resumed(&mut self, outlives_start: bool) {
+        self.outlives_start = outlives_start;
     }
 
     /// The table of D1. `goal_reached` is given: the counters of the core round.
@@ -223,15 +256,18 @@ impl Oracle {
         let since_ms = *self.since_ms.get_or_insert(now);
         let starting = self
             .start_ms
-            .is_some_and(|at| now < at + START_MAX_MS + EDGE_MS);
+            .is_some_and(|at| now - at < START_MAX_MS + EDGE_MS);
         let what = format!("{shown:?} for {expected:?} at {now} since {since_ms}, was {was:?}");
         assert!(
             shown != Decides::Normal || was == Some(Decides::Normal),
             "{what}"
         );
-        if shown == Decides::Normal && starting {
+        if less(expected, shown) && starting {
+            assert_eq!(was, Some(shown), "{what}");
             assert!(!(chosen && expected == Decides::Sun), "{what}");
             self.seen.held_by_a_start += 1;
+            // Once the start is over, the core has the time of an edge.
+            self.since_ms = None;
         } else {
             assert!(!chosen && now - since_ms < EDGE_MS, "{what}");
         }

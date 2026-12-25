@@ -82,7 +82,7 @@ impl Nova {
     }
 }
 
-/// In mode Normal the user starts and ends the same charges.
+/// In mode Normal the user starts and ends the same charges, at the same times.
 #[test]
 fn scenario_a_week_of_slots() {
     let slots = schedule(&[slot((6, 0), (6, 10)), slot((22, 0), (22, 10))]);
@@ -95,24 +95,29 @@ fn scenario_a_week_of_slots() {
     let rev = with.house.h.ch.state(with.house.h.now).settings_rev;
     for day in 0..7 {
         for hour in [6, 22] {
-            without.skip_until(at(day, hour, 0) - 120);
-            without.until(at(day, hour, 0) + 30);
-            without.command(Command::Resume);
-            without.until(at(day, hour, 10));
-            without.command(Command::Pause);
-            without.until(at(day, hour, 11));
             with.skip_until(at(day, hour, 0) - 120);
+            let from = with.house.h.sent.len();
             with.until(at(day, hour, 5));
             assert!(with.house.is_charging(), "day {day}, {hour} h");
+            let start_ms = with.house.first_wake(from).unwrap();
             with.until(at(day, hour, 11));
             assert_eq!(with.house.closed(), [Gate::Schedule]);
+            let stop = with.house.h.index_of(from, "FS").unwrap();
+            let stop_ms = with.house.h.sent[stop].at_ms;
+
+            without.skip_until(at(day, hour, 0) - 120);
+            without.run(start_ms - without.house.h.now);
+            without.command(Command::Resume);
+            without.run(stop_ms - without.house.h.now);
+            without.command(Command::Pause);
+            without.until(at(day, hour, 11));
         }
     }
     with.run(600_000);
     without.run(600_000);
     assert_eq!((with.writes.0, with.writes.2), (0, 0));
     assert_eq!(with.house.h.ch.state(with.house.h.now).settings_rev, rev);
-    assert!(with.writes.1 > 14 && with.writes.1.abs_diff(without.writes.1) <= 14);
+    assert!(with.writes.1 > 14 && with.writes.1.abs_diff(without.writes.1) <= 2);
     eprintln!("a week: {:?} against {:?}", with.writes, without.writes);
 }
 

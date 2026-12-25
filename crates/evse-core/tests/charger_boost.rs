@@ -10,8 +10,8 @@ use charger_support::house::{option_on, House, Sun};
 use charger_support::week::*;
 use charger_support::{by_nova, config, ChargerHarness, EXTERNAL};
 use evse_core::charger::{
-    BoostView, ButtonAction, Command, EventKind, LimitValue, Mode, PauseCause, Rejected,
-    UserSettings, BOOST_MAX_S, BOOST_MIN_S, MIN_OFF_MS,
+    BoostView, ButtonAction, Command, LimitValue, Mode, PauseCause, Rejected, UserSettings,
+    BOOST_MAX_S, BOOST_MIN_S, MIN_OFF_MS,
 };
 use evse_core::constraints::{Gate, Gates};
 use evse_core::shedding::Settings as Shedding;
@@ -35,28 +35,6 @@ fn solar_at_night() -> House {
     house
 }
 
-/// Mode Scheduled, waiting for the slot of [`night`] for minutes.
-fn before_the_slot() -> House {
-    let mut house = House::scheduled(night(), NIGHT, at(0, 18, 50));
-    house.until(at(0, 19, 0));
-    assert_eq!(house.h.status(), WAITS);
-    house
-}
-
-/// The same with an external stop.
-fn stopped_before_the_slot() -> House {
-    let mut house = House::with_schedule(
-        stopped_car(),
-        Mode::Scheduled,
-        night(),
-        NIGHT,
-        Some(at(0, 18, 50)),
-    );
-    house.until(at(0, 19, 0));
-    assert_eq!(house.h.status(), EXTERNAL);
-    house
-}
-
 /// A Boost that starts the charge at once.
 fn boosted(mut house: House, cmd: Command) -> House {
     let from = house.h.sent.len();
@@ -65,39 +43,9 @@ fn boosted(mut house: House, cmd: Command) -> House {
     house
 }
 
-fn next_slot_starts(house: &mut House) {
-    house.until(at(0, 21, 59));
-    let from = house.h.sent.len();
-    house.until(at(0, 22, 0));
-    assert_eq!(house.wakes(from), 0, "before the slot");
-    house.starts_once(from, 60_000);
-}
-
-fn press(house: &mut House) -> ButtonAction {
-    let from = house.h.events.len();
-    house.press();
-    let mut actions = house.h.events[from..].iter().filter_map(|e| match e.kind {
-        EventKind::Button { action, .. } => Some(action),
-        _ => None,
-    });
-    actions.next().expect("no button event")
-}
-
 fn runs(house: &House) -> bool {
     house.h.ch.boost().is_some()
 }
-
-/// Load shedding that leaves nothing with [`HEAVY`], and everything with [`NIGHT`].
-fn shed(house: &mut House) {
-    *house.shedding() = Shedding {
-        enabled: true,
-        power_limit_w: 9_000,
-        rise_filter_s: 0,
-        ..Shedding::DISABLED
-    };
-}
-
-const HEAVY: Sun = Sun::Spare(-9_500);
 
 fn below_minimum() -> Gates {
     let mut gates = Gates::NONE;
@@ -122,7 +70,7 @@ fn scenario_boost_at_night_in_mode_solar() {
 
 #[test]
 fn scenario_boost_before_a_slot() {
-    let mut house = boosted(before_the_slot(), boost(HOUR_S));
+    let mut house = boosted(waiting(), boost(HOUR_S));
     house.until(at(0, 19, 59) + 55);
     assert!(house.is_charging());
     house.until(at(0, 20, 0) + 5);
@@ -181,7 +129,7 @@ fn scenario_no_clock() {
 
 #[test]
 fn scenario_duration_out_of_range() {
-    let mut house = boosted(before_the_slot(), boost(HOUR_S));
+    let mut house = boosted(waiting(), boost(HOUR_S));
     let before = house.h.ch.boost();
     let from = house.h.sent.len();
     for duration_s in [0, 300, BOOST_MIN_S - 1, BOOST_MAX_S + 1, 100_000, u32::MAX] {
@@ -200,7 +148,7 @@ fn scenario_duration_out_of_range() {
 
 #[test]
 fn scenario_user_limit() {
-    let mut house = boosted(before_the_slot(), boost(HOUR_S));
+    let mut house = boosted(waiting(), boost(HOUR_S));
     house.command(Command::SetPermanentLimit { limit_ma: 10_000 });
     house.run(5_000);
     assert_eq!(house.h.ch.state(house.h.now).permitted_ma, 10_000);
@@ -209,7 +157,7 @@ fn scenario_user_limit() {
 
 #[test]
 fn scenario_load_shedding_during_a_boost() {
-    let mut house = before_the_slot();
+    let mut house = waiting();
     shed(&mut house);
     let started = house.h.now;
     let mut house = boosted(house, boost(2 * HOUR_S));
@@ -247,7 +195,7 @@ fn scenario_after_a_user_pause() {
 /// It ends an external stop too, like a resume.
 #[test]
 fn a_boost_ends_an_external_stop() {
-    boosted(stopped_before_the_slot(), boost(HOUR_S));
+    boosted(stopped(), boost(HOUR_S));
 }
 
 #[test]
@@ -325,7 +273,7 @@ fn scenario_sent_again_behind_load_shedding() {
 /// The gate closes in the very turn of the command: refused all the same, and nothing has changed.
 #[test]
 fn a_gate_that_closes_in_the_turn_of_the_boost_refuses_it() {
-    let mut house = before_the_slot();
+    let mut house = waiting();
     house.command(Command::Pause);
     house.run(60_000);
     shed(&mut house);
@@ -342,7 +290,7 @@ fn a_gate_that_closes_in_the_turn_of_the_boost_refuses_it() {
 
 #[test]
 fn scenario_heartbeat_unavailable() {
-    let mut house = before_the_slot();
+    let mut house = waiting();
     house.h.ctl.mute = true;
     house.run(30_000);
     let refused = house.h.command(boost(HOUR_S));
@@ -382,7 +330,7 @@ fn a_boost_on_a_disabled_controller_is_refused() {
 
 #[test]
 fn scenario_unplugged() {
-    let mut house = boosted(before_the_slot(), boost(4 * HOUR_S));
+    let mut house = boosted(waiting(), boost(4 * HOUR_S));
     house.run(HOUR_MS);
     house.plug(false);
     house.run(5_000);
@@ -397,7 +345,7 @@ fn scenario_unplugged() {
 
 #[test]
 fn scenario_pause_by_the_button() {
-    let mut house = boosted(before_the_slot(), boost(4 * HOUR_S));
+    let mut house = boosted(waiting(), boost(4 * HOUR_S));
     assert_eq!(press(&mut house), ButtonAction::Paused);
     assert!(!runs(&house));
     house.run(60_000);
@@ -447,7 +395,7 @@ fn scenario_same_mode_again() {
 /// A controller reboot, a fault and a cut line pause the charge, not the Boost.
 #[test]
 fn what_does_not_end_a_boost() {
-    let mut house = boosted(before_the_slot(), boost(2 * HOUR_S));
+    let mut house = boosted(waiting(), boost(2 * HOUR_S));
     house.reboot();
     house.until_it(START_MS, House::is_charging);
     let now = house.h.now;
@@ -526,7 +474,7 @@ fn a_boost_stopped_before_the_meter_saw_the_car_leaves_no_hold() {
 /// The hold is for a charge that the sun gave: a Boost never leaves one behind it.
 #[test]
 fn a_mode_chosen_during_a_boost_keeps_the_rule_of_a_mode_change() {
-    let mut house = boosted(before_the_slot(), boost(4 * HOUR_S));
+    let mut house = boosted(waiting(), boost(4 * HOUR_S));
     house.command(Command::SetMode(Mode::Solar));
     house.run(200_000);
     // As from mode Normal to Solar: 6 A for the hold, then a pause.
@@ -556,9 +504,9 @@ fn scenario_boost_stopped_at_once() {
     assert_eq!(house.h.count(from, "FE"), 1);
     let reads = house.h.active_read_ms.len();
     house.run(1_000);
-    let read = house.h.active_read_ms.len() > reads;
+    assert_eq!(house.h.active_read_ms.len(), reads, "read already");
     house.command(Command::StopBoost);
-    assert_eq!(house.h.count(from, "FS") > 0, read);
+    assert_eq!(house.h.count(from, "FS"), 0);
     house.run(15_000);
     assert!(house.h.active_read_ms.len() > reads);
     assert_eq!(house.h.count(from, "FS"), 1);
@@ -568,7 +516,7 @@ fn scenario_boost_stopped_at_once() {
 #[test]
 fn scenario_off_during_the_start() {
     for lost in [false, true] {
-        let mut house = before_the_slot();
+        let mut house = waiting();
         if lost {
             house.h.ctl.override_next("FE", Override::Mute);
         }
@@ -577,14 +525,16 @@ fn scenario_off_during_the_start() {
         house.command(Command::SetMode(Mode::Off));
         house.run(5_000);
         let frames = house.h.control_frames_from(from);
-        assert_eq!(frames.first(), Some(&"FS"), "{lost}: {frames:?}");
+        // A `$FE` that never came leaves the controller asleep: there is nothing to stop.
+        assert_eq!(frames.first(), (!lost).then_some(&"FS"), "{frames:?}");
+        assert_eq!(house.h.ctl.state, 0xFE);
         assert!(!runs(&house));
     }
 }
 
 /// A Boost that ends an external stop, its `$FE` without an answer, then stopped 1 s later.
 fn stopped_without_an_answer() -> House {
-    let mut house = stopped_before_the_slot();
+    let mut house = stopped();
     let start = house.h.now;
     house.start_unanswered(boost(HOUR_S));
     house.run(1_000);
@@ -606,6 +556,46 @@ fn scenario_boost_stopped_no_answer() {
     assert_eq!(house.h.status(), EXTERNAL);
     let starts = (house.h.count(from, "FE"), house.h.count(from, "SB"));
     assert_eq!(starts, (0, 0));
+}
+
+/// The Boost is over, so the resume is one made while Nova waits, by a command or a press.
+#[test]
+fn scenario_resume_after_the_boost_was_stopped() {
+    for by_press in [false, true] {
+        let mut house = stopped();
+        let start = house.h.now;
+        house.start_unanswered(boost(HOUR_S));
+        house.run(1_000);
+        house.command(Command::StopBoost);
+        house.run(1_000);
+        if by_press {
+            assert_eq!(press(&mut house), ButtonAction::Resumed);
+        } else {
+            house.command(Command::Resume);
+        }
+        assert_eq!(house.closed(), [], "the start is in progress");
+        house.until_it(15_000, |house| house.closed() == [Gate::Schedule]);
+        assert!(house.h.now - start <= 15_500);
+        assert_eq!(house.h.status(), WAITS);
+        house.h.ctl.clear_overrides();
+        next_slot_starts(&mut house);
+    }
+}
+
+/// A Boost is no such resume, on a start of the sun either: its end takes the start back.
+#[test]
+fn a_boost_during_a_start_by_the_sun_gives_the_stop_back() {
+    let mut house =
+        House::with_schedule(stopped_car(), Mode::Solar, night(), DAY, Some(at(0, 12, 0)));
+    house.until(at(0, 12, 10));
+    house.start_unanswered(Command::Resume);
+    house.run(1_000);
+    house.command(boost(HOUR_S));
+    house.command(Command::StopBoost);
+    house.run(16_000);
+    assert_eq!(house.h.status(), EXTERNAL);
+    house.h.ctl.clear_overrides();
+    house.stays_asleep(60_000);
 }
 
 #[test]
@@ -645,7 +635,7 @@ fn scenario_boost_stopped_before_the_start_command() {
 /// The sun decides at once: the law holds 6 A until the start is read, then the resume waits.
 #[test]
 fn scenario_mode_solar_chosen_no_answer() {
-    let mut house = stopped_before_the_slot();
+    let mut house = stopped();
     house.start_unanswered(boost(HOUR_S));
     house.command(Command::SetMode(Mode::Solar));
     assert!(house.cap() >= 6_000, "in the same turn");

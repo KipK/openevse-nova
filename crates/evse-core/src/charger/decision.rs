@@ -62,8 +62,9 @@ struct Minute {
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Slotted {
     schedule: Schedule,
-    /// Worked out once a minute: [`next_change`] judges hundreds of instants. Offsets and edges are
-    /// whole minutes, so the answer holds for all of it. `None`: schedule off, or no time.
+    /// Worked out once a minute, the edge ahead less often: [`next_change`] judges hundreds of
+    /// instants. Offsets and edges are whole minutes, so the answer holds for all of it. `None`:
+    /// schedule off, or no time.
     minute: Option<Minute>,
 }
 
@@ -93,11 +94,18 @@ impl Slotted {
             return;
         }
         let (local, slots) = (local_time(unix_s, &zone), &self.schedule.slots);
+        let now_minute = local.week_minute();
+        // The next minute of the same week, without a clock change: the edge ahead is the same.
+        let same_edge = self
+            .minute
+            .filter(|m| m.unix_min.saturating_add(1) == unix_min && m.now_minute + 1 == now_minute)
+            .and_then(|m| m.next_minute)
+            .filter(|next| *next > u32::from(now_minute));
         self.minute = Some(Minute {
             unix_min,
             in_slot: in_slot(local, slots),
-            now_minute: local.week_minute(),
-            next_minute: next_change(unix_s, &zone, slots),
+            now_minute,
+            next_minute: same_edge.or_else(|| next_change(unix_s, &zone, slots)),
         });
     }
 
@@ -163,7 +171,7 @@ impl Boost {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::schedule::{Slot, Slots, Zone, ZoneName};
+    use crate::schedule::{Change, Slot, Slots, Summer, Zone, ZoneName};
 
     /// The table of design D1, row by row, for every value of the facts.
     #[test]
@@ -242,6 +250,46 @@ mod tests {
         // The time is lost: no answer is kept.
         s.follow(None);
         assert_eq!(s.status(None).in_slot, None);
+    }
+
+    /// Followed minute by minute over both clock changes of Paris, as worked out anew.
+    #[test]
+    fn the_edge_ahead_is_the_one_of_the_minute() {
+        let change = |month, minute| Change {
+            month,
+            week: 5,
+            weekday: 7,
+            minute,
+        };
+        let slot = |days, start_minute, end_minute| Slot {
+            days,
+            start_minute,
+            end_minute,
+        };
+        let mut s = slotted();
+        s.schedule.zone = Some(Zone {
+            name: ZoneName::new("Europe/Paris").unwrap(),
+            offset_min: 60,
+            summer: Some(Summer {
+                offset_min: 120,
+                start: change(3, 120),
+                end: change(10, 180),
+            }),
+        });
+        // Sunday 02:10 to 02:50 is inside the missing hour, then inside the repeated one.
+        let slots = [slot(0x40, 130, 170), slot(0x15, 1_320, 360)];
+        s.schedule.slots = Slots::new(&slots).unwrap();
+        // Monday 22 March and Monday 25 October 2027, UTC.
+        for monday in [1_805_673_600, 1_824_422_400] {
+            s.minute = None;
+            for minute in 0..15 * 1_440 {
+                let unix_s = monday + minute * 60;
+                let mut anew = Slotted { minute: None, ..s };
+                s.follow(Some(unix_s));
+                anew.follow(Some(unix_s));
+                assert_eq!(s.minute, anew.minute, "{unix_s}");
+            }
+        }
     }
 
     #[test]
