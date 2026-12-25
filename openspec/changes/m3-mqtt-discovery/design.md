@@ -202,7 +202,7 @@ Version 5 of the MQTT record: v4 plus two booleans, always written. `MqttSetting
 
 The automatic rollback of a new image that fails its first 30 s is not affected: every MQTT store is refused before the image mark, so the image it returns to finds the record it wrote.
 
-The two bytes count in `mqtt_record_len`: everything at its longest is 98 B too long instead of 96.
+The two bytes count in `mqtt_record_len`: everything at its longest is 98 B too long instead of 96. A v4 record of 559 or 560 B, every text near its bound, is still read, but the next store asks for a shorter text (422 with `over_bytes`). Accepted.
 
 A base topic `homeassistant`, or under it, is refused when the connection is stored: Nova's `status` would land, retained, on the start topic of Home Assistant. So is one whose last level is `set`: under `<base of another charger>/set`, its own `mode` and `current_limit_ma` would be commands for that charger. A record that already holds one is still read.
 
