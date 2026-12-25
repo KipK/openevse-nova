@@ -13,4 +13,6 @@ Réglez dans cet ordre :
 
 La charge démarre après environ une minute de soleil régulier. Un départ, et le retour du soleil après un nuage, demandent de nouvelles valeurs de chaque mesure utilisée : jusqu’à 2 minutes quand l’une n’arrive que toutes les 60 secondes.
 
+Après avoir désactivé le solaire, vérifiez sur l’écran **Charge** que la voiture charge, sinon **Reprendre** : une charge juste démarrée peut rester en pause.
+
 [Guide complet](../../fr/solar-charging.md#réglage-rapide)

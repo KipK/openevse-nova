@@ -13,6 +13,7 @@
     dialog.showModal();
   }
   export function isOpen() { return open; }
+  export function close() { dialog.close(); }
 
   function restoreFocus() {
     open = false;

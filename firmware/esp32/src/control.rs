@@ -20,7 +20,7 @@ use api::energy::GuAnswer;
 use api::installer::apply_to_charger;
 use api::mqtt::dispatch::configured_bits;
 use api::queue::{SLOTS as SLOT_COUNT, Ticket};
-use api::state::{PUBLISH_PERIOD_MS, SheddingView, Snapshot, SolarView};
+use api::state::{PUBLISH_PERIOD_MS, ScheduleView, SheddingView, Snapshot, SolarView};
 use config::ConfigManager;
 use embassy_futures::select::{Either3, select3};
 use embassy_time::Instant;
@@ -36,7 +36,7 @@ use crate::shared::{
     APPLIER, CONSOLE_DONE, CONSOLE_REQ, CORE1_ALIVE, CORE1_WAKE, DOORBELL, ENERGY_READ, EVENTS,
     EnergyStep, GRID_SETTINGS, MQTT_READINGS, PUBLISH_REQ, REPLY_WAKE, SLOTS, SNAPSHOT_TO_CONFIG,
     STATUS_READING, STATUS_REQ, STATUS_WATCH_MS, SUBMIT_WAKE, StatusReading, WALL_CLOCK,
-    publish_state, store_grid_settings,
+    publish_state, store_grid_settings, store_schedule, take_schedule,
 };
 
 static CHARGER: StaticCell<Charger> = StaticCell::new();
@@ -81,6 +81,10 @@ pub fn build(config: &ConfigManager, hint: Option<StartHint>) -> &'static mut Ch
     // shedding silently off, with a stored mode Solar and no solar settings, or without the topics
     // Nova subscribes to (a later MQTT store sets them, `mqtt::completed`).
     store_grid_settings(config);
+    // Likewise the schedule: a unit restored in mode Scheduled waits for its slots from the first
+    // decision, never for a schedule that is not there yet.
+    store_schedule(config);
+    follow_schedule(charger);
     MQTT_READINGS.settings_changed(configured_bits(config.mqtt()));
     charger
 }
@@ -260,6 +264,11 @@ impl Turn {
             info!("control: wall clock set, unix {} s", unix_now);
             self.transmit().await;
         }
+        self.tick().await;
+    }
+
+    /// The charger's turn at the present time, the latch and the hold read just before.
+    async fn tick(&mut self) {
         self.hold_local_resume();
         self.ticked_ms = now_ms();
         self.charger.handle_tick(self.ticked_ms);
@@ -271,6 +280,11 @@ impl Turn {
     async fn commands(&mut self) {
         let mut woken: [Option<Ticket>; SLOT_COUNT] = [None; SLOT_COUNT];
         while let Some(queued) = crate::command_queue::take() {
+            if follow_schedule(self.charger) {
+                // A new schedule: its minute is worked out by a turn of the charger here, never by
+                // the command inside the critical section of `SLOTS.run` (up to 504 edges).
+                self.tick().await;
+            }
             // Before the time is read for the command: the hold applied at that time.
             self.hold_update();
             let now = now_ms();
@@ -431,11 +445,13 @@ impl Turn {
         let shedding = SheddingView::read(self.charger);
         let solar = SolarView::read(self.charger);
         let session_limit = self.charger.session_limit();
+        let schedule = ScheduleView::read(self.charger);
         publish_state(
             Snapshot::read(self.charger, now),
             shedding,
             solar,
             session_limit,
+            schedule,
         );
         SLOTS.published(runs);
         SNAPSHOT_TO_CONFIG.signal(());
@@ -498,12 +514,25 @@ async fn hook_step() {
     }
 }
 
-/// The shedding and solar settings and the grid readings for this turn (`m2-grid-voltage` D2,
-/// `m2-load-shedding` D1, D8), the settings first: the readings are judged with them. A plain
-/// function so that the 136 B snapshot stays on the stack and never joins the `control_task` future
-/// (it has no await).
+/// The schedule level into the charger (`m2-schedule-boost` D8); `true` if it was stored since the
+/// last call. A plain function, so that the copy of the schedule stays on the stack and never joins
+/// the `control_task` future.
+#[inline(never)]
+fn follow_schedule(charger: &mut Charger) -> bool {
+    let (schedule, stored) = take_schedule();
+    if let Some(schedule) = schedule {
+        charger.set_schedule(schedule);
+    }
+    stored
+}
+
+/// The schedule, the shedding and solar settings and the grid readings for this turn
+/// (`m2-grid-voltage` D2, `m2-load-shedding` D1, D8), the settings first: the readings are judged
+/// with them. A plain function so that the 136 B snapshot stays on the stack and never joins the
+/// `control_task` future (it has no await).
 #[inline(never)]
 fn observe_grid(charger: &mut Charger) {
+    follow_schedule(charger);
     let (shedding, solar) = GRID_SETTINGS.lock(|s| s.get());
     charger.set_shedding(shedding);
     charger.set_solar(solar);
@@ -544,10 +573,10 @@ pub async fn control_task(
     // Bytes the wait below already took from the pipe.
     let mut rx_len = 0usize;
     loop {
-        // 0. The shedding and solar settings and the grid readings, before every input call
-        // (`m2-grid-voltage` D2): one snapshot, called every turn (also with no reading and on a
-        // rev change), so the link's `$SV` value and the load shedding cap are never older than
-        // this turn.
+        // 0. The schedule, the shedding and solar settings and the grid readings, before every
+        // input call (`m2-grid-voltage` D2): one snapshot, called every turn (also with no reading
+        // and on a rev change), so the link's `$SV` value and the load shedding cap are never
+        // older than this turn.
         observe_grid(turn.charger);
         // 1-2. Inputs.
         if rx_len == 0 {

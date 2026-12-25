@@ -1,6 +1,7 @@
 //! The revision observers of the installer resources (change `m1-web-ui`, task 2.7, design
 //! D17, `api::revision`): `installer.limits_rev`, `installer.system_rev`,
-//! `installer.shedding_rev` and `installer.solar_rev` of the state.
+//! `installer.shedding_rev` and `installer.solar_rev` of the state, and `schedule.rev` of the user
+//! resource (`m2-schedule-boost` D9), fed by `state_context()` and `GET /schedule`.
 //!
 //! The observers live on the heap, boxed once at boot (`init`, from `http::init`), so they add
 //! nothing to the static data that the core-0 stack margin is measured against (design D19, F44):
@@ -27,9 +28,10 @@ use core::cell::{Cell, RefCell};
 
 use api::installer::LimitsView;
 use api::revision::{
-    RevisionObserver, limits_digest, shedding_digest, solar_digest, system_digest,
+    RevisionObserver, limits_digest, schedule_digest, shedding_digest, solar_digest, system_digest,
 };
 use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex as CS};
+use evse_core::schedule::Schedule;
 use evse_core::shedding::Settings as Shedding;
 use evse_core::solar::Settings as Solar;
 
@@ -40,6 +42,7 @@ struct Revisions {
     system: Mutex<CS, RefCell<RevisionObserver>>,
     shedding: Mutex<CS, RefCell<RevisionObserver>>,
     solar: Mutex<CS, RefCell<RevisionObserver>>,
+    schedule: Mutex<CS, RefCell<RevisionObserver>>,
     /// `system_digest` of the record the manager holds (as of the last refresh).
     system_digest: Mutex<CS, Cell<u64>>,
 }
@@ -55,6 +58,7 @@ pub fn init() {
         system: Mutex::new(RefCell::new(RevisionObserver::new())),
         shedding: Mutex::new(RefCell::new(RevisionObserver::new())),
         solar: Mutex::new(RefCell::new(RevisionObserver::new())),
+        schedule: Mutex::new(RefCell::new(RevisionObserver::new())),
         system_digest: Mutex::new(Cell::new(0)),
     }));
     REVISIONS.lock(|r| r.set(Some(revisions)));
@@ -88,6 +92,13 @@ pub fn observe_shedding(settings: &Shedding) -> u32 {
 pub fn observe_solar(settings: &Solar, refresh_delay_s: u16) -> u32 {
     let digest = solar_digest(settings, refresh_delay_s);
     revisions().map_or(0, |r| observe(&r.solar, digest))
+}
+
+/// Record the schedule just copied out of the config lock; the revision after it. Fed like
+/// [`observe_shedding`].
+pub fn observe_schedule(schedule: &Schedule) -> u32 {
+    let digest = schedule_digest(schedule);
+    revisions().map_or(0, |r| observe(&r.schedule, digest))
 }
 
 /// Take the digest of the record the manager holds now. One copy of the record, taken under the

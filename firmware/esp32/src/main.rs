@@ -51,6 +51,7 @@ mod restart;
 mod revision;
 mod rng;
 mod scan;
+mod schedule_path;
 mod shared;
 mod sntp;
 mod stack;

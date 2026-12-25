@@ -72,6 +72,7 @@
           onclick={event => installPage(event.currentTarget)}>{t('install.button')}</button>
       {/if}
     </div>
+    <a class="installer" href="#schedule"><Icon name="schedule" />{t('nav.schedule')}<Icon name="next" /></a>
     <a class="installer" href="#wifi"><Icon name="network" />{t('nav.wifi')}<Icon name="next" /></a>
     <a class="installer" href="#installer"><Icon name="lock" />{t('nav.installer')}<Icon name="next" /></a>
     <a class="installer" href="#mqtt"><Icon name="mqtt" />{t('nav.mqtt')}<Icon name="next" /></a>

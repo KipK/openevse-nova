@@ -57,6 +57,8 @@ Si le fichier n’est pas un firmware Nova, Nova vous demande de confirmer. Déb
 
 Si une [limite pour cette charge](user-guide.md#arrêter-cette-charge-après-une-durée-ou-une-énergie) est réglée, choisissez d’abord le mode **Arrêt**, enlevez la limite, attendez 30 secondes et vérifiez qu’aucune alerte **Réglages non enregistrés** n’est affichée.
 
+Si vous avez utilisé la [charge programmée](scheduled-charging.md), choisissez d’abord le mode **Arrêt**, ouvrez **Réglages** > **Programmation**, appuyez sur **Effacer la programmation**, attendez une minute et vérifiez qu’aucune alerte **Réglages non enregistrés** n’est affichée.
+
 Si vous avez utilisé la [charge solaire](solar-charging.md), faites ceci **avant** d’installer une version plus ancienne, dans cet ordre :
 
 1. Choisissez le mode **Normal**.

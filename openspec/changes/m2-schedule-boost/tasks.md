@@ -49,14 +49,14 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 
 ## 5. Web UI and docs (`web-ui-dev`)
 
-- [ ] 5.1 Zone rule from the browser. Verify: for every zone of `Intl.supportedValuesOf`, the rule equals the browser every hour for three years, and in the minutes before and after each change, or the zone is reported as irregular; the number of irregular zones is written in D3 [L1]
-- [ ] 5.2 Schedule page: switch, slots, goal, sun option. Verify: the scenarios of "The schedule is an option", "The Schedule page edits slots in plain words"; `tools/ui-size.sh origin/main` reported [L1]
-- [ ] 5.2b Time zone and charger time on that page. Verify: the scenarios of "The time zone is proposed by the browser", "Time unknown" with no session [L1]
-- [ ] 5.3 Fourth mode and its banners. Verify: the scenarios of "The Charge screen says what the schedule decides", "Waiting for a slot", "Outside the slots", "Save in a slot", "Schedule off in mode Scheduled", in both languages at 360×640 [L1]
-- [ ] 5.3b Boost on the Charge screen. Verify: the scenarios of "Boost is one tap away when it helps", "Duration of a Boost", "Time left of a Boost", "Installer actions during a link loss" [L1]
-- [ ] 5.4 Size within the limit set after 0.3. Verify: `tools/ui-size.sh origin/main` in D11
+- [x] 5.1 Zone rule from the browser. Verify: for every zone of `Intl.supportedValuesOf`, the rule equals the browser every hour for three years, and in the minutes before and after each change, or the zone is reported as irregular; the number of irregular zones is written in D3 [L1]
+- [x] 5.2 Schedule page: switch, slots, goal, sun option. Verify: the scenarios of "The schedule is an option", "The Schedule page edits slots in plain words"; `tools/ui-size.sh origin/main` reported [L1]
+- [x] 5.2b Time zone and charger time on that page. Verify: the scenarios of "The time zone is proposed by the browser", "Time unknown" with no session [L1]
+- [x] 5.3 Fourth mode and its banners. Verify: the scenarios of "The Charge screen says what the schedule decides", "Waiting for a slot", "Outside the slots", "Save in a slot", "Schedule off in mode Scheduled", in both languages at 360×640 [L1]
+- [x] 5.3b Boost on the Charge screen. Verify: the scenarios of "Boost is one tap away when it helps", "Duration of a Boost", "Time left of a Boost", "Installer actions during a link loss" [L1]
+- [x] 5.4 Size within the limit set after 0.3. Verify: `tools/ui-size.sh origin/main` in D11
 - [ ] 5.5 Four help topics, the guide page in both languages, links from the start page and from the solar guide, the three warnings of D10. Verify: the help check passes; read once by someone who did not write it; the way back of the guide followed step by step on the emulated unit ("Way back to an older version") [L2]
-- [ ] 5.6 Code review by a fresh `web-ui-dev`. Verify: findings fixed or answered
+- [x] 5.6 Code review by a fresh `web-ui-dev`. Verify: findings fixed or answered
 
 ## 6. Emulated chain [L2]
 

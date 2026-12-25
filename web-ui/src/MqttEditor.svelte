@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { sunDecides } from './lib/solar';
   import { untrack } from 'svelte';
   import Help from './Help.svelte';
   import InstallerForm, { saveButton } from './InstallerForm.svelte';
@@ -18,7 +19,7 @@
   const disabled = $derived(editor.disabled);
   const saveError = $derived(editor.view.saveError);
   const sheddingOn = $derived(!!connection.latest?.shedding && connection.latest.shedding.state !== 'off');
-  const solarMode = $derived(connection.latest?.mode === 'solar');
+  const solarMode = $derived(!!connection.latest && sunDecides(connection.latest));
   const warnings = $derived([sheddingOn && 'mqtt-shedding-warning', solarMode && 'mqtt-solar-warning']
     .filter(Boolean).join(' ') || undefined);
   const shown = ['host', 'port', 'protocol', 'client_id', 'user', 'password', 'base_topic'];

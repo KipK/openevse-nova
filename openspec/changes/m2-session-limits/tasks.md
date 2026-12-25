@@ -48,7 +48,7 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 - [x] 4.2 (2026-12-24) Progress, banner and main action. Verify: "In progress", "Reached", "Set before plug-in", "No scrolling", "Session limit reached" in both languages [L1]
 - [x] 4.3 (2026-12-24) Help topic and guides, English and French, for non-technicians. The guides say when a new car needs a resume (D4, delay timer) and that a limit reached just before a power cut may count up to 5 min again. The way back to an older firmware starts with Off (Migration Plan). Verify: the help check passes; the French says "firmware" and no developer term
 - [x] 4.4 (2026-12-24: review by reading, no high finding, findings fixed) Code review by a fresh `web-ui-dev`. Verify: findings fixed or answered
-- [ ] 4.5 One control for the current, the time and the energy of a limit (owner, 2026-12-25; `web-ui-dev`). Verify: the scenarios of "One control sets every value of a limit", "Smallest phone"; the guides say the new steps; `tools/ui-size.sh origin/main` reported [L1]
+- [x] 4.5 One control for the current, the time and the energy of a limit (owner, 2026-12-25; `web-ui-dev`). Verify: the scenarios of "One control sets every value of a limit", "Smallest phone"; the guides say the new steps; `tools/ui-size.sh origin/main` reported [L1] UI +165 B gzip, 104,930 B, 5,662 B left.
 
 ## 5. Emulated chain [L2]
 
@@ -58,8 +58,8 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 
 ## 6. Hardware [L3], owner
 
-- [ ] 6.1 Update the bench board; set a limit of 5 min with the simulated car, see it stop, resume without limit. Verify: owner's report [L3]
-- [ ] 6.2 With the limit reached, unplug the simulated car, plug it in again: it charges by itself (A3). Verify: owner's report [L3]
+- [ ] 6.1 Update the bench board; set a limit of 5 min with the simulated car, see it stop, resume without limit. Verify: owner's report [L3] **Run 2026-12-25 by the agent at the owner's request, on the owner's 4 MB board (ESP32 v1.0, `release esp32` `550b511a`, simulated controller on its RAPI line):** stopped after 300 s, no `$FE` for 40 s, "resume without limit" charges on; a Nova restart at 60 s keeps the count (60 → 63 s), one with the limit reached keeps it reached with no `$FE`. Every `$FE` came 8 to 9 ms after its `$SC 10`. To be confirmed by the owner
+- [ ] 6.2 With the limit reached, unplug the simulated car, plug it in again: it charges by itself (A3). Verify: owner's report [L3] **Same run:** the unplug ended the limit and the next car charged by itself, no resume sent (the simulator reads no pilot asleep: it was woken to read the unplug). To be confirmed by the owner
 - [x] 6.3 With the limit reached, cut and restore the power of Nova and the controller, unplug the car a minute later, plug it in again: no relay click at power-up nor 30 s later, the page says if the car is there, and it charges by itself (A13). On a real v8.2 controller at least. Verify: owner's report [L3] **Moved, not run: `v1-real-charger-validation` 2.17** (owner 2026-12-25: no real car for now)
 - [ ] 6.4 The page on the owner's phone in French: set, follow, remove. Verify: owner's report [L3]
 - [x] 6.5 A real car stopped by 2 h or 10 kWh: added to `v1-real-charger-validation`, not needed to archive. Verify: the line is there (its 2.16)

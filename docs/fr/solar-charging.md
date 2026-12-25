@@ -93,6 +93,8 @@ Ce réglage ne sert pas avec **La batterie d’abord**.
 - **Pour un arrêt qui doit durer, choisissez Arrêt.** Une pause est perdue après une coupure de courant : la voiture charge alors au prochain soleil. Un arrêt réglé sur la borne elle-même, comme sa propre minuterie, peut ne pas être vu par Nova.
 - Si vous choisissez **Solaire** pendant une charge, elle suit le soleil dès cet instant : le courant peut baisser, puis la charge se mettre en pause.
 
+Après avoir désactivé la charge solaire, vérifiez sur l’écran **Charge** que la voiture charge toujours, ou appuyez sur **Reprendre** : une charge qui démarrait tout juste peut rester en pause.
+
 ## Bon à savoir
 
 - **En triphasé** : il faut environ 4 100 W de surplus pour démarrer, même pour une voiture qui charge sur une seule phase.
@@ -109,8 +111,10 @@ Ce réglage ne sert pas avec **La batterie d’abord**.
 |---|---|
 | `Suit le soleil : jusqu’à …` | La voiture charge avec le surplus |
 | `Pas assez de soleil : 6 A pendant encore …, puis pause.` | Un nuage |
-| `Pas de charge. Démarre seul avec assez de soleil. Normal charge tout de suite.` | En attente. Pour charger maintenant, choisissez **Normal** |
+| `Pas de charge. Démarre seul avec assez de soleil. Boost charge tout de suite.` | En attente. Pour charger maintenant, appuyez sur **Boost**, ou choisissez **Normal** |
 | `À 6 A, pause dans …` ou `Charge en pause :`, suivi d’une raison | Aucune valeur utilisable n’arrive. Vérifiez le compteur ou la domotique, et **Réglages** > **Mesures** |
 | `La charge solaire est désactivée : choisissez Normal ou Arrêt.` | Le réglage **Solaire** est désactivé |
 
 **Revenir à un firmware plus ancien ?** La charge solaire demande d’abord quelques étapes : voyez [Revenir à un firmware plus ancien](installation.md#revenir-à-un-firmware-plus-ancien).
+
+Pour charger aussi la nuit à des heures choisies, voyez [Charge programmée](scheduled-charging.md#le-soleil-le-jour-un-complément-la-nuit).

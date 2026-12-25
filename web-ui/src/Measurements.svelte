@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { sunDecides } from './lib/solar';
   import { tick, untrack } from 'svelte';
   import Help from './Help.svelte';
   import InstallerForm, { saveButton } from './InstallerForm.svelte';
@@ -35,7 +36,7 @@
   $effect(() => { if (ready && (!shedding.stored || !solar.stored || !limits.stored)) readFailed = true; });
   const rows = $derived(doc && placeRows(doc, [...needed, ...sun.shown], singlePhase, connection.lost.measurements || readFailed));
   const sheddingOn = $derived(!!connection.latest?.shedding && connection.latest.shedding.state !== 'off');
-  const solarMode = $derived(connection.latest?.mode === 'solar');
+  const solarMode = $derived(!!connection.latest && sunDecides(connection.latest));
   const warnings = $derived([sheddingOn && 'measurement-warning', solarMode && 'measurement-solar-warning']
     .filter(Boolean).join(' ') || undefined);
   const invalid = $derived(saveError?.code === 'invalid_field' ? String(saveError.details.field) : undefined);

@@ -72,13 +72,18 @@ const RECLAIMED_BYTES: usize = 65_552;
 // 3.3): the HTTP connection task pools (+160 B), the `config` manager (+64 B), the `control` charger
 // (+40 B), the published session limit (+20 B) and alignment. The classic images are back at 1,040 B
 // (release) and 1,024 B (test) over the floor. The esp32s3 keeps its heap.
+// 944 B less in both classic images since `m2-schedule-boost` (task 4.3): the schedule in the
+// `config` manager's copies, the slots and Boost in the `control` charger, the level cell and the
+// published view. The classic images are back at 1,040 B (release) and 1,024 B (test) over the
+// floor. The esp32s3 gets 4,096 B more from its main stack: the larger `STATE_BUF` left an upload
+// beside two streams about 650 B short.
 #[cfg(all(feature = "esp32", not(feature = "test-hooks")))]
-const MAIN_BYTES: usize = 44 * 1024 - 2304 - 128 + 1280 - 912 - 288;
+const MAIN_BYTES: usize = 44 * 1024 - 2304 - 128 + 1280 - 912 - 288 - 944;
 #[cfg(all(feature = "esp32", feature = "test-hooks"))]
-const MAIN_BYTES: usize = 44 * 1024 - 2048 - 1536 + 1280 - 928 - 272;
+const MAIN_BYTES: usize = 44 * 1024 - 2048 - 1536 + 1280 - 928 - 272 - 944;
 // esp32s3: the same 1,280 B for the same reason, from a main stack of about 94 KB (bound 24,576 B).
 #[cfg(feature = "esp32s3")]
-const MAIN_BYTES: usize = 80 * 1024 + 1280;
+const MAIN_BYTES: usize = 80 * 1024 + 1280 + 4096;
 
 #[esp_hal::ram(reclaimed)]
 static mut RECLAIMED: MaybeUninit<[u8; RECLAIMED_BYTES]> = MaybeUninit::uninit();

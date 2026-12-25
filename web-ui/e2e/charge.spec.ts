@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import axe from 'axe-core';
 import ts from 'typescript';
 import { parse } from 'yaml';
@@ -249,6 +249,103 @@ test('scenario_smallest_phone, the limit of this charge in French', async ({ pag
   }
   await page.screenshot({ path: 'test-results/screens/limit-this-charge-fr-360.png' });
 });
+
+for (const colorScheme of themes) {
+  test(`scenario_temporary_limit, French at 360×640 with one in force, ${colorScheme}`, async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 640 });
+    await page.emulateMedia({ colorScheme });
+    await page.addInitScript(() => localStorage.setItem('nova.lang', 'fr'));
+    await fakeCharger(page, 'temporary_limit', true);
+    await page.getByRole('button', { name: 'Limite de charge' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Limite de charge' });
+    await dialog.getByRole('button', { name: 'Temporaire', exact: true }).click();
+    await expect(dialog.getByRole('slider')).toHaveCount(2);
+    await expect(dialog.getByRole('button', { name: 'Enlever la limite' })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
+    expect(await dialog.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
+    for (const target of await dialog.locator('button, input').all()) {
+      const box = (await target.boundingBox())!;
+      expect(Math.min(box.width, box.height), await target.evaluate(element => element.outerHTML)).toBeGreaterThanOrEqual(44);
+    }
+  });
+}
+
+test('the arrow keys move a slider of a limit from a value between two positions', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  states.between = { ...states.charging, session_limit: { target_wh: 3000, used_wh: 0, reached: false } };
+  await fakeCharger(page, 'between');
+  await page.getByRole('button', { name: 'Charging limit' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'This charge' }).click();
+  const slider = dialog.getByRole('slider', { name: 'Energy' });
+  const shown = dialog.locator('.stepper strong');
+  await expect(shown).toHaveText('3 kWh');
+  for (const [key, value] of [['ArrowLeft', '1 kWh'], ['ArrowRight', '5 kWh'], ['ArrowUp', '10 kWh'], ['ArrowDown', '5 kWh']] as const) {
+    await slider.press(key);
+    await expect(shown).toHaveText(value);
+  }
+});
+
+// Every banner and Boost with the four modes, and the sun allowed outside the slots.
+const fourModes = (name: string) => ({
+  ...states[name], solar: { ...states[name].solar, enabled: true }, schedule: { ...states[name].schedule, enabled: true },
+});
+
+test('scenario_smallest_phone, four modes and Boost in French with every warning', async ({ page }) => {
+  test.setTimeout(60_000);
+  await page.setViewportSize({ width: 360, height: 640 });
+  await page.addInitScript(() => localStorage.setItem('nova.lang', 'fr'));
+  const names = Object.keys(states).filter(name => /^(schedule|boost)/.test(name));
+  for (const name of names) states[`four_${name}`] = fourModes(name);
+  // The goal of the banner is in the stored schedule.
+  await page.route('**/api/v1/schedule', route => route.fulfill({ json: { ...storedSchedule, goal_wh: 200000 } }));
+  const charger = await fakeCharger(page, `four_${names[0]}`, true);
+  for (const allWarnings of [false, true]) {
+    for (const name of names) {
+      await charger.send(`four_${name}`, allWarnings);
+      await expect(page.locator('.modes button')).toHaveCount(4);
+      await expectViewportFit(page, `${name}, all warnings: ${allWarnings}`);
+      // A mode keeps its word on one line.
+      for (const mode of await page.locator('.modes button').all()) {
+        expect(await mode.evaluate(element => element.scrollWidth - element.clientWidth), name).toBeLessThanOrEqual(0);
+        expect((await mode.boundingBox())!.height).toBe(44);
+      }
+    }
+  }
+});
+
+const storedSchedule = {
+  enabled: true, slots: Array(6).fill({ days: 127, start_minute: 1320, end_minute: 360 }), sun_outside: true, goal_wh: 15000,
+  time_zone: { name: 'Europe/Paris', offset_min: 60, summer: null },
+};
+
+for (const colorScheme of themes) {
+  test(`scenario_smallest_phone, six slots and the Boost choice in French, ${colorScheme}`, async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 640 });
+    await page.emulateMedia({ colorScheme });
+    await page.addInitScript(() => localStorage.setItem('nova.lang', 'fr'));
+    await page.route('**/api/v1/schedule', route => route.fulfill({ json: storedSchedule }));
+    states.boostable = { ...fourModes('scheduleWaiting') };
+    await fakeCharger(page, 'boostable', true);
+    async function targets(root: Locator) {
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
+      for (const target of await root.locator('button, input, select').all()) {
+        const box = await target.evaluate(element => {
+          const { width, height } = (element.closest('label') ?? element).getBoundingClientRect();
+          return { width, height, html: element.outerHTML };
+        });
+        expect(Math.min(box.width, box.height), box.html).toBeGreaterThanOrEqual(44);
+      }
+    }
+    await page.getByRole('button', { name: 'Boost', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Boost' });
+    await expect(dialog.getByRole('slider')).toBeVisible();
+    await targets(dialog);
+    await page.goto('/#schedule');
+    await expect(page.getByRole('group', { name: 'Jours' })).toHaveCount(6);
+    await targets(page.locator('main'));
+  });
+}
 
 test('scenario_smallest_phone, the solar banners in French with three modes', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 640 });

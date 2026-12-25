@@ -48,18 +48,23 @@ export function solarInputs(settings: Pick<SolarSettings, 'enabled' | 'reference
   return { used, shown };
 }
 
+/** Whether the sun sets the current: mode Solar, or mode Scheduled when it decides (design D1). */
+export function sunDecides(state: State): boolean {
+  return state.mode === 'solar' || (state.mode === 'scheduled' && !!state.solar && state.solar.state !== 'off');
+}
+
 /** Whether the charge is paused only because there is not enough sun: only the user can keep it from starting. */
 export function waitsForSun(state: State): boolean {
-  return state.mode === 'solar' && state.vehicle_connected === true && state.limits.binding === 'solar'
+  return sunDecides(state) && state.vehicle_connected === true && state.limits.binding === 'solar'
     && (state.limits.caps.solar ?? MIN_CHARGE_MA) < MIN_CHARGE_MA
     && state.closed_gates.every(gate => gate === 'below_minimum');
 }
 
 export type SolarBanner = { key: string; why?: string; holdMs?: number; warning?: boolean };
 
-/** The Charge banner in mode Solar, or null when another cap decides. `why` is a message key. */
+/** The Charge banner while the sun decides, or null when another cap decides. `why` is a message key. */
 export function solarBanner(state: State): SolarBanner | null {
-  if (state.mode !== 'solar') return null;
+  if (!sunDecides(state)) return null;
   const paused = state.status.paused_by;
   if (paused === 'user_pause' || paused === 'external') return { key: `charge.paused.${paused}` };
   if (state.limits.binding !== 'solar') return null;

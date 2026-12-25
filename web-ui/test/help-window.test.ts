@@ -119,7 +119,8 @@ const pages: Record<string, [string, Topic][]> = {
     ['Help: Meter value is too old after (seconds)', 'refresh_delay'],
   ],
   '#installer': [['Help: Extra host names', 'extra_host_names']],
-  '#charge': [['Help: This charge', 'session_limit']],
+  '#schedule': [['Help: Schedule charging', 'schedule'], ['Help: Stop at a goal', 'goal'], ['Help: Time zone', 'time_zone']],
+  '#charge': [['Help: This charge', 'session_limit'], ['Help: Boost', 'boost']],
 };
 
 describe('the "?" buttons', () => {
@@ -127,12 +128,17 @@ describe('the "?" buttons', () => {
     const used = Object.values(pages).flat();
     expect([...new Set(used.map(([, topic]) => topic))].sort()).toEqual([...topics].sort());
     for (const [, topic] of used) fake.http.on('GET', raw(topic, 'en'), text(200, help(`About ${topic}.`)));
-    await start('#measurements');
+    fake.http.on('GET', '/api/v1/schedule', json(200, {
+      enabled: true, slots: [{ days: 127, start_minute: 1320, end_minute: 360 }], sun_outside: false, goal_wh: 15000, time_zone: null,
+    }));
+    // Mode Solar offers Boost, which has its own "?".
+    await start('#measurements', { state: { ...stateFixture('sheddingActive'), mode: 'solar' } });
     for (const [hash, table] of Object.entries(pages)) {
       await go(hash);
       if (hash === '#installer') await unfold();
       if (hash === '#charge') {
         await fireEvent.click(screen.getByRole('button', { name: 'This charge' }));
+        await fireEvent.click(screen.getByRole('button', { name: 'Boost' }));
         await settle();
       }
       expect(helpButtons().map(b => b.getAttribute('aria-label')).sort(), hash).toEqual(table.map(([name]) => name).sort());

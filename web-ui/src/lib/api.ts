@@ -6,9 +6,9 @@ import { storedToken, storeToken, tokenFormat } from './prefs';
 
 /** Codes of `api/openapi.yaml` error bodies, plus the three the client itself produces. */
 export type ApiCode =
-  | 'body_too_large' | 'busy' | 'charge_in_progress' | 'clock_not_set' | 'command_refused' | 'confirmation_required' | 'console_disabled' | 'controller_disabled'
+  | 'body_too_large' | 'boost_not_needed' | 'busy' | 'charge_in_progress' | 'clock_not_set' | 'command_refused' | 'confirmation_required' | 'console_disabled' | 'controller_disabled'
   | 'controller_state_unknown' | 'controller_total_changed' | 'duration_out_of_range' | 'energy_out_of_range' | 'gate_closed' | 'image_not_confirmed' | 'image_too_large'
-  | 'import_not_allowed' | 'limits_not_set' | 'save_pending' | 'session_changing' | 'solar_mode_active' | 'solar_off' | 'texts_too_long'
+  | 'import_not_allowed' | 'limits_not_set' | 'save_pending' | 'schedule_mode_active' | 'schedule_off' | 'session_changing' | 'solar_mode_active' | 'solar_off' | 'texts_too_long'
   | 'invalid_body' | 'invalid_field' | 'invalid_image' | 'length_required' | 'limit_out_of_range' | 'link_not_ready' | 'locked_out'
   | 'method_not_allowed' | 'mode_off' | 'not_found' | 'origin_rejected' | 'ota_unavailable' | 'outcome_unknown'
   | 'pause_not_confirmed' | 'pin_already_set' | 'pin_not_set' | 'pin_required' | 'recovery_required' | 'scan_failed'

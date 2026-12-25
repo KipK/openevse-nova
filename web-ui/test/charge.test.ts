@@ -232,16 +232,19 @@ describe('6.2 D5 main action rows', () => {
   });
 
   it('no state renders a clickable placeholder', async () => {
+    fake.http.on('GET', '/api/v1/schedule', apiError(503, 'busy'));
     await start('charging');
     const actions = ['Normal', 'Off', 'Pause', 'Resume', 'Stay paused', 'Switch back to Normal', 'Details',
-      'Resume without limit', 'Permanent', 'Temporary', 'This charge', 'Decrease limit', 'Increase limit', 'Apply limit', 'Clear temporary limit', 'Charging limit'];
+      'Resume without limit', 'Permanent', 'Temporary', 'This charge', 'Decrease: Current', 'Increase: Current', 'Apply limit', 'Charging limit',
+      'Solar', 'Scheduled', 'Boost'];
     for (const [name, snapshot] of Object.entries(fixtures.states)) {
       if (snapshot.installer.pin_status === 'unclaimed' || snapshot.installer.commissioned === false) continue;
       await send(name);
       expect(screen.queryByRole('button', { name: /^(—|Stopping…)$/ })).toBeNull();
       expect(within(screen.getByRole('main')).queryByRole('link')).toBeNull();
       for (const enabled of screen.getAllByRole<HTMLButtonElement>('button').filter(button => !button.disabled)) {
-        expect(actions).toContain(enabled.getAttribute('aria-label') ?? enabled.textContent?.trim());
+        const said = enabled.getAttribute('aria-label') ?? enabled.textContent?.trim();
+        if (!said?.startsWith('Stop the Boost')) expect(actions).toContain(said);
       }
     }
   });
@@ -389,7 +392,7 @@ describe('D3 Charge health layers', () => {
 });
 
 describe('6.3 Charge limit editor', () => {
-  function range() { return screen.getByRole<HTMLInputElement>('slider', { name: 'Adjust charging limit' }); }
+  function range() { return screen.getByRole<HTMLInputElement>('slider', { name: 'Current' }); }
   function changeLimit(value: number) {
     return fireEvent.input(range(), { target: { value: String(value) } });
   }
@@ -424,7 +427,7 @@ describe('6.3 Charge limit editor', () => {
     await send('charging', snapshot => { snapshot.clock.state = 'unset'; });
     expect(button('Temporary').disabled).toBe(true);
     expect(screen.getByText('Set the charger clock first.')).toBeTruthy();
-    expect(screen.queryByRole('combobox')).toBeNull();
+    expect(screen.queryByRole('slider', { name: 'Duration' })).toBeNull();
   });
 
   it('preserves a draft across stream changes and clamps it if the maximum falls', async () => {
@@ -469,10 +472,9 @@ describe('6.3 Charge limit editor', () => {
     await fireEvent.click(button('Temporary'));
     expect(range().value).toBe('11');
     expect(button('This charge').disabled).toBe(false);
-    const duration = screen.getByRole<HTMLSelectElement>('combobox', { name: 'Duration' });
-    expect([...duration.options].at(0)?.textContent).toBe('1:00');
-    expect([...duration.options].at(-1)?.textContent).toBe('24:00:00');
-    await fireEvent.change(duration, { target: { value: '86400' } });
+    const duration = screen.getByRole<HTMLInputElement>('slider', { name: 'Duration' });
+    await fireEvent.input(duration, { target: { value: duration.max } });
+    expect(duration.getAttribute('aria-valuetext')).toBe('24 h');
     await fireEvent.click(button('Apply limit'));
     await advance(0);
     const requests = fake.http.sent('POST', path('temporary-limit'));
@@ -487,8 +489,8 @@ describe('6.3 Charge limit editor', () => {
     expect(range().max).toBe('6');
     expect(range().value).toBe('6');
     expect(range().disabled).toBe(true);
-    expect(button('Increase limit').disabled).toBe(true);
-    expect(button('Decrease limit').disabled).toBe(true);
+    expect(button('Increase: Current').disabled).toBe(true);
+    expect(button('Decrease: Current').disabled).toBe(true);
     await send('warning_installer_config_unreadable');
     expect(screen.queryByRole('slider')).toBeNull();
     expect(screen.getByText('Set the installation maximum before adjusting the limit.')).toBeTruthy();
@@ -497,12 +499,14 @@ describe('6.3 Charge limit editor', () => {
   it('clears the temporary limit through the runner', async () => {
     await start('temporary_limit');
     fake.http.on('POST', path('clear-temporary-limit'), accepted());
-    await fireEvent.click(button('Clear temporary limit'));
+    expect(screen.queryByRole('button', { name: 'Remove the limit' })).toBeNull();
+    await fireEvent.click(button('Temporary'));
+    await fireEvent.click(button('Remove the limit'));
     await advance(0);
     expect(fake.http.sent('POST', path('clear-temporary-limit'))).toHaveLength(1);
-    expect(button('Clear temporary limit').disabled).toBe(true);
+    expect(button('Remove the limit').disabled).toBe(true);
     await send('charging', snapshot => { snapshot.settings_rev = 9; });
-    expect(screen.queryByRole('button', { name: 'Clear temporary limit' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Remove the limit' })).toBeNull();
     expect(screen.queryByText('In progress…')).toBeNull();
   });
 });
@@ -515,20 +519,20 @@ describe('m2-session-limits web-ui', () => {
   }
   async function set(body: object) {
     fake.http.on('POST', path('session-limit'), accepted());
-    await fireEvent.click(button('Set'));
+    await fireEvent.click(button('Apply limit'));
     await advance(0);
     const requests = fake.http.sent('POST', path('session-limit'));
     expect(requests).toHaveLength(1);
     expect(JSON.parse(requests[0]!.body!)).toEqual(body);
   }
 
-  it('scenario_two_hours', async () => {
+  it('scenario_two_hours, scenario_fine_step', async () => {
     await start('charging');
     await thisCharge();
     expect(screen.getByText('The limit counts from now.')).toBeTruthy();
-    await fireEvent.click(button('Increase limit'));
-    expect(screen.getByText('2 h 30')).toBeTruthy();
-    await fireEvent.click(button('Decrease limit'));
+    await fireEvent.click(button('Increase: Duration'));
+    expect(stepper()).toBe('2 h 05');
+    await fireEvent.click(button('Decrease: Duration'));
     await set({ duration_s: 7200 });
     expect(screen.getByText('In progress…')).toBeTruthy();
     await send('charging', snapshot => { snapshot.settings_rev = 9; });
@@ -544,33 +548,113 @@ describe('m2-session-limits web-ui', () => {
     await start('charging');
     await thisCharge();
     await fireEvent.click(button('Energy'));
-    await fireEvent.click(button('Increase limit'));
+    await fireEvent.click(button('Increase: Energy'));
     await set({ energy_wh: 11000 });
   });
 
   it('keeps inside the bounds of the steps', async () => {
     await start('charging');
     await thisCharge();
-    for (let press = 0; press < 3; press += 1) await fireEvent.click(button('Decrease limit'));
-    expect(screen.getByText('30 min')).toBeTruthy();
-    expect(button('Decrease limit').disabled).toBe(true);
+    await slide('Duration', 1);
+    await fireEvent.click(button('Decrease: Duration'));
+    expect(stepper()).toBe('5 min');
+    expect(button('Decrease: Duration').disabled).toBe(true);
     await fireEvent.click(button('Energy'));
-    for (let press = 0; press < 9; press += 1) await fireEvent.click(button('Decrease limit'));
-    expect(button('Decrease limit').disabled).toBe(true);
+    for (let press = 0; press < 9; press += 1) await fireEvent.click(button('Decrease: Energy'));
+    expect(button('Decrease: Energy').disabled).toBe(true);
     await set({ energy_wh: 1000 });
   });
 
   const stepper = () => document.querySelector('.stepper strong')!.textContent;
-  const range = () => screen.getByRole<HTMLInputElement>('slider', { name: 'Adjust charging limit' });
+  const range = () => screen.getByRole<HTMLInputElement>('slider', { name: 'Current' });
+  const slider = (name: string) => screen.getByRole<HTMLInputElement>('slider', { name });
+  const slide = (name: string, position: number) => fireEvent.input(slider(name), { target: { value: String(position) } });
   const limited = (target: { target_s: number } | { target_wh: number }) => send('charging', snapshot => {
     snapshot.session_limit = { ...target, ...'target_s' in target ? { used_s: 0 } : { used_wh: 0 }, reached: false };
+  });
+
+  it('scenario_long_duration_in_one_gesture', async () => {
+    await start('charging');
+    await thisCharge();
+    const last = Number(slider('Duration').max);
+    const shown: (string | null)[] = [];
+    for (const position of [0, 1, last - 1, last]) {
+      await slide('Duration', position);
+      shown.push(stepper());
+    }
+    expect(shown).toEqual(['5 min', '10 min', '20 h', '24 h']);
+    await set({ duration_s: 86400 });
+  });
+
+  it('scenario_value_set_elsewhere', async () => {
+    await start('charging');
+    await limited({ target_wh: 7000 });
+    await thisCharge();
+    expect(stepper()).toBe('7 kWh');
+    expect(slider('Energy').value).toBe('1');
+    expect(slider('Energy').getAttribute('aria-valuetext')).toBe('7 kWh');
+    await slide('Energy', 2);
+    await set({ energy_wh: 10000 });
+  });
+
+  // An arrow moves a slider by one position: none may be a dead end.
+  it.each([{ target_wh: 3000 }, { target_s: 420 }])('a value between the first two positions leaves room below: %o', async target => {
+    await start('charging');
+    await limited(target);
+    await thisCharge();
+    const name = 'target_wh' in target ? 'Energy' : 'Duration';
+    expect(slider(name).value).toBe('1');
+    await slide(name, 0);
+    expect(stepper()).toBe('target_wh' in target ? '1 kWh' : '5 min');
+  });
+
+  it('scenario_temporary_limit', async () => {
+    await start('charging');
+    await fireEvent.click(button('Temporary'));
+    expect(screen.getAllByRole('slider').map(input => input.getAttribute('aria-label'))).toEqual(['Current', 'Duration']);
+    expect([...document.querySelectorAll('.stepper strong')].map(value => value.textContent)).toEqual(['16 A', '1 h']);
+    for (const name of ['Decrease: Current', 'Increase: Current', 'Decrease: Duration', 'Increase: Duration']) {
+      expect(button(name).disabled).toBe(false);
+    }
+    fake.http.on('POST', path('temporary-limit'), accepted());
+    await fireEvent.click(button('Increase: Duration'));
+    await fireEvent.click(button('Apply limit'));
+    await advance(0);
+    expect(JSON.parse(fake.http.sent('POST', path('temporary-limit'))[0]!.body!)).toEqual({ limit_ma: 16000, duration_s: 3900 });
+  });
+
+  it('offers only the removal of the choice shown', async () => {
+    const both = () => send('temporary_limit', snapshot => { snapshot.session_limit = { target_s: 7200, used_s: 0, reached: false }; });
+    await start('temporary_limit');
+    await both();
+    const removals = () => screen.queryAllByRole('button', { name: 'Remove the limit' });
+    expect(removals()).toHaveLength(0);
+    for (const [choice, command] of [['Temporary', 'clear-temporary-limit'], ['This charge', 'clear-session-limit']] as const) {
+      await fireEvent.click(button(choice));
+      expect(removals()).toHaveLength(1);
+      fake.http.on('POST', path(command), accepted());
+      await fireEvent.click(removals()[0]!);
+      await advance(0);
+      expect(fake.http.sent('POST', path(command))).toHaveLength(1);
+      // Confirmed, then another client sets both again.
+      await send('charging', snapshot => { snapshot.settings_rev = 9; });
+      await both();
+    }
+  });
+
+  it('still removes a temporary limit while the clock is not set', async () => {
+    await start('temporary_limit');
+    await send('temporary_limit', snapshot => { snapshot.clock.state = 'unset'; });
+    await fireEvent.click(button('Temporary'));
+    expect(button('Remove the limit').disabled).toBe(false);
+    expect(button('Apply limit').disabled).toBe(true);
   });
 
   it('a press keeps the kind shown when another client removes the limit', async () => {
     await start('charging');
     await limited({ target_wh: 10000 });
     await thisCharge();
-    await fireEvent.click(button('Increase limit'));
+    await fireEvent.click(button('Increase: Energy'));
     await send('charging');
     expect(stepper()).toBe('11 kWh');
     await set({ energy_wh: 11000 });
@@ -580,7 +664,7 @@ describe('m2-session-limits web-ui', () => {
     await start('charging');
     await thisCharge();
     await fireEvent.click(button('Energy'));
-    await fireEvent.click(button('Increase limit'));
+    await fireEvent.click(button('Increase: Energy'));
     await set({ energy_wh: 11000 });
     await send('charging', snapshot => {
       snapshot.settings_rev = 9;
@@ -606,7 +690,7 @@ describe('m2-session-limits web-ui', () => {
     expect(range().value).toBe('11');
 
     await thisCharge();
-    await fireEvent.click(button('Increase limit'));
+    await fireEvent.click(button('Increase: Duration'));
     await fireEvent.click(button('Permanent'));
     fake.http.on('POST', path('permanent-limit'), json(200, { settings_rev: 10 }));
     await fireEvent.click(button('Apply limit'));
@@ -617,17 +701,17 @@ describe('m2-session-limits web-ui', () => {
     });
     expect(screen.queryByText('In progress…')).toBeNull();
     await thisCharge();
-    expect(stepper()).toBe('2 h 30');
+    expect(stepper()).toBe('2 h 05');
   });
 
   it.each([
-    [{ target_s: 300 }, 'Increase limit', '30 min', { duration_s: 1800 }],
-    [{ target_s: 5000 }, 'Increase limit', '1 h 30', { duration_s: 5400 }],
-    [{ target_s: 5000 }, 'Decrease limit', '1 h', { duration_s: 3600 }],
-    [{ target_s: 85000 }, 'Increase limit', '24 h', { duration_s: 86400 }],
-    [{ target_wh: 1500 }, 'Increase limit', '2 kWh', { energy_wh: 2000 }],
-    [{ target_wh: 1500 }, 'Decrease limit', '1 kWh', { energy_wh: 1000 }],
-    [{ target_wh: 199500 }, 'Increase limit', '200 kWh', { energy_wh: 200000 }],
+    [{ target_s: 300 }, 'Increase: Duration', '10 min', { duration_s: 600 }],
+    [{ target_s: 5000 }, 'Increase: Duration', '1 h 25', { duration_s: 5100 }],
+    [{ target_s: 5000 }, 'Decrease: Duration', '1 h 20', { duration_s: 4800 }],
+    [{ target_s: 86300 }, 'Increase: Duration', '24 h', { duration_s: 86400 }],
+    [{ target_wh: 1500 }, 'Increase: Energy', '2 kWh', { energy_wh: 2000 }],
+    [{ target_wh: 1500 }, 'Decrease: Energy', '1 kWh', { energy_wh: 1000 }],
+    [{ target_wh: 199500 }, 'Increase: Energy', '200 kWh', { energy_wh: 200000 }],
   ])('from %o, %s goes to the step: %s', async (target, press, shown, body) => {
     await start('charging');
     await limited(target);
@@ -641,10 +725,10 @@ describe('m2-session-limits web-ui', () => {
     await start('charging');
     await limited({ target_s: 86400 });
     await thisCharge();
-    expect(button('Increase limit').disabled).toBe(true);
+    expect(button('Increase: Duration').disabled).toBe(true);
     await fireEvent.click(button('Energy'));
     await limited({ target_wh: 200000 });
-    expect(button('Increase limit').disabled).toBe(true);
+    expect(button('Increase: Energy').disabled).toBe(true);
   });
 
   it('says a missing meter value rather than the plug-in while the car is away', async () => {

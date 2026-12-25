@@ -6,13 +6,15 @@ import type { createConnection, State } from './connection.svelte';
 
 const CONFIRM_MS = 5000;
 
-export type Control = 'mode' | 'main' | 'limit';
+export type Control = 'mode' | 'main' | 'limit' | 'boost';
 
 export type Command =
   | { kind: 'mode'; mode: State['mode'] }
   | { kind: 'permanent-limit'; limitMa: number }
   | { kind: 'temporary-limit'; limitMa: number; durationS: number }
   | { kind: 'session-limit'; byEnergy: boolean; target: number }
+  | { kind: 'boost'; durationS: number | null }
+  | { kind: 'stop-boost' }
   | { kind: 'clear-temporary-limit' | 'clear-session-limit' | 'pause' | 'stay-paused' | 'resume' };
 
 export interface CommandFailure {
@@ -41,7 +43,7 @@ interface Attempt {
   accepted?: { revision: number; deadline: number };
 }
 
-const controls: readonly Control[] = ['mode', 'main', 'limit'];
+const controls: readonly Control[] = ['mode', 'main', 'limit', 'boost'];
 const idle: ControlState = { phase: 'idle' };
 
 function controlFor(command: Command): Control {
@@ -50,6 +52,8 @@ function controlFor(command: Command): Control {
     case 'pause':
     case 'stay-paused':
     case 'resume': return 'main';
+    case 'boost':
+    case 'stop-boost': return 'boost';
     default: return 'limit';
   }
 }
@@ -57,6 +61,7 @@ function controlFor(command: Command): Control {
 function bodyFor(command: Command) {
   switch (command.kind) {
     case 'mode': return { mode: command.mode };
+    case 'boost': return { duration_s: command.durationS };
     case 'permanent-limit': return { limit_ma: command.limitMa };
     case 'temporary-limit': return { limit_ma: command.limitMa, duration_s: command.durationS };
     case 'session-limit': return command.byEnergy ? { energy_wh: command.target } : { duration_s: command.target };
@@ -81,13 +86,22 @@ function confirms(state: State, command: Command, revision: number): boolean {
       return hasRevision && limitTarget(state.session_limit, command.byEnergy) === command.target;
     case 'clear-session-limit':
       return hasRevision && state.session_limit === null;
+    case 'boost': {
+      const left = state.boost?.left_s;
+      // A state from before the command may still show the Boost that this one replaces.
+      return hasRevision && left !== undefined && (command.durationS === null ? left === null
+        : left !== null && left <= command.durationS && left > command.durationS - 60);
+    }
+    case 'stop-boost':
+      return hasRevision && !state.boost;
     case 'pause':
       return state.requested.kind === 'pause' && pausedBy === 'user_pause';
     case 'stay-paused':
       return pausedBy === 'user_pause';
     case 'resume':
-      // In mode Solar a resume without sun ends as Nova's own pause, which the sun ends.
-      return state.requested.kind === 'run' || pausedBy === 'resuming' || (state.mode === 'solar' && pausedBy === 'gate');
+      // In modes Solar and Scheduled a resume may end as Nova's own pause, which the sun or a slot ends.
+      return state.requested.kind === 'run' || pausedBy === 'resuming'
+        || ((state.mode === 'solar' || state.mode === 'scheduled') && pausedBy === 'gate');
   }
 }
 
@@ -117,7 +131,7 @@ export function mapCommandError(error: ApiError, draftMa: number | null = null):
 }
 
 export function createCommandRunner(connection: ReturnType<typeof createConnection>) {
-  let states = $state.raw<Record<Control, ControlState>>({ mode: idle, main: idle, limit: idle });
+  let states = $state.raw<Record<Control, ControlState>>({ mode: idle, main: idle, limit: idle, boost: idle });
   let active = $state(true);
   let generation = connection.streamGeneration;
   const attempts = new Map<Control, Attempt>();
@@ -137,7 +151,7 @@ export function createCommandRunner(connection: ReturnType<typeof createConnecti
   function reset() {
     for (const control of controls) cancelTimer(control);
     attempts.clear();
-    states = { mode: idle, main: idle, limit: idle };
+    states = { mode: idle, main: idle, limit: idle, boost: idle };
   }
 
   function expire(control: Control) {

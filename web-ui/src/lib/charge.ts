@@ -3,6 +3,11 @@ import type { Command } from './commands.svelte';
 import { formatNumber, t } from './i18n.svelte';
 import { waitsForSun } from './solar';
 
+/** Whether Nova only waits for a slot: only the user can keep the charge from starting. */
+function waitsForSlot(state: State): boolean {
+  return state.vehicle_connected === true && state.closed_gates.length > 0 && state.closed_gates.every(gate => gate === 'schedule');
+}
+
 export const warningSymbol = '▲';
 
 export function formatDuration(seconds: number): string {
@@ -53,7 +58,7 @@ export function mainAction(state: State | null): { key: string; command?: Comman
   // Before the waits: the resume ends the limit, and is judged without it.
   if (state.session_limit?.reached) return { key: 'charge.action.resume_unlimited', command: { kind: 'resume' } };
   if (status.paused_by === 'gate' || status.paused_by === 'min_off_time') {
-    return resume_in_ms === null && !waitsForSun(state) ? null
+    return resume_in_ms === null && !waitsForSun(state) && !waitsForSlot(state) ? null
       : { key: 'charge.action.stay_paused', command: { kind: 'stay-paused' } };
   }
   if (requested.kind === 'run' && vehicle_connected) {
