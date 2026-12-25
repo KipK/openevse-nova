@@ -349,6 +349,37 @@ fn no_next_change_without_slots_or_when_they_cover_the_week() {
     assert_eq!(next_change(at(MAR_28, 0, 59), &paris(), &always), None);
 }
 
+#[test]
+fn next_change_with_offsets_more_than_a_day_apart() {
+    let far = zone(840, Some((-720, change(6, 1, 1, 60), change(1, 1, 1, 0))));
+    assert!(far.is_valid());
+    let list = slots(&[
+        slot(16, (23, 30), (23, 15)), // Friday
+        slot(MON, (0, 0), (2, 0)),
+    ]);
+    let now = 1_812_277_800;
+    let walked = next_change_by_walking(now, &far, &list);
+    assert_eq!(
+        walked,
+        Some(week_minute_at(now, 1_812_280_500, &far)),
+        "the walk"
+    );
+    assert_eq!(next_change(now, &far, &list), walked);
+}
+
+/// The last Tuesday of February is the 29th in 2028 and the 23rd in 2027.
+#[test]
+fn a_change_in_week_5_of_february() {
+    let february = zone(0, Some((60, change(2, 5, 2, 120), change(10, 5, 7, 180))));
+    let offset = |unix_s| local_time(unix_s, &february).offset_min;
+    let feb_29_2028 = 1_835_395_200;
+    assert_eq!(offset(at(feb_29_2028, 2, 0) - 1), 0);
+    assert_eq!(offset(at(feb_29_2028, 2, 0)), 60);
+    let feb_23_2027 = 1_803_340_800;
+    assert_eq!(offset(at(feb_23_2027, 2, 0) - 1), 0);
+    assert_eq!(offset(at(feb_23_2027, 2, 0)), 60);
+}
+
 // The properties.
 
 fn lord_howe() -> Zone {
@@ -363,12 +394,28 @@ fn midnight() -> Zone {
     zone(-180, Some((-120, change(3, 2, 1, 0), change(10, 2, 1, 0))))
 }
 
+/// Summer time that starts in the first days of January, at times still December in UTC.
+fn january() -> Zone {
+    zone(600, Some((660, change(1, 1, 5, 60), change(10, 1, 7, 180))))
+}
+
+/// The two offsets as far apart as they may be.
+fn far_apart(normal_min: i16, summer_min: i16) -> Zone {
+    zone(
+        normal_min,
+        Some((summer_min, change(6, 1, 1, 60), change(1, 1, 1, 0))),
+    )
+}
+
 fn any_zone() -> impl Strategy<Value = Zone> {
     prop_oneof![
         4 => Just(paris()),
         2 => Just(sydney()),
         2 => Just(lord_howe()),
         1 => Just(midnight()),
+        1 => Just(january()),
+        1 => Just(far_apart(840, -720)),
+        1 => Just(far_apart(-720, 840)),
         1 => (-720i16..=840).prop_map(|offset| zone(offset, None)),
     ]
 }
@@ -414,22 +461,35 @@ fn around_a_change(zone: Zone) -> impl Strategy<Value = u64> {
     (proptest::sample::select(changes), offset).prop_map(|(t, d)| t.saturating_add_signed(d))
 }
 
-/// Walks every UTC minute of 15 days.
-fn next_change_by_walking(now: u64, zone: &Zone, list: &Slots) -> Option<u32> {
+/// An instant around a change, or around 1 January 2027 or 2028.
+fn any_instant(zone: Zone) -> impl Strategy<Value = u64> {
+    let new_year = proptest::sample::select(vec![1_798_761_600u64, 1_830_297_600]);
+    prop_oneof![
+        3 => around_a_change(zone),
+        1 => (new_year, -16 * 86_400i64..16 * 86_400)
+            .prop_map(|(t, d)| t.saturating_add_signed(d)),
+    ]
+}
+
+/// The local minute of `unix_s`, from Monday 00:00 of the week of `now`.
+fn week_minute_at(now: u64, unix_s: u64, zone: &Zone) -> u32 {
     let start = local_time(now, zone);
     let monday_s = start.local_s.div_euclid(60) * 60 - i64::from(start.week_minute()) * 60;
-    let was = in_slot(start, list);
+    let minute = (local_time(unix_s, zone).local_s - monday_s) / 60;
+    if minute < 0 {
+        (minute + i64::from(WEEK_MINUTES)) as u32
+    } else {
+        minute as u32
+    }
+}
+
+/// Walks every UTC minute of 15 days.
+fn next_change_by_walking(now: u64, zone: &Zone, list: &Slots) -> Option<u32> {
+    let was = inside(now, zone, list);
     (now / 60 + 1..=now / 60 + 15 * 1440)
-        .map(|minute| local_time(minute * 60, zone))
-        .find(|t| in_slot(*t, list) != was)
-        .map(|t| {
-            let minute = (t.local_s - monday_s) / 60;
-            if minute < 0 {
-                (minute + i64::from(WEEK_MINUTES)) as u32
-            } else {
-                minute as u32
-            }
-        })
+        .map(|minute| minute * 60)
+        .find(|t| inside(*t, zone, list) != was)
+        .map(|t| week_minute_at(now, t, zone))
 }
 
 proptest! {
@@ -437,7 +497,7 @@ proptest! {
 
     #[test]
     fn next_change_agrees_with_a_walk_of_the_minutes(
-        (zone, now) in any_zone().prop_flat_map(|z| (Just(z), around_a_change(z))),
+        (zone, now) in any_zone().prop_flat_map(|z| (Just(z), any_instant(z))),
         list in any_slots(),
     ) {
         prop_assert_eq!(
@@ -449,7 +509,7 @@ proptest! {
     /// INV6: the answer depends on the local time and the slots alone.
     #[test]
     fn inv6_same_local_time_same_answer(
-        (zone, now) in any_zone().prop_flat_map(|z| (Just(z), around_a_change(z))),
+        (zone, now) in any_zone().prop_flat_map(|z| (Just(z), any_instant(z))),
         list in any_slots(),
         other_offset in -720i16..=840,
         weeks in 1u64..100,

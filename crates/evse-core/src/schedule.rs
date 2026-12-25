@@ -322,7 +322,7 @@ pub fn in_slot(at: LocalTime, slots: &Slots) -> bool {
 /// [`WEEK_MINUTES`] or more in a later week. `None` if it does not change.
 ///
 /// The answer can only be an edge of a slot, read with either offset, or a clock change: with
-/// 6 slots that is at most 6 slots x 19 days x 2 edges x 2 offsets = 456 candidates and 8
+/// 6 slots that is at most 6 slots x 21 days x 2 edges x 2 offsets = 504 candidates and 8
 /// changes, each judged in a few dozen operations.
 pub fn next_change(unix_s: u64, zone: &Zone, slots: &Slots) -> Option<u32> {
     let now_s = unix_s.min(MAX_UNIX_S) as i64;
@@ -344,8 +344,9 @@ pub fn next_change(unix_s: u64, zone: &Zone, slots: &Slots) -> Option<u32> {
         consider(*at_s);
     }
     let today = now.local_s.div_euclid(DAY_S);
-    // Two days back for a slot that started before today; 16 ahead covers the 15 days.
-    for day in today - 2..=today + 16 {
+    // The two offsets of a zone may be 26 h apart, so a future instant may carry a local date
+    // some days off today's: 3 back (a slot also ends the day after) and 17 ahead.
+    for day in today - 3..=today + 17 {
         let bit = 1u8 << ((day + 3).rem_euclid(7));
         for slot in slots.as_slice().iter().filter(|s| s.days & bit != 0) {
             let end_day = day + i64::from(slot.end_minute <= slot.start_minute);
