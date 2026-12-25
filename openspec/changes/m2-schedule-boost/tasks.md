@@ -14,8 +14,8 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 
 ## 1. `evse-core`: time and slots (`rust-dev`)
 
-- [ ] 1.1 Local time from UTC and a zone rule (D3). Verify: the scenarios of "Local time comes from a stored time zone"; INV11 against a table of about 2,000 instants written by a Node script from `Intl`, both committed [L1]
-- [ ] 1.2 Slots: in a slot, next change (D2). Verify: the scenarios of "Slots are weekly and in local time", "Clock changes shift no slot"; INV6; the scenarios "Next change in the missing hour", "Next change in the repeated hour", "Slot that loses a week"; `next_minute` against a reference that walks the UTC minutes of 15 days and converts each one, on random schedules placed around both changes, with a change of 30 min and a summer over January [L1]
+- [x] 1.1 Local time from UTC and a zone rule (D3). Verify: the scenarios of "Local time comes from a stored time zone"; INV11 against a table of about 2,000 instants written by a Node script from `Intl`, both committed [L1]
+- [x] 1.2 Slots: in a slot, next change (D2). Verify: the scenarios of "Slots are weekly and in local time", "Clock changes shift no slot"; INV6; the scenarios "Next change in the missing hour", "Next change in the repeated hour", "Slot that loses a week"; `next_minute` against a reference that walks the UTC minutes of 15 days and converts each one, on random schedules placed around both changes, with a change of 30 min and a summer over January [L1]
 - [ ] 1.3 Code review by a read-only `rust-dev`. Verify: findings fixed or answered
 
 ## 2. `config`: user record v3 (`senior-dev`)
