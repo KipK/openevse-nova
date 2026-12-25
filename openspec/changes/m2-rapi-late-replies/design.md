@@ -47,3 +47,4 @@ A first `$NK` with the id of the command keeps the step and marks it refused. No
 
 - [A resync lasts 1 s longer after a refusal, with no heartbeat pulse meanwhile] → the controller's timer is 30 s, and no pulse is sent during a resync today either.
 - [A late `$OK` can also be matched] → not changed: a payload that does not fit counts as a failed attempt; a control command taken as done too early is corrected by the polls of `$GS` (5 s) and `$GC` (5 s in states 0x02 and 0x03, 30 s otherwise).
+- [A local stop can be missed during the wait] → an older hole, 1 s wider: when the link comes back from `Down`, `evse-core` latches a stop on the controller (`$AT FE`) only while the link is down, not while it syncs (`charger/mod.rs` l.1043). It also needs a local wake whose `$AT 03` was lost. A resync step that times out (2 s) has it today. It is a defect of `evse-core`, to be handled on its own.
