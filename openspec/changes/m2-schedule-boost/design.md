@@ -167,14 +167,30 @@ The settings, the session limit and the schedule are three parts of the one valu
 *Alternative:* leave Scheduled to Solar within 10 s and say what comes back. It saves a quarter of the writes in the last row below, a continuous attack.
 *Alternative:* both directions at once. Nothing then bounds the writes of an alternation.
 
-| Case | Writes a day | Sector erases a day [est, 0.02 per write of about 140 B] | Lifetime |
+| Case | Writes a day | Sector erases a day [est, 0.02 per write of about 140 B; too low, see the measured table] | Lifetime |
 |---|---|---|---|
 | Normal use: a few mode changes, one session limit, 3 h of charging | 45, of which 37 for the meter | 0.6 | centuries |
 | Slot edges, goals, Boosts, time samples | 0 | 0 | |
 | Automation that changes a limit every second | 2,880 | 58 | about 23 years |
 | Hostile change of mode without a pause (Normal, Scheduled, Solar, Off in every 10 s) | 34,560 | 691 | about 1.9 years of continuous attack (2.6 without the urgent Scheduled to Solar; before this change about 5 with a v1 record, about 4 with a session and a temporary limit in it) |
 
-A typical record (two slots, "Europe/Paris") is about 75 B, half of the worst case. To be measured with the wear run of `nova-nvs` (task 2.4). If the third row falls under 20 years, the name of the zone leaves the record first: it is the largest part and only for display.
+**Measured** (task 2.4, wear run of `nova-nvs`, 10,000 writes of each record; the range goes from a unit whose other records are small to one where they are at their largest) [L1]:
+
+| User record | Erases per write | Every second (2,880 writes a day) | Hostile change of mode (34,560) |
+|---|---|---|---|
+| Two slots, "Europe/Paris", 52 B | 0.0165 to 0.0178 | 28.8 to 26.7 years | 2.4 to 2.2 years |
+| Largest, 128 B | 0.0357 to 0.0385 | **13.3 to 12.4 years** | 1.1 to 1.0 years |
+| Largest with a zone name of 1 byte, 89 B | 0.0256 to 0.0274 | 18.6 to 17.4 years | 1.5 to 1.4 years |
+
+Normal use stays above 1,800 years in every case. The estimate above was too low: 0.036 to 0.039 erases per write for the largest record, not 0.02. That record misses the target of 20 years for a change every second, and the 1.9 years that the owner accepted for the hostile row; the typical record holds both. The remedy planned first, the zone name out of the record, is not enough alone.
+
+| Option | Result |
+|---|---|
+| **Accept the figures of the largest record (recommended)** | v3 stays as it is. A change every second for 12 years is not a use |
+| A longer pause before a limit or a schedule is stored, about 50 s instead of 30 s | 20 years for a change every second; a power cut loses up to 50 s of changes; the hostile row does not move |
+| A smaller record | A new v3 format, to be chosen before group 4 builds on it |
+
+**Waits for the owner.** Until then the wear test holds the largest record to floors just under the measures, 12 years and 1 year.
 
 ### D9. API, state
 
