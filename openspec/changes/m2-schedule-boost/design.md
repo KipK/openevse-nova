@@ -120,7 +120,7 @@ Most often the link is down before those 15 s (A17): its closed gate already can
 Not concerned:
 - A resume whose start command has not left: it waits, as one made in the evening does.
 - An answered one: the next reading decides, as today.
-- Mode Solar, where a cloud takes nothing back of what the user asked: the wait of today, unchanged. **Open (task 0.1):** with A17, a `$FE` that is never answered gives the external stop back there too, so the scenario "Cloud in mode Solar" holds only while the link stays up.
+- Mode Solar, where a cloud takes nothing back of what the user asked: the wait of today, unchanged. With A17, a `$FE` that is never answered gives the external stop back there too: so it was before this change, it errs on the side of a car that waits, and the scenario "Cloud in mode Solar" says "the link stays up".
 
 A resume by command, cut by the end of a slot, could be said to stand as under a cloud. One rule for every end of Full is smaller, and errs on the side of a car that waits, with "paused externally" on the screen.
 
