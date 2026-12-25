@@ -9,9 +9,10 @@ const path = '/api/v1/installer/mqtt';
 const advance = vi.advanceTimersByTimeAsync;
 const settings = {
   enabled: true, host: 'broker.lan', port: 1883, protocol: '5', client_id: 'nova-garage', user: 'nova', base_topic: 'nova/garage',
+  home_assistant: false, accept_commands: false,
 };
 const status = {
-  state: 'connected', last_error: null, last_error_age_ms: null, connected_for_ms: 800,
+  state: 'connected', last_error: null, last_error_age_ms: null, connected_for_ms: 800, commands_refused: false,
   dropped: { retained: 0, unknown_topic: 0, oversized: 0 },
 };
 const document_ = (extra: Record<string, Json> = {}, over: Record<string, Json> = {}): Json =>
@@ -96,7 +97,8 @@ it('scenario_password_left_untouched', async () => {
   await advance(0);
   const sent = body();
   expect(sent).not.toHaveProperty('password');
-  expect(sent).toEqual({ ...settings, host: 'other.lan' });
+  const { home_assistant: _, accept_commands: __, ...connection } = settings;
+  expect(sent).toEqual({ ...connection, host: 'other.lan' });
   expect(screen.getByText('Saved and applied. Nova reconnects now.')).toBeTruthy();
 });
 
@@ -292,4 +294,84 @@ it('drops a read that was started before a save', async () => {
   fake.ws.last.sendState(stateFixture('charging'));
   await advance(0);
   expect(field(/Broker host/).value).toBe('saved.lan');
+});
+
+const save = async () => {
+  await fireEvent.submit(field('Password').form!);
+  await advance(0);
+};
+const commandsHint = 'Anyone who can publish on the broker can control charging.';
+const entitiesStay = /Home Assistant will keep the entities/;
+
+it('shows Home Assistant and commands off on a first visit, and sends each only when changed', async () => {
+  fake.http.on('PUT', path, json(200, document_({}, { home_assistant: true })));
+  await start();
+  expect(field('Home Assistant').checked).toBe(false);
+  expect(field('Accept commands').checked).toBe(false);
+  expect(screen.getByText(commandsHint).id).toBe(field('Accept commands').getAttribute('aria-describedby'));
+  await fireEvent.click(field('Home Assistant'));
+  await save();
+  expect(body(0).home_assistant).toBe(true);
+  expect(body(0)).not.toHaveProperty('accept_commands');
+  await save();
+  expect(body(1)).not.toHaveProperty('home_assistant');
+});
+
+it.each([['an edited', true], ['an untouched', false]])('does not turn commands on again from %s page left open', async (_, edited) => {
+  const on = { home_assistant: true, accept_commands: true };
+  fake.http.on('PUT', path, json(200, document_()));
+  await start(json(200, document_({}, on)), json(200, document_()));
+  if (edited) await fireEvent.input(field(/Broker host/), { target: { value: 'typed.lan' } });
+  fake.ws.last.sendState(stateFixture('charging'));
+  await advance(6000);
+  expect(fake.http.sent('GET', path).length).toBeGreaterThan(1);
+  await save();
+  expect(body()).not.toHaveProperty('accept_commands');
+  expect(body()).not.toHaveProperty('home_assistant');
+});
+
+it('sends commands turned off', async () => {
+  fake.http.on('PUT', path, json(200, document_()));
+  await start(json(200, document_({}, { accept_commands: true })));
+  await fireEvent.click(field('Accept commands'));
+  await save();
+  expect(body().accept_commands).toBe(false);
+});
+
+it('warns that the entities stay when MQTT is unchecked with Home Assistant stored on', async () => {
+  await start(json(200, document_({}, { home_assistant: true })));
+  expect(screen.queryByText(entitiesStay)).toBeNull();
+  await fireEvent.click(field('Enable MQTT'));
+  const warning = screen.getByText(entitiesStay);
+  expect(screen.getByRole('button', { name: 'Save' }).getAttribute('aria-describedby')).toContain(warning.id);
+});
+
+it('does not warn when Home Assistant was never stored on', async () => {
+  await start();
+  await fireEvent.click(field('Home Assistant'));
+  await fireEvent.click(field('Enable MQTT'));
+  expect(screen.queryByText(entitiesStay)).toBeNull();
+});
+
+it.each([true, false])('says whether the broker refuses commands (%s)', async refused => {
+  await start(json(200, document_({ commands_refused: refused, last_error: refused ? 'refused' : null, last_error_age_ms: 400 })));
+  expect(!!screen.queryByText(/does not let commands through\. Measurements still work\./)).toBe(refused);
+  expect(!!screen.queryByText(/refused the connection or a topic/)).toBe(refused);
+  expect(screen.getByText(/^Connected/)).toBeTruthy();
+});
+
+it('gives the reason of a refused base topic', async () => {
+  fake.http.on('PUT', path, apiError(422, 'invalid_field', { field: 'base_topic' }));
+  await start();
+  await fireEvent.input(field(/Base topic/), { target: { value: 'homeassistant' } });
+  await save();
+  expect(screen.getByText(/not “homeassistant” or below it, nor “set” as last part/)).toBeTruthy();
+});
+
+it('shows the two options and the broker text in French', async () => {
+  setLang('fr');
+  await start();
+  expect(field('Home Assistant')).toBeTruthy();
+  expect(field('Accepter les commandes')).toBeTruthy();
+  expect(screen.getByText('Toute personne qui peut publier sur le broker peut piloter la charge.')).toBeTruthy();
 });

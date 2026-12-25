@@ -20,7 +20,7 @@ const meters = {
 };
 const sun = { enabled: true, reference: 'grid', accepted_grid_power_w: 0, hold_s: 300, battery: 'car_first', refresh_delay_s: 90 };
 const mqtt = {
-  enabled: true, host: 'broker.lan', port: 1883, protocol: '5', client_id: 'nova', user: '', base_topic: 'nova/garage', password_set: false,
+  enabled: true, host: 'broker.lan', port: 1883, protocol: '5', client_id: 'nova', user: '', base_topic: 'nova/garage', home_assistant: false, accept_commands: false, password_set: false,
   status: { state: 'connected', last_error: null, last_error_age_ms: null, connected_for_ms: 800, dropped: { retained: 0, unknown_topic: 0, oversized: 0 } },
 };
 const settings = { enabled: true, power_limit_w: 9000, current_limit_ma: null, refresh_delay_s: 60, fallback: 'stop', rise_filter_s: 60 };
@@ -107,7 +107,7 @@ const pages: Record<string, [string, Topic][]> = {
     ['Help: Power limit received', 'grid_power_limit'], ['Help: Use retained values', 'use_retained'],
     ['Help: Battery power', 'battery_power'], ['Help: Solar power for the car', 'solar_power'],
   ],
-  '#mqtt': [['Help: Enable MQTT', 'mqtt']],
+  '#mqtt': [['Help: Enable MQTT', 'mqtt'], ['Help: Home Assistant', 'home_assistant']],
   '#shedding': [
     ['Help: Enable load shedding', 'shedding'], ['Help: Power limit (W or VA)', 'power_limit'],
     ['Help: Current limit per phase (A)', 'current_limit'], ['Help: Meter value is too old after (seconds)', 'refresh_delay'],
