@@ -65,9 +65,10 @@ Nova takes another route. It is one `no_std` Rust program running directly on th
   time. The RAM budget is part of the design, and the build checks it:
   - the linker refuses a main stack under 32 KB;
   - the build refuses an image over its size gate.
-- **Small and reproducible images.** The release image is about 1.28 MB today. That covers Wi-Fi
+- **Small and reproducible images.** The release image is about 1.33 MB today. That covers Wi-Fi
   with access-point fallback, DHCP, mDNS, SNTP, MQTT, power-cut-safe storage, the HTTP and
-  WebSocket API, the web UI, over-the-air updates, load shedding, solar charging and session limits.
+  WebSocket API, the web UI, over-the-air updates, load shedding, solar and
+  scheduled charging, and session limits.
   Two builds of the same commit are byte-identical on any machine.
 - **The same code on a PC and on the chip.** The domain crates are plain `no_std` libraries:
   - the RAPI codec;
@@ -143,8 +144,9 @@ driver is mature enough, Nova can drop the blobs. That is a direction, not a dat
   - the cable (PP);
   - load shedding;
   - the user;
-  - solar;
-  - the schedule.
+  - solar.
+
+  The schedule and a session limit only open or close the charge: they set no current.
 
   No source can raise the current above another source's cap. External data (meter, vehicle) is
   untrusted and expires. Commands that could disable a controller safety check cannot be expressed in
@@ -273,7 +275,7 @@ An item is ticked once it is done and verified at least on host tests (L1). Deta
 - [x] A load shedding pause resumes by itself after Nova restarts, crashes or is updated
 - [x] Solar charging (optional): charges with the power your panels would send to the grid, home battery included ([guide](docs/en/solar-charging.md)); checked on a charger without a vehicle, not yet in a home with panels
 - [x] Session limits: stop a charge after a time or an energy, kept across a restart ([guide](docs/en/user-guide.md)); checked on a dev board with a simulated car, not yet with a real vehicle
-- [ ] Scheduled mode and Boost
+- [x] Scheduled charging (optional): weekly slots, an energy goal, the sun outside the slots; and Boost, to charge now ([guide](docs/en/scheduled-charging.md)); checked on a dev board with a simulated car, not yet with a real vehicle
 
 **M3: Home Assistant and MQTT**
 - [ ] "Nova HA" integration (HACS)

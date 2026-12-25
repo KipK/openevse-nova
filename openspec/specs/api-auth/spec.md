@@ -7,7 +7,7 @@ Defines who may do what through Nova's local interfaces: open user-level access 
 ## Requirements
 
 ### Requirement: User-level access is open on the LAN
-Reading state, info and events, and submitting the user charging commands (mode, limits, pause, resume), SHALL NOT require a credential. Installer resources SHALL require a valid installer session.
+Reading state, info, events and the schedule, changing the schedule, and submitting the user charging commands (mode, limits, pause, resume, Boost) SHALL NOT require a credential. Installer resources SHALL require a valid installer session.
 
 #### Scenario: User command without a token
 - **WHEN** a same-origin client posts {"mode": "off"} without an Authorization header
@@ -16,6 +16,10 @@ Reading state, info and events, and submitting the user charging commands (mode,
 #### Scenario: Installer resource without a token
 - **WHEN** a client reads /api/v1/installer/limits without an Authorization header
 - **THEN** the response is 401 with code "unauthorized"
+
+#### Scenario: Schedule without a token
+- **WHEN** a same-origin client puts a valid schedule without an Authorization header
+- **THEN** the schedule is stored
 
 ### Requirement: Installer PIN is stored as a salted password hash
 The installer PIN SHALL be 6 to 32 printable ASCII characters and SHALL be stored only as PBKDF2-HMAC-SHA256 with a 16-byte random salt and a stored iteration count. Verification SHALL compare in constant time.

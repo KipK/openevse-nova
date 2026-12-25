@@ -179,7 +179,7 @@ With a rise filter of W s, a rise SHALL never take the shedding cap above any va
 - **THEN** the applied cap stays 10000 mA, and rises with the next grid power reading that comes after the rise filter time
 
 ### Requirement: A restart after a shedding stop never waits for the rise filter
-After a shedding stop (the fallback `stop`, or a shedding cap below 6000 mA), the shedding cap SHALL be the cap computed from fresh data in the first control turn where it is at least 6000 mA and every needed input is live. The restart SHALL wait only for Nova's resume rules, never for the rise filter. In mode Solar, the solar cap SHALL also ask for its 60 s of steady surplus.
+After a shedding stop (the fallback `stop`, or a shedding cap below 6000 mA), the shedding cap SHALL be the cap computed from fresh data in the first control turn where it is at least 6000 mA and every needed input is live. The restart SHALL wait only for Nova's resume rules, never for the rise filter. While the sun decides, the solar cap SHALL also ask for its 60 s of steady surplus.
 
 #### Scenario: Meter back after a stop
 - **WHEN** the rise filter is 300 s, the fallback `stop` paused the charge, and grid power becomes live again with a computed cap of 16000 mA

@@ -83,7 +83,7 @@ The end of a session, as `energy-meter` defines it, SHALL end the limit, reached
 - **THEN** the limit stays in force
 
 ### Requirement: A resume ends a reached limit
-With the limit reached, a resume command, a short press that acts as a resume, and a change from mode Off to another mode SHALL end the limit first, then follow their own rules as if it had never been set. A refused resume SHALL leave the limit reached. With the limit not reached, none of them SHALL change it.
+With the limit reached, a resume command, a short press that acts as a resume, a Boost, and a change from mode Off to another mode SHALL end the limit first, then follow their own rules as if it had never been set. A refused one SHALL leave the limit reached. With the limit not reached, none of them SHALL change it.
 
 #### Scenario: Resume without limit
 - **WHEN** the limit was reached more than 30 s ago, every other gate is open, and the user sends resume
@@ -108,6 +108,10 @@ With the limit reached, a resume command, a short press that acts as a resume, a
 #### Scenario: Resume before the limit is reached
 - **WHEN** a limit of 7200 s has 3600 s counted, the user pauses, then resumes
 - **THEN** the limit is still in force with 3600 s counted
+
+#### Scenario: Boost
+- **WHEN** the limit was reached more than 30 s ago in mode Solar and the user starts a Boost with no surplus
+- **THEN** no limit is in force and `$FE` is sent
 
 ### Requirement: Removing or replacing a reached limit reopens its gate
 When a reached limit is removed or replaced, the gate SHALL open and the charge SHALL resume by the rules of a pause by Nova: after the resume dwell, with every gate open, and with no user pause or external stop.
