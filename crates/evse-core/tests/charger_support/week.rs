@@ -110,8 +110,19 @@ impl House {
         sun: Sun,
         unix_s: Option<u64>,
     ) -> House {
+        House::with_schedule_on(3, ctl, mode, schedule, sun, unix_s)
+    }
+
+    pub fn with_schedule_on(
+        phases: u8,
+        ctl: FakeController,
+        mode: Mode,
+        schedule: Schedule,
+        sun: Sun,
+        unix_s: Option<u64>,
+    ) -> House {
         let cfg = ChargerConfig {
-            installer_phases: 3,
+            installer_phases: phases,
             ..config()
         };
         let mut house = House::with(cfg, option_on(), mode, sun, ctl);
@@ -183,6 +194,11 @@ impl House {
             "{:?}",
             self.h.bodies_from(from)
         );
+        self.refuse_currents();
+    }
+
+    /// The rest of it, once that `$FE` left.
+    pub fn refuse_currents(&mut self) {
         for _ in 0..200 {
             self.h.ctl.override_next("SC", Override::Nk(""));
         }

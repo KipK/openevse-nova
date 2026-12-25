@@ -14,7 +14,9 @@ use evse_core::charger::{
     BOOST_MAX_S, BOOST_MIN_S, MIN_OFF_MS,
 };
 use evse_core::constraints::{Gate, Gates};
+use evse_core::measurement::Quantity;
 use evse_core::shedding::Settings as Shedding;
+use evse_core::solar::Reference;
 use link_support::Override;
 
 const HOUR_S: u32 = 3_600;
@@ -452,23 +454,117 @@ fn scenario_boost_ends_in_full_sun() {
     assert_eq!(house.h.count(from, "FS") + house.wakes(from), 0);
 }
 
+/// Mode Solar, a car that draws up to `car_max_ma`, and a Boost since `ms`, which started the charge
+/// or raised the one of the sun. The meter reads every `period_ms`.
+fn boost_over(
+    phases: u8,
+    reference: Reference,
+    car_max_ma: u32,
+    sun: Sun,
+    period_ms: u64,
+    ms: u64,
+) -> House {
+    let start = Some(at(0, 19, 0));
+    let mut house = House::with_schedule_on(phases, car(), Mode::Solar, night(), sun, start);
+    house.settings().reference = reference;
+    house.h.grid.as_mut().unwrap().configured |= 1 << Quantity::SolarPower.index();
+    house.car_max_ma = car_max_ma;
+    house.until(at(0, 19, 10));
+    house.period_ms = period_ms;
+    house.sun(sun);
+    house.command(boost(HOUR_S));
+    house.run(ms);
+    assert!(house.is_charging());
+    house
+}
+
+fn stops_in_the_same_turn(house: &mut House) {
+    let from = house.h.sent.len();
+    house.command(Command::StopBoost);
+    assert_eq!(house.cap(), 0, "in the same turn");
+    house.run(1_000);
+    assert_eq!(house.h.count(from, "FS"), 1);
+}
+
+fn goes_on(house: &mut House) {
+    let from = house.h.sent.len();
+    house.command(Command::StopBoost);
+    house.run(60_000);
+    assert!(house.is_charging() && house.cap() >= 6_000);
+    assert_eq!(house.h.count(from, "FS") + house.wakes(from), 0);
+}
+
+const REFERENCES: [Reference; 2] = [Reference::Grid, Reference::SolarPower];
+
 /// The newest reading is from before the car drew: its current is no sun.
 #[test]
 fn a_boost_stopped_before_the_meter_saw_the_car_leaves_no_hold() {
-    for sun in [NIGHT, Sun::Spare(500)] {
-        let mut house = House::with_schedule(car(), Mode::Solar, night(), sun, Some(at(0, 19, 0)));
-        house.until(at(0, 19, 10));
-        house.period_ms = 60_000;
-        house.sun(sun);
-        house.command(boost(HOUR_S));
-        house.run(10_000);
-        assert!(house.is_charging());
-        let from = house.h.sent.len();
-        house.command(Command::StopBoost);
-        assert_eq!(house.cap(), 0, "in the same turn");
-        house.run(1_000);
-        assert_eq!(house.h.count(from, "FS"), 1);
+    for phases in [1, 3] {
+        for reference in REFERENCES {
+            // 3 A are left at most on one phase, 1 A on three.
+            for sun in [NIGHT, Sun::Spare(700)] {
+                let mut house = boost_over(phases, reference, 32_000, sun, 60_000, 10_000);
+                stops_in_the_same_turn(&mut house);
+            }
+        }
     }
+}
+
+#[test]
+fn a_boost_that_ends_in_the_sun_hands_the_charge_over() {
+    for phases in [1, 3] {
+        for reference in REFERENCES {
+            goes_on(&mut boost_over(
+                phases, reference, 32_000, DAY, 10_000, 60_000,
+            ));
+        }
+    }
+}
+
+/// A car that takes 3 A of the 6 A or more that it may.
+#[test]
+fn a_boost_that_ends_on_a_car_that_draws_little() {
+    // 4 A of sun, read before the car drew: 7 A with the current since.
+    let mut house = boost_over(3, Reference::Grid, 3_000, Sun::Spare(2_800), 60_000, 10_000);
+    stops_in_the_same_turn(&mut house);
+    // The meter has seen the car: it buys nothing, so 6 A are right, as in mode Solar.
+    goes_on(&mut boost_over(
+        3,
+        Reference::Grid,
+        3_000,
+        Sun::Spare(2_800),
+        10_000,
+        60_000,
+    ));
+    let mut house = boost_over(3, Reference::Grid, 3_000, Sun::Spare(700), 10_000, 60_000);
+    stops_in_the_same_turn(&mut house);
+    goes_on(&mut boost_over(
+        3,
+        Reference::Grid,
+        3_000,
+        SOME,
+        10_000,
+        60_000,
+    ));
+}
+
+/// Without the car's current only the export proves the sun. The price of a stop in the same turn: one
+/// pause that the sun did not need, until it has been steady again.
+#[test]
+fn a_boost_that_ends_in_the_sun_without_the_current_of_the_car() {
+    let lost = |sun| {
+        let mut house = boost_over(3, Reference::Grid, 32_000, sun, 10_000, 60_000);
+        house.gg_lost = true;
+        house.run(20_000);
+        house
+    };
+    // 32 A drawn, 4 A exported.
+    let mut house = lost(DAY);
+    stops_in_the_same_turn(&mut house);
+    let from = house.h.sent.len();
+    house.starts_once(from, 150_000);
+    // 10 A more than the car draws.
+    goes_on(&mut lost(Sun::Spare(30_000)));
 }
 
 /// The hold is for a charge that the sun gave: a Boost never leaves one behind it.
@@ -580,6 +676,43 @@ fn scenario_resume_after_the_boost_was_stopped() {
         house.h.ctl.clear_overrides();
         next_slot_starts(&mut house);
     }
+}
+
+/// A resume that waits has ended the external stop for good: a slot whose `$FE` gets no answer gives
+/// nothing back, and the next one starts the charge.
+#[test]
+fn a_resume_that_outlived_a_start_waits_through_a_slot_without_an_answer() {
+    let mut house = House::with_schedule(
+        stopped_car(),
+        Mode::Scheduled,
+        schedule(&[slot((22, 0), (22, 2))]),
+        NIGHT,
+        Some(at(0, 21, 40)),
+    );
+    house.until(at(0, 21, 50));
+    house.start_unanswered(boost(HOUR_S));
+    house.run(1_000);
+    house.command(Command::StopBoost);
+    house.command(Command::Resume);
+    house.until_it(16_000, |house| house.closed() == [Gate::Schedule]);
+    assert_eq!(house.h.status(), WAITS);
+    house.h.ctl.clear_overrides();
+    house.until(at(0, 21, 59));
+    let from = house.h.sent.len();
+    house.h.ctl.override_next("FE", Override::Mute);
+    house.until_it(90_000, |house| house.h.count(from, "FE") == 1);
+    house.refuse_currents();
+    house.until(at(0, 22, 3));
+    assert_eq!(house.h.count(from, "FE"), 1);
+    assert_eq!(
+        (house.h.status(), house.closed()),
+        (WAITS, vec![Gate::Schedule])
+    );
+    house.h.ctl.clear_overrides();
+    house.skip_until(at(1, 21, 58));
+    let from = house.h.sent.len();
+    house.until(at(1, 22, 0));
+    house.starts_once(from, 30_000);
 }
 
 /// A Boost is no such resume, on a start of the sun either: its end takes the start back.

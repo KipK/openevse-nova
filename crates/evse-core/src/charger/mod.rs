@@ -207,8 +207,9 @@ pub struct Charger {
     /// (`m2-solar-divert` D4). In progress for [`START_MAX_MS`] only; kept after that, so the same
     /// `$FE` sent again does not begin a new start.
     start_sent_ms: Option<u64>,
-    /// The latest resume decision was made while only a start in progress kept who decides: what
-    /// allowed the start was gone already, so its end cancels nothing (`m2-schedule-boost` D6b).
+    /// The latest resume decision was made while only the start in [`Self::start_sent_ms`] kept who
+    /// decides: what allowed it was gone already, so its end cancels nothing (`m2-schedule-boost`
+    /// D6b).
     resume_outlives_start: bool,
     /// Sync generation whose `$GE` flags were checked for the button (0: none yet).
     button_checked_gen: u32,
@@ -830,7 +831,10 @@ impl Charger {
                 // still means "stay paused", and no sun is expected.
                 if self.requested != ControllerTarget::Pause {
                     self.button_resume_undo = None;
-                    self.start_sent_ms.get_or_insert(self.now_ms);
+                    if self.start_sent_ms.is_none() {
+                        self.start_sent_ms = Some(self.now_ms);
+                        self.resume_outlives_start = false;
+                    }
                 }
                 if is_enable_frame(&frame) {
                     self.run.enable_sent();

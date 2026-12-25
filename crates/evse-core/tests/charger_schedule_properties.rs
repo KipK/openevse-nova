@@ -187,8 +187,9 @@ fn run_op(house: &mut House, op: Op) -> Option<Result<(), Rejected>> {
         }
         Op::Fault(_) => {}
         Op::Reboot => {
-            // The harness wants the correction after the re-send at once.
+            // The harness wants the correction after the re-send at once: no answer is lost there.
             house.h.ctl.clear_overrides();
+            house.h.noise.clear();
             let at = house.h.ctl.boot(now, false);
             house.h.inject(&at);
         }
@@ -237,6 +238,7 @@ fn run_op(house: &mut House, op: Op) -> Option<Result<(), Rejected>> {
         Op::Solar(enabled) => house.settings().enabled = enabled,
         Op::PowerCut(ms) => {
             house.h.ctl.clear_overrides();
+            house.h.noise.clear();
             house.power_cut(ms, 0, 0);
         }
         Op::NovaOff(ms) => {

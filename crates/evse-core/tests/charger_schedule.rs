@@ -387,6 +387,32 @@ fn solar_charging_disabled_during_a_start_does_not_wait() {
     );
 }
 
+/// The same, with the `$FE` answered and the state not read yet: the reading after the `$FS` decides.
+/// It shows a controller that was never seen awake, so an external stop, whatever paused it before.
+#[test]
+fn solar_charging_disabled_after_the_answer_of_a_start() {
+    for ctl in [stopped_car(), car()] {
+        let start = Some(at(0, 12, 0));
+        let mut house = House::with_schedule(ctl, Mode::Scheduled, or_sun(night()), DAY, start);
+        if house.h.status() != EXTERNAL {
+            house.command(Command::Pause);
+        }
+        house.until(at(0, 12, 10));
+        house.h.ctl.at_events = false;
+        house.h.ctl.override_next("GS", Override::Mute);
+        let from = house.h.sent.len();
+        house.command(Command::Resume);
+        assert_eq!(house.h.count(from, "FE"), 1);
+        house.settings().enabled = false;
+        house.run(1);
+        assert_eq!(house.closed(), [Gate::Schedule]);
+        house.run(10_000);
+        assert_eq!(house.h.control_frames_from(from).last(), Some(&"FS"));
+        assert_eq!((house.h.ctl.state, house.h.status()), (0xFE, EXTERNAL));
+        next_slot_starts_nothing(&mut house);
+    }
+}
+
 /// As before this change: the resume stands, and waits for the sun.
 #[test]
 fn scenario_cloud_in_mode_solar() {
