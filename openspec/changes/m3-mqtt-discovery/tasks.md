@@ -18,8 +18,8 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 
 ## 2. Published state (`rust-dev`, glue `esp-firmware-dev`)
 
-- [ ] 2.1 Topic table (47 rows of D3), observation and scheduler with 8 B per topic (D2). Verify: the scenarios of "Nova publishes its state at a bounded rate", "Topics of the charge", "Topics of the limits and modes", "Topics of the options", "The schedule slots are published as one line", "Payload formats of the state", "Durations do not flood the broker" [L1]
-- [ ] 2.2 `api/mqtt.md`, part "Topics", and the test that compares it with the table (D3). Verify: the test fails when a topic is added to one side only [L1]
+- [x] 2.1 Topic table (47 rows of D3), observation and scheduler with 8 B per topic (D2). Verify: the scenarios of "Nova publishes its state at a bounded rate", "Topics of the charge", "Topics of the limits and modes", "Topics of the options", "The schedule slots are published as one line", "Payload formats of the state", "Durations do not flood the broker" [L1]
+- [x] 2.2 `api/mqtt.md`, part "Topics", and the test that compares it with the table (D3). Verify: the test fails when a topic is added to one side only [L1]
 - [ ] 2.3 Firmware glue: the observation from the same sources as the state document, the Wi-Fi signal included; received messages read first, one publish at a time, `online` after the first round of values (D5). Verify: a new `tests/l2/test_mqtt_state.py` (charge, pause, link cut: `None`; "State changed during a cut"; meter values every 100 ms that carry their send time: none older than 2 s at its decoding while all the values go out, with a broker that acknowledges slowly too; the time of one publish, noted in design.md A23), `test_mqtt.py` adapted [L2]
 - [ ] 2.4 Code review by a read-only `rust-dev`. Verify: findings fixed or answered
 
