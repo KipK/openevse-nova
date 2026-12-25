@@ -24,7 +24,7 @@
 //!
 //! The [`Exclusive`] guard releases the latch when dropped during the pause. Once the erase is
 //! accepted ([`Exclusive::accept_erase`]) the latch is held until the restart. Sources that do
-//! not queue through `Slots` (the front button on core 1, a scheduler, MQTT and HA) must consult
+//! not queue through `Slots` (the front button on core 1, a scheduler) must consult
 //! [`Slots::is_latched`] before acting (firmware glue, tasks.md follow-up).
 //!
 //! Sans-IO: callers pass `now_ms`. The table sits behind a `critical_section` mutex, so the
@@ -45,8 +45,11 @@ use crate::error::ApiError;
 /// How long a handler waits for the charger's reply once its command is queued.
 pub const REPLY_TIMEOUT_MS: u64 = 1000;
 
-/// One slot per concurrent HTTP connection (design D8).
-pub const SLOTS: usize = 4;
+/// The commands that wait for an answer at the same time: four for the HTTP connections, which are
+/// more (a client that finds no slot gets 503), and one more for the MQTT task, which submits one at
+/// a time (`m3-mqtt-discovery` D4, A7). None is reserved. The channel to the charger loop holds as
+/// many.
+pub const SLOTS: usize = 5;
 
 type Reply = Result<Accepted, Rejected>;
 

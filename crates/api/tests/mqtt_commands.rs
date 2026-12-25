@@ -70,7 +70,12 @@ impl Gatekeeper {
     }
 
     fn refusal(&mut self, now_ms: u64) -> Option<String> {
-        let refusal = self.commands.next_refusal(now_ms)?;
+        self.publish(now_ms, false)
+    }
+
+    /// The refusal the task publishes, with something else due or not.
+    fn publish(&mut self, now_ms: u64, other_due: bool) -> Option<String> {
+        let refusal = self.commands.next_refusal(now_ms, other_due)?;
         let mut json = String::new();
         refusal.write(&mut json).unwrap();
         Some(json)
@@ -839,6 +844,30 @@ fn at_most_one_refusal_of_each_kind_per_second() {
     assert_eq!(gate.refusal(5_000), None);
 }
 
+/// While a value is due, it goes out between two refusals; when none is, both go at once.
+#[test]
+fn a_value_due_goes_between_two_refusals() {
+    let mut gate = Gatekeeper::new();
+    let refuse_both = |gate: &mut Gatekeeper, now| {
+        gate.command("pause", b"x", now);
+        gate.command("resume", b"x", now);
+    };
+    refuse_both(&mut gate, 0);
+    let sent: Vec<bool> = (0..4).map(|_| gate.publish(0, true).is_some()).collect();
+    assert_eq!(sent, [true, false, true, false]);
+    refuse_both(&mut gate, 1_000);
+    let sent: Vec<bool> = (0..3)
+        .map(|_| gate.publish(1_000, false).is_some())
+        .collect();
+    assert_eq!(sent, [true, true, false]);
+    // A value that comes due after a refusal goes first, even if nothing was due meanwhile.
+    refuse_both(&mut gate, 2_000);
+    let sent: Vec<bool> = (0..2)
+        .map(|_| gate.publish(2_000, true).is_some())
+        .collect();
+    assert_eq!(sent, [false, true]);
+}
+
 /// What the task publishes, looked at once per second as [`Scheduler`] asks.
 struct Publisher {
     scheduler: Scheduler,
@@ -951,7 +980,8 @@ enum Event {
     Store(bool),
     /// The session ends and another one starts under the stored settings.
     Reconnect,
-    Publish,
+    /// A few messages, with something else due for each, or never.
+    Publish(bool),
     Wait(u64),
 }
 
@@ -1010,7 +1040,7 @@ fn event() -> impl Strategy<Value = Event> {
         ),
         1 => proptest::bool::weighted(0.8).prop_map(Event::Store),
         1 => Just(Event::Reconnect),
-        2 => Just(Event::Publish),
+        2 => any::<bool>().prop_map(Event::Publish),
         3 => prop_oneof![0u64..400, Just(999), Just(1_000), Just(1_001)].prop_map(Event::Wait),
     ]
 }
@@ -1030,6 +1060,7 @@ proptest! {
         let mut gate = Gatekeeper::new();
         let (mut stored, mut option, mut current) = (true, true, true);
         let mut now = 0;
+        let mut refusal_went_last = false;
         let (mut stops, mut others) = (Vec::new(), Vec::new());
         let mut refusals: [Vec<u64>; 2] = [Vec::new(), Vec::new()];
         for event in events {
@@ -1045,8 +1076,11 @@ proptest! {
                     current = true;
                 }
                 Event::Wait(ms) => now += ms,
-                Event::Publish => {
-                    while let Some(json) = gate.refusal(now) {
+                Event::Publish(other_due) => for _ in 0..3 {
+                    let json = gate.publish(now, other_due);
+                    prop_assert!(!(refusal_went_last && other_due && json.is_some()));
+                    refusal_went_last = json.is_some() || (refusal_went_last && !other_due);
+                    if let Some(json) = json {
                         let name = json.split('"').nth(7).unwrap();
                         // A refused `mode` is of either kind.
                         match name {

@@ -24,7 +24,6 @@ use evse_core::charger::{Command, LimitValue, Mode};
 
 use super::dispatch::ReadingCells;
 use crate::command::Outcome;
-use crate::error::ApiError;
 use crate::render::write_reason;
 use crate::state::mode_name;
 
@@ -135,8 +134,10 @@ pub struct Sent {
 #[derive(Clone, Copy, Debug)]
 pub struct Refusal {
     row: &'static CommandRow,
-    /// The error the HTTP API answers; `None` for a payload that is not one of the topic.
-    error: Option<ApiError>,
+    /// What the command path answered, never an accepted command; `None` for a payload that is not
+    /// one of the topic. The error of the HTTP API is made from it only in [`Refusal::write`]: it is
+    /// larger, and this is kept in static RAM.
+    outcome: Option<Outcome>,
 }
 
 impl Refusal {
@@ -145,38 +146,47 @@ impl Refusal {
         w.write_str("{\"event_type\":\"refused\",\"command\":\"")?;
         w.write_str(self.row.suffix)?;
         w.write_str("\",\"reason\":")?;
-        match self.error {
-            None => w.write_str("\"invalid_payload\"}"),
-            Some(e) => write_reason(e, w),
+        match self.outcome.map(Outcome::into_result) {
+            Some(Err(e)) => write_reason(e, w),
+            _ => w.write_str("\"invalid_payload\"}"),
         }
     }
 }
 
-/// When each of the places of a rate count is free again.
-type Places = [u64; PER_WINDOW];
+/// A place in a rate count: when it is free again.
+///
+/// 64 bits on purpose: in 32, a time comes round after 49.7 days and a stop could be refused by
+/// mistake.
+#[derive(Clone, Copy, Debug)]
+struct Place {
+    free_at_ms: u64,
+}
 
-/// Takes a place for [`WINDOW_MS`], if one is free.
-fn take(places: &mut Places, now_ms: u64) -> bool {
-    match places.iter_mut().find(|free_at| **free_at <= now_ms) {
-        Some(free_at) => {
-            *free_at = now_ms.saturating_add(WINDOW_MS);
-            true
+impl Place {
+    const FREE: Place = Place { free_at_ms: 0 };
+
+    /// Takes the place for [`WINDOW_MS`], if it is free.
+    fn take(&mut self, now_ms: u64) -> bool {
+        let free = self.free_at_ms <= now_ms;
+        if free {
+            self.free_at_ms = now_ms.saturating_add(WINDOW_MS);
         }
-        None => false,
+        free
     }
 }
 
-/// The refusals of one kind of command: the last one not published yet, and when it may be.
+/// The refusals of one kind of command: the last one not published yet, and the one place of its
+/// rate.
 #[derive(Clone, Copy, Debug)]
 struct Report {
     refusal: Option<Refusal>,
-    free_at_ms: u64,
+    place: Place,
 }
 
 impl Report {
     const EMPTY: Report = Report {
         refusal: None,
-        free_at_ms: 0,
+        place: Place::FREE,
     };
 }
 
@@ -189,10 +199,12 @@ pub struct Commands {
     /// Of the session that runs: the settings revision it started under, and its option.
     rev: u32,
     accept: bool,
-    stops: Places,
-    others: Places,
+    stops: [Place; PER_WINDOW],
+    others: [Place; PER_WINDOW],
     stop_report: Report,
     other_report: Report,
+    /// The last message published, as far as [`Commands::next_refusal`] knows, was a refusal.
+    refusal_went_last: bool,
 }
 
 impl Default for Commands {
@@ -207,10 +219,11 @@ impl Commands {
         Commands {
             rev: 0,
             accept: false,
-            stops: [0; PER_WINDOW],
-            others: [0; PER_WINDOW],
+            stops: [Place::FREE; PER_WINDOW],
+            others: [Place::FREE; PER_WINDOW],
             stop_report: Report::EMPTY,
             other_report: Report::EMPTY,
+            refusal_went_last: false,
         }
     }
 
@@ -262,8 +275,8 @@ impl Commands {
             &mut self.others
         };
         let sent = Sent { row, stop };
-        if !take(places, now_ms) {
-            self.refuse(sent, Some(ApiError::Busy));
+        if !places.iter_mut().any(|place| place.take(now_ms)) {
+            self.refuse(sent, Some(Outcome::QueueFull));
             return Admission::Settled;
         }
         Admission::Submit(Admitted { command, sent })
@@ -273,35 +286,43 @@ impl Commands {
     /// [`Commands::next_refusal`].
     #[must_use]
     pub fn answered(&mut self, sent: Sent, outcome: Outcome) -> bool {
-        match outcome.into_result() {
-            Ok(_) => true,
-            Err(e) => {
-                self.refuse(sent, Some(e));
-                false
-            }
+        let accepted = outcome.into_result().is_ok();
+        if !accepted {
+            self.refuse(sent, Some(outcome));
         }
+        accepted
     }
 
-    fn refuse(&mut self, Sent { row, stop }: Sent, error: Option<ApiError>) {
+    fn refuse(&mut self, Sent { row, stop }: Sent, outcome: Option<Outcome>) {
         let report = if stop {
             &mut self.stop_report
         } else {
             &mut self.other_report
         };
-        report.refusal = Some(Refusal { row, error });
+        report.refusal = Some(Refusal { row, outcome });
     }
 
     /// The refusal to publish now, that of a stop first: at most one of each kind per
     /// [`WINDOW_MS`], the latest one. It counts as published.
-    pub fn next_refusal(&mut self, now_ms: u64) -> Option<Refusal> {
-        [&mut self.stop_report, &mut self.other_report]
+    ///
+    /// Asked once for each message the task may publish. `other_due`: something else is due, and
+    /// is published if this gives nothing. Then a refusal never follows another one: they take one
+    /// message in two at most.
+    pub fn next_refusal(&mut self, now_ms: u64, other_due: bool) -> Option<Refusal> {
+        if self.refusal_went_last && other_due {
+            self.refusal_went_last = false;
+            return None;
+        }
+        let refusal = [&mut self.stop_report, &mut self.other_report]
             .into_iter()
-            .filter(|report| report.free_at_ms <= now_ms)
             .find_map(|report| {
-                let refusal = report.refusal.take()?;
-                report.free_at_ms = now_ms.saturating_add(WINDOW_MS);
-                Some(refusal)
-            })
+                if report.refusal.is_none() || !report.place.take(now_ms) {
+                    return None;
+                }
+                report.refusal.take()
+            });
+        self.refusal_went_last |= refusal.is_some();
+        refusal
     }
 }
 

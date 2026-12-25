@@ -137,15 +137,15 @@ fn abandoned_handlers_never_wedge_the_command_path() {
     let (stalled, q_stalled) = slots.submit(LOWER, h.now).expect("slot");
     let (replied, q_replied) = slots.submit(Command::Pause, h.now).expect("slot");
     let (expired, q_expired) = slots.submit(LOWER, h.now).expect("slot");
-    assert!(
-        slots.submit(Command::Pause, h.now).is_none(),
-        "all four taken"
-    );
+    let others: Vec<_> = (4..SLOTS)
+        .map(|_| slots.submit(LOWER, h.now).expect("slot"))
+        .collect();
+    assert!(slots.submit(Command::Pause, h.now).is_none(), "all taken");
     // `replied` was applied by the loop, but its handler is dropped before collecting.
     assert!(slots.run(&q_replied, h.now, |_| Ok(Accepted { settings_rev: 1 })));
     // `expired` passed its deadline in the loop.
     assert!(!slots.run(&q_expired, q_expired.deadline_ms + 1, |_| unreachable!()));
-    drop((open, stalled, replied, expired));
+    drop((open, stalled, replied, expired, others));
     assert_eq!(slots.free_count(), SLOTS, "every state frees on drop");
     // A command queued for a dropped handler is dropped, not applied.
     assert!(!slots.run(&q_stalled, h.now, |_| unreachable!("its handler is gone")));
