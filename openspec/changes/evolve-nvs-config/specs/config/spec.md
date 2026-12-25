@@ -33,22 +33,33 @@ When an image writes a record that holds options it does not know, it SHALL writ
 - **THEN** the new limit applies, and the option has its default
 
 ### Requirement: Safety settings are never optional entries
-A setting that lowers the installer maximum, closes a permission gate, or grants or revokes access SHALL NOT be stored as an optional entry. An image SHALL find a record of a format version above its own unreadable.
+An optional entry SHALL never carry, lower, or change the meaning of: Off, the installer maximum, the phase count, a load shedding limit, fallback or input (topic, unit, sign), a permission gate, or access. An image SHALL find a record of a format version above its own unreadable.
 
 #### Scenario: Installer record of a newer format
 - **WHEN** an image reads an installer record of a format version above its own
 - **THEN** the gate "installer configuration invalid" is closed, no charge starts, and a warning is exposed
 
+### Requirement: Released formats stay readable
+Nova SHALL read every format version it has released from 0x80 on, without changing the meaning of any value.
+
+#### Scenario: Reference record
+- **WHEN** the reference record of each kind, version 0x80, is loaded
+- **THEN** every setting has the value it was written with
+
 ### Requirement: Storage of an earlier format is left alone
-Nova SHALL NOT decode a record of an earlier format. When the storage holds an intact one, Nova SHALL write and erase no record until the storage is replaced, SHALL treat every record as unreadable, and SHALL NOT permit charging, a login or a first PIN.
+A format version from 0x01 to 0x7F is an earlier format, which Nova SHALL NOT decode. When the storage holds an intact record of an earlier format and none of version 0x80 or above, Nova SHALL write and erase no record until the storage is replaced, SHALL treat every record as unreadable, and SHALL NOT permit charging, a login or a first PIN. When it holds both, each record of an earlier format SHALL be unreadable, by the rules of its kind.
 
 #### Scenario: Storage that was not converted
-- **WHEN** Nova starts over intact records of an earlier format, and a client asks for mode Off, a login or a first PIN
+- **WHEN** Nova starts over intact records that are all of an earlier format, and a client asks for a login or a first PIN
 - **THEN** charging stays inhibited, no login or first PIN succeeds, and every record is unchanged
 
+#### Scenario: Off on storage that was not converted
+- **WHEN** a user chooses mode Off on that storage
+- **THEN** Nova is in mode Off, reports the settings as not saved, and writes no record
+
 #### Scenario: Earlier and current records together
-- **WHEN** one intact record is of an earlier format and the others of the current one
-- **THEN** the same rules apply to all of them
+- **WHEN** the user record is of an earlier format and every other one of the current format
+- **THEN** Nova starts in mode Off with the warning about lost user settings, the installer limits and the login work as stored, and the next change of a user setting is stored
 
 #### Scenario: Damaged record
 - **WHEN** a record fails its integrity check, whatever its format version reads
@@ -194,7 +205,7 @@ The topics of battery power and solar power for the car SHALL be stored with the
 
 ### Requirement: Older versions are migrated
 **Reason**: The firmware reads one format. Only two devices hold an earlier one.
-**Migration**: Their storage is converted once, on a computer (design D6).
+**Migration**: A transition image, installed by a normal update, converts their storage (design D6).
 
 ### Requirement: A user record without a session limit keeps an older format
 **Reason**: Every image from this baseline on reads the session limit, so no older format is needed.
