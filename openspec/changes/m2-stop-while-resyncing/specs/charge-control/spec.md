@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: A sleep reported while the link is down is external
-An `$AT FE` received from the moment the link goes down until the link is synced again, or until a controller reboot is handled, SHALL latch an external stop, and a pending resume SHALL have no effect, whether or not a reboot is detected later. The `$GS` that ends the resync SHALL NOT count as such a report. Exception (design D5): when Nova's `$FS` was still unsettled at the drop (pending, or unconfirmed with no state read since), that `$AT` is Nova's, unless it shows the boot-lock flag 0x4000 again after the lock was seen released.
+From the moment the link goes down until it is synced again or a controller reboot is handled, an `$AT FE` SHALL latch an external stop, and a pending resume SHALL have no effect. Exception (design D5): when Nova's `$FS` was still unsettled at the drop (pending, or unconfirmed with no state other than 0xFE read since), that `$AT` is Nova's, unless it shows the boot-lock flag 0x4000 again after the lock was seen released.
 
 #### Scenario: Sleep reported while the link is down
 - **WHEN** the controller was stopped locally, a resume is accepted while the line is cut, the link goes down, the controller reboots unseen into its boot lock, a press sleeps it and its `$AT FE` reaches Nova while the link is down, then the controller reboots unseen again into 0x00
@@ -20,5 +20,13 @@ An `$AT FE` received from the moment the link goes down until the link is synced
 - **THEN** an external stop is latched: once the gate is open no `$FE` is sent until a resume decision, and the status is "paused externally"
 
 #### Scenario: Reboot handled during the resync after a cut
-- **WHEN** mode Off holds the controller paused, the link goes down, and `$AB` arrives during the resync that follows, so that Nova's `$FS` is sent again and answered by `$OK` and an `$AT FE`
+- **WHEN** mode Off holds the controller paused, the link goes down, and `$AT 00` then `$AB` arrive during the resync that follows, so that Nova's `$FS` is sent again and answered by `$OK` and an `$AT FE`
 - **THEN** the pause is Nova's: the status is "paused by Nova (mode Off)"
+
+#### Scenario: Own pause reported during the resync after a cut
+- **WHEN** Nova's `$FS` for mode Off is lost on a cut line, the link goes down, the probe is answered, and the controller's `$AT FE` arrives before the resync ends
+- **THEN** the sleep is attributed to Nova, as while the link is down
+
+#### Scenario: Link flap over a pause of Nova
+- **WHEN** Nova holds the controller paused for a closed gate, the link goes down and the resync ends with a `$GS` in state 0xFE, no `$AT` received
+- **THEN** the pause stays Nova's, and `$FE` is sent once the gate is open and the dwell is over
