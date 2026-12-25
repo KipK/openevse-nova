@@ -29,15 +29,15 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 
 ## 3. `evse-core`: the decision and Boost (`senior-dev`)
 
-- [ ] 3.0 `Gates` on 16 bits and `Gate::Schedule`. Verify: "Schedule gate"; resolver properties extended [L1]
-- [ ] 3.1 Who decides now (D1) and mode Scheduled. Verify: the scenarios of "Mode Scheduled needs the schedule", "Mode Scheduled charges in the slots", "Nova is in a slot or not at every instant"; INV1, INV2 on random sequences [L1]
-- [ ] 3.1b Time unknown (D4), a start in progress and one without an answer (D6b). Verify: the scenarios of "Without a known time Nova is outside the slots", "A start in progress finishes first", "A start without an answer gives an external stop back"; INV5, INV12; INV3 on random sequences with lost answers, where no slot starts a charge after an external stop but by a new resume or a wake that was read [L1]
-- [ ] 3.2 Sun outside the slots and the hand-over by the clock (D6). Verify: the scenarios of "The sun may decide outside the slots", "A charge handed over by the clock needs sun at once", "The sun rules hold wherever the sun decides"; the mode Solar suite passes unchanged [L1]
-- [ ] 3.3 "Nova only waits" (D5). Verify: the scenarios of "A resume while waiting for the schedule is accepted", "Waiting for the schedule follows the rules of waiting for the sun", "Normal to Scheduled keeps every pause"; the `charge-control` scenarios run in the four modes; INV3; INV4 with `$FE` frames, final answers and starts read as 0x03 counted apart, one lost answer included, and at least one start in the plain case [L1]
-- [ ] 3.4 Goal. Verify: the scenarios of "A goal ends what the slots add": power cut before and after the save, car swapped behind the lock and after it [L1]
-- [ ] 3.5 Boost, how it starts (D7). Verify: the scenarios of "Boost charges now for a time or until unplug", "Boost never passes a current limit or a protection", "Starting a Boost is a resume", "Boost" of `session-limits` [L1]
-- [ ] 3.5b Boost, how it ends. Verify: the scenarios of "What ends a Boost", "The end of a Boost gives the charge back to the mode", "Boost writes nothing"; INV7; INV8 by the writes per record against the same run without slots or Boost, the end of a reached session limit tested apart [L1]
-- [ ] 3.6 Vocabulary: "raising temporary limit" in comments, tests and specs. Verify: `grep -ri boost crates` finds only the request to charge now
+- [x] 3.0 `Gates` on 16 bits and `Gate::Schedule`. Verify: "Schedule gate"; resolver properties extended [L1]
+- [x] 3.1 Who decides now (D1) and mode Scheduled. Verify: the scenarios of "Mode Scheduled needs the schedule", "Mode Scheduled charges in the slots", "Nova is in a slot or not at every instant"; INV1, INV2 on random sequences [L1]
+- [x] 3.1b Time unknown (D4), a start in progress and one without an answer (D6b). Verify: the scenarios of "Without a known time Nova is outside the slots", "A start in progress finishes first", "A start without an answer gives an external stop back"; INV5, INV12; INV3 on random sequences with lost answers, where no slot starts a charge after an external stop but by a new resume or a wake that was read [L1]
+- [x] 3.2 Sun outside the slots and the hand-over by the clock (D6). Verify: the scenarios of "The sun may decide outside the slots", "A charge handed over by the clock needs sun at once", "The sun rules hold wherever the sun decides"; the mode Solar suite passes unchanged [L1]
+- [x] 3.3 "Nova only waits" (D5). Verify: the scenarios of "A resume while waiting for the schedule is accepted", "Waiting for the schedule follows the rules of waiting for the sun", "Normal to Scheduled keeps every pause"; the `charge-control` scenarios run in the four modes; INV3; INV4 with `$FE` frames, final answers and starts read as 0x03 counted apart, one lost answer included, and at least one start in the plain case [L1]
+- [x] 3.4 Goal. Verify: the scenarios of "A goal ends what the slots add": power cut before and after the save, car swapped behind the lock and after it [L1]
+- [x] 3.5 Boost, how it starts (D7). Verify: the scenarios of "Boost charges now for a time or until unplug", "Boost never passes a current limit or a protection", "Starting a Boost is a resume", "Boost" of `session-limits` [L1]
+- [x] 3.5b Boost, how it ends. Verify: the scenarios of "What ends a Boost", "The end of a Boost gives the charge back to the mode", "Boost writes nothing"; INV7; INV8 by the writes per record against the same run without slots or Boost, the end of a reached session limit tested apart [L1]
+- [x] 3.6 Vocabulary: "raising temporary limit" in comments, tests and specs. Verify: `grep -ri boost crates` finds only the request to charge now
 - [ ] 3.7 Code review by a read-only `senior-dev`, and `safety-reviewer` on the group. Verify: findings fixed or answered
 
 ## 4. `api` and firmware glue
