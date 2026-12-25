@@ -14,7 +14,7 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 
 - [x] 1.1 Record v5, always written, `MqttSettings::newest_version` removed, base topic `homeassistant` or ending in `/set` refused at the store (D7); `nova-nvs` reads and writes the options. Verify: the scenarios of "The MQTT record holds the Home Assistant and command options", "An update keeps the MQTT settings", "The solar topics are stored in the MQTT record", "MQTT texts that do not fit together are refused as such", "The base topic stays out of the topics of others"; golden v1 to v4 records still read, a golden v5, arbitrary bytes [L1]
 - [x] 1.2 `openapi.yaml` first, then `home_assistant` and `accept_commands` in the installer MQTT resource, and `commands_refused` in its status. Verify: the scenarios of "Omitted MQTT options keep their stored value" and "MQTT status tells when commands are refused by the broker", examples validate, `api_version` unchanged [L1]
-- [ ] 1.3 Code review by a read-only `rust-dev`. Verify: findings fixed or answered
+- [x] 1.3 Code review by a read-only `rust-dev`. Verify: findings fixed or answered
 
 ## 2. Published state (`rust-dev`, glue `esp-firmware-dev`)
 
@@ -29,7 +29,7 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
   - "Factory reset under way", "Control loop silent": on `Slots`, with the refusal published;
   - "Automation that moves the limit": the parsed commands and those of HTTP through `ConfigManager` on a simulated clock, same number of writes;
   - "Accepted command", "Two limits in a row": the scheduler on a simulated clock
-- [ ] 3.2 Session loop: optional subscriptions that may be refused, `command_path::submit` with the revision read again (INV6), one receive handler, `command_refused`; `SLOTS` 5, the channel sized from it, `KEPT_PUTS` 4. Verify: `tests/l2/test_mqtt_commands.py` with "Mode", "Current limit", "Boost until unplugged", "Resume too soon", "Two commands together", "Old resume kept by the broker", "Option off", "Accepted command", and [L2]:
+- [ ] 3.2 Session loop: optional subscriptions that may be refused, `command_path::submit` with the revision read again (INV6), one receive handler, `command_refused`; `SLOTS` 5, the channel sized from it, `KEPT_PUTS` 4. `commands_refused` is cleared at each new session, and `last_error` is `refused` while it is true. Verify: `tests/l2/test_mqtt_commands.py` with "Mode", "Current limit", "Boost until unplugged", "Resume too soon", "Two commands together", "Old resume kept by the broker", "Option off", "Accepted command", and [L2]:
   - "Option turned off": commands sent without a pause while the option is stored off, repeated 20 times; none sent after the answer to the PUT acts;
   - "Command topic refused", "Start topic refused", "Command during the connection": a broker stub that answers 0x87 (MQTT 5) or 0x80 (3.1.1), or holds back a SUBACK; Mosquitto with an access file never refuses a SUBSCRIBE;
   - five commands at once, four over HTTP and one over MQTT: none answered busy
@@ -48,7 +48,7 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 
 ## 5. Web UI and guides (`web-ui-dev`)
 
-- [ ] 5.1 The two checkboxes, the warning, the text of `commands_refused`, the last error `refused`, and the reason of a refused base topic (not `homeassistant`, not ending in `/set`). Verify: the scenarios of `web-ui`, English and French; `tools/ui-size.sh origin/main` reported [L1]
+- [ ] 5.1 The two checkboxes, sent only when the user changed them (a page left open must not turn commands on again; test in `web-ui/test/mqtt.test.ts`), the warning, the text of `commands_refused`, the last error `refused`, and the reason of a refused base topic (not `homeassistant`, not ending in `/set`). Verify: the scenarios of `web-ui`, English and French; `tools/ui-size.sh origin/main` reported [L1]
 - [ ] 5.2 A guide `home-assistant.md` in English and French, for non-technicians: turn it on, what appears, an example of automation, the topics to allow on a broker with access rules, what changes when commands are turned on or off (R6), the effect of a change of option on load shedding, a lost command, repeated session limits and permanent mode switching (failure modes, R8, R9), how to remove everything. Help text of the MQTT section. Verify: the help check passes; the French says "firmware"
 - [ ] 5.3 Code review by a fresh `web-ui-dev`. Verify: findings fixed or answered
 
