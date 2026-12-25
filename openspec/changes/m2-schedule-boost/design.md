@@ -180,6 +180,8 @@ A typical record (two slots, "Europe/Paris") is about 75 B, half of the worst ca
 
 `GET`/`PUT /api/v1/schedule`, two Boost commands, `schedule` and `boost` in the state (spec `local-api`). The document of the slots is not in the state: it is read once and again when `rev` moves, like the installer resources. `duration_s` of a Boost is required, null meaning until unplug; `boost` is null or `{"left_s": ...}`, with null for no time. `next_minute` is worked out by the charger (D2), so that the UI, and later Home Assistant, do not repeat the slot rules. It says when `in_slot` changes, not that a charge will start: with `goal_reached` the screen announces no slot.
 
+The router hands the body of the `PUT` over unparsed, and one synchronous function parses it: measured on `release esp32` by probe 0.2, a parsed schedule in the routed call grew every HTTP task (pools +2,640 B, static +3,408 B) and the firmware no longer linked.
+
 ### D10. UI
 
 - **Settings, Schedule**, first in the list because it needs no PIN: switch; slots (days as seven toggles, two native time fields); goal; sun option; time zone and charger time; save. "Clear the schedule" puts everything back to its default in one request; it is there as long as something is stored, with the switch off too.
