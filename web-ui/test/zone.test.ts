@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { changeAt, offsets, zoneNames, zoneRule, type Zone } from '../src/lib/zone';
 
-const NOW = Date.UTC(2027, 0, 15);
+// A browser clock is never round: seconds and milliseconds.
+const NOW = Date.UTC(2027, 0, 15, 3, 42, 31, 417);
+const MINUTE_START = Date.UTC(2027, 0, 15, 3, 42);
 const HOUR = 3_600_000;
 
 /** The charger's way of the rule: summer between the two changes of the year, over New Year when it ends first. */
@@ -37,6 +39,21 @@ describe('zone rule from the browser', () => {
       expect(zoneRule(name, Date.UTC(2026, 11, 25)), name).toMatchObject({ irregular: false, zone: { summer: null } });
     }
   });
+
+  it('reads an offset to the minute at any instant', () => {
+    for (const seconds of [0, 1, 31, 44, 59.999]) {
+      expect(offsets('Europe/Paris')(MINUTE_START + seconds * 1000), `${seconds} s`).toBe(60);
+      expect(offsets('Asia/Tokyo')(MINUTE_START + seconds * 1000), `${seconds} s`).toBe(540);
+    }
+  });
+
+  it('gives every zone the same rule at any instant of a minute', () => {
+    const different = Intl.supportedValuesOf('timeZone').filter(name => {
+      const expected = JSON.stringify(zoneRule(name, MINUTE_START));
+      return [1, 999, 31_417, 59_999].some(after => JSON.stringify(zoneRule(name, MINUTE_START + after)) !== expected);
+    });
+    expect(different).toEqual([]);
+  }, 600_000);
 
   it('counts its three years from now', () => {
     // Santiago keeps one rule in 2026 to 2028 and leaves it for a week in April 2029.

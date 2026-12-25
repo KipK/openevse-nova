@@ -347,6 +347,29 @@ for (const colorScheme of themes) {
   });
 }
 
+test.describe('the time zone, with the real clock of the browser', () => {
+  test.use({ timezoneId: 'Europe/Paris' });
+
+  test('scenario_first_use_in_france', async ({ page }) => {
+    const empty = { enabled: false, slots: [], sun_outside: false, goal_wh: null, time_zone: null };
+    const sent: { time_zone: unknown }[] = [];
+    await page.route('**/api/v1/schedule', route => {
+      if (route.request().method() === 'PUT') sent.push(route.request().postDataJSON());
+      return route.fulfill({ json: sent.at(-1) ?? empty });
+    });
+    await fakeCharger(page);
+    await page.goto('/#schedule');
+    await page.getByRole('checkbox', { name: 'Schedule charging' }).check();
+    await expect(page.getByRole('combobox', { name: 'Time zone' })).toHaveValue('Europe/Paris');
+    await expect(page.getByText(/save again after each change/)).toHaveCount(0);
+    await page.getByRole('button', { name: 'Save' }).click();
+    await expect(page.getByText('Saved and applied.')).toBeVisible();
+    expect(sent.map(document => document.time_zone)).toEqual([{ name: 'Europe/Paris', offset_min: 60, summer: {
+      offset_min: 120, start: { month: 3, week: 5, weekday: 7, minute: 120 }, end: { month: 10, week: 5, weekday: 7, minute: 180 },
+    } }]);
+  });
+});
+
 test('scenario_smallest_phone, the solar banners in French with three modes', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 640 });
   await page.addInitScript(() => localStorage.setItem('nova.lang', 'fr'));

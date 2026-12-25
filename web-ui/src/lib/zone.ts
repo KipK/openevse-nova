@@ -5,6 +5,9 @@ export type Zone = { name: string; offset_min: number; summer: { offset_min: num
 const MINUTE = 60_000;
 const DAY = 1440 * MINUTE;
 
+/** Zones are read to the minute: an instant with seconds would give an offset one minute off. */
+const wholeMinute = (utcMs: number) => Math.floor(utcMs / MINUTE) * MINUTE;
+
 export function browserZone(): string {
   return new Intl.DateTimeFormat().resolvedOptions().timeZone;
 }
@@ -14,7 +17,8 @@ export function offsets(name: string): (utcMs: number) => number {
   const format = new Intl.DateTimeFormat('en-US', {
     timeZone: name, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric',
   });
-  return utcMs => {
+  return instant => {
+    const utcMs = wholeMinute(instant);
     const [month, day, year, hour, minute] = format.format(utcMs).match(/\d+/g)!.map(Number) as number[];
     return Math.round((Date.UTC(year!, month! - 1, day, hour, minute) - utcMs) / MINUTE);
   };
@@ -31,7 +35,9 @@ export function changeAt({ month, week, weekday, minute }: Change, year: number,
 
 type Transition = { at: number; before: number; after: number };
 
-function transitions(offset: (utcMs: number) => number, from: number, to: number): Transition[] {
+function transitions(offset: (utcMs: number) => number, start: number, to: number): Transition[] {
+  // The instants found are whole minutes, as those of a rule.
+  const from = wholeMinute(start);
   const found: Transition[] = [];
   let before = offset(from);
   for (let next = from + DAY; next <= to; next += DAY) {

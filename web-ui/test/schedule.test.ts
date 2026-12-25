@@ -25,7 +25,8 @@ const on: ScheduleDocument = { enabled: true, slots: [night], sun_outside: false
 
 beforeEach(() => {
   vi.useFakeTimers();
-  vi.setSystemTime(Date.UTC(2027, 0, 15));
+  // Not a round instant: a browser clock never is.
+  vi.setSystemTime(Date.UTC(2027, 0, 15, 3, 42, 31, 417));
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
   vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockReturnValue({ timeZone: 'Europe/Paris' } as Intl.ResolvedDateTimeFormatOptions);
   setLang('en');
