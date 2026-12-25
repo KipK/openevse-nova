@@ -347,6 +347,67 @@ for (const colorScheme of themes) {
   });
 }
 
+for (const [width, height] of [[360, 640], [1280, 800]] as const) {
+  test.describe(`a click outside a window, ${width}×${height}`, () => {
+    test.use({ viewport: { width, height } });
+
+    async function openBoost(page: Page, name = 'Boost') {
+      await page.route('**/api/v1/schedule', route => route.fulfill({ json: storedSchedule }));
+      states.boostable = { ...fourModes('scheduleWaiting') };
+      await fakeCharger(page, 'boostable');
+      const sent: string[] = [];
+      page.on('request', request => { if (request.method() !== 'GET') sent.push(request.url()); });
+      const opener = page.getByRole('button', { name, exact: true });
+      await opener.click();
+      const dialog = page.getByRole('dialog', { name });
+      await expect(dialog.getByRole('slider')).toBeVisible();
+      return { dialog, opener, sent };
+    }
+
+    for (const locale of languages) {
+      test(`scenario_click_beside_the_boost_window, ${locale}`, async ({ page }) => {
+        await page.addInitScript(lang => localStorage.setItem('nova.lang', lang), locale);
+        const { dialog, opener, sent } = await openBoost(page);
+        await page.mouse.click(10, 10);
+        await expect(dialog).toBeHidden();
+        await expect(opener).toBeFocused();
+        expect(sent).toEqual([]);
+      });
+    }
+
+    test('scenario_slider_released_outside', async ({ page }) => {
+      const { dialog } = await openBoost(page);
+      const slider = dialog.getByRole('slider');
+      const before = await slider.inputValue();
+      const box = (await slider.boundingBox())!;
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(10, 10, { steps: 5 });
+      await page.mouse.up();
+      await expect(dialog).toBeVisible();
+      expect(await slider.inputValue()).not.toBe(before);
+      await expect(slider).toHaveValue((await slider.getAttribute('min')) ?? '0');
+    });
+
+    test('scenario_click_inside_the_window', async ({ page }) => {
+      const { dialog } = await openBoost(page);
+      const box = (await dialog.boundingBox())!;
+      // The padding of the body, then the border, which is the dialog itself.
+      for (const inset of [8, 0.5]) {
+        await page.mouse.click(box.x + inset, box.y + box.height / 2);
+        await expect(dialog).toBeVisible();
+      }
+      // A press that starts on the text of the window and ends outside: a click on the dialog in every browser.
+      const line = (await dialog.locator('.with-help p').boundingBox())!;
+      await page.mouse.move(line.x + 5, line.y + line.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(10, 10, { steps: 5 });
+      await page.mouse.up();
+      await expect(dialog).toBeVisible();
+    });
+  });
+}
+
 // Every number of modes, with no, one and two buttons beside or under them.
 for (const [width, height] of [[320, 640], [360, 640], [390, 844]] as const) for (const locale of languages) {
   test(`no mode name is cut, ${width}×${height} ${locale}`, async ({ page }) => {

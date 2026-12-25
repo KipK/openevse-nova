@@ -20,6 +20,14 @@
     opener?.focus();
   }
 
+  // The dimmed page. A drag released there (text; a slider in WebKit) also clicks the dialog, so the press counts too.
+  let pressedOutside = false;
+  function outside(event: MouseEvent) {
+    const box = dialog.getBoundingClientRect();
+    return event.target === dialog
+      && (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom);
+  }
+
   function trapFocus(event: KeyboardEvent) {
     if (event.key !== 'Tab') return;
     const controls = [...dialog.querySelectorAll<HTMLElement>('a[href], button:enabled, input:enabled, select:enabled')];
@@ -35,7 +43,8 @@
   }
 </script>
 
-<dialog bind:this={dialog} aria-labelledby={id} onclose={restoreFocus} onkeydown={trapFocus}>
+<dialog bind:this={dialog} aria-labelledby={id} onclose={restoreFocus} onkeydown={trapFocus}
+  onpointerdown={event => pressedOutside = outside(event)} onclick={event => pressedOutside && outside(event) && dialog.close()}>
   <header>
     <h2 {id}>{title}</h2>
     <button type="button" onclick={() => dialog.close()}>{t('charge.close')}</button>
