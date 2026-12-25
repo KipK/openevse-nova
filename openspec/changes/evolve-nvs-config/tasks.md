@@ -26,10 +26,22 @@ Starts once `m3-mqtt-discovery` is merged into `main`. One code review and one s
 
 ## 5. Transition image, branch `nvs-transition`
 
-- [ ] 5.1 `safety-reviewer` checks D6. Verify: every blocking finding is resolved.
-- [ ] 5.2 [L1] In `config`: 0x80 read as the newest old layout, `to_baseline`, the order and the stop. Verify: every old golden file converts to a record of the same values, and those of the newest layout to the 0x80 golden files of 2.1, byte for byte; a version-1 installer record, an MQTT record of 560 B in version 4 and an unreadable record are refused; on `RamFlash`, from a mix of versions, a cut at every write of the whole conversion, then a restart, keeps every value and ends converted (I7); an Off and a lower maximum between two conversions.
-- [ ] 5.3 In the firmware: the conversion step of the `config` task, the write rule, the warning code. Verify: builds of `release esp32` and `test esp32s3` under their gates; one safety review of the patch.
-- [ ] 5.4 [L2], one run on `esp32s3`: old-format storage under the unpatched revision, update to the transition image, restart at its first "converted" log line, wait for the end of the warning, update to the new firmware. Verify: settings, energy and login equal at the start and at the end, both images marked. The run stays on the branch.
+- [ ] 5.1 `safety-reviewer` checks D6. First round done, its findings are in the artifacts. Left: the conversion at start and its RTC word, new since that round.
+- [ ] 5.2 [L1] In `config`: 0x80 read as the newest old layout with its entries skipped, `to_baseline`, the check of all records, the order, the warnings from the envelopes, and one function that decides check, convert or nothing from the start (entry state, RTC word). Verify:
+  - every old golden file converts to a record of the same values; those of the newest layout to the 0x80 golden files of 2.1, byte for byte, an invalid host list included;
+  - a version-1 installer record, an MQTT record of 560 B in version 4, and a valid CRC that does not decode: nothing at all is written; a damaged record is skipped;
+  - the decision for every kind of start (I8);
+  - on `RamFlash`, from a mix of versions, with and without an installer record: a cut or an error at every write, then a new conversion, keeps every value and ends converted (I7);
+  - on a partly converted storage, before the mark, each kind written: 0x80 stays 0x80, old stays old, an Off and a lower maximum included.
+- [ ] 5.3 In the firmware: the entry state returned by `self_mark_at_boot`, the RTC word (`build.sh` then expects 16 B, on the branch only), the step after the load and its final restart, the write rule, the three warning codes with their English and French texts and `api/openapi.yaml`. Verify: builds of `release esp32` and `test esp32s3` under their gates; one safety review of the patch, before any device.
+- [ ] 5.4 [L2], one run on `esp32s3`, from old-format storage under the unpatched revision. Verify, in this order:
+  - transition image with `--fail-boot`: the previous image comes back, `nvs` unchanged by the check;
+  - transition image: confirmed, warning up; after a panic (test hook), still nothing converted;
+  - requested restart, power cut at the first "converted" log line: the next start converts nothing and answers;
+  - requested restart: it ends converted, the warning is gone, the time added is noted;
+  - new firmware: confirmed. Settings, energy and login equal at the start and at the end.
+
+  The run stays on the branch.
 
 ## 6. Emulator and wrap-up
 
@@ -38,9 +50,18 @@ Starts once `m3-mqtt-discovery` is merged into `main`. One code review and one s
 - [ ] 6.3 Size of `release esp32` and `test esp32s3`, static memory against 1.2 (limits in the design, Risks).
 - [ ] 6.4 `tools/check.sh` once before the merge. `README.md` and the specs at the archive, after the archive of `m3-mqtt-discovery`.
 
-## 7. The two devices [L3], with the owner
+## 7. The two devices [L3]
 
-By OTA, in the session of the hardware checks of `m3-mqtt-discovery`, which can be made on the transition image. Never the production unit. No flash over USB is planned; before any, the row "Flash a board" of `AGENTS.md`, which still names group 6, must be corrected with the owner.
+Owner decision of 2026-12-25, relayed by the main session: the main session installs the transition image, then the new firmware, by OTA, and restarts the devices when needed, without a confirmation at each step. This covers only the test board and the test charger, and only this conversion. Never a production unit. Sub-agents do not flash. No flash over USB is planned; before any, the row "Flash a board" of `AGENTS.md`, which still names group 6, must be corrected with the owner.
 
-- [ ] 7.1 Test board: steps 1 to 4 of D6. Verify after a restart: login, limits and phase count, Wi-Fi, MQTT, schedule, energy, Off.
-- [ ] 7.2 Test charger, only after 7.1 passes: the same.
+Before each device:
+- the L2 run of 5.4 and the safety review of 5.3 passed;
+- `device_id` of `/api/v1/info`, the factory MAC, is that of the expected device;
+- no vehicle connected or charging, read again just before each update and each restart;
+- the settings that the API reads and the energy total are saved in `.local/backups/`. The API gives no password: these are checked by use (login, Wi-Fi, MQTT connected).
+
+After each step of D6, the settings and the energy total are compared with the saved ones. A change made to lift a named blocker is noted in the saved copy. Any other difference stops the sequence, before the next step and the next device. All the restarts go over the network. If a device needs its power cut (D5) or USB, the main session stops and asks the owner.
+
+- [ ] 7.1 Test board: steps 1 to 4 of D6. Verify after a last restart: login, limits and phase count, Wi-Fi, MQTT, schedule, energy, Off.
+- [ ] 7.2 Test charger, only if the board passed every check of 7.1: the same.
+- [ ] 7.3 Owner: the check in their Home Assistant, and the L3 result they confirm. The hardware checks of `m3-mqtt-discovery` can be made in the same session.

@@ -22,11 +22,12 @@ Starts from the merge of `m3-mqtt-discovery` into `main`; it does not wait for t
 | F10 | `postcard::take_from_bytes` returns the bytes that follow the value | used at `config/src/record.rs:935` |
 | F11 | Largest records, envelope included: user 163 B, installer 30, system 467, credentials 60, provisioning 70, energy 33. MQTT 658, over the 560 allowed | calculated, except MQTT (L1); task 2.3 tests them |
 | F12 | `Secret` has no serde implementation, on purpose | `config/src/secret.rs:3-5` |
-| F13 | One task writes the settings storage, one store at a time; a store in progress is the only thing an Off waits for | `firmware/esp32/src/config_task.rs`, `write_due`; `flash.rs`, module doc |
-| F14 | The records can be read again from the map while the firmware runs | `nvs-map/src/map.rs`, `load`; used at start only today, so task 5.3 tests it |
+| F13 | A panic and a requested restart end in the same reset, cause 3: the cause alone does not tell them apart | `firmware/esp32/src/main.rs:101`, `restart.rs:365`, `watchdog.rs:42-48` |
+| F14 | Words in RTC memory are kept by a requested restart, a panic and a watchdog reset, and zeroed at power-on. `build.sh` accepts 12 B of them, the hand-over note | `firmware/esp32/src/handover_note.rs:12-18`, `build.sh:141`; seen on hardware, `m2-pause-across-restart` task 0.2 |
 | F15 | An MQTT record of version 3 or 4 of 559 or 560 B has no room for the two flags of version 5 | `m3-mqtt-discovery`, design D7 |
 | F16 | The record versions held by the two devices | **not known**: the transition image reads every one released before 0x80 |
 | F17 | A PIN login needs a readable credentials record, an upload a writable storage | `manager.rs:915-919`; main spec `firmware-update`, "Updates start only from a confirmed image" |
+| F18 | At start, before the tasks and core 1, the storage can be written. The watchdog leaves 60 s. Each write or erase waits up to 120 ms for a control loop that does not run yet | `firmware/esp32/src/main.rs:204-213`, `watchdog.rs`, `flash.rs` (`space`, `core1_turn`) |
 
 ## Decisions
 
@@ -104,34 +105,43 @@ A unit that was not converted:
 
 A **transition image**: the last revision that reads the old formats, plus a small patch. It lives on its own branch `nvs-transition`, is never merged into `main`, and is kept until both devices are done. It includes `m3-mqtt-discovery`.
 
-The patch:
-1. It reads version 0x80 as the newest old layout of the kind: the bytes are the same (I1).
-2. `to_baseline(kind, bytes)`: decodes any readable record and encodes it as 0x80. The manager is not changed.
-3. The `config` task converts one record per turn, after every write that is due, once the image is marked. It reads the record from the flash, converts it, stores it. It looks again after the mark, after each start and after each store.
-4. A kind already in 0x80 is written in 0x80. Any other is written as before, then converted.
-5. A warning code, `storage_conversion_pending`, is in the state while an intact record of an earlier format is left.
+**It converts at start, never while running.** Right after the map is loaded, nothing else exists yet: no Off, upload, factory reset or second writer to order against.
 
-**Order: user, energy, MQTT, system, access point, credentials, installer last. It stops at the first intact record it cannot convert.** So on a commissioned unit, a converted installer record means that nothing else is left. If the new firmware is installed too early, the installer record is still old: gate closed, no mark, and the next restart brings back the transition image, which reads everything. The user record goes first, so the new firmware has no reason to replace it with Off. The new firmware needs no test of its own.
+| Start | What it does with the records of an earlier format |
+|---|---|
+| Trial, its own `otadata` entry invalidated and read back (F5) | **Check**: converts each one in memory, decodes the result and compares the values. No write. A crash brings back the previous image and its untouched storage |
+| Image already marked valid when it starts, after a requested restart | The same check of all of them first. Only if all pass, stores them one by one, stops at the first error, then restarts by itself |
+| Any other: power-on, panic, watchdog, `otadata` unreadable | Nothing |
+
+Nothing rolls back after the mark, so a fault must not become a crash loop. The requested restart is known by a fourth word in RTC memory (F13, F14): set just before the reset, only for a restart that a user asked for and with no update switched, and cleared at start before anything else. A crash or a cut in the conversion, and the restart that ends it, leave the word clear: the next start converts nothing, reaches the network and takes another upload. That last restart also reloads the records, and judges afresh a map that a flash error made read-only. One attempt for each requested restart.
+
+The rest of the patch:
+1. **Read.** A record of version 0x80 becomes the newest old layout of its kind (same bytes, I1); well-formed entries after the fixed part are skipped. So this image also survives the vehicle-data firmware, if it is installed directly and fails. The manager sees only old version numbers, so its write rules are unchanged.
+2. **Write.** `storage::perform` passes the bytes through `to_baseline(kind, bytes)` if the record loaded for that kind was 0x80, before the mark as after. Any other kind is written as before.
+3. **`to_baseline`.** From the newest old layout, only the version byte and the CRC change. Older layouts are decoded and encoded.
+4. **Warnings.** From the envelopes alone, at every start: `storage_conversion_pending` while an intact record of an earlier format is left, and what blocks it, `storage_conversion_phase_count` or `storage_conversion_mqtt_texts`. Texts in English and French.
+
+**Order: user, energy, MQTT, system, access point, credentials, installer last.** On a commissioned unit, a converted installer record thus means that nothing else is left. If the new firmware is installed too early, the gate stays closed, it is not marked, and the next restart brings back the transition image, which reads everything. Without an installer record, the credentials play that part: the new firmware finds them unreadable and is not marked. The new firmware needs no test of its own.
 
 | Case | What happens |
 |---|---|
-| Before the mark | It writes as the old image does: a failed transition image leaves storage that the previous one reads |
-| Cut or restart at any point | Each store leaves the old or the new record, and it reads both. The rest is converted at the next start |
-| Off | Written before the next conversion; it waits for one store at most, as today (F13) |
-| Lower maximum | The same. If its write failed, it runs unsaved and is retried, as today |
-| Installer record of version 1 (phase count never chosen) | Not converted, the warning stays. The limits page already asks to confirm the phase count; once stored, the conversion goes on |
-| MQTT record too long by a byte or two (F15) | Not converted, the warning stays, until a text is shortened |
-| Unreadable record | Never rewritten. It stays unreadable, by the rule of its kind, until its owner stores it again. If it blocks the mark, the previous image comes back and nothing was converted |
+| Damaged record (bad CRC, or given empty by the map) | Skipped, never rewritten: the rule of its kind applies. It normally blocks the mark, so nothing is converted |
+| Valid CRC, but does not decode or compare | Nothing is written, the warning stays |
+| Installer record of version 1 (phase count never chosen) | Nothing is written. Confirm the phase count in the limits page, then restart |
+| MQTT record too long by a byte or two (F15) | Nothing is written. Shorten a text, then restart |
+| Cut or flash error between two stores | Each record is old or new, and this image reads both, as does a corrected one |
 
-It costs at most 1,740 B of the storage (calculated), so one sector erase, two at most; the map already guarantees room for every kind at its limit. Its size is the one of `m3-mqtt-discovery` plus 1 to 2 KB (estimate), under the gate: no exception planned.
+It costs at most 1,740 B of the storage, so one sector erase, two at most. The start takes up to about 12 s more (calculated from F18: seven stores of 3 to 5 calls, two of them collecting with 18), under the 60 s of the watchdog; task 5.4 measures it. The charger is not driven meanwhile: no vehicle connected. The image is that of `m3-mqtt-discovery` plus 1 to 2 KB (estimate), under the gate.
 
-**On each device, with the owner, test board first:**
-1. Note the settings pages and the energy total. Update to the transition image.
-2. Wait until the state shows its version, a confirmed image, and no `storage_conversion_pending`: about one minute. If the warning stays, see the two cases above. Otherwise stop.
-3. The hardware checks of `m3-mqtt-discovery` can be made here.
-4. Update to the new firmware. Compare the settings and the energy total. The other slot now holds the transition image, which reads 0x80, so the automatic rollback works.
+**On each device:**
+1. Save what the API reads of the settings, and the energy total. Update to the transition image.
+2. Wait for its version and a confirmed image. If a warning names a blocker, correct it.
+3. Restart with `POST /api/v1/installer/restart`. The unit restarts once more by itself. `storage_conversion_pending` must be gone and the settings equal. If it stays without a named blocker, restart once more, then stop.
+4. Update to the new firmware, wait for a confirmed image, compare again. The other slot now holds the transition image, which reads 0x80, so the automatic rollback works.
 
-**No copy of the flash exists.** Until the mark, the previous image and its records are intact. After it, a fault in the patch can be corrected by another OTA as long as the PIN works. Worst case, credentials or map unreadable: the storage is erased over USB, the unit is commissioned again, passwords are typed again, and the energy total is set again only from the controller's own counter, which may differ from Nova's.
+Every restart is made over the network; none needs the power cut. Only a new firmware installed before the conversion does (D5).
+
+**No copy of the flash exists.** Until step 3, the old records are intact. After it, a fault can be corrected by another OTA as long as the PIN works. Worst case, credentials or map unreadable: the storage is erased over USB, the unit is commissioned again, passwords are typed again, and the energy total is set again only from the controller's own counter, which may differ from Nova's. An erased unit has no PIN and an access point with the public default password: the first person on it can set the PIN, so it is commissioned at once.
 
 **USB, recovery only:** erase `otadata` and the first sector of the second slot, write the new firmware in the first, then a storage made by `nova-nvs`.
 
@@ -159,7 +169,11 @@ Decided here, built in `m3-vehicle-data`:
 | Start before the mark | unreadable user record | replaced at once by Off, 6 A and no schedule, as today: never deferred (F7) |
 | Start | records of an earlier format only | read-only (D5): no charge, no write, no mark. An Off is applied, reported as not saved, and lost at the return to the previous image |
 | Start | earlier and current records | the earlier ones unreadable, each by the rule of its kind |
-| Conversion | cut, restart, Off, error | D6: one record at a time, both formats read |
+| Transition image, trial | crash, hang, cut | nothing was converted: the previous image comes back with its storage |
+| Conversion | crash, hang, cut, flash error | each record is old or new, both are read. The next start does not convert, so no loop (D6) |
+| Conversion | Off, upload, factory reset, client | cannot happen: no task runs yet |
+| Save in the transition image before its mark | the image fails | 0x80 stays 0x80 and an old record stays old, so the image that comes back reads what it read before |
+| Converted storage, one slot or `otadata` damaged | the boot loader starts the image from before the transition | it finds every record unreadable: no charge, no login, no upload, and it may write an Off in the old format. Recovery over USB. The new firmware takes the slot of that image, which ends this case |
 | New firmware installed before the end of the conversion | any | installer record unreadable: no charge, no mark, the transition image comes back |
 
 ## Invariants
@@ -170,13 +184,16 @@ Decided here, built in `m3-vehicle-data`:
 - I4. On writable storage, an Off accepted at any time, before the mark included, is stored without waiting for the mark (task 3.1).
 - I5. With intact records of an earlier format and none of 0x80 or above, no record is written or erased and the image is not marked (tasks 3.3, 6.1).
 - I6. A start or the image mark alone rewrites no readable record (task 3.1).
-- I7. In the transition image, whatever the cut, every readable record keeps its values, and the installer record is in 0x80 only if no other intact record is of an earlier format, a store made since then excepted until its own conversion (task 5.2).
+- I7. In the transition image, whatever the cut, every readable record keeps its values, and a conversion leaves the installer record in 0x80 only if no other intact record is of an earlier format (task 5.2).
+- I8. The transition image writes no converted record during its trial, nor after a power-on, a panic or a watchdog reset (tasks 5.2, 5.4).
 
 ## Rejected
 
 - **Everything tagged, or CBOR**: larger, and a full MQTT record of today would no longer fit.
 - **Appending fields without numbers**: simpler still, but an option could never be retired, and an unknown value in the middle could not be skipped.
 - **Converting on a computer**: needs USB and a copy of the flash. The transition image needs neither.
+- **Converting while the firmware runs**: records read again from the flash, retries, and an order to keep with Off, uploads and factory resets.
+- **Converting after a power-on instead of a requested restart**: no RTC word, but it needs the power cut by hand, and any mains cut would start it.
 - **Reading the old formats in the firmware for one more version**: it keeps what this change removes, for two devices.
 
 ## Risks
