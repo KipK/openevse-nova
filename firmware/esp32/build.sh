@@ -19,7 +19,7 @@
 #         slot, minus the 200,000 B kept for TLS 1.3 only with `embedded-tls`; spec firmware-runtime, M6), 1,572,864 B for `test` and `emu`, which
 #         never ship and never carry TLS (`m1-web-ui` design D13). NOVA_SIZE_GATE overrides the gate of any kind
 #         (to lower it, for the "Oversized image" check). build.rs also fails when the embedded UI exceeds
-#         110,592 B gzipped.
+#         118,784 B gzipped.
 # A `release` build ends with `help: vX.Y.Z` (the commit has this version tag and the tree is clean) or `help: main`.
 # Every build also checks the hand-over note's address (`.rtc_slow.persistent` = the note alone, 12 B, at
 #         `_rtc_slow_persistent_start`; needs `xtensa-esp32-elf-nm`, or NOVA_NM).

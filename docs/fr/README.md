@@ -25,5 +25,6 @@ Cette documentation commence une fois Nova installé sur la borne. Elle n’expl
 - [Guide d’installation](installation.md) : première configuration, mot de passe installateur, mises à jour et remise à zéro.
 - [Délestage](load-shedding.md) : ralentir la charge quand la maison consomme beaucoup, pour éviter que le disjoncteur général ne saute.
 - [Charge solaire](solar-charging.md) : charger la voiture avec l’électricité solaire que la maison n’utilise pas.
+- [Charge programmée](scheduled-charging.md) : charger aux heures de votre choix, et tout de suite avec Boost.
 - [Envoyer les mesures du compteur à Nova](home-meter.md) : à faire avant le délestage ou la charge solaire.
 - [Adresse sécurisée et application sur le téléphone](https-access.md) : ouvrir Nova en `https://` et l’installer sur votre téléphone.

@@ -13,4 +13,6 @@ Set up in this order:
 
 Charging starts after about a minute of steady sun. A start, and the return of the sun after a cloud, need new values from every measurement used: up to 2 minutes when one comes only every 60 seconds.
 
+After you turn solar charging off, check on the **Charging** screen that the car still charges, or press **Resume**: a charge that was just starting can stay paused.
+
 [Full guide](../../en/solar-charging.md#quick-setup)

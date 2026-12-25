@@ -93,6 +93,8 @@ This setting is not used with **Battery first**.
 - **For a stop that must last, choose Off.** A pause is lost after a power cut: the car then charges with the next sun. A stop set on the charger itself, such as its own timer, may not be seen by Nova.
 - If you choose **Solar** during a charge, it follows the sun from that moment: the current can drop, then pause.
 
+After you turn solar charging off, check on the **Charging** screen that the car still charges, or press **Resume**: a charge that was just starting can stay paused.
+
 ## Good to know
 
 - **Three phases**: about 4,100 W of surplus are needed to start, also for a car that charges on one phase.
@@ -109,8 +111,10 @@ This setting is not used with **Battery first**.
 |---|---|
 | `Following the sun: up to …` | The car charges with the surplus |
 | `Not enough sun: 6 A for … more, then a pause.` | A cloud |
-| `Not charging. Starts by itself with enough sun. Normal charges now.` | Waiting. To charge now, choose **Normal** |
+| `Not charging. Starts by itself with enough sun. Boost charges now.` | Waiting. To charge now, press **Boost**, or choose **Normal** |
 | `At 6 A, pause in …` or `Charging paused:`, followed by a reason | No usable value arrives. Check your meter or home automation, and **Settings** > **Measurements** |
 | `Solar charging is turned off: choose Normal or Off.` | The **Solar** setting is off |
 
 **Going back to an older firmware?** Solar charging needs a few steps first: see [Go back to an older firmware](installation.md#go-back-to-an-older-firmware).
+
+To charge at night at chosen hours as well, see [Scheduled charging](scheduled-charging.md#sun-by-day-top-up-at-night).

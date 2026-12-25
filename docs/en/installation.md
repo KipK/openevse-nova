@@ -57,6 +57,8 @@ If the file is not a Nova firmware, Nova asks you to confirm. Unplug the car fir
 
 If a [limit for this charge](user-guide.md#stop-this-charge-after-a-time-or-an-energy) is set, first choose the mode **Off**, remove the limit, wait 30 seconds, and check that no **Settings not saved** warning is shown.
 
+If you have used [scheduled charging](scheduled-charging.md), first choose the mode **Off**, open **Settings** > **Schedule**, press **Clear the schedule**, wait one minute, and check that no **Settings not saved** warning is shown.
+
 If you have used [solar charging](solar-charging.md), do this **before** you install an older version, in this order:
 
 1. Choose the mode **Normal**.

@@ -42,13 +42,16 @@ Le haut de l’écran dit ce qui se passe, par exemple **Véhicule débranché**
 
 - **Normal** : la voiture charge dès qu’elle le peut. C’est le mode habituel.
 - **Solaire** : la voiture charge avec l’électricité solaire que la maison n’utilise pas. Proposé quand la [charge solaire](solar-charging.md) est activée.
+- **Programmé** : la voiture charge aux heures que vous choisissez. Proposé une fois [la programmation](scheduled-charging.md) activée.
 - **Arrêt** : la borne ne charge pas tant que vous ne choisissez pas **Normal**. L’arrêt reste actif même après une coupure de courant.
+
+En **Solaire** et en **Programmé**, **Boost** charge tout de suite, pour une durée ou jusqu’au débranchement : voyez [J’ai besoin de la voiture maintenant](scheduled-charging.md#jai-besoin-de-la-voiture-maintenant).
 
 ## Pause et reprise
 
-Appuyez sur **Mettre en pause** pour arrêter un moment, et sur **Reprendre** pour continuer. Un appui court sur le bouton de la borne fait de même dans les modes **Normal** et **Solaire**.
+Appuyez sur **Mettre en pause** pour arrêter un moment, et sur **Reprendre** pour continuer. Un appui court sur le bouton de la borne fait de même dans les modes **Normal**, **Solaire** et **Programmé**.
 
-Une coupure de courant ou un redémarrage annule une pause : la borne peut alors repartir, ou afficher **Mise en pause par le contrôleur.** et attendre **Reprendre**. En mode **Solaire**, la voiture peut aussi repartir au prochain soleil. Pour qu’elle reste arrêtée, choisissez **Arrêt**.
+Une coupure de courant ou un redémarrage annule une pause : la borne peut alors repartir, ou afficher **Mise en pause par le contrôleur.** et attendre **Reprendre**. En mode **Solaire**, la voiture peut aussi repartir au prochain soleil, et en mode **Programmé** à la prochaine plage. Pour qu’elle reste arrêtée, choisissez **Arrêt**.
 
 Après une pause, la borne attend au moins 30 secondes avant de repartir. L’écran affiche **Reprise dans** et le temps restant. Appuyez sur **Maintenir la pause** si vous ne voulez pas qu’elle reparte.
 
@@ -56,11 +59,11 @@ Après une pause, la borne attend au moins 30 secondes avant de repartir. L’é
 
 1. Appuyez sur **Limite de charge**. Sur un ordinateur, elle est déjà à droite.
 2. Choisissez **Permanente**, ou **Temporaire** pour une limite qui s’arrête toute seule.
-3. Choisissez le courant avec **−** et **+**. Le minimum est de 6 A, le maximum est celui de l’installation.
-4. Pour **Temporaire**, choisissez la **Durée**, de 1 minute à 24 heures.
+3. Choisissez le courant avec le curseur ; **−** et **+** le changent de 1 A. Le minimum est de 6 A, le maximum est celui de l’installation.
+4. Pour **Temporaire**, choisissez la **Durée** de la même façon, de 5 minutes à 24 heures. **−** et **+** la changent de 5 minutes.
 5. Appuyez sur **Appliquer la limite**.
 
-**Annuler la limite temporaire** revient à votre limite permanente. Une limite temporaire demande que la borne connaisse l’heure, qu’elle prend sur Internet.
+**Enlever la limite**, sous **Temporaire**, revient à votre limite permanente. Une limite temporaire demande que la borne connaisse l’heure, qu’elle prend sur Internet.
 
 ## Arrêter cette charge après une durée ou une énergie
 
@@ -68,15 +71,15 @@ Pour cette fois seulement, vous pouvez demander à la borne de s’arrêter apr�
 
 1. Appuyez sur **Limite de charge** (sur un ordinateur, elle est déjà à droite), puis sur **Cette charge**.
 2. Choisissez **Durée** ou **Énergie**.
-3. Choisissez la valeur avec **−** et **+** : par pas de 30 minutes (jusqu’à 24 heures) ou de 1 kWh (jusqu’à 200 kWh).
-4. Appuyez sur **Définir**.
+3. Choisissez la valeur avec le curseur : de 5 minutes à 24 heures, ou de 1 à 200 kWh. **−** et **+** la changent de 5 minutes ou de 1 kWh.
+4. Appuyez sur **Appliquer la limite**.
 
 Tant qu’une limite est réglée, l’écran Charge montre ce qui est fait, par exemple **4,2 sur 10 kWh**, et ce qui reste. Ces chiffres prennent la place de **Énergie fournie** ou de **Durée de charge** ; **Détails** montre toujours les deux.
 
 **Ce qui compte**
 
 - Seulement le temps de charge, ou l’énergie donnée à la voiture. Les pauses ne comptent pas.
-- Le compte commence quand vous appuyez sur **Définir**. Sans voiture branchée, il commence au branchement.
+- Le compte commence quand vous appuyez sur **Appliquer la limite**. Sans voiture branchée, il commence au branchement.
 - L’énergie est une estimation de Nova. La voiture en affiche un peu moins, car une partie se perd en route.
 - La voiture peut s’arrêter d’elle-même avant, par exemple quand sa batterie est pleine.
 
@@ -117,6 +120,7 @@ La limite la plus basse l’emporte toujours. Le message de l’écran Charge la
 | **Limite du contrôleur** | Le maximum de la borne elle-même |
 | **Limite liée à la communication avec le contrôleur** | Une limite de sécurité quand les deux parties de la borne se perdent de vue |
 | Un message sur le **soleil** | Mode **Solaire** : voyez [Charge solaire](solar-charging.md#les-messages-de-lécran-charge) |
+| Un message sur la **programmation**, une plage ou un **objectif** | Mode **Programmé** : voyez [Charge programmée](scheduled-charging.md) |
 | Un message sur la **maison** ou le **compteur** | Le [délestage](load-shedding.md) protège votre disjoncteur général |
 | **Défaut de la borne** | La borne s’est arrêtée par sécurité. Voyez [le tableau plus bas](#en-cas-de-problème) |
 
@@ -138,6 +142,7 @@ Nova calcule lui-même ces chiffres. Prenez-les comme un repère, pas comme une 
 |---|---|---|
 | **État de la borne** | énergie totale, température, réseau, versions, avertissements | non |
 | **Préférences** (sur l’écran même) | **Langue** et **Thème** : **Automatique**, **Clair** ou **Sombre** | non |
+| **Programmation** | [charger aux heures que vous choisissez](scheduled-charging.md) | non |
 | **Wi-Fi** | le réseau utilisé ; en changer | pour changer |
 | **Installateur** | [les réglages principaux de la borne et les mises à jour](installation.md#la-page-installateur) | oui |
 | **MQTT** et **Mesures** | [le compteur de la maison](home-meter.md) | oui |

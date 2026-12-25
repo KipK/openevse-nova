@@ -48,7 +48,7 @@
 {#snippet optionSwitch(id: string, topic: Topic, label: string, hint: string, checked: boolean, disabled: boolean,
   invalid: boolean, turn: (on: boolean) => void)}
   <div class="with-help">
-    <label class="check"><input type="checkbox" {checked} {disabled} aria-invalid={invalid}
+    <label class="check"><input {id} type="checkbox" {checked} {disabled} aria-invalid={invalid}
       aria-describedby={invalid ? `${id}-hint ${id}-error` : id + '-hint'}
       onchange={event => turn(event.currentTarget.checked)} />{label}</label>
     <Help {topic} {label} />
@@ -73,7 +73,7 @@
   {#if settings.readError}<p role="status">{t('system.read_failed')}</p>{/if}
   {#if settings.saveError?.code === 'image_not_confirmed'}
     <p data-error role="status">{t('shedding.not_confirmed')}</p>
-  {:else if settings.saveError && !placed && !['limits_not_set', 'solar_mode_active'].includes(settings.saveError.code)}
+  {:else if settings.saveError && !placed && !['limits_not_set', 'solar_mode_active', 'schedule_mode_active'].includes(settings.saveError.code)}
     <p data-error role="status">{t(installerWriteError(settings.saveError))}</p>
   {/if}
   {#if settings.saved}<p role="status">{t('shedding.saved')}</p>{/if}

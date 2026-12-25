@@ -93,3 +93,18 @@ a {
 }
 .credentials input { width: 100%; font-size: 16px; }
 .credentials button { font-weight: 740; cursor: pointer; }
+
+/* The slider of the shared amount control, and of the current limit with its marks. */
+.track { position: relative; display: flex; padding-inline: 8px; }
+.track input { width: 100%; margin: 0; min-height: var(--target); accent-color: var(--ink); }
+.legend { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 4px 10px; margin-top: -14px; padding-inline: 8px; font-size: .81rem; color: var(--muted); }
+
+/* A dialog of choices: the charging limit and Boost. */
+.panel { display: grid; gap: 8px; }
+.panel .choices { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 4px; }
+.panel button { min-height: var(--target); padding: 4px 6px; border: 1px solid var(--linestrong); border-radius: var(--radius); color: var(--ink); background: var(--paper); font: inherit; font-size: .86rem; }
+.panel button:not(:disabled) { cursor: pointer; }
+.panel button:disabled { color: var(--muted); }
+.panel button[aria-pressed='true']:not(:disabled) { background: var(--ink); color: var(--paper); }
+.panel button.apply:not(:disabled) { background: var(--lime); color: var(--limeink); font-weight: 750; }
+.panel .with-help { display: flex; align-items: center; justify-content: space-between; gap: 10px; }

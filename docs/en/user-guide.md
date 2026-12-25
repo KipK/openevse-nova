@@ -42,13 +42,16 @@ The top of the screen says what is happening, for example **No vehicle connected
 
 - **Normal**: the car charges when it can. This is the usual mode.
 - **Solar**: the car charges with the solar power your home does not use. Offered once [solar charging](solar-charging.md) is turned on.
+- **Scheduled**: the car charges at the hours you choose. Offered once [the schedule](scheduled-charging.md) is turned on.
 - **Off**: the charger does not charge until you choose **Normal** again. Off stays on even after a power cut.
+
+In **Solar** and **Scheduled**, **Boost** charges now, for a time or until unplugged: see [I need the car now](scheduled-charging.md#i-need-the-car-now).
 
 ## Pause and resume
 
-Press **Pause** to stop for a while, and **Resume** to go on. A short press on the charger's own button does the same in **Normal** and **Solar** modes.
+Press **Pause** to stop for a while, and **Resume** to go on. A short press on the charger's own button does the same in the **Normal**, **Solar** and **Scheduled** modes.
 
-A power cut or a restart cancels a pause: the charger may then start again, or show **Paused by the controller.** and wait for **Resume**. In **Solar** mode, the car may also start again with the next sun. To keep it stopped, choose **Off**.
+A power cut or a restart cancels a pause: the charger may then start again, or show **Paused by the controller.** and wait for **Resume**. In **Solar** mode, the car may also start again with the next sun, and in **Scheduled** mode with the next slot. To keep it stopped, choose **Off**.
 
 After a pause, the charger waits at least 30 seconds before it starts again. The screen shows **Resumes in** with the time left. Press **Stay paused** if you do not want it to restart.
 
@@ -56,11 +59,11 @@ After a pause, the charger waits at least 30 seconds before it starts again. The
 
 1. Press **Charging limit**. On a computer, it is already on the right.
 2. Choose **Permanent**, or **Temporary** for a limit that ends by itself.
-3. Choose the current with **−** and **+**. The lowest is 6 A, the highest is the installer maximum.
-4. For **Temporary**, choose the **Duration**, from 1 minute to 24 hours.
+3. Choose the current with the slider; **−** and **+** change it by 1 A. The lowest is 6 A, the highest is the installer maximum.
+4. For **Temporary**, choose the **Duration** the same way, from 5 minutes to 24 hours. **−** and **+** change it by 5 minutes.
 5. Press **Apply limit**.
 
-**Clear temporary limit** goes back to your permanent limit. A temporary limit needs the charger to know the time, which it gets from the Internet.
+**Remove the limit**, under **Temporary**, goes back to your permanent limit. A temporary limit needs the charger to know the time, which it gets from the Internet.
 
 ## Stop this charge after a time or an energy
 
@@ -68,15 +71,15 @@ For this time only, you can ask the charger to stop after, say, 2 hours or 10 kW
 
 1. Press **Charging limit** (on a computer, it is already on the right), then **This charge**.
 2. Choose **Duration** or **Energy**.
-3. Choose the value with **−** and **+**: steps of 30 minutes (up to 24 hours) or of 1 kWh (up to 200 kWh).
-4. Press **Set**.
+3. Choose the value with the slider: from 5 minutes to 24 hours, or from 1 to 200 kWh. **−** and **+** change it by 5 minutes or 1 kWh.
+4. Press **Apply limit**.
 
 While a limit is set, the Charging screen shows how much is done, for example **4.2 of 10 kWh**, and how much is left. These figures take the place of **Session energy** or **Charging time**; **Details** still shows both.
 
 **What counts**
 
 - Only charging time, or energy given to the car. Pauses do not count.
-- Counting starts when you press **Set**. With no car plugged in, it starts at plug-in.
+- Counting starts when you press **Apply limit**. With no car plugged in, it starts at plug-in.
 - The energy is Nova's estimate. The car shows a little less, because some is lost on the way.
 - The car may stop earlier by itself, for example when its battery is full.
 
@@ -117,6 +120,7 @@ The lowest limit always wins. The message on the Charging screen names it.
 | **Controller limit** | The maximum of the charger itself |
 | **Controller communication limit** | A safety limit while the two parts of the charger lose contact |
 | A message about the **sun** | Mode **Solar**: see [Solar charging](solar-charging.md#messages-on-the-charging-screen) |
+| A message about the **schedule**, a slot or a **goal** | Mode **Scheduled**: see [Scheduled charging](scheduled-charging.md) |
 | A message about your **house** or your **meter** | [Load shedding](load-shedding.md) is protecting your main breaker |
 | **Charger fault** | The charger has stopped for safety. See [the table below](#if-something-is-wrong) |
 
@@ -138,6 +142,7 @@ Nova works these figures out itself. Use them as a guide, not as a bill.
 |---|---|---|
 | **Charger status** | total energy, temperature, network, versions, warnings | no |
 | **Preferences** (on the screen itself) | **Language** and **Theme**: **Automatic**, **Light** or **Dark** | no |
+| **Schedule** | [charge at the hours you choose](scheduled-charging.md) | no |
 | **Wi-Fi** | the network in use; changing it | to change |
 | **Installer** | [the charger's main settings and updates](installation.md#the-installer-page) | yes |
 | **MQTT** and **Measurements** | [your home's meter](home-meter.md) | yes |
