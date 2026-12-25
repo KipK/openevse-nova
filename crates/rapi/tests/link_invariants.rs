@@ -37,7 +37,8 @@
 mod link_support;
 
 use link_support::{
-    hold_gg_then, line, without_boot_notice, Cause, FakeController, Harness, Override,
+    hold_gg_then, is_essential_read, line, without_boot_notice, Cause, FakeController, Harness,
+    Override,
 };
 use proptest::prelude::*;
 use proptest::test_runner::{TestError, TestRunner};
@@ -203,12 +204,25 @@ fn render(h: &Harness, piece: &Piece) -> Vec<u8> {
     }
 }
 
+/// A made-up line that the link may take as the refusal of a read it needs: an echo to the one last
+/// sent, or a `$NK` with any id, which a frame sent during the stream may have.
+fn refuses_a_read(h: &Harness, piece: &Piece) -> bool {
+    match piece {
+        Piece::EchoLast { ok, .. } => {
+            !ok && h.sent.last().is_some_and(|s| is_essential_read(&s.body))
+        }
+        Piece::Line(body) => body.starts_with("NK ") && body.contains(':'),
+        Piece::Raw(_) | Piece::Corrupt(_) => false,
+    }
+}
+
 /// Deliver the pieces cut at random points; the tail after the last cut goes in one chunk.
 fn deliver_stream(h: &mut Harness, pieces: &[Piece], cuts: &[(usize, u64)]) {
     let mut bytes = Vec::new();
     for p in pieces {
         // Rendered at delivery start, so `EchoLast` sees the frame in flight now.
         bytes.extend(render(h, p));
+        h.ctl.refused_reads += u32::from(refuses_a_read(h, p));
     }
     let mut rest = bytes.as_slice();
     for &(len, advance_ms) in cuts {
@@ -473,10 +487,14 @@ proptest! {
         version in versions(),
     ) {
         let h = run_sequence(steps, boot_lock, hb_configured, version);
-        // Recovers once the line is healthy, unless the controller was declared
-        // unsupported (an override `$NK` on an essential read, or a spoofed one) and no
-        // `$AB` followed.
-        prop_assert!(matches!(h.link.health(), Health::Up | Health::Unsupported));
+        // Recovers once the line is healthy, unless the controller refused a read that Nova needs
+        // (an override, or a made-up line) and no `$AB` followed: the late answers to an earlier
+        // Nova are not enough (change `m2-rapi-late-replies`).
+        let health = h.link.health();
+        prop_assert!(
+            health == Health::Up || (health == Health::Unsupported && h.ctl.refused_reads > 0),
+            "{:?}, {} refused reads", health, h.ctl.refused_reads
+        );
     }
 }
 

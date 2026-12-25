@@ -258,6 +258,8 @@ proptest! {
         let h = run_case(default_mv, nominal_mv, steps);
         let model = h.voltage_model.as_ref().expect("model");
         prop_assert_eq!(h.link.health(), Health::Up);
+        // The controller has the heartbeat: no late answer to an earlier Nova may turn it off.
+        prop_assert!(h.link.snapshot().heartbeat_available);
         prop_assert_eq!(h.link.snapshot().voltage_check_disabled, model.tripped);
     }
 }
