@@ -63,22 +63,25 @@ function candidates({ at, before }: Transition): Change[] {
   }));
 }
 
+/** How far ahead a rule is checked. */
+const YEARS = 6;
+
 /** The first candidate of the first change that gives all of them, one a year. */
 function fits(changes: Transition[], year: number): Change | undefined {
-  return changes[0] && candidates(changes[0]).find(rule => changes.length === 3
+  return changes[0] && candidates(changes[0]).find(rule => changes.length === YEARS
     && changes.every((change, index) => changeAt(rule, year + index, change.before) === change.at));
 }
 
 /**
- * The rule of a zone, checked against the browser for three years. A zone whose changes follow no yearly rule is
- * `irregular`: its present offset, without summer time.
+ * The rule of a zone, checked against the browser for six years. A zone whose changes follow no yearly rule is
+ * `irregular`: its present offset, without summer time. One with no change ahead is fixed, whatever it did before.
  */
 export function zoneRule(name: string, now: number = Date.now()): { zone: Zone; irregular: boolean } {
   const offset = offsets(name);
   const year = new Date(now).getUTCFullYear();
-  const changes = transitions(offset, Date.UTC(year, 0, 1), Date.UTC(year + 3, 0, 1));
+  const changes = transitions(offset, Date.UTC(year, 0, 1), Date.UTC(year + YEARS, 0, 1));
   const fixed = { name, offset_min: offset(now), summer: null };
-  if (!changes.length) return { zone: fixed, irregular: false };
+  if (!changes.some(change => change.at > now)) return { zone: fixed, irregular: false };
   const all = changes.flatMap(change => [change.before, change.after]);
   const normal = Math.min(...all);
   const summer = Math.max(...all);

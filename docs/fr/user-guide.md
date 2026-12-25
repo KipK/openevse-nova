@@ -51,7 +51,7 @@ En **Solaire** et en **Programmé**, **Boost** charge tout de suite, pour une du
 
 Appuyez sur **Mettre en pause** pour arrêter un moment, et sur **Reprendre** pour continuer. Un appui court sur le bouton de la borne fait de même dans les modes **Normal**, **Solaire** et **Programmé**.
 
-Une coupure de courant ou un redémarrage annule une pause : la borne peut alors repartir, ou afficher **Mise en pause par le contrôleur.** et attendre **Reprendre**. En mode **Solaire**, la voiture peut aussi repartir au prochain soleil. Pour qu’elle reste arrêtée, choisissez **Arrêt**.
+Une coupure de courant ou un redémarrage annule une pause : la borne peut alors repartir, ou afficher **Mise en pause par le contrôleur.** et attendre **Reprendre**. En mode **Solaire**, la voiture peut aussi repartir au prochain soleil, et en mode **Programmé** à la prochaine plage. Pour qu’elle reste arrêtée, choisissez **Arrêt**.
 
 Après une pause, la borne attend au moins 30 secondes avant de repartir. L’écran affiche **Reprise dans** et le temps restant. Appuyez sur **Maintenir la pause** si vous ne voulez pas qu’elle reparte.
 

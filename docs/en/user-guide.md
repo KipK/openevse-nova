@@ -51,7 +51,7 @@ In **Solar** and **Scheduled**, **Boost** charges now, for a time or until unplu
 
 Press **Pause** to stop for a while, and **Resume** to go on. A short press on the charger's own button does the same in the **Normal**, **Solar** and **Scheduled** modes.
 
-A power cut or a restart cancels a pause: the charger may then start again, or show **Paused by the controller.** and wait for **Resume**. In **Solar** mode, the car may also start again with the next sun. To keep it stopped, choose **Off**.
+A power cut or a restart cancels a pause: the charger may then start again, or show **Paused by the controller.** and wait for **Resume**. In **Solar** mode, the car may also start again with the next sun, and in **Scheduled** mode with the next slot. To keep it stopped, choose **Off**.
 
 After a pause, the charger waits at least 30 seconds before it starts again. The screen shows **Resumes in** with the time left. Press **Stay paused** if you do not want it to restart.
 

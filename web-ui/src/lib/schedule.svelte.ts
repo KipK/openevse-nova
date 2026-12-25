@@ -41,11 +41,11 @@ export function dayOf(minute: number): number {
   return Math.floor(minute / 1440) % 7 + 1;
 }
 
-/** "at 22:00", with the day when it is more than a day away. */
-function when(next: number, now: number): string {
-  const time = clockText(next);
-  return next - now > 1440 ? t('schedule.on_day', { day: dayName(dayOf(next)), time }) : t('schedule.at', { time });
-}
+/** Whether `next` is more than a day away: its time alone would name the wrong day. */
+const later = (next: number, now: number | null) => now !== null && next - now > 1440;
+
+/** The values of "22:00" or "Monday at 22:00" in a sentence. */
+const onDay = (next: number) => ({ day: dayName(dayOf(next)), time: clockText(next) });
 
 export type ScheduleBanner = { key: string; when?: string; warning?: boolean };
 
@@ -57,7 +57,8 @@ export function scheduleBanner(state: State): ScheduleBanner | null {
   if (status.paused_by === 'user_pause' || status.paused_by === 'external') return { key: `charge.paused.${status.paused_by}` };
   if (state.boost) return null;
   const { in_slot, goal_reached, now_minute: now, next_minute: next } = schedule;
-  const at = now === null || next === null ? undefined : when(next, now);
+  const at = now === null || next === null ? undefined
+    : t(later(next, now) ? 'schedule.on_day' : 'schedule.at', onDay(next));
   if (sunDecides(state)) {
     if (state.solar?.state !== 'waiting' || state.limits.binding !== 'solar' || gates.some(gate => gate !== 'below_minimum')) return null;
     if (goal_reached) return { key: 'schedule.banner.goal_sun' };
@@ -70,7 +71,13 @@ export function scheduleBanner(state: State): ScheduleBanner | null {
     return at ? { key: 'schedule.banner.waiting', when: at } : null;
   }
   if (!in_slot || goal_reached || state.limits.binding !== 'user') return null;
-  return next === null ? { key: 'schedule.banner.always' } : { key: 'schedule.banner.slot', when: clockText(next) };
+  // A slot runs also with no car or a full one: only a car that charges is said to.
+  const charging = status.kind === 'charging';
+  if (next === null) return charging ? { key: 'schedule.banner.always' } : null;
+  return {
+    key: charging ? 'schedule.banner.slot' : 'schedule.banner.running',
+    when: later(next, now) ? t('schedule.day_at', onDay(next)) : clockText(next),
+  };
 }
 
 /** The stored schedule, read once it is `wanted` and again when its revision moves. */

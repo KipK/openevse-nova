@@ -5,7 +5,7 @@ import App from '../src/App.svelte';
 import { setLang } from '../src/lib/i18n.svelte';
 import { scheduleBanner, type ScheduleDocument } from '../src/lib/schedule.svelte';
 import { sunDecides } from '../src/lib/solar';
-import { apiError, installFakeApi, json, stateFixture, type FakeApi, type Json } from './fake';
+import { apiError, installFakeApi, json, outcomeUnknown, stateFixture, type FakeApi, type Json } from './fake';
 
 const STATE = '/api/v1/state';
 const SCHEDULE = '/api/v1/schedule';
@@ -240,6 +240,63 @@ describe('the Schedule page', () => {
   });
 });
 
+describe('the Schedule page after an action', () => {
+  const focused = () => document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.textContent?.trim();
+
+  it('takes a save that was applied although the answer was lost', async () => {
+    fake.http.on('GET', SCHEDULE, json(200, empty), json(200, { ...on, goal_wh: null }));
+    await start(state('charging'), '#schedule');
+    await fireEvent.click(enabled());
+    fake.http.on('PUT', SCHEDULE, outcomeUnknown());
+    await click('Save');
+    expect(fake.http.sent('GET', SCHEDULE)).toHaveLength(2);
+    expect(screen.queryByText('The schedule was changed elsewhere.')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Use the charger’s value' })).toBeNull();
+    expect(document.querySelector('[data-error]')).not.toBeNull();
+  });
+
+  it('keeps the edit of a save that was not applied', async () => {
+    fake.http.on('GET', SCHEDULE, json(200, on), json(200, { ...on }));
+    await start(state('charging'), '#schedule');
+    await click('Increase: Energy');
+    fake.http.on('PUT', SCHEDULE, outcomeUnknown());
+    await click('Save');
+    expect(shown()).toEqual(['16 kWh']);
+    expect(screen.queryByText('The schedule was changed elsewhere.')).toBeNull();
+  });
+
+  it('keeps the focus on a neighbour of a button that goes away', async () => {
+    await page({ ...on, slots: Array(5).fill(night) }, state('modeOff'));
+    await click('Add a slot');
+    expect(focused()).toBe('Monday');
+    expect(document.activeElement!.closest('fieldset')!.textContent).toContain('Slot 6');
+    await click('Remove slot 6');
+    expect(focused()).toBe('Add a slot');
+    await click('Clear the schedule');
+    expect(focused()).toBe('Cancel');
+    await click('Cancel');
+    expect(focused()).toBe('Clear the schedule');
+    fake.http.on('PUT', SCHEDULE, json(200, empty));
+    await click('Clear the schedule');
+    await click('Erase');
+    expect(document.activeElement).toBe(enabled());
+  });
+
+  it.each(['asked here', 'refused by the charger'])('drops the mode notice once another mode is chosen: %s', async way => {
+    const refused = way === 'refused by the charger';
+    await page(on, state(refused ? 'modeOff' : 'scheduleWaiting'));
+    await fireEvent.click(enabled());
+    if (refused) {
+      fake.http.on('PUT', SCHEDULE, apiError(409, 'schedule_mode_active'));
+      await click('Save');
+      await send(state('scheduleWaiting', snapshot => { snapshot.seq += 1; }));
+    }
+    expect(screen.getByText(/or choose another mode first/)).toBeTruthy();
+    await send(state('modeOff', snapshot => { snapshot.seq += 2; }));
+    expect(screen.queryByText(/or choose another mode first/)).toBeNull();
+  });
+});
+
 describe('the Charge screen in mode Scheduled', () => {
   async function charge(name: string, change?: Parameters<typeof state>[1], stored = on) {
     fake.http.on('GET', SCHEDULE, json(200, stored));
@@ -298,6 +355,26 @@ describe('the Charge screen in mode Scheduled', () => {
   it('says until when a slot charges', async () => {
     await charge('scheduleInSlot');
     expect(banner()).toContain('Charging on schedule until 06:00.');
+  });
+
+  it.each(['ready', 'connected'])('does not say that a slot charges when the status is %s', async kind => {
+    await charge('scheduleInSlot', snapshot => { snapshot.status.kind = kind; });
+    expect(banner()).toContain('Slot running until 06:00.');
+    expect(banner()).not.toContain('Charging on schedule');
+  });
+
+  it('names the day of a slot that ends more than a day ahead', async () => {
+    await charge('scheduleInSlot', snapshot => { Object.assign(snapshot.schedule, { now_minute: 60, next_minute: 1440 + 360 }); });
+    expect(banner()).toContain('Charging on schedule until Tuesday at 06:00.');
+  });
+
+  it('says nothing of a slot that never ends while nothing charges', () => {
+    const open = (kind: string) => scheduleBanner(state('scheduleInSlot', snapshot => {
+      snapshot.schedule.next_minute = null;
+      snapshot.status.kind = kind;
+    }) as never);
+    expect(open('charging')).toEqual({ key: 'schedule.banner.always' });
+    expect(open('connected')).toBeNull();
   });
 
   it('scenario_schedule_off_in_mode_scheduled', async () => {
@@ -368,6 +445,28 @@ describe('Boost', () => {
     await start(state(name, snapshot => { if (name === 'charging') snapshot.mode = 'solar'; }));
     expect(screen.getByRole('button', { name: 'Boost' }).classList.contains('accent')).toBe(wait);
     expect(document.querySelector('.main-action')!.classList.contains('plain')).toBe(wait);
+  });
+
+  it('ends a time at 24 hours', async () => {
+    await start(state('solarWaiting'));
+    fake.http.on('POST', command('boost'), accepted());
+    await open();
+    const slider = dialog().getByRole<HTMLInputElement>('slider', { name: 'Duration' });
+    await fireEvent.input(slider, { target: { value: slider.max } });
+    expect(slider.getAttribute('aria-valuetext')).toBe('24 h');
+    expect(dialog().getByRole<HTMLButtonElement>('button', { name: 'Increase: Duration' }).disabled).toBe(true);
+    await fireEvent.click(dialog().getByRole('button', { name: 'Start' }));
+    await advance(0);
+    expect(boosts()).toEqual([{ duration_s: 86400 }]);
+  });
+
+  it.each([['solarWaiting', /^Boost$/], ['boostTimed', /^Stop the Boost/]])('is disabled with the link down: %s', async (name, label) => {
+    await start(state(name));
+    const button = () => screen.getByRole<HTMLButtonElement>('button', { name: label });
+    expect(button().disabled).toBe(false);
+    fake.ws.last.drop();
+    await advance(0);
+    expect(button().disabled).toBe(true);
   });
 
   it('says until unplugged', async () => {

@@ -32,12 +32,23 @@ describe('zone rule from the browser', () => {
     expect(zoneRule('America/Santiago', NOW)).toMatchObject({ irregular: true, zone: { summer: null } });
   });
 
+  it('calls a zone with no change ahead a fixed one, also when it changed earlier in the year', () => {
+    for (const name of ['America/Vancouver', 'America/Edmonton', 'America/Winnipeg', 'America/Inuvik']) {
+      expect(zoneRule(name, Date.UTC(2026, 11, 25)), name).toMatchObject({ irregular: false, zone: { summer: null } });
+    }
+  });
+
+  it('looks six years ahead', () => {
+    // Santiago keeps one rule until 2028 and leaves it for a week in April 2029.
+    expect(zoneRule('America/Santiago', Date.UTC(2026, 11, 25)).irregular).toBe(true);
+  });
+
   it('offers a stored zone that the browser does not list', () => {
     expect(zoneNames('Europe/Paris').filter(name => name === 'Europe/Paris')).toHaveLength(1);
     expect(zoneNames('Etc/GMT+3')[0]).toBe('Etc/GMT+3');
   });
 
-  it('equals the browser every hour for three years, or says that the zone is irregular', () => {
+  it('equals the browser every hour for six years, or says that the zone is irregular', () => {
     const irregular: string[] = [];
     const wrong: string[] = [];
     for (const name of Intl.supportedValuesOf('timeZone')) {
@@ -52,9 +63,9 @@ describe('zone rule from the browser', () => {
       }
       const browser = offsets(name);
       const instants: number[] = [];
-      for (let at = Date.UTC(2027, 0, 1); at < Date.UTC(2030, 0, 1); at += HOUR) instants.push(at);
+      for (let at = Date.UTC(2027, 0, 1); at < Date.UTC(2033, 0, 1); at += HOUR) instants.push(at);
       if (zone.summer) {
-        for (const year of [2027, 2028, 2029]) {
+        for (const year of [2027, 2028, 2029, 2030, 2031, 2032]) {
           for (const [change, before] of [[zone.summer.start, zone.offset_min], [zone.summer.end, zone.summer.offset_min]] as const) {
             const at = changeAt(change, year, before);
             instants.push(at - 60_000, at);

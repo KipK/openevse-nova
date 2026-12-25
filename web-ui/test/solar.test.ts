@@ -410,6 +410,16 @@ describe('the Measurements page with solar charging', () => {
     if (hash === '#measurements') expect((row('grid_power') as HTMLInputElement).value).toBe('meter/power');
   });
 
+  it('scenario_save_in_a_slot: warns only once the sun can decide', async () => {
+    const inSlot = solarState({}, 'scheduleInSlot');
+    await installer({ hash: '#mqtt', state: inSlot });
+    expect(screen.queryByText(en['mqtt.solar_save_warning'])).toBeNull();
+    const outside = solarState({}, 'scheduleSunOutsideWaiting');
+    outside.seq += 1;
+    await send(outside);
+    expect(screen.getByText(en['mqtt.solar_save_warning'])).toBeTruthy();
+  });
+
   it('opens the page from the settings and keeps the warning away in mode Normal', async () => {
     await installer({ hash: '#mqtt' });
     expect(screen.queryByText(en['mqtt.solar_save_warning'])).toBeNull();

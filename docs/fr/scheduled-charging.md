@@ -10,7 +10,7 @@ La borne peut charger votre voiture aux heures que vous choisissez, par exemple 
 
 1. Ouvrez **Réglages** > **Programmation** et cochez **Programmer la charge**.
 2. Réglez les jours, le **Début** et la **Fin** d’une plage, par exemple de 22:00 à 06:00. Une plage qui finit à son heure de début, ou avant, finit le lendemain. Vous pouvez avoir jusqu’à 6 plages.
-3. Vérifiez le **Fuseau horaire** et l’heure de la borne, puis appuyez sur **Enregistrer**.
+3. Vérifiez le **Fuseau horaire**, appuyez sur **Enregistrer**, puis vérifiez l’heure de la borne affichée en dessous.
 4. Sur l’écran **Charge**, choisissez le mode **Programmé**.
 
 Branchez la voiture quand vous voulez. L’écran dit quand la charge commencera. Elle démarre dans la minute qui suit l’heure choisie, et s’arrête à la fin de la plage.
@@ -23,7 +23,7 @@ Avec la [charge solaire](solar-charging.md) activée, cochez **Charger au soleil
 
 ## J’ai besoin de la voiture maintenant
 
-Dans les modes **Solaire** et **Programmé**, appuyez sur **Boost**, gardez 2 heures ou choisissez une autre durée, puis appuyez sur **Démarrer**. Vous pouvez aussi choisir **Jusqu’au débranchement**. **Arrêter le Boost** rend la main au mode choisi.
+Dans les modes **Solaire** et **Programmé**, appuyez sur **Boost**, gardez 2 heures ou choisissez une autre durée, puis appuyez sur **Démarrer**. Vous pouvez aussi choisir **Jusqu’au débranchement**. **Arrêter le Boost** rend la main au mode choisi. Il ne rétablit pas une pause que le Boost a levée.
 
 Un Boost respecte votre limite de courant et le délestage. Il est oublié après une coupure de courant.
 
@@ -36,16 +36,17 @@ Un Boost respecte votre limite de courant et le délestage. Il est oublié aprè
 | Objectif | L’énergie que les plages peuvent compléter | à partir du branchement |
 | Boost | Charger tout de suite, sans attendre | à partir de votre appui |
 
-Deux choses à savoir sur l’objectif :
+Trois choses à savoir sur l’objectif :
 
+- Un **Boost** et le mode **Normal** n’en tiennent pas compte.
 - Après une coupure de courant, il peut être dépassé de 5 minutes de charge au plus.
 - Si une autre voiture a été branchée pendant que le délestage, ou autre chose, retenait la charge après une coupure de courant, Nova la prend pour la première. Un **Boost** ou un objectif plus grand la charge.
 
 ## L’heure et le fuseau horaire
 
-La borne demande l’heure au serveur de temps réglé sur la page **Installateur**. Après une coupure de courant, elle attend de la recevoir : sans Internet, les plages ne démarrent pas, mais le **Boost** et le soleil fonctionnent. Le serveur de temps peut être une box de votre réseau.
+La borne demande l’heure au serveur de temps réglé sur la page **Installateur**. Après une coupure de courant, elle attend de la recevoir : sans Internet, les plages ne démarrent pas, mais le **Boost** et le soleil fonctionnent. Le serveur de temps peut être sur votre réseau : certaines box le peuvent.
 
-La page affiche l’heure de la borne. Si elle est fausse, choisissez un autre fuseau et appuyez sur **Enregistrer**.
+Après l’enregistrement, la page **Programmation** affiche l’heure de la borne, dans le fuseau enregistré. Si elle est fausse, choisissez un autre fuseau et appuyez sur **Enregistrer**.
 
 ## Revenir à une version plus ancienne
 

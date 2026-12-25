@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { amount, energies, kwh } from './Amount.svelte';
   import Help from './Help.svelte';
   import InstallerForm, { optionSwitch, resourceEnd, resourceLoading } from './InstallerForm.svelte';
@@ -21,6 +21,8 @@
   let base = $state.raw<ScheduleDocument>();
   let picked = $state<string>();
   let asked = $state<'clear' | 'mode'>();
+  /** What the last save sent. Read back, it was applied, also when the answer was lost. */
+  let sent = $state.raw<ScheduleDocument>();
   const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
   const dirty = $derived(!same(form, base) || picked !== undefined);
   const stale = $derived(dirty && !same(base, schedule.stored));
@@ -30,7 +32,7 @@
     picked = undefined;
   }
   $effect(() => {
-    if (schedule.stored && untrack(() => !dirty || same(form, schedule.stored))) take();
+    if (schedule.stored && untrack(() => !dirty || same(form, schedule.stored) || same(sent, schedule.stored))) take();
   });
 
   const snapshot = $derived(connection.latest);
@@ -52,7 +54,38 @@
   function edit(change: Partial<ScheduleDocument>) {
     form = { ...form!, ...change };
     asked = undefined;
+    touched();
+  }
+
+  function touched() {
+    sent = undefined;
     schedule.edited();
+  }
+
+  /** A button that goes away takes the focus with it: it moves to a neighbour. */
+  async function focus(selector: string) {
+    await tick();
+    document.querySelector<HTMLElement>(selector)?.focus();
+  }
+
+  function addSlot() {
+    edit({ slots: [...form!.slots, night] });
+    if (form!.slots.length === MAX_SLOTS) void focus('fieldset:last-of-type button');
+  }
+
+  function removeSlot(index: number) {
+    edit({ slots: form!.slots.filter((_, at) => at !== index) });
+    void focus('#schedule-add');
+  }
+
+  function ask() {
+    asked = scheduled ? 'mode' : 'clear';
+    if (asked === 'clear') void focus('#schedule-cancel');
+  }
+
+  function cancel() {
+    asked = undefined;
+    void focus('#schedule-clear');
   }
 
   function editSlot(index: number, change: Partial<Slot>) {
@@ -76,6 +109,7 @@
   }
 
   async function save(document: ScheduleDocument) {
+    sent = document;
     if (await schedule.save(document)) take();
   }
 
@@ -86,10 +120,21 @@
     void save(form!.enabled ? { ...form!, time_zone: rule?.zone ?? form!.time_zone } : { ...base!, enabled: false });
   }
 
-  function clear() {
+  async function clear() {
     asked = undefined;
-    void save(emptySchedule);
+    await save(emptySchedule);
+    void focus('#schedule-enabled');
   }
+
+  // Once another mode is chosen, there is nothing left to say about mode Scheduled.
+  $effect(() => {
+    if (!scheduled) {
+      untrack(() => {
+        if (asked === 'mode') asked = undefined;
+        if (schedule.saveError?.code === 'schedule_mode_active') schedule.edited();
+      });
+    }
+  });
 </script>
 
 {#if form && schedule.stored}
@@ -120,12 +165,12 @@
           {#if !slot.days}<p data-error role="status">{t('schedule.no_day')}</p>{/if}
           {#if form.slots.length > 1}
             <button type="button" aria-label={t('schedule.remove', { number: index + 1 })}
-              onclick={() => edit({ slots: form!.slots.filter((_, at) => at !== index) })}>{t('schedule.remove_short')}</button>
+              onclick={() => removeSlot(index)}>{t('schedule.remove_short')}</button>
           {/if}
         </fieldset>
       {/each}
       {#if form.slots.length < MAX_SLOTS}
-        <button type="button" {disabled} onclick={() => edit({ slots: [...form!.slots, night] })}>{t('schedule.add')}</button>
+        <button id="schedule-add" type="button" {disabled} onclick={addSlot}>{t('schedule.add')}</button>
       {/if}
 
       <div class="with-help">
@@ -146,7 +191,7 @@
         <label for="schedule-zone">{t('schedule.zone')}</label>
         <Help topic="time_zone" label={t('schedule.zone')} />
       </div>
-      <select id="schedule-zone" {disabled} value={name} onchange={event => { picked = event.currentTarget.value; schedule.edited(); }}>
+      <select id="schedule-zone" {disabled} value={name} onchange={event => { picked = event.currentTarget.value; touched(); }}>
         {#each names as zone (zone)}<option value={zone}>{zone}</option>{/each}
       </select>
       {#if rule?.irregular}<p data-notice role="status">{t('schedule.irregular')}</p>{/if}
@@ -167,10 +212,10 @@
     {#if !same(schedule.stored, emptySchedule)}
       {#if asked === 'clear'}
         <p data-notice role="status">{t('schedule.clear_question')}</p>
-        <button type="button" onclick={() => asked = undefined}>{t('schedule.cancel')}</button>
+        <button id="schedule-cancel" type="button" onclick={cancel}>{t('schedule.cancel')}</button>
         <button type="button" {disabled} onclick={clear}>{t('schedule.clear_confirm')}</button>
       {:else}
-        <button type="button" {disabled} onclick={() => asked = scheduled ? 'mode' : 'clear'}>{t('schedule.clear')}</button>
+        <button id="schedule-clear" type="button" {disabled} onclick={ask}>{t('schedule.clear')}</button>
       {/if}
     {/if}
   </InstallerForm>
