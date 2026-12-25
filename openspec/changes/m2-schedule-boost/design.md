@@ -252,7 +252,7 @@ The router hands the body of the `PUT` over unparsed, and one synchronous functi
 
 ## Invariants (each has a test task)
 
-- INV1. With the schedule off and no Boost, every decision is the one of today, in the three modes.
+- INV1. With the schedule off and no Boost, every decision is the one of today, in the three modes. Checked once against the code before this change: 30,000 random sequences on both, commands, faults, lost answers, reboots and power cuts included, gave the same 55 million frames, gates and currents [L1].
 - INV2. In every turn the permitted current is at most the lowest cap other than the solar one, Boost or not.
 - INV3. The schedule, the goal, the clock and the end of a Boost never end a user pause or an external stop. An external stop is in force again when the decision leaves Full before the start command that was to end it has a final answer.
 - INV4. A slot start gives at most one `$FE` with a final answer (a lost one may be repeated), and none within 30 s of the last pause.
