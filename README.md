@@ -263,6 +263,7 @@ An item is ticked once it is done and verified at least on host tests (L1). Deta
 - [x] First-run setup: captive portal, Wi-Fi join without a restart, redirect to the new address
 - [x] Emulated scenario suite; upstream → Nova switch over the air
 - [x] Bench checks on real hardware without a vehicle (test charger, dev boards)
+- [x] A restart of Nova while the controller is still booting no longer ends in a false "unsupported controller", which blocked the charge; checked by host tests
 
 **M2: energy management**
 - [x] Single- or three-phase setting; power and energy meter computed by Nova

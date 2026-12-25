@@ -12,4 +12,4 @@
 
 ## 2. End
 
-- [ ] 2.1 `tools/check.sh` on the merged tree, push, CI green [L1, L2]
+- [x] 2.1 `tools/check.sh` on the merged tree, push (`47152e27`), CI green, 2026-12-25 [L1, L2]
