@@ -38,7 +38,7 @@ Slots and Boost only open or close a permission; no current rises above another 
 - `boost`: starting, running and ending a Boost.
 
 ### Modified Capabilities
-- `wall-clock`: local time from a stored time zone.
+- `wall-clock`: local time from a stored time zone, slots without a known time.
 - `charge-constraints`: the gate "waiting for the schedule", when the solar cap exists.
 - `charge-control`: mode Scheduled in the rules for Normal and Solar, vocabulary.
 - `solar-divert`: a running charge handed to the sun by the clock.
@@ -46,6 +46,8 @@ Slots and Boost only open or close a permission; no current rises above another 
 - `config`: schedule and time zone in the user record.
 - `local-api`: schedule resource, Boost commands, state fields.
 - `web-ui`: schedule page, Boost, fourth mode, texts.
+- `load-shedding`: the restart after a shedding stop, wherever the sun decides.
+- `api-auth`: the schedule and Boost need no credential.
 
 ## Impact
 

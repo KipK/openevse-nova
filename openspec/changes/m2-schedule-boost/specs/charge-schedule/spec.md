@@ -71,7 +71,7 @@ When a slot, a goal, a changed schedule or a Boost ends and the decision is no l
 - **THEN** no `$FE` is sent before the next slot, and the next slot starts the charge
 
 #### Scenario: Cloud in mode Solar
-- **WHEN** a resume of an external stop is accepted in mode Solar, `$FE` is sent and gets no final answer, and the sun is lost for 15000 ms
+- **WHEN** a resume of an external stop is accepted in mode Solar, `$FE` is sent and gets no final answer, the link stays up, and the sun is lost for 15000 ms
 - **THEN** the pause is Nova's and the sun starts the charge again, as before this change
 
 ### Requirement: Clock changes shift no slot
