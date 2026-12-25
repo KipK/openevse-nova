@@ -103,7 +103,7 @@ info:
       30000 ms of a pause, whatever the path (`too_soon`).
 
     ## Access levels (D10–D12)
-    - User level (state, info, events and the eight commands) is open on the LAN.
+    - User level (state, info, events, the ten commands and the schedule) is open on the LAN.
     - Installer level needs a session from `POST /api/v1/auth/login`. While the unit is unclaimed,
       `POST /api/v1/auth/pin` sets the first PIN without a session, and installer routes answer
       409 `pin_not_set`. A unit whose credentials were lost answers 409 `recovery_required` and can
@@ -124,6 +124,8 @@ tags:
       limits, gates or timing rules themselves; the charger accepts or refuses in the call.
       A 200 means the intent is recorded and applied to the target; the controller state
       confirms it later.
+  - name: schedule
+    description: The weekly slots of mode Scheduled, its goal and the time zone. User level.
   - name: events
     description: WebSocket stream of states and charger events.
   - name: auth
@@ -190,6 +192,51 @@ paths:
                 solar_waiting:
                   $ref: "#/components/examples/StateSolarWaiting"
                   summary: "Scenario: Waiting for sun"
+                waiting_for_slot:
+                  $ref: "#/components/examples/StateScheduleWaiting"
+                  summary: "Scenarios: Waiting for the night; Plugged in the evening; Waiting for a slot"
+                slot_starting:
+                  $ref: "#/components/examples/StateScheduleSlotStarting"
+                  summary: "The slot just started, the resume dwell runs"
+                in_slot:
+                  $ref: "#/components/examples/StateScheduleInSlot"
+                  summary: "Charging in a slot"
+                waiting_next_week:
+                  $ref: "#/components/examples/StateScheduleNextWeek"
+                  summary: "Scenario: Tomorrow or later (a slot in a later week)"
+                goal_reached:
+                  $ref: "#/components/examples/StateScheduleGoalReached"
+                  summary: "Scenario: Goal reached"
+                goal_reached_sun:
+                  $ref: "#/components/examples/StateScheduleGoalReachedSun"
+                  summary: "Scenarios: Goal reached in a slot with sun; Sun in a slot with the goal reached"
+                goal_reached_waiting_for_sun:
+                  $ref: "#/components/examples/StateScheduleGoalReachedNoSun"
+                  summary: "Scenario: Goal reached and the sun decides (waiting)"
+                time_unknown:
+                  $ref: "#/components/examples/StateScheduleTimeUnknown"
+                  summary: "Scenario: Time unknown"
+                schedule_off_in_mode_scheduled:
+                  $ref: "#/components/examples/StateScheduleOffInModeScheduled"
+                  summary: "Scenarios: Both accepted at once; Schedule off in mode Scheduled"
+                sun_outside_slots:
+                  $ref: "#/components/examples/StateScheduleSunOutside"
+                  summary: "Scenario: Sun by day, slot by night"
+                sun_outside_slots_waiting:
+                  $ref: "#/components/examples/StateScheduleSunOutsideWaiting"
+                  summary: "Scenarios: Sun outside the slots; Outside the slots"
+                boost_timed:
+                  $ref: "#/components/examples/StateBoostTimed"
+                  summary: "Scenarios: Boost at night in mode Solar; Running"
+                boost_until_unplug:
+                  $ref: "#/components/examples/StateBoostUntilUnplug"
+                  summary: "Scenario: Until unplug"
+                boost_in_minimum_off_time:
+                  $ref: "#/components/examples/StateBoostStarting"
+                  summary: "Scenario: Just after the end of a slot"
+                boost_session_limit_reached:
+                  $ref: "#/components/examples/StateBoostLimitReached"
+                  summary: "Scenarios: Session limit during a Boost; Session limit reached during a Boost"
         "403":
           $ref: "#/components/responses/OriginRejected"
   /api/v1/info:
@@ -286,10 +333,12 @@ paths:
       summary: Set the persistent mode
       description: |
         Maps to `SetMode`. A persisted, idempotent setting. `off` is the persistent "do not charge"
-        and pauses at once. `normal` or `solar` from `off` is accepted; its implied resume waits
-        for the end of the minimum off time (`resume_in_ms` in the state). `solar` charges with the
-        spare solar power and is refused while the solar option is off. Leaving `off` (for `normal`
-        or `solar`) removes a reached session limit; one still counting stays.
+        and pauses at once. `normal`, `solar` or `scheduled` from `off` is accepted; its implied
+        resume waits for the end of the minimum off time (`resume_in_ms` in the state). `solar`
+        charges with the spare solar power and is refused while the solar option is off.
+        `scheduled` charges in the slots of `/api/v1/schedule` and is refused while the schedule is
+        off. Leaving `off` removes a reached session limit; one still counting stays. A change to
+        another mode ends a Boost; setting the same mode again does not.
       security: []
       requestBody:
         required: true
@@ -313,6 +362,10 @@ paths:
                 summary: "Scenarios: Choose Solar; Mode Solar with the option off"
                 value:
                   mode: solar
+              mode_scheduled:
+                summary: "Scenarios: Mode Scheduled with the schedule off; Schedule off"
+                value:
+                  mode: scheduled
       responses:
         "200":
           $ref: "#/components/responses/CommandAccepted"
@@ -321,12 +374,19 @@ paths:
         "403":
           $ref: "#/components/responses/OriginRejected"
         "409":
-          description: Mode `solar` while the solar option is off. The mode is unchanged.
+          description: Mode `solar` while the solar option is off, or mode `scheduled` while the schedule is off. The mode is unchanged.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ErrorSolarOff"
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorSolarOff"
+                  - $ref: "#/components/schemas/ErrorScheduleOff"
               examples:
+                schedule_off:
+                  summary: "Scenarios: Schedule off; Mode Scheduled with the schedule off"
+                  value:
+                    error:
+                      code: schedule_off
                 solar_off:
                   summary: "Scenario: Mode Solar with the option off"
                   value:
@@ -607,7 +667,8 @@ paths:
       summary: Pause charging until a resume
       description: |
         Maps to `Pause`. Transient: never persisted, lost at a Nova restart. Pausing never waits.
-        A pause in mode Off is an accepted no-op. It starts the 30000 ms minimum off time.
+        A pause in mode Off is an accepted no-op. It starts the 30000 ms minimum off time, and ends
+        a Boost.
       security: []
       requestBody:
         $ref: "#/components/requestBodies/Empty"
@@ -636,8 +697,10 @@ paths:
         disabled, and within 30000 ms of Nova's last pause (`too_soon`, whatever caused the
         pause). A resume with nothing to resume is an accepted no-op. In mode Solar a resume is
         also accepted when only the solar cap closes the gate: the charge then waits for the sun
-        (`below_minimum` closed, `solar.state` `waiting`). A reached session limit does not refuse
-        a resume: an accepted resume removes a reached limit; one still counting stays.
+        (`below_minimum` closed, `solar.state` `waiting`). The same holds wherever the sun decides in
+        mode Scheduled. In mode Scheduled a resume is also accepted when the `schedule` gate is the
+        only closed one: the charge then waits for the next slot. A reached session limit does not
+        refuse a resume: an accepted resume removes a reached limit; one still counting stays.
       security: []
       requestBody:
         $ref: "#/components/requestBodies/Empty"
@@ -685,6 +748,315 @@ paths:
           $ref: "#/components/responses/BodyTooLarge"
         "415":
           $ref: "#/components/responses/UnsupportedMediaType"
+        "503":
+          $ref: "#/components/responses/Busy"
+        "504":
+          $ref: "#/components/responses/OutcomeUnknown"
+  /api/v1/commands/boost:
+    post:
+      tags: [commands]
+      operationId: boost
+      summary: Charge now, without waiting for the sun or a slot
+      description: |
+        Maps to `Boost`. For `duration_s` (900 to 86400 s), or, with `null`, until the vehicle is
+        unplugged. While it runs in mode Solar or Scheduled, Nova charges as in mode Normal: no
+        solar cap, no schedule gate, no goal. Every other cap and gate applies, and the mode does
+        not change. It needs neither the time nor a connected vehicle. Sent while one runs, it
+        replaces it. It is accepted when a resume would be, judged as if the Boost ran, and then
+        acts as a resume: it ends a user pause, an external stop and a reached session limit (one
+        still counting stays). Within the minimum off time it is accepted and the start is
+        deferred (`resume_in_ms`). The state shows it as `boost`. It is lost at a Nova restart.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BoostCommand"
+            examples:
+              two_hours:
+                summary: "Scenario: Two hours"
+                value:
+                  duration_s: 7200
+              until_unplug:
+                summary: "Scenario: Until unplug"
+                value:
+                  duration_s: null
+              too_short:
+                summary: "Scenario: Duration out of range (422)"
+                value:
+                  duration_s: 300
+              invalid_missing:
+                summary: The duration is required, null means until unplug (400)
+                value: {}
+      responses:
+        "200":
+          $ref: "#/components/responses/CommandAccepted"
+        "400":
+          $ref: "#/components/responses/InvalidBody"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          description: Nothing changed; a Boost that runs goes on. `boost_not_needed` is the answer in mode Normal.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorModeOff"
+                  - $ref: "#/components/schemas/ErrorGateClosed"
+                  - $ref: "#/components/schemas/ErrorControllerDisabled"
+                  - $ref: "#/components/schemas/ErrorBoostNotNeeded"
+              examples:
+                boost_not_needed:
+                  summary: "Scenario: Mode Normal"
+                  value:
+                    error:
+                      code: boost_not_needed
+                mode_off:
+                  summary: Boost while the mode is Off
+                  value:
+                    error:
+                      code: mode_off
+                gate_closed:
+                  summary: "Scenario: Heartbeat unavailable"
+                  value:
+                    error:
+                      code: gate_closed
+                      gates: [heartbeat_unavailable]
+                behind_load_shedding:
+                  summary: "Scenario: Sent again behind load shedding"
+                  value:
+                    error:
+                      code: gate_closed
+                      gates: [below_minimum]
+                controller_disabled:
+                  summary: Controller disabled by someone else
+                  value:
+                    error:
+                      code: controller_disabled
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "422":
+          description: The duration is out of range, with the bounds. Nothing changed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorDurationOutOfRange"
+              examples:
+                duration_out_of_range:
+                  summary: "Scenario: Duration out of range"
+                  value:
+                    error:
+                      code: duration_out_of_range
+                      min_s: 900
+                      max_s: 86400
+        "503":
+          $ref: "#/components/responses/Busy"
+        "504":
+          $ref: "#/components/responses/OutcomeUnknown"
+  /api/v1/commands/stop-boost:
+    post:
+      tags: [commands]
+      operationId: stopBoost
+      summary: End the Boost
+      description: |
+        Maps to `StopBoost`. Succeeds when none runs. The charge goes back to the mode, not to a
+        pause that the Boost had ended.
+      security: []
+      requestBody:
+        $ref: "#/components/requestBodies/Empty"
+      responses:
+        "200":
+          $ref: "#/components/responses/CommandAccepted"
+        "400":
+          $ref: "#/components/responses/InvalidBody"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "503":
+          $ref: "#/components/responses/Busy"
+        "504":
+          $ref: "#/components/responses/OutcomeUnknown"
+  /api/v1/schedule:
+    get:
+      tags: [schedule]
+      operationId: getSchedule
+      summary: Read the schedule
+      description: |
+        The whole schedule, as stored. Never set, it is off and empty. No installer session. Read
+        it again when `schedule.rev` in the state moves.
+      security: []
+      responses:
+        "200":
+          description: The schedule.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Schedule"
+              examples:
+                never_set:
+                  summary: "Never set, or cleared"
+                  value: {enabled: false, slots: [], sun_outside: false, goal_wh: null, time_zone: null}
+                two_slots:
+                  summary: "Scenario: Two slots"
+                  value:
+                    enabled: true
+                    slots:
+                      - {days: 31, start_minute: 1320, end_minute: 360}
+                      - {days: 96, start_minute: 0, end_minute: 0}
+                    sun_outside: true
+                    goal_wh: 15000
+                    time_zone:
+                      name: Europe/Paris
+                      offset_min: 60
+                      summer:
+                        offset_min: 120
+                        start: {month: 3, week: 5, weekday: 7, minute: 120}
+                        end: {month: 10, week: 5, weekday: 7, minute: 180}
+                off_with_slots:
+                  summary: "Turned off, slots and zone kept"
+                  value:
+                    enabled: false
+                    slots:
+                      - {days: 127, start_minute: 1320, end_minute: 360}
+                    sun_outside: false
+                    goal_wh: null
+                    time_zone: {name: Asia/Kolkata, offset_min: 330, summer: null}
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+    put:
+      tags: [schedule]
+      operationId: putSchedule
+      summary: Store and apply the schedule
+      description: |
+        Takes the whole schedule, validates it, applies it at once and answers with what is
+        stored (written to flash within 30 s; a failure raises `settings_not_saved`). While
+        `enabled` is true it needs at least one slot and a time zone. Refused with 409
+        `schedule_mode_active` when it turns the schedule off while the mode is Scheduled. No
+        installer session. "Clear the schedule" is this request with every field at its default.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ScheduleUpdate"
+            examples:
+              two_slots:
+                summary: "Scenario: Two slots"
+                value:
+                  enabled: true
+                  slots:
+                    - {days: 31, start_minute: 1320, end_minute: 360}
+                    - {days: 96, start_minute: 0, end_minute: 0}
+                  sun_outside: true
+                  goal_wh: 15000
+                  time_zone:
+                    name: Europe/Paris
+                    offset_min: 60
+                    summer:
+                      offset_min: 120
+                      start: {month: 3, week: 5, weekday: 7, minute: 120}
+                      end: {month: 10, week: 5, weekday: 7, minute: 180}
+              cleared:
+                summary: "Scenario: Cleared"
+                value: {enabled: false, slots: [], sun_outside: false, goal_wh: null, time_zone: null}
+              on_without_time_zone:
+                summary: "Scenario: On without a time zone (422)"
+                value:
+                  enabled: true
+                  slots:
+                    - {days: 127, start_minute: 1320, end_minute: 360}
+                  sun_outside: false
+                  goal_wh: null
+                  time_zone: null
+              seventh_slot:
+                summary: "Scenario: Seventh slot (422)"
+                value:
+                  enabled: false
+                  slots:
+                    - {days: 1, start_minute: 0, end_minute: 60}
+                    - {days: 1, start_minute: 120, end_minute: 180}
+                    - {days: 1, start_minute: 240, end_minute: 300}
+                    - {days: 1, start_minute: 360, end_minute: 420}
+                    - {days: 1, start_minute: 480, end_minute: 540}
+                    - {days: 1, start_minute: 600, end_minute: 660}
+                    - {days: 1, start_minute: 720, end_minute: 780}
+                  sun_outside: false
+                  goal_wh: null
+                  time_zone: null
+              invalid_missing_goal:
+                summary: Missing field, null is written out (400)
+                value: {enabled: false, slots: [], sun_outside: false, time_zone: null}
+      responses:
+        "200":
+          description: Stored and applied.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Schedule"
+              examples:
+                cleared:
+                  summary: "Scenario: Cleared"
+                  value: {enabled: false, slots: [], sun_outside: false, goal_wh: null, time_zone: null}
+        "400":
+          $ref: "#/components/responses/InvalidBody"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          description: The schedule cannot be turned off while the mode is Scheduled. Nothing changed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorScheduleModeActive"
+              examples:
+                schedule_mode_active:
+                  summary: "Scenario: Turned off in mode Scheduled"
+                  value:
+                    error:
+                      code: schedule_mode_active
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "422":
+          description: |
+            A value is outside its range or format, or the schedule is on without a slot or a zone.
+            `field` is `slots` (more than 6, a slot without a day or with a minute above 1439, or
+            none while on), `goal_wh` or `time_zone` (missing while on, or an invalid rule or name).
+            Nothing changed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorInvalidField"
+              examples:
+                seventh_slot:
+                  summary: "Scenario: Seventh slot"
+                  value:
+                    error:
+                      code: invalid_field
+                      field: slots
+                      min: 0
+                      max: 6
+                on_without_time_zone:
+                  summary: "Scenario: On without a time zone"
+                  value:
+                    error:
+                      code: invalid_field
+                      field: time_zone
+                goal_too_small:
+                  summary: A goal of 500 Wh
+                  value:
+                    error:
+                      code: invalid_field
+                      field: goal_wh
+                      min: 1000
+                      max: 200000
         "503":
           $ref: "#/components/responses/Busy"
         "504":
@@ -3872,6 +4244,8 @@ components:
             solar: null
         settings_rev: 7
         session_limit: null
+        boost: null
+        schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
         closed_gates: []
         requested:
           kind: run
@@ -3949,6 +4323,8 @@ components:
             solar: null
         settings_rev: 7
         session_limit: null
+        boost: null
+        schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
         closed_gates: []
         requested:
           kind: run
@@ -4026,6 +4402,8 @@ components:
             solar: null
         settings_rev: 0
         session_limit: null
+        boost: null
+        schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
         closed_gates: [installer_config_invalid]
         requested:
           kind: pause
@@ -4097,6 +4475,8 @@ components:
             solar: null
         settings_rev: 9
         session_limit: null
+        boost: null
+        schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
         closed_gates: [mode_off]
         requested:
           kind: pause
@@ -4174,6 +4554,8 @@ components:
             solar: null
         settings_rev: 0
         session_limit: null
+        boost: null
+        schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
         closed_gates: [installer_config_invalid]
         requested:
           kind: pause
@@ -4250,6 +4632,8 @@ components:
             solar: null
         settings_rev: 12
         session_limit: null
+        boost: null
+        schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
         closed_gates: []
         requested:
           kind: run
@@ -4317,6 +4701,8 @@ components:
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 32000, load_shedding: 25000, solar: null}
         settings_rev: 7
         session_limit: null
+        boost: null
+        schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
         closed_gates: []
         requested: {kind: run, current_ma: 25000}
         measurements:
@@ -4355,6 +4741,8 @@ components:
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 32000, load_shedding: 11000, solar: null}
         settings_rev: 7
         session_limit: null
+        boost: null
+        schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
         closed_gates: []
         requested: {kind: run, current_ma: 11000}
         measurements:
@@ -4393,6 +4781,8 @@ components:
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 32000, load_shedding: null, solar: 6000}
         settings_rev: 7
         session_limit: null
+        boost: null
+        schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
         closed_gates: []
         requested: {kind: run, current_ma: 6000}
         measurements:
@@ -4431,6 +4821,8 @@ components:
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 32000, load_shedding: null, solar: 6000}
         settings_rev: 7
         session_limit: null
+        boost: null
+        schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
         closed_gates: []
         requested: {kind: run, current_ma: 6000}
         measurements:
@@ -4469,6 +4861,8 @@ components:
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 32000, load_shedding: null, solar: 0}
         settings_rev: 7
         session_limit: null
+        boost: null
+        schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
         closed_gates: [below_minimum]
         requested: {kind: pause, current_ma: null}
         measurements:
@@ -4507,6 +4901,8 @@ components:
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 32000, load_shedding: 0, solar: null}
         settings_rev: 7
         session_limit: null
+        boost: null
+        schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
         closed_gates: [below_minimum]
         requested: {kind: pause, current_ma: null}
         measurements:
@@ -4545,6 +4941,8 @@ components:
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 32000, load_shedding: null, solar: null}
         settings_rev: 7
         session_limit: null
+        boost: null
+        schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
         closed_gates: []
         requested: {kind: run, current_ma: 32000}
         measurements:
@@ -4583,6 +4981,8 @@ components:
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 32000, load_shedding: 25000, solar: null}
         settings_rev: 7
         session_limit: null
+        boost: null
+        schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
         closed_gates: []
         requested: {kind: run, current_ma: 25000}
         measurements:
@@ -4603,6 +5003,606 @@ components:
         solar: {enabled: false, state: "off", reason: null, hold_left_ms: null, grid_power_w: null, battery_power_w: null, solar_power_w: null}
         warnings: []
         firmware_update: null
+    StateScheduleWaiting:
+      summary: "Tuesday 19:00, waiting for the slot of 22:00 (`next_minute` 2760), no sun option."
+      value:
+        seq: 120
+        link: up
+        status: {kind: paused, paused_by: gate, fault_state: null}
+        mode: scheduled
+        limits:
+          permanent_ma: 16000
+          temporary: null
+          user_limit_ma: 16000
+          installer_max_ma: 32000
+          controller_max_ma: 32000
+          permitted_ma: 16000
+          binding: user
+          caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 16000, load_shedding: null, solar: null}
+        settings_rev: 7
+        session_limit: null
+        boost: null
+        schedule: {enabled: true, rev: 1, in_slot: false, goal_reached: false, now_minute: 2580, next_minute: 2760}
+        closed_gates: [schedule]
+        requested: {kind: pause, current_ma: null}
+        measurements:
+          current_ma: {value: 0, age_ms: 800, stale: false}
+          voltage_mv: {value: 230000, age_ms: 0, stale: false}
+          voltage_source: nominal
+          temperature_ddegc: {value: 312, age_ms: 4200, stale: false}
+          power_w: {value: 0, age_ms: 800, stale: false}
+          controller_capacity_ma: {value: 32000, age_ms: 21000, stale: false}
+        energy: {session_wh: 0, session_charge_time_s: 0, session_open: true, total_wh: 1235000}
+        vehicle_connected: true
+        resume_in_ms: null
+        button_owned: true
+        events_dropped: 0
+        clock: {state: synced, last_sync_age_s: 812}
+        installer: {pin_status: claimed, commissioned: true, limits_rev: 0, system_rev: 0, shedding_rev: 0, solar_rev: 0}
+        shedding: {state: "off", fallback: null, reason: null, power_limit_w: null, inputs: {}}
+        solar: {enabled: false, state: "off", reason: null, hold_left_ms: null, grid_power_w: null, battery_power_w: null, solar_power_w: null}
+        warnings: []
+        firmware_update: null
+    StateScheduleSlotStarting:
+      summary: "Tuesday 22:00:10: the gate is open again and charging starts in 20 s."
+      value:
+        seq: 120
+        link: up
+        status: {kind: paused, paused_by: gate, fault_state: null}
+        mode: scheduled
+        limits:
+          permanent_ma: 16000
+          temporary: null
+          user_limit_ma: 16000
+          installer_max_ma: 32000
+          controller_max_ma: 32000
+          permitted_ma: 16000
+          binding: user
+          caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 16000, load_shedding: null, solar: null}
+        settings_rev: 7
+        session_limit: null
+        boost: null
+        schedule: {enabled: true, rev: 1, in_slot: true, goal_reached: false, now_minute: 2760, next_minute: 3240}
+        closed_gates: []
+        requested: {kind: pause, current_ma: null}
+        measurements:
+          current_ma: {value: 0, age_ms: 800, stale: false}
+          voltage_mv: {value: 230000, age_ms: 0, stale: false}
+          voltage_source: nominal
+          temperature_ddegc: {value: 312, age_ms: 4200, stale: false}
+          power_w: {value: 0, age_ms: 800, stale: false}
+          controller_capacity_ma: {value: 32000, age_ms: 21000, stale: false}
+        energy: {session_wh: 0, session_charge_time_s: 0, session_open: true, total_wh: 1235000}
+        vehicle_connected: true
+        resume_in_ms: 20000
+        button_owned: true
+        events_dropped: 0
+        clock: {state: synced, last_sync_age_s: 812}
+        installer: {pin_status: claimed, commissioned: true, limits_rev: 0, system_rev: 0, shedding_rev: 0, solar_rev: 0}
+        shedding: {state: "off", fallback: null, reason: null, power_limit_w: null, inputs: {}}
+        solar: {enabled: false, state: "off", reason: null, hold_left_ms: null, grid_power_w: null, battery_power_w: null, solar_power_w: null}
+        warnings: []
+        firmware_update: null
+    StateScheduleInSlot:
+      summary: "Wednesday 01:00, the slot ends at 06:00 (`next_minute` 3240)."
+      value:
+        seq: 120
+        link: up
+        status: {kind: charging, paused_by: null, fault_state: null}
+        mode: scheduled
+        limits:
+          permanent_ma: 16000
+          temporary: null
+          user_limit_ma: 16000
+          installer_max_ma: 32000
+          controller_max_ma: 32000
+          permitted_ma: 16000
+          binding: user
+          caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 16000, load_shedding: null, solar: null}
+        settings_rev: 7
+        session_limit: null
+        boost: null
+        schedule: {enabled: true, rev: 1, in_slot: true, goal_reached: false, now_minute: 2940, next_minute: 3240}
+        closed_gates: []
+        requested: {kind: run, current_ma: 16000}
+        measurements:
+          current_ma: {value: 16000, age_ms: 800, stale: false}
+          voltage_mv: {value: 230000, age_ms: 0, stale: false}
+          voltage_source: nominal
+          temperature_ddegc: {value: 312, age_ms: 4200, stale: false}
+          power_w: {value: 3680, age_ms: 800, stale: false}
+          controller_capacity_ma: {value: 32000, age_ms: 21000, stale: false}
+        energy: {session_wh: 5320, session_charge_time_s: 5204, session_open: true, total_wh: 1235000}
+        vehicle_connected: true
+        resume_in_ms: null
+        button_owned: true
+        events_dropped: 0
+        clock: {state: synced, last_sync_age_s: 812}
+        installer: {pin_status: claimed, commissioned: true, limits_rev: 0, system_rev: 0, shedding_rev: 0, solar_rev: 0}
+        shedding: {state: "off", fallback: null, reason: null, power_limit_w: null, inputs: {}}
+        solar: {enabled: false, state: "off", reason: null, hold_left_ms: null, grid_power_w: null, battery_power_w: null, solar_power_w: null}
+        warnings: []
+        firmware_update: null
+    StateScheduleNextWeek:
+      summary: "Monday to Friday nights, Saturday 12:00: the next slot is Monday 22:00, in the next week (11400 is above 10080)."
+      value:
+        seq: 120
+        link: up
+        status: {kind: paused, paused_by: gate, fault_state: null}
+        mode: scheduled
+        limits:
+          permanent_ma: 16000
+          temporary: null
+          user_limit_ma: 16000
+          installer_max_ma: 32000
+          controller_max_ma: 32000
+          permitted_ma: 16000
+          binding: user
+          caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 16000, load_shedding: null, solar: null}
+        settings_rev: 7
+        session_limit: null
+        boost: null
+        schedule: {enabled: true, rev: 1, in_slot: false, goal_reached: false, now_minute: 7920, next_minute: 11400}
+        closed_gates: [schedule]
+        requested: {kind: pause, current_ma: null}
+        measurements:
+          current_ma: {value: 0, age_ms: 800, stale: false}
+          voltage_mv: {value: 230000, age_ms: 0, stale: false}
+          voltage_source: nominal
+          temperature_ddegc: {value: 312, age_ms: 4200, stale: false}
+          power_w: {value: 0, age_ms: 800, stale: false}
+          controller_capacity_ma: {value: 32000, age_ms: 21000, stale: false}
+        energy: {session_wh: 0, session_charge_time_s: 0, session_open: true, total_wh: 1235000}
+        vehicle_connected: true
+        resume_in_ms: null
+        button_owned: true
+        events_dropped: 0
+        clock: {state: synced, last_sync_age_s: 812}
+        installer: {pin_status: claimed, commissioned: true, limits_rev: 0, system_rev: 0, shedding_rev: 0, solar_rev: 0}
+        shedding: {state: "off", fallback: null, reason: null, power_limit_w: null, inputs: {}}
+        solar: {enabled: false, state: "off", reason: null, hold_left_ms: null, grid_power_w: null, battery_power_w: null, solar_power_w: null}
+        warnings: []
+        firmware_update: null
+    StateScheduleGoalReached:
+      summary: "In a slot, a goal of 15000 Wh reached, no sun. Announce no slot."
+      value:
+        seq: 120
+        link: up
+        status: {kind: paused, paused_by: gate, fault_state: null}
+        mode: scheduled
+        limits:
+          permanent_ma: 16000
+          temporary: null
+          user_limit_ma: 16000
+          installer_max_ma: 32000
+          controller_max_ma: 32000
+          permitted_ma: 16000
+          binding: user
+          caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 16000, load_shedding: null, solar: null}
+        settings_rev: 7
+        session_limit: null
+        boost: null
+        schedule: {enabled: true, rev: 1, in_slot: true, goal_reached: true, now_minute: 3060, next_minute: 3240}
+        closed_gates: [schedule]
+        requested: {kind: pause, current_ma: null}
+        measurements:
+          current_ma: {value: 0, age_ms: 800, stale: false}
+          voltage_mv: {value: 230000, age_ms: 0, stale: false}
+          voltage_source: nominal
+          temperature_ddegc: {value: 312, age_ms: 4200, stale: false}
+          power_w: {value: 0, age_ms: 800, stale: false}
+          controller_capacity_ma: {value: 32000, age_ms: 21000, stale: false}
+        energy: {session_wh: 15000, session_charge_time_s: 14673, session_open: true, total_wh: 1235000}
+        vehicle_connected: true
+        resume_in_ms: null
+        button_owned: true
+        events_dropped: 0
+        clock: {state: synced, last_sync_age_s: 812}
+        installer: {pin_status: claimed, commissioned: true, limits_rev: 0, system_rev: 0, shedding_rev: 0, solar_rev: 0}
+        shedding: {state: "off", fallback: null, reason: null, power_limit_w: null, inputs: {}}
+        solar: {enabled: false, state: "off", reason: null, hold_left_ms: null, grid_power_w: null, battery_power_w: null, solar_power_w: null}
+        warnings: []
+        firmware_update: null
+    StateScheduleGoalReachedSun:
+      summary: "Wednesday 13:00, in a slot of 12:00 to 16:00, goal reached: the sun decides and allows 8 A."
+      value:
+        seq: 120
+        link: up
+        status: {kind: charging, paused_by: null, fault_state: null}
+        mode: scheduled
+        limits:
+          permanent_ma: 16000
+          temporary: null
+          user_limit_ma: 16000
+          installer_max_ma: 32000
+          controller_max_ma: 32000
+          permitted_ma: 8000
+          binding: solar
+          caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 16000, load_shedding: null, solar: 8000}
+        settings_rev: 7
+        session_limit: null
+        boost: null
+        schedule: {enabled: true, rev: 1, in_slot: true, goal_reached: true, now_minute: 3660, next_minute: 3840}
+        closed_gates: []
+        requested: {kind: run, current_ma: 8000}
+        measurements:
+          current_ma: {value: 8000, age_ms: 800, stale: false}
+          voltage_mv: {value: 230000, age_ms: 0, stale: false}
+          voltage_source: nominal
+          temperature_ddegc: {value: 312, age_ms: 4200, stale: false}
+          power_w: {value: 1840, age_ms: 800, stale: false}
+          controller_capacity_ma: {value: 32000, age_ms: 21000, stale: false}
+        energy: {session_wh: 15040, session_charge_time_s: 14713, session_open: true, total_wh: 1235000}
+        vehicle_connected: true
+        resume_in_ms: null
+        button_owned: true
+        events_dropped: 0
+        clock: {state: synced, last_sync_age_s: 812}
+        installer: {pin_status: claimed, commissioned: true, limits_rev: 0, system_rev: 0, shedding_rev: 0, solar_rev: 0}
+        shedding: {state: "off", fallback: null, reason: null, power_limit_w: null, inputs: {}}
+        solar: {enabled: true, state: following, reason: null, hold_left_ms: null, grid_power_w: -100, battery_power_w: null, solar_power_w: null}
+        warnings: []
+        firmware_update: null
+    StateScheduleGoalReachedNoSun:
+      summary: "Wednesday 13:00, goal reached in a slot of 12:00 to 16:00, sun option on, not enough sun."
+      value:
+        seq: 120
+        link: up
+        status: {kind: paused, paused_by: gate, fault_state: null}
+        mode: scheduled
+        limits:
+          permanent_ma: 16000
+          temporary: null
+          user_limit_ma: 16000
+          installer_max_ma: 32000
+          controller_max_ma: 32000
+          permitted_ma: 0
+          binding: solar
+          caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 16000, load_shedding: null, solar: 0}
+        settings_rev: 7
+        session_limit: null
+        boost: null
+        schedule: {enabled: true, rev: 1, in_slot: true, goal_reached: true, now_minute: 3660, next_minute: 3840}
+        closed_gates: [below_minimum]
+        requested: {kind: pause, current_ma: null}
+        measurements:
+          current_ma: {value: 0, age_ms: 800, stale: false}
+          voltage_mv: {value: 230000, age_ms: 0, stale: false}
+          voltage_source: nominal
+          temperature_ddegc: {value: 312, age_ms: 4200, stale: false}
+          power_w: {value: 0, age_ms: 800, stale: false}
+          controller_capacity_ma: {value: 32000, age_ms: 21000, stale: false}
+        energy: {session_wh: 15000, session_charge_time_s: 14673, session_open: true, total_wh: 1235000}
+        vehicle_connected: true
+        resume_in_ms: null
+        button_owned: true
+        events_dropped: 0
+        clock: {state: synced, last_sync_age_s: 812}
+        installer: {pin_status: claimed, commissioned: true, limits_rev: 0, system_rev: 0, shedding_rev: 0, solar_rev: 0}
+        shedding: {state: "off", fallback: null, reason: null, power_limit_w: null, inputs: {}}
+        solar: {enabled: true, state: waiting, reason: null, hold_left_ms: null, grid_power_w: 400, battery_power_w: null, solar_power_w: null}
+        warnings: []
+        firmware_update: null
+    StateScheduleTimeUnknown:
+      summary: "Mode Scheduled after a power cut, no time sample yet."
+      value:
+        seq: 120
+        link: up
+        status: {kind: paused, paused_by: gate, fault_state: null}
+        mode: scheduled
+        limits:
+          permanent_ma: 16000
+          temporary: null
+          user_limit_ma: 16000
+          installer_max_ma: 32000
+          controller_max_ma: 32000
+          permitted_ma: 16000
+          binding: user
+          caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 16000, load_shedding: null, solar: null}
+        settings_rev: 7
+        session_limit: null
+        boost: null
+        schedule: {enabled: true, rev: 1, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
+        closed_gates: [schedule]
+        requested: {kind: pause, current_ma: null}
+        measurements:
+          current_ma: {value: 0, age_ms: 800, stale: false}
+          voltage_mv: {value: 230000, age_ms: 0, stale: false}
+          voltage_source: nominal
+          temperature_ddegc: {value: 312, age_ms: 4200, stale: false}
+          power_w: {value: 0, age_ms: 800, stale: false}
+          controller_capacity_ma: {value: 32000, age_ms: 21000, stale: false}
+        energy: {session_wh: 5320, session_charge_time_s: 5204, session_open: true, total_wh: 1235000}
+        vehicle_connected: true
+        resume_in_ms: null
+        button_owned: true
+        events_dropped: 0
+        clock: {state: unset, last_sync_age_s: null}
+        installer: {pin_status: claimed, commissioned: true, limits_rev: 0, system_rev: 0, shedding_rev: 0, solar_rev: 0}
+        shedding: {state: "off", fallback: null, reason: null, power_limit_w: null, inputs: {}}
+        solar: {enabled: false, state: "off", reason: null, hold_left_ms: null, grid_power_w: null, battery_power_w: null, solar_power_w: null}
+        warnings: []
+        firmware_update: null
+    StateScheduleOffInModeScheduled:
+      summary: "The schedule was cleared as mode Scheduled was chosen: nothing charges until another mode is chosen or a schedule is turned on."
+      value:
+        seq: 120
+        link: up
+        status: {kind: paused, paused_by: gate, fault_state: null}
+        mode: scheduled
+        limits:
+          permanent_ma: 16000
+          temporary: null
+          user_limit_ma: 16000
+          installer_max_ma: 32000
+          controller_max_ma: 32000
+          permitted_ma: 16000
+          binding: user
+          caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 16000, load_shedding: null, solar: null}
+        settings_rev: 7
+        session_limit: null
+        boost: null
+        schedule: {enabled: false, rev: 1, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
+        closed_gates: [schedule]
+        requested: {kind: pause, current_ma: null}
+        measurements:
+          current_ma: {value: 0, age_ms: 800, stale: false}
+          voltage_mv: {value: 230000, age_ms: 0, stale: false}
+          voltage_source: nominal
+          temperature_ddegc: {value: 312, age_ms: 4200, stale: false}
+          power_w: {value: 0, age_ms: 800, stale: false}
+          controller_capacity_ma: {value: 32000, age_ms: 21000, stale: false}
+        energy: {session_wh: 5320, session_charge_time_s: 5204, session_open: true, total_wh: 1235000}
+        vehicle_connected: true
+        resume_in_ms: null
+        button_owned: true
+        events_dropped: 0
+        clock: {state: synced, last_sync_age_s: 812}
+        installer: {pin_status: claimed, commissioned: true, limits_rev: 0, system_rev: 0, shedding_rev: 0, solar_rev: 0}
+        shedding: {state: "off", fallback: null, reason: null, power_limit_w: null, inputs: {}}
+        solar: {enabled: false, state: "off", reason: null, hold_left_ms: null, grid_power_w: null, battery_power_w: null, solar_power_w: null}
+        warnings: []
+        firmware_update: null
+    StateScheduleSunOutside:
+      summary: "Tuesday 14:00, sun option on, the car charges at 8 A with the sun; the slot starts at 22:00."
+      value:
+        seq: 120
+        link: up
+        status: {kind: charging, paused_by: null, fault_state: null}
+        mode: scheduled
+        limits:
+          permanent_ma: 16000
+          temporary: null
+          user_limit_ma: 16000
+          installer_max_ma: 32000
+          controller_max_ma: 32000
+          permitted_ma: 8000
+          binding: solar
+          caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 16000, load_shedding: null, solar: 8000}
+        settings_rev: 7
+        session_limit: null
+        boost: null
+        schedule: {enabled: true, rev: 1, in_slot: false, goal_reached: false, now_minute: 2280, next_minute: 2760}
+        closed_gates: []
+        requested: {kind: run, current_ma: 8000}
+        measurements:
+          current_ma: {value: 8000, age_ms: 800, stale: false}
+          voltage_mv: {value: 230000, age_ms: 0, stale: false}
+          voltage_source: nominal
+          temperature_ddegc: {value: 312, age_ms: 4200, stale: false}
+          power_w: {value: 1840, age_ms: 800, stale: false}
+          controller_capacity_ma: {value: 32000, age_ms: 21000, stale: false}
+        energy: {session_wh: 5320, session_charge_time_s: 5204, session_open: true, total_wh: 1235000}
+        vehicle_connected: true
+        resume_in_ms: null
+        button_owned: true
+        events_dropped: 0
+        clock: {state: synced, last_sync_age_s: 812}
+        installer: {pin_status: claimed, commissioned: true, limits_rev: 0, system_rev: 0, shedding_rev: 0, solar_rev: 0}
+        shedding: {state: "off", fallback: null, reason: null, power_limit_w: null, inputs: {}}
+        solar: {enabled: true, state: following, reason: null, hold_left_ms: null, grid_power_w: -100, battery_power_w: null, solar_power_w: null}
+        warnings: []
+        firmware_update: null
+    StateScheduleSunOutsideWaiting:
+      summary: "Tuesday 14:00, sun option on, not enough sun: charging starts with the sun or at 22:00."
+      value:
+        seq: 120
+        link: up
+        status: {kind: paused, paused_by: gate, fault_state: null}
+        mode: scheduled
+        limits:
+          permanent_ma: 16000
+          temporary: null
+          user_limit_ma: 16000
+          installer_max_ma: 32000
+          controller_max_ma: 32000
+          permitted_ma: 0
+          binding: solar
+          caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 16000, load_shedding: null, solar: 0}
+        settings_rev: 7
+        session_limit: null
+        boost: null
+        schedule: {enabled: true, rev: 1, in_slot: false, goal_reached: false, now_minute: 2280, next_minute: 2760}
+        closed_gates: [below_minimum]
+        requested: {kind: pause, current_ma: null}
+        measurements:
+          current_ma: {value: 0, age_ms: 800, stale: false}
+          voltage_mv: {value: 230000, age_ms: 0, stale: false}
+          voltage_source: nominal
+          temperature_ddegc: {value: 312, age_ms: 4200, stale: false}
+          power_w: {value: 0, age_ms: 800, stale: false}
+          controller_capacity_ma: {value: 32000, age_ms: 21000, stale: false}
+        energy: {session_wh: 0, session_charge_time_s: 0, session_open: true, total_wh: 1235000}
+        vehicle_connected: true
+        resume_in_ms: null
+        button_owned: true
+        events_dropped: 0
+        clock: {state: synced, last_sync_age_s: 812}
+        installer: {pin_status: claimed, commissioned: true, limits_rev: 0, system_rev: 0, shedding_rev: 0, solar_rev: 0}
+        shedding: {state: "off", fallback: null, reason: null, power_limit_w: null, inputs: {}}
+        solar: {enabled: true, state: waiting, reason: null, hold_left_ms: null, grid_power_w: 400, battery_power_w: null, solar_power_w: null}
+        warnings: []
+        firmware_update: null
+    StateBoostTimed:
+      summary: "Mode Solar without sun, a Boost with 5400 s left, at the user limit. `solar.state` is `off`."
+      value:
+        seq: 120
+        link: up
+        status: {kind: charging, paused_by: null, fault_state: null}
+        mode: solar
+        limits:
+          permanent_ma: 16000
+          temporary: null
+          user_limit_ma: 16000
+          installer_max_ma: 32000
+          controller_max_ma: 32000
+          permitted_ma: 16000
+          binding: user
+          caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 16000, load_shedding: null, solar: null}
+        settings_rev: 7
+        session_limit: null
+        boost: {left_s: 5400}
+        schedule: {enabled: true, rev: 1, in_slot: false, goal_reached: false, now_minute: 2580, next_minute: 2760}
+        closed_gates: []
+        requested: {kind: run, current_ma: 16000}
+        measurements:
+          current_ma: {value: 16000, age_ms: 800, stale: false}
+          voltage_mv: {value: 230000, age_ms: 0, stale: false}
+          voltage_source: nominal
+          temperature_ddegc: {value: 312, age_ms: 4200, stale: false}
+          power_w: {value: 3680, age_ms: 800, stale: false}
+          controller_capacity_ma: {value: 32000, age_ms: 21000, stale: false}
+        energy: {session_wh: 5320, session_charge_time_s: 5204, session_open: true, total_wh: 1235000}
+        vehicle_connected: true
+        resume_in_ms: null
+        button_owned: true
+        events_dropped: 0
+        clock: {state: synced, last_sync_age_s: 812}
+        installer: {pin_status: claimed, commissioned: true, limits_rev: 0, system_rev: 0, shedding_rev: 0, solar_rev: 0}
+        shedding: {state: "off", fallback: null, reason: null, power_limit_w: null, inputs: {}}
+        solar: {enabled: true, state: "off", reason: null, hold_left_ms: null, grid_power_w: 3700, battery_power_w: null, solar_power_w: null}
+        warnings: []
+        firmware_update: null
+    StateBoostUntilUnplug:
+      summary: "Mode Scheduled outside the slots, a Boost that lasts until the car is unplugged."
+      value:
+        seq: 120
+        link: up
+        status: {kind: charging, paused_by: null, fault_state: null}
+        mode: scheduled
+        limits:
+          permanent_ma: 16000
+          temporary: null
+          user_limit_ma: 16000
+          installer_max_ma: 32000
+          controller_max_ma: 32000
+          permitted_ma: 16000
+          binding: user
+          caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 16000, load_shedding: null, solar: null}
+        settings_rev: 7
+        session_limit: null
+        boost: {left_s: null}
+        schedule: {enabled: true, rev: 1, in_slot: false, goal_reached: false, now_minute: 2580, next_minute: 2760}
+        closed_gates: []
+        requested: {kind: run, current_ma: 16000}
+        measurements:
+          current_ma: {value: 16000, age_ms: 800, stale: false}
+          voltage_mv: {value: 230000, age_ms: 0, stale: false}
+          voltage_source: nominal
+          temperature_ddegc: {value: 312, age_ms: 4200, stale: false}
+          power_w: {value: 3680, age_ms: 800, stale: false}
+          controller_capacity_ma: {value: 32000, age_ms: 21000, stale: false}
+        energy: {session_wh: 5320, session_charge_time_s: 5204, session_open: true, total_wh: 1235000}
+        vehicle_connected: true
+        resume_in_ms: null
+        button_owned: true
+        events_dropped: 0
+        clock: {state: synced, last_sync_age_s: 812}
+        installer: {pin_status: claimed, commissioned: true, limits_rev: 0, system_rev: 0, shedding_rev: 0, solar_rev: 0}
+        shedding: {state: "off", fallback: null, reason: null, power_limit_w: null, inputs: {}}
+        solar: {enabled: false, state: "off", reason: null, hold_left_ms: null, grid_power_w: null, battery_power_w: null, solar_power_w: null}
+        warnings: []
+        firmware_update: null
+    StateBoostStarting:
+      summary: "A Boost accepted 10 s after a slot ended: the charge starts when the minimum off time ends."
+      value:
+        seq: 120
+        link: up
+        status: {kind: paused, paused_by: min_off_time, fault_state: null}
+        mode: scheduled
+        limits:
+          permanent_ma: 16000
+          temporary: null
+          user_limit_ma: 16000
+          installer_max_ma: 32000
+          controller_max_ma: 32000
+          permitted_ma: 16000
+          binding: user
+          caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 16000, load_shedding: null, solar: null}
+        settings_rev: 7
+        session_limit: null
+        boost: {left_s: 7200}
+        schedule: {enabled: true, rev: 1, in_slot: false, goal_reached: false, now_minute: 3240, next_minute: 4200}
+        closed_gates: []
+        requested: {kind: pause, current_ma: null}
+        measurements:
+          current_ma: {value: 0, age_ms: 800, stale: false}
+          voltage_mv: {value: 230000, age_ms: 0, stale: false}
+          voltage_source: nominal
+          temperature_ddegc: {value: 312, age_ms: 4200, stale: false}
+          power_w: {value: 0, age_ms: 800, stale: false}
+          controller_capacity_ma: {value: 32000, age_ms: 21000, stale: false}
+        energy: {session_wh: 5320, session_charge_time_s: 5204, session_open: true, total_wh: 1235000}
+        vehicle_connected: true
+        resume_in_ms: 20000
+        button_owned: true
+        events_dropped: 0
+        clock: {state: synced, last_sync_age_s: 812}
+        installer: {pin_status: claimed, commissioned: true, limits_rev: 0, system_rev: 0, shedding_rev: 0, solar_rev: 0}
+        shedding: {state: "off", fallback: null, reason: null, power_limit_w: null, inputs: {}}
+        solar: {enabled: false, state: "off", reason: null, hold_left_ms: null, grid_power_w: null, battery_power_w: null, solar_power_w: null}
+        warnings: []
+        firmware_update: null
+    StateBoostLimitReached:
+      summary: "The session limit paused a boosted charge. The Boost and its time go on."
+      value:
+        seq: 120
+        link: up
+        status: {kind: paused, paused_by: gate, fault_state: null}
+        mode: solar
+        limits:
+          permanent_ma: 16000
+          temporary: null
+          user_limit_ma: 16000
+          installer_max_ma: 32000
+          controller_max_ma: 32000
+          permitted_ma: 16000
+          binding: user
+          caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 16000, load_shedding: null, solar: null}
+        settings_rev: 7
+        session_limit: {target_wh: 10000, used_wh: 10000, reached: true}
+        boost: {left_s: 7200}
+        schedule: {enabled: true, rev: 1, in_slot: false, goal_reached: false, now_minute: 2580, next_minute: 2760}
+        closed_gates: [session_limit]
+        requested: {kind: pause, current_ma: null}
+        measurements:
+          current_ma: {value: 0, age_ms: 800, stale: false}
+          voltage_mv: {value: 230000, age_ms: 0, stale: false}
+          voltage_source: nominal
+          temperature_ddegc: {value: 312, age_ms: 4200, stale: false}
+          power_w: {value: 0, age_ms: 800, stale: false}
+          controller_capacity_ma: {value: 32000, age_ms: 21000, stale: false}
+        energy: {session_wh: 10000, session_charge_time_s: 9782, session_open: true, total_wh: 1235000}
+        vehicle_connected: true
+        resume_in_ms: null
+        button_owned: true
+        events_dropped: 0
+        clock: {state: synced, last_sync_age_s: 812}
+        installer: {pin_status: claimed, commissioned: true, limits_rev: 0, system_rev: 0, shedding_rev: 0, solar_rev: 0}
+        shedding: {state: "off", fallback: null, reason: null, power_limit_w: null, inputs: {}}
+        solar: {enabled: true, state: "off", reason: null, hold_left_ms: null, grid_power_w: 400, battery_power_w: null, solar_power_w: null}
+        warnings: []
+        firmware_update: null
   schemas:
     # ---------- shared enums and value types ----------
     LinkStatus:
@@ -4614,14 +5614,17 @@ components:
         `unsupported` when it refuses a mandatory read.
     Mode:
       type: string
-      enum: [normal, "off", solar]
-      description: Persistent mode. `off` = do not charge; `solar` = charge with the spare solar power.
+      enum: [normal, "off", solar, scheduled]
+      description: |
+        Persistent mode. `off` = do not charge; `solar` = charge with the spare solar power;
+        `scheduled` = charge in the slots of the schedule.
     Gate:
       type: string
-      enum: [mode_off, controller_fault, heartbeat_unavailable, unsupported_controller, installer_config_invalid, below_minimum, firmware_update, session_limit]
+      enum: [mode_off, controller_fault, heartbeat_unavailable, unsupported_controller, installer_config_invalid, below_minimum, firmware_update, session_limit, schedule]
       description: |
         A permission gate. Charging runs only when every gate is open. `session_limit` is closed
-        once the session limit is reached.
+        once the session limit is reached. `schedule` is closed in mode Scheduled while Nova waits
+        for a slot: outside every slot, goal reached, or time unknown, and the sun does not decide.
     CapSource:
       type: string
       enum: [comms_loss, cable, controller_max, installer, user, load_shedding, solar]
@@ -4629,7 +5632,7 @@ components:
         Source of a current cap. `comms_loss` is the controller's heartbeat fallback while the
         link is down; `controller_max` the controller's own maximum; `load_shedding` the cap that
         keeps the house supply within its limit; `solar` the current that the spare solar power
-        allows, in mode Solar only (a cap under 6000 mA closes `below_minimum`).
+        allows, while the sun decides only (a cap under 6000 mA closes `below_minimum`).
     PinStatus:
       type: string
       enum: [unclaimed, claimed, recovery_required]
@@ -4721,6 +5724,268 @@ components:
         reached:
           type: boolean
           description: The whole energy was counted; the charge is paused until the limit ends.
+    Boost:
+      type: object
+      additionalProperties: false
+      required: [left_s]
+      properties:
+        left_s:
+          type: [integer, "null"]
+          minimum: 0
+          maximum: 86400
+          description: Time left, in seconds; null for a Boost that lasts until unplug.
+    ScheduleState:
+      type: object
+      additionalProperties: false
+      required: [enabled, rev, in_slot, goal_reached, now_minute, next_minute]
+      description: |
+        What the schedule says now. The stored slots are in `GET /api/v1/schedule`, never here.
+        Minutes are local, counted from Monday 00:00 of the present week.
+      properties:
+        enabled:
+          type: boolean
+          description: The schedule is on. Mode `scheduled` can be chosen.
+        rev:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+          description: |
+            Change counter of the `GET /api/v1/schedule` document: 0 at boot, it increases whenever
+            that document changes. It tells that something changed, never what.
+        in_slot:
+          type: [boolean, "null"]
+          description: |
+            The present local time is in a slot, whatever the goal and the mode; null while the
+            time or the time zone is unknown.
+        goal_reached:
+          type: boolean
+          description: |
+            The session reached the goal of the schedule: Nova behaves as outside every slot until
+            the vehicle leaves. False without a goal. Announce no slot while it is true.
+        now_minute:
+          type: [integer, "null"]
+          minimum: 0
+          maximum: 10079
+          description: |
+            The charger's local time (day and time of day). Null with `in_slot`. In the hour that
+            is repeated when summer time ends it goes back.
+        next_minute:
+          type: [integer, "null"]
+          minimum: 0
+          maximum: 31679
+          description: |
+            The next existing local time at which `in_slot` changes; 10080 or more is in a later
+            week. In the repeated hour it can be below `now_minute`. Null with `in_slot`, and when
+            `in_slot` does not change (no slot, or slots that cover the whole week). It says when a
+            slot starts or ends, not that a charge will start then.
+    Schedule:
+      type: object
+      additionalProperties: false
+      required: [enabled, slots, sun_outside, goal_wh, time_zone]
+      properties:
+        enabled:
+          type: boolean
+        slots:
+          type: array
+          maxItems: 6
+          items:
+            $ref: "#/components/schemas/ScheduleSlot"
+        sun_outside:
+          type: boolean
+          description: Charge with the sun outside the slots; no effect while solar charging is off.
+        goal_wh:
+          type: [integer, "null"]
+          minimum: 1000
+          maximum: 200000
+          description: Energy from plug-in after which the slots add nothing; null without a goal.
+        time_zone:
+          oneOf:
+            - $ref: "#/components/schemas/TimeZone"
+            - type: "null"
+    ScheduleSlot:
+      type: object
+      additionalProperties: false
+      required: [days, start_minute, end_minute]
+      description: |
+        A weekly slot in local minutes of a day. An end that is not after the start is on the next
+        day; equal ones last 24 h. The slot belongs to the day it starts.
+      properties:
+        days:
+          type: integer
+          minimum: 1
+          maximum: 127
+          description: A bit per day it starts, Monday = 1, Tuesday = 2, ... Sunday = 64.
+        start_minute:
+          type: integer
+          minimum: 0
+          maximum: 1439
+        end_minute:
+          type: integer
+          minimum: 0
+          maximum: 1439
+    TimeZone:
+      type: object
+      additionalProperties: false
+      required: [name, offset_min, summer]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 40
+          pattern: "^[ -~]+$"
+          description: For display only.
+        offset_min:
+          type: integer
+          minimum: -720
+          maximum: 840
+          description: UTC offset outside summer time, in minutes.
+        summer:
+          oneOf:
+            - $ref: "#/components/schemas/SummerTime"
+            - type: "null"
+    SummerTime:
+      type: object
+      additionalProperties: false
+      required: [offset_min, start, end]
+      properties:
+        offset_min:
+          type: integer
+          minimum: -720
+          maximum: 840
+          description: UTC offset in summer time (it replaces the normal one, and differs from it).
+        start:
+          $ref: "#/components/schemas/ClockChange"
+        end:
+          $ref: "#/components/schemas/ClockChange"
+    ClockChange:
+      type: object
+      additionalProperties: false
+      required: [month, week, weekday, minute]
+      description: The Nth or last weekday of a month, at a minute of the local time in force before the change.
+      properties:
+        month:
+          type: integer
+          minimum: 1
+          maximum: 12
+          description: The two changes of a zone are in different months.
+        week:
+          type: integer
+          minimum: 1
+          maximum: 5
+          description: 1 to 4, or 5 for the last one of the month.
+        weekday:
+          type: integer
+          minimum: 1
+          maximum: 7
+          description: 1 = Monday to 7 = Sunday.
+        minute:
+          type: integer
+          minimum: 0
+          maximum: 1439
+    ScheduleUpdate:
+      type: object
+      additionalProperties: false
+      required: [enabled, slots, sun_outside, goal_wh, time_zone]
+      description: |
+        The whole document. The schema states type-level bounds only; a violation is 400. Range
+        rules are those of `Schedule`; a value that breaks one is 422 `invalid_field`.
+      properties:
+        enabled:
+          type: boolean
+        slots:
+          type: array
+          items:
+            $ref: "#/components/schemas/ScheduleSlotUpdate"
+          description: At most 6; at least 1 while `enabled`.
+        sun_outside:
+          type: boolean
+        goal_wh:
+          type: [integer, "null"]
+          minimum: 0
+          maximum: 4294967295
+          description: 1000 to 200000 Wh, or null.
+        time_zone:
+          oneOf:
+            - $ref: "#/components/schemas/TimeZoneUpdate"
+            - type: "null"
+          description: Required while `enabled`.
+    ScheduleSlotUpdate:
+      type: object
+      additionalProperties: false
+      required: [days, start_minute, end_minute]
+      properties:
+        days:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+          description: 1 to 127.
+        start_minute:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+          description: 0 to 1439.
+        end_minute:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+          description: 0 to 1439.
+    TimeZoneUpdate:
+      type: object
+      additionalProperties: false
+      required: [name, offset_min, summer]
+      properties:
+        name:
+          type: string
+          maxLength: 64
+          description: 1 to 40 printable ASCII characters.
+        offset_min:
+          type: integer
+          minimum: -2147483648
+          maximum: 2147483647
+          description: -720 to 840.
+        summer:
+          oneOf:
+            - $ref: "#/components/schemas/SummerTimeUpdate"
+            - type: "null"
+    SummerTimeUpdate:
+      type: object
+      additionalProperties: false
+      required: [offset_min, start, end]
+      properties:
+        offset_min:
+          type: integer
+          minimum: -2147483648
+          maximum: 2147483647
+          description: -720 to 840, not the normal offset.
+        start:
+          $ref: "#/components/schemas/ClockChangeUpdate"
+        end:
+          $ref: "#/components/schemas/ClockChangeUpdate"
+    ClockChangeUpdate:
+      type: object
+      additionalProperties: false
+      required: [month, week, weekday, minute]
+      properties:
+        month:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+          description: 1 to 12, not the month of the other change.
+        week:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+          description: 1 to 5.
+        weekday:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+          description: 1 to 7.
+        minute:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+          description: 0 to 1439.
     Measurement:
       type: object
       additionalProperties: false
@@ -4775,7 +6040,7 @@ components:
           type: [integer, "null"]
           minimum: 0
           maximum: 4294967295
-          description: Null outside mode Solar.
+          description: Null while the sun does not decide.
     NullableMeasurement:
       oneOf:
         - $ref: "#/components/schemas/Measurement"
@@ -4817,11 +6082,11 @@ components:
       type: object
       additionalProperties: false
       description: |
-        Canonical charger state (design D6). Serialised size ≤ 2944 bytes (`m2-session-limits` adds `session_limit`; `m2-solar-divert` D11; `m2-load-shedding` D10; `m1-web-ui` D9: 1.1 adds
+        Canonical charger state (design D6). Serialised size ≤ 3120 bytes (`m2-schedule-boost` adds `boost` and `schedule`; `m2-session-limits` adds `session_limit`; `m2-solar-divert` D11; `m2-load-shedding` D10; `m1-web-ui` D9: 1.1 adds
         `vehicle_connected`, `limits.caps` and `installer.limits_rev` / `installer.system_rev`;
         `m2-phases-energy-meter` adds `measurements.power_w` and `energy`, and drops the
         controller-sourced `charge_time_s`, `session_energy_wh` and `lifetime_energy_wh`).
-      required: [seq, link, status, mode, limits, settings_rev, session_limit, closed_gates, requested, measurements, energy, vehicle_connected, resume_in_ms, button_owned, events_dropped, clock, installer, shedding, solar, warnings, firmware_update]
+      required: [seq, link, status, mode, limits, settings_rev, session_limit, boost, schedule, closed_gates, requested, measurements, energy, vehicle_connected, resume_in_ms, button_owned, events_dropped, clock, installer, shedding, solar, warnings, firmware_update]
       properties:
         seq:
           type: integer
@@ -4891,9 +6156,19 @@ components:
             - $ref: "#/components/schemas/SessionLimitDuration"
             - $ref: "#/components/schemas/SessionLimitEnergy"
             - type: "null"
+        boost:
+          description: |
+            The Boost that runs (`POST /api/v1/commands/boost`), `null` when none does. It goes on
+            while a session limit or a protection pauses the charge. On the event stream, a start or
+            an end is sent like a change of mode; `left_s` alone is not.
+          oneOf:
+            - $ref: "#/components/schemas/Boost"
+            - type: "null"
+        schedule:
+          $ref: "#/components/schemas/ScheduleState"
         closed_gates:
           type: array
-          maxItems: 8
+          maxItems: 9
           uniqueItems: true
           items:
             $ref: "#/components/schemas/Gate"
@@ -5353,6 +6628,18 @@ components:
           minimum: 0
           maximum: 4294967295
           description: Energy, 1000 to 200000 Wh; outside that, 422 `energy_out_of_range`.
+    BoostCommand:
+      type: object
+      additionalProperties: false
+      required: [duration_s]
+      properties:
+        duration_s:
+          type: [integer, "null"]
+          minimum: 0
+          maximum: 4294967295
+          description: |
+            900 to 86400 s, or null for until the vehicle is unplugged; outside that, 422
+            `duration_out_of_range`.
     CommandAccepted:
       type: object
       additionalProperties: false
@@ -5649,7 +6936,8 @@ components:
           type: string
           enum: ["off", waiting, following, holding, no_data]
           description: |
-            `off`: another mode. `waiting`: no charge until the surplus is steady. `following`: the
+            `off`: the sun does not decide (mode Normal or Off, a Boost, a slot with the goal not
+            reached, mode Scheduled without the sun option). `waiting`: no charge until the surplus is steady. `following`: the
             cap follows the sun. `holding`: not enough sun, the charge stays at the minimum.
             `no_data`: no reading can be used.
         reason:
@@ -6244,6 +7532,8 @@ components:
                 solar: null
             settings_rev: 0
             session_limit: null
+            boost: null
+            schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
             closed_gates: [controller_fault]
             requested:
               kind: pause
@@ -6310,6 +7600,8 @@ components:
                 solar: null
             settings_rev: 0
             session_limit: null
+            boost: null
+            schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
             closed_gates: []
             requested:
               kind: run
@@ -6394,6 +7686,8 @@ components:
                 solar: null
             settings_rev: 0
             session_limit: null
+            boost: null
+            schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
             closed_gates: []
             requested:
               kind: run
@@ -6612,7 +7906,7 @@ components:
           const: gates
         closed_gates:
           type: array
-          maxItems: 8
+          maxItems: 9
           uniqueItems: true
           items:
             $ref: "#/components/schemas/Gate"
@@ -6691,7 +7985,7 @@ components:
           enum: [paused, resumed, resume_refused, resume_refused_too_soon, resume_held, resume_cancelled, ignored_mode_off, reported]
         gates:
           type: array
-          maxItems: 8
+          maxItems: 9
           uniqueItems: true
           items:
             $ref: "#/components/schemas/Gate"
@@ -6738,6 +8032,9 @@ components:
         - $ref: "#/components/schemas/ErrorModeOff"
         - $ref: "#/components/schemas/ErrorSolarOff"
         - $ref: "#/components/schemas/ErrorSolarModeActive"
+        - $ref: "#/components/schemas/ErrorScheduleOff"
+        - $ref: "#/components/schemas/ErrorScheduleModeActive"
+        - $ref: "#/components/schemas/ErrorBoostNotNeeded"
         - $ref: "#/components/schemas/ErrorGateClosed"
         - $ref: "#/components/schemas/ErrorControllerDisabled"
         - $ref: "#/components/schemas/ErrorTooSoon"
@@ -7180,6 +8477,45 @@ components:
           properties:
             code:
               const: solar_mode_active
+    ErrorScheduleOff:
+      description: 409. The schedule is off.
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: schedule_off
+    ErrorScheduleModeActive:
+      description: 409. The schedule cannot be turned off while the mode is Scheduled. Nothing stored.
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: schedule_mode_active
+    ErrorBoostNotNeeded:
+      description: "409. Mode Normal: there is nothing to boost."
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: boost_not_needed
     ErrorClockNotSet:
       description: 409. The wall clock is not set.
       type: object
@@ -7222,7 +8558,7 @@ components:
             gates:
               type: array
               minItems: 1
-              maxItems: 8
+              maxItems: 9
               uniqueItems: true
               items:
                 $ref: "#/components/schemas/Gate"

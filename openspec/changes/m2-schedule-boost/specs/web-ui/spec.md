@@ -76,7 +76,7 @@ In modes Solar and Scheduled the Charge screen SHALL offer Boost beside the main
 
 #### Scenario: Running
 - **WHEN** `boost` is {"left_s": 5400}
-- **THEN** the screen shows 1:30 left and offers to stop the Boost
+- **THEN** the screen shows "1 h 30 left" and offers to stop the Boost
 
 #### Scenario: Choice with a session limit reached
 - **WHEN** the session limit is reached in mode Solar, no Boost runs, and the user opens the Boost choice
@@ -127,7 +127,7 @@ Every text of the schedule, the time zone and Boost SHALL exist in English and F
 ## MODIFIED Requirements
 
 ### Requirement: The main action matches the situation
-The main button SHALL offer "Switch back to Normal" in mode Off, "Pause" while Nova requests charging with a vehicle connected, "Resume" when paused by the user or externally, "Resume without limit" when the session limit is reached with no user pause or external stop, a countdown with "Stay paused" during an automatic resume, "Stay paused" while waiting for the sun or a slot, and SHALL be hidden when no action applies. It SHALL never be a clickable placeholder.
+The main button SHALL offer "Switch back to Normal" in mode Off, "Pause" while Nova requests charging with a vehicle connected, "Resume" when paused by the user or externally, "Resume without limit" when the session limit is reached with no user pause and no external stop, whatever else is awaited, a countdown with "Stay paused" during an automatic resume, "Stay paused" while waiting for the sun or a slot, and SHALL be hidden when no action applies. It SHALL never be a clickable placeholder.
 
 #### Scenario: Automatic resume pending
 - **WHEN** `paused_by` is `min_off_time` with `resume_in_ms: 42000`
@@ -225,3 +225,52 @@ While the sun decides, in mode Solar or Scheduled, the MQTT section and the Meas
 #### Scenario: Save in a slot
 - **WHEN** the mode is Scheduled with the sun option on, and the installer opens the MQTT section during a slot whose goal is not reached
 - **THEN** the solar warning is not shown; it is once the goal is reached and the sun decides
+
+### Requirement: Durations use one format
+Every duration SHALL be shown as `m:ss` below one hour and `h:mm:ss` from one hour, in every screen and language, except the time of a session limit, its used part and its rest, the duration chosen for a limit or a Boost, and the time left of a Boost: they SHALL be shown in hours and minutes, as "45 min", "2 h" or "1 h 10".
+
+#### Scenario: Long session
+- **WHEN** `energy.session_charge_time_s` is 6120
+- **THEN** the charging time reads `1:42:00`
+
+#### Scenario: Time of a session limit
+- **WHEN** a session limit of 7200 s has 4210 s counted
+- **THEN** the screen shows "1 h 10 of 2 h" and "50 min left"
+
+#### Scenario: Time left of a Boost
+- **WHEN** a Boost has 5400 s left
+- **THEN** the screen shows "1 h 30 left"
+
+### Requirement: One control sets every value of a limit
+The current, the duration and the energy of a limit, the goal of the schedule and the duration of a Boost SHALL be set with the same control: the value in large, − and + for one fine step (1 A, 5 min, 1 kWh), and a slider. The slider of a duration, 5 min (Boost: 15 min) to 24 h, SHALL have its positions closer together in time for short durations than for long ones; the one of an energy, 1 to 200 kWh, SHALL have one every 5 kWh. A value set elsewhere SHALL be shown as it is.
+
+#### Scenario: Long duration in one gesture
+- **WHEN** the user moves the slider of a duration from one end to the other
+- **THEN** it goes from 5 min to 24 h, by 5 min at the start and by 4 h at the end
+
+#### Scenario: Fine step
+- **WHEN** the duration shows 2 h and the user presses +
+- **THEN** it shows 2 h 05
+
+#### Scenario: Value set elsewhere
+- **WHEN** the session limit in force is 7000 Wh and the dialog opens on this charge
+- **THEN** it shows 7 kWh, and the slider stands at its 5 kWh position
+
+#### Scenario: Temporary limit
+- **WHEN** the user chooses temporary at 360×640 in French
+- **THEN** the current and the duration are set with this control, one above the other, and nothing scrolls sideways
+
+#### Scenario: Duration of a Boost
+- **WHEN** the user chooses a Boost for a duration and moves the slider from one end to the other
+- **THEN** it goes from 15 min to 24 h, and − is not offered at 15 min
+
+### Requirement: Only charge commands stop while the controller cannot be reached
+The charge commands are the mode, pause and resume, the permanent, temporary and session limits and their removal, Boost and its stop. While the controller link is not up or Nova is stalled, the UI SHALL disable only them and SHALL keep the installer actions available (login and PIN, installer limits and commissioning, Wi-Fi and system settings, access-point password, restart, factory reset, firmware update), each under its server-side guards.
+
+#### Scenario: Installer actions during a link loss
+- **WHEN** the state reports `link: down` and an installer is logged in
+- **THEN** restart, firmware update, factory reset, Wi-Fi and system settings and the installer limits stay enabled, while mode, pause, resume, Boost and the limit controls are disabled
+
+#### Scenario: Commissioning during a link loss
+- **WHEN** an installer sets the installer maximum while the state reports `link: down` and the request answers 200
+- **THEN** the UI says the value is saved and will be used when the controller answers again, and the Charge screen still shows no current figure
