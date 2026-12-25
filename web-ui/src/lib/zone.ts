@@ -64,30 +64,34 @@ function candidates({ at, before }: Transition): Change[] {
 }
 
 /** How far ahead a rule is checked. */
-const YEARS = 6;
+const YEARS = 3;
 
-/** The first candidate of the first change that gives all of them, one a year. */
-function fits(changes: Transition[], year: number): Change | undefined {
-  return changes[0] && candidates(changes[0]).find(rule => changes.length === YEARS
-    && changes.every((change, index) => changeAt(rule, year + index, change.before) === change.at));
+/** The first candidate of the first change that gives the next ones, one a year. */
+function fits(changes: Transition[]): Change | undefined {
+  const next = changes.slice(0, YEARS);
+  if (next.length < YEARS) return;
+  const year = new Date(next[0]!.at).getUTCFullYear();
+  return candidates(next[0]!).find(rule => next.every((change, index) => changeAt(rule, year + index, change.before) === change.at));
 }
 
 /**
- * The rule of a zone, checked against the browser for six years. A zone whose changes follow no yearly rule is
+ * The rule of a zone, checked against the browser for the next three years. A zone whose changes follow no yearly rule is
  * `irregular`: its present offset, without summer time. One with no change ahead is fixed, whatever it did before.
  */
 export function zoneRule(name: string, now: number = Date.now()): { zone: Zone; irregular: boolean } {
   const offset = offsets(name);
-  const year = new Date(now).getUTCFullYear();
-  const changes = transitions(offset, Date.UTC(year, 0, 1), Date.UTC(year + YEARS, 0, 1));
+  // A year more than is checked: a change that comes a few days later each time still has its three.
+  const until = new Date(now);
+  until.setUTCFullYear(until.getUTCFullYear() + YEARS + 1);
+  const changes = transitions(offset, now, until.getTime());
   const fixed = { name, offset_min: offset(now), summer: null };
-  if (!changes.some(change => change.at > now)) return { zone: fixed, irregular: false };
+  if (!changes.length) return { zone: fixed, irregular: false };
   const all = changes.flatMap(change => [change.before, change.after]);
   const normal = Math.min(...all);
   const summer = Math.max(...all);
   if (all.every(value => value === normal || value === summer)) {
-    const start = fits(changes.filter(change => change.after === summer), year);
-    const end = fits(changes.filter(change => change.after === normal), year);
+    const start = fits(changes.filter(change => change.after === summer));
+    const end = fits(changes.filter(change => change.after === normal));
     if (start && end && start.month !== end.month) {
       return { zone: { name, offset_min: normal, summer: { offset_min: summer, start, end } }, irregular: false };
     }
