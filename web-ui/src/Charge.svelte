@@ -57,7 +57,8 @@
     && snapshot.status.kind !== 'fault' && snapshot.status.kind !== 'disabled');
   // Waiting for the sun or a slot: "Stay paused" by mistake would lose the charge, so Boost has the accent.
   const waiting = $derived(boostable && !boost && action?.command?.kind === 'stay-paused' && snapshot?.resume_in_ms === null);
-  const stacked = $derived(!!boost || boostable || modes.length > 3);
+  // The modes take their own line for two buttons, and for "Programmé", too long to share one with a button.
+  const stacked = $derived(!!boost || boostable || modes.includes('scheduled'));
   const current = $derived(measurementView(health, health.currentHidden ? null : snapshot?.measurements.current_ma ?? null));
   const powerView = $derived(measurementView(health, health.currentHidden ? null : snapshot?.measurements.power_w ?? null));
   const energy = $derived(energyView(health, snapshot?.energy.session_wh));
@@ -450,9 +451,9 @@
     border-radius: var(--radius);
   }
   /* Three modes: the action beside them is narrower, so that the screen does not grow. */
-  .controls:not(.stacked):has(.modes button:nth-child(3)) .main-action { max-width: 7.6em; padding-inline: 4px; }
+  .controls:not(.stacked):has(.modes button:nth-child(3)) :is(.main-action, .stopping) { max-width: 7.6em; padding-inline: 4px; }
   .controls.stacked { grid-template-columns: minmax(0, 1fr); }
-  /* Four modes in a line: each column follows its word. */
+  /* Stacked modes: each column follows its word. */
   .stacked .modes { max-width: none; grid-auto-columns: auto; }
   .actions { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 4px; }
   .actions:empty { display: none; }
@@ -471,7 +472,7 @@
     border: 1px solid var(--linestrong);
     border-radius: var(--radius);
   }
-  .modes button { border: 0; border-radius: calc(var(--radius) - 3px); overflow-wrap: anywhere; }
+  .modes button { border: 0; border-radius: calc(var(--radius) - 3px); }
   button, .stopping {
     box-sizing: border-box;
     min-height: var(--target);
@@ -507,8 +508,8 @@
   /* The narrowest phones: each mode keeps its line, the action goes under them. */
   @media (max-width: 359px) {
     .controls:has(.modes button:nth-child(3)) { grid-template-columns: minmax(0, 1fr); }
-    .controls:has(.modes button:nth-child(3)) .main-action { max-width: none; }
-    .stacked .modes { grid-auto-flow: row; grid-template-columns: 1fr 1fr; }
+    .controls:has(.modes button:nth-child(3)) :is(.main-action, .stopping) { max-width: none; }
+    .stacked .modes:has(button:nth-child(4)) { grid-auto-flow: row; grid-template-columns: 1fr 1fr; }
   }
 
   @media (min-width: 700px) {

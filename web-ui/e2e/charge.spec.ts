@@ -347,6 +347,46 @@ for (const colorScheme of themes) {
   });
 }
 
+// Every number of modes, with no, one and two buttons beside or under them.
+for (const [width, height] of [[320, 640], [360, 640], [390, 844]] as const) for (const locale of languages) {
+  test(`no mode name is cut, ${width}×${height} ${locale}`, async ({ page }) => {
+    test.setTimeout(90_000);
+    await page.setViewportSize({ width, height });
+    await page.addInitScript(lang => localStorage.setItem('nova.lang', lang), locale);
+    const bases = {
+      off: states.modeOff,
+      stopping: { ...states.charging, mode: 'off' },
+      pause: states.charging,
+      none: { ...states.charging, vehicle_connected: false, requested: { kind: 'stop' }, status: { ...states.charging.status, kind: 'ready' } },
+      waiting: states.scheduleWaiting,
+      boost: states.boostTimed,
+      sun: states.solarWaiting,
+    };
+    const names: string[] = [];
+    for (const [base, state] of Object.entries(bases)) for (const solar of [false, true]) for (const schedule of [false, true]) {
+      const name = `modes_${base}_solar_${solar}_schedule_${schedule}`;
+      states[name] = { ...state, solar: { ...states.solarWaiting.solar, ...state.solar, enabled: solar }, schedule: { ...states.scheduleWaiting.schedule, ...state.schedule, enabled: schedule } };
+      names.push(name);
+    }
+    const charger = await fakeCharger(page, names[0]);
+    for (const name of names) {
+      await charger.send(name);
+      const cut = await page.evaluate(() => [...document.querySelectorAll<HTMLElement>('.controls button, .controls .stopping')].flatMap(element => {
+        const range = document.createRange();
+        const words = (element.firstChild!.textContent ?? '').trim();
+        range.selectNodeContents(element.firstChild!);
+        const lines = new Set([...range.getClientRects()].map(rect => Math.round(rect.top))).size;
+        const mode = !!element.closest('.modes');
+        return element.scrollWidth > element.clientWidth || mode && lines > 1 ? [`${words}: ${lines} lines`] : [];
+      }));
+      expect(cut, name).toEqual([]);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth), name).toBe(width);
+      // The 320 px screen scrolls: only the taller ones hold everything.
+      if (width > 320) await expectViewportFit(page, name);
+    }
+  });
+}
+
 test.describe('the time zone, with the real clock of the browser', () => {
   test.use({ timezoneId: 'Europe/Paris' });
 
