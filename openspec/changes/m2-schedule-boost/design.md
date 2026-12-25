@@ -115,7 +115,7 @@ The owner wants the stop on time. But `Solar` enters a running charge with its h
 
 **No answer.** The decision leaves Full, and the start command (`$FE`, or `$SB` for a run) still has no final answer, 15 s after the first one. The resume behind it is then cancelled (`cancel_resume`, as for any other closed gate) and does not become a wait: an external stop that it was to end is in force again. What allowed the start is gone, and nobody knows what the controller did. The next slot starts nothing. If a later reading shows the controller awake, the wake is proved: the stop ends (`on_state`), `$FS` is sent, the pause is Nova's.
 
-Most often the link is down before those 15 s (A17): its closed gate already cancels the resume, with the same result. The rule above is for what is left: a `$FE` lost once whose repeat waits, for a refused `$SC` for example.
+Most often the link is down before those 15 s (A17): its closed gate already cancels the resume, with the same result. The rule above is for what is left, rare: answers lost on a noisy line, where a lost `$SC` reply delays the next `$FE` and other answers keep the link up. A refused `$SC` does not lead there: the controllers read (v7, v8, v9) print the current in force with the refusal, and `$FE` follows.
 
 Not concerned:
 - A resume whose start command has not left: it waits, as one made in the evening does.
