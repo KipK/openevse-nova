@@ -12,8 +12,8 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 
 ## 1. Settings (`rust-dev`)
 
-- [ ] 1.1 Record v5, always written, `MqttSettings::newest_version` removed, base topic `homeassistant` or ending in `/set` refused at the store (D7); `nova-nvs` reads and writes the options. Verify: the scenarios of "The MQTT record holds the Home Assistant and command options", "An update keeps the MQTT settings", "The solar topics are stored in the MQTT record", "MQTT texts that do not fit together are refused as such", "The base topic stays out of the topics of others"; golden v1 to v4 records still read, a golden v5, arbitrary bytes [L1]
-- [ ] 1.2 `openapi.yaml` first, then `home_assistant` and `accept_commands` in the installer MQTT resource, and `commands_refused` in its status. Verify: the scenarios of "Omitted MQTT options keep their stored value" and "MQTT status tells when commands are refused by the broker", examples validate, `api_version` unchanged [L1]
+- [x] 1.1 Record v5, always written, `MqttSettings::newest_version` removed, base topic `homeassistant` or ending in `/set` refused at the store (D7); `nova-nvs` reads and writes the options. Verify: the scenarios of "The MQTT record holds the Home Assistant and command options", "An update keeps the MQTT settings", "The solar topics are stored in the MQTT record", "MQTT texts that do not fit together are refused as such", "The base topic stays out of the topics of others"; golden v1 to v4 records still read, a golden v5, arbitrary bytes [L1]
+- [x] 1.2 `openapi.yaml` first, then `home_assistant` and `accept_commands` in the installer MQTT resource, and `commands_refused` in its status. Verify: the scenarios of "Omitted MQTT options keep their stored value" and "MQTT status tells when commands are refused by the broker", examples validate, `api_version` unchanged [L1]
 - [ ] 1.3 Code review by a read-only `rust-dev`. Verify: findings fixed or answered
 
 ## 2. Published state (`rust-dev`, glue `esp-firmware-dev`)
