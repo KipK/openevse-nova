@@ -4,7 +4,7 @@
 
 This guide is for the person setting up home automation. To understand charging without changing settings, see [Load shedding](load-shedding.md) or [Solar charging](solar-charging.md).
 
-> These examples still need testing on real hardware. Check readings before enabling load shedding or solar charging.
+> Check readings before enabling load shedding or solar charging.
 
 In **Settings**, use the installer password to [connect MQTT](#connect-to-the-broker), then [choose measurements](#choose-the-measurements). Check that readings arrive regularly before moving on to **Load shedding** or **Solar**.
 

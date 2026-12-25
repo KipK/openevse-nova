@@ -4,8 +4,6 @@
 
 Depuis votre téléphone ou votre ordinateur, suivez la charge de votre voiture et choisissez quand elle se recharge.
 
-> **Nova est en développement.** La recharge avec une vraie voiture reste à valider. N’utilisez pas Nova pour vos recharges quotidiennes.
-
 ## Que souhaitez-vous faire ?
 
 - [Ouvrir Nova et recharger ma voiture](user-guide.md)

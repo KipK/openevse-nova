@@ -4,8 +4,6 @@
 
 Vous pouvez programmer jusqu’à six plages horaires sans mot de passe.
 
-> La programmation a été testée avec une voiture simulée. Certaines voitures se mettent en veille et ne redémarrent pas après une longue attente. Vérifiez la charge les premières nuits.
-
 ## Les heures creuses la nuit
 
 1. Dans **Réglages** > **Programmation**, cochez **Programmer la charge**.

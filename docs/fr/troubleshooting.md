@@ -20,6 +20,7 @@ Sur l’écran **Charge**, touchez une alerte ou ouvrez **Détails** pour voir c
 | **La borne a refusé la connexion en direct.** | Trop de pages ou d’appareils ouverts | Fermez les autres pages |
 | **Charge arrêtée** | Le mode est **Arrêt** | Appuyez sur **Repasser en mode Normal** |
 | **Mise en pause par le contrôleur.** | Autre chose a arrêté la charge, par exemple une minuterie réglée dans la borne, ou Nova a redémarré | Appuyez sur **Reprendre** |
+| La charge ne démarre pas à l’heure prévue | La voiture a pu se mettre en veille pendant l’attente | Vérifiez [l’heure et les jours programmés](scheduled-charging.md). Si tout est correct, vérifiez si la voiture est en veille |
 | **Réglez d’abord l’horloge de la borne.** | La borne ne connaît pas l’heure | Vérifiez que votre Wi-Fi a accès à Internet |
 | **Le contrôleur de charge ne répond pas** | Nova ne communique plus avec le contrôleur | Coupez son disjoncteur au tableau pendant une minute, puis remettez-le. Cela annule une pause. Si cela persiste, appelez votre installateur |
 | **Défaut de la borne** | La borne a détecté un problème électrique | Voyez ci-dessous |

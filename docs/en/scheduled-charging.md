@@ -4,8 +4,6 @@
 
 Set up to six time slots without a password.
 
-> Scheduling has been tested with a simulated car. Some cars go to sleep and fail to start after a long wait. Check the first few nights.
-
 ## Cheap night hours
 
 1. Open **Settings** > **Schedule** and tick **Schedule charging**.

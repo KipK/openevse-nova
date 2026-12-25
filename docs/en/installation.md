@@ -105,4 +105,4 @@ For daily problems, see the [troubleshooting guide](troubleshooting.md).
 | **Load shedding** | [protect your main breaker](load-shedding.md) | yes |
 | **Solar** | [charge with your solar surplus](solar-charging.md) | yes |
 
-Pages under **Coming later** do nothing yet. **Developer** is not needed to use the charger. The password is the [installer password](installation.md#the-installer-password).
+**Developer** is not needed to use the charger. The password is the [installer password](installation.md#the-installer-password).

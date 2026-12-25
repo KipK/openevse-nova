@@ -4,8 +4,6 @@
 
 Plug in and choose **Solar** on the **Charging** screen. Nova adjusts charging to use the power left over after your home’s needs are met. Can’t see **Solar**? Check [setup](#quick-setup).
 
-> Solar charging still needs testing with real panels. Monitor your first few charges on sunny days.
-
 ## Why is my car waiting?
 
 Charging starts after about one to two minutes of steady surplus. With typical settings, the minimum of 6 A requires about **1,400 W on one phase** or **4,100 W on three phases**. Giving your home battery priority raises this threshold.
@@ -120,7 +118,7 @@ After you turn solar charging off, check on the **Charging** screen that the car
 ### Good to know
 
 - **Three phases**: about 4,100 W of surplus are needed to start, also for a car that charges on one phase.
-- **Cars that charge badly at 6 A**, such as the Renault Zoe, which wants 8 to 10 A: this is a known limit, not solved yet.
+- **Some cars need more than 6 A** to charge. The Renault Zoe, for example, needs 8 to 10 A.
 - **Load shedding** can be on too: the lower of the two limits applies.
 - **Two chargers on one meter**: use mode **Solar** on one at a time, or let your home automation share the surplus, with **Solar power for the car**.
 - **Meter value is too old after (seconds)** is shared with load shedding. A longer value makes load shedding react later when the meter stops.

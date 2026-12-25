@@ -2,8 +2,6 @@
 
 # Recharger ma voiture
 
-> Nova est en développement. La recharge avec une vraie voiture reste à valider. Ne comptez pas sur Nova pour vos trajets quotidiens.
-
 ## Retrouver la borne
 
 1. Connectez votre téléphone ou votre ordinateur au Wi-Fi de la maison.
@@ -77,7 +75,7 @@ Le haut de l’écran indique si la voiture est branchée, en charge ou en pause
 | **Énergie fournie** | l’énergie donnée depuis le branchement |
 | **Durée de charge** | le temps passé à charger depuis le branchement |
 
-**Détails** montre toutes les limites et ce qui bloque la charge. Une valeur grisée est ancienne. L’onglet **Historique** ne fait rien pour l’instant.
+**Détails** montre toutes les limites et ce qui bloque la charge. Une valeur grisée est ancienne.
 
 ## L’énergie
 

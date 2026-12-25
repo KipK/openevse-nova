@@ -4,7 +4,7 @@
 
 Ce guide s’adresse à la personne qui configure la domotique. Pour comprendre la recharge sans modifier les réglages, consultez [Délestage](load-shedding.md) ou [Charge solaire](solar-charging.md).
 
-> Les exemples restent à vérifier sur du matériel réel. Contrôlez les mesures avant d’activer le délestage ou la charge solaire.
+> Contrôlez les mesures avant d’activer le délestage ou la charge solaire.
 
 Dans **Réglages**, utilisez le mot de passe installateur pour [connecter MQTT](#se-connecter-au-broker), puis [choisir les mesures](#choisir-les-mesures). Vérifiez que chaque valeur arrive régulièrement avant de passer à **Délestage** ou **Solaire**.
 

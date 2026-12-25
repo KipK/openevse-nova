@@ -2,8 +2,6 @@
 
 # Charge your car
 
-> Nova is in development. Charging with a real car still needs validation. Do not rely on Nova for daily charging.
-
 ## Find your charger again
 
 1. Connect your phone or computer to your home Wi-Fi.
@@ -77,7 +75,7 @@ The top of the screen says what is happening, for example **No vehicle connected
 | **Session energy** | energy given since the car was plugged in |
 | **Charging time** | time spent charging since the car was plugged in |
 
-**Details** shows every limit and what blocks charging. A greyed value is old. The **History** tab does nothing yet.
+**Details** shows every limit and what blocks charging. A greyed value is old.
 
 ## Energy
 

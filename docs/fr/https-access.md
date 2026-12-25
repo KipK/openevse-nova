@@ -17,7 +17,7 @@ Ouvrez d’abord votre adresse en `https://`.
 
 Pas de bouton ? Ouvrez le menu de Chrome et choisissez **Ajouter à l’écran d’accueil**, puis **Installer**. Le bouton est aussi absent quand Nova est déjà installé. Pour créer l’application, Chrome envoie l’adresse de la page à Google.
 
-**iPhone ou iPad, avec Safari** (pas encore vérifié sur un vrai appareil) :
+**iPhone ou iPad, avec Safari**
 
 1. Touchez le bouton **Partager**.
 2. Touchez **Sur l’écran d’accueil**.

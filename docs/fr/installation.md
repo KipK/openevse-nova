@@ -105,4 +105,4 @@ Pour les problèmes du quotidien, voyez le [guide de dépannage](troubleshooting
 | **Délestage** | [protéger le disjoncteur général](load-shedding.md) | oui |
 | **Solaire** | [charger avec le surplus solaire](solar-charging.md) | oui |
 
-Les pages sous **À venir** ne font rien pour l’instant. **Développeur** n’est pas nécessaire pour utiliser la borne. Le mot de passe demandé est le [mot de passe installateur](installation.md#le-mot-de-passe-installateur).
+**Développeur** n’est pas nécessaire pour utiliser la borne. Le mot de passe demandé est le [mot de passe installateur](installation.md#le-mot-de-passe-installateur).

@@ -4,8 +4,6 @@
 
 Check your car’s charging progress and choose when to charge from your phone or computer.
 
-> **Nova is in development.** Charging with a real car still needs validation. Do not rely on Nova for daily charging.
-
 ## What would you like to do?
 
 - [Open Nova and charge my car](user-guide.md)

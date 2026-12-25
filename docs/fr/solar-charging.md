@@ -4,8 +4,6 @@
 
 Branchez la voiture et choisissez **Solaire** sur l’écran **Charge**. Nova adapte la charge au surplus de vos panneaux, une fois les besoins de la maison couverts. Si le mode manque, consultez le [réglage initial](#réglage-rapide).
 
-> Le mode solaire reste à valider avec de vrais panneaux. Surveillez les premières charges par temps ensoleillé.
-
 ## Pourquoi la voiture attend-elle ?
 
 La charge démarre après une à deux minutes de surplus stable. Avec les réglages habituels, il faut environ **1 400 W en monophasé** ou **4 100 W en triphasé** pour atteindre le minimum de 6 A. Donner la priorité à la batterie de la maison augmente ce seuil.
@@ -120,7 +118,7 @@ Après avoir désactivé la charge solaire, vérifiez sur l’écran **Charge** 
 ### Bon à savoir
 
 - **En triphasé** : il faut environ 4 100 W de surplus pour démarrer, même pour une voiture qui charge sur une seule phase.
-- **Voitures qui chargent mal à 6 A**, comme la Renault Zoe, qui demande 8 à 10 A : c’est une limite connue, pas encore résolue.
+- **Certaines voitures ont besoin de plus de 6 A** pour charger. La Renault Zoe, par exemple, demande 8 à 10 A.
 - **Le délestage** peut être activé en même temps : la plus basse des deux limites s’applique.
 - **Deux bornes sur un même compteur** : utilisez le mode **Solaire** sur une seule à la fois, ou laissez votre domotique partager le surplus, avec **Puissance solaire pour la voiture**.
 - **Valeur du compteur trop ancienne après (secondes)** est partagé avec le délestage. Plus la durée est longue, plus le délestage réagit tard quand le compteur s’arrête.

@@ -17,7 +17,7 @@ Open your `https://` address first.
 
 No button? Open Chrome's menu and choose **Add to Home screen**, then **Install**. The button also stays away when Nova is already installed. To build the app, Chrome sends the address of the page to Google.
 
-**iPhone or iPad, with Safari** (not yet checked on a real device):
+**iPhone or iPad, with Safari**
 
 1. Tap the **Share** button.
 2. Tap **Add to Home Screen**.
