@@ -477,7 +477,7 @@ impl ChargerHarness {
         let r = self.ch.command(self.now, cmd);
         if r.is_ok() {
             let decides = match cmd {
-                Command::SetMode(Mode::Normal | Mode::Solar) => was_off,
+                Command::SetMode(Mode::Normal | Mode::Solar | Mode::Scheduled) => was_off,
                 Command::Resume => true,
                 Command::Pause => !was_off,
                 _ => false,
@@ -487,7 +487,7 @@ impl ChargerHarness {
             }
             match cmd {
                 Command::SetMode(Mode::Off) => self.mode_off = true,
-                Command::SetMode(Mode::Normal | Mode::Solar) => {
+                Command::SetMode(Mode::Normal | Mode::Solar | Mode::Scheduled) => {
                     self.mode_off = false;
                     if was_off {
                         self.limit.resumed();
