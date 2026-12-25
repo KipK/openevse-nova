@@ -32,11 +32,22 @@ pub struct ZoneName {
 impl ZoneName {
     /// `None` if empty, too long or not printable ASCII.
     pub fn new(name: &str) -> Option<ZoneName> {
-        todo!()
+        let len = name.len();
+        let printable = name.bytes().all(|b| b == b' ' || b.is_ascii_graphic());
+        if !(1..=MAX_ZONE_NAME_BYTES).contains(&len) || !printable {
+            return None;
+        }
+        let mut bytes = [0; MAX_ZONE_NAME_BYTES];
+        bytes[..len].copy_from_slice(name.as_bytes());
+        Some(ZoneName {
+            len: len as u8,
+            bytes,
+        })
     }
 
     pub fn as_str(&self) -> &str {
-        todo!()
+        // Only `new` builds a name, from ASCII.
+        core::str::from_utf8(&self.bytes[..usize::from(self.len)]).unwrap_or("")
     }
 }
 
@@ -52,6 +63,15 @@ pub struct Change {
     pub weekday: u8,
     /// 0 to 1439.
     pub minute: u16,
+}
+
+impl Change {
+    fn is_valid(&self) -> bool {
+        (1..=12).contains(&self.month)
+            && (1..=5).contains(&self.week)
+            && (1..=7).contains(&self.weekday)
+            && self.minute < DAY_MINUTES
+    }
 }
 
 /// Summer time: its offset (which replaces the normal one) and its two changes.
@@ -75,7 +95,15 @@ impl Zone {
     /// Every value in its bounds, the two changes in different months and the summer offset
     /// different from the normal one.
     pub fn is_valid(&self) -> bool {
-        todo!()
+        let offset = MIN_OFFSET_MIN..=MAX_OFFSET_MIN;
+        offset.contains(&self.offset_min)
+            && self.summer.is_none_or(|s| {
+                offset.contains(&s.offset_min)
+                    && s.offset_min != self.offset_min
+                    && s.start.month != s.end.month
+                    && s.start.is_valid()
+                    && s.end.is_valid()
+            })
     }
 }
 
@@ -94,7 +122,9 @@ pub struct Slot {
 impl Slot {
     /// At least one day, no unknown bit, both minutes below [`DAY_MINUTES`].
     pub fn is_valid(&self) -> bool {
-        todo!()
+        (1..=0x7f).contains(&self.days)
+            && self.start_minute < DAY_MINUTES
+            && self.end_minute < DAY_MINUTES
     }
 }
 
@@ -109,11 +139,16 @@ pub struct Slots {
 impl Slots {
     /// `None` for more than [`MAX_SLOTS`]. The slots themselves are not checked.
     pub fn new(slots: &[Slot]) -> Option<Slots> {
-        todo!()
+        let mut items = [Slot::default(); MAX_SLOTS];
+        items.get_mut(..slots.len())?.copy_from_slice(slots);
+        Some(Slots {
+            len: slots.len() as u8,
+            items,
+        })
     }
 
     pub fn as_slice(&self) -> &[Slot] {
-        todo!()
+        &self.items[..usize::from(self.len)]
     }
 }
 
@@ -132,7 +167,12 @@ pub struct Schedule {
 impl Schedule {
     /// Each slot, the goal and the zone valid; while on, at least one slot and a zone.
     pub fn is_valid(&self) -> bool {
-        todo!()
+        self.slots.as_slice().iter().all(Slot::is_valid)
+            && self
+                .goal_wh
+                .is_none_or(|g| (MIN_GOAL_WH..=MAX_GOAL_WH).contains(&g))
+            && self.zone.is_none_or(|z| z.is_valid())
+            && (!self.enabled || (!self.slots.as_slice().is_empty() && self.zone.is_some()))
     }
 }
 
@@ -148,33 +188,186 @@ pub struct LocalTime {
 impl LocalTime {
     /// 1 = Monday to 7 = Sunday.
     pub fn weekday(&self) -> u8 {
-        todo!()
+        // 1970-01-01 was a Thursday.
+        (self.local_s.div_euclid(DAY_S) + 3).rem_euclid(7) as u8 + 1
     }
 
     /// 0 to 1439.
     pub fn day_minute(&self) -> u16 {
-        todo!()
+        (self.local_s.rem_euclid(DAY_S) / 60) as u16
     }
 
     /// Minutes since Monday 00:00 of this week (`now_minute` of the state).
     pub fn week_minute(&self) -> u16 {
-        todo!()
+        u16::from(self.weekday() - 1) * DAY_MINUTES + self.day_minute()
+    }
+}
+
+const DAY_S: i64 = 86_400;
+/// The end of year 9999: a later time is taken as this one, so that no sum overflows.
+const MAX_UNIX_S: u64 = 253_402_300_799;
+/// How far [`next_change`] looks.
+const HORIZON_S: i64 = 15 * DAY_S;
+
+/// Days from 1970-01-01 to a date of the proleptic Gregorian calendar (H. Hinnant's method).
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    // Years counted from March, so that the leap day is the last one.
+    let year = year - i64::from(month <= 2);
+    let era = year.div_euclid(400);
+    let yoe = year.rem_euclid(400);
+    let doy = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// The year of a day counted from 1970-01-01.
+fn year_of(days: i64) -> i64 {
+    let z = days + 719_468;
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    // January and February belong to the next civil year.
+    yoe + z.div_euclid(146_097) * 400 + i64::from(doy >= 306)
+}
+
+/// The instant (UTC) of a change of `year`; `before_min` is the offset in force before it.
+fn change_utc_s(year: i64, change: Change, before_min: i16) -> i64 {
+    let month = i64::from(change.month.clamp(1, 12));
+    let first = days_from_civil(year, month, 1);
+    let next_first = days_from_civil(year + month / 12, month % 12 + 1, 1);
+    // 0 = Monday.
+    let weekday = i64::from(change.weekday) + 6;
+    let mut day = first
+        + (weekday - (first + 3)).rem_euclid(7)
+        + 7 * (i64::from(change.week.clamp(1, 5)) - 1);
+    if day >= next_first {
+        day -= 7; // week 5 is the last one
+    }
+    day * DAY_S + (i64::from(change.minute) - i64::from(before_min)) * 60
+}
+
+/// The offsets of a zone around an instant.
+struct Offsets {
+    normal_min: i16,
+    summer_min: i16,
+    /// The changes from two years before to one year after: (instant, offset from then on).
+    /// Without summer time, none.
+    changes: [Option<(i64, i16)>; 8],
+}
+
+impl Offsets {
+    fn around(zone: &Zone, unix_s: i64) -> Offsets {
+        let mut offsets = Offsets {
+            normal_min: zone.offset_min,
+            summer_min: zone.offset_min,
+            changes: [None; 8],
+        };
+        if let Some(summer) = zone.summer {
+            offsets.summer_min = summer.offset_min;
+            let first_year = year_of(unix_s.div_euclid(DAY_S)) - 2;
+            for i in 0..4 {
+                let year = first_year + i as i64;
+                offsets.changes[2 * i] = Some((
+                    change_utc_s(year, summer.start, zone.offset_min),
+                    summer.offset_min,
+                ));
+                offsets.changes[2 * i + 1] = Some((
+                    change_utc_s(year, summer.end, summer.offset_min),
+                    zone.offset_min,
+                ));
+            }
+        }
+        offsets
+    }
+
+    /// The local time at `unix_s`: the offset is that of the latest change at or before it.
+    fn local(&self, unix_s: i64) -> LocalTime {
+        let offset_min = self
+            .changes
+            .iter()
+            .flatten()
+            .filter(|(at, _)| *at <= unix_s)
+            .max_by_key(|(at, _)| *at)
+            .map_or(self.normal_min, |(_, offset)| *offset);
+        LocalTime {
+            local_s: unix_s + i64::from(offset_min) * 60,
+            offset_min,
+        }
     }
 }
 
 /// The local time at `unix_s` (UTC).
 pub fn local_time(unix_s: u64, zone: &Zone) -> LocalTime {
-    todo!()
+    let unix_s = unix_s.min(MAX_UNIX_S) as i64;
+    Offsets::around(zone, unix_s).local(unix_s)
 }
 
 /// Whether `at` is in any of the slots.
 pub fn in_slot(at: LocalTime, slots: &Slots) -> bool {
-    todo!()
+    let (weekday, minute) = (at.weekday(), at.day_minute());
+    let today = 1u8 << (weekday - 1);
+    let day_before = 1u8 << ((weekday + 5) % 7);
+    slots.as_slice().iter().any(|slot| {
+        if slot.end_minute > slot.start_minute {
+            slot.days & today != 0 && (slot.start_minute..slot.end_minute).contains(&minute)
+        } else {
+            (slot.days & today != 0 && minute >= slot.start_minute)
+                || (slot.days & day_before != 0 && minute < slot.end_minute)
+        }
+    })
 }
 
 /// The first existing time after `unix_s`, within 15 days, at which [`in_slot`] changes
 /// (`next_minute` of the state): local minutes from Monday 00:00 of the week of `unix_s`,
 /// [`WEEK_MINUTES`] or more in a later week. `None` if it does not change.
+///
+/// The answer can only be an edge of a slot, read with either offset, or a clock change: with
+/// 6 slots that is at most 6 slots x 19 days x 2 edges x 2 offsets = 456 candidates and 8
+/// changes, each judged in a few dozen operations.
 pub fn next_change(unix_s: u64, zone: &Zone, slots: &Slots) -> Option<u32> {
-    todo!()
+    let now_s = unix_s.min(MAX_UNIX_S) as i64;
+    let offsets = Offsets::around(zone, now_s);
+    let now = offsets.local(now_s);
+    let inside = in_slot(now, slots);
+    let last_s = now_s.div_euclid(60) * 60 + HORIZON_S;
+    let mut next_s: Option<i64> = None;
+    let mut consider = |at_s: i64| {
+        if at_s > now_s
+            && at_s <= next_s.unwrap_or(last_s)
+            && in_slot(offsets.local(at_s), slots) != inside
+        {
+            next_s = Some(at_s);
+        }
+    };
+
+    for (at_s, _) in offsets.changes.iter().flatten() {
+        consider(*at_s);
+    }
+    let today = now.local_s.div_euclid(DAY_S);
+    // Two days back for a slot that started before today; 16 ahead covers the 15 days.
+    for day in today - 2..=today + 16 {
+        let bit = 1u8 << ((day + 3).rem_euclid(7));
+        for slot in slots.as_slice().iter().filter(|s| s.days & bit != 0) {
+            let end_day = day + i64::from(slot.end_minute <= slot.start_minute);
+            for edge_s in [
+                day * DAY_S + i64::from(slot.start_minute) * 60,
+                end_day * DAY_S + i64::from(slot.end_minute) * 60,
+            ] {
+                consider(edge_s - i64::from(offsets.normal_min) * 60);
+                consider(edge_s - i64::from(offsets.summer_min) * 60);
+            }
+        }
+    }
+
+    let monday_s = (today - i64::from(now.weekday() - 1)) * DAY_S;
+    next_s.map(|at_s| {
+        let minute = (offsets.local(at_s).local_s - monday_s).div_euclid(60);
+        // Before this Monday only if the clock goes back over Monday 00:00: the same time of
+        // the week is then given.
+        if minute < 0 {
+            minute.rem_euclid(i64::from(WEEK_MINUTES)) as u32
+        } else {
+            minute as u32
+        }
+    })
 }
