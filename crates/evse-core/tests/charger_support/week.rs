@@ -127,6 +127,7 @@ impl House {
         };
         let mut house = House::with(cfg, option_on(), mode, sun, ctl);
         house.h.schedule = schedule;
+        house.h.stops = true;
         house.h.hand_over_grid();
         if let Some(unix_s) = unix_s {
             house.h.set_wall_clock(unix_s);
