@@ -141,11 +141,18 @@ def _connected(unit, *, auth: bool = False, protocol: str = "5", pre=None, **ove
             pre(broker)
         with broker.subscribe(f"{BASE}/#") as sub:
             put(unit, settings(broker, protocol=protocol, **over))
-            # `online` first: right after the PUT the status may still show the old session's `connected`. Then the
-            # state: `online` goes out before the SUBSCRIBEs, `connected` is set once they are all acknowledged.
+            # `online` first: right after the PUT the status may still show the old session's `connected`. It goes out
+            # after the SUBSCRIBEs and the first values of the new session.
             sub.wait(AVAILABILITY, "online", timeout_s=60)
             wait_state(unit, "connected", 20)
             yield broker, sub
+
+
+def _wait_online(broker: Broker) -> None:
+    """The retained availability is `online`: it goes out after the first values of a session, at most 10 s after its
+    subscriptions."""
+    wait_until(lambda: broker.retained(AVAILABILITY, wait_s=0.5) == "online", timeout_s=20, what="`online` retained",
+               step_s=0.5)
 
 
 def _restarts(unit) -> int:
@@ -178,7 +185,7 @@ def _on_home(unit) -> None:
         return
     mark = sub.mark()
     put(unit, want)
-    sub.wait(AVAILABILITY, "online", mark=mark, timeout_s=90)  # the new session, then its SUBSCRIBEs (`_connected`)
+    sub.wait(AVAILABILITY, "online", mark=mark, timeout_s=90)  # the new session (`_connected`)
     wait_state(unit, "connected", 30)
 
 
@@ -193,8 +200,8 @@ def _dropped_retained(unit, expected: int) -> dict:
 def test_scenario_provisioned_unit_connects_and_is_available(chain):
     """Spec "Nova connects to the configured broker" and "Connected": the unit boots with the stored MQTT record, MQTT 5
     with a clean session and a 30 s keepalive (the broker's log: `as nova-l2 (p5, c1, k30)`), `<base>/availability`
-    holds `online` retained for a subscriber that comes later, `<base>/status` holds the status kind retained, and the
-    numeric topics are not retained. The settings read back as stored, with no password."""
+    holds `online` retained for a subscriber that comes later, `<base>/status` holds the status kind retained, and no
+    other topic is retained. The settings read back as stored, with no password."""
     unit, home = chain, chain["broker"]
     wait_state(unit, "connected", 90)
     doc = get(unit)
@@ -203,16 +210,17 @@ def test_scenario_provisioned_unit_connects_and_is_available(chain):
     doc = measurements(unit)
     assert doc["grid_power_topic"] == POWER and doc["grid_voltage_topic"] == VOLT, doc
     wait_kind(unit, "charging", CHARGE_WAIT_S, "the charge to start")
-    assert home.retained(AVAILABILITY) == "online"
+    _wait_online(home)  # `online` follows the first round of values, after `connected`
     wait_until(lambda: home.retained(f"{BASE}/status") == "charging", timeout_s=30, what="the retained status", step_s=0.5)
-    for name in NUMERIC:
-        assert home.retained(f"{BASE}/{name}", wait_s=1.0) is None, f"{name} is retained"
+    with home.subscribe(f"{BASE}/#") as late:
+        time.sleep(2)
+        assert {m.topic for m in late.since() if m.retain} == {AVAILABILITY, f"{BASE}/status"}, late.since()
     ours = [line for _, line in home.connections() if " as nova-l2 " in line]
     assert ours and "(p5, c1, k30)" in ours[-1], ours
 
 
 def test_scenario_state_topics_at_the_bounded_rate(chain):
-    """Spec "Nova publishes a minimal state at a bounded rate", "Fast-changing current": over 130 s of a charge no numeric
+    """Spec "Nova publishes its state at a bounded rate", "Fast-changing current": over 130 s of a charge no numeric
     topic is published twice within 5 s (4.5 s, the delivery jitter taken off, all in device time: the host's gaps scaled by
     the guest's pace, which must be 0.8 to 1.25), no payload is anything but a decimal integer, none
     is retained (a subscriber that arrives afterwards is replayed none), `session_wh` (which moves every second at 16 A) is published between 8 and 13 times in 60 s, and a
@@ -333,9 +341,7 @@ def test_scenario_broker_restarted(chain):
                                       "reconnected_after_return_device_s": round(reconnected, 1)})
         assert outage >= 25, f"the outage lasted {outage:.1f} device s, not about 30"
         assert reconnected <= 60, f"Nova reconnected {reconnected:.1f} device s after the broker's return"
-        with broker.subscribe(f"{BASE}/#") as sub:
-            sub.wait(AVAILABILITY, "online", timeout_s=10)
-            assert broker.retained(AVAILABILITY) == "online"
+        _wait_online(broker)
         kept = _reading(unit, "grid_power")
         # The message came before `up_stop` and the read came after `up_back`: the age covers the outage, in device time.
         assert kept and kept["value_milli"] == 1_500_000 and kept["age_ms"] >= up_back - up_stop, (kept, up_stop, up_back)
@@ -421,7 +427,7 @@ def test_scenario_station_link_cut(chain):
             f"an attempt started before the station had an address: {states}"
         assert after[0] == "backoff", states
         assert _restarts(unit) == banners
-        assert broker.retained(AVAILABILITY) == "online"
+        _wait_online(broker)
         assert _kind(unit) == "charging"
 
 

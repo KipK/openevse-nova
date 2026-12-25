@@ -180,7 +180,7 @@ def _on_home(unit) -> None:
         return
     mark = sub.mark()
     put(unit, want)
-    sub.wait(AVAILABILITY, "online", mark=mark, timeout_s=90)  # the new session, then its SUBSCRIBEs
+    sub.wait(AVAILABILITY, "online", mark=mark, timeout_s=90)  # the new session, after its SUBSCRIBEs
     wait_state(unit, "connected", 30)
 
 
@@ -445,7 +445,7 @@ def test_scenario_low_heap(unit):
     with Broker() as broker:
         # Right after the PUT the status may still show the old session's `connected`, and a message published then
         # reaches the new broker before Nova's SUBSCRIBE (nightly 51002946511). So the new session's `online` first; it goes out
-        # before the SUBSCRIBEs, and `connected` is set once they are all acknowledged.
+        # after the SUBSCRIBEs.
         with broker.subscribe(AVAILABILITY) as sub:
             put(unit, settings(broker))
             sub.wait(AVAILABILITY, "online", timeout_s=60)
