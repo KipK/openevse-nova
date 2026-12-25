@@ -31,7 +31,7 @@ Every requirement of `solar-divert` written for mode Solar SHALL hold in mode Sc
 ## MODIFIED Requirements
 
 ### Requirement: Only Nova's own start command puts a start in progress
-A start SHALL be in progress from the moment a `$FE` or `$SB` of Nova's own is sent, a console one excluded, until the first reading other than 0x00 after its reply, or after its time to answer, a controller reboot, another closed gate or a pause, and at most 15000 ms. A local wake, a console `$FE` or the end of a fault SHALL NOT raise the solar cap from 0 mA.
+A start SHALL be in progress from the moment a `$FE` or `$SB` of Nova's own is sent, a console one and the unlocking of a sleeping controller excluded, until the first reading other than 0x00 after its reply, or after its time to answer, a controller reboot, another closed gate or a pause, and at most 15000 ms. A local wake, a console `$FE` or the end of a fault SHALL NOT raise the solar cap from 0 mA.
 
 #### Scenario: Delay timer at night
 - **WHEN** during a solar pause at night the controller wakes by itself, and 0x00 then 0x03 are read
@@ -52,6 +52,10 @@ A start SHALL be in progress from the moment a `$FE` or `$SB` of Nova's own is s
 #### Scenario: Start command sent again
 - **WHEN** Nova's `$FE` gets no reply and is sent again 2000 ms later, with no state read and no surplus
 - **THEN** the 15000 ms count from the first of them
+
+#### Scenario: Lock released at night
+- **WHEN** Nova releases the boot lock of a controller that sleeps for lack of sun
+- **THEN** no start is in progress, and the solar cap stays 0 mA in every turn
 
 #### Scenario: Reply that never comes
 - **WHEN** Nova's `$FE` gets no reply, 0x03 is read before its time to answer has passed, and what allowed the start ends
