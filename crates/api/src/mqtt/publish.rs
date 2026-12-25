@@ -7,7 +7,9 @@
 //! transmit buffer and records what was written.
 //!
 //! A topic is published when its value changed, at most once per [`MIN_INTERVAL_MS`], and again
-//! [`REFRESH_MS`] after its last publication (see [`Kind`] for the two exceptions).
+//! [`REFRESH_MS`] after its last publication (see [`Kind`] for the two exceptions). When several are
+//! due, `status` goes first, then the one published longest ago, so that a slow broker delays every
+//! topic a little and none for ever (design D5).
 
 use core::fmt::{self, Write};
 
@@ -473,6 +475,8 @@ pub struct Scheduler {
     sent: u64,
     /// Freed by [`Scheduler::free_settings`], until its next publication.
     freed: u64,
+    /// The last publication passed a freed topic before older ones: the next one goes by age.
+    jumped: bool,
     /// For a charging time: the charge ran at its last publication.
     charging: u64,
 }
@@ -490,6 +494,7 @@ impl Scheduler {
             ever: 0,
             sent: 0,
             freed: 0,
+            jumped: false,
             charging: 0,
         }
     }
@@ -558,16 +563,35 @@ impl Scheduler {
         }
     }
 
-    /// The next topic due at `now_ms`, `status` first in a round. Nothing is recorded: that is
-    /// [`Scheduler::write`].
+    /// The next topic due at `now_ms`. Nothing is recorded: that is [`Scheduler::write`].
+    ///
+    /// `status` comes first, and nothing before it in a round. Then the topic published longest
+    /// ago, one never published before any other. A setting freed by a command passes before older
+    /// topics, so that the answer to a command does not wait for a whole turn of the busy ones, but
+    /// never twice in a row: an automation that sends commands without end takes one message in two
+    /// at most.
     pub fn next_due(&self, now_ms: u64, o: &Observation) -> Option<Topic> {
         let now_ms = now_ms as u32;
-        if self.sent & Topic::Status.bit() == 0 {
-            return self.due(Topic::Status, now_ms, o).then_some(Topic::Status);
+        if self.due(Topic::Status, now_ms, o) {
+            return Some(Topic::Status);
         }
-        Topic::ALL
-            .into_iter()
-            .find(|&topic| self.due(topic, now_ms, o))
+        if self.sent & Topic::Status.bit() == 0 {
+            return None;
+        }
+        let mut next: Option<((bool, u32), Topic)> = None;
+        for topic in Topic::ALL {
+            let bit = topic.bit();
+            let age = if self.ever & bit == 0 {
+                u32::MAX
+            } else {
+                now_ms.wrapping_sub(self.last[topic as usize].at_ms)
+            };
+            let rank = (self.freed & bit != 0 && !self.jumped, age);
+            if next.is_none_or(|(best, _)| rank > best) && self.due(topic, now_ms, o) {
+                next = Some((rank, topic));
+            }
+        }
+        next.map(|(_, topic)| topic)
     }
 
     /// Writes the payload of `topic` into `w` and records it as published, both from `o`, which
@@ -596,6 +620,9 @@ impl Scheduler {
         };
         self.ever |= bit;
         self.sent |= bit;
+        if topic != Topic::Status {
+            self.jumped = self.freed & bit != 0 && !self.jumped;
+        }
         self.freed &= !bit;
         if charging(o) {
             self.charging |= bit;

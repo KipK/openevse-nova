@@ -585,6 +585,123 @@ fn a_round_starts_with_status_and_is_complete_once_every_topic_left() {
     assert_eq!(out.len(), n);
 }
 
+/// A broker so slow that one message goes out per second, and values that change all the time.
+struct SlowBroker {
+    rig: Rig,
+    second: u32,
+    /// When each topic last went out, and the longest it was silent, in s.
+    last: [u32; COUNT],
+    silent: [u32; COUNT],
+}
+
+impl SlowBroker {
+    fn new() -> SlowBroker {
+        let mut rig = Rig::new();
+        rig.ctx.solar = solar_on();
+        rig.snapshot.state.status = ChargeStatus::Charging;
+        SlowBroker {
+            rig,
+            second: 0,
+            last: [0; COUNT],
+            silent: [0; COUNT],
+        }
+    }
+
+    fn step(&mut self) -> Option<Topic> {
+        let n = self.second;
+        let rig = &mut self.rig;
+        rig.current(6_000 + n as i32);
+        rig.snapshot.state.permitted_ma = 6_000 + n;
+        rig.snapshot.state.temperature_dc = Some(Value {
+            value: n as i16,
+            observed_at_ms: 0,
+            stale: false,
+        });
+        rig.ctx.energy.session_wh = u64::from(n);
+        rig.ctx.energy.total_wh = u64::from(n);
+        rig.ctx.solar.0.grid_power_w = Some(n as i32);
+        rig.ctx.solar.0.battery_power_w = Some(n as i32);
+        rig.ctx.solar.0.solar_power_w = Some(n as i32);
+        let now = u64::from(n) * 1000;
+        let o = rig.observe(now);
+        let topic = rig.scheduler.next_due(now, &o);
+        if let Some(topic) = topic {
+            let i = topic as usize;
+            rig.scheduler
+                .write(topic, now, &o, &mut String::new())
+                .unwrap();
+            self.silent[i] = self.silent[i].max(n - self.last[i]);
+            self.last[i] = n;
+        }
+        self.second += 1;
+        topic
+    }
+
+    /// The topic that was silent for the longest, the time since its last publication included.
+    fn worst(&self) -> (u32, Topic) {
+        Topic::ALL
+            .into_iter()
+            .filter(|t| matches!(TOPICS[*t as usize].cond, Cond::Always | Cond::Solar))
+            .map(|t| {
+                let i = t as usize;
+                (self.silent[i].max(self.second - self.last[i]), t)
+            })
+            .max_by_key(|(s, _)| *s)
+            .unwrap()
+    }
+}
+
+#[test]
+fn with_a_slow_broker_every_topic_goes_out_in_a_bounded_time() {
+    let mut broker = SlowBroker::new();
+    for _ in 0..1_800 {
+        broker.step();
+    }
+    // The refresh time, plus at most one turn of the topics.
+    let (silent_s, topic) = broker.worst();
+    assert!(silent_s <= 60 + COUNT as u32, "{topic:?}: {silent_s} s");
+}
+
+/// The answer to a command does not wait for a turn, and commands without end starve nothing.
+#[test]
+fn with_a_slow_broker_a_freed_setting_passes_first_but_not_twice_in_a_row() {
+    let mut broker = SlowBroker::new();
+    let mut passed = false;
+    for n in 0..1_800 {
+        if n > 100 {
+            broker.rig.snapshot.state.settings.permanent_ma = 6_000 + n;
+            broker.rig.scheduler.free_settings();
+        }
+        let is_limit = broker.step() == Some(Topic::CurrentLimitMa);
+        assert!(!(is_limit && passed), "twice in a row at {n} s");
+        passed = is_limit;
+    }
+    let (silent_s, topic) = broker.worst();
+    assert!(silent_s <= 60 + 2 * COUNT as u32, "{topic:?}: {silent_s} s");
+    // One command, while the others are all due.
+    for _ in 0..30 {
+        broker.step();
+    }
+    broker.rig.snapshot.state.settings.mode = evse_core::charger::Mode::Solar;
+    broker.rig.scheduler.free_settings();
+    let next = [broker.step(), broker.step(), broker.step()];
+    assert!(next.contains(&Some(Topic::Mode)), "{next:?}");
+}
+
+/// `status` passes before every other topic whenever it is due, not only at the start of a round.
+#[test]
+fn a_status_that_changes_does_not_wait_for_a_turn() {
+    let mut broker = SlowBroker::new();
+    for _ in 0..100 {
+        broker.step();
+    }
+    while broker.second - broker.last[Topic::Status as usize] < 6 {
+        broker.step();
+    }
+    broker.rig.snapshot.state.status = ChargeStatus::Connected;
+    assert_eq!(broker.step(), Some(Topic::Status));
+}
+
 /// INV7: a limit above the maximum last announced waits, and the round does not wait for it.
 #[test]
 fn current_limit_waits_while_it_is_above_the_announced_maximum() {
