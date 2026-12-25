@@ -27,12 +27,17 @@
 //! `TcpSocket` copies bytes only in the poll that returns `Ready`); `publish()` is not, so it never
 //! sits in a `select`: it runs under a 5000 ms bound, and a timeout or an error ends the session,
 //! whose client is then discarded. A settings change or a factory reset is the only end that sends
-//! a DISCONNECT: the session sees it at a step boundary (at most 8 `poll()` returns or one 1 s tick
-//! away), publishes `offline` (retained, old base topic, within 700 ms) and closes in order, so the
+//! a DISCONNECT: the session sees it at a step boundary (one message read or published away),
+//! publishes `offline` (retained, old base topic, within 700 ms) and closes in order, so the
 //! broker sends no will; the [`watch`] future cuts it at 1000 ms, and the abort then lets the will
-//! go out. An attempt not connected yet (DNS, TCP connect, CONNECT, `online`, SUBSCRIBE) is cut at
+//! go out. An attempt not connected yet (DNS, TCP connect, CONNECT, SUBSCRIBE) is cut at
 //! once instead: nothing of it goes out after the change (safety review N1). The yield, the link
 //! going down and a lost session drop the future at whatever `.await` it is in.
+//!
+//! **Order and pace (`m3-mqtt-discovery` D5).** The measurement topics are subscribed first; then
+//! comes the first round of values, `status` first, then `online`: nothing shows a state from before
+//! a cut as current. Each publish waits for the broker's acknowledgement (A23) and nothing is read
+//! meanwhile, so the loop reads every message received, then publishes one.
 //!
 //! **Core-0 share (D6).** Every return of `poll()` counts toward 8 per turn, then `yield_now`; no
 //! log line per message.
@@ -118,8 +123,14 @@ const FLUSH_TIMEOUT: Duration = Duration::from_millis(200);
 const OFFLINE_TIMEOUT: Duration = Duration::from_millis(700);
 /// Look-up period of [`watch`] once a settings change is pending, so the grace is kept to ~20 ms.
 const SETTINGS_TICK: Duration = Duration::from_millis(20);
-/// The publication scheduler is polled this often; it decides what is due (D8).
-const PUBLISH_TICK: Duration = Duration::from_secs(1);
+/// How often the scheduler is asked what is due, once it answered nothing.
+const LOOK_TICK: Duration = Duration::from_secs(1);
+/// Least time between the end of a publish and the next one (`m3-mqtt-discovery` D5).
+const PUBLISH_GAP: Duration = Duration::from_millis(50);
+/// Reading without a pause holds a due publish back no longer than this (D5).
+const READ_MAX: Duration = Duration::from_secs(1);
+/// `online` goes out this long after the subscriptions at the latest, the values published or not.
+const ONLINE_WAIT: Duration = Duration::from_secs(10);
 /// Resume check while yielded: the upload's memory may be freed by another task at any time (D5).
 const YIELD_TICK: Duration = Duration::from_millis(20);
 /// `poll()` returns handled per turn before `yield_now` (D6, F5).
@@ -146,6 +157,14 @@ pub static RESULT: Signal<CS, Result<(), ApiError>> = Signal::new();
 /// What `GET installer/mqtt` and `installer/measurements` show of the task. Core 0 only; every
 /// hold is one copy.
 static STATUS: Mutex<CS, Cell<SessionStatus>> = Mutex::new(Cell::new(SessionStatus::new()));
+
+/// Test images only, set by `POST /debug/mqtt` for `tests/l2/test_mqtt_state.py`: a wait after each
+/// publish, as behind a broker that acknowledges late (A23).
+#[cfg(feature = "test-hooks")]
+pub static ACK_DELAY_MS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+/// The same route: log each publish's time and each message as it is decoded.
+#[cfg(feature = "test-hooks")]
+pub static TRACE: AtomicBool = AtomicBool::new(false);
 
 fn now_ms() -> u64 {
     Instant::now().as_millis()
@@ -265,8 +284,8 @@ enum Outcome {
 
 /// Ends an attempt from outside: a factory reset, an upload, the station losing its address, or
 /// the settings changing under a session that did not close within the grace period, or that was
-/// not connected yet (then at once: no DISCONNECT to send, and no CONNECT, `online` or SUBSCRIBE may
-/// go out after the close began; safety review N1). Every wake is followed by a look at all four,
+/// not connected yet (then at once: no DISCONNECT to send, and no CONNECT or SUBSCRIBE may go out
+/// after the close began; safety review N1). Every wake is followed by a look at all four,
 /// so a spurious signal costs one pass. `Connected` is set by the session with no `.await` before
 /// its next look at `closing`, so a session seen not connected here has not reached that look.
 async fn watch(stack: Stack<'static>, rev: u32) -> Cancel {
@@ -477,6 +496,8 @@ async fn attempt(stack: Stack<'static>, scheduler: &mut Scheduler) -> Outcome {
         Err(()) => return Outcome::Failed(ErrorKind::NoMemory),
     };
     let session_bytes = core::mem::size_of_val(&*fut);
+    #[cfg(feature = "test-hooks")]
+    info!("mqtt: session holds {} B", BUFFER_BYTES + session_bytes);
     HELD_BYTES.store(BUFFER_BYTES + session_bytes, Ordering::Release);
     // The first `.await` of the admitted attempt.
     let mut pinned = Box::into_pin(fut);
@@ -560,6 +581,11 @@ fn on_message(rx: &mut SessionRx, topics: &[(&str, Quantity)], msg: &InboundPubl
         msg.retained(),
         now_ms(),
     );
+    #[cfg(feature = "test-hooks")]
+    if TRACE.load(Ordering::Relaxed) {
+        let payload = core::str::from_utf8(msg.payload()).unwrap_or("?");
+        info!("mqtt: decoded {payload}");
+    }
 }
 
 /// Every payload Nova publishes: one type, so that the client's publish path exists once
@@ -570,7 +596,6 @@ enum Payload<'a> {
     /// arena: nothing of the observation is held across the publish.
     State {
         topic: Topic,
-        now_ms: u64,
         scheduler: &'a mut Scheduler,
     },
 }
@@ -581,15 +606,12 @@ impl ToPayload for Payload<'_> {
     fn serialize(self, buf: &mut [u8]) -> Result<usize, ()> {
         match self {
             Payload::Bytes(bytes) => bytes.serialize(buf),
-            Payload::State {
-                topic,
-                now_ms,
-                scheduler,
-            } => {
-                let observation = observation_now(now_ms).ok_or(())?;
+            Payload::State { topic, scheduler } => {
+                let now = now_ms();
+                let observation = observation_now(now).ok_or(())?;
                 let mut w = SliceWriter::new(buf);
                 scheduler
-                    .write(topic, now_ms, &observation, &mut w)
+                    .write(topic, now, &observation, &mut w)
                     .map_err(|_| ())?;
                 Ok(w.written())
             }
@@ -597,9 +619,9 @@ impl ToPayload for Payload<'_> {
     }
 }
 
-/// The session: TCP connect, CONNECT with the will, `online`, one SUBSCRIBE per configured topic,
-/// then the receive and publish loop. Boxed by [`attempt`], which owns the socket and the buffers
-/// and tears them down however this ends. Returns only [`Outcome::Failed`] or
+/// The session: TCP connect, CONNECT with the will, one SUBSCRIBE per configured topic, then the
+/// receive and publish loop, in which `online` follows the first round of values. Boxed by
+/// [`attempt`], which owns the socket and the buffers and tears them down however this ends. Returns only [`Outcome::Failed`] or
 /// [`Outcome::Settings`].
 async fn session(
     socket: &mut TcpSocket<'_>,
@@ -661,15 +683,6 @@ async fn session(
         }
     }
 
-    // `online`, retained (D3 step 6).
-    let online = Publication::new(&availability, Payload::Bytes(b"online")).retain();
-    match with_timeout(WRITE_TIMEOUT, conn.publish(online)).await {
-        Ok(Ok(_)) => {}
-        Ok(Err(PubError::Session(e))) => return Outcome::Failed(kind_of(&e)),
-        Ok(Err(_)) => return Outcome::Failed(ErrorKind::Protocol),
-        Err(_) => return Outcome::Failed(ErrorKind::Timeout),
-    }
-
     // One SUBSCRIBE per topic, each waited for (a retained replay may arrive meanwhile: stored
     // marked retained or dropped and counted by `dispatch`, I1, I12, I13).
     for &(topic, _) in &topics {
@@ -704,8 +717,15 @@ async fn session(
     });
     info!("mqtt: connected");
 
+    // The optional subscriptions (`set/+`, `homeassistant/status`, `m3-mqtt-discovery` 3.2) are
+    // sent from the loop below, so that measurements keep coming while they wait for an answer.
+
+    // When `online` goes out at the latest; `None` once it is out.
+    let mut online_by = Some(Instant::now() + ONLINE_WAIT);
+    // Nothing is due before `look_at`, and nothing goes out before `publish_after`.
+    let mut look_at = Instant::now();
+    let mut publish_after = Instant::now();
     let mut turn = 0u8;
-    let mut next_publish = Instant::now();
     loop {
         if closing(rev) {
             // New settings or a factory reset: `offline` on this session's base topic, then a
@@ -713,26 +733,116 @@ async fn session(
             close_in_order(&mut conn, &availability).await;
             return Outcome::Settings;
         }
-        if Instant::now() >= next_publish {
-            next_publish = Instant::now() + PUBLISH_TICK;
-            if let Err(kind) = publish_due(&mut conn, scheduler, &s.base_topic).await {
-                return Outcome::Failed(kind);
-            }
-        }
-        match select3(conn.poll(), Timer::at(next_publish), SESSION_WAKE.wait()).await {
-            Either3::First(Ok(Some(msg))) => {
-                on_message(&mut rx, &topics, &msg);
+        let due = online_by.map_or(look_at, |by| look_at.min(by));
+        let publish_at = due.max(publish_after);
+        // `poll()` comes first: while it has a message, nothing else is taken. It is `poll()` and
+        // not `drive()` that reads the socket (A24).
+        let publish = match select3(conn.poll(), Timer::at(publish_at), SESSION_WAKE.wait()).await {
+            Either3::First(Ok(msg)) => {
+                if let Some(msg) = msg {
+                    on_message(&mut rx, &topics, &msg);
+                }
                 turn += 1;
+                // Reading has not paused since `publish_at`: a pause would have let the timer win.
+                let now = Instant::now();
+                now >= publish_at + READ_MAX
+                    || online_by.is_some_and(|by| now >= by.max(publish_after))
             }
-            Either3::First(Ok(None)) => turn += 1,
             Either3::First(Err(e)) => return Outcome::Failed(counted_kind(&e)),
-            Either3::Second(()) | Either3::Third(()) => {}
-        }
+            Either3::Second(()) => true,
+            Either3::Third(()) => false,
+        };
         if turn >= TURN {
             turn = 0;
             yield_now().await;
         }
+        if !publish {
+            continue;
+        }
+        let sent = match next_message(scheduler, online_by) {
+            None => {
+                look_at = Instant::now() + LOOK_TICK;
+                continue;
+            }
+            Some(Next::Online) => {
+                online_by = None;
+                let payload = Payload::Bytes(b"online");
+                send(&mut conn, &availability, payload, true).await
+            }
+            Some(Next::Value(topic)) => {
+                let name = topic_under(&s.base_topic, topic.suffix());
+                let payload = Payload::State { topic, scheduler };
+                send(&mut conn, &name, payload, topic.retained()).await
+            }
+        };
+        if let Err(kind) = sent {
+            return Outcome::Failed(kind);
+        }
+        publish_after = Instant::now() + PUBLISH_GAP;
     }
+}
+
+/// The message to publish now.
+enum Next {
+    Online,
+    Value(Topic),
+}
+
+/// `online` once every value of the session's first round is out, or at `online_by` (`None`: it is
+/// out already); else the next value due. Synchronous, and never inlined: the observation, which
+/// holds the whole state document, enters neither the session future nor the frame of its poll.
+#[inline(never)]
+fn next_message(scheduler: &Scheduler, online_by: Option<Instant>) -> Option<Next> {
+    let now = now_ms();
+    let observation = observation_now(now);
+    if let Some(by) = online_by
+        && (Instant::now() >= by
+            || observation
+                .as_ref()
+                .is_some_and(|o| scheduler.round_complete(o)))
+    {
+        return Some(Next::Online);
+    }
+    // The announcement pass (`m3-mqtt-discovery` 4.3) takes its turn here, after the values.
+    observation
+        .and_then(|o| scheduler.next_due(now, &o))
+        .map(Next::Value)
+}
+
+/// One publish, bounded: a failure or a timeout ends the session (a dropped `publish()` leaves the
+/// client unusable). A message that does not fit is skipped (`m3-mqtt-discovery` D2).
+async fn send<IO: minimq::Io>(
+    conn: &mut minimq::Connection<'_, '_, IO>,
+    topic: &str,
+    payload: Payload<'_>,
+    retain: bool,
+) -> Result<(), ErrorKind> {
+    let mut message = Publication::new(topic, payload);
+    if retain {
+        message = message.retain();
+    }
+    #[cfg(feature = "test-hooks")]
+    let started = Instant::now();
+    let sent = match with_timeout(WRITE_TIMEOUT, conn.publish(message)).await {
+        Ok(Ok(_)) => Ok(()),
+        Ok(Err(PubError::Payload(()))) => {
+            warn!("mqtt: {topic} skipped");
+            Ok(())
+        }
+        Ok(Err(PubError::Session(e))) => Err(kind_of(&e)),
+        Err(_) => Err(ErrorKind::Timeout),
+    };
+    #[cfg(feature = "test-hooks")]
+    {
+        if TRACE.load(Ordering::Relaxed) {
+            info!("mqtt: published in {} us", started.elapsed().as_micros());
+        }
+        let delay = ACK_DELAY_MS.load(Ordering::Relaxed);
+        if delay > 0 {
+            Timer::after(Duration::from_millis(u64::from(delay))).await;
+        }
+    }
+    sent
 }
 
 /// `offline`, retained, on the old base topic, then DISCONNECT. If `offline` is not out in time the
@@ -765,34 +875,4 @@ fn observation_now(now: u64) -> Option<Observation> {
         unix_s(),
         station_rssi_dbm(),
     ))
-}
-
-/// Publish what the scheduler says is due (D5). Each publish is bounded; a failure or a timeout
-/// ends the session (a dropped `publish()` leaves the client unusable). A message that does not
-/// fit is skipped (D2).
-async fn publish_due<IO: minimq::Io>(
-    conn: &mut minimq::Connection<'_, '_, IO>,
-    scheduler: &mut Scheduler,
-    base: &str,
-) -> Result<(), ErrorKind> {
-    let now = now_ms();
-    while let Some(topic) = observation_now(now).and_then(|o| scheduler.next_due(now, &o)) {
-        let name = topic_under(base, topic.suffix());
-        let payload = Payload::State {
-            topic,
-            now_ms: now,
-            scheduler: &mut *scheduler,
-        };
-        let mut message = Publication::new(&name, payload);
-        if topic.retained() {
-            message = message.retain();
-        }
-        match with_timeout(WRITE_TIMEOUT, conn.publish(message)).await {
-            Ok(Ok(_)) => {}
-            Ok(Err(PubError::Payload(()))) => warn!("mqtt: {} skipped", topic.suffix()),
-            Ok(Err(PubError::Session(e))) => return Err(kind_of(&e)),
-            Err(_) => return Err(ErrorKind::Timeout),
-        }
-    }
-    Ok(())
 }
