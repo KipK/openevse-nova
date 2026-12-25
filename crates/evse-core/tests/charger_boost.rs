@@ -633,6 +633,33 @@ fn a_wake_read_before_the_reply_does_not_end_the_start() {
     assert_eq!(house.h.status(), WAITS);
 }
 
+/// After that wake the car stops the charge by itself: no start is in progress any more, and a second
+/// Boost ends the new stop. Stopped before its `$FE`, it leaves Nova's wait. Found by `any_sequence`.
+#[test]
+fn a_stop_after_a_wake_read_before_the_reply_ends_the_start() {
+    let mut house = solar_at_night();
+    house.h.ctl.override_next("FE", Override::Mute);
+    house.command(boost(HOUR_S));
+    house.h.ctl.wake_locally(house.h.now, Cause::Own);
+    house.run(1_000);
+    house.stop_by_itself();
+    house.run(MIN_OFF_MS);
+    let from = house.h.sent.len();
+    house.command(boost(HOUR_S));
+    house.run(500);
+    house.command(Command::StopBoost);
+    assert_eq!(
+        (house.h.status(), house.closed()),
+        (WAITS, vec![Gate::BelowMinimum])
+    );
+    assert_eq!(house.wakes(from), 0, "before the resume dwell");
+    // Nova's pause: its boot lock is released.
+    house.reboot();
+    house.run(10_000);
+    assert!(!house.h.ctl.boot_locked);
+    house.stays_asleep(60_000);
+}
+
 #[test]
 fn scenario_off_during_the_start() {
     for lost in [false, true] {

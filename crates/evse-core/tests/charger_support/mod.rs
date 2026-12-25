@@ -1117,19 +1117,24 @@ impl ChargerHarness {
 
     /// Nova read what became of its last `$FE` or `$SB`: any state but the 0x00 on the way, or the
     /// sleep that a `$FE` without a final answer may not have ended. Nor what is read while the `$FE`
-    /// waits for its reply: on the wire, it may be from before the wake (`m2-solar-divert` D4).
+    /// waits for its reply: on the wire, it may be from before the wake (`m2-solar-divert` D4). But a
+    /// sleep after a state read as awake is a stop, and ends the start as any pause does.
     fn start_outcome_read(&mut self) -> bool {
         let snapshot = self.ch.link().snapshot();
         let read = snapshot.state;
         let waits = |c: RunCommand| c.op == RunOp::Enable && c.outcome == RunOutcome::Pending;
+        let awake = |o: Observed<u8>| matches!(o.value, 0x01..=0x03);
+        let stopped =
+            self.read_before_start.is_some_and(awake) && read.is_some_and(|o| o.value == 0xFE);
         if snapshot.run_command.is_some_and(waits) {
             self.read_before_start = read;
         }
-        self.decision.start_in_progress()
-            && read != self.read_before_start
-            && read.is_some_and(|o| {
-                o.value != 0x00 && !(o.value == 0xFE && self.decision.start_unanswered())
-            })
+        stopped
+            || self.decision.start_in_progress()
+                && read != self.read_before_start
+                && read.is_some_and(|o| {
+                    o.value != 0x00 && !(o.value == 0xFE && self.decision.start_unanswered())
+                })
     }
 
     /// The first reading of a run that started with the hand-over hint: whether the hint may
