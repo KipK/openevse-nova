@@ -1,8 +1,8 @@
 # Stop this charge after a time or an energy
 
-Set a **Duration** or an **Energy**, then press **Set**. Charging stops when it is reached.
+Choose a **Duration** or an **Energy** with the slider, or with **−** and **+** (5 minutes or 1 kWh), then press **Apply limit**. Charging stops when it is reached.
 
-**What counts:** charging time, or energy given to the car, from the moment you press **Set**. With no car plugged in, it counts from plug-in. Pauses do not count. The energy is Nova's estimate: the car shows a little less.
+**What counts:** charging time, or energy given to the car, from the moment you press **Apply limit**. With no car plugged in, it counts from plug-in. Pauses do not count. The energy is Nova's estimate: the car shows a little less.
 
 **What ends the limit:**
 

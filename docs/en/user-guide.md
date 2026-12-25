@@ -56,11 +56,11 @@ After a pause, the charger waits at least 30 seconds before it starts again. The
 
 1. Press **Charging limit**. On a computer, it is already on the right.
 2. Choose **Permanent**, or **Temporary** for a limit that ends by itself.
-3. Choose the current with **−** and **+**. The lowest is 6 A, the highest is the installer maximum.
-4. For **Temporary**, choose the **Duration**, from 1 minute to 24 hours.
+3. Choose the current with the slider; **−** and **+** change it by 1 A. The lowest is 6 A, the highest is the installer maximum.
+4. For **Temporary**, choose the **Duration** the same way, from 5 minutes to 24 hours. **−** and **+** change it by 5 minutes.
 5. Press **Apply limit**.
 
-**Clear temporary limit** goes back to your permanent limit. A temporary limit needs the charger to know the time, which it gets from the Internet.
+**Remove the limit**, under **Temporary**, goes back to your permanent limit. A temporary limit needs the charger to know the time, which it gets from the Internet.
 
 ## Stop this charge after a time or an energy
 
@@ -68,15 +68,15 @@ For this time only, you can ask the charger to stop after, say, 2 hours or 10 kW
 
 1. Press **Charging limit** (on a computer, it is already on the right), then **This charge**.
 2. Choose **Duration** or **Energy**.
-3. Choose the value with **−** and **+**: steps of 30 minutes (up to 24 hours) or of 1 kWh (up to 200 kWh).
-4. Press **Set**.
+3. Choose the value with the slider: from 5 minutes to 24 hours, or from 1 to 200 kWh. **−** and **+** change it by 5 minutes or 1 kWh.
+4. Press **Apply limit**.
 
 While a limit is set, the Charging screen shows how much is done, for example **4.2 of 10 kWh**, and how much is left. These figures take the place of **Session energy** or **Charging time**; **Details** still shows both.
 
 **What counts**
 
 - Only charging time, or energy given to the car. Pauses do not count.
-- Counting starts when you press **Set**. With no car plugged in, it starts at plug-in.
+- Counting starts when you press **Apply limit**. With no car plugged in, it starts at plug-in.
 - The energy is Nova's estimate. The car shows a little less, because some is lost on the way.
 - The car may stop earlier by itself, for example when its battery is full.
 

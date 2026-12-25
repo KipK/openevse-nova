@@ -250,6 +250,42 @@ test('scenario_smallest_phone, the limit of this charge in French', async ({ pag
   await page.screenshot({ path: 'test-results/screens/limit-this-charge-fr-360.png' });
 });
 
+for (const colorScheme of themes) {
+  test(`scenario_temporary_limit, French at 360×640 with one in force, ${colorScheme}`, async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 640 });
+    await page.emulateMedia({ colorScheme });
+    await page.addInitScript(() => localStorage.setItem('nova.lang', 'fr'));
+    await fakeCharger(page, 'temporary_limit', true);
+    await page.getByRole('button', { name: 'Limite de charge' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Limite de charge' });
+    await dialog.getByRole('button', { name: 'Temporaire', exact: true }).click();
+    await expect(dialog.getByRole('slider')).toHaveCount(2);
+    await expect(dialog.getByRole('button', { name: 'Enlever la limite' })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
+    expect(await dialog.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
+    for (const target of await dialog.locator('button, input').all()) {
+      const box = (await target.boundingBox())!;
+      expect(Math.min(box.width, box.height), await target.evaluate(element => element.outerHTML)).toBeGreaterThanOrEqual(44);
+    }
+  });
+}
+
+test('the arrow keys move a slider of a limit from a value between two positions', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  states.between = { ...states.charging, session_limit: { target_wh: 3000, used_wh: 0, reached: false } };
+  await fakeCharger(page, 'between');
+  await page.getByRole('button', { name: 'Charging limit' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'This charge' }).click();
+  const slider = dialog.getByRole('slider', { name: 'Energy' });
+  const shown = dialog.locator('.stepper strong');
+  await expect(shown).toHaveText('3 kWh');
+  for (const [key, value] of [['ArrowLeft', '1 kWh'], ['ArrowRight', '5 kWh'], ['ArrowUp', '10 kWh'], ['ArrowDown', '5 kWh']] as const) {
+    await slider.press(key);
+    await expect(shown).toHaveText(value);
+  }
+});
+
 test('scenario_smallest_phone, the solar banners in French with three modes', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 640 });
   await page.addInitScript(() => localStorage.setItem('nova.lang', 'fr'));

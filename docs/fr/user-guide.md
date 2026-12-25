@@ -56,11 +56,11 @@ Après une pause, la borne attend au moins 30 secondes avant de repartir. L’é
 
 1. Appuyez sur **Limite de charge**. Sur un ordinateur, elle est déjà à droite.
 2. Choisissez **Permanente**, ou **Temporaire** pour une limite qui s’arrête toute seule.
-3. Choisissez le courant avec **−** et **+**. Le minimum est de 6 A, le maximum est celui de l’installation.
-4. Pour **Temporaire**, choisissez la **Durée**, de 1 minute à 24 heures.
+3. Choisissez le courant avec le curseur ; **−** et **+** le changent de 1 A. Le minimum est de 6 A, le maximum est celui de l’installation.
+4. Pour **Temporaire**, choisissez la **Durée** de la même façon, de 5 minutes à 24 heures. **−** et **+** la changent de 5 minutes.
 5. Appuyez sur **Appliquer la limite**.
 
-**Annuler la limite temporaire** revient à votre limite permanente. Une limite temporaire demande que la borne connaisse l’heure, qu’elle prend sur Internet.
+**Enlever la limite**, sous **Temporaire**, revient à votre limite permanente. Une limite temporaire demande que la borne connaisse l’heure, qu’elle prend sur Internet.
 
 ## Arrêter cette charge après une durée ou une énergie
 
@@ -68,15 +68,15 @@ Pour cette fois seulement, vous pouvez demander à la borne de s’arrêter apr�
 
 1. Appuyez sur **Limite de charge** (sur un ordinateur, elle est déjà à droite), puis sur **Cette charge**.
 2. Choisissez **Durée** ou **Énergie**.
-3. Choisissez la valeur avec **−** et **+** : par pas de 30 minutes (jusqu’à 24 heures) ou de 1 kWh (jusqu’à 200 kWh).
-4. Appuyez sur **Définir**.
+3. Choisissez la valeur avec le curseur : de 5 minutes à 24 heures, ou de 1 à 200 kWh. **−** et **+** la changent de 5 minutes ou de 1 kWh.
+4. Appuyez sur **Appliquer la limite**.
 
 Tant qu’une limite est réglée, l’écran Charge montre ce qui est fait, par exemple **4,2 sur 10 kWh**, et ce qui reste. Ces chiffres prennent la place de **Énergie fournie** ou de **Durée de charge** ; **Détails** montre toujours les deux.
 
 **Ce qui compte**
 
 - Seulement le temps de charge, ou l’énergie donnée à la voiture. Les pauses ne comptent pas.
-- Le compte commence quand vous appuyez sur **Définir**. Sans voiture branchée, il commence au branchement.
+- Le compte commence quand vous appuyez sur **Appliquer la limite**. Sans voiture branchée, il commence au branchement.
 - L’énergie est une estimation de Nova. La voiture en affiche un peu moins, car une partie se perd en route.
 - La voiture peut s’arrêter d’elle-même avant, par exemple quand sa batterie est pleine.
 
