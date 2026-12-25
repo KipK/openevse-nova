@@ -1,14 +1,14 @@
 ## 0. Before any code
 
-- [ ] 0.1 Design review (fresh `architect`) and safety review (`safety-reviewer`) of `design.md` and the delta; findings folded in
+- [x] 0.1 Design review (fresh `architect`) and safety review (`safety-reviewer`) of the first draft, 2026-12-25: neither passed. Folded in: the wait of 1000 ms, what clears the mark, the refused probe, the failure modes; the check every 30 s dropped
+- [ ] 0.2 `safety-reviewer` on this version
 
 ## 1. Link (`crates/rapi`, `senior-dev`)
 
-- [ ] 1.1 The seed of the archived `m2-schedule-boost/tasks.md` in `link_voltage_props.proptest-regressions`; it fails before the fix. Verify: the failure shown once [L1]
-- [ ] 1.2 D1, with a test per scenario, and one per step (`$GV`, `$GY`, `$SY`, `$GE`, `$GC`, `$GS`) for one refusal and for two. Verify: `cargo test -p rapi` [L1]
-- [ ] 1.3 D2, with a test per scenario, the deadline of the next check included. Verify: `cargo test -p rapi`; `scenario_random_voltage_sequences` and the invariant tests with `PROPTEST_CASES=200000` or as many as a minute allows [L1]
-- [ ] 1.4 The random voltage test also checks that the heartbeat is available at the end of the healthy minute. Verify: it fails without D1 [L1]
-- [ ] 1.5 Code review by another `senior-dev`, and `safety-reviewer`; findings fixed
+- [ ] 1.1 The sequence found as a test of its own (a seed dies with a change of the generator), and its seed in `link_voltage_props.proptest-regressions`. Verify: both fail before the fix [L1]
+- [ ] 1.2 D1, with a test per scenario, and for each of the six commands one refusal and two; the next deadline during the wait. Verify: `cargo test -p rapi`; the burst test fails without the wait [L1]
+- [ ] 1.3 `scenario_random_voltage_sequences` also checks the heartbeat at the end of the healthy minute, and `link_invariants` no longer accepts `Unsupported` at its end unless the controller refuses. Verify: both with as many cases as a minute allows, three seeds [L1]
+- [ ] 1.4 Code review by another `senior-dev`, and `safety-reviewer`; findings fixed
 
 ## 2. End
 

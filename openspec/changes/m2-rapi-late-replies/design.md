@@ -2,43 +2,48 @@
 
 | # | Fact | Source |
 |---|---|---|
-| A1 | `Link::new` sets `next_seq` to 1; one command in flight, a retry takes the next id | `link/mod.rs` [code] |
+| A1 | `Link::new` sets `next_seq` to 1; one command in flight, a retry takes the next id and leaves at once | `link/mod.rs` l.301, 528-585 [code] |
 | A2 | A reply is matched by its id only; `$OK` and `$NK` do not name the command they answer | `rapi_proc.cpp` l.980, `decode.rs` `correlate` [code] |
-| A3 | The controller buffers what it receives during its boot and answers it afterwards, in order | `m1-charge-control`, harness `finish_boot` [code] |
+| A3 | The controller buffers what it receives during its boot and answers it afterwards, in order: a command retried three times gives three refusals in a row, with ids in a row | harness `finish_boot` [code]; how a real UART splits them is not measured |
 | A4 | A refused `$GV`, `$GE`, `$GC` or `$GS` of a resync means `Phase::Unsupported` at once; a refused `$GY` or `$SY` means no heartbeat until the next resync | `link/replies.rs` `resync_reply` [code] |
-| A5 | `Phase::Unsupported` sends nothing and has no deadline: only `$AB` (or an `$AT 00` boot report) leaves it | `link/mod.rs` `pick`, `next_deadline` [code] |
-| A6 | While synced, three refused `$GS` in a row are needed before "unsupported" | `STATE_READ_REFUSALS_FOR_UNSUPPORTED` [code] |
+| A5 | Only `$AB` leaves `Phase::Unsupported`. `$AT 00` sets `boot_reported` and nothing else | `link/replies.rs` l.62-98 [code] |
+| A6 | A reply that comes with nothing in flight is counted and dropped | `handle_reply` [code] |
+| A7 | While synced, three refused `$GS`, 1 s apart, are needed before "unsupported" | `STATE_READ_REFUSALS_FOR_UNSUPPORTED`, `STATE_READ_RETRY_MS` [code] |
 
 ## Goals / Non-Goals
 
-**Goals:** a late answer to an old frame never blocks the charge for good; a controller that is really unsupported is still reported as such, without the state flickering.
+**Goals:** a late answer to a frame of an earlier link does not block the charge; a controller that is really unsupported is reported as today, 1 s later.
 
 **Non-goals:** a proof that no late answer is ever matched. That needs ids that never repeat across restarts, so a stored counter: a flash write per start for a case never seen on a real unit.
 
-## Decisions
+## Decision
 
-### D1. A refusal during a resync must be repeated
+### D1. A refusal during a resync is asked again after 1 s
 
-`resync_reply` keeps "this step was refused once". A first `$NK` with the id of the command keeps the step: the next slot sends the same command with a new id. A second refusal in a row of that step is final, with today's effects (A4). An `$OK`, a change of step, a reboot, `Down` and a new resync clear the mark. The first refusal is a matched reply: as today, it resets the count of failures.
+A first `$NK` with the id of the command keeps the step and marks it refused. Nothing is sent for 1000 ms: the rest of a burst of late answers comes while nothing is in flight and is dropped (A6). Then the same command leaves with a new id. A second refusal of the marked step is final, with today's effects (A4).
 
-`$SV` is left out. The rule "no `$SV` after a refused one in this controller boot" stands, and its refusal blocks nothing: it only turns off one of the checks for lost reboots.
+- **What clears the mark:** the step completed, a new resync, a controller reboot, `Down`. Nothing else: a timeout, an unreadable `$OK` or a `$NK` without id between the two refusals keeps it, otherwise a controller that alternates them would never be reported (each matched reply resets the count of failures).
+- **The time of the repeat** is a deadline of the link (`next_deadline`), which has none during a resync today.
+- **A refused `$GV` probe while the link is down** is a matched reply: the link starts its resync at `$GV`, marked, and repeats it after 1000 ms.
+- **`$SV` is left out.** Its rule stands (none after a refused one, until the next resync), and its refusal blocks nothing: it turns off one of the checks for lost reboots until then.
+- A controller without heartbeat supervision gets one more `$GY` and one more second per resync.
 
-A controller without heartbeat supervision gets one more `$GY` per resync.
+*Not chosen:*
+- *A random first id.* It makes the case rarer, not impossible, and brings randomness in a domain crate.
+- *A new check of an unsupported controller every 30 s.* It was in the first draft. Both reviews found that leaving that state without a reboot would need changes in `evse-core`: a reboot unseen during the state would end a user pause, and a stop on the controller would be missed. A synced link cannot be misled by late answers either: it would take three of them, 1 s apart (A7).
 
-*Not chosen:* a random first id. It makes the case rarer, not impossible, and brings randomness in a domain crate.
+## Failure modes
 
-### D2. An unsupported controller is checked again
-
-`unsupported()` sets the time of the next probe, 30 s later (`unsupported_recheck_ms`). At that time the link starts a resync from `$GV`, as the `Down` probe does (5 s). 30 s, because each resync sends a `$SV` and two of them are at least 30 s apart, and because a controller that is really unsupported needs no fast answer.
-
-- The link stays `Unsupported` in `health()` until that resync ends: `Synced`, or `Down` when the controller stops answering. The gate stays closed and the page does not flicker. A flag beside the phase holds it.
-- `LinkEvent::Unsupported` is emitted when the state starts, not at each check.
-- A feature request during a check is refused as "unsupported by controller", as before.
-- The resync sends no control command and no pulse. It may send `$SY 30 6` when the controller's settings differ, once: the next `$GY` then reads it back.
-- `$AB` and the boot report leave the state at once, as today.
+| Situation | Result |
+|---|---|
+| One late refusal, or a burst with ids in a row | Dropped or asked again; the resync goes on, 1 s later |
+| Controller that refuses the command each time | Reported unsupported, or without heartbeat, 1 s later than today |
+| Refusal, then silence | The usual retries, then `Down`; the mark is cleared |
+| `$AB` during the 1 s | Handled at once: re-send at 6 A or less, new resync, mark cleared |
+| `$AT 00` during the 1 s | `boot_reported` as today; the repeat is one more frame that the controller buffers |
+| Second late refusal, more than 1 s after the first, with the id in flight | Still final. It needs two bursts from two links. Left as it is |
 
 ## Risks / Trade-offs
 
-- [A controller that refuses `$GS` only sometimes now comes back to `Synced` between two reports] → it is a new sync generation, so every rule on fresh targets applies, as after a link cut.
-- [Several late refusals in a burst could match two ids in a row] → D2 ends the unsupported case within 30 s; for `$GY` it needs two old refused commands whose ids both match, and it lasts until the next resync.
-- [A late `$OK` can also be matched] → not changed here: a payload that does not fit counts as a failed attempt, and the polls of `$GS` (5 s) and `$GC` (5 s) correct a control command taken as done too early.
+- [A resync lasts 1 s longer after a refusal, with no heartbeat pulse meanwhile] → the controller's timer is 30 s, and no pulse is sent during a resync today either.
+- [A late `$OK` can also be matched] → not changed: a payload that does not fit counts as a failed attempt; a control command taken as done too early is corrected by the polls of `$GS` (5 s) and `$GC` (5 s in states 0x02 and 0x03, 30 s otherwise).
