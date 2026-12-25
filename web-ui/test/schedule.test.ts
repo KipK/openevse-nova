@@ -24,11 +24,12 @@ const empty: ScheduleDocument = { enabled: false, slots: [], sun_outside: false,
 const on: ScheduleDocument = { enabled: true, slots: [night], sun_outside: false, goal_wh: 15000, time_zone: paris };
 
 beforeEach(() => {
+  // Before the fake timers: they put their own Intl in place, which reads this one.
+  vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockReturnValue({ timeZone: 'Europe/Paris' } as Intl.ResolvedDateTimeFormatOptions);
   vi.useFakeTimers();
   // Not a round instant: a browser clock never is.
   vi.setSystemTime(Date.UTC(2027, 0, 15, 3, 42, 31, 417));
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
-  vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockReturnValue({ timeZone: 'Europe/Paris' } as Intl.ResolvedDateTimeFormatOptions);
   setLang('en');
   fake = installFakeApi();
   Object.assign(HTMLDialogElement.prototype, {

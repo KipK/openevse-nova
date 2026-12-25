@@ -75,6 +75,7 @@ do_ui() {
   local before; before=$(ui_assets)
   (
     cd web-ui || exit 1
+    export TZ=UTC # like the runners: a test that leans on the zone of this machine fails here too
     # `npm ci` only when the lock file changed since the last one.
     if ! cmp -s package-lock.json node_modules/.check-lock; then
       npm ci && cp package-lock.json node_modules/.check-lock || exit 1
