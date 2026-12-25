@@ -93,6 +93,8 @@ This setting is not used with **Battery first**.
 - **For a stop that must last, choose Off.** A pause is lost after a power cut: the car then charges with the next sun. A stop set on the charger itself, such as its own timer, may not be seen by Nova.
 - If you choose **Solar** during a charge, it follows the sun from that moment: the current can drop, then pause.
 
+After you turn solar charging off, check on the **Charging** screen that the car still charges, or press **Resume**: a charge that was just starting can stay paused.
+
 ## Good to know
 
 - **Three phases**: about 4,100 W of surplus are needed to start, also for a car that charges on one phase.

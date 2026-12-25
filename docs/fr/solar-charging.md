@@ -93,6 +93,8 @@ Ce réglage ne sert pas avec **La batterie d’abord**.
 - **Pour un arrêt qui doit durer, choisissez Arrêt.** Une pause est perdue après une coupure de courant : la voiture charge alors au prochain soleil. Un arrêt réglé sur la borne elle-même, comme sa propre minuterie, peut ne pas être vu par Nova.
 - Si vous choisissez **Solaire** pendant une charge, elle suit le soleil dès cet instant : le courant peut baisser, puis la charge se mettre en pause.
 
+Après avoir désactivé la charge solaire, vérifiez sur l’écran **Charge** que la voiture charge toujours, ou appuyez sur **Reprendre** : une charge qui démarrait tout juste peut rester en pause.
+
 ## Bon à savoir
 
 - **En triphasé** : il faut environ 4 100 W de surplus pour démarrer, même pour une voiture qui charge sur une seule phase.
