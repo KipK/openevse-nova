@@ -289,6 +289,7 @@ An item is ticked once it is done and verified at least on host tests (L1). Deta
 - [ ] RFID, 16×2 LCD, buttons, RGB LED
 - [x] Installer session kept when the page is reloaded, and a padlock in the header to end it from any page
 - [x] Smaller web UI: compact styles, and the size of every UI change reported
+- [x] A click or a tap outside a window (Boost, charge limit, help and the like) closes it
 - [ ] Installer area and session history
 
 **M5: hardening**
