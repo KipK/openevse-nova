@@ -77,7 +77,7 @@ An edge is seen within one turn, 1 s at most (A3); `$FS` follows as for any gate
 Nova stores `{name, offset_min, summer: {offset_min, start, end}}`, each change being "the Nth or last weekday of a month, at this local minute". This holds the same information as a POSIX zone rule, already split into numbers: strict validation and no text to parse on the charger. Local time is about 60 lines of integer arithmetic, no dependency.
 
 - **The browser gives the rule.** It knows all zones; the UI samples the offsets of the chosen zone, finds the two changes of a year, and checks the rule against the browser for three years. No zone table in the 110 KB of the UI, none in the firmware.
-- **Zones with no yearly rule** (Morocco, Israel and a few others, counted by the tests): the present offset, and a sentence that says to save again after a change.
+- **Zones with no yearly rule** (one in the browser's list with tzdata 2026e for 2027 to 2029, `America/Santiago`, whose changes at 24:00 no rule of ours can say; counted by the tests): the present offset, and a sentence that says to save again after a change.
 - **A law that changes** (the European Union dropping summer time): save the page once with an up-to-date phone. The guide says so.
 - **Who may change it:** everyone, like the slots; it changes nothing but their meaning. So it is stored and sent with them, and not in the installer's system settings beside the time server.
 - **Proof for the user:** the page shows the charger's own local time, from the state. A wrong zone is seen at once.
@@ -226,7 +226,7 @@ The router hands the body of the `PUT` over unparsed, and one synchronous functi
 - Schedule: one byte of `Schedule` costs 6 B of classic static RAM (four copies, charger, level cell). 12 slots instead of 6 (+ 216 B) would about use up the 3-stream figure of the classic.
 - State buffer: one byte costs 5 to 6 B of an upload's margin (twice in the reserve, once per stream and per reply). esp32s3, 2 streams: about 680 B over 3,120 B still fit. Classic, 3 streams: 35 to 80 B; beside 2 streams: about 1 KB.
 
-**The UI limit.** Measured before any code by a prototype (task 0.3), with the shared pieces of `m2-ui-size`. If it does not fit, the limit becomes 118,784 B (+ 8 KiB), accepted by the owner on 2026-12-24 for that case only: the image has the room. More than that is asked again.
+**The UI limit.** Measured before any code by a prototype (task 0.3), with the shared pieces of `m2-ui-size`. If it does not fit, the limit becomes 118,784 B (+ 8 KiB), accepted by the owner on 2026-12-24 for that case only: the image has the room. More than that is asked again. **Measured (0.3, real code of group 5, 2026-12-25): 111,187 B**, + 6,422 B against `main`, so the limit is now 118,784 B, with 7,597 B left.
 
 ## Invariants (each has a test task)
 
