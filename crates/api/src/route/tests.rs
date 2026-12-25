@@ -1053,6 +1053,14 @@ const VALID: &[(&str, &str, &str)] = &[
     ("POST", "/api/v1/commands/clear-session-limit", "{}"),
     ("POST", "/api/v1/commands/pause", "{}"),
     ("POST", "/api/v1/commands/resume", "{}"),
+    ("POST", "/api/v1/commands/boost", r#"{"duration_s":null}"#),
+    ("POST", "/api/v1/commands/stop-boost", "{}"),
+    ("GET", "/api/v1/schedule", ""),
+    (
+        "PUT",
+        "/api/v1/schedule",
+        r#"{"enabled":false,"slots":[],"sun_outside":false,"goal_wh":null,"time_zone":null}"#,
+    ),
     ("POST", "/api/v1/auth/login", r#"{"pin":"482916"}"#),
     ("POST", "/api/v1/auth/logout", "{}"),
     ("POST", "/api/v1/auth/pin", r#"{"new_pin":"482916"}"#),
@@ -1257,4 +1265,11 @@ fn ap_password_bounds() {
         ap_password(r#"{"ap_psk":null}"#).unwrap_err(),
         ApiError::InvalidBody
     );
+}
+
+/// A `Call` is held across the awaits of every HTTP task: it stays the size of a gated body and
+/// its tag, as before `m2-schedule-boost`, whose parsed schedule broke the link of the firmware.
+#[test]
+fn a_call_stays_four_words() {
+    assert!(core::mem::size_of::<Call<'_>>() <= 4 * core::mem::size_of::<usize>());
 }

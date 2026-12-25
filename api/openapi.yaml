@@ -5756,7 +5756,7 @@ components:
           type: [boolean, "null"]
           description: |
             The present local time is in a slot, whatever the goal and the mode; null while the
-            time or the time zone is unknown.
+            schedule is off, or the time or the time zone is unknown.
         goal_reached:
           type: boolean
           description: |

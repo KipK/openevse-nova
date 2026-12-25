@@ -767,6 +767,9 @@ impl Unit {
             solar_rev: 0,
             solar: api::state::SolarView::EMPTY,
             session_limit: None,
+            schedule_enabled: false,
+            schedule_rev: 0,
+            schedule: api::state::ScheduleView::EMPTY,
             energy: Default::default(),
         }
     }

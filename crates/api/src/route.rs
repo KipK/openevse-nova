@@ -21,8 +21,8 @@ use serde::de::DeserializeOwned;
 
 use crate::auth::{Authorized, LoginGate, PinGate};
 use crate::dto::{
-    ConsoleRapiRequest, ConsoleToggle, Empty, EnergyImportRequest, EnergyResetRequest,
-    FactoryResetRequest, InstallerApPasswordUpdate, InstallerLimitsUpdate,
+    BoostCommand, ConsoleRapiRequest, ConsoleToggle, Empty, EnergyImportRequest,
+    EnergyResetRequest, FactoryResetRequest, InstallerApPasswordUpdate, InstallerLimitsUpdate,
     InstallerMeasurementsUpdate, InstallerMqttUpdate, InstallerSheddingUpdate,
     InstallerSolarUpdate, InstallerSystemUpdate, LoginRequest, Mode, ModeCommand,
     PermanentLimitCommand, PinRequest, SessionLimitCommand, TemporaryLimitCommand, Text,
@@ -219,6 +219,16 @@ pub enum Call<'a> {
     ClearSessionLimit,
     Pause,
     Resume,
+    /// `duration_s` `None`: until the vehicle is unplugged.
+    Boost {
+        duration_s: Option<u32>,
+    },
+    StopBoost,
+    GetSchedule,
+    /// The raw body, for `schedule::put`. Not the parsed schedule: a `Call` lives across the
+    /// awaits of every HTTP task, and a `Schedule` in it grew their pools until the firmware no
+    /// longer linked (`m2-schedule-boost` probe 0.2).
+    PutSchedule(&'a [u8]),
     Events,
     Login(Gated<'a, LoginRequest, LoginGate>),
     Logout(Gated<'a, (), Authorized>),
@@ -270,6 +280,10 @@ impl Call<'_> {
             | Self::ClearSessionLimit
             | Self::Pause
             | Self::Resume
+            | Self::Boost { .. }
+            | Self::StopBoost
+            | Self::GetSchedule
+            | Self::PutSchedule(_)
             | Self::Events => Access::User,
             Self::Login(_) => Access::Open,
             Self::SetPin(_) => Access::ClaimOrInstaller,
@@ -313,6 +327,9 @@ enum Route {
     ClearSessionLimit,
     Pause,
     Resume,
+    Boost,
+    StopBoost,
+    Schedule,
     Login,
     Logout,
     Pin,
@@ -349,7 +366,10 @@ impl Route {
             | Self::SessionLimit
             | Self::ClearSessionLimit
             | Self::Pause
-            | Self::Resume => Access::User,
+            | Self::Resume
+            | Self::Boost
+            | Self::StopBoost
+            | Self::Schedule => Access::User,
             Self::Login => Access::Open,
             Self::Pin => Access::ClaimOrInstaller,
             Self::Logout
@@ -411,6 +431,9 @@ const ROUTES: &[(&[u8], Route, &[Method])] = &[
     ),
     (b"/api/v1/commands/pause", Route::Pause, POST),
     (b"/api/v1/commands/resume", Route::Resume, POST),
+    (b"/api/v1/commands/boost", Route::Boost, POST),
+    (b"/api/v1/commands/stop-boost", Route::StopBoost, POST),
+    (b"/api/v1/schedule", Route::Schedule, GET_PUT),
     (b"/api/v1/auth/login", Route::Login, POST),
     (b"/api/v1/auth/logout", Route::Logout, POST),
     (b"/api/v1/auth/pin", Route::Pin, POST),
@@ -523,6 +546,18 @@ fn build<'a>(route: Route, method: Method, req: &Request<'a>) -> Result<Call<'a>
         Route::ClearSessionLimit => parse::<Empty>(body).map(|_| Call::ClearSessionLimit),
         Route::Pause => parse::<Empty>(body).map(|_| Call::Pause),
         Route::Resume => parse::<Empty>(body).map(|_| Call::Resume),
+        Route::Boost => {
+            let c: BoostCommand = parse(body)?;
+            Ok(Call::Boost {
+                duration_s: c.duration_s,
+            })
+        }
+        Route::StopBoost => parse::<Empty>(body).map(|_| Call::StopBoost),
+        Route::Schedule => match method {
+            Method::Get => Ok(Call::GetSchedule),
+            Method::Put => Ok(Call::PutSchedule(body)),
+            Method::Post => Err(ApiError::MethodNotAllowed),
+        },
         Route::Login => Ok(Call::Login(gated(req, parse::<LoginRequest>))),
         Route::Logout => Ok(Call::Logout(gated(req, parse_empty))),
         Route::Pin => Ok(Call::SetPin(gated(req, parse_pin_request))),
@@ -576,7 +611,7 @@ fn build<'a>(route: Route, method: Method, req: &Request<'a>) -> Result<Call<'a>
 
 /// Strict JSON: exactly one value (the codec refuses trailing bytes), escapes decoded into the
 /// fixed buffers.
-fn parse<T: DeserializeOwned>(body: &[u8]) -> Result<T, ApiError> {
+pub(crate) fn parse<T: DeserializeOwned>(body: &[u8]) -> Result<T, ApiError> {
     serde_json_core::from_slice(body)
         .map(|(value, _)| value)
         .map_err(|_| ApiError::InvalidBody)

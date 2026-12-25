@@ -21,6 +21,7 @@ pub enum Mode {
     Normal,
     Off,
     Solar,
+    Scheduled,
 }
 
 #[derive(Debug, Deserialize)]
@@ -201,8 +202,70 @@ fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Optio
 
 /// For a required field that may be `null`: without this, serde reads an absent `Option` field
 /// as `None`.
-fn nullable<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
+fn nullable<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
     Option::deserialize(d)
+}
+
+/// `POST commands/boost`: `null` is until the vehicle is unplugged; the field is required. The
+/// range is the charger's (422 `duration_out_of_range`).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BoostCommand {
+    #[serde(deserialize_with = "nullable")]
+    pub duration_s: Option<u32>,
+}
+
+/// A slot of a `PUT schedule`. Like the other numbers of this body, wider than its range, so any
+/// integer is a 422 and not a 400.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScheduleSlotUpdate {
+    pub days: u32,
+    pub start_minute: u32,
+    pub end_minute: u32,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClockChangeUpdate {
+    pub month: u32,
+    pub week: u32,
+    pub weekday: u32,
+    pub minute: u32,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SummerTimeUpdate {
+    pub offset_min: i32,
+    pub start: ClockChangeUpdate,
+    pub end: ClockChangeUpdate,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TimeZoneUpdate {
+    pub name: Text<64>,
+    pub offset_min: i32,
+    #[serde(deserialize_with = "nullable")]
+    pub summer: Option<SummerTimeUpdate>,
+}
+
+/// Room for more slots than a request body can hold (a slot is at least 42 B of its 1024), so
+/// that too many are a 422 naming `slots` and never a 400.
+pub const SLOT_DTO_ROOM: usize = 24;
+
+/// `PUT schedule` (m2-schedule-boost D9): the whole document, every field required.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScheduleUpdate {
+    pub enabled: bool,
+    pub slots: heapless::Vec<ScheduleSlotUpdate, SLOT_DTO_ROOM>,
+    pub sun_outside: bool,
+    #[serde(deserialize_with = "nullable")]
+    pub goal_wh: Option<u32>,
+    #[serde(deserialize_with = "nullable")]
+    pub time_zone: Option<TimeZoneUpdate>,
 }
 
 #[derive(Debug, Deserialize)]
