@@ -59,7 +59,7 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 
 - [ ] 6.1 Update the bench board; set a limit of 5 min with the simulated car, see it stop, resume without limit. Verify: owner's report [L3]
 - [ ] 6.2 With the limit reached, unplug the simulated car, plug it in again: it charges by itself (A3). Verify: owner's report [L3]
-- [ ] 6.3 With the limit reached, cut and restore the power of Nova and the controller, unplug the car a minute later, plug it in again: no relay click at power-up nor 30 s later, the page says if the car is there, and it charges by itself (A13). On a real v8.2 controller at least. Verify: owner's report [L3]
+- [x] 6.3 With the limit reached, cut and restore the power of Nova and the controller, unplug the car a minute later, plug it in again: no relay click at power-up nor 30 s later, the page says if the car is there, and it charges by itself (A13). On a real v8.2 controller at least. Verify: owner's report [L3] **Moved, not run: `v1-real-charger-validation` 2.17** (owner 2026-12-25: no real car for now)
 - [ ] 6.4 The page on the owner's phone in French: set, follow, remove. Verify: owner's report [L3]
 - [x] 6.5 A real car stopped by 2 h or 10 kWh: added to `v1-real-charger-validation`, not needed to archive. Verify: the line is there (its 2.16)
-- [ ] 6.6 On the v8.2 controller: (a) its delay timer enabled, power cut inside its window with a limit reached: no relay click, and Resume starts the charge; (b) after a release, Nova unplugged from the controller: it stays asleep for 10 min. Verify: owner's report [L3]
+- [x] 6.6 On the v8.2 controller: (a) its delay timer enabled, power cut inside its window with a limit reached: no relay click, and Resume starts the charge; (b) after a release, Nova unplugged from the controller: it stays asleep for 10 min. Verify: owner's report [L3] **Moved, not run: `v1-real-charger-validation` 2.18** (owner 2026-12-25: no real car for now)
