@@ -56,7 +56,8 @@ PAUSE = "/api/v1/commands/pause"
 RESUME = "/api/v1/commands/resume"
 SYSTEM = "/api/v1/installer/system"
 UTC = {"name": "UTC", "offset_min": 0, "summer": None}
-PARIS = {"name": "Europe/Paris", "offset_min": 60,
+# The largest name a zone takes (40 characters), for the largest `PUT`.
+PARIS = {"name": "Europe/Paris-padded-to-the-forty-limit-x", "offset_min": 60,
          "summer": {"offset_min": 120, "start": {"month": 3, "week": 5, "weekday": 7, "minute": 120},
                     "end": {"month": 10, "week": 5, "weekday": 7, "minute": 180}}}
 SIX_SLOTS = ((60, 120), (300, 360), (540, 600), (780, 840), (1020, 1080), (1260, 1320))
@@ -424,8 +425,10 @@ def test_scenario_command_time_with_six_slots_and_summer_time():
         for i in range(20):
             _put(unit, SIX_SLOTS, PARIS, goal_wh=50_000 + i)
             _command(unit, MODE, {"mode": "scheduled"})
-        worst = stats(unit)["control"]["slots_run_worst_us"]
-    figures = {"slots_run_worst_us": worst}
+        read = stats(unit)
+    worst = read["control"]["slots_run_worst_us"]
+    # The high-water marks since the boot, after `PUT`s of the largest schedule.
+    figures = {"slots_run_worst_us": worst, "stack": read["stack"]}
     print(figures)
     with _artifacts("figures.txt").open("a") as f:
         f.write(json.dumps(figures) + "\n")

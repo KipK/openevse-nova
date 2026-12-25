@@ -243,6 +243,22 @@ The router hands the body of the `PUT` over unparsed, and one synchronous functi
 
 **`MAIN_BYTES` of this change** (`heap.rs`): esp32 `release` - 768, esp32 test images - 736, esp32s3 + 4,096. These are the figures of the probe, whose writer held four schedules; the real one holds three (in force, stored, in flight: + 324 B instead of + 432 B). The final values come from the real build (task 4.3): take what gives the classic margins of 1,040 and 1,024 B again.
 
+**Measured on the real build** (task 4.3, 2026-12-25; core, config, API, glue and the UI of group 5).
+
+| Item | Figure |
+|---|---|
+| Image `release esp32` | 1,334,496 B, 38,368 under its gate (`main`: 1,290,528, so + 43,968 B with the UI) [L1 size] |
+| Image `release esp32s3` | 1,360,688 B, **12,176 under its gate** [L1 size] |
+| Image `test esp32` / `test esp32s3` | 1,368,208 / 1,393,344 B [L1 size] |
+| Static RAM, `release esp32` | 1,040 B over the floor (main stack 33,808 B) with `MAIN_BYTES` - 944; - 768 left 864 B, so the statics grew 944 B, not the probe's 768 [L1 size] |
+| Static RAM, `test esp32` | 1,024 B (33,792 B) with `MAIN_BYTES` - 944 [L1 size] |
+| Main stack, `release` / `test` `esp32s3` | 88,024 / 86,904 B [L1 size] |
+| Frames | `control::build` 2,416 B; `api::schedule::put` 5,184 B (main stack) [L1 size] |
+| Heap, esp32s3 | 2 streams: 65,816 B free for the 62,408 B of an upload (3,408), accepted; 3 streams: 59,208 B, refused; held upload beside 3 streams: 59,208 for 50,120 (9,088) [L2, `test_stream_heap.py`] |
+| Heap, classic, 3 streams | 62,424 to 62,624 B for 62,408 B: **16 to 216 B**; beside 2 streams, the requirement, about 6.6 KB [derived from the probe's row and the 176 B more of statics, L3 to confirm] |
+| Stack high-water, esp32s3 | main 22,532 B with MQTT, 18,624 B after `PUT`s of the largest schedule, of 86,840 B; core 1 2,792 of 7,936 B [L2] |
+| Worst command on core 1 | 35 us with 6 daily slots in a zone with summer time (`slots_run_worst_us`, bound 1,000) [L2] |
+
 **Room left** [derived from the rows above]:
 - Core 1 keeps the whole `Schedule`. Without the zone name it would save about 88 B of classic static RAM; not needed.
 - Schedule: one byte of `Schedule` costs 5 B of classic static RAM (three copies, charger, level cell). 12 slots instead of 6 (+ 180 B) would about use up the 3-stream figure of the classic.
