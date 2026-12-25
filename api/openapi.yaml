@@ -156,6 +156,9 @@ paths:
                   $ref: "#/components/examples/StateCableLimited"
                   summary: "Scenarios: Cable below the user limit; Shedding disabled"
                   description: Cable rating 13000 mA, user limit 16000 mA, installer maximum 32000 mA, shedding disabled; `permitted_ma` is 13000.
+                vehicle_values:
+                  $ref: "#/components/examples/StateVehicle"
+                  summary: "Scenario: State of charge (a vehicle limit in force, with the values of the car)"
                 never_observed_measurement:
                   $ref: "#/components/examples/StateFresh"
                   summary: "Scenario: Nominal voltage (fresh unit, no voltage reading yet) and never-observed measurement"
@@ -559,12 +562,18 @@ paths:
     post:
       tags: [commands]
       operationId: setSessionLimit
-      summary: Stop the charge after a time or an energy
+      summary: Stop the charge after a time or an energy, or at a state of charge or a range
       description: |
-        Maps to `SetSessionLimit`. Takes exactly one of `duration_s` (charging time) or
-        `energy_wh` (energy given to the vehicle); both or neither is 400. The limit counts from
-        the moment it is set, or from plug-in when it is set with no vehicle, and counts only
-        while charging. When it is reached the charge pauses (gate `session_limit`). Unplugging
+        Maps to `SetSessionLimit`. Takes exactly one of `duration_s` (charging time),
+        `energy_wh` (energy given to the vehicle), `soc_pct` (state of charge of the car),
+        `range_km` or `range_mi` (its range); none or several is 400. A time or an energy counts
+        from the moment it is set, or from plug-in when it is set with no vehicle, and counts only
+        while charging. A state of charge or a range counts nothing: it is reached when a live
+        value received later than the plug-in is at or above the target. It can be set only while
+        that value is available in the unit of the request (409 `vehicle_value_unavailable`), and
+        then stays in force without it. One exception: while such a limit is reached, the same
+        kind and unit with a target at or below it answers 200 and changes nothing (the limit
+        stays reached, `settings_rev` is unchanged), value available or not. When a limit is reached the charge pauses (gate `session_limit`). Unplugging
         ends it. Once it is reached, it also ends by a resume, by the button of the charger, or
         when the mode leaves `off` (`off`, then `normal` or `solar`). A new limit replaces the
         previous one, reached or not. It needs no clock. The state shows it as `session_limit`.
@@ -596,6 +605,23 @@ paths:
               invalid_neither:
                 summary: "Scenario: Both or neither (400)"
                 value: {}
+              eighty_percent:
+                summary: "Scenario: Eighty percent"
+                value:
+                  soc_pct: 80
+              two_hundred_km:
+                summary: A range of 200 km
+                value:
+                  range_km: 200
+              two_hundred_miles:
+                summary: A range of 200 miles
+                value:
+                  range_mi: 200
+              invalid_two_ranges:
+                summary: "Scenario: Both or neither (400)"
+                value:
+                  range_km: 200
+                  range_mi: 200
       responses:
         "200":
           $ref: "#/components/responses/CommandAccepted"
@@ -603,18 +629,32 @@ paths:
           $ref: "#/components/responses/InvalidBody"
         "403":
           $ref: "#/components/responses/OriginRejected"
+        "409":
+          description: The value of the car that the limit needs is not available. Nothing changed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorVehicleValueUnavailable"
+              examples:
+                vehicle_value_unavailable:
+                  summary: "Scenario: Value not available"
+                  value:
+                    error:
+                      code: vehicle_value_unavailable
         "413":
           $ref: "#/components/responses/BodyTooLarge"
         "415":
           $ref: "#/components/responses/UnsupportedMediaType"
         "422":
-          description: Duration or energy out of range, with the bounds. Nothing changed.
+          description: The value is out of range, with the bounds. Nothing changed.
           content:
             application/json:
               schema:
                 anyOf:
                   - $ref: "#/components/schemas/ErrorDurationOutOfRange"
                   - $ref: "#/components/schemas/ErrorEnergyOutOfRange"
+                  - $ref: "#/components/schemas/ErrorSocOutOfRange"
+                  - $ref: "#/components/schemas/ErrorRangeOutOfRange"
               examples:
                 energy_out_of_range:
                   summary: "Scenario: Too much energy"
@@ -630,6 +670,27 @@ paths:
                       code: duration_out_of_range
                       min_s: 300
                       max_s: 86400
+                soc_out_of_range:
+                  summary: State of charge of 101 %
+                  value:
+                    error:
+                      code: soc_out_of_range
+                      min_pct: 1
+                      max_pct: 100
+                range_km_out_of_range:
+                  summary: Range of 5 km
+                  value:
+                    error:
+                      code: range_out_of_range
+                      min_km: 10
+                      max_km: 1000
+                range_mi_out_of_range:
+                  summary: Range of 1200 miles
+                  value:
+                    error:
+                      code: range_out_of_range
+                      min_mi: 10
+                      max_mi: 1000
         "503":
           $ref: "#/components/responses/Busy"
         "504":
@@ -2238,7 +2299,7 @@ paths:
         a restart: the session ends, the readings are cleared and the client reconnects with the
         new settings. The stored measurement topics and `use_retained` are kept
         (`/api/v1/installer/measurements`); a topic or `use_retained` in the body is 400
-        `invalid_body`. A `base_topic` that would cover a stored measurement topic is 422
+        `invalid_body`. A `base_topic` that would cover a stored measurement or vehicle topic is 422
         `invalid_field` on `base_topic`. The 200 comes once the record is stored and carries the
         stored document, as the `GET` does. `password` absent keeps the stored password, a string
         replaces it and `""` clears it; a kept password with an empty `user` is 422
@@ -2431,8 +2492,8 @@ paths:
         "503":
           description: |
             Nothing changed. `storage_error`: the record write failed. `busy`: the write could not
-            be staged (a factory reset is running, or the previous write of the MQTT or
-            measurements settings has not ended).
+            be staged (a factory reset is running, or the previous write of the MQTT,
+            measurements or vehicle settings has not ended).
           content:
             application/json:
               schema:
@@ -2598,7 +2659,8 @@ paths:
         included) and the client reconnects. The stored MQTT connection settings are kept
         (`/api/v1/installer/mqtt`). An empty topic clears it; `grid_power_limit_topic` absent keeps
         the stored topic, as `battery_power_topic` and `solar_power_topic` absent do, and
-        `use_retained` absent stores `false`. A topic under the stored base
+        `use_retained` absent stores `false`. A topic also set as a vehicle
+        topic (`/api/v1/installer/vehicle`) or under the stored base
         topic is 422 `invalid_field` naming that topic. The 200 comes once the record is stored
         and carries the stored document, as the `GET` does. Refused with 409
         `image_not_confirmed` until the running image is marked valid; nothing is queued.
@@ -2792,8 +2854,8 @@ paths:
         "503":
           description: |
             Nothing changed. `storage_error`: the record write failed. `busy`: the write could not
-            be staged (a factory reset is running, or the previous write of the MQTT or
-            measurements settings has not ended).
+            be staged (a factory reset is running, or the previous write of the MQTT,
+            measurements or vehicle settings has not ended).
           content:
             application/json:
               schema:
@@ -2808,6 +2870,219 @@ paths:
                       code: storage_error
                 busy:
                   summary: Factory reset running
+                  value:
+                    error:
+                      code: busy
+  /api/v1/installer/vehicle:
+    get:
+      tags: [installer]
+      operationId: getInstallerVehicle
+      summary: Read the vehicle topics and readings
+      description: |
+        The stored topic of each value of the car (empty when not set), `range_unit`, the
+        connection state of the MQTT client (`mqtt_state`), the latest readings and `refused`, the
+        topics whose subscription the broker refused or did not answer in this session. A reading
+        is a raw number in thousandths of the unit (`value_milli`), or the reason the payload was
+        refused (`error`), with its age; `null` when nothing arrived since boot or since the last
+        store of the MQTT, measurement or vehicle settings. A reading is the message as received:
+        whether the value is in its range and recent enough is in `vehicle` of the state.
+        A retained message on these topics is read whatever `use_retained`.
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Stored topics and latest readings.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InstallerVehicle"
+              examples:
+                nothing_set:
+                  summary: No topic set
+                  value:
+                    soc_topic: ""
+                    range_topic: ""
+                    range_unit: km
+                    charge_time_left_topic: ""
+                    charge_limit_topic: ""
+                    mqtt_state: connected
+                    readings: {soc: null, range: null, charge_time_left: null, charge_limit: null}
+                    refused: []
+                unreadable_value:
+                  summary: "Scenario: Unreadable value"
+                  value:
+                    soc_topic: car/soc
+                    range_topic: car/range
+                    range_unit: km
+                    charge_time_left_topic: ""
+                    charge_limit_topic: car/charge_limit
+                    mqtt_state: connected
+                    readings:
+                      soc: { error: not_a_number, age_ms: 500, retained: false }
+                      range: { value_milli: 312500, age_ms: 30000, retained: true }
+                      charge_time_left: null
+                      charge_limit: null
+                    refused: []
+                refused_by_the_broker:
+                  summary: "Scenario: Refused by the broker"
+                  value:
+                    soc_topic: car/soc
+                    range_topic: car/range
+                    range_unit: mi
+                    charge_time_left_topic: ""
+                    charge_limit_topic: ""
+                    mqtt_state: connected
+                    readings:
+                      soc: { value_milli: 62400, age_ms: 3000, retained: false }
+                      range: null
+                      charge_time_left: null
+                      charge_limit: null
+                    refused: [range_topic]
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          $ref: "#/components/responses/PinUnavailable"
+    put:
+      tags: [installer]
+      operationId: putInstallerVehicle
+      summary: Store the vehicle topics
+      description: |
+        Validates and stores the four topics and the unit in one write, and applies them without a
+        restart: the MQTT session ends, the four vehicle readings are cleared and the client
+        reconnects. Measurement readings, the received power limit, the voltage and what load
+        shedding and solar charging worked out stay. An empty topic clears it. A topic that is
+        under the stored base topic, used twice, or also a measurement topic is 422
+        `invalid_field` naming its field. The 200 comes once the record is stored and carries the
+        stored document, as the `GET` does. Refused with 409 `image_not_confirmed` until the
+        running image is marked valid; nothing is queued.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InstallerVehicleUpdate"
+            examples:
+              topics_stored:
+                summary: "Scenario: Topics stored"
+                value:
+                  soc_topic: car/soc
+                  range_topic: car/range
+                  range_unit: mi
+                  charge_time_left_topic: ""
+                  charge_limit_topic: ""
+              wildcard:
+                summary: "Scenario: Topic not valid (422)"
+                value:
+                  soc_topic: car/soc
+                  range_topic: car/#
+                  range_unit: km
+                  charge_time_left_topic: ""
+                  charge_limit_topic: ""
+              invalid_missing_unit:
+                summary: A missing field (400)
+                value:
+                  soc_topic: car/soc
+                  range_topic: ""
+                  charge_time_left_topic: ""
+                  charge_limit_topic: ""
+      responses:
+        "200":
+          description: Stored and applied.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InstallerVehicle"
+              examples:
+                topics_stored:
+                  summary: "Scenario: Topics stored"
+                  value:
+                    soc_topic: car/soc
+                    range_topic: car/range
+                    range_unit: mi
+                    charge_time_left_topic: ""
+                    charge_limit_topic: ""
+                    mqtt_state: connecting
+                    readings: {soc: null, range: null, charge_time_left: null, charge_limit: null}
+                    refused: []
+        "400":
+          description: Not JSON, an unknown or missing field, a wrong type, or a string far beyond its bound. Nothing stored.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorInvalidBody"
+              examples:
+                invalid_body:
+                  summary: Unknown field
+                  value:
+                    error:
+                      code: invalid_body
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          description: Nothing changed.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorPinNotSet"
+                  - $ref: "#/components/schemas/ErrorRecoveryRequired"
+                  - $ref: "#/components/schemas/ErrorImageNotConfirmed"
+              examples:
+                image_not_confirmed:
+                  summary: "Scenario: Too early or busy"
+                  value:
+                    error:
+                      code: image_not_confirmed
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "422":
+          description: Nothing stored. A field is outside its range or format.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorInvalidField"
+              examples:
+                invalid_topic:
+                  summary: "Scenario: Topic not valid"
+                  value:
+                    error:
+                      code: invalid_field
+                      field: range_topic
+                topic_too_long:
+                  summary: A topic over 52 bytes
+                  value:
+                    error:
+                      code: invalid_field
+                      field: soc_topic
+                      min: 0
+                      max: 52
+        "503":
+          description: |
+            Nothing changed. `storage_error`: the record write failed; the topics and values in
+            force stay. `busy`: the write could not be staged (a factory reset is running, or the
+            previous write of the MQTT, measurements or vehicle settings has not ended).
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorStorageError"
+                  - $ref: "#/components/schemas/ErrorBusy"
+              examples:
+                storage_error:
+                  summary: "Scenario: Write failed"
+                  value:
+                    error:
+                      code: storage_error
+                busy:
+                  summary: "Scenario: Too early or busy"
                   value:
                     error:
                       code: busy
@@ -4330,6 +4605,87 @@ components:
             solar: null
         settings_rev: 7
         session_limit: null
+        vehicle: null
+        boost: null
+        schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
+        closed_gates: []
+        requested:
+          kind: run
+          current_ma: 16000
+        measurements:
+          current_ma:
+            value: 15800
+            age_ms: 1200
+            stale: false
+          voltage_mv:
+            value: 231000
+            age_ms: 1200
+            stale: false
+          voltage_source: measured
+          temperature_ddegc:
+            value: 312
+            age_ms: 4200
+            stale: false
+          power_w:
+            value: 3650
+            age_ms: 4200
+            stale: false
+          controller_capacity_ma:
+            value: 32000
+            age_ms: 21000
+            stale: false
+        energy:
+          session_wh: 5320
+          session_charge_time_s: 6120
+          session_open: true
+          total_wh: 1235000
+        vehicle_connected: true
+        resume_in_ms: null
+        button_owned: true
+        events_dropped: 0
+        clock:
+          state: synced
+          last_sync_age_s: 812
+        installer:
+          pin_status: claimed
+          commissioned: true
+          limits_rev: 0
+          system_rev: 0
+          shedding_rev: 0
+          solar_rev: 0
+        shedding: {state: "off", fallback: null, reason: null, power_limit_w: null, inputs: {}}
+        solar: {enabled: false, state: "off", reason: null, hold_left_ms: null, grid_power_w: null, battery_power_w: null, solar_power_w: null}
+        warnings: []
+        firmware_update: null
+    StateVehicle:
+      summary: Charging with the four values of the car and a limit of 80 % in force
+      value:
+        seq: 42
+        link: up
+        status:
+          kind: charging
+          paused_by: null
+          fault_state: null
+        mode: normal
+        limits:
+          permanent_ma: 16000
+          temporary: null
+          user_limit_ma: 16000
+          installer_max_ma: 32000
+          controller_max_ma: 32000
+          permitted_ma: 16000
+          binding: user
+          caps:
+            comms_loss: null
+            cable: 20000
+            controller_max: 32000
+            installer: 32000
+            user: 16000
+            load_shedding: null
+            solar: null
+        settings_rev: 7
+        session_limit: {target_soc_pct: 80, reached: false}
+        vehicle: {soc_pct: 62, range_km: 312, charge_time_left_s: 5400, charge_limit_pct: 90, soc_age_s: 30, range_age_s: null}
         boost: null
         schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
         closed_gates: []
@@ -4409,6 +4765,7 @@ components:
             solar: null
         settings_rev: 7
         session_limit: null
+        vehicle: null
         boost: null
         schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
         closed_gates: []
@@ -4488,6 +4845,7 @@ components:
             solar: null
         settings_rev: 0
         session_limit: null
+        vehicle: null
         boost: null
         schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
         closed_gates: [installer_config_invalid]
@@ -4561,6 +4919,7 @@ components:
             solar: null
         settings_rev: 9
         session_limit: null
+        vehicle: null
         boost: null
         schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
         closed_gates: [mode_off]
@@ -4640,6 +4999,7 @@ components:
             solar: null
         settings_rev: 0
         session_limit: null
+        vehicle: null
         boost: null
         schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
         closed_gates: [installer_config_invalid]
@@ -4718,6 +5078,7 @@ components:
             solar: null
         settings_rev: 12
         session_limit: null
+        vehicle: null
         boost: null
         schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
         closed_gates: []
@@ -4787,6 +5148,7 @@ components:
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 32000, load_shedding: 25000, solar: null}
         settings_rev: 7
         session_limit: null
+        vehicle: null
         boost: null
         schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
         closed_gates: []
@@ -4827,6 +5189,7 @@ components:
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 32000, load_shedding: 11000, solar: null}
         settings_rev: 7
         session_limit: null
+        vehicle: null
         boost: null
         schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
         closed_gates: []
@@ -4867,6 +5230,7 @@ components:
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 32000, load_shedding: null, solar: 6000}
         settings_rev: 7
         session_limit: null
+        vehicle: null
         boost: null
         schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
         closed_gates: []
@@ -4907,6 +5271,7 @@ components:
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 32000, load_shedding: null, solar: 6000}
         settings_rev: 7
         session_limit: null
+        vehicle: null
         boost: null
         schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
         closed_gates: []
@@ -4947,6 +5312,7 @@ components:
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 32000, load_shedding: null, solar: 0}
         settings_rev: 7
         session_limit: null
+        vehicle: null
         boost: null
         schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
         closed_gates: [below_minimum]
@@ -4987,6 +5353,7 @@ components:
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 32000, load_shedding: 0, solar: null}
         settings_rev: 7
         session_limit: null
+        vehicle: null
         boost: null
         schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
         closed_gates: [below_minimum]
@@ -5027,6 +5394,7 @@ components:
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 32000, load_shedding: null, solar: null}
         settings_rev: 7
         session_limit: null
+        vehicle: null
         boost: null
         schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
         closed_gates: []
@@ -5067,6 +5435,7 @@ components:
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 32000, load_shedding: 25000, solar: null}
         settings_rev: 7
         session_limit: null
+        vehicle: null
         boost: null
         schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
         closed_gates: []
@@ -5107,6 +5476,7 @@ components:
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 16000, load_shedding: null, solar: null}
         settings_rev: 7
         session_limit: null
+        vehicle: null
         boost: null
         schedule: {enabled: true, rev: 1, in_slot: false, goal_reached: false, now_minute: 2580, next_minute: 2760}
         closed_gates: [schedule]
@@ -5147,6 +5517,7 @@ components:
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 16000, load_shedding: null, solar: null}
         settings_rev: 7
         session_limit: null
+        vehicle: null
         boost: null
         schedule: {enabled: true, rev: 1, in_slot: true, goal_reached: false, now_minute: 2760, next_minute: 3240}
         closed_gates: []
@@ -5187,6 +5558,7 @@ components:
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 16000, load_shedding: null, solar: null}
         settings_rev: 7
         session_limit: null
+        vehicle: null
         boost: null
         schedule: {enabled: true, rev: 1, in_slot: true, goal_reached: false, now_minute: 2940, next_minute: 3240}
         closed_gates: []
@@ -5227,6 +5599,7 @@ components:
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 16000, load_shedding: null, solar: null}
         settings_rev: 7
         session_limit: null
+        vehicle: null
         boost: null
         schedule: {enabled: true, rev: 1, in_slot: false, goal_reached: false, now_minute: 7920, next_minute: 11400}
         closed_gates: [schedule]
@@ -5267,6 +5640,7 @@ components:
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 16000, load_shedding: null, solar: null}
         settings_rev: 7
         session_limit: null
+        vehicle: null
         boost: null
         schedule: {enabled: true, rev: 1, in_slot: true, goal_reached: true, now_minute: 3060, next_minute: 3240}
         closed_gates: [schedule]
@@ -5307,6 +5681,7 @@ components:
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 16000, load_shedding: null, solar: 8000}
         settings_rev: 7
         session_limit: null
+        vehicle: null
         boost: null
         schedule: {enabled: true, rev: 1, in_slot: true, goal_reached: true, now_minute: 3660, next_minute: 3840}
         closed_gates: []
@@ -5347,6 +5722,7 @@ components:
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 16000, load_shedding: null, solar: 0}
         settings_rev: 7
         session_limit: null
+        vehicle: null
         boost: null
         schedule: {enabled: true, rev: 1, in_slot: true, goal_reached: true, now_minute: 3660, next_minute: 3840}
         closed_gates: [below_minimum]
@@ -5387,6 +5763,7 @@ components:
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 16000, load_shedding: null, solar: null}
         settings_rev: 7
         session_limit: null
+        vehicle: null
         boost: null
         schedule: {enabled: true, rev: 1, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
         closed_gates: [schedule]
@@ -5427,6 +5804,7 @@ components:
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 16000, load_shedding: null, solar: null}
         settings_rev: 7
         session_limit: null
+        vehicle: null
         boost: null
         schedule: {enabled: false, rev: 1, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
         closed_gates: [schedule]
@@ -5467,6 +5845,7 @@ components:
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 16000, load_shedding: null, solar: 8000}
         settings_rev: 7
         session_limit: null
+        vehicle: null
         boost: null
         schedule: {enabled: true, rev: 1, in_slot: false, goal_reached: false, now_minute: 2280, next_minute: 2760}
         closed_gates: []
@@ -5507,6 +5886,7 @@ components:
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 16000, load_shedding: null, solar: 0}
         settings_rev: 7
         session_limit: null
+        vehicle: null
         boost: null
         schedule: {enabled: true, rev: 1, in_slot: false, goal_reached: false, now_minute: 2280, next_minute: 2760}
         closed_gates: [below_minimum]
@@ -5547,6 +5927,7 @@ components:
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 16000, load_shedding: null, solar: null}
         settings_rev: 7
         session_limit: null
+        vehicle: null
         boost: {left_s: 5400}
         schedule: {enabled: true, rev: 1, in_slot: false, goal_reached: false, now_minute: 2580, next_minute: 2760}
         closed_gates: []
@@ -5587,6 +5968,7 @@ components:
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 16000, load_shedding: null, solar: null}
         settings_rev: 7
         session_limit: null
+        vehicle: null
         boost: {left_s: null}
         schedule: {enabled: true, rev: 1, in_slot: false, goal_reached: false, now_minute: 2580, next_minute: 2760}
         closed_gates: []
@@ -5627,6 +6009,7 @@ components:
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 16000, load_shedding: null, solar: null}
         settings_rev: 7
         session_limit: null
+        vehicle: null
         boost: {left_s: 7200}
         schedule: {enabled: true, rev: 1, in_slot: false, goal_reached: false, now_minute: 3240, next_minute: 4200}
         closed_gates: []
@@ -5667,6 +6050,7 @@ components:
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 16000, load_shedding: null, solar: null}
         settings_rev: 7
         session_limit: {target_wh: 10000, used_wh: 10000, reached: true}
+        vehicle: null
         boost: {left_s: 7200}
         schedule: {enabled: true, rev: 1, in_slot: false, goal_reached: false, now_minute: 2580, next_minute: 2760}
         closed_gates: [session_limit]
@@ -5810,6 +6194,110 @@ components:
         reached:
           type: boolean
           description: The whole energy was counted; the charge is paused until the limit ends.
+    SessionLimitSoc:
+      type: object
+      additionalProperties: false
+      required: [target_soc_pct, reached]
+      description: A limit on the state of charge of the car.
+      properties:
+        target_soc_pct:
+          type: integer
+          minimum: 1
+          maximum: 100
+          description: State of charge asked for, in %.
+        reached:
+          type: boolean
+          description: A new value of this plug-in was at or above the target; the charge is paused until the limit ends.
+    SessionLimitRangeKm:
+      type: object
+      additionalProperties: false
+      required: [target_range_km, reached]
+      description: A limit on the range of the car, in km.
+      properties:
+        target_range_km:
+          type: integer
+          minimum: 10
+          maximum: 1000
+          description: Range asked for, in km. It keeps its unit when the installer changes `range_unit`.
+        reached:
+          type: boolean
+          description: A new value of this plug-in was at or above the target; the charge is paused until the limit ends.
+    SessionLimitRangeMi:
+      type: object
+      additionalProperties: false
+      required: [target_range_mi, reached]
+      description: A limit on the range of the car, in miles.
+      properties:
+        target_range_mi:
+          type: integer
+          minimum: 10
+          maximum: 1000
+          description: Range asked for, in miles. It keeps its unit when the installer changes `range_unit`.
+        reached:
+          type: boolean
+          description: A new value of this plug-in was at or above the target; the charge is paused until the limit ends.
+    Vehicle:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      description: |
+        One member per topic set; a member whose topic is not set is absent. A value is `null` when
+        not available: nothing received since the start or since a store of the MQTT, measurement
+        or vehicle settings, the latest message not a number in range, or older than 86400 s.
+        Values are whole numbers rounded down. `range_km` or `range_mi` follows the stored
+        `range_unit`; never both. `soc_age_s` is present exactly when `soc_pct` is, and
+        `range_age_s` exactly when `range_km` or `range_mi` is. Unplugging keeps the values.
+      properties:
+        soc_pct:
+          type: [integer, "null"]
+          minimum: 0
+          maximum: 100
+          description: State of charge, in %.
+        range_km:
+          type: [integer, "null"]
+          minimum: 0
+          maximum: 2000
+        range_mi:
+          type: [integer, "null"]
+          minimum: 0
+          maximum: 2000
+        charge_time_left_s:
+          type: [integer, "null"]
+          minimum: 1
+          maximum: 604800
+          description: |
+            The received time less its age. Only while a charge runs, from a live (not retained)
+            message received since the charge last started; `null` once it reaches 0.
+        charge_limit_pct:
+          type: [integer, "null"]
+          minimum: 0
+          maximum: 100
+          description: The car's own charge limit, in %. Nova only shows it.
+        soc_age_s:
+          type: [integer, "null"]
+          minimum: 0
+          maximum: 86400
+          description: Time since the state of charge was received; `null` when it is retained (its true age is unknown) or not available.
+        range_age_s:
+          type: [integer, "null"]
+          minimum: 0
+          maximum: 86400
+          description: As `soc_age_s`, for the range.
+      dependentRequired:
+        soc_pct: [soc_age_s]
+        soc_age_s: [soc_pct]
+        range_km: [range_age_s]
+        range_mi: [range_age_s]
+      dependentSchemas:
+        range_km:
+          properties:
+            range_mi: false
+        range_age_s:
+          anyOf:
+            - properties: {range_km: true}
+              required: [range_km]
+            - properties: {range_mi: true}
+              required: [range_mi]
     Boost:
       type: object
       additionalProperties: false
@@ -6168,11 +6656,11 @@ components:
       type: object
       additionalProperties: false
       description: |
-        Canonical charger state (design D6). Serialised size ≤ 3120 bytes (`m2-schedule-boost` adds `boost` and `schedule`; `m2-session-limits` adds `session_limit`; `m2-solar-divert` D11; `m2-load-shedding` D10; `m1-web-ui` D9: 1.1 adds
+        Canonical charger state (design D6). Serialised size ≤ 3344 bytes (`m3-vehicle-data` adds `vehicle` and the vehicle limits; `m2-schedule-boost` adds `boost` and `schedule`; `m2-session-limits` adds `session_limit`; `m2-solar-divert` D11; `m2-load-shedding` D10; `m1-web-ui` D9: 1.1 adds
         `vehicle_connected`, `limits.caps` and `installer.limits_rev` / `installer.system_rev`;
         `m2-phases-energy-meter` adds `measurements.power_w` and `energy`, and drops the
         controller-sourced `charge_time_s`, `session_energy_wh` and `lifetime_energy_wh`).
-      required: [seq, link, status, mode, limits, settings_rev, session_limit, boost, schedule, closed_gates, requested, measurements, energy, vehicle_connected, resume_in_ms, button_owned, events_dropped, clock, installer, shedding, solar, warnings, firmware_update]
+      required: [seq, link, status, mode, limits, settings_rev, session_limit, vehicle, boost, schedule, closed_gates, requested, measurements, energy, vehicle_connected, resume_in_ms, button_owned, events_dropped, clock, installer, shedding, solar, warnings, firmware_update]
       properties:
         seq:
           type: integer
@@ -6237,10 +6725,24 @@ components:
             The session limit in force (`POST /api/v1/commands/session-limit`), `null` when there is
             none. On the event stream, a change of the target or of `reached` is sent like a change
             of mode; a change of `used_wh` or `used_s` alone follows the rate of the session energy
-            and charging time.
+            and charging time. A limit by state of charge or range counts nothing: it has no
+            `used`, and the present value is in `vehicle`.
           oneOf:
             - $ref: "#/components/schemas/SessionLimitDuration"
             - $ref: "#/components/schemas/SessionLimitEnergy"
+            - $ref: "#/components/schemas/SessionLimitSoc"
+            - $ref: "#/components/schemas/SessionLimitRangeKm"
+            - $ref: "#/components/schemas/SessionLimitRangeMi"
+            - type: "null"
+        vehicle:
+          description: |
+            The values of the car read over MQTT (`GET /api/v1/installer/vehicle`), `null` while no
+            vehicle topic is set. On the event stream, a value or `null` that changes is sent like a
+            change of mode, and so is an age that becomes or stops being `null`. An age that grows and
+            a remaining charge time that elapses send nothing by themselves; the end of the remaining
+            time, or a message that moves its expected end, does.
+          oneOf:
+            - $ref: "#/components/schemas/Vehicle"
             - type: "null"
         boost:
           description: |
@@ -6702,7 +7204,7 @@ components:
       additionalProperties: false
       minProperties: 1
       maxProperties: 1
-      description: Exactly one of `duration_s` or `energy_wh`.
+      description: Exactly one of `duration_s`, `energy_wh`, `soc_pct`, `range_km` or `range_mi`.
       properties:
         duration_s:
           type: integer
@@ -6714,6 +7216,21 @@ components:
           minimum: 0
           maximum: 4294967295
           description: Energy, 1000 to 200000 Wh; outside that, 422 `energy_out_of_range`.
+        soc_pct:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+          description: State of charge, 1 to 100 %; outside that, 422 `soc_out_of_range`.
+        range_km:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+          description: Range, 10 to 1000 km; outside that, 422 `range_out_of_range`.
+        range_mi:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+          description: Range, 10 to 1000 miles; outside that, 422 `range_out_of_range`.
     BoostCommand:
       type: object
       additionalProperties: false
@@ -7304,7 +7821,7 @@ components:
           maxLength: 48
           description: |
             1 to 32 bytes. The topic of the published values, `<base_topic>/…`. No stored
-            measurement topic is under `<base_topic>/`. Refused: `homeassistant`, a topic under
+            measurement or vehicle topic is under `<base_topic>/`. Refused: `homeassistant`, a topic under
             it, and a last level `set`.
         home_assistant:
           type: boolean
@@ -7449,6 +7966,88 @@ components:
             `retained`, so a value is there at once after a connect. Absent means `false`, the safe
             default: a client that does not know the option turns it off rather than keeping it.
             Storing it, either way, clears the readings and starts a new session.
+    InstallerVehicle:
+      type: object
+      additionalProperties: false
+      required: [soc_topic, range_topic, range_unit, charge_time_left_topic, charge_limit_topic, mqtt_state, readings, refused]
+      properties:
+        soc_topic:
+          type: string
+          maxLength: 52
+        range_topic:
+          type: string
+          maxLength: 52
+        range_unit:
+          type: string
+          enum: [km, mi]
+          description: "`km` when never stored."
+        charge_time_left_topic:
+          type: string
+          maxLength: 52
+        charge_limit_topic:
+          type: string
+          maxLength: 52
+        mqtt_state:
+          $ref: "#/components/schemas/MqttState"
+        readings:
+          type: object
+          additionalProperties: false
+          required: [soc, range, charge_time_left, charge_limit]
+          properties:
+            soc:
+              oneOf: [{ $ref: "#/components/schemas/MqttReading" }, { type: "null" }]
+              description: State of charge (thousandths of %).
+            range:
+              oneOf: [{ $ref: "#/components/schemas/MqttReading" }, { type: "null" }]
+              description: Range (thousandths of `range_unit`).
+            charge_time_left:
+              oneOf: [{ $ref: "#/components/schemas/MqttReading" }, { type: "null" }]
+              description: Remaining charge time as received (milliseconds).
+            charge_limit:
+              oneOf: [{ $ref: "#/components/schemas/MqttReading" }, { type: "null" }]
+              description: The car's own charge limit (thousandths of %).
+        refused:
+          type: array
+          maxItems: 4
+          uniqueItems: true
+          items:
+            type: string
+            enum: [soc_topic, range_topic, charge_time_left_topic, charge_limit_topic]
+          description: |
+            The topics that the broker refused, or did not answer within 10 s, in the present
+            session; empty otherwise. The session stays, and `mqtt_state` stays `connected`.
+    InstallerVehicleUpdate:
+      type: object
+      additionalProperties: false
+      required: [soc_topic, range_topic, range_unit, charge_time_left_topic, charge_limit_topic]
+      description: |
+        The whole document. The schema states type-level bounds only; a topic a little over its
+        bound or one that breaks a rule in a `description` is 422 `invalid_field` naming the field,
+        and one far beyond it is 400. Lengths are UTF-8 bytes on the server. Every topic: empty (not
+        subscribed) or at most 52 bytes, no NUL, `+` or `#`, not starting with `$`, no leading or
+        trailing `/`, not under the stored `<base_topic>/`, and distinct from the other vehicle
+        topics and from the measurement topics. Each topic carries a raw number.
+      properties:
+        soc_topic:
+          type: string
+          maxLength: 72
+          description: State of charge, 0 to 100 %.
+        range_topic:
+          type: string
+          maxLength: 72
+          description: Range, 0 to 2000, in `range_unit`.
+        range_unit:
+          type: string
+          maxLength: 8
+          description: '`"km"` or `"mi"`. Nova converts nothing.'
+        charge_time_left_topic:
+          type: string
+          maxLength: 72
+          description: Remaining charge time, 0 to 604800 s.
+        charge_limit_topic:
+          type: string
+          maxLength: 72
+          description: The car's own charge limit, 0 to 100 %.
     InstallerApPasswordUpdate:
       type: object
       additionalProperties: false
@@ -7638,6 +8237,7 @@ components:
                 solar: null
             settings_rev: 0
             session_limit: null
+            vehicle: null
             boost: null
             schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
             closed_gates: [controller_fault]
@@ -7706,6 +8306,7 @@ components:
                 solar: null
             settings_rev: 0
             session_limit: null
+            vehicle: null
             boost: null
             schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
             closed_gates: []
@@ -7792,6 +8393,7 @@ components:
                 solar: null
             settings_rev: 0
             session_limit: null
+            vehicle: null
             boost: null
             schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
             closed_gates: []
@@ -8510,6 +9112,66 @@ components:
             max_wh:
               type: integer
               minimum: 0
+    ErrorSocOutOfRange:
+      description: 422. State of charge outside its bounds.
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code, min_pct, max_pct]
+          properties:
+            code:
+              const: soc_out_of_range
+            min_pct:
+              type: integer
+              minimum: 0
+            max_pct:
+              type: integer
+              minimum: 0
+    ErrorRangeOutOfRange:
+      description: 422. Range outside its bounds, in the unit of the request (`min_km` and `max_km`, or `min_mi` and `max_mi`).
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: range_out_of_range
+            min_km:
+              type: integer
+              minimum: 0
+            max_km:
+              type: integer
+              minimum: 0
+            min_mi:
+              type: integer
+              minimum: 0
+            max_mi:
+              type: integer
+              minimum: 0
+          oneOf:
+            - required: [min_km, max_km]
+            - required: [min_mi, max_mi]
+    ErrorVehicleValueUnavailable:
+      description: 409. The state of charge or the range that the limit needs is not available, in the unit of the request.
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: vehicle_value_unavailable
     ErrorInvalidField:
       description: |
         422. A configuration value outside its range or format. `min` and `max` are the value
