@@ -929,6 +929,8 @@ paths:
                     time_zone: {name: Asia/Kolkata, offset_min: 330, summer: null}
         "403":
           $ref: "#/components/responses/OriginRejected"
+        "503":
+          $ref: "#/components/responses/Busy"
     put:
       tags: [schedule]
       operationId: putSchedule

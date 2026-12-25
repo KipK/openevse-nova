@@ -14,6 +14,7 @@ use crate::charger_support::house::{option_on, House, Sun};
 use crate::charger_support::ChargerHarness;
 use crate::commands::{charging, post};
 use crate::contract::assert_declared;
+use crate::link_support::FakeController;
 use crate::samples::{error_exchange, exchange, request, route, sample, Exchange};
 use crate::state::{context, get_state};
 
@@ -547,6 +548,42 @@ fn scenario_mode_normal() {
         (409, r#"{"error":{"code":"boost_not_needed"}}"#)
     );
     assert_eq!(h.ch.boost(), None);
+}
+
+#[test]
+fn a_boost_is_refused_as_a_resume_would_be() {
+    let refused = |h: &mut ChargerHarness, body: &str, case: &str| {
+        let ex = post(h, BOOST, r#"{"duration_s":7200}"#, case);
+        assert_eq!((ex.status, ex.body.as_str()), (409, body));
+        assert_eq!(h.ch.boost(), None);
+    };
+
+    let mut h = scheduled(night(), Some(TUESDAY_19H));
+    post(&mut h, MODE, r#"{"mode":"off"}"#, "mode_off");
+    refused(&mut h, r#"{"error":{"code":"mode_off"}}"#, "boost_mode_off");
+
+    let mut h = scheduled(night(), Some(TUESDAY_19H));
+    post(&mut h, MODE, r#"{"mode":"scheduled"}"#, "mode_scheduled");
+    h.ctl.state = 0xFF;
+    let at = h.ctl.at_line();
+    h.inject(&at);
+    refused(
+        &mut h,
+        r#"{"error":{"code":"controller_disabled"}}"#,
+        "boost_disabled",
+    );
+
+    let mut ctl = FakeController::charging_v9();
+    ctl.heartbeat_supported = false;
+    let mut h = ChargerHarness::started(ctl, 16_000);
+    h.advance(60_000);
+    h.ch.set_schedule(night());
+    post(&mut h, MODE, r#"{"mode":"scheduled"}"#, "mode_scheduled");
+    refused(
+        &mut h,
+        r#"{"error":{"code":"gate_closed","gates":["heartbeat_unavailable"]}}"#,
+        "boost_gate_closed",
+    );
 }
 
 #[test]
