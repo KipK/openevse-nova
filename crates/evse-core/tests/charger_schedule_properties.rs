@@ -19,6 +19,7 @@ use evse_core::schedule::{Schedule, Slot, MAX_SLOTS};
 use link_support::{Cause, Override};
 use proptest::prelude::*;
 use proptest::test_runner::{TestError, TestRunner};
+use rapi::link::Health;
 use std::cell::RefCell;
 
 const WAKE_MS: u64 = 1_000;
@@ -427,6 +428,11 @@ fn any_sequence() {
         for op in ops {
             step(&mut house, op, met)?;
         }
+        // Whatever the line lost, it is good again, and the charge that must stop does.
+        house.h.ctl.clear_overrides();
+        house.h.noise.clear();
+        house.run(30_000);
+        prop_assert_eq!(house.h.health(), Health::Up);
         one_answer_per_decision(&house)?;
         met.add(&house.h.decision.seen);
         Ok(())

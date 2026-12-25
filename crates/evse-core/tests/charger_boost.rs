@@ -609,10 +609,10 @@ fn scenario_boost_stopped_at_once() {
     assert_eq!(house.h.status(), WAITS);
 }
 
-/// Solar-divert, "Only Nova's own start command puts a start in progress": a wake at the charger, read
-/// while the `$FE` waits for its reply, ends no start; the next reading does. Found by `any_sequence`.
+/// Spec solar-divert, too: a wake at the charger, read while the `$FE` waits for its reply, ends no
+/// start; the next reading does. Found by `any_sequence`.
 #[test]
-fn a_wake_read_before_the_reply_does_not_end_the_start() {
+fn scenario_reply_that_never_comes() {
     let mut house = waiting();
     house.h.ctl.override_next("FE", Override::Mute);
     house.h.ctl.override_next("GS", Override::Mute);

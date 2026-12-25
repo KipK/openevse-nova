@@ -95,6 +95,9 @@ use rapi::ConsoleCommand;
 use std::collections::VecDeque;
 
 pub const INSTALLER_MAX_MA: u32 = 32_000;
+/// A charge that must stop does within this time on a good line: one period of the state readings, for a
+/// wake that nothing announced, and the `$FS`.
+const STOP_MS: u64 = 6_000;
 /// The harness clock never reaches `u64::MAX`: there every saturated deadline is due at
 /// once and frames never stop (design D13), which no firmware clock reaches.
 pub const CLOCK_END_MS: u64 = u64::MAX - 1;
@@ -282,6 +285,11 @@ pub struct ChargerHarness {
     pub gs_latency_ms: u64,
     /// For each of Nova's next frames, whether the line loses it.
     pub noise: VecDeque<bool>,
+    /// Whether the vehicle must stop drawing [`STOP_MS`] after Nova must pause: on in
+    /// `House::with_schedule`.
+    pub stops: bool,
+    /// The vehicle may draw and must not, on a good line, since then.
+    draws_since_ms: Option<u64>,
     /// Nova's latest state reading that tells nothing of its last start.
     read_before_start: Option<Observed<u8>>,
     /// Receive times of the active state readings Nova took (`$GS` replies and `$AT`), in
@@ -386,6 +394,8 @@ impl ChargerHarness {
             reapplied: Vec::new(),
             gs_latency_ms: 0,
             noise: VecDeque::new(),
+            stops: false,
+            draws_since_ms: None,
             read_before_start: None,
             active_read_ms: Vec::new(),
             next_console_id: 0,
@@ -934,6 +944,7 @@ impl ChargerHarness {
             if !self.step() {
                 self.check_resent_corrected();
                 self.check_offer();
+                self.check_stopped();
                 return;
             }
         }
@@ -1499,6 +1510,39 @@ impl ChargerHarness {
                 );
             }
         }
+    }
+
+    /// The gates and the frames say nothing of a controller that did not follow: a `$FS` lost, or a
+    /// wake after it. The time starts again on a line that loses frames, or while the link is not up.
+    /// An external stop is not in the list: whatever wakes the controller ends it.
+    fn check_stopped(&mut self) {
+        if !self.stops || !matches!(self.ctl.state, 0x02 | 0x03) {
+            self.draws_since_ms = None;
+            return;
+        }
+        let good_line = !self.ctl.mute
+            && self.noise.is_empty()
+            && self.ctl.pending_overrides() == 0
+            && self.health() == Health::Up;
+        let state = self.ch.state(self.now);
+        let nothing = decision::shown(&self.ch, self.now) == decision::Decides::Nothing;
+        let caps_ma = [Some(self.current_bound_ma()), self.grid_cap_ma()];
+        let must_stop = self.mode_off
+            || nothing
+            || state.requested == ControllerTarget::Pause
+            || caps_ma.into_iter().flatten().any(|ma| ma < MIN_LIMIT_MA)
+            || self.user_pause_truth().is_some();
+        if !good_line || !must_stop {
+            self.draws_since_ms = None;
+            return;
+        }
+        let since_ms = *self.draws_since_ms.get_or_insert(self.now);
+        assert!(
+            self.now - since_ms <= STOP_MS,
+            "still in {:#04x} at {}, to stop since {since_ms}: {state:?}",
+            self.ctl.state,
+            self.now
+        );
     }
 
     /// The end of the exception for the re-send after a reboot (module documentation).
