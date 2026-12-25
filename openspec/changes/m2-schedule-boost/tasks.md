@@ -44,7 +44,7 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 
 - [x] 4.1 Contract first: `openapi.yaml` for the resource, the commands, the mode, the state fields and the codes. Verify: examples validate, `api_version` unchanged [L1]
 - [x] 4.2 Resource, commands, state (`rust-dev`). Verify: the scenarios of "Schedule resource", "Mode Scheduled in the API", "Boost commands", "State reports the schedule and the Boost", "Sun outside the slots", "Sun in a slot with the goal reached", "Schedule without a token"; the widest state fits its buffer [L1]
-- [ ] 4.3 Glue: the level cell, buffer, `ota.rs` assert, figures of `test_stream_heap.py` (`esp-firmware-dev`). Verify: both releases build under their gates, margin at least 1,000 B; `test_stream_heap.py` passes [L1 size, L2]
+- [x] 4.3 Glue: the level cell, buffer, `ota.rs` assert, figures of `test_stream_heap.py` (`esp-firmware-dev`). Verify: both releases build under their gates, margin at least 1,000 B; `test_stream_heap.py` passes [L1 size, L2]
 - [x] 4.4 Code review by a read-only `rust-dev`. Verify: findings fixed or answered
 
 ## 5. Web UI and docs (`web-ui-dev`)
@@ -60,9 +60,9 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 
 ## 6. Emulated chain [L2]
 
-- [ ] 6.1 A slot two minutes ahead with a local time server: waits, starts, stops, starts again; no answer from the time server, then no server set: waits, then Boost. Verify: a test in `tests/l2/` passes on `test esp32s3` [L2]
-- [ ] 6.2 Power cut and Nova restart: in a slot, outside, during a Boost. Verify: the same test file [L2]
-- [ ] 6.3 Flash writes over a slot start, a slot end and a Boost. Verify: no `config: store User` line in the log, and as many of `Energy` as for the same charge in mode Normal [L2]
+- [x] 6.1 A slot two minutes ahead with a local time server: waits, starts, stops, starts again; no answer from the time server, then no server set: waits, then Boost. Verify: a test in `tests/l2/` passes on `test esp32s3` [L2]
+- [x] 6.2 Power cut and Nova restart: in a slot, outside, during a Boost. Verify: the same test file [L2]
+- [x] 6.3 Flash writes over a slot start, a slot end and a Boost. Verify: no `config: store User` line in the log, and as many of `Energy` as for the same charge in mode Normal [L2]
 - [ ] 6.4 `tools/check.sh` on the merged tree. Verify: it passes [L1, L2]
 
 ## 7. Hardware [L3], owner
