@@ -37,7 +37,7 @@ Nova SHALL compare the present local time with the slots, never count edges, so 
 - **THEN** the charge is paused at most once, and starts again by the resume rules
 
 ### Requirement: A start in progress finishes first
-While a start of Nova's is in progress, as `solar-divert` defines it, the end of a slot, a goal reached, a changed schedule or the end of a Boost SHALL take effect only when its outcome is read, 15000 ms at most after the first start command. A pause command, mode Off, any other gate and every current cap SHALL NOT wait. A start in progress SHALL never open the schedule gate.
+While a start of Nova's is in progress, as `solar-divert` defines it, the end of a slot, a goal reached, a changed schedule, the end of a Boost or a change to mode Scheduled SHALL take effect only when its outcome is read, 15000 ms at most after the first start command. A change of mode after which the sun decides, a pause command, mode Off, any other gate and every current cap SHALL NOT wait. A start in progress SHALL never open the schedule gate.
 
 #### Scenario: Boost stopped at once
 - **WHEN** a Boost ends an external stop in mode Solar without sun, `$FE` is sent, and the Boost is stopped 1 s later
@@ -52,7 +52,7 @@ While a start of Nova's is in progress, as `solar-divert` defines it, the end of
 - **THEN** `$FS` is the next control frame
 
 ### Requirement: A start without an answer gives an external stop back
-When a slot, a goal, a changed schedule or a Boost ends and the decision is no longer the one of mode Normal, while a start command has no final answer, the resume behind that start SHALL be cancelled: an external stop that it was to end SHALL be in force again, until a reading shows the controller awake or a new resume. A resume whose start command has not been sent SHALL wait as "Waiting for the schedule follows the rules of waiting for the sun" says.
+When the decision leaves the one of mode Normal while a start command has no final answer, other than by a change of mode after which the sun decides, the resume behind that start SHALL be cancelled: an external stop that it was to end SHALL be in force again, until a reading shows the controller awake or a new resume. A resume whose start command has not been sent SHALL wait as "Waiting for the schedule follows the rules of waiting for the sun" says.
 
 #### Scenario: Boost stopped, no answer
 - **WHEN** a Boost ends an external stop in mode Scheduled outside the slots, `$FE` gets no final answer, the state is still read as 0xFE, and the Boost is stopped 1 s later
@@ -69,6 +69,14 @@ When a slot, a goal, a changed schedule or a Boost ends and the decision is no l
 #### Scenario: Boost stopped before the start command
 - **WHEN** a Boost is accepted on an external stop inside the minimum off time, and is stopped before `$FE` is sent
 - **THEN** no `$FE` is sent before the next slot, and the next slot starts the charge
+
+#### Scenario: Mode Scheduled chosen, no answer
+- **WHEN** a resume of an external stop is accepted in mode Normal, `$FE` is sent and gets no final answer, and mode Scheduled is set outside the slots
+- **THEN** the schedule gate closes 15000 ms after the first `$FE` at the latest, and the status is "paused externally"
+
+#### Scenario: Mode Solar chosen, no answer
+- **WHEN** a Boost ends an external stop in mode Scheduled, `$FE` is sent and gets no final answer, the link stays up, and mode Solar is set
+- **THEN** the sun decides in the same turn and the resume waits for it, as after the same change from mode Normal today
 
 #### Scenario: Cloud in mode Solar
 - **WHEN** a resume of an external stop is accepted in mode Solar, `$FE` is sent and gets no final answer, the link stays up, and the sun is lost for 15000 ms
