@@ -2,6 +2,7 @@
 //! `evse-core` refactor cannot change it. No `Debug`: `SystemV1`, `ProvisioningV1` and `MqttV1`
 //! hold secrets.
 //! Never reorder or retype a field: add a new version instead (design D5).
+use evse_core::schedule::{MAX_SLOTS, MAX_ZONE_NAME_BYTES};
 use heapless::{String, Vec};
 use serde::{Deserialize, Serialize};
 
@@ -12,6 +13,8 @@ pub(crate) enum ModeV1 {
     /// Added within v1 (m2-solar-divert D7): an image from before it reads the record as
     /// unreadable, which is mode Off.
     Solar,
+    /// Only in a user record of v3, beside a schedule that is on (m2-schedule-boost D8).
+    Scheduled,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -46,6 +49,51 @@ pub(crate) struct SessionLimitV1 {
 pub(crate) struct UserV2 {
     pub v1: UserV1,
     pub session_limit: Option<SessionLimitV1>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct SlotV1 {
+    pub days: u8,
+    pub start_minute: u16,
+    pub end_minute: u16,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct ChangeV1 {
+    pub month: u8,
+    pub week: u8,
+    pub weekday: u8,
+    pub minute: u16,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct SummerV1 {
+    pub offset_min: i16,
+    pub start: ChangeV1,
+    pub end: ChangeV1,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct ZoneV1 {
+    pub name: String<MAX_ZONE_NAME_BYTES>,
+    pub offset_min: i16,
+    pub summer: Option<SummerV1>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct ScheduleV1 {
+    pub enabled: bool,
+    pub slots: Vec<SlotV1, MAX_SLOTS>,
+    pub sun_outside: bool,
+    pub goal_wh: Option<u32>,
+    pub zone: Option<ZoneV1>,
+}
+
+/// v2 plus the schedule (m2-schedule-boost D8). Written only with a schedule.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct UserV3 {
+    pub v2: UserV2,
+    pub schedule: ScheduleV1,
 }
 
 #[derive(Serialize, Deserialize)]

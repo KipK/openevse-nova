@@ -111,11 +111,13 @@ fn rollback_safe_lists_every_kind_at_its_current_version() {
     assert!(ROLLBACK_SAFE
         .iter()
         .all(|(k, _)| !matches!(k, RecordKey::Energy | RecordKey::Mqtt)));
-    // The user record: v1 without a session limit, v2 with one, after the mark
-    // (m2-session-limits D6).
-    assert_eq!(config::current_version(RecordKey::User), 2);
+    // The user record: v1 without a session limit nor a schedule, v2 and v3 with one, after the
+    // mark (m2-session-limits D6, m2-schedule-boost D8).
+    assert_eq!(config::current_version(RecordKey::User), 3);
     assert!(ROLLBACK_SAFE.contains(&(RecordKey::User, 1)));
-    assert!(!ROLLBACK_SAFE.contains(&(RecordKey::User, 2)));
+    for version in [2, 3] {
+        assert!(!ROLLBACK_SAFE.contains(&(RecordKey::User, version)));
+    }
     assert_eq!(config::current_version(RecordKey::Installer), 4);
     assert_eq!(config::current_version(RecordKey::Mqtt), 4);
     assert!(ROLLBACK_SAFE.contains(&(RecordKey::Installer, 1)));

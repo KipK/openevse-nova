@@ -4,10 +4,11 @@
 use core::ops::RangeInclusive;
 
 use evse_core::charger::{
-    LimitValue, SessionLimit, UserSettings, MIN_LIMIT_MA, SESSION_LIMIT_MAX_S,
+    LimitValue, Mode, SessionLimit, UserSettings, MIN_LIMIT_MA, SESSION_LIMIT_MAX_S,
     SESSION_LIMIT_MAX_WH, SESSION_LIMIT_MIN_S, SESSION_LIMIT_MIN_WH, TEMPORARY_MAX_S,
     TEMPORARY_MIN_S,
 };
+use evse_core::schedule::{Schedule, Slot, MAX_GOAL_WH, MIN_GOAL_WH};
 use evse_core::shedding::{Fallback, Settings as Shedding};
 use evse_core::solar::{Battery, Reference, Settings as Solar};
 
@@ -15,7 +16,7 @@ use heapless::{String, Vec};
 
 use crate::error::FieldError;
 use crate::record::{
-    Installer, MqttMeasurements, MqttProtocol, MqttSettings, PinRecord, SystemConfig,
+    Installer, MqttMeasurements, MqttProtocol, MqttSettings, PinRecord, SystemConfig, UserRecord,
 };
 use crate::secret::Secret;
 
@@ -287,6 +288,51 @@ pub fn validate_session_limit(limit: &SessionLimit) -> Result<(), FieldError> {
         ),
     };
     range_u32(field, value, &range)
+}
+
+/// What the user sets for mode Scheduled (m2-schedule-boost D2, D3): each slot, the goal and the
+/// zone in their bounds; while on, at least one slot and a zone. Accepts what
+/// [`Schedule::is_valid`] accepts, and names the field that it refuses.
+pub fn validate_schedule(s: &Schedule) -> Result<(), FieldError> {
+    let slots = s.slots.as_slice();
+    if !slots.iter().all(Slot::is_valid) {
+        return Err(FieldError::format(
+            "slots",
+            "at least one day, minutes 0 to 1439",
+        ));
+    }
+    if let Some(wh) = s.goal_wh {
+        range_u32("goal_wh", wh, &(MIN_GOAL_WH..=MAX_GOAL_WH))?;
+    }
+    if s.zone.as_ref().is_some_and(|z| !z.is_valid()) {
+        return Err(FieldError::format("time_zone", "a valid time zone rule"));
+    }
+    if s.enabled && slots.is_empty() {
+        return Err(FieldError::format("slots", "at least one while enabled"));
+    }
+    if s.enabled && s.zone.is_none() {
+        return Err(FieldError::format("time_zone", "required while enabled"));
+    }
+    Ok(())
+}
+
+/// The slots of `s` can decide: mode Scheduled is only stored beside such a schedule
+/// (m2-schedule-boost D8, INV9).
+pub(crate) fn schedule_decides(s: &Schedule) -> bool {
+    s.enabled && s.is_valid()
+}
+
+/// What a user record may hold, on write and on read.
+pub(crate) fn validate_user_record(u: &UserRecord) -> Result<(), FieldError> {
+    validate_user(&u.settings)?;
+    if let Some(limit) = &u.limit {
+        validate_session_limit(limit)?;
+    }
+    validate_schedule(&u.schedule)?;
+    if u.settings.mode == Mode::Scheduled && !schedule_decides(&u.schedule) {
+        return Err(FieldError::format("mode", "scheduled needs a schedule"));
+    }
+    Ok(())
 }
 
 pub fn validate_pin_record(p: &PinRecord) -> Result<(), FieldError> {

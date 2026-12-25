@@ -26,7 +26,6 @@ const FLOOR_S: u64 = 1_767_225_600;
 
 fn assert_valid_user(u: &UserSettings) {
     assert!((6_000..=80_000).contains(&u.permanent_ma));
-    assert!(matches!(u.mode, Mode::Normal | Mode::Off | Mode::Solar));
     if let Some(t) = u.temporary {
         assert!((6_000..=80_000).contains(&t.limit_ma));
         assert!(t.set_at_unix_s >= FLOOR_S);
@@ -46,6 +45,11 @@ fn assert_valid(rec: &Record) {
                 Some(LimitValue::EnergyWh(wh)) => assert!((1_000..=200_000).contains(&wh)),
                 None => {}
             }
+            // The schedule's own bounds: `schedule.rs`.
+            let s = &u.schedule;
+            let runs = s.enabled && !s.slots.as_slice().is_empty() && s.zone.is_some();
+            assert!(runs || u.settings.mode != Mode::Scheduled);
+            assert!(runs || !s.enabled);
         }
         Record::Installer(i) => assert!((6_000..=80_000).contains(&i.max_current_ma())),
         Record::System(s) => {
@@ -196,6 +200,7 @@ fn user_oracle(f: &UserFields) -> Option<UserSettings> {
         0 => Mode::Normal,
         1 => Mode::Off,
         2 => Mode::Solar,
+        // Scheduled (3) needs the schedule of a v3 record.
         _ => return None,
     };
     let limit_ok = |ma: u32| (6_000..=80_000).contains(&ma);
@@ -382,6 +387,13 @@ fn payload() -> impl Strategy<Value = Vec<u8>> {
     prop_oneof![
         prop::collection::vec(any::<u8>(), 0..=1024),
         user_fields().prop_map(|f| user_payload(&f)),
+        (user_fields(), prop::collection::vec(any::<u8>(), 0..60)).prop_map(|(f, tail)| {
+            // No session limit, then a schedule that is on with one slot, then anything.
+            let mut p = user_payload(&f);
+            p.extend([0, 1, 1, 127, 0, 60]);
+            p.extend(tail);
+            p
+        }),
         near_u32(6_000, 80_000).prop_map(|ma| varint(u64::from(ma))),
         system_fields().prop_map(|(mv, h, s, p, n, x)| {
             let refs: Vec<&str> = x.iter().map(String::as_str).collect();

@@ -23,9 +23,9 @@ pub use error::{Bounds, DecodeError, FieldError};
 pub use formats::{FormatGate, RecordFormat, ROLLBACK_KINDS, ROLLBACK_SAFE};
 pub use manager::{
     Completion, ConfigManager, EnergyStageError, EnergyTicket, InstallerTicket, Op, PinStatus,
-    RecordStatus, StageError, Step, Warnings, DEFAULT_AP_PSK, ENERGY_CLOSE_SAVE_MIN_SPACING_MS,
-    ENERGY_SAVE_PERIOD_MS, LIMIT_WRITE_DELAY_MS, NORMAL_WRITE_PERIOD_MS, RESET_ORDER,
-    RESET_STALLED_FAILURES, RETRY_MS,
+    RecordStatus, ScheduleError, StageError, Step, Warnings, DEFAULT_AP_PSK,
+    ENERGY_CLOSE_SAVE_MIN_SPACING_MS, ENERGY_SAVE_PERIOD_MS, LIMIT_WRITE_DELAY_MS,
+    NORMAL_WRITE_PERIOD_MS, RESET_ORDER, RESET_STALLED_FAILURES, RETRY_MS,
 };
 pub use nvs::{classify_nvs, NvsContent, NVS_SECTOR_SIZE};
 pub use record::{
@@ -39,7 +39,7 @@ pub use record::{
 pub use secret::Secret;
 pub use validate::{
     is_valid_host_name, validate_ap_psk, validate_installer, validate_mqtt,
-    validate_mqtt_measurements, validate_nominal_voltage, validate_pin_record,
+    validate_mqtt_measurements, validate_nominal_voltage, validate_pin_record, validate_schedule,
     validate_session_limit, validate_shedding, validate_solar, validate_system, validate_user,
     validate_wifi_join, MqttInput, MqttMeasurementsInput, SheddingInput, SolarInput, SolarUpdate,
     SystemInput, BUILD_FLOOR_UNIX_S, EXTRA_HOST_NAMES_MAX, HOST_NAME_MAX_LEN,

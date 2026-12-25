@@ -20,6 +20,7 @@ use config::{
 };
 use evse_core::charger::{Command, LimitValue, Mode, SessionLimit, TemporarySetting, UserSettings};
 use evse_core::constraints::Gate;
+use evse_core::schedule::Schedule;
 use link_support::FakeController;
 use proptest::prelude::*;
 
@@ -98,6 +99,7 @@ fn golden_user_v2_record() {
     let record = UserRecord {
         settings: settings(Mode::Off, 12_000),
         limit: Some(energy_limit(10_000, 6_000, true)),
+        schedule: Schedule::default(),
     };
     assert_eq!(decode_user_record(&bytes), Ok(record));
     assert_eq!(decode_user(&bytes), Ok(record.settings));
@@ -138,6 +140,7 @@ fn scenario_limit_out_of_range_in_the_record() {
     let record = Record::User(UserRecord {
         settings: settings(Mode::Normal, 16_000),
         limit: Some(energy_limit(999, 0, false)),
+        schedule: Schedule::default(),
     });
     assert!(encode(&record).is_err());
 

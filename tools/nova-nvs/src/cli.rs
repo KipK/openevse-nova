@@ -4,6 +4,7 @@ use std::io::Read;
 use std::prelude::v1::*;
 
 use evse_core::charger::{LimitValue, SessionLimit};
+use evse_core::schedule::{Change, Schedule, Slot, Slots, Summer, Zone, ZoneName};
 
 use crate::{
     ap_psk_matches, build_image, inspect_image, table, MqttSpec, SheddingSpec, SolarSpec, Spec,
@@ -32,13 +33,22 @@ options:
   --solar-disabled            the other solar settings; any of them turns the option on, except with
                               --solar-disabled, and the others keep their defaults (the refresh
                               delay is --shedding-refresh-delay-s)
-  --user-off | --user-solar   user record in mode Off or Solar (else Normal)
+  --user-off | --user-solar | --user-scheduled
+                              user record in mode Off, Solar or Scheduled (else Normal)
   --user-limit-ma N           permanent limit of the user record
   --session-limit-s N | --session-limit-wh N
                               session limit of the user record (v2): 300 to 86400 s of charging
                               or 1000 to 200000 Wh
   --session-limit-from N      the session when it was set, in its unit (default 0)
   --session-limit-reached     the limit is reached
+  --schedule-slot DAYS,START,END
+                              a weekly slot of the user record (v3), 6 at most: days as a sum
+                              (Monday 1 to Sunday 64), local minutes of the day
+  --schedule-zone NAME,OFFSET[,SUMMER,MONTH,WEEK,DAY,MINUTE,MONTH,WEEK,DAY,MINUTE]
+                              its time zone, offsets in minutes; the summer offset, then when it
+                              starts and ends: week 1 to 4 or 5 for the last, day 1 = Monday
+  --schedule-goal-wh N --schedule-sun-outside
+  --schedule-disabled         any of the others turns the schedule on, except with this one
   --aged-for-installer-ma N   store the user record again until the next store of an
                               installer maximum of N mA collects garbage (L2 tests)
   --with-energy               write a zero energy record (the sixth key of the map)
@@ -106,6 +116,7 @@ fn provision(args: &[String], stdin: &mut dyn Read) -> Result<String, String> {
     let mut mqtt = MqttSpec::new("", "", "");
     let mut mqtt_flags = false;
     let (mut limit, mut from, mut reached) = (None, None, false);
+    let (mut slots, mut schedule_off) = (Vec::new(), false);
     let mut it = args.iter();
     while let Some(flag) = it.next() {
         let mut value = || it.next().cloned().ok_or(format!("{flag} needs a value"));
@@ -193,6 +204,12 @@ fn provision(args: &[String], stdin: &mut dyn Read) -> Result<String, String> {
             "--aged-for-energy" => spec.aged_for_energy = true,
             "--user-off" => spec.user_off = true,
             "--user-solar" => spec.user_solar = true,
+            "--user-scheduled" => spec.user_scheduled = true,
+            "--schedule-slot" => slots.push(slot(&value()?)?),
+            "--schedule-zone" => schedule(&mut spec).zone = Some(zone(&value()?)?),
+            "--schedule-goal-wh" => schedule(&mut spec).goal_wh = Some(number(&value()?)?),
+            "--schedule-sun-outside" => schedule(&mut spec).sun_outside = true,
+            "--schedule-disabled" => schedule_off = true,
             "--aged-for-installer-ma" => spec.aged_for_installer_ma = Some(number(&value()?)?),
             other => return Err(format!("unknown argument {other:?}\n{USAGE}")),
         }
@@ -208,6 +225,11 @@ fn provision(args: &[String], stdin: &mut dyn Read) -> Result<String, String> {
         }
         None => None,
     };
+    if !slots.is_empty() || schedule_off || spec.schedule.is_some() {
+        let s = schedule(&mut spec);
+        s.enabled = !schedule_off;
+        s.slots = Slots::new(&slots).ok_or("--schedule-slot: 6 at most")?;
+    }
     let out = out.ok_or("--out is required")?;
     let mut offset = None;
     let size = match (size, table_path) {
@@ -266,6 +288,66 @@ fn shedding(spec: &mut Spec) -> &mut SheddingSpec {
 
 fn solar(spec: &mut Spec) -> &mut SolarSpec {
     spec.solar.get_or_insert_default()
+}
+
+fn schedule(spec: &mut Spec) -> &mut Schedule {
+    spec.schedule.get_or_insert_default()
+}
+
+/// `DAYS,START,END`; the values are checked with the record.
+fn slot(s: &str) -> Result<Slot, String> {
+    match fields(s)?[..] {
+        [days, start, end] => Ok(Slot {
+            days: small(days)?,
+            start_minute: small(start)?,
+            end_minute: small(end)?,
+        }),
+        _ => Err(format!("--schedule-slot {s:?}: DAYS,START,END")),
+    }
+}
+
+/// `NAME,OFFSET`, then the summer offset and its two changes.
+fn zone(s: &str) -> Result<Zone, String> {
+    let usage = || format!("--schedule-zone {s:?}: see the usage");
+    let (name, rest) = s.split_once(',').ok_or_else(usage)?;
+    let name = ZoneName::new(name).ok_or("--schedule-zone: 1 to 40 printable ASCII")?;
+    let change = |c: &[i32]| match *c {
+        [month, week, weekday, minute] => Ok(Change {
+            month: small(month)?,
+            week: small(week)?,
+            weekday: small(weekday)?,
+            minute: small(minute)?,
+        }),
+        _ => Err(usage()),
+    };
+    let (offset, summer) = match &fields(rest)?[..] {
+        [offset] => (*offset, None),
+        [offset, summer, changes @ ..] if changes.len() == 8 => {
+            let (start, end) = changes.split_at(4);
+            let summer = Summer {
+                offset_min: small(*summer)?,
+                start: change(start)?,
+                end: change(end)?,
+            };
+            (*offset, Some(summer))
+        }
+        _ => return Err(usage()),
+    };
+    Ok(Zone {
+        name,
+        offset_min: small(offset)?,
+        summer,
+    })
+}
+
+fn fields(s: &str) -> Result<Vec<i32>, String> {
+    s.split(',')
+        .map(|n| n.parse().map_err(|_| format!("{n:?} is not a number")))
+        .collect()
+}
+
+fn small<T: TryFrom<i32>>(n: i32) -> Result<T, String> {
+    T::try_from(n).map_err(|_| format!("{n} is out of range"))
 }
 
 fn number(s: &str) -> Result<u32, String> {
