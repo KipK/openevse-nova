@@ -370,7 +370,11 @@ fn apply(h: &mut Harness, step: Step) {
             };
             h.ctl.override_next(name, o);
         }
-        Step::NovaRestart => h.restart_nova(),
+        Step::NovaRestart => {
+            // What the previous link was refused does not excuse the new one.
+            h.ctl.refused_reads = 0;
+            h.restart_nova();
+        }
         Step::Feature(feature, enabled) => {
             let _ = h.request_feature(feature, enabled);
         }
@@ -437,6 +441,21 @@ fn finish_boot(h: &mut Harness, asleep: bool, notified: bool) {
     }
 }
 
+/// Applies the step. A delivered `$AB` starts a new resync: the reads refused before the step do not
+/// excuse what comes after it.
+fn apply_counting_refusals(h: &mut Harness, step: Step) {
+    let boots = |h: &Harness| {
+        let notified = LinkEvent::ControllerRebooted { lost_notice: false };
+        h.events.iter().filter(|e| e.event == notified).count()
+    };
+    let boots_before = boots(h);
+    let refused_before = h.ctl.refused_reads;
+    apply(h, step);
+    if boots(h) > boots_before {
+        h.ctl.refused_reads = h.ctl.refused_reads.saturating_sub(refused_before);
+    }
+}
+
 /// Run one random sequence from a charging controller, then a quiet period on a healthy
 /// line. Every frame has been checked by the harness when this returns.
 fn run_sequence(
@@ -458,12 +477,16 @@ fn run_sequence(
     });
     h.start();
     for s in steps {
-        apply(&mut h, s);
+        apply_counting_refusals(&mut h, s);
     }
     h.ctl.mute = false;
     // A `$SV` can come up to 30 s later: a bad answer left for it would start a resync at the end.
     h.ctl.clear_overrides();
-    finish_boot(&mut h, false, true);
+    let end_of_boot = Step::FinishBoot {
+        asleep: false,
+        notified: true,
+    };
+    apply_counting_refusals(&mut h, end_of_boot);
     h.advance(30_000);
     h
 }
