@@ -13,7 +13,7 @@ The dashboard card is a separate, later project. This change fixes the contract 
 | A1 | `release esp32` is 1,334,928 B, 37,936 B under its gate of 1,372,864 B | CI run 51826456111, 2026-12-25 |
 | A2 | A QoS 0 publish must fit whole, topic included, in the 1,024 B transmit arena of `minimq` | `m2-mqtt-client` A19; `mqtt.rs` `MQTT_TX` |
 | A3 | `minimq` 0.13.6 accepts a closure `FnOnce(&mut [u8]) -> Result<usize, E>` as a payload, so a message can be written straight into the arena | `minimq-0.13.6/src/publication.rs:95` |
-| A4 | A session holds 6,056 B of heap (3,584 B of buffers, 2,472 B of future); outside a session, none | `m2-mqtt-client` design, task 6.5 [L2], measured 2026-12-20, not since |
+| A4 | A session holds 6,456 B of heap (3,584 B of buffers, 2,872 B of future); outside a session, none | probe 0.1 [L2 esp32s3], baseline f4755264, 2026-12-25 |
 | A5 | On esp32 every static byte costs a heap byte; the scheduler is a static of the task future | `m2-mqtt-client` A3 |
 | A6 | `command_path::submit` waits at most 1,000 ms plus 50 ms; dropping its future frees the slot, and a copy still queued is refused | `command_path.rs`, `queue.rs` |
 | A7 | `SLOTS` is 4, shared by 10 HTTP connection tasks (7 on the station, 3 on the access point): a client that finds none free gets 503. MQTT never holds more than one, so a fifth leaves HTTP what it has today. The command channel has its own literal 4, and `KEPT_PUTS` copies `SLOTS` | `net.rs:37`, `:47`, `queue.rs:48`, `command_queue.rs:12`, `crates/api/src/installer.rs:95` |
@@ -27,12 +27,12 @@ The dashboard card is a separate, later project. This change fixes the contract 
 | A15 | The MQTT record is at most 560 B; v3 is written without a solar topic, v4 with one | `config/src/record.rs:34`, `newest_version` |
 | A16 | A base topic is at most 32 B, a host name at most 32 B | `record.rs`, `openapi.yaml` `Info` |
 | A17 | A refused SUBSCRIBE ends the session today, then a wait of 60 s. This is Nova's choice: `minimq` returns `Peer(Rejected)` and leaves the connection up | `mqtt.rs:653`, `reconnect.rs:123`; `minimq` `session/inbound.rs:21-33`, `:235-246` |
-| A18 | Flash cost of this change | **unverified**, probe 0.1 |
+| A18 | Flash of `release esp32`: +20,576 B measured for the MQTT part (topics, entities, pass, commands) written with the rules of D2; +34,128 B without them. A row of the entity table costs 60 B, the rest is fixed. The whole change, UI and settings included: 24,400 to 27,900 B, extrapolated, about 3,000 B either way | probe 0.1 [L1 size], branch `probe/mqtt-discovery-size` f8ad8129 |
 | A19 | A `value_template` that fails leaves the old value and logs a warning; it runs before the test for `None` | `mqtt/models.py`, `mqtt/sensor.py`, read 2026-12-25 |
 | A20 | A number outside `min` and `max` is logged as an error and ignored | `mqtt/number.py`, read 2026-12-25 |
 | A21 | MQTT `text` accepts no `state_topic` (it then shows the last text sent) and has `pattern` | `mqtt/text.py`, read 2026-12-25 |
 | A22 | `~` is replaced at the start or end of any string value whose key ends with `topic` | Home Assistant MQTT source, read 2026-12-25 |
-| A23 | A QoS 0 publish waits until the broker has acknowledged its bytes: `flush` returns only when the send queue is empty | `minimq` `operations.rs` `send_qos0`; `embassy-net-0.9.1/src/tcp.rs:630`. The time it takes is **unverified** (tasks 2.3, 4.3) |
+| A23 | A QoS 0 publish waits until the broker has acknowledged its bytes: `flush` returns only when the send queue is empty | `minimq` `operations.rs` `send_qos0`; `embassy-net-0.9.1/src/tcp.rs:630`. Median 30 ms, p90 50 ms, max 320 ms over 282 publishes [L2, emulator, probe 0.1], not representative of Wi-Fi (tasks 2.3, 4.3) |
 | A24 | `Connection::drive()` never reads the socket; only `poll()` does. `select` polls its first future first, and a dropped `poll()` loses nothing | `minimq` `session/drive.rs:59-104`, `:153-175`; `embassy-futures` `select.rs` |
 | A25 | Validation accepts control characters in a base topic, 6 B each in JSON | `config/src/validate.rs:705` |
 | A26 | The permanent limit is clamped to the installer maximum in the same call; a Boost, a session limit and its restored value stay within their command's upper bound | `charge-control` spec; `charger/types.rs:13-27`; `validate.rs:277` |
@@ -62,6 +62,8 @@ The plan foresaw a single device message. It holds every entity, several kilobyt
 - Topic table, 47 rows: name, kind (plain, remaining time, charging time), setting or not, condition (always, solar, shedding, schedule, solar or shedding).
 - Entity table, 56 rows: the columns of D3. The template is one of a few conversions, an enum, never a string per row (flash).
 - Every conversion passes `None` through, or the last number would stay on screen (A19): `{{ value if value == 'None' else value|int / 1000 }}`. Command templates round before `int`. Minutes are rounded up to a whole number, so a countdown never shows 57.3 min, and reads 0 only at its end.
+- Size rules, worth 13,500 B in the probe: one payload type for every publish (`minimq` copies its whole publish path for each type), one writer behind `dyn Write` for rendering and digesting, no inlining of the functions that name codes (a `match` that returns a `&str` also costs static RAM).
+- A message that does not fit in the arena is skipped and logged. Today the error ends the session, and one bad row would then repeat at each reconnection.
 - `closed_gates`, `warnings` and `schedule_slots` are written straight into the arena, and digested as they are written; no 255 B buffer lives in the session future.
 
 `Last` shrinks from 32 B to 8 B: a 32-bit digest and a wrapping time in ms, so 47 topics take 376 B against 160 B today (A5). For a remaining time, the expected end takes the place of the digest. A digest collision only delays a value to its next refresh, at most 60 s.
@@ -218,6 +220,18 @@ Nothing until the option is turned on. No local Home Assistant is set up (owner,
 
 ### D10. Owner's agreement
 2026-12-25: the owner agrees to the proposal and to the list of entities. Schedule slots are shown, not edited, over MQTT. The design review then added four entities: `schedule_slots`, `schedule_goal`, `solar_hold_left` and `temporary_limit_command`.
+
+### D11. Results of the probe (0.1)
+| Resource | Measured, MQTT part only | Bound of D8 |
+|---|---|---|
+| Flash, `release esp32` | +20,576 B; 24,400 to 27,900 B for the whole change (A18) | +20,000 B: exceeded |
+| Static RAM, esp32 | +352 B | +400 B |
+| Session heap | +544 B; about +580 B at the end | +512 B: exceeded by about 70 B, with `min_free` at 54,720 B for a floor of 32,768 B |
+| Largest announcement, topic included | 844 B | 900 B |
+
+Fewer entities would not help: 20 rows less save 1,200 B. The bounds are the owner's to raise.
+
+Two points found on the way: core 0 has no Unix time for `temporary_limit_left_s` (an accessor on the clock anchor, `config/src/clock.rs:160`), and the 8 B of `Last` need one flag more for the charging time that is due when the charge starts or stops.
 
 ## Failure modes
 
