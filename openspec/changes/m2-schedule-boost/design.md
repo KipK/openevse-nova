@@ -221,6 +221,7 @@ The router hands the body of the `PUT` over unparsed, and one synchronous functi
 | Image `release esp32s3` | about 56 KB left [est] | about 27 KB left |
 | State buffer | 2,944 B | + 176 B at most: 3,120 B, + 176 B per stream and per reply, + 352 B on the upload reserve |
 | Heap, classic, 3 streams | about 64,100 B for a need of 62,056 B [derived] | about 63,500 B for 62,400 B |
+| The same on the real board | | update of `release esp32` accepted beside 3 open streams, all three kept to the end (2026-12-25, 4 MB board, `5a68e1a`) [measured, L3 by the agent, to be confirmed by the owner] |
 | Heap, esp32s3, 2 streams and an upload | 224 B over the need | about 880 B more needed, so about 650 B **short**, so `MAIN_BYTES` of the esp32s3, its heap, is raised (its main stack has room); probe 0.2 |
 | Outside review (0.7) | | static RAM, state, commands: 0 B; code below 1 KB; the UI texts above |
 | Static RAM, classic | at the floor | + 400 to 700 B (schedule on core 1, in the level cell, and in the writer: the probe had four copies there, the code of group 2 has three), from `MAIN_BYTES`; probe 0.2 |
