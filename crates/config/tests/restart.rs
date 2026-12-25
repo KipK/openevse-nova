@@ -500,7 +500,7 @@ fn check_boot(flash: &Flash, m: &ConfigManager, ch: &Charger, now: u64, allowed:
     if let Some(t) = expect.temporary.as_mut() {
         t.limit_ma = clamp(t.limit_ma, max_ma);
     }
-    // Charge-control D7: a restored boost (clamped temporary above the clamped permanent
+    // Charge-control D7: a restored raising limit (clamped temporary above the clamped permanent
     // limit) is dropped at the restart.
     if expect
         .temporary

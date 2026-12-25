@@ -994,8 +994,8 @@ impl Charger {
         if !self.started {
             self.started = true;
             self.run = RunLatches::new(self.now_ms);
-            // Restored settings changed (clamped, or a boost dropped): report them so the
-            // config layer persists them (`settings_rev` > 0).
+            // Restored settings changed (clamped, or a raising temporary limit dropped): report them
+            // so the config layer persists them (`settings_rev` > 0).
             if self.user.rev > 0 {
                 self.settings_changed();
             }

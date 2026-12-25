@@ -379,11 +379,11 @@ fn scenario_restored_before_the_clock_is_set() {
 }
 
 #[test]
-fn scenario_boost_not_restored_after_a_restart() {
+fn scenario_raising_temporary_limit_not_restored_after_a_restart() {
     let mut h = restored(16_000, 32_000, 1_798_758_000, 1_798_761_600);
     let s = h.ch.state(h.now);
     assert_eq!((s.user_limit_ma, s.settings.temporary), (16_000, None));
-    assert_eq!(s.settings_rev, 1, "persisted without the boost");
+    assert_eq!(s.settings_rev, 1, "persisted without that limit");
     assert!(h.has_event(EventKind::Settings(normal(16_000))));
     assert!(!h.has_event(EventKind::Warning(Warning::SettingsClamped)));
     // A plausible clock (right or wrong) does not bring it back.

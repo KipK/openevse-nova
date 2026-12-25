@@ -1500,19 +1500,19 @@ fn an_off_jumps_queued_credentials_system_and_installer_retry_writes() {
     assert!(stored_mode_off(&bytes));
 }
 
-/// Charge-control D7: a restored boost is dropped at boot; the record without it is
+/// Charge-control D7: a restored raising temporary limit is dropped at boot; the record without it is
 /// stored 30000 ms later (a change of limits only).
 #[test]
-fn a_dropped_restored_boost_is_stored_without_it() {
-    let boost = Some((32_000, BUILD_S, BUILD_S + 3_600));
+fn a_dropped_raising_limit_is_stored_without_it() {
+    let raising = Some((32_000, BUILD_S, BUILD_S + 3_600));
     let mut flash = commissioned(32_000, 16_000);
-    flash.insert(1, user_bytes(false, 16_000, boost));
+    flash.insert(1, user_bytes(false, 16_000, raising));
     let mut n = Nova::boot(flash, FakeController::idle_v9());
     assert_eq!(n.settings().temporary, None);
     n.advance(29_900);
     assert_eq!(
         n.stored(RecordKey::User),
-        Some(&user_bytes(false, 16_000, boost))
+        Some(&user_bytes(false, 16_000, raising))
     );
     n.advance(200);
     assert_eq!(
