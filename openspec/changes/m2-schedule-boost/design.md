@@ -105,7 +105,7 @@ When Wait becomes Sun or Full in between, nothing special happens: the pause is 
 ### D6. End of a slot, of the goal, of a Boost
 
 The owner wants the stop on time. But `Solar` enters a running charge with its hold: 5 min at 6 A at the peak price, every morning. So when the clock hands a running charge to the sun:
-- the needed readings are live and the newest are enough, with the lowest current that the car may have drawn in them: the charge goes on, as if mode Solar had been chosen, hold included for later clouds. With the highest one, as in mode Solar, a Boost stopped before the meter saw the car took the car's own current for sun, and held 6 A for 5 min at night (found in group 3);
+- the needed readings are live and the newest are enough, with the lowest current that the car may have drawn in them: the charge goes on, as if mode Solar had been chosen, hold included for later clouds. With the highest one, as in mode Solar, a Boost stopped before the meter saw the car took the car's own current for sun, and held 6 A for 5 min at night (found in group 3). So a hand-over may stop once without need when the car's current is not read or still rises (`$GG` silent for 2.5 s, or about 10 s after a start): the cost is one pause, until the sun has been steady again;
 - otherwise the cap is 0 mA in the same turn.
 
 `solar::Turn` gets one flag, "the previous turn was Full with the same mode". A change of mode by the user keeps its present rule. The same applies to the end of a Boost: one rule for the three ends. After a goal reached in a slot, the sun decides until the next plug-in, hold included: a later cloud does not give the slot its current back.
