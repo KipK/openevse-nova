@@ -21,21 +21,21 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 - [x] 2.1 Topic table (47 rows of D3), observation and scheduler with 8 B per topic (D2). Verify: the scenarios of "Nova publishes its state at a bounded rate", "Topics of the charge", "Topics of the limits and modes", "Topics of the options", "The schedule slots are published as one line", "Payload formats of the state", "Durations do not flood the broker" [L1]
 - [x] 2.2 `api/mqtt.md`, part "Topics", and the test that compares it with the table (D3). Verify: the test fails when a topic is added to one side only [L1]
 - [x] 2.3 Firmware glue: the observation from the same sources as the state document, the Wi-Fi signal included; received messages read first, one publish at a time, `online` after the first round of values (D5). Verify: a new `tests/l2/test_mqtt_state.py` (charge, pause, link cut: `None`; "State changed during a cut"; meter values every 100 ms that carry their send time: none older than 2 s at its decoding while all the values go out, with a broker that acknowledges slowly too; the time of one publish, noted in design.md A23), `test_mqtt.py` adapted [L2]
-- [ ] 2.4 Code review by a read-only `rust-dev`. Verify: findings fixed or answered
+- [x] 2.4 Code review by a read-only `rust-dev`. Verify: findings fixed or answered
 
 ## 3. Commands (`senior-dev`)
 
-- [ ] 3.1 `api::mqtt::command`: the admission of D4 with `Admitted`, parser, zero rules, rate bounds, refusal payload. Verify: INV1, INV2, INV3 and INV6 on arbitrary sequences of messages, stores and times; arbitrary bytes; the scenarios of `mqtt-control` that need no firmware, and these [L1]:
+- [x] 3.1 `api::mqtt::command`: the admission of D4 with `Admitted`, parser, zero rules, rate bounds, refusal payload. Verify: INV1, INV2, INV3 and INV6 on arbitrary sequences of messages, stores and times; arbitrary bytes; the scenarios of `mqtt-control` that need no firmware, and these [L1]:
   - "Factory reset under way", "Control loop silent": on `Slots`, with the refusal published;
   - "Automation that moves the limit": the parsed commands and those of HTTP through `ConfigManager` on a simulated clock, same number of writes;
   - "Accepted command", "Two limits in a row": the scheduler on a simulated clock
-- [ ] 3.2 Session loop: optional subscriptions that may be refused, `command_path::submit` with the revision read again (INV6), one receive handler, `command_refused`; `SLOTS` 5, the channel sized from it, `KEPT_PUTS` 4. `commands_refused` is cleared at each new session, and `last_error` is `refused` while it is true. Verify: `tests/l2/test_mqtt_commands.py` with "Mode", "Current limit", "Boost until unplugged", "Resume too soon", "Two commands together", "Old resume kept by the broker", "Option off", "Accepted command", and [L2]:
+- [ ] 3.2 Session loop: optional subscriptions that may be refused, `command_path::submit` with the revision read again (INV6), one receive handler, `command_refused`; `SLOTS` 5, the channel sized from it, `KEPT_PUTS` 4. `commands_refused` is cleared at each new session, and `last_error` is `refused` while it is true. Never two refusals in a row while a value is due. Verify: `tests/l2/test_mqtt_commands.py` with "Mode", "Current limit", "Boost until unplugged", "Resume too soon", "Two commands together", "Old resume kept by the broker", "Option off", "Accepted command", and [L2]:
   - "Option turned off": commands sent without a pause while the option is stored off, repeated 20 times; none sent after the answer to the PUT acts;
   - "Command topic refused", "Start topic refused", "Command during the connection": a broker stub that answers 0x87 (MQTT 5) or 0x80 (3.1.1), or holds back a SUBACK; Mosquitto with an access file never refuses a SUBSCRIBE;
   - five commands at once, four over HTTP and one over MQTT: none answered busy
 - [ ] 3.3 `mqtt_never_acts.rs` rewritten: only the command module names a `Command`, only `command_path::submit` leaves `mqtt.rs`, the measurement dispatch stays as strict as today. Verify: it fails on a queue call planted in `dispatch.rs`, on a second path planted in `mqtt.rs`, on a submit that skips `Admitted`, and on an `.await` planted between the admission and `submit` [L1]
 - [ ] 3.4 "Flood of commands during a charge". Verify: a case in `test_mqtt_flood.py`, run by hand; figures in design.md, the time of `submit` (D4) and the greatest age of a meter value at its decoding included [L2]
-- [ ] 3.5 `api/mqtt.md`, part "Commands", compared with the table like 2.2. Verify: the test [L1]
+- [x] 3.5 `api/mqtt.md`, part "Commands", compared with the table like 2.2. Verify: the test [L1]
 - [ ] 3.6 Code review by a read-only `senior-dev`, and `safety-reviewer` on the group. Verify: findings fixed or answered
 
 ## 4. Home Assistant (`rust-dev`, glue `esp-firmware-dev`)
