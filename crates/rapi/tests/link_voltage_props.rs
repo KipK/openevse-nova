@@ -216,6 +216,30 @@ fn random_voltage_sequences_send_synced_sv() {
     assert_eq!(h.ctl.voltage_mv, 236_400);
 }
 
+/// The sequence that `scenario_random_voltage_sequences` found (change `m2-rapi-late-replies`, task
+/// 1.1): the controller answers the `$SV` of the previous Nova after its boot, `$NK` with the id of
+/// the new Nova's `$GV`. Kept as a test: a seed dies with a change of the generator.
+#[test]
+fn late_refusal_of_the_previous_nova_does_not_block_the_charge() {
+    let h = run_case(
+        120_000,
+        120_000,
+        vec![
+            Step::GgLost(false),
+            Step::SvAnswer(2),
+            Step::SvAnswer(0),
+            Step::NovaRestart,
+            Step::BeforeFrame("SV", FrameHook::PowerOn),
+            Step::Reboot { notified: true },
+            Step::NovaRestart,
+            Step::Advance(26_000),
+            Step::FinishBoot { notified: false },
+        ],
+    );
+    assert_eq!(h.link.health(), Health::Up);
+    assert!(h.link.snapshot().heartbeat_available);
+}
+
 /// Spec "Random voltage sequences": at least 10 000 cases.
 const CASES: u32 = 10_000;
 
@@ -234,6 +258,8 @@ proptest! {
         let h = run_case(default_mv, nominal_mv, steps);
         let model = h.voltage_model.as_ref().expect("model");
         prop_assert_eq!(h.link.health(), Health::Up);
+        // The controller has the heartbeat: no late answer to an earlier Nova may turn it off.
+        prop_assert!(h.link.snapshot().heartbeat_available);
         prop_assert_eq!(h.link.snapshot().voltage_check_disabled, model.tripped);
     }
 }

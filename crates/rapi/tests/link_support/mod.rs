@@ -143,6 +143,9 @@ pub struct FakeController {
     pub ge_flags: u16,
     /// Command names answered `$NK :SS` (not compiled in).
     pub absent: Vec<&'static str>,
+    /// Ground truth: `$NK` with a sequence id given to a `$GV`, `$GE`, `$GC` or `$GS`, all of which
+    /// this controller has. A test that makes such a line up counts it too.
+    pub refused_reads: u32,
     /// Drop every frame without reply (cut line).
     pub mute: bool,
     overrides: Vec<(&'static str, Override)>,
@@ -264,6 +267,7 @@ impl FakeController {
             elapsed_s: 100,
             ge_flags: 0,
             absent: Vec::new(),
+            refused_reads: 0,
             mute: false,
             overrides: Vec::new(),
             log: Vec::new(),
@@ -809,7 +813,10 @@ impl FakeController {
                 Override::Mute => Vec::new(),
                 Override::BareNak => line("NK"),
                 Override::Ok(data) => reply(true, data, seq),
-                Override::Nk(data) => reply(false, data, seq),
+                Override::Nk(data) => {
+                    self.refused_reads += u32::from(is_essential_read(name));
+                    reply(false, data, seq)
+                }
                 Override::ReplyLost => {
                     let _ = self.execute(now_ms, tokens);
                     Vec::new()
@@ -825,6 +832,7 @@ impl FakeController {
             };
         }
         if self.absent.contains(&name) {
+            self.refused_reads += u32::from(is_essential_read(name));
             return reply(false, "", seq);
         }
         if tokens == ["FR"] {
@@ -990,6 +998,11 @@ impl FakeController {
             _ => (false, String::new()),
         }
     }
+}
+
+/// The reads without which Nova reports an unsupported controller.
+pub fn is_essential_read(body: &str) -> bool {
+    matches!(body, "GV" | "GE" | "GC" | "GS")
 }
 
 /// A received line `$<body>^XK\r`.

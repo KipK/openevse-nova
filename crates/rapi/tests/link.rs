@@ -3,7 +3,7 @@
 //! invariants by the harness (`link_support::Harness::check_invariants`).
 mod link_support;
 
-use link_support::{line, without_boot_notice, FakeController, Harness, Override};
+use link_support::{line, without_boot_notice, FakeController, FrameHook, Harness, Override};
 use rapi::link::{
     BootLockRefusal, CommandKind, FailReason, Fault, Health, LinkConfig, LinkEvent, Start,
     TargetKind,
@@ -279,7 +279,11 @@ fn scenario_controller_without_heartbeat_supervision() {
     let mut ctl = FakeController::idle_v9();
     ctl.absent = vec!["GY", "SY"];
     let mut h = Harness::started(ctl, Some(RUN_16));
-    assert_eq!(h.bodies()[..6], RESYNC);
+    assert_eq!(h.bodies(), ["GV", "GY"]);
+    assert!(!h.has_event(LinkEvent::HeartbeatUnavailable));
+    h.advance(1000);
+    assert_eq!(h.bodies()[2..7], ["GY", "SV 229999", "GE", "GC", "GS"]);
+    assert_eq!(h.sent[2].seq, next_seq(h.sent[1].seq));
     assert!(h.has_event(LinkEvent::HeartbeatUnavailable));
     assert!(!h.has_event(LinkEvent::Down));
     assert!(!h.link.snapshot().heartbeat_available);
@@ -307,6 +311,9 @@ fn scenario_unsupported_controller() {
     let mut ctl = FakeController::charging_v9();
     ctl.absent = vec!["GS"];
     let mut h = Harness::started(ctl, Some(RUN_16));
+    assert_eq!(h.link.health(), Health::Syncing);
+    h.advance(1000);
+    assert_eq!(count(&h, 0, "GS"), 2);
     assert!(h.has_event(LinkEvent::Unsupported));
     assert_eq!(h.link.health(), Health::Unsupported);
     let sent = h.sent.len();
@@ -320,6 +327,219 @@ fn scenario_unsupported_controller() {
         ["SC 6 V", "GV"],
         "resync restarts after $AB"
     );
+}
+
+// ---------------------------------------- A refusal during a resync is asked twice
+// (change `m2-rapi-late-replies`, design D1)
+
+/// The commands of a resync whose refusal is asked again, `$SY` after a `$GY` that differs.
+const ASKED_TWICE: [&str; 6] = ["GV", "GY", "SY", "GE", "GC", "GS"];
+
+fn is_named(body: &str, name: &str) -> bool {
+    body.split(' ').next() == Some(name)
+}
+
+/// A started link whose resync command `name` gets these answers, in order. The heartbeat has to be
+/// configured, so that `$SY <i> 6` is sent.
+fn resync_with(name: &'static str, answers: &[Override]) -> Harness {
+    let mut ctl = FakeController::idle_v9();
+    ctl.hb_interval_s = 0;
+    for answer in answers {
+        ctl.override_next(name, answer.clone());
+    }
+    Harness::started(ctl, None)
+}
+
+/// The refusal of the last frame sent was a first one, received now: nothing is sent for 1000 ms
+/// and the next deadline is the time of the repeat (a deadline of "now" with nothing to send would
+/// make the runtime spin). Ends just after the repeat, whose index it returns.
+fn assert_repeated_after_the_wait(h: &mut Harness) -> usize {
+    let refused_ms = h.now;
+    let refused = h.sent.last().expect("a frame").clone();
+    let repeat = h.sent.len();
+    for wait_ms in [0, 1, 499, 499] {
+        h.advance(wait_ms);
+        assert_eq!(h.sent.len(), repeat, "{} at {}", refused.body, h.now);
+        assert_eq!(h.link.health(), Health::Syncing, "{}", refused.body);
+        assert_eq!(h.link.next_deadline_ms(), Some(refused_ms + 1000));
+    }
+    h.advance(1);
+    assert_eq!(h.now, refused_ms + 1000);
+    let sent = &h.sent[repeat];
+    assert_eq!((sent.at_ms, &sent.body), (h.now, &refused.body));
+    assert_eq!(sent.seq, next_seq(refused.seq));
+    repeat
+}
+
+#[test]
+fn one_refusal_of_a_resync_command_is_asked_again_after_1000_ms() {
+    for name in ASKED_TWICE {
+        let mut h = resync_with(name, &[Override::Nk("")]);
+        assert!(is_named(&h.sent.last().unwrap().body, name), "{name}");
+        assert_repeated_after_the_wait(&mut h);
+        assert_eq!(h.link.health(), Health::Up, "{name}");
+        assert!(h.link.snapshot().heartbeat_available, "{name}");
+        assert!(!h.has_event(LinkEvent::Unsupported), "{name}");
+        assert!(!h.has_event(LinkEvent::HeartbeatUnavailable), "{name}");
+    }
+}
+
+#[test]
+fn two_refusals_of_a_resync_command_are_final() {
+    for name in ASKED_TWICE {
+        let mut h = resync_with(name, &[Override::Nk(""), Override::Nk("")]);
+        let repeat = assert_repeated_after_the_wait(&mut h);
+        if matches!(name, "GY" | "SY") {
+            assert!(h.has_event(LinkEvent::HeartbeatUnavailable), "{name}");
+            assert!(!h.link.snapshot().heartbeat_available, "{name}");
+            assert_eq!(h.sent[repeat + 1].body, "SV 229999", "{name}");
+            assert_eq!(h.link.health(), Health::Up, "{name}");
+        } else {
+            assert!(h.has_event(LinkEvent::Unsupported), "{name}");
+            assert_eq!(h.link.health(), Health::Unsupported, "{name}");
+            h.advance(60_000);
+            assert_eq!(h.sent.len(), repeat + 1, "{name}: silent until $AB");
+        }
+    }
+}
+
+/// The first refusal belongs to its step only.
+#[test]
+fn a_refusal_of_the_next_resync_step_is_a_first_one() {
+    for pair in ASKED_TWICE.windows(2) {
+        let mut h = resync_with(pair[0], &[Override::Nk("")]);
+        h.ctl.override_next(pair[1], Override::Nk(""));
+        assert_repeated_after_the_wait(&mut h);
+        assert!(is_named(&h.sent.last().unwrap().body, pair[1]), "{pair:?}");
+        assert_repeated_after_the_wait(&mut h);
+        assert_eq!(h.link.health(), Health::Up, "{pair:?}");
+        assert!(h.link.snapshot().heartbeat_available, "{pair:?}");
+    }
+}
+
+/// The refused `$SV` of the previous Nova has the id of the third `$GV` of the new one; the `$AB`
+/// is lost, otherwise the resync starts again with other ids.
+#[test]
+fn scenario_late_refusal_of_the_previous_nova() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.override_next("SV", Override::Nk(""));
+    let mut h = Harness::new(LinkConfig::default(), ctl);
+    h.before_frame = Some(("SV", FrameHook::PowerOn));
+    h.start();
+    let sv = h.sent.last().unwrap().clone();
+    assert_eq!((sv.body.as_str(), sv.seq), ("SV 229999", 3));
+    h.restart_nova();
+    h.advance(4500);
+    let gv = h.sent.last().unwrap().clone();
+    assert_eq!((gv.body.as_str(), gv.seq), ("GV", sv.seq));
+    let answers = h.ctl.finish_boot(h.now, false);
+    for answer in without_boot_notice(&answers).split_inclusive(|b| *b == b'\r') {
+        h.inject(answer);
+    }
+    assert_repeated_after_the_wait(&mut h);
+    assert_eq!(h.link.health(), Health::Up);
+    assert!(!h.has_event(LinkEvent::Unsupported));
+}
+
+/// One line at a time, the runtime taking its next frame after each: in one chunk, the link would
+/// drop the last two without any wait.
+#[test]
+fn scenario_burst_of_late_refusals() {
+    for name in ["GV", "GY"] {
+        let mut h = resync_with(name, &[Override::Mute]);
+        let first = h.sent.last().unwrap().clone();
+        assert_eq!(first.body, name);
+        h.advance(100);
+        // The controller answers nothing of its own before the end of the burst.
+        h.ctl.mute = true;
+        let refused_ms = h.now;
+        let sent = h.sent.len();
+        for seq in first.seq..first.seq + 3 {
+            h.inject(&line(&format!("NK :{seq:02X}")));
+            assert_eq!(h.link.health(), Health::Syncing, "{name} {seq}");
+            h.advance(200);
+        }
+        assert_eq!(h.sent.len(), sent, "{name}");
+        assert_eq!(h.link.counters().unsolicited_replies, 2, "{name}");
+        h.ctl.mute = false;
+        h.advance(refused_ms + 1000 - h.now);
+        let repeat = &h.sent[sent];
+        assert_eq!((repeat.at_ms, repeat.body.as_str()), (h.now, name));
+        assert_eq!(repeat.seq, next_seq(first.seq));
+        assert_eq!(h.link.health(), Health::Up, "{name}");
+        assert!(h.link.snapshot().heartbeat_available, "{name}");
+        assert!(!h.has_event(LinkEvent::Unsupported), "{name}");
+    }
+}
+
+#[test]
+fn scenario_refusals_with_something_in_between() {
+    let between = [Override::Mute, Override::BareNak, Override::Ok("garbage")];
+    for (name, between) in ["GV", "GY", "GE", "GC", "GS"]
+        .iter()
+        .flat_map(|name| between.iter().map(move |b| (*name, b)))
+    {
+        let mut h = resync_with(name, &[Override::Nk(""), between.clone(), Override::Nk("")]);
+        let repeat = assert_repeated_after_the_wait(&mut h);
+        // The usual retry, with no second wait.
+        h.advance(2000);
+        let again = &h.sent[repeat + 1];
+        assert!(is_named(&again.body, name), "{name}, {between:?}");
+        let retry_ms = if matches!(between, Override::Mute) {
+            2000
+        } else {
+            0
+        };
+        assert_eq!(again.at_ms, h.sent[repeat].at_ms + retry_ms);
+        let end = match name {
+            "GY" => LinkEvent::HeartbeatUnavailable,
+            _ => LinkEvent::Unsupported,
+        };
+        assert!(h.has_event(end), "{name}, {between:?}");
+    }
+}
+
+#[test]
+fn scenario_refused_probe() {
+    let (mut h, _) = down_harness();
+    h.ctl.mute = false;
+    h.ctl.override_next("GV", Override::Nk(""));
+    h.advance_until(5000, |h| h.ctl.pending_overrides() == 0);
+    assert_eq!(h.link.health(), Health::Syncing);
+    let repeat = assert_repeated_after_the_wait(&mut h);
+    assert_eq!(h.sent[repeat].body, "GV");
+    assert_eq!(h.link.health(), Health::Up);
+}
+
+/// Design "Failure modes", "Refusal, then silence".
+#[test]
+fn a_link_down_forgets_the_first_refusal() {
+    let mut h = resync_with("GE", &[Override::Nk("")]);
+    h.ctl.mute = true;
+    h.advance_until(10_000, |h| h.link.health() == Health::Down);
+    assert_eq!(count(&h, 0, "GE"), 4, "refused, then three without answer");
+    h.ctl.mute = false;
+    h.ctl.override_next("GV", Override::Nk(""));
+    h.advance_until(6000, |h| h.ctl.pending_overrides() == 0);
+    assert_repeated_after_the_wait(&mut h);
+    assert_eq!(h.link.health(), Health::Up);
+    assert!(!h.has_event(LinkEvent::Unsupported));
+}
+
+#[test]
+fn scenario_reboot_while_the_repeat_waits() {
+    for name in ASKED_TWICE {
+        let mut h = resync_with(name, &[Override::Nk("")]);
+        h.advance(300);
+        let from = h.sent.len();
+        h.ctl.override_next("GV", Override::Nk(""));
+        let ab = h.ctl.reboot(h.now, 0x01);
+        h.inject(&ab);
+        assert_eq!(h.bodies_from(from), ["SC 6 V", "GV"], "{name}: at once");
+        assert_repeated_after_the_wait(&mut h);
+        assert_eq!(h.link.health(), Health::Up, "{name}");
+        assert!(!h.has_event(LinkEvent::Unsupported), "{name}");
+    }
 }
 
 // ---------------------------------------------------------------- 4.2 $AB
