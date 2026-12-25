@@ -48,6 +48,7 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 - [x] 4.2 (2026-12-24) Progress, banner and main action. Verify: "In progress", "Reached", "Set before plug-in", "No scrolling", "Session limit reached" in both languages [L1]
 - [x] 4.3 (2026-12-24) Help topic and guides, English and French, for non-technicians. The guides say when a new car needs a resume (D4, delay timer) and that a limit reached just before a power cut may count up to 5 min again. The way back to an older firmware starts with Off (Migration Plan). Verify: the help check passes; the French says "firmware" and no developer term
 - [x] 4.4 (2026-12-24: review by reading, no high finding, findings fixed) Code review by a fresh `web-ui-dev`. Verify: findings fixed or answered
+- [ ] 4.5 One control for the current, the time and the energy of a limit (owner, 2026-12-25; `web-ui-dev`). Verify: the scenarios of "One control sets every value of a limit", "Smallest phone"; the guides say the new steps; `tools/ui-size.sh origin/main` reported [L1]
 
 ## 5. Emulated chain [L2]
 

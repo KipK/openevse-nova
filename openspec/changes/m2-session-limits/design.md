@@ -151,7 +151,8 @@ The queue, the outcome and the settings revision are those of every other comman
 
 ### D8. UI and texts
 
-- The third choice of `ChargeLimit.svelte`: "This charge", then Time or Energy, one stepper (30 min or 1 kWh), "Set" and "Remove the limit". No clock needed. The temporary limit keeps its place; the two are not merged, one is a current and the other an end.
+- The third choice of `ChargeLimit.svelte`: "This charge", then Time or Energy, "Apply limit" and "Remove the limit". No clock needed. The temporary limit keeps its place; the two are not merged, one is a current and the other an end.
+- (owner, 2026-12-25, after a trial on the bench) One control for the current, the time and the energy, in the three choices: − value + and a slider. Until then a time had 30 min steps in one place and a list in the other, and 50 kWh took 40 presses. The time slider goes by 5 min at the start and by 4 h at the end; − and + refine by 5 min or 1 kWh.
 - Charge screen: one line under the session figures, "4.2 of 10 kWh", in the place of the session energy when the limit is an energy, so that no height is added.
 - Reached: the banner says it, the main action is "Resume without limit".
 - One help topic, `session_limit`. A section in `docs/{en,fr}/user-guide.md`: set it, what counts, what ends it, what a power cut does.

@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: The session limit is set from the limit dialog
-The limit control SHALL offer, beside permanent and temporary, a limit for this charge: a time in steps of 30 min or an energy in steps of 1 kWh. It SHALL say that it counts from now, or from plug-in when no vehicle is connected. It SHALL need no clock and no installer session. While a limit is in force it SHALL offer to remove it.
+The limit control SHALL offer, beside permanent and temporary, a limit for this charge: a time or an energy. It SHALL say that it counts from now, or from plug-in when no vehicle is connected. It SHALL need no clock and no installer session. While a limit is in force it SHALL offer to remove it.
 
 #### Scenario: Two hours
 - **WHEN** the user chooses this charge, a time of 2 h, and confirms
@@ -16,6 +16,25 @@ The limit control SHALL offer, beside permanent and temporary, a limit for this 
 #### Scenario: Smallest phone
 - **WHEN** the dialog is open at 360×640 in French
 - **THEN** nothing scrolls sideways and every target is at least 44 px
+
+### Requirement: One control sets every value of a limit
+The current, the duration and the energy of a limit SHALL be set with the same control: the value in large, − and + for one fine step (1 A, 5 min, 1 kWh), and a slider. The slider of a duration, 5 min to 24 h, SHALL have its positions closer together in time for short durations than for long ones; the one of an energy, 1 to 200 kWh, SHALL have one every 5 kWh. A value set elsewhere SHALL be shown as it is.
+
+#### Scenario: Long duration in one gesture
+- **WHEN** the user moves the slider of a duration from one end to the other
+- **THEN** it goes from 5 min to 24 h, by 5 min at the start and by 4 h at the end
+
+#### Scenario: Fine step
+- **WHEN** the duration shows 2 h and the user presses +
+- **THEN** it shows 2 h 05
+
+#### Scenario: Value set elsewhere
+- **WHEN** the session limit in force is 7000 Wh and the dialog opens on this charge
+- **THEN** it shows 7 kWh, and the slider stands at its 5 kWh position
+
+#### Scenario: Temporary limit
+- **WHEN** the user chooses temporary at 360×640 in French
+- **THEN** the current and the duration are set with this control, one above the other, and nothing scrolls sideways
 
 ### Requirement: The Charge screen follows the session limit
 While a limit is in force the Charge screen SHALL show what is used and what is left, in kWh or in hours and minutes. Once it is reached the banner SHALL say so in plain words, with the value, and SHALL NOT show a fault or a gate name.
@@ -73,7 +92,7 @@ The main button SHALL offer "Switch back to Normal" in mode Off, "Pause" while N
 - **THEN** "Resume without limit" is offered, not "Stay paused"
 
 ### Requirement: Durations use one format
-Every duration SHALL be shown as `m:ss` below one hour and `h:mm:ss` from one hour, in every screen and language, except the time of a session limit, which the user sets in steps of 30 min: it, its used part and its rest SHALL be shown in hours and minutes, as "45 min", "2 h" or "1 h 10".
+Every duration SHALL be shown as `m:ss` below one hour and `h:mm:ss` from one hour, in every screen and language, except the time of a session limit, its used part and its rest, and the duration chosen for a limit: they SHALL be shown in hours and minutes, as "45 min", "2 h" or "1 h 10".
 
 #### Scenario: Long session
 - **WHEN** `energy.session_charge_time_s` is 6120
