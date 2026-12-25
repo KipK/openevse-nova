@@ -109,8 +109,10 @@ This setting is not used with **Battery first**.
 |---|---|
 | `Following the sun: up to …` | The car charges with the surplus |
 | `Not enough sun: 6 A for … more, then a pause.` | A cloud |
-| `Not charging. Starts by itself with enough sun. Normal charges now.` | Waiting. To charge now, choose **Normal** |
+| `Not charging. Starts by itself with enough sun. Boost charges now.` | Waiting. To charge now, press **Boost**, or choose **Normal** |
 | `At 6 A, pause in …` or `Charging paused:`, followed by a reason | No usable value arrives. Check your meter or home automation, and **Settings** > **Measurements** |
 | `Solar charging is turned off: choose Normal or Off.` | The **Solar** setting is off |
 
 **Going back to an older firmware?** Solar charging needs a few steps first: see [Go back to an older firmware](installation.md#go-back-to-an-older-firmware).
+
+To charge at night at chosen hours as well, see [Scheduled charging](scheduled-charging.md#sun-by-day-top-up-at-night).

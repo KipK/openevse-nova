@@ -42,11 +42,14 @@ Le haut de l’écran dit ce qui se passe, par exemple **Véhicule débranché**
 
 - **Normal** : la voiture charge dès qu’elle le peut. C’est le mode habituel.
 - **Solaire** : la voiture charge avec l’électricité solaire que la maison n’utilise pas. Proposé quand la [charge solaire](solar-charging.md) est activée.
+- **Programmé** : la voiture charge aux heures que vous choisissez. Proposé une fois [la programmation](scheduled-charging.md) activée.
 - **Arrêt** : la borne ne charge pas tant que vous ne choisissez pas **Normal**. L’arrêt reste actif même après une coupure de courant.
+
+En **Solaire** et en **Programmé**, **Boost** charge tout de suite, pour une durée ou jusqu’au débranchement : voyez [J’ai besoin de la voiture maintenant](scheduled-charging.md#jai-besoin-de-la-voiture-maintenant).
 
 ## Pause et reprise
 
-Appuyez sur **Mettre en pause** pour arrêter un moment, et sur **Reprendre** pour continuer. Un appui court sur le bouton de la borne fait de même dans les modes **Normal** et **Solaire**.
+Appuyez sur **Mettre en pause** pour arrêter un moment, et sur **Reprendre** pour continuer. Un appui court sur le bouton de la borne fait de même dans les modes **Normal**, **Solaire** et **Programmé**.
 
 Une coupure de courant ou un redémarrage annule une pause : la borne peut alors repartir, ou afficher **Mise en pause par le contrôleur.** et attendre **Reprendre**. En mode **Solaire**, la voiture peut aussi repartir au prochain soleil. Pour qu’elle reste arrêtée, choisissez **Arrêt**.
 
@@ -117,6 +120,7 @@ La limite la plus basse l’emporte toujours. Le message de l’écran Charge la
 | **Limite du contrôleur** | Le maximum de la borne elle-même |
 | **Limite liée à la communication avec le contrôleur** | Une limite de sécurité quand les deux parties de la borne se perdent de vue |
 | Un message sur le **soleil** | Mode **Solaire** : voyez [Charge solaire](solar-charging.md#les-messages-de-lécran-charge) |
+| Un message sur la **programmation**, une plage ou un **objectif** | Mode **Programmé** : voyez [Charge programmée](scheduled-charging.md) |
 | Un message sur la **maison** ou le **compteur** | Le [délestage](load-shedding.md) protège votre disjoncteur général |
 | **Défaut de la borne** | La borne s’est arrêtée par sécurité. Voyez [le tableau plus bas](#en-cas-de-problème) |
 
@@ -138,6 +142,7 @@ Nova calcule lui-même ces chiffres. Prenez-les comme un repère, pas comme une 
 |---|---|---|
 | **État de la borne** | énergie totale, température, réseau, versions, avertissements | non |
 | **Préférences** (sur l’écran même) | **Langue** et **Thème** : **Automatique**, **Clair** ou **Sombre** | non |
+| **Programmation** | [charger aux heures que vous choisissez](scheduled-charging.md) | non |
 | **Wi-Fi** | le réseau utilisé ; en changer | pour changer |
 | **Installateur** | [les réglages principaux de la borne et les mises à jour](installation.md#la-page-installateur) | oui |
 | **MQTT** et **Mesures** | [le compteur de la maison](home-meter.md) | oui |

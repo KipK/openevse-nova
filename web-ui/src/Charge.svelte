@@ -1,13 +1,17 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
+  import Boost from './Boost.svelte';
+  import { kwh } from './Amount.svelte';
   import ChargeDetails from './ChargeDetails.svelte';
   import ChargeDialog from './ChargeDialog.svelte';
   import ChargeLimit, { type LimitDraft } from './ChargeLimit.svelte';
   import Reload from './Reload.svelte';
-  import { formatDuration, limitTexts, mainAction, warningSymbol } from './lib/charge';
+  import { formatDuration, hourMinutes, limitTexts, mainAction, warningSymbol } from './lib/charge';
   import type { createConnection } from './lib/connection.svelte';
   import type { ControlState, createCommandRunner } from './lib/commands.svelte';
   import { getLang, t, formatNumber } from './lib/i18n.svelte';
   import { energyView, measurementView, type MeasurementView } from './lib/health';
+  import { createSchedule, scheduleBanner } from './lib/schedule.svelte';
   import { gateKey, sheddingBanner } from './lib/shedding';
   import { solarBanner } from './lib/solar';
 
@@ -24,7 +28,13 @@
   let limitDraft = $state<LimitDraft>({ amps: 6, dirty: false, clampNotice: false, kind: 'permanent', duration: 3600, byEnergy: null,
     seconds: null, wh: null, processed: new WeakSet() });
 
-  const feedbackControls = ['mode', 'main'] as const;
+  let boostDialog = $state<ReturnType<typeof ChargeDialog>>();
+  let boostDraft = $state({ timed: true, duration: 7200 });
+  // The goal is in the stored schedule, not in the state.
+  const stored = createSchedule(untrack(() => connection), () => connection.latest?.mode === 'scheduled'
+    && !!connection.latest.schedule?.goal_reached);
+
+  const feedbackControls = ['mode', 'main', 'boost'] as const;
   const symbols = { info: 'ⓘ', success: '✓', warning: warningSymbol, fault: '⨯' };
   const statusSymbols = {
     unknown: '○', disconnected: '○', connected: '●', charging: 'ϟ',
@@ -34,9 +44,18 @@
   const snapshot = $derived(connection.latest);
   const health = $derived(connection.health);
   const action = $derived(mainAction(snapshot));
-  // Solar is offered while the option is on, and while it is the mode in force.
-  const modes = $derived(snapshot?.solar?.enabled || snapshot?.mode === 'solar'
-    ? ['normal', 'solar', 'off'] as const : ['normal', 'off'] as const);
+  // Solar and Scheduled are offered while their option is on, and while they are the mode in force.
+  const modes = $derived([
+    'normal' as const,
+    ...(snapshot?.solar?.enabled || snapshot?.mode === 'solar' ? ['solar' as const] : []),
+    ...(snapshot?.schedule?.enabled || snapshot?.mode === 'scheduled' ? ['scheduled' as const] : []),
+    'off' as const,
+  ]);
+  // Boost passes over the sun and the hours: there is nothing to pass over in modes Normal and Off.
+  const boost = $derived(snapshot?.boost);
+  const boostable = $derived((snapshot?.mode === 'solar' || snapshot?.mode === 'scheduled')
+    && snapshot.status.kind !== 'fault' && snapshot.status.kind !== 'disabled');
+  const stacked = $derived(!!boost || boostable || modes.length > 3);
   const current = $derived(measurementView(health, health.currentHidden ? null : snapshot?.measurements.current_ma ?? null));
   const powerView = $derived(measurementView(health, health.currentHidden ? null : snapshot?.measurements.power_w ?? null));
   const energy = $derived(energyView(health, snapshot?.energy.session_wh));
@@ -85,29 +104,31 @@
     && snapshot.status.kind !== 'fault');
   const shedding = $derived(snapshot && health.layer === 'charger' && !reached ? sheddingBanner(snapshot) : null);
   const solar = $derived(snapshot && health.layer === 'charger' && !reached ? solarBanner(snapshot) : null);
+  const scheduled = $derived(snapshot && health.layer === 'charger' && !reached ? scheduleBanner(snapshot) : null);
+  const goal = $derived(stored.stored?.goal_wh ? kwh(stored.stored.goal_wh) : '');
   const limitKey = $derived(reached ? 'charge.limit.reached'
     : snapshot?.session_limit?.reached === false && snapshot.vehicle_connected === false && !shedding && !solar
       ? 'charge.limit.unplugged' : null);
   const bindingKey = $derived(snapshot && health.layer === 'charger'
-    ? limitKey ?? shedding?.key ?? solar?.key ?? `charge.binding.${snapshot.limits.binding}` : null);
+    ? limitKey ?? (scheduled?.key === 'schedule.banner.goal' && !goal ? 'schedule.banner.goal_any' : scheduled?.key) ?? shedding?.key ?? solar?.key ?? `charge.binding.${snapshot.limits.binding}` : null);
   const why = $derived.by(() => {
     const key = shedding?.why ?? solar?.why;
     return key ? t(key) : '';
   });
   // Limit, shedding and solar sentences wrap.
-  const sentence = $derived(!!limitKey || !!shedding || !!solar);
+  const sentence = $derived(!!limitKey || !!scheduled || !!shedding || !!solar);
   const holdLeft = $derived(!shedding && solar?.holdMs !== undefined
     ? formatDuration(Math.ceil((solar.holdMs - elapsedMs) / 1000)) : '');
   // A reached limit is not named where the banner says it in plain words.
   const gate = $derived(snapshot?.closed_gates.find(gate => gate !== 'mode_off' && !(gate === 'session_limit' && reached)));
   // A shedding or solar pause closes "below minimum": the banner already names it, so it is not an "other item".
   const otherCount = $derived((snapshot?.closed_gates.filter(gate => gate !== 'mode_off'
-    && solar?.key !== `charge.gate.${gate}` && !(gate === 'session_limit' && limitKey)
+    && solar?.key !== `charge.gate.${gate}` && !(gate === 'session_limit' && limitKey) && !(gate === 'schedule' && scheduled)
     && !(gate === 'below_minimum' && (snapshot.limits.binding === 'load_shedding' || snapshot.limits.binding === 'solar'))).length ?? 0)
     + (snapshot?.warnings.length ?? 0));
   const bannerLevel = $derived.by(() => {
     if (snapshot?.status.kind === 'fault' || snapshot?.closed_gates.includes('controller_fault')) return 'fault';
-    if (otherCount || snapshot?.limits.binding === 'cable' || shedding || solar?.warning) return 'warning';
+    if (otherCount || snapshot?.limits.binding === 'cable' || shedding || solar?.warning || scheduled?.warning) return 'warning';
     return snapshot && snapshot.mode !== 'off' && (snapshot.status.kind === 'connected' || snapshot.status.kind === 'disconnected'
       || snapshot.status.kind === 'charging') ? 'success' : 'info';
   });
@@ -164,6 +185,8 @@
           <p>{t('health.controller_explanation')}</p>
         {:else if (health.layer === 'charger' || health.layer === 'browser') && snapshot?.status.kind === 'fault' && snapshot.status.fault_state !== null}
           <p>{t('charge.fault_code', { code: number.format(snapshot.status.fault_state) })}</p>
+        {:else if scheduled && snapshot?.status.paused_by === 'gate'}
+          <!-- The banner says why. -->
         {:else if snapshot?.status.paused_by === 'gate' && resumeMs === null && gate}
           <p class={{ repeated: sentence && gate === 'below_minimum' }}>{t(gateKey(gate, snapshot))}</p>
         {:else if bindingKey === `charge.paused.${snapshot?.status.paused_by}`}
@@ -226,7 +249,7 @@
       <!-- Before the text: the styles count on the text being last, or just before the count. -->
       {#if holdLeft}<span class="sr-only">{t(`${bindingKey}.said`, { why })}</span>{/if}
       <strong class={{ wrap: sentence }} aria-hidden={holdLeft ? 'true' : undefined}>{t(bindingKey, { current: amps(health.allowedMaxMa),
-        why, time: holdLeft, value: limit?.target ?? '' })}</strong>
+        why, time: holdLeft, when: scheduled?.when ?? '', value: scheduled ? goal : limit?.target ?? '' })}</strong>
       {#if otherCount}
         <span class="banner-count">
           <span aria-hidden="true">{t('charge.more', { count: number.format(otherCount) })}</span>
@@ -251,7 +274,7 @@
     {/if}
   </dl>
 
-  <div class="controls">
+  <div class={['controls', stacked && 'stacked']}>
     <div>
       <div class="mode-label" id="charge-mode-label">{t('charge.mode')}</div>
       <div class="modes" role="group" aria-labelledby="charge-mode-label">
@@ -262,16 +285,29 @@
         {/each}
       </div>
     </div>
-    {#if action}
-      {@const command = action.command}
-      {#if command}
-        <button class="main-action" type="button" disabled={!runner.enabled(command)} onclick={() => runner.run(command)}>
-          {t(action.key)}
-        </button>
-      {:else}
-        <strong class="stopping">{t(action.key)}</strong>
+    <!-- Beside the modes, or under them with Boost and the main action side by side. -->
+    <div class="actions">
+      {#if action}
+        {@const command = action.command}
+        {#if command}
+          <button class="main-action" type="button" disabled={!runner.enabled(command)} onclick={() => runner.run(command)}>
+            {t(action.key)}
+          </button>
+        {:else}
+          <strong class="stopping">{t(action.key)}</strong>
+        {/if}
       {/if}
-    {/if}
+      {#if boost}
+        {@const command = { kind: 'stop-boost' as const }}
+        <button type="button" disabled={!runner.enabled(command)} onclick={() => runner.run(command)}>
+          {t('boost.stop')}
+          <small>{boost.left_s === null ? t('boost.until_unplug') : t('boost.left', { time: hourMinutes(boost.left_s - elapsedMs / 1000) })}</small>
+        </button>
+      {:else if boostable}
+        <button type="button" aria-haspopup="dialog" disabled={!health.chargeCommands}
+          onclick={event => boostDialog?.show(event.currentTarget)}>{t('boost.name')}</button>
+      {/if}
+    </div>
     {#each feedbackControls as control (control)}
       {@const status = runner.states[control]}
       {#if feedback(status)}
@@ -299,6 +335,10 @@
       </ChargeDialog>
     {/if}
   </div>
+  <ChargeDialog bind:this={boostDialog} title={t('boost.name')} id="boost-title">
+    <Boost {runner} reached={snapshot?.session_limit?.reached === true} bind:draft={boostDraft}
+      close={() => boostDialog?.close()} />
+  </ChargeDialog>
   <ChargeDialog bind:this={detailsDialog} title={t('charge.details')} id="charge-details-title">
     <ChargeDetails {connection} {now} {amps} {chargingElapsed} />
   </ChargeDialog>
@@ -393,6 +433,8 @@
   .facts:has(small) .tile { min-width: auto; }
   .facts:has(small) dd:not(.age) { white-space: nowrap; }
   dd small { font-size: .65em; font-weight: 600; letter-spacing: normal; }
+  /* "15.04 kWh" has to fit a third of the narrowest phones. */
+  @media (max-width: 374px) { .facts dd:not(.age) { font-size: 1.1rem; } }
   .age { font-size: .75rem; font-weight: 500; letter-spacing: normal; }
   .tile.old dd:not(.age) { text-decoration: underline dashed; text-underline-offset: .15em; }
   .controls {
@@ -406,7 +448,15 @@
     border-radius: var(--radius);
   }
   /* Three modes: the action beside them is narrower, so that the screen does not grow. */
-  .controls:has(.modes button:nth-child(3)) .main-action { max-width: 7.6em; padding-inline: 4px; }
+  .controls:not(.stacked):has(.modes button:nth-child(3)) .main-action { max-width: 7.6em; padding-inline: 4px; }
+  .controls.stacked { grid-template-columns: minmax(0, 1fr); }
+  /* Four modes in a line: each column follows its word. */
+  .stacked .modes { max-width: none; grid-auto-columns: auto; }
+  .actions { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 4px; }
+  .actions:empty { display: none; }
+  .actions button { border-radius: var(--radius); }
+  .stacked .actions > * { max-width: none; }
+  .actions small { display: block; font-weight: 600; font-variant-numeric: tabular-nums; }
   .modes button:nth-child(n) { padding-inline: 4px; }
   .mode-label { margin-bottom: 4px; }
   .modes {
@@ -456,6 +506,7 @@
   @media (max-width: 359px) {
     .controls:has(.modes button:nth-child(3)) { grid-template-columns: minmax(0, 1fr); }
     .controls:has(.modes button:nth-child(3)) .main-action { max-width: none; }
+    .stacked .modes { grid-auto-flow: row; grid-template-columns: 1fr 1fr; }
   }
 
   @media (min-width: 700px) {
@@ -493,6 +544,7 @@
     .banner, .facts { margin-top: 12px; }
     .facts { margin-bottom: 12px; }
     .tile { padding: 10px 12px; }
+    .facts .tile { padding-inline: 8px; }
     .facts dt { min-height: 2lh; }
     .controls { grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 10px; }
     .main-action, .stopping { max-width: none; }
@@ -507,6 +559,12 @@
     .allowed { padding-block: 6px; gap: 3px; }
     .facts { margin-block: 6px; }
     .controls { padding-block: 5px; }
+    /* The row of the actions takes the place of the words "Mode" (the group keeps its name) and of the drawing. */
+    .summary:has(.stacked) .flow { display: none; }
+    .summary:has(.stacked) :is(.status-card, .controls) { padding-block: 5px; }
+    .summary:has(.stacked) :is(.facts, .banner) { margin-block: 4px; }
+    .stacked .modes { padding: 0; }
+    .stacked .mode-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
     .status-card { padding-block: 9px; }
     .live-charge .power dd { font-size: 2.8rem; }
     .flow { height: 22px; margin-top: 5px; }

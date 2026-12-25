@@ -14,6 +14,7 @@
   import Measurements from './Measurements.svelte';
   import SheddingEditor from './SheddingEditor.svelte';
   import SolarEditor from './SolarEditor.svelte';
+  import Schedule from './Schedule.svelte';
   import { setBuild } from './Help.svelte';
   import Icon from './Icon.svelte';
   import Reload from './Reload.svelte';
@@ -23,7 +24,7 @@
   import { formatDuration } from './lib/charge';
 
   const tabs = ['charge', 'history', 'settings'] as const;
-  const sections: readonly string[] = ['status', 'installer', 'wifi', 'mqtt', 'measurements', 'shedding', 'solar', 'update', ...planned];
+  const sections: readonly string[] = ['status', 'installer', 'wifi', 'mqtt', 'measurements', 'shedding', 'solar', 'schedule', 'update', ...planned];
   const pages = [...tabs, ...sections];
 
   // Fragments allow Back and Forward without loading an asset or reopening the stream.
@@ -192,6 +193,8 @@
       {:else}
         <SolarEditor {connection} />
       {/if}
+    {:else if page === 'schedule'}
+      <Schedule {connection} />
     {:else if page === 'status'}
       <Status {connection} {now} />
     {:else}

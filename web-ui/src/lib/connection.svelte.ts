@@ -8,6 +8,7 @@ import type { Shedding } from './shedding';
 import type { Solar } from './solar';
 import { allowsRequest, deriveHealth, SILENCE_MS } from './health';
 import type { Connection, HealthState } from './health';
+import type { ScheduleState } from './schedule.svelte';
 
 const STATE_PATH = '/api/v1/state';
 const EVENTS_PATH = '/api/v1/events';
@@ -24,6 +25,9 @@ export interface State extends HealthState {
   seq: number;
   installer: { pin_status: PinStatus; commissioned: boolean; limits_rev?: number; system_rev?: number; shedding_rev?: number; solar_rev?: number };
   settings_rev: number;
+  /** Absent from a unit without the schedule, as is `boost`. */
+  schedule?: ScheduleState;
+  boost?: { left_s: number | null } | null;
   /** Absent from a unit without load shedding, as are its cap and `installer.shedding_rev`. */
   shedding?: Shedding;
   /** Absent from a unit without solar charging, as are its cap and `installer.solar_rev`. */

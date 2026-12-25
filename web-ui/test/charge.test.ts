@@ -232,16 +232,19 @@ describe('6.2 D5 main action rows', () => {
   });
 
   it('no state renders a clickable placeholder', async () => {
+    fake.http.on('GET', '/api/v1/schedule', apiError(503, 'busy'));
     await start('charging');
     const actions = ['Normal', 'Off', 'Pause', 'Resume', 'Stay paused', 'Switch back to Normal', 'Details',
-      'Resume without limit', 'Permanent', 'Temporary', 'This charge', 'Decrease: Current', 'Increase: Current', 'Apply limit', 'Charging limit'];
+      'Resume without limit', 'Permanent', 'Temporary', 'This charge', 'Decrease: Current', 'Increase: Current', 'Apply limit', 'Charging limit',
+      'Solar', 'Scheduled', 'Boost'];
     for (const [name, snapshot] of Object.entries(fixtures.states)) {
       if (snapshot.installer.pin_status === 'unclaimed' || snapshot.installer.commissioned === false) continue;
       await send(name);
       expect(screen.queryByRole('button', { name: /^(—|Stopping…)$/ })).toBeNull();
       expect(within(screen.getByRole('main')).queryByRole('link')).toBeNull();
       for (const enabled of screen.getAllByRole<HTMLButtonElement>('button').filter(button => !button.disabled)) {
-        expect(actions).toContain(enabled.getAttribute('aria-label') ?? enabled.textContent?.trim());
+        const said = enabled.getAttribute('aria-label') ?? enabled.textContent?.trim();
+        if (!said?.startsWith('Stop the Boost')) expect(actions).toContain(said);
       }
     }
   });

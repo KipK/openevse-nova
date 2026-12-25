@@ -42,11 +42,14 @@ The top of the screen says what is happening, for example **No vehicle connected
 
 - **Normal**: the car charges when it can. This is the usual mode.
 - **Solar**: the car charges with the solar power your home does not use. Offered once [solar charging](solar-charging.md) is turned on.
+- **Scheduled**: the car charges at the hours you choose. Offered once [the schedule](scheduled-charging.md) is turned on.
 - **Off**: the charger does not charge until you choose **Normal** again. Off stays on even after a power cut.
+
+In **Solar** and **Scheduled**, **Boost** charges now, for a time or until unplugged: see [I need the car now](scheduled-charging.md#i-need-the-car-now).
 
 ## Pause and resume
 
-Press **Pause** to stop for a while, and **Resume** to go on. A short press on the charger's own button does the same in **Normal** and **Solar** modes.
+Press **Pause** to stop for a while, and **Resume** to go on. A short press on the charger's own button does the same in the **Normal**, **Solar** and **Scheduled** modes.
 
 A power cut or a restart cancels a pause: the charger may then start again, or show **Paused by the controller.** and wait for **Resume**. In **Solar** mode, the car may also start again with the next sun. To keep it stopped, choose **Off**.
 
@@ -117,6 +120,7 @@ The lowest limit always wins. The message on the Charging screen names it.
 | **Controller limit** | The maximum of the charger itself |
 | **Controller communication limit** | A safety limit while the two parts of the charger lose contact |
 | A message about the **sun** | Mode **Solar**: see [Solar charging](solar-charging.md#messages-on-the-charging-screen) |
+| A message about the **schedule**, a slot or a **goal** | Mode **Scheduled**: see [Scheduled charging](scheduled-charging.md) |
 | A message about your **house** or your **meter** | [Load shedding](load-shedding.md) is protecting your main breaker |
 | **Charger fault** | The charger has stopped for safety. See [the table below](#if-something-is-wrong) |
 
@@ -138,6 +142,7 @@ Nova works these figures out itself. Use them as a guide, not as a bill.
 |---|---|---|
 | **Charger status** | total energy, temperature, network, versions, warnings | no |
 | **Preferences** (on the screen itself) | **Language** and **Theme**: **Automatic**, **Light** or **Dark** | no |
+| **Schedule** | [charge at the hours you choose](scheduled-charging.md) | no |
 | **Wi-Fi** | the network in use; changing it | to change |
 | **Installer** | [the charger's main settings and updates](installation.md#the-installer-page) | yes |
 | **MQTT** and **Measurements** | [your home's meter](home-meter.md) | yes |

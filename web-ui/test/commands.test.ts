@@ -528,7 +528,7 @@ describe('silent peer (review 9.3)', () => {
     await dead;
     send('charging');
     expect(fetcher.sent('POST', path('mode'))).toHaveLength(0);
-    expect(runner.states).toEqual({ mode: { phase: 'idle' }, main: { phase: 'idle' }, limit: { phase: 'idle' } });
+    expect(runner.states).toEqual({ mode: { phase: 'idle' }, main: { phase: 'idle' }, limit: { phase: 'idle' }, boost: { phase: 'idle' } });
   });
 });
 

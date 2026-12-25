@@ -15,12 +15,13 @@
 
 <script lang="ts">
   import { untrack } from 'svelte';
+  import { amount, energies, kwh, stepper, times } from './Amount.svelte';
   import Help from './Help.svelte';
   import Reload from './Reload.svelte';
   import { hoursMinutes, limitTarget } from './lib/charge';
   import type { createConnection } from './lib/connection.svelte';
   import type { Command, ControlState, createCommandRunner } from './lib/commands.svelte';
-  import { formatNumber, t } from './lib/i18n.svelte';
+  import { t } from './lib/i18n.svelte';
 
   let { connection, runner, amps, feedback, draft = $bindable() }: {
     connection: ReturnType<typeof createConnection>;
@@ -31,10 +32,6 @@
   } = $props();
 
   const min = 6;
-  // The slider goes from stop to stop, closer together for the short times; a press on - or + is 5 min or 1 kWh.
-  const times = [5, 10, 15, 20, 30, 45, 60, 75, 90, 105, 120, 150, 180, 210, 240, 300, 360, 420, 480, 600, 720, 960, 1200, 1440]
-    .map(value => value * 60);
-  const energies = [1000, ...Array.from({ length: 40 }, (_, index) => (index + 1) * 5000)];
   const clear: Command = { kind: 'clear-temporary-limit' };
   const remove: Command = { kind: 'clear-session-limit' };
   const snapshot = $derived(connection.latest);
@@ -115,31 +112,7 @@
   }
 </script>
 
-{#snippet stepper(name: string, value: string, lowest: boolean, highest: boolean, press: (by: number) => void)}
-  <div class="stepper">
-    <button type="button" aria-label={t('limit.decrease', { name })} disabled={!canEdit || lowest} onclick={() => press(-1)}>{t('limit.minus')}</button>
-    <div><small>{name}</small><strong aria-live="polite">{value}</strong></div>
-    <button type="button" aria-label={t('limit.increase', { name })} disabled={!canEdit || highest} onclick={() => press(1)}>{t('limit.plus')}</button>
-  </div>
-{/snippet}
-
-{#snippet amount(name: string, stops: number[], fine: number, value: number, format: (value: number) => string, set: (value: number) => void)}
-  {@const last = stops.length - 1}
-  {@render stepper(name, format(value), value <= stops[0], value >= stops[last], by => {
-    // To the next or previous fine step, also from a value set elsewhere.
-    const steps = by > 0 ? Math.floor(value / fine) + 1 : Math.ceil(value / fine) - 1;
-    set(Math.max(stops[0], Math.min(steps * fine, stops[last])));
-  })}
-  <!-- A value between two positions stands on the one below, but never on the first: both arrows then move. -->
-  {@const at = Math.max(Number(value > stops[0]), stops.filter(stop => stop <= value).length - 1)}
-  <div class="track">
-    <input type="range" aria-label={name} max={last} value={at} aria-valuetext={format(value)}
-      disabled={!canEdit} oninput={event => set(stops[event.currentTarget.valueAsNumber])} />
-  </div>
-  <div class="legend"><span>{format(stops[0])}</span><span>{format(stops[last])}</span></div>
-{/snippet}
-
-<div class="limit" class:historical={health.layer === 'browser'}>
+<div class="panel" class:historical={health.layer === 'browser'}>
   {#if visible && hasRange}
     <div class="choices" role="group" aria-label={t('limit.kind')}>
       <button type="button" aria-pressed={draft.kind === 'permanent'} disabled={!canEdit} onclick={() => select('permanent')}>{t('limit.permanent')}</button>
@@ -156,15 +129,15 @@
         <button type="button" aria-pressed={byEnergy} disabled={!canEdit} onclick={() => draft.byEnergy = true}>{t('limit.energy')}</button>
       </div>
       {#if byEnergy}
-        {@render amount(t('limit.energy'), energies, 1000, target, wh => t('unit.energy', { value: formatNumber(wh / 1000) }), editTarget)}
+        {@render amount(t('limit.energy'), energies, 1000, target, kwh, editTarget, !canEdit)}
       {:else}
-        {@render amount(t('limit.duration'), times, 300, target, hoursMinutes, editTarget)}
+        {@render amount(t('limit.duration'), times, 300, target, hoursMinutes, editTarget, !canEdit)}
       {/if}
     {:else}
       {#if !clockSet}
         <p class="note">{t('command.error.clock_not_set')}</p>
       {/if}
-      {@render stepper(t('limit.current'), amps(draft.amps * 1000), draft.amps <= min, draft.amps >= max, by => edit(draft.amps + by))}
+      {@render stepper(t('limit.current'), amps(draft.amps * 1000), !canEdit, draft.amps <= min, draft.amps >= max, by => edit(draft.amps + by))}
       <div class="track">
         <input type="range" aria-label={t('limit.current')} min={min} max={max} value={draft.amps} aria-valuetext={amps(draft.amps * 1000)}
           disabled={!canEdit || max === min} oninput={event => edit(event.currentTarget.valueAsNumber)} />
@@ -183,7 +156,7 @@
         <span>{t('limit.installer_mark', { current: amps(max * 1000) })}</span>
       </div>
       {#if draft.kind === 'temporary'}
-        {@render amount(t('limit.duration'), times, 300, draft.duration, hoursMinutes, value => draft.duration = value)}
+        {@render amount(t('limit.duration'), times, 300, draft.duration, hoursMinutes, value => draft.duration = value, !canEdit)}
       {/if}
     {/if}
     <button class="apply" type="button" disabled={!canEdit || draft.kind === 'temporary' && !clockSet || !runner.enabled(command)}
@@ -210,35 +183,11 @@
 </div>
 
 <style>
-  .limit { display: grid; gap: 8px; }
-  .choices { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 4px; }
-  .stepper { display: grid; grid-template-columns: var(--target) 1fr var(--target); gap: 4px; align-items: center; text-align: center; }
-  .with-help { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-  .stepper div { display: grid; }
-  .stepper small { font-size: .7rem; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
-  .stepper strong { font-size: 1.85rem; line-height: 1.1; font-variant-numeric: tabular-nums; }
-  button {
-    min-height: var(--target);
-    padding: 4px 6px;
-    border: 1px solid var(--linestrong);
-    border-radius: var(--radius);
-    color: var(--ink);
-    background: var(--paper);
-    font: inherit;
-    font-size: .86rem;
-  }
-  button:not(:disabled) { cursor: pointer; }
-  button:disabled { color: var(--muted); }
-  button[aria-pressed='true']:not(:disabled) { background: var(--ink); color: var(--paper); }
-  button.apply:not(:disabled) { background: var(--lime); color: var(--limeink); font-weight: 750; }
-  .track { position: relative; display: flex; padding-inline: 8px; }
-  input { width: 100%; margin: 0; min-height: var(--target); accent-color: var(--ink); }
   .marks { position: absolute; inset: 32px 16px auto; height: 7px; pointer-events: none; }
   .marks span { position: absolute; width: 2px; height: 100%; background: var(--linestrong); }
   .marks .allowed-mark { width: 3px; height: 7px; background: var(--ink); }
   .installer-mark { right: 0; }
-  .legend { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 4px 10px; margin-top: -14px; padding-inline: 8px; }
   .historical { color: var(--muted); }
-  .legend, .note { font-size: .81rem; color: var(--muted); }
+  .note { font-size: .81rem; color: var(--muted); }
   p { margin: 0; }
 </style>
