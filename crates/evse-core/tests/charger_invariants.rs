@@ -49,6 +49,10 @@
 //! through 0x00 whoever causes them. Oracles, and what they do not demand: `charger_support::
 //! crash`.
 //!
+//! Change `m2-stop-while-resyncing` (task 1.2), `scenario_stops_during_a_resync_are_held`: the
+//! operations of the first property plus a stop of the controller in the middle of the resync that
+//! follows a cut on which its wake was lost.
+//!
 //! Change `m2-solar-divert` task 3.5, `scenario_mode_solar_ends_no_stop` (INV9, INV10, INV14): the
 //! operations of the first property with mode Solar for most changes to Normal, and grid readings
 //! that follow the car. More oracles: a resume is accepted only with every gate open or closed by
@@ -72,7 +76,7 @@ use evse_core::shedding::Settings as Shedding;
 use link_support::{Cause, FakeController, Override};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestCaseError, TestError, TestRunner};
-use rapi::link::Health;
+use rapi::link::{Health, RunOp, RunOutcome};
 
 /// Longer by hand: `PROPTEST_CASES=20000`.
 fn cases() -> u32 {
@@ -188,6 +192,17 @@ enum Op {
     },
     /// The installer's solar option.
     SolarOption(bool),
+    /// Nova's gate pause (`gate`), or whatever holds the controller; the line is cut for `cut_ms`
+    /// and the link goes down; the controller wakes unseen `wake_ms` before the line is back, and
+    /// is stopped locally after `frames` more frames of the resync. The gate opens, and `run_ms`
+    /// pass (change `m2-stop-while-resyncing`).
+    StopWhileResyncing {
+        gate: bool,
+        cut_ms: u64,
+        wake_ms: u64,
+        frames: u8,
+        run_ms: u64,
+    },
     /// An external stop, a `Resume` in the sun whose `$FE` gets no answer, and a gate closes.
     UnansweredResume,
 }
@@ -280,6 +295,27 @@ fn op() -> impl Strategy<Value = Op> {
         1 => (17u8..=30).prop_map(Op::Overflow),
         1 => prop::collection::vec(any::<u8>(), 0..48).prop_map(Op::Garbage),
         1 => any::<bool>().prop_map(Op::Hold),
+    ]
+}
+
+/// [`op`] plus the stops of change `m2-stop-while-resyncing`.
+fn resync_op() -> impl Strategy<Value = Op> {
+    prop_oneof![
+        8 => op(),
+        1 => (
+            prop::bool::weighted(0.7),
+            17_000u64..30_000,
+            0u64..12_000,
+            0u8..6,
+            0u64..70_000,
+        )
+            .prop_map(|(gate, cut_ms, wake_ms, frames, run_ms)| Op::StopWhileResyncing {
+                gate,
+                cut_ms,
+                wake_ms,
+                frames,
+                run_ms,
+            }),
     ]
 }
 
@@ -806,7 +842,62 @@ fn apply(h: &mut ChargerHarness, op: Op) {
             h.crash_nova();
             h.set_installer_max(32_000);
         }
+        Op::StopWhileResyncing {
+            gate,
+            cut_ms,
+            wake_ms,
+            frames,
+            run_ms,
+        } => {
+            if gate {
+                charge_again(h);
+                h.set_installer_max(0);
+                h.advance(READ_MS);
+            }
+            h.ctl.mute = true;
+            h.advance(cut_ms - wake_ms);
+            let cause = local_wake_cause(h);
+            h.ctl.wake_locally(h.now, cause);
+            h.advance(wake_ms);
+            if h.start_resync() {
+                for _ in 0..frames {
+                    if h.health() == Health::Syncing {
+                        h.step();
+                    }
+                }
+                stop_in_the_resync(h, cause);
+            }
+            h.inject(&[]);
+            if gate {
+                h.set_installer_max(32_000);
+            }
+            h.advance(run_ms);
+        }
         _ => {}
+    }
+}
+
+/// The controller stops by itself, if it is awake and the resync is not over. One case is not
+/// judged, Nova's `$FS` unsettled at the drop (`lost_pause_before` in `charger_support`), and it is
+/// checked to be that one.
+fn stop_in_the_resync(h: &mut ChargerHarness, cause: Cause) {
+    if h.health() != Health::Syncing || !matches!(h.ctl.state, 0x01..=0x03) {
+        return;
+    }
+    let known_asleep = h.ch.link().snapshot().state.map(|o| o.value) == Some(0xFE);
+    let at = h.ctl.sleep_by_itself(h.now, cause);
+    h.receive(&at);
+    if known_asleep {
+        let held = h.external_stop_held();
+        let rc = h.ch.link().snapshot().run_command;
+        let unsettled = rc.is_some_and(|rc| {
+            rc.op == RunOp::Sleep
+                && matches!(rc.outcome, RunOutcome::Pending | RunOutcome::Unconfirmed)
+                && !rc.not_asleep_after_outcome
+        });
+        assert!(held || unsettled, "stop at {} not judged: {rc:?}", h.now);
+        h.cov.stop_in_resync |= held;
+        h.cov.stop_in_resync_left_out |= !held;
     }
 }
 
@@ -884,6 +975,8 @@ struct Counts {
     fs_after_unseen_closure: u32,
     fe_solar: u32,
     fe_solar_after_external: u32,
+    stop_in_resync: u32,
+    stop_in_resync_left_out: u32,
     /// Cases per path of [`crash::Crashes::hits`].
     crashes: BTreeMap<&'static str, u32>,
 }
@@ -995,6 +1088,8 @@ fn run_harness(
     c.fs_after_unseen_closure += u32::from(h.cov.fs_after_unseen_closure);
     c.fe_solar += u32::from(h.cov.fe_solar);
     c.fe_solar_after_external += u32::from(h.cov.fe_solar_after_external);
+    c.stop_in_resync += u32::from(h.cov.stop_in_resync);
+    c.stop_in_resync_left_out += u32::from(h.cov.stop_in_resync_left_out);
     for what in h.crashes.iter().flat_map(|crashes| &crashes.hits) {
         *c.crashes.entry(what).or_default() += 1;
     }
@@ -1046,6 +1141,45 @@ fn scenario_arbitrary_control_sequences() {
     for (what, share, min) in shares {
         assert!(share >= min, "coverage of {what}: {share:.1} % < {min} %");
     }
+}
+
+/// Change `m2-stop-while-resyncing` task 1.2, 2 000 cases: see the module documentation.
+#[test]
+fn scenario_stops_during_a_resync_are_held() {
+    let config = Config {
+        cases: cases() / 5,
+        source_file: Some(file!()),
+        ..Config::default()
+    };
+    let mut runner = TestRunner::new(config);
+    let counts = RefCell::new(Counts::default());
+    let strategy = (
+        controller(),
+        any::<bool>(),
+        origin(),
+        prop::collection::vec(resync_op(), 1..40),
+    );
+    let result = runner.run(&strategy, |(ctl, off, origin, ops)| {
+        run_case(ctl, off, origin, ops, &counts)
+    });
+    match result {
+        Ok(()) => {}
+        Err(TestError::Fail(reason, (ctl, off, origin, ops))) => panic!(
+            "Test failed: {reason}.\nminimal failing input: ctl = {ctl:#?}, off = {off}, \
+             origin = {origin}, ops = {ops:#?}\n\tsuccesses: 0"
+        ),
+        Err(e) => panic!("{e}"),
+    }
+    let c = counts.into_inner();
+    c.check_crossed_resets();
+    let pct = |n: u32| f64::from(n) * 100.0 / f64::from(c.cases.max(1));
+    let (share, left_out) = (pct(c.stop_in_resync), pct(c.stop_in_resync_left_out));
+    eprintln!(
+        "coverage over {} cases: a stop in a resync: {share:.1} %, one left out: {left_out:.1} %",
+        c.cases
+    );
+    // About 60 % of the share measured over 2 000 cases (60.9 %).
+    assert!(share >= 36.0, "coverage: {share:.1} % < 36 %");
 }
 
 /// Change `m2-solar-divert` task 3.5, 5 000 cases: see the module documentation.
@@ -1571,6 +1705,60 @@ fn a_stop_that_is_the_last_press_or_was_read_is_held() {
         let why = refused.downcast_ref::<String>().expect("a message");
         assert!(why.contains("ends an external stop"), "{gaps_ms:?}: {why}");
     }
+}
+
+/// A v9 controller whose button acts locally.
+fn local_button() -> FakeController {
+    let mut ctl = FakeController::charging_v9();
+    ctl.at_events = true;
+    ctl.boot_lock_enabled = false;
+    ctl.btn_menu = false;
+    ctl
+}
+
+/// Change `m2-stop-while-resyncing`: Nova's gate pause, a wake lost on a cut line, and a local
+/// stop during the resync. The frame check judges the `$FE` that must not follow.
+#[test]
+fn a_stop_in_the_resync_after_a_cut_is_held() {
+    for frames in 0..5 {
+        let ops = vec![
+            Op::StopWhileResyncing {
+                gate: true,
+                cut_ms: 20_000,
+                wake_ms: 5_000,
+                frames,
+                run_ms: 0,
+            },
+            Op::Advance(180_000),
+        ];
+        let counts = RefCell::new(Counts::default());
+        run_case(local_button(), false, 0, ops, &counts).unwrap();
+        assert_eq!(counts.into_inner().stop_in_resync, 1, "{frames} frames");
+    }
+}
+
+/// The oracle counts a sleep read in that resync as read: a press that undoes it with nothing on
+/// the wire comes too late (see [`a_stop_that_is_the_last_press_or_was_read_is_held`]).
+#[test]
+fn a_stop_read_in_the_resync_after_a_cut_is_held_after_a_silent_press() {
+    let mut h = harness(local_button(), false, 0);
+    h.start();
+    h.set_installer_max(0);
+    h.advance(MIN_OFF_MS);
+    h.ctl.mute = true;
+    h.advance(20_000);
+    h.ctl.boot_lock_enabled = true;
+    let _lost = h.ctl.boot(h.now, false);
+    assert!(h.start_resync());
+    let at = h.ctl.press_button(h.now, false);
+    h.receive(&at);
+    assert_eq!(h.health(), Health::Syncing);
+    assert!(h.ctl.press_button(h.now, false).is_empty());
+    assert_eq!(h.ctl.state, 0x00);
+    assert!(h.external_stop_held());
+    h.set_installer_max(32_000);
+    h.advance(180_000);
+    assert_eq!(h.count(0, "SB") + h.count(0, "FE"), 0);
 }
 
 /// Regression (task 6.7 verification, "SB at 60000 ends an external stop of 26000 without

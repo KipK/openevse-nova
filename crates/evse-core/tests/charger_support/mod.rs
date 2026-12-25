@@ -151,6 +151,10 @@ pub struct Coverage {
     /// `$FE` in mode Solar, and one that ends an external stop.
     pub fe_solar: bool,
     pub fe_solar_after_external: bool,
+    /// A local stop in the resync after a cut, unchanged for Nova (0xFE known), that must hold;
+    /// and one that the oracle leaves to Nova, its `$FS` unsettled.
+    pub stop_in_resync: bool,
+    pub stop_in_resync_left_out: bool,
 }
 
 /// One of Nova's run frames (`$FS`, `$FE`) as sent. `sent_idx` (its index in `sent`) and
@@ -168,8 +172,8 @@ pub struct RunFrame {
 }
 
 /// An active state (0x01-0x03) carried back to Nova on a live line (`$GS` reply or `$AT`),
-/// ordered like [`RunFrame`]: the index in `sent` of the frame whose answer carried it and
-/// the fake's transition count after that exchange.
+/// ordered like [`RunFrame`]: the index in `sent` of the frame whose answer carried it (of the next
+/// frame, for an `$AT` that answers none) and the fake's transition count after that exchange.
 #[derive(Clone, Copy, Debug)]
 pub struct ActiveRead {
     pub sent_idx: usize,
@@ -332,6 +336,9 @@ pub struct ChargerHarness {
     /// An unlock went to a controller that had reset less than a second before: the accepted case
     /// where it starts a charge. Nothing more is judged of this run: the test ends there.
     pub crossed_a_reset: bool,
+    /// The link went down and, since then, was not synced and got no news of a controller reboot
+    /// (change `m2-stop-while-resyncing`), from the health and the lines delivered.
+    in_cut: bool,
     /// `settings_rev` when the events were last drained.
     last_rev: u32,
 }
@@ -418,6 +425,7 @@ impl ChargerHarness {
             unlocked: None,
             unread_boot_until_ms: 0,
             crossed_a_reset: false,
+            in_cut: false,
             last_rev: 0,
         }
     }
@@ -493,6 +501,7 @@ impl ChargerHarness {
         self.last_seq = 0;
         self.last_dropped = 0;
         self.last_rev = 0;
+        self.in_cut = false;
         self.start();
     }
 
@@ -761,18 +770,37 @@ impl ChargerHarness {
     pub fn receive(&mut self, bytes: &[u8]) {
         self.cap_before_rx_ma = self.grid_cap_ma();
         self.hand_over_grid();
-        self.note_readings(bytes, self.sent.last().is_some_and(|s| s.body == "GS"));
+        let after_gs = self.sent.last().is_some_and(|s| s.body == "GS");
+        self.note_readings(bytes, after_gs);
         let known = self.ch.link().snapshot().state;
-        let was_down = self.health() == Health::Down;
+        let in_cut = self.in_cut;
         self.ch.handle_bytes(self.now, bytes);
+        // An `$AB`, or a `$GS` that shows a reboot: the resync it ends starts again.
+        let has = |head: &[u8]| bytes.windows(head.len()).any(|w| w == head);
+        if has(b"$AB ") || (after_gs && has(b"$OK ") && self.health() == Health::Syncing) {
+            self.in_cut = false;
+        }
         if let Some(o) = self.ch.link().snapshot().state {
             let change = known.map(|k| k.value) != Some(0xFE);
-            if o.value == 0xFE && (change || (was_down && known != Some(o))) {
+            if o.value == 0xFE && (change || (in_cut && known != Some(o))) {
                 self.note_sleep_read();
             }
             let new = self.active_read_ms.last() != Some(&o.observed_at_ms);
             if matches!(o.value, 0x01..=0x03) && new {
                 self.active_read_ms.push(o.observed_at_ms);
+                // An `$AT` that answers no frame counts too, but not while a lost `$FS` waits for
+                // its reply: only what is read after its outcome tells that nobody slept from it.
+                let timeout_ms = u64::from(self.ch.link().config().reply_timeout_ms);
+                let waits = self.run_frames.last().is_some_and(|f| {
+                    let sent_ms = self.sent[f.sent_idx].at_ms;
+                    f.fs && f.lost && self.now <= sent_ms.saturating_add(timeout_ms)
+                });
+                if !waits {
+                    self.active_reads.push(ActiveRead {
+                        sent_idx: self.sent.len(),
+                        transitions_after: self.ctl.transitions.len(),
+                    });
+                }
             }
         }
         self.drain_events();
@@ -1024,6 +1052,11 @@ impl ChargerHarness {
     }
 
     pub fn drain_events(&mut self) {
+        match self.health() {
+            Health::Down => self.in_cut = true,
+            Health::Up => self.in_cut = false,
+            Health::Syncing | Health::Unsupported => {}
+        }
         while let Some(outcome) = self.ch.take_console_outcome() {
             self.console_outcomes.push((self.now, outcome));
         }
@@ -1333,7 +1366,8 @@ impl ChargerHarness {
     }
 
     /// The latest sleep of the controller was read by a `$GS`, or by an `$AT fe` that is a
-    /// change for Nova or came while the link was down (an external stop then, task 6.7).
+    /// change for Nova or came while the link was down or in the resync after that (an external
+    /// stop then, task 6.7 and change `m2-stop-while-resyncing`).
     fn note_sleep_read(&mut self) {
         let sleep = self.ctl.transitions.iter().rposition(|t| t.to == 0xFE);
         self.sleeps_read.extend(sleep);
