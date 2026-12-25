@@ -122,6 +122,8 @@ Not concerned:
 - An answered one: the next reading decides, as today.
 - Mode Solar, where a cloud takes nothing back of what the user asked: the wait of today, unchanged. With A17, a `$FE` that is never answered gives the external stop back there too: so it was before this change, it errs on the side of a car that waits, and the scenario "Cloud in mode Solar" says "the link stays up".
 
+**A change of mode by the user** (found in group 3). When the sun decides afterwards, it decides at once, as from Normal to Solar today (INV1): the law itself holds 6 A until the start is read, and an unanswered resume waits for the sun, also when the change ends a Boost. When nothing decides afterwards (mode Scheduled outside the slots), it is an end of Full like the others: latched, then an unanswered resume is cancelled.
+
 A resume by command, cut by the end of a slot, could be said to stand as under a cloud. One rule for every end of Full is smaller, and errs on the side of a car that waits, with "paused externally" on the screen.
 
 ### D7. Boost
@@ -178,6 +180,8 @@ A typical record (two slots, "Europe/Paris") is about 75 B, half of the worst ca
 
 `GET`/`PUT /api/v1/schedule`, two Boost commands, `schedule` and `boost` in the state (spec `local-api`). The document of the slots is not in the state: it is read once and again when `rev` moves, like the installer resources. `duration_s` of a Boost is required, null meaning until unplug; `boost` is null or `{"left_s": ...}`, with null for no time. `next_minute` is worked out by the charger (D2), so that the UI, and later Home Assistant, do not repeat the slot rules. It says when `in_slot` changes, not that a charge will start: with `goal_reached` the screen announces no slot.
 
+The router hands the body of the `PUT` over unparsed, and one synchronous function parses it: measured on `release esp32` by probe 0.2, a parsed schedule in the routed call grew every HTTP task (pools +2,640 B, static +3,408 B) and the firmware no longer linked.
+
 ### D10. UI
 
 - **Settings, Schedule**, first in the list because it needs no PIN: switch; slots (days as seven toggles, two native time fields); goal; sun option; time zone and charger time; save. "Clear the schedule" puts everything back to its default in one request; it is there as long as something is stored, with the switch off too.
@@ -213,7 +217,7 @@ A typical record (two slots, "Europe/Paris") is about 75 B, half of the worst ca
 - INV8. No flash write is caused by time, a goal, a slot or a Boost: the user record is written as often as without them, the end of a reached session limit apart, and the meter as often as for the same charge in mode Normal.
 - INV9. No stored record holds mode Scheduled with a schedule that is off or has no slot or zone, for any order of commands and schedule changes and a power cut at any step.
 - INV10. A change to Off is stored as fast as today, and so is every change to a mode that buys less (D8).
-- INV12. While a start of Nova's is in progress, 15 s at most, a decision that was Full stays Full, and one that was not never becomes Full because of it.
+- INV12. While a start of Nova's is in progress, 15 s at most, a decision that was Full stays Full, unless the user chooses a mode in which the sun decides, and one that was not never becomes Full because of it.
 - INV11. Local time in Rust equals the browser's for every zone with a yearly rule, for three years.
 
 ## Failure modes, by step
