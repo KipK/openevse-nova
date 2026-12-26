@@ -68,10 +68,11 @@ The limits of Nova and of your installer still apply. No installer setting can b
 
 ## Good habits
 
-- **A command can be lost**, with no message. Check **Status** after an important command. On a bad network, a command can also arrive up to 45 seconds late.
+- **A command can be lost**, with no message, for example while the **MQTT** settings are being saved. Check **Status** after an important command. On a bad network, a command can also arrive up to 45 seconds late.
 - **Do not send the same session limit again and again.** Each time, the count starts from zero, so the limit may never be reached.
 - **Do not change the mode or the current limit all the time** (every few seconds or minutes, all day). Each change may be written to the memory of the charger, which wears out.
-- If you publish commands yourself, never set `retain`: Nova ignores retained commands.
+- **If a stop is refused** (**Command refused** says `busy` or `outcome_unknown`), check **Status**. If the car still charges, send it again.
+- If you publish commands yourself, never set `retain`. Nova ignores retained commands, but with MQTT 3.1.1 an old one can come back as new, for example when two brokers are linked together.
 
 ## Before you change an option
 

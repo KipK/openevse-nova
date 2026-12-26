@@ -76,7 +76,7 @@ use evse_core::solar::{Battery, Reference, Settings as Solar};
 use heapless::{Deque, Vec};
 
 use crate::error::ApiError;
-use crate::queue::{Slots, SLOTS};
+use crate::queue::Slots;
 use crate::render::{
     self, BufferFull, InstallerLimitsDoc, InstallerSheddingDoc, InstallerSolarDoc,
     InstallerSystemDoc, Reply,
@@ -90,9 +90,9 @@ pub const APPLY_TIMEOUT_MS: u64 = 1000;
 /// A doorbell not answered within this is rung again: it may have been lost.
 pub const RESUBMIT_MS: u64 = 1000;
 
-/// Outcomes kept for waiting PUT handlers: one per HTTP connection (design D8). A handler whose
-/// PUT is older than that many later PUTs gets 504 and re-reads.
-pub const KEPT_PUTS: usize = SLOTS;
+/// Outcomes kept for waiting PUT handlers: one per HTTP connection (design D8); no PUT comes over
+/// MQTT. A handler whose PUT is older than that many later PUTs gets 504 and re-reads.
+pub const KEPT_PUTS: usize = 4;
 
 /// "Apply the accepted installer maximum": the message to the charger loop. It carries no
 /// value; [`Applier::run`] applies whatever is accepted when it runs.
