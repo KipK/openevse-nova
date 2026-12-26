@@ -70,10 +70,10 @@ pub(crate) const fn holds_current(set: &[RecordFormat], key: RecordKey) -> bool 
 
 // The user record carries the Off and the installer record a lower maximum: neither waits for the
 // mark. The previous image cannot read a new version of one of them, so adding that version to
-// `ROLLBACK_SAFE` is not enough: until the mark, they must be written in the earlier one.
+// `ROLLBACK_SAFE` is not enough: until the mark, they must be written in the earlier one. 0x80 and
+// not `FIRST_VERSION`, which could move with them.
 const _: () = assert!(
-    current_version(RecordKey::User) == FIRST_VERSION
-        && current_version(RecordKey::Installer) == FIRST_VERSION,
+    current_version(RecordKey::User) == 0x80 && current_version(RecordKey::Installer) == 0x80,
     "write the before-mark rule first (evolve-nvs-config D4)"
 );
 const _: () = assert!(

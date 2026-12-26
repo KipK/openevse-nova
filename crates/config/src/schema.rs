@@ -39,6 +39,7 @@
 //!   no wider or narrower range. An older image would find the whole record unreadable.
 //! - The order of the variants of an enum is part of the format, as the order of the fields is: a
 //!   variant is stored as its position, not as its name.
+//!   A test counts the variants of each enum.
 //! - The fixed part holds what an older image must apply (Off, for example), an entry holds the rest.
 //!   An entry stays valid whatever an older image changes in the rest of the record.
 //! - An entry of the user record never blocks an Off. One that cannot be encoded is left out of the
@@ -288,7 +289,29 @@ entries! { RecordKey::Mqtt, version FIRST_VERSION, Mqtt<'_>, MqttEntries {} }
 
 #[cfg(test)]
 mod tests {
+    use serde::de::DeserializeOwned;
+
     use super::*;
+
+    /// How many positions of `T` can be read, from 0 on. The byte after the position is the value of
+    /// a [`LimitValue`].
+    fn variants<T: DeserializeOwned>() -> usize {
+        (0..=0x7F)
+            .take_while(|position| postcard::take_from_bytes::<T>(&[*position, 0]).is_ok())
+            .count()
+    }
+
+    /// An older image finds the whole record unreadable if it meets a variant that it does not know:
+    /// a new one needs a new version of the record.
+    #[test]
+    fn stored_enums_have_the_variants_of_version_0x80() {
+        assert_eq!(variants::<Mode>(), 4);
+        assert_eq!(variants::<LimitValue>(), 2);
+        assert_eq!(variants::<SheddingFallback>(), 2);
+        assert_eq!(variants::<SolarReference>(), 2);
+        assert_eq!(variants::<SolarBattery>(), 3);
+        assert_eq!(variants::<MqttProtocol>(), 2);
+    }
 
     /// An option of these records can open the unit or raise a limit. Adding a number here is a
     /// decision to review against the rules of the module.
