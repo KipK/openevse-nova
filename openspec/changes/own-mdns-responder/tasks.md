@@ -22,7 +22,8 @@
       Done: 2 passed on `test esp32s3`, esp-emu 1.5.0 (42 s); `..._responder_starts_after_the_address` now refuses any warning of the task (the lookup test cannot: esp-emu is killed with its last lines still buffered), and the logs hold the announcement line only.
 - [x] 3.2 Extend the name lookup test: a malformed packet then a valid query, and a query from another port than 5353 where esp-emu relays it. Check: the valid query is answered; what the emulator cannot relay is recorded here [L2]
       Done: a query from another port is answered to it with its identifier and question; three malformed packets get nothing and the next queries are answered. Not possible: "Asker gone". esp-emu sends the reply out even for an address that nobody has (forged `10.0.2.99`, and `10.0.2.200` in a temporary build), so a send never stalls; D6 was checked only on the PC with smoltcp 0.13.1 alone (the unsent packet holds the next one; after `close` and `bind` the announcement leaves 1 s later, hop limit still 255), the rest is 4.3.
-- [ ] 3.3 `tools/check.sh` on the final tree. Check: every job passes [L1, L2]
+- [x] 3.3 `tools/check.sh` on the final tree. Check: every job passes [L1, L2]
+      Done: soak, host, api, firmware and l2 pass (1,152 s). `release esp32` after the review fixes: 1,306,448 B, headroom 116,416 B.
 - [x] 3.4 One code review by an agent that did not write the code. Check: no open finding
       Done: go, three low findings. Fixed: a refused reply is no longer logged (any device could fill the console), and the note of 3.1. No change: a device that keeps forging senders can starve simple resolvers while it lasts; askers on port 5353 still get the announcements.
 
