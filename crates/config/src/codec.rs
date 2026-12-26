@@ -228,7 +228,7 @@ pub(crate) fn encode<R: Stored + Serialize>(
     let mut out = RecordBytes::new();
     // Cannot fail: under its capacity. The CRC comes after.
     out.resize(max_record_len(R::KEY) - CRC_LEN, 0)
-        .map_err(|()| too_long())?;
+        .map_err(|_| too_long())?;
     let [key, version, room @ ..] = &mut out[..] else {
         return Err(too_long());
     };
@@ -274,7 +274,7 @@ fn seal(out: &mut RecordBytes, len: usize) -> Result<(), FieldError> {
     out.truncate(len);
     let crc = crc32(out);
     out.extend_from_slice(&crc.to_le_bytes())
-        .map_err(|()| too_long())
+        .map_err(|_| too_long())
 }
 
 /// The length [`encode`] needs, above [`max_record_len`] or not.

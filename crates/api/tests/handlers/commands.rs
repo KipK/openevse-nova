@@ -91,6 +91,23 @@ fn scenario_mode_off() {
 }
 
 #[test]
+fn scenario_mode_written_as_an_object() {
+    let mut h = charging(16_000);
+    let settings = h.ch.state(h.now).settings;
+    let ex = post(
+        &mut h,
+        "/api/v1/commands/mode",
+        r#"{"mode": {"off": null}}"#,
+        "mode_as_an_object",
+    );
+    assert_eq!(
+        (ex.status, ex.body.as_str()),
+        (400, r#"{"error":{"code":"invalid_body"}}"#)
+    );
+    assert_eq!(h.ch.state(h.now).settings, settings, "nothing applied");
+}
+
+#[test]
 fn scenario_limit_above_the_installer_maximum() {
     let mut h = charging(16_000);
     let rev = h.ch.state(h.now).settings_rev;

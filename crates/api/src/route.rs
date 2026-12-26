@@ -18,7 +18,6 @@ use config::{
 };
 use evse_core::charger::LimitValue;
 use evse_core::shedding::Settings as Shedding;
-use serde::de::DeserializeOwned;
 
 use crate::auth::{Authorized, LoginGate, PinGate};
 use crate::dto::{
@@ -31,6 +30,7 @@ use crate::dto::{
 };
 use crate::error::ApiError;
 use crate::guard::{self, HostPolicy};
+use crate::json;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Method {
@@ -625,12 +625,12 @@ fn build<'a>(route: Route, method: Method, req: &Request<'a>) -> Result<Call<'a>
     }
 }
 
-/// Strict JSON: exactly one value (the codec refuses trailing bytes), escapes decoded into the
-/// fixed buffers.
-pub(crate) fn parse<T: DeserializeOwned>(body: &[u8]) -> Result<T, ApiError> {
-    serde_json_core::from_slice(body)
-        .map(|(value, _)| value)
-        .map_err(|_| ApiError::InvalidBody)
+/// Strict JSON ([`crate::json`]), read into the default of `T`, which is given out only when the whole
+/// body is good.
+pub(crate) fn parse<T: json::Read + Default>(body: &[u8]) -> Result<T, ApiError> {
+    let mut value = T::default();
+    json::read(body, &mut value).ok_or(ApiError::InvalidBody)?;
+    Ok(value)
 }
 
 /// The one limit that is asked; `None` for none or several.

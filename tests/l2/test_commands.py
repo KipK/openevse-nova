@@ -33,8 +33,12 @@ pytestmark = pytest.mark.skipif(os.environ.get("NOVA_L2_HTTP") != "1", reason="N
 JSON = {"Content-Type": "application/json"}
 MODE = "/api/v1/commands/mode"
 PAUSE = "/api/v1/commands/pause"
+PERMANENT_LIMIT = "/api/v1/commands/permanent-limit"
 # api::queue::REPLY_TIMEOUT_MS: a command not answered by then is answered 504.
 REPLY_TIMEOUT_S = 1.0
+# api::queue::SLOTS: the commands that wait for an answer at the same time. The last free one takes only a stop
+# (mode Off, pause).
+SLOTS = 5
 
 
 def _missing(reason: str) -> None:
@@ -242,24 +246,29 @@ def _send_and_hold(port: int, body: bytes) -> http.client.HTTPConnection:
 
 
 def test_scenario_cancelled_requests(unit):
-    """4 command requests (mode Off) sent while the loop is stalled, their clients gone before any answer: the
-    reply slots and the channel free themselves, so a later command is accepted and answered normally, all 4 slots
-    serve again at once, and none of the 4 cancelled commands was applied.
-    On the way, the two refusals without queuing (spec: 503 `busy`): no free reply slot (4 handlers still waiting),
-    then, past their deadline but still stalled, a full command channel (the 4 dropped commands still queued)."""
+    """One command request per slot (mode Off) sent while the loop is stalled, their clients gone before any answer:
+    the reply slots and the channel free themselves, so a later command is accepted and answered normally, every slot
+    serves again at once, and none of the cancelled commands was applied.
+    On the way, the refusals without queuing (spec: 503 `busy`): a limit while only the last slot is free, a stop
+    while none is (every handler still waiting), then, past their deadline but still stalled, a full command channel
+    (the dropped commands still queued)."""
     port = unit.port
     rev = _set_mode_normal(port)
     asked = stall(port, 6000)
-    held = [_send_and_hold(port, b'{"mode": "off"}') for _ in range(4)]
-    last_sent = time.monotonic()
-    time.sleep(0.2)
+    held = [_send_and_hold(port, b'{"mode": "off"}') for _ in range(SLOTS - 1)]
     try:
+        time.sleep(0.1)
+        status, doc, _ = command(port, PERMANENT_LIMIT, b'{"limit_ma": 10000}')
+        assert (status, doc["error"]["code"]) == (503, "busy"), ("the last slot is for a stop", status, doc)
+        held.append(_send_and_hold(port, b'{"mode": "off"}'))
+        last_sent = time.monotonic()
+        time.sleep(0.1)
         status, doc, _ = command(port, PAUSE, b"{}")
         assert (status, doc["error"]["code"]) == (503, "busy"), ("no free slot: nothing queued", status, doc)
     finally:
         for conn in held:
             conn.close()  # the clients go away before their answers (due at 1000 ms)
-    # Past the 4 deadlines (each 1000 ms after its request), well before the stall ends.
+    # Past every deadline (each 1000 ms after its request), well before the stall ends.
     time.sleep(max(0.0, last_sent + REPLY_TIMEOUT_S + 0.5 - time.monotonic()))
     assert time.monotonic() - asked < 4.5, "the held requests took too long to send"
     status, doc, _ = command(port, PAUSE, b"{}")
@@ -269,18 +278,18 @@ def test_scenario_cancelled_requests(unit):
     status, doc, _ = command(port, PAUSE, b"{}")
     assert status == 200, ("later command", status, doc)
 
-    # Every slot serves again: 4 commands at once, all answered 200.
+    # Every slot serves again: as many commands at once, all answered 200.
     results = []
 
     def one():
         results.append(command(port, PAUSE, b"{}"))
 
-    threads = [threading.Thread(target=one) for _ in range(4)]
+    threads = [threading.Thread(target=one) for _ in range(SLOTS)]
     for t in threads:
         t.start()
     for t in threads:
         t.join()
-    assert [r[0] for r in results] == [200] * 4, results
+    assert [r[0] for r in results] == [200] * SLOTS, results
 
     state = _state(port)
     assert state["mode"] == "normal" and state["settings_rev"] == rev, ("a cancelled Off was applied", state)

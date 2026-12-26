@@ -34,11 +34,10 @@ dependencies = [
  "critical-section",
  "edge-captive",
  "evse-core",
- "heapless 0.8.0",
+ "heapless 0.9.4",
  "hmac",
  "rapi",
  "serde",
- "serde-json-core",
  "sha2 0.10.9",
  "subtle",
 ]
@@ -155,7 +154,7 @@ name = "config"
 version = "0.1.0"
 dependencies = [
  "evse-core",
- "heapless 0.8.0",
+ "heapless 0.9.4",
  "postcard",
  "rapi",
  "serde",
@@ -1364,7 +1363,7 @@ dependencies = [
 name = "evse-core"
 version = "0.1.0"
 dependencies = [
- "heapless 0.8.0",
+ "heapless 0.9.4",
  "rapi",
 ]
 
@@ -1472,7 +1471,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0bfb9eb618601c89945a70e254898da93b13be0388091d42117462b265bb3fad"
 dependencies = [
  "hash32",
- "serde",
  "stable_deref_trait",
 ]
 
@@ -1989,7 +1987,7 @@ checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
 name = "rapi"
 version = "0.1.0"
 dependencies = [
- "heapless 0.8.0",
+ "heapless 0.9.4",
 ]
 
 [[package]]
@@ -2139,16 +2137,6 @@ checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
 dependencies = [
  "serde_core",
  "serde_derive",
-]
-
-[[package]]
-name = "serde-json-core"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5b81787e655bd59cecadc91f7b6b8651330b2be6c33246039a65e5cd6f4e0828"
-dependencies = [
- "ryu",
- "serde",
 ]
 
 [[package]]

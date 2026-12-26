@@ -278,7 +278,7 @@ async fn send_due<W: Write>(
     tx: &mut SocketTx<W>,
 ) -> Result<(), W::Error> {
     while let Some(len) = render_next(client, shared, out) {
-        // serde-json-core writes UTF-8; a failed check sends nothing rather than a broken frame.
+        // `api` writes UTF-8; a failed check sends nothing rather than a broken frame.
         let Some(text) = out.get(..len).and_then(|b| core::str::from_utf8(b).ok()) else {
             return Ok(());
         };

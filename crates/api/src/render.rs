@@ -43,7 +43,7 @@ pub const STATE_BUF: usize = 3264;
 pub const ERROR_BUF: usize = 224;
 
 pub fn json<T: Serialize>(status: u16, value: &T, buf: &mut [u8]) -> Result<Reply, BufferFull> {
-    let len = serde_json_core::to_slice(value, buf).map_err(|_| BufferFull)?;
+    let len = crate::json::to_slice(value, buf)?;
     Ok(Reply {
         status,
         len,

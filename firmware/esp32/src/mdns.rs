@@ -60,14 +60,11 @@ const RESTART_PAUSE: Duration = Duration::from_secs(5);
 /// of the socket, which are not zeros, are in the task.
 static BUFFERS: ConstStaticCell<[[u8; BUF_BYTES]; 3]> = ConstStaticCell::new([[0; BUF_BYTES]; 3]);
 
-/// The stored hostname, or the fail-safe `nova-<id>`. Copied into this crate's `heapless` (the
-/// `config` crate's `String` is another major version).
+/// The stored hostname, or the fail-safe `nova-<id>`.
 fn hostname() -> String<32> {
-    let stored = with_config(|c| String::try_from(c.system().hostname.as_str()).ok()).flatten();
-    stored.unwrap_or_else(|| {
+    with_config(|c| c.system().hostname.clone()).unwrap_or_else(|| {
         warn!("mdns: configuration not installed, fail-safe hostname");
-        let fail_safe = SystemConfig::fail_safe(storage::device_id());
-        String::try_from(fail_safe.hostname.as_str()).unwrap_or_default()
+        SystemConfig::fail_safe(storage::device_id()).hostname
     })
 }
 

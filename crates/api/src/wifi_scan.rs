@@ -151,7 +151,7 @@ pub fn build_reply<'a>(records: &[ScanRecord<'a>]) -> ScanReply<'a> {
 }
 
 /// Write `WifiScanReply` straight into `buf` (200): the same bytes `render::json` writes for
-/// [`build_reply`] (a test compares them), without a `serde_json_core` instantiation for it. The
+/// [`build_reply`] (a test compares them), without the derived code of that type. The
 /// SSIDs are already visible text (no control character), so only `"` and `\` need an escape.
 pub fn render_reply<'a>(
     networks: impl IntoIterator<Item = Network<'a>>,

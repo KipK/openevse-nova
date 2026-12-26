@@ -829,7 +829,7 @@ fn idle_snapshot(now_ms: u64) -> Snapshot {
 
 fn state_json(snapshot: &Snapshot, ctx: &StateContext) -> String {
     let mut buf = [0u8; crate::render::STATE_BUF];
-    let n = serde_json_core::to_slice(&state_doc(snapshot, 0, ctx), &mut buf).unwrap();
+    let n = crate::json::to_slice(&state_doc(snapshot, 0, ctx), &mut buf).unwrap();
     String::from_utf8(buf[..n].to_vec()).unwrap()
 }
 
