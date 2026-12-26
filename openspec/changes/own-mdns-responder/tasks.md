@@ -18,8 +18,10 @@
 
 ## 3. Emulator
 
-- [ ] 3.1 Run `test_scenario_name_lookup` and `test_scenario_name_lookup_responder_starts_after_the_address` (`tests/l2/test_network.py`). Their only change: the line looked for as a failure, `mdns: stopped`, becomes the warnings of the new task. Check: both pass, and a new warning text not in the test would be seen by reading the log [L2]
-- [ ] 3.2 Extend the name lookup test: a malformed packet then a valid query, and a query from another port than 5353 where esp-emu relays it. Check: the valid query is answered; what the emulator cannot relay is recorded here [L2]
+- [x] 3.1 Run `test_scenario_name_lookup` and `test_scenario_name_lookup_responder_starts_after_the_address` (`tests/l2/test_network.py`). Their only change: the line looked for as a failure, `mdns: stopped`, becomes the warnings of the new task. Check: both pass, and a new warning text not in the test would be seen by reading the log [L2]
+      Done: 2 passed on `test esp32s3`, esp-emu 1.5.0 (42 s); the test now refuses any warning of the task, and the logs hold the announcement line only.
+- [x] 3.2 Extend the name lookup test: a malformed packet then a valid query, and a query from another port than 5353 where esp-emu relays it. Check: the valid query is answered; what the emulator cannot relay is recorded here [L2]
+      Done: a query from another port is answered to it with its identifier and question; three malformed packets get nothing and the next queries are answered. Not possible: "Asker gone". esp-emu sends the reply out even for an address that nobody has (forged `10.0.2.99`, and `10.0.2.200` in a temporary build), so a send never stalls; D6 was checked only on the PC with smoltcp 0.13.1 alone (the unsent packet holds the next one; after `close` and `bind` the announcement leaves 1 s later, hop limit still 255), the rest is 4.3.
 - [ ] 3.3 `tools/check.sh` on the final tree. Check: every job passes [L1, L2]
 - [ ] 3.4 One code review by an agent that did not write the code. Check: no open finding
 

@@ -417,6 +417,8 @@ def test_scenario_password_stays_private_over_http(image, chip, workdir):
 MDNS_HOSTNAME = "nova-l2"
 MDNS_GROUP = ("224.0.0.251", 5353)
 TYPE_A, TYPE_PTR, TYPE_SRV = 1, 12, 33
+# Any warning of the task: it cannot start, a reply is refused, a send times out, or no hostname is stored.
+MDNS_WARNING = re.compile(r"(WARN|ERROR)\s+\S*mdns:")
 
 
 def _mdns_nvs(workdir: Path):
@@ -438,7 +440,7 @@ def test_scenario_name_lookup_responder_starts_after_the_address(image, chip, wo
     assert announce, "the responder never started"
     assert announce[1] == address[1], "announced address differs from the station's"
     assert _first_ms(text, "wifi: station connected") <= _first_ms(text, "mdns: announcing")
-    assert "mdns: stopped" not in text
+    assert not MDNS_WARNING.search(text), "the responder warned"
 
     # No station address: the provisioning access point only (no SSID), and a network that is not there.
     fresh = copy_with_nvs(image, workdir, "mdns-ap", b"\xFF" * nv.nvs_row()[1])
@@ -492,19 +494,57 @@ def _records(data: bytes) -> list[tuple[str, int, bytes]]:
     return records
 
 
+def _mdns_socket(port: int) -> socket.socket:
+    """A socket that sends to the mDNS group. On port 5353 it is a member of the group and gets the multicast
+    replies; on another port (0: any free one) it gets only what is sent to it."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    if port == MDNS_GROUP[1]:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+    sock.bind(("", port))
+    if port == MDNS_GROUP[1]:
+        sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP,
+                        socket.inet_aton(MDNS_GROUP[0]) + socket.inet_aton("0.0.0.0"))
+    sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 1)
+    sock.settimeout(0.25)
+    return sock
+
+
+def _received(sock: socket.socket, seconds: float) -> list[bytes]:
+    """Every datagram that reaches `sock` in the next `seconds`."""
+    deadline, datagrams = time.monotonic() + seconds, []
+    while time.monotonic() < deadline:
+        try:
+            datagrams.append(sock.recvfrom(2048)[0])
+        except socket.timeout:
+            continue
+    return datagrams
+
+
+def _lookup_reply(sock: socket.socket, query: bytes, host: str, timeout_s: float = 5) -> bytes:
+    """The first response on `sock` whose only record is the A record of `host`: the reply to a lookup, which an
+    announcement (five records) is not. `query` is sent at once, then every second."""
+    deadline, sent = time.monotonic() + timeout_s, 0.0
+    while time.monotonic() < deadline:
+        if time.monotonic() - sent >= 1:
+            sock.sendto(query, MDNS_GROUP)
+            sent = time.monotonic()
+        try:
+            data, _ = sock.recvfrom(2048)
+            records = _records(data)
+        except (socket.timeout, struct.error, IndexError, UnicodeDecodeError):
+            continue
+        if [(owner, rtype) for owner, rtype, _ in records] == [(host, TYPE_A)]:
+            return data
+    raise AssertionError(f"no reply to a lookup of {host} within {timeout_s} s")
+
+
 def _mdns_exchange(queries: list[bytes], timeout_s: float, done) -> list[tuple[str, int, bytes]]:
     """Join the mDNS group on the host and send every query (from port 5353, so replies are multicast) every
     2 s from 3 s on (esp-emu's console is block-buffered into a file, so the log cannot say when the responder
     started), until `done(records)` or `timeout_s`. Returns every record received.
     esp-emu's mDNS relay (`user` network, docs/guides/NETWORKING.md) proxies the group between host and guest."""
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
-    sock.bind(("", MDNS_GROUP[1]))
-    sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP,
-                    socket.inet_aton(MDNS_GROUP[0]) + socket.inet_aton("0.0.0.0"))
-    sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 1)
-    sock.settimeout(0.25)
+    sock = _mdns_socket(MDNS_GROUP[1])
     start = time.monotonic()
     records, last_send, deadline = [], start + 1.0, start + timeout_s
     try:
@@ -526,10 +566,38 @@ def _mdns_exchange(queries: list[bytes], timeout_s: float, done) -> list[tuple[s
     return records
 
 
+def _simple_resolver_and_malformed_packets(host: str) -> None:
+    """The second half of `test_scenario_name_lookup`, on the running unit."""
+    lookup = _query(host, TYPE_A)
+    legacy = b"\x12\x34" + lookup[2:]
+    malformed = [
+        legacy[:-2],  # the question for the host without its class
+        legacy[:5] + b"\x02" + legacy[6:],  # after the host's question, a second one that is not there
+        legacy[:12] + b"\xc0\x0c" + struct.pack(">HH", TYPE_A, 1),  # a name that points to itself
+    ]
+    group, other = _mdns_socket(MDNS_GROUP[1]), _mdns_socket(0)
+    try:
+        reply = _lookup_reply(other, legacy, host)
+        assert reply[:2] == legacy[:2] and reply[4:6] == legacy[4:6], "identifier and question count"
+        assert reply[12:len(legacy)] == legacy[12:], "the question is not repeated"
+        _received(other, 1)  # replies to the retries of the lookup above
+        for packet in malformed:
+            other.sendto(packet, MDNS_GROUP)
+        # Only a reply to these packets can reach this port.
+        assert not _received(other, 2), "a malformed packet was answered"
+        _lookup_reply(other, legacy, host)
+        _lookup_reply(group, lookup, host)
+    finally:
+        group.close()
+        other.close()
+
+
 def test_scenario_name_lookup(image, chip, workdir):
     """Spec "mDNS announces the hostname", "Name lookup": a multicast query from the host for
     `<hostname>.local` (A) gets the station's address, and the `_http._tcp` browse query gets the PTR, the
-    SRV on port 80 and the TXT. L2 evidence: the datagrams cross esp-emu's mDNS relay and its emulated
+    SRV on port 80 and the TXT. Then "Simple resolver" (a query from another port is answered to that port,
+    with its identifier and question) and "Malformed packet" (no answer, and the next query is answered).
+    "Asker gone" cannot be run here: esp-emu gives the guest a MAC for every sender it relays. L2 evidence: the datagrams cross esp-emu's mDNS relay and its emulated
     Wi-Fi and the responder is the real firmware; a resolver on a real LAN is L3 (tasks 9.2, 9.5).
     Skipped (failed with NOVA_L2_STRICT=1) when the host cannot join the mDNS group."""
     flash = copy_with_nvs(image, workdir, "mdns", _mdns_nvs(workdir))
@@ -547,6 +615,7 @@ def test_scenario_name_lookup(image, chip, workdir):
         try:
             records = _mdns_exchange(
                 [_query(host, TYPE_A), _query("_http._tcp.local", TYPE_PTR)], timeout_s=50, done=done)
+            _simple_resolver_and_malformed_packets(host)
         except OSError as e:
             proc.kill()
             _missing(f"the host cannot join the mDNS group: {e}")
