@@ -38,6 +38,15 @@ Simple web UI, served by the module itself
   <img src="docs/images/charge-dark.png" alt="Charging screen, dark theme" width="300">
 </p>
 
+## Home Assistant card
+
+[**OpenEVSE Nova Card**](https://github.com/KipK/openevse-nova-card) shows and controls the charger on a
+Home Assistant dashboard. Install it from the Marketplace (HACS) and choose the charger: the card finds
+the rest, through MQTT discovery.
+
+<p align="center">
+  <a href="https://github.com/KipK/openevse-nova-card"><img src="docs/images/home-assistant-card.png" alt="The Home Assistant card: charging from the sun at 2.5 kW, car battery at 64 % with a limit of 80 %, current slider, mode, pause and Boost" width="300"></a>
+</p>
 
 
 ## Why bare-metal async Rust
