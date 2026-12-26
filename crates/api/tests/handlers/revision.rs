@@ -158,10 +158,6 @@ fn the_digests_tell_every_field_apart() {
             ..a
         },
         LimitsView { phases: 3, ..a },
-        LimitsView {
-            phases_defaulted: true,
-            ..a
-        },
         LimitsView { saved: false, ..a },
         LimitsView {
             apply_pending: true,
@@ -170,6 +166,16 @@ fn the_digests_tell_every_field_apart() {
     ] {
         assert_ne!(limits_digest(&a), limits_digest(&b));
     }
+    // A record that became unreadable, against one that is absent.
+    let absent = LimitsView {
+        max_current_ma: None,
+        ..a
+    };
+    let unreadable = LimitsView {
+        phases_defaulted: true,
+        ..absent
+    };
+    assert_ne!(limits_digest(&absent), limits_digest(&unreadable));
 }
 
 #[test]
