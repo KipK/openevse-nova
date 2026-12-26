@@ -3,7 +3,8 @@ No `design.md`: no design choice. Each task is a commit of its own, so that one 
 ## 1. Rust
 
 - [ ] 1.1 Read the changelog of each direct dependency that moves. Check: every breaking or behaviour change that concerns Nova is written here
-- [ ] 1.2 Compatible releases in both lock files, `rtos-trace` 0.2.1. Check: workspace tests, clippy on `release esp32` and `test esp32s3`, size [L1]
+- [x] 1.2 Compatible releases in both lock files, `rtos-trace` 0.2.1. Check: workspace tests, clippy on `release esp32` and `test esp32s3`, size [L1]
+  Done 2026-12-26: `release esp32` 1,242,608 to 1,242,704 B (+96 B, of which IRAM +68 B), `.data`, `.bss` and main stack unchanged (12,468, 148,208, 35,920 B). Workspace tests 3,422 passed, 7 ignored; clippy clean on the workspace, `release esp32` and `test esp32s3`; both `cargo fmt` clean [L1]
 - [ ] 1.3 `embassy-sync` 0.9.0. Check: one copy left in `release esp32`; signals and channels keep their behaviour by the changelog and the source; size and static RAM [L1]
 - [ ] 1.4 `sha2` 0.11.3 and `hmac` 0.13.0. Check: known-answer tests of the PIN hash unchanged, a hash stored by the present release is accepted, the time of a login step on the target does not grow (L2 timing or `/debug/stats`), size [L1, L2]
 
