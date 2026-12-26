@@ -203,7 +203,8 @@ pub struct Warnings {
     /// "extra_host_names_dropped": the stored extra host names broke the current rule and
     /// were emptied; cleared when a system record is stored (design D3).
     pub extra_host_names_dropped: bool,
-    /// "settings not saved": a user write failed and the latest settings are not stored.
+    /// "settings not saved": a user write failed and the latest settings are not stored, or a
+    /// session limit out of range, which no charger gives, was left out of the record.
     pub settings_not_saved: bool,
     /// "installer configuration not saved": a decrease runs unsaved and is being retried.
     pub installer_not_saved: bool,
@@ -591,6 +592,13 @@ impl UserWriter {
     fn pending(&self) -> Option<Candidate<'_>> {
         self.candidate()
             .filter(|c| !self.reference().is_some_and(|r| c.is(r)))
+    }
+
+    /// The session limit in force is one that [`UserWriter::as_written`] leaves out: a restart would
+    /// lose it, although nothing is pending.
+    fn limit_left_out(&self) -> bool {
+        self.limit
+            .is_some_and(|l| validate_session_limit(&l).is_err())
     }
 
     fn mode_changed(&self, mode: Mode) -> bool {
@@ -1233,7 +1241,7 @@ impl ConfigManager {
 
     pub fn warnings(&self) -> Warnings {
         Warnings {
-            settings_not_saved: self.user.failed,
+            settings_not_saved: self.user.failed || self.user.limit_left_out(),
             installer_not_saved: !self.installer.saved,
             reset_stalled: self
                 .reset

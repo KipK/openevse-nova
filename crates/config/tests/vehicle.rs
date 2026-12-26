@@ -18,10 +18,12 @@ use config::{
     MqttSettings, MqttTopic, Op, Record, RecordKey, RecordStatus, StageError, Step, UserRecord,
     VehicleInput, VehicleSettings, LIMIT_WRITE_DELAY_MS, RESET_ORDER,
 };
-use evse_core::charger::{Command, LimitValue, Mode, SessionLimit, UserSettings};
+use evse_core::charger::{
+    Command, LimitValue, Mode, SessionLimit, TemporarySetting, UserSettings,
+};
 use evse_core::constraints::Gate;
 use evse_core::measurement::{Quantity, RangeUnit};
-use evse_core::schedule::Schedule;
+use evse_core::schedule::{Schedule, Slot, Slots};
 use link_support::FakeController;
 use proptest::prelude::*;
 
@@ -705,6 +707,76 @@ fn scenario_off_with_a_limit() {
     assert_eq!(stored.settings.mode, Mode::Off);
     assert_eq!(stored.limit, n.limit());
     assert!(stored.limit.is_some());
+}
+
+/// A charger gives no limit out of range. Were one given, it would cost neither the Off nor another
+/// option of the record, and would not pass for stored.
+#[test]
+fn an_invalid_vehicle_limit_is_left_out_alone_and_is_not_said_to_be_stored() {
+    let settings = UserSettings {
+        mode: Mode::Off,
+        permanent_ma: 16_000,
+        temporary: Some(TemporarySetting {
+            limit_ma: 10_000,
+            set_at_unix_s: 1_800_000_000,
+            until_unix_s: 1_800_007_200,
+        }),
+    };
+    let slot = Slot {
+        days: 0b001_1111,
+        start_minute: 22 * 60,
+        end_minute: 6 * 60,
+    };
+    let schedule = Schedule {
+        slots: Slots::new(&[slot]).expect("one slot"),
+        goal_wh: Some(5_000),
+        ..Schedule::default()
+    };
+    let limit = |value| SessionLimit {
+        value,
+        from: 1,
+        reached: false,
+    };
+    for invalid in [
+        LimitValue::SocPct(0),
+        LimitValue::SocPct(101),
+        LimitValue::RangeKm(9),
+        LimitValue::RangeKm(1_001),
+        LimitValue::RangeMi(9),
+        LimitValue::RangeMi(1_001),
+    ] {
+        let mut rig = Rig::marked(installed());
+        rig.m.set_schedule(rig.now, &schedule).expect("valid");
+        rig.m
+            .observe_user(rig.now, &settings, Some(limit(invalid)));
+        rig.flush();
+        assert_eq!(rig.ops, [RecordKey::User], "the Off, at once: {invalid:?}");
+        let mut expected = UserRecord {
+            settings,
+            limit: None,
+            schedule,
+        };
+        let read = |rig: &Rig| decode_user_record(&rig.flash[&1]);
+        assert_eq!(read(&rig), Ok(expected), "{invalid:?}");
+        assert!(rig.m.warnings().settings_not_saved, "{invalid:?}");
+
+        // It is not written over and over.
+        rig.now += 600_000;
+        rig.m
+            .observe_user(rig.now, &settings, Some(limit(invalid)));
+        rig.flush();
+        assert_eq!(rig.ops.len(), 1, "{invalid:?}");
+
+        // A valid one is stored like any other, and the warning ends.
+        let valid = Some(limit(LimitValue::SocPct(80)));
+        rig.m.observe_user(rig.now, &settings, valid);
+        assert!(rig.m.user_write_pending());
+        rig.now += LIMIT_WRITE_DELAY_MS;
+        rig.flush();
+        expected.limit = valid;
+        assert_eq!(read(&rig), Ok(expected), "{invalid:?}");
+        assert!(!rig.m.warnings().settings_not_saved, "{invalid:?}");
+    }
 }
 
 /// The first write of the reset: the Off, without the limit.
