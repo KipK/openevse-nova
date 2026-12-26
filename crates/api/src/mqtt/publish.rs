@@ -13,9 +13,12 @@
 
 use core::fmt::{self, Write};
 
+use evse_core::measurement::{Quantity, RangeUnit};
 use evse_core::schedule::{Schedule, Slot};
 
-use crate::state::{state_doc, MeasurementDoc, Snapshot, StateContext, StateDoc};
+use crate::state::{
+    state_doc, MeasurementDoc, SessionLimitDoc, Snapshot, StateContext, StateDoc, VehicleDoc,
+};
 
 /// Least time between two publications of one topic.
 pub const MIN_INTERVAL_MS: u64 = 5_000;
@@ -37,6 +40,25 @@ pub enum Cond {
     Shedding,
     Schedule,
     SolarOrShedding,
+    /// The vehicle topic of this value is set.
+    VehicleSoc,
+    VehicleRange,
+    VehicleChargeTimeLeft,
+    VehicleChargeLimit,
+}
+
+impl Cond {
+    pub const ALL: [Cond; 9] = [
+        Cond::Always,
+        Cond::Solar,
+        Cond::Shedding,
+        Cond::Schedule,
+        Cond::SolarOrShedding,
+        Cond::VehicleSoc,
+        Cond::VehicleRange,
+        Cond::VehicleChargeTimeLeft,
+        Cond::VehicleChargeLimit,
+    ];
 }
 
 /// What makes a topic due before its refresh.
@@ -129,6 +151,12 @@ topics! {
     ScheduleGoalWh: "schedule_goal_wh", Plain, false, Schedule;
     ScheduleNextChangeS: "schedule_next_change_s", Remaining, false, Schedule;
     ScheduleSlots: "schedule_slots", Plain, false, Schedule;
+    VehicleSocPct: "vehicle_soc_pct", Plain, false, VehicleSoc;
+    VehicleRange: "vehicle_range", Plain, false, VehicleRange;
+    VehicleChargeTimeLeftS: "vehicle_charge_time_left_s", Remaining, false, VehicleChargeTimeLeft;
+    VehicleChargeLimitPct: "vehicle_charge_limit_pct", Plain, false, VehicleChargeLimit;
+    SessionLimitSocPct: "session_limit_soc_pct", Plain, true, VehicleSoc;
+    SessionLimitRange: "session_limit_range", Plain, true, VehicleRange;
 }
 
 const COUNT: usize = Topic::ALL.len();
@@ -154,6 +182,10 @@ impl Topic {
 /// The values of one publication step.
 pub struct Observation {
     doc: StateDoc,
+    /// As [`crate::state::VehicleView::topics`].
+    vehicle_topics: u16,
+    /// Of `vehicle_range` and `session_limit_range`.
+    range_unit: RangeUnit,
     schedule: Schedule,
     unix_s: Option<u64>,
     rssi_dbm: Option<i8>,
@@ -176,6 +208,8 @@ pub fn observe(
 ) -> Observation {
     Observation {
         doc: state_doc(snapshot, now_ms, ctx),
+        vehicle_topics: ctx.vehicle.topics,
+        range_unit: ctx.vehicle.status.range_unit,
         schedule: *schedule,
         unix_s,
         rssi_dbm,
@@ -194,7 +228,12 @@ impl Observation {
         self.doc.mode
     }
 
+    pub(super) fn range_unit(&self) -> RangeUnit {
+        self.range_unit
+    }
+
     pub(super) fn applies(&self, cond: Cond) -> bool {
+        let vehicle = |quantity: Quantity| self.vehicle_topics & (1 << quantity.index()) != 0;
         let solar = self.doc.solar.enabled;
         let shedding = self.doc.shedding.state != "off";
         match cond {
@@ -203,6 +242,10 @@ impl Observation {
             Cond::Shedding => shedding,
             Cond::Schedule => self.doc.schedule.enabled,
             Cond::SolarOrShedding => solar || shedding,
+            Cond::VehicleSoc => vehicle(Quantity::VehicleSoc),
+            Cond::VehicleRange => vehicle(Quantity::VehicleRange),
+            Cond::VehicleChargeTimeLeft => vehicle(Quantity::VehicleChargeTimeLeft),
+            Cond::VehicleChargeLimit => vehicle(Quantity::VehicleChargeLimit),
         }
     }
 
@@ -232,6 +275,18 @@ impl Observation {
         })
     }
 
+    /// 0 without a limit in range, `None` while one in the other unit is in force.
+    fn session_limit_range(&self) -> Option<u32> {
+        let Some(limit) = &self.doc.session_limit else {
+            return Some(0);
+        };
+        let (own, other) = match self.range_unit {
+            RangeUnit::Km => (limit.target_range_km, limit.target_range_mi),
+            RangeUnit::Mi => (limit.target_range_mi, limit.target_range_km),
+        };
+        other.is_none().then(|| own.unwrap_or(0))
+    }
+
     /// The seconds of a remaining time: 0 while nothing runs, `None` when unknown.
     fn remaining_s(&self, topic: Topic) -> Option<u64> {
         let doc = &self.doc;
@@ -252,6 +307,9 @@ impl Observation {
                 let now = doc.schedule.now_minute?;
                 let next = doc.schedule.next_minute?;
                 Some(u64::from(next.saturating_sub(u32::from(now))) * 60)
+            }
+            Topic::VehicleChargeTimeLeftS => {
+                doc.vehicle.as_ref()?.charge_time_left_s.flatten().map(u64::from)
             }
             _ => None,
         }
@@ -391,10 +449,27 @@ impl Write for SliceWriter<'_> {
     }
 }
 
+/// `session_limit_kind`. Not a `match`: on the esp32, one that gives a text takes static RAM.
+fn limit_kind(limit: Option<&SessionLimitDoc>) -> &'static str {
+    let Some(limit) = limit else {
+        return "none";
+    };
+    if limit.target_s.is_some() {
+        "time"
+    } else if limit.target_wh.is_some() {
+        "energy"
+    } else if limit.target_soc_pct.is_some() {
+        "soc"
+    } else {
+        "range"
+    }
+}
+
 /// The payload of `topic`. An error is one of `w`: the buffer is too small.
 pub fn write_payload(topic: Topic, o: &Observation, w: &mut dyn Write) -> fmt::Result {
     let doc = &o.doc;
     let limit = doc.session_limit.as_ref();
+    let vehicle = doc.vehicle.as_ref();
     match topic {
         Topic::Status => w.write_str(doc.status.kind),
         Topic::PauseReason if !o.known() => w.write_str("None"),
@@ -403,7 +478,8 @@ pub fn write_payload(topic: Topic, o: &Observation, w: &mut dyn Write) -> fmt::R
         | Topic::TemporaryLimitLeftS
         | Topic::BoostLeftS
         | Topic::SolarHoldLeftS
-        | Topic::ScheduleNextChangeS => number(w, o.remaining_s(topic)),
+        | Topic::ScheduleNextChangeS
+        | Topic::VehicleChargeTimeLeftS => number(w, o.remaining_s(topic)),
         Topic::VehicleConnected => w.write_str(
             doc.vehicle_connected
                 .filter(|_| o.known())
@@ -434,11 +510,7 @@ pub fn write_payload(topic: Topic, o: &Observation, w: &mut dyn Write) -> fmt::R
         Topic::LimitedBy => w.write_str(doc.limits.binding),
         Topic::InstallerMaxMa => number(w, Some(doc.limits.installer_max_ma)),
         Topic::Boost => w.write_str(flag(doc.boost.is_some())),
-        Topic::SessionLimitKind => w.write_str(match limit {
-            None => "none",
-            Some(l) if l.target_s.is_some() => "time",
-            Some(_) => "energy",
-        }),
+        Topic::SessionLimitKind => w.write_str(limit_kind(limit)),
         Topic::SessionLimitWh => number(w, Some(limit.and_then(|l| l.target_wh).unwrap_or(0))),
         Topic::SessionLimitUsedWh => number(w, Some(limit.and_then(|l| l.used_wh).unwrap_or(0))),
         Topic::SessionLimitS => number(w, Some(limit.and_then(|l| l.target_s).unwrap_or(0))),
@@ -457,6 +529,15 @@ pub fn write_payload(topic: Topic, o: &Observation, w: &mut dyn Write) -> fmt::R
         Topic::ScheduleGoalReached => w.write_str(flag(doc.schedule.goal_reached)),
         Topic::ScheduleGoalWh => number(w, Some(o.schedule.goal_wh.unwrap_or(0))),
         Topic::ScheduleSlots => slots(w, o.schedule.slots.as_slice()),
+        Topic::VehicleSocPct => number(w, vehicle.and_then(|v| v.soc_pct.flatten())),
+        Topic::VehicleRange => number(w, vehicle.and_then(VehicleDoc::range)),
+        Topic::VehicleChargeLimitPct => {
+            number(w, vehicle.and_then(|v| v.charge_limit_pct.flatten()))
+        }
+        Topic::SessionLimitSocPct => {
+            number(w, Some(limit.and_then(|l| l.target_soc_pct).unwrap_or(0)))
+        }
+        Topic::SessionLimitRange => number(w, o.session_limit_range()),
     }
 }
 

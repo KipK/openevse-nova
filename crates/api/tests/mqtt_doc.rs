@@ -9,10 +9,14 @@ use api::mqtt::discovery::{
     config_topic, write_config, Choices, Component, Device, EntityRow, ENTITIES,
 };
 use api::mqtt::publish::{Cond, Kind, Topic, TOPICS};
+use evse_core::measurement::RangeUnit;
 use serde_json::Value;
 
 const DOC: &str = include_str!("../../../api/mqtt.md");
 const OPENAPI: &str = include_str!("../../../api/openapi.yaml");
+
+/// The unit chosen for the range.
+const EITHER_UNIT: &str = "km or mi";
 
 /// The unit a topic name ends with; empty for a name without one.
 fn unit(suffix: &str) -> &'static str {
@@ -24,6 +28,8 @@ fn unit(suffix: &str) -> &'static str {
         Some("s") => "s",
         Some("ddegc") => "0.1 °C",
         Some("dbm") => "dBm",
+        Some("pct") => "%",
+        Some("range") => EITHER_UNIT,
         _ => "",
     }
 }
@@ -50,6 +56,10 @@ fn condition(cond: Cond) -> &'static str {
         Cond::Shedding => "load shedding",
         Cond::Schedule => "schedule",
         Cond::SolarOrShedding => "solar charging or load shedding",
+        Cond::VehicleSoc => "state of charge topic set",
+        Cond::VehicleRange => "range topic set",
+        Cond::VehicleChargeTimeLeft => "charge time left topic set",
+        Cond::VehicleChargeLimit => "charge limit topic set",
     }
 }
 
@@ -114,6 +124,8 @@ fn the_commands_of_the_document_are_those_of_the_table() {
                 Accepts::TemporaryLimit => ("number, mA, one space, number, s", true),
                 Accepts::BoostS | Accepts::SessionLimitS => ("number, s", true),
                 Accepts::SessionLimitWh => ("number, Wh", true),
+                Accepts::SessionLimitSocPct => ("number, %", true),
+                Accepts::SessionLimitRange => ("number, km or mi", true),
             };
             format!("`{}` payload={payload} zero={zero}", row.suffix)
         })
@@ -150,7 +162,7 @@ fn every_schema_the_document_names_is_in_openapi() {
 /// maximum" for it.
 const INSTALLER_MAX_A: u32 = 77;
 
-fn announcement(row: &EntityRow, component: Component) -> Value {
+fn announcement(row: &EntityRow, component: Component, range_unit: RangeUnit) -> Value {
     let device = Device {
         mac: [0; 6],
         host: "host",
@@ -161,6 +173,7 @@ fn announcement(row: &EntityRow, component: Component) -> Value {
         installer_max_ma: INSTALLER_MAX_A * 1000,
         solar: true,
         scheduled: true,
+        range_unit,
     };
     let mut s = String::new();
     write_config(row, component, &device, choices, &mut s).unwrap();
@@ -173,9 +186,10 @@ fn documented_as(row: &EntityRow) -> String {
         .component_for(true, INSTALLER_MAX_A * 1000)
         .expect("every entity exists with commands");
     let read = row.read_component();
-    let doc = announcement(row, write);
+    let doc = announcement(row, write, RangeUnit::Km);
     // What does not depend on commands is read from the announcement without them.
-    let plain = announcement(row, read.unwrap_or(write));
+    let plain = announcement(row, read.unwrap_or(write), RangeUnit::Km);
+    let in_miles = announcement(row, read.unwrap_or(write), RangeUnit::Mi);
     let name = |c: Component| c.name().replace('_', " ");
     let component = match read {
         Some(read) if read != write => format!("{}, {}", name(read), name(write)),
@@ -214,6 +228,13 @@ fn documented_as(row: &EntityRow) -> String {
         Component::Event => code(text(&doc["evt_typ"][0])),
         Component::Sensor | Component::BinarySensor => String::new(),
     };
+    let units = [&plain, &in_miles].map(|doc| text(&doc["unit_of_meas"]));
+    let unit = if units == ["km", "mi"] {
+        EITHER_UNIT.to_owned()
+    } else {
+        assert_eq!(units[0], units[1], "{}", row.key);
+        units[0].clone()
+    };
     let strip = |topic: String, prefix: &str| {
         topic
             .strip_prefix(prefix)
@@ -224,7 +245,7 @@ fn documented_as(row: &EntityRow) -> String {
         text(&doc["name"]),
         component,
         code(strip(text(&plain["stat_t"]), "~/")),
-        text(&plain["unit_of_meas"]),
+        unit,
         conversion.to_owned(),
         code(text(&plain["dev_cla"])),
         code(text(&plain["stat_cla"])),
@@ -245,7 +266,7 @@ fn the_entities_of_the_document_are_those_of_the_table() {
 }
 
 #[test]
-fn the_document_has_the_lookup_the_identifiers_and_the_reserved_keys() {
+fn the_document_has_the_lookup_and_the_identifiers() {
     let entities = part("Entities");
     assert_eq!(PASS_INTERVAL_MS, 10_000);
     let topic = config_topic(&ENTITIES[0], Component::Sensor, [0; 6]);
@@ -261,12 +282,7 @@ fn the_document_has_the_lookup_the_identifiers_and_the_reserved_keys() {
         "Never parse a name or an entity id",
         "once\n  every 10 seconds",
         "`homeassistant/status`",
-        "`vehicle_soc`",
-        "`vehicle_range`",
-        "`vehicle_charge_time_left`",
-        "`vehicle_charge_limit`",
-        "`session_limit_soc`",
-        "`session_limit_range`",
+        "read it from\nthe entity",
     ] {
         assert!(entities.contains(text), "not in the document: {text}");
     }

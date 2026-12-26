@@ -13,6 +13,7 @@
 use core::fmt::{self, Write};
 
 use evse_core::charger::MIN_LIMIT_MA;
+use evse_core::measurement::RangeUnit;
 
 use super::publish::{Cond, Topic};
 
@@ -81,6 +82,14 @@ enum Class {
     Seconds,
     Minutes,
     Signal,
+    /// The state of charge of the car.
+    Battery,
+    /// A setting or a bound in %.
+    Percent,
+    /// The range of the car, in the unit chosen for it.
+    Distance,
+    /// A setting in that unit.
+    DistanceLimit,
 }
 
 // The templates that convert the topic's unit, and pass `None` through: without that the last
@@ -94,8 +103,9 @@ const CHARGING: &str =
 const PROBLEM: &str =
     flash!("{{ 'None' if value == 'unknown' else 'ON' if value == 'fault' else 'OFF' }}");
 
-/// Device class, unit, state class, template; an empty one is left out. By `Class as usize`.
-static CLASSES: [[&str; 4]; 15] = [
+/// Device class, unit, state class, template; an empty one is left out. By `Class as usize`. The
+/// unit of a distance is in [`Choices`].
+static CLASSES: [[&str; 4]; 19] = [
     ["", "", "", ""],
     [flash!("plug"), "", "", ""],
     [flash!("battery_charging"), "", "", CHARGING],
@@ -126,6 +136,10 @@ static CLASSES: [[&str; 4]; 15] = [
         flash!("measurement"),
         "",
     ],
+    [flash!("battery"), flash!("%"), flash!("measurement"), ""],
+    ["", flash!("%"), "", ""],
+    [flash!("distance"), "", flash!("measurement"), ""],
+    [flash!("distance"), "", "", ""],
 ];
 
 /// One entity.
@@ -201,7 +215,7 @@ macro_rules! entities {
 }
 
 /// The entities, in the order of the tables of `api/mqtt.md`.
-pub static ENTITIES: [EntityRow; 56] = entities! {
+pub static ENTITIES: [EntityRow; 62] = entities! {
     "status" "Status": Sensor(Status), Plain, Always;
     "charging" "Charging": BinarySensor(Status), Charging, Always;
     "problem" "Problem": BinarySensor(Status), Problem, Always;
@@ -260,6 +274,16 @@ pub static ENTITIES: [EntityRow; 56] = entities! {
     "schedule_next_change" "Next schedule change":
         Sensor(ScheduleNextChangeS), Seconds, Schedule;
     "schedule_slots" "Schedule slots": Sensor(ScheduleSlots), Plain, Schedule;
+    "vehicle_soc" "Vehicle battery": Sensor(VehicleSocPct), Battery, VehicleSoc;
+    "vehicle_range" "Vehicle range": Sensor(VehicleRange), Distance, VehicleRange;
+    "vehicle_charge_time_left" "Vehicle charge time left":
+        Sensor(VehicleChargeTimeLeftS), Seconds, VehicleChargeTimeLeft;
+    "vehicle_charge_limit" "Vehicle charge limit":
+        Sensor(VehicleChargeLimitPct), Percent, VehicleChargeLimit;
+    "session_limit_soc" "Session battery limit":
+        Number(SessionLimitSocPct), Percent, VehicleSoc, "session_limit_soc_pct";
+    "session_limit_range" "Session range limit":
+        Number(SessionLimitRange), DistanceLimit, VehicleRange, "session_limit_range";
 
     "pause" "Pause": Button, Plain, Always, "pause";
     "resume" "Resume": Button, Plain, Always, "resume";
@@ -290,6 +314,8 @@ pub struct Choices {
     /// The modes offered besides `normal` and `off`: those of the web page.
     pub solar: bool,
     pub scheduled: bool,
+    /// The unit of the two distances.
+    pub range_unit: RangeUnit,
 }
 
 /// The longest discovery topic is 74 B.
@@ -354,15 +380,15 @@ fn member(w: &mut dyn Write, name: &str, value: &str) -> fmt::Result {
 
 /// `cmd_tpl`, `min`, `max` and `step` of a number.
 fn range(class: Class, installer_max_ma: u32, w: &mut dyn Write) -> fmt::Result {
-    member(
-        w,
-        "cmd_tpl",
-        if class == Class::Minutes {
-            "{{ (value * 60)|round|int }}"
-        } else {
-            "{{ (value * 1000)|round|int }}"
-        },
-    )?;
+    let template = if class == Class::Minutes {
+        "{{ (value * 60)|round|int }}"
+    } else if matches!(class, Class::Percent | Class::DistanceLimit) {
+        // Home Assistant converts a distance from the unit the user chose to see: not whole.
+        "{{ value|round|int }}"
+    } else {
+        "{{ (value * 1000)|round|int }}"
+    };
+    member(w, "cmd_tpl", template)?;
     match class {
         Class::Limit => {
             write!(w, ",\"min\":6,\"max\":{}", installer_max_ma / 1000)?;
@@ -373,6 +399,8 @@ fn range(class: Class, installer_max_ma: u32, w: &mut dyn Write) -> fmt::Result 
             w.write_str(",\"step\":1")
         }
         Class::Energy => w.write_str(",\"min\":0,\"max\":200,\"step\":1"),
+        Class::Percent => w.write_str(",\"min\":0,\"max\":100,\"step\":1"),
+        Class::DistanceLimit => w.write_str(",\"min\":0,\"max\":1000,\"step\":10"),
         _ => w.write_str(",\"min\":0,\"max\":1440,\"step\":5"),
     }
 }
@@ -415,7 +443,10 @@ pub fn write_config(
         w.write_str(state)?;
         w.write_char('"')?;
     }
-    let [device_class, unit, state_class, template] = CLASSES[row.class as usize];
+    let [device_class, mut unit, state_class, template] = CLASSES[row.class as usize];
+    if matches!(row.class, Class::Distance | Class::DistanceLimit) {
+        unit = choices.range_unit.as_str();
+    }
     member(w, "val_tpl", template)?;
     member(w, "dev_cla", device_class)?;
     // A select, a binary sensor and the actions have no unit; only a sensor has a state class.

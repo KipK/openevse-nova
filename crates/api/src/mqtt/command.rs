@@ -21,6 +21,7 @@
 use core::fmt::{self, Write};
 
 use evse_core::charger::{Command, LimitValue, Mode};
+use evse_core::measurement::RangeUnit;
 
 use super::dispatch::ReadingCells;
 use crate::command::{is_stop, Outcome};
@@ -54,6 +55,10 @@ pub enum Accepts {
     SessionLimitWh,
     /// A time limit of the session, s; `0` clears a limit of this kind.
     SessionLimitS,
+    /// A limit in state of charge, %; `0` clears a limit of this kind.
+    SessionLimitSocPct,
+    /// A limit in range, in the unit chosen for it; `0` clears a limit of this kind, in either unit.
+    SessionLimitRange,
 }
 
 /// One row of the command table (`api/mqtt.md`, "Commands", is compared with it).
@@ -69,13 +74,15 @@ const fn row(suffix: &'static str, accepts: Accepts) -> CommandRow {
 }
 
 /// Every command MQTT can give. Anything else under `<base>/set/` is an unknown topic.
-pub static COMMANDS: [CommandRow; 11] = [
+pub static COMMANDS: [CommandRow; 13] = [
     row("mode", Accepts::Mode),
     row("current_limit_ma", Accepts::CurrentLimitMa),
     row("temporary_limit", Accepts::TemporaryLimit),
     row("boost_s", Accepts::BoostS),
     row("session_limit_wh", Accepts::SessionLimitWh),
     row("session_limit_s", Accepts::SessionLimitS),
+    row("session_limit_soc_pct", Accepts::SessionLimitSocPct),
+    row("session_limit_range", Accepts::SessionLimitRange),
     row("pause", Accepts::Press(Command::Pause)),
     row("resume", Accepts::Press(Command::Resume)),
     row("boost", Accepts::Press(Command::Boost { duration_s: None })),
@@ -256,10 +263,10 @@ impl Commands {
             return Admission::Settled;
         }
         // INV6: settings were stored since the session started, the option may be off.
-        if cells.rev() != self.rev {
+        let Some(range_unit) = cells.range_unit_under(self.rev) else {
             return Admission::Settled;
-        }
-        let command = match parse(row.accepts, msg.payload, limit) {
+        };
+        let command = match parse(row.accepts, msg.payload, limit, range_unit) {
             Ok(Some(command)) => command,
             Ok(None) => return Admission::Settled,
             Err(InvalidPayload) => {
@@ -353,6 +360,7 @@ fn parse(
     accepts: Accepts,
     payload: &[u8],
     limit: Option<LimitValue>,
+    range_unit: RangeUnit,
 ) -> Result<Option<Command>, InvalidPayload> {
     if payload.len() > PAYLOAD_MAX {
         return Err(InvalidPayload);
@@ -396,6 +404,21 @@ fn parse(
             0 if matches!(limit, Some(LimitValue::DurationS(_))) => Command::ClearSessionLimit,
             0 => return Ok(None),
             s => Command::SetSessionLimit(LimitValue::DurationS(s)),
+        },
+        Accepts::SessionLimitSocPct => match number(text)? {
+            0 if matches!(limit, Some(LimitValue::SocPct(_))) => Command::ClearSessionLimit,
+            0 => return Ok(None),
+            pct => Command::SetSessionLimit(LimitValue::SocPct(pct)),
+        },
+        Accepts::SessionLimitRange => match number(text)? {
+            0 if matches!(limit, Some(LimitValue::RangeKm(_) | LimitValue::RangeMi(_))) => {
+                Command::ClearSessionLimit
+            }
+            0 => return Ok(None),
+            range => Command::SetSessionLimit(match range_unit {
+                RangeUnit::Km => LimitValue::RangeKm(range),
+                RangeUnit::Mi => LimitValue::RangeMi(range),
+            }),
         },
     };
     Ok(Some(command))

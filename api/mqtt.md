@@ -18,16 +18,20 @@ Each value has its own topic under `<base>/`. The payload is raw text, never JSO
   for those 5 seconds, once.
 - A value that is unknown or too old is `None`.
 - A **remaining time** (column "Update") is published when it starts, when it ends, when its
-  expected end moves by more than 5 seconds, and every 60 seconds. It is `0` while nothing runs.
-  Do not expect one message per second: count down yourself.
+  expected end moves by more than 5 seconds, and every 60 seconds. It is `0` while nothing runs, but
+  `vehicle_charge_time_left_s` is then `None`. Do not expect one message per second: count down
+  yourself.
 - A **charging time** is published once every 60 seconds, when the charge starts or stops, and when
   its count goes down.
-- A topic of an option is published only while that option is on (column "Published while").
+- A topic of an option is published only while that option is on, and a topic about the vehicle only
+  while the topic that brings its value is set (column "Published while").
 - When Nova connects, `status` is the first of the values.
 
 ### Formats
 
 - Numbers are decimal integers in the unit of the "Unit" column. A negative number starts with `-`.
+- `vehicle_range` and `session_limit_range` are in the unit the installer chose for the range, km or
+  mi: that of their entities, and of the members of `vehicle` in `GET /api/v1/state`.
 - True or false values are `ON` or `OFF`.
 - A list is codes separated by commas, or `none`. It is at most 255 bytes: codes that do not fit
   are replaced by a final `more`.
@@ -40,6 +44,9 @@ While `status` is `unknown`, `pause_reason`, `resume_in_s`, `vehicle_connected`,
 `power_w` and `temperature_ddegc` are `None`. So are `voltage_mv`, `grid_power_w`,
 `solar_power_w` and `battery_power_w` when Nova's charger data is out of date. The settings, the
 energy and the times counted keep their value.
+
+The values of the vehicle are those that its own messages brought to Nova. One is `None` until it
+arrives, when it is not a valid number, and 24 hours after its last message.
 
 ### List
 
@@ -70,7 +77,7 @@ energy and the times counted keep their value.
 | `installer_max_ma` | mA | installer maximum; `0` before commissioning | always | value | |
 | `boost` | | `ON`, `OFF` | always | value | yes |
 | `boost_left_s` | s | `0`: no Boost; `None`: until the vehicle is unplugged | always | remaining time | yes |
-| `session_limit_kind` | | `energy`, `time` or `none` | always | value | yes |
+| `session_limit_kind` | | `energy`, `time`, `soc`, `range` or `none` | always | value | yes |
 | `session_limit_wh` | Wh | energy limit of the session; `0`: none | always | value | yes |
 | `session_limit_used_wh` | Wh | counted towards that limit | always | value | |
 | `session_limit_s` | s | time limit of the session; `0`: none | always | value | yes |
@@ -92,6 +99,12 @@ energy and the times counted keep their value.
 | `schedule_goal_wh` | Wh | energy goal; `0`: none | schedule | value | |
 | `schedule_next_change_s` | s | time until a slot starts or ends, to the minute, as wall-clock time: a change to or from daylight saving time in between is not counted; `None`: no change to come, or the time is unknown | schedule | remaining time | |
 | `schedule_slots` | | schedule slots, see "Formats" | schedule | value | |
+| `vehicle_soc_pct` | % | state of charge of the vehicle | state of charge topic set | value | |
+| `vehicle_range` | km or mi | range of the vehicle | range topic set | value | |
+| `vehicle_charge_time_left_s` | s | charge time left that the vehicle tells; `None`: not known, or over | charge time left topic set | remaining time | |
+| `vehicle_charge_limit_pct` | % | charge limit set in the vehicle, only shown | charge limit topic set | value | |
+| `session_limit_soc_pct` | % | session limit by state of charge; `0`: none | state of charge topic set | value | yes |
+| `session_limit_range` | km or mi | session limit by range; `0`: none; `None`: a limit in the other unit | range topic set | value | yes |
 
 ## Commands
 
@@ -112,7 +125,12 @@ the same refusals: `POST /api/v1/commands/...` of `openapi.yaml`.
 - Commands apply in the order received. In any second, Nova applies at most 4 stops (`pause`, and
   `off` on `mode`) and at most 4 other commands. The others are refused as `busy`.
 - To know whether a command was applied, look at the state topics, not at the command.
-- A session limit sent again starts its count again, even with the same value.
+- A session limit sent again starts its count again, even with the same value. One by state of charge
+  or range counts nothing: sent again with the same value once it is reached, it changes nothing and
+  the charge stays paused.
+- A limit by state of charge or range needs the value of the vehicle: without it the command is refused
+  as `vehicle_value_unavailable`. A limit sent again once it is reached is not refused, and neither is
+  a `0`.
 
 ### List
 
@@ -122,8 +140,10 @@ the same refusals: `POST /api/v1/commands/...` of `openapi.yaml`.
 | `current_limit_ma` | number, mA | `permanent-limit` | |
 | `temporary_limit` | number, mA, one space, number, s | `temporary-limit` | clears the temporary limit |
 | `boost_s` | number, s | `boost` | stops the Boost |
-| `session_limit_wh` | number, Wh | `session-limit` | clears a limit in energy, not one in time |
-| `session_limit_s` | number, s | `session-limit` | clears a limit in time, not one in energy |
+| `session_limit_wh` | number, Wh | `session-limit` | clears a limit in energy, no other |
+| `session_limit_s` | number, s | `session-limit` | clears a limit in time, no other |
+| `session_limit_soc_pct` | number, % | `session-limit` | clears a limit by state of charge, no other |
+| `session_limit_range` | number, km or mi | `session-limit` | clears a limit by range, in km or mi, no other |
 | `pause` | `PRESS` | `pause` | |
 | `resume` | `PRESS` | `resume` | |
 | `boost` | `PRESS`: until the vehicle is unplugged | `boost` | |
@@ -149,7 +169,8 @@ retained:
 - After `busy` or `outcome_unknown` on a stop (`pause`, or `off` on `mode`), look at `status`, and send
   the stop again if the charge goes on.
 - The other members are those of the HTTP error: `min_ma` and `max_ma`, `min_s` and `max_s`, `min_wh`
-  and `max_wh`, `retry_after_s`, `gates`.
+  and `max_wh`, `min_pct` and `max_pct`, `min_km` and `max_km` or `min_mi` and `max_mi`,
+  `retry_after_s`, `gates`.
 - In any second, at most one refusal of a stop and one of another command are published: the latest.
 - An unknown name under `<base>/set/` and a retained command are ignored without a refusal.
 
@@ -165,9 +186,11 @@ is `offline`.
 ### Identifiers
 
 The unique id of an entity is `nova_<mac>_<key>`. A key has one meaning and one unit, whether its
-entity can be written or not; it never changes, and a released key is never used again. It does not
-depend on the host name, the base topic, the language or the name of the entity. The entity id that
-Nova suggests is `<component>.nova_<last 6 digits of mac>_<key>`; the user can change it.
+entity can be written or not; it never changes, and a released key is never used again. Only
+`vehicle_range` and `session_limit_range` have the unit chosen for the range, km or mi: read it from
+the entity. A key does not depend on the host name, the base topic, the language or the name of the
+entity. The entity id that Nova suggests is `<component>.nova_<last 6 digits of mac>_<key>`; the user
+can change it.
 
 Names are in English. A state that is a code is the code of the HTTP API.
 
@@ -185,7 +208,8 @@ entity does not apply now.
 ### Publication of the announcements
 
 - Nova publishes all of them after each connection, when Home Assistant publishes `online` on
-  `homeassistant/status`, and when the installer maximum or the set of options changes, at most once
+  `homeassistant/status`, and when the installer maximum, the set of options, the topics set for the
+  vehicle or the unit of the range change, at most once
   every 10 seconds. The values follow each time.
 - An entity that does not apply is removed with an empty retained message.
 - Turning "Home Assistant" off, with MQTT still enabled, removes all of them at the next connection,
@@ -253,6 +277,12 @@ schedule is on; the mode in force is always offered.
 | `schedule_goal` | Schedule goal | sensor | `schedule_goal_wh` | kWh | ÷1000 | `energy` | |  | | schedule |
 | `schedule_next_change` | Next schedule change | sensor | `schedule_next_change_s` | s | | `duration` | |  | | schedule |
 | `schedule_slots` | Schedule slots | sensor | `schedule_slots` | |  | |  | |  | schedule |
+| `vehicle_soc` | Vehicle battery | sensor | `vehicle_soc_pct` | % | | `battery` | `measurement` | |  | state of charge topic set |
+| `vehicle_range` | Vehicle range | sensor | `vehicle_range` | km or mi | | `distance` | `measurement` | |  | range topic set |
+| `vehicle_charge_time_left` | Vehicle charge time left | sensor | `vehicle_charge_time_left_s` | s | | `duration` | |  | | charge time left topic set |
+| `vehicle_charge_limit` | Vehicle charge limit | sensor | `vehicle_charge_limit_pct` | % | |  | |  | | charge limit topic set |
+| `session_limit_soc` | Session battery limit | sensor, number | `session_limit_soc_pct` | % | |  | | `session_limit_soc_pct` | 0 to 100, step 1 | state of charge topic set |
+| `session_limit_range` | Session range limit | sensor, number | `session_limit_range` | km or mi | | `distance` | | `session_limit_range` | 0 to 1000, step 10 | range topic set |
 | `pause` | Pause | button | |  | |  | | `pause` | `PRESS` | always |
 | `resume` | Resume | button | |  | |  | | `resume` | `PRESS` | always |
 | `boost_until_unplugged` | Boost until unplugged | button | |  | |  | | `boost` | `PRESS` | always |
@@ -260,8 +290,3 @@ schedule is on; the mode in force is always offered.
 | `clear_session_limit` | Clear session limit | button | |  | |  | | `clear_session_limit` | `PRESS` | always |
 | `temporary_limit_command` | Temporary limit command | text | |  | |  | | `temporary_limit` | `0`, or mA, one space, s | always |
 | `command_refused` | Command refused | event | `command_refused` | |  | |  | | `refused` | always |
-
-### Reserved keys
-
-Kept for the data of the vehicle, not announced yet: `vehicle_soc`, `vehicle_range`,
-`vehicle_charge_time_left`, `vehicle_charge_limit`, `session_limit_soc`, `session_limit_range`.
