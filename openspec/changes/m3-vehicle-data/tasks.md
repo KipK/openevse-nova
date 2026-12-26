@@ -57,7 +57,7 @@ Starts once `m3-mqtt-discovery` and `evolve-nvs-config` are merged into `main`. 
   - `vehicle.md`: what it is for, the four topics; an automation that triggers on a change, skips `unavailable` and `unknown`, sends a raw number with `retain: true`; hours to seconds; one car per charger; when a limit does not stop, or stops late; after a resume, the same automation stops the charge again; access rules of the broker; a message too long with MQTT 3.1.1.
   - Short additions to the user, Home Assistant and troubleshooting guides.
   - The help text `session_limit`, title included: a state of charge or a range too, which do not count from a moment.
-- [ ] 5.5 Integration: `tools/check.sh` once before the merge; the final sizes in the design. Verify: exit 0.
+- [x] 5.5 Integration: `tools/check.sh` once before the merge; the final sizes in the design. Verify: exit 0.
 
 ## 6. With the owner [L3]
 
