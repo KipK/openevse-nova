@@ -480,7 +480,7 @@
   "installer.phases_defaulted": "Le nombre de phases de cette unité n’a jamais été enregistré et vaut monophasé par défaut. Vérifiez-le avant d’enregistrer.",
   "installer.phases_confirm": "Je confirme le nombre de phases.",
   "installer.invalid_phases": "Le nombre de phases doit être monophasé ou triphasé.",
-  "installer.image_not_confirmed": "Le triphasé ne peut pas être enregistré avant que ce firmware soit confirmé comme fonctionnel. Redémarrez Nova après un temps de marche, puis réessayez.",
+  "installer.image_not_confirmed": "Enregistrement impossible tant que ce firmware n’est pas confirmé comme fonctionnel. Réessayez dans quelques minutes. En cas de nouveau refus, redémarrez Nova.",
   "installer.energy": "Compteur d’énergie",
   "energy.total": "Total du compteur",
   "energy.controller_total": "Total lu sur le contrôleur :",
