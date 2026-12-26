@@ -13,4 +13,5 @@ No `design.md`: one source replaces another inside the upload, and the API and t
 
 ## 2. Hardware (owner)
 
-- [ ] 2.1 Update a board from the page. The page of the version already installed does the upload, so the new bar shows from the second update. Check: the bar moves from 0 to 100 % during the upload [L3]
+- [x] 2.1 Update a board from the page. The page of the version already installed does the upload, so the new bar shows from the second update. Check: the bar moves from 0 to 100 % during the upload [L3]
+  Pass, reported by the owner on 2026-12-26 (image offered for the check: `release esp32` at `1edda6db`).
