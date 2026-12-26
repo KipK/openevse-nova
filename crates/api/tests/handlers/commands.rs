@@ -10,6 +10,7 @@ use crate::contract::assert_declared;
 use crate::link_support::FakeController;
 use crate::samples::{exchange, request, route, sample, Exchange};
 use evse_core::charger::PauseCause;
+use evse_core::measurement::Quantity;
 
 /// Charging at 16 A with `$AT` reports, past Nova's start window (D11).
 pub fn charging(limit_ma: u32) -> ChargerHarness {
@@ -395,6 +396,14 @@ fn scenario_both_or_neither() {
         ),
         ("session_limit_neither", "{}"),
         (
+            "session_limit_both_units",
+            r#"{"range_km": 200, "range_mi": 200}"#,
+        ),
+        (
+            "session_limit_car_and_energy",
+            r#"{"soc_pct": 80, "energy_wh": 10000}"#,
+        ),
+        (
             "session_limit_null_beside",
             r#"{"duration_s": 7200, "energy_wh": null}"#,
         ),
@@ -501,5 +510,89 @@ fn the_revision_moves_on_set_and_on_clear_and_not_on_a_clear_of_nothing() {
             "{path}"
         );
         rev = now;
+    }
+}
+
+// ---- m3-vehicle-data 3.2 ----
+
+/// [`charging`], and the car told these values a second ago.
+fn charging_with(values: &[(Quantity, &str)]) -> ChargerHarness {
+    let mut h = charging(16_000);
+    let now = h.now;
+    for (quantity, payload) in values {
+        h.vehicle.tells(*quantity, payload, false, now);
+    }
+    h.advance(1_000);
+    h
+}
+
+#[test]
+fn scenario_eighty_percent() {
+    let mut h = charging_with(&[(Quantity::VehicleSoc, "62")]);
+    let body = r#"{"soc_pct": 80}"#;
+    let ex = post(&mut h, SESSION_LIMIT, body, "session_limit_soc");
+    let rev = h.ch.state(h.now).settings_rev;
+    assert_eq!((ex.status, ex.body), (200, accepted_body(rev)));
+    let body = crate::state::get_state_with_limit(&h, "session_limit_soc").body;
+    let want = r#""session_limit":{"target_soc_pct":80,"reached":false}"#;
+    assert!(body.contains(want), "{body}");
+}
+
+/// For the state of charge, and for a range in the other unit.
+#[test]
+fn scenario_value_not_available() {
+    let mut h = charging_with(&[(Quantity::VehicleRange, "200")]);
+    post(
+        &mut h,
+        SESSION_LIMIT,
+        r#"{"energy_wh": 10000}"#,
+        "session_limit_energy",
+    );
+    let before = (h.ch.session_limit(), h.ch.state(h.now).settings_rev);
+    for body in [r#"{"soc_pct": 80}"#, r#"{"range_mi": 200}"#] {
+        let ex = post(&mut h, SESSION_LIMIT, body, "vehicle_value_unavailable");
+        assert_eq!(
+            (ex.status, ex.body.as_str()),
+            (409, r#"{"error":{"code":"vehicle_value_unavailable"}}"#),
+            "{body}"
+        );
+        assert_eq!(
+            (h.ch.session_limit(), h.ch.state(h.now).settings_rev),
+            before,
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn vehicle_limit_bounds_just_inside_and_outside() {
+    let soc = r#"{"error":{"code":"soc_out_of_range","min_pct":1,"max_pct":100}}"#;
+    let km = r#"{"error":{"code":"range_out_of_range","min_km":10,"max_km":1000}}"#;
+    let mi = r#"{"error":{"code":"range_out_of_range","min_mi":10,"max_mi":1000}}"#;
+    let told = [(Quantity::VehicleSoc, "0"), (Quantity::VehicleRange, "0")];
+    let mut h = charging_with(&told);
+    for (body, refused) in [
+        (r#"{"soc_pct": 0}"#, soc),
+        (r#"{"soc_pct": 101}"#, soc),
+        (r#"{"range_km": 9}"#, km),
+        (r#"{"range_km": 1001}"#, km),
+        // The bounds come before the unit of the topic.
+        (r#"{"range_mi": 9}"#, mi),
+        (r#"{"range_mi": 1001}"#, mi),
+    ] {
+        let ex = post(&mut h, SESSION_LIMIT, body, "vehicle_limit_outside");
+        assert_eq!((ex.status, ex.body.as_str()), (422, refused), "{body}");
+        assert_eq!(h.ch.session_limit(), None, "{body}");
+    }
+    for (body, value) in [
+        (r#"{"soc_pct": 1}"#, LimitValue::SocPct(1)),
+        (r#"{"soc_pct": 100}"#, LimitValue::SocPct(100)),
+        (r#"{"range_km": 10}"#, LimitValue::RangeKm(10)),
+        (r#"{"range_km": 1000}"#, LimitValue::RangeKm(1_000)),
+    ] {
+        let ex = post(&mut h, SESSION_LIMIT, body, "vehicle_limit_inside");
+        assert_eq!(ex.status, 200, "{body}");
+        let limit = h.ch.session_limit().map(|v| v.limit.value);
+        assert_eq!(limit, Some(value), "{body}");
     }
 }

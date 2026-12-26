@@ -5,6 +5,7 @@
 use core::fmt::{self, Write};
 
 use evse_core::constraints::Gate;
+use evse_core::measurement::RangeUnit;
 use heapless::Vec;
 use rapi::ConsoleHint;
 use serde::Serialize;
@@ -36,7 +37,8 @@ pub const GATE_COUNT: usize = Gate::ALL.len();
 /// 2,811 B, and the widest state document, with the `solar` object, 2,838 B.
 /// 2,944 B since `m2-session-limits`: 2,932 B with `session_limit` and its gate.
 /// 3,120 B since `m2-schedule-boost` (D11): `boost`, `schedule` and the gate `schedule`.
-pub const STATE_BUF: usize = 3120;
+/// 3,264 B since `m3-vehicle-data` (D6): 3,258 B with `vehicle`.
+pub const STATE_BUF: usize = 3264;
 /// Enough for every error envelope (a test renders them all into it); 208 B before the ninth gate.
 pub const ERROR_BUF: usize = 224;
 
@@ -94,6 +96,18 @@ struct Detail {
     #[serde(skip_serializing_if = "Option::is_none")]
     max_wh: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    min_pct: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_pct: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    min_km: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_km: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    min_mi: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_mi: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     retry_after_s: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     gates: Option<Vec<&'static str, GATE_COUNT>>,
@@ -121,6 +135,12 @@ impl Detail {
             max_s: None,
             min_wh: None,
             max_wh: None,
+            min_pct: None,
+            max_pct: None,
+            min_km: None,
+            max_km: None,
+            min_mi: None,
+            max_mi: None,
             retry_after_s: None,
             gates: None,
             max_bytes: None,
@@ -156,6 +176,20 @@ fn detail(e: ApiError) -> Detail {
             d.min_wh = Some(min_wh);
             d.max_wh = Some(max_wh);
         }
+        ApiError::SocOutOfRange { min_pct, max_pct } => {
+            d.min_pct = Some(min_pct);
+            d.max_pct = Some(max_pct);
+        }
+        ApiError::RangeOutOfRange { unit, min, max } => match unit {
+            RangeUnit::Km => {
+                d.min_km = Some(min);
+                d.max_km = Some(max);
+            }
+            RangeUnit::Mi => {
+                d.min_mi = Some(min);
+                d.max_mi = Some(max);
+            }
+        },
         ApiError::LockedOut { retry_after_s } | ApiError::TooSoon { retry_after_s } => {
             d.retry_after_s = Some(retry_after_s);
         }

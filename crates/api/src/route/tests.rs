@@ -150,8 +150,24 @@ fn every_route_resolves() {
         post("/api/v1/commands/session-limit", r#"{"energy_wh":10000}"#),
         Ok(Call::SetSessionLimit(LimitValue::EnergyWh(10_000)))
     ));
+    for (body, value) in [
+        (r#"{"soc_pct":80}"#, LimitValue::SocPct(80)),
+        (r#"{"range_km":200}"#, LimitValue::RangeKm(200)),
+        (r#"{"range_mi":200}"#, LimitValue::RangeMi(200)),
+    ] {
+        let call = post("/api/v1/commands/session-limit", body);
+        assert!(
+            matches!(call, Ok(Call::SetSessionLimit(v)) if v == value),
+            "{body}"
+        );
+    }
     for body in [
         "{}",
+        r#"{"range_km":200,"range_mi":200}"#,
+        r#"{"soc_pct":80,"range_mi":200}"#,
+        r#"{"duration_s":7200,"energy_wh":10000,"soc_pct":80,"range_km":200,"range_mi":200}"#,
+        r#"{"soc_pct":80,"energy_wh":null}"#,
+        r#"{"soc_pct":80.5}"#,
         r#"{"duration_s":7200,"energy_wh":10000}"#,
         r#"{"duration_s":null}"#,
         r#"{"energy_wh":-1}"#,
@@ -1031,6 +1047,7 @@ const VALID: &[(&str, &str, &str)] = &[
     ("GET", "/api/v1/installer/system", ""),
     ("GET", "/api/v1/installer/mqtt", ""),
     ("GET", "/api/v1/installer/measurements", ""),
+    ("GET", "/api/v1/installer/vehicle", ""),
     ("GET", "/api/v1/installer/shedding", ""),
     ("GET", "/api/v1/installer/solar", ""),
     ("POST", "/api/v1/commands/mode", r#"{"mode":"normal"}"#),
@@ -1094,6 +1111,11 @@ const VALID: &[(&str, &str, &str)] = &[
         "PUT",
         "/api/v1/installer/measurements",
         r#"{"grid_power_topic":"","grid_current_l1_topic":"","grid_current_l2_topic":"","grid_current_l3_topic":"","grid_voltage_topic":""}"#,
+    ),
+    (
+        "PUT",
+        "/api/v1/installer/vehicle",
+        r#"{"soc_topic":"","range_topic":"","range_unit":"km","charge_time_left_topic":"","charge_limit_topic":""}"#,
     ),
     (
         "PUT",

@@ -3,6 +3,7 @@
 
 use evse_core::charger::Rejected;
 use evse_core::constraints::Gates;
+use evse_core::measurement::RangeUnit;
 
 use crate::console::Refusal;
 use crate::lockout::Refused;
@@ -60,6 +61,12 @@ pub enum ApiError {
     DurationOutOfRange { min_s: u32, max_s: u32 },
     /// 422: a session limit in energy outside its range.
     EnergyOutOfRange { min_wh: u32, max_wh: u32 },
+    /// 422: a session limit in state of charge outside its range.
+    SocOutOfRange { min_pct: u32, max_pct: u32 },
+    /// 422: a session limit in range outside its bounds, which are in the unit of the request.
+    RangeOutOfRange { unit: RangeUnit, min: u32, max: u32 },
+    /// 409: a session limit on a value of the car that is not available in its unit.
+    VehicleValueUnavailable,
     /// 409: a temporary limit needs the wall clock.
     ClockNotSet,
     /// 409: mode Off.
@@ -156,6 +163,7 @@ impl ApiError {
             | Self::ScheduleOff
             | Self::SolarModeActive
             | Self::ScheduleModeActive
+            | Self::VehicleValueUnavailable
             | Self::BoostNotNeeded
             | Self::GateClosed(_)
             | Self::ControllerDisabled
@@ -178,6 +186,8 @@ impl ApiError {
             | Self::LimitOutOfRange { .. }
             | Self::DurationOutOfRange { .. }
             | Self::EnergyOutOfRange { .. }
+            | Self::SocOutOfRange { .. }
+            | Self::RangeOutOfRange { .. }
             | Self::InvalidImage { .. } => 422,
             Self::LengthRequired => 411,
             Self::ImageTooLarge { .. } => 413,
@@ -215,6 +225,9 @@ impl ApiError {
             Self::LimitOutOfRange { .. } => "limit_out_of_range",
             Self::DurationOutOfRange { .. } => "duration_out_of_range",
             Self::EnergyOutOfRange { .. } => "energy_out_of_range",
+            Self::SocOutOfRange { .. } => "soc_out_of_range",
+            Self::RangeOutOfRange { .. } => "range_out_of_range",
+            Self::VehicleValueUnavailable => "vehicle_value_unavailable",
             Self::ClockNotSet => "clock_not_set",
             Self::ModeOff => "mode_off",
             Self::SolarOff => "solar_off",
@@ -285,6 +298,13 @@ impl From<Rejected> for ApiError {
             Rejected::EnergyOutOfRange { min_wh, max_wh } => {
                 Self::EnergyOutOfRange { min_wh, max_wh }
             }
+            Rejected::SocOutOfRange { min_pct, max_pct } => {
+                Self::SocOutOfRange { min_pct, max_pct }
+            }
+            Rejected::RangeOutOfRange { unit, min, max } => {
+                Self::RangeOutOfRange { unit, min, max }
+            }
+            Rejected::VehicleValueUnavailable => Self::VehicleValueUnavailable,
             Rejected::ClockNotSet => Self::ClockNotSet,
             Rejected::ModeOff => Self::ModeOff,
             Rejected::SolarOff => Self::SolarOff,

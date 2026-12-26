@@ -770,6 +770,7 @@ impl Unit {
             schedule_enabled: false,
             schedule_rev: 0,
             schedule: api::state::ScheduleView::EMPTY,
+            vehicle: api::state::VehicleView::EMPTY,
             energy: Default::default(),
         }
     }

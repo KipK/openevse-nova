@@ -19,6 +19,7 @@ mod installer_mqtt;
 mod installer_shedding;
 mod installer_solar;
 mod installer_system;
+mod installer_vehicle;
 mod queue;
 mod reset;
 mod revision;

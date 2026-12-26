@@ -14,7 +14,7 @@ use api::render;
 use api::render::BufferFull;
 use api::state::{
     info_doc, state_doc, AccessPointLink, ControllerVersion, FlashErases, InfoDoc, JoinReason,
-    JoinView, NetworkView, ScheduleView, Snapshot, StateContext, StationLink,
+    JoinView, NetworkView, ScheduleView, Snapshot, StateContext, StationLink, VehicleView,
 };
 use api::ws::{
     client_frame, render_event, Client, ClientAction, Hub, Interface, Session, FRAME_BUF,
@@ -28,9 +28,10 @@ use evse_core::charger::{
     PauseCause, PausedBy, UserSettings, Value, Warning,
 };
 use evse_core::charger::{ChargerState, TemporarySetting};
-use evse_core::charger::{LimitValue, SessionLimit, SessionLimitView};
+use evse_core::charger::{LimitValue, SessionLimit, SessionLimitView, VehicleValue};
 use evse_core::constraints::{CapSource, ControllerTarget, Gate, Gates};
 use evse_core::grid::{EffectiveVoltage, VoltageSource};
+use evse_core::measurement::{Quantity, RangeUnit};
 use proptest::prelude::*;
 use rapi::link::SafetyCheck;
 
@@ -559,6 +560,7 @@ fn the_worst_case_state_frame_fits_the_frame_buffer() {
         schedule_enabled: false,
         schedule_rev: u32::MAX,
         schedule: crate::state::widest_schedule(),
+        vehicle: crate::state::widest_vehicle(u64::MAX),
         energy: api::state::EnergyView {
             session_wh: u64::MAX,
             session_charge_time_s: u32::MAX,
@@ -573,8 +575,8 @@ fn the_worst_case_state_frame_fits_the_frame_buffer() {
         .expect("fits")
         .expect("a state");
     assert!(len <= FRAME_BUF);
-    // `m2-schedule-boost` D11: 3,120 B of state and its envelope.
-    assert_eq!((render::STATE_BUF, FRAME_BUF), (3120, 3200));
+    // `m3-vehicle-data` D6: 3,264 B of state and its envelope.
+    assert_eq!((render::STATE_BUF, FRAME_BUF), (3264, 3344));
 }
 
 fn all_event_kinds() -> Vec<(&'static str, EventKind)> {
@@ -1731,6 +1733,10 @@ fn the_session_limit_is_sent_at_the_rate_of_its_values() {
     let changes = [
         view(wh, false, 0),
         view(LimitValue::EnergyWh(11_000), false, 0),
+        view(LimitValue::SocPct(80), false, 0),
+        view(LimitValue::SocPct(90), false, 0),
+        view(LimitValue::RangeKm(90), false, 0),
+        view(LimitValue::RangeMi(90), false, 0),
         view(s_7200, false, 0),
         view(s_7200, true, 0),
         None,
@@ -1791,4 +1797,109 @@ fn a_boost_start_is_sent_and_its_countdown_is_not() {
     minute.status.now_minute = Some(1);
     assert_eq!(due(2 * STATE_MIN_INTERVAL_MS, minute), 0);
     assert_eq!(due(3 * STATE_MIN_INTERVAL_MS, ScheduleView::EMPTY), 1);
+}
+
+// ---- m3-vehicle-data 3.1: "Time alone sends no vehicle state" ----
+
+/// The four topics set and told at `at_ms`, the charge to end an hour later.
+fn car(at_ms: u64) -> VehicleView {
+    let told = |value| {
+        Some(VehicleValue {
+            value,
+            received_at_ms: Some(at_ms),
+        })
+    };
+    let mut view = VehicleView::EMPTY;
+    view.topics = Quantity::VEHICLE_BITS;
+    view.status.soc_pct = told(62);
+    view.status.range = told(312);
+    view.status.charge_limit_pct = told(90);
+    view.status.charge_ends_at_ms = Some(at_ms + 3_600_000);
+    view
+}
+
+/// The states sent at `now_ms`, from a snapshot published then.
+fn states_of(s: &mut Session, now_ms: u64, vehicle: VehicleView) -> Vec<String> {
+    let snap = snapshot(1, 16_000, now_ms);
+    let ctx = StateContext {
+        vehicle,
+        ..context()
+    };
+    without_info(collect(|buf| s.poll(now_ms, &snap, &ctx, info, buf)))
+}
+
+#[test]
+fn scenario_charge_with_a_remaining_time() {
+    // As many states as without a car: those of the forced refresh.
+    let mut sent = [Session::new(), Session::new()].map(|mut s| {
+        (s, Vec::new())
+    });
+    for now_ms in (0..=60_000).step_by(100) {
+        for ((s, frames), view) in sent.iter_mut().zip([VehicleView::EMPTY, car(0)]) {
+            for frame in states_of(s, now_ms, view) {
+                frames.push((now_ms, frame));
+            }
+        }
+    }
+    let at = |frames: &[(u64, String)]| frames.iter().map(|(at, _)| *at).collect::<Vec<_>>();
+    assert_eq!(at(&sent[0].1), at(&sent[1].1));
+    // Each holds the time left at its own moment.
+    for (at_ms, frame) in &sent[1].1 {
+        let left = 3_600 - at_ms.div_ceil(1000);
+        let want = format!(r#""charge_time_left_s":{left},"#);
+        assert!(frame.contains(&want), "{at_ms}: {frame}");
+    }
+}
+
+#[test]
+fn scenario_value_lost() {
+    let mut s = Session::new();
+    assert_eq!(states_of(&mut s, 0, car(0)).len(), 1);
+    assert!(states_of(&mut s, 2_000, car(0)).is_empty());
+    let mut lost = car(0);
+    lost.status.soc_pct = None;
+    // The next poll after core 1 published it: within `STATE_MIN_INTERVAL_MS`.
+    let sent = states_of(&mut s, 2_000 + POLL_PERIOD_MS, lost);
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].contains(r#""soc_pct":null,"#), "{}", sent[0]);
+    assert!(sent[0].contains(r#""soc_age_s":null,"#), "{}", sent[0]);
+}
+
+#[test]
+fn every_change_of_the_values_of_the_car_is_sent_and_their_ages_are_not() {
+    type Step = (&'static str, fn(&mut VehicleView));
+    let steps: [Step; 8] = [
+        ("state of charge", |v| v.status.soc_pct.as_mut().unwrap().value += 1),
+        ("range", |v| v.status.range.as_mut().unwrap().value += 1),
+        ("charge limit", |v| {
+            v.status.charge_limit_pct.as_mut().unwrap().value += 1;
+        }),
+        ("time left", |v| {
+            *v.status.charge_ends_at_ms.as_mut().unwrap() += 60_000;
+        }),
+        ("no time left", |v| v.status.charge_ends_at_ms = None),
+        ("retained", |v| {
+            v.status.soc_pct.as_mut().unwrap().received_at_ms = None;
+        }),
+        ("unit", |v| v.status.range_unit = RangeUnit::Mi),
+        ("topics", |v| v.topics = 1 << Quantity::VehicleSoc.index()),
+    ];
+    let mut s = Session::new();
+    let mut view = car(0);
+    let mut now_ms = 0;
+    assert_eq!(states_of(&mut s, now_ms, view).len(), 1);
+    for (what, step) in steps {
+        step(&mut view);
+        now_ms += STATE_MIN_INTERVAL_MS;
+        assert_eq!(states_of(&mut s, now_ms, view).len(), 1, "{what}");
+    }
+    // The same value told again: only its age changes.
+    let mut again = car(0);
+    now_ms += STATE_MIN_INTERVAL_MS;
+    assert_eq!(states_of(&mut s, now_ms, again).len(), 1);
+    for value in [&mut again.status.soc_pct, &mut again.status.range] {
+        value.as_mut().unwrap().received_at_ms = Some(now_ms);
+    }
+    now_ms += STATE_MIN_INTERVAL_MS;
+    assert!(states_of(&mut s, now_ms, again).is_empty());
 }

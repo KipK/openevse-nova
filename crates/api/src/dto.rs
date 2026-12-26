@@ -45,7 +45,7 @@ pub struct TemporaryLimitCommand {
     pub duration_s: u32,
 }
 
-/// Exactly one of the two, checked by the router; the ranges are the charger's (422). An explicit
+/// Exactly one of them, checked by the router; the ranges are the charger's (422). An explicit
 /// `null` is a wrong type.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -54,6 +54,12 @@ pub struct SessionLimitCommand {
     pub duration_s: Option<u32>,
     #[serde(default, deserialize_with = "present")]
     pub energy_wh: Option<u32>,
+    #[serde(default, deserialize_with = "present")]
+    pub soc_pct: Option<u32>,
+    #[serde(default, deserialize_with = "present")]
+    pub range_km: Option<u32>,
+    #[serde(default, deserialize_with = "present")]
+    pub range_mi: Option<u32>,
 }
 
 /// A JSON string of at most `N` UTF-8 bytes, escapes decoded. `serde-json-core` hands escapes
@@ -394,6 +400,18 @@ pub struct InstallerMeasurementsUpdate {
     /// rather than keeping it silently (D11).
     #[serde(default)]
     pub use_retained: bool,
+}
+
+/// `PUT installer/vehicle` (m3-vehicle-data D6): the whole document. Bounds as for
+/// [`InstallerMqttUpdate`].
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstallerVehicleUpdate {
+    pub soc_topic: Text<72>,
+    pub range_topic: Text<72>,
+    pub range_unit: Text<8>,
+    pub charge_time_left_topic: Text<72>,
+    pub charge_limit_topic: Text<72>,
 }
 
 /// `POST installer/wifi-join`. Over 32 or 63 bytes is 400; the configuration's rules are 422

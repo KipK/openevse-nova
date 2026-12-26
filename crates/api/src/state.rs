@@ -6,11 +6,12 @@ use config::clock::ClockStatus;
 use config::{PinStatus, Warnings};
 use evse_core::charger::{
     BoostView, ChargeStatus, Charger, ChargerState, LimitValue, LinkStatus, Mode, PauseCause,
-    PausedBy, ScheduleStatus, SessionLimitView, Value,
+    PausedBy, ScheduleStatus, SessionLimitView, Value, VehicleStatus, VehicleValue,
 };
 use evse_core::constraints::{CapSource, CapStatus, ControllerTarget};
 use evse_core::energy::Meter;
 use evse_core::grid::{EffectiveVoltage, VoltageSource};
+use evse_core::measurement::{Quantity, RangeUnit};
 use evse_core::shedding::inputs::InputStatus;
 use evse_core::shedding::shedder::{InputView, Reason, SheddingState, SheddingStatus, INPUTS};
 use evse_core::shedding::Fallback;
@@ -64,6 +65,9 @@ pub struct StateContext {
     /// What the schedule and the Boost do, read from their cross-core cell, of the same publish
     /// as the [`Snapshot`].
     pub schedule: ScheduleView,
+    /// The values of the car, read from their cross-core cell, of the same publish as the
+    /// [`Snapshot`].
+    pub vehicle: VehicleView,
     /// Nova's meter as of this read (`m2-phases-energy-meter` D10): core 0 owns it, so it is
     /// taken with the config view, not from the snapshot.
     pub energy: EnergyView,
@@ -138,6 +142,40 @@ impl ScheduleView {
     }
 }
 
+/// The values of the car (`m3-vehicle-data` D6), beside the [`Snapshot`]. Like [`SolarView`],
+/// filled by core 1 when it publishes and held in its own cross-core cell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VehicleView {
+    /// The vehicle topics that are set, one bit per [`Quantity::index`], and the values received on
+    /// them.
+    pub topics: u16,
+    pub status: VehicleStatus,
+}
+
+impl VehicleView {
+    /// Nothing published: no vehicle topic is set.
+    pub const EMPTY: VehicleView = VehicleView {
+        topics: 0,
+        status: VehicleStatus {
+            range_unit: RangeUnit::Km,
+            soc_pct: None,
+            range: None,
+            charge_ends_at_ms: None,
+            charge_limit_pct: None,
+        },
+    };
+
+    /// Core 1: read the charger's view at `now_ms`, in the turn that publishes the [`Snapshot`].
+    /// `configured` is that of the readings the charger took last
+    /// ([`crate::mqtt::dispatch::Snapshot::configured`]).
+    pub fn read(charger: &Charger, configured: u16, now_ms: u64) -> VehicleView {
+        VehicleView {
+            topics: configured & Quantity::VEHICLE_BITS,
+            status: charger.vehicle_status(now_ms),
+        }
+    }
+}
+
 /// The meter's values the state shows: Wh, seconds and the open flag, never the controller's.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct EnergyView {
@@ -174,6 +212,7 @@ pub struct StateDoc {
     pub(crate) limits: LimitsDoc,
     settings_rev: u32,
     pub(crate) session_limit: Option<SessionLimitDoc>,
+    pub(crate) vehicle: Option<VehicleDoc>,
     pub(crate) boost: Option<BoostDoc>,
     pub(crate) schedule: ScheduleDoc,
     pub(crate) closed_gates: Vec<&'static str, GATE_COUNT>,
@@ -249,7 +288,8 @@ pub(crate) struct TemporaryDoc {
     pub(crate) until_unix_s: u64,
 }
 
-/// The pair of the limit's kind; the other pair is absent.
+/// The members of the limit's kind; the others are absent. A limit by a value of the car counts
+/// nothing.
 #[derive(Serialize)]
 pub(crate) struct SessionLimitDoc {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -260,23 +300,103 @@ pub(crate) struct SessionLimitDoc {
     pub(crate) target_wh: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) used_wh: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) target_soc_pct: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) target_range_km: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) target_range_mi: Option<u32>,
     pub(crate) reached: bool,
 }
 
 impl SessionLimitDoc {
     fn of(view: SessionLimitView) -> Self {
-        let (target_s, target_wh) = match view.limit.value {
-            LimitValue::DurationS(s) => (Some(s), None),
-            LimitValue::EnergyWh(wh) => (None, Some(wh)),
-        };
-        SessionLimitDoc {
-            target_s,
-            used_s: target_s.map(|target| view.used.min(target)),
-            target_wh,
-            used_wh: target_wh.map(|target| view.used.min(target)),
+        let mut doc = SessionLimitDoc {
+            target_s: None,
+            used_s: None,
+            target_wh: None,
+            used_wh: None,
+            target_soc_pct: None,
+            target_range_km: None,
+            target_range_mi: None,
             reached: view.limit.reached,
+        };
+        match view.limit.value {
+            LimitValue::DurationS(s) => {
+                doc.target_s = Some(s);
+                doc.used_s = Some(view.used.min(s));
+            }
+            LimitValue::EnergyWh(wh) => {
+                doc.target_wh = Some(wh);
+                doc.used_wh = Some(view.used.min(wh));
+            }
+            LimitValue::SocPct(pct) => doc.target_soc_pct = Some(pct),
+            LimitValue::RangeKm(km) => doc.target_range_km = Some(km),
+            LimitValue::RangeMi(mi) => doc.target_range_mi = Some(mi),
         }
+        doc
     }
+}
+
+/// `None`: the member is absent, its topic is not set. `Some(None)`: `null`, no value available.
+type Member = Option<Option<u32>>;
+
+/// The `vehicle` object: the members of the topics that are set. An age is `null` too when it is
+/// not known, for a retained message.
+#[derive(Serialize)]
+pub(crate) struct VehicleDoc {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) soc_pct: Member,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) range_km: Member,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) range_mi: Member,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) charge_time_left_s: Member,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) charge_limit_pct: Member,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    soc_age_s: Member,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    range_age_s: Member,
+}
+
+impl VehicleDoc {
+    /// The range, whichever its unit; `None` when it is not available.
+    pub(crate) fn range(&self) -> Option<u32> {
+        self.range_km.or(self.range_mi).flatten()
+    }
+}
+
+/// The `vehicle` object, not inlined, like [`shedding_doc`]; `None` without a vehicle topic.
+#[inline(never)]
+fn vehicle_doc(view: &VehicleView, now_ms: u64) -> Option<VehicleDoc> {
+    if view.topics == 0 {
+        return None;
+    }
+    let status = &view.status;
+    let member = |quantity: Quantity, value: Option<u32>| {
+        (view.topics & (1 << quantity.index()) != 0).then_some(value)
+    };
+    let value = |v: Option<VehicleValue>| v.map(|v| v.value);
+    let age_s = |v: Option<VehicleValue>| v.and_then(|v| v.age_s(now_ms));
+    let range = member(Quantity::VehicleRange, value(status.range));
+    let (range_km, range_mi) = match status.range_unit {
+        RangeUnit::Km => (range, None),
+        RangeUnit::Mi => (None, range),
+    };
+    Some(VehicleDoc {
+        soc_pct: member(Quantity::VehicleSoc, value(status.soc_pct)),
+        range_km,
+        range_mi,
+        charge_time_left_s: member(
+            Quantity::VehicleChargeTimeLeft,
+            status.charge_time_left_s(now_ms),
+        ),
+        charge_limit_pct: member(Quantity::VehicleChargeLimit, value(status.charge_limit_pct)),
+        soc_age_s: member(Quantity::VehicleSoc, age_s(status.soc_pct)),
+        range_age_s: member(Quantity::VehicleRange, age_s(status.range)),
+    })
 }
 
 /// `left_s` is `null` for a Boost that lasts until unplug; a started second counts as left.
@@ -726,6 +846,7 @@ pub fn state_doc(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> StateD
         },
         settings_rev: s.settings_rev,
         session_limit: ctx.session_limit.map(SessionLimitDoc::of),
+        vehicle: vehicle_doc(&ctx.vehicle, now_ms),
         boost: ctx.schedule.boost.map(|b| BoostDoc::of(b, now_ms)),
         schedule: schedule_doc(ctx),
         closed_gates,

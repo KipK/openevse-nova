@@ -657,6 +657,7 @@ fn warnings_of(rig: &Rig) -> String {
         schedule_enabled: false,
         schedule_rev: 0,
         schedule: api::state::ScheduleView::EMPTY,
+        vehicle: api::state::VehicleView::EMPTY,
         energy: Default::default(),
     };
     let snapshot = Snapshot::read(&rig.h.ch, rig.now());
