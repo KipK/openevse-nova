@@ -40,11 +40,11 @@
 //! readings first. No `$FE` or `$SB` of Nova's is written while the load shedding cap is under
 //! 6000 mA (INV18).
 //!
-//! A `$SC` obeys that cap too, as of the turn that sends it (review 3.13), with one exception:
-//! the target the link re-sends when it learns of a controller reboot is the one of the turn
-//! before. It is the first frame after that, within the cap of the turn before, and the new cap
-//! is applied before the harness is quiet again. A frame without an answer, the re-send or one of
-//! the resync, delays that by the time the link waits before its next frame, and by no more.
+//! A `$SC` obeys that cap too, as of the turn that sends it, the one re-sent after a controller
+//! reboot included (change `resend-within-permitted-current`). A rebooted controller is at its stored
+//! maximum: once Nova has learned of the reboot, the cap is applied before the harness is quiet
+//! again. A frame without an answer, the re-send or one of the resync, delays that by the time the
+//! link waits before its next frame, and by no more; so does another reboot, until Nova learns of it.
 //!
 //! Change `m2-solar-divert` (group 3): the solar settings come with the grid readings, and the solar
 //! cap bounds the frames like the load shedding cap. While it alone closes the gate, a resume is
@@ -333,12 +333,9 @@ pub struct ChargerHarness {
     /// Handed over with the grid readings; off unless a test says so.
     pub schedule: Schedule,
     pub decision: decision::Oracle,
-    /// [`Self::grid_cap_ma`] before the last controller bytes.
-    cap_before_rx_ma: Option<u32>,
-    /// Frames sent when Nova last learned of a controller reboot.
-    sent_at_reboot: Option<usize>,
-    /// The re-send after a reboot went above the new load shedding cap.
-    resent_above_cap: bool,
+    /// The number of controller boots when Nova last learned of one, until
+    /// [`Self::check_resent_corrected`] has judged that one.
+    boot_to_judge: Option<u32>,
     /// The last frame of `sent` got no answer.
     unanswered: bool,
     /// The oracles of [`crash`]; `None`: off.
@@ -435,9 +432,7 @@ impl ChargerHarness {
             grid: None,
             schedule: Schedule::default(),
             decision: decision::Oracle::new(settings.mode),
-            cap_before_rx_ma: None,
-            sent_at_reboot: None,
-            resent_above_cap: false,
+            boot_to_judge: None,
             unanswered: false,
             crashes: None,
             limit: limit::Limit::default(),
@@ -803,7 +798,6 @@ impl ChargerHarness {
 
     /// Deliver controller bytes without taking any frame. A control turn: the readings first.
     pub fn receive(&mut self, bytes: &[u8]) {
-        self.cap_before_rx_ma = self.grid_cap_ma();
         self.hand_over_grid();
         let after_gs = self.sent.last().is_some_and(|s| s.body == "GS");
         self.note_readings(bytes, after_gs);
@@ -1185,7 +1179,7 @@ impl ChargerHarness {
                 }
                 EventKind::ControllerRebooted { .. } => {
                     self.decision.start_ended();
-                    self.sent_at_reboot = Some(self.sent.len());
+                    self.boot_to_judge = Some(self.ctl.boots);
                 }
                 _ => {}
             }
@@ -1644,25 +1638,25 @@ impl ChargerHarness {
         );
     }
 
-    /// The end of the exception for the re-send after a reboot (module documentation).
+    /// After a reboot that Nova learned of, the controller is within the cap (module documentation).
     fn check_resent_corrected(&mut self) {
-        if self.waits_after_a_lost_frame() {
+        // Another reboot since: it is judged once Nova has learned of it.
+        if self.waits_after_a_lost_frame() || self.boot_to_judge != Some(self.ctl.boots) {
             return;
         }
-        if core::mem::take(&mut self.resent_above_cap) {
-            let cap = self.grid_cap_ma().unwrap_or(u32::MAX);
-            assert!(
-                u32::from(self.ctl.capacity_a) * 1000 <= cap.max(MIN_LIMIT_MA),
-                "{} A left at {} by the re-send after a reboot, cap {cap} mA",
-                self.ctl.capacity_a,
-                self.now
-            );
-            assert!(
-                cap >= MIN_LIMIT_MA || !matches!(self.ctl.state, 0x02 | 0x03),
-                "awake at {} after a reboot, cap {cap} mA",
-                self.now
-            );
-        }
+        self.boot_to_judge = None;
+        let cap = self.grid_cap_ma().unwrap_or(u32::MAX);
+        assert!(
+            u32::from(self.ctl.capacity_a) * 1000 <= cap.max(MIN_LIMIT_MA),
+            "{} A left at {} after a reboot, cap {cap} mA",
+            self.ctl.capacity_a,
+            self.now
+        );
+        assert!(
+            cap >= MIN_LIMIT_MA || !matches!(self.ctl.state, 0x02 | 0x03),
+            "awake at {} after a reboot, cap {cap} mA",
+            self.now
+        );
     }
 
     /// The last frame got no answer, and the next one is not due yet: it leaves at the reply timeout,
@@ -1775,20 +1769,7 @@ impl ChargerHarness {
         if name == "SC" {
             assert_eq!(tokens.get(2), Some(&"V"), "non-volatile {body}");
             let n: u32 = tokens[1].parse().unwrap();
-            let mut bound = self.current_bound_ma();
-            let cap = self.grid_cap_ma().unwrap_or(u32::MAX);
-            let first_since_reboot = self.sent_at_reboot == Some(self.sent.len());
-            if first_since_reboot && n * 1000 > cap.max(MIN_LIMIT_MA) {
-                let before = self.cap_before_rx_ma.unwrap_or(u32::MAX);
-                assert!(
-                    n * 1000 <= before,
-                    "{body} re-sent at {} above the cap before, {before} mA",
-                    self.now
-                );
-                self.resent_above_cap = true;
-            } else {
-                bound = bound.min(cap);
-            }
+            let bound = self.allowed_ma();
             if bound < MIN_LIMIT_MA {
                 // Only the minimum: the reboot re-send, or the cap of a pause applied to a
                 // controller above it (`m1-rapi-link-and-constraints` D3), never a run.

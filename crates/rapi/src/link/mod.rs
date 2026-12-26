@@ -16,7 +16,8 @@
 //! - never `$SY 165`, `$SY 0 x`, `$FD`, persistent `$SC n`, `$SC n M` or `$FF <safety> 0`;
 //!   `$FF` only for a core request, after a `$GE` read in the same generation;
 //! - no control frame or pulse from a target of another sync generation, except the
-//!   immediate re-send after `$AB` of the target in force (`$SC 6 V` if there is none);
+//!   immediate re-send after `$AB` of the target in force, within the permitted current of that
+//!   moment (`$SC 6 V` if there is none);
 //! - pulses only while synced, with the heartbeat verified in this controller boot and a
 //!   current-generation target fresher than the target TTL;
 //! - `$SB` last, after heartbeat, voltage and a run target that does not hold the controller
@@ -840,6 +841,14 @@ impl Link {
             let in_fault = self.observed_state().is_some_and(reconcile::is_fault_state);
             let kind = match kind {
                 TargetKind::Pause | TargetKind::PauseUnlock if in_fault => COMMS_LOSS,
+                // The target is the one of the turn before the reboot was seen: the permitted
+                // current may have fallen since. 6 A at least: a pause follows in the resync.
+                TargetKind::Run { current_a, start } => TargetKind::Run {
+                    current_a: self.effective_cap_a().map_or(current_a, |cap_a| {
+                        current_a.min(cap_a.max(HEARTBEAT_FALLBACK_A))
+                    }),
+                    start,
+                },
                 kind => kind,
             };
             return Some(Op::RebootResend(kind));

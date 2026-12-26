@@ -793,9 +793,7 @@ fn run_ops(plan: Plan, ops: &[Op]) -> Result<Reached, TestCaseError> {
                 }
             }
             Op::Reboot => {
-                // The harness wants the correction after the re-send at once.
-                house.h.ctl.clear_overrides();
-                // It ends a start too.
+                // It ends a start.
                 oracle.woken_at = None;
                 let bytes = house.h.ctl.boot(house.h.now, false);
                 house.h.inject(&bytes);
