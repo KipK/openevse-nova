@@ -3,8 +3,7 @@ refused", design D4, D5), on `test_reset.chain_unit` (esp-emu with the `test` im
 OpenEVSE_Emulator simulator, a vehicle charging at 16 A), with commands accepted and Home Assistant announced.
 
 Most tests use a Mosquitto broker behind a TCP forwarder (`test_mqtt_state._Proxy`). Mosquitto never refuses a
-SUBSCRIBE, so the last ones use `mqtt_support.StubBroker`. One unit for the module, in file order: the pauses come
-last, because each one costs the minimum off time.
+SUBSCRIBE, so the last ones use `mqtt_support.StubBroker`. One unit for the module, in file order.
 
 L2 evidence only. Switched on by NOVA_L2_MQTT=1 (with HTTP, CONTROL and AUGMENT), esp32s3 only. Logs in
 `artifacts/mqtt-commands/`.
@@ -125,21 +124,24 @@ def test_scenario_current_limit(chain):
         assert _refusals(unit, mark) == []
 
 
-HTTP_LIMITS, MQTT_LIMIT = (15_000, 14_000, 13_000, 11_000), 12_000
+HTTP_LIMITS = 15_000, 14_000, 13_000, 11_000
 
 
-def _five_during_a_stall(unit, pub: Pub, mark: int) -> list[int] | None:
-    """The control loop held for 900 ms; meanwhile four permanent limits over HTTP, each on its own connection, then one
-    over MQTT. The status of the four answers; None if the five were not all held together: esp-emu sometimes loses a
-    packet, which then comes a second or more later. They leave 60 ms apart, for it loses more of them in a burst."""
+def _pause_during_a_stall(unit, pub: Pub, mark: int) -> list[int] | None:
+    """The control loop held for 900 ms; meanwhile four permanent limits over HTTP, each on its own connection, then a
+    pause over MQTT. The status of the four answers; None if the five were not all held together: esp-emu sometimes
+    loses a packet, which then comes a second or more later. They leave 60 ms apart, for it loses more in a burst."""
     json_type = {"Content-Type": "application/json"}
     headers = {"Host": STATION, **json_type}
-    offset, answers = len(emu_log(unit)), []
+    offset, paused, answers = len(emu_log(unit)), False, []
 
-    def applied() -> dict[int, int]:
-        """When each limit came out, in ms: each is a settings event, for none was in force before it."""
-        return {int(ma): int(ms) for ms, ma in re.findall(
-            r"^ *(\d+) .*Settings\(UserSettings \{ mode: Normal, permanent_ma: (\d+)", emu_log(unit)[offset:], re.M)}
+    def after(pattern: str) -> dict[str, int]:
+        """What `pattern` finds in the console since the start of this try, and when, in guest ms."""
+        return {what: int(ms) for ms, what in re.findall(rf"^ *(\d+) .*{pattern}", emu_log(unit)[offset:], re.M)}
+
+    def limits() -> dict[str, int]:
+        """Each limit is a settings event, for none was in force before it."""
+        return after(r"Settings\(UserSettings \{ mode: Normal, permanent_ma: (\d+)")
 
     connections = [http.client.HTTPConnection("127.0.0.1", unit["port"], timeout=20) for _ in HTTP_LIMITS]
     try:
@@ -151,38 +153,61 @@ def _five_during_a_stall(unit, pub: Pub, mark: int) -> list[int] | None:
             conn.request("POST", "/api/v1/commands/permanent-limit", body=json.dumps({"limit_ma": limit}).encode(),
                          headers=headers)
             time.sleep(0.06)
-        pub.send(f"{SET}/current_limit_ma", MQTT_LIMIT)
+        pub.send(f"{SET}/pause", "PRESS")
+        paused = True
         answers = [conn.getresponse().status for conn in connections]
     except (OSError, http.client.HTTPException):
         pass  # the unit closes a connection left idle for 1 s
     finally:
         for conn in connections:
             conn.close()
+    if not paused:
+        return None
     if answers and answers != [200] * len(answers):
         return answers
-    over = wait_until(lambda: re.search(r"^ *(\d+) .*control: stall over", emu_log(unit)[offset:], re.M), timeout_s=10,
-                      what="the end of the stall")
-    if answers:
-        # Before the next try: late messages that pile up would pass the rate of the commands.
-        wait_until(lambda: MQTT_LIMIT in applied() or unit["sub"].since(mark, REFUSED), timeout_s=30,
-                   what="the outcome of the command over MQTT", step_s=0.1)
-    together = [ma for ma, ms in applied().items() if ms - int(over.group(1)) <= 5]
-    return answers if len(together) == 5 else None
+    over = wait_until(lambda: after("control: (stall over)"), timeout_s=10, what="the end of the stall")["stall over"]
+    # The pause always comes in the end, or its refusal; and the console a little after the answers.
+    stop = wait_until(lambda: after(r"TX \$(FS) ") or unit["sub"].since(mark, REFUSED), timeout_s=30,
+                      what="the `$FS` of the pause", step_s=0.2)
+    if isinstance(stop, list):
+        return answers
+    time.sleep(0.5)
+    held = [ms - over <= 5 for ms in limits().values()]
+    # The `$FS` follows the frames of the limits in the same turn; sent late, the pause takes 1 s or more.
+    return answers if held == [True] * 4 and stop["FS"] - over <= 500 else None
 
 
-def test_five_commands_at_once_are_all_answered(chain):
-    """Design D4: four commands over HTTP hold their reply slots while the control loop is held, and a fifth over MQTT
-    has its own. None is answered busy."""
+def _charge_again(unit) -> None:
+    """A resume, as soon as the minimum off time allows it."""
+    wait_until(lambda: api(unit, "POST", "/api/v1/commands/resume", {})[0] == 200, timeout_s=MIN_OFF_S + 15,
+               what="a resume accepted", step_s=2)
+    wait_kind(unit, "charging", CHARGE_WAIT_S)
+
+
+def test_scenario_stop_while_other_commands_wait(chain):
+    """Spec "Stop while other commands wait": four commands over HTTP hold their places while the control loop is held;
+    a pause over MQTT takes the fifth, is not refused, and stops the charge in the turn that follows. Another command
+    in its place is busy: L1. Each try costs the minimum off time."""
     unit, mark, pub = chain, chain["sub"].mark(), Pub(chain["broker"])
-    pub.send(f"{SET}/current_limit_ma", 16_000)  # its publisher is up before the stall
-    _wait(unit, lambda s: s["limits"]["permanent_ma"] == 16_000, "the first command")
+    pub.send(f"{SET}/pause", "x")  # its publisher is up before the stall; the payload is refused
+    unit["sub"].wait(REFUSED, mark=mark, timeout_s=10)
+    mark = unit["sub"].mark()
+    answers = None
     try:
-        answers = wait_until(lambda: _five_during_a_stall(unit, pub, mark) or _refusals(unit, mark), timeout_s=90,
-                             what="five commands held together")
+        for _ in range(3):
+            _set(unit, "current_limit_ma", "16000")
+            _wait(unit, lambda s: s["limits"]["permanent_ma"] == 16_000, "none of the four limits in force")
+            wait_kind(unit, "charging", CHARGE_WAIT_S)
+            answers = _pause_during_a_stall(unit, pub, mark)
+            if _refusals(unit, mark) or answers:
+                break
+            _charge_again(unit)
     finally:
         pub.close()
     assert _refusals(unit, mark) == []
-    assert answers == [200] * 4
+    assert answers == [200] * 4, "the five commands were never held together"
+    _wait(unit, lambda s: s["status"]["paused_by"] == "user_pause", "the pause in the state", 15)
+    _charge_again(unit)
 
 
 class _Limits:
@@ -208,8 +233,10 @@ class _Limits:
 
 
 def test_scenario_option_turned_off(chain):
-    """Spec "Option turned off", INV6, 20 times: commands sent every 20 ms while the option is stored off. The limit in
-    force is one sent before the answer to the PUT."""
+    """Spec "Option turned off", 20 times: commands sent every 20 ms while the option is stored off. The limit in force is
+    one sent before the answer to the PUT. This does not prove INV6, for the window between the store and the end of the
+    session is rarely hit: INV6 rests on the L1 property test of `mqtt_commands.rs` and on the structural test
+    `mqtt_never_acts.rs`, which allows no `.await` between the admission and the submit."""
     unit = chain
     on, _ = split(unit["settings"])
     first, margins = 6_000, []
@@ -259,7 +286,8 @@ def test_scenario_boost_until_unplugged(chain):
 
 def test_scenario_resume_too_soon_then_an_old_resume_kept_by_the_broker(chain):
     """Spec "Resume too soon": 10 s after a pause (the stop seen, from which the time counts), refused with the time left, and no `$FE`. Then "Old resume kept by the
-    broker": the minimum off time over, a reconnection delivers a retained resume; the charge stays paused."""
+    broker": the minimum off time over, a reconnection delivers a retained resume; the charge stays paused. Then "Command
+    published with the retain flag": the same while connected."""
     unit, sub, home = chain, chain["sub"], chain["broker"]
     wait_kind(unit, "charging", CHARGE_WAIT_S)
     relay_from, mark = relay_len(unit), sub.mark()
@@ -283,6 +311,10 @@ def test_scenario_resume_too_soon_then_an_old_resume_kept_by_the_broker(chain):
         after = wait_until(lambda: (d := status_of(unit)["dropped"])["retained"] > dropped["retained"] and d,
                            timeout_s=20, what="the retained resume dropped", step_s=0.3)
         assert after["unknown_topic"] == dropped["unknown_topic"]
+        # Live now: Mosquitto keeps the flag for a subscription with Retain As Published.
+        home.publish(f"{SET}/resume", "PRESS", retain=True)
+        wait_until(lambda: status_of(unit)["dropped"]["retained"] > after["retained"], timeout_s=10,
+                   what="the live retained resume dropped", step_s=0.3)
         time.sleep(3)
         assert state(unit)["status"] == {"kind": "paused", "paused_by": "user_pause", "fault_state": None}
         assert "FE" not in bodies(relay_text(unit, relay_from))
@@ -321,10 +353,14 @@ def _refused(unit) -> dict | None:
 
 
 def _reads_and_publishes(unit, stub: StubBroker, value: int) -> None:
-    """The session goes on: a meter value is read, and the unit is still on its first connection."""
-    stub.publish((METER, str(value)))
-    wait_until(lambda: (r := readings_of(unit)["grid_power"]) and r["value_milli"] == value * 1000, timeout_s=5,
-               what="a meter value read", step_s=0.2)
+    """The session goes on: a meter value, new at each call, is read, then published as `grid_power_w` (solar charging is
+    on), at most 5 s after the last one, and the unit is still on its first connection."""
+    def published() -> bool:
+        stub.publish((METER, str(value)))
+        return stub.latest(f"{BASE}/grid_power_w") == str(value)
+
+    wait_until(published, timeout_s=20, what=f"{value} W in a new state message", step_s=0.5)
+    assert readings_of(unit)["grid_power"]["value_milli"] == value * 1000
     assert stub.connections == 1
 
 
@@ -339,6 +375,8 @@ def test_scenario_command_topic_refused(chain, protocol):
         assert status["state"] == "connected" and status["commands_refused"], status
         _reads_and_publishes(unit, stub, 1234)
         wait_until(lambda: HOME_ASSISTANT in stub.subscriptions, timeout_s=5, what="the start topic asked")
+        # Retain As Published, bit 3, where the protocol has it (design A8).
+        assert {f: byte for f, byte in stub.options.items() if byte} == ({FILTER: 8} if protocol == "5" else {})
         time.sleep(2)
         _reads_and_publishes(unit, stub, 1235)
         assert stub.subscriptions.count(FILTER) == 1, stub.subscriptions
@@ -376,12 +414,49 @@ def test_scenario_command_during_the_connection(chain):
         _wait(unit, lambda s: s["limits"]["permanent_ma"] == 9_000 and s["session_limit"], "both commands applied")
         assert status_of(unit)["dropped"]["unknown_topic"] == unknown
         assert not _refused(unit)
-        # Meter values are read while the answer is awaited, and commands taken.
-        _reads_and_publishes(unit, stub, 1234)
+        # Commands are taken while the answer is awaited, and meter values read.
         stub.publish((f"{SET}/clear_session_limit", "PRESS"), (f"{SET}/current_limit_ma", "16000"))
         _wait(unit, lambda s: s["limits"]["permanent_ma"] == 16_000 and not s["session_limit"], "commands applied")
+        _reads_and_publishes(unit, stub, 1234)
         status = wait_until(lambda: _refused(unit), timeout_s=SUBSCRIBE_WAIT_S + 5,
                             what="no answer counted as a refusal", step_s=0.5)
         assert status["state"] == "connected" and not status["commands_refused"], status
         _reads_and_publishes(unit, stub, 1235)
+    _home(unit)
+
+
+def _refused_at(unit) -> int:
+    """When the last subscription was refused, in ms of the session."""
+    status = _refused(unit)
+    return status["connected_for_ms"] - status["last_error_age_ms"]
+
+
+@pytest.mark.parametrize("accept", [True, False], ids=["accepted", "refused"])
+def test_command_topic_answered_late(chain, accept):
+    """Design D5: the command topic has no answer in 10 s and counts as refused. Accepted later, `commands_refused` is
+    cleared and commands act. Refused later, while Home Assistant's topic waits for its own answer, it stays, and that
+    other topic is not taken for refused."""
+    unit = chain
+    with StubBroker(hold=(FILTER, HOME_ASSISTANT)) as stub:
+        _use(unit, stub)
+        status = wait_until(lambda: _refused(unit), timeout_s=SUBSCRIBE_WAIT_S + 5, what="no answer counted as a refusal",
+                            step_s=0.5)
+        assert status["commands_refused"], status
+        wait_until(lambda: HOME_ASSISTANT in stub.subscriptions, timeout_s=5, what="the start topic asked", step_s=0.1)
+        given_up = _refused_at(unit)
+        stub.answer(FILTER, accept)
+        if accept:
+            wait_until(lambda: not status_of(unit)["commands_refused"], timeout_s=5, what="commands accepted late",
+                       step_s=0.2)
+            stub.publish((f"{SET}/current_limit_ma", "9000"))
+            _wait(unit, lambda s: s["limits"]["permanent_ma"] == 9_000, "a command applied")
+            stub.publish((f"{SET}/current_limit_ma", "16000"))
+            _wait(unit, lambda s: s["limits"]["permanent_ma"] == 16_000, "a command applied")
+        else:
+            time.sleep(2)
+            assert status_of(unit)["commands_refused"]
+        stub.answer(HOME_ASSISTANT, True)
+        time.sleep(1)
+        assert abs(_refused_at(unit) - given_up) <= 100, "the start topic was taken for refused"
+        _reads_and_publishes(unit, stub, 1234)
     _home(unit)

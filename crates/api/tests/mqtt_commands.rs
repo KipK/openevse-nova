@@ -740,6 +740,31 @@ fn scenario_control_loop_silent() {
     assert_eq!(nova.slots.free_count(), api::queue::SLOTS);
 }
 
+/// Four commands wait for the control loop: over HTTP here, for the MQTT task submits one at a time.
+#[test]
+fn scenario_stop_while_other_commands_wait() {
+    let Nova {
+        mut house,
+        slots,
+        mut gate,
+    } = Nova::charging();
+    let now = house.h.now;
+    let _waiting: Vec<_> = (0..4)
+        .map(|_| slots.submit(Command::StopBoost, now).unwrap())
+        .collect();
+    let limit = gate.command("current_limit_ma", b"16000", now).unwrap();
+    assert!(slots.submit(limit, now).is_none(), "busy");
+    let pause = gate.command("pause", b"PRESS", now).unwrap();
+    let (pending, queued) = slots.submit(pause, now).unwrap();
+    assert!(slots.run(&queued, now, |command| {
+        let settings_rev = house.h.command(command)?;
+        Ok(Accepted { settings_rev })
+    }));
+    assert!(matches!(pending.finish(), Outcome::Replied(Ok(_))));
+    house.run(5_000);
+    assert_eq!(house.h.status(), BY_USER);
+}
+
 #[test]
 fn scenario_factory_reset_under_way() {
     let busy = r#"{"event_type":"refused","command":"resume","reason":"busy"}"#;

@@ -65,10 +65,11 @@ Les limites de Nova et de votre installateur s’appliquent toujours. Aucun rég
 
 ## Les bons réflexes
 
-- **Une commande peut se perdre**, sans message. Vérifiez **Status** après une commande importante. Sur un mauvais réseau, elle peut aussi arriver avec jusqu’à 45 secondes de retard.
+- **Une commande peut se perdre**, sans message, par exemple pendant l’enregistrement des réglages **MQTT**. Vérifiez **Status** après une commande importante. Sur un mauvais réseau, elle peut aussi arriver avec jusqu’à 45 secondes de retard.
 - **Ne renvoyez pas sans cesse la même limite de session.** Le compte repart de zéro à chaque fois : la limite peut ne jamais être atteinte.
 - **Ne changez pas le mode ou la limite de courant en permanence** (toutes les quelques secondes ou minutes, toute la journée). Chaque changement peut être écrit dans la mémoire de la borne, qui s’use.
-- Si vous publiez vous-même des commandes, n’utilisez jamais `retain` : Nova ignore les commandes retenues.
+- **Si un arrêt est refusé** (**Command refused** indique `busy` ou `outcome_unknown`), vérifiez **Status**. Si la voiture charge toujours, renvoyez-le.
+- Si vous publiez vous-même des commandes, n’utilisez jamais `retain`. Nova ignore les commandes retenues, mais en MQTT 3.1.1 une ancienne peut revenir comme si elle était nouvelle, par exemple quand deux brokers sont reliés entre eux.
 
 ## Avant de changer une option
 

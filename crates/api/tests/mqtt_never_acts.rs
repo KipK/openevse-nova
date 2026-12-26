@@ -12,10 +12,14 @@
 //! 3. **One way out of `mqtt.rs`**, [`SUBMIT`]: the `submit` of the command path, once, right after
 //!    the parts of the `Admitted` command are taken, and with no `.await` since the admission, which
 //!    read the stored revision (INV6). `Admitted` has private fields: only `Commands::admit` makes one.
+//!    What the admission relies on is there: the session starts it once, [`START`], with the option of
+//!    the settings it runs on and the one revision read before them; a message has the retain flag of
+//!    the client library, [`RETAINED`]. And `command_path::submit` takes its slot before any `.await`.
 //! 4. **Nothing else is in reach of `mqtt.rs`**: its `crate::`, `api::` and `evse_core::` paths are in
-//!    [`FIRMWARE_ALLOWED`], [`API_ALLOWED`] and [`EVSE_CORE_ALLOWED`], `super::` is refused. `net` and
-//!    `rng` are allowed whole: the station socket and the jitter source. `http::state_context`, which
-//!    HTTP uses too, reads the settings through a shared reference.
+//!    [`FIRMWARE_ALLOWED`], [`API_ALLOWED`] and [`EVSE_CORE_ALLOWED`]; `super::`, `self::` and `mod` are
+//!    refused, so nothing hides in a module of its own. `net` and `rng` are allowed whole: the station
+//!    socket and the jitter source. `http::state_context`, which HTTP uses too, reads the settings
+//!    through a shared reference.
 //!
 //! In 1, an [`EXACT`] name must match a whole identifier; a [`WORDS`] name also matches a word of one
 //! (split on `_` and on a lower-to-upper case change): `RapiLink`, `command_queue` fail, `rapid` and
@@ -64,6 +68,12 @@ const SUBMIT: [&str; 3] = [
     "let (command, sent) = admitted.into_parts();",
     "let outcome = command_path::submit(command).await;",
 ];
+
+/// How a session starts the admission.
+const START: &str = "kept.commands.start_session(rev, s.accept_commands);";
+/// The only revision between `attempt` and [`START`].
+const REVISION: &str = "let rev = MQTT_READINGS.rev();";
+const RETAINED: &str = "retained: msg.retained(),";
 
 /// `crate::` paths `firmware/esp32/src/mqtt.rs` may name (`module` alone allows the whole module).
 const FIRMWARE_ALLOWED: &[&str] = &[
@@ -125,13 +135,20 @@ fn out_of_reach(src: &str) -> Vec<String> {
             .into_iter()
             .filter(move |path| !is_allowed(allowed, path))
     };
+    let is_mod = |line: &str| {
+        line.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .any(|ident| ident == "mod")
+    };
+    let modules = strip_comments(src).lines().any(is_mod);
     bad(crate_paths(src), FIRMWARE_ALLOWED)
         .chain(bad(paths_under(src, "api::"), API_ALLOWED))
         .chain(bad(paths_under(src, "evse_core::"), EVSE_CORE_ALLOWED))
+        .chain(paths_under(src, "self::"))
+        .chain(modules.then(|| "mod".to_owned()))
         .collect()
 }
 
-/// Rule 3 on the source of `mqtt.rs`.
+/// Rule 3 on the source of `mqtt.rs`, but for the command path.
 fn submits_only_what_was_admitted(src: &str) -> Result<(), String> {
     let code = strip_comments(src);
     let lines: Vec<&str> = code
@@ -152,10 +169,47 @@ fn submits_only_what_was_admitted(src: &str) -> Result<(), String> {
     if submit < admit + 2 || lines[submit - 2..=submit] != SUBMIT {
         return Err(format!("not the lines of SUBMIT: {}", lines[submit]));
     }
-    match lines[admit..submit].iter().find(|l| l.contains(".await")) {
-        Some(line) => Err(format!("an await after the admission: {line}")),
-        None => Ok(()),
+    let between = |l: &&&str| l.contains(".await") || l.contains("fn ");
+    if let Some(line) = lines[admit..submit].iter().find(between) {
+        return Err(format!("between the admission and the submit: {line}"));
     }
+    if lines[once(RETAINED)?] != RETAINED {
+        return Err("not the retain flag of the message".to_owned());
+    }
+    let start = once("start_session(")?;
+    if lines[start] != START {
+        return Err(format!("not the line START: {}", lines[start]));
+    }
+    // The settings of the session are read after its revision, which is read once.
+    let attempt = once("async fn attempt(")?;
+    let settings = once("c.mqtt().clone()")?;
+    let revisions: Vec<usize> = (attempt..start)
+        .filter(|i| lines[*i].contains(".rev()"))
+        .collect();
+    match revisions[..] {
+        [at] if at < settings && lines[at] == REVISION => Ok(()),
+        _ => Err(format!(
+            "not one revision before the settings: {revisions:?}"
+        )),
+    }
+}
+
+/// `command_path::submit` takes the slot, then waits: what the admission checked still holds.
+fn takes_its_slot_before_any_await(src: &str) -> bool {
+    let code = strip_comments(src);
+    let (Some(body), Some(slot)) = (
+        code.find("pub async fn submit("),
+        code.find("SLOTS.submit("),
+    ) else {
+        return false;
+    };
+    code.matches("SLOTS.submit(").count() == 1
+        && body < slot
+        && !code[body..slot].contains(".await")
+}
+
+fn command_path() -> String {
+    fs::read_to_string(root().join("firmware/esp32/src/command_path.rs")).unwrap()
 }
 
 /// `(file name, source)` of `mqtt.rs` and of every file of `api::mqtt`.
@@ -201,6 +255,7 @@ fn scenario_message_on_a_measurement_topic_cannot_act_on_the_charger() {
 #[test]
 fn the_mqtt_task_submits_only_what_was_admitted() {
     assert_eq!(submits_only_what_was_admitted(&source("mqtt.rs")), Ok(()));
+    assert!(takes_its_slot_before_any_await(&command_path()));
 }
 
 #[test]
@@ -269,6 +324,13 @@ fn planted_faults_are_caught() {
         "crate::config_task::with_config(|c| c);",
         "crate::restart::request();",
         "super::ota::begin();",
+        // Out of the scan.
+        "self::other::send();",
+        "mod other;",
+        "pub(crate) mod other {",
+        // The submit in a function apart from the admission.
+        "async fn other(admitted: Admitted) {\n",
+        "kept.commands.start_session(rev, true);",
     ] {
         let src = plant(&mqtt, elsewhere, planted);
         assert!(caught(&src), "{planted}");
@@ -282,6 +344,47 @@ fn planted_faults_are_caught() {
     for at in [elsewhere, SUBMIT[1], SUBMIT[2]] {
         assert!(caught(&plant(&mqtt, at, "yield_now().await;\n")), "{at}");
     }
+    let path = command_path();
+    let src = plant(
+        &path,
+        "    let Some((pending, queued)) = SLOTS.submit(",
+        "yield_now().await;\n",
+    );
+    assert!(!takes_its_slot_before_any_await(&src));
+    // The admission under another revision or option than those of the session, or without them.
+    let fresh = format!("{REVISION}\n");
+    for at in [START, "    let args = Args {"] {
+        assert!(caught(&plant(&mqtt, at, &fresh)), "{at}");
+    }
+    for (line, other) in [
+        (
+            START,
+            "kept.commands.start_session(MQTT_READINGS.rev(), s.accept_commands);",
+        ),
+        (START, "kept.commands.start_session(rev, true);"),
+        (START, ""),
+        (
+            "        rev,\n        broker: IpEndpoint",
+            "        rev: MQTT_READINGS.rev(),\n        broker: IpEndpoint",
+        ),
+        (RETAINED, "retained: false,"),
+        (
+            RETAINED,
+            "retained: msg.retained() && inbox.home_assistant,",
+        ),
+    ] {
+        assert_eq!(mqtt.matches(line).count(), 1, "{line}");
+        assert!(caught(&mqtt.replace(line, other)), "{other}");
+    }
+
+    // What `receive` does with the start of Home Assistant is not a command (4.3).
+    let src = plant(
+        &mqtt,
+        "    let message = Message {",
+        "    if msg.topic() == HOME_ASSISTANT_STATUS {\n        \
+         inbox.announce = !msg.retained() && msg.payload() == b\"online\";\n        return;\n    }\n",
+    );
+    assert!(!caught(&src));
 }
 
 #[test]
@@ -352,6 +455,8 @@ fn the_path_scanner_reads_use_trees() {
         "use crate::{storage, net};",
         "use crate::shared::{SNAPSHOT, CORE1_WAKE};",
         "super::ota::begin();",
+        "self::ota::begin();",
+        "mod ota;",
     ] {
         assert!(!out_of_reach(bad).is_empty(), "should fail: {bad}");
     }

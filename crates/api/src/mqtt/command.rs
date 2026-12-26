@@ -23,7 +23,7 @@ use core::fmt::{self, Write};
 use evse_core::charger::{Command, LimitValue, Mode};
 
 use super::dispatch::ReadingCells;
-use crate::command::Outcome;
+use crate::command::{is_stop, Outcome};
 use crate::render::write_reason;
 use crate::state::mode_name;
 
@@ -268,7 +268,7 @@ impl Commands {
                 return Admission::Settled;
             }
         };
-        let stop = matches!(command, Command::Pause | Command::SetMode(Mode::Off));
+        let stop = is_stop(command);
         let places = if stop {
             &mut self.stops
         } else {

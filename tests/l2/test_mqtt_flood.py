@@ -393,7 +393,8 @@ def test_scenario_flood_of_commands_during_a_charge():
     ages = [at - sent[int(v)] for at, v in tail.find(r"mqtt: decoded (\d+)$") if int(v) in sent]
     refusals = [json.loads(m.payload) for m in sub.messages]
     figures = {
-        "flood_guest_s": FLOOD_S, "host_s": round(host_s, 1), "sent": flood.sent, "late_ticks": flood.late_ticks,
+        "trial": FLOOD_S < SPEC_FLOOD_S, "flood_guest_s": FLOOD_S, "host_s": round(host_s, 1), "sent": flood.sent,
+        "late_ticks": flood.late_ticks,
         "rapi_gap_worst_ms": last["rapi"]["gap_worst_ms"], "commands": flooded["commands"],
         "meter_values": len(sent), "meter_decoded": len(ages), "meter_age_max_s": round(max(ages), 3),
         "shedding_probes": shedding, "refusals_published": len(refusals),

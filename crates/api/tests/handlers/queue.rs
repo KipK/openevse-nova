@@ -121,11 +121,43 @@ fn a_full_channel_releases_the_slot() {
         drop(pending); // the channel refused the command
     }
     let taken: Vec<_> = (0..SLOTS)
-        .map(|_| slots.submit(LOWER, 0).expect("a free slot"))
+        .map(|_| slots.submit(Command::Pause, 0).expect("a free slot"))
         .collect();
-    assert!(slots.submit(LOWER, 0).is_none(), "all slots taken: busy");
+    assert!(
+        slots.submit(Command::Pause, 0).is_none(),
+        "all slots taken: busy"
+    );
     drop(taken);
     assert_eq!(slots.free_count(), SLOTS);
+}
+
+/// `m3-mqtt-discovery` D4: whatever waits, the last free slot is for a stop.
+#[test]
+fn the_last_free_slot_takes_only_a_stop() {
+    const OFF: Command = Command::SetMode(Mode::Off);
+    let slots = Slots::new();
+    let mut others: Vec<_> = (0..4)
+        .map(|_| slots.submit(LOWER, 0).expect("a free slot"))
+        .collect();
+    let not_stops = [
+        LOWER,
+        Command::Resume,
+        Command::StopBoost,
+        Command::SetMode(Mode::Normal),
+    ];
+    for command in not_stops {
+        assert!(slots.submit(command, 0).is_none(), "{command:?}");
+    }
+    let pause = slots.submit(Command::Pause, 0).expect("a slot for a stop");
+    assert!(slots.submit(OFF, 0).is_none(), "all slots taken");
+    // One of the others is answered while the pause still waits: its slot is the last free one.
+    others.pop();
+    assert!(slots.submit(LOWER, 0).is_none());
+    let off = slots.submit(OFF, 0).expect("a slot for a second stop");
+    drop((pause, off));
+    // The factory reset's Off is a stop too.
+    others.push(slots.submit(LOWER, 0).expect("a free slot"));
+    assert!(slots.submit_exclusive(OFF, 0).is_some());
 }
 
 #[test]
@@ -138,7 +170,7 @@ fn abandoned_handlers_never_wedge_the_command_path() {
     let (replied, q_replied) = slots.submit(Command::Pause, h.now).expect("slot");
     let (expired, q_expired) = slots.submit(LOWER, h.now).expect("slot");
     let others: Vec<_> = (4..SLOTS)
-        .map(|_| slots.submit(LOWER, h.now).expect("slot"))
+        .map(|_| slots.submit(Command::Pause, h.now).expect("slot"))
         .collect();
     assert!(slots.submit(Command::Pause, h.now).is_none(), "all taken");
     // `replied` was applied by the loop, but its handler is dropped before collecting.
@@ -293,7 +325,7 @@ proptest! {
                         channel.push(queued);
                         next_id += 1;
                     } else {
-                        prop_assert!(latched || slots.free_count() == 0, "refused only when latched or every slot is in use");
+                        prop_assert!(latched || slots.free_count() <= 1, "refused only when latched or no slot but the one of a stop is free");
                     }
                 }
                 Op::Latch => {
@@ -306,7 +338,7 @@ proptest! {
                         channel.push(queued);
                         next_id += 1;
                     } else {
-                        prop_assert!(latched || slots.free_count() == 0);
+                        prop_assert!(latched || slots.free_count() <= 1);
                     }
                 }
                 Op::Release => exclusive = None,

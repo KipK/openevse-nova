@@ -111,6 +111,10 @@ A message delivered with the retain flag on a command topic SHALL be dropped, ne
 - **WHEN** the broker holds a retained `PRESS` on `<base>/set/resume`, the charge is paused by the user, and Nova reconnects
 - **THEN** the charge stays paused
 
+#### Scenario: Command published with the retain flag
+- **WHEN** Nova is connected with MQTT 5 and `PRESS` is published on `<base>/set/resume` with the retain flag
+- **THEN** nothing is applied
+
 #### Scenario: Retained option on
 - **WHEN** "use retained values" is on and the broker holds a retained `normal` on `<base>/set/mode` at the subscription
 - **THEN** the mode is unchanged
@@ -137,6 +141,10 @@ Nova SHALL apply commands in the order received. In any 1000 ms it SHALL apply a
 #### Scenario: Flood of commands during a charge
 - **WHEN** a charge runs with load shedding on, meter values arrive every second, and 200 command messages per second arrive for 300 s
 - **THEN** the worst gap between two RAPI frames stays below 2000 ms, load shedding keeps its inputs live, no meter value is older than 2000 ms when Nova decodes it, and a mode Off sent over HTTP is applied and stored within 1000 ms
+
+#### Scenario: Stop while other commands wait
+- **WHEN** four other commands wait for the control loop and `PRESS` arrives on `<base>/set/pause`
+- **THEN** the pause is not refused as busy
 
 #### Scenario: Factory reset under way
 - **WHEN** a factory reset holds the command path and a command arrives over MQTT
