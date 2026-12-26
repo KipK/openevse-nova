@@ -725,7 +725,12 @@ fn vehicle_options_are_read_back_and_no_topic_is_printed() {
     let topics = m.vehicle().topics().map(|(_, topic)| topic.to_string());
     assert_eq!(
         topics,
-        ["garage/car/battery", "garage/car/distance", "", "garage/car/stop"]
+        [
+            "garage/car/battery",
+            "garage/car/distance",
+            "",
+            "garage/car/stop"
+        ]
     );
     assert_eq!(m.vehicle().range_unit.as_str(), "mi");
     assert!(
@@ -800,9 +805,27 @@ fn session_limit_options_are_read_back() {
 
     // Of the car, in the entry of the record.
     for (flag, n, from, value, shown) in [
-        ("--session-limit-soc-pct", "80", "0", LimitValue::SocPct(80), "24 B), session limit 80 % from 0"),
-        ("--session-limit-range-km", "312", "1", LimitValue::RangeKm(312), "25 B), session limit 312 km from 1"),
-        ("--session-limit-range-mi", "90", "1", LimitValue::RangeMi(90), "24 B), session limit 90 mi from 1"),
+        (
+            "--session-limit-soc-pct",
+            "80",
+            "0",
+            LimitValue::SocPct(80),
+            "24 B), session limit 80 % from 0",
+        ),
+        (
+            "--session-limit-range-km",
+            "312",
+            "1",
+            LimitValue::RangeKm(312),
+            "25 B), session limit 312 km from 1",
+        ),
+        (
+            "--session-limit-range-mi",
+            "90",
+            "1",
+            LimitValue::RangeMi(90),
+            "24 B), session limit 90 mi from 1",
+        ),
     ] {
         let (m, line) = provision(&[flag, n, "--session-limit-from", from]).expect("valid");
         let limit = SessionLimit {
@@ -822,7 +845,12 @@ fn session_limit_options_are_read_back() {
         &["--session-limit-s", "299"][..],
         &["--session-limit-wh", "200001"],
         &["--session-limit-s", "300", "--session-limit-wh", "1000"],
-        &["--session-limit-soc-pct", "80", "--session-limit-wh", "1000"],
+        &[
+            "--session-limit-soc-pct",
+            "80",
+            "--session-limit-wh",
+            "1000",
+        ],
         &["--session-limit-soc-pct", "101"],
         &["--session-limit-range-km", "9"],
         &["--session-limit-from", "1"],

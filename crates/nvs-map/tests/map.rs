@@ -2070,7 +2070,10 @@ fn item_keys_walks_past_a_neutralized_header() {
         store(&mut map, RecordKey::System, &[0x33; 20]).unwrap();
         let image = bytes(&mut map);
         assert_eq!(image[84 + 4..84 + 6], [0, 0], "a length-0 header at 84");
-        assert!(holds_new_kind(&image), "the MQTT and vehicle tombstones after it");
+        assert!(
+            holds_new_kind(&image),
+            "the MQTT and vehicle tombstones after it"
+        );
     });
 }
 

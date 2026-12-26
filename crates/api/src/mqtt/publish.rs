@@ -308,9 +308,12 @@ impl Observation {
                 let next = doc.schedule.next_minute?;
                 Some(u64::from(next.saturating_sub(u32::from(now))) * 60)
             }
-            Topic::VehicleChargeTimeLeftS => {
-                doc.vehicle.as_ref()?.charge_time_left_s.flatten().map(u64::from)
-            }
+            Topic::VehicleChargeTimeLeftS => doc
+                .vehicle
+                .as_ref()?
+                .charge_time_left_s
+                .flatten()
+                .map(u64::from),
             _ => None,
         }
     }

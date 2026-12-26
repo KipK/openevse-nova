@@ -89,7 +89,10 @@ fn each_topic_gives_its_own_value() {
     house.car_tells(CAR_LIMIT, "90");
     let all = status(&house);
     assert_eq!(all.soc_pct, None);
-    assert_eq!((whole(all.range), all.range_unit), (Some(312), RangeUnit::Km));
+    assert_eq!(
+        (whole(all.range), all.range_unit),
+        (Some(312), RangeUnit::Km)
+    );
     assert_eq!(whole(all.charge_limit_pct), Some(90));
     // Received a few milliseconds ago.
     assert_eq!(time_left_s(&house), Some(5_399));
@@ -101,7 +104,10 @@ fn scenario_range_in_miles() {
     house.store_vehicle(RangeUnit::Mi);
     house.car_tells(RANGE, "187.5");
     let all = status(&house);
-    assert_eq!((whole(all.range), all.range_unit), (Some(187), RangeUnit::Mi));
+    assert_eq!(
+        (whole(all.range), all.range_unit),
+        (Some(187), RangeUnit::Mi)
+    );
 }
 
 /// The domain part: without a message no value, and no limit by one.

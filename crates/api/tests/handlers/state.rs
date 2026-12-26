@@ -1523,7 +1523,10 @@ fn scenario_state_of_charge() {
         h.advance(1_000);
         h.command(Command::SetSessionLimit(value)).unwrap();
         let body = get_state_with_car(&h, &[SOC, RANGE], "vehicle_limit").body;
-        assert!(body.contains(&format!(r#""session_limit":{shown},"#)), "{body}");
+        assert!(
+            body.contains(&format!(r#""session_limit":{shown},"#)),
+            "{body}"
+        );
     }
 }
 

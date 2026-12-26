@@ -202,7 +202,9 @@ fn by_the_car(house: &House) -> Option<(LimitValue, bool)> {
 }
 
 fn reached_by_the_car(house: &House) -> Option<LimitValue> {
-    by_the_car(house).filter(|(_, reached)| *reached).map(|l| l.0)
+    by_the_car(house)
+        .filter(|(_, reached)| *reached)
+        .map(|l| l.0)
 }
 
 fn presence(house: &House) -> Option<bool> {
@@ -564,17 +566,20 @@ fn a_value_of_the_car_only_ever_stops_a_charge() {
     );
     let met = RefCell::new(Met::default());
     let ops = proptest::collection::vec(op(), 20..80);
-    let result = runner.run(&(start, ops), |((mode, power_limit_w, unit, first), ops)| {
-        let met = &mut *met.borrow_mut();
-        let mut pair = Pair::new(mode, power_limit_w, unit);
-        for op in core::iter::once(Op::Tells(first.0, first.1)).chain(ops) {
-            pair.apply(op, met)?;
-            if pair.with.h.crossed_a_reset || pair.twin.h.crossed_a_reset {
-                break;
+    let result = runner.run(
+        &(start, ops),
+        |((mode, power_limit_w, unit, first), ops)| {
+            let met = &mut *met.borrow_mut();
+            let mut pair = Pair::new(mode, power_limit_w, unit);
+            for op in core::iter::once(Op::Tells(first.0, first.1)).chain(ops) {
+                pair.apply(op, met)?;
+                if pair.with.h.crossed_a_reset || pair.twin.h.crossed_a_reset {
+                    break;
+                }
             }
-        }
-        Ok(())
-    });
+            Ok(())
+        },
+    );
     match result {
         Ok(()) => {}
         Err(TestError::Fail(reason, input)) => panic!("{reason}\n{input:?}"),

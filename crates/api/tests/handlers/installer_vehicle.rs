@@ -144,7 +144,12 @@ fn a_unit_without_the_record_shows_no_topic() {
 fn scenario_topics_stored() {
     let mut rig = rig();
     let cells = ReadingCells::new();
-    let ex = put_with(&mut rig, &doc(["car/soc", "car/range", "", ""], "mi"), true, &cells);
+    let ex = put_with(
+        &mut rig,
+        &doc(["car/soc", "car/range", "", ""], "mi"),
+        true,
+        &cells,
+    );
     sample(SCHEMA, "topics_stored", &ex);
     assert_eq!(ex.status, 200, "{}", ex.body);
     let settings = stored(&rig);
@@ -252,8 +257,7 @@ fn scenario_topic_not_valid() {
     assert_field(&ex, "range_unit");
     // Over its bound: 422 with the length bounds; far beyond it: 400.
     let ex = put(&mut rig, &doc([&"a".repeat(53), "", "", ""], "km"));
-    let want =
-        r#"{"error":{"code":"invalid_field","field":"soc_topic","min":0,"max":52}}"#;
+    let want = r#"{"error":{"code":"invalid_field","field":"soc_topic","min":0,"max":52}}"#;
     assert_eq!((ex.status, ex.body.as_str()), (422, want));
     let ex = put(&mut rig, &doc([&"a".repeat(200), "", "", ""], "km"));
     assert_error(&ex, 400, "invalid_body");

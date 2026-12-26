@@ -341,7 +341,11 @@ mod tests {
         assert_eq!(vehicle.status(1_000).charge_ends_at_ms, None);
         vehicle.follow(1_000, true, true);
         assert_eq!(vehicle.status(2_000).charge_ends_at_ms, None, "too early");
-        observe(&mut vehicle, LEFT, RawReading::retained(Ok(3_600_000), 1_500));
+        observe(
+            &mut vehicle,
+            LEFT,
+            RawReading::retained(Ok(3_600_000), 1_500),
+        );
         assert_eq!(vehicle.status(2_000).charge_ends_at_ms, None, "retained");
         live(&mut vehicle, LEFT, 3_600, 2_000);
         let status = vehicle.status(2_000);
@@ -351,6 +355,10 @@ mod tests {
         assert_eq!(vehicle.status(3_602_000).charge_ends_at_ms, None);
         vehicle.follow(3_000, true, false);
         vehicle.follow(4_000, true, true);
-        assert_eq!(vehicle.status(4_000).charge_ends_at_ms, None, "paused since");
+        assert_eq!(
+            vehicle.status(4_000).charge_ends_at_ms,
+            None,
+            "paused since"
+        );
     }
 }

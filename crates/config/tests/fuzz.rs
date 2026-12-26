@@ -526,11 +526,7 @@ fn scenario_arbitrary_vehicle_records() {
 /// limit in range, or the whole record is unreadable, whatever limit its fixed part holds.
 #[test]
 fn scenario_arbitrary_vehicle_limits() {
-    let target = prop_oneof![
-        near_u32(1, 100),
-        near_u32(10, 1_000),
-        any::<u32>(),
-    ];
+    let target = prop_oneof![near_u32(1, 100), near_u32(10, 1_000), any::<u32>(),];
     let fields = (0u8..4, target, any::<bool>(), any::<bool>());
     let decoded = count_cases((fields, any::<bool>()), |(fields, fixed)| {
         let (kind, target, reached, with_car) = fields;

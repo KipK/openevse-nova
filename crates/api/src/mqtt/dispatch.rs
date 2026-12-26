@@ -26,7 +26,7 @@
 
 use core::cell::RefCell;
 
-use config::MqttSettings;
+use config::{MqttSettings, VehicleSettings};
 use critical_section::Mutex;
 use evse_core::measurement::{parse_raw, Quantity, RangeUnit, RawReading, Received};
 
@@ -194,6 +194,17 @@ impl ReadingCells {
         })
     }
 
+    /// The MQTT record was stored, or read at the start: [`ReadingCells::settings_changed`] with the
+    /// topics of both records.
+    pub fn mqtt_stored(&self, mqtt: &MqttSettings, vehicle: &VehicleSettings) -> u32 {
+        self.settings_changed(configured_bits(mqtt) | stored_vehicle_bits(vehicle))
+    }
+
+    /// The vehicle record was stored, or read at the start: [`ReadingCells::vehicle_changed`].
+    pub fn vehicle_stored(&self, vehicle: &VehicleSettings) -> u32 {
+        self.vehicle_changed(stored_vehicle_bits(vehicle), vehicle.range_unit)
+    }
+
     /// Every reading and the revs they were received under, in one critical section: a settings
     /// change cannot fall between the two (S4).
     pub fn snapshot(&self) -> Snapshot {
@@ -264,6 +275,10 @@ pub fn configured_bits(settings: &MqttSettings) -> u16 {
 /// or not: the state shows a value that never arrives as not available, not as absent.
 pub fn vehicle_bits(topics: [&str; Quantity::VEHICLE.len()]) -> u16 {
     bits_of(topics.into_iter().zip(Quantity::VEHICLE))
+}
+
+fn stored_vehicle_bits(vehicle: &VehicleSettings) -> u16 {
+    vehicle_bits(vehicle.topics().map(|(_, topic)| topic))
 }
 
 fn bits_of<'a>(topics: impl Iterator<Item = (&'a str, Quantity)>) -> u16 {
@@ -912,6 +927,38 @@ mod tests {
         assert_eq!(vehicle_bits(["a", "b", "c", "d"]), Quantity::VEHICLE_BITS);
     }
 
+    /// What the firmware calls at the start and after each store: a store of one record keeps the
+    /// bits of the other.
+    #[test]
+    fn a_store_of_one_record_keeps_the_topics_of_the_other() {
+        let vehicle = config::validate_vehicle(&config::VehicleInput {
+            soc_topic: "car/soc",
+            range_topic: "car/range",
+            range_unit: "mi",
+            charge_time_left_topic: "",
+            charge_limit_topic: "",
+        })
+        .unwrap();
+        let of_the_car = 1 << Quantity::VehicleSoc.index() | 1 << Quantity::VehicleRange.index();
+        let mqtt = mqtt_settings();
+        let meter = configured_bits(&mqtt);
+        assert_ne!(meter, 0);
+
+        let cells = ReadingCells::new();
+        cells.mqtt_stored(&mqtt, &vehicle);
+        cells.vehicle_stored(&vehicle);
+        let s = cells.snapshot();
+        assert_eq!(
+            (s.configured, s.range_unit),
+            (meter | of_the_car, RangeUnit::Mi)
+        );
+
+        cells.mqtt_stored(&mqtt, &vehicle);
+        assert_eq!(cells.snapshot().configured, meter | of_the_car);
+        cells.vehicle_stored(&VehicleSettings::default());
+        assert_eq!(cells.snapshot().configured, meter);
+    }
+
     fn send_soc(
         cells: &ReadingCells,
         rx: &mut SessionRx,
@@ -920,7 +967,15 @@ mod tests {
         at: u64,
     ) -> Dispatched {
         let topic = "car/soc";
-        dispatch(cells, rx, &EVERY_TOPIC, topic, payload.as_bytes(), retain, at)
+        dispatch(
+            cells,
+            rx,
+            &EVERY_TOPIC,
+            topic,
+            payload.as_bytes(),
+            retain,
+            at,
+        )
     }
 
     /// `mqtt` "Retained vehicle value with the option off", `vehicle-data` "Value kept by the

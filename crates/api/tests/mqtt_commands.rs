@@ -146,7 +146,10 @@ impl Nova {
     /// The vehicle settings are stored with this unit and all four topics, then the session starts
     /// again under them.
     fn store_vehicle(&mut self, unit: RangeUnit) {
-        let rev = self.gate.cells.vehicle_changed(vehicle_bits(["x"; 4]), unit);
+        let rev = self
+            .gate
+            .cells
+            .vehicle_changed(vehicle_bits(["x"; 4]), unit);
         self.house.store_vehicle(unit);
         self.gate.commands.start_session(rev, true);
     }

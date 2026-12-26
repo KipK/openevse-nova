@@ -345,10 +345,7 @@ fn scenario_eighty_percent() {
 
 #[test]
 fn a_limit_by_range_is_reached_in_its_unit() {
-    for (unit, value) in [
-        (RangeUnit::Km, RangeKm(300)),
-        (RangeUnit::Mi, RangeMi(300)),
-    ] {
+    for (unit, value) in [(RangeUnit::Km, RangeKm(300)), (RangeUnit::Mi, RangeMi(300))] {
         let mut house = charging();
         house.store_vehicle(unit);
         house.car_tells(RANGE, "200");

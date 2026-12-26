@@ -18,9 +18,7 @@ use config::{
     MqttSettings, MqttTopic, Op, Record, RecordKey, RecordStatus, StageError, Step, UserRecord,
     VehicleInput, VehicleSettings, LIMIT_WRITE_DELAY_MS, RESET_ORDER,
 };
-use evse_core::charger::{
-    Command, LimitValue, Mode, SessionLimit, TemporarySetting, UserSettings,
-};
+use evse_core::charger::{Command, LimitValue, Mode, SessionLimit, TemporarySetting, UserSettings};
 use evse_core::constraints::Gate;
 use evse_core::measurement::{Quantity, RangeUnit};
 use evse_core::schedule::{Schedule, Slot, Slots};
@@ -284,7 +282,11 @@ fn an_invalid_vehicle_limit_does_not_block_an_off() {
             reached: false,
         };
         let bytes = encode(&Record::User(user_with(Mode::Off, Some(invalid)))).expect("the Off");
-        assert_eq!(bytes.as_slice(), user_bytes(true, 16_000, None), "{value:?}");
+        assert_eq!(
+            bytes.as_slice(),
+            user_bytes(true, 16_000, None),
+            "{value:?}"
+        );
         assert_eq!(decode_user_record(&bytes), Ok(user_with(Mode::Off, None)));
     }
     // What is wrong in the fixed part is still refused: nothing else could be stored of it.
@@ -483,9 +485,8 @@ fn a_reset_refuses_a_vehicle_store_that_waits_and_drops_one_being_written() {
             r.complete(&op);
         }
         r.flush();
-        let ended = |c: &&Completion| {
-            matches!(c, Completion::VehicleStored | Completion::VehicleRefused)
-        };
+        let ended =
+            |c: &&Completion| matches!(c, Completion::VehicleStored | Completion::VehicleRefused);
         let ends: Vec<_> = r.completions.iter().filter(ended).collect();
         assert_eq!(ends, [&Completion::VehicleRefused], "{in_flight}");
         assert_eq!(r.m.vehicle(), &vehicle(TOPICS, "km"), "never applied");
@@ -641,7 +642,11 @@ impl Nova {
         let now = self.h.now;
         let state = self.h.ch.state(now);
         let m = &mut self.rig.m;
-        m.observe_user(now, &state.settings, self.h.ch.session_limit().map(|v| v.limit));
+        m.observe_user(
+            now,
+            &state.settings,
+            self.h.ch.session_limit().map(|v| v.limit),
+        );
         let _ = m.observe_energy(now, now, &state.energy);
         self.rig.now = now;
         let before = self.rig.ops.len();
@@ -681,7 +686,11 @@ impl Nova {
     }
 
     fn stopped_by_the_limit(&self) -> bool {
-        self.h.ch.state(self.h.now).closed.contains(Gate::SessionLimit)
+        self.h
+            .ch
+            .state(self.h.now)
+            .closed
+            .contains(Gate::SessionLimit)
     }
 }
 
@@ -774,8 +783,7 @@ fn an_invalid_vehicle_limit_is_left_out_alone_and_is_not_said_to_be_stored() {
     ] {
         let mut rig = Rig::marked(installed());
         rig.m.set_schedule(rig.now, &schedule).expect("valid");
-        rig.m
-            .observe_user(rig.now, &settings, Some(limit(invalid)));
+        rig.m.observe_user(rig.now, &settings, Some(limit(invalid)));
         rig.flush();
         assert_eq!(rig.ops, [RecordKey::User], "the Off, at once: {invalid:?}");
         let mut expected = UserRecord {
@@ -789,8 +797,7 @@ fn an_invalid_vehicle_limit_is_left_out_alone_and_is_not_said_to_be_stored() {
 
         // It is not written over and over.
         rig.now += 600_000;
-        rig.m
-            .observe_user(rig.now, &settings, Some(limit(invalid)));
+        rig.m.observe_user(rig.now, &settings, Some(limit(invalid)));
         rig.flush();
         assert_eq!(rig.ops.len(), 1, "{invalid:?}");
 

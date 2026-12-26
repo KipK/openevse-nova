@@ -631,7 +631,10 @@ fn scenario_state_of_charge_only() {
     let mut unit = Unit::new(32_000);
     unit.vehicle([true, false, false, false], RangeUnit::Km);
     let got = announced(&mut unit, true);
-    let of_the_car: Vec<_> = VEHICLE.iter().filter(|key| got.contains_key(*key)).collect();
+    let of_the_car: Vec<_> = VEHICLE
+        .iter()
+        .filter(|key| got.contains_key(*key))
+        .collect();
     assert_eq!(of_the_car, [&"vehicle_soc", &"session_limit_soc"]);
     assert_eq!(got["session_limit_soc"], Component::Number);
 }
