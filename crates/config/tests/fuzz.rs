@@ -392,9 +392,6 @@ fn system_records_with_arbitrary_fields() {
 
 // ---- optional entries ----
 
-/// The numbers from here on are not of any entry that this image knows.
-const FIRST_UNKNOWN: u8 = 100;
-
 /// A record of `key` with room for entries.
 fn without_entries(key: RecordKey) -> Vec<u8> {
     match key {
@@ -413,13 +410,12 @@ fn without_entries(key: RecordKey) -> Vec<u8> {
 /// What follows the fixed part: mostly entries in order, sometimes shuffled or with one byte
 /// changed, sometimes anything.
 fn entries() -> impl Strategy<Value = Vec<u8>> {
-    let number = prop_oneof![9 => FIRST_UNKNOWN..=u8::MAX, 1 => any::<u8>()];
     let value = prop::collection::vec(any::<u8>(), 0..40);
     let ordered = prop_oneof![4 => Just(true), 1 => Just(false)];
     let change = (any::<prop::sample::Index>(), any::<u8>());
     let change = prop_oneof![3 => Just(None), 1 => change.prop_map(Some)];
     let written = (
-        prop::collection::vec((number, value), 0..5),
+        prop::collection::vec((any::<u8>(), value), 0..5),
         ordered,
         change,
     )
@@ -453,7 +449,8 @@ fn numbers_oracle(mut bytes: &[u8]) -> Option<Vec<u8>> {
 
 /// evolve-nvs-config I2: a record of every kind followed by arbitrary entries, its CRC valid. Entries
 /// that this image does not know change nothing and are gone from the next write; malformed ones
-/// make the record unreadable.
+/// make the record unreadable. No kind has an entry yet, so every number is unknown: the first entry
+/// makes this test fail, which must then leave out its number.
 #[test]
 fn scenario_arbitrary_entries_after_every_kind() {
     let malformed = Cell::new(0u32);
@@ -469,13 +466,9 @@ fn scenario_arbitrary_entries_after_every_kind() {
             malformed.set(malformed.get() + 1);
             return false;
         };
-        if numbers.iter().any(|n| *n < FIRST_UNKNOWN) {
-            // This image may know it: its value decides.
-            return false;
-        }
         let again = encode(&got.expect("the entries are skipped")).expect("still valid");
         assert_eq!(again.as_slice(), base, "{key:?} {entries:?}");
-        !entries.is_empty()
+        !numbers.is_empty()
     });
     assert!(skipped >= 2_000, "only {skipped} records with entries");
     let m = malformed.get();

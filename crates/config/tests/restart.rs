@@ -1040,10 +1040,7 @@ fn start_flash(start: u8) -> Flash {
                 ..SolarFields::DEFAULT
             };
             flash.insert(1, common::user_mode_bytes(2, 16_000, None));
-            flash.insert(
-                2,
-                common::installer_solar_bytes(32_000, 1, &limit, &solar),
-            );
+            flash.insert(2, common::installer_solar_bytes(32_000, 1, &limit, &solar));
         }
         if start >= 5 {
             let bytes = common::user_schedule_bytes(SCHEDULED, 16_000, None, &schedule(2));

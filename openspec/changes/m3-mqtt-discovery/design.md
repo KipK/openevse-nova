@@ -178,7 +178,7 @@ Reserved for `m3-vehicle-data`: `vehicle_soc`, `vehicle_range`, `vehicle_charge_
 - `set/+` is subscribed with Retain As Published under MQTT 5, so a command published with the retain flag is dropped even when it arrives live (A8). The command channel takes its size from it; `KEPT_PUTS` becomes its own constant, 4: it bounds the kept answers of PUTs, which MQTT never makes.
 - `0` on a session limit topic reads the kind in force from the snapshot. A change between the read and the command can at worst remove a limit set in the same instant.
 - Refusals: `command_refused`, a JSON object, because the event entity of Home Assistant needs one. It is an output only; inputs stay raw values. It carries the fields of the HTTP answer, `gates` included; no answer in time is `outcome_unknown`.
-- After an accepted command, the setting topics are free of the 5 s limit once, so that a slider does not jump back. They are looked at once per second, so a burst of commands costs one message per topic and second.
+- After an accepted command, the setting topics are free of the 5 s limit once, so that a slider does not jump back. They are looked at once per second, and at once when a command is accepted: the 1 s of the rate window and the 1 s of the look-up added up to 2.01 s once at L2. A burst of commands still costs one message per topic and second.
 
 *Rejected:* a queue drained by a second task (static RAM, order across tasks, one more owner of the commands). Commands at QoS 1: a duplicate would restart the count of a session limit.
 
@@ -191,7 +191,7 @@ Flood of 220 commands per second for 60 s during a charge (3.4, L2): 240 run, ol
 
 **Pass.** It writes every row of the entity table, either its message or an empty one. It starts once the two subscriptions are answered, on a live `online` on `homeassistant/status`, and on a change of the inputs of the table (options, commands, installer maximum). At most one pass per 10 s; a request in between waits.
 
-The state scheduler is reset at the end of the pass and once more 10 s later: Home Assistant subscribes to a value only after it has processed the entity, and the values are not retained.
+Every value is published again at the end of the pass and once more 10 s later, at the usual rate: `status` and a setting that has just changed keep their turn, which a plain reset of the scheduler took from them. Home Assistant subscribes to a value only after it has processed the entity, and the values are not retained.
 
 Announcements are retained: the entities survive a restart of Home Assistant while the charger is off. The price is what remains on the broker when Nova never comes back (R3).
 
@@ -213,10 +213,23 @@ A base topic `homeassistant`, or under it, is refused when the connection is sto
 | Resource | Bound |
 |---|---|
 | Flash, `release esp32` | +31,000 B at most for the whole change, UI included (raised from 20,000 B by the owner, 2026-12-25, after D11). Above it: stop and ask the owner |
-| Static RAM, esp32 | +600 B |
+| Static RAM, esp32 | +624 B, as built; the hard rule is the 32,768 B floor of the main stack |
 | Session heap | +600 B, in the future only (raised from 512 B by the owner, 2026-12-25) |
 | Largest announcement, its topic included, 32 B base topic and host name | 900 B, asserted at L1 for every row |
 | UI | the budget of `web-ui`, reported with `tools/ui-size.sh` |
+
+Measured with everything in (4.3, L2 and `release esp32`):
+
+| Resource | Figure |
+|---|---|
+| Flash | 1,358,096 B: +23,168 B, 14,768 B under the gate |
+| Static RAM | +624 B; 416 B left above the floor of the main stack |
+| Session heap | 6,536 B, for a bound of 7,056 B |
+| `min_free` with MQTT, both options on, two event streams and an upload | 55,184 B |
+| Main stack used | 22,940 B, for a bound of 24,576 B |
+| Pass | 61 messages in 5.0 to 5.4 s; 9.1 s from the first message of the session on a broker that sends nothing |
+| Oldest meter value during a pass | 0.08 s, 1.08 s in one run, for a bound of 2 s |
+| Worst RAPI gap during a pass | 1,042 ms |
 
 ### D9. What the owner's Home Assistant sees
 Nothing until the option is turned on. No local Home Assistant is set up (owner, 2026-12-25): the checks against a real one are made on the owner's, in group 7, and turning the option on there is theirs to decide. Before that, the announcements are checked at L1 (fields, sizes) and at L2 (a test client on the broker of the suite), and the facts about Home Assistant come from its source and documentation.

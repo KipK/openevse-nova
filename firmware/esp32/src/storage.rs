@@ -17,9 +17,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use alloc::vec;
 use alloc::vec::Vec;
 
-use config::{
-    ConfigManager, NVS_SECTOR_SIZE, Op, RecordBytes, RecordKey, storage_not_converted,
-};
+use config::{ConfigManager, NVS_SECTOR_SIZE, Op, RecordBytes, RecordKey, storage_not_converted};
 use esp_hal::peripherals::FLASH;
 use esp_storage::{FlashStorage, FlashStorageError};
 use log::{info, warn};

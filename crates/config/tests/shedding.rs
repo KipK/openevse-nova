@@ -8,8 +8,7 @@ use common::rig::*;
 use common::*;
 use config::{
     decode_installer, encode, validate_installer, validate_shedding, Bounds, Completion,
-    FieldError, Record, RecordKey, RecordStatus, SheddingInput, StageError, SystemConfig,
-    RETRY_MS,
+    FieldError, Record, RecordKey, RecordStatus, SheddingInput, StageError, SystemConfig, RETRY_MS,
 };
 use evse_core::charger::{Charger, Mode, UserSettings};
 use evse_core::constraints::Gate;

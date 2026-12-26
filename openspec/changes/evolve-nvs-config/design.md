@@ -58,7 +58,7 @@ Rules for whoever adds an option. They are written in `schema.rs`, and each entr
 - An entry never carries, lowers, or changes the meaning of: Off, the installer maximum, the phase count, a load shedding limit, fallback or input (topic, unit, sign), a permission gate, or access. That needs a new version. A comfort limit on a session (time, energy, state of charge, range) may be an entry.
 - In the fixed part and in an existing entry: no new variant, no new accepted value, no wider or narrower range, without a new version. An older image would find the whole record unreadable. The fixed part holds what an older image must apply (for example Off), an entry holds the rest.
 - An entry stays valid whatever an older image changes in the rest of the record.
-- An entry that cannot be encoded is left out of a write of the user record, as a session limit out of range is today (`manager.rs:530`). It never blocks an Off.
+- An entry never blocks an Off. In a write of the user record, one that cannot be encoded is left out alone; if one is out of range, all are left out (`encode_despite_entries` in `codec.rs`). A session limit out of range is still removed before that, in `manager.rs` (`as_written`).
 
 A test fails when the installer, credentials or access-point record gains an entry that is not in its list of allowed ones, empty today.
 
@@ -202,5 +202,18 @@ Decided here, built in `m3-vehicle-data`:
 
 ## Risks
 
+- Flash wear: the user record now always holds its schedule and its session limit, even when they are empty, and the installer record is always whole. Sector erases per write [L1, `tools/nova-nvs/tests/wear.rs`]:
+
+  | Records written | Before | After | Bound of the test, before → after |
+  |---|---|---|---|
+  | User, with or without a temporary limit | 0.0062 to 0.0103 | 0.0076 to 0.0114 | 0.0110 → 0.0115 |
+  | User, session limit | 0.0086 to 0.0092 | 0.0105 to 0.0112 | 0.0093 → 0.0113 |
+  | User, session and temporary limits | 0.0124 to 0.0134 | 0.0135 to 0.0145 | 0.0135 → 0.0146 |
+  | User, typical schedule | 0.0165 to 0.0178 | 0.0169 to 0.0181 | 20 years, unchanged |
+  | User, largest schedule | 0.0357 to 0.0385 | 0.0360 to 0.0389 | 12 years, unchanged |
+  | Energy, with the worst automation | 0.0100 to 0.0101 | 0.0109 | 0.0102 → 0.0110 |
+  | Energy alone | 0.0118 | 0.0118 | 0.0120, unchanged |
+
+  The bounds in years are for a change every second: 26 years at least with a typical schedule, 12.2 with the largest one.
 - Image size: `release esp32` has a gate of 1,372,864 B, and the vehicle data comes next. The change should make the image smaller or leave it equal (estimate: 0 to -2 KB). Above +1,024 B, or with more static memory than before: stop and ask.
 - A firmware sent by mistake to a unit that was not converted: D5. No record is lost, but the unit needs a power cycle, and an Off chosen meanwhile is not kept.

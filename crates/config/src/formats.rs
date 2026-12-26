@@ -13,11 +13,11 @@ pub type RecordFormat = (RecordKey, u8);
 /// The formats that every image this one may roll back to can read. A new kind or version is not
 /// one of them. The energy, MQTT and vehicle records wait for the mark.
 pub const ROLLBACK_SAFE: &[RecordFormat] = &[
-    (RecordKey::User, 0x80),
-    (RecordKey::Installer, 0x80),
-    (RecordKey::System, 0x80),
-    (RecordKey::Credentials, 0x80),
-    (RecordKey::Provisioning, 0x80),
+    (RecordKey::User, FIRST_VERSION),
+    (RecordKey::Installer, FIRST_VERSION),
+    (RecordKey::System, FIRST_VERSION),
+    (RecordKey::Credentials, FIRST_VERSION),
+    (RecordKey::Provisioning, FIRST_VERSION),
 ];
 
 /// The record kinds every image this one may roll back to knows (`m2-phases-energy-meter`:
@@ -69,7 +69,13 @@ pub(crate) const fn holds_current(set: &[RecordFormat], key: RecordKey) -> bool 
 }
 
 // The user record carries the Off and the installer record a lower maximum: neither waits for the
-// mark. A new version of one of them must first say how they are written until then.
+// mark. The previous image cannot read a new version of one of them, so adding that version to
+// `ROLLBACK_SAFE` is not enough: until the mark, they must be written in the earlier one. 0x80 and
+// not `FIRST_VERSION`, which could move with them.
+const _: () = assert!(
+    current_version(RecordKey::User) == 0x80 && current_version(RecordKey::Installer) == 0x80,
+    "write the before-mark rule first (evolve-nvs-config D4)"
+);
 const _: () = assert!(
     holds_current(ROLLBACK_SAFE, RecordKey::User)
         && holds_current(ROLLBACK_SAFE, RecordKey::Installer),
@@ -83,9 +89,7 @@ const _: () = assert!(
 ///
 /// With both, an earlier record is only unreadable, by the rule of its kind. A damaged record does
 /// not count, whatever its version reads.
-pub fn storage_not_converted<'a>(
-    records: impl IntoIterator<Item = (RecordKey, &'a [u8])>,
-) -> bool {
+pub fn storage_not_converted<'a>(records: impl IntoIterator<Item = (RecordKey, &'a [u8])>) -> bool {
     let (mut earlier, mut current) = (false, false);
     for (key, bytes) in records {
         match intact(key, bytes) {

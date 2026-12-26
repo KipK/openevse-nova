@@ -269,6 +269,33 @@ fn an_invalid_vehicle_limit_makes_the_user_record_unreadable() {
     }
 }
 
+/// The encoder itself, whoever calls it: without the options, never without the Off.
+#[test]
+fn an_invalid_vehicle_limit_does_not_block_an_off() {
+    for value in [
+        LimitValue::SocPct(0),
+        LimitValue::SocPct(101),
+        LimitValue::RangeKm(1_001),
+        LimitValue::RangeMi(9),
+    ] {
+        let invalid = SessionLimit {
+            value,
+            from: 1,
+            reached: false,
+        };
+        let bytes = encode(&Record::User(user_with(Mode::Off, Some(invalid)))).expect("the Off");
+        assert_eq!(bytes.as_slice(), user_bytes(true, 16_000, None), "{value:?}");
+        assert_eq!(decode_user_record(&bytes), Ok(user_with(Mode::Off, None)));
+    }
+    // What is wrong in the fixed part is still refused: nothing else could be stored of it.
+    let invalid = SessionLimit {
+        value: LimitValue::EnergyWh(0),
+        from: 0,
+        reached: false,
+    };
+    assert!(encode(&Record::User(user_with(Mode::Off, Some(invalid)))).is_err());
+}
+
 /// The fixed one is the later: an older image may have added it, and keeps no entry when it writes.
 #[test]
 fn with_two_valid_limits_the_fixed_one_is_read() {

@@ -30,7 +30,7 @@ Monophasé, abonnement de 6 kVA (limite 6000, 230 V, borne de 32 A).
 Suivez les étapes dans l’ordre. Si vous enregistrez le délestage avant l’arrivée des valeurs du compteur, la charge se met en pause ou passe à 6 A en les attendant. Ces pages demandent le mot de passe installateur.
 
 1. [Connectez le compteur](home-meter.md). Allumez une bouilloire de 2 000 W et vérifiez que **Puissance réseau** augmente d’environ 2 000 W. Sans panneaux, la mention `La maison renvoie` ne doit jamais apparaître. En cas d’anomalie, faites vérifier la configuration avant de continuer.
-2. **Vérifiez les limites de la borne.** Dans **Réglages** > **Installateur** > **Maximum installateur**, vérifiez **Courant maximal (A)** et **Nombre de phases**, puis **Enregistrer**. Ce sont ceux de la borne, pas de la maison : ils doivent correspondre à ce que l’électricien a installé. Sans cela, Nova ne peut pas enregistrer le délestage. Si Nova indique que le nombre de phases n’a jamais été enregistré, vérifiez-le et cochez **Je confirme le nombre de phases.**
+2. **Vérifiez les limites de la borne.** Dans **Réglages** > **Installateur** > **Maximum installateur**, vérifiez **Courant maximal (A)** et **Nombre de phases**, puis **Enregistrer**. Ce sont ceux de la borne, pas de la maison : ils doivent correspondre à ce que l’électricien a installé. Sans cela, Nova ne peut pas enregistrer le délestage. Si Nova indique qu’il ne peut pas lire les limites enregistrées, saisissez à nouveau le courant maximal, vérifiez le nombre de phases, puis cochez **Je confirme le nombre de phases.** et **Je confirme la mise en service.**
 3. Ouvrez **Réglages** > **Délestage** et cochez **Activer le délestage**.
 4. Saisissez dans **Limite de puissance (W ou VA)** la puissance de votre abonnement :
 

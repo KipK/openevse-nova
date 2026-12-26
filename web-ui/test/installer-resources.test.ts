@@ -461,9 +461,12 @@ it('scenario_installer_changes_the_phase_count sends phases 3 with the unchanged
 
 it('scenario_defaulted_phase_count asks for a confirmation before saving', async () => {
   fake.http.on('PUT', limits, json(200, limit));
-  await start({ reads: [json(200, { ...limit, phases_defaulted: true })] });
+  // The installer record is unreadable: no maximum either, so this is a commissioning too.
+  await start({ reads: [json(200, { ...limit, max_current_ma: null, phases_defaulted: true })] });
   await open('Installer maximum');
-  expect(screen.getByText(/never saved and shows single-phase by default/)).toBeTruthy();
+  expect(screen.getByText(/cannot read the saved limits/)).toBeTruthy();
+  await set(maximum(), '32');
+  await fireEvent.click(screen.getByRole('checkbox', { name: 'I confirm commissioning.' }));
   expect(button('Save').disabled).toBe(true);
   await fireEvent.submit(maximum().form!);
   expect(writes('PUT', limits)).toHaveLength(0);

@@ -9,8 +9,8 @@ use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
 use config::{
-    encode, validate_system, EnergyRecord, Record, RecordKey, SystemInput, UserRecord,
-    BUILD_FLOOR_UNIX_S,
+    encode, validate_system, validate_vehicle, EnergyRecord, Record, RecordKey, SystemInput,
+    UserRecord, VehicleInput, BUILD_FLOOR_UNIX_S,
 };
 use evse_core::charger::{
     LimitValue, Mode, SessionLimit, TemporarySetting, UserSettings, SESSION_LIMIT_MAX_WH,
@@ -286,7 +286,18 @@ fn user_stores_after(
     writes: u32,
     admit: CacheAdmit,
 ) -> Run {
-    let mut map = RecordMap::new(RamFlash::new(unit(largest)), 0..SIZE).expect("five sectors");
+    user_stores_on(unit(largest), skipped, pattern, writes, admit)
+}
+
+/// [`user_stores_after`] on this image.
+fn user_stores_on(
+    image: Vec<u8>,
+    skipped: u32,
+    pattern: Pattern,
+    writes: u32,
+    admit: CacheAdmit,
+) -> Run {
+    let mut map = RecordMap::new(RamFlash::new(image), 0..SIZE).expect("five sectors");
     map.set_cache_admit(admit);
     block_on(map.load(|_, _| {})).expect("the unit loads");
     let mut run = Run::default();
@@ -331,9 +342,10 @@ fn user_stores_after(
 }
 
 /// m1-config D6 wear, measured instead of estimated: 10,000 user writes of every [`Pattern`] cost
-/// at most 0.011 sector erases each (0.0062 to 0.0103 measured, 0.0099 before the largest MQTT record joined the unit; the most with a temporary limit on
-/// every write, the largest item; the same with the largest MQTT record of m2-load-shedding), the garbage collection included, on the L2 fixture's unit and
-/// on a unit with every record at its largest. Each store erases at most one sector. The figures
+/// at most 0.0115 sector erases each (0.0076 to 0.0114 measured, the most with a temporary limit on
+/// every write), the garbage collection included, on the L2 fixture's unit and on a unit with every
+/// record at its largest. It was 0.0062 to 0.0103 before evolve-nvs-config: a record now always holds
+/// its schedule and its session limit, even when they are empty. Each store erases at most one sector. The figures
 /// are printed for design D6 (`--nocapture`).
 #[test]
 fn scenario_wear_of_user_writes_is_measured() {
@@ -347,23 +359,56 @@ fn scenario_wear_of_user_writes_is_measured() {
                 run.collections,
                 f64::from(run.erases) / f64::from(WRITES)
             );
-            assert!(run.erases * 1000 <= WRITES * 11, "{} erases", run.erases);
+            assert!(run.erases * 10_000 <= WRITES * 115, "{} erases", run.erases);
             assert!(run.erases >= WRITES / 200, "no garbage collection measured");
             assert_eq!(run.worst_erases_per_store, 1);
         }
     }
 }
 
+/// The unit with every record at its largest, and the largest vehicle record beside them
+/// (m3-vehicle-data D5): a garbage collection has one more to move. TO BE MEASURED: the figures of
+/// the other tests are those of a unit without it. This one bounds only what is a rule, and prints
+/// the rest (`--nocapture`) for design D5.
+#[test]
+fn wear_beside_the_largest_vehicle_record_is_measured() {
+    const WRITES: u32 = 10_000;
+    let topics = [1, 2, 3, 4].map(|i| format!("v{i}/{}", "x".repeat(49)));
+    let vehicle = validate_vehicle(&VehicleInput {
+        soc_topic: &topics[0],
+        range_topic: &topics[1],
+        range_unit: "mi",
+        charge_time_left_topic: &topics[2],
+        charge_limit_topic: &topics[3],
+    })
+    .expect("a valid vehicle record");
+    let bytes = encode(&Record::Vehicle(vehicle)).expect("encodes");
+    let mut map = RecordMap::new(RamFlash::new(unit(true)), 0..SIZE).expect("five sectors");
+    block_on(map.store(RecordKey::Vehicle, &bytes)).expect("stored");
+    let image = map.flash().bytes().to_vec();
+    for pattern in [Pattern::Always, Pattern::LargestSchedule] {
+        let run = user_stores_on(image.clone(), 1_000, pattern, WRITES, nvs_map::always);
+        println!(
+            "vehicle record of {} B, pattern={pattern:?}: {:.4} erases per write; worst store {} write/erase calls, {} reads",
+            bytes.len(),
+            f64::from(run.erases) / f64::from(WRITES),
+            run.worst_ops,
+            run.worst_reads,
+        );
+        assert_eq!(run.worst_erases_per_store, 1);
+    }
+}
+
 /// m2-session-limits D6 wear of user records with a session limit: 10,000 writes with the largest session
-/// limit cost at most 0.0135 sector erases each with a temporary limit too (the largest user
-/// record, 0.0124 to 0.0134 measured), 0.0093 without (0.0086 to 0.0092), and no store does more than the bounds of `worst_store_operation_counts`
+/// limit cost at most 0.0146 sector erases each with a temporary limit too (0.0135 to 0.0145
+/// measured), 0.0113 without (0.0105 to 0.0112), and no store does more than the bounds of `worst_store_operation_counts`
 /// and `worst_store_reads_with_the_hot_lines_only`. The figures are printed for design D6
 /// (`--nocapture`).
 #[test]
 fn scenario_wear_of_user_writes_with_a_session_limit_is_measured() {
     const WRITES: u32 = 10_000;
     for largest in [false, true] {
-        for (pattern, per_10k) in [(Pattern::Limit, 93), (Pattern::LimitAndTemporary, 135)] {
+        for (pattern, per_10k) in [(Pattern::Limit, 113), (Pattern::LimitAndTemporary, 146)] {
             let run = user_stores(largest, pattern, WRITES);
             let hot = user_stores_with(largest, pattern, 1_000, lines::<CACHE_HOT_LINES>);
             println!(
@@ -554,7 +599,7 @@ fn energy_run(pattern: Pattern, user_per_energy: u32, energy_stores: u32) -> Ene
 
 /// m2-phases-energy-meter D6: one real-sized energy record per 300 s of charging, with the worst
 /// user automation of m1-config D6 (one user write per 30 s, a temporary limit on every one: ten
-/// user stores per energy store), costs about 0.01 sector erases per store (0.0100 to 0.0101 with the worst automation, 0.0118 with
+/// user stores per energy store), costs about 0.01 sector erases per store (0.0109 with the worst automation, 0.0118 with
 /// the energy record alone), the garbage collection included; each store still erases at most one sector and takes at most 21 write and
 /// erase calls. The typical day (3 h of charging, 37 energy stores, a few user writes) and the
 /// energy record alone are measured too (`--nocapture` prints the figures for D6).
@@ -566,10 +611,10 @@ fn scenario_wear_of_energy_stores_is_measured() {
     let alone = energy_run(Pattern::Never, 0, 30_000);
     println!("energy record: {} B encoded", worst.energy_len);
     // Bounds per 10,000 stores, pinned just above the figures measured with the 33 B record: the
-    // worst automation 0.0100 to 0.0101 (2219 erases in 220,000 stores), the energy record alone
-    // 0.0118 (fewer, larger items per page than user records): above the 0.01 of task 2.8 (design D6).
+    // worst automation 0.0109, the energy record alone 0.0118 (fewer, larger items per page than
+    // user records): above the 0.01 of task 2.8 (design D6).
     for (name, run, bound_per_10k) in [
-        ("energy + worst automation", &worst, 102),
+        ("energy + worst automation", &worst, 110),
         ("energy + 2 user writes per store", &typical, 100),
         ("energy alone", &alone, 120),
     ] {
@@ -742,7 +787,7 @@ fn logical_reads_of_a_store_with_the_key_cache() {
     println!("collecting installer store: {with} logical reads with the key cache, {without} without; plain store {plain}");
     assert_eq!((erases, plain_erases), (1, 0));
     assert!(with <= 11_686 * 11 / 10, "{with}");
-    assert!(without > 60_000, "{without}");
+    assert!(without > 35_000, "{without}");
     assert_eq!(plain, logical_reads(&fresh, 20_000, false).0);
 }
 

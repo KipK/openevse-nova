@@ -113,10 +113,7 @@ fn invalid_bytes_read_as_absent_with_a_status() {
         ("empty", provisioning_bytes("")),
         ("wrong key", stored(4, &string(PSK))),
         ("newer version", envelope(5, 0x81, &string(PSK))),
-        (
-            "trailing byte",
-            stored(5, &[string(PSK), vec![0]].concat()),
-        ),
+        ("trailing byte", stored(5, &[string(PSK), vec![0]].concat())),
     ];
     for (name, bytes) in cases {
         let m = load(&[(RecordKey::Provisioning, bytes)]);

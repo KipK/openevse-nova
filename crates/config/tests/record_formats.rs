@@ -108,20 +108,20 @@ fn settings(mode: Mode, permanent_ma: u32) -> UserSettings {
 
 // ---- before the mark ----
 
+/// A version above 0x80 never enters this list by itself: the previous image cannot read it.
 #[test]
-fn rollback_safe_lists_every_kind_but_energy_mqtt_and_vehicle_at_its_current_version() {
-    for key in RecordKey::ALL {
-        let waits = matches!(
+fn rollback_safe_lists_every_kind_but_energy_mqtt_and_vehicle_at_the_first_version() {
+    let kinds = RecordKey::ALL.into_iter().filter(|key| {
+        !matches!(
             key,
             RecordKey::Energy | RecordKey::Mqtt | RecordKey::Vehicle
-        );
-        assert_eq!(
-            ROLLBACK_SAFE.contains(&(key, current_version(key))),
-            !waits,
-            "{key:?}"
-        );
+        )
+    });
+    let expected: Vec<RecordFormat> = kinds.map(|key| (key, 0x80)).collect();
+    assert_eq!(ROLLBACK_SAFE, expected);
+    for key in [RecordKey::User, RecordKey::Installer] {
+        assert_eq!(current_version(key), 0x80, "{key:?}");
     }
-    assert_eq!(ROLLBACK_SAFE.len(), 5, "one version of each");
 }
 
 #[test]

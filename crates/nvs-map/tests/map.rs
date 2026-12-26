@@ -2724,8 +2724,8 @@ fn before_the_mark_a_damaged_mqtt_record_with_an_older_version_is_poisoned() {
     assert!(!map.is_read_only());
 }
 
-/// evolve-nvs-config D5, "Storage that was not converted": as the firmware boots it, the map is
-/// read-only and stays byte for byte as the earlier image left it. An Off is applied by the charger
+/// evolve-nvs-config D5, "Storage that was not converted": once the map is read-only, it stays byte
+/// for byte as the earlier image left it. An Off is applied by the charger
 /// and reported as not saved; no login and no first PIN.
 #[test]
 fn scenario_storage_that_was_not_converted() {
@@ -2765,7 +2765,8 @@ fn scenario_storage_that_was_not_converted() {
     }
     let before = bytes(&mut map);
 
-    // As `storage::boot` of the firmware.
+    // The steps of `storage::boot`, written again: that the firmware takes them is for the L2 case of
+    // task 6.1.
     let (mut map, seen) = boot(before.clone(), "earlier format");
     let stored: Vec<(RecordKey, &[u8])> = seen.iter().map(|(k, b)| (*k, b.as_slice())).collect();
     assert!(storage_not_converted(stored.iter().copied()));

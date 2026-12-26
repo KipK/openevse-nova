@@ -9548,7 +9548,7 @@ components:
             code:
               const: image_not_confirmed
     ErrorLimitsNotSet:
-      description: "409. No installer maximum is set yet, or its phase count was never chosen: store the installer limits first."
+      description: "409. No installer maximum is set yet, or the installer record is unreadable: store the installer limits first."
       type: object
       additionalProperties: false
       required: [error]

@@ -987,10 +987,7 @@ fn scenario_reset_interrupted_after_the_installer_record() {
 fn scenario_reset_completed() {
     let mut n = Nova::boot(commissioned(32_000, 32_000), FakeController::idle_v9());
     let mut sys = commissioned(32_000, 32_000);
-    sys.insert(
-        3,
-        stored(3, &system_payload(230_000, "nova", "", "", "")),
-    );
+    sys.insert(3, stored(3, &system_payload(230_000, "nova", "", "", "")));
     sys.insert(5, provisioning_bytes("k7Tq-93xZ_mA"));
     n.flash = sys;
     let now = n.now();
@@ -1804,7 +1801,10 @@ fn commissioning_stores_the_phase_count(confirmed: bool) {
             commissioning: true,
         })
     );
-    assert_eq!(n.stored(RecordKey::Installer), Some(&installer_phases_bytes(32_000, 3)));
+    assert_eq!(
+        n.stored(RecordKey::Installer),
+        Some(&installer_phases_bytes(32_000, 3))
+    );
     assert!(!n.closed(Gate::InstallerConfigInvalid), "the gate opens");
     assert_eq!(n.h.ch.config().installer_max_ma, 32_000);
     assert_eq!(n.h.ch.config().installer_phases, 3);

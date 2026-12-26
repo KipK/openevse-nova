@@ -40,10 +40,10 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 
 ## 4. Home Assistant (`rust-dev`, glue `esp-firmware-dev`)
 
-- [ ] 4.1 Entity table (56 rows of D3) and rendering straight into the arena (D1, D2). Verify: the scenarios of "Every entity has a fixed identifier", "Names are in English", "All entities belong to one device" (two MAC addresses share no unique id and no topic; the availability topic, manufacturer and model are in every row), the six requirements on entities, actions and ranges; the exact text of each conversion, its `None` guard included; INV4, INV5; for every row, the bound of D8 and a discovery topic that is not cut [L1]
-- [ ] 4.2 Pass, triggers, removal (D5, D6). Verify: the scenarios of "Announcements follow the settings" and "Entities that no longer apply are removed", and "Installer maximum raised", on a simulated clock; INV7 [L1]
-- [ ] 4.3 Firmware glue. Verify: `tests/l2/test_mqtt_discovery.py` with "Option turned on", "Option turned off", "Installer maximum changed", "Reconnection with load shedding on", "Charger without power"; a pass on a broker that sends nothing ends within 30 s; sizes against D8 [L2]
-- [ ] 4.4 `api/mqtt.md`, part "Entities", with the lookup for a card and the reserved keys. Verify: the comparison test [L1]
+- [x] 4.1 Entity table (56 rows of D3) and rendering straight into the arena (D1, D2). Verify: the scenarios of "Every entity has a fixed identifier", "Names are in English", "All entities belong to one device" (two MAC addresses share no unique id and no topic; the availability topic, manufacturer and model are in every row), the six requirements on entities, actions and ranges; the exact text of each conversion, its `None` guard included; INV4, INV5; for every row, the bound of D8 and a discovery topic that is not cut [L1]
+- [x] 4.2 Pass, triggers, removal (D5, D6). Verify: the scenarios of "Announcements follow the settings" and "Entities that no longer apply are removed", and "Installer maximum raised", on a simulated clock; INV7 [L1]
+- [x] 4.3 Firmware glue. Verify: `tests/l2/test_mqtt_discovery.py` with "Option turned on", "Option turned off", "Installer maximum changed", "Reconnection with load shedding on", "Charger without power"; a pass on a broker that sends nothing ends within 30 s; sizes against D8 [L2]
+- [x] 4.4 `api/mqtt.md`, part "Entities", with the lookup for a card and the reserved keys. Verify: the comparison test [L1]
 - [ ] 4.5 Code review by a read-only `rust-dev`. Verify: findings fixed or answered
 
 ## 5. Web UI and guides (`web-ui-dev`)
@@ -55,7 +55,7 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 ## 6. Integration
 
 - [ ] 6.1 `tools/check.sh` on the merged tree. Verify: it passes [L1, L2]
-- [ ] 6.2 Heap with MQTT connected and both options on, 2 event streams and an upload (`test_stream_heap.py`, `test_mqtt_yield.py`). Verify: the upload is admitted; figures in D8 [L2]
+- [x] 6.2 Heap with MQTT connected and both options on, 2 event streams and an upload (`test_stream_heap.py`, `test_mqtt_yield.py`). Verify: the upload is admitted; figures in D8 [L2]
 
 ## 7. Hardware [L3], owner
 

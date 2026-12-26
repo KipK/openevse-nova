@@ -477,7 +477,7 @@
   "installer.phases.1": "Monophasé",
   "installer.phases.3": "Triphasé",
   "installer.phases_note": "Suppose que le véhicule utilise toutes les phases de la borne avec une charge équilibrée. Les limites de courant restent par phase.",
-  "installer.phases_defaulted": "Le nombre de phases de cette unité n’a jamais été enregistré et vaut monophasé par défaut. Vérifiez-le avant d’enregistrer.",
+  "installer.phases_defaulted": "Nova ne peut pas lire les limites enregistrées et ne connaît donc pas le nombre de phases. Vérifiez-le avant d’enregistrer.",
   "installer.phases_confirm": "Je confirme le nombre de phases.",
   "installer.invalid_phases": "Le nombre de phases doit être monophasé ou triphasé.",
   "installer.image_not_confirmed": "Enregistrement impossible tant que ce firmware n’est pas confirmé comme fonctionnel. Réessayez dans quelques minutes. En cas de nouveau refus, redémarrez Nova.",

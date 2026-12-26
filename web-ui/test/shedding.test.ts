@@ -302,8 +302,8 @@ describe('Load shedding section', () => {
     expect(panel().textContent).not.toContain('resumes by itself');
   });
 
-  it('says at once that the number of phases was never chosen', async () => {
-    fake.http.on('GET', limitsPath, json(200, { ...limits, phases_defaulted: true }));
+  it('asks for the limits at once when Nova cannot read them', async () => {
+    fake.http.on('GET', limitsPath, json(200, { ...limits, max_current_ma: null, phases_defaulted: true }));
     await section();
     expect(screen.getByText(/Save the charger’s maximum current and number of phases first\./)).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Open Installer' }).getAttribute('href')).toBe('#installer');
