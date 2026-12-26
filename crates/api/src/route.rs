@@ -98,89 +98,6 @@ impl<T, W> fmt::Debug for Gated<'_, T, W> {
     }
 }
 
-/// The installer system settings of a PUT, validated by `config`. The document has no Wi-Fi
-/// field, so `system.wifi_ssid` and `system.wifi_psk` are empty placeholders that
-/// [`crate::installer::stage_system`] always replaces with the stored pair (a PUT never changes
-/// the network, I15); likewise `keep_extra_host_names` says `extra_host_names` was absent.
-#[derive(Clone)]
-pub struct SystemUpdate {
-    pub system: SystemConfig,
-    pub keep_extra_host_names: bool,
-}
-
-impl fmt::Debug for SystemUpdate {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SystemUpdate")
-            .field("nominal_voltage_mv", &self.system.nominal_voltage_mv)
-            .field("hostname", &self.system.hostname)
-            .field("sntp_server", &self.system.sntp_server)
-            .field("extra_host_names", &self.system.extra_host_names)
-            .field("keep_extra_host_names", &self.keep_extra_host_names)
-            .finish()
-    }
-}
-
-/// The MQTT connection settings of a PUT, validated by `config`; `settings.measurements` is
-/// empty, the stored part stays. The router knows no device id and reads no record, so these
-/// fields wait for [`crate::mqtt::resource::stage_mqtt`]: `settings.password` is empty when the
-/// field was absent (`keep_password`: the stored one is kept, against the record as it is when the
-/// job is staged), `settings.home_assistant` and `settings.accept_commands` likewise (`keep_`
-/// flags), and `settings.client_id` is a placeholder when `client_id` was empty
-/// (`default_client_id`: `nova-<device id>`).
-#[derive(Clone)]
-pub struct MqttUpdate {
-    pub settings: MqttSettings,
-    pub keep_password: bool,
-    pub keep_home_assistant: bool,
-    pub keep_accept_commands: bool,
-    pub default_client_id: bool,
-}
-
-impl fmt::Debug for MqttUpdate {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // `MqttSettings` redacts its password.
-        f.debug_struct("MqttUpdate")
-            .field("settings", &self.settings)
-            .field("keep_password", &self.keep_password)
-            .field("keep_home_assistant", &self.keep_home_assistant)
-            .field("keep_accept_commands", &self.keep_accept_commands)
-            .field("default_client_id", &self.default_client_id)
-            .finish()
-    }
-}
-
-/// The measurement part of a PUT, validated by `config` as far as it can be alone. An absent
-/// `grid_power_limit_topic`, `battery_power_topic` or `solar_power_topic` (the `keep_` flags) is
-/// filled in with the stored one by [`crate::mqtt::resource::stage_measurements`].
-#[derive(Clone, Debug)]
-pub struct MeasurementsUpdate {
-    pub measurements: MqttMeasurements,
-    pub keep_power_limit_topic: bool,
-    pub keep_battery_power_topic: bool,
-    pub keep_solar_power_topic: bool,
-}
-
-/// A validated Wi-Fi join body (`POST installer/wifi-join`). `psk` is `None` when the request had
-/// none: the stored password, for the stored network only (`wifi_join::admit`, I17). `Secret`
-/// redacts its `Debug`, so the password is never formatted (I13).
-#[derive(Debug)]
-pub struct WifiJoin {
-    pub ssid: heapless::String<32>,
-    pub psk: Option<Secret<63>>,
-}
-
-/// A validated energy import body: the controller's total (Wh) the installer confirmed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct EnergyImport {
-    pub controller_total_wh: u64,
-}
-
-/// A confirmed factory-reset request.
-#[derive(Debug)]
-pub struct FactoryReset {
-    pub current_pin: Text<32>,
-}
-
 /// A routed request. User routes carry their parsed payload; every other route carries a [`Gated`],
 /// whose witness says who may call it.
 #[derive(Debug)]
@@ -246,39 +163,6 @@ pub enum InstallerCall<'a> {
 impl<'a> From<InstallerCall<'a>> for Call<'a> {
     fn from(call: InstallerCall<'a>) -> Self {
         Call::Installer(call)
-    }
-}
-
-/// Builds the call of a request whose path, method, body length and media type are good.
-type Build = for<'a> fn(&Request<'a>) -> Result<Call<'a>, ApiError>;
-
-struct Endpoint {
-    method: &'static [u8],
-    path: &'static [u8],
-    build: Build,
-}
-
-const fn get(path: &'static [u8], build: Build) -> Endpoint {
-    Endpoint {
-        method: b"GET",
-        path,
-        build,
-    }
-}
-
-const fn post(path: &'static [u8], build: Build) -> Endpoint {
-    Endpoint {
-        method: b"POST",
-        path,
-        build,
-    }
-}
-
-const fn put(path: &'static [u8], build: Build) -> Endpoint {
-    Endpoint {
-        method: b"PUT",
-        path,
-        build,
     }
 }
 
@@ -425,6 +309,39 @@ const ENDPOINTS: &[Endpoint] = &[
     }),
 ];
 
+/// Builds the call of a request whose path, method, body length and media type are good.
+type Build = for<'a> fn(&Request<'a>) -> Result<Call<'a>, ApiError>;
+
+struct Endpoint {
+    method: &'static [u8],
+    path: &'static [u8],
+    build: Build,
+}
+
+const fn get(path: &'static [u8], build: Build) -> Endpoint {
+    Endpoint {
+        method: b"GET",
+        path,
+        build,
+    }
+}
+
+const fn post(path: &'static [u8], build: Build) -> Endpoint {
+    Endpoint {
+        method: b"POST",
+        path,
+        build,
+    }
+}
+
+const fn put(path: &'static [u8], build: Build) -> Endpoint {
+    Endpoint {
+        method: b"PUT",
+        path,
+        build,
+    }
+}
+
 /// The whole request pipeline in front of the handlers: guard, then route.
 pub fn dispatch<'a>(policy: &HostPolicy, req: &Request<'a>) -> Result<Call<'a>, ApiError> {
     guard::check_host_origin(policy, req.host, req.origin)?;
@@ -507,14 +424,6 @@ fn events<'a>(req: &Request<'a>) -> Result<Call<'a>, ApiError> {
     }
 }
 
-/// Strict JSON ([`crate::json`]), read into the default of `T`, which is given out only when the whole
-/// body is good.
-pub(crate) fn parse<T: json::Read + Default>(body: &[u8]) -> Result<T, ApiError> {
-    let mut value = T::default();
-    json::read(body, &mut value).ok_or(ApiError::InvalidBody)?;
-    Ok(value)
-}
-
 /// The one limit that is asked; none or several are 400.
 fn session_limit(c: SessionLimitCommand) -> Result<Command, ApiError> {
     let mut asked = [
@@ -530,6 +439,97 @@ fn session_limit(c: SessionLimitCommand) -> Result<Command, ApiError> {
         (Some(limit), None) => Ok(Command::SetSessionLimit(limit)),
         _ => Err(ApiError::InvalidBody),
     }
+}
+
+/// The installer system settings of a PUT, validated by `config`. The document has no Wi-Fi
+/// field, so `system.wifi_ssid` and `system.wifi_psk` are empty placeholders that
+/// [`crate::installer::stage_system`] always replaces with the stored pair (a PUT never changes
+/// the network, I15); likewise `keep_extra_host_names` says `extra_host_names` was absent.
+#[derive(Clone)]
+pub struct SystemUpdate {
+    pub system: SystemConfig,
+    pub keep_extra_host_names: bool,
+}
+
+impl fmt::Debug for SystemUpdate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SystemUpdate")
+            .field("nominal_voltage_mv", &self.system.nominal_voltage_mv)
+            .field("hostname", &self.system.hostname)
+            .field("sntp_server", &self.system.sntp_server)
+            .field("extra_host_names", &self.system.extra_host_names)
+            .field("keep_extra_host_names", &self.keep_extra_host_names)
+            .finish()
+    }
+}
+
+/// The MQTT connection settings of a PUT, validated by `config`; `settings.measurements` is
+/// empty, the stored part stays. The router knows no device id and reads no record, so these
+/// fields wait for [`crate::mqtt::resource::stage_mqtt`]: `settings.password` is empty when the
+/// field was absent (`keep_password`: the stored one is kept, against the record as it is when the
+/// job is staged), `settings.home_assistant` and `settings.accept_commands` likewise (`keep_`
+/// flags), and `settings.client_id` is a placeholder when `client_id` was empty
+/// (`default_client_id`: `nova-<device id>`).
+#[derive(Clone)]
+pub struct MqttUpdate {
+    pub settings: MqttSettings,
+    pub keep_password: bool,
+    pub keep_home_assistant: bool,
+    pub keep_accept_commands: bool,
+    pub default_client_id: bool,
+}
+
+impl fmt::Debug for MqttUpdate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // `MqttSettings` redacts its password.
+        f.debug_struct("MqttUpdate")
+            .field("settings", &self.settings)
+            .field("keep_password", &self.keep_password)
+            .field("keep_home_assistant", &self.keep_home_assistant)
+            .field("keep_accept_commands", &self.keep_accept_commands)
+            .field("default_client_id", &self.default_client_id)
+            .finish()
+    }
+}
+
+/// The measurement part of a PUT, validated by `config` as far as it can be alone. An absent
+/// `grid_power_limit_topic`, `battery_power_topic` or `solar_power_topic` (the `keep_` flags) is
+/// filled in with the stored one by [`crate::mqtt::resource::stage_measurements`].
+#[derive(Clone, Debug)]
+pub struct MeasurementsUpdate {
+    pub measurements: MqttMeasurements,
+    pub keep_power_limit_topic: bool,
+    pub keep_battery_power_topic: bool,
+    pub keep_solar_power_topic: bool,
+}
+
+/// A validated Wi-Fi join body (`POST installer/wifi-join`). `psk` is `None` when the request had
+/// none: the stored password, for the stored network only (`wifi_join::admit`, I17). `Secret`
+/// redacts its `Debug`, so the password is never formatted (I13).
+#[derive(Debug)]
+pub struct WifiJoin {
+    pub ssid: heapless::String<32>,
+    pub psk: Option<Secret<63>>,
+}
+
+/// A validated energy import body: the controller's total (Wh) the installer confirmed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EnergyImport {
+    pub controller_total_wh: u64,
+}
+
+/// A confirmed factory-reset request.
+#[derive(Debug)]
+pub struct FactoryReset {
+    pub current_pin: Text<32>,
+}
+
+/// Strict JSON ([`crate::json`]), read into the default of `T`, which is given out only when the whole
+/// body is good.
+pub(crate) fn parse<T: json::Read + Default>(body: &[u8]) -> Result<T, ApiError> {
+    let mut value = T::default();
+    json::read(body, &mut value).ok_or(ApiError::InvalidBody)?;
+    Ok(value)
 }
 
 /// A GET has no body to read; the gate still guards the action.
