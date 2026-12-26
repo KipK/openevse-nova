@@ -27,7 +27,7 @@ Starts once `m3-mqtt-discovery` is merged into `main`. One code review and one s
 ## 5. Transition image, branch `nvs-transition`
 
 - [x] 5.1 `safety-reviewer` checks D6. Verify: every blocking finding is resolved in the artifacts.
-- [ ] 5.2 [L1] In `config`: 0x80 read as the newest old layout with its entries skipped, `to_baseline`, the check of all records, the order, the warnings from the envelopes, and one function that decides check, convert or nothing from the start (entry state, reset cause, RTC word). Verify:
+- [x] 5.2 [L1] In `config`: 0x80 read as the newest old layout with its entries skipped, `to_baseline`, the check of all records, the order, the warnings from the envelopes, and one function that decides check, convert or nothing from the start (entry state, reset cause, RTC word). Verify:
   - every old golden file converts to a record of the same values; those of the newest layout to the 0x80 golden files of 2.1, byte for byte, an invalid host list included;
   - a version-1 installer record, an MQTT record of 560 B in version 4, and a valid CRC that does not decode: nothing at all is written; a damaged record is skipped;
   - the decision for every kind of start (I8), a word of any other value and a reset cause other than 3 included; no restart asked for when a check fails or nothing is left;
@@ -35,8 +35,8 @@ Starts once `m3-mqtt-discovery` is merged into `main`. One code review and one s
   - on a partly converted storage, before the mark, each kind written: 0x80 stays 0x80, old stays old, an Off and a lower maximum included;
   - converted storage without energy, MQTT and access-point records, then each stored for the first time: 0x80;
   - a record that `to_baseline` refuses: `false`, and nothing written.
-- [ ] 5.3 In the firmware: the entry state returned by `self_mark_at_boot`, the RTC word and the flag of the restart route (`build.sh` then expects 16 B, on the branch only), the step after the load and its final restart, the hand-over note written back, the write rule, test hooks included, the three warning codes with their English and French texts and `api/openapi.yaml`. Verify: builds of `release esp32` and `test esp32s3` under their gates; one safety review of the patch, before any device.
-- [ ] 5.4 [L2], one run on `esp32s3`, from old-format storage under the unpatched revision. Verify, in this order:
+- [x] 5.3 In the firmware: the entry state returned by `self_mark_at_boot`, the RTC word and the flag of the restart route (`build.sh` then expects 16 B, on the branch only), the step after the load and its final restart, the hand-over note written back, the write rule, test hooks included, the three warning codes with their English and French texts and `api/openapi.yaml`. Verify: builds of `release esp32` and `test esp32s3` under their gates; one safety review of the patch, before any device.
+- [x] 5.4 [L2], one run on `esp32s3`, from old-format storage under the unpatched revision. Verify, in this order:
   - transition image with `--fail-boot`: the previous image comes back, `nvs` unchanged by the check;
   - transition image: confirmed, warning up; after a panic (test hook), still nothing converted;
   - requested restart, power cut at the first "converted" log line: the next start converts nothing and answers;
@@ -67,5 +67,6 @@ After each step of D6, the settings, the energy total and the charger state are 
 If the unit does not answer on its address, by name or by IP, within 5 min of a restart, the main session stops, asks the owner to look for the unit's own access point, and orders no power cut before that. Do not start 7.2.
 
 - [ ] 7.1 Test board: steps 1 to 4 of D6. Verify after a last restart: login, limits and phase count, Wi-Fi, MQTT, schedule, energy, Off.
+  Agent run of 2026-12-26, over the network, transition build 05cef77 then final build 0c9d720 (not yet confirmed by the owner): settings, energy total and charger state equal after each step, PIN login accepted, the three warnings gone after the conversion, a second update to the final build accepted. A limit changed about 10 s before a restart came back to its old value: the store delay of 30 s, not the conversion; kept when repeated after 40 s. MQTT is not configured on this board, so its connection was not checked. Still to do before 7.2: a real power cut after a change of Off, a limit and one MQTT field.
 - [ ] 7.2 Test charger, only if the board passed every check of 7.1: the same.
 - [ ] 7.3 Owner: the check in their Home Assistant, and the L3 result they confirm. The hardware checks of `m3-mqtt-discovery` can be made in the same session.
