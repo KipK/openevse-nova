@@ -110,6 +110,8 @@ export RUSTFLAGS="-C link-arg=-nostartfiles \
  --remap-path-prefix=$cargo_home/registry/src=/cargo-registry \
  --remap-path-prefix=$root=/nova \
  --remap-path-prefix=$tdir=/target"
+# `sha2`: its default unrolls the 64 rounds (10 KB), and the rest of the image is built for size (`update-dependencies` 1.4).
+RUSTFLAGS+=' --cfg sha2_backend_soft="compact"'
 
 # esp-hal defaults to a minimum chip revision of v3.0 on esp32 and espflash writes it into the image
 # header, so the bootloader of a first-generation OpenEVSE WiFi v1 board (ESP32 v1.0) refuses the image
