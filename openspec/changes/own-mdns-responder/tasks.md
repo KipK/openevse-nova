@@ -2,9 +2,12 @@
 
 ## 1. Answers (`crates/api`)
 
-- [ ] 1.1 Bring `api::mdns` from the probe (design D1 to D4), with its host tests: name lookup, service discovery, service enumeration, simple resolver, response ignored, malformed and looping packets, reply buffer too short. Check: the tests pass, one proptest at default size included, and a mutation of the loop guard and of the "is a response" test each fail one [L1]
-- [ ] 1.2 Add the replies of `edge-mdns` 0.9.0 as reference bytes (design D8): announcement, A lookup, service browse, simple resolver. Check: byte-identical for the first three, same records for the last [L1]
-- [ ] 1.3 Run the comparison with `edge-mdns` once on the final code, 20,000 random packets, in a scratch copy. Check: multicast replies byte-identical, replies to other ports with the same records and destination; result recorded here, nothing committed [L1]
+- [x] 1.1 Bring `api::mdns` from the probe (design D1 to D4), with its host tests: name lookup, service discovery, service enumeration, simple resolver, response ignored, malformed and looping packets, reply buffer too short. Check: the tests pass, one proptest at default size included, and a mutation of the loop guard and of the "is a response" test each fail one [L1]
+      Done: 14 tests pass, 2 of them proptests; without the loop guard `scenario_malformed_packet` fails (and the proptests hang), without the response test `scenario_response_from_another_unit` and one proptest fail.
+- [x] 1.2 Add the replies of `edge-mdns` 0.9.0 as reference bytes (design D8): announcement, A lookup, service browse, simple resolver. Check: byte-identical for the first three, same records for the last [L1]
+      Done: `sends_what_edge_mdns_sent`, bytes written by `edge-mdns` 0.9.0 in a scratch crate; announcement (175 B), lookup (45 B) and browse (138 B) identical, simple resolver the same records, 68 B against 51 B.
+- [x] 1.3 Run the comparison with `edge-mdns` once on the final code, 20,000 random packets, in a scratch copy. Check: multicast replies byte-identical, replies to other ports with the same records and destination; result recorded here, nothing committed [L1]
+      Done on 20,000 packets: port 5353, 7,457 identical and 6,635 silent in both; other ports, 2,806 silent in both, 3,102 same records and destination (1,419 of them but for letter case: `edge-mdns` reuses the asker's spelling of a name), at most 28 B longer with one question and 164 B with several; no packet answered by one side only.
 
 ## 2. Firmware
 
