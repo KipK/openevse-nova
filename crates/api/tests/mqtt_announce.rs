@@ -6,9 +6,11 @@ mod discovery_rig;
 use api::mqtt::announce::{Announced, Pass, Step, PASS_INTERVAL_MS};
 use api::mqtt::discovery::Component;
 use api::mqtt::publish::{Scheduler, Topic};
-use discovery_rig::{device, drain, Unit};
+use discovery_rig::{device, drain, Unit, MAC};
+use evse_core::charger::ChargeStatus;
 use proptest::prelude::*;
 use serde_json::Value;
+use std::collections::BTreeSet;
 
 /// A session of the MQTT task: its pass and its state scheduler, one message at most per step of
 /// the clock as the firmware publishes them.
@@ -34,8 +36,8 @@ impl Session {
     }
 
     fn turn(&mut self, announced: &mut Announced, unit: &mut Unit, now_ms: u64) -> Option<Sent> {
-        if self.pass.reset_due(now_ms) {
-            self.scheduler.reset();
+        if self.pass.repeat_due(now_ms) {
+            self.scheduler.repeat();
         }
         let mut o = unit.observe(now_ms);
         o.current_limit_max_ma = self.pass.current_limit_max_ma();
@@ -280,7 +282,7 @@ fn scenario_option_turned_off() {
     let mut announced = Announced::new();
     announced.stored(true);
     let mut on = Session::new(true, true);
-    on.run_for(&mut announced, &mut unit, 0, 20_000);
+    let announcements = on.run_for(&mut announced, &mut unit, 0, 20_000);
 
     announced.stored(false);
     let mut off = Session::new(false, true);
@@ -294,6 +296,20 @@ fn scenario_option_turned_off() {
         .collect();
     assert_eq!(steps.len(), 61);
     assert!(steps.iter().all(|(step, p)| !step.message && p.is_empty()));
+    let topics = |sent: &[(u64, Sent)], announced: bool| -> BTreeSet<String> {
+        sent.iter()
+            .filter_map(|(_, s)| match s {
+                Sent::Config(step, _) if step.message == announced => {
+                    Some(step.topic(MAC).as_str().to_string())
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let (announced_topics, emptied) = (topics(&announcements, true), topics(&sent, false));
+    assert_eq!(announced_topics.len(), 56);
+    assert_eq!(emptied.len(), 61);
+    assert!(announced_topics.is_subset(&emptied));
 
     // The pass is complete: the next session publishes nothing.
     let mut later = Session::new(false, true);
@@ -319,18 +335,49 @@ fn a_removal_cut_short_is_made_again() {
     assert_eq!(steps, 61);
 }
 
+/// The end of a pass, and the repetition 10 s later, delay no answer to a command (`mqtt` spec, "Two
+/// limits in a row").
+#[test]
+fn a_limit_set_after_a_pass_is_published_within_2_s() {
+    for delay in (0..=12_000).step_by(500) {
+        let mut unit = Unit::new(32_000);
+        let mut announced = Announced::new();
+        let mut session = Session::new(true, true);
+        let sent = session.run_for(&mut announced, &mut unit, 0, 30_000);
+        let last = |s: &(u64, Sent)| matches!(s.1, Sent::Config(..)).then_some(s.0);
+        let end = sent.iter().rev().find_map(last).unwrap();
+
+        // The same again, up to the command, with a `status` published just before it.
+        let mut unit = Unit::new(32_000);
+        let mut announced = Announced::new();
+        let mut session = Session::new(true, true);
+        let at = end + 100 + delay;
+        session.run_for(&mut announced, &mut unit, 0, at - 500);
+        unit.snapshot.state.status = ChargeStatus::Charging;
+        session.run_for(&mut announced, &mut unit, at - 500, at);
+        unit.snapshot.state.settings.permanent_ma = 10_000;
+        session.scheduler.free_settings();
+        let sent = session.run_for(&mut announced, &mut unit, at, at + 2_000);
+        let values = state_of(&sent, Topic::CurrentLimitMa);
+        assert!(
+            values.iter().any(|(_, v)| *v == "10000"),
+            "{delay} ms after the pass: {values:?}"
+        );
+    }
+}
+
 #[test]
 fn the_values_are_published_again_twice_after_a_pass() {
     let mut unit = Unit::new(32_000);
     let mut pass = Pass::new(true, false);
     pass.subscriptions_answered();
     let mut announced = Announced::new();
-    assert!(!pass.reset_due(0));
+    assert!(!pass.repeat_due(0));
     drain(&mut pass, &mut announced, &mut unit, 1_000);
-    assert!(pass.reset_due(1_000));
-    assert!(!pass.reset_due(10_999));
-    assert!(pass.reset_due(11_000));
-    assert!(!pass.reset_due(60_000));
+    assert!(pass.repeat_due(1_000));
+    assert!(!pass.repeat_due(10_999));
+    assert!(pass.repeat_due(11_000));
+    assert!(!pass.repeat_due(60_000));
 }
 
 #[test]

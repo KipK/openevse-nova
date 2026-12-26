@@ -77,10 +77,12 @@ const RETAINED: &str = "retained: msg.retained(),";
 
 /// `crate::` paths `firmware/esp32/src/mqtt.rs` may name (`module` alone allows the whole module).
 const FIRMWARE_ALLOWED: &[&str] = &[
+    "NOVA_VERSION",
     "command_path",
     "config_task::read_config",
     "heap::free",
     "http::HEAP_FLOOR_BYTES",
+    "http::split_version",
     "http::state_context",
     "http::try_box_with",
     "http::try_buffer",
@@ -90,6 +92,7 @@ const FIRMWARE_ALLOWED: &[&str] = &[
     "shared::published_session_limit",
     "shared::published_state",
     "sntp::unix_s",
+    "storage::base_mac",
     "wifi::station_rssi_dbm",
 ];
 /// `api::command` is not one: it makes a `Command` from an HTTP route.

@@ -12,8 +12,8 @@
 //! 2. [`Pass::subscriptions_answered`] once no optional subscription is left to ask or waiting
 //!    (also when there was none);
 //! 3. [`Pass::home_assistant_status`] for each message on `homeassistant/status`;
-//! 4. each loop turn, [`Pass::reset_due`]: `true` resets the state scheduler
-//!    ([`super::publish::Scheduler::reset`]);
+//! 4. each loop turn, [`Pass::repeat_due`]: `true` publishes the state again
+//!    ([`super::publish::Scheduler::repeat`]);
 //! 5. each observation for the state topics takes [`Pass::current_limit_max_ma`];
 //! 6. when the task may publish, [`Pass::next_step`], then [`Pass::write`] as the payload of that
 //!    step, **retained**, on [`Step::topic`].
@@ -31,7 +31,7 @@ use super::publish::{Cond, Observation};
 pub const PASS_INTERVAL_MS: u64 = 10_000;
 /// The state is published again at the end of a pass and once more this long after: Home Assistant
 /// subscribes to a value only once it has processed the entity, and values are not retained.
-pub const SECOND_RESET_MS: u64 = 10_000;
+pub const SECOND_REPEAT_MS: u64 = 10_000;
 
 /// Two steps per row, one for each platform it may have.
 const END: u8 = (2 * ENTITIES.len()) as u8;
@@ -138,9 +138,9 @@ pub struct Pass {
     inputs: Option<Inputs>,
     /// The maximum of the current limit last announced; `u32::MAX` while no number holds it.
     max_ma: u32,
-    /// Resets of the state scheduler still owed, the next one at `reset_ms`.
-    resets: u8,
-    reset_ms: u32,
+    /// Repetitions of the state still owed, the next one at `repeat_ms`.
+    repeats: u8,
+    repeat_ms: u32,
 }
 
 impl Pass {
@@ -159,8 +159,8 @@ impl Pass {
             } else {
                 u32::MAX
             },
-            resets: 0,
-            reset_ms: 0,
+            repeats: 0,
+            repeat_ms: 0,
         }
     }
 
@@ -177,6 +177,11 @@ impl Pass {
     /// For [`Observation::current_limit_max_ma`] (INV7).
     pub fn current_limit_max_ma(&self) -> Option<u32> {
         (self.max_ma != u32::MAX).then_some(self.max_ma)
+    }
+
+    /// A pass runs and has a step left.
+    pub fn under_way(&self) -> bool {
+        self.next < END
     }
 
     /// The step to publish now, starting a pass when one is due.
@@ -196,8 +201,8 @@ impl Pass {
             // Asked again, so the last message went out.
             self.next = IDLE;
             announced.owed &= self.announce;
-            self.resets = 2;
-            self.reset_ms = now;
+            self.repeats = 2;
+            self.repeat_ms = now;
         }
         if self.next == IDLE {
             let inputs = Inputs::of(o);
@@ -261,14 +266,14 @@ impl Pass {
         Ok(())
     }
 
-    /// Whether the state scheduler is to be reset now.
-    pub fn reset_due(&mut self, now_ms: u64) -> bool {
+    /// Whether the state is to be published again now.
+    pub fn repeat_due(&mut self, now_ms: u64) -> bool {
         let now = now_ms as u32;
-        if self.resets == 0 || (now.wrapping_sub(self.reset_ms) as i32) < 0 {
+        if self.repeats == 0 || (now.wrapping_sub(self.repeat_ms) as i32) < 0 {
             return false;
         }
-        self.resets -= 1;
-        self.reset_ms = now.wrapping_add(SECOND_RESET_MS as u32);
+        self.repeats -= 1;
+        self.repeat_ms = now.wrapping_add(SECOND_REPEAT_MS as u32);
         true
     }
 }

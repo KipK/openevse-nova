@@ -700,6 +700,8 @@ fn scenario_choice_of_modes() {
     unit.options(false, false, false);
     unit.mode(evse_core::charger::Mode::Solar);
     assert_eq!(offered(&mut unit), json!(["normal", "off", "solar"]));
+    unit.mode(evse_core::charger::Mode::Scheduled);
+    assert_eq!(offered(&mut unit), json!(["normal", "off", "scheduled"]));
 }
 
 #[test]

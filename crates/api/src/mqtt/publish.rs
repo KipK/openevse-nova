@@ -491,12 +491,14 @@ pub struct Scheduler {
     last: [Last; COUNT],
     /// Published at least once, so [`Last`] holds something.
     ever: u64,
-    /// Published since the last [`Scheduler::reset`].
+    /// Published since the last [`Scheduler::reset`] or [`Scheduler::repeat`].
     sent: u64,
     /// Freed by [`Scheduler::free_settings`], until its next publication.
     freed: u64,
     /// The last publication passed a freed topic before older ones: the next one goes by age.
     jumped: bool,
+    /// `status` was not published since the last [`Scheduler::reset`]: nothing goes before it.
+    starting: bool,
     /// For a charging time: the charge ran at its last publication.
     charging: u64,
 }
@@ -515,16 +517,24 @@ impl Scheduler {
             sent: 0,
             freed: 0,
             jumped: false,
+            starting: true,
             charging: 0,
         }
     }
 
     /// Starts a new round: every topic is published again as soon as its [`MIN_INTERVAL_MS`]
-    /// window has passed, `status` before any other. Call it when a session is established and
-    /// after an announcement.
+    /// window has passed, `status` before any other. Call it when a session is established.
     pub fn reset(&mut self) {
         self.sent = 0;
         self.freed = 0;
+        self.starting = true;
+    }
+
+    /// Every topic is published again as soon as its [`MIN_INTERVAL_MS`] window has passed. The
+    /// other rules stay: nothing waits for `status`, and a setting freed by a command stays free.
+    /// Call it after the announcements ([`super::announce::Pass::repeat_due`]).
+    pub fn repeat(&mut self) {
+        self.sent = 0;
     }
 
     /// An accepted command: the next change of each setting topic waits [`FREED_INTERVAL_MS`]
@@ -587,7 +597,7 @@ impl Scheduler {
 
     /// The next topic due at `now_ms`. Nothing is recorded: that is [`Scheduler::write`].
     ///
-    /// `status` comes first, and nothing before it in a round. Then the topic published longest
+    /// `status` comes first, and nothing before it in a session. Then the topic published longest
     /// ago, one never published before any other. A setting freed by a command passes before older
     /// topics, so that the answer to a command does not wait for a whole turn of the busy ones, but
     /// never twice in a row: an automation that sends commands without end takes one message in two
@@ -597,7 +607,7 @@ impl Scheduler {
         if self.due(Topic::Status, now_ms, o) {
             return Some(Topic::Status);
         }
-        if self.sent & Topic::Status.bit() == 0 {
+        if self.starting {
             return None;
         }
         let mut next: Option<((bool, u32), Topic)> = None;
@@ -643,7 +653,9 @@ impl Scheduler {
         };
         self.ever |= bit;
         self.sent |= bit;
-        if topic != Topic::Status {
+        if topic == Topic::Status {
+            self.starting = false;
+        } else {
             self.jumped = self.freed & bit != 0 && !self.jumped;
         }
         self.freed &= !bit;
