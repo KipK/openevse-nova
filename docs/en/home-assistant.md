@@ -20,13 +20,15 @@ With load shedding or solar charging on, read [this](#before-you-change-an-optio
 
 The names are in English, whatever the language of Home Assistant. When the charger has no power or no network, they all show as unavailable.
 
-- **Charge**: Status, Charging, Problem, Vehicle connected, Pause reason, Resumes in, Closed gates, Fault code, Controller link, Warnings, Current, Power, Voltage, Temperature, Session energy, Session charging time, Total energy, Wi-Fi signal.
+- **Charge**: Charge enabled, Status, Charging, Problem, Vehicle connected, Pause reason, Resumes in, Closed gates, Fault code, Controller link, Warnings, Current, Power, Voltage, Temperature, Session energy, Session charging time, Total energy, Wi-Fi signal.
 - **Limits and modes**: Charging mode, Current limit, Temporary limit, Temporary limit left, Permitted current, Limited by, Installer maximum, Boost, Boost time, Session limit, Session energy limit, Session energy limit used, Session time limit, Session time limit used, Session limit reached.
 - **With solar charging on**: Solar state, Solar reason, Solar hold left, Solar current, Solar power for the car, Battery power.
 - **With load shedding on**: Load shedding state, Load shedding reason, Load shedding current, Load shedding power limit.
 - **With either of the two**: Grid power.
 - **With [vehicle topics](vehicle.md)**: Vehicle battery, Vehicle range, Vehicle charge time left, Vehicle charge limit, and the two settings Session battery limit and Session range limit.
 - **With the schedule on**: In a schedule slot, Schedule goal reached, Schedule goal, Next schedule change, Schedule slots. Slots are changed in Nova, not in Home Assistant.
+
+**Charge enabled** is off when charging is stopped until you act: mode Off, a pause, a stop by something else, or a session limit that was reached. It stays on while Nova only waits, for example for the schedule or the sun.
 
 **Current limit** is what you chose. **Permitted current** is what Nova allows now, and **Limited by** says why. **Current** is what the car really takes.
 
@@ -54,7 +56,8 @@ actions:
 
 With **Accept commands** ticked you also get:
 
-- Buttons: **Pause**, **Resume**, **Boost until unplugged**, **Stop Boost**, **Clear session limit**.
+- **Charge enabled** becomes a switch: off pauses, on resumes. If Nova refuses to resume, the switch stays off and **Command refused** says why.
+- Buttons: **Boost until unplugged**, **Stop Boost**, **Clear session limit**.
 - **Temporary limit command**: a current in mA, a space, a duration in seconds (1 minute to 24 hours). `8000 7200` means 8 A for 2 hours. `0` removes it. The charger's clock must be set.
 - **Command refused**: an event that says why a command was not applied.
 
@@ -64,7 +67,7 @@ With [vehicle topics](vehicle.md), **Session battery limit** (%) and **Session r
 
 The limits of Nova and of your installer still apply. No installer setting can be changed.
 
-**When you tick or untick Accept commands**, these five are replaced by new entities. The names you gave them and the automations that use them are lost: check your automations afterwards. So decide early.
+**When you tick or untick Accept commands**, these five and **Charge enabled** are replaced by new entities. The names you gave them and the automations that use them are lost: check your automations afterwards. So decide early.
 
 ## Good habits
 
@@ -103,7 +106,7 @@ If commands do nothing, check that reading `set/+` is allowed. Mosquitto gives n
 
 With MQTT 3.1.1, a message over 512 bytes on a command topic cuts the connection. If it was retained, delete it on the broker.
 
-The command topics, under `nova/garage/set/`, are `mode`, `current_limit_ma`, `temporary_limit`, `boost_s`, `session_limit_wh`, `session_limit_s`, `session_limit_soc_pct`, `session_limit_range`, and `pause`, `resume`, `boost`, `stop_boost`, `clear_session_limit` (send `PRESS`). `mode` takes `normal`, `off`, `solar` or `scheduled`. The others take a whole number in the unit their name ends with (mA, s, Wh, %), and `session_limit_range` in the unit chosen for the range (km or miles); `temporary_limit` takes mA, a space, seconds.
+The command topics, under `nova/garage/set/`, are `mode`, `current_limit_ma`, `temporary_limit`, `boost_s`, `session_limit_wh`, `session_limit_s`, `session_limit_soc_pct`, `session_limit_range`, `charge_enabled` (send `ON` to resume, `OFF` to pause), and `boost`, `stop_boost`, `clear_session_limit` (send `PRESS`). `mode` takes `normal`, `off`, `solar` or `scheduled`. The others take a whole number in the unit their name ends with (mA, s, Wh, %), and `session_limit_range` in the unit chosen for the range (km or miles); `temporary_limit` takes mA, a space, seconds.
 
 ## Remove everything
 
