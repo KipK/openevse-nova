@@ -263,10 +263,12 @@ Two points found on the way: core 0 has no Unix time for `temporary_limit_left_s
 | Commands received | core 1 stalled for several seconds | each waits 1,050 ms, so the next ones wait in TCP, and meter values behind them are stamped late by as much. The places fill up and even a stop is busy: core 1 does not act then anyway, and its watchdog restarts it after 8 s |
 | Command delayed in the network or at the broker | up to 45 s on a silent link; not bounded by Nova while the broker still delivers | applied late: a late `resume` can undo a newer pause made on the web page. The reading rule of D5 keeps Nova from adding to the delay; the state shows the result. Accepted, said to the owner |
 | Command lost in the network | QoS 0 | no refusal comes: only `status` tells. Said in the guide |
+| Command sent just after `online` | `set/+` is subscribed one publish turn later | lost without a refusal, a stop included: about 50 ms and one round trip, about 1 s more while messages keep arriving. Same after commands are turned off, until the pass has removed the buttons. As for a lost command, `status` tells |
 | Message above 512 B on `set/+`, MQTT 3.1.1 | sent on purpose or by mistake | ends the session, as on a measurement topic today; if retained, each session. Load shedding falls back, the status shows the error; the guide says to clear the topic |
 | Either option stored | new settings | every reading is cleared, as for any MQTT setting: with load shedding on, the fallback applies until fresh readings come, and with "stop" the charge pauses. Said in the guide |
 | Pass under way | cut, or upload | the next session starts a full pass; every row is idempotent |
 | Pass under way | option changes | the inputs differ at the end: another pass |
+| Pass under way | installer maximum lowered | the pass may still announce the former maximum; the next one, 10 s later at the earliest, corrects it, or the next session if the link is down. A limit above the maximum in force is refused as `limit_out_of_range` all the same |
 | Home Assistant restarts in a loop | many `online` | one pass per 10 s at most |
 | Access rules refuse `set/+` | A17 | the session goes on: values are read and published, no command arrives. The MQTT section says so; the guide lists the topics to allow |
 | Access rules refuse `homeassistant/status` | A17 | the session goes on. After a restart of Home Assistant the values come back at their refresh, within 60 s |

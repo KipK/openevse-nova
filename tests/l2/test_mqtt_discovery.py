@@ -275,25 +275,32 @@ def test_scenario_reconnection_with_load_shedding_on(chain):
 
 def test_pass_on_a_broker_that_sends_nothing(chain):
     """Design D5: with a broker that only answers the subscriptions, a whole pass, every message with the retain flag,
-    ends within 30 s of the start of the session."""
+    ends within 30 s of the start of the session. And "Old start message": a retained `online` starts no other pass."""
     unit, mark = chain, chain["sub"].mark()
-    with StubBroker() as stub:
-        put(unit, {**unit["settings"], "port": stub.port})
+    try:
+        with StubBroker() as stub:
+            put(unit, {**unit["settings"], "port": stub.port})
 
-        def whole_pass():
-            got = [m for m in stub.messages if CONFIG.fullmatch(m.topic)]
-            return got if len(got) >= STEPS else None
+            def whole_pass():
+                got = [m for m in stub.messages if CONFIG.fullmatch(m.topic)]
+                return got if len(got) >= STEPS else None
 
-        got = wait_until(whole_pass, timeout_s=60, what="a whole pass", step_s=0.2)
-        took = got[-1].at - stub.messages[0].at
-        _figures("quiet broker", {"session_to_end_of_pass_s": round(took, 1), "pass_s": round(got[-1].at - got[0].at, 1)})
-        assert took <= BOUND_S
-        assert all(m.retain for m in got)
-        assert len({m.topic for m in got}) == STEPS == len(got)
-        assert {k: c for k, (c, _, _) in _shown(got).items()} == {**WITH_COMMANDS, **SCHEDULE}
-        first = next(i for i, m in enumerate(stub.messages) if CONFIG.fullmatch(m.topic))
-        assert (AVAILABILITY, "online") in [(m.topic, m.payload) for m in stub.messages[:first]]
-    put(unit, unit["settings"])
+            got = wait_until(whole_pass, timeout_s=60, what="a whole pass", step_s=0.2)
+            took = got[-1].at - stub.messages[0].at
+            _figures("quiet broker", {"session_to_end_of_pass_s": round(took, 1),
+                                      "pass_s": round(got[-1].at - got[0].at, 1)})
+            assert took <= BOUND_S
+            assert all(m.retain for m in got)
+            assert len({m.topic for m in got}) == STEPS == len(got)
+            assert {k: c for k, (c, _, _) in _shown(got).items()} == {**WITH_COMMANDS, **SCHEDULE}
+            first = next(i for i, m in enumerate(stub.messages) if CONFIG.fullmatch(m.topic))
+            assert (AVAILABILITY, "online") in [(m.topic, m.payload) for m in stub.messages[:first]]
+            # Past the 10 s that separate two passes.
+            stub.publish((START, "online"), retained=True)
+            time.sleep(12)
+            assert len(whole_pass()) == STEPS, "a pass on a retained start message"
+    finally:
+        put(unit, unit["settings"])
     unit["sub"].wait(AVAILABILITY, "online", mark=mark, timeout_s=90)
 
 
