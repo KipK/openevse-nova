@@ -18,4 +18,5 @@ Base: `main` after `shared-json-codec`.
 
 - [x] 2.1 One code review by a read-only `senior-dev` and the `safety-reviewer` on the diff. Check: no open finding
       Done 2026-12-26: go from both, no defect. Their low findings are closed, in the tests and comments only: after a reboot the oracle now judges every cap, user limit and installer maximum included, and `charger_shedding` loses the answer to the re-sent `$SC` in half of its reboots. The retry that never comes now fails its random test in 5 runs of 5.
-- [ ] 2.2 `tools/check.sh` on the final tree. Check: every job passes [L1, L2]
+- [x] 2.2 `tools/check.sh` on the final tree. Check: every job passes [L1, L2]
+      Done 2026-12-26: every job passed (1,159 s); `release esp32` 1,256,528 B, 48 B more. No hardware task: a cap that falls in the very turn of a controller reboot cannot be provoked on a charger.
