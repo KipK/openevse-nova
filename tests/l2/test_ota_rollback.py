@@ -22,6 +22,7 @@ L2 evidence only: the relay's heartbeat is its model of the controller, the boot
 upstream bootloaders' rollback is L3, tasks 6.2 to 6.5). Switched on by NOVA_L2_HTTP=1, NOVA_L2_CONTROL=1,
 NOVA_L2_AUGMENT=1. Logs in `artifacts/ota-rollback/`.
 """
+import json
 import os
 import re
 import time
@@ -49,6 +50,11 @@ FLASH_SIZE = 4 * 1024 * 1024
 BANNER_VERSION = re.compile(r"nova_esp32::__main: nova-esp32 (\S+)")
 HEARTBEAT_EXPIRED = re.compile(r"^\s*(\d+) .*EVENT heartbeat expired", re.M)
 LIMIT_MA = 12_000
+JSON = {"Content-Type": "application/json"}
+SCHEDULE = "/api/v1/schedule"
+NO_SCHEDULE = {"enabled": False, "slots": [], "sun_outside": False, "goal_wh": None, "time_zone": None}
+NIGHTS = {"enabled": True, "slots": [{"days": 127, "start_minute": 1320, "end_minute": 360}], "sun_outside": False,
+          "goal_wh": None, "time_zone": {"name": "Asia/Kolkata", "offset_min": 330, "summer": None}}
 LOADED = re.compile(r"Loaded app from partition at offset")
 
 
@@ -154,11 +160,20 @@ def test_scenario_crash_during_the_first_30_s(unit, images):
 def test_scenario_power_cut_during_the_first_30_s(unit, images):
     """15 s after a freshly switched image booted, the flash is dumped (a power cut at that moment leaves exactly
     that) and booted in a second esp-emu: the previous image boots, its `otadata` is byte-identical to the dump's (the
-    cut image's entry stays invalid), and the state carries `last_update_failed`."""
+    cut image's entry stays invalid), and the state carries `last_update_failed`. Off with a schedule and a session
+    limit, chosen before the cut (evolve-nvs-config 6.2, spec `firmware-update` "Off before the mark"), are what the
+    previous image starts with, and no user setting is lost."""
     body = _other(unit, images)
     count = banners(unit)
+    limits = _state(unit.port)["limits"]
     _upload_ok(unit, body)
     wait_until(lambda: banners(unit) > count, timeout_s=120, what="the restart")
+    wait_until(lambda: uptime_ms(unit) < 14_000, timeout_s=60, what="the API of the new image", step_s=0.2)
+    status, _, doc = http_request(unit.port, "PUT", SCHEDULE, headers=JSON, body=json.dumps(NIGHTS).encode())
+    assert status == 200, (status, doc)
+    for path, command in (("session-limit", {"energy_wh": 10_000}), ("mode", {"mode": "off"})):
+        status, _, doc = post_json(unit, f"/api/v1/commands/{path}", command)
+        assert status == 200, (path, status, doc)
     wait_until(lambda: 14_500 <= uptime_ms(unit) <= 17_500, timeout_s=60, what="15 s after the boot", step_s=0.5)
     assert not MARKED.search(_log(unit)[_log(unit).rfind(BANNER):]), "the mark came before the cut"
     dump = WORKDIR / "cut-at-15s.bin"
@@ -172,12 +187,25 @@ def test_scenario_power_cut_during_the_first_30_s(unit, images):
         booted = _info(second)["build"].rsplit(".", 1)[-1]
         print(f"3.6 cut at 15 s: the cut image was {suffix_before}, the dumped flash boots {booted}")
         assert booted != suffix_before, "the cut image booted again"
-        warnings = http_request(second.port, "GET", "/api/v1/state", timeout=10)[2].get("warnings", [])
+        state = http_request(second.port, "GET", "/api/v1/state", timeout=10)[2]
+        warnings = state["warnings"]
         assert "last_update_failed" in warnings, warnings
+        assert not {"user_settings_lost", "settings_not_saved"} & set(warnings), warnings
+        assert state["mode"] == "off" and state["session_limit"]["target_wh"] == 10_000, state
+        for kept in ("permanent_ma", "installer_max_ma"):
+            assert state["limits"][kept] == limits[kept], (kept, state["limits"], limits)
+        status, _, stored = http_request(second.port, "GET", SCHEDULE, timeout=10)
+        assert (status, stored) == (200, NIGHTS), (status, stored)
         assert second.read_region(OTADATA, 2 * SECTOR, WORKDIR / "cut-otadata.bin") == seeded, "otadata changed"
     finally:
         second.stop()
     wait_confirmed_boot(unit, count, suffix_before)  # the unit itself was not cut: it marks itself at 30 s
+    # As before the update, for the next tests.
+    status, _, doc = http_request(unit.port, "PUT", SCHEDULE, headers=JSON, body=json.dumps(NO_SCHEDULE).encode())
+    assert status == 200, (status, doc)
+    for path, command in (("clear-session-limit", {}), ("mode", {"mode": "normal"})):
+        status, _, doc = post_json(unit, f"/api/v1/commands/{path}", command)
+        assert status == 200, (path, status, doc)
     wake_controller(unit)
 
 
