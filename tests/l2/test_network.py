@@ -301,8 +301,10 @@ def test_scenario_hostname_sent_in_the_lease_request(image, chip, workdir, monke
         nvs = nova_nvs_image(workdir, case, ["--fixture", "l2", "--hostname", name])
         flash = copy_with_nvs(image, workdir, case, nvs)
         text = _run(chip, flash, workdir / f"{case}.log", None, timeout_s=40, exit_on=STATION_LEASE)
-        assert f"net: DHCP hostname (option 12) {name}" in text
-        assert re.search(r"net: station address 10\.0\.2\.\d+", text), "no lease"
+        # The traces of esp-emu cut the lines of the unit anywhere: its own text is what is left without them.
+        unit = re.sub(r"\[(?:TRACE|DEBUG|INFO) [\w: ]+\] [^\n]*\n", "", text)
+        assert f"net: DHCP hostname (option 12) {name}" in unit
+        assert re.search(r"net: station address 10\.0\.2\.\d+", unit), "no lease"
         frames = _dhcp_frame_lengths(text)
         assert len(frames) >= 2, f"no DISCOVER and REQUEST before the DHCP replies: {frames}"
         lengths[name] = frames[:2]
