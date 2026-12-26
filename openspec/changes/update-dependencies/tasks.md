@@ -18,7 +18,8 @@ No `design.md`: no design choice. Each task is a commit of its own, so that one 
 
 ## 2. Web UI
 
-- [ ] 2.1 Every package but TypeScript, which stays on 6.x. Check: `npm run check`, `npm test`, build, e2e on chromium, `tools/ui-size.sh origin/main`; an update that costs more than 500 B of the UI budget is reported to the owner [L1]
+- [x] 2.1 Every package but TypeScript, which stays on 6.x. Check: `npm run check`, `npm test`, build, e2e on chromium, `tools/ui-size.sh origin/main`; an update that costs more than 500 B of the UI budget is reported to the owner [L1]
+  Done 2026-12-26: `svelte` 5.61.0 to 5.63.0, `vite` 8.4.3 to 8.4.6, `@sveltejs/vite-plugin-svelte` 7.3.3 to 7.4.0, `svelte-check` 4.8.0 to 4.8.2, `@playwright/test` 1.66.0 to 1.66.1 (Chromium 161, no pin to move). UI 116,224 to 115,378 B gzip (-846 B, 3,406 B left). `npm ci`, check, 1,001 unit tests, fixtures, build and 139 chromium e2e passed with `TZ=UTC`; screenshots of the old and new builds differ only by rendering noise; `npm audit` finds nothing. `svelte` 5.62 deprecates `class:` and `{@const}`: 52 warnings, no error, sources left as they are. Firefox and WebKit not run [L1]
 
 ## 3. Reviews and checks
 
