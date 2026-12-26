@@ -26,12 +26,14 @@ use core::cell::RefCell;
 use core::ffi::c_void;
 
 use alloc::boxed::Box;
-use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex as CS};
+use embassy_sync::blocking_mutex::Mutex;
 #[cfg(feature = "esp32")]
 use esp_hal::peripherals::DPORT;
 use esp_hal::peripherals::LPWR;
 #[cfg(feature = "esp32s3")]
 use esp_hal::peripherals::SYSTEM;
+
+use crate::raw_lock::CriticalSectionRawMutex as CS;
 
 /// How the control turn is placed, decided once at boot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

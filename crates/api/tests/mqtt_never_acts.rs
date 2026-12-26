@@ -87,6 +87,8 @@ const FIRMWARE_ALLOWED: &[&str] = &[
     "http::try_box_with",
     "http::try_buffer",
     "net",
+    // The lock type of its own statics: it holds no state.
+    "raw_lock::CriticalSectionRawMutex",
     "rng",
     "shared::MQTT_READINGS",
     "shared::published_session_limit",

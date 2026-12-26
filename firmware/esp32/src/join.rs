@@ -42,11 +42,12 @@ use api::wifi_join::{admit, render_reply};
 use api::ws::Interface;
 use config::Secret;
 use config::wifi::{JoinMailbox, JoinReason, ScanGate, Ssid, Take, TakeState};
-use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex as CS};
+use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, with_timeout};
 
 use crate::config_task::{INSTALLER_AUTH, with_config};
+use crate::raw_lock::CriticalSectionRawMutex as CS;
 
 /// The handler waits this long for the `wifi` task to take its request (Review 0.8 R5).
 const TAKE_WAIT: Duration = Duration::from_secs(2);

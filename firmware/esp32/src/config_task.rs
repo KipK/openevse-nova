@@ -49,13 +49,14 @@ use api::installer::{ap_password_result, shedding_result, solar_result, system_r
 use api::installer_auth::InstallerAuth;
 use config::{Completion, ConfigManager, RecordKey, Step};
 use embassy_futures::select::{Either4, select4};
-use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex as CS};
+use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Instant, Timer};
 use log::{info, warn};
 use static_cell::StaticCell;
 
 use crate::ota::{Mailbox, Next, ToConfig, Updater};
+use crate::raw_lock::CriticalSectionRawMutex as CS;
 use crate::shared::{
     APPLIER, CONFIG_OBSERVED_AT, SLOTS, SNAPSHOT_TO_CONFIG, SUBMIT_WAKE, published_user,
     store_grid_settings,
@@ -149,16 +150,52 @@ pub fn install(config: &'static mut ConfigManager) {
 
 /// `f` on the manager, which it can only read; `None` only before `install`.
 pub fn read_config<R>(f: impl FnOnce(&ConfigManager) -> R) -> Option<R> {
-    CONFIG.lock(|c| c.borrow().as_deref().map(f))
+    let mut f = Some(f);
+    let mut result = None;
+    visit_config(&mut |c| {
+        if let Some(f) = f.take() {
+            result = Some(f(c));
+        }
+    });
+    result
+}
+
+/// The lock and the check of [`read_config`], once for all its callers (change `shared-locks`, D2).
+#[inline(never)]
+fn visit_config(f: &mut dyn FnMut(&ConfigManager)) {
+    CONFIG.lock(|c| {
+        if let Some(c) = c.borrow().as_deref() {
+            f(c);
+        }
+    });
 }
 
 /// `f` on the manager; `None` only before `install`.
 pub fn with_config<R>(f: impl FnOnce(&mut ConfigManager) -> R) -> Option<R> {
-    CONFIG.lock(|c| c.borrow_mut().as_deref_mut().map(f))
+    let mut f = Some(f);
+    let mut result = None;
+    change_config(&mut |c| {
+        if let Some(f) = f.take() {
+            result = Some(f(c));
+        }
+    });
+    result
+}
+
+/// As [`visit_config`], for [`with_config`].
+#[inline(never)]
+fn change_config(f: &mut dyn FnMut(&mut ConfigManager)) {
+    CONFIG.lock(|c| {
+        if let Some(c) = c.borrow_mut().as_deref_mut() {
+            f(c);
+        }
+    });
 }
 
 /// Step 3's delivery of one completion. Kinds that a receiver does not handle are ignored by
 /// it, so every completion goes to all three.
+// One caller: out of line for the image size only (change `shared-locks`).
+#[inline(never)]
 fn deliver(completion: Completion) {
     info!("config: {:?}", completion);
     // Before the PUT is answered: a state or a GET after that sees the stored record's digest
@@ -223,6 +260,8 @@ fn record_energy(config: &ConfigManager, completion: &Completion) {
 }
 
 /// Step 1: the latest published snapshot (observing one twice is harmless).
+// One caller: out of line for the image size only (change `shared-locks`).
+#[inline(never)]
 fn observe() {
     let Some((snapshot, limit)) = published_user() else {
         return;

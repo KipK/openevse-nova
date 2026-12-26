@@ -30,12 +30,13 @@ use api::installer::LimitsView;
 use api::revision::{
     RevisionObserver, limits_digest, schedule_digest, shedding_digest, solar_digest, system_digest,
 };
-use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex as CS};
+use embassy_sync::blocking_mutex::Mutex;
 use evse_core::schedule::Schedule;
 use evse_core::shedding::Settings as Shedding;
 use evse_core::solar::Settings as Solar;
 
 use crate::config_task::with_config;
+use crate::raw_lock::CriticalSectionRawMutex as CS;
 
 struct Revisions {
     limits: Mutex<CS, RefCell<RevisionObserver>>,

@@ -69,7 +69,7 @@ use api::firmware_update::{
 use api::mqtt::upload_yield::UploadMemory;
 use api::state::FirmwareProgress;
 use embassy_sync::blocking_mutex::Mutex;
-use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex as CS, NoopRawMutex};
+use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_sync::channel::Channel;
 use embassy_time::Instant;
 use embedded_storage_async::nor_flash::{NorFlash, ReadNorFlash};
@@ -81,6 +81,7 @@ use nvs_map::{
 
 use crate::flash::ParkedFlash;
 use crate::mqtt::ResumeToken;
+use crate::raw_lock::CriticalSectionRawMutex as CS;
 use crate::reset_path::Held;
 use crate::shared::{CORE1_WAKE, STATUS_REQ, status_reading};
 use crate::storage::{self, Records};

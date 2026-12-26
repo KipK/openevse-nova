@@ -31,12 +31,13 @@ use config::clock::{ClockStatus, MAX_ROUND_TRIP_MS, REQUEST_LEN, ReplyOutcome, S
 use embassy_net::dns::DnsQueryType;
 use embassy_net::udp::{PacketMetadata, UdpSocket};
 use embassy_net::{IpAddress, IpEndpoint, Stack};
-use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex as CS};
+use embassy_sync::blocking_mutex::Mutex;
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use log::{info, warn};
 use static_cell::ConstStaticCell;
 
 use crate::config_task::with_config;
+use crate::raw_lock::CriticalSectionRawMutex as CS;
 use crate::rng::{self, Purpose};
 use crate::shared::{CORE1_WAKE, WALL_CLOCK};
 

@@ -43,7 +43,7 @@ use api::console::{CONSOLE_LINE_MAX, PIECE, Piece, Start};
 use api::error::ApiError;
 use api::guard::MAX_BODY;
 use api::render::Reply;
-use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex as CS};
+use embassy_sync::blocking_mutex::Mutex;
 use embassy_time::{Duration, Instant, Timer};
 use embedded_storage_async::nor_flash::{NorFlash, ReadNorFlash};
 use log::{info, warn};
@@ -52,6 +52,7 @@ use alloc::vec::Vec;
 use nvs_map::{PARTITION_TABLE_LEN, PARTITION_TABLE_OFFSET, find_scratch_sector};
 
 use crate::config_task::INSTALLER_AUTH;
+use crate::raw_lock::CriticalSectionRawMutex as CS;
 use crate::shared::{CORE1_ALIVE, CORE1_WAKE, control_stats};
 use crate::storage::Records;
 

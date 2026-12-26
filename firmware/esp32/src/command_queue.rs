@@ -3,9 +3,9 @@
 //! way to the control loop, [`queue`], which first clears the hand-over note.
 
 use api::queue::{QueuedCommand, SLOTS};
-use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex as CS;
 use embassy_sync::channel::Channel;
 
+use crate::raw_lock::CriticalSectionRawMutex as CS;
 use crate::shared::CORE1_WAKE;
 
 /// One place per reply slot: a command that has its slot finds room, unless the control loop has not
