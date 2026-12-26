@@ -15,7 +15,8 @@ Measured on `release esp32`, probe `9b8475e4` on branch `probe/mdns-responder-si
 ## What Changes
 
 - Nova answers mDNS with its own code: a pure part in the `api` crate, tested on a PC, and the socket in the firmware. `edge-mdns` leaves the firmware.
-- What is sent on the network stays the same: same names, records, TTL (60 s) and announcement when the address is obtained or changes.
+- What is sent on the network stays the same: same names, records, record TTL (60 s) and announcement when the address is obtained or changes. Two differences: packets leave with an IP hop limit of 255, as RFC 6762 recommends, instead of 64; and a reply to a simple resolver has the same records, written up to 34 B longer.
+- A device that asks and then leaves the network can no longer hold back Nova's other answers.
 - The spec says what Nova relied on the library for: service discovery, the change of address, and malformed or foreign packets.
 
 ## Out of scope

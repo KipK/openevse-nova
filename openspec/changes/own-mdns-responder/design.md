@@ -46,7 +46,19 @@ As today. An AAAA question for the host gets its A record: the asker learns the 
 
 One UDP socket on the station stack, 1 KiB each to receive, send and build a reply. The task compares the station address at least every 1000 ms and before each reply. On a change it closes the socket, which drops the queued packets, then binds and announces again.
 
-### D6. Reference packets are kept as test data
+The wait for an address is a poll every 1000 ms, not `wait_config_up`: that shares one waker with `wait_link_down` (`wifi/join_run.rs:297`), and the two can wake each other in a loop while there is a link but no address.
+
+### D6. A send has 2000 ms, then the socket starts again
+
+smoltcp never gives up on a packet for a neighbour that does not answer ARP: it tries every second and keeps the packet at the head of the queue (0.13.1, `storage/packet_buffer.rs:196`). A device that asks from another port than 5353 and leaves, or a forged address on the local network, would hold back every later reply, and once the queue is full the task itself.
+
+So each reply is sent and flushed under one timeout of 2000 ms. When it passes, the task closes the socket, which drops the packet, then binds and announces again. The worst wait of another device stays under 5 s. A forger can cause one announcement per 2 s at most.
+
+### D7. Hop limit 255
+
+RFC 6762 section 11 recommends an IP TTL of 255; `edge-nal-embassy` leaves smoltcp's 64. It is one call on the socket, kept across a close.
+
+### D8. Reference packets are kept as test data
 
 The replies of `edge-mdns` to a few typical queries go into the host tests as bytes. The comparison with the library itself is run once more on the final code, and not kept: it would bring the dependency back into the tree.
 
@@ -54,12 +66,13 @@ The replies of `edge-mdns` to a few typical queries go into the host tests as by
 
 | Case | Behaviour |
 |---|---|
-| No station address, Wi-Fi lost | Nothing is sent; the announcement is made again when an address comes back |
+| No station address, Wi-Fi lost | Nothing is sent; the announcement is made again when an address comes back. A loss shorter than the 1000 ms poll, with the same address after it, is not seen (as today) |
 | Address changed between two checks | Checked again before each reply: the old address is not sent |
 | Malformed, looping, truncated or oversized packet | No reply; the next packet is handled |
 | Response from another unit | Ignored, so two units cannot answer each other |
-| Burst of queries | One reply at most per query, handled in turn; the socket keeps 4 packets and drops the rest |
-| Reply that cannot be sent | One warning in the log, and the task goes on |
+| Burst of queries | One reply at most per query, handled in turn; the socket keeps 4 packets, 1 KiB in all, and drops the rest |
+| Reply refused by the socket | One warning in the log, and the task goes on |
+| Asker gone, or a forged address | Given up after 2000 ms, socket started again (D6) |
 | Socket cannot be opened | Warning, new attempt after 5 s |
 | Restart of Nova | The hostname is read again, then announced with the address |
 
@@ -67,7 +80,7 @@ The task runs on core 0 and only waits on the socket and timers. It does not tou
 
 ## Risks / Trade-offs
 
-- [Nova owns protocol code] → small, pure and tested with random packets; the reference packets of D6 catch an unwanted change.
+- [Nova owns protocol code] → small, pure and tested with random packets; the reference packets of D8 catch an unwanted change.
 - [A client reads the replies in another way than the tests do] → the multicast replies are the same bytes as today; hardware check with Android, Linux and Windows. No Apple device is on the bench: the check goes to `v1-real-charger-validation` group 5.
 - [A sender can forge its address and make Nova answer someone else, with up to about 4 times the bytes] → as today, and only from the local network.
 - [The gain is smaller on the final code] → measured again; below 20,000 B the change is dropped and `edge-mdns` stays.

@@ -3,17 +3,17 @@
 ## 1. Answers (`crates/api`)
 
 - [ ] 1.1 Bring `api::mdns` from the probe (design D1 to D4), with its host tests: name lookup, service discovery, service enumeration, simple resolver, response ignored, malformed and looping packets, reply buffer too short. Check: the tests pass, one proptest at default size included, and a mutation of the loop guard and of the "is a response" test each fail one [L1]
-- [ ] 1.2 Add the replies of `edge-mdns` 0.9.0 as reference bytes (design D6): announcement, A lookup, service browse, simple resolver. Check: byte-identical for the first three, same records for the last [L1]
-- [ ] 1.3 Run the comparison with `edge-mdns` once on the final code, 20,000 random packets, in a scratch copy. Check: no difference in the multicast replies; result recorded here, nothing committed [L1]
+- [ ] 1.2 Add the replies of `edge-mdns` 0.9.0 as reference bytes (design D8): announcement, A lookup, service browse, simple resolver. Check: byte-identical for the first three, same records for the last [L1]
+- [ ] 1.3 Run the comparison with `edge-mdns` once on the final code, 20,000 random packets, in a scratch copy. Check: multicast replies byte-identical, replies to other ports with the same records and destination; result recorded here, nothing committed [L1]
 
 ## 2. Firmware
 
-- [ ] 2.1 Rewrite `firmware/esp32/src/mdns.rs` on embassy-net's UDP socket (design D5), remove `edge-mdns` from `Cargo.toml`, and correct the comments that name it (`crates/api/Cargo.toml`, `ap_dhcp.rs`). Check: `release esp32` and `test esp32s3` build, clippy passes, `edge-mdns` is gone from `Cargo.lock` [L1]
+- [ ] 2.1 Rewrite `firmware/esp32/src/mdns.rs` on embassy-net's UDP socket (design D5 to D7), remove `edge-mdns` from `Cargo.toml` (the `multicast` feature moves to `embassy-net`), and correct the comments that name it (`crates/api/Cargo.toml`, `ap_dhcp.rs`). Check: `release esp32` and `test esp32s3` build, clippy passes, `edge-mdns` is gone from `Cargo.lock` [L1]
 - [ ] 2.2 Record here the size and the static RAM of `release esp32`, before and after. Check: gain of at least 20,000 B; otherwise stop and tell the owner [L1]
 
 ## 3. Emulator
 
-- [ ] 3.1 Run `test_scenario_name_lookup` and `test_scenario_name_lookup_responder_starts_after_the_address` (`tests/l2/test_network.py`), unchanged. Check: both pass [L2]
+- [ ] 3.1 Run `test_scenario_name_lookup` and `test_scenario_name_lookup_responder_starts_after_the_address` (`tests/l2/test_network.py`). Their only change: the line looked for as a failure, `mdns: stopped`, becomes the warnings of the new task. Check: both pass, and a new warning text not in the test would be seen by reading the log [L2]
 - [ ] 3.2 Extend the name lookup test: a malformed packet then a valid query, and a query from another port than 5353 where esp-emu relays it. Check: the valid query is answered; what the emulator cannot relay is recorded here [L2]
 - [ ] 3.3 `tools/check.sh` on the final tree. Check: every job passes [L1, L2]
 - [ ] 3.4 One code review by an agent that did not write the code. Check: no open finding
@@ -21,8 +21,9 @@
 ## 4. Hardware (owner)
 
 - [ ] 4.1 On a dev board on the owner's network: open `http://<hostname>.local` from the Android phone, a Linux PC and a Windows PC, and see the service in a service browser. Check: each opens the page, and the service shows port 80 [L3]
-- [ ] 4.2 Turn the access point off and on, or give the board another address in the router. Check: the name leads to the board again without restarting it [L3]
-- [ ] 4.3 With the test charger on the same network, look up both names. Check: each name gives its own address, and both services are listed [L3]
+- [ ] 4.2 Give the board another address in the router and make it reconnect, with a packet capture on a PC. Check: the new address is announced within 5 s, no later mDNS packet of the board carries the old one, and the name leads to the board without restarting it [L3]
+- [ ] 4.3 From a PC, send a query from another port with a forged source address that nobody has on the network, then look the name up normally. Check: the normal lookup is answered within 5 s [L3]
+- [ ] 4.4 With the test charger on the same network, look up both names. Check: each name gives its own address, and both services are listed [L3]
 
 ## Workflow follow-up
 
