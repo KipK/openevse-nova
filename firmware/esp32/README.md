@@ -291,4 +291,12 @@ ESP32 v1.0, running another firmware (upstream or the `fw-std` spike) under its 
 esp-println can only be built for one output and esp-backtrace prints only through it, so on esp32
 (every image kind) esp-println is `no-op`: a panic prints nothing and `custom_halt` resets. The log goes
 out on UART2/GPIO16 (hardware) through the `logger` drain task; the `emu` image uses `console.rs`.
+For that reason `build.sh` leaves the file names and line numbers of panics out of the esp32 images
+(`-Zlocation-detail=none`).
+
+Debug and Trace records are compiled out of every image (`release_max_level_info` on `log` in `Cargo.toml`), and
+`main.rs` sets the level to Info. To see them while you investigate, remove that feature and raise the level in
+`main.rs`, on a `test` image: the image grows by about 32 KB. Records of the libraries appear on the serial
+log only; the debug console keeps theirs from Warn up.
+
 The ROM and the second-stage bootloader still print on UART0/GPIO1 before the app starts (no `$`; as upstream).

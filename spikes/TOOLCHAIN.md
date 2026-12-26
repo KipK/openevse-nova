@@ -65,5 +65,7 @@ esp-alloc 0.12.0, esp-storage 0.11.0 and esp-bootloader-esp-idf 0.7.0 (task 1.9 
 above. The frozen spikes keep the 1.2.x / 0.4.x / 0.6.x set pinned in `fw-nostd/Cargo.toml`;
 `fw-nostd` still builds with 1.100.0.0 (checked at task 1.9), `fw-std` was not rebuilt then (the
 manual `l2.yml` dispatch re-runs both).
+`firmware/esp32/build.sh` passes the unstable compiler option `-Zlocation-detail=none` for esp32: on a toolchain
+upgrade, check that it still exists and that the image size has not jumped.
 `mbedtls-rs` uses prebuilt MbedTLS libs for `xtensa-esp32-none-elf` and `xtensa-esp32s3-none-elf`,
 so no `cmake`/`clang`/`ninja` are needed unless its feature set is changed away from the default `tls`.

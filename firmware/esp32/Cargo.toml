@@ -93,7 +93,9 @@ embassy-net-driver = "=0.2.0"
 # `auto-icmp-echo-reply`: both stacks (station and access point) answer a ping (`m1-web-ui` task 3.7, a
 # diagnostic; +528 B on `release esp32`); a crates.io feature of the same release, no patch.
 embassy-net = { version = "=0.9.1", features = ["log", "dhcpv4", "dhcpv4-hostname", "dns", "proto-ipv4", "medium-ethernet", "tcp", "udp", "auto-icmp-echo-reply"] }
-log = "=0.4.35"
+# `release_max_level_info`: Debug and Trace records are compiled out of every image kind. `main.rs` fixes the
+# level at Info, so they were never printed; -31,648 B on `release esp32` (change `flash-build-settings` D1).
+log = { version = "=0.4.35", features = ["release_max_level_info"] }
 # The hand-over note's RTC slow memory static (`src/handover_note.rs`): esp-hal implements `Persistable`
 # for this crate's atomics, not core's. Already in the tree (esp-hal's own, same 1.15.0): no_std,
 # rust-embedded, no size change beyond the 12 B of RTC memory.

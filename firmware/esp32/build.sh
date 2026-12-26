@@ -118,6 +118,11 @@ export RUSTFLAGS="-C link-arg=-nostartfiles \
 # `src/cores.rs`, design D16).
 if [ "$chip" = esp32 ]; then export ESP_HAL_CONFIG_MIN_CHIP_REVISION=100; fi
 
+# No file names and line numbers for panics on esp32: a panic prints nothing there, in any image kind
+# (README "Console and panics"); -6,608 B on `release esp32` (change `flash-build-settings` D2). Unstable compiler
+# option. Remove it first if a panic is ever printed on this chip.
+if [ "$chip" = esp32 ]; then RUSTFLAGS+=" -Zlocation-detail=none"; fi
+
 export NOVA_IMAGE=$kind
 if [ "${NOVA_LINT:-}" = 1 ]; then
   exec cargo clippy --release --no-default-features --features "$features" --target "$target" "$@" -- -D warnings
