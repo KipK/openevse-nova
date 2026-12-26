@@ -36,7 +36,7 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 - [x] 3.3 `mqtt_never_acts.rs` rewritten: only the command module names a `Command`, only `command_path::submit` leaves `mqtt.rs`, the measurement dispatch stays as strict as today. Verify: it fails on a queue call planted in `dispatch.rs`, on a second path planted in `mqtt.rs`, on a submit that skips `Admitted`, and on an `.await` planted between the admission and `submit` [L1]
 - [x] 3.4 "Flood of commands during a charge". Verify: a case in `test_mqtt_flood.py`, run by hand; figures in design.md, the time of `submit` (D4) and the greatest age of a meter value at its decoding included [L2] Done as a 60 s trial; the 300 s of the scenario are run once by hand before the first release.
 - [x] 3.5 `api/mqtt.md`, part "Commands", compared with the table like 2.2. Verify: the test [L1]
-- [ ] 3.6 Code review by a read-only `senior-dev`, and `safety-reviewer` on the group. Verify: findings fixed or answered
+- [x] 3.6 Code review by a read-only `senior-dev`, and `safety-reviewer` on the group. Verify: findings fixed or answered
 
 ## 4. Home Assistant (`rust-dev`, glue `esp-firmware-dev`)
 
