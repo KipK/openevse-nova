@@ -562,6 +562,8 @@ enum Op {
     Reboot {
         asleep: bool,
         notice: bool,
+        /// The next `$SC`, sent again at once, gets no answer.
+        lost: bool,
     },
     Cut(u64),
     /// A cut with a controller reboot in the middle.
@@ -587,7 +589,7 @@ fn op() -> impl Strategy<Value = Op> {
         3 => any::<bool>().prop_map(Op::Press),
         1 => Just(Op::LocalWake),
         1 => Just(Op::LocalSleep),
-        2 => any::<(bool, bool)>().prop_map(|(asleep, notice)| Op::Reboot { asleep, notice }),
+        2 => any::<(bool, bool, bool)>().prop_map(|(asleep, notice, lost)| Op::Reboot { asleep, notice, lost }),
         1 => (1u64..60_000).prop_map(Op::Cut),
         1 => any::<bool>().prop_map(Op::UpdateHold),
         1 => (0i32..9_000).prop_map(Op::Retained),
@@ -621,7 +623,14 @@ fn apply(h: &mut ChargerHarness, op: Op) {
             let bytes = h.ctl.sleep_by_itself(h.now, Cause::DelayTimer);
             h.inject(&bytes);
         }
-        Op::Reboot { asleep, notice } => {
+        Op::Reboot {
+            asleep,
+            notice,
+            lost,
+        } => {
+            if lost {
+                h.ctl.override_next("SC", Override::Mute);
+            }
             let bytes = h.ctl.boot(h.now, asleep && notice);
             if notice {
                 h.inject(&bytes);

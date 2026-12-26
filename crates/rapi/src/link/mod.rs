@@ -559,7 +559,7 @@ impl Link {
                 self.boot.current_refused_a = None;
                 self.boot.capacity_a = None;
                 // The first re-send may be a target in force while synced. No retry is: the
-                // link takes no target before the resync, and a cap may have fallen meanwhile.
+                // link takes no new target before the resync.
                 if let Some(TargetKind::Run { current_a, .. }) = &mut self.reboot_resend {
                     *current_a = (*current_a).min(HEARTBEAT_FALLBACK_A);
                 }

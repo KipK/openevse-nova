@@ -42,9 +42,11 @@
 //!
 //! A `$SC` obeys that cap too, as of the turn that sends it, the one re-sent after a controller
 //! reboot included (change `resend-within-permitted-current`). A rebooted controller is at its stored
-//! maximum: once Nova has learned of the reboot, the cap is applied before the harness is quiet
+//! maximum: once Nova has learned of the reboot, every cap is applied before the harness is quiet
 //! again. A frame without an answer, the re-send or one of the resync, delays that by the time the
-//! link waits before its next frame, and by no more; so does another reboot, until Nova learns of it.
+//! link waits before its next frame; so does another reboot, until Nova learns of it. A `$SC` refused
+//! without a value (`$NK :SS`) would delay it too, up to 1 s after the `$FS`: the harness does not
+//! allow for that, so no test may refuse one at a reboot.
 //!
 //! Change `m2-solar-divert` (group 3): the solar settings come with the grid readings, and the solar
 //! cap bounds the frames like the load shedding cap. While it alone closes the gate, a resume is
@@ -336,6 +338,8 @@ pub struct ChargerHarness {
     /// The number of controller boots when Nova last learned of one, until
     /// [`Self::check_resent_corrected`] has judged that one.
     boot_to_judge: Option<u32>,
+    /// The last [`Self::drain_events`] did take the events.
+    drained: bool,
     /// The last frame of `sent` got no answer.
     unanswered: bool,
     /// The oracles of [`crash`]; `None`: off.
@@ -433,6 +437,7 @@ impl ChargerHarness {
             schedule: Schedule::default(),
             decision: decision::Oracle::new(settings.mode),
             boot_to_judge: None,
+            drained: true,
             unanswered: false,
             crashes: None,
             limit: limit::Limit::default(),
@@ -1120,6 +1125,7 @@ impl ChargerHarness {
         if cancels || closed || self.start_outcome_read() {
             self.decision.start_ended();
         }
+        let late = !core::mem::replace(&mut self.drained, self.drain);
         if !self.drain {
             return;
         }
@@ -1179,7 +1185,8 @@ impl ChargerHarness {
                 }
                 EventKind::ControllerRebooted { .. } => {
                     self.decision.start_ended();
-                    self.boot_to_judge = Some(self.ctl.boots);
+                    // An event read late may be about an earlier boot.
+                    self.boot_to_judge = (!late).then_some(self.ctl.boots);
                 }
                 _ => {}
             }
@@ -1638,14 +1645,14 @@ impl ChargerHarness {
         );
     }
 
-    /// After a reboot that Nova learned of, the controller is within the cap (module documentation).
+    /// After a reboot that Nova learned of, the controller is within every cap (module documentation).
     fn check_resent_corrected(&mut self) {
         // Another reboot since: it is judged once Nova has learned of it.
         if self.waits_after_a_lost_frame() || self.boot_to_judge != Some(self.ctl.boots) {
             return;
         }
         self.boot_to_judge = None;
-        let cap = self.grid_cap_ma().unwrap_or(u32::MAX);
+        let cap = self.allowed_ma();
         assert!(
             u32::from(self.ctl.capacity_a) * 1000 <= cap.max(MIN_LIMIT_MA),
             "{} A left at {} after a reboot, cap {cap} mA",
