@@ -17,7 +17,7 @@ None.
 
 ### Modified Capabilities
 
-- `web-ui`: a new requirement says where the progress of an update comes from.
+- `web-ui`: a new requirement says where the progress of an update comes from, and "One HTTP request at a time" names these reads as an exception.
 
 ## Impact
 

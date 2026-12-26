@@ -1,7 +1,8 @@
 // API client (design D2-D4). One HTTP request in flight page-wide (I13): requests wait in a queue and the next is sent
-// when the previous has ended. Re-reads are coalesced and go last; a queued request is dropped, never sent, once the
-// health layer no longer allows it (I16). The installer token lives here and in the storage of this tab (I4, never in
-// a cookie or URL), credentials are never logged (I19). Only Nova v1 routes (`/api/v1/...`) are called.
+// when the previous has ended; only the state reads of a firmware upload run beside it (`watchUpload`). Re-reads are
+// coalesced and go last; a queued request is dropped, never sent, once the health layer no longer allows it (I16). The
+// installer token lives here and in the storage of this tab (I4, never in a cookie or URL), credentials are never
+// logged (I19). Only Nova v1 routes (`/api/v1/...`) are called.
 import { storedToken, storeToken, tokenFormat } from './prefs';
 
 /** Codes of `api/openapi.yaml` error bodies, plus the three the client itself produces. */

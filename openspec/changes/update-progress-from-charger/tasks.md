@@ -6,8 +6,10 @@ No `design.md`: one source replaces another inside the upload, and the API and t
   Done: `watchUpload` in `api.ts` reads beside the upload (outside queue and health layer, 5 s bound per read); tests in `update.test.ts`.
 - [x] 1.2 `npm run check`, `npm test`, `npm run build` (the committed `firmware/esp32/ui/` is rebuilt), the update e2e tests on chromium, and the UI size. Check: all pass, size recorded here [L1]
   Done: check, 948 tests, build and `update.spec.ts` on chromium pass; UI +100 B gzip (115,616 B, 3,168 B left).
-- [ ] 1.3 One code review by an agent that did not write the code. Check: no open finding
-- [ ] 1.4 `tools/check.sh` on the final tree. Check: every job passes [L1, L2]
+- [x] 1.3 One code review by an agent that did not write the code. Check: no open finding
+  Done: go with fixes, four mutations each caught by the tests. Fixed: "One HTTP request at a time" (spec and the comment of `api.ts`) now names the state reads during an upload, and the spec gives the pace as it is.
+- [x] 1.4 `tools/check.sh` on the final tree. Check: every job passes [L1, L2]
+  Done: soak, ui, host, firmware and l2 pass (1,234 s); after it, only a comment of `api.ts` and these documents changed, and the built UI is identical.
 
 ## 2. Hardware (owner)
 
