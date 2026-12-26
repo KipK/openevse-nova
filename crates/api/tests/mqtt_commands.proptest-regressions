@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc f8de2bec79967eaf893c11369da2657fead2e61b9e28e48f92672e0abcb5808a # shrinks to events = [Message { topic: "nova/set/mode", payload: [111, 102, 102], retained: false }], limit = None, start = 4294966296
+cc 10fa0da887a8ecfb38501656e0247b71e7e79cc5bca231a7707fe8fad7f9efdc # shrinks to events = [Message { topic: "nova/set/temporary_limit", payload: [80, 82, 69, 83, 83], retained: false }, Publish(false), Message { topic: "nova/set/current_limit_ma", payload: [80, 82, 69, 83, 83], retained: false }, Publish(false)], limit = None, start = 0

@@ -88,7 +88,7 @@ use picoserve::{Config, ResponseSent, Router, Timeouts};
 use static_cell::StaticCell;
 
 use crate::assets::Payload;
-use crate::config_task::with_config;
+use crate::config_task::{read_config, with_config};
 use crate::controller_info::{self, ControllerStrings};
 use crate::http_socket::{Conn, GuardedSocket, RESPONSE_WRITE};
 use crate::net::{AP_HTTP_TASKS, STA_HTTP_TASKS, station_address};
@@ -894,8 +894,9 @@ pub(crate) fn state_context(
     // nested inside in the one order (config -> applier, `installer_path`), and hashed after
     // both are released (design D17). The system record is not copied: its digest is kept by
     // `revision` (it holds the station password, which no render path touches).
+    // `read_config`: this only reads, and the MQTT task calls it too.
     let (pin_status, commissioned, warnings, limits, shedding, solar, energy, schedule) =
-        with_config(|c| {
+        read_config(|c| {
             (
                 c.pin_status(),
                 c.is_commissioned(),
