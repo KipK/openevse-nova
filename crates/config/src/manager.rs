@@ -10,11 +10,11 @@
 //! completes or fails before the next one starts. A reboot drops everything not yet
 //! written; the next `load` sees the flash as it is, and D4 makes every prefix safe.
 //!
-//! Record formats wait for the image mark (m1-ota D7, [`crate::formats`]): until
-//! [`ConfigManager::image_confirmed`], a write that would create a record in a format outside
-//! the rollback-safe set stays queued ([`ConfigManager::writes_wait_for_mark`]); it is written
-//! once the image is confirmed (poll again after `image_confirmed`), or refused by a factory
-//! reset like any queued job. The user record is never deferred: it carries the Off.
+//! Record formats wait for the image mark (m1-ota D7, [`ROLLBACK_SAFE`]): until
+//! [`ConfigManager::image_confirmed`], a write in a format outside the rollback-safe set stays
+//! queued ([`ConfigManager::writes_wait_for_mark`]); it is written once the image is confirmed (poll
+//! again after `image_confirmed`), or refused by a factory reset like any queued job. The user
+//! record is never deferred: it carries the Off.
 //!
 //! The manager owns the installer verdict (design D6): the accepted maximum, whether it is
 //! saved, and whether a failed write is a decrease. The `m1-api-v1` applier keeps only its
@@ -53,14 +53,14 @@ use evse_core::shedding::Settings as Shedding;
 use evse_core::solar::Settings as Solar;
 use heapless::Deque;
 
+use crate::codec::{RecordBytes, MAX_RECORD_LEN};
 use crate::error::{DecodeError, FieldError};
-use crate::formats::{FormatGate, RecordFormat, ROLLBACK_SAFE};
+use crate::formats::{holds_current, RecordFormat, ROLLBACK_SAFE};
 use crate::record::{
-    charger_config, current_version, decode_credentials, decode_energy, decode_installer,
-    decode_mqtt, decode_provisioning, decode_system_report, decode_user_record, encode,
-    encode_version, envelope_version, mqtt_record_len, Credentials, EnergyBoot, EnergyRecord,
-    Installer, MqttMeasurements, MqttSettings, Provisioning, Record, RecordBytes, RecordKey,
-    SystemConfig, UserRecord, MAX_RECORD_LEN, USER_VERSION_WITH_LIMIT, USER_VERSION_WITH_SCHEDULE,
+    charger_config, decode_credentials, decode_energy, decode_installer, decode_mqtt,
+    decode_provisioning, decode_system_report, decode_user_record, encode, mqtt_record_len,
+    Credentials, EnergyBoot, EnergyRecord, Installer, MqttMeasurements, MqttSettings, Provisioning,
+    Record, RecordKey, SystemConfig, UserRecord,
 };
 use crate::secret::Secret;
 use crate::validate::{
@@ -294,13 +294,12 @@ pub enum StageError {
     Busy,
     /// A factory reset is running.
     Resetting,
-    /// The record this needs cannot be written before the image mark: installer v2 for
-    /// three-phase (m2-phases-energy-meter D9), v3 for shedding settings, v4 for solar ones,
-    /// or for limits over an unreadable record (m2-load-shedding D8). Nothing was queued; the API
-    /// answers 409 `image_not_confirmed`.
+    /// This change waits for the image mark: shedding, solar and MQTT settings, and the limits over
+    /// an installer record that was unreadable at boot (evolve-nvs-config D4). Nothing was queued;
+    /// the API answers 409 `image_not_confirmed`.
     ImageNotConfirmed,
-    /// Shedding or solar settings while no installer maximum is accepted, or while the phase count
-    /// was never chosen (m2-load-shedding D8): 409 `limits_not_set`. Nothing was queued.
+    /// Shedding or solar settings while no installer maximum is accepted, or while the installer
+    /// record is unreadable (m2-load-shedding D8): 409 `limits_not_set`. Nothing was queued.
     LimitsNotSet,
     /// Solar settings with the option off in mode Solar (m2-solar-divert D7): 409
     /// `solar_mode_active`. Nothing was queued.
@@ -409,8 +408,6 @@ enum InFlight {
     Installer {
         job: InstallerJob,
         commissioning: bool,
-        /// The record version written (D9).
-        version: u8,
     },
     /// The installer record `value`: the settings of `job` and the limits in force.
     Settings {
@@ -459,11 +456,6 @@ struct UserWriter {
     limit: Option<SessionLimit>,
     /// The schedule in force, always valid: the one at boot, then the last one accepted.
     schedule: Schedule,
-    /// A record with a session limit may be written now: its format can be read by the image
-    /// that a rollback would bring back, or there is no rollback any more (m1-ota D7).
-    limit_fits: bool,
-    /// The same for a record with a schedule.
-    schedule_fits: bool,
     /// Last value known complete in flash (on a fresh unit: the boot settings, which an
     /// absent record gives again); `None` when absent or unreadable.
     stored: Option<UserRecord>,
@@ -486,24 +478,25 @@ struct UserWriter {
 struct Candidate<'a> {
     settings: UserSettings,
     limit: Option<SessionLimit>,
-    /// `None`: left out, as if there were none.
-    schedule: Option<&'a Schedule>,
+    schedule: &'a Schedule,
 }
 
 impl Candidate<'_> {
     fn is(&self, r: &UserRecord) -> bool {
-        self.settings == r.settings
-            && self.limit == r.limit
-            && self
-                .schedule
-                .map_or_else(|| !r.has_schedule(), |s| *s == r.schedule)
+        // Every field is named: one that is forgotten would never be stored.
+        let UserRecord {
+            settings,
+            limit,
+            schedule,
+        } = r;
+        self.settings == *settings && self.limit == *limit && self.schedule == schedule
     }
 
     fn record(&self) -> UserRecord {
         UserRecord {
             settings: self.settings,
             limit: self.limit,
-            schedule: self.schedule.copied().unwrap_or_default(),
+            schedule: *self.schedule,
         }
     }
 }
@@ -524,25 +517,21 @@ impl UserWriter {
         self.in_flight.as_ref().or(self.stored.as_ref())
     }
 
-    /// `settings` with the session limit and the schedule, as they can be written now: what has a
-    /// format that waits for the image mark is left out here, so that what is stored is what
-    /// `user_done` records, and the mark makes it unsaved again. A limit that the record could not
-    /// hold (a charger gives none) is left out too: it must never keep an Off from being written.
+    /// `settings` with the session limit and the schedule, as they can be written. A limit that the
+    /// record could not hold (a charger gives none) is left out: it must never keep an Off from being
+    /// written. For the optional entries of this record, `encode` does it.
     ///
     /// The mode and the schedule are judged together only here, where they are written: core 1
     /// accepts a mode and core 0 a schedule, each by a value of the other a little old. Mode
     /// Scheduled without a schedule that is on beside it is written as Off (m2-schedule-boost D8).
     fn as_written(&self, mut settings: UserSettings) -> Candidate<'_> {
-        let schedule = self.schedule_fits.then_some(&self.schedule);
-        if settings.mode == Mode::Scheduled && !schedule.is_some_and(|s| s.enabled) {
+        if settings.mode == Mode::Scheduled && !self.schedule.enabled {
             settings.mode = Mode::Off;
         }
         Candidate {
             settings,
-            limit: self
-                .limit
-                .filter(|l| self.limit_fits && validate_session_limit(l).is_ok()),
-            schedule,
+            limit: self.limit.filter(|l| validate_session_limit(l).is_ok()),
+            schedule: &self.schedule,
         }
     }
 
@@ -636,8 +625,6 @@ struct InstallerState {
     /// The stored phase count (D9): 1 when the record is absent or unreadable. Never part of
     /// an unsaved decrease.
     phases: u8,
-    /// The stored phase count was never chosen: it comes from a version-1 record (D9).
-    phases_defaulted: bool,
     /// The shedding settings in force (m2-load-shedding D8): the stored ones, disabled without
     /// them, [`Shedding::UNREADABLE`] when the record is unreadable. Never unsaved.
     shedding: Shedding,
@@ -803,21 +790,13 @@ pub struct ConfigManager {
     /// Completions of jobs dropped by a factory reset: at most one per record kind with jobs
     /// (installer, system, credentials, provisioning, energy, MQTT; m2-phases-energy-meter A13).
     reports: Deque<Completion, 6>,
-    /// Which version each record may be written in before the image mark (m1-ota D7).
-    formats: FormatGate,
+    /// The running image is marked valid, or cannot be rolled back. Never undone.
+    confirmed: bool,
+    /// What may be written before that: [`ROLLBACK_SAFE`], but in tests.
+    rollback_safe: &'static [RecordFormat],
 }
 
-/// Whether the user record may be written now in the version that holds a session limit, and in the
-/// one that holds a schedule.
-fn user_formats(formats: &FormatGate) -> (bool, bool) {
-    let fits = |version| formats.may_write(RecordKey::User, version);
-    (
-        fits(USER_VERSION_WITH_LIMIT),
-        fits(USER_VERSION_WITH_SCHEDULE),
-    )
-}
-
-pub(crate) fn status_index(key: RecordKey) -> usize {
+fn status_index(key: RecordKey) -> usize {
     match key {
         RecordKey::User => 0,
         RecordKey::Installer => 1,
@@ -845,8 +824,8 @@ fn fail_safe_user(mode: Mode) -> UserSettings {
     }
 }
 
-fn write(record: &Record, version: u8) -> Option<Op> {
-    let bytes = encode_version(record, version).ok()?;
+fn write(record: &Record) -> Option<Op> {
+    let bytes = encode(record).ok()?;
     Some(Op::Write {
         key: record.key(),
         bytes,
@@ -876,29 +855,13 @@ impl ConfigManager {
             status_of(&energy),
             status_of(&mqtt),
         ];
-        let mut formats = FormatGate::new(ROLLBACK_SAFE);
-        for (key, status) in RecordKey::ALL.into_iter().zip(statuses) {
-            let version = find(key).and_then(envelope_version);
-            if let (RecordStatus::Loaded, Some(v)) = (status, version) {
-                formats.found(key, v);
-            }
-        }
-
         let present = installer.is_some();
-        let (accepted_ma, phases, phases_defaulted, shedding, solar) = match &installer {
-            Some(Ok(i)) => (
-                i.max_current_ma(),
-                i.phases(),
-                i.phases_defaulted(),
-                i.shedding(),
-                i.solar(),
-            ),
-            // Unreadable: the count is unknown, so it is shown as defaulted (D9), and the
-            // shedding settings are lost, which is never the same as disabled. A lost solar option
-            // is off: mode Solar then permits no current. Absent: a fresh unit, nothing to confirm
-            // yet.
-            Some(Err(_)) => (0, 1, true, Shedding::UNREADABLE, Solar::DEFAULT),
-            None => (0, 1, false, Shedding::DISABLED, Solar::DEFAULT),
+        let (accepted_ma, phases, shedding, solar) = match &installer {
+            Some(Ok(i)) => (i.max_current_ma(), i.phases(), i.shedding(), i.solar()),
+            // Unreadable: the shedding settings are lost, which is never the same as disabled. A
+            // lost solar option is off: mode Solar then permits no current.
+            Some(Err(_)) => (0, 1, Shedding::UNREADABLE, Solar::DEFAULT),
+            None => (0, 1, Shedding::DISABLED, Solar::DEFAULT),
         };
         let (stored_user, user_lost) = match (user, present) {
             (Some(Ok(u)), _) => (Some(u), false),
@@ -909,7 +872,11 @@ impl ConfigManager {
             _ => (None, true),
         };
         let (boot, boot_limit, schedule) = match &stored_user {
-            Some(u) => (u.settings, u.limit, u.schedule),
+            Some(UserRecord {
+                settings,
+                limit,
+                schedule,
+            }) => (*settings, *limit, *schedule),
             None => (fail_safe_user(Mode::Off), None, Schedule::default()),
         };
         let pin = match (&credentials, present) {
@@ -929,7 +896,6 @@ impl ConfigManager {
             ..Warnings::default()
         };
         let energy_boot = EnergyBoot::from_decoded(energy);
-        let (limit_fits, schedule_fits) = user_formats(&formats);
         ConfigManager {
             statuses,
             energy_boot,
@@ -939,7 +905,6 @@ impl ConfigManager {
                 accepted_ma,
                 saved: true,
                 phases,
-                phases_defaulted,
                 shedding,
                 solar,
                 job: None,
@@ -952,8 +917,6 @@ impl ConfigManager {
                 observed: None,
                 limit: boot_limit,
                 schedule,
-                limit_fits,
-                schedule_fits,
                 stored: stored_user,
                 in_flight: None,
                 hold_limits: accepted_ma < MIN_LIMIT_MA,
@@ -985,77 +948,53 @@ impl ConfigManager {
             in_flight: None,
             reset: None,
             reports: Deque::new(),
-            formats,
+            confirmed: false,
+            rollback_safe: ROLLBACK_SAFE,
         }
     }
 
     /// Replace the rollback-safe set (default [`ROLLBACK_SAFE`]); for tests of the m1-ota D7
     /// rule with a fake new kind or version.
-    pub fn with_rollback_safe(mut self, rollback_safe: &'static [RecordFormat]) -> ConfigManager {
-        self.formats = self.formats.with_rollback_safe(rollback_safe);
-        (self.user.limit_fits, self.user.schedule_fits) = user_formats(&self.formats);
-        self
+    pub fn with_rollback_safe(self, rollback_safe: &'static [RecordFormat]) -> ConfigManager {
+        ConfigManager {
+            rollback_safe,
+            ..self
+        }
     }
 
-    /// The running image is marked valid, or cannot be rolled back (m1-ota D7): records may
-    /// be written in this image's formats from now on, and deferred writes become due. Call
-    /// `poll_write` after it. Idempotent.
+    /// The running image is marked valid, or cannot be rolled back (m1-ota D7): every record may
+    /// be written from now on, and deferred writes become due. Call `poll_write` after it.
+    /// Idempotent.
     pub fn image_confirmed(&mut self) {
-        self.formats.confirm();
-        (self.user.limit_fits, self.user.schedule_fits) = user_formats(&self.formats);
+        self.confirmed = true;
     }
 
     pub fn is_image_confirmed(&self) -> bool {
-        self.formats.is_confirmed()
+        self.confirmed
     }
 
-    /// A staged job waits for the image mark (m1-ota D7): its record would be created in a
-    /// format the previous image cannot read. It stays queued (a new one for the same record
-    /// is `Busy`) and is written after [`ConfigManager::image_confirmed`].
+    /// Whether `key` may be written now: after the image mark, or in a format that the previous
+    /// image reads.
+    fn may_write(&self, key: RecordKey) -> bool {
+        self.confirmed || holds_current(self.rollback_safe, key)
+    }
+
+    /// A staged job waits for the image mark (m1-ota D7): the previous image cannot read its
+    /// record. It stays queued (a new one for the same record is `Busy`) and is written after
+    /// [`ConfigManager::image_confirmed`].
     pub fn writes_wait_for_mark(&self) -> bool {
-        let waits = |queued: bool, key| queued && self.write_version(key).is_none();
-        self.installer
-            .job
-            .is_some_and(|j| self.job_record(&j).is_none())
+        let waits = |queued: bool, key| queued && !self.may_write(key);
+        waits(self.installer.job.is_some(), RecordKey::Installer)
             || waits(self.credentials_job.is_some(), RecordKey::Credentials)
             || waits(self.system_job.is_some(), RecordKey::System)
             || waits(self.provisioning_job.is_some(), RecordKey::Provisioning)
     }
 
-    /// The version to write `key` in now; `None`: wait for the image mark.
-    fn write_version(&self, key: RecordKey) -> Option<u8> {
-        self.formats.write_version(key, current_version(key))
-    }
-
-    /// The installer record's version depends on the value (D9): the newest one that the gate
-    /// allows (before the mark: the version read, or a rollback-safe one) and that holds the
-    /// whole value. `None`: wait for the image mark.
-    fn installer_version(&self, value: &Installer) -> Option<u8> {
-        (1..=current_version(RecordKey::Installer))
-            .rev()
-            .find(|v| self.formats.may_write(RecordKey::Installer, *v) && value.fits(*v))
-    }
-
-    /// What a limits job writes: its maximum and phase count, with the shedding and solar settings
-    /// in force. The retry of an unsaved decrease (no ticket) keeps the mark of a defaulted phase
-    /// count: only a PUT writes an explicit one (D9).
-    fn limits_record(&self, max_ma: u32, phases: u8, retry: bool) -> Result<Installer, FieldError> {
-        let mut value = validate_installer(max_ma, phases)?
+    /// The installer record with these limits, and the shedding and solar settings in force.
+    fn limits_record(&self, max_ma: u32, phases: u8) -> Result<Installer, FieldError> {
+        Ok(validate_installer(max_ma, phases)?
             .with_shedding(self.installer.shedding)
-            .with_solar(self.installer.solar);
-        value.phases_defaulted = retry && self.installer.phases_defaulted;
-        Ok(value)
-    }
-
-    /// The record of a queued limits job and the version it is written in. The retry of an
-    /// unsaved decrease over a v1 record is written in v1 again, which alone holds a defaulted
-    /// phase count.
-    fn job_record(&self, job: &InstallerJob) -> Option<(Installer, u8)> {
-        let value = self
-            .limits_record(job.max_ma, job.phases, job.ticket.is_none())
-            .ok()?;
-        let version = self.installer_version(&value)?;
-        Some((value, version))
+            .with_solar(self.installer.solar))
     }
 
     /// A requested write of the installer record (limits, shedding or solar) waits or runs. The
@@ -1078,14 +1017,9 @@ impl ConfigManager {
     }
 
     /// The user record is never deferred: it carries the Off (m1-config D6), and a deferred
-    /// Off would let a stored Normal resume after a restart. Its version follows its value, so
-    /// `value` holds only what may be written now.
+    /// Off would let a stored Normal resume after a restart.
     fn user_write(&self, value: UserRecord) -> Option<Op> {
-        let bytes = encode(&Record::User(value)).ok()?;
-        Some(Op::Write {
-            key: RecordKey::User,
-            bytes,
-        })
+        write(&Record::User(value))
     }
 
     // ---- boot results and status ----
@@ -1199,12 +1133,10 @@ impl ConfigManager {
         self.installer.phases
     }
 
-    /// The stored phase count was read from a version-1 installer record, which predates it: it
-    /// reads as 1 and the installer is asked to confirm it (D9). Stays true after a single-phase
-    /// write before the image mark, which is stored in v1 again. Shedding settings are refused
-    /// while it is.
+    /// The phase count was not chosen by the installer: the record was unreadable at boot, and no
+    /// limits were stored since. It reads as 1 meanwhile, and shedding settings are refused.
     pub fn installer_phases_defaulted(&self) -> bool {
-        self.installer.phases_defaulted
+        self.warnings.installer_unreadable
     }
 
     /// The load shedding settings in force (m2-load-shedding D8): the stored ones; disabled when
@@ -1365,7 +1297,7 @@ impl ConfigManager {
     /// other conditions of the flush (time left in the bound, no user write pending, a fast
     /// last store, writable storage) are the caller's.
     pub fn flush_energy(&mut self, now_ms: u64) -> bool {
-        if self.reset.is_some() || !self.formats.is_confirmed() {
+        if self.reset.is_some() || !self.confirmed {
             return false;
         }
         let e = &mut self.energy;
@@ -1426,7 +1358,7 @@ impl ConfigManager {
         if self.reset.is_some() {
             return Err(EnergyStageError::Resetting);
         }
-        if !self.formats.is_confirmed() {
+        if !self.confirmed {
             return Err(EnergyStageError::ImageNotConfirmed);
         }
         if self.energy.job.is_some() {
@@ -1440,13 +1372,9 @@ impl ConfigManager {
     /// retry; refused while another staged installer job is queued or in flight. Whether the
     /// write is a commissioning is decided when it starts.
     ///
-    /// A phase count that needs installer v2 while v2 cannot be written yet (before the image
-    /// mark, over a v1, absent or unreadable record) is refused with
-    /// [`StageError::ImageNotConfirmed`] and never queued: a queued job would hold back a
-    /// decrease until the mark (D9, safety review B1). The gate only opens later in a boot
-    /// (a factory reset's erase drops every job), so a staged job always has a version. The same
-    /// holds for any limits over an unreadable record: no older format can say that the shedding
-    /// settings were lost (m2-load-shedding D8).
+    /// Limits over a record that was unreadable at boot are refused before the image mark, with
+    /// [`StageError::ImageNotConfirmed`]: the previous image may still read that record, which this
+    /// write would replace (evolve-nvs-config D4).
     pub fn stage_installer(
         &mut self,
         now_ms: u64,
@@ -1459,12 +1387,9 @@ impl ConfigManager {
         if self.pin != PinStatus::Claimed {
             return Err(StageError::NotClaimed);
         }
-        let value = self
-            .limits_record(max_ma, phases, false)
-            .map_err(StageError::Invalid)?;
-        // A value that v1 holds may wait for the mark instead (a fresh unit whose rollback-safe
-        // set has no installer record).
-        if !value.fits(1) && self.installer_version(&value).is_none() {
+        validate_installer(max_ma, phases).map_err(StageError::Invalid)?;
+        let status = self.boot_status(RecordKey::Installer);
+        if !self.confirmed && matches!(status, RecordStatus::Unreadable(_)) {
             return Err(StageError::ImageNotConfirmed);
         }
         if self.installer_busy() {
@@ -1516,10 +1441,10 @@ impl ConfigManager {
             return Err(StageError::NotClaimed);
         }
         valid.map_err(StageError::Invalid)?;
-        if !self.formats.is_confirmed() {
+        if !self.confirmed {
             return Err(StageError::ImageNotConfirmed);
         }
-        if self.installer.accepted_ma < MIN_LIMIT_MA || self.installer.phases_defaulted {
+        if self.installer.accepted_ma < MIN_LIMIT_MA || self.installer_phases_defaulted() {
             return Err(StageError::LimitsNotSet);
         }
         Ok(())
@@ -1623,7 +1548,7 @@ impl ConfigManager {
         if self.reset.is_some() {
             return Err(StageError::Resetting);
         }
-        if !self.formats.is_confirmed() {
+        if !self.confirmed {
             return Err(StageError::ImageNotConfirmed);
         }
         if self.mqtt_job.is_some() || matches!(self.in_flight, Some(InFlight::Mqtt(_))) {
@@ -1754,7 +1679,7 @@ impl ConfigManager {
             return (!r.finished()).then_some(r.not_before_ms);
         }
         // A job waiting for the image mark is not due: `image_confirmed` is an input.
-        let due = |queued: bool, key| queued && self.write_version(key).is_some();
+        let due = |queued: bool, key| queued && self.may_write(key);
         if due(self.credentials_job.is_some(), RecordKey::Credentials)
             || due(self.system_job.is_some(), RecordKey::System)
             || due(self.provisioning_job.is_some(), RecordKey::Provisioning)
@@ -1766,7 +1691,7 @@ impl ConfigManager {
         let installer = self
             .installer
             .job
-            .filter(|j| self.job_record(j).is_some())
+            .filter(|_| self.may_write(RecordKey::Installer))
             .map(|j| j.not_before_ms);
         [installer, self.user.due_ms(), self.energy_due_ms()]
             .into_iter()
@@ -1777,7 +1702,7 @@ impl ConfigManager {
     /// When the energy job is due: a staged reset or import at once, else the save of the
     /// values. Never before the image mark (D4), whether a record exists or not.
     fn energy_due_ms(&self) -> Option<u64> {
-        if !self.formats.is_confirmed() {
+        if !self.confirmed {
             return None;
         }
         if self.energy.job.is_some() {
@@ -1797,11 +1722,9 @@ impl ConfigManager {
                 commissioning,
                 normal_at_ms,
             } => self.user_done(now_ms, commissioning, normal_at_ms, ok),
-            InFlight::Installer {
-                job,
-                commissioning,
-                version,
-            } => Some(self.installer_done(now_ms, job, commissioning, version, ok)),
+            InFlight::Installer { job, commissioning } => {
+                Some(self.installer_done(now_ms, job, commissioning, ok))
+            }
             // As for the MQTT settings, a store that ends after a reset began is not applied.
             InFlight::Settings { job, value } => Some(if ok && self.reset.is_none() {
                 let s = &mut self.installer;
@@ -1859,7 +1782,6 @@ impl ConfigManager {
                     if k == RecordKey::Provisioning {
                         self.provisioning = None;
                     }
-                    self.formats.erased(k);
                 }
                 r.step_done(now_ms, ok);
                 ok.then_some(Completion::Erased(k))
@@ -1940,44 +1862,42 @@ impl ConfigManager {
                 return self.user_op(now_ms, off, None).map(Ok);
             }
         }
-        // Jobs whose record waits for the image mark (m1-ota D7) stay queued. The installer
-        // version depends on the job's value (D9).
-        if let Some(job) = self.installer.job.filter(|j| j.not_before_ms <= now_ms) {
-            if let Some((value, version)) = self.job_record(&job) {
-                return self.installer_op(now_ms, job, value, version);
+        // Jobs whose record waits for the image mark (m1-ota D7) stay queued.
+        if self.may_write(RecordKey::Installer) {
+            if let Some(job) = self.installer.job.filter(|j| j.not_before_ms <= now_ms) {
+                return self.installer_op(now_ms, job);
             }
         }
         if let Some(job) = self.installer.settings_job.take() {
             return Some(self.settings_op(job));
         }
-        if let Some(version) = self.write_version(RecordKey::Credentials) {
+        if self.may_write(RecordKey::Credentials) {
             if let Some(c) = self.credentials_job.take() {
-                return Some(match write(&Record::Credentials(c.clone()), version) {
+                return Some(match write(&Record::Credentials(c.clone())) {
                     Some(op) => Ok((InFlight::Credentials(c), op)),
                     None => Err(Completion::CredentialsRefused),
                 });
             }
         }
-        if let Some(version) = self.write_version(RecordKey::System) {
+        if self.may_write(RecordKey::System) {
             if let Some(s) = self.system_job.take() {
-                return Some(match write(&Record::System(s.clone()), version) {
+                return Some(match write(&Record::System(s.clone())) {
                     Some(op) => Ok((InFlight::System(s), op)),
                     None => Err(Completion::SystemRefused),
                 });
             }
         }
-        if let Some(version) = self.write_version(RecordKey::Provisioning) {
+        if self.may_write(RecordKey::Provisioning) {
             if let Some(p) = self.provisioning_job.take() {
-                return Some(match write(&Record::Provisioning(p.clone()), version) {
+                return Some(match write(&Record::Provisioning(p.clone())) {
                     Some(op) => Ok((InFlight::Provisioning(p), op)),
                     None => Err(Completion::ProvisioningRefused),
                 });
             }
         }
-        // Staged only after the image mark, so this is the newest version.
-        if let Some(version) = self.write_version(RecordKey::Mqtt) {
+        if self.may_write(RecordKey::Mqtt) {
             if let Some(m) = self.mqtt_job.take() {
-                return Some(match write(&Record::Mqtt(m.clone()), version) {
+                return Some(match write(&Record::Mqtt(m.clone())) {
                     Some(op) => Ok((InFlight::Mqtt(m), op)),
                     None => Err(Completion::MqttRefused),
                 });
@@ -2013,8 +1933,7 @@ impl ConfigManager {
             e.period_from_ms = Some(now_ms);
             e.last_save_ms = Some(now_ms);
         }
-        let version = current_version(RecordKey::Energy);
-        let Some(op) = write(&Record::Energy(record_of(record)), version) else {
+        let Some(op) = write(&Record::Energy(record_of(record))) else {
             // Unreachable: every meter encodes. Fail like a store, without looping.
             return self.energy_done(now_ms, record, ticket, false).map(Err);
         };
@@ -2029,14 +1948,12 @@ impl ConfigManager {
     /// Commissioning when no readable installer maximum runs (absent or unreadable
     /// record, S4): the user record (current mode, permanent limit = the new maximum)
     /// first, then the installer record. The job stays queued until its user record is
-    /// stored. Called only when the installer record may be written (`version`), so a
-    /// commissioning that waits for the image mark writes neither half.
+    /// stored. Called only when the installer record may be written, so a commissioning that
+    /// waits for the image mark writes neither half.
     fn installer_op(
         &mut self,
         now_ms: u64,
         job: InstallerJob,
-        value: Installer,
-        version: u8,
     ) -> Option<Result<(InFlight, Op), Completion>> {
         // A retry (no ticket) only exists while a decrease runs unsaved, so never here.
         let commissioning = self.installer.accepted_ma < MIN_LIMIT_MA && job.ticket.is_some();
@@ -2058,29 +1975,22 @@ impl ConfigManager {
             return refused.map(Err);
         }
         self.installer.job = None;
-        match write(&Record::Installer(value), version) {
-            Some(op) => Some(Ok((
-                InFlight::Installer {
-                    job,
-                    commissioning,
-                    version,
-                },
-                op,
-            ))),
+        let record = self.limits_record(job.max_ma, job.phases).ok();
+        match record.and_then(|r| write(&Record::Installer(r))) {
+            Some(op) => Some(Ok((InFlight::Installer { job, commissioning }, op))),
             None => refused.map(Err),
         }
     }
 
-    /// The installer record with the settings of `job` and the rest in force: the accepted maximum,
-    /// the stored phase count and its provenance. Staged only after the image mark, so a version
-    /// that holds the value is always allowed.
+    /// The installer record with the settings of `job` and the rest in force. Staged only after the
+    /// image mark.
     fn settings_op(&self, job: SettingsJob) -> Result<(InFlight, Op), Completion> {
         let s = &self.installer;
-        self.limits_record(s.accepted_ma, s.phases, true)
+        self.limits_record(s.accepted_ma, s.phases)
             .ok()
             .and_then(|limits| {
                 let value = job.apply(limits);
-                let op = write(&Record::Installer(value), self.installer_version(&value)?)?;
+                let op = write(&Record::Installer(value))?;
                 Some((InFlight::Settings { job, value }, op))
             })
             .ok_or(job.refused())
@@ -2162,7 +2072,6 @@ impl ConfigManager {
         now_ms: u64,
         job: InstallerJob,
         commissioning: bool,
-        version: u8,
         ok: bool,
     ) -> Completion {
         let s = &mut self.installer;
@@ -2173,10 +2082,6 @@ impl ConfigManager {
             s.accepted_ma = max_ma;
             s.saved = true;
             s.phases = job.phases;
-            // A PUT chose the count, but v1 does not hold it. A retry keeps the mark.
-            if ticket.is_some() {
-                s.phases_defaulted = version == 1;
-            }
             self.warnings.installer_unreadable = false;
             Completion::InstallerStored {
                 ticket,

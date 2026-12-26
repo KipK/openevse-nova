@@ -26,6 +26,24 @@ pub fn envelope(key: u8, version: u8, payload: &[u8]) -> Vec<u8> {
     v
 }
 
+/// A record of the current format.
+pub fn stored(key: u8, payload: &[u8]) -> Vec<u8> {
+    envelope(key, 0x80, payload)
+}
+
+/// An optional entry: its number, its length, its value.
+pub fn entry(number: u8, value: &[u8]) -> Vec<u8> {
+    let mut v = vec![number];
+    v.extend((value.len() as u16).to_le_bytes());
+    v.extend(value);
+    v
+}
+
+/// What is between the version and the CRC of a record.
+pub fn payload_of(record: &[u8]) -> &[u8] {
+    &record[2..record.len() - 4]
+}
+
 pub fn varint(mut n: u64) -> Vec<u8> {
     let mut out = Vec::new();
     loop {
@@ -50,15 +68,26 @@ pub fn golden(name: &str) -> Vec<u8> {
     std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
 }
 
-/// v1 user record: `off` selects mode Off; `temporary` is (limit, set_at, until).
+/// A user record without a session limit nor a schedule: `off` selects mode Off; `temporary` is (limit, set_at, until).
 pub fn user_bytes(off: bool, permanent_ma: u32, temporary: Option<(u32, u64, u64)>) -> Vec<u8> {
     user_mode_bytes(u8::from(off), permanent_ma, temporary)
 }
 
 /// [`user_bytes`] with the mode as stored: 0 = Normal, 1 = Off, 2 = Solar, 3 = Scheduled (never
-/// valid in v1); larger is unknown.
+/// valid without a schedule); larger is unknown.
 pub fn user_mode_bytes(mode: u8, permanent_ma: u32, temporary: Option<(u32, u64, u64)>) -> Vec<u8> {
-    envelope(1, 1, &user_payload(mode, permanent_ma, temporary))
+    stored(1, &user_mode_payload(mode, permanent_ma, temporary))
+}
+
+pub fn user_mode_payload(
+    mode: u8,
+    permanent_ma: u32,
+    temporary: Option<(u32, u64, u64)>,
+) -> Vec<u8> {
+    let mut p = user_payload(mode, permanent_ma, temporary);
+    p.extend(limit_payload(None));
+    p.extend(schedule_payload(&ScheduleFields::default()));
+    p
 }
 
 fn user_payload(mode: u8, permanent_ma: u32, temporary: Option<(u32, u64, u64)>) -> Vec<u8> {
@@ -79,9 +108,8 @@ fn user_payload(mode: u8, permanent_ma: u32, temporary: Option<(u32, u64, u64)>)
 /// A session limit as stored: kind (0 = time, 1 = energy), target, `from`, reached.
 pub type LimitFields = (u8, u32, u32, bool);
 
-fn user_v2_payload(mode: u8, permanent_ma: u32, limit: Option<LimitFields>) -> Vec<u8> {
-    let mut p = user_payload(mode, permanent_ma, None);
-    p.push(u8::from(limit.is_some()));
+fn limit_payload(limit: Option<LimitFields>) -> Vec<u8> {
+    let mut p = vec![u8::from(limit.is_some())];
     if let Some((kind, target, from, reached)) = limit {
         p.push(kind);
         p.extend(varint(u64::from(target)));
@@ -91,9 +119,9 @@ fn user_v2_payload(mode: u8, permanent_ma: u32, limit: Option<LimitFields>) -> V
     p
 }
 
-/// v2 user record (m2-session-limits D6): the v1 fields, then the session limit.
-pub fn user_v2_bytes(mode: u8, permanent_ma: u32, limit: LimitFields) -> Vec<u8> {
-    envelope(1, 2, &user_v2_payload(mode, permanent_ma, Some(limit)))
+/// A user record with a session limit (m2-session-limits D6) and no schedule.
+pub fn user_limit_bytes(mode: u8, permanent_ma: u32, limit: LimitFields) -> Vec<u8> {
+    user_schedule_bytes(mode, permanent_ma, Some(limit), &ScheduleFields::default())
 }
 
 /// A time zone in postcard order: the changes are month, week, weekday, minute.
@@ -213,31 +241,29 @@ pub fn schedule_payload(s: &ScheduleFields) -> Vec<u8> {
     p
 }
 
-/// v3 user record (m2-schedule-boost D8): the v2 fields, then the schedule.
-pub fn user_v3_bytes(
+/// A user record with a schedule (m2-schedule-boost D8).
+pub fn user_schedule_bytes(
     mode: u8,
     permanent_ma: u32,
     limit: Option<LimitFields>,
     s: &ScheduleFields,
 ) -> Vec<u8> {
-    let mut p = user_v2_payload(mode, permanent_ma, limit);
+    let mut p = user_payload(mode, permanent_ma, None);
+    p.extend(limit_payload(limit));
     p.extend(schedule_payload(s));
-    envelope(1, 3, &p)
+    stored(1, &p)
 }
 
+/// A single-phase installer record, shedding and solar never set.
 pub fn installer_bytes(max_ma: u32) -> Vec<u8> {
-    envelope(2, 1, &varint(u64::from(max_ma)))
+    installer_phases_bytes(max_ma, 1)
 }
 
-/// v2 installer record (m2-phases-energy-meter D9): the maximum, then the phase count as one
-/// byte (postcard `u8`).
-pub fn installer_v2_bytes(max_ma: u32, phases: u8) -> Vec<u8> {
-    let mut p = varint(u64::from(max_ma));
-    p.push(phases);
-    envelope(2, 2, &p)
+pub fn installer_phases_bytes(max_ma: u32, phases: u8) -> Vec<u8> {
+    installer_shedding_bytes(max_ma, phases, &SheddingFields::OFF)
 }
 
-/// The shedding settings of a v3 installer record, in postcard order.
+/// The shedding settings of an installer record, in postcard order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SheddingFields {
     pub enabled: bool,
@@ -282,12 +308,12 @@ impl From<evse_core::shedding::Settings> for SheddingFields {
     }
 }
 
-/// v3 installer record (m2-load-shedding D8): the v2 fields, then the shedding settings.
-pub fn installer_v3_bytes(max_ma: u32, phases: u8, s: &SheddingFields) -> Vec<u8> {
-    envelope(2, 3, &installer_v3_payload(max_ma, phases, s))
+/// An installer record with shedding settings (m2-load-shedding D8), solar never set.
+pub fn installer_shedding_bytes(max_ma: u32, phases: u8, s: &SheddingFields) -> Vec<u8> {
+    installer_solar_bytes(max_ma, phases, s, &SolarFields::DEFAULT)
 }
 
-fn installer_v3_payload(max_ma: u32, phases: u8, s: &SheddingFields) -> Vec<u8> {
+fn limits_and_shedding_payload(max_ma: u32, phases: u8, s: &SheddingFields) -> Vec<u8> {
     let mut p = varint(u64::from(max_ma));
     p.extend([phases, u8::from(s.enabled)]);
     p.extend(varint(u64::from(s.power_limit_w)));
@@ -298,7 +324,7 @@ fn installer_v3_payload(max_ma: u32, phases: u8, s: &SheddingFields) -> Vec<u8> 
     p
 }
 
-/// The solar settings of a v4 installer record, in postcard order.
+/// The solar settings of an installer record, in postcard order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SolarFields {
     pub enabled: bool,
@@ -341,36 +367,36 @@ impl From<evse_core::solar::Settings> for SolarFields {
     }
 }
 
-/// v4 installer record (m2-solar-divert D7): the v3 fields, then the solar settings.
-pub fn installer_v4_bytes(
+/// An installer record with solar settings (m2-solar-divert D7).
+pub fn installer_solar_bytes(
     max_ma: u32,
     phases: u8,
     s: &SheddingFields,
     solar: &SolarFields,
 ) -> Vec<u8> {
-    let mut p = installer_v3_payload(max_ma, phases, s);
+    let mut p = limits_and_shedding_payload(max_ma, phases, s);
     p.extend([u8::from(solar.enabled), solar.reference]);
     p.extend(varint(u64::from(solar.accepted_w)));
     p.extend(varint(u64::from(solar.hold_s)));
     p.push(solar.battery);
-    envelope(2, 4, &p)
+    stored(2, &p)
 }
 
-/// v1 credentials record: alg 1, 10000 iterations, the given salt and hash bytes.
+/// A credentials record: alg 1, 10000 iterations, the given salt and hash bytes.
 pub fn credentials_bytes(salt: u8, hash: u8) -> Vec<u8> {
     let mut p = vec![1u8];
     p.extend(varint(10_000));
     p.extend([salt; 16]);
     p.extend([hash; 32]);
-    envelope(4, 1, &p)
+    stored(4, &p)
 }
 
-/// System payload for the v1 schema, with no extra host names.
+/// System payload with no extra host names.
 pub fn system_payload(mv: u32, host: &str, ssid: &str, psk: &str, sntp: &str) -> Vec<u8> {
     system_payload_with(mv, host, ssid, psk, sntp, &[])
 }
 
-/// System payload for the v1 schema with a list of extra host names (postcard: a varint
+/// System payload with a list of extra host names (postcard: a varint
 /// count, then each name as a length-prefixed string).
 pub fn system_payload_with(
     mv: u32,
@@ -391,12 +417,12 @@ pub fn system_payload_with(
     p
 }
 
-/// v1 provisioning record: the AP password as a postcard string.
+/// A provisioning record: the AP password as a postcard string.
 pub fn provisioning_bytes(ap_psk: &str) -> Vec<u8> {
-    envelope(5, 1, &string(ap_psk))
+    stored(5, &string(ap_psk))
 }
 
-/// v1 energy record (m2-phases-energy-meter D4): three varints, then two postcard bools.
+/// An energy record (m2-phases-energy-meter D4): three varints, then two postcard bools.
 pub fn energy_bytes(
     total_mwh: u64,
     session_mwh: u64,
@@ -409,17 +435,17 @@ pub fn energy_bytes(
     p.extend(varint(u64::from(session_time_s)));
     p.push(u8::from(session_open));
     p.push(u8::from(importable));
-    envelope(6, 1, &p)
+    stored(6, &p)
 }
 
-/// The fields of a v1 energy record, parsed without the crate's decoder; `None` when the CRC,
+/// The fields of an energy record without entries, parsed without the crate's decoder; `None` when the CRC,
 /// key, version or layout is wrong.
 pub fn energy_value(bytes: &[u8]) -> Option<(u64, u64, u32, bool, bool)> {
     if bytes.len() < 6 {
         return None;
     }
     let (body, crc) = bytes.split_at(bytes.len() - 4);
-    if crc32(body).to_le_bytes() != crc || body[0] != 6 || body[1] != 1 {
+    if crc32(body).to_le_bytes() != crc || body[0] != 6 || body[1] != 0x80 {
         return None;
     }
     let mut p = &body[2..];
@@ -485,8 +511,8 @@ impl Core1 {
     }
 }
 
-/// The fields of an MQTT record (m2-mqtt-client D7, D11), in postcard order. `use_retained` is
-/// carried from v2 on, `limit_topic` from v3 on.
+/// The fields of an MQTT record (m2-mqtt-client D7, D11), in postcard order, without the solar topics
+/// and the options.
 #[derive(Clone, Copy)]
 pub struct MqttFields<'a> {
     pub enabled: bool,
@@ -528,8 +554,14 @@ impl MqttFields<'static> {
     };
 }
 
-/// The v1 postcard fields (the stored record of build b6b6e61).
-fn mqtt_v1_payload(f: &MqttFields<'_>) -> Vec<u8> {
+/// An MQTT record with every field (m2-solar-divert D8, m3-mqtt-discovery D7): `f`, the topics of
+/// battery power and solar power for the car, and the options "Home Assistant" and "accept commands".
+pub fn mqtt_full_bytes(
+    f: &MqttFields<'_>,
+    battery: &str,
+    solar: &str,
+    options: [bool; 2],
+) -> Vec<u8> {
     let mut p = vec![u8::from(f.enabled)];
     p.extend(string(f.host));
     p.extend(varint(u64::from(f.port)));
@@ -540,70 +572,27 @@ fn mqtt_v1_payload(f: &MqttFields<'_>) -> Vec<u8> {
     for t in f.topics {
         p.extend(string(t));
     }
-    p
-}
-
-/// v1 MQTT record (what build b6b6e61 stored): the key 7 envelope around the v1 fields;
-/// `use_retained` is not part of it.
-pub fn mqtt_v1_bytes(f: &MqttFields<'_>) -> Vec<u8> {
-    envelope(7, 1, &mqtt_v1_payload(f))
-}
-
-fn mqtt_v2_payload(f: &MqttFields<'_>) -> Vec<u8> {
-    let mut p = mqtt_v1_payload(f);
     p.push(u8::from(f.use_retained));
-    p
-}
-
-/// v2 MQTT record: the v1 fields, then the option's byte; `limit_topic` is not part of it.
-pub fn mqtt_v2_bytes(f: &MqttFields<'_>) -> Vec<u8> {
-    envelope(7, 2, &mqtt_v2_payload(f))
-}
-
-/// v3 MQTT record: the v2 fields, then the dynamic limit's topic.
-pub fn mqtt_bytes(f: &MqttFields<'_>) -> Vec<u8> {
-    let mut p = mqtt_v2_payload(f);
-    p.extend(string(f.limit_topic));
-    envelope(7, 3, &p)
-}
-
-/// v4 MQTT record (m2-solar-divert D8): the v3 fields, then the topics of battery power and solar
-/// power for the car.
-pub fn mqtt_v4_bytes(f: &MqttFields<'_>, battery: &str, solar: &str) -> Vec<u8> {
-    let mut p = mqtt_v2_payload(f);
     for t in [f.limit_topic, battery, solar] {
         p.extend(string(t));
     }
-    envelope(7, 4, &p)
-}
-
-/// v5 MQTT record (m3-mqtt-discovery D7), the only one the encoder writes: the v4 fields, then the
-/// options "Home Assistant" and "accept commands".
-pub fn mqtt_v5_bytes(
-    f: &MqttFields<'_>,
-    battery: &str,
-    solar: &str,
-    options: [bool; 2],
-) -> Vec<u8> {
-    let v4 = mqtt_v4_bytes(f, battery, solar);
-    let mut p = v4[2..v4.len() - 4].to_vec();
     p.extend(options.map(u8::from));
-    envelope(7, 5, &p)
+    stored(7, &p)
 }
 
-/// What the encoder writes for `f` alone: no solar topic, both options off.
-pub fn mqtt_stored_bytes(f: &MqttFields<'_>) -> Vec<u8> {
-    mqtt_v5_bytes(f, "", "", [false; 2])
+/// `f` alone: no solar topic, both options off.
+pub fn mqtt_bytes(f: &MqttFields<'_>) -> Vec<u8> {
+    mqtt_full_bytes(f, "", "", [false; 2])
 }
 
-/// The broker host (second field) of an MQTT record of any version, parsed without the crate's decoder;
-/// `None` when the CRC, key or version is wrong.
+/// The broker host (second field) of an MQTT record, parsed without the crate's decoder; `None`
+/// when the CRC, key or version is wrong.
 pub fn mqtt_host(bytes: &[u8]) -> Option<String> {
     if bytes.len() < 6 {
         return None;
     }
     let (body, crc) = bytes.split_at(bytes.len() - 4);
-    if crc32(body).to_le_bytes() != crc || body[0] != 7 || !matches!(body[1], 1..=5) {
+    if crc32(body).to_le_bytes() != crc || body[0] != 7 || body[1] != 0x80 {
         return None;
     }
     let p = &body[2..];

@@ -19,15 +19,14 @@ options:
   --wifi-ssid S --hostname H  system record (the passphrase is wifi_psk in --secrets)
   --sntp-server S             SNTP server of the system record: host name or IPv4 address,
                               empty disables SNTP (default pool.ntp.org)
-  --installer-max-ma N        installer record (commissions the unit)
-  --phases 1|3                phase count of the installer record (v2); without it the record
-                              is v1, single-phase and read as defaulted
+  --installer-max-ma N        installer record (commissions the unit; needs --phases)
+  --phases 1|3                phase count of the installer record
   --shedding-power-limit-w N --shedding-current-limit-ma N
   --shedding-refresh-delay-s N --shedding-fallback stop|min --shedding-rise-filter-s N
-  --shedding-disabled         load shedding settings of the installer record (v3; needs --phases);
+  --shedding-disabled         load shedding settings of the installer record;
                               any of them enables shedding, except with --shedding-disabled, and
                               the others keep their defaults
-  --solar                     solar charging on in the installer record (v4; needs --phases)
+  --solar                     solar charging on in the installer record
   --solar-reference grid|solar_power --solar-accepted-grid-power-w N --solar-hold-s N
   --solar-battery none|battery_first|car_first
   --solar-disabled            the other solar settings; any of them turns the option on, except with
@@ -37,20 +36,20 @@ options:
                               user record in mode Off, Solar or Scheduled (else Normal)
   --user-limit-ma N           permanent limit of the user record
   --session-limit-s N | --session-limit-wh N
-                              session limit of the user record (v2): 300 to 86400 s of charging
+                              session limit of the user record: 300 to 86400 s of charging
                               or 1000 to 200000 Wh
   --session-limit-from N      the session when it was set, in its unit (default 0)
   --session-limit-reached     the limit is reached
   --schedule-slot DAYS,START,END
-                              a weekly slot of the user record (v3), 6 at most: days as a sum
+                              a weekly slot of the user record, 6 at most: days as a sum
                               (Monday 1 to Sunday 64), local minutes of the day
   --schedule-zone NAME,OFFSET[,SUMMER,MONTH,WEEK,DAY,MINUTE,MONTH,WEEK,DAY,MINUTE]
                               its time zone, offsets in minutes; the summer offset, then when it
                               starts and ends: week 1 to 4 or 5 for the last, day 1 = Monday
   --schedule-goal-wh N --schedule-sun-outside
   --schedule-disabled         any of the others turns the schedule on, except with this one
-  --aged-for-installer-ma N   store the user record again until the next store of an
-                              installer maximum of N mA collects garbage (L2 tests)
+  --aged-for-installer-ma N   store the user record again until its next store, and that of an
+                              installer maximum of N mA, collect garbage (L2 tests)
   --with-energy               write a zero energy record (the sixth key of the map)
   --aged-for-energy           write a zero energy record, then store the user record again until
                               the next energy store collects garbage (L2 tests)

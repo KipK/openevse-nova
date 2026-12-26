@@ -501,12 +501,12 @@ def test_off_behind_a_collecting_installer_store(cache_lines, low_heap, six_keys
 def test_off_whose_own_store_collects():
     """m1-config D6 "Off stored within 1000 ms" with the Off's own store collecting garbage, made deterministic: the
     unit's map is aged (`nova-nvs --aged-for-installer-ma`) until a store of an installer record would collect, and
-    a user record is no smaller, so the Off's store collects. From the guest uptime read before the POST to the
+    one of the user record too, so the Off's store collects. From the guest uptime read before the POST to the
     stored record bounds the latency from above: asserted < 1000 ms."""
     _needs("NOVA_L2_CONFIG")
     workdir = _workdir("own-gc")
     nvs = nova_nvs_image(workdir, "aged", ["--fixture", "l2", "--hostname", "nova-l2", "--sntp-server", "",
-                                           "--installer-max-ma", "16000", "--user-limit-ma", "16000",
+                                           "--installer-max-ma", "16000", "--phases", "1", "--user-limit-ma", "16000",
                                            "--aged-for-installer-ma", "20000"])
     emu = Emu("esp32s3", copy_with_nvs(_image("dual"), workdir, "aged", nvs), workdir / "aged.log", timeout_s=180)
     try:
@@ -541,7 +541,7 @@ def test_off_behind_a_collecting_normal_store_without_cache():
     _needs("NOVA_L2_CONFIG")
     workdir = _workdir("normal-gc")
     nvs = nova_nvs_image(workdir, "aged", ["--fixture", "l2", "--hostname", "nova-l2", "--sntp-server", "",
-                                           "--installer-max-ma", "16000", "--user-off",
+                                           "--installer-max-ma", "16000", "--phases", "1", "--user-off",
                                            "--aged-for-installer-ma", "20000"])
     emu = Emu("esp32s3", copy_with_nvs(_image("dual"), workdir, "aged", nvs), workdir / "aged.log", timeout_s=180)
     try:
@@ -579,7 +579,7 @@ def _marked_unit(image: Path, workdir: Path, name: str) -> Emu:
     """A commissioned unit on esp-emu's network, no controller, `otadata` pending: the mark runs about 31 s after
     the start."""
     nvs = nova_nvs_image(workdir, name, ["--fixture", "l2", "--hostname", "nova-l2", "--sntp-server", "",
-                                         "--installer-max-ma", "16000", "--user-limit-ma", "16000"])
+                                         "--installer-max-ma", "16000", "--phases", "1", "--user-limit-ma", "16000"])
     flash = copy_with_nvs(image, workdir, name, nvs)
     seed_otadata(flash, STATE_PENDING)
     return Emu("esp32s3", flash, workdir / f"{name}.log", timeout_s=180)
@@ -646,7 +646,7 @@ def test_wear_of_user_writes_through_the_api():
     image = _image("dual")
     workdir = _workdir("wear")
     nvs = nova_nvs_image(workdir, "wear", ["--fixture", "l2", "--hostname", "nova-l2", "--sntp-server", "",
-                                           "--installer-max-ma", "32000", "--user-limit-ma", "16000"])
+                                           "--installer-max-ma", "32000", "--phases", "1", "--user-limit-ma", "16000"])
     emu = Emu("esp32s3", copy_with_nvs(image, workdir, "wear", nvs), workdir / "wear.log",
               timeout_s=WEAR_WRITES * 6 + 900)
 

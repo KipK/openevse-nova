@@ -1,6 +1,6 @@
 //! The map with records at the size limit (change `m2-load-shedding`, task 2.4, design D9): seven
 //! records of `MAX_RECORD_LEN` take 4,032 of the 4,088 B of a page (const-asserted in `map.rs`).
-//! The largest real record is the MQTT one, 550 B.
+//! The largest real record is the MQTT one, up to that limit.
 use core::future::Future;
 use core::pin::pin;
 use core::task::{Context, Poll, Waker};
@@ -57,8 +57,8 @@ fn full(len: usize) -> (Map, Model) {
     (map, model)
 }
 
-/// The largest MQTT record (`config`'s golden).
-const LARGEST_MQTT: usize = 550;
+/// The MQTT record with six topics of the maximum length and no solar topic.
+const SIX_TOPICS_MQTT: usize = 554;
 
 /// Every kind at the size limit: a page holds the seven newest items, no store is ever refused, no
 /// store erases more than one sector, and every record reads back.
@@ -94,7 +94,7 @@ fn every_kind_at_the_limit_never_fills_the_partition() {
 fn a_power_cut_in_a_collection_with_every_kind_at_the_limit_loses_nothing() {
     // The steps are odd, so the cuts fall on every offset of the 4-byte flash word.
     for (stored, len, step) in [
-        (RecordKey::Mqtt, LARGEST_MQTT, 5),
+        (RecordKey::Mqtt, SIX_TOPICS_MQTT, 5),
         (RecordKey::Mqtt, MAX_RECORD_LEN, 13),
         (RecordKey::User, MAX_RECORD_LEN, 13),
         (RecordKey::User, 30, 13),
@@ -147,7 +147,7 @@ enum Op {
 }
 
 fn len() -> impl Strategy<Value = usize> {
-    prop_oneof![1 => 1..=MAX_RECORD_LEN, 2 => Just(LARGEST_MQTT), 2 => Just(MAX_RECORD_LEN)]
+    prop_oneof![1 => 1..=MAX_RECORD_LEN, 2 => Just(SIX_TOPICS_MQTT), 2 => Just(MAX_RECORD_LEN)]
 }
 
 proptest! {

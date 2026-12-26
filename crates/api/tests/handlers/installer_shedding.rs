@@ -6,7 +6,7 @@ use config::RecordKey;
 use evse_core::shedding::Settings;
 
 use crate::contract::assert_declared;
-use crate::installer::{v1_unit, Rig};
+use crate::installer::{unreadable_unit, Rig};
 use crate::samples::{error_exchange, exchange, sample, Exchange};
 
 const SHEDDING: &str = "/api/v1/installer/shedding";
@@ -162,7 +162,7 @@ fn scenario_no_installer_limits_yet() {
 
 #[test]
 fn scenario_no_chosen_phase_count_yet() {
-    let mut rig = v1_unit();
+    let mut rig = unreadable_unit();
     rig.config.image_confirmed();
     assert!(rig.config.installer_phases_defaulted());
     refused(&mut rig, DOC, 409, LIMITS_NOT_SET);

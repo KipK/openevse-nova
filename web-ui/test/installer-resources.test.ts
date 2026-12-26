@@ -461,9 +461,12 @@ it('scenario_installer_changes_the_phase_count sends phases 3 with the unchanged
 
 it('scenario_defaulted_phase_count asks for a confirmation before saving', async () => {
   fake.http.on('PUT', limits, json(200, limit));
-  await start({ reads: [json(200, { ...limit, phases_defaulted: true })] });
+  // The installer record is unreadable: no maximum either, so this is a commissioning too.
+  await start({ reads: [json(200, { ...limit, max_current_ma: null, phases_defaulted: true })] });
   await open('Installer maximum');
-  expect(screen.getByText(/never saved and shows single-phase by default/)).toBeTruthy();
+  expect(screen.getByText(/cannot read the saved limits/)).toBeTruthy();
+  await set(maximum(), '32');
+  await fireEvent.click(screen.getByRole('checkbox', { name: 'I confirm commissioning.' }));
   expect(button('Save').disabled).toBe(true);
   await fireEvent.submit(maximum().form!);
   expect(writes('PUT', limits)).toHaveLength(0);
@@ -489,13 +492,13 @@ it('labels the nominal voltage as the voltage per phase', async () => {
   expect(screen.getByLabelText('Voltage per phase (V, line to neutral in three-phase)')).toBeTruthy();
 });
 
-it('explains a three-phase refusal before the image mark and an invalid phase count', async () => {
+it('explains a refusal before the image mark and an invalid phase count', async () => {
   fake.http.on('PUT', limits, apiError(409, 'image_not_confirmed'), apiError(422, 'invalid_field', { field: 'phases', allowed: [1, 3] }));
   await start();
   await open('Installer maximum');
   await fireEvent.click(screen.getByRole('radio', { name: 'Three-phase' }));
   await open('Save');
-  expect(screen.getByText(/before this firmware is confirmed/)).toBeTruthy();
+  expect(screen.getByText(/^Cannot save until this firmware is confirmed/)).toBeTruthy();
   await open('Save');
   expect(screen.getByText('The phase count must be single-phase or three-phase.')).toBeTruthy();
 });
@@ -561,13 +564,13 @@ it.each([['session_changing', 409, /vehicle connection is changing/], ['busy', 5
     expect(section('energy').getByText('Meter updated.')).toBeTruthy();
   });
 
-it('image_not_confirmed on the energy page says the meter is not available yet, not the three-phase message', async () => {
+it('image_not_confirmed on the energy page says the meter is not available yet, not that a setting cannot be saved', async () => {
   fake.http.on('POST', energy + '/reset', apiError(409, 'image_not_confirmed'));
   await openEnergy([json(200, meter), json(200, meter)]);
   await open('Reset the meter');
   await open('Confirm: set the total to 0');
   expect(section('energy').getByText(/Not available until this firmware is confirmed/)).toBeTruthy();
-  expect(screen.queryByText(/Three-phase cannot be saved/)).toBeNull();
+  expect(screen.queryByText(/Cannot save until this firmware/)).toBeNull();
 });
 
 it('re-reads the energy resource when the import confirmation opens, and moves focus into the panel', async () => {

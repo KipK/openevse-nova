@@ -20,7 +20,7 @@ use std::task::{Context, Poll, Waker};
 use std::{format, vec};
 
 use config::{
-    encode, encode_version, validate_ap_psk, validate_installer, validate_mqtt, validate_schedule,
+    encode, validate_ap_psk, validate_installer, validate_mqtt, validate_schedule,
     validate_session_limit, validate_shedding, validate_solar, validate_system, validate_user,
     Credentials, EnergyRecord, Installer, MqttInput, MqttMeasurementsInput, Provisioning, Record,
     RecordKey, Secret, SheddingInput, SolarInput, SystemInput, UserRecord,
@@ -159,15 +159,12 @@ pub struct Spec {
     pub mqtt: Option<MqttSpec>,
     pub ap_psk: Option<String>,
     pub installer_max_ma: Option<u32>,
-    /// Phase count of the installer record (`--phases`, 1 or 3): written in v2. `None`: a v1
-    /// record, single-phase and read as defaulted, as on a unit from before the phase count
-    /// (m2-phases-energy-meter D9).
+    /// Phase count of the installer record (`--phases`, 1 or 3), which every installer record
+    /// needs.
     pub installer_phases: Option<u8>,
-    /// Load shedding settings: the installer record is written in v3 (needs `installer_phases`).
-    /// `None`: v1 or v2, a record from before these settings.
+    /// Load shedding settings of the installer record. `None`: never set.
     pub shedding: Option<SheddingSpec>,
-    /// Solar settings: the installer record is written in v4 when they differ from the defaults
-    /// (needs `installer_phases`). `None`: a record from before them.
+    /// Solar settings of the installer record. `None`: never set.
     pub solar: Option<SolarSpec>,
     pub user_off: bool,
     /// Mode Solar in the user record, whatever `solar` says; exclusive with `user_off`.
@@ -176,16 +173,16 @@ pub struct Spec {
     /// with the two others.
     pub user_scheduled: bool,
     pub user_limit_ma: Option<u32>,
-    /// The session limit of the user record, which is then written in v2 (m2-session-limits D6).
+    /// The session limit of the user record (m2-session-limits D6).
     pub session_limit: Option<SessionLimit>,
-    /// The schedule of the user record, which is then written in v3 (m2-schedule-boost D8).
+    /// The schedule of the user record (m2-schedule-boost D8).
     pub schedule: Option<Schedule>,
     pub installer_pin: Option<String>,
     /// Salt of the credentials record. `None`: 16 bytes of the host's `/dev/urandom`.
     pub pin_salt: Option<[u8; 16]>,
-    /// Store the user record again until the next store of an installer record of this maximum
-    /// collects garbage (erases a sector): the L2 image of an Off queued behind a collecting
-    /// store (`m1-firmware-integration` task 7.2).
+    /// Store the user record again until the next store collects garbage (erases a sector), be it of
+    /// the user record or of an installer record of this maximum: the L2 images of an Off whose
+    /// own store collects, or queued behind one that does (`m1-firmware-integration` task 7.2).
     pub aged_for_installer_ma: Option<u32>,
     /// Write a zero energy record (the sixth key of the map; `aged_for_energy` implies it).
     pub with_energy: bool,
@@ -224,8 +221,7 @@ pub fn build_image(spec: &Spec, size: u32) -> Result<Vec<u8>, String> {
         let mut map = RecordMap::new(&mut flash, 0..size).map_err(|e| format!("map: {e:?}"))?;
         for record in records(spec)? {
             let key = record.key();
-            let bytes =
-                encode_record(spec, &record).map_err(|e| format!("{key:?} record: {e:?}"))?;
+            let bytes = encode(&record).map_err(|e| format!("{key:?} record: {e:?}"))?;
             block_on(map.store(key, &bytes)).map_err(|e| format!("storing {key:?}: {e:?}"))?;
             if key == RecordKey::User {
                 user = Some(bytes);
@@ -234,23 +230,26 @@ pub fn build_image(spec: &Spec, size: u32) -> Result<Vec<u8>, String> {
     }
     if let Some(ma) = spec.aged_for_installer_ma {
         let installer = installer_of(spec, ma)?;
-        let installer = encode_record(spec, &Record::Installer(installer))
-            .map_err(|e| format!("installer: {e:?}"))?;
+        let installer =
+            encode(&Record::Installer(installer)).map_err(|e| format!("installer: {e:?}"))?;
         let user = user.as_ref().ok_or("aging needs a user record")?;
         let mut stores = 0;
-        while !store_collects(flash.bytes(), RecordKey::Installer, &installer)? {
+        // The user record can be the smaller one, and still fit where the other does not.
+        while !store_collects(flash.bytes(), RecordKey::Installer, &installer)?
+            || !store_collects(flash.bytes(), RecordKey::User, user)?
+        {
             stores += 1;
             if stores > AGE_STORES_MAX {
                 return Err(format!(
-                    "no collecting installer store after {AGE_STORES_MAX} user stores"
+                    "no collecting store after {AGE_STORES_MAX} user stores"
                 ));
             }
             store_loaded(&mut flash, RecordKey::User, user)?;
         }
     }
     if spec.aged_for_energy {
-        let energy = encode_record(spec, &Record::Energy(EnergyRecord::ZERO))
-            .map_err(|e| format!("energy: {e:?}"))?;
+        let energy =
+            encode(&Record::Energy(EnergyRecord::ZERO)).map_err(|e| format!("energy: {e:?}"))?;
         let user = user.as_ref().ok_or("aging needs a user record")?;
         let mut stores = 0;
         while !store_collects(flash.bytes(), RecordKey::Energy, &energy)? {
@@ -264,18 +263,6 @@ pub fn build_image(spec: &Spec, size: u32) -> Result<Vec<u8>, String> {
         }
     }
     Ok(flash.into_inner())
-}
-
-/// The installer record in v1 without [`Spec::installer_phases`], in v2 without [`Spec::shedding`]
-/// and [`Spec::solar`]; every other record in its current version.
-fn encode_record(spec: &Spec, record: &Record) -> Result<config::RecordBytes, config::FieldError> {
-    match record {
-        Record::Installer(_) if spec.installer_phases.is_none() => encode_version(record, 1),
-        Record::Installer(_) if spec.shedding.is_none() && spec.solar.is_none() => {
-            encode_version(record, 2)
-        }
-        _ => encode(record),
-    }
 }
 
 /// Stores `bytes` under `key` on a loaded map over `flash` (the firmware's order: load, then
@@ -300,11 +287,10 @@ fn store_collects(image: &[u8], key: RecordKey, bytes: &[u8]) -> Result<bool, St
 
 /// The installer record of `spec` with the maximum `ma`.
 fn installer_of(spec: &Spec, ma: u32) -> Result<Installer, String> {
-    let mut installer = validate_installer(ma, spec.installer_phases.unwrap_or(1))
-        .map_err(|e| format!("installer: {e:?}"))?;
-    if spec.installer_phases.is_none() && (spec.shedding.is_some() || spec.solar.is_some()) {
-        return Err("the --shedding and --solar options need --phases".into());
-    }
+    let phases = spec
+        .installer_phases
+        .ok_or("an installer record needs --phases")?;
+    let mut installer = validate_installer(ma, phases).map_err(|e| format!("installer: {e:?}"))?;
     if let Some(s) = &spec.shedding {
         let shedding = validate_shedding(&SheddingInput {
             enabled: s.enabled,
@@ -481,15 +467,15 @@ pub fn ap_psk_matches(image: &[u8], ap_psk: &str) -> Result<Option<bool>, String
 }
 
 /// One line per record of an image, without any secret: the key, whether it decodes and, when it
-/// does, its version; then mode Solar or Scheduled, the session limit, the schedule and the solar
+/// does, its format; then mode Solar or Scheduled, the session limit, the schedule and the solar
 /// settings where they are stored.
 pub fn inspect_image(image: &[u8]) -> Result<Vec<String>, String> {
     let mut lines: Vec<String> = load_records(image)?
         .iter()
         .map(|(key, bytes)| {
-            // The version byte follows the key; it means something only once the record decoded.
+            // The format byte follows the key; it means something only once the record decoded.
             let (state, details) = match (config::decode(*key, bytes), bytes.get(1)) {
-                (Ok(record), Some(version)) => (format!("ok, v{version}"), details_of(&record)),
+                (Ok(record), Some(format)) => (format!("ok, {format:#04x}"), details_of(&record)),
                 _ => ("unreadable".into(), String::new()),
             };
             format!("{key:?}: {state} ({} B){details}", bytes.len())

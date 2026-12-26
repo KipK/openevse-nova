@@ -150,7 +150,7 @@ def test_scenario_format_cut_short(image, chip, workdir):
 def _corrupted_image(image: Path, workdir: Path, name: str) -> Path:
     """A commissioned `nova-nvs` image (installer 16000, user Off, credentials) with one byte written in a
     page that must be blank: the map reports corruption (nvs-map `an_open_page_that_is_not_blank_latches`)."""
-    good = nova_nvs_image(workdir, name, ["--installer-max-ma", "16000", "--user-off"]).read_bytes()
+    good = nova_nvs_image(workdir, name, ["--installer-max-ma", "16000", "--phases", "1", "--user-off"]).read_bytes()
     damaged = bytearray(good)
     assert damaged[3 * SECTOR + 100] == 0xFF
     damaged[3 * SECTOR + 100] = 0x7F
@@ -216,7 +216,7 @@ def _table_without_nvs(flash: Path) -> None:
 def test_scenario_no_nvs_partition(image, chip, workdir):
     """A partition table without `nvs`: every record is unreadable (gate closed, recovery required), and
     nothing is written anywhere, in particular not where `nvs` used to be."""
-    decoy = nova_nvs_image(workdir, "no-nvs", ["--installer-max-ma", "16000", "--user-off"])
+    decoy = nova_nvs_image(workdir, "no-nvs", ["--installer-max-ma", "16000", "--phases", "1", "--user-off"])
     flash = copy_with_nvs(image, workdir, "no-nvs", decoy)
     _table_without_nvs(flash)
     assert all(row[1] != nv.SUBTYPE_NVS for row in nv.read_table(flash))
@@ -237,9 +237,10 @@ def test_scenario_repartitioned_unit(image, chip, workdir):
     """`nvs` moved (0x3D0000, where `spiffs` was): Nova reads its records there, not at 0x9000, and on
     esp32s3 also writes there (the user record missing from the image is stored at run time)."""
     new_off, size = 0x3D0000, 0x5000
-    args = ["--installer-max-ma", "16000"]
+    args = ["--installer-max-ma", "16000", "--phases", "1"]
     mine = nova_nvs_image(workdir, "moved-mine", args, size=size)
-    decoy = nova_nvs_image(workdir, "moved-decoy", ["--installer-max-ma", "10000", "--user-off"], size=size)
+    decoy = nova_nvs_image(workdir, "moved-decoy", ["--installer-max-ma", "10000", "--phases", "1", "--user-off"],
+                           size=size)
     flash = copy_with_nvs(image, workdir, "moved", decoy)  # at the old offset 0x9000
     nv.place(flash, new_off, mine.read_bytes())
     rows = []

@@ -2,34 +2,34 @@
 
 ## ADDED Requirements
 
-### Requirement: The initial storage transition is offline
-The first extensible installation SHALL pair a compatible firmware with fresh or host-restored storage. A trial over pre-transition Nova records SHALL NOT convert, erase or modify them or confirm the image. Recovery across the boundary SHALL use matching firmware and data.
+### Requirement: An update over storage of an earlier format is not kept
+A new image that starts over storage whose intact records are all of an earlier format SHALL NOT mark itself valid, SHALL write and erase no record, and SHALL leave the return to the previous image to the next restart.
 
-#### Scenario: Unsupported trial
-- **WHEN** a trial boots over a map containing pre-transition records
-- **THEN** the map remains untouched, charging is inhibited and the trial stays unconfirmed
+#### Scenario: Update on a unit that was not converted
+- **WHEN** a new image is installed over the air on a unit whose records are of an earlier format, and the unit restarts after more than 30 s
+- **THEN** the image did not permit charging and was not marked valid, the records are unchanged, and the previous image starts
 
-## MODIFIED Requirements
+#### Scenario: Off on a unit that was not converted
+- **WHEN** a user chooses mode Off while that image runs, and the unit restarts
+- **THEN** the change was reported as not saved, and the previous image starts in the mode stored before the update
 
-### Requirement: An unconfirmed image writes no new record format
-Until confirmation Nova SHALL use only record kinds and majors supported by the rollback image. Unsupported writes SHALL wait unless already subject to refusal. Supported writes SHALL retain unknown optional entries. Off SHALL never wait for confirmation on compatible storage.
+### Requirement: An unconfirmed image writes only what the previous image reads
+Until the running image is marked valid, the firmware SHALL write a configuration record only of a kind and a format version that every image it may roll back to can read, and SHALL defer or refuse any other write. On writable storage, a change to mode Off SHALL never wait for the mark. The previous image SHALL ignore an option it does not know in such a record.
 
 #### Scenario: Change during the first 30 s
-- **WHEN** the current limit is reduced 5 s after a compatible trial boot
-- **THEN** the rollback image reads the reduced limit after a successful save
+- **WHEN** a user changes the permanent limit 5 s after a new image booted, before its mark, and the image rolls back after the write
+- **THEN** the previous image reads the new limit
 
 #### Scenario: Absent record of a new kind before the mark
-- **WHEN** a trial would introduce an unsupported kind
-- **THEN** rollback finds no such item
+- **WHEN** an unconfirmed image would create a record of a kind or version the previous image cannot read
+- **THEN** that write waits until the image is marked valid or is refused, and a rollback before then finds no such record
 
-#### Scenario: Compatible trial rewrite
-- **WHEN** a trial saves Off alongside a schedule, session limit and unknown option
-- **THEN** rollback reads Off, the schedule, limit and unchanged option
+#### Scenario: Off before the mark
+- **WHEN** mode Off is chosen with a schedule and a session limit set, before the mark, and the image then rolls back
+- **THEN** the previous image starts in mode Off with the schedule, the session limit and the stored limits, and no warning about lost user settings
 
-#### Scenario: MQTT before confirmation
-- **WHEN** a trial receives an MQTT settings change
-- **THEN** the change is refused without a queued write and rollback finds the original MQTT record
+## REMOVED Requirements
 
-#### Scenario: Older format before the mark
-- **WHEN** a trial finds a pre-transition envelope before confirmation
-- **THEN** the trial refuses to write or confirm and leaves recovery to the matching prior image
+### Requirement: An unconfirmed image writes no new record format
+**Reason**: It described several versions of a record, chosen by its content.
+**Migration**: None. "An unconfirmed image writes only what the previous image reads" keeps the rest.

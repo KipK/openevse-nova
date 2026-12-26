@@ -517,14 +517,6 @@ fn limits_body(max: u32, saved: bool) -> String {
     )
 }
 
-/// A commissioning before the image mark creates the record in the format without a phase count
-/// (D9): the phase count is defaulted.
-fn commissioned_body(max: u32) -> String {
-    format!(
-        r#"{{"max_current_ma":{max},"phases":1,"phases_defaulted":true,"saved":true,"apply_pending":false}}"#
-    )
-}
-
 fn put(max: u32) -> String {
     format!(r#"{{"max_current_ma":{max},"phases":1}}"#)
 }
@@ -579,7 +571,7 @@ fn scenario_commissioning_sets_the_running_limit() {
     assert_eq!(rig.get_limits().body, limits_body_null());
     let ex = rig.put_through(&put(32_000), true);
     sample("InstallerLimits", "commissioned", &ex);
-    assert_eq!((ex.status, ex.body), (200, commissioned_body(32_000)));
+    assert_eq!((ex.status, ex.body), (200, limits_body(32_000, true)));
     assert_eq!(rig.commissionings, [(32_000, 32_000)]);
     assert_eq!(rig.h.ch.settings().permanent_ma, 32_000, "not 6000 mA");
     assert_eq!(rig.running_ma(), 32_000);
@@ -804,7 +796,7 @@ fn superseded_commissioning_put_still_sets_the_user_limit() {
     rig.flash_all(true);
     rig.apply_all();
     let ex = rig.poll(second).expect("applied");
-    assert_eq!(ex.body, commissioned_body(24_000));
+    assert_eq!(ex.body, limits_body(24_000, true));
     assert_eq!(rig.applied, [24_000], "the superseded 32000 never ran");
     assert_eq!(rig.commissionings, [(24_000, 24_000)]);
     assert_eq!(rig.h.ch.settings().permanent_ma, 24_000);
@@ -943,7 +935,7 @@ fn a_commissioning_waits_for_the_latch() {
     assert_eq!(rig.commissionings, [(24_000, 24_000)]);
     assert_eq!(
         rig.poll(ticket).expect("done").body,
-        commissioned_body(24_000)
+        limits_body(24_000, true)
     );
 }
 
@@ -1009,7 +1001,7 @@ enum Action {
         /// 1 or 3 (m2-phases-energy-meter D9).
         phases: u8,
     },
-    /// The image is marked: installer v2 may be written.
+    /// The image is marked: no write of the limits waits for it.
     Mark,
     Poll {
         session: usize,
@@ -1144,15 +1136,10 @@ fn run_actions(initial: Option<u32>, actions: &[Action]) -> Result<(), TestCaseE
                 }
                 let writing = rig.writing.is_some();
                 let resetting = rig.config.is_resetting() || rig.slots.is_latched();
-                let marked = rig.config.is_image_confirmed();
                 match rig.stage_phases(max_ma, phases) {
                     Ok(ticket) => {
                         prop_assert!(!writing && !resetting);
                         handlers[session] = Some((ticket, max_ma, rig.stages));
-                    }
-                    // Before the mark, over an absent record (D9, safety review B1).
-                    Err(ApiError::ImageNotConfirmed) => {
-                        prop_assert!(phases == 3 && !marked);
                     }
                     Err(e) => {
                         prop_assert!(e == ApiError::Busy && (writing || resetting), "{:?}", e);
@@ -1160,7 +1147,7 @@ fn run_actions(initial: Option<u32>, actions: &[Action]) -> Result<(), TestCaseE
                         assert_declared("PUT", LIMITS, &ex);
                     }
                 }
-                // A three-phase job is never queued to wait for the mark.
+                // A job is never queued to wait for the mark.
                 prop_assert!(!rig.config.writes_wait_for_mark());
             }
             Action::Mark => rig.config.image_confirmed(),
@@ -1397,30 +1384,13 @@ fn review_cases_through_the_proptest_oracle() {
     }
 }
 
-/// m2-phases-energy-meter D9 (task 2.2): a three-phase write is refused with
-/// `image_not_confirmed` before the image mark and queues nothing; once stored, the phase count
+/// m2-phases-energy-meter D9 (task 2.2): once stored, before the image mark too, the phase count
 /// reaches the charger with the maximum; an unsaved decrease runs with the stored phase count.
 #[test]
 fn stored_phase_count_reaches_the_charger() {
-    // A unit whose installer record predates the phase count (v1).
-    let mut flash = Rig::bare(Some(32_000), None).flash;
-    let v1 = Record::Installer(validate_installer(32_000, 1).expect("valid"));
-    flash.insert(
-        RecordKey::Installer as u8,
-        config::encode_version(&v1, 1).expect("v1").to_vec(),
-    );
-    let mut rig = Rig::boot(flash);
-    rig.h.start();
-    rig.h.advance(65_000);
-    assert!(rig.config.installer_phases_defaulted());
-    assert_eq!(
-        rig.stage_phases(32_000, 3),
-        Err(ApiError::ImageNotConfirmed)
-    );
-    assert_eq!(rig.stages, 0);
-    assert!(!rig.config.writes_wait_for_mark(), "nothing queued");
-    rig.config.image_confirmed();
-    rig.stage_phases(32_000, 3).expect("staged after the mark");
+    let mut rig = Rig::new(Some(32_000), None);
+    assert!(!rig.config.is_image_confirmed());
+    rig.stage_phases(32_000, 3).expect("staged");
     rig.flash_all(true);
     rig.apply_all();
     assert_eq!(rig.h.ch.config().installer_phases, 3);
@@ -1450,14 +1420,6 @@ fn stored_phase_count_reaches_the_charger() {
     assert_eq!(rig.h.ch.config().installer_phases, 1);
     assert_eq!(rig.config.installer_phases(), 1);
     assert!(!rig.config.warnings().installer_not_saved);
-    // Over a v2 record, three-phase is written before the mark too.
-    let mut rig = Rig::new(Some(32_000), None);
-    assert!(!rig.config.installer_phases_defaulted());
-    rig.stage_phases(32_000, 3)
-        .expect("a v2 record is rewritten in v2");
-    rig.flash_all(true);
-    rig.apply_all();
-    assert_eq!(rig.h.ch.config().installer_phases, 3);
 }
 
 // ---- m2-phases-energy-meter 4.2: the phase count --------------------------------------------
@@ -1466,25 +1428,26 @@ fn put_phases(max: u32, phases: u32) -> String {
     format!(r#"{{"max_current_ma":{max},"phases":{phases}}}"#)
 }
 
-/// A unit whose installer record predates the phase count (v1), booted and settled.
-pub fn v1_unit() -> Rig {
+/// A unit whose installer record is damaged, booted and settled: its phase count reads defaulted.
+pub fn unreadable_unit() -> Rig {
     let mut flash = Rig::bare(Some(32_000), None).flash;
-    let v1 = Record::Installer(validate_installer(32_000, 1).expect("valid"));
-    flash.insert(
-        RecordKey::Installer as u8,
-        config::encode_version(&v1, 1).expect("v1").to_vec(),
-    );
+    let bytes = flash
+        .get_mut(&(RecordKey::Installer as u8))
+        .expect("an installer record");
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0x01;
     let mut rig = Rig::boot(flash);
     rig.h.start();
     rig.h.advance(65_000);
+    assert!(rig.config.warnings().installer_unreadable);
     rig
 }
 
 #[test]
 fn scenario_read_the_limits() {
     let mut flash = Rig::bare(Some(32_000), None).flash;
-    let v2 = Record::Installer(validate_installer(32_000, 3).expect("valid"));
-    flash.insert(RecordKey::Installer as u8, record(&v2));
+    let installer = Record::Installer(validate_installer(32_000, 3).expect("valid"));
+    flash.insert(RecordKey::Installer as u8, record(&installer));
     let mut rig = Rig::boot(flash);
     rig.h.start();
     let ex = rig.get_limits();
@@ -1497,98 +1460,62 @@ fn scenario_read_the_limits() {
 
 #[test]
 fn scenario_defaulted_phase_count() {
-    let mut rig = v1_unit();
+    let mut rig = unreadable_unit();
+    assert_eq!(rig.config.installer_phases(), 1);
+    assert!(rig.config.installer_phases_defaulted());
     let ex = rig.get_limits();
     sample("InstallerLimits", "defaulted_phases", &ex);
     assert_eq!(
         ex.body,
-        r#"{"max_current_ma":32000,"phases":1,"phases_defaulted":true,"saved":true,"apply_pending":false}"#
-    );
-    // A PUT stored after the mark writes an explicit count.
-    rig.config.image_confirmed();
-    let ex = rig.put_through(&put_phases(32_000, 1), true);
-    assert!(
-        ex.body.contains(r#""phases_defaulted":false"#),
-        "{}",
-        ex.body
-    );
-    assert!(rig
-        .get_limits()
-        .body
-        .contains(r#""phases_defaulted":false"#));
-}
-
-/// Spec `config` "A phase count not chosen by the installer is marked defaulted", scenario
-/// "Single-phase stored before the image mark": the PUT is stored in the record format without a
-/// phase count, so the GET and the PUT answer of the same boot, and the next boot, show it
-/// defaulted (the manager is the one source; safety review S.2).
-#[test]
-fn scenario_single_phase_stored_before_the_image_mark() {
-    let mut rig = v1_unit();
-    assert!(!rig.config.is_image_confirmed());
-    let ex = rig.put_through(&put_phases(20_000, 1), true);
-    assert_eq!(
-        (ex.status, ex.body.as_str()),
-        (
-            200,
-            r#"{"max_current_ma":20000,"phases":1,"phases_defaulted":true,"saved":true,"apply_pending":false}"#
-        )
-    );
-    assert_eq!(rig.stored_installer(), Some(20_000), "stored");
-    assert!(rig.config.installer_phases_defaulted());
-    assert_eq!(
-        rig.get_limits().body,
-        r#"{"max_current_ma":20000,"phases":1,"phases_defaulted":true,"saved":true,"apply_pending":false}"#
-    );
-    // After a restart.
-    let mut rig = Rig::boot(rig.flash.clone());
-    rig.h.start();
-    rig.h.advance(65_000);
-    assert!(rig.get_limits().body.contains(r#""phases_defaulted":true"#));
-}
-
-/// Spec `config` "A phase count not chosen by the installer is marked defaulted", scenario
-/// "Unreadable installer record": the phase count reads 1, defaulted.
-#[test]
-fn scenario_unreadable_installer_record() {
-    let mut flash = Rig::bare(Some(32_000), None).flash;
-    let bytes = flash
-        .get_mut(&(RecordKey::Installer as u8))
-        .expect("an installer record");
-    let last = bytes.len() - 1;
-    bytes[last] ^= 0x01;
-    let mut rig = Rig::boot(flash);
-    rig.h.start();
-    rig.h.advance(65_000);
-    assert!(rig.config.warnings().installer_unreadable);
-    assert_eq!(rig.config.installer_phases(), 1);
-    assert!(rig.config.installer_phases_defaulted());
-    assert_eq!(
-        rig.get_limits().body,
         r#"{"max_current_ma":null,"phases":1,"phases_defaulted":true,"saved":true,"apply_pending":false}"#
     );
+    // A PUT stored after the mark is the installer's choice.
+    rig.config.image_confirmed();
+    let ex = rig.put_through(&put_phases(32_000, 1), true);
+    assert_eq!((ex.status, ex.body), (200, limits_body(32_000, true)));
+    assert_eq!(rig.get_limits().body, limits_body(32_000, true));
 }
 
 #[test]
 fn scenario_three_phase_before_the_image_mark() {
-    let mut rig = v1_unit();
-    assert_eq!(rig.running_ma(), 32_000);
-    let ex = rig
-        .put_limits(&put_phases(16_000, 3))
-        .expect_err("refused before the mark");
-    sample("InstallerLimits", "image_not_confirmed", &ex);
+    let mut rig = Rig::new(Some(32_000), None);
+    assert!(!rig.config.is_image_confirmed());
+    let ex = rig.put_through(&put_phases(16_000, 3), true);
     assert_eq!(
         (ex.status, ex.body.as_str()),
-        (409, r#"{"error":{"code":"image_not_confirmed"}}"#)
+        (
+            200,
+            r#"{"max_current_ma":16000,"phases":3,"phases_defaulted":false,"saved":true,"apply_pending":false}"#
+        )
     );
+    assert_eq!(rig.running_ma(), 16_000);
+    assert_eq!(rig.h.ch.config().installer_phases, 3);
+    // Stored: a restart reads the same.
+    let rig = Rig::boot(rig.flash.clone());
+    assert_eq!(rig.config.accepted_installer_max_ma(), 16_000);
+    assert_eq!(rig.config.installer_phases(), 3);
+}
+
+/// evolve-nvs-config D4: the previous image may still read the record that this one cannot.
+#[test]
+fn scenario_unreadable_record_before_the_image_mark() {
+    let mut rig = unreadable_unit();
+    let flash = rig.flash.clone();
+    for phases in [1, 3] {
+        let ex = rig
+            .put_limits(&put_phases(16_000, phases))
+            .expect_err("refused before the mark");
+        sample("InstallerLimits", "image_not_confirmed", &ex);
+        assert_eq!(
+            (ex.status, ex.body.as_str()),
+            (409, r#"{"error":{"code":"image_not_confirmed"}}"#)
+        );
+    }
     assert_eq!(rig.stages, 0, "never staged");
     assert!(!rig.flash(true), "nothing queued");
     rig.apply_all();
-    assert_eq!(rig.running_ma(), 32_000, "32000 mA still runs");
-    // The following single-phase PUT is not held back.
-    let ex = rig.put_through(&put_phases(16_000, 1), true);
-    assert_eq!(ex.status, 200, "{}", ex.body);
-    assert_eq!(rig.running_ma(), 16_000);
+    assert_eq!(rig.flash, flash, "nothing stored");
+    assert_eq!(rig.applier.accepted_max_ma(), 0);
 }
 
 #[test]

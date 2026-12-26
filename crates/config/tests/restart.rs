@@ -22,20 +22,18 @@
 //! The load shedding settings (in the installer record, change `m2-load-shedding` task 2.3) run
 //! alongside: a boot gives exactly those of the record ("enabled with no limit" when it is
 //! unreadable), every installer record written holds the settings in force or the staged ones, so
-//! no limits write drops them, and before the mark a record is never written in another version
-//! than the one read (v1 when absent), nor at all over an unreadable one.
+//! no limits write drops them, and before the mark none is written over an unreadable one.
 //!
 //! The solar settings (same record, change `m2-solar-divert` task 2.4) follow the same rules, their
 //! defaults standing for a lost record; a solar store changes only the refresh delay of the
-//! shedding settings, v4 is written only for settings that differ from the defaults, and none
-//! turns the option off while mode Solar is observed.
+//! shedding settings, and none turns the option off while mode Solar is observed.
 //!
-//! The schedule (user record v3, change `m2-schedule-boost` D8) runs alongside: a user record holds
-//! exactly the schedule in force, or none while its format waits for the image mark, a boot gives the
-//! schedule of the record, and no record pairs mode Scheduled with a schedule that is not on. Core 1
+//! The schedule (user record, change `m2-schedule-boost` D8) runs alongside: a user record holds
+//! exactly the schedule in force, before the image mark as after it, a boot gives the schedule of the
+//! record, and no record pairs mode Scheduled with a schedule that is not on. Core 1
 //! publishes mode Scheduled whatever the schedule is, as when both change in one turn.
 //!
-//! Oracles never use the crate's decoder: an own v1 parser (`common` CRC, own varints, own
+//! Oracles never use the crate's decoder: an own parser (`common` CRC, own varints, own
 //! D3 ranges and D4 table) checks every boot, every operation when it starts, and the
 //! flash after every step. A coverage table asserts that cuts hit every kind of operation
 //! with every in-flight outcome.
@@ -197,19 +195,14 @@ fn take_varint(b: &mut &[u8]) -> Option<u64> {
     None
 }
 
-/// Version and payload of an envelope under `key`, if the CRC and key hold.
-fn payload_any(key: u8, bytes: &[u8]) -> Option<(u8, &[u8])> {
+/// Payload of a record of the current format under `key`, if the CRC, key and version hold.
+fn payload(key: u8, bytes: &[u8]) -> Option<&[u8]> {
     if bytes.len() < 6 {
         return None;
     }
     let (body, crc) = bytes.split_at(bytes.len() - 4);
     let crc_ok = crc32(body).to_le_bytes() == crc;
-    (crc_ok && body[0] == key).then(|| (body[1], &body[2..]))
-}
-
-/// Payload of a v1 envelope under `key`, if the CRC, key and version hold.
-fn payload(key: u8, bytes: &[u8]) -> Option<&[u8]> {
-    payload_any(key, bytes).and_then(|(v, p)| (v == 1).then_some(p))
+    (crc_ok && body[..2] == [key, 0x80]).then(|| &body[2..])
 }
 
 fn limit_ok(ma: u64) -> bool {
@@ -223,13 +216,10 @@ fn parse<T>(flash: &Flash, key: u8, f: impl Fn(&[u8]) -> Option<T>) -> Parsed<T>
     }
 }
 
-/// A single-phase installer record of any version (this model stages one phase only).
+/// A single-phase installer record (this model stages one phase only).
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct InstallerFields {
-    version: u8,
     max_ma: u32,
-    /// The phase count reads as defaulted.
-    defaulted: bool,
     settings: SettingsFields,
 }
 
@@ -259,47 +249,33 @@ impl SettingsFields {
 }
 
 fn installer_fields(bytes: &[u8]) -> Option<InstallerFields> {
-    let (version, mut p) = payload_any(2, bytes)?;
+    let mut p = payload(2, bytes)?;
     let max_ma = take_varint(&mut p).filter(|ma| limit_ok(*ma))? as u32;
-    let SettingsFields {
-        mut shedding,
-        mut solar,
-    } = SettingsFields::NEVER_SET;
-    let defaulted = match (version, p) {
-        (1, []) => true,
-        (2, [1]) => false,
-        (3 | 4, [1, enabled @ (0 | 1), rest @ ..]) => {
-            p = rest;
-            shedding.enabled = *enabled == 1;
-            shedding.power_limit_w = u32::try_from(take_varint(&mut p)?).ok()?;
-            shedding.current_limit_ma = u32::try_from(take_varint(&mut p)?).ok()?;
-            shedding.refresh_delay_s = u16::try_from(take_varint(&mut p)?).ok()?;
-            shedding.fallback = u8::try_from(take_varint(&mut p)?).ok()?;
-            shedding.rise_filter_s = u16::try_from(take_varint(&mut p)?).ok()?;
-            if version == 4 {
-                let [enabled @ (0 | 1), reference @ (0 | 1), rest @ ..] = p else {
-                    return None;
-                };
-                p = rest;
-                solar = SolarFields {
-                    enabled: *enabled == 1,
-                    reference: *reference,
-                    accepted_w: u32::try_from(take_varint(&mut p)?).ok()?,
-                    hold_s: u16::try_from(take_varint(&mut p)?).ok()?,
-                    battery: u8::try_from(take_varint(&mut p)?).ok()?,
-                };
-            }
-            if !p.is_empty() {
-                return None;
-            }
-            false
-        }
-        _ => return None,
+    let [1, enabled @ (0 | 1), rest @ ..] = p else {
+        return None;
     };
-    Some(InstallerFields {
-        version,
+    p = rest;
+    let shedding = SheddingFields {
+        enabled: *enabled == 1,
+        power_limit_w: u32::try_from(take_varint(&mut p)?).ok()?,
+        current_limit_ma: u32::try_from(take_varint(&mut p)?).ok()?,
+        refresh_delay_s: u16::try_from(take_varint(&mut p)?).ok()?,
+        fallback: u8::try_from(take_varint(&mut p)?).ok()?,
+        rise_filter_s: u16::try_from(take_varint(&mut p)?).ok()?,
+    };
+    let [enabled @ (0 | 1), reference @ (0 | 1), rest @ ..] = p else {
+        return None;
+    };
+    p = rest;
+    let solar = SolarFields {
+        enabled: *enabled == 1,
+        reference: *reference,
+        accepted_w: u32::try_from(take_varint(&mut p)?).ok()?,
+        hold_s: u16::try_from(take_varint(&mut p)?).ok()?,
+        battery: u8::try_from(take_varint(&mut p)?).ok()?,
+    };
+    p.is_empty().then_some(InstallerFields {
         max_ma,
-        defaulted,
         settings: SettingsFields { shedding, solar },
     })
 }
@@ -312,10 +288,10 @@ fn user_value(bytes: &[u8]) -> Option<UserSettings> {
     user_fields(bytes).map(|(settings, _)| settings)
 }
 
-/// The settings and the number of the schedule of a v1 or v3 user record (this model has no session
-/// limit, so no v2). Mode Scheduled without a schedule that is on is no record.
+/// The settings and the number of the schedule of a user record (this model has no session limit).
+/// Mode Scheduled without a schedule that is on is no record.
 fn user_fields(bytes: &[u8]) -> Option<(UserSettings, usize)> {
-    let (version, mut p) = payload_any(1, bytes)?;
+    let mut p = payload(1, bytes)?;
     let mode = match take_varint(&mut p)? {
         0 => Mode::Normal,
         1 => Mode::Off,
@@ -344,14 +320,11 @@ fn user_fields(bytes: &[u8]) -> Option<(UserSettings, usize)> {
         }
         _ => return None,
     };
-    let number = match (version, p) {
-        (1, []) => 0,
-        // The 0 is no session limit.
-        (3, [0, rest @ ..]) => {
-            (1..SCHEDULES).find(|i| common::schedule_payload(&schedule(*i)) == rest)?
-        }
-        _ => return None,
+    // The 0 is no session limit.
+    let [0, rest @ ..] = p else {
+        return None;
     };
+    let number = (0..SCHEDULES).find(|i| common::schedule_payload(&schedule(*i)) == rest)?;
     if mode == Mode::Scheduled && !schedule(number).enabled {
         return None;
     }
@@ -366,7 +339,7 @@ fn user_fields(bytes: &[u8]) -> Option<(UserSettings, usize)> {
 /// INV9: a whole user record in mode Scheduled has a schedule that is on. A torn one has no check.
 fn assert_no_pair(flash: &Flash) {
     let Some(bytes) = flash.get(&1) else { return };
-    if let Some((_, [SCHEDULED, ..])) = payload_any(1, bytes) {
+    if let Some([SCHEDULED, ..]) = payload(1, bytes) {
         assert!(user_fields(bytes).is_some(), "a pair in flash: {bytes:?}");
     }
 }
@@ -383,7 +356,7 @@ fn system_hostname(bytes: &[u8]) -> Option<String> {
 /// Grid power, current L1, L2, L3, voltage, dynamic power limit.
 type MqttTopics = [String; 6];
 
-/// Broker host and topics of an MQTT record of any version.
+/// Broker host and topics of an MQTT record.
 fn mqtt_record(bytes: &[u8]) -> Option<(String, MqttTopics)> {
     fn string(p: &mut &[u8]) -> Option<String> {
         let len = usize::try_from(take_varint(p)?).ok()?;
@@ -392,8 +365,7 @@ fn mqtt_record(bytes: &[u8]) -> Option<(String, MqttTopics)> {
         String::from_utf8(s.to_vec()).ok()
     }
     let host = mqtt_host(bytes)?;
-    let (version, p) = payload_any(7, bytes)?;
-    let mut p = p.get(1..)?; // enabled
+    let mut p = payload(7, bytes)?.get(1..)?; // enabled
     string(&mut p)?; // host
     take_varint(&mut p)?; // port
     take_varint(&mut p)?; // protocol
@@ -404,10 +376,8 @@ fn mqtt_record(bytes: &[u8]) -> Option<(String, MqttTopics)> {
     for t in topics.iter_mut().take(5) {
         *t = string(&mut p)?;
     }
-    if version >= 3 {
-        p = p.get(1..)?; // use_retained
-        topics[5] = string(&mut p)?;
-    }
+    p = p.get(1..)?; // use_retained
+    topics[5] = string(&mut p)?;
     Some((host, topics))
 }
 
@@ -488,8 +458,6 @@ struct Sim {
     settings_staged: Option<SettingsFields>,
     /// The number of the schedule in force.
     schedule: usize,
-    /// The user record at boot was in v3, so v3 may be written before the mark.
-    v3_at_boot: bool,
     /// Core 1 publishes mode Scheduled in the place of the charger's.
     scheduled: bool,
 }
@@ -517,11 +485,10 @@ fn boot(flash: Flash, now: u64, allowed: &mut Allowed) -> Sim {
         Parsed::Absent => SettingsFields::NEVER_SET,
     };
     assert_eq!(SettingsFields::of(&m), settings);
-    let defaulted = match installer_at_boot {
-        Parsed::Valid(i) => i.defaulted,
-        other => other == Parsed::Unreadable,
-    };
-    assert_eq!(m.installer_phases_defaulted(), defaulted);
+    assert_eq!(
+        m.installer_phases_defaulted(),
+        installer_at_boot == Parsed::Unreadable
+    );
     Sim {
         installer_at_boot,
         settings,
@@ -538,7 +505,6 @@ fn boot(flash: Flash, now: u64, allowed: &mut Allowed) -> Sim {
         core1: Core1::default(),
         marked: false,
         schedule,
-        v3_at_boot: schedule > 0,
         scheduled: false,
     }
 }
@@ -665,9 +631,16 @@ fn check_boot(flash: &Flash, m: &ConfigManager, ch: &Charger, now: u64, allowed:
 fn op_kind(op: &Op) -> &'static str {
     match op {
         Op::Write { key, bytes } => match key {
-            RecordKey::User if bytes[1] == 3 => "write user v3",
+            RecordKey::User if user_fields(bytes).is_some_and(|(_, number)| number > 0) => {
+                "write user with a schedule"
+            }
             RecordKey::User => "write user",
-            RecordKey::Installer if bytes[1] == 4 => "write installer v4",
+            RecordKey::Installer
+                if installer_fields(bytes)
+                    .is_some_and(|i| i.settings.solar != SolarFields::DEFAULT) =>
+            {
+                "write installer with solar"
+            }
             RecordKey::Installer => "write installer",
             RecordKey::System => "write system",
             RecordKey::Credentials => "write credentials",
@@ -795,11 +768,6 @@ impl Sim {
                 let ma = installer_value(bytes).expect("valid installer record");
                 assert!(allowed.installer_staged.contains(&ma), "{ma} never staged");
                 let i = installer_fields(bytes).expect("valid installer record");
-                assert_eq!(
-                    i.version == 4,
-                    i.settings.solar != SolarFields::DEFAULT,
-                    "v4 only when it is needed"
-                );
                 if i.settings != self.settings {
                     assert_eq!(
                         Some(i.settings),
@@ -812,19 +780,14 @@ impl Sim {
                         "over a count never chosen"
                     );
                 }
-                if !self.marked {
-                    let version = match self.installer_at_boot {
-                        Parsed::Valid(read) => read.version,
-                        Parsed::Absent => 1,
-                        Parsed::Unreadable => panic!("written over damage before the mark"),
-                    };
-                    assert_eq!(i.version, version, "version changed before the mark");
-                }
+                assert!(
+                    self.marked || self.installer_at_boot != Parsed::Unreadable,
+                    "written over an unreadable record before the mark"
+                );
             }
             RecordKey::User => {
                 let (u, number) = user_fields(bytes).expect("valid user record, no pair");
-                let fits = self.marked || self.v3_at_boot;
-                assert_eq!(number, if fits { self.schedule } else { 0 }, "schedule");
+                assert_eq!(number, self.schedule, "schedule");
                 // Mode Scheduled is written as Off when the schedule beside it is not on.
                 let reduced = u.mode == Mode::Off && !schedule(number).enabled;
                 let from =
@@ -1064,7 +1027,7 @@ fn start_flash(start: u8) -> Flash {
             power_limit_w: 9_000,
             ..SheddingFields::LOST
         };
-        flash.insert(2, common::installer_v3_bytes(32_000, 1, &limit));
+        flash.insert(2, common::installer_shedding_bytes(32_000, 1, &limit));
         flash.insert(6, common::energy_bytes(1_235_000_000, 0, 0, true, false));
         flash.insert(7, common::mqtt_bytes(&common::MqttFields::BASIC));
         if start >= 4 {
@@ -1072,13 +1035,12 @@ fn start_flash(start: u8) -> Flash {
                 enabled: true,
                 ..SolarFields::DEFAULT
             };
-            let v4 = common::installer_v4_bytes(32_000, 1, &limit, &solar);
             flash.insert(1, common::user_mode_bytes(2, 16_000, None));
-            flash.insert(2, v4);
+            flash.insert(2, common::installer_solar_bytes(32_000, 1, &limit, &solar));
         }
         if start >= 5 {
-            let v3 = common::user_v3_bytes(SCHEDULED, 16_000, None, &schedule(2));
-            flash.insert(1, v3);
+            let bytes = common::user_schedule_bytes(SCHEDULED, 16_000, None, &schedule(2));
+            flash.insert(1, bytes);
         }
     }
     flash
@@ -1342,9 +1304,9 @@ fn scenario_random_power_cuts() {
     eprintln!("power cuts by in-flight operation and outcome: {coverage:?}");
     let kinds = [
         "write user",
-        "write user v3",
+        "write user with a schedule",
         "write installer",
-        "write installer v4",
+        "write installer with solar",
         "write system",
         "write credentials",
         "write energy",

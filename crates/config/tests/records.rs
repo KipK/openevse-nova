@@ -2,11 +2,12 @@ mod common;
 
 use common::*;
 use config::{
-    charger_config, decode, decode_credentials, decode_installer, decode_system, decode_user,
-    encode, encode_version, validate_installer, Bounds, Credentials, DecodeError, FieldError,
-    PinRecord, Record, RecordKey, Secret, SystemConfig, SystemInput, SystemView, MAX_RECORD_LEN,
+    charger_config, decode, decode_credentials, decode_energy, decode_installer,
+    decode_provisioning, decode_system, decode_user, encode, validate_installer, Bounds,
+    Credentials, DecodeError, EnergyRecord, FieldError, PinRecord, Provisioning, Record, RecordKey,
+    Secret, SystemConfig, SystemInput, SystemView, UserRecord, MAX_RECORD_LEN,
 };
-use evse_core::charger::{Mode, TemporarySetting, UserSettings};
+use evse_core::charger::{LimitValue, Mode, SessionLimit, TemporarySetting, UserSettings};
 
 fn user(mode: Mode, ma: u32) -> UserSettings {
     UserSettings {
@@ -47,14 +48,88 @@ fn pin_fields(p: &PinRecord) -> (u8, u32, [u8; 16], [u8; 32]) {
 
 // ---- 2.1 envelope, golden records ----
 
-#[test]
-fn scenario_released_version_decodes() {
-    let bytes = golden("user_v1_off_12000.bin");
-    assert_eq!(decode_user(&bytes), Ok(user(Mode::Off, 12_000)));
+/// The golden record of each kind, with the one of the newest layout before version 0x80.
+const GOLDEN: [(RecordKey, &str, &str); 7] = [
+    (RecordKey::User, "user_80.bin", "user_v3_schedule.bin"),
+    (
+        RecordKey::Installer,
+        "installer_80.bin",
+        "installer_v4_largest.bin",
+    ),
+    (RecordKey::System, "system_80.bin", "system_v1.bin"),
+    (
+        RecordKey::Credentials,
+        "credentials_80.bin",
+        "credentials_v1.bin",
+    ),
+    (
+        RecordKey::Provisioning,
+        "provisioning_80.bin",
+        "provisioning_v1.bin",
+    ),
+    (RecordKey::Energy, "energy_80.bin", "energy_v1.bin"),
+    (RecordKey::Mqtt, "mqtt_80.bin", "mqtt_v5_largest.bin"),
+];
 
-    let t = decode_user(&golden("user_v1_temporary.bin")).unwrap();
+/// evolve-nvs-config I1: the transition image rewrites a record without touching its payload.
+#[test]
+fn the_fixed_part_is_the_payload_of_the_newest_earlier_layout() {
+    for (key, current, earlier) in GOLDEN {
+        let (current, earlier) = (golden(current), golden(earlier));
+        assert_eq!(payload_of(&current), payload_of(&earlier), "{key:?}");
+        assert_eq!(current, stored(key as u8, payload_of(&earlier)), "{key:?}");
+        assert!(earlier[1] < 0x80);
+        assert_eq!(
+            decode(key, &earlier).err(),
+            Some(DecodeError::EarlierVersion(earlier[1])),
+            "{key:?}: an earlier format is not decoded"
+        );
+    }
+}
+
+#[test]
+fn golden_records_are_the_current_encoding() {
+    for (key, current, _) in GOLDEN {
+        let bytes = golden(current);
+        let rec = decode(key, &bytes).unwrap();
+        assert_eq!(encode(&rec).unwrap().as_slice(), &bytes[..], "{key:?}");
+    }
+}
+
+#[test]
+fn golden_records_decode_to_their_values() {
+    let s = decode_system(&golden("system_80.bin")).expect("system golden readable");
+    assert_eq!(s.nominal_voltage_mv, 230_000);
+    assert_eq!(s.hostname.as_str(), "nova-a1b2c3");
+    assert_eq!(s.wifi_ssid.as_str(), "HomeNet");
+    assert_eq!(s.wifi_psk.expose(), b"correct horse");
+    assert_eq!(s.sntp_server.as_str(), "pool.ntp.org");
+    assert_eq!(names(&s), ["nova.lan", "nova.fritz.box"]);
+    let c = decode_credentials(&golden("credentials_80.bin")).expect("credentials golden");
+    assert_eq!(pin_fields(&c.installer_pin), pin_fields(&pin()));
+    let p = decode_provisioning(&golden("provisioning_80.bin")).expect("provisioning golden");
+    assert_eq!(p.ap_psk.expose(), b"k7Tq-93xZ_mA");
     assert_eq!(
-        t,
+        decode_energy(&golden("energy_80.bin")),
+        Ok(EnergyRecord {
+            total_mwh: 12_345_678_901,
+            session_mwh: 4_321_000,
+            session_time_s: 5_400,
+            session_open: true,
+            importable: false,
+        })
+    );
+    // The user, installer and MQTT ones: `schedule.rs`, `solar.rs`, `mqtt.rs`.
+}
+
+/// Reads as the settings it was written from: `user_bytes` and the encoder agree.
+#[test]
+fn a_user_record_with_a_temporary_limit_round_trips() {
+    let temporary = (10_000, 1_767_225_600, 1_767_229_200);
+    let bytes = user_bytes(false, 16_000, Some(temporary));
+    let u = decode_user(&bytes).unwrap();
+    assert_eq!(
+        u,
         UserSettings {
             mode: Mode::Normal,
             permanent_ma: 16_000,
@@ -65,88 +140,18 @@ fn scenario_released_version_decodes() {
             }),
         }
     );
-    assert_eq!(
-        decode_installer(&golden("installer_v1_32000.bin")).map(|i| i.max_current_ma()),
-        Ok(32_000)
-    );
-    assert_eq!(
-        decode_installer(&golden("installer_v2_32000_3.bin")).map(|i| (
-            i.max_current_ma(),
-            i.phases(),
-            i.phases_defaulted()
-        )),
-        Ok((32_000, 3, false))
-    );
-    let s = decode_system(&golden("system_v1.bin")).expect("system golden readable");
-    assert_eq!(s.nominal_voltage_mv, 230_000);
-    assert_eq!(s.hostname.as_str(), "nova-a1b2c3");
-    assert_eq!(s.wifi_ssid.as_str(), "HomeNet");
-    assert_eq!(s.wifi_psk.expose(), b"correct horse");
-    assert_eq!(s.sntp_server.as_str(), "pool.ntp.org");
-    assert_eq!(names(&s), ["nova.lan", "nova.fritz.box"]);
-    let c = decode_credentials(&golden("credentials_v1.bin")).expect("credentials golden");
-    assert_eq!(pin_fields(&c.installer_pin), pin_fields(&pin()));
+    assert_eq!(encode(&Record::User(u.into())).unwrap().as_slice(), bytes);
+    let off = user_bytes(true, 12_000, None);
+    assert_eq!(decode_user(&off), Ok(user(Mode::Off, 12_000)));
 }
 
+/// A record holds 1 or 3 phases.
 #[test]
-fn golden_records_are_the_current_encoding() {
-    // The current encoder must keep producing the released v1 bytes.
-    let cases: [(&str, RecordKey); 6] = [
-        ("user_v1_off_12000.bin", RecordKey::User),
-        ("user_v1_temporary.bin", RecordKey::User),
-        ("installer_v3_largest.bin", RecordKey::Installer),
-        ("installer_v4_largest.bin", RecordKey::Installer),
-        ("system_v1.bin", RecordKey::System),
-        ("credentials_v1.bin", RecordKey::Credentials),
-    ];
-    for (name, key) in cases {
-        let bytes = golden(name);
-        let rec = decode(key, &bytes).unwrap();
-        assert_eq!(encode(&rec).unwrap().as_slice(), &bytes[..], "{name}");
-    }
-}
-
-/// Spec "Record from before the phase count" (m2-phases-energy-meter D9): the golden v1
-/// record reads as 32000 mA single-phase, defaulted, and this image still writes those bytes
-/// in v1 (before the image mark).
-#[test]
-fn scenario_record_from_before_the_phase_count() {
-    let v1 = golden("installer_v1_32000.bin");
-    let i = decode_installer(&v1).expect("v1 readable");
-    assert_eq!((i.max_current_ma(), i.phases()), (32_000, 1));
-    assert!(i.phases_defaulted());
-    let rec = Record::Installer(i);
-    assert_eq!(encode_version(&rec, 1).unwrap().as_slice(), &v1[..]);
-    // Only v1 keeps the mark: a later format holds a chosen count.
-    assert!(encode_version(&rec, 2).is_err() && encode(&rec).is_err());
-    let chosen = Record::Installer(validate_installer(32_000, 1).unwrap());
-    let v2 = encode_version(&chosen, 2).unwrap();
-    assert_eq!(v2.as_slice(), &installer_v2_bytes(32_000, 1)[..]);
-    let back = decode_installer(&v2).unwrap();
-    assert_eq!((back.phases(), back.phases_defaulted()), (1, false));
-}
-
-/// Only a single-phase record has a v1 encoding; a v2 record holds 1 or 3. Shedding settings need
-/// v3 (`tests/shedding.rs`).
-#[test]
-fn installer_versions_and_phase_counts() {
-    let three = Record::Installer(validate_installer(32_000, 3).unwrap());
-    assert!(
-        encode_version(&three, 1).is_err(),
-        "v1 cannot hold 3 phases"
-    );
-    assert!(
-        encode_version(&three, 4).is_err(),
-        "no solar settings: no v4"
-    );
-    assert_eq!(
-        encode_version(&three, 2).unwrap().as_slice(),
-        &golden("installer_v2_32000_3.bin")[..]
-    );
+fn installer_phase_counts() {
     for phases in [0u8, 2, 4, 255] {
         assert!(
             matches!(
-                decode_installer(&installer_v2_bytes(32_000, phases)),
+                decode_installer(&installer_phases_bytes(32_000, phases)),
                 Err(DecodeError::Invalid(FieldError {
                     field: "phases",
                     ..
@@ -155,21 +160,69 @@ fn installer_versions_and_phase_counts() {
             "{phases} phases"
         );
     }
-    assert_eq!(
-        decode_installer(&installer_v2_bytes(32_000, 3)).map(|i| i.phases()),
-        Ok(3)
-    );
     // The stored phase count reaches the charger at boot; 1 without a record.
     let s = SystemConfig::fail_safe([1, 2, 3]);
-    let i = decode_installer(&golden("installer_v2_32000_3.bin")).unwrap();
+    let bytes = installer_phases_bytes(32_000, 3);
+    let i = decode_installer(&bytes).unwrap();
+    assert_eq!(i.phases(), 3);
+    assert_eq!(encode(&Record::Installer(i)).unwrap().as_slice(), bytes);
     assert_eq!(charger_config(Some(&i), &s).installer_phases, 3);
     assert_eq!(charger_config(None, &s).installer_phases, 1);
+}
+
+// ---- entries ----
+
+/// One valid record of each kind, without entries.
+fn one_of_each() -> [(RecordKey, Vec<u8>); 7] {
+    GOLDEN.map(|(key, current, _)| match key {
+        // The largest one leaves no room for entries.
+        RecordKey::Mqtt => (key, mqtt_bytes(&MqttFields::BASIC)),
+        _ => (key, golden(current)),
+    })
+}
+
+fn with_entries(record: &[u8], entries: &[u8]) -> Vec<u8> {
+    stored(record[0], &[payload_of(record), entries].concat())
+}
+
+/// Entries that this image does not know: the record reads as if they were not there, and the next
+/// write drops them.
+#[test]
+fn unknown_entries_are_skipped_and_not_written_again() {
+    let entries = [entry(200, &[]), entry(255, b"option")].concat();
+    for (key, bytes) in one_of_each() {
+        let rec = decode(key, &with_entries(&bytes, &entries)).unwrap();
+        assert_eq!(encode(&rec).unwrap().as_slice(), bytes, "{key:?}");
+    }
+}
+
+#[test]
+fn malformed_entries_make_the_record_unreadable() {
+    let ok = entry(200, &[1, 2]);
+    let cases: [(&str, Vec<u8>); 7] = [
+        ("number 0", entry(0, &[1])),
+        ("repeated", [ok.clone(), ok.clone()].concat()),
+        ("out of order", [ok.clone(), entry(199, &[1])].concat()),
+        ("a number alone", vec![200]),
+        ("half a length", vec![200, 1]),
+        ("a length past the end", vec![200, 3, 0, 1, 2]),
+        ("bytes after an entry", [ok, vec![0]].concat()),
+    ];
+    for (key, bytes) in one_of_each() {
+        for (name, entries) in &cases {
+            assert_eq!(
+                decode(key, &with_entries(&bytes, entries)).err(),
+                Some(DecodeError::Payload),
+                "{key:?}, {name}"
+            );
+        }
+    }
 }
 
 /// Codec half of spec "Corrupted byte"; the warning is checked through the manager.
 #[test]
 fn codec_corrupted_byte() {
-    let good = golden("installer_v1_32000.bin");
+    let good = installer_bytes(32_000);
     for i in 0..good.len() {
         for bit in [0x01u8, 0x80] {
             let mut bad = good.clone();
@@ -189,32 +242,29 @@ fn codec_record_from_a_newer_firmware() {
     let mut payload = varint(1);
     payload.extend(varint(12_000));
     payload.push(0);
-    let version = config::current_version(RecordKey::User) + 1;
-    let newer = envelope(RecordKey::User as u8, version, &payload);
+    let newer = envelope(1, 0x81, &payload);
     assert_eq!(
         decode_user(&newer).err(),
-        Some(DecodeError::NewerVersion(version))
+        Some(DecodeError::NewerVersion(0x81))
     );
-    assert_eq!(
-        decode_user(&envelope(1, 0, &payload)).err(),
-        Some(DecodeError::UnknownVersion(0))
-    );
+    for version in [0, 1, 0x7F] {
+        assert_eq!(
+            decode_user(&envelope(1, version, &payload)).err(),
+            Some(DecodeError::EarlierVersion(version))
+        );
+    }
 }
 
 #[test]
 fn record_under_the_wrong_key_is_unreadable() {
-    let bytes = golden("installer_v1_32000.bin");
+    let bytes = installer_bytes(32_000);
     assert_eq!(decode_user(&bytes).err(), Some(DecodeError::WrongKey));
 }
 
 #[test]
 fn trailing_payload_bytes_are_unreadable() {
-    let mut p = varint(32_000);
-    p.push(0);
-    assert_eq!(
-        decode_installer(&envelope(2, 1, &p)).err(),
-        Some(DecodeError::Payload)
-    );
+    let bytes = with_entries(&installer_bytes(32_000), &[0]);
+    assert_eq!(decode_installer(&bytes).err(), Some(DecodeError::Payload));
 }
 
 #[test]
@@ -260,11 +310,8 @@ fn encode_decode_round_trip() {
 /// readable. The clamp is asserted through the manager and a `Charger` (tests/charger.rs).
 #[test]
 fn codec_user_limit_above_the_installer_maximum_stays_readable() {
-    let mut p = varint(0); // Normal
-    p.extend(varint(40_000));
-    p.push(0); // no temporary
     assert_eq!(
-        decode_user(&envelope(1, 1, &p)),
+        decode_user(&user_bytes(false, 40_000, None)),
         Ok(user(Mode::Normal, 40_000))
     );
 }
@@ -319,7 +366,7 @@ fn scenario_two_phases() {
     assert_eq!(config::INSTALLER_PHASES, [1, 3]);
     for phases in [1u8, 3] {
         let i = config::validate_installer(32_000, phases).expect("allowed");
-        assert_eq!((i.phases(), i.phases_defaulted()), (phases, false));
+        assert_eq!(i.phases(), phases);
     }
 }
 
@@ -480,7 +527,7 @@ fn boundaries_system_strings() {
 
 #[test]
 fn out_of_range_values_in_a_valid_envelope_are_unreadable() {
-    let inst = envelope(2, 1, &varint(100_000));
+    let inst = installer_bytes(100_000);
     assert!(matches!(
         decode(RecordKey::Installer, &inst),
         Err(DecodeError::Invalid(FieldError {
@@ -488,23 +535,21 @@ fn out_of_range_values_in_a_valid_envelope_are_unreadable() {
             ..
         }))
     ));
-    let sys = envelope(3, 1, &system_payload(50_000, "nova", "", "", ""));
+    let sys = stored(3, &system_payload(50_000, "nova", "", "", ""));
     assert!(matches!(
         decode(RecordKey::System, &sys),
         Err(DecodeError::Invalid(_))
     ));
-    let mut p = varint(0);
-    p.extend(varint(3_000)); // permanent below 6000
-    p.push(0);
+    // Permanent limit below 6000 mA.
     assert!(matches!(
-        decode(RecordKey::User, &envelope(1, 1, &p)),
+        decode(RecordKey::User, &user_bytes(false, 3_000, None)),
         Err(DecodeError::Invalid(_))
     ));
     let mut bad_pin = varint(2); // alg 2
     bad_pin.extend(varint(10_000));
     bad_pin.extend([0u8; 48]);
     assert!(matches!(
-        decode(RecordKey::Credentials, &envelope(4, 1, &bad_pin)),
+        decode(RecordKey::Credentials, &stored(4, &bad_pin)),
         Err(DecodeError::Invalid(_))
     ));
 }
@@ -708,18 +753,13 @@ fn scenario_too_many_extra_host_names() {
 }
 
 #[test]
-fn stored_lists_beyond_the_dto_do_not_decode() {
+fn stored_lists_beyond_the_schema_do_not_decode() {
     let five = ["a.lan", "b.lan", "c.lan", "d.lan", "e.lan"];
-    let bytes = envelope(
-        3,
-        1,
-        &system_payload_with(230_000, "nova", "", "", "", &five),
-    );
+    let bytes = stored(3, &system_payload_with(230_000, "nova", "", "", "", &five));
     assert_eq!(decode_system(&bytes).err(), Some(DecodeError::Payload));
     let long = "a".repeat(65);
-    let bytes = envelope(
+    let bytes = stored(
         3,
-        1,
         &system_payload_with(230_000, "nova", "", "", "", &[&long]),
     );
     assert_eq!(decode_system(&bytes).err(), Some(DecodeError::Payload));
@@ -727,9 +767,8 @@ fn stored_lists_beyond_the_dto_do_not_decode() {
 
 #[test]
 fn a_stored_list_breaking_the_rule_is_emptied_not_the_record() {
-    let bytes = envelope(
+    let bytes = stored(
         3,
-        1,
         &system_payload_with(230_000, "nova", "Net", "", "", &["nova.lan", "x.local"]),
     );
     let got = config::decode_system_report(&bytes).unwrap();
@@ -737,9 +776,8 @@ fn a_stored_list_breaking_the_rule_is_emptied_not_the_record() {
     assert!(got.config.extra_host_names.is_empty());
     assert_eq!(got.config.wifi_ssid.as_str(), "Net");
     // A bad field elsewhere still makes it unreadable.
-    let bytes = envelope(
+    let bytes = stored(
         3,
-        1,
         &system_payload_with(50_000, "nova", "Net", "", "", &["x.local"]),
     );
     assert!(matches!(
@@ -779,6 +817,68 @@ fn worst_case_system_record_fits_in_the_limit() {
     assert_eq!(MAX_RECORD_LEN, 560);
     assert!(bytes.len() <= MAX_RECORD_LEN, "{}", bytes.len());
     assert!(bytes.len() > 256, "the old bound would have refused it");
+}
+
+/// evolve-nvs-config I3, with the system record above and the MQTT one in `mqtt.rs`. The user record
+/// is in mode Off: whatever is set beside it, the Off fits.
+#[test]
+fn scenario_off_always_fits_and_so_does_every_other_largest_record() {
+    let schedule = ScheduleFields {
+        enabled: true,
+        slots: vec![(127, 1_438, 1_439); 6],
+        sun_outside: true,
+        goal_wh: Some(200_000),
+        zone: Some(ZoneFields {
+            name: "z".repeat(40),
+            offset_min: -720,
+            summer: Some((840, (11, 5, 7, 1_439), (12, 5, 7, 1_439))),
+        }),
+    };
+    let user = UserRecord {
+        settings: UserSettings {
+            mode: Mode::Off,
+            permanent_ma: 80_000,
+            temporary: Some(TemporarySetting {
+                limit_ma: 80_000,
+                set_at_unix_s: u64::MAX - 86_400,
+                until_unix_s: u64::MAX,
+            }),
+        },
+        limit: Some(SessionLimit {
+            value: LimitValue::EnergyWh(200_000),
+            from: u32::MAX,
+            reached: true,
+        }),
+        schedule: schedule.value().expect("fits"),
+    };
+    let installer = decode_installer(&golden("installer_80.bin")).expect("the largest one");
+    let ap_psk = Secret::from_bytes(&[b'p'; 63]).expect("fits");
+    let credentials = Credentials {
+        installer_pin: PinRecord {
+            iterations: 100_000,
+            ..pin()
+        },
+    };
+    let energy = EnergyRecord {
+        total_mwh: u64::MAX,
+        session_mwh: u64::MAX,
+        session_time_s: u32::MAX,
+        session_open: true,
+        importable: true,
+    };
+    for (record, most) in [
+        (Record::User(user), 163),
+        (Record::Installer(installer), 30),
+        (Record::Credentials(credentials), 60),
+        (Record::Provisioning(Provisioning { ap_psk }), 70),
+        (Record::Energy(energy), 33),
+    ] {
+        let bytes = encode(&record).expect("valid at every bound");
+        let key = record.key();
+        assert!(bytes.len() <= most, "{key:?}: {} B", bytes.len());
+        assert!(most <= MAX_RECORD_LEN);
+        assert!(decode(key, &bytes).is_ok(), "{key:?}");
+    }
 }
 
 #[test]

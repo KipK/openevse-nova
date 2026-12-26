@@ -17,7 +17,7 @@
   const invalid = $derived(limits.saveError?.details.field === 'max_current_ma');
   const phases = $derived(limits.value('phases') ?? 1);
   const phasesInvalid = $derived(limits.saveError?.details.field === 'phases');
-  const defaulted = $derived(limits.stored?.phases_defaulted === true && !commissioning);
+  const defaulted = $derived(limits.stored?.phases_defaulted === true);
   let phasesConfirmed = $state(false);
   const warning = $derived(down ? 'installer.commission_link' : vehicle == null ? 'installer.commission_unknown' :
     vehicle ? 'installer.commission_connected' : 'installer.commission_warning');

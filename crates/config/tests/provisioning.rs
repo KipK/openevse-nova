@@ -111,12 +111,9 @@ fn invalid_bytes_read_as_absent_with_a_status() {
         ("control character", provisioning_bytes("abcdefg\u{7}h")),
         ("non-ASCII", provisioning_bytes("abcdefgh\u{e9}")),
         ("empty", provisioning_bytes("")),
-        ("wrong key", envelope(4, 1, &string(PSK))),
-        ("newer version", envelope(5, 2, &string(PSK))),
-        (
-            "trailing byte",
-            envelope(5, 1, &[string(PSK), vec![0]].concat()),
-        ),
+        ("wrong key", stored(4, &string(PSK))),
+        ("newer version", envelope(5, 0x81, &string(PSK))),
+        ("trailing byte", stored(5, &[string(PSK), vec![0]].concat())),
     ];
     for (name, bytes) in cases {
         let m = load(&[(RecordKey::Provisioning, bytes)]);

@@ -2,7 +2,7 @@
 //! L1.
 //!
 //! Oracles: records are built by the independent builders of `common` (own CRC, own postcard
-//! encoding) and by the golden files; the manager is driven against a real `Charger`, a fake
+//! encoding); the manager is driven against a real `Charger`, a fake
 //! controller and a `BTreeMap` flash, and the charger is read from its state.
 #[path = "../../evse-core/tests/charger_support/mod.rs"]
 mod charger_support;
@@ -30,8 +30,8 @@ const DEVICE_ID: [u8; 3] = [0xa1, 0xb2, 0xc3];
 const TIME: u64 = 0;
 const ENERGY: u64 = 1;
 
-/// A forged v2 user record with a limit and no temporary limit.
-fn v2_bytes(off: bool, ma: u32, kind: u64, target: u32, from: u32, reached: u8) -> Vec<u8> {
+/// A forged user record with a limit, no temporary limit and no schedule.
+fn forged(off: bool, ma: u32, kind: u64, target: u32, from: u32, reached: u8) -> Vec<u8> {
     let mut p = varint(u64::from(off));
     p.extend(varint(u64::from(ma)));
     p.push(0);
@@ -40,7 +40,8 @@ fn v2_bytes(off: bool, ma: u32, kind: u64, target: u32, from: u32, reached: u8) 
     p.extend(varint(u64::from(target)));
     p.extend(varint(u64::from(from)));
     p.push(reached);
-    envelope(1, 2, &p)
+    p.extend(schedule_payload(&ScheduleFields::default()));
+    stored(1, &p)
 }
 
 fn settings(mode: Mode, permanent_ma: u32) -> UserSettings {
@@ -60,54 +61,43 @@ fn energy_limit(wh: u32, from: u32, reached: bool) -> SessionLimit {
 }
 
 #[test]
-fn scenario_unit_that_never_used_a_session_limit_writes_the_v1_record() {
+fn a_session_limit_is_stored_with_every_mode_and_temporary_limit() {
     let temporary = TemporarySetting {
         limit_ma: 10_000,
         set_at_unix_s: 1_767_225_600,
         until_unix_s: 1_767_229_200,
     };
-    for (mode, stored) in [(Mode::Normal, 0), (Mode::Off, 1), (Mode::Solar, 2)] {
-        for t in [None, Some(temporary)] {
-            let settings = UserSettings {
-                temporary: t,
-                ..settings(mode, 16_000)
-            };
-            let v1 = user_mode_bytes(
-                stored,
-                16_000,
-                t.map(|t| (t.limit_ma, t.set_at_unix_s, t.until_unix_s)),
-            );
-            let record = Record::User(settings.into());
-            assert_eq!(encode(&record).expect("valid").to_vec(), v1);
+    for mode in [Mode::Normal, Mode::Off, Mode::Solar] {
+        for temporary in [None, Some(temporary)] {
+            for limit in [None, Some(energy_limit(10_000, 6_000, true))] {
+                let record = UserRecord {
+                    settings: UserSettings {
+                        temporary,
+                        ..settings(mode, 16_000)
+                    },
+                    limit,
+                    schedule: Schedule::default(),
+                };
+                let bytes = encode(&Record::User(record)).expect("valid");
+                assert_eq!(decode_user_record(&bytes), Ok(record));
+                assert_eq!(decode_user(&bytes), Ok(record.settings));
+            }
         }
-    }
-    // The released v1 bytes read with no limit, and are written back unchanged.
-    for name in ["user_v1_off_12000.bin", "user_v1_temporary.bin"] {
-        let bytes = golden(name);
-        let record = decode_user_record(&bytes).expect("golden");
-        assert_eq!(record.limit, None);
-        assert_eq!(
-            encode(&Record::User(record)).expect("valid").to_vec(),
-            bytes
-        );
     }
 }
 
 #[test]
-fn golden_user_v2_record() {
-    let bytes = golden("user_v2_limit.bin");
+fn a_record_with_a_session_limit_has_the_expected_bytes() {
     let record = UserRecord {
         settings: settings(Mode::Off, 12_000),
         limit: Some(energy_limit(10_000, 6_000, true)),
         schedule: Schedule::default(),
     };
-    assert_eq!(decode_user_record(&bytes), Ok(record));
-    assert_eq!(decode_user(&bytes), Ok(record.settings));
+    let bytes = forged(true, 12_000, ENERGY, 10_000, 6_000, 1);
     assert_eq!(
         encode(&Record::User(record)).expect("valid").to_vec(),
         bytes
     );
-    assert_eq!(bytes, v2_bytes(true, 12_000, ENERGY, 10_000, 6_000, 1));
     assert!(matches!(
         decode(RecordKey::User, &bytes),
         Ok(Record::User(r)) if r == record
@@ -129,12 +119,12 @@ fn scenario_limit_out_of_range_in_the_record() {
         (2, 3_600, false),
     ] {
         for (from, reached) in [(0, 0), (u32::MAX, 1), (u32::MAX, 0)] {
-            let bytes = v2_bytes(false, 16_000, kind, target, from, reached);
+            let bytes = forged(false, 16_000, kind, target, from, reached);
             assert_eq!(decode_user(&bytes).is_ok(), ok, "{kind} {target} {from}");
         }
     }
     // Not a boolean.
-    let bytes = v2_bytes(false, 16_000, TIME, 3_600, 0, 2);
+    let bytes = forged(false, 16_000, TIME, 3_600, 0, 2);
     assert_eq!(decode_user(&bytes), Err(DecodeError::Payload));
     // And never written.
     let record = Record::User(UserRecord {
@@ -145,7 +135,7 @@ fn scenario_limit_out_of_range_in_the_record() {
     assert!(encode(&record).is_err());
 
     // By the rules of "Unreadable or missing records fail safe".
-    let bytes = v2_bytes(false, 16_000, TIME, 299, 0, 0);
+    let bytes = forged(false, 16_000, TIME, 299, 0, 0);
     let installer = installer_bytes(32_000);
     let m = ConfigManager::load(
         &[
@@ -179,14 +169,17 @@ fn limit_bytes() -> impl Strategy<Value = Vec<u8>> {
 }
 
 proptest! {
-    /// A valid v1 part and the limit tag, then anything: no panic, and whatever reads is in range.
+    /// Valid settings and the limit tag, then anything: no panic, and whatever reads is in range.
     #[test]
-    fn arbitrary_v2_bytes(tail in limit_bytes()) {
+    fn arbitrary_limit_bytes(tail in limit_bytes(), empty_schedule in any::<bool>()) {
         let mut p = varint(0);
         p.extend(varint(16_000));
         p.extend([0, 1]);
         p.extend(tail);
-        if let Ok(record) = decode_user_record(&envelope(1, 2, &p)) {
+        if empty_schedule {
+            p.extend(schedule_payload(&ScheduleFields::default()));
+        }
+        if let Ok(record) = decode_user_record(&stored(1, &p)) {
             match record.limit.map(|l| l.value) {
                 Some(LimitValue::DurationS(s)) => prop_assert!((300..=86_400).contains(&s)),
                 Some(LimitValue::EnergyWh(wh)) => prop_assert!((1_000..=200_000).contains(&wh)),
@@ -347,10 +340,6 @@ impl Nova {
     fn stored(&self) -> UserRecord {
         decode_user_record(&self.flash[&(RecordKey::User as u8)]).expect("a readable user record")
     }
-
-    fn stored_version(&self) -> u8 {
-        self.flash[&(RecordKey::User as u8)][1]
-    }
 }
 
 #[test]
@@ -410,7 +399,6 @@ fn scenario_whole_life_of_a_limit() {
         "{at:?}"
     );
     assert_eq!(n.stored().limit, None);
-    assert_eq!(n.stored_version(), 1);
 }
 
 #[test]
@@ -457,24 +445,12 @@ fn scenario_restart_right_after_the_limit_is_reached() {
 }
 
 #[test]
-fn a_reached_limit_holds_a_restart_only_while_it_may_be_written_and_is_not() {
+fn a_reached_limit_holds_a_restart_while_it_is_not_stored() {
     let reached = Some(energy_limit(1_000, 0, true));
-    let manager = |flash: &Flash| {
-        let mut m = load(flash);
-        let settings = m.boot_settings();
-        m.observe_user(0, &settings, reached);
-        m
-    };
-    // Before the mark over a v1 record it may not be written: no restart waits for it.
-    let m = manager(&commissioned());
-    assert!(!m.user_write_due(0) && !m.user_write_pending());
-    // Over a v2 record it may, and a failed write still holds the restart.
-    let mut flash = commissioned();
-    flash.insert(
-        RecordKey::User as u8,
-        v2_bytes(false, 16_000, ENERGY, 1_000, 0, 0),
-    );
-    let mut m = manager(&flash);
+    // Before the mark as after it: the previous image reads it.
+    let mut m = load(&commissioned());
+    let settings = m.boot_settings();
+    m.observe_user(0, &settings, reached);
     assert!(m.user_write_due(0));
     assert!(matches!(m.poll_write(0), Some(Step::Run(_))));
     m.done(0, RecordKey::User, false);
@@ -483,57 +459,16 @@ fn a_reached_limit_holds_a_restart_only_while_it_may_be_written_and_is_not() {
 }
 
 #[test]
-fn scenario_limit_gone_before_going_back() {
+fn a_removed_limit_leaves_no_trace_in_the_record() {
     let mut n = Nova::new();
     n.set_limit(LimitValue::EnergyWh(10_000));
     n.advance(31_000);
-    assert_eq!(n.stored_version(), 2);
+    assert_eq!(n.stored().limit, n.limit());
     n.command(Command::ClearSessionLimit);
     n.advance(31_000);
     assert_eq!(
         n.flash[&(RecordKey::User as u8)],
         user_bytes(false, 16_000, None)
-    );
-}
-
-#[test]
-fn scenario_limit_in_force_when_going_back() {
-    let mut n = Nova::new();
-    n.set_limit(LimitValue::EnergyWh(10_000));
-    n.advance(31_000);
-    // The image before this change knows user version 1 only, and reads this one by the rule of a
-    // record from a newer firmware.
-    assert_eq!(n.stored_version(), 2);
-    let mut flash = n.flash;
-    let newer = config::current_version(RecordKey::User) + 1;
-    let v2 = flash[&(RecordKey::User as u8)].clone();
-    flash.insert(
-        RecordKey::User as u8,
-        envelope(1, newer, &v2[2..v2.len() - 4]),
-    );
-    let m = load(&flash);
-    assert_eq!(m.boot_settings(), settings(Mode::Off, 6_000));
-    assert_eq!(m.boot_session_limit(), None);
-    assert!(m.warnings().user_settings_lost);
-}
-
-#[test]
-fn scenario_unit_that_never_used_a_session_limit_goes_back() {
-    let mut n = Nova::new();
-    n.command(Command::SetPermanentLimit { limit_ma: 20_000 });
-    n.advance(31_000);
-    n.command(Command::SetMode(Mode::Off));
-    n.advance(31_000);
-    n.command(Command::SetMode(Mode::Normal));
-    n.advance(31_000);
-    let written: Vec<&[u8]> = n.writes.iter().map(|w| w.1.as_slice()).collect();
-    assert_eq!(
-        written,
-        [
-            user_bytes(false, 20_000, None),
-            user_bytes(true, 20_000, None),
-            user_bytes(false, 20_000, None),
-        ]
     );
 }
 
@@ -544,24 +479,20 @@ fn scenario_off_before_the_image_mark() {
     n.set_limit(LimitValue::EnergyWh(10_000));
     n.command(Command::SetMode(Mode::Off));
     assert_eq!(n.writes.len(), 1);
+    let limit = n.limit();
     n.advance(120_000);
-    // Only the Off, in v1: the limit waits for the mark, and no write is retried for it.
+    // One write holds both.
     assert_eq!(n.writes.len(), 1);
-    assert_eq!(
-        n.flash[&(RecordKey::User as u8)],
-        user_bytes(true, 16_000, None)
-    );
     assert!(!n.m.user_write_pending());
     // The previous image starts from these bytes.
     let previous = load(&n.flash);
     assert_eq!(previous.boot_settings(), settings(Mode::Off, 16_000));
-    assert!(!previous.warnings().user_settings_lost);
-    // The mark instead of a rollback: the limit is unsaved again.
+    assert_eq!(previous.boot_session_limit(), limit);
+    assert!(limit.is_some() && !previous.warnings().user_settings_lost);
+    // The mark instead of a rollback: nothing is left to write.
     n.confirm();
     n.advance(LIMIT_WRITE_DELAY_MS);
-    assert_eq!(n.writes.len(), 2);
-    assert_eq!(n.stored().limit, n.limit());
-    assert_eq!(n.stored().settings, settings(Mode::Off, 16_000));
+    assert_eq!(n.writes.len(), 1);
 }
 
 /// A `from` above the restored session moves back (D5): a change, stored once, and no more after
@@ -571,7 +502,7 @@ fn a_start_moved_back_at_boot_is_stored_once() {
     let mut flash = commissioned();
     flash.insert(
         RecordKey::User as u8,
-        v2_bytes(false, 16_000, ENERGY, 10_000, 8_000, 0),
+        forged(false, 16_000, ENERGY, 10_000, 8_000, 0),
     );
     let mut n = Nova::boot_at(flash, charging_car(), 0, true);
     n.advance(60_000);
@@ -618,8 +549,8 @@ fn the_off_of_a_factory_reset_carries_no_session_limit() {
 /// The user record at boot.
 #[derive(Clone, Copy, Debug)]
 enum Read {
-    V1,
-    V2,
+    Plain,
+    WithLimit,
     Absent,
     Unreadable,
 }
@@ -653,7 +584,7 @@ proptest! {
     /// [`config::RETRY_MS`] after a failed one.
     #[test]
     fn inv7_off_never_waits(
-        read in prop_oneof![Just(Read::V1), Just(Read::V2), Just(Read::Absent),
+        read in prop_oneof![Just(Read::Plain), Just(Read::WithLimit), Just(Read::Absent),
                             Just(Read::Unreadable)],
         commissioned_unit in any::<bool>(),
         last_ok in any::<bool>(),
@@ -661,15 +592,15 @@ proptest! {
     ) {
         let mut flash = commissioned();
         match read {
-            Read::V1 => {}
-            Read::V2 => {
-                flash.insert(1, v2_bytes(false, 16_000, TIME, 7_200, 100, 0));
+            Read::Plain => {}
+            Read::WithLimit => {
+                flash.insert(1, forged(false, 16_000, TIME, 7_200, 100, 0));
             }
             Read::Absent => {
                 flash.remove(&1);
             }
             Read::Unreadable => {
-                flash.insert(1, vec![1, 1, 0]);
+                flash.insert(1, vec![1, 0x80, 0]);
             }
         }
         // Without an installer record the stored currents are held (`hold_limits`).
@@ -680,7 +611,6 @@ proptest! {
         let mut now = 0;
         let mut observed = m.boot_settings();
         let mut limit = m.boot_session_limit();
-        let mut confirmed = false;
         let mut in_flight: Option<Vec<u8>> = None;
         let mut failed = false;
         m.observe_user(now, &observed, limit);
@@ -701,10 +631,7 @@ proptest! {
                         reached,
                     });
                 }
-                Event::Confirm => {
-                    confirmed = true;
-                    m.image_confirmed();
-                }
+                Event::Confirm => m.image_confirmed(),
                 Event::Wait(ms) => now += ms,
                 Event::Poll => {
                     if let Some(Step::Run(Op::Write { bytes, .. })) = m.poll_write(now) {
@@ -740,14 +667,8 @@ proptest! {
             Some(Step::Run(Op::Write { key, bytes })) => {
                 prop_assert_eq!(key, RecordKey::User);
                 prop_assert_eq!(decode_user(&bytes).map(|s| s.mode), Ok(Mode::Off));
-                // Before the mark, a format that the previous image reads, unless it was read.
-                let may_hold_it = confirmed || matches!(read, Read::V2);
-                if !may_hold_it {
-                    prop_assert_eq!(bytes[1], 1);
-                }
-                // With the limit, when the record may hold it.
-                let expected = limit
-                    .filter(|l| may_hold_it && config::validate_session_limit(l).is_ok());
+                // With the limit, when the record can hold it.
+                let expected = limit.filter(|l| config::validate_session_limit(l).is_ok());
                 prop_assert_eq!(decode_user_record(&bytes).map(|r| r.limit), Ok(expected));
             }
             // Nothing to write only when an Off is already stored.
@@ -756,7 +677,7 @@ proptest! {
     }
 }
 
-// ---- a v2 record read before the mark ----
+// ---- a limit that ends before the mark ----
 
 /// An image that reads a limit and is not marked valid yet: the limit ends or is removed, with or
 /// without an Off in the same turn.
@@ -767,7 +688,7 @@ fn scenario_limit_gone_before_the_image_mark() {
             let mut flash = commissioned();
             flash.insert(
                 RecordKey::User as u8,
-                v2_bytes(false, 16_000, ENERGY, 10_000, 0, 0),
+                forged(false, 16_000, ENERGY, 10_000, 0, 0),
             );
             let mut n = Nova::boot_at(flash, charging_car(), 0, false);
             n.advance(40_000);
@@ -787,22 +708,22 @@ fn scenario_limit_gone_before_the_image_mark() {
             }
             assert_eq!(n.limit(), None);
             n.advance(LIMIT_WRITE_DELAY_MS);
-            let v1 = user_bytes(off, 16_000, None);
+            let gone = user_bytes(off, 16_000, None);
             let case = (unplugged, off);
             if off {
-                // At once, whatever the format.
+                // At once.
                 assert_eq!(n.writes[0].0, at, "{case:?}");
             }
             // An unplug is seen a few seconds after the Off, which was then stored with the
             // limit still in force.
             let writes = 1 + usize::from(off && unplugged);
             assert_eq!(n.writes.len(), writes, "{case:?}");
-            assert_eq!(n.writes[writes - 1].1, v1, "{case:?}");
+            assert_eq!(n.writes[writes - 1].1, gone, "{case:?}");
             n.confirm();
             n.advance(60_000);
             assert!(!n.m.user_write_pending(), "{case:?}");
             assert_eq!(n.writes.len(), writes, "{case:?}");
-            assert_eq!(n.flash[&(RecordKey::User as u8)], v1, "{case:?}");
+            assert_eq!(n.flash[&(RecordKey::User as u8)], gone, "{case:?}");
         }
     }
 }

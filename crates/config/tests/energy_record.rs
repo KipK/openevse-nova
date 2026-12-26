@@ -1,4 +1,4 @@
-//! Per-kind record versions (m2-phases-energy-meter A4) and the energy record (D4, task 2.4).
+//! The version of every record kind, and the energy record (m2-phases-energy-meter D4).
 mod common;
 
 use common::*;
@@ -30,6 +30,7 @@ fn sample() -> EnergyRecord {
 #[test]
 fn scenario_newer_version_of_each_kind_reads_as_unreadable() {
     for key in RecordKey::ALL {
+        assert_eq!(current_version(key), 0x80, "{key:?}");
         let next = current_version(key) + 1;
         let bytes = envelope(key as u8, next, &[0, 0, 0]);
         assert_eq!(
@@ -39,7 +40,7 @@ fn scenario_newer_version_of_each_kind_reads_as_unreadable() {
         );
         assert_eq!(
             decode(key, &envelope(key as u8, 0, &[0])).err(),
-            Some(DecodeError::UnknownVersion(0)),
+            Some(DecodeError::EarlierVersion(0)),
             "{key:?}"
         );
     }
@@ -49,7 +50,7 @@ fn scenario_newer_version_of_each_kind_reads_as_unreadable() {
 fn energy_record_matches_its_golden_bytes() {
     let e = sample();
     let bytes = encode(&Record::Energy(e)).expect("encodes");
-    assert_eq!(bytes.as_slice(), envelope(6, 1, &energy_payload(&e)));
+    assert_eq!(bytes.as_slice(), stored(6, &energy_payload(&e)));
     assert_eq!(decode_energy(&bytes), Ok(e));
     assert!(matches!(decode(RecordKey::Energy, &bytes), Ok(Record::Energy(d)) if d == e));
 }
@@ -84,20 +85,14 @@ fn energy_record_with_crc_damage_is_unreadable() {
 fn energy_record_with_trailing_or_missing_payload_is_unreadable() {
     let mut p = energy_payload(&sample());
     p.push(0);
-    assert_eq!(
-        decode_energy(&envelope(6, 1, &p)),
-        Err(DecodeError::Payload)
-    );
+    assert_eq!(decode_energy(&stored(6, &p)), Err(DecodeError::Payload));
     p.truncate(p.len() - 3);
-    assert_eq!(
-        decode_energy(&envelope(6, 1, &p)),
-        Err(DecodeError::Payload)
-    );
+    assert_eq!(decode_energy(&stored(6, &p)), Err(DecodeError::Payload));
 }
 
 #[test]
 fn energy_record_under_another_key_is_unreadable() {
-    let bytes = envelope(1, 1, &energy_payload(&sample()));
+    let bytes = stored(1, &energy_payload(&sample()));
     assert_eq!(decode_energy(&bytes), Err(DecodeError::WrongKey));
 }
 
@@ -113,8 +108,8 @@ fn scenario_absent_energy_starts_from_zero_without_a_warning() {
 fn scenario_unreadable_energy_starts_from_zero_with_the_indication() {
     for bytes in [
         &[][..],
-        &[6, 1, 0][..],
-        &envelope(6, 2, &energy_payload(&sample()))[..],
+        &[6, 0x80, 0][..],
+        &envelope(6, 0x81, &energy_payload(&sample()))[..],
     ] {
         let boot = EnergyBoot::load(Some(bytes));
         assert_eq!(boot.record, EnergyRecord::ZERO);

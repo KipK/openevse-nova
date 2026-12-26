@@ -1,5 +1,5 @@
-//! Nova persisted configuration (change `m1-config`): the record envelope, the v1 schema,
-//! validation, secrets and the SNTP wall clock. Sans-IO: no storage, no sockets.
+//! Nova persisted configuration (change `m1-config`): the stored records, validation, secrets and
+//! the SNTP wall clock. Sans-IO: no storage, no sockets.
 //!
 //! [`ConfigManager`] loads the records with the design D4 fail-safes and schedules every
 //! write and erase (design D1, D6, D8).
@@ -8,19 +8,21 @@
 #![no_std]
 
 pub mod clock;
+mod codec;
 mod crc;
-mod dto;
 mod error;
 mod formats;
 mod manager;
 mod nvs;
 mod record;
+mod schema;
 mod secret;
 mod validate;
 pub mod wifi;
 
+pub use codec::{RecordBytes, MAX_RECORD_LEN};
 pub use error::{Bounds, DecodeError, FieldError};
-pub use formats::{FormatGate, RecordFormat, ROLLBACK_KINDS, ROLLBACK_SAFE};
+pub use formats::{storage_not_converted, RecordFormat, ROLLBACK_KINDS, ROLLBACK_SAFE};
 pub use manager::{
     Completion, ConfigManager, EnergyStageError, EnergyTicket, InstallerTicket, Op, PinStatus,
     RecordStatus, ScheduleError, StageError, Step, Warnings, DEFAULT_AP_PSK,
@@ -31,10 +33,10 @@ pub use nvs::{classify_nvs, NvsContent, NVS_SECTOR_SIZE};
 pub use record::{
     charger_config, current_version, decode, decode_credentials, decode_energy, decode_installer,
     decode_mqtt, decode_provisioning, decode_system, decode_system_report, decode_user,
-    decode_user_record, encode, encode_version, Credentials, DecodedSystem, EnergyBoot,
-    EnergyRecord, Installer, MqttMeasurements, MqttProtocol, MqttSettings, MqttTopic, PinRecord,
-    Provisioning, Record, RecordBytes, RecordKey, SystemConfig, SystemView, UserRecord,
-    DEFAULT_NOMINAL_VOLTAGE_MV, MAX_RECORD_LEN, MQTT_TOPIC_MAX_LEN,
+    decode_user_record, encode, Credentials, DecodedSystem, EnergyBoot, EnergyRecord, Installer,
+    MqttMeasurements, MqttProtocol, MqttSettings, MqttTopic, PinRecord, Provisioning, Record,
+    RecordKey, SystemConfig, SystemView, UserRecord, DEFAULT_NOMINAL_VOLTAGE_MV,
+    MQTT_TOPIC_MAX_LEN,
 };
 pub use secret::Secret;
 pub use validate::{

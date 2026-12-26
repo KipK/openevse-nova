@@ -5,18 +5,19 @@
 //! Runs before core 1 starts, so the format and the reads need no hold (they use the raw
 //! `FlashStorage`, or `ParkedFlash`'s read path, which holds core 1 only when it runs).
 //!
-//! Fail-safe rules: no usable `nvs`, a read error, a format that failed, or a map that does not
-//! load (corruption, design D7) → the storage is read-only (no write or erase ever reaches the
-//! partition) and every record is unreadable (m1-config D4: gate closed, recovery required, no
-//! claim). Only blank or upstream data is formatted, and upstream data whose format a power
-//! cut stopped (`nvs_map::BootScan`); a blank partition needs no erase.
+//! Fail-safe rules: no usable `nvs`, a read error, a format that failed, a map that does not load
+//! (corruption, design D7), or records of an earlier format only (`config::storage_not_converted`)
+//! → the storage is read-only (no write or erase ever reaches the partition) and every record is
+//! unreadable (m1-config D4: gate closed, recovery required, no claim). Only blank or upstream data
+//! is formatted, and upstream data whose format a power cut stopped (`nvs_map::BootScan`); a blank
+//! partition needs no erase.
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use alloc::vec;
 use alloc::vec::Vec;
 
-use config::{ConfigManager, NVS_SECTOR_SIZE, Op, RecordBytes, RecordKey};
+use config::{ConfigManager, NVS_SECTOR_SIZE, Op, RecordBytes, RecordKey, storage_not_converted};
 use esp_hal::peripherals::FLASH;
 use esp_storage::{FlashStorage, FlashStorageError};
 use log::{info, warn};
@@ -247,6 +248,9 @@ async fn open(
         warn!(
             "nvs: storage corrupted ({e:?}): read-only until a USB erase, every record unreadable"
         );
+    } else if storage_not_converted(records.iter().map(|(k, b)| (*k, b.as_slice()))) {
+        warn!("nvs: records of an earlier format only: read-only, every record unreadable");
+        map.set_read_only();
     }
     Some(map)
 }

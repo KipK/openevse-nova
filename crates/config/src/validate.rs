@@ -54,7 +54,6 @@ pub fn validate_installer(max_current_ma: u32, phases: u8) -> Result<Installer, 
     Ok(Installer {
         max_current_ma,
         phases,
-        phases_defaulted: false,
         shedding: Shedding::DISABLED,
         solar: Solar::DEFAULT,
     })

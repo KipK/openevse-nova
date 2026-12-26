@@ -1,59 +1,71 @@
 # Tasks
 
-Start after m3-mqtt-discovery is merged and archived. From openevse-nova run `openspec instructions apply --change evolve-nvs-config --json`. Follow AGENTS.md for reviews and checks. Each checkbox covers one independently verifiable increment. Keep the old host reader available at its pinned revision. Never deploy an intermediate firmware.
+Starts once `m3-mqtt-discovery` is merged into `main`. One code review and one safety review of the whole diff, after group 4. Tests at their default size. The code can be merged before group 7; no unit receives the resulting firmware before the transition image has converted its storage (design D5, D6).
 
-## 0. Confirm the integration baseline
+## 1. Before the code
 
-- [ ] 0.1 Have safety-reviewer check D2–D4 against the merged config and firmware-update specs after architectural review. Resolve findings on Off, limits, authorization, energy and rollback. Verify strict validation and record the disposition of each finding.
-- [ ] 0.2 [L1] Pin the merged revision in a separate host checkout. Run its historical fixtures, including MQTT v5 with both flags and distinct topics. Verify the source reader independently of the new workspace.
-- [ ] 0.3 [L1] Capture ConfigManager size, relevant buffer sizes and a baseline release size from the merged build. Verify the page assertion in nvs-map and MQTT exact-fit and 98-byte overflow cases.
+- [x] 1.1 `safety-reviewer` checks D2 to D5 and the failure table. Verify: every blocking finding is resolved in the artifacts.
+- [x] 1.2 Note the revision that still reads the old formats (the base of `nvs-transition`), the size of `release esp32` and its static memory. With that revision, `nova-nvs` writes the old-format image of task 6.1, committed as a test file (L2 fixture secrets only).
 
-## 1. Prepare the host handover and readable schema
+## 2. Schema and codec [L1]
 
-- [ ] 1.1 Build the offline export helper against the pinned checkout per D5. Verify all seven kinds, absent records, invalid input and redaction using synthetic images [L1].
-- [ ] 1.2 Move user, installer and nested declarations into schema.rs with units, default provenance and required fields. Verify schedule, session_limit, shedding and solar tests [L1].
-- [ ] 1.3 Move MQTT, system, credentials, provisioning and energy declarations into the same schema. Preserve secret redaction and validation boundaries. Verify mqtt, provisioning, energy_record and records tests [L1].
+- [x] 2.1 `schema.rs`: one flat declaration per record, with units. Remove `dto.rs`. Verify: the payload of each kind equals its golden file of the newest earlier layout (I1).
+- [x] 2.2 `record.rs`: version 0x80, the fixed part then the entries, one encoder and one decoder per kind. The entry macro and its ascending-number assertion. Verify, with two test schemas that differ by one entry: absent, unknown, default not written; number 0, repeated or out of order, wrong length, bytes left over and invalid value make the record unreadable; an unknown entry is dropped on write; an entry that cannot be encoded is left out of a user write. In `schema.rs`, the rules of D2 with an example, the "if dropped" text of each entry, and the test of the allowed entries of the installer, credentials and access-point records.
+- [x] 2.3 Verify that a malformed credentials entry gives recovery and an installer record of version 0x81 a closed gate. Verify the largest record of every kind (I3), and the MQTT record at 560, 563 and 658 B: stored, refused by 3, refused by 98, the entries counted.
 
-## 2. Build the bounded codec
+## 3. Manager and old storage [L1]
 
-- [ ] 2.1 Implement the 0x80 envelope and exact prefix decoding in codec.rs. Verify CRC, key mismatch, unknown major and truncation tests [L1].
-- [ ] 2.2 Implement checked tail iteration, the seen set and opaque entry copying. Verify duplicate, zero ID, reordered, truncated and unknown entries with valid CRCs [L1].
-- [ ] 2.3 Implement the typed extension declaration and single sizing/encoding path. Verify two test schemas differ by one declaration, defaults decode, known trailing bytes fail and ID collisions fail at compile time [L1].
-- [ ] 2.4 Encode User and Installer baselines and explicit phase provenance. Verify current fixtures and all defaulted-phase cases [L1].
-- [ ] 2.5 Encode the MQTT baseline and compare every topic and both flags to v5. Verify identical lengths at 559, 560, 561 and 658 bytes [L1].
-- [ ] 2.6 Encode the remaining four baselines. Verify new golden fixtures, credential recovery and energy round trips [L1].
-- [ ] 2.7 Derive per-kind mandatory size bounds and enforce tail budgets on read and write. Verify maximal User, Installer, Energy and credential writes with full valid tails [L1].
+- [x] 3.1 `manager.rs`, `formats.rs`: one version, the choice by value removed; `ROLLBACK_SAFE` with (kind, 0x80) and its assertion on the user and installer records (D4). Verify: Off, a schedule, a session limit and a three-phase count stored before the mark; Off never waits (I4); no record rewritten by a start or by the mark (I6); nothing of the MQTT kind before the mark.
+- [x] 3.2 Limits over an unreadable installer record before the mark: explicit refusal (D4). `phases_defaulted` only for an unreadable record, and not stored. Verify in `config` and `api`; correct the texts and examples of `api/openapi.yaml`.
+- [x] 3.3 A function of `config` that recognises storage not converted (D5), used by `storage.rs` after the load to make the map read-only. Verify: versions 0x01 and 0x7F alone; mixed with one 0x80 record, where only the earlier record is unreadable; a damaged record, a wrong key, a record of 0x81, a blank map; and, on storage not converted, a `RamFlash` map left byte-identical, and an Off applied and reported as not saved.
 
-## 3. Carry extensions through persistence
+## 4. Robustness and host tool [L1]
 
-- [ ] 3.1 Add bounded retention to ConfigManager load and erase paths. Verify no retained bytes leak through debug or survive successful reset, and a failed erase keeps the bytes [L1].
-- [ ] 3.2 Thread retained bytes through staging, retries and coalescing. Verify repeated edits across simulated restart with independent older and newer readers, including Off and a failed then retried reduction of the installer maximum [L1].
-- [ ] 3.3 Include retained bytes in MQTT validation for both halves and API error reporting in crates/api/tests/handlers/installer_measurements.rs. Verify a 563-byte save reports 3 excess bytes without changing runtime or flash [L1].
-- [ ] 3.4 Measure manager and task memory against 0.3 and check target build headroom with the new paths linked. Verify no unbounded allocation or page geometry changes.
+- [x] 4.1 Extend the existing property test on arbitrary bytes with valid-CRC entries, default size (I2). The existing power-cut tests of `nvs-map` run unchanged.
+- [x] 4.2 `nova-nvs`: the new format only; `--installer-max-ma` without `--phases` is an error. Verify: provision then inspect, without any value printed. Correct its README, its tests, and the L2 tests that call it without `--phases` or expect `phases_defaulted`.
 
-## 4. Switch the writer and integrate
+## 5. Transition image, branch `nvs-transition`
 
-- [ ] 4.1 Delete historical DTOs, readers, writers and version selectors from firmware and config. Route every save through one codec. Verify the firmware dependency graph excludes the export helper and no boot or confirmation writes occur [L1].
-- [ ] 4.2 Reject pre-transition and mixed maps before writes or confirmation. Simplify formats.rs and manager.rs for same-major trials. Verify rejection without writes and rollback after Off, schedule, ended limit, installer reduction and refused MQTT edit [L1].
-- [ ] 4.3 Use the shared codec in tools/nova-nvs and firmware adapters. Verify provisioning, inspection without values and restored current images through RamFlash [L1].
-- [ ] 4.4 Extend fuzz and nvs-map interruption tests to valid-CRC malformed tails and interrupted replacements and resets. Verify no panic, stale fallback or mixed record, user Off, installer gate closed and credential recovery without claim [L1].
+- [x] 5.1 `safety-reviewer` checks D6. Verify: every blocking finding is resolved in the artifacts.
+- [ ] 5.2 [L1] In `config`: 0x80 read as the newest old layout with its entries skipped, `to_baseline`, the check of all records, the order, the warnings from the envelopes, and one function that decides check, convert or nothing from the start (entry state, reset cause, RTC word). Verify:
+  - every old golden file converts to a record of the same values; those of the newest layout to the 0x80 golden files of 2.1, byte for byte, an invalid host list included;
+  - a version-1 installer record, an MQTT record of 560 B in version 4, and a valid CRC that does not decode: nothing at all is written; a damaged record is skipped;
+  - the decision for every kind of start (I8), a word of any other value and a reset cause other than 3 included; no restart asked for when a check fails or nothing is left;
+  - on `RamFlash`, from a mix of versions, with and without an installer record: a cut or an error at every write, then a new conversion, keeps every value and ends converted (I7);
+  - on a partly converted storage, before the mark, each kind written: 0x80 stays 0x80, old stays old, an Off and a lower maximum included;
+  - converted storage without energy, MQTT and access-point records, then each stored for the first time: 0x80;
+  - a record that `to_baseline` refuses: `false`, and nothing written.
+- [ ] 5.3 In the firmware: the entry state returned by `self_mark_at_boot`, the RTC word and the flag of the restart route (`build.sh` then expects 16 B, on the branch only), the step after the load and its final restart, the hand-over note written back, the write rule, test hooks included, the three warning codes with their English and French texts and `api/openapi.yaml`. Verify: builds of `release esp32` and `test esp32s3` under their gates; one safety review of the patch, before any device.
+- [ ] 5.4 [L2], one run on `esp32s3`, from old-format storage under the unpatched revision. Verify, in this order:
+  - transition image with `--fail-boot`: the previous image comes back, `nvs` unchanged by the check;
+  - transition image: confirmed, warning up; after a panic (test hook), still nothing converted;
+  - requested restart, power cut at the first "converted" log line: the next start converts nothing and answers;
+  - requested restart with the controller put to sleep by Nova: the state is the same after it, not paused externally; it ends converted, the warning is gone, the time added is noted;
+  - new firmware: confirmed. Settings, energy and login equal at the start and at the end.
 
-- [ ] 4.5 [L1] Implement the host importer and per-device manifest checks. Verify mismatched identity, stale digest, changed geometry or missing secrets block restoration.
-- [ ] 4.6 [L1] Pipe synthetic exports to the importer and independently decode both images. Verify equality for every field in D5, including nonzero counters, PIN verifier, defaulted phases and MQTT options. Verify no private values appear in output.
+  The run stays on the branch.
 
-## 5. Verify and document
+## 6. Emulator and wrap-up
 
-- [ ] 5.1 [L2] Extend test_config_storage.py with a seeded extensible record, edit and restart. Verify unknown bytes in the captured partition and unchanged Discovery flags.
-- [ ] 5.2 [L2] Exercise test_ota_rollback.py with a rejected old map and separately with two compatible images. Verify byte-identical old storage and no confirmation on rejection, then persisted Off, limits and retained fields after compatible rollback.
-- [ ] 5.3 Run release esp32 and test esp32s3 size gates. Compare flash and memory with 0.3 and verify target budgets. Record results with their verification level.
-- [ ] 5.4 Document the one-field example, permanent ID rules, capacity and downgrade boundary. Verify strict OpenSpec validation and relevant project checks per AGENTS.md. After group 6, sync both specs at archive and update README.md in the same commit.
+- [x] 6.1 [L2] `test_image_validity.py`: a trial image over the old-format storage. Verify: no charge possible, not marked after 30 s, `nvs` byte-identical, and the previous slot starts after a restart. In the same run or on its access point, a login and a first PIN are refused.
+- [x] 6.2 [L2] `test_ota_rollback.py`, in the existing power-cut scenario (same return to the previous image; an Off in the crash one would change what it checks about the hand-over note): Off with a schedule and a session limit during the trial. Verify: the previous image starts Off with all of it, and no warning about lost settings.
+- [x] 6.3 Size of `release esp32` and `test esp32s3`, static memory against 1.2 (limits in the design, Risks).
+- [x] 6.4 `tools/check.sh` once before the merge. `README.md` and the specs at the archive, after the archive of `m3-mqtt-discovery`.
 
-## 6. Test hardware handover after host and emulation checks
+## 7. The two devices [L3]
 
-Agent owns backup, conversion, reinjection into each target image and verification. The owner explicitly authorizes the agent to flash firmware and matching NVS on both verified test devices for this group only, including same-device recovery per D5. The owner supplies the L3 report. Exclude production. Never mark L3 complete on simulation alone.
+Owner decision of 2026-12-25, given to the main session: it installs the transition image, then the new firmware, by OTA, and restarts the devices when needed, without a confirmation at each step. This covers only the test board and the test charger, and only this conversion. Never a production unit. Sub-agents do not flash. No flash over USB is planned; before any, the row "Flash a board" of `AGENTS.md`, which still names group 6, must be corrected with the owner.
 
-- [ ] 6.1 [L3] Agent identifies the test charger, captures its fresh quiescent backup and recovery reference per D5. Verify identity, table, digest and complete readable record inventory.
-- [ ] 6.2 [L3] Agent repeats independently for the test board. Verify two distinct IDs and separate private backup paths before either device changes.
-- [ ] 6.3 [L3] Agent reinjects each configuration into its own new-format image. Verify both logical comparisons pass, sources remain current, and swapped manifests fail before deployment.
-- [ ] 6.4 [L3] Test board first. Agent rechecks identity and partition table, follows AGENTS.md power precautions and flashes the matched firmware and NVS pair. Agent verifies readback, reboot, access, limits, networking and energy with the owner. Stop on any mismatch and use only that board's recovery pair.
-- [ ] 6.5 [L3] After board acceptance, the agent repeats the identity and power checks and flashes the test charger with its own firmware and NVS pair. Verify restored settings, Off behavior, access, counters and HA options after restart. Record the owner's report without secrets.
+Before each device:
+- the L2 run of 5.4 and the safety review of 5.3 passed;
+- `device_id` of `/api/v1/info`, the factory MAC, is that of the expected device;
+- no vehicle connected or charging, read again just before each update and each restart;
+- the settings that the API reads, the energy total and the charger state are saved in `.local/backups/`. The API gives no password: these are checked by use (login, Wi-Fi, MQTT connected).
+
+After each step of D6, the settings, the energy total and the charger state are compared with the saved ones. A change made to lift a named blocker is noted in the saved copy. Any other difference stops the sequence, before the next step and the next device. All the restarts go over the network. If a device needs its power cut (D5) or USB, the main session stops and asks the owner.
+
+If the unit does not answer on its address, by name or by IP, within 5 min of a restart, the main session stops, asks the owner to look for the unit's own access point, and orders no power cut before that. Do not start 7.2.
+
+- [ ] 7.1 Test board: steps 1 to 4 of D6. Verify after a last restart: login, limits and phase count, Wi-Fi, MQTT, schedule, energy, Off.
+- [ ] 7.2 Test charger, only if the board passed every check of 7.1: the same.
+- [ ] 7.3 Owner: the check in their Home Assistant, and the L3 result they confirm. The hardware checks of `m3-mqtt-discovery` can be made in the same session.
