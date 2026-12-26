@@ -3,13 +3,13 @@
 ## ADDED Requirements
 
 ### Requirement: The status block shows the progress of the charge
-While a vehicle is connected and the state is live, the status block of the Charge screen SHALL fill from its start edge, in proportion to the first of these that is available:
+While a vehicle is connected and the state is live, the status block of the Charge screen SHALL fill from its start edge, in proportion to the first of:
 
-1. with a range limit in force, the present range over its target, and nothing else when that range is not available;
+1. with a range limit, the range over its target, or nothing while the range is not available;
 2. the state of charge of the car;
 3. what a time or energy limit has used, over its target.
 
-Without any of them the block SHALL be a plain colour, with no empty part. With a state of charge and a limit on it, a dashed line SHALL mark the target.
+Otherwise the block SHALL be a plain colour. With a state of charge and a limit on it, a dashed line SHALL mark the target.
 
 #### Scenario: Battery with a limit
 - **WHEN** a charge runs, the state of charge is 62 % and a limit of 80 % is in force
@@ -79,15 +79,15 @@ The fill of the status block SHALL stay between 0 and 100 %. Every value it draw
 - **THEN** the power keeps a contrast of at least 4.5:1 and its age is shown
 
 ### Requirement: The status block shows the state at a glance
-The status block SHALL carry one large icon behind its text, hidden from screen readers. The first that applies SHALL be used:
+The status block SHALL carry one large icon, whole inside the block, behind its text and hidden from screen readers. It SHALL be the first that applies of:
 
-1. charger data missing: the browser lost Nova or has no state yet, the controller link is not up, or Nova is stalled;
-2. fault: the status `fault` or the closed gate `controller_fault`;
-3. unless the status is charging: unplugged; limit reached; paused by the user or from outside, controller disabled or mode Off; waiting for the schedule, when it is the only closed gate;
-4. load shedding when it is the binding cap; Boost; sun when solar is the binding cap;
-5. paused, charging, plugged in, after the status.
+1. charger data missing, without a live state;
+2. fault;
+3. unless charging: unplugged; limit reached; paused by somebody, disabled or mode Off; waiting for the schedule alone;
+4. what sets the current: load shedding, Boost, sun;
+5. the status: paused, charging, plugged in.
 
-An unknown vehicle presence SHALL NOT count as unplugged. The whole icon SHALL stay inside the block.
+An unknown vehicle presence SHALL NOT count as unplugged.
 
 #### Scenario: Waiting for the sun
 - **WHEN** a plugged car waits for the sun in mode Solar and the banner has no warning
@@ -118,9 +118,7 @@ An unknown vehicle presence SHALL NOT count as unplugged. The whole icon SHALL s
 - **THEN** nothing of the icon is outside the block, and the text stays readable
 
 ### Requirement: The status block takes the colour of the state
-Without a live state the status block SHALL be red while the controller link is down or unsupported or Nova is stalled, informational while connecting, and neutral with greyed text while the browser has lost Nova or before the first state.
-
-With a live state it SHALL be red for a fault (the status `fault` or the closed gate `controller_fault`), else neutral when unplugged, else in the warning colour while the banner has the level warning, else accent while charging, neutral in mode Off, and informational otherwise.
+With a live state the status block SHALL be red for a fault (status `fault` or closed gate `controller_fault`), else neutral when unplugged, else in the warning colour while the banner has the level warning, else accent while charging, neutral in mode Off, and informational otherwise.
 
 #### Scenario: Charging with a warning
 - **WHEN** a charge runs and the banner has the level warning
@@ -133,6 +131,9 @@ With a live state it SHALL be red for a fault (the status `fault` or the closed 
 #### Scenario: Unplugged with a warning
 - **WHEN** no vehicle is connected and the banner has the level warning
 - **THEN** the status block is neutral and the banner keeps the warning colour
+
+### Requirement: The status block has a colour without a live state
+Without a live state the status block SHALL be red while the controller link is down or unsupported or Nova is stalled, informational while connecting, and neutral with greyed text while the browser has lost Nova or before the first state.
 
 #### Scenario: Browser lost Nova during a charge
 - **WHEN** the browser loses Nova and the last state was a charge

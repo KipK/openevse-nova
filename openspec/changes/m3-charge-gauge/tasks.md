@@ -17,7 +17,7 @@
 - [x] 3.1 The Charge e2e in Firefox and WebKit. Check: all pass [L1]
 - [x] 3.2 Build the committed assets. Check: `tools/ui-size.sh origin/main` reported here, about +400 B expected. Result: +539 B, 116155 B of 118,784 B; the rest over the mockup is the corrections of the design review (icons while charging, contrast)
 - [x] 3.3 New pictures `docs/images/charge-light.png` and `charge-dark.png`, and any picture or text of the guides that shows the old block. Check: links of the README and the guides, read in both languages
-- [ ] 3.4 One code review by an agent that did not write the code, then `tools/check.sh`. Check: no open finding, every job passes [L1, L2]
+- [ ] 3.4 One code review by an agent that did not write the code, then `tools/check.sh`. Check: no open finding, every job passes [L1, L2]. Done: code review, no finding above low, corrected; `tools/check.sh soak host ui help` passes [L1]. Left: the `firmware` and `l2` jobs, run with the next firmware build (owner, 2026-12-26)
 
 ## 4. Hardware (owner)
 
