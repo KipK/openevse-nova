@@ -193,6 +193,11 @@ impl Shared {
         self.hub
     }
 
+    /// The host name in force: a stored one applies at the next restart.
+    pub fn hostname(&self) -> &'static str {
+        self.hostname
+    }
+
     /// `GET /api/v1/info` and the stream's `info` message (`m1-web-ui` A5, A6). `scratch` is the
     /// caller's scratch for the strings the document borrows (the controller's version strings and the
     /// stored station SSID); the document borrows from it.
@@ -287,14 +292,10 @@ pub fn init(sta: Stack<'static>, ota: &'static ota::Mailbox) -> &'static Shared 
     // The console's boot identifier (`m1-debug-console` D3): here, after the radio, before any
     // HTTP task can serve a console message.
     crate::console_path::draw_boot_id();
-    let mac = match esp_hal::efuse::base_mac_address().as_bytes() {
-        &[a, b, c, d, e, f] => [a, b, c, d, e, f],
-        _ => [0; 6],
-    };
     SHARED.init(Shared {
         hostname: names.hostname.as_str(),
         extra_host_names: extra.as_slice(),
-        mac,
+        mac: storage::base_mac(),
         sta,
         hub: events::init(),
         ota,
@@ -945,7 +946,7 @@ pub(crate) fn state_context(
 
 /// `NOVA_VERSION` is `<crate version>+<source revision>`; the contract's `firmware_version` and
 /// `build` are the two halves (at most 32 and 48 characters).
-fn split_version(full: &str) -> (&str, &str) {
+pub(crate) fn split_version(full: &str) -> (&str, &str) {
     let (version, build) = full.split_once('+').unwrap_or((full, ""));
     (
         version.get(..32).unwrap_or(version),

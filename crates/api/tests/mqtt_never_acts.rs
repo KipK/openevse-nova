@@ -50,6 +50,15 @@ const ALLOWED: &[(&str, &str)] = &[
     // The refusal of a command above the rate, the one of a full queue: `busy`.
     ("command.rs", "self.refuse(sent, Some(Outcome::QueueFull));"),
     ("mod.rs", "pub mod command;"),
+    // The names of two entities of Home Assistant (`m3-mqtt-discovery` D3): text shown to the user.
+    (
+        "discovery.rs",
+        "\"temporary_limit_command\" \"Temporary limit command\":",
+    ),
+    (
+        "discovery.rs",
+        "\"command_refused\" \"Command refused\": Event, Plain, Always, \"command_refused\";",
+    ),
     ("mqtt.rs", SUBMIT[2]),
 ];
 
@@ -68,10 +77,12 @@ const RETAINED: &str = "retained: msg.retained(),";
 
 /// `crate::` paths `firmware/esp32/src/mqtt.rs` may name (`module` alone allows the whole module).
 const FIRMWARE_ALLOWED: &[&str] = &[
+    "NOVA_VERSION",
     "command_path",
     "config_task::read_config",
     "heap::free",
     "http::HEAP_FLOOR_BYTES",
+    "http::split_version",
     "http::state_context",
     "http::try_box_with",
     "http::try_buffer",
@@ -81,6 +92,7 @@ const FIRMWARE_ALLOWED: &[&str] = &[
     "shared::published_session_limit",
     "shared::published_state",
     "sntp::unix_s",
+    "storage::base_mac",
     "wifi::station_rssi_dbm",
 ];
 /// `api::command` is not one: it makes a `Command` from an HTTP route.
@@ -179,7 +191,9 @@ fn submits_only_what_was_admitted(src: &str) -> Result<(), String> {
         .collect();
     match revisions[..] {
         [at] if at < settings && lines[at] == REVISION => Ok(()),
-        _ => Err(format!("not one revision before the settings: {revisions:?}")),
+        _ => Err(format!(
+            "not one revision before the settings: {revisions:?}"
+        )),
     }
 }
 

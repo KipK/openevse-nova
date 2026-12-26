@@ -39,7 +39,8 @@ if one does) and the image of `ci-run.sh nova baseline`; it skips otherwise. The
 of it (they are half of the comparison; the single-run rows above and below stay in the suite).
 
 With MQTT (change `m2-mqtt-client` task 6.5, design D2, D5, R8; NOVA_L2_MQTT=1): a station unit whose `nvs` holds an
-enabled MQTT record for a Mosquitto broker on the host (`mqtt_support.Broker`), `heap-station-mqtt.json`. Rows with
+enabled MQTT record for a Mosquitto broker on the host (`mqtt_support.Broker`), with commands accepted and Home Assistant
+announced (`m3-mqtt-discovery` 6.2), `heap-station-mqtt.json`. Rows with
 MQTT connected (idle, 1 and 2 streams), then "Upload beside two streams and MQTT": the upload is admitted (the
 session yields, the status reads `yielded` while it runs), row "2 streams, MQTT yielded, upload running"; the stall
 ends it and MQTT connects again. Then MQTT disabled by a PUT: rows idle and 2 streams with MQTT off and "Upload with
@@ -531,6 +532,7 @@ def test_scenario_heap_rows_with_mqtt_on_the_station(image, chip, workdir):
     own_image = _app_image(image)
     with Broker() as broker:
         args, _ = nvs_args(broker)
+        args += ["--mqtt-accept-commands", "--mqtt-home-assistant"]
         nvs = nova_nvs_image(workdir, "station-mqtt", ["--fixture", "l2", "--hostname", "nova-l2", "--sntp-server", "",
                                                        *args])
         flash = copy_with_nvs(image, workdir, "station-mqtt", nvs)

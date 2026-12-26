@@ -40,8 +40,10 @@
 //! **Order and pace (`m3-mqtt-discovery` D5).** The measurement topics are subscribed first; then
 //! comes the first round of values, `status` first, then `online`: nothing shows a state from before
 //! a cut as current. Then come the optional subscriptions ([`Optional`]), one at a time, which the
-//! broker may refuse without ending the session. Each publish waits for the broker's acknowledgement
-//! (A23) and nothing is read meanwhile, so the loop reads every message received, then sends one.
+//! broker may refuse without ending the session. Once they are answered come the announcements of
+//! the entities (`api::mqtt::announce`), in turn with the values. Each publish waits for the
+//! broker's acknowledgement (A23) and nothing is read meanwhile, so the loop reads every message
+//! received, then sends one.
 //!
 //! **Commands (`m3-mqtt-discovery` D4).** [`receive`] handles every message of a session and waits
 //! for the outcome of a command: no queue, and the order of arrival is kept. A session that ends
@@ -72,7 +74,9 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use api::error::ApiError;
+use api::mqtt::announce::{Announced, Pass, Step};
 use api::mqtt::command::{Admission, Commands, FILTER_SUFFIX, Message, REFUSED_SUFFIX, Refusal};
+use api::mqtt::discovery::Device;
 use api::mqtt::dispatch::{SessionRx, configured_bits, dispatch};
 use api::mqtt::publish::{Observation, Scheduler, SliceWriter, Topic, observe};
 use api::mqtt::reconnect::{ErrorKind, Reconnect, connack_error, cut_closing_session};
@@ -97,11 +101,12 @@ use minimq::{
 
 use crate::command_path;
 use crate::config_task::read_config;
-use crate::http::{state_context, try_box_with, try_buffer};
+use crate::http::{split_version, state_context, try_box_with, try_buffer};
 use crate::net;
 use crate::rng::{self, Purpose};
 use crate::shared::{MQTT_READINGS, published_session_limit, published_state};
 use crate::sntp::unix_s;
+use crate::storage::base_mac;
 use crate::wifi::station_rssi_dbm;
 
 /// TCP buffers of one session (D5, A29).
@@ -356,20 +361,25 @@ fn jitter_permille() -> i32 {
     i32::from(u16::from_le_bytes(b) % 401) - 200
 }
 
-/// What the task keeps from one session to the next: when each topic was published, and the rate
-/// counts of the commands.
+/// What the task keeps from one session to the next: when each topic was published, the rate
+/// counts of the commands, and whether announcements may be on the broker. And the host name in
+/// force.
 struct Kept {
+    host: &'static str,
     scheduler: Scheduler,
     commands: Commands,
+    announced: Announced,
 }
 
-/// `mqtt` (core 0): see the module doc. Never ends.
+/// `mqtt` (core 0): see the module doc. `host`: the host name in force. Never ends.
 #[embassy_executor::task]
-pub async fn mqtt_task(stack: Stack<'static>) -> ! {
+pub async fn mqtt_task(stack: Stack<'static>, host: &'static str) -> ! {
     let mut policy = Reconnect::new();
     let mut kept = Kept {
+        host,
         scheduler: Scheduler::new(),
         commands: Commands::new(),
+        announced: Announced::new(),
     };
     let mut seen_rev = MQTT_READINGS.rev();
     loop {
@@ -386,7 +396,10 @@ pub async fn mqtt_task(stack: Stack<'static>) -> ! {
             idle(None).await;
             continue;
         }
-        if !read_config(|c| c.mqtt().enabled).unwrap_or(false) {
+        let (enabled, home_assistant) =
+            read_config(|c| (c.mqtt().enabled, c.mqtt().home_assistant)).unwrap_or_default();
+        kept.announced.stored(home_assistant);
+        if !enabled {
             set_state(ConnectionState::Disabled);
             idle(None).await;
             continue;
@@ -610,14 +623,20 @@ struct Inbox<'a> {
     base_topic: &'a str,
     /// The option, with which `homeassistant/status` is a known topic.
     home_assistant: bool,
+    /// The announcements, which a start of Home Assistant asks for again.
+    pass: Pass,
 }
 
 /// Handles one message, a command to its outcome: a few ms, `api::queue::REPLY_TIMEOUT_MS` and
 /// 50 ms at worst, with the control loop stalled. Meanwhile the messages wait in TCP.
-async fn receive(inbox: &mut Inbox<'_>, kept: &mut Kept, msg: InboundPublish<'_>) {
+///
+/// `true`: a command was accepted, and the setting topics are to be looked at now.
+async fn receive(inbox: &mut Inbox<'_>, kept: &mut Kept, msg: InboundPublish<'_>) -> bool {
     if inbox.home_assistant && msg.topic() == HOME_ASSISTANT_STATUS {
-        // The start of Home Assistant asks for an announcement pass (`m3-mqtt-discovery` 4.3).
-        return;
+        inbox
+            .pass
+            .home_assistant_status(msg.payload(), msg.retained());
+        return false;
     }
     let message = Message {
         topic: msg.topic(),
@@ -653,9 +672,11 @@ async fn receive(inbox: &mut Inbox<'_>, kept: &mut Kept, msg: InboundPublish<'_>
             let outcome = command_path::submit(command).await;
             if kept.commands.answered(sent, outcome) {
                 kept.scheduler.free_settings();
+                return true;
             }
         }
     }
+    false
 }
 
 /// A subscription that the broker may refuse, or leave without an answer for [`STEP_TIMEOUT`]: the
@@ -679,8 +700,17 @@ enum Payload<'a> {
     State {
         topic: Topic,
         scheduler: &'a mut Scheduler,
+        /// [`Pass::current_limit_max_ma`].
+        max_ma: Option<u32>,
     },
     Refusal(&'a Refusal),
+    /// The announcement of an entity, or nothing, which removes it. Written like a state topic.
+    Announcement {
+        step: Step,
+        pass: &'a mut Pass,
+        host: &'static str,
+        base_topic: &'a str,
+    },
 }
 
 impl ToPayload for Payload<'_> {
@@ -689,9 +719,14 @@ impl ToPayload for Payload<'_> {
     fn serialize(self, buf: &mut [u8]) -> Result<usize, ()> {
         match self {
             Payload::Bytes(bytes) => bytes.serialize(buf),
-            Payload::State { topic, scheduler } => {
+            Payload::State {
+                topic,
+                scheduler,
+                max_ma,
+            } => {
                 let now = now_ms();
-                let observation = observation_now(now).ok_or(())?;
+                let mut observation = observation_now(now).ok_or(())?;
+                observation.current_limit_max_ma = max_ma;
                 let mut w = SliceWriter::new(buf);
                 scheduler
                     .write(topic, now, &observation, &mut w)
@@ -701,6 +736,22 @@ impl ToPayload for Payload<'_> {
             Payload::Refusal(refusal) => {
                 let mut w = SliceWriter::new(buf);
                 refusal.write(&mut w).map_err(|_| ())?;
+                Ok(w.written())
+            }
+            Payload::Announcement {
+                step,
+                pass,
+                host,
+                base_topic,
+            } => {
+                let device = Device {
+                    mac: base_mac(),
+                    host,
+                    base_topic,
+                    version: split_version(crate::NOVA_VERSION).0,
+                };
+                let mut w = SliceWriter::new(buf);
+                pass.write(step, &device, &mut w).map_err(|_| ())?;
                 Ok(w.written())
             }
         }
@@ -729,6 +780,7 @@ async fn session(
         topics: heapless::Vec::new(),
         base_topic: &s.base_topic,
         home_assistant: s.home_assistant,
+        pass: Pass::new(s.home_assistant, s.accept_commands),
     };
     kept.commands.start_session(rev, s.accept_commands);
     match with_timeout(STEP_TIMEOUT, socket.connect(broker)).await {
@@ -789,7 +841,9 @@ async fn session(
         while conn.is_pending(&op) {
             let left = deadline.saturating_duration_since(Instant::now());
             match with_timeout(left, conn.poll()).await {
-                Ok(Ok(Some(msg))) => receive(&mut inbox, kept, msg).await,
+                Ok(Ok(Some(msg))) => {
+                    receive(&mut inbox, kept, msg).await;
+                }
                 Ok(Ok(None)) => {}
                 Ok(Err(e)) => return Outcome::Failed(counted_kind(&e)),
                 Err(_) => return Outcome::Failed(ErrorKind::Timeout),
@@ -842,8 +896,11 @@ async fn session(
         // not `drive()` that reads the socket (A24).
         let publish = match select3(conn.poll(), Timer::at(publish_at), SESSION_WAKE.wait()).await {
             Either3::First(Ok(msg)) => {
-                if let Some(msg) = msg {
-                    receive(&mut inbox, kept, msg).await;
+                if let Some(msg) = msg
+                    && receive(&mut inbox, kept, msg).await
+                {
+                    // Never later than it was: commands without end must not hold a publish back.
+                    look_at = look_at.min(Instant::now());
                 }
                 turn += 1;
                 // Reading has not paused since `publish_at`: a pause would have let the timer win.
@@ -891,23 +948,23 @@ async fn session(
         if !publish {
             continue;
         }
-        if online_by.is_none()
-            && asked.is_none()
-            && let Some(optional) = to_ask.next()
-        {
-            let commands = topic_under(&s.base_topic, FILTER_SUFFIX);
-            let filter = match optional {
-                Optional::Commands => command_filter(&commands, s.protocol),
-                Optional::HomeAssistant => TopicFilter::new(HOME_ASSISTANT_STATUS),
-            };
-            match subscribe(&mut conn, filter).await {
-                Ok(op) => asked = Some((optional, op, Instant::now() + STEP_TIMEOUT)),
-                Err(kind) => return Outcome::Failed(kind),
+        if online_by.is_none() && asked.is_none() {
+            if let Some(optional) = to_ask.next() {
+                let commands = topic_under(&s.base_topic, FILTER_SUFFIX);
+                let filter = match optional {
+                    Optional::Commands => command_filter(&commands, s.protocol),
+                    Optional::HomeAssistant => TopicFilter::new(HOME_ASSISTANT_STATUS),
+                };
+                match subscribe(&mut conn, filter).await {
+                    Ok(op) => asked = Some((optional, op, Instant::now() + STEP_TIMEOUT)),
+                    Err(kind) => return Outcome::Failed(kind),
+                }
+                publish_after = Instant::now() + PUBLISH_GAP;
+                continue;
             }
-            publish_after = Instant::now() + PUBLISH_GAP;
-            continue;
+            inbox.pass.subscriptions_answered();
         }
-        let sent = match next_message(kept, online_by) {
+        let sent = match next_message(kept, &mut inbox.pass, online_by) {
             None => {
                 look_at = Instant::now() + LOOK_TICK;
                 continue;
@@ -923,9 +980,22 @@ async fn session(
             }
             Some(Next::Value(topic)) => {
                 let name = topic_under(&s.base_topic, topic.suffix());
-                let scheduler = &mut kept.scheduler;
-                let payload = Payload::State { topic, scheduler };
+                let payload = Payload::State {
+                    topic,
+                    scheduler: &mut kept.scheduler,
+                    max_ma: inbox.pass.current_limit_max_ma(),
+                };
                 send(&mut conn, &name, payload, topic.retained()).await
+            }
+            Some(Next::Announcement(step)) => {
+                let name = step.topic(base_mac());
+                let payload = Payload::Announcement {
+                    step,
+                    pass: &mut inbox.pass,
+                    host: kept.host,
+                    base_topic: &s.base_topic,
+                };
+                send(&mut conn, &name, payload, true).await
             }
         };
         if let Err(kind) = sent {
@@ -939,17 +1009,26 @@ async fn session(
 enum Next {
     Online,
     Refusal(Refusal),
+    Announcement(Step),
     Value(Topic),
 }
 
 /// `online` once every value of the session's first round is out, or at `online_by` (`None`: it is
-/// out already); else a refused command, but never two in a row while a value is due; else the
-/// next value due. Synchronous, and never inlined: the observation, which holds the whole state
+/// out already); else a refused command, but never two in a row while a value or an announcement is
+/// due; else `status` when it is due; else an announcement, never two in a row either while a value
+/// is due; else the next value due. Asked at least once per [`LOOK_TICK`], which starts a pass that
+/// had to wait. Synchronous, and never inlined: the observation, which holds the whole state
 /// document, enters neither the session future nor the frame of its poll.
 #[inline(never)]
-fn next_message(kept: &mut Kept, online_by: Option<Instant>) -> Option<Next> {
+fn next_message(kept: &mut Kept, pass: &mut Pass, online_by: Option<Instant>) -> Option<Next> {
     let now = now_ms();
-    let observation = observation_now(now);
+    if pass.repeat_due(now) {
+        kept.scheduler.repeat();
+    }
+    let mut observation = observation_now(now);
+    if let Some(o) = &mut observation {
+        o.current_limit_max_ma = pass.current_limit_max_ma();
+    }
     if let Some(by) = online_by
         && (Instant::now() >= by
             || observation
@@ -958,12 +1037,21 @@ fn next_message(kept: &mut Kept, online_by: Option<Instant>) -> Option<Next> {
     {
         return Some(Next::Online);
     }
-    // The announcement pass (`m3-mqtt-discovery` 4.3) takes its turn here, after the values.
-    let value = observation.and_then(|o| kept.scheduler.next_due(now, &o));
-    kept.commands
-        .next_refusal(now, value.is_some())
-        .map(Next::Refusal)
-        .or(value.map(Next::Value))
+    let value = observation
+        .as_ref()
+        .and_then(|o| kept.scheduler.next_due(now, o));
+    // Without a snapshot, a refusal is all that can go out.
+    let other_due = value.is_some() || (observation.is_some() && pass.under_way());
+    if let Some(refusal) = kept.commands.next_refusal(now, other_due) {
+        return Some(Next::Refusal(refusal));
+    }
+    if value != Some(Topic::Status)
+        && let Some(o) = &observation
+        && let Some(step) = pass.next_step(&mut kept.announced, now, o, value.is_some())
+    {
+        return Some(Next::Announcement(step));
+    }
+    value.map(Next::Value)
 }
 
 /// The filter of the commands. MQTT 5 is asked to keep the retain flag of the publisher (Retain As
