@@ -368,7 +368,7 @@ def test_scenario_flood_of_commands_during_a_charge():
                 flooded = stats(unit)
 
                 before_pause = stats(unit)["uptime_ms"]
-                pub.send(f"{BASE}/set/pause", "PRESS")
+                pub.send(f"{BASE}/set/charge_enabled", "OFF")
                 stop_at = wait_until(lambda: next((int(ms) for ms in re.findall(r"^ *(\d+) .*TX \$FS ", emu_log(unit), re.M)
                                                    if int(ms) >= before_pause), None),
                                      timeout_s=30, what="the `$FS` of the pause over MQTT, still flooding", step_s=0.1)
