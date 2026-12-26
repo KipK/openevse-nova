@@ -45,15 +45,15 @@ pub enum ConnectionState {
 }
 
 impl ConnectionState {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            ConnectionState::Disabled => "disabled",
-            ConnectionState::WaitingNetwork => "waiting_network",
-            ConnectionState::Connecting => "connecting",
-            ConnectionState::Connected => "connected",
-            ConnectionState::Backoff => "backoff",
-            ConnectionState::Yielded => "yielded",
-        }
+    pub fn as_str(self) -> &'static str {
+        names!(self, ConnectionState {
+            Disabled => "disabled",
+            WaitingNetwork => "waiting_network",
+            Connecting => "connecting",
+            Connected => "connected",
+            Backoff => "backoff",
+            Yielded => "yielded",
+        })
     }
 }
 

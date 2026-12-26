@@ -872,17 +872,17 @@ fn gate_names(gates: Gates) -> Vec<&'static str, GATE_COUNT> {
     names
 }
 
-const fn check_name(c: SafetyCheck) -> &'static str {
-    match c {
-        SafetyCheck::Diode => "diode",
-        SafetyCheck::Vent => "vent",
-        SafetyCheck::Ground => "ground",
-        SafetyCheck::StuckRelay => "stuck_relay",
-        SafetyCheck::GfiSelfTest => "gfi_self_test",
-        SafetyCheck::Temperature => "temperature",
-        SafetyCheck::OverCurrent => "over_current",
-        SafetyCheck::BootLock => "boot_lock",
-    }
+fn check_name(c: SafetyCheck) -> &'static str {
+    names!(c, SafetyCheck {
+        Diode => "diode",
+        Vent => "vent",
+        Ground => "ground",
+        StuckRelay => "stuck_relay",
+        GfiSelfTest => "gfi_self_test",
+        Temperature => "temperature",
+        OverCurrent => "over_current",
+        BootLock => "boot_lock",
+    })
 }
 
 fn event_doc(kind: EventKind) -> EventDoc {

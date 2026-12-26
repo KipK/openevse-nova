@@ -95,7 +95,7 @@ macro_rules! topics {
 
         /// The rows, in the order of [`Topic::ALL`].
         pub static TOPICS: [TopicRow; Topic::ALL.len()] = [$(TopicRow {
-            suffix: $s,
+            suffix: flash!($s),
             kind: Kind::$k,
             setting: $set,
             cond: Cond::$c,

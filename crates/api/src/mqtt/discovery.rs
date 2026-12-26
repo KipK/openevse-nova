@@ -29,18 +29,6 @@ pub enum Component {
     Event,
 }
 
-/// The text, held in flash. On the esp32 the linker script puts in static RAM what LLVM files as a
-/// fixed-size constant, a text of 4, 8, 16 or 32 B among them; one that ends with a zero byte is
-/// filed as a C string and stays in flash.
-macro_rules! flash {
-    ($text:literal) => {
-        const {
-            let text: &str = concat!($text, "\0");
-            text.split_at(text.len() - 1).0
-        }
-    };
-}
-
 // Tables, not `match`es that give a string: on the esp32, LLVM turns those into lookup tables
 // that the linker script puts in static RAM (design D2).
 static COMPONENTS: [&str; 7] = [

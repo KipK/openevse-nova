@@ -52,18 +52,18 @@ pub fn json<T: Serialize>(status: u16, value: &T, buf: &mut [u8]) -> Result<Repl
 }
 
 /// Wire name of a gate, as in the contract's `Gate` enum.
-pub const fn gate_name(gate: Gate) -> &'static str {
-    match gate {
-        Gate::ModeOff => "mode_off",
-        Gate::ControllerFault => "controller_fault",
-        Gate::HeartbeatUnavailable => "heartbeat_unavailable",
-        Gate::UnsupportedController => "unsupported_controller",
-        Gate::InstallerConfigInvalid => "installer_config_invalid",
-        Gate::BelowMinimum => "below_minimum",
-        Gate::FirmwareUpdate => "firmware_update",
-        Gate::SessionLimit => "session_limit",
-        Gate::Schedule => "schedule",
-    }
+pub fn gate_name(gate: Gate) -> &'static str {
+    names!(gate, Gate {
+        ModeOff => "mode_off",
+        ControllerFault => "controller_fault",
+        HeartbeatUnavailable => "heartbeat_unavailable",
+        UnsupportedController => "unsupported_controller",
+        InstallerConfigInvalid => "installer_config_invalid",
+        BelowMinimum => "below_minimum",
+        FirmwareUpdate => "firmware_update",
+        SessionLimit => "session_limit",
+        Schedule => "schedule",
+    })
 }
 
 #[derive(Serialize)]

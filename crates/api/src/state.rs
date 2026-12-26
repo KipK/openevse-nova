@@ -673,34 +673,34 @@ fn paused_by(by: PausedBy) -> &'static str {
     }
 }
 
-pub(crate) const fn link_name(l: LinkStatus) -> &'static str {
-    match l {
-        LinkStatus::Syncing => "syncing",
-        LinkStatus::Up => "up",
-        LinkStatus::Down => "down",
-        LinkStatus::Unsupported => "unsupported",
-    }
+pub(crate) fn link_name(l: LinkStatus) -> &'static str {
+    names!(l, LinkStatus {
+        Syncing => "syncing",
+        Up => "up",
+        Down => "down",
+        Unsupported => "unsupported",
+    })
 }
 
-pub(crate) const fn mode_name(m: Mode) -> &'static str {
-    match m {
-        Mode::Normal => "normal",
-        Mode::Off => "off",
-        Mode::Solar => "solar",
-        Mode::Scheduled => "scheduled",
-    }
+pub(crate) fn mode_name(m: Mode) -> &'static str {
+    names!(m, Mode {
+        Normal => "normal",
+        Off => "off",
+        Solar => "solar",
+        Scheduled => "scheduled",
+    })
 }
 
-pub(crate) const fn cap_name(c: CapSource) -> &'static str {
-    match c {
-        CapSource::CommsLoss => "comms_loss",
-        CapSource::Cable => "cable",
-        CapSource::ControllerMax => "controller_max",
-        CapSource::Installer => "installer",
-        CapSource::User => "user",
-        CapSource::LoadShedding => "load_shedding",
-        CapSource::Solar => "solar",
-    }
+pub(crate) fn cap_name(c: CapSource) -> &'static str {
+    names!(c, CapSource {
+        CommsLoss => "comms_loss",
+        Cable => "cable",
+        ControllerMax => "controller_max",
+        Installer => "installer",
+        User => "user",
+        LoadShedding => "load_shedding",
+        Solar => "solar",
+    })
 }
 
 const WARNING_COUNT: usize = 14;

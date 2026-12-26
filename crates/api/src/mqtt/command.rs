@@ -79,7 +79,7 @@ pub static COMMANDS: [CommandRow; 13] = [
     row("current_limit_ma", Accepts::CurrentLimitMa),
     row("temporary_limit", Accepts::TemporaryLimit),
     row("boost_s", Accepts::BoostS),
-    row("session_limit_wh", Accepts::SessionLimitWh),
+    row(flash!("session_limit_wh"), Accepts::SessionLimitWh),
     row("session_limit_s", Accepts::SessionLimitS),
     row("session_limit_soc_pct", Accepts::SessionLimitSocPct),
     row("session_limit_range", Accepts::SessionLimitRange),
