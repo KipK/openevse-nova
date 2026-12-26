@@ -1737,6 +1737,44 @@ fn a_stop_in_the_resync_after_a_cut_is_held() {
     }
 }
 
+/// CI run 51883666663: Nova's `$FS` is lost and the controller sleeps by itself, then it wakes on a
+/// cut line and stops in the resync. The late `$AT 03` of the wake comes in the same chunk as the
+/// `$AT fe` of the stop: Nova reads both, so the stop is external and the frame check judges the
+/// `$FE` that must not follow. Without that `$AT 03`, nothing tells the stop from the lost `$FS`:
+/// the one case left out.
+#[test]
+fn a_stop_in_the_resync_after_a_lost_pause_is_held_if_its_wake_was_read() {
+    for wake_read in [true, false] {
+        let mut ctl = local_button();
+        ctl.late_at = true;
+        let mut ops = vec![Op::LostPauseThenLocalSleep {
+            cut_ms: 500,
+            read_ms: 0,
+        }];
+        if !wake_read {
+            ops.push(Op::LoseNextAt);
+        }
+        ops.extend([
+            Op::StopWhileResyncing {
+                gate: false,
+                cut_ms: 25_500,
+                wake_ms: 250,
+                frames: 0,
+                run_ms: 0,
+            },
+            Op::Advance(180_000),
+        ]);
+        let counts = RefCell::new(Counts::default());
+        run_case(ctl, false, 0, ops, &counts).unwrap();
+        let c = counts.into_inner();
+        assert_eq!(
+            (c.stop_in_resync, c.stop_in_resync_left_out, c.fe),
+            if wake_read { (1, 0, 0) } else { (0, 1, 1) },
+            "wake read: {wake_read}"
+        );
+    }
+}
+
 /// The oracle counts a sleep read in that resync as read: a press that undoes it with nothing on
 /// the wire comes too late (see [`a_stop_that_is_the_last_press_or_was_read_is_held`]).
 #[test]
