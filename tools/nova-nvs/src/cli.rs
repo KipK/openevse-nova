@@ -48,8 +48,8 @@ options:
                               starts and ends: week 1 to 4 or 5 for the last, day 1 = Monday
   --schedule-goal-wh N --schedule-sun-outside
   --schedule-disabled         any of the others turns the schedule on, except with this one
-  --aged-for-installer-ma N   store the user record again until the next store of an
-                              installer maximum of N mA collects garbage (L2 tests)
+  --aged-for-installer-ma N   store the user record again until its next store, and that of an
+                              installer maximum of N mA, collect garbage (L2 tests)
   --with-energy               write a zero energy record (the sixth key of the map)
   --aged-for-energy           write a zero energy record, then store the user record again until
                               the next energy store collects garbage (L2 tests)

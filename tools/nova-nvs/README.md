@@ -12,7 +12,7 @@ for a unit whose records you want to keep.
 
 ```sh
 nova-nvs provision --out nvs.bin (--size 0x5000 | --partition-table partitions/min_spiffs.csv) [options]
-nova-nvs inspect nvs.bin          # which records are present and decode (`Mqtt: ok, v3`: readable, version 3), with mode solar or scheduled, the session limit, the schedule and the solar settings; never prints a secret
+nova-nvs inspect nvs.bin          # which records are present and decode (`Mqtt: ok, 0x80`: readable, format 0x80), with mode solar or scheduled, the session limit, the schedule and the solar settings; never prints a secret
 nova-nvs inspect nvs.bin --secrets -   # stdin `ap_psk=...`: is it the stored AP password?
 ```
 
@@ -27,14 +27,14 @@ Options (all optional, each adds one record):
 | `--wifi-ssid S`, `--hostname H`, `--sntp-server S` (host name or IPv4, empty = SNTP off), `wifi_psk` in secrets | `system` (voltage 230 V, SNTP `pool.ntp.org` unless given) |
 | `--fixture l2` | `system` with esp-emu's `myssid` / `mypassword` (L2 only) |
 | `ap_psk` in secrets | `provisioning`: AP password, 8..=63 printable ASCII. Without it the unit uses `openevse` |
-| `--installer-max-ma N` | `installer`: commissions the unit |
-| `--phases 1\|3` | the `installer` record's phase count, in v2. Without it the record is v1: single-phase, read as defaulted (a unit from before the phase count) |
-| `--shedding-power-limit-w N`, `--shedding-current-limit-ma N` (per phase), `--shedding-refresh-delay-s N`, `--shedding-fallback stop\|min`, `--shedding-rise-filter-s N` (each with the unit's own default), `--shedding-disabled` | the load shedding settings of the `installer` record, in v3 (`m2-load-shedding` D8; needs `--phases`). Any of them enables shedding, unless `--shedding-disabled` is given; enabled needs a power or a current limit. Without them the record is v1 or v2, from before these settings |
-| `--solar` (the option on, nothing else changed), `--solar-reference grid\|solar_power`, `--solar-accepted-grid-power-w N`, `--solar-hold-s N`, `--solar-battery none\|battery_first\|car_first`, `--solar-disabled` | the solar settings of the `installer` record (`m2-solar-divert` D7; needs `--phases`), in v4, or in v3 when all of them are at their defaults. Any of them turns the option on, unless `--solar-disabled` is given. The refresh delay is shared with load shedding: `--shedding-refresh-delay-s`, with `--shedding-disabled` for solar alone |
+| `--installer-max-ma N` | `installer`: commissions the unit. Needs `--phases` |
+| `--phases 1\|3` | the phase count of the `installer` record |
+| `--shedding-power-limit-w N`, `--shedding-current-limit-ma N` (per phase), `--shedding-refresh-delay-s N`, `--shedding-fallback stop\|min`, `--shedding-rise-filter-s N` (each with the unit's own default), `--shedding-disabled` | the load shedding settings of the `installer` record (`m2-load-shedding` D8). Any of them enables shedding, unless `--shedding-disabled` is given; enabled needs a power or a current limit |
+| `--solar` (the option on, nothing else changed), `--solar-reference grid\|solar_power`, `--solar-accepted-grid-power-w N`, `--solar-hold-s N`, `--solar-battery none\|battery_first\|car_first`, `--solar-disabled` | the solar settings of the `installer` record (`m2-solar-divert` D7). Any of them turns the option on, unless `--solar-disabled` is given. The refresh delay is shared with load shedding: `--shedding-refresh-delay-s`, with `--shedding-disabled` for solar alone |
 | `--user-off`, `--user-solar` or `--user-scheduled`, `--user-limit-ma N` | `user`: mode Off, Solar or Scheduled (else Normal) and/or permanent limit (default: the installer maximum). `--user-solar` does not turn the solar option on; `--user-scheduled` needs a schedule that is on |
-| `--session-limit-s N` or `--session-limit-wh N`, `--session-limit-from N` (0), `--session-limit-reached` | the session limit of the `user` record, in v2 (`m2-session-limits` D6). Without one the record is v1 |
-| `--schedule-slot DAYS,START,END` (6 at most; days as a sum, Monday 1 to Sunday 64; local minutes of the day), `--schedule-zone NAME,OFFSET[,SUMMER,MONTH,WEEK,DAY,MINUTE,MONTH,WEEK,DAY,MINUTE]` (minutes; week 5 = last, day 1 = Monday), `--schedule-goal-wh N`, `--schedule-sun-outside`, `--schedule-disabled` | the schedule of the `user` record, in v3 (`m2-schedule-boost` D8). Any of them turns it on, unless `--schedule-disabled` is given; on needs a slot and a zone. Without them the record is v1 or v2 |
-| `--aged-for-installer-ma N` | stores the `user` record again until the next store of an installer maximum of N mA collects garbage (L2 Off-latency tests, `tests/l2/test_flash_churn.py`) |
+| `--session-limit-s N` or `--session-limit-wh N`, `--session-limit-from N` (0), `--session-limit-reached` | the session limit of the `user` record (`m2-session-limits` D6) |
+| `--schedule-slot DAYS,START,END` (6 at most; days as a sum, Monday 1 to Sunday 64; local minutes of the day), `--schedule-zone NAME,OFFSET[,SUMMER,MONTH,WEEK,DAY,MINUTE,MONTH,WEEK,DAY,MINUTE]` (minutes; week 5 = last, day 1 = Monday), `--schedule-goal-wh N`, `--schedule-sun-outside`, `--schedule-disabled` | the schedule of the `user` record (`m2-schedule-boost` D8). Any of them turns it on, unless `--schedule-disabled` is given; on needs a slot and a zone |
+| `--aged-for-installer-ma N` | stores the `user` record again until its next store, and that of an installer maximum of N mA, collect garbage (L2 Off-latency tests, `tests/l2/test_flash_churn.py`) |
 | `--with-energy` | writes a zero `energy` record (the sixth key of the map, the worst case of a collecting store, `m2-phases-energy-meter` design A11) |
 | `--aged-for-energy` | writes a zero `energy` record, then stores the `user` record again until the next energy store collects garbage (L2 `test_off_behind_a_collecting_energy_store`, `m2-phases-energy-meter` 6.5) |
 | `--mqtt-host H`, `--mqtt-client-id ID`, `--mqtt-base-topic T` (all three required), `--mqtt-port N` (1883), `--mqtt-protocol 5\|3.1.1` (5), `--mqtt-user U`, `mqtt_password` in secrets (stdin only), and the measurement topics `--mqtt-grid-power-topic`, `--mqtt-grid-current-l1-topic`, `-l2-`, `-l3-`, `--mqtt-grid-voltage-topic` and, for the dynamic power limit, the home battery and the solar power for the car, `--mqtt-topic grid_power_limit=T`, `battery_power=T`, `solar_power=T` (at most 52 bytes each, empty = not subscribed), `--mqtt-use-retained` (accept retained messages as marked readings, default off), `--mqtt-home-assistant`, `--mqtt-accept-commands` (both default off) | `mqtt`: an enabled MQTT record (the seventh key of the map). The same rules as the installer route; there is no default client id, because the tool does not know the unit's MAC and two units with one client id take each other's session over |
@@ -72,9 +72,9 @@ read -rsp 'MQTT password: ' mp; printf 'mqtt_password=%s\n' "$mp" | nova-nvs pro
     --mqtt-host 192.168.1.10 --mqtt-user nova --mqtt-client-id nova-a1b2c3 --mqtt-base-topic nova/a1b2c3 \
     --mqtt-grid-power-topic nova/meter/grid_power --mqtt-grid-current-l1-topic nova/meter/grid_current_l1 --secrets -
 # Mode Scheduled, every night in Paris (nights 22:00 to 06:00)
-nova-nvs provision --out sched.bin --size 0x5000 --installer-max-ma 16000 --user-scheduled \
+nova-nvs provision --out sched.bin --size 0x5000 --installer-max-ma 16000 --phases 1 --user-scheduled \
     --schedule-slot 127,1320,360 --schedule-zone Europe/Paris,60,120,3,5,7,120,10,5,7,180
 # Task 2.4: commissioned, Off, claimed (PIN here is a bench value)
 printf 'installer_pin=bench-pin-1\n' | nova-nvs provision --out cfg.bin --size 0x5000 \
-    --installer-max-ma 16000 --user-off --secrets -
+    --installer-max-ma 16000 --phases 1 --user-off --secrets -
 ```

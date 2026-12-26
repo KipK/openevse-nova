@@ -613,7 +613,7 @@ fn installer_store_with(image: &[u8], ma: u32, admit: CacheAdmit) -> (u32, u32) 
 /// `--aged-for-installer-ma` on the L2 chain's unit (`tests/l2/test_reset.py` `chain_unit`: the
 /// image of an Off behind a collecting installer store): the unit's records are unchanged, and
 /// the next installer store of that maximum collects garbage, where it does not on the fresh
-/// image. That store, an installer record migrating a map full of user items, made the most read
+/// image, and so does the next user store. That installer store, an installer record migrating a map full of user items, made the most read
 /// calls measured in one store before the map's read cache: 69,228 (831,044 B, the same count as
 /// its L2 run `test_off_behind_a_collecting_installer_store`). With the cache the flash sees 49
 /// reads of one 512-byte line; pinned just above.
@@ -630,6 +630,17 @@ fn an_aged_image_makes_the_next_installer_store_collect() {
     println!("collecting installer store: {erases} erase, {reads} reads");
     assert_eq!(erases, 1);
     assert!(reads <= 56, "{reads}");
+    // The Off's own store too (`test_off_whose_own_store_collects`).
+    let records = nova_nvs::load_records(&aged).expect("loads");
+    let (_, user) = records
+        .iter()
+        .find(|(key, _)| *key == RecordKey::User)
+        .expect("a user record");
+    let mut map = RecordMap::new(RamFlash::new(aged), 0..SIZE).expect("five sectors");
+    block_on(map.load(|_, _| {})).expect("the unit loads");
+    let before = map.flash().stats().erases;
+    block_on(map.store(RecordKey::User, user)).expect("the store succeeds");
+    assert_eq!(map.flash().stats().erases - before, 1);
 }
 
 /// `--aged-for-energy`: the energy record is the sixth key of the map, and the next energy store collects

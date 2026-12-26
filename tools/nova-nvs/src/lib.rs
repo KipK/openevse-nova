@@ -180,9 +180,9 @@ pub struct Spec {
     pub installer_pin: Option<String>,
     /// Salt of the credentials record. `None`: 16 bytes of the host's `/dev/urandom`.
     pub pin_salt: Option<[u8; 16]>,
-    /// Store the user record again until the next store of an installer record of this maximum
-    /// collects garbage (erases a sector): the L2 image of an Off queued behind a collecting
-    /// store (`m1-firmware-integration` task 7.2).
+    /// Store the user record again until the next store collects garbage (erases a sector), be it of
+    /// the user record or of an installer record of this maximum: the L2 images of an Off whose
+    /// own store collects, or queued behind one that does (`m1-firmware-integration` task 7.2).
     pub aged_for_installer_ma: Option<u32>,
     /// Write a zero energy record (the sixth key of the map; `aged_for_energy` implies it).
     pub with_energy: bool,
@@ -234,11 +234,14 @@ pub fn build_image(spec: &Spec, size: u32) -> Result<Vec<u8>, String> {
             encode(&Record::Installer(installer)).map_err(|e| format!("installer: {e:?}"))?;
         let user = user.as_ref().ok_or("aging needs a user record")?;
         let mut stores = 0;
-        while !store_collects(flash.bytes(), RecordKey::Installer, &installer)? {
+        // The user record can be the smaller one, and still fit where the other does not.
+        while !store_collects(flash.bytes(), RecordKey::Installer, &installer)?
+            || !store_collects(flash.bytes(), RecordKey::User, user)?
+        {
             stores += 1;
             if stores > AGE_STORES_MAX {
                 return Err(format!(
-                    "no collecting installer store after {AGE_STORES_MAX} user stores"
+                    "no collecting store after {AGE_STORES_MAX} user stores"
                 ));
             }
             store_loaded(&mut flash, RecordKey::User, user)?;
