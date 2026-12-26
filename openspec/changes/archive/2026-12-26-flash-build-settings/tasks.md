@@ -21,7 +21,7 @@
 
 ## 3. Hardware (owner)
 
-- [ ] 3.1 Install the `release esp32` image by OTA on a dev board. Check: the unit restarts, joins the network, serves the UI, and is still on the new image after 10 min; Info lines still appear in the debug console [L3]
+- 3.1 Not run. The owner decided on 2026-12-26 that this change needs no check on a board, so it is verified at L1 and L2 only. It was: install `release esp32` by OTA on a dev board, still on the new image after 10 min, Info lines in the debug console [L3].
 
 ## Workflow follow-up
 

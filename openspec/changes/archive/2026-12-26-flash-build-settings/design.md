@@ -50,7 +50,7 @@ The size report of each build shows the image size. A toolchain that removes or 
 
 - [`-Zlocation-detail` is an unstable compiler option] → the toolchain is pinned (1.100.0.0); `spikes/TOOLCHAIN.md` names the flag among the things to check on an upgrade.
 - [Someone later wires panics to a console on the classic ESP32 and finds no location] → the README and the comment in `build.sh` give the reason and the flag to remove.
-- [The compiler lays out the code differently, which can move stack use or timing] → the L2 suite, and the L3 check on a dev board before the change is archived.
+- [The compiler lays out the code differently, which can move stack use or timing] → the L2 smoke. No check on a board (owner, 2026-12-26): the next image installed on one covers it.
 
 ## Migration Plan
 
