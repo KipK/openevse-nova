@@ -60,6 +60,7 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 ## 7. Hardware [L3], owner
 
 - [ ] 7.1 On the test charger, with the owner's agreement: update with the options off. Verify: the meter values still arrive, nothing new in Home Assistant [L3]
+  Agent run of 2026-12-26 with the owner's agreement, build 29faabe (with the vehicle data): options off, meter values live, load shedding active, energy total and settings equal. Left: the owner sees nothing new in Home Assistant.
 - [ ] 7.2 The owner turns on "Home Assistant", then "Accept commands". Verify: one device, every entity with a value or unknown, no error about Nova in the log of Home Assistant, whose version is noted in design.md; a setting that was a sensor becomes a number or a select under the same key; the lookup of D3 with an account that is not an administrator; pause, resume, mode, current limit, temporary limit, Boost and session limit work from Home Assistant; with the link to the controller down, current and power read unknown [L3]
 - [ ] 7.3 Restart of Home Assistant, power cut of the charger, both options off again. Verify: values back within 30 s, entities unavailable then back, the device gone at the end [L3]
 
