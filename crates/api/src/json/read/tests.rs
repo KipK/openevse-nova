@@ -76,15 +76,38 @@ bodies! {
 }
 
 /// The two texts that the reference takes and that the contract does not have: a list that starts
-/// with a comma, and a mode written as an object.
+/// with a comma, and a mode written as an object. What a string holds does not count.
 fn refused_on_purpose(body: &[u8]) -> bool {
-    let body: Vec<u8> = body
-        .iter()
-        .copied()
-        .filter(|b| !b" \n\t\r".contains(b))
-        .collect();
-    let has = |text: &[u8]| body.windows(text.len()).any(|w| w == text);
+    let mut outline = Vec::new();
+    let (mut in_string, mut escaped) = (false, false);
+    for &b in body {
+        let quote = b == b'"' && !escaped;
+        escaped = in_string && b == b'\\' && !escaped;
+        in_string ^= quote;
+        if !in_string || quote || b.is_ascii_alphanumeric() {
+            outline.push(b);
+        } else {
+            outline.push(b'_');
+        }
+    }
+    outline.retain(|b| !b" \n\t\r".contains(b));
+    let has = |text: &[u8]| outline.windows(text.len()).any(|w| w == text);
     has(b"[,") || has(br#""mode":{"#)
+}
+
+#[test]
+fn a_text_never_excuses_a_refusal() {
+    for body in [r#"{"extra_host_names":[ ,"a"]}"#, r#"{"mode" : {"off":1}}"#] {
+        assert!(refused_on_purpose(body.as_bytes()), "{body}");
+    }
+    for body in [
+        r#"{"pin":"[,"}"#,
+        r#"{"pin":"\"[,"}"#,
+        r#"{"pin":"\"mode\":{"}"#,
+        r#"{"x\"mode":{}}"#,
+    ] {
+        assert!(!refused_on_purpose(body.as_bytes()), "{body}");
+    }
 }
 
 fn assert_read_as_by_the_reference(body: &[u8]) {
@@ -104,6 +127,68 @@ fn each_type_reads_all_its_fields() {
     for (i, body) in FULL.iter().enumerate() {
         let (name, ours, _) = read_as_each(body.as_bytes()).swap_remove(i);
         assert_eq!(ours, serde_json::from_str(body).ok(), "{name}");
+    }
+}
+
+/// `body` against the reference, and whether at least one type takes it.
+fn is_taken(body: &str) -> bool {
+    assert_read_as_by_the_reference(body.as_bytes());
+    let mut verdicts = read_as_each(body.as_bytes()).into_iter();
+    verdicts.any(|(_, ours, _)| ours.is_some())
+}
+
+/// Each rule of the text by itself: a random test meets some of them too rarely to hold them.
+#[test]
+fn each_rule_of_the_text_is_held() {
+    for body in [
+        // Between the items.
+        r#"{"mode":"off",}"#,
+        r#"{"limit_ma":1 "duration_s":2}"#,
+        r#"{"limit_ma" 16000}"#,
+        // White space is these four bytes only.
+        "{\"limit_ma\":\x0c16000}",
+        "{\"limit_ma\":\x0b16000}",
+        // Values.
+        r#"{"rapi_console":}"#,
+        r#"{"limit_ma":016000}"#,
+        r#"{"limit_ma":00}"#,
+        r#"{"limit_ma":4294967296}"#,
+        r#"{"controller_total_wh":18446744073709551616}"#,
+    ] {
+        assert!(!is_taken(body), "{body:?}");
+    }
+    for body in [
+        "\r\n\t {\r\n\t \"limit_ma\"\r\n\t :\r\n\t 16000\r\n\t }\r\n\t ",
+        r#"{"limit_ma":0}"#,
+        r#"{"limit_ma":4294967295}"#,
+        r#"{"controller_total_wh":18446744073709551615}"#,
+        r#"{"rapi_console":false}"#,
+        r#"{"pin":"[,"}"#,
+    ] {
+        assert!(is_taken(body), "{body:?}");
+    }
+
+    let system = |names: &str| {
+        let system =
+            r#"{"nominal_voltage_mv":1,"hostname":"n","extra_host_names":_,"sntp_server":"s"}"#;
+        system.replace(":_", &format!(":{names}"))
+    };
+    for names in [r#"["a" "b"]"#, r#"["a",]"#, r#"["a",,"b"]"#, "[,]"] {
+        assert!(!is_taken(&system(names)), "{names}");
+    }
+    for names in ["[]", r#"["a"]"#, r#"[ "a" , "b" ]"#] {
+        assert!(is_taken(&system(names)), "{names}");
+    }
+
+    let schedule = |offset: &str| {
+        let schedule = r#"{"enabled":true,"slots":[],"sun_outside":false,"goal_wh":null,"time_zone":{"name":"UTC","offset_min":_,"summer":null}}"#;
+        schedule.replace(":_", &format!(":{offset}"))
+    };
+    for offset in ["2147483648", "-2147483649", "- 1", "-", "-01", "00"] {
+        assert!(!is_taken(&schedule(offset)), "{offset}");
+    }
+    for offset in ["2147483647", "-2147483648", "-0", " -1"] {
+        assert!(is_taken(&schedule(offset)), "{offset}");
     }
 }
 
@@ -244,8 +329,10 @@ proptest! {
     }
 }
 
+/// The overwrite of the bytes themselves cannot be seen from here: it relies on `SecretText::wipe`,
+/// which `Drop` calls too, and is checked by reading.
 #[test]
-fn a_password_that_fails_half_way_is_wiped() {
+fn a_password_that_fails_half_way_is_emptied() {
     for body in [r#""hunter2\q""#, r#""hunter2hunter2""#] {
         let mut password = SecretText::<8>::default();
         assert_eq!(read(body.as_bytes(), &mut password), None);

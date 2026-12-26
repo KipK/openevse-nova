@@ -248,20 +248,22 @@ fn access_levels() {
 
 #[test]
 fn non_user_bodies_are_not_parsed_before_access_control() {
-    // Garbage on a non-user route routes fine: 400/422 are decided only after the witness.
-    for path in [
-        "/api/v1/auth/login",
-        "/api/v1/auth/logout",
-        "/api/v1/auth/pin",
-        "/api/v1/installer/restart",
-        "/api/v1/installer/factory-reset",
-    ] {
-        assert!(post(path, "garbage").is_ok(), "{path}");
+    // Garbage on a non-user route routes fine: 400/422 are decided only after the witness. The
+    // firmware upload never goes through `dispatch`.
+    for (path, route, methods) in ROUTES {
+        if route.access() == Access::User || matches!(route, Route::Firmware) {
+            continue;
+        }
+        for method in *methods {
+            let name: &[u8] = match method {
+                Method::Get => continue,
+                Method::Post => b"POST",
+                Method::Put => b"PUT",
+            };
+            let call = dispatch(&POLICY, &req(name, path, b"garbage"));
+            assert!(call.is_ok(), "{method:?} {route:?}");
+        }
     }
-    assert!(put("/api/v1/installer/limits", r#"{"max_current_ma":1}"#).is_ok());
-    assert!(post("/api/v1/installer/energy/import", "garbage").is_ok());
-    assert!(post("/api/v1/installer/energy/reset", "garbage").is_ok());
-    assert!(put("/api/v1/installer/system", "[]").is_ok());
     // User routes parse at once.
     assert_eq!(
         post("/api/v1/commands/pause", "garbage").unwrap_err(),

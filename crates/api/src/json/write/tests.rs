@@ -38,7 +38,8 @@ std::thread_local! {
     static COMPARED: RefCell<BTreeSet<&'static str>> = const { RefCell::new(BTreeSet::new()) };
 }
 
-/// Called by [`to_slice`] in every test of this crate, so on every document they render.
+/// Called by [`to_slice`] in the unit tests of this crate, so on every document that they render; the
+/// tests under `tests/` use the crate without it.
 pub(super) fn assert_written_as_by_the_reference<T: Serialize>(
     value: &T,
     ours: &[u8],
