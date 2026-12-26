@@ -109,7 +109,7 @@ def _first_state_after_boot(unit, banners: int, log_from: int = 0) -> dict:
 
 @pytest.fixture(scope="module")
 def three_phase():
-    """One three-phase unit (an installer v2 record with `phases` 3) shared by 6.1 and 6.4."""
+    """One three-phase unit (an installer record with `phases` 3) shared by 6.1 and 6.4."""
     with chain_unit(_image(), _artifacts("three-phase"), emu_timeout="2400s", phases=3) as unit:
         _charging(unit)
         yield unit

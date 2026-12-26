@@ -123,14 +123,9 @@ def _put(unit, max_ma: int, phases: int = 1) -> tuple[int, dict]:
     return status, doc
 
 
-def _stored(doc: dict, max_ma: int, phases: int = 1) -> dict:
-    """`doc`, the 200 body of an applied, saved PUT, after checking it: `phases_defaulted` is the manager's provenance
-    (a PUT stored before the image mark is a v1 record and stays defaulted, m2-phases-energy-meter safety review S.2;
-    which side of the mark a PUT falls on depends on the unit's age, so only its type is checked here and the L1
-    handler tests pin the rule); every other field is exact."""
-    assert isinstance(doc.get("phases_defaulted"), bool), doc
-    return {"max_current_ma": max_ma, "phases": phases, "phases_defaulted": doc["phases_defaulted"], "saved": True,
-            "apply_pending": False}
+def _stored(max_ma: int) -> dict:
+    """The 200 body of an applied, saved single-phase PUT, before the image mark as after it."""
+    return {"max_current_ma": max_ma, "phases": 1, "phases_defaulted": False, "saved": True, "apply_pending": False}
 
 
 def _get(unit, path: str = LIMITS) -> dict:
@@ -214,7 +209,7 @@ def _apply(unit, max_ma: int, commissioning: bool) -> int:
     with the current applied. Returns the console offset just after the verdict."""
     amps = max_ma // 1000
     status, doc = _put(unit, max_ma)
-    assert (status, doc) == (200, _stored(doc, max_ma)), (status, doc)
+    assert (status, doc) == (200, _stored(max_ma)), (status, doc)
 
     def sent():
         text = _log(unit)  # the console drains asynchronously: the verdict line may still be on its way
@@ -279,7 +274,7 @@ def test_concurrent_puts_one_is_refused_busy(unit):
     finally:
         http_request(port, "POST", "/debug/config-delay", headers=JSON, body=b'{"ms": 0}')
     holder.join(timeout=15)
-    assert first.get("answer") == (200, _stored(first["answer"][1], 20_000)), first
+    assert first.get("answer") == (200, _stored(20_000)), first
     assert _get(unit)["max_current_ma"] == 20_000
     assert "max_ma: 18000" not in _log(unit), "the refused PUT reached the config manager"
 
