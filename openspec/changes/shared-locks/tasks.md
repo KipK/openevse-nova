@@ -46,16 +46,23 @@ Base and reference: `main` after `shared-json-codec`. Starting point: branch `pr
       | PUT limits | in `Api::answer` | in `Api::answer` |
       | deepest path, HTTP task | 22,144 | 19,040 |
       | deepest path, `config` task | 13,776 | 18,320 (+4,544) |
+      | deepest path, `main` task at boot | 17,440 | 17,904 (+464) |
 
-      Over 256 B, explained: `poll_write` and `next_op` no longer share the frame of `config_task`, so a store goes 4.5 KB deeper, still below the deepest path, which is HTTP and loses 3.1 KB. About 16 KB of the 35,920 B main stack stay free on the classic chip by this estimate (interrupt frames not counted).
+      Over 256 B, explained. The first `main_used` row (+496) is the boot path of the `main` task (`http::init`, then `refresh_system_digest`): the closure given to `with_config` has a frame of its own. `config` task: `poll_write` and `next_op` no longer share the frame of `config_task`, so a store goes 4.5 KB deeper, still below the deepest path, which is HTTP and loses 3.1 KB. About 16 KB of the 35,920 B main stack stay free on the classic chip by this estimate (interrupt frames not counted).
       ELF check asked by 2.1, made here for the reviewer: `hold_handler` calls nothing; no `spiflash_*` function, and none of `FlashStorage::read_nor`, `write_nor`, `erase`, reaches `raw_lock::enter` or `exit`, directly or through another function.
 
 ## 2. Reviews and checks
 
-- [ ] 2.1 One code review by a read-only `senior-dev` (concurrency): D3 checked function by function, and in the `release esp32` ELF `hold_handler` and the `spiflash_*` functions call neither `enter` nor `exit`. Check: no open finding
+- [x] 2.1 One code review by a read-only `senior-dev` (concurrency): D3 checked function by function, and in the `release esp32` ELF `hold_handler` and the `spiflash_*` functions call neither `enter` nor `exit`. Check: no open finding
+      Done 2026-12-26: go, no high or medium finding; D3 holds in the source and in the ELF. The two findings on this file are applied. Kept as is: `enter` and `exit` as safe functions (private, one caller). Without `#[inline(never)]` on `next_op` or `poll_write` the image grows by 460 or 696 B and the deepest path does not move: all five kept.
+- [x] 2.4 Safety review of the diff. Check: no open finding
+      Done 2026-12-26: go with fixes, no defect in the code. The fixes are the wording of 2.3 and 3.1.
 - [ ] 2.2 `tools/check.sh` on the final tree. Check: every job passes [L1, L2]
-- [ ] 2.3 On the final `test esp32s3` image, before the merge: `test_auth`, `test_installer`, `test_reset`, `test_config_storage`, `test_flash_churn` (without soak), `test_mqtt_off_store`, `test_ota`, `test_ota_hold`, `test_ota_refusals` (images of `ci-run.sh nova build`; the smoke of 2.2 has none of them). Check: all pass, single-core cases included [L2]
+- [ ] 2.3 The whole L2 suite on the final tree, before the merge (`nightly.yml` on the branch): the change touches every exchange between the two cores. Check: all pass, single-core cases included; the skips are listed here, and only the manual soak and wear tests may skip [L2]
 
 ## 3. Hardware (owner)
 
-- [ ] 3.1 On the test charger: 20 settings saved in a row while the page and MQTT are connected, then one firmware update. Check: no restart other than the update's, every setting stored; on a dev board with the `test` images before and after, 10 min of the same load with settings saved: `stuck_turns` and `hold_timeouts` 0, `applier_run_worst_us` at most 10 µs more, `gap_worst_ms`, `snapshot_age_worst_ms`, `hold_answer_worst_us` and `holds_retried` not clearly worse [L3]
+- [ ] 3.1 On the test charger: 20 settings saved in a row while the page and MQTT are connected, then one firmware update. Check: the uptime shows no restart other than the update's; after it, every setting read again has the value saved [L3]
+- [ ] 3.2 On the classic dev board, `test esp32` images before and after, with a controller or the simulator on the link, MQTT and the page connected. At least 3 runs of 10 min per image, `POST /debug/stats-reset` before each, the same script for all: limits PUTs (`applier_run_worst_us` moves on nothing else), other settings, commands, Off included. Check, on `/debug/stats` at the end of each run [L3]:
+      - every run: `stuck_turns` and `hold_timeouts` 0, `gap_worst_ms` below 2,000, at least 8 KB of the main stack free (`main_total` - `main_used`), `control_used` noted;
+      - worst of the runs after, against the worst before: `applier_run_worst_us` and `slots_run_worst_us` at most 10 µs more than the highest run before; `core0_lag_worst_us`, `snapshot_age_worst_ms`, `hold_answer_worst_us` and `holds_retried` within the spread of the runs before, or explained.
