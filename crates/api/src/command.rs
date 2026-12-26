@@ -57,6 +57,12 @@ pub fn command_of(call: &Call<'_>) -> Option<Command> {
     })
 }
 
+/// A stop, `Pause` or mode Off: other commands never make one refused as busy
+/// (`m3-mqtt-discovery` D4, INV3).
+pub(crate) fn is_stop(command: Command) -> bool {
+    matches!(command, Command::Pause | Command::SetMode(ChargerMode::Off))
+}
+
 impl Outcome {
     pub fn into_result(self) -> Result<Accepted, ApiError> {
         match self {

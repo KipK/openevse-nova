@@ -39,16 +39,16 @@ use core::cell::RefCell;
 use critical_section::Mutex;
 use evse_core::charger::{Accepted, Command, Rejected};
 
-use crate::command::Outcome;
+use crate::command::{is_stop, Outcome};
 use crate::error::ApiError;
 
 /// How long a handler waits for the charger's reply once its command is queued.
 pub const REPLY_TIMEOUT_MS: u64 = 1000;
 
-/// The commands that wait for an answer at the same time: four for the HTTP connections, which are
-/// more (a client that finds no slot gets 503), and one more for the MQTT task, which submits one at
-/// a time (`m3-mqtt-discovery` D4, A7). None is reserved. The channel to the charger loop holds as
-/// many.
+/// The commands that wait for an answer at the same time, from the HTTP connections, which are more,
+/// and from the MQTT task, which submits one at a time. One that finds no slot is `busy`. The last
+/// free slot takes only a stop, over HTTP as over MQTT, so four other commands that wait never make
+/// one busy (`m3-mqtt-discovery` D4, INV3). The channel to the charger loop holds as many.
 pub const SLOTS: usize = 5;
 
 type Reply = Result<Accepted, Rejected>;
@@ -177,8 +177,8 @@ impl Slots {
         self.with_table(|t| f(&mut t.slots))
     }
 
-    /// Handler: take a slot for `command` queued at `now_ms`. `None` when every slot is taken or
-    /// a factory reset holds the latch, which the handler answers with 503 `busy`, applying
+    /// Handler: take a slot for `command` queued at `now_ms`. `None` when no slot is free for it
+    /// (the last one takes only a stop) or a factory reset holds the latch, which the handler answers with 503 `busy`, applying
     /// nothing. Send the [`QueuedCommand`] with a non-blocking `try_send`; if the channel is
     /// full, drop the [`Pending`].
     pub fn submit(&self, command: Command, now_ms: u64) -> Option<(Pending<'_>, QueuedCommand)> {
@@ -186,13 +186,13 @@ impl Slots {
             if t.latch != Latch::Open {
                 return None;
             }
-            take(&mut t.slots, false)
+            take(&mut t.slots, command, false)
         })?;
         Some(self.queued(command, ticket, now_ms))
     }
 
     /// The factory reset's command: latch and take a slot in one critical section. `None`, with
-    /// nothing latched, when already latched or every slot is taken. The latch is held while
+    /// nothing latched, when already latched or no slot is free for it. The latch is held while
     /// the returned [`Exclusive`] lives.
     pub fn submit_exclusive(
         &self,
@@ -203,7 +203,7 @@ impl Slots {
             if t.latch != Latch::Open || t.switched {
                 return None;
             }
-            let ticket = take(&mut t.slots, true)?;
+            let ticket = take(&mut t.slots, command, true)?;
             t.latch = Latch::Pausing;
             Some(ticket)
         })?;
@@ -417,11 +417,16 @@ impl Drop for HoldToken<'_> {
     }
 }
 
-fn take(slots: &mut [Slot; SLOTS], exclusive: bool) -> Option<Ticket> {
-    let (index, slot) = slots
+fn take(slots: &mut [Slot; SLOTS], command: Command, exclusive: bool) -> Option<Ticket> {
+    let mut free = slots
         .iter_mut()
         .enumerate()
-        .find(|(_, s)| s.state.is_free())?;
+        .filter(|(_, s)| s.state.is_free());
+    let (index, slot) = free.next()?;
+    // The last free slot is kept for a stop.
+    if free.next().is_none() && !is_stop(command) {
+        return None;
+    }
     slot.generation = slot.generation.wrapping_add(1);
     slot.state = State::Open;
     slot.exclusive = exclusive;
