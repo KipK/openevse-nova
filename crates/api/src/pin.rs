@@ -258,7 +258,7 @@ mod tests {
             (
                 b"482916",
                 0x10,
-                NEW_PIN_ITERATIONS,
+                5000,
                 "0a35874bbf72cd5bff7d86cdad8883a9472050c8a717b182b9c07a395657e543",
             ),
             (
@@ -271,7 +271,7 @@ mod tests {
         for (pin, first_salt_byte, iterations, want) in cases {
             let salt = core::array::from_fn(|i| first_salt_byte + i as u8);
             let stored = PinRecord {
-                alg: PIN_ALG_PBKDF2_SHA256,
+                alg: 1,
                 iterations,
                 salt,
                 hash: hex(want).try_into().unwrap(),
