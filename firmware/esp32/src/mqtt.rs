@@ -214,7 +214,7 @@ fn set_error(kind: ErrorKind) {
     warn!("mqtt: session ended: {:?}", kind);
 }
 
-/// The broker refused `optional`, or left it without an answer: the session goes on without it.
+/// The broker refused `optional`, or gave no answer in time: the session goes on without it.
 fn set_refused(optional: Optional) {
     update_status(|s| {
         s.last_error = Some((ErrorKind::Refused, now_ms()));
@@ -659,8 +659,9 @@ async fn receive(inbox: &mut Inbox<'_>, kept: &mut Kept, msg: InboundPublish<'_>
 }
 
 /// A subscription that the broker may refuse, or leave without an answer for [`STEP_TIMEOUT`]: the
-/// session goes on, and asks again only in the next one (`m3-mqtt-discovery` D5). An answer that
-/// comes later still counts for the broker: its messages are then handled like any other.
+/// session goes on, and asks again only in the next one (`m3-mqtt-discovery` D5). An acceptance that
+/// comes later still counts: its messages are handled like any other, and commands are no longer
+/// said refused.
 #[derive(Clone, Copy, Debug)]
 enum Optional {
     /// `<base>/set/+`.
@@ -818,6 +819,8 @@ async fn session(
     .filter_map(|(on, optional)| on.then_some(optional));
     // The one that waits for its answer, and until when.
     let mut asked: Option<(Optional, Op, Instant)> = None;
+    // The subscription to the commands, given up without an answer.
+    let mut given_up: Option<Op> = None;
 
     // When `online` goes out at the latest; `None` once it is out.
     let mut online_by = Some(Instant::now() + ONLINE_WAIT);
@@ -862,12 +865,24 @@ async fn session(
             turn = 0;
             yield_now().await;
         }
-        if let Some((optional, op, until)) = &asked {
-            let pending = conn.is_pending(op);
-            if !pending || Instant::now() >= *until {
-                // `refused` with the operation still pending answers an earlier one, given up.
+        // `poll()` returns after each answer, so `refused` is about the only operation it settled.
+        if let Some(op) = given_up
+            && !conn.is_pending(&op)
+        {
+            given_up = None;
+            if !refused {
+                update_status(|st| st.commands_refused = false);
+                info!("mqtt: commands accepted late");
+            }
+        }
+        if let Some((optional, op, until)) = asked {
+            let pending = conn.is_pending(&op);
+            if !pending || Instant::now() >= until {
                 if pending || refused {
-                    set_refused(*optional);
+                    set_refused(optional);
+                }
+                if pending && matches!(optional, Optional::Commands) {
+                    given_up = Some(op);
                 }
                 asked = None;
                 look_at = Instant::now();
