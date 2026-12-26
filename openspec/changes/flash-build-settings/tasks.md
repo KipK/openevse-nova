@@ -14,7 +14,8 @@
 
 - [x] 2.1 Count the strings that name a `.rs` file in the application images of `release esp32` and `test esp32s3`. Check: almost none left on `esp32`, still more than 200 on `esp32s3` [L1]
   `release esp32`: 1 string left (64 in an image of 2026-12-25). `test esp32s3`: 226, and 235 in an image of 2026-12-23, before the log filter.
-- [ ] 2.2 Run `tools/check.sh` on the final tree (firmware builds, guard, L2 smoke). Check: every job passes [L1, L2]
+- [x] 2.2 Run `tools/check.sh` on the final tree (firmware builds, guard, L2 smoke). Check: every job passes [L1, L2]
+  At `f12757be`: soak guard, host, firmware (4 images, lint, guard) and L2 smoke all passed.
 - [x] 2.3 One code review by an agent that did not write the change. Check: no open finding
   Design review: go with fixes, applied. Code review: three low findings, corrected.
 
