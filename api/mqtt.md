@@ -40,7 +40,13 @@ Each value has its own topic under `<base>/`. The payload is raw text, never JSO
   as `HH:MM-HH:MM`. An end that is not after the start is on the next day. Example:
   `12345 22:00-06:00,67 00:00-00:00`. Without any slot: `none`.
 
-While `status` is `unknown`, `pause_reason`, `resume_in_s`, `vehicle_connected`, `current_ma`,
+`charge_enabled` is `OFF` while only a resume, or leaving mode Off, lets the car charge: mode `off`,
+a user pause, a stop by something else (`external`), or a reached session limit. It is `ON`
+otherwise, also while Nova waits by itself (closed gate, minimum off time, schedule, sun). While
+`status` is `fault` or `disabled` there is no pause reason: a user pause or an external stop then
+reads `ON`.
+
+While `status` is `unknown`, `charge_enabled`, `pause_reason`, `resume_in_s`, `vehicle_connected`, `current_ma`,
 `power_w` and `temperature_ddegc` are `None`. So are `voltage_mv`, `grid_power_w`,
 `solar_power_w` and `battery_power_w` when Nova's charger data is out of date. The settings, the
 energy and the times counted keep their value.
@@ -54,6 +60,7 @@ arrives, when it is not a valid number, and 24 hours after its last message.
 |---|---|---|---|---|---|
 | `status` | | code: `components.schemas.Status`, `kind` | always | value | |
 | `pause_reason` | | code: `components.schemas.Status`, `paused_by`; `none` when not paused | always | value | |
+| `charge_enabled` | | `ON`, `OFF`, `None`, see "Formats" | always | value | yes |
 | `resume_in_s` | s | time until a pending resume | always | remaining time | |
 | `vehicle_connected` | | `ON`, `OFF`, `None` | always | value | |
 | `closed_gates` | | list of `components.schemas.Gate` | always | value | |
@@ -114,7 +121,8 @@ the same refusals: `POST /api/v1/commands/...` of `openapi.yaml`.
 
 ### Sending
 
-- One raw value per topic, never JSON: decimal digits for a number, `PRESS` for an action. Spaces and
+- One raw value per topic, never JSON: decimal digits for a number, `PRESS` for an action, `ON`
+  or `OFF` for `charge_enabled`. Spaces and
   line ends around it are ignored. A payload has at most 32 bytes, with them.
 - Never set the retain flag. Nova drops a retained command, whatever the option "use retained
   values". With MQTT 3.1.1, a broker sends the flag only at the subscription: a command retained while
@@ -122,8 +130,8 @@ the same refusals: `POST /api/v1/commands/...` of `openapi.yaml`.
   reconnects.
 - Use QoS 0. Nova keeps no command for later: one sent while it is away, or while its MQTT settings
   are saved, is lost without a refusal.
-- Commands apply in the order received. In any second, Nova applies at most 4 stops (`pause`, and
-  `off` on `mode`) and at most 4 other commands. The others are refused as `busy`.
+- Commands apply in the order received. In any second, Nova applies at most 4 stops (`OFF` on
+  `charge_enabled`, and `off` on `mode`) and at most 4 other commands. The others are refused as `busy`.
 - To know whether a command was applied, look at the state topics, not at the command.
 - A session limit sent again starts its count again, even with the same value. One by state of charge
   or range counts nothing: sent again with the same value once it is reached, it changes nothing and
@@ -144,8 +152,7 @@ the same refusals: `POST /api/v1/commands/...` of `openapi.yaml`.
 | `session_limit_s` | number, s | `session-limit` | clears a limit in time, no other |
 | `session_limit_soc_pct` | number, % | `session-limit` | clears a limit by state of charge, no other |
 | `session_limit_range` | number, km or mi | `session-limit` | clears a limit by range, in km or mi, no other |
-| `pause` | `PRESS` | `pause` | |
-| `resume` | `PRESS` | `resume` | |
+| `charge_enabled` | `ON`, `OFF`: resume, pause | `resume`, `pause` | |
 | `boost` | `PRESS`: until the vehicle is unplugged | `boost` | |
 | `stop_boost` | `PRESS` | `stop-boost` | |
 | `clear_session_limit` | `PRESS` | `clear-session-limit` | |
@@ -159,14 +166,14 @@ A refused command changes nothing, and Nova publishes why on `<base>/command_ref
 retained:
 
 ```json
-{"event_type":"refused","command":"resume","reason":"too_soon","retry_after_s":20}
+{"event_type":"refused","command":"charge_enabled","reason":"too_soon","retry_after_s":20}
 ```
 
 - `command` is the topic under `<base>/set/`.
 - `reason` is `invalid_payload`, or the `code` of the HTTP error (`components.schemas.Error`).
   `outcome_unknown` means that the charger did not answer in time: the command will not be applied
   later.
-- After `busy` or `outcome_unknown` on a stop (`pause`, or `off` on `mode`), look at `status`, and send
+- After `busy` or `outcome_unknown` on a stop (`OFF` on `charge_enabled`, or `off` on `mode`), look at `status`, and send
   the stop again if the charge goes on.
 - The other members are those of the HTTP error: `min_ma` and `max_ma`, `min_s` and `max_s`, `min_wh`
   and `max_wh`, `min_pct` and `max_pct`, `min_km` and `max_km` or `min_mi` and `max_mi`,
@@ -218,7 +225,7 @@ entity does not apply now.
 ### List
 
 "Component" names two platforms for a setting: the first without "accept commands", the second with
-it. A button, a text and an event exist only with "accept commands". With less than 6 A of installer
+it: `charge_enabled` is a binary sensor or a switch. A button, a text and an event exist only with "accept commands". With less than 6 A of installer
 maximum, `current_limit` stays a sensor. The command topic is under `<base>/set/`, see "Commands".
 The conversion is made by the template of the entity: the topic keeps the unit its name ends with.
 `None` stays unknown. A number reads `0` when nothing is set.
@@ -283,8 +290,7 @@ schedule is on; the mode in force is always offered.
 | `vehicle_charge_limit` | Vehicle charge limit | sensor | `vehicle_charge_limit_pct` | % | |  | |  | | charge limit topic set |
 | `session_limit_soc` | Session battery limit | sensor, number | `session_limit_soc_pct` | % | |  | | `session_limit_soc_pct` | 0 to 100, step 1 | state of charge topic set |
 | `session_limit_range` | Session range limit | sensor, number | `session_limit_range` | km or mi | | `distance` | | `session_limit_range` | 0 to 1000, step 10 | range topic set |
-| `pause` | Pause | button | |  | |  | | `pause` | `PRESS` | always |
-| `resume` | Resume | button | |  | |  | | `resume` | `PRESS` | always |
+| `charge_enabled` | Charge enabled | binary sensor, switch | `charge_enabled` | |  | |  | `charge_enabled` | `ON`, `OFF` | always |
 | `boost_until_unplugged` | Boost until unplugged | button | |  | |  | | `boost` | `PRESS` | always |
 | `stop_boost` | Stop Boost | button | |  | |  | | `stop_boost` | `PRESS` | always |
 | `clear_session_limit` | Clear session limit | button | |  | |  | | `clear_session_limit` | `PRESS` | always |

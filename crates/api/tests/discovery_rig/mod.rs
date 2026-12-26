@@ -37,7 +37,7 @@ pub fn row(key: &str) -> &'static EntityRow {
 }
 
 /// The entities, and those with a second component, for the settings.
-pub const PASS_STEPS: usize = 62 + 7;
+pub const PASS_STEPS: usize = 61 + 8;
 
 pub const CHOICES: Choices = Choices {
     installer_max_ma: 32_000,

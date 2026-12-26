@@ -27,11 +27,12 @@ pub enum Component {
     Button,
     Text,
     Event,
+    Switch,
 }
 
 // Tables, not `match`es that give a string: on the esp32, LLVM turns those into lookup tables
 // that the linker script puts in static RAM (design D2).
-static COMPONENTS: [&str; 7] = [
+static COMPONENTS: [&str; 8] = [
     flash!("sensor"),
     flash!("binary_sensor"),
     flash!("number"),
@@ -39,6 +40,7 @@ static COMPONENTS: [&str; 7] = [
     flash!("button"),
     flash!("text"),
     flash!("event"),
+    flash!("switch"),
 ];
 
 impl Component {
@@ -137,8 +139,8 @@ pub struct EntityRow {
     pub key: &'static str,
     pub name: &'static str,
     /// Its platform when commands are accepted. A [`Component::Number`] or a
-    /// [`Component::Select`] is a sensor without them; a button, a text or an event is then
-    /// removed.
+    /// [`Component::Select`] is a sensor without them, a [`Component::Switch`] a binary sensor; a
+    /// button, a text or an event is then removed.
     pub component: Component,
     /// The state topic; `None` for an action.
     pub topic: Option<Topic>,
@@ -154,6 +156,7 @@ impl EntityRow {
     pub fn read_component(&self) -> Option<Component> {
         match self.component {
             Component::Number | Component::Select => Some(Component::Sensor),
+            Component::Switch => Some(Component::BinarySensor),
             Component::Button | Component::Text | Component::Event => None,
             other => Some(other),
         }
@@ -203,7 +206,7 @@ macro_rules! entities {
 }
 
 /// The entities, in the order of the tables of `api/mqtt.md`.
-pub static ENTITIES: [EntityRow; 62] = entities! {
+pub static ENTITIES: [EntityRow; 61] = entities! {
     "status" "Status": Sensor(Status), Plain, Always;
     "charging" "Charging": BinarySensor(Status), Charging, Always;
     "problem" "Problem": BinarySensor(Status), Problem, Always;
@@ -273,8 +276,7 @@ pub static ENTITIES: [EntityRow; 62] = entities! {
     "session_limit_range" "Session range limit":
         Number(SessionLimitRange), DistanceLimit, VehicleRange, "session_limit_range";
 
-    "pause" "Pause": Button, Plain, Always, "pause";
-    "resume" "Resume": Button, Plain, Always, "resume";
+    "charge_enabled" "Charge enabled": Switch(ChargeEnabled), Plain, Always, "charge_enabled";
     "boost_until_unplugged" "Boost until unplugged": Button, Plain, Always, "boost";
     "stop_boost" "Stop Boost": Button, Plain, Always, "stop_boost";
     "clear_session_limit" "Clear session limit": Button, Plain, Always, "clear_session_limit";
@@ -447,7 +449,11 @@ pub fn write_config(
 
     if matches!(
         component,
-        Component::Number | Component::Select | Component::Button | Component::Text
+        Component::Number
+            | Component::Select
+            | Component::Button
+            | Component::Text
+            | Component::Switch
     ) {
         open(w, "cmd_t")?;
         w.write_str("~/set/")?;
@@ -469,7 +475,9 @@ pub fn write_config(
         Component::Button => member(w, "pl_prs", "PRESS")?,
         Component::Text => member(w, flash!("ptrn"), "^(0|[0-9]{4,5} [0-9]{2,5})$")?,
         Component::Event => w.write_str(",\"evt_typ\":[\"refused\"]")?,
-        Component::Sensor | Component::BinarySensor => {}
+        // The payloads of a switch and its state are the defaults of Home Assistant, `ON` and
+        // `OFF`; with a state topic it is not optimistic.
+        Component::Sensor | Component::BinarySensor | Component::Switch => {}
     }
 
     w.write_str(",\"dev\":{\"ids\":[\"nova_")?;

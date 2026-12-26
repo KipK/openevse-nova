@@ -618,6 +618,7 @@ fn every_topic_publishes_its_own_source() {
     let expected = [
         (Topic::Status, "fault"),
         (Topic::PauseReason, "none"),
+        (Topic::ChargeEnabled, "ON"),
         (Topic::ResumeIn, "42"),
         (Topic::VehicleConnected, "ON"),
         (Topic::ClosedGates, "controller_fault"),
@@ -681,6 +682,7 @@ fn every_topic_publishes_its_own_source() {
     rig.ctx.session_limit.as_mut().unwrap().limit.reached = true;
     assert_eq!(rig.payload(Topic::ScheduleGoalReached), "ON");
     assert_eq!(rig.payload(Topic::SessionLimitReached), "ON");
+    assert_eq!(rig.payload(Topic::ChargeEnabled), "OFF");
 }
 
 /// A schedule that is on, with no slot running and the next one in `next_in_min`.

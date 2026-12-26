@@ -43,6 +43,8 @@ pub const WINDOW_MS: u64 = 1_000;
 pub enum Accepts {
     /// `PRESS`, for this command.
     Press(Command),
+    /// `ON` to resume, `OFF` to pause: the switch of the charge.
+    ChargeEnabled,
     /// The code of a mode.
     Mode,
     /// The permanent limit, mA.
@@ -74,7 +76,7 @@ const fn row(suffix: &'static str, accepts: Accepts) -> CommandRow {
 }
 
 /// Every command MQTT can give. Anything else under `<base>/set/` is an unknown topic.
-pub static COMMANDS: [CommandRow; 13] = [
+pub static COMMANDS: [CommandRow; 12] = [
     row("mode", Accepts::Mode),
     row("current_limit_ma", Accepts::CurrentLimitMa),
     row("temporary_limit", Accepts::TemporaryLimit),
@@ -83,8 +85,7 @@ pub static COMMANDS: [CommandRow; 13] = [
     row("session_limit_s", Accepts::SessionLimitS),
     row("session_limit_soc_pct", Accepts::SessionLimitSocPct),
     row("session_limit_range", Accepts::SessionLimitRange),
-    row("pause", Accepts::Press(Command::Pause)),
-    row("resume", Accepts::Press(Command::Resume)),
+    row("charge_enabled", Accepts::ChargeEnabled),
     row("boost", Accepts::Press(Command::Boost { duration_s: None })),
     row("stop_boost", Accepts::Press(Command::StopBoost)),
     row(
@@ -199,7 +200,7 @@ impl Report {
 
 /// The admission of the commands. Owner: the MQTT task, for its whole life.
 ///
-/// A stop, `pause` or mode `off`, has its own rate count and its own report: no number of other
+/// A stop, a pause or mode `off`, has its own rate count and its own report: no number of other
 /// commands makes one refused, or hides that one was.
 #[derive(Debug)]
 pub struct Commands {
@@ -269,9 +270,10 @@ impl Commands {
         let command = match parse(row.accepts, msg.payload, limit, range_unit) {
             Ok(Some(command)) => command,
             Ok(None) => return Admission::Settled,
+            // Not a stop, even on the topic of one: what it asked is not known, and it must not
+            // hide the refusal of a stop.
             Err(InvalidPayload) => {
-                let stop = row.accepts == Accepts::Press(Command::Pause);
-                self.refuse(Sent { row, stop }, None);
+                self.refuse(Sent { row, stop: false }, None);
                 return Admission::Settled;
             }
         };
@@ -369,6 +371,9 @@ fn parse(
     let command = match accepts {
         Accepts::Press(command) if text == b"PRESS" => command,
         Accepts::Press(_) => return Err(InvalidPayload),
+        Accepts::ChargeEnabled if text == b"ON" => Command::Resume,
+        Accepts::ChargeEnabled if text == b"OFF" => Command::Pause,
+        Accepts::ChargeEnabled => return Err(InvalidPayload),
         Accepts::Mode => [Mode::Normal, Mode::Off, Mode::Solar, Mode::Scheduled]
             .into_iter()
             .find(|mode| mode_name(*mode).as_bytes() == text)

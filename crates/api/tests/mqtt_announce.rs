@@ -310,7 +310,7 @@ fn scenario_option_turned_off() {
             .collect()
     };
     let (announced_topics, emptied) = (topics(&announcements, true), topics(&sent, false));
-    assert_eq!(announced_topics.len(), 62);
+    assert_eq!(announced_topics.len(), 61);
     assert_eq!(emptied.len(), PASS_STEPS);
     assert!(announced_topics.is_subset(&emptied));
 
