@@ -10,9 +10,11 @@ use core::pin::pin;
 use core::task::{Context, Poll, Waker};
 
 use config::{
-    classify_nvs, encode, validate_installer, ConfigManager, Credentials, NvsContent, PinRecord,
-    PinStatus, Record, RecordKey, RecordStatus, Step, MAX_RECORD_LEN, NVS_SECTOR_SIZE,
+    classify_nvs, encode, storage_not_converted, validate_installer, Completion, ConfigManager,
+    Credentials, NvsContent, PinRecord, PinStatus, Record, RecordKey, RecordStatus, StageError,
+    Step, MAX_RECORD_LEN, NVS_SECTOR_SIZE,
 };
+use evse_core::charger::{Mode, UserSettings};
 use nvs_map::{
     map_code, BootContent, BootScan, CacheAdmit, FlashStats, MapError, RamFlash, RecordMap,
     CACHE_LINE, DATA_BUFFER_LEN, FLASH_WORD,
@@ -1018,6 +1020,16 @@ fn installer(ma: u32) -> Vec<u8> {
         .to_vec()
 }
 
+/// The user record of a unit in mode Off, nothing else set.
+fn user_off() -> Vec<u8> {
+    let off = UserSettings {
+        mode: Mode::Off,
+        permanent_ma: 16_000,
+        temporary: None,
+    };
+    encode(&Record::User(off.into())).unwrap().to_vec()
+}
+
 /// The installer maximum and record status a boot on `image` gives `ConfigManager`.
 fn installer_at_boot(image: Vec<u8>) -> (u32, RecordStatus) {
     let (_, seen) = boot(image, "boot");
@@ -1030,11 +1042,11 @@ fn installer_at_boot(image: Vec<u8>) -> (u32, RecordStatus) {
 }
 
 /// Design m2-load-shedding D8, T5: a power cut at any byte of the first store of shedding settings
-/// (v3 over a v2 record), collecting or not, boots with the whole old record or the whole new one:
+/// over a record without them, collecting or not, boots with the whole old record or the whole new one:
 /// never "settings lost", never the new limits without the settings.
 #[test]
 fn a_power_cut_while_storing_shedding_settings_keeps_the_old_or_the_new_record() {
-    let v2 = config::validate_installer(32_000, 3).unwrap();
+    let without = config::validate_installer(32_000, 3).unwrap();
     let limit = config::validate_shedding(&config::SheddingInput {
         enabled: true,
         power_limit_w: Some(9_000),
@@ -1045,11 +1057,11 @@ fn a_power_cut_while_storing_shedding_settings_keeps_the_old_or_the_new_record()
     })
     .unwrap();
     // An unsaved decrease is stored with them.
-    let v3 = config::validate_installer(16_000, 3)
+    let with = config::validate_installer(16_000, 3)
         .unwrap()
         .with_shedding(limit);
-    let old = config::encode_version(&Record::Installer(v2), 2).unwrap();
-    let new = encode(&Record::Installer(v3)).unwrap();
+    let old = encode(&Record::Installer(without)).unwrap();
+    let new = encode(&Record::Installer(with)).unwrap();
     let mut map = blank();
     store(&mut map, RecordKey::Installer, &old).unwrap();
     let plain = bytes(&mut map);
@@ -1162,25 +1174,25 @@ fn scenario_installer_max_lowered_then_damaged_never_reads_the_higher_value() {
     }
 }
 
-/// Released v1 records of `config` (its golden files): what `ConfigManager` reads as a
+/// The golden records of `config`: what `ConfigManager` reads as a
 /// commissioned, claimed unit; the provisioning and energy records as plain bytes.
 fn records() -> [(RecordKey, Vec<u8>); 7] {
     [
         (
             RecordKey::User,
-            include_bytes!("../../config/tests/golden/user_v1_off_12000.bin").to_vec(),
+            include_bytes!("../../config/tests/golden/user_80.bin").to_vec(),
         ),
         (
             RecordKey::Installer,
-            include_bytes!("../../config/tests/golden/installer_v1_32000.bin").to_vec(),
+            include_bytes!("../../config/tests/golden/installer_80.bin").to_vec(),
         ),
         (
             RecordKey::System,
-            include_bytes!("../../config/tests/golden/system_v1.bin").to_vec(),
+            include_bytes!("../../config/tests/golden/system_80.bin").to_vec(),
         ),
         (
             RecordKey::Credentials,
-            include_bytes!("../../config/tests/golden/credentials_v1.bin").to_vec(),
+            include_bytes!("../../config/tests/golden/credentials_80.bin").to_vec(),
         ),
         (RecordKey::Provisioning, vec![0x50; 20]),
         (RecordKey::Energy, vec![0x60; 33]),
@@ -1226,9 +1238,7 @@ fn scenario_power_cut_during_a_store_or_erase_of_any_record_never_makes_it_unrea
         // A valid record (no other system or credentials record is at hand: the same bytes
         // again, the cut then lands in a store of them).
         let new = match key {
-            RecordKey::User => {
-                include_bytes!("../../config/tests/golden/user_v1_temporary.bin").to_vec()
-            }
+            RecordKey::User => user_off(),
             RecordKey::Installer => installer(16_000),
             RecordKey::Provisioning => vec![0x51; 25],
             _ => old.clone(),
@@ -1437,10 +1447,7 @@ fn new_records() -> [(RecordKey, Vec<u8>); 7] {
     };
     let credentials = Record::Credentials(Credentials { installer_pin: pin });
     [
-        (
-            RecordKey::User,
-            include_bytes!("../../config/tests/golden/user_v1_temporary.bin").to_vec(),
-        ),
+        (RecordKey::User, user_off()),
         (RecordKey::Installer, installer(16_000)),
         (RecordKey::System, records()[2].1.clone()),
         (
@@ -2153,8 +2160,7 @@ fn a_key_7_record_already_on_flash_is_read_and_copied_before_the_mark() {
     assert!(!map.is_read_only());
 }
 
-/// The records of a commissioned unit of the rollback target (kinds 1 to 6, golden v1
-/// records), stored by that image.
+/// The records of a commissioned unit of the rollback target (kinds 1 to 6), stored by that image.
 fn older_unit() -> Vec<u8> {
     let mut map = blank();
     map.as_older_image(config::ROLLBACK_KINDS);
@@ -2698,4 +2704,87 @@ fn before_the_mark_a_damaged_mqtt_record_with_an_older_version_is_poisoned() {
     }
     assert!(stats(&mut map).erases > erases + 5, "pages collected");
     assert!(!map.is_read_only());
+}
+
+/// evolve-nvs-config D5, "Storage that was not converted": as the firmware boots it, the map is
+/// read-only and stays byte for byte as the earlier image left it. An Off is applied by the charger
+/// and reported as not saved; no login and no first PIN.
+#[test]
+fn scenario_storage_that_was_not_converted() {
+    let mut map = blank();
+    let earlier: [(RecordKey, &[u8]); 7] = [
+        (
+            RecordKey::User,
+            include_bytes!("../../config/tests/golden/user_v3_schedule.bin"),
+        ),
+        (
+            RecordKey::Installer,
+            include_bytes!("../../config/tests/golden/installer_v4_largest.bin"),
+        ),
+        (
+            RecordKey::System,
+            include_bytes!("../../config/tests/golden/system_v1.bin"),
+        ),
+        (
+            RecordKey::Credentials,
+            include_bytes!("../../config/tests/golden/credentials_v1.bin"),
+        ),
+        (
+            RecordKey::Provisioning,
+            include_bytes!("../../config/tests/golden/provisioning_v1.bin"),
+        ),
+        (
+            RecordKey::Energy,
+            include_bytes!("../../config/tests/golden/energy_v1.bin"),
+        ),
+        (
+            RecordKey::Mqtt,
+            include_bytes!("../../config/tests/golden/mqtt_v5_largest.bin"),
+        ),
+    ];
+    for (key, record) in earlier {
+        store(&mut map, key, record).unwrap();
+    }
+    let before = bytes(&mut map);
+
+    // As `storage::boot` of the firmware.
+    let (mut map, seen) = boot(before.clone(), "earlier format");
+    let stored: Vec<(RecordKey, &[u8])> = seen.iter().map(|(k, b)| (*k, b.as_slice())).collect();
+    assert!(storage_not_converted(stored.iter().copied()));
+    map.set_read_only();
+    let mut config = ConfigManager::load(&stored, [1, 2, 3]);
+    assert_eq!(config.accepted_installer_max_ma(), 0);
+    assert_eq!(config.boot_settings().mode, Mode::Off);
+    assert_eq!(config.pin_status(), PinStatus::RecoveryRequired);
+    let pin = PinRecord {
+        alg: 1,
+        iterations: 10_000,
+        salt: [0x5A; 16],
+        hash: [0xA5; 32],
+    };
+    assert_eq!(
+        config.stage_credentials(Credentials { installer_pin: pin }),
+        Err(StageError::RecoveryRequired)
+    );
+
+    let off = UserSettings {
+        mode: Mode::Off,
+        ..config.boot_settings()
+    };
+    config.observe_user(0, &off, None);
+    let mut failed = 0;
+    for now in (0..5_000).step_by(100) {
+        while let Some(Step::Run(op)) = config.poll_write(now) {
+            assert_eq!(block_on(map.perform(&op)), Err(MapError::ReadOnly));
+            assert_eq!(
+                config.done(now, op.key(), false),
+                Some(Completion::UserFailed)
+            );
+            failed += 1;
+        }
+    }
+    assert!(failed > 0, "the Off was tried");
+    assert!(config.warnings().settings_not_saved);
+    assert!(!config.is_image_confirmed());
+    assert_eq!(bytes(&mut map), before, "the storage is untouched");
 }
