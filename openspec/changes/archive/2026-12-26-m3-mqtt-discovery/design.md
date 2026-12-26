@@ -238,6 +238,8 @@ Nothing until the option is turned on. No local Home Assistant is set up (owner,
 ### D10. Owner's agreement
 2026-12-25: the owner agrees to the proposal and to the list of entities. Schedule slots are shown, not edited, over MQTT. The design review then added four entities: `schedule_slots`, `schedule_goal`, `solar_hold_left` and `temporary_limit_command`.
 
+2026-12-26: checked on the owner's Home Assistant 2026.12.3, build 252d268 (tasks, group 7).
+
 ### D11. Results of the probe (0.1)
 | Resource | Measured, MQTT part only | Bound at the time |
 |---|---|---|

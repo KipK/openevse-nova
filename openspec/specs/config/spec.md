@@ -370,7 +370,7 @@ Nova SHALL refuse MQTT settings whose topics break any of these rules, naming th
 - **THEN** the settings are stored and read back unchanged after a restart
 
 ### Requirement: MQTT settings apply without a restart once stored
-A change of MQTT settings SHALL take effect only after its record was written successfully, without a restart. A failed write SHALL leave running and stored settings unchanged and SHALL be reported. Before the running image is marked valid, a change SHALL be refused and never queued. Messages received over MQTT SHALL never cause a record write.
+A change of MQTT settings SHALL take effect only after its record was written successfully, without a restart. A failed write SHALL leave running and stored settings unchanged and SHALL be reported. Before the running image is marked valid, a change SHALL be refused and never queued. Messages received on a measurement topic SHALL never cause a record write.
 
 #### Scenario: Broker changed
 - **WHEN** the installer stores another broker host while connected
@@ -492,7 +492,7 @@ A change of the installer limits SHALL keep the shedding settings, and a change 
 - **THEN** they are refused as limits not set and nothing is stored, and they are accepted once the installer has stored the limits with a phase count
 
 ### Requirement: MQTT connection and measurement settings do not overwrite each other
-The MQTT settings SHALL have two parts, stored together: the connection (enabled, host, port, protocol, client id, user, password, base topic) and the measurements (the topics, the dynamic power limit included, and the retained-values option). A store of one part SHALL keep the other part exactly as stored. A store of either part SHALL be a change of the MQTT settings.
+The MQTT settings SHALL have two parts, stored together: the connection (enabled, host, port, protocol, client id, user, password, base topic, the "Home Assistant" and "accept commands" options) and the measurements (the topics, the dynamic power limit included, and the retained-values option). A store of one part SHALL keep the other part exactly as stored. A store of either part SHALL be a change of the MQTT settings.
 
 #### Scenario: Connection stored
 - **WHEN** six topics and "use retained values" on are stored, and the installer stores another broker host
@@ -513,17 +513,6 @@ The MQTT settings SHALL have two parts, stored together: the connection (enabled
 #### Scenario: Two stores at once
 - **WHEN** a store of one part is running and a store of the other part is requested
 - **THEN** the second is refused as busy, and nothing of it is stored
-
-### Requirement: An update or a rollback keeps the MQTT settings
-The separation of the two parts SHALL NOT change the stored MQTT record. A record stored by an earlier image SHALL read with every topic under its own measurement, and a record without a topic of battery power or solar power for the car SHALL be readable by the image before these topics existed.
-
-#### Scenario: Update with topics stored
-- **WHEN** a unit with an MQTT record of version 1, 2 or 3 is updated
-- **THEN** every topic of that record is under its own measurement, load shedding keeps its inputs, no record is written by the update, and no warning is exposed
-
-#### Scenario: Return to the previous image
-- **WHEN** the installer stores new topics, none for battery power or solar power for the car, then installs the image that preceded these two topics
-- **THEN** that image reads the connection settings and every topic as stored
 
 ### Requirement: The base topic never covers a stored measurement topic
 A change of the connection settings SHALL be refused, naming the base topic and storing nothing, when a stored measurement topic, the dynamic power limit included, would be under the new base topic.
@@ -570,30 +559,15 @@ A change of the solar settings SHALL keep the installer maximum, the phase count
 - **WHEN** the write of new solar settings fails
 - **THEN** the running and stored settings are unchanged and the failure is reported
 
-### Requirement: The solar topics extend the MQTT record only when used
-The topics of battery power and solar power for the car SHALL be stored with the other measurement topics in the MQTT record. While neither is set, the record SHALL stay readable by the previous image. A record stored before these topics SHALL read with both unset and no warning.
-
-#### Scenario: Unit without solar topics
-- **WHEN** neither topic is set and the installer stores another grid power topic
-- **THEN** the record has the version that the previous image reads
-
-#### Scenario: Battery power topic stored
-- **WHEN** the installer stores a battery power topic and Nova restarts
-- **THEN** every topic is under its own measurement, and the broker settings are unchanged
-
-#### Scenario: Topic cleared before going back
-- **WHEN** both topics are cleared, then the previous image is installed
-- **THEN** that image reads the connection settings and its six topics
-
 ### Requirement: MQTT texts that do not fit together are refused as such
 When every MQTT setting is valid but the whole record would be longer than its limit, the store SHALL be refused with an error of its own that gives the number of bytes to remove, for either part, before anything is stored.
 
 #### Scenario: Everything at its longest
 - **WHEN** all connection texts are at their longest and eight topics of 52 bytes are submitted
-- **THEN** the store is refused as too long by 96 bytes, and the settings in force are unchanged
+- **THEN** the store is refused as too long by 98 bytes, and the settings in force are unchanged
 
 #### Scenario: Usual lengths
-- **WHEN** host, client id, user, password and base topic take 119 bytes together
+- **WHEN** host, client id, user, password and base topic take 117 bytes together
 - **THEN** eight topics of 52 bytes are stored
 
 ### Requirement: The session limit is stored with the user settings
@@ -697,3 +671,43 @@ A user record SHALL be written in the oldest format that holds its value, so one
 #### Scenario: Cleared before the image mark with a session limit
 - **WHEN** the same record also holds a session limit
 - **THEN** an image that knows session limits but no schedule reads the record written, session limit included
+
+### Requirement: The MQTT record holds the Home Assistant and command options
+The MQTT record SHALL hold the options "Home Assistant" and "accept commands". A record stored before these options SHALL read with both off and no warning.
+
+#### Scenario: Record from before the options
+- **WHEN** a unit with an MQTT record of version 1, 2, 3 or 4 is updated
+- **THEN** both options are off, and every topic and connection setting is unchanged
+
+#### Scenario: Options kept
+- **WHEN** the installer turns both options on and Nova restarts
+- **THEN** both are on, and every topic and connection setting is unchanged
+
+### Requirement: An update keeps the MQTT settings
+A record stored by an earlier image SHALL read with every topic under its own measurement and every connection setting as stored, and the update SHALL write no record.
+
+#### Scenario: Update with topics stored
+- **WHEN** a unit with an MQTT record of version 1, 2, 3 or 4 is updated
+- **THEN** every topic of that record is under its own measurement, load shedding keeps its inputs, no record is written by the update, and no warning is exposed
+
+### Requirement: The solar topics are stored in the MQTT record
+The topics of battery power and solar power for the car SHALL be stored with the other measurement topics in the MQTT record. A record stored before these topics SHALL read with both unset and no warning.
+
+#### Scenario: Battery power topic stored
+- **WHEN** the installer stores a battery power topic and Nova restarts
+- **THEN** every topic is under its own measurement, and the broker settings are unchanged
+
+### Requirement: The base topic stays out of the topics of others
+A store of the connection settings whose base topic is `homeassistant`, is under it, or ends with the level `set`, SHALL be refused as an invalid base topic. A record that already holds such a base topic SHALL still be read as stored.
+
+#### Scenario: Base topic refused
+- **WHEN** the installer stores the base topic `homeassistant`
+- **THEN** the store is refused, naming the base topic, and nothing is stored
+
+#### Scenario: Base topic among the commands of another charger
+- **WHEN** the installer stores the base topic `nova/set`
+- **THEN** the store is refused, naming the base topic, and nothing is stored
+
+#### Scenario: Stored before this rule
+- **WHEN** a unit whose stored base topic is `homeassistant/nova` is updated
+- **THEN** MQTT connects with that base topic and no warning is exposed

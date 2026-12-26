@@ -671,7 +671,7 @@ With an installer session, `PUT /api/v1/installer/measurements` SHALL validate a
 - **THEN** the response is the storage error, and the running topics and readings are unchanged
 
 ### Requirement: Installer MQTT resource reports the connection settings and status
-With an installer session, `GET /api/v1/installer/mqtt` SHALL return the stored MQTT connection settings, including the `protocol` (`5` or `3.1.1`), with the password reported only as `password_set`, and a `status` with the connection state, the last error and the dropped counts. It SHALL hold no measurement topic, no `use_retained` and no reading. Without an installer session the request SHALL be refused.
+With an installer session, `GET /api/v1/installer/mqtt` SHALL return the stored MQTT connection settings, including the `protocol` (`5` or `3.1.1`) and the options `home_assistant` and `accept_commands`, with the password reported only as `password_set`, and a `status` with the connection state, the last error and the dropped counts. It SHALL hold no measurement topic, no `use_retained` and no reading. Without an installer session the request SHALL be refused.
 
 #### Scenario: Read with a password stored
 - **WHEN** an installer session reads the MQTT resource with a password stored
@@ -891,3 +891,29 @@ The state SHALL carry `boost`, null without one and else its `left_s` (null unti
 #### Scenario: Client that does not know them
 - **WHEN** a client written before this change reads the state
 - **THEN** every field it knew has the same name and meaning
+
+### Requirement: Omitted MQTT options keep their stored value
+`PUT /api/v1/installer/mqtt` SHALL accept the optional booleans `home_assistant` and `accept_commands`, stored with the connection settings. When one is absent, its stored value SHALL be kept. `accept_commands` SHALL need no other option.
+
+#### Scenario: Options omitted
+- **WHEN** both options are on and a client PUTs the settings without them
+- **THEN** both stay on
+
+#### Scenario: Options stored
+- **WHEN** an installer session PUTs `home_assistant` true and `accept_commands` false
+- **THEN** the 200 answer holds these values, and Nova reconnects and publishes its announcements without the actions
+
+#### Scenario: Commands without Home Assistant
+- **WHEN** an installer session PUTs `home_assistant` false and `accept_commands` true
+- **THEN** both are stored, commands are accepted, and nothing is announced to Home Assistant
+
+### Requirement: MQTT status tells when commands are refused by the broker
+The `status` of the installer MQTT resource SHALL hold `commands_refused`, true while a session is connected whose command topic the broker refused, or has not accepted within 10 s, and false otherwise.
+
+#### Scenario: Access rules of the broker
+- **WHEN** commands are accepted in the settings and the broker refuses the command topic
+- **THEN** the status holds `state` `connected`, `last_error` `refused` and `commands_refused` true
+
+#### Scenario: Rules corrected
+- **WHEN** the broker accepts the command topic in the next session
+- **THEN** `commands_refused` is false

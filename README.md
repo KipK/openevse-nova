@@ -7,7 +7,7 @@ A from-scratch Rust firmware for the WiFi/network module (ESP32) of
 [esp-hal](https://github.com/esp-rs/esp-hal) and [Embassy](https://embassy.dev)**. It has no
 ESP-IDF, no FreeRTOS and no Arduino layer underneath, just Rust from the first line of `main`.
 
-> **Status: early development (M0 and M1 done, milestone M2 in progress). Not usable for charging yet: validation with a real vehicle is still to come.**
+> **Status: early development (M0, M1 and M2 done, milestone M3 in progress). Not usable for charging yet: validation with a real vehicle is still to come.**
 > Nothing here should be flashed on a charger in daily use.
 >
 > This is an independent community project. It is not affiliated with or endorsed by
@@ -280,7 +280,7 @@ An item is ticked once it is done and verified at least on host tests (L1). Deta
 - [x] Scheduled charging (optional): weekly slots, an energy goal, the sun outside the slots; and Boost, to charge now ([guide](docs/en/scheduled-charging.md)); checked on a dev board with a simulated car, not yet with a real vehicle
 
 **M3: Home Assistant and MQTT**
-- [ ] MQTT topics and device discovery: Nova appears in Home Assistant by itself (next)
+- [x] MQTT topics and device discovery (optional): Nova appears in Home Assistant by itself, and can be controlled from it ([guide](docs/en/home-assistant.md)); checked with a real Home Assistant, on a charger without a vehicle
 - [ ] Vehicle data, with a charge limit in state of charge or in range, km or miles (next)
 - [ ] Meter input over the HTTP API
 - [ ] "Nova HA" integration (HACS): later, if MQTT discovery leaves a need for it
