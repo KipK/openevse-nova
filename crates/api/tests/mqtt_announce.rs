@@ -1,0 +1,402 @@
+//! When the announcements are published and removed (change `m3-mqtt-discovery`, task 4.2; spec
+//! `home-assistant-discovery`), on a simulated clock.
+
+mod discovery_rig;
+
+use api::mqtt::announce::{Announced, Pass, Step, PASS_INTERVAL_MS};
+use api::mqtt::discovery::Component;
+use api::mqtt::publish::{Scheduler, Topic};
+use discovery_rig::{device, drain, Unit};
+use proptest::prelude::*;
+use serde_json::Value;
+
+/// A session of the MQTT task: its pass and its state scheduler, one message at most per step of
+/// the clock as the firmware publishes them.
+struct Session {
+    pass: Pass,
+    scheduler: Scheduler,
+}
+
+#[derive(Debug, PartialEq)]
+enum Sent {
+    Config(Step, String),
+    State(Topic, String),
+}
+
+impl Session {
+    fn new(home_assistant: bool, commands: bool) -> Session {
+        let mut pass = Pass::new(home_assistant, commands);
+        pass.subscriptions_answered();
+        Session {
+            pass,
+            scheduler: Scheduler::new(),
+        }
+    }
+
+    fn turn(&mut self, announced: &mut Announced, unit: &mut Unit, now_ms: u64) -> Option<Sent> {
+        if self.pass.reset_due(now_ms) {
+            self.scheduler.reset();
+        }
+        let mut o = unit.observe(now_ms);
+        o.current_limit_max_ma = self.pass.current_limit_max_ma();
+        let due = self.scheduler.next_due(now_ms, &o);
+        // `status` first.
+        if due != Some(Topic::Status) {
+            if let Some(step) = self.pass.next_step(announced, now_ms, &o, due.is_some()) {
+                let mut payload = String::new();
+                self.pass.write(step, &device(), &mut payload).unwrap();
+                return Some(Sent::Config(step, payload));
+            }
+        }
+        let topic = due?;
+        let mut payload = String::new();
+        self.scheduler
+            .write(topic, now_ms, &o, &mut payload)
+            .unwrap();
+        Some(Sent::State(topic, payload))
+    }
+
+    /// Everything sent in `[from, to)`, one turn every 100 ms.
+    fn run_for(
+        &mut self,
+        announced: &mut Announced,
+        unit: &mut Unit,
+        from: u64,
+        to: u64,
+    ) -> Vec<(u64, Sent)> {
+        (from..to)
+            .step_by(100)
+            .filter_map(|now| Some((now, self.turn(announced, unit, now)?)))
+            .collect()
+    }
+}
+
+/// The times at which a pass started: its first step is the empty message or the announcement of
+/// `status`.
+fn passes(sent: &[(u64, Sent)]) -> Vec<u64> {
+    sent.iter()
+        .filter(|(_, s)| matches!(s, Sent::Config(step, _) if step.row().key == "status"))
+        .map(|(at, _)| *at)
+        .collect()
+}
+
+fn state_of(sent: &[(u64, Sent)], topic: Topic) -> Vec<(u64, &str)> {
+    sent.iter()
+        .filter_map(|(at, s)| match s {
+            Sent::State(t, payload) if *t == topic => Some((*at, payload.as_str())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_pass_waits_for_the_subscriptions_and_runs_once() {
+    let mut unit = Unit::new(32_000);
+    let mut announced = Announced::new();
+    let mut pass = Pass::new(true, true);
+    assert!(drain(&mut pass, &mut announced, &mut unit, 0).is_empty());
+    pass.subscriptions_answered();
+    assert_eq!(drain(&mut pass, &mut announced, &mut unit, 0).len(), 61);
+    // Nothing changed: no other one, ever.
+    assert!(drain(&mut pass, &mut announced, &mut unit, 600_000).is_empty());
+}
+
+#[test]
+fn scenario_home_assistant_restarted() {
+    let mut unit = Unit::new(32_000);
+    let mut announced = Announced::new();
+    let mut session = Session::new(true, false);
+    session.run_for(&mut announced, &mut unit, 0, 60_000);
+
+    session.pass.home_assistant_status(b"online", false);
+    let sent = session.run_for(&mut announced, &mut unit, 60_000, 90_000);
+    assert_eq!(passes(&sent), [60_000]);
+    let last_config = sent
+        .iter()
+        .rposition(|(_, s)| matches!(s, Sent::Config(..)))
+        .unwrap();
+    // Every value is sent after the pass, and once more 10 s later.
+    for topic in [Topic::Status, Topic::CurrentLimitMa, Topic::TotalWh] {
+        let after = state_of(&sent[last_config..], topic);
+        assert_eq!(after.len(), 2, "{topic:?}: {after:?}");
+        assert!(after[1].0 - after[0].0 >= 5_000);
+        assert!(after[1].0 < 60_000 + 30_000);
+    }
+}
+
+#[test]
+fn another_payload_on_the_status_topic_starts_nothing() {
+    let mut unit = Unit::new(32_000);
+    let mut announced = Announced::new();
+    let mut session = Session::new(true, false);
+    session.run_for(&mut announced, &mut unit, 0, 20_000);
+    session.pass.home_assistant_status(b"offline", false);
+    let sent = session.run_for(&mut announced, &mut unit, 20_000, 40_000);
+    assert_eq!(passes(&sent), [0u64; 0]);
+}
+
+#[test]
+fn scenario_old_start_message() {
+    let mut unit = Unit::new(32_000);
+    let mut announced = Announced::new();
+    let mut session = Session::new(true, false);
+    session.run_for(&mut announced, &mut unit, 0, 20_000);
+    session.pass.home_assistant_status(b"online", true);
+    let sent = session.run_for(&mut announced, &mut unit, 20_000, 40_000);
+    assert_eq!(passes(&sent), [0u64; 0]);
+}
+
+#[test]
+fn one_pass_per_10_s_and_a_request_waits() {
+    let mut unit = Unit::new(32_000);
+    let mut announced = Announced::new();
+    let mut session = Session::new(true, false);
+    let mut sent = Vec::new();
+    // Home Assistant restarts in a loop for a minute.
+    for now in (0..60_000).step_by(100) {
+        session.pass.home_assistant_status(b"online", false);
+        sent.extend(
+            session
+                .turn(&mut announced, &mut unit, now)
+                .map(|s| (now, s)),
+        );
+    }
+    let starts = passes(&sent);
+    assert_eq!(starts.len(), 6, "{starts:?}");
+    assert!(starts.windows(2).all(|w| w[1] - w[0] >= PASS_INTERVAL_MS));
+
+    // The bound holds from one session to the next.
+    let mut next = Session::new(true, false);
+    let sent = next.run_for(&mut announced, &mut unit, 60_000, 80_000);
+    assert!(passes(&sent)[0] >= starts[5] + PASS_INTERVAL_MS);
+}
+
+#[test]
+fn scenario_installer_maximum_changed() {
+    let mut unit = Unit::new(32_000);
+    let mut announced = Announced::new();
+    let mut session = Session::new(true, true);
+    session.run_for(&mut announced, &mut unit, 0, 20_000);
+    unit.snapshot.installer_max_ma = 16_000;
+    let sent = session.run_for(&mut announced, &mut unit, 20_000, 50_000);
+    let max: Vec<_> = sent
+        .iter()
+        .filter_map(|(at, s)| match s {
+            Sent::Config(step, p) if step.message && step.row().key == "current_limit" => Some((
+                *at,
+                serde_json::from_str::<Value>(p).unwrap()["max"].clone(),
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(max.len(), 1, "{max:?}");
+    assert_eq!(max[0].1, 16);
+    assert!(max[0].0 < 50_000);
+}
+
+#[test]
+fn scenario_installer_maximum_raised() {
+    let mut unit = Unit::new(16_000);
+    unit.snapshot.state.settings.permanent_ma = 16_000;
+    let mut announced = Announced::new();
+    let mut session = Session::new(true, true);
+    let sent = session.run_for(&mut announced, &mut unit, 0, 20_000);
+    // Not before the first announcement of the session.
+    let first_value = sent
+        .iter()
+        .position(|(_, s)| matches!(s, Sent::State(Topic::CurrentLimitMa, _)))
+        .unwrap();
+    let number = sent
+        .iter()
+        .position(|(_, s)| {
+            matches!(s, Sent::Config(step, _) if step.component == Component::Number
+                && step.message && step.row().key == "current_limit")
+        })
+        .unwrap();
+    assert!(number < first_value);
+
+    unit.snapshot.installer_max_ma = 32_000;
+    unit.snapshot.state.settings.permanent_ma = 32_000;
+    let sent = session.run_for(&mut announced, &mut unit, 20_000, 50_000);
+    let value = sent
+        .iter()
+        .position(|(_, s)| matches!(s, Sent::State(Topic::CurrentLimitMa, p) if p == "32000"))
+        .unwrap();
+    let announcement = sent
+        .iter()
+        .position(|(_, s)| matches!(s, Sent::Config(_, p) if p.contains("\"max\":32,")))
+        .unwrap();
+    assert!(announcement < value, "{announcement} {value}");
+}
+
+#[test]
+fn the_limit_is_never_held_without_commands_or_without_a_number() {
+    for (home_assistant, commands, max) in [
+        (false, true, 32_000),
+        (true, false, 32_000),
+        (true, true, 0),
+    ] {
+        let mut unit = Unit::new(max);
+        let mut announced = Announced::new();
+        let mut session = Session::new(home_assistant, commands);
+        let sent = session.run_for(&mut announced, &mut unit, 0, 20_000);
+        assert!(
+            !state_of(&sent, Topic::CurrentLimitMa).is_empty(),
+            "{home_assistant} {commands} {max}"
+        );
+    }
+}
+
+#[test]
+fn a_pass_takes_one_message_in_two_while_values_are_due() {
+    let mut unit = Unit::new(32_000);
+    let mut announced = Announced::new();
+    let mut session = Session::new(true, false);
+    let sent = session.run_for(&mut announced, &mut unit, 0, 5_000);
+    // The first round of values, 45 topics, is not out before the 40th message.
+    let steps: Vec<bool> = sent[..40]
+        .iter()
+        .map(|(_, s)| matches!(s, Sent::Config(..)))
+        .collect();
+    assert!(steps.iter().filter(|step| **step).count() >= 19);
+    assert!(!steps.windows(2).any(|w| w[0] && w[1]), "{steps:?}");
+}
+
+#[test]
+fn scenario_option_off() {
+    let mut unit = Unit::new(32_000);
+    let mut announced = Announced::new();
+    announced.stored(false);
+    let mut session = Session::new(false, true);
+    session.pass.home_assistant_status(b"online", false);
+    let sent = session.run_for(&mut announced, &mut unit, 0, 60_000);
+    assert!(sent.iter().all(|(_, s)| matches!(s, Sent::State(..))));
+}
+
+#[test]
+fn scenario_option_turned_off() {
+    let mut unit = Unit::new(32_000);
+    unit.options(true, true, true);
+    let mut announced = Announced::new();
+    announced.stored(true);
+    let mut on = Session::new(true, true);
+    on.run_for(&mut announced, &mut unit, 0, 20_000);
+
+    announced.stored(false);
+    let mut off = Session::new(false, true);
+    let sent = off.run_for(&mut announced, &mut unit, 20_000, 60_000);
+    let steps: Vec<_> = sent
+        .iter()
+        .filter_map(|(_, s)| match s {
+            Sent::Config(step, payload) => Some((*step, payload.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(steps.len(), 61);
+    assert!(steps.iter().all(|(step, p)| !step.message && p.is_empty()));
+
+    // The pass is complete: the next session publishes nothing.
+    let mut later = Session::new(false, true);
+    let sent = later.run_for(&mut announced, &mut unit, 60_000, 90_000);
+    assert!(sent.iter().all(|(_, s)| matches!(s, Sent::State(..))));
+}
+
+#[test]
+fn a_removal_cut_short_is_made_again() {
+    let mut unit = Unit::new(32_000);
+    let mut announced = Announced::new();
+    // Stored on in an earlier run, then turned off: no session of this run announced anything.
+    announced.stored(true);
+    let mut cut = Session::new(false, false);
+    let sent = cut.run_for(&mut announced, &mut unit, 0, 2_000);
+    assert!(sent.iter().any(|(_, s)| matches!(s, Sent::Config(..))));
+    let mut next = Session::new(false, false);
+    let sent = next.run_for(&mut announced, &mut unit, 20_000, 60_000);
+    let steps = sent
+        .iter()
+        .filter(|(_, s)| matches!(s, Sent::Config(..)))
+        .count();
+    assert_eq!(steps, 61);
+}
+
+#[test]
+fn the_values_are_published_again_twice_after_a_pass() {
+    let mut unit = Unit::new(32_000);
+    let mut pass = Pass::new(true, false);
+    pass.subscriptions_answered();
+    let mut announced = Announced::new();
+    assert!(!pass.reset_due(0));
+    drain(&mut pass, &mut announced, &mut unit, 1_000);
+    assert!(pass.reset_due(1_000));
+    assert!(!pass.reset_due(10_999));
+    assert!(pass.reset_due(11_000));
+    assert!(!pass.reset_due(60_000));
+}
+
+#[test]
+fn a_change_during_a_pass_starts_another() {
+    let mut unit = Unit::new(32_000);
+    let mut announced = Announced::new();
+    let mut session = Session::new(true, false);
+    let mut sent = session.run_for(&mut announced, &mut unit, 0, 1_000);
+    unit.options(false, false, true);
+    sent.extend(session.run_for(&mut announced, &mut unit, 1_000, 30_000));
+    assert_eq!(passes(&sent).len(), 2);
+    let schedule = sent.iter().rev().find_map(|(_, s)| match s {
+        Sent::Config(step, _) if step.row().key == "schedule_slots" => Some(step.message),
+        _ => None,
+    });
+    assert_eq!(schedule, Some(true));
+}
+
+proptest! {
+    /// INV7: a value published on the topic of the current limit, while it is a number, is within
+    /// the range last announced in the session. The other numbers have fixed ranges that hold
+    /// every value their command accepts (`every_number_has_the_range_and_the_template_of_the_design`).
+    #[test]
+    fn inv7_the_current_limit_is_within_the_announced_range(
+        events in prop::collection::vec(
+            (0..200u64, 0..5u8, 6_000..=80_000u32, 6_000..=80_000u32),
+            1..30,
+        ),
+    ) {
+        let mut unit = Unit::new(32_000);
+        let mut announced = Announced::new();
+        let mut session = Session::new(true, true);
+        let mut range: Option<f64> = None;
+        let mut now = 0;
+        for (turns, event, max, limit) in events {
+            match event {
+                // The installer maximum changes, and the limit is clamped with it.
+                0 => unit.snapshot.installer_max_ma = max,
+                1 => unit.snapshot.state.settings.permanent_ma = limit,
+                2 => session.pass.home_assistant_status(b"online", false),
+                3 => {
+                    session = Session::new(true, true);
+                    range = None;
+                }
+                _ => {}
+            }
+            let max = unit.snapshot.installer_max_ma;
+            let permanent = &mut unit.snapshot.state.settings.permanent_ma;
+            *permanent = (*permanent).min(max);
+            for _ in 0..turns {
+                now += 100;
+                match session.turn(&mut announced, &mut unit, now) {
+                    Some(Sent::Config(step, p))
+                        if step.message && step.row().key == "current_limit" =>
+                    {
+                        let doc: Value = serde_json::from_str(&p).unwrap();
+                        range = doc["max"].as_f64();
+                    }
+                    Some(Sent::State(Topic::CurrentLimitMa, p)) if p != "None" => {
+                        let amps = p.parse::<f64>().unwrap() / 1000.0;
+                        let max = range.expect("a value before the first announcement");
+                        prop_assert!((6.0..=max).contains(&amps), "{amps} {max}");
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+}

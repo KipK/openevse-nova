@@ -184,7 +184,17 @@ pub fn observe(
 }
 
 impl Observation {
-    fn applies(&self, cond: Cond) -> bool {
+    /// The installer maximum of the state document; 0 before commissioning.
+    pub(super) fn installer_max_ma(&self) -> u32 {
+        self.doc.limits.installer_max_ma
+    }
+
+    /// The code of the mode in force.
+    pub(super) fn mode(&self) -> &'static str {
+        self.doc.mode
+    }
+
+    pub(super) fn applies(&self, cond: Cond) -> bool {
         let solar = self.doc.solar.enabled;
         let shedding = self.doc.shedding.state != "off";
         match cond {

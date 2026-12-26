@@ -46,6 +46,15 @@ const ALLOWED: &[(&str, &str)] = &[
     // The refusal of a command above the rate, the one of a full queue: `busy`.
     ("command.rs", "self.refuse(sent, Some(Outcome::QueueFull));"),
     ("mod.rs", "pub mod command;"),
+    // The names of two entities of Home Assistant (`m3-mqtt-discovery` D3): text shown to the user.
+    (
+        "discovery.rs",
+        "\"temporary_limit_command\" \"Temporary limit command\":",
+    ),
+    (
+        "discovery.rs",
+        "\"command_refused\" \"Command refused\": Event, Plain, Always, \"command_refused\";",
+    ),
     ("mqtt.rs", SUBMIT[2]),
 ];
 

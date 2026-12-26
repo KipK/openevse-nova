@@ -43,6 +43,9 @@ edge-captive = { version = "=0.8.1", default-features = false }
 
 [dev-dependencies]
 proptest = "1"
+# Reads the Home Assistant announcements back in `tests/mqtt_discovery.rs` (`m3-mqtt-discovery`
+# 4.1): serde-json-core does not unescape strings. Host tests only, not in the firmware.
+serde_json = "1"
 # The std lock that the `critical_section` mutex of `queue::Slots` needs on the host.
 critical-section = { version = "1", features = ["std"] }
 # The UI size budget's host gate (`tests/ui_budget.rs`, `m1-web-ui` task 3.4) includes the firmware's
