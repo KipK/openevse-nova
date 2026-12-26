@@ -281,6 +281,7 @@ An item is ticked once it is done and verified at least on host tests (L1). Deta
 
 **M3: Home Assistant and MQTT**
 - [x] MQTT topics and device discovery (optional): Nova appears in Home Assistant by itself, and can be controlled from it ([guide](docs/en/home-assistant.md)); checked with a real Home Assistant, on a charger without a vehicle
+- [x] Settings stored field by field in flash, so that a new optional setting needs no conversion; checked on a dev board and on a test charger
 - [ ] Vehicle data, with a charge limit in state of charge or in range, km or miles (next)
 - [ ] Meter input over the HTTP API
 - [ ] "Nova HA" integration (HACS): later, if MQTT discovery leaves a need for it

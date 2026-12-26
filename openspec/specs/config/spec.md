@@ -90,13 +90,6 @@ Every record SHALL carry its key, a schema version and an integrity check. A rec
 - **WHEN** any byte sequence up to 1024 bytes, including envelopes with a valid integrity check, is loaded as any record
 - **THEN** loading returns a configuration within every valid range, without panic
 
-### Requirement: Older versions are migrated
-Nova SHALL read every record version it has ever released and convert it to the current schema without changing the meaning of any value.
-
-#### Scenario: Released version decodes
-- **WHEN** the golden version-1 user record with mode Off and 12000 mA is loaded
-- **THEN** the restored settings are mode Off and 12000 mA
-
 ### Requirement: A unit without installer record is fresh
 When no installer record is present, the installer maximum SHALL be 0 mA, user settings SHALL be the stored ones or else mode Normal with a limit following the installer maximum, and the unit SHALL be unclaimed only if no credentials record is present. Commissioning, meaning storing an installer maximum while no readable one is stored, SHALL require a claimed unit and SHALL write the user record before the installer record.
 
@@ -276,55 +269,20 @@ The station SHALL try the network of a Wi-Fi join before it is written. Nova SHA
 - **WHEN** the station joined the network of a Wi-Fi join and the write of the `system` record is refused
 - **THEN** the stored network is unchanged and the station returns to it
 
-### Requirement: The installer sets the phase count
-The installer record SHALL hold the charger's phase count, 1 or 3, with the installer maximum. Commissioning SHALL require it. Once stored, it SHALL apply without a restart. It SHALL change no current limit: installer and user limits stay currents per phase. An installer record written before the phase count existed SHALL read as single-phase.
-
-#### Scenario: Commissioning stores the phase count
-- **WHEN** the installer commissions a fresh unit with 32000 mA and a phase count of 3
-- **THEN** the installer record holds 32000 mA and 3 phases, and the gate opens
-
-#### Scenario: Switch to three-phase
-- **WHEN** the installer stores a phase count of 3 during a charge at 16000 mA
-- **THEN** the next power and energy figures use 3 phases and the charging current stays 16000 mA
-
-#### Scenario: Record from before the phase count
-- **WHEN** the golden version-1 installer record with 32000 mA is loaded
-- **THEN** the installer maximum is 32000 mA and the phase count is 1
-
 ### Requirement: A phase count not chosen by the installer is marked defaulted
-Nova SHALL mark the phase count as defaulted when it was read from an installer record without a phase count or when the installer record is unreadable, until a PUT stores an explicit count in the new record format. A defaulted or unknown phase count SHALL count as 3 for any future power limit; only an explicit count SHALL count as itself.
+Nova SHALL mark the phase count as defaulted when the installer record is unreadable, until a PUT stores an explicit count. A defaulted or unknown phase count SHALL count as 3 for any future power limit; only an explicit count SHALL count as itself.
 
 #### Scenario: Unreadable installer record
 - **WHEN** the installer record fails its integrity check at start
 - **THEN** the phase count reads 1 and is marked defaulted
 
 #### Scenario: Single-phase stored before the image mark
-- **WHEN** a single-phase PUT is stored before the image mark, in the record format without a phase count
-- **THEN** the phase count stays marked defaulted, in the same boot and after a restart
+- **WHEN** a single-phase PUT is stored before the image mark
+- **THEN** the phase count is not marked defaulted, in the same boot and after a restart
 
-### Requirement: MQTT settings are a record of their own
-The MQTT settings SHALL be stored in their own record:
-- enabled, broker host and port;
-- the protocol, MQTT 5 or MQTT 3.1.1;
-- client id and user;
-- the password, as a secret;
-- the base topic;
-- the topics of grid power, of grid current on L1, L2 and L3, and of grid voltage;
-- the retained-values option.
-
-An absent record SHALL read as MQTT disabled, port 1883, protocol MQTT 5, client id `nova-<device id>` and base topic `nova/<device id>`, retained values off, with no warning.
-
-#### Scenario: Fresh unit
-- **WHEN** a unit starts without an MQTT record
-- **THEN** MQTT is disabled and no warning is exposed
-
-#### Scenario: Record stored before the retained option
-- **WHEN** a unit starts with an MQTT record of version 1, which has no retained option
-- **THEN** its settings apply with retained values not used, and no warning is exposed
-
-#### Scenario: Record from a newer firmware
-- **WHEN** a unit starts with an MQTT record of a version above the one it knows
-- **THEN** the record is unreadable: MQTT is disabled and `mqtt_config_unreadable` is exposed
+#### Scenario: Phase count stored after the damage
+- **WHEN** the installer record was unreadable and the installer stores a maximum and a phase count of 1 after the image mark
+- **THEN** the phase count is no longer marked defaulted, in the same boot and after a restart
 
 ### Requirement: An unreadable MQTT record disables MQTT
 An unreadable MQTT record SHALL read as an absent one, plus the warning `mqtt_config_unreadable` until a store succeeds. It SHALL NOT block the mark of a new image.
@@ -403,28 +361,6 @@ Until the running image is marked valid, Nova SHALL write no item of the MQTT re
 - **WHEN** the first store after the image mark collects a page before the MQTT kind has an item, and power is lost while the emptied page is being erased
 - **THEN** after the restart every record reads as it did before the store or with that store, and the record map accepts writes
 
-### Requirement: The MQTT record carries the dynamic power limit topic
-The MQTT record SHALL also hold the topic of the dynamic power limit, empty when not set. A record stored before this topic existed SHALL read with no dynamic power limit topic and no warning.
-
-#### Scenario: Record stored before the dynamic power limit topic
-- **WHEN** a unit starts with an MQTT record of version 2, which has no dynamic power limit topic
-- **THEN** its settings apply with no dynamic power limit topic, and no warning is exposed
-
-#### Scenario: Topic stored
-- **WHEN** the installer stores `home/meter/power_limit` as the dynamic power limit topic
-- **THEN** after a restart the MQTT settings hold that topic and Nova subscribes to it
-
-### Requirement: Shedding settings are stored in the installer record
-The shedding settings SHALL be stored in the installer record, never in the MQTT record: enabled, power limit, current limit per phase, refresh delay, fallback and rise filter. An absent installer record, or one stored before these settings existed, SHALL read as shedding disabled, with no warning.
-
-#### Scenario: Installer record from before shedding
-- **WHEN** a unit starts with an installer record that has no shedding settings
-- **THEN** shedding is disabled, the installer maximum and phase count apply as stored, and no warning is exposed
-
-#### Scenario: MQTT record unreadable
-- **WHEN** shedding is enabled with a power limit and the MQTT record is unreadable at start
-- **THEN** the shedding settings still apply and the shedding fallback applies with the reason that there is no meter data source
-
 ### Requirement: An unreadable installer record never drops shedding silently
 An unreadable installer record SHALL keep the installer maximum at 0 mA, as today, and SHALL read as shedding enabled with no limit set and the fallback `stop`, reported as `settings_unreadable`. Storing the installer limits again SHALL keep that state, across restarts, until the installer stores shedding settings; before the image mark, storing them over an unreadable record SHALL be refused as image not confirmed.
 
@@ -435,6 +371,10 @@ An unreadable installer record SHALL keep the installer maximum at 0 mA, as toda
 #### Scenario: Limits stored again after the damage
 - **WHEN** the installer record was unreadable, the installer stores a new installer maximum and phase count, and Nova restarts
 - **THEN** charging stays paused by load shedding with the reason `settings_unreadable`, until the installer stores shedding settings, enabled or not
+
+#### Scenario: Limits over an unreadable record before the image mark
+- **WHEN** the installer record is unreadable to an image not marked valid yet, and the installer stores limits, single-phase or three-phase
+- **THEN** they are refused as image not confirmed, and nothing is stored or queued
 
 ### Requirement: Shedding settings are validated
 Nova SHALL refuse shedding settings that break any of these rules, naming the field and storing nothing:
@@ -480,15 +420,15 @@ A change of the installer limits SHALL keep the shedding settings, and a change 
 - **THEN** after a restart the installer maximum is 16000 mA and the new shedding settings apply
 
 #### Scenario: Lower maximum before the image mark
-- **WHEN** a three-phase unit has an installer record stored before shedding existed, and the installer lowers the maximum before the running image is marked valid
-- **THEN** the lower maximum is stored and applied, and the record stays readable by the previous image
+- **WHEN** the installer lowers the maximum of a three-phase unit before the running image is marked valid, and the image then rolls back
+- **THEN** the lower maximum was stored and applied, and the previous image starts with it, the 3 phases and the stored shedding settings
 
 #### Scenario: No installer maximum yet
 - **WHEN** shedding settings are submitted on a unit with no installer maximum
 - **THEN** they are refused as limits not set, and nothing is stored
 
 #### Scenario: No chosen phase count yet
-- **WHEN** shedding settings are submitted on a unit whose installer record predates the phase count
+- **WHEN** shedding settings are submitted while the phase count is marked defaulted
 - **THEN** they are refused as limits not set and nothing is stored, and they are accepted once the installer has stored the limits with a phase count
 
 ### Requirement: MQTT connection and measurement settings do not overwrite each other
@@ -520,21 +460,6 @@ A change of the connection settings SHALL be refused, naming the base topic and 
 #### Scenario: Base topic above a stored topic
 - **WHEN** the grid power topic `home/meter/power` is stored and the installer submits the base topic `home/meter`
 - **THEN** the settings are refused naming the base topic, and nothing is stored
-
-### Requirement: Solar settings are stored in the installer record
-The solar settings SHALL be stored in the installer record: the option (off by default), reference (grid surplus), accepted grid power (0 W), hold time (300 s) and home battery (none). A record stored before these settings SHALL read as the defaults, with no warning. While every solar setting is at its default, the stored record SHALL stay readable by the previous image.
-
-#### Scenario: Record from before solar
-- **WHEN** a unit starts with an installer record that has no solar settings
-- **THEN** the option is off, the installer limits and the shedding settings apply as stored, and no warning is exposed
-
-#### Scenario: Unit that never used solar
-- **WHEN** the option was never turned on and the installer stores new shedding settings
-- **THEN** the record has the version that the previous image reads
-
-#### Scenario: Unreadable installer record
-- **WHEN** the installer record is unreadable at start and the stored mode is Solar
-- **THEN** no charge starts, and mode Solar reports "option off"
 
 ### Requirement: Solar settings are validated
 Nova SHALL refuse solar settings that break any of these rules, naming the field and storing nothing:
@@ -592,29 +517,6 @@ A session limit that becomes reached SHALL be stored at once, and a planned rest
 - **WHEN** a limit is reached and a planned restart that waited for the end of the charge follows 1000 ms later
 - **THEN** the limit is stored as reached before the restart, and the charge does not start after it
 
-### Requirement: A user record without a session limit keeps an older format
-A user record with neither a session limit nor a schedule SHALL be written in a format that an image older than session limits reads. Until the running image is marked valid, a record SHALL be written in no newer format than the one it was read in, without the session limit when that format has no room for it, and the limit SHALL be stored once the image is marked valid.
-
-#### Scenario: Unit that never used a session limit
-- **WHEN** a unit with neither a session limit nor a schedule changes its mode and its limits, then goes back to an image older than session limits
-- **THEN** that image reads its mode and limits
-
-#### Scenario: Limit gone before going back
-- **WHEN** a session limit was stored, has ended, there is no schedule, and the unit goes back to an image older than session limits
-- **THEN** that image reads the mode and the limits
-
-#### Scenario: Limit gone before the image mark
-- **WHEN** an updated image reads a record with a session limit and no schedule, and the limit ends before that image is marked valid
-- **THEN** the record is written without it, in the format that an image older than session limits reads, and the mark causes no write
-
-#### Scenario: Off before the image mark
-- **WHEN** a session limit is set and mode Off is chosen before the updated image is marked valid, and the unit then rolls back
-- **THEN** the previous image starts in mode Off with the stored limits, and no warning about lost user settings
-
-#### Scenario: Limit in force when going back
-- **WHEN** a session limit is stored in the new format and the installer installs an image older than session limits
-- **THEN** that image starts in mode Off at 6000 mA with the warning about lost user settings
-
 ### Requirement: The schedule is stored with the user settings
 Whether the schedule is on, its slots, the sun option, the goal and the time zone SHALL be part of the user record. A change SHALL apply at once and be stored within 30000 ms, latest value first. It SHALL never delay or prevent a change to mode Off. An unreadable user record SHALL yield no schedule, no time zone, and mode Off.
 
@@ -653,45 +555,15 @@ A user record SHALL never hold mode Scheduled with a schedule that is off, or th
 - **WHEN** the stored record holds mode Scheduled and a schedule without a slot
 - **THEN** Nova starts by the rules of "Unreadable or missing records fail safe"
 
-### Requirement: A user record without a schedule keeps an older format
-A user record SHALL be written in the oldest format that holds its value, so one with a default schedule (off, no slot, no goal, no sun option, no zone) SHALL be in a format that an image older than the schedule reads. Before the running image is marked valid, no format newer than the one read SHALL be written: the schedule SHALL be left out, mode Scheduled written as mode Off, and both stored after the mark. A change to Off SHALL never wait for it.
-
-#### Scenario: Unit that never used a schedule
-- **WHEN** a unit without a schedule changes its mode and limits, then goes back to an image older than the schedule
-- **THEN** that image reads them
-
-#### Scenario: Scheduled before the image mark
-- **WHEN** the record was read in an older format, and the schedule and mode Scheduled are set before the updated image is marked valid
-- **THEN** both are in force at once, both are stored once the image is marked valid, and a rollback before that starts in mode Off
-
-#### Scenario: Cleared before the image mark
-- **WHEN** an updated image reads a record with a schedule in mode Off and without a session limit, and the schedule is cleared before the image is marked valid
-- **THEN** the record is written in the oldest format, which every image reads, and nothing is left to write at the mark
-
-#### Scenario: Cleared before the image mark with a session limit
-- **WHEN** the same record also holds a session limit
-- **THEN** an image that knows session limits but no schedule reads the record written, session limit included
-
-### Requirement: The MQTT record holds the Home Assistant and command options
-The MQTT record SHALL hold the options "Home Assistant" and "accept commands". A record stored before these options SHALL read with both off and no warning.
-
-#### Scenario: Record from before the options
-- **WHEN** a unit with an MQTT record of version 1, 2, 3 or 4 is updated
-- **THEN** both options are off, and every topic and connection setting is unchanged
-
-#### Scenario: Options kept
-- **WHEN** the installer turns both options on and Nova restarts
-- **THEN** both are on, and every topic and connection setting is unchanged
-
 ### Requirement: An update keeps the MQTT settings
-A record stored by an earlier image SHALL read with every topic under its own measurement and every connection setting as stored, and the update SHALL write no record.
+A record stored by an earlier image in the same format version SHALL read with every topic under its own measurement and every connection setting as stored, and the update SHALL write no record.
 
 #### Scenario: Update with topics stored
-- **WHEN** a unit with an MQTT record of version 1, 2, 3 or 4 is updated
+- **WHEN** a unit with topics and connection settings stored in the same format version is updated
 - **THEN** every topic of that record is under its own measurement, load shedding keeps its inputs, no record is written by the update, and no warning is exposed
 
 ### Requirement: The solar topics are stored in the MQTT record
-The topics of battery power and solar power for the car SHALL be stored with the other measurement topics in the MQTT record. A record stored before these topics SHALL read with both unset and no warning.
+The topics of battery power and solar power for the car SHALL be stored with the other measurement topics in the MQTT record, both unset by default.
 
 #### Scenario: Battery power topic stored
 - **WHEN** the installer stores a battery power topic and Nova restarts
@@ -711,3 +583,133 @@ A store of the connection settings whose base topic is `homeassistant`, is under
 #### Scenario: Stored before this rule
 - **WHEN** a unit whose stored base topic is `homeassistant/nova` is updated
 - **THEN** MQTT connects with that base topic and no warning is exposed
+
+### Requirement: Records hold optional entries
+A record SHALL hold a fixed part and optional entries, each with its own number. An absent entry SHALL read as its default, and an unknown one SHALL be ignored, both without a warning. A known entry SHALL be validated. A record whose entries are malformed or hold an invalid known value SHALL be unreadable as a whole. A start or the image mark alone SHALL NOT rewrite a readable record.
+
+#### Scenario: Option from a newer image
+- **WHEN** an image reads a record of its format version that holds an option it does not know
+- **THEN** every setting it knows applies as stored, no warning is exposed, and nothing is written at start
+
+#### Scenario: Option not stored yet
+- **WHEN** an image reads a record stored before one of its options existed
+- **THEN** the option has its default, and every stored setting keeps its value
+
+#### Scenario: Malformed entries
+- **WHEN** a record with a valid integrity check has an entry that is repeated, out of order, cut short, too long or of an invalid value
+- **THEN** no setting of that record applies, and it follows the rules of an unreadable record of its kind
+
+#### Scenario: Malformed credentials entry
+- **WHEN** the credentials record has a valid integrity check and an entry cut short
+- **THEN** Nova is in "recovery required", and no PIN can be set
+
+#### Scenario: Off always fits
+- **WHEN** the user record holds every setting and option at its longest, and mode Off is chosen
+- **THEN** the record is stored within its size limit, and Nova restarts in mode Off
+
+### Requirement: An older image drops the options it does not know
+When an image writes a record that holds options it does not know, it SHALL write the settings it knows and SHALL drop the others.
+
+#### Scenario: Edit after a rollback
+- **WHEN** a new image stores an option that the previous image does not know, rolls back, the user changes the permanent limit, and the new image is installed again
+- **THEN** the new limit applies, and the option has its default
+
+### Requirement: Safety settings are never optional entries
+An optional entry SHALL never carry, lower, or change the meaning of: Off, the installer maximum, the phase count, a load shedding limit, fallback or input (topic, unit, sign), a permission gate, or access. A comfort limit on a session (time, energy, state of charge, range), with whether it was reached, is not such a setting and MAY be an entry, although it closes the gate `session_limit`. An image SHALL find a record of a format version above its own unreadable.
+
+#### Scenario: Installer record of a newer format
+- **WHEN** an image reads an installer record of a format version above its own
+- **THEN** the gate "installer configuration invalid" is closed, no charge starts, and a warning is exposed
+
+### Requirement: Released formats stay readable
+Nova SHALL read every format version it has released from 0x80 on, without changing the meaning of any value.
+
+#### Scenario: Reference record
+- **WHEN** the reference record of each kind, version 0x80, is loaded
+- **THEN** every setting has the value it was written with
+
+### Requirement: Storage of an earlier format is left alone
+A format version from 0x01 to 0x7F is an earlier format, which Nova SHALL NOT decode. When the storage holds an intact record of an earlier format and none of version 0x80 or above, Nova SHALL write and erase no record until the storage is replaced, SHALL treat every record as unreadable, and SHALL NOT permit charging, a login or a first PIN. When it holds both, each record of an earlier format SHALL be unreadable, by the rules of its kind.
+
+#### Scenario: Storage that was not converted
+- **WHEN** Nova starts over intact records that are all of an earlier format, and a client asks for a login or a first PIN
+- **THEN** charging stays inhibited, no login or first PIN succeeds, and every record is unchanged
+
+#### Scenario: Off on storage that was not converted
+- **WHEN** a user chooses mode Off on that storage
+- **THEN** Nova is in mode Off, reports the settings as not saved, and writes no record
+
+#### Scenario: Earlier and current records together
+- **WHEN** the user record is of an earlier format and every other one of the current format
+- **THEN** Nova starts in mode Off with the warning about lost user settings, the installer limits and the login work as stored, and the next change of a user setting is stored
+
+#### Scenario: Damaged record
+- **WHEN** a record fails its integrity check, whatever its format version reads
+- **THEN** that record alone is unreadable, and the storage stays writable
+
+### Requirement: The installer record holds the phase count
+The installer record SHALL hold the charger's phase count, 1 or 3, with the installer maximum. Commissioning SHALL require it. Once stored, it SHALL apply without a restart. It SHALL change no current limit: installer and user limits stay currents per phase.
+
+#### Scenario: Commissioning stores the phase count
+- **WHEN** the installer commissions a fresh unit with 32000 mA and a phase count of 3
+- **THEN** the installer record holds 32000 mA and 3 phases, and the gate opens
+
+#### Scenario: Switch to three-phase
+- **WHEN** the installer stores a phase count of 3 during a charge at 16000 mA
+- **THEN** the next power and energy figures use 3 phases and the charging current stays 16000 mA
+
+### Requirement: The MQTT settings have their own record
+The MQTT settings SHALL be stored in their own record:
+- enabled, broker host and port;
+- the protocol, MQTT 5 or MQTT 3.1.1;
+- client id and user;
+- the password, as a secret;
+- the base topic;
+- the topics of grid power, of grid current on L1, L2 and L3, and of grid voltage;
+- the retained-values option.
+
+An absent record SHALL read as MQTT disabled, port 1883, protocol MQTT 5, client id `nova-<device id>` and base topic `nova/<device id>`, retained values off, with no warning.
+
+#### Scenario: Fresh unit
+- **WHEN** a unit starts without an MQTT record
+- **THEN** MQTT is disabled and no warning is exposed
+
+#### Scenario: Record from a newer firmware
+- **WHEN** a unit starts with an MQTT record of a version above the one it knows
+- **THEN** the record is unreadable: MQTT is disabled and `mqtt_config_unreadable` is exposed
+
+### Requirement: The dynamic power limit topic is stored in the MQTT record
+The MQTT record SHALL also hold the topic of the dynamic power limit, empty when not set.
+
+#### Scenario: Topic stored
+- **WHEN** the installer stores `home/meter/power_limit` as the dynamic power limit topic
+- **THEN** after a restart the MQTT settings hold that topic and Nova subscribes to it
+
+### Requirement: The installer record holds the shedding settings
+The shedding settings SHALL be stored in the installer record, never in the MQTT record: enabled, power limit, current limit per phase, refresh delay, fallback and rise filter. An absent installer record SHALL read as shedding disabled, with no warning.
+
+#### Scenario: Limits stored without shedding
+- **WHEN** a fresh unit is commissioned, shedding is never set, and Nova restarts
+- **THEN** shedding is disabled, the installer maximum and phase count apply as stored, and no warning is exposed
+
+#### Scenario: MQTT record unreadable
+- **WHEN** shedding is enabled with a power limit and the MQTT record is unreadable at start
+- **THEN** the shedding settings still apply and the shedding fallback applies with the reason that there is no meter data source
+
+### Requirement: The installer record holds the solar settings
+The solar settings SHALL be stored in the installer record: the option (off by default), reference (grid surplus), accepted grid power (0 W), hold time (300 s) and home battery (none).
+
+#### Scenario: Unit that never used solar
+- **WHEN** the option was never turned on, the installer stores new shedding settings, and Nova restarts
+- **THEN** the shedding settings apply as stored and every solar setting has its default
+
+#### Scenario: Unreadable installer record
+- **WHEN** the installer record is unreadable at start and the stored mode is Solar
+- **THEN** no charge starts, and mode Solar reports "option off"
+
+### Requirement: The MQTT record keeps the Home Assistant and command options
+The MQTT record SHALL hold the options "Home Assistant" and "accept commands", both off by default.
+
+#### Scenario: Options kept
+- **WHEN** the installer turns both options on and Nova restarts
+- **THEN** both are on, and every topic and connection setting is unchanged
