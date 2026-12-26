@@ -27,7 +27,7 @@ Two facts shape everything. A car reports rarely, and says nothing while it slee
 | F12 | `Keys(u8)` of the map check uses `1 << key`: key 8 does not fit | `crates/nvs-map/src/map/check.rs:55-86` |
 | F12b | `topics()` pairs the topics of the MQTT record with `Quantity::ALL` in order, and `TOPIC_COUNT` is `Quantity::COUNT`. `configured_bits` is called at the start and after an MQTT store | `record.rs:210, 214`; `firmware/esp32/src/control.rs:88`, `mqtt.rs:210` |
 | F13 | The published topics table holds 47 rows after `m3-mqtt-discovery`, 64 at most | `crates/api/src/mqtt/publish.rs:134-136` |
-| F14 | `release esp32` measured 1,334,928 B before discovery, which may add up to 31,000 B | `m3-mqtt-discovery` design A1 and its budget |
+| F14 | `release esp32` is 1,350,544 B with discovery and the new storage format, before this change | measured, `main` at d8cf1f42 |
 | F15 | TeslaMate publishes raw values, retained, one topic each: `battery_level` 88, `est_battery_range_km` 372.5, `charge_limit_soc` 90, but `time_to_full_charge` 1.83 in hours. Empty when the car gives none | https://docs.teslamate.org/docs/integrations/mqtt |
 | F16 | How often a car reports, and what each integration does while it sleeps | unverified, differs by brand: D2 is chosen so that it does not matter for safety |
 | F17 | Home Assistant converts a `distance` entity between km and mi; `battery` takes % only | Home Assistant `number/const.py`, dev branch, 2026-12-25 |
@@ -149,13 +149,23 @@ Estimates, from similar changes (`m2-session-limits` +9,904 B, `m2-solar-divert`
 | Heap of an MQTT session | +300 B | +400 B |
 | `STATE_BUF` | +150 to 205 B | +224 B |
 
-With discovery at its full budget the image is at most 1,365,928 B, so this change ends under 1,385,928 B: at least 36,900 B stay under the new gate for what follows. Static memory is taken from `MAIN_BYTES`, so that the main stack keeps its margin.
+Before the first build, this change was expected to end under 1,385,928 B (discovery at its full budget, 1,365,928 B, plus 20,000 B). Static memory is taken from `MAIN_BYTES` if the main stack does not keep its floor of 32,768 B with at least 128 B to spare; the floor is never lowered.
 
-**Static memory, to be measured.** By reading, the new statics (`VehicleSettings` in the `config` manager, `Vehicle` in the charger, `VEHICLE_VIEW`, `ReadingCells`, task pools and literals) take 550 to 725 B, and moving the name tables of `api` to flash gives 600 to 800 B back. `MAIN_BYTES` is unchanged until this is measured. At the first esp32 build (tasks 0.2 and 4.1):
+**Measured** (tasks 0.2 and 4.1) at 28c7ef6d against `main` at d8cf1f42 [L1 size]:
 
-1. compare the static memory of both esp32 images with the discovery image. Look among the symbols of `.data` for tables and short texts that came back, `range_km` and `range_mi` included;
-2. if the main stack does not keep its floor of 32,768 B with at least 128 B to spare, take the measured delta off both esp32 lines of `MAIN_BYTES` (`heap.rs`), then check `min_free` against its bound. The floor is never lowered;
-3. write the figures here.
+| | Before | After | Difference |
+|---|---|---|---|
+| `release esp32`, gate 1,422,864 B | 1,350,544 B | 1,377,776 B | **+27,232 B**, 45,088 B left |
+| `test esp32`, gate 1,572,864 B | 1,386,352 B | 1,412,160 B | +25,808 B |
+| `test esp32s3`, gate 1,572,864 B | 1,412,096 B | 1,438,128 B | +26,032 B |
+| `release esp32`, main stack above its floor | 464 B | 512 B | +48 B |
+| `test esp32`, main stack above its floor | not measured | 512 B | |
+| `test esp32s3`, main stack | 86,312 B | 86,376 B | +64 B |
+
+- **Flash is over the "stop and ask" bound of +20,000 B, by 7,232 B.** The image is still under the 1,385,928 B expected and under the gate, because the new storage format made the base smaller. The decision is the owner's.
+- Where it goes, `release esp32`: code +22,024 B, constants +5,736 B (about half is the page), `.data` -536 B. Largest named items: reading `installer/vehicle` 3,174 B and answering it 2,146 B, one more settings store 1,284 B, the vehicle record 1,561 B, the vehicle in the state document 610 B, the MQTT task about 3,150 B with the optional subscriptions.
+- Static memory: the new statics take 656 B by name (`config` manager 256, charger 136, `VEHICLE_VIEW` 104, readings 80, task pools 80), and `.data` gives a little more back. `MAIN_BYTES` is unchanged, so the heap is too.
+- The name tables of `api` (`NAMES`) are in flash. The texts `range_km` and `range_mi` are in `.data`, 16 B, and are left there.
 
 **Gate.** 1,572,864 − 150,000 = 1,422,864 B. The TLS size itself is not measured with the choice made for M6; 150,000 B is the owner's decision, to be checked in M6.
 
