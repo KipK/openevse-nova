@@ -4,25 +4,26 @@ Base: `main` at the start of the change. Reference: `release esp32` rebuilt at t
 
 - [x] 0.1 Design review by a fresh `architect`. Check: no open high or medium finding
       Done 2026-12-26: go with fixes, all applied to the design and the tasks.
-- [ ] 0.2 Safety review of the design. Check: no open finding on the mode, limit and installer bodies
+- [x] 0.2 Safety review of the design. Check: no open finding on the mode, limit and installer bodies
+      Done 2026-12-26: go with fixes, all applied. No path found to a higher current, a lost Off or limit, or a weaker authorization; 500,000 random edits of the probe's reader gave no difference beyond the two texts of D3.
 
 ## 1. Host crates
 
 - [ ] 1.1 `heapless` 0.9.4 in `rapi`, `evse-core`, `config`, `api` (D6). Check: the record tests pass unchanged; bytes of every record kind written before the change decode to the same values, and the same values give the same bytes [L1]
-- [ ] 1.2 The shared reader and the bodies as tables (D1 to D4). Check: both comparisons of D7 on every body type, `solar_power_topic`, `soc_pct`, `range_km` and `range_mi` included, one long run recorded here; a field table with `default` in place of required fails; each scenario of the spec delta; arbitrary bytes never panic; mutations of "required", "repeated", "unknown" and "nothing after the value" each fail a test [L1]
+- [ ] 1.2 The shared reader and the bodies as tables (D1 to D4). Check: both comparisons of D7 on every body type, `solar_power_topic`, `soc_pct`, `range_km` and `range_mi` included, one long run recorded here; strings compared by content (reading `~` as `7` fails a test); a field table with `default` in place of required fails, tried on `power_limit_w`, `goal_wh`, `max_current_ma` and `accepted_grid_power_w`; a `SecretText` whose reading fails is wiped; installer bodies are still read only after the authorization witness; each scenario of the spec delta; arbitrary bytes never panic; mutations of "required", "repeated", "unknown" and "nothing after the value" each fail a test [L1]
 - [ ] 1.3 The shared writer (D5). Check: every document of the API and the WebSocket frames are byte-identical with both writers, and fail at the same buffer lengths [L1]
 - [ ] 1.4 `serde-json-core` as a test dependency only. Check: absent from `firmware/esp32/Cargo.lock` [L1]
 
 ## 2. Firmware
 
-- [ ] 2.1 Build `release esp32` and `test esp32s3`, clippy on both; record image size and static RAM. Check: 45,000 B or more less than the reference; otherwise stop and tell the owner [L1]
+- [ ] 2.1 Build `release esp32` and `test esp32s3`, clippy on both; record image size, static RAM and the size of the HTTP tasks. Check: 45,000 B or more less than the reference; otherwise stop and tell the owner [L1]
 
 ## 3. Reviews and checks
 
 - [ ] 3.1 One code review and the `safety-reviewer` on the diff. Check: no open finding
-- [ ] 3.2 `tools/check.sh` on the final tree. Check: every job passes [L1, L2]
+- [ ] 3.2 `tools/check.sh` on the final tree, and `main_used` of `/debug/stats` after the same requests on the images before and after. Check: every job passes; at most 256 B more stack [L1, L2]
 
 ## 4. Hardware (owner)
 
 - [ ] 4.1 On the test charger, from the page: change the mode, a limit, the schedule and one installer setting, then reload the page. Check: each is accepted and still there after a restart [L3]
-- [ ] 4.2 The settings of the unit survive the update to this image. Check: network, MQTT, schedule and limits are the same as before [L3]
+- [ ] 4.2 The settings of the unit survive the update to this image. Check: network, MQTT, schedule, limits and the installer maximum are the same as before, and a mode Off set before the update is still Off after it [L3]

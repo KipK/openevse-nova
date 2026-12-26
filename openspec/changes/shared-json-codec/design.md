@@ -27,7 +27,7 @@ A body is a list of fields: name, whether it is required, where the value goes (
 
 ### D2 A value is given out only when the whole body is good
 
-The reader fills a value that starts as `Default`. `route` gets it only when the whole body has been read, with every required field present, no unknown or repeated field, and nothing after it. A default therefore never stands for a missing field. The default of `Mode` is `Off`, the value that does the least if this rule were ever broken.
+The reader fills a value that starts as `Default`. `route` gets it only when the whole body has been read, with every required field present, no unknown or repeated field, and nothing after it. A default therefore never stands for a missing field, with one exception, as today: an absent `use_retained` is `false`, the safe side. The default of `Mode` is `Off`, the value that does the least if this rule were ever broken.
 
 ### D3 What is accepted
 
@@ -39,13 +39,13 @@ The loops are bounded by the body (1024 bytes) and every body has a fixed depth:
 
 `SecretText` is still decoded in place and wiped on drop, a failure half-way included. `Text` and `SecretText` keep their redacted `Debug`. The reader keeps no copy of its own and reports no text: a refusal is `None`, then 400 `invalid_body`. A value that is moved can still leave bytes on the stack, the gap already recorded under I13 of `m1-setup-network`; this change neither closes nor widens it on purpose.
 
-### D5 A writer without failures
+### D5 A writer that fails once
 
-The serializer's error type has no value, so the derived code has no error path; running out of room is noted and told once at the end, as `BufferFull` today. Kinds that no document has (floats, bytes, characters, maps, tuple variants, `collect_str`) mark the document as not written and never panic. `Error::custom` alone has to return a value of a type without values, so it diverges, as in the present codec; only a `Serialize` written by hand can call it, and task 1.3 writes every document.
+The error type is zero-sized. No step of the writer returns it: running out of room is noted and told once at the end, so the checks between the fields should compile to nothing (measured again in 2.1). `to_slice` fails when the room was short or when serde returned an error. `Error::custom` and the kinds that no document has (floats, bytes, characters, maps, tuple variants, `collect_str`) return or note the failure. Nothing in the writer panics.
 
 ### D6 `heapless` 0.9.4 everywhere
 
-The firmware crate uses 0.9.4, so our crates bring a second copy of the same code (0.8.0 stays for `picoserve`, A4). Its serde form decides the bytes of the stored records: the present record tests must pass unchanged, and stored bytes written by the present release must decode to the same values.
+The firmware crate uses 0.9.4, so our crates bring a second copy of the same code (0.8.0 stays for `picoserve`, A4). Its serde form decides the bytes of the stored records: every kind of record written by the present release decodes to the same values, and those values give the same bytes again. The second half is what an automatic rollback needs: the present release reads what the new one wrote.
 
 ### D7 How equality is shown
 
@@ -71,3 +71,7 @@ Values are compared by content, the redacted strings included: `Debug` hides the
 | Required field missing | 400, no default used (D2) |
 | Document larger than its buffer | `BufferFull`, as today |
 | Update from the present release | stored records decode to the same values (D6) |
+| Rollback to the present release | it reads the records written by the new one (D6); an unreadable user record would give Off and 6 A, an unreadable installer record a maximum of 0: safe, but the settings would be lost |
+| Power cut during a write | unchanged: the record map and its order of writes are not touched |
+| Request cancelled or connection lost | the reader and the writer have no `.await`: a body is read whole or not at all |
+| Two requests at once | each reads its own buffer; nothing is shared |
