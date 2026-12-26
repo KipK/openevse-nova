@@ -14,6 +14,7 @@ use core::marker::PhantomData;
 use config::{
     Bounds, FieldError, Installer, MqttInput, MqttMeasurements, MqttMeasurementsInput,
     MqttSettings, Secret, SheddingInput, SolarInput, SolarUpdate, SystemConfig, SystemInput,
+    VehicleInput, VehicleSettings,
 };
 use evse_core::charger::LimitValue;
 use evse_core::shedding::Settings as Shedding;
@@ -24,9 +25,9 @@ use crate::dto::{
     BoostCommand, ConsoleRapiRequest, ConsoleToggle, Empty, EnergyImportRequest,
     EnergyResetRequest, FactoryResetRequest, InstallerApPasswordUpdate, InstallerLimitsUpdate,
     InstallerMeasurementsUpdate, InstallerMqttUpdate, InstallerSheddingUpdate,
-    InstallerSolarUpdate, InstallerSystemUpdate, LoginRequest, Mode, ModeCommand,
-    PermanentLimitCommand, PinRequest, SessionLimitCommand, TemporaryLimitCommand, Text,
-    WifiJoinRequest,
+    InstallerSolarUpdate, InstallerSystemUpdate, InstallerVehicleUpdate, LoginRequest, Mode,
+    ModeCommand, PermanentLimitCommand, PinRequest, SessionLimitCommand, TemporaryLimitCommand,
+    Text, WifiJoinRequest,
 };
 use crate::error::ApiError;
 use crate::guard::{self, HostPolicy};
@@ -253,6 +254,10 @@ pub enum Call<'a> {
     PutInstallerMqtt(Gated<'a, MqttUpdate, Authorized>),
     GetInstallerMeasurements(Gated<'a, (), Authorized>),
     PutInstallerMeasurements(Gated<'a, MeasurementsUpdate, Authorized>),
+    GetInstallerVehicle(Gated<'a, (), Authorized>),
+    /// Answered by [`crate::mqtt::resource::stage_vehicle`]. Like every [`Gated`], it holds the raw
+    /// body: open it where it is staged, never before an `.await`.
+    PutInstallerVehicle(Gated<'a, VehicleSettings, Authorized>),
     GetInstallerShedding(Gated<'a, (), Authorized>),
     PutInstallerShedding(Gated<'a, Shedding, Authorized>),
     GetInstallerSolar(Gated<'a, (), Authorized>),
@@ -304,6 +309,8 @@ impl Call<'_> {
             | Self::PutInstallerMqtt(_)
             | Self::GetInstallerMeasurements(_)
             | Self::PutInstallerMeasurements(_)
+            | Self::GetInstallerVehicle(_)
+            | Self::PutInstallerVehicle(_)
             | Self::GetInstallerShedding(_)
             | Self::PutInstallerShedding(_)
             | Self::GetInstallerSolar(_)
@@ -345,6 +352,7 @@ enum Route {
     InstallerSystem,
     InstallerMqtt,
     InstallerMeasurements,
+    InstallerVehicle,
     InstallerShedding,
     InstallerSolar,
     ApPassword,
@@ -385,6 +393,7 @@ impl Route {
             | Self::InstallerSystem
             | Self::InstallerMqtt
             | Self::InstallerMeasurements
+            | Self::InstallerVehicle
             | Self::InstallerShedding
             | Self::InstallerSolar
             | Self::ApPassword
@@ -455,6 +464,11 @@ const ROUTES: &[(&[u8], Route, &[Method])] = &[
     (
         b"/api/v1/installer/measurements",
         Route::InstallerMeasurements,
+        GET_PUT,
+    ),
+    (
+        b"/api/v1/installer/vehicle",
+        Route::InstallerVehicle,
         GET_PUT,
     ),
     (
@@ -537,17 +551,9 @@ fn build<'a>(route: Route, method: Method, req: &Request<'a>) -> Result<Call<'a>
             })
         }
         Route::ClearTemporaryLimit => parse::<Empty>(body).map(|_| Call::ClearTemporaryLimit),
-        Route::SessionLimit => match parse(body)? {
-            SessionLimitCommand {
-                duration_s: Some(s),
-                energy_wh: None,
-            } => Ok(Call::SetSessionLimit(LimitValue::DurationS(s))),
-            SessionLimitCommand {
-                duration_s: None,
-                energy_wh: Some(wh),
-            } => Ok(Call::SetSessionLimit(LimitValue::EnergyWh(wh))),
-            _ => Err(ApiError::InvalidBody),
-        },
+        Route::SessionLimit => session_limit(&parse(body)?)
+            .map(Call::SetSessionLimit)
+            .ok_or(ApiError::InvalidBody),
         Route::ClearSessionLimit => parse::<Empty>(body).map(|_| Call::ClearSessionLimit),
         Route::Pause => parse::<Empty>(body).map(|_| Call::Pause),
         Route::Resume => parse::<Empty>(body).map(|_| Call::Resume),
@@ -592,6 +598,11 @@ fn build<'a>(route: Route, method: Method, req: &Request<'a>) -> Result<Call<'a>
             ))),
             Method::Post => Err(ApiError::MethodNotAllowed),
         },
+        Route::InstallerVehicle => match method {
+            Method::Get => Ok(Call::GetInstallerVehicle(gated(req, parse_none))),
+            Method::Put => Ok(Call::PutInstallerVehicle(gated(req, parse_vehicle))),
+            Method::Post => Err(ApiError::MethodNotAllowed),
+        },
         Route::InstallerShedding => match method {
             Method::Get => Ok(Call::GetInstallerShedding(gated(req, parse_none))),
             Method::Put => Ok(Call::PutInstallerShedding(gated(req, parse_shedding))),
@@ -620,6 +631,20 @@ pub(crate) fn parse<T: DeserializeOwned>(body: &[u8]) -> Result<T, ApiError> {
     serde_json_core::from_slice(body)
         .map(|(value, _)| value)
         .map_err(|_| ApiError::InvalidBody)
+}
+
+/// The one limit that is asked; `None` for none or several.
+fn session_limit(c: &SessionLimitCommand) -> Option<LimitValue> {
+    let mut asked = [
+        c.duration_s.map(LimitValue::DurationS),
+        c.energy_wh.map(LimitValue::EnergyWh),
+        c.soc_pct.map(LimitValue::SocPct),
+        c.range_km.map(LimitValue::RangeKm),
+        c.range_mi.map(LimitValue::RangeMi),
+    ]
+    .into_iter()
+    .flatten();
+    asked.next().filter(|_| asked.next().is_none())
 }
 
 /// A GET has no body to read; the gate still guards the action.
@@ -782,6 +807,19 @@ fn parse_measurements(body: &[u8]) -> Result<MeasurementsUpdate, ApiError> {
         keep_battery_power_topic: r.battery_power_topic.is_none(),
         keep_solar_power_topic: r.solar_power_topic.is_none(),
     })
+}
+
+/// Shape (400), then the rules that `config` can hold the vehicle settings to alone (422).
+fn parse_vehicle(body: &[u8]) -> Result<VehicleSettings, ApiError> {
+    let r: InstallerVehicleUpdate = parse(body)?;
+    config::validate_vehicle(&VehicleInput {
+        soc_topic: &r.soc_topic,
+        range_topic: &r.range_topic,
+        range_unit: &r.range_unit,
+        charge_time_left_topic: &r.charge_time_left_topic,
+        charge_limit_topic: &r.charge_limit_topic,
+    })
+    .map_err(invalid_field)
 }
 
 /// Shape (400, which the bounded types give for an over-long value), then the configuration's

@@ -171,6 +171,7 @@ fn scenario_status_during_an_upload() {
         last_error: None,
         connected_since_ms: Some(500),
         commands_refused: true,
+        vehicle_refused: 0,
     };
     let ex = get_with(&mut rig, session, &ReadingCells::new(), 21_000);
     sample("InstallerMqtt", "yielded", &ex);
@@ -542,6 +543,7 @@ fn the_widest_document_fits_its_buffer() {
         last_error: Some((ErrorKind::RefusedAuth, 0)),
         connected_since_ms: Some(0),
         commands_refused: false,
+        vehicle_refused: 0,
     };
     let ex = get_with(&mut rig, session, &ReadingCells::new(), u64::MAX);
     // The three counters stay at 1 digit (u32::MAX would add 27 B).
@@ -693,6 +695,7 @@ fn connected_status(rig: &mut Rig, commands_refused: bool) -> Exchange {
         last_error: commands_refused.then_some((ErrorKind::Refused, 600)),
         connected_since_ms: Some(100),
         commands_refused,
+        vehicle_refused: 0,
     };
     get_with(rig, session, &ReadingCells::new(), 1_000)
 }

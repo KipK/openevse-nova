@@ -6,11 +6,12 @@ mod discovery_rig;
 use api::mqtt::announce::{Announced, Pass, Step, PASS_INTERVAL_MS};
 use api::mqtt::discovery::Component;
 use api::mqtt::publish::{Scheduler, Topic};
-use discovery_rig::{device, drain, Unit, MAC};
+use discovery_rig::{device, drain, Unit, MAC, PASS_STEPS};
 use evse_core::charger::ChargeStatus;
+use evse_core::measurement::RangeUnit;
 use proptest::prelude::*;
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A session of the MQTT task: its pass and its state scheduler, one message at most per step of
 /// the clock as the firmware publishes them.
@@ -98,7 +99,8 @@ fn a_pass_waits_for_the_subscriptions_and_runs_once() {
     let mut pass = Pass::new(true, true);
     assert!(drain(&mut pass, &mut announced, &mut unit, 0).is_empty());
     pass.subscriptions_answered();
-    assert_eq!(drain(&mut pass, &mut announced, &mut unit, 0).len(), 61);
+    let steps = drain(&mut pass, &mut announced, &mut unit, 0);
+    assert_eq!(steps.len(), PASS_STEPS);
     // Nothing changed: no other one, ever.
     assert!(drain(&mut pass, &mut announced, &mut unit, 600_000).is_empty());
 }
@@ -279,6 +281,7 @@ fn scenario_option_off() {
 fn scenario_option_turned_off() {
     let mut unit = Unit::new(32_000);
     unit.options(true, true, true);
+    unit.vehicle([true; 4], RangeUnit::Km);
     let mut announced = Announced::new();
     announced.stored(true);
     let mut on = Session::new(true, true);
@@ -294,7 +297,7 @@ fn scenario_option_turned_off() {
             _ => None,
         })
         .collect();
-    assert_eq!(steps.len(), 61);
+    assert_eq!(steps.len(), PASS_STEPS);
     assert!(steps.iter().all(|(step, p)| !step.message && p.is_empty()));
     let topics = |sent: &[(u64, Sent)], announced: bool| -> BTreeSet<String> {
         sent.iter()
@@ -307,8 +310,8 @@ fn scenario_option_turned_off() {
             .collect()
     };
     let (announced_topics, emptied) = (topics(&announcements, true), topics(&sent, false));
-    assert_eq!(announced_topics.len(), 56);
-    assert_eq!(emptied.len(), 61);
+    assert_eq!(announced_topics.len(), 62);
+    assert_eq!(emptied.len(), PASS_STEPS);
     assert!(announced_topics.is_subset(&emptied));
 
     // The pass is complete: the next session publishes nothing.
@@ -332,7 +335,7 @@ fn a_removal_cut_short_is_made_again() {
         .iter()
         .filter(|(_, s)| matches!(s, Sent::Config(..)))
         .count();
-    assert_eq!(steps, 61);
+    assert_eq!(steps, PASS_STEPS);
 }
 
 /// The end of a pass, and the repetition 10 s later, delay no answer to a command (`mqtt` spec, "Two
@@ -394,6 +397,65 @@ fn a_change_during_a_pass_starts_another() {
         _ => None,
     });
     assert_eq!(schedule, Some(true));
+}
+
+/// The last thing sent on each announcement topic of the two entities in range, by topic.
+fn last_of_the_range(sent: Vec<(u64, Sent)>) -> BTreeMap<String, String> {
+    sent.into_iter()
+        .filter_map(|(_, s)| match s {
+            Sent::Config(step, payload)
+                if matches!(step.row().key, "vehicle_range" | "session_limit_range") =>
+            {
+                Some((step.topic(MAC).as_str().to_string(), payload))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The first pass of the new session may still read the view that core 1 published before the
+/// settings were stored: another pass follows, and all is right within 30 s.
+fn after_a_store(topics: [bool; 4], unit_after: RangeUnit) -> BTreeMap<String, String> {
+    let mut unit = Unit::new(32_000);
+    unit.vehicle([true; 4], RangeUnit::Km);
+    let mut announced = Announced::new();
+    let mut session = Session::new(true, true);
+    let before = last_of_the_range(session.run_for(&mut announced, &mut unit, 0, 20_000));
+    let told = before.values().filter(|p| p.contains("\"km\"")).count();
+    assert_eq!(told, 2, "{before:?}");
+
+    let mut session = Session::new(true, true);
+    let mut sent = session.run_for(&mut announced, &mut unit, 20_000, 21_000);
+    unit.vehicle(topics, unit_after);
+    sent.extend(session.run_for(&mut announced, &mut unit, 21_000, 50_000));
+    let after = last_of_the_range(sent);
+    // A sensor, and a sensor or a number: the same topics as before, whichever hold a message.
+    assert_eq!(after.len(), 3);
+    assert!(after.keys().eq(before.keys()));
+    after
+}
+
+#[test]
+fn scenario_topic_removed() {
+    let after = after_a_store([true, false, true, true], RangeUnit::Km);
+    assert!(after.values().all(String::is_empty), "{after:?}");
+}
+
+#[test]
+fn scenario_unit_changed() {
+    let after = after_a_store([true; 4], RangeUnit::Mi);
+    let ids: BTreeSet<String> = after
+        .values()
+        .filter(|payload| !payload.is_empty())
+        .map(|payload| {
+            let doc: Value = serde_json::from_str(payload).unwrap();
+            assert_eq!(doc["unit_of_meas"], "mi");
+            doc["uniq_id"].as_str().unwrap().to_string()
+        })
+        .collect();
+    let expected = ["vehicle_range", "session_limit_range"];
+    let expected = expected.map(|key| format!("nova_246f28a1b2c3_{key}"));
+    assert_eq!(ids, BTreeSet::from(expected));
 }
 
 proptest! {

@@ -9,12 +9,16 @@
 //! - [`Quantity::GridVoltage`]: millivolts, line to neutral;
 //! - [`Quantity::GridPowerLimit`]: milliwatts, the dynamic limit on the total grid power;
 //! - [`Quantity::BatteryPower`]: milliwatts, positive = the home battery discharges;
-//! - [`Quantity::SolarPower`]: milliwatts, the solar power for the car.
+//! - [`Quantity::SolarPower`]: milliwatts, the solar power for the car;
+//! - [`Quantity::VehicleSoc`], [`Quantity::VehicleChargeLimit`]: thousandths of %;
+//! - [`Quantity::VehicleRange`]: thousandths of the [`RangeUnit`] chosen with the topics;
+//! - [`Quantity::VehicleChargeTimeLeft`][]: milliseconds.
 //!
 //! Enforcing these conventions, plausibility and staleness belong to the consumer; this module
 //! only carries the number and the time it was received.
 
-/// What a measurement topic carries. Eight values, one cell each.
+/// What a topic read by Nova carries: eight measurements, then four values of the car (change
+/// `m3-vehicle-data`, design D1). One cell each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Quantity {
     GridPower,
@@ -25,14 +29,18 @@ pub enum Quantity {
     GridPowerLimit,
     BatteryPower,
     SolarPower,
+    VehicleSoc,
+    VehicleRange,
+    VehicleChargeTimeLeft,
+    VehicleChargeLimit,
 }
 
-// The "configured" set is a `u8`, one bit per quantity.
-const _: () = assert!(Quantity::COUNT <= u8::BITS as usize);
+// The "configured" set is a `u16`, one bit per quantity.
+const _: () = assert!(Quantity::COUNT <= u16::BITS as usize);
 
 impl Quantity {
     /// Number of quantities.
-    pub const COUNT: usize = 8;
+    pub const COUNT: usize = 12;
     /// Every quantity, in [`Quantity::index`] order.
     pub const ALL: [Quantity; Quantity::COUNT] = [
         Quantity::GridPower,
@@ -43,11 +51,48 @@ impl Quantity {
         Quantity::GridPowerLimit,
         Quantity::BatteryPower,
         Quantity::SolarPower,
+        Quantity::VehicleSoc,
+        Quantity::VehicleRange,
+        Quantity::VehicleChargeTimeLeft,
+        Quantity::VehicleChargeLimit,
     ];
+    /// The values of the car, in [`Quantity::index`] order. The measurements are all the others.
+    pub const VEHICLE: [Quantity; 4] = [
+        Quantity::VehicleSoc,
+        Quantity::VehicleRange,
+        Quantity::VehicleChargeTimeLeft,
+        Quantity::VehicleChargeLimit,
+    ];
+    /// The bits of [`Quantity::VEHICLE`] in a "configured" set.
+    pub const VEHICLE_BITS: u16 = 0b1111 << Quantity::VehicleSoc.index();
 
     /// Position in a per-quantity array.
     pub const fn index(self) -> usize {
         self as usize
+    }
+}
+
+/// The unit of [`Quantity::VehicleRange`], chosen with the topics. Nova converts none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RangeUnit {
+    #[default]
+    Km,
+    Mi,
+}
+
+impl RangeUnit {
+    /// The API spelling: `"km"` or `"mi"`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            RangeUnit::Km => "km",
+            RangeUnit::Mi => "mi",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<RangeUnit> {
+        [RangeUnit::Km, RangeUnit::Mi]
+            .into_iter()
+            .find(|unit| unit.as_str() == s)
     }
 }
 
@@ -89,7 +134,7 @@ pub struct RawReading {
     at_ms: u64,
 }
 
-// The cell holds five of them; a plain extra `bool` would make it 24 bytes (A34).
+// The cell holds one per quantity; a plain extra `bool` would make it 24 bytes (A34).
 const _: () = assert!(
     core::mem::size_of::<Option<RawReading>>() == 16,
     "RawReading must stay 16 bytes, Option included (m2-mqtt-client A34)"
@@ -104,6 +149,17 @@ impl RawReading {
     /// A message with RETAIN = 1, decoded at `at_ms`.
     pub const fn retained(value: Result<i32, PayloadError>, at_ms: u64) -> RawReading {
         RawReading::new(value, true, at_ms)
+    }
+
+    /// A reading for the inline tests of this crate, which may not name `live` and `retained`
+    /// (`crates/api/tests/grid_readings_built_by_dispatch.rs`).
+    #[cfg(test)]
+    pub(crate) const fn for_test(
+        value: Result<i32, PayloadError>,
+        retained: bool,
+        at_ms: u64,
+    ) -> RawReading {
+        RawReading::new(value, retained, at_ms)
     }
 
     const fn new(value: Result<i32, PayloadError>, retained: bool, at_ms: u64) -> RawReading {
@@ -223,6 +279,16 @@ mod tests {
 
     fn parse(s: &str) -> Result<i32, PayloadError> {
         parse_raw(s.as_bytes())
+    }
+
+    #[test]
+    fn every_quantity_has_its_place_and_the_vehicle_bits_are_its_four() {
+        for (i, quantity) in Quantity::ALL.into_iter().enumerate() {
+            assert_eq!(quantity.index(), i);
+        }
+        let bits = |all: &[Quantity]| all.iter().fold(0u16, |b, q| b | 1 << q.index());
+        assert_eq!(bits(&Quantity::VEHICLE), Quantity::VEHICLE_BITS);
+        assert_eq!(bits(&Quantity::ALL[..8]), !Quantity::VEHICLE_BITS & 0xFFF);
     }
 
     #[test]

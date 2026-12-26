@@ -5,7 +5,7 @@ use core::fmt;
 use evse_core::charger::{
     ChargerConfig, LimitValue, Mode, SessionLimit, TemporarySetting, UserSettings,
 };
-use evse_core::measurement::Quantity;
+use evse_core::measurement::RangeUnit;
 use evse_core::schedule::{Change, Schedule, Slot, Slots, Summer, Zone, ZoneName, MAX_SLOTS};
 use evse_core::shedding::{Fallback, Settings as Shedding};
 use evse_core::solar::{Battery, Reference, Settings as Solar};
@@ -15,13 +15,14 @@ use crate::codec::{self, RecordBytes, Stored};
 use crate::error::{DecodeError, FieldError};
 use crate::schema::{
     self, CredentialsEntries, EnergyEntries, InstallerEntries, MqttEntries, ProvisioningEntries,
-    SystemEntries, UserEntries,
+    SystemEntries, UserEntries, VehicleEntries,
 };
 use crate::secret::Secret;
 use crate::validate::{
     is_valid_host_name, validate_ap_psk, validate_installer, validate_mqtt_fields,
-    validate_pin_record, validate_stored_shedding, validate_stored_solar, validate_system,
-    validate_user_record, SystemInput, EXTRA_HOST_NAMES_MAX, HOST_NAME_MAX_LEN,
+    validate_pin_record, validate_session_limit, validate_stored_shedding, validate_stored_solar,
+    validate_system, validate_user_record, validate_vehicle_fields, SystemInput,
+    EXTRA_HOST_NAMES_MAX, HOST_NAME_MAX_LEN,
 };
 
 /// The version of `key`'s record that this firmware writes and reads: the one of the schema. A
@@ -35,6 +36,7 @@ pub const fn current_version(key: RecordKey) -> u8 {
         RecordKey::Provisioning => schema::Provisioning::VERSION,
         RecordKey::Energy => schema::Energy::VERSION,
         RecordKey::Mqtt => schema::Mqtt::VERSION,
+        RecordKey::Vehicle => schema::Vehicle::VERSION,
     }
 }
 
@@ -78,10 +80,12 @@ pub enum RecordKey {
     /// The MQTT client settings (m2-mqtt-client D7). Optional: an unreadable one never blocks
     /// the image mark. Its map code is the first of the two-of-eight scheme (`nvs-map`).
     Mqtt = 7,
+    /// The vehicle topics (m3-vehicle-data D5). Optional, as the MQTT settings.
+    Vehicle = 8,
 }
 
 impl RecordKey {
-    pub const ALL: [RecordKey; 7] = [
+    pub const ALL: [RecordKey; 8] = [
         RecordKey::User,
         RecordKey::Installer,
         RecordKey::System,
@@ -89,13 +93,17 @@ impl RecordKey {
         RecordKey::Provisioning,
         RecordKey::Energy,
         RecordKey::Mqtt,
+        RecordKey::Vehicle,
     ];
 
     /// An unreadable record of this kind keeps a new image from being marked valid. Not the
-    /// meter (m2-phases-energy-meter D4) nor the MQTT settings (m2-mqtt-client D7): an optional
-    /// feature never blocks the mark.
+    /// meter (m2-phases-energy-meter D4) nor the MQTT settings (m2-mqtt-client D7) and the vehicle
+    /// topics: an optional feature never blocks the mark.
     pub const fn gates_image_mark(self) -> bool {
-        !matches!(self, RecordKey::Energy | RecordKey::Mqtt)
+        !matches!(
+            self,
+            RecordKey::Energy | RecordKey::Mqtt | RecordKey::Vehicle
+        )
     }
 
     pub fn from_u8(v: u8) -> Option<RecordKey> {
@@ -156,11 +164,12 @@ pub struct MqttMeasurements {
 }
 
 impl MqttMeasurements {
-    /// How many topics [`Self::topics`] holds: one per `Quantity`.
-    pub const TOPIC_COUNT: usize = Quantity::COUNT;
+    /// How many topics [`Self::topics`] holds.
+    pub const TOPIC_COUNT: usize = 8;
 
-    /// The measurement topics with their field names, in `Quantity` order: grid power, current
-    /// L1, L2, L3, voltage, dynamic power limit, battery power, solar power for the car.
+    /// The measurement topics with their field names, in the order of the first `Quantity`: grid
+    /// power, current L1, L2, L3, voltage, dynamic power limit, battery power, solar power for the
+    /// car.
     pub fn topics(&self) -> [(&'static str, &str); Self::TOPIC_COUNT] {
         [
             ("grid_power_topic", &self.grid_power_topic),
@@ -171,6 +180,32 @@ impl MqttMeasurements {
             ("grid_power_limit_topic", &self.grid_power_limit_topic),
             ("battery_power_topic", &self.battery_power_topic),
             ("solar_power_topic", &self.solar_power_topic),
+        ]
+    }
+}
+
+/// The topics on which Nova reads what the car says of itself (m3-vehicle-data D5). Built by
+/// `validate_vehicle` or a decoder; the default, no topic in km, is what an absent or an unreadable
+/// record gives.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VehicleSettings {
+    pub soc_topic: MqttTopic,
+    pub range_topic: MqttTopic,
+    /// Of the values that arrive on `range_topic`.
+    pub range_unit: RangeUnit,
+    pub charge_time_left_topic: MqttTopic,
+    /// Where the car stops by itself.
+    pub charge_limit_topic: MqttTopic,
+}
+
+impl VehicleSettings {
+    /// The topics with their field names, in the order of `Quantity::VEHICLE`.
+    pub fn topics(&self) -> [(&'static str, &str); 4] {
+        [
+            ("soc_topic", &self.soc_topic),
+            ("range_topic", &self.range_topic),
+            ("charge_time_left_topic", &self.charge_time_left_topic),
+            ("charge_limit_topic", &self.charge_limit_topic),
         ]
     }
 }
@@ -451,6 +486,7 @@ pub enum Record {
     Provisioning(Provisioning),
     Energy(EnergyRecord),
     Mqtt(MqttSettings),
+    Vehicle(VehicleSettings),
 }
 
 impl Record {
@@ -463,6 +499,7 @@ impl Record {
             Record::Provisioning(_) => RecordKey::Provisioning,
             Record::Energy(_) => RecordKey::Energy,
             Record::Mqtt(_) => RecordKey::Mqtt,
+            Record::Vehicle(_) => RecordKey::Vehicle,
         }
     }
 }
@@ -521,6 +558,7 @@ same_variants!(
     }
 );
 same_variants!(MqttProtocol, MqttProtocol { V5, V3_1_1 });
+same_variants!(RangeUnit, RangeUnit { Km, Mi });
 
 /// Validate, then serialise.
 pub fn encode(record: &Record) -> Result<RecordBytes, FieldError> {
@@ -535,6 +573,7 @@ pub fn encode(record: &Record) -> Result<RecordBytes, FieldError> {
             let (fixed, entries) = stored_mqtt(m)?;
             codec::encode(&fixed, &entries)
         }
+        Record::Vehicle(v) => encode_vehicle(v),
     }
 }
 
@@ -549,6 +588,7 @@ pub fn decode(key: RecordKey, bytes: &[u8]) -> Result<Record, DecodeError> {
         RecordKey::Provisioning => decode_provisioning(bytes).map(Record::Provisioning),
         RecordKey::Energy => decode_energy(bytes).map(Record::Energy),
         RecordKey::Mqtt => decode_mqtt(bytes).map(Record::Mqtt),
+        RecordKey::Vehicle => decode_vehicle(bytes).map(Record::Vehicle),
     }
 }
 
@@ -566,6 +606,7 @@ fn encode_user(u: &UserRecord) -> Result<RecordBytes, FieldError> {
         weekday: c.weekday,
         minute: c.minute,
     };
+    let (session_limit, vehicle_limit) = u.limit.as_ref().map_or((None, None), stored_limit);
     let stored = schema::User {
         mode: u.settings.mode.into(),
         permanent_ma: u.settings.permanent_ma,
@@ -574,14 +615,7 @@ fn encode_user(u: &UserRecord) -> Result<RecordBytes, FieldError> {
             set_at_unix_s: t.set_at_unix_s,
             until_unix_s: t.until_unix_s,
         }),
-        session_limit: u.limit.map(|l| schema::SessionLimit {
-            value: match l.value {
-                LimitValue::DurationS(s) => schema::LimitValue::DurationS(s),
-                LimitValue::EnergyWh(wh) => schema::LimitValue::EnergyWh(wh),
-            },
-            from: l.from,
-            reached: l.reached,
-        }),
+        session_limit,
         schedule_enabled: u.schedule.enabled,
         // Cannot overflow: the source holds at most `MAX_SLOTS`.
         schedule_slots: u
@@ -609,7 +643,64 @@ fn encode_user(u: &UserRecord) -> Result<RecordBytes, FieldError> {
     };
     let validated = validate_user_record(u);
     let readable = |bytes: &[u8]| decode_user_record(bytes).is_ok();
-    codec::encode_despite_entries(&stored, &UserEntries {}, validated, readable)
+    codec::encode_despite_entries(&stored, &UserEntries { vehicle_limit }, validated, readable)
+}
+
+/// Where a session limit is stored: in the fixed part, or in its entry when it is one of the car.
+fn stored_limit(
+    limit: &SessionLimit,
+) -> (Option<schema::SessionLimit>, Option<schema::VehicleLimit>) {
+    let fixed = |value| {
+        let SessionLimit { from, reached, .. } = *limit;
+        let stored = schema::SessionLimit {
+            value,
+            from,
+            reached,
+        };
+        (Some(stored), None)
+    };
+    let vehicle = |value| {
+        let stored = schema::VehicleLimit {
+            value,
+            reached: limit.reached,
+            with_car: limit.from != 0,
+        };
+        (None, Some(stored))
+    };
+    match limit.value {
+        LimitValue::DurationS(s) => fixed(schema::LimitValue::DurationS(s)),
+        LimitValue::EnergyWh(wh) => fixed(schema::LimitValue::EnergyWh(wh)),
+        LimitValue::SocPct(pct) => vehicle(schema::VehicleLimitValue::SocPct(pct)),
+        LimitValue::RangeKm(km) => vehicle(schema::VehicleLimitValue::RangeKm(km)),
+        LimitValue::RangeMi(mi) => vehicle(schema::VehicleLimitValue::RangeMi(mi)),
+    }
+}
+
+impl From<schema::SessionLimit> for SessionLimit {
+    fn from(l: schema::SessionLimit) -> SessionLimit {
+        SessionLimit {
+            value: match l.value {
+                schema::LimitValue::DurationS(s) => LimitValue::DurationS(s),
+                schema::LimitValue::EnergyWh(wh) => LimitValue::EnergyWh(wh),
+            },
+            from: l.from,
+            reached: l.reached,
+        }
+    }
+}
+
+impl From<schema::VehicleLimit> for SessionLimit {
+    fn from(l: schema::VehicleLimit) -> SessionLimit {
+        SessionLimit {
+            value: match l.value {
+                schema::VehicleLimitValue::SocPct(pct) => LimitValue::SocPct(pct),
+                schema::VehicleLimitValue::RangeKm(km) => LimitValue::RangeKm(km),
+                schema::VehicleLimitValue::RangeMi(mi) => LimitValue::RangeMi(mi),
+            },
+            from: u32::from(l.with_car),
+            reached: l.reached,
+        }
+    }
 }
 
 /// The settings of the user record; [`decode_user_record`] gives the rest too.
@@ -617,11 +708,17 @@ pub fn decode_user(bytes: &[u8]) -> Result<UserSettings, DecodeError> {
     decode_user_record(bytes).map(|u| u.settings)
 }
 
-/// The user record. A session limit out of range or of an unknown kind, a slot or a zone that is not
-/// valid, or mode Scheduled without a schedule that is on makes the whole record unreadable.
+/// The user record. A session limit out of range or of an unknown kind, in the fixed part or in its
+/// entry, a slot or a zone that is not valid, or mode Scheduled without a schedule that is on makes
+/// the whole record unreadable.
 #[inline(never)]
 pub fn decode_user_record(bytes: &[u8]) -> Result<UserRecord, DecodeError> {
-    let (u, UserEntries {}) = codec::decode::<schema::User>(bytes)?;
+    let (u, UserEntries { vehicle_limit }) = codec::decode::<schema::User>(bytes)?;
+    let vehicle_limit = vehicle_limit.map(SessionLimit::from);
+    if let Some(limit) = &vehicle_limit {
+        // Also when the fixed part holds a limit, which is then the one that is read.
+        validate_session_limit(limit).map_err(DecodeError::Invalid)?;
+    }
     let change = |c: schema::ClockChange| Change {
         month: c.month,
         week: c.week,
@@ -659,14 +756,7 @@ pub fn decode_user_record(bytes: &[u8]) -> Result<UserRecord, DecodeError> {
                 until_unix_s: t.until_unix_s,
             }),
         },
-        limit: u.session_limit.map(|l| SessionLimit {
-            value: match l.value {
-                schema::LimitValue::DurationS(s) => LimitValue::DurationS(s),
-                schema::LimitValue::EnergyWh(wh) => LimitValue::EnergyWh(wh),
-            },
-            from: l.from,
-            reached: l.reached,
-        }),
+        limit: u.session_limit.map(SessionLimit::from).or(vehicle_limit),
         schedule: Schedule {
             enabled: u.schedule_enabled,
             slots: Slots::new(&slots).ok_or(DecodeError::Payload)?,
@@ -941,6 +1031,37 @@ pub fn decode_mqtt(bytes: &[u8]) -> Result<MqttSettings, DecodeError> {
         },
     };
     validate_mqtt_fields(&settings).map_err(DecodeError::Invalid)?;
+    Ok(settings)
+}
+
+// ---- vehicle ----
+
+#[inline(never)]
+fn encode_vehicle(v: &VehicleSettings) -> Result<RecordBytes, FieldError> {
+    // Re-validate: the fields are public, so the value may not come from `validate_vehicle`.
+    validate_vehicle_fields(v)?;
+    let stored = schema::Vehicle {
+        soc_topic: &v.soc_topic,
+        range_topic: &v.range_topic,
+        range_unit: v.range_unit.into(),
+        charge_time_left_topic: &v.charge_time_left_topic,
+        charge_limit_topic: &v.charge_limit_topic,
+    };
+    codec::encode(&stored, &VehicleEntries {})
+}
+
+/// The vehicle record. A record that breaks the validation rules is unreadable, like any other.
+#[inline(never)]
+pub fn decode_vehicle(bytes: &[u8]) -> Result<VehicleSettings, DecodeError> {
+    let (v, VehicleEntries {}) = codec::decode::<schema::Vehicle>(bytes)?;
+    let settings = VehicleSettings {
+        soc_topic: text(v.soc_topic)?,
+        range_topic: text(v.range_topic)?,
+        range_unit: v.range_unit.into(),
+        charge_time_left_topic: text(v.charge_time_left_topic)?,
+        charge_limit_topic: text(v.charge_limit_topic)?,
+    };
+    validate_vehicle_fields(&settings).map_err(DecodeError::Invalid)?;
     Ok(settings)
 }
 

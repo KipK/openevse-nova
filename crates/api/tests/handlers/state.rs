@@ -3,20 +3,20 @@ use api::render::{self, STATE_BUF};
 use api::route::Call;
 use api::state::{
     info_doc, state_doc, ControllerVersion, EnergyView, FlashErases, InfoDoc, NetworkView,
-    ScheduleView, SheddingView, Snapshot, SolarView, StateContext, StationLink,
+    ScheduleView, SheddingView, Snapshot, SolarView, StateContext, StationLink, VehicleView,
 };
 use config::clock::ClockStatus;
 use config::{PinStatus, Warnings};
 use evse_core::charger::{
     BoostView, ChargeStatus, ChargerState, Command, EnergyCounters, LinkStatus, Mode, PauseCause,
-    PausedBy, UserSettings, Value, MIN_OFF_MS,
+    PausedBy, UserSettings, Value, VehicleStatus, VehicleValue, MIN_OFF_MS,
 };
 use evse_core::charger::{ChargerConfig, TemporarySetting, UpdateHold};
 use evse_core::charger::{LimitValue, ScheduleStatus, SessionLimit, SessionLimitView};
 use evse_core::constraints::{CapSource, CapState, CapStatus, ControllerTarget, Gate, Gates};
 use evse_core::energy::{Meter, Saved};
 use evse_core::grid::{EffectiveVoltage, VoltageSource};
-use evse_core::measurement::{Quantity, RawReading, Received};
+use evse_core::measurement::{Quantity, RangeUnit, RawReading, Received};
 use evse_core::shedding::inputs::InputStatus;
 use evse_core::shedding::shedder::{InputView, Reason, SheddingState, SheddingStatus, INPUTS};
 use evse_core::shedding::{Fallback, Settings};
@@ -63,6 +63,7 @@ pub fn context() -> StateContext {
         schedule_enabled: false,
         schedule_rev: 0,
         schedule: api::state::ScheduleView::EMPTY,
+        vehicle: VehicleView::EMPTY,
         energy: Default::default(),
     }
 }
@@ -86,6 +87,18 @@ pub fn get_state(h: &ChargerHarness, now_ms: u64, ctx: &StateContext, case: &str
 pub fn get_state_with_limit(h: &ChargerHarness, case: &str) -> Exchange {
     let ctx = StateContext {
         session_limit: h.ch.session_limit(),
+        ..context()
+    };
+    get_state(h, h.now, &ctx, case)
+}
+
+/// [`get_state`] with the session limit and the values of the car that the glue would publish, for
+/// these topics.
+pub fn get_state_with_car(h: &ChargerHarness, topics: &[Quantity], case: &str) -> Exchange {
+    let configured = topics.iter().fold(0, |bits, q| bits | 1 << q.index());
+    let ctx = StateContext {
+        session_limit: h.ch.session_limit(),
+        vehicle: VehicleView::read(&h.ch, configured, h.now),
         ..context()
     };
     get_state(h, h.now, &ctx, case)
@@ -322,6 +335,24 @@ pub fn widest_schedule() -> ScheduleView {
     }
 }
 
+/// Every topic set, the numbers at the width of their type, the ages at their bound; at `now_ms`.
+pub fn widest_vehicle(now_ms: u64) -> VehicleView {
+    let widest = Some(VehicleValue {
+        value: u32::MAX,
+        received_at_ms: Some(0),
+    });
+    VehicleView {
+        topics: Quantity::VEHICLE_BITS,
+        status: VehicleStatus {
+            range_unit: RangeUnit::Km,
+            soc_pct: widest,
+            range: widest,
+            charge_ends_at_ms: Some(now_ms.saturating_add(u64::from(u32::MAX) * 1000)),
+            charge_limit_pct: widest,
+        },
+    }
+}
+
 /// Every input needed, retained, `waiting` (the longest status with `missing`), with the widest
 /// value its type holds and received at 0.
 pub fn widest_shedding() -> SheddingView {
@@ -336,6 +367,9 @@ pub fn widest_shedding() -> SheddingView {
 
 #[test]
 fn the_worst_case_state_serialises_within_the_state_buffer() {
+    // Observations at 0 and a resume at u64::MAX: `now` near 10^19 makes every age and the
+    // countdown 19 or 20 digits wide.
+    let now_ms = 10_000_000_000_000_000_000;
     let ctx = StateContext {
         clock: ClockStatus::Synced {
             last_sync_age_s: u32::MAX,
@@ -373,6 +407,7 @@ fn the_worst_case_state_serialises_within_the_state_buffer() {
         schedule_enabled: false,
         schedule_rev: u32::MAX,
         schedule: widest_schedule(),
+        vehicle: widest_vehicle(now_ms),
         energy: api::state::EnergyView {
             session_wh: u64::MAX,
             session_charge_time_s: u32::MAX,
@@ -389,9 +424,6 @@ fn the_worst_case_state_serialises_within_the_state_buffer() {
     s.controller_capacity_ma.as_mut().unwrap().stale = false;
     s.controller_max_ma.as_mut().unwrap().stale = false;
     s.power_w.as_mut().unwrap().stale = false;
-    // Observations at 0 and a resume at u64::MAX: `now` near 10^19 makes every age and the
-    // countdown 19 or 20 digits wide.
-    let now_ms = 10_000_000_000_000_000_000;
     let mut buf = [0u8; STATE_BUF];
     let reply = render::json(
         200,
@@ -408,12 +440,15 @@ fn the_worst_case_state_serialises_within_the_state_buffer() {
     )
     .expect("fits");
     assert!(reply.len <= STATE_BUF, "{} bytes", reply.len);
-    // The fixture is the true worst case (3,103 B with the schedule, a Boost and their gate): a
-    // shrinking one would hide growth.
-    assert!(reply.len >= 3103, "{} bytes", reply.len);
+    // The fixture is the true worst case (3,258 B with the values of the car): a shrinking one would
+    // hide growth.
+    assert!(reply.len >= 3258, "{} bytes", reply.len);
     let body = std::str::from_utf8(&buf[..reply.len]).unwrap();
     assert!(body.contains(
         r#""session_limit":{"target_wh":4294967295,"used_wh":4294967295,"reached":false}"#
+    ));
+    assert!(body.contains(
+        r#""vehicle":{"soc_pct":4294967295,"range_km":4294967295,"charge_time_left_s":4294967295,"charge_limit_pct":4294967295,"soc_age_s":86400,"range_age_s":86400}"#
     ));
     for gate in [
         "mode_off",
@@ -474,6 +509,7 @@ fn clock_pin_and_warnings_follow_the_config_layer() {
         schedule_enabled: false,
         schedule_rev: 0,
         schedule: api::state::ScheduleView::EMPTY,
+        vehicle: VehicleView::EMPTY,
         energy: Default::default(),
     };
     let fresh = get_state(&h, 0, &ctx, "fresh_unit");
@@ -1391,7 +1427,7 @@ fn scenario_client_that_does_not_know_it() {
         "firmware_update",
     ];
     let mut names = top_level_names(&without);
-    names.retain(|n| !["session_limit", "boost", "schedule"].contains(n));
+    names.retain(|n| !["session_limit", "boost", "schedule", "vehicle"].contains(n));
     assert_eq!(names, today);
     // With a limit in force, the rest of the document is the same, byte for byte.
     h.command(Command::SetSessionLimit(LimitValue::EnergyWh(10_000)))
@@ -1409,4 +1445,99 @@ fn scenario_client_that_does_not_know_it() {
         render_with(h.ch.session_limit()).replace(limit, r#""session_limit":null,"#),
         render_with(None)
     );
+}
+
+// ---- m3-vehicle-data 3.1: "State reports the vehicle values" ----
+
+const SOC: Quantity = Quantity::VehicleSoc;
+const RANGE: Quantity = Quantity::VehicleRange;
+
+fn car_tells(h: &mut ChargerHarness, quantity: Quantity, payload: &str, retained: bool) {
+    let now = h.now;
+    h.vehicle.tells(quantity, payload, retained, now);
+}
+
+#[test]
+fn scenario_two_topics() {
+    let mut h = crate::commands::charging(16_000);
+    car_tells(&mut h, SOC, "62.4", false);
+    h.advance(30_000);
+    let body = get_state_with_car(&h, &[SOC, RANGE], "vehicle_two_topics").body;
+    let want = r#""vehicle":{"soc_pct":62,"range_km":null,"soc_age_s":30,"range_age_s":null},"#;
+    assert!(body.contains(want), "{body}");
+}
+
+/// `vehicle-data` too: "State of charge only" and "No topic".
+#[test]
+fn scenario_no_topic() {
+    let mut h = crate::commands::charging(16_000);
+    car_tells(&mut h, SOC, "62.4", false);
+    h.advance(1_000);
+    let body = get_state_with_car(&h, &[], "vehicle_no_topic").body;
+    assert!(body.contains(r#""vehicle":null,"#), "{body}");
+    let body = get_state_with_car(&h, &[SOC], "vehicle_soc_only").body;
+    let want = r#""vehicle":{"soc_pct":62,"soc_age_s":1},"#;
+    assert!(body.contains(want), "{body}");
+}
+
+/// `vehicle-data`: "Range in miles", "Value kept by the broker" (no age) and "Two minutes later",
+/// with the four topics.
+#[test]
+fn the_values_of_the_car_have_their_unit_and_a_retained_one_no_age() {
+    let mut h = crate::commands::charging(16_000);
+    h.vehicle.store(RangeUnit::Mi);
+    car_tells(&mut h, SOC, "62", true);
+    car_tells(&mut h, RANGE, "187.5", false);
+    car_tells(&mut h, Quantity::VehicleChargeTimeLeft, "3600", false);
+    car_tells(&mut h, Quantity::VehicleChargeLimit, "90", false);
+    h.advance(120_000);
+    let body = get_state_with_car(&h, &Quantity::VEHICLE, "vehicle_four_topics").body;
+    let want = r#""vehicle":{"soc_pct":62,"range_mi":187,"charge_time_left_s":3480,"charge_limit_pct":90,"soc_age_s":null,"range_age_s":120},"#;
+    assert!(body.contains(want), "{body}");
+}
+
+/// "State reports the session limit", scenario "State of charge", and the two units.
+#[test]
+fn scenario_state_of_charge() {
+    let mut h = crate::commands::charging(16_000);
+    for (value, unit, shown) in [
+        (
+            LimitValue::SocPct(80),
+            RangeUnit::Km,
+            r#"{"target_soc_pct":80,"reached":false}"#,
+        ),
+        (
+            LimitValue::RangeKm(300),
+            RangeUnit::Km,
+            r#"{"target_range_km":300,"reached":false}"#,
+        ),
+        (
+            LimitValue::RangeMi(300),
+            RangeUnit::Mi,
+            r#"{"target_range_mi":300,"reached":false}"#,
+        ),
+    ] {
+        h.vehicle.store(unit);
+        car_tells(&mut h, SOC, "62", false);
+        car_tells(&mut h, RANGE, "200", false);
+        h.advance(1_000);
+        h.command(Command::SetSessionLimit(value)).unwrap();
+        let body = get_state_with_car(&h, &[SOC, RANGE], "vehicle_limit").body;
+        assert!(
+            body.contains(&format!(r#""session_limit":{shown},"#)),
+            "{body}"
+        );
+    }
+}
+
+/// "Client that does not know it": the values of the car change nothing else.
+#[test]
+fn the_rest_of_the_state_is_the_same_with_the_values_of_the_car() {
+    let mut h = crate::commands::charging(16_000);
+    car_tells(&mut h, SOC, "62", false);
+    h.advance(1_000);
+    let vehicle = r#""vehicle":{"soc_pct":62,"soc_age_s":1},"#;
+    let with = get_state_with_car(&h, &[SOC], "vehicle_known").body;
+    let without = get_state_with_car(&h, &[], "vehicle_unknown").body;
+    assert_eq!(with.replace(vehicle, r#""vehicle":null,"#), without);
 }

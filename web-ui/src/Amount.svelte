@@ -1,12 +1,14 @@
 <!-- One control for every current, duration and energy: the value in large, - and + for one fine step, a slider. -->
 <script module lang="ts">
   import { formatNumber, t } from './lib/i18n.svelte';
-  export { stepper, amount, times, energies, kwh };
+  export { stepper, amount, times, energies, socs, ranges, kwh };
 
   // The slider goes from stop to stop, closer together for the short times.
   const times = [5, 10, 15, 20, 30, 45, 60, 75, 90, 105, 120, 150, 180, 210, 240, 300, 360, 420, 480, 600, 720, 960, 1200, 1440]
     .map(value => value * 60);
   const energies = [1000, ...Array.from({ length: 40 }, (_, index) => (index + 1) * 5000)];
+  const socs = [1, ...Array.from({ length: 20 }, (_, index) => (index + 1) * 5)];
+  const ranges = Array.from({ length: 100 }, (_, index) => (index + 1) * 10);
 
   function kwh(wh: number): string {
     return t('unit.energy', { value: formatNumber(wh / 1000) });

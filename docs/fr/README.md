@@ -9,6 +9,7 @@ Depuis votre téléphone ou votre ordinateur, suivez la charge de votre voiture 
 - [Ouvrir Nova et recharger ma voiture](user-guide.md)
 - [Charger en heures creuses](scheduled-charging.md) ou [démarrer tout de suite avec Boost](scheduled-charging.md#jai-besoin-de-la-voiture-maintenant)
 - [Utiliser le surplus de mes panneaux solaires](solar-charging.md)
+- [Voir la batterie de ma voiture et arrêter à 80 %](vehicle.md)
 - [Comprendre pourquoi la charge ralentit quand la maison consomme plus](load-shedding.md)
 - [Ajouter Nova à mon téléphone](https-access.md)
 - **[Ma voiture ne charge pas ou je ne retrouve plus la borne](troubleshooting.md)**

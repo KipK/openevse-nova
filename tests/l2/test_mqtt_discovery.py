@@ -49,7 +49,7 @@ SCHEDULE = {"schedule_in_slot": "binary_sensor", "schedule_goal_reached": "binar
 READ = {**dict.fromkeys(SENSORS + OPTIONS, "sensor"), **dict.fromkeys(BINARY, "binary_sensor")}
 WITH_COMMANDS = {**READ, **dict.fromkeys(NUMBERS, "number"), "charging_mode": "select", **ACTIONS}
 WITHOUT_COMMANDS = {**READ, **dict.fromkeys([*NUMBERS, "charging_mode"], "sensor")}
-STEPS = 61  # 56 entities, 5 of them under two components
+STEPS = 69  # 62 entities, 7 of them under two components
 BOUND_S = 30
 LIMITS = "/api/v1/installer/limits"
 

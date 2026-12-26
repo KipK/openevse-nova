@@ -44,6 +44,10 @@
 //! before a restart ([`ConfigManager::flush_energy`]). A meter reset or import is a staged job
 //! with an [`EnergyTicket`], applied when its store completes. Energy writes wait for the image
 //! mark, whether a record exists or not (D4).
+//!
+//! The MQTT settings and the vehicle topics share one job (m3-vehicle-data D5): no topic may be in
+//! both records nor under the base topic, and one store at a time makes that check sure, against
+//! topics that no other store is about to replace.
 use evse_core::charger::{
     ChargerConfig, EnergyCounters, Mode, SessionLimit, UserSettings, MIN_LIMIT_MA,
 };
@@ -58,14 +62,14 @@ use crate::error::{DecodeError, FieldError};
 use crate::formats::{holds_current, RecordFormat, ROLLBACK_SAFE};
 use crate::record::{
     charger_config, decode_credentials, decode_energy, decode_installer, decode_mqtt,
-    decode_provisioning, decode_system_report, decode_user_record, encode, mqtt_record_len,
-    Credentials, EnergyBoot, EnergyRecord, Installer, MqttMeasurements, MqttSettings, Provisioning,
-    Record, RecordKey, SystemConfig, UserRecord,
+    decode_provisioning, decode_system_report, decode_user_record, decode_vehicle, encode,
+    mqtt_record_len, Credentials, EnergyBoot, EnergyRecord, Installer, MqttMeasurements,
+    MqttSettings, Provisioning, Record, RecordKey, SystemConfig, UserRecord, VehicleSettings,
 };
 use crate::secret::Secret;
 use crate::validate::{
-    validate_installer, validate_new_shedding, validate_schedule, validate_session_limit,
-    validate_solar_update, SolarUpdate,
+    check_mqtt_beside, check_vehicle_beside, validate_installer, validate_new_shedding,
+    validate_schedule, validate_session_limit, validate_solar_update, SolarUpdate,
 };
 
 /// A mode that buys less is written at once, another at once too, but at most once per this period.
@@ -96,13 +100,14 @@ pub const ENERGY_CLOSE_SAVE_MIN_SPACING_MS: u64 = 60_000;
 /// credentials stay last so no prefix leaves it unclaimed while commissioned.
 ///
 /// The MQTT settings (a broker password) go before the access-point password and the
-/// credentials (m2-mqtt-client D7), so the claim order is unchanged.
-pub const RESET_ORDER: [RecordKey; 7] = [
+/// credentials (m2-mqtt-client D7), so the claim order is unchanged. The vehicle topics follow them.
+pub const RESET_ORDER: [RecordKey; 8] = [
     RecordKey::Energy,
     RecordKey::Installer,
     RecordKey::User,
     RecordKey::System,
     RecordKey::Mqtt,
+    RecordKey::Vehicle,
     RecordKey::Provisioning,
     RecordKey::Credentials,
 ];
@@ -198,7 +203,8 @@ pub struct Warnings {
     /// "extra_host_names_dropped": the stored extra host names broke the current rule and
     /// were emptied; cleared when a system record is stored (design D3).
     pub extra_host_names_dropped: bool,
-    /// "settings not saved": a user write failed and the latest settings are not stored.
+    /// "settings not saved": a user write failed and the latest settings are not stored, or a
+    /// session limit out of range, which no charger gives, was left out of the record.
     pub settings_not_saved: bool,
     /// "installer configuration not saved": a decrease runs unsaved and is being retried.
     pub installer_not_saved: bool,
@@ -269,6 +275,10 @@ pub enum Completion {
     MqttStored,
     /// Not stored, or dropped by a factory reset: nothing applies; report a storage error.
     MqttRefused,
+    /// The vehicle topics are stored: apply [`ConfigManager::vehicle`].
+    VehicleStored,
+    /// Not stored, or dropped by a factory reset: nothing applies; report a storage error.
+    VehicleRefused,
     /// The staged meter reset or import is stored and applied (m2-phases-energy-meter D7).
     EnergyStored {
         ticket: EnergyTicket,
@@ -290,13 +300,14 @@ pub enum StageError {
     /// an installer session).
     NotClaimed,
     /// A job for this record is queued or in flight; wait for its completion. For
-    /// credentials on an unclaimed unit: a first claim is pending.
+    /// credentials on an unclaimed unit: a first claim is pending. The MQTT settings and the
+    /// vehicle topics share one job.
     Busy,
     /// A factory reset is running.
     Resetting,
-    /// This change waits for the image mark: shedding, solar and MQTT settings, and the limits over
-    /// an installer record that was unreadable at boot (evolve-nvs-config D4). Nothing was queued;
-    /// the API answers 409 `image_not_confirmed`.
+    /// This change waits for the image mark: shedding, solar and MQTT settings, vehicle topics, and
+    /// the limits over an installer record that was unreadable at boot (evolve-nvs-config D4).
+    /// Nothing was queued; the API answers 409 `image_not_confirmed`.
     ImageNotConfirmed,
     /// Shedding or solar settings while no installer maximum is accepted, or while the installer
     /// record is unreadable (m2-load-shedding D8): 409 `limits_not_set`. Nothing was queued.
@@ -394,6 +405,38 @@ impl SettingsJob {
     }
 }
 
+/// A store of the MQTT settings or of the vehicle topics.
+// No allocator in this crate, as for `InFlight`.
+#[allow(clippy::large_enum_variant)]
+#[derive(Clone, Debug)]
+enum MqttJob {
+    Mqtt(MqttSettings),
+    Vehicle(VehicleSettings),
+}
+
+impl MqttJob {
+    fn key(&self) -> RecordKey {
+        match self {
+            MqttJob::Mqtt(_) => RecordKey::Mqtt,
+            MqttJob::Vehicle(_) => RecordKey::Vehicle,
+        }
+    }
+
+    fn record(&self) -> Record {
+        match self {
+            MqttJob::Mqtt(settings) => Record::Mqtt(settings.clone()),
+            MqttJob::Vehicle(settings) => Record::Vehicle(settings.clone()),
+        }
+    }
+
+    fn refused(&self) -> Completion {
+        match self {
+            MqttJob::Mqtt(_) => Completion::MqttRefused,
+            MqttJob::Vehicle(_) => Completion::VehicleRefused,
+        }
+    }
+}
+
 // No allocator in this crate: boxing the system record is not available.
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug)]
@@ -417,7 +460,7 @@ enum InFlight {
     System(SystemConfig),
     Credentials(Credentials),
     Provisioning(Provisioning),
-    Mqtt(MqttSettings),
+    Mqtt(MqttJob),
     ResetOff,
     Erase(RecordKey),
     /// A meter store: the values (`ticket: None`) or a staged reset or import.
@@ -436,7 +479,7 @@ impl InFlight {
             InFlight::System(_) => RecordKey::System,
             InFlight::Credentials(_) => RecordKey::Credentials,
             InFlight::Provisioning(_) => RecordKey::Provisioning,
-            InFlight::Mqtt(_) => RecordKey::Mqtt,
+            InFlight::Mqtt(job) => job.key(),
             InFlight::Energy { .. } => RecordKey::Energy,
             InFlight::Erase(k) => *k,
         }
@@ -553,6 +596,13 @@ impl UserWriter {
     fn pending(&self) -> Option<Candidate<'_>> {
         self.candidate()
             .filter(|c| !self.reference().is_some_and(|r| c.is(r)))
+    }
+
+    /// The session limit in force is one that [`UserWriter::as_written`] leaves out: a restart would
+    /// lose it, although nothing is pending.
+    fn limit_left_out(&self) -> bool {
+        self.limit
+            .is_some_and(|l| validate_session_limit(&l).is_err())
     }
 
     fn mode_changed(&self, mode: Mode) -> bool {
@@ -764,7 +814,7 @@ impl Reset {
 /// redact theirs).
 #[derive(Debug)]
 pub struct ConfigManager {
-    statuses: [RecordStatus; 7],
+    statuses: [RecordStatus; 8],
     /// The saved meter at boot (D4).
     energy_boot: EnergyBoot,
     energy: EnergyWriter,
@@ -779,16 +829,19 @@ pub struct ConfigManager {
     ap_psk_at_boot: Secret<63>,
     /// The MQTT settings in force: the stored ones, or the defaults (disabled).
     mqtt: MqttSettings,
+    /// The vehicle topics in force: the stored ones, or none.
+    vehicle: VehicleSettings,
     pin: PinStatus,
     warnings: Warnings,
     system_job: Option<SystemConfig>,
     credentials_job: Option<Credentials>,
     provisioning_job: Option<Provisioning>,
-    mqtt_job: Option<MqttSettings>,
+    mqtt_job: Option<MqttJob>,
     in_flight: Option<InFlight>,
     reset: Option<Reset>,
     /// Completions of jobs dropped by a factory reset: at most one per record kind with jobs
-    /// (installer, system, credentials, provisioning, energy, MQTT; m2-phases-energy-meter A13).
+    /// (installer, system, credentials, provisioning, energy, MQTT or vehicle;
+    /// m2-phases-energy-meter A13).
     reports: Deque<Completion, 6>,
     /// The running image is marked valid, or cannot be rolled back. Never undone.
     confirmed: bool,
@@ -805,6 +858,7 @@ fn status_index(key: RecordKey) -> usize {
         RecordKey::Provisioning => 4,
         RecordKey::Energy => 5,
         RecordKey::Mqtt => 6,
+        RecordKey::Vehicle => 7,
     }
 }
 
@@ -846,6 +900,8 @@ impl ConfigManager {
         let provisioning = find(RecordKey::Provisioning).map(decode_provisioning);
         let energy = find(RecordKey::Energy).map(decode_energy);
         let mqtt = find(RecordKey::Mqtt).map(decode_mqtt);
+        // Unreadable reads as no topic; the status tells the firmware to log it.
+        let vehicle = find(RecordKey::Vehicle).map(decode_vehicle);
         let statuses = [
             status_of(&user),
             status_of(&installer),
@@ -854,6 +910,7 @@ impl ConfigManager {
             status_of(&provisioning),
             status_of(&energy),
             status_of(&mqtt),
+            status_of(&vehicle),
         ];
         let present = installer.is_some();
         let (accepted_ma, phases, shedding, solar) = match &installer {
@@ -939,6 +996,7 @@ impl ConfigManager {
                 Some(Ok(m)) => m,
                 _ => MqttSettings::fail_safe(device_id),
             },
+            vehicle: vehicle.and_then(Result::ok).unwrap_or_default(),
             pin,
             warnings,
             system_job: None,
@@ -1112,6 +1170,12 @@ impl ConfigManager {
         &self.mqtt
     }
 
+    /// The vehicle topics in force (m3-vehicle-data D5): the stored ones, or none while the record
+    /// is absent or unreadable. They change only when a store completes.
+    pub fn vehicle(&self) -> &VehicleSettings {
+        &self.vehicle
+    }
+
     pub fn pin_status(&self) -> PinStatus {
         self.pin
     }
@@ -1180,7 +1244,7 @@ impl ConfigManager {
 
     pub fn warnings(&self) -> Warnings {
         Warnings {
-            settings_not_saved: self.user.failed,
+            settings_not_saved: self.user.failed || self.user.limit_left_out(),
             installer_not_saved: !self.installer.saved,
             reset_stalled: self
                 .reset
@@ -1511,19 +1575,23 @@ impl ConfigManager {
 
     /// Stage the connection part of the MQTT settings (m2-measurements-page D2): persist, then
     /// apply on [`Completion::MqttStored`]. The measurements are those in force,
-    /// `settings.measurements` is ignored; a stored topic the new base topic would cover refuses
-    /// `base_topic`. Refused while the running image is not marked valid (the record would be a
-    /// format the previous image cannot read; nothing is queued, the API answers 409
-    /// `image_not_confirmed`), while an MQTT job of either part is staged, and during a factory
-    /// reset.
+    /// `settings.measurements` is ignored; a stored topic the new base topic would cover, a vehicle
+    /// one included, refuses `base_topic`. Refused while the running image is not marked valid (the
+    /// record would be a format the previous image cannot read; nothing is queued, the API answers
+    /// 409 `image_not_confirmed`), while an MQTT job of either part or a vehicle one is staged, and
+    /// during a factory reset.
     pub fn stage_mqtt_connection(&mut self, mut settings: MqttSettings) -> Result<(), StageError> {
         settings.measurements.clone_from(&self.mqtt.measurements);
         self.stage_mqtt(settings).map_err(|e| match e {
             // The stored topics passed every other rule when they were stored.
-            StageError::Invalid(f) if self.mqtt.topics().iter().any(|(n, _)| *n == f.field) => {
+            StageError::Invalid(f)
+                if (self.mqtt.topics().iter())
+                    .chain(&self.vehicle.topics())
+                    .any(|(n, _)| *n == f.field) =>
+            {
                 StageError::Invalid(FieldError::format(
                     "base_topic",
-                    "not above a measurement topic",
+                    "not above a topic that Nova reads",
                 ))
             }
             e => e,
@@ -1545,6 +1613,33 @@ impl ConfigManager {
     /// The whole record, checked and queued. Private: a PUT that reached it with one part at its
     /// default would erase the other.
     fn stage_mqtt(&mut self, settings: MqttSettings) -> Result<(), StageError> {
+        self.mqtt_stage_allowed()?;
+        let len = mqtt_record_len(&settings).map_err(StageError::Invalid)?;
+        check_mqtt_beside(&settings, &self.vehicle).map_err(StageError::Invalid)?;
+        if let Some(over) = len.checked_sub(MAX_RECORD_LEN).filter(|over| *over > 0) {
+            // Bounded field lengths keep the excess far under `u16::MAX`.
+            let over_bytes = u16::try_from(over).unwrap_or(u16::MAX);
+            return Err(StageError::TextsTooLong { over_bytes });
+        }
+        encode(&Record::Mqtt(settings.clone())).map_err(StageError::Invalid)?;
+        self.mqtt_job = Some(MqttJob::Mqtt(settings));
+        Ok(())
+    }
+
+    /// Stage the vehicle topics (m3-vehicle-data D5): persist, then apply on
+    /// [`Completion::VehicleStored`]. A topic that is read for a measurement, or under the base
+    /// topic, is refused. Refused too as [`ConfigManager::stage_mqtt_connection`] is, whose job it
+    /// shares.
+    pub fn stage_vehicle(&mut self, settings: VehicleSettings) -> Result<(), StageError> {
+        self.mqtt_stage_allowed()?;
+        // The fields are public: validate now, so a refusal is reported at staging time.
+        check_vehicle_beside(&settings, &self.mqtt).map_err(StageError::Invalid)?;
+        self.mqtt_job = Some(MqttJob::Vehicle(settings));
+        Ok(())
+    }
+
+    /// The refusals common to the MQTT settings and the vehicle topics.
+    fn mqtt_stage_allowed(&self) -> Result<(), StageError> {
         if self.reset.is_some() {
             return Err(StageError::Resetting);
         }
@@ -1554,14 +1649,6 @@ impl ConfigManager {
         if self.mqtt_job.is_some() || matches!(self.in_flight, Some(InFlight::Mqtt(_))) {
             return Err(StageError::Busy);
         }
-        let len = mqtt_record_len(&settings).map_err(StageError::Invalid)?;
-        if let Some(over) = len.checked_sub(MAX_RECORD_LEN).filter(|over| *over > 0) {
-            // Bounded field lengths keep the excess far under `u16::MAX`.
-            let over_bytes = u16::try_from(over).unwrap_or(u16::MAX);
-            return Err(StageError::TextsTooLong { over_bytes });
-        }
-        encode(&Record::Mqtt(settings.clone())).map_err(StageError::Invalid)?;
-        self.mqtt_job = Some(settings);
         Ok(())
     }
 
@@ -1591,7 +1678,7 @@ impl ConfigManager {
             self.provisioning_job
                 .take()
                 .map(|_| Completion::ProvisioningRefused),
-            self.mqtt_job.take().map(|_| Completion::MqttRefused),
+            self.mqtt_job.take().map(|job| job.refused()),
             self.energy_job_dropped(),
         ];
         for c in dropped.into_iter().flatten() {
@@ -1683,7 +1770,8 @@ impl ConfigManager {
         if due(self.credentials_job.is_some(), RecordKey::Credentials)
             || due(self.system_job.is_some(), RecordKey::System)
             || due(self.provisioning_job.is_some(), RecordKey::Provisioning)
-            || due(self.mqtt_job.is_some(), RecordKey::Mqtt)
+            // Staged only after the image mark.
+            || self.mqtt_job.is_some()
             || self.installer.settings_job.is_some()
         {
             return Some(0);
@@ -1760,13 +1848,16 @@ impl ConfigManager {
             }),
             // A store that ends after a reset began is not applied: the reset erases it next
             // (F7), so `mqtt_rev` never moves for a record about to go.
-            InFlight::Mqtt(m) => Some(if ok && self.reset.is_none() {
-                self.mqtt = m;
+            InFlight::Mqtt(job) if !ok || self.reset.is_some() => Some(job.refused()),
+            InFlight::Mqtt(MqttJob::Mqtt(settings)) => {
+                self.mqtt = settings;
                 self.warnings.mqtt_config_unreadable = false;
-                Completion::MqttStored
-            } else {
-                Completion::MqttRefused
-            }),
+                Some(Completion::MqttStored)
+            }
+            InFlight::Mqtt(MqttJob::Vehicle(settings)) => {
+                self.vehicle = settings;
+                Some(Completion::VehicleStored)
+            }
             InFlight::ResetOff => {
                 let r = self.reset.as_mut()?;
                 if ok {
@@ -1895,13 +1986,12 @@ impl ConfigManager {
                 });
             }
         }
-        if self.may_write(RecordKey::Mqtt) {
-            if let Some(m) = self.mqtt_job.take() {
-                return Some(match write(&Record::Mqtt(m.clone())) {
-                    Some(op) => Ok((InFlight::Mqtt(m), op)),
-                    None => Err(Completion::MqttRefused),
-                });
-            }
+        // Staged only after the image mark.
+        if let Some(job) = self.mqtt_job.take() {
+            return Some(match write(&job.record()) {
+                Some(op) => Ok((InFlight::Mqtt(job), op)),
+                None => Err(job.refused()),
+            });
         }
         if let Some(value) = self.user.pending() {
             if self.user.due_ms().is_some_and(|t| t <= now_ms) {

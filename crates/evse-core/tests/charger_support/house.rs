@@ -3,7 +3,7 @@
 use super::{config, normal, ChargerHarness, Grid, EXTERNAL};
 use crate::link_support::{Cause, FakeController};
 use evse_core::charger::{ChargeStatus, ChargerConfig, Command, Mode};
-use evse_core::measurement::{PayloadError, Quantity, RawReading};
+use evse_core::measurement::{PayloadError, Quantity, RangeUnit, RawReading};
 use evse_core::shedding::Settings as Shedding;
 use evse_core::solar::{Settings, State};
 use rapi::link::Health;
@@ -206,6 +206,41 @@ impl House {
         let car_mw = (self.car_ma() * 230 * phases) as i32;
         self.put(Quantity::GridPower, spare.map(|w| car_mw - w * 1_000));
         self.put(Quantity::SolarPower, spare.map(|w| w * 1_000));
+    }
+
+    /// A live message on a topic of the car, and the turn that takes it. At least a millisecond after
+    /// all that came before.
+    pub fn car_tells(&mut self, quantity: Quantity, payload: &str) {
+        self.car_message(quantity, payload, false);
+    }
+
+    /// A message that the broker kept, and the turn that takes it.
+    pub fn broker_replays(&mut self, quantity: Quantity, payload: &str) {
+        self.car_message(quantity, payload, true);
+    }
+
+    fn car_message(&mut self, quantity: Quantity, payload: &str, retained: bool) {
+        self.run(1);
+        self.h
+            .vehicle
+            .tells(quantity, payload, retained, self.h.now);
+        self.run(1);
+    }
+
+    /// The vehicle settings are stored: the values of the car are gone, and only they.
+    pub fn store_vehicle(&mut self, unit: RangeUnit) {
+        self.h.vehicle.store(unit);
+        self.run(1);
+    }
+
+    /// The settings of MQTT or of the measurements are stored: every reading is gone.
+    pub fn store_mqtt(&mut self) {
+        let grid = self.h.grid.as_mut().unwrap();
+        grid.rev += 1;
+        grid.readings = [None; Quantity::COUNT];
+        let unit = self.h.vehicle.unit();
+        self.h.vehicle.store(unit);
+        self.run(1);
     }
 
     /// The sun changes, and the meter tells it now.

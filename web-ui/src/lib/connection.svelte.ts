@@ -2,6 +2,7 @@ import { createFirmware } from './firmware.svelte';
 // One boot read and one live stream (D2). Transport callbacks update the shared view and API gate together.
 import { ApiClient } from './api';
 import type { SessionLimit } from './charge';
+import type { Vehicle } from './vehicle';
 import { createInstaller, type PinStatus } from './installer.svelte';
 import { createBuildCheck } from './build-check';
 import type { Shedding } from './shedding';
@@ -37,6 +38,8 @@ export interface State extends HealthState {
   vehicle_connected: boolean | null;
   resume_in_ms: number | null;
   session_limit: SessionLimit | null;
+  /** Null without a vehicle topic. */
+  vehicle?: Vehicle | null;
   closed_gates: string[];
   warnings: string[];
   clock: { state: 'unset' | 'synced' };

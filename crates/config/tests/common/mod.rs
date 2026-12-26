@@ -585,6 +585,36 @@ pub fn mqtt_bytes(f: &MqttFields<'_>) -> Vec<u8> {
     mqtt_full_bytes(f, "", "", [false; 2])
 }
 
+/// The four topics of a vehicle record in postcard order (state of charge, range, charge time left,
+/// charge limit) around its unit: 0 = km, 1 = miles; larger is an unknown variant.
+pub fn vehicle_payload([soc, range, time_left, limit]: [&str; 4], unit: u8) -> Vec<u8> {
+    let mut p = [string(soc), string(range)].concat();
+    p.push(unit);
+    p.extend([string(time_left), string(limit)].concat());
+    p
+}
+
+pub fn vehicle_bytes(topics: [&str; 4], unit: u8) -> Vec<u8> {
+    stored(8, &vehicle_payload(topics, unit))
+}
+
+/// A limit by what the car says, as its entry of the user record holds it: kind (0 = state of
+/// charge, 1 = km, 2 = miles), target, reached, set with a car connected.
+pub type CarLimitFields = (u8, u32, bool, bool);
+
+/// The entry 1 of a user record.
+pub fn car_limit_entry((kind, target, reached, with_car): CarLimitFields) -> Vec<u8> {
+    let mut p = vec![1, kind];
+    p.extend(varint(u64::from(target)));
+    p.extend([u8::from(reached), u8::from(with_car)]);
+    entry(1, &p)
+}
+
+/// `record` with these bytes after its fixed part.
+pub fn with_entries(record: &[u8], entries: &[u8]) -> Vec<u8> {
+    stored(record[0], &[payload_of(record), entries].concat())
+}
+
 /// The broker host (second field) of an MQTT record, parsed without the crate's decoder; `None`
 /// when the CRC, key or version is wrong.
 pub fn mqtt_host(bytes: &[u8]) -> Option<String> {

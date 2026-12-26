@@ -1,0 +1,147 @@
+[Français](../fr/vehicle.md) · [All guides](README.md)
+
+# My car’s battery
+
+Nova can show your car’s battery level or range, and stop a charge at 80 % or at 300 km.
+
+Nova does not talk to the car. Something in your home must already know these values, for example the Home Assistant integration of your car, or TeslaMate, and send them over MQTT.
+
+## What you need
+
+- Nova [connected to your MQTT broker](home-meter.md#connect-to-the-broker).
+- One **topic** (a message name) for each value you have. Each message holds only a number.
+
+| Value | Send | Example |
+|---|---|---|
+| Battery level | percent, 0 to 100 | `62` |
+| Range | km or miles, 0 to 2000 | `312.5` |
+| Charge time left | **seconds** | `5400` for 1 h 30 |
+| The car’s own charge limit | percent, 0 to 100 | `90` |
+
+All four are optional. Do not send text, a unit or JSON: `62 %` and `{"level": 62}` are not read.
+
+## Set the topics
+
+1. In Nova, open **Settings** > **Vehicle** with the installer password.
+2. Enter the topics you have, for example `car/soc` and `car/range`.
+3. With a range topic, choose **km** or **mi**, the unit your messages use. Nova does not convert.
+4. Press **Save**.
+
+Saving makes Nova reconnect to the broker. With load shedding on, charging can pause for a moment.
+
+## Send the values from Home Assistant
+
+Create a new automation, open it as YAML and paste this. Replace the two sensor names with those of your car.
+
+```yaml
+alias: Send my car to Nova
+triggers:
+  - trigger: state
+    entity_id:
+      - sensor.my_car_battery
+      - sensor.my_car_range
+    to:
+conditions:
+  - condition: template
+    value_template: "{{ trigger.to_state.state not in ['unavailable', 'unknown'] }}"
+actions:
+  - action: mqtt.publish
+    data:
+      topic: "{{ 'car/soc' if trigger.entity_id == 'sensor.my_car_battery' else 'car/range' }}"
+      payload: "{{ trigger.to_state.state }}"
+      retain: true
+mode: queued
+```
+
+- It sends a value when it changes, and skips `unavailable` and `unknown`.
+- `retain: true` lets the broker keep the last value, so that Nova shows it after a restart.
+
+### Time left
+
+Nova expects **seconds**. If your car gives **hours**, create a **second** automation for the time left only, and do not change the first one:
+
+```yaml
+alias: Send my car’s time left to Nova
+triggers:
+  - trigger: state
+    entity_id: sensor.my_car_time_to_full
+    to:
+conditions:
+  - condition: template
+    value_template: "{{ trigger.to_state.state not in ['unavailable', 'unknown'] }}"
+actions:
+  - action: mqtt.publish
+    data:
+      topic: car/time_left
+      payload: "{{ (trigger.to_state.state | float * 3600) | round | int }}"
+      retain: true
+mode: queued
+```
+
+Then enter `car/time_left` in Nova.
+
+### With TeslaMate
+
+TeslaMate already sends `battery_level`, `est_battery_range_km` and `charge_limit_soc` as numbers: enter its topics in Nova. Its `time_to_full_charge` is in hours. Convert it with this automation, then enter `car/time_left` in Nova:
+
+```yaml
+alias: Send TeslaMate time left to Nova
+triggers:
+  - trigger: mqtt
+    topic: teslamate/cars/1/time_to_full_charge
+conditions:
+  - condition: template
+    value_template: "{{ trigger.payload not in ['', 'unavailable', 'unknown'] }}"
+actions:
+  - action: mqtt.publish
+    data:
+      topic: car/time_left
+      payload: "{{ (trigger.payload | float * 3600) | round | int }}"
+      retain: true
+mode: queued
+```
+
+## What you see
+
+While a car is plugged in, the **Charging** screen shows its battery level, or else its range, in place of the measured current. **Details** shows every value and when it arrived.
+
+A greyed value is more than an hour old, or of unknown age. After 24 hours without news, Nova stops showing it. Unplugging does not erase the values.
+
+**One car per charger.** Nova cannot tell which car is plugged in. With two cars, the topics must be about the one that charges.
+
+## Stop at a battery level or a range
+
+1. Open **Charging limit** > **This charge**.
+2. Choose **Battery** or **Range**. They appear only while Nova has the value.
+3. Set the amount and tap **Apply limit**.
+
+The screen shows for example **62 / 80 %**. Unplugging removes the limit. If the car’s own limit is lower, the car stops first.
+
+If the car goes silent, **the charge goes on**. A limit is a comfort: your car still protects its battery.
+
+## When a limit does not stop, or stops late
+
+Nova stops only on a **new** value sent after you plug in.
+
+- **The car reports rarely**, or sleeps. The charge stops at the next report, possibly well above your limit.
+- **The car repeats the value from before.** Plugged in at 85 % with a limit of 80 %, the charge stops only when the car reports another number, such as 86 %. The screen says **Waiting for a new value from the car**.
+- **Nova has just reconnected to the broker.** The value that the broker gives back then (kept thanks to `retain: true`) is shown, but never stops a charge. New messages do.
+- **The unit of the range was changed.** Remove the limit and set it again.
+
+After **Resume without limit**, no limit is left. If an automation of yours sets the limit again and again, it will stop the charge again.
+
+An automation should repeat **one limit only**. If it repeats both 80 % and 300 km, each replaces the other: a stopped charge starts again, then stops again.
+
+## When the broker refuses
+
+If your broker has access rules, allow Nova to **read** each vehicle topic. For a Mosquitto access file:
+
+```text
+user nova
+topic read car/soc
+topic read car/range
+```
+
+A refused topic is marked on its row in **Settings** > **Vehicle**.
+
+With MQTT 3.1.1, a message over 512 bytes cuts the connection, and load shedding then slows or pauses charging. If the message was retained, delete it on the broker, or empty the topic in Nova.

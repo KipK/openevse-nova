@@ -4,7 +4,8 @@
 //! installer energy routes (`m2-phases-energy-meter` tasks 5.3, 5.4, answered by `energy_path`),
 //! `GET`/`PUT /api/v1/installer/mqtt` (`m2-mqtt-client` task 5.1: the PUT lock and `CONFIG_WAKE`
 //! of the system PUT, the answer is `mqtt::RESULT`) and `installer/measurements`, the other part
-//! of the same record through the same sequence (`m2-measurements-page` task 2.3),
+//! of the same record through the same sequence (`m2-measurements-page` task 2.3), as is
+//! `installer/vehicle`, a record that shares their job (`m3-vehicle-data` task 4.1),
 //! `GET`/`PUT /api/v1/installer/shedding`
 //! (`m2-load-shedding` task 4.4: the same, answered by `SHEDDING_RESULT`; the `config` task hands
 //! the stored settings to core 1), `GET`/`PUT /api/v1/installer/solar` (`m2-solar-divert`: the
@@ -61,7 +62,8 @@ use api::installer::{
     render_put_solar, render_restart_required, render_shedding, render_solar, render_system,
 };
 use api::mqtt::resource::{
-    MqttView, render_put_measurements, render_put_mqtt, stage_measurements, stage_mqtt,
+    MqttView, VehicleResource, render_put_measurements, render_put_mqtt, render_put_vehicle,
+    stage_measurements, stage_mqtt, stage_vehicle,
 };
 use api::render::{BufferFull, Reply, STATE_BUF};
 use api::route::Call;
@@ -154,6 +156,8 @@ pub fn is_installer_resource(call: &Call<'_>) -> bool {
             | Call::PutInstallerMqtt(_)
             | Call::GetInstallerMeasurements(_)
             | Call::PutInstallerMeasurements(_)
+            | Call::GetInstallerVehicle(_)
+            | Call::PutInstallerVehicle(_)
             | Call::GetInstallerShedding(_)
             | Call::PutInstallerShedding(_)
             | Call::GetInstallerSolar(_)
@@ -255,6 +259,19 @@ pub async fn answer(
             let result = mqtt::RESULT.wait().await;
             return render_mqtt_now(render_put_measurements, result, buf);
         }
+        // The topics of the car (`m3-vehicle-data` D6), as the two resources above.
+        Call::GetInstallerVehicle(gated) => {
+            gated.open(&authorized)?;
+            return render_vehicle_now(Ok(()), buf);
+        }
+        Call::PutInstallerVehicle(gated) => {
+            let _serialised = begin_mqtt_put(buf, || {
+                let settings = gated.open(&authorized)?;
+                with_config(|c| stage_vehicle(c, &SLOTS, settings)).unwrap_or(Err(ApiError::Busy))
+            })?;
+            let result = mqtt::RESULT.wait().await;
+            return render_vehicle_now(result, buf);
+        }
         // Load shedding (`m2-load-shedding` D8, D10): the system PUT's lock and flow.
         Call::GetInstallerShedding(gated) => {
             gated.open(&authorized)?;
@@ -324,10 +341,11 @@ fn solar_now() -> Result<(evse_core::solar::Settings, u16), ApiError> {
     read_config(|c| (c.solar(), c.shedding().refresh_delay_s)).ok_or(ApiError::Busy)
 }
 
-/// A PUT of either part of the MQTT record, up to the wait for `mqtt::RESULT`. The returned
-/// guard is held until that verdict: with it, and with the manager refusing a second MQTT job
-/// while one is staged, a PUT only ever reads its own. A function of its own so the parsed
-/// settings (about 500 B) are never held in the handler's future across its `.await`.
+/// A PUT of either part of the MQTT record, or of the vehicle record, up to the wait for
+/// `mqtt::RESULT`. The returned guard is held until that verdict: with it, and with the manager
+/// refusing a second job of either record while one is staged, a PUT only ever reads its own. A
+/// function of its own so the parsed settings (about 500 B) are never held in the handler's future
+/// across its `.await`.
 #[inline(never)]
 fn begin_mqtt_put(
     buf: &[u8],
@@ -365,9 +383,22 @@ fn render_mqtt_now(
         cells: &MQTT_READINGS,
         now_ms: now_ms(),
     };
-    // `STATE_BUF` bytes hold the widest document (`installer_mqtt` and `installer_measurements`
-    // tests); only a smaller buffer fails.
+    // `STATE_BUF` bytes hold the widest document (`installer_mqtt`, `installer_measurements` and
+    // `installer_vehicle` tests); only a smaller buffer fails.
     render(result, &view, buf).map_err(|_| ApiError::Busy)
+}
+
+/// [`render_mqtt_now`] for the vehicle record.
+#[inline(never)]
+fn render_vehicle_now(result: Result<(), ApiError>, buf: &mut [u8]) -> Result<Reply, ApiError> {
+    let settings = with_config(|c| c.vehicle().clone()).ok_or(ApiError::Busy)?;
+    let view = VehicleResource {
+        settings: &settings,
+        session: mqtt::status(),
+        cells: &MQTT_READINGS,
+        now_ms: now_ms(),
+    };
+    render_put_vehicle(result, &view, buf).map_err(|_| ApiError::Busy)
 }
 
 /// `GET installer/limits`: the applier's view, `saved` and `phases_defaulted` from the manager

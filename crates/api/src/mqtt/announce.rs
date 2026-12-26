@@ -89,36 +89,32 @@ impl Step {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Inputs {
     choices: Choices,
-    solar: bool,
-    shedding: bool,
-    schedule: bool,
+    /// Those that hold, one bit per [`Cond`].
+    conds: u16,
 }
+
+const _: () = assert!(Cond::ALL.len() <= 16);
 
 impl Inputs {
     fn of(o: &Observation) -> Inputs {
-        let solar = o.applies(Cond::Solar);
-        let schedule = o.applies(Cond::Schedule);
+        let conds = Cond::ALL
+            .into_iter()
+            .filter(|cond| o.applies(*cond))
+            .fold(0, |bits, cond| bits | 1 << cond as u16);
         Inputs {
             choices: Choices {
                 installer_max_ma: o.installer_max_ma(),
                 // As the web page: the option on, or the mode in force.
-                solar: solar || o.mode() == "solar",
-                scheduled: schedule || o.mode() == "scheduled",
+                solar: o.applies(Cond::Solar) || o.mode() == "solar",
+                scheduled: o.applies(Cond::Schedule) || o.mode() == "scheduled",
+                range_unit: o.range_unit(),
             },
-            solar,
-            shedding: o.applies(Cond::Shedding),
-            schedule,
+            conds,
         }
     }
 
     fn applies(self, cond: Cond) -> bool {
-        match cond {
-            Cond::Always => true,
-            Cond::Solar => self.solar,
-            Cond::Shedding => self.shedding,
-            Cond::Schedule => self.schedule,
-            Cond::SolarOrShedding => self.solar || self.shedding,
-        }
+        self.conds & (1 << cond as u16) != 0
     }
 }
 

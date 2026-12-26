@@ -5,23 +5,23 @@
     clampNotice: boolean;
     kind: 'permanent' | 'temporary' | 'session';
     duration: number;
-    /** This charge: each is null until the user chooses it; the limit in force, or a default, shows until then. */
-    byEnergy: boolean | null;
-    seconds: number | null;
-    wh: number | null;
+    /** This charge: each is null or absent until the user chooses it; the limit in force, or a default, shows until then. */
+    by: LimitKind | null;
+    targets: Partial<Record<LimitKind, number>>;
     processed: WeakSet<ControlState>;
   }
 </script>
 
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { amount, energies, kwh, stepper, times } from './Amount.svelte';
+  import { amount, energies, kwh, ranges, socs, stepper, times } from './Amount.svelte';
   import Help from './Help.svelte';
   import Reload from './Reload.svelte';
-  import { hoursMinutes, limitTarget } from './lib/charge';
+  import { hoursMinutes, limitKind, limitTarget, type LimitKind } from './lib/charge';
   import type { createConnection } from './lib/connection.svelte';
   import type { Command, ControlState, createCommandRunner } from './lib/commands.svelte';
   import { t } from './lib/i18n.svelte';
+  import { carText, isCarKind, isRange, rangeKind, type CarKind } from './lib/vehicle';
 
   let { connection, runner, amps, feedback, draft = $bindable() }: {
     connection: ReturnType<typeof createConnection>;
@@ -45,16 +45,41 @@
   const canEdit = $derived(health.chargeCommands && hasRange && control.phase !== 'pending');
   const choice = $derived(draft.kind === 'temporary' ? temporary?.limit_ma ?? snapshot?.limits.permanent_ma
     : snapshot?.limits.permanent_ma);
-  const byEnergy = $derived(draft.byEnergy ?? limitTarget(snapshot?.session_limit, true) !== null);
-  const target = $derived((byEnergy ? draft.wh : draft.seconds) ?? limitTarget(snapshot?.session_limit, byEnergy)
-    ?? (byEnergy ? 10_000 : 7200));
-  const command: Command = $derived(draft.kind === 'session' ? { kind: 'session-limit', byEnergy, target }
+  // A value of the car is offered while it is there, while its limit is in force, to remove it, and once chosen, so
+  // that a value that goes never turns Apply into another limit.
+  const vehicle = $derived(snapshot?.vehicle);
+  const inForce = $derived(limitKind(snapshot?.session_limit));
+  // One range choice: the one chosen, else the unit read now, else that of the limit in force.
+  const range = $derived.by(() => {
+    if (draft.by && isRange(draft.by)) return draft.by;
+    const read = rangeKind(vehicle);
+    if (read && vehicle?.[read] != null) return read;
+    return inForce && isRange(inForce) ? inForce : null;
+  });
+  const offered = $derived((['s', 'wh', 'soc_pct', ...range ? [range] : []] as LimitKind[])
+    .filter(kind => !isCarKind(kind) || kind === draft.by || kind === inForce || vehicle?.[kind] != null));
+  const by: LimitKind = $derived(draft.by ?? (inForce && isRange(inForce) ? range : inForce) ?? 's');
+  const usable = $derived(!isCarKind(by) || vehicle?.[by] != null);
+  const target = $derived(draft.targets[by] ?? limitTarget(snapshot?.session_limit, by)
+    ?? { s: 7200, wh: 10_000, soc_pct: 80, range_km: 200, range_mi: 200 }[by]);
+  // The car's own limit, in %, stops the charge before a higher target.
+  const carStops = $derived(by === 'soc_pct' && usable && vehicle?.charge_limit_pct != null && vehicle.charge_limit_pct < target
+    ? vehicle.charge_limit_pct : null);
+  const command: Command = $derived(draft.kind === 'session' ? { kind: 'session-limit', by, target }
     : draft.kind === 'temporary' ? { kind: 'temporary-limit', limitMa: draft.amps * 1000, durationS: draft.duration }
     : { kind: 'permanent-limit', limitMa: draft.amps * 1000 });
 
   // The removal that belongs to the choice shown: never two buttons of the same name.
   const removal = $derived(draft.kind === 'session' && snapshot?.session_limit ? remove
     : draft.kind === 'temporary' && temporary ? clear : null);
+
+  // A choice whose value is gone is not kept for the next opening of the window.
+  untrack(() => {
+    if (draft.by && isCarKind(draft.by) && connection.latest?.vehicle?.[draft.by] == null) draft.by = null;
+  });
+
+  const kindName = (kind: LimitKind) => kind === 's' ? 'limit.duration' : kind === 'wh' ? 'limit.energy'
+    : isRange(kind) ? 'limit.range' : 'limit.soc';
 
   function bounded(ampsValue: number) {
     return Math.max(min, Math.min(ampsValue, max));
@@ -71,7 +96,10 @@
       // Each half of the dialog forgets its own edit only: a confirmed session command leaves the amps alone.
       const session = current.phase === 'confirmed'
         && (current.command.kind === 'session-limit' || current.command.kind === 'clear-session-limit');
-      if (freshResult && session) draft.byEnergy = draft.seconds = draft.wh = null;
+      if (freshResult && session) {
+        draft.by = null;
+        draft.targets = {};
+      }
       const confirmed = freshResult && current.phase === 'confirmed' && !session;
       if (freshResult && current.phase === 'failed' && current.failure.resetDraft) {
         const resetMa = current.failure.draftMa ?? sourceMa;
@@ -97,9 +125,8 @@
 
   function editTarget(value: number) {
     // The kind stays the one shown, even if the limit it came from goes.
-    draft.byEnergy = byEnergy;
-    if (byEnergy) draft.wh = value;
-    else draft.seconds = value;
+    draft.by = by;
+    draft.targets = { ...draft.targets, [by]: value };
   }
 
   function select(kind: LimitDraft['kind']) {
@@ -121,14 +148,19 @@
     </div>
     {#if draft.kind === 'session'}
       <div class="with-help">
-        <p class="note">{t(snapshot?.vehicle_connected === false ? 'charge.limit.unplugged' : 'limit.from_now')}</p>
+        <p class="note">{!isCarKind(by) ? t(snapshot?.vehicle_connected === false ? 'charge.limit.unplugged' : 'limit.from_now')
+          : carStops === null ? '' : t('limit.car_stops', { value: carText('soc_pct', carStops) })}</p>
         <Help topic="session_limit" label={t('limit.session')} />
       </div>
       <div class="choices" role="group" aria-label={t('limit.session')}>
-        <button type="button" aria-pressed={!byEnergy} disabled={!canEdit} onclick={() => draft.byEnergy = false}>{t('limit.duration')}</button>
-        <button type="button" aria-pressed={byEnergy} disabled={!canEdit} onclick={() => draft.byEnergy = true}>{t('limit.energy')}</button>
+        {#each offered as kind (kind)}
+          <button type="button" aria-pressed={by === kind} disabled={!canEdit} onclick={() => draft.by = kind}>{t(kindName(kind))}</button>
+        {/each}
       </div>
-      {#if byEnergy}
+      {#if isCarKind(by)}
+        {@render amount(t(kindName(by)), isRange(by) ? ranges : socs, isRange(by) ? 10 : 1, target,
+          value => carText(by as CarKind, value), editTarget, !canEdit || !usable)}
+      {:else if by === 'wh'}
         {@render amount(t('limit.energy'), energies, 1000, target, kwh, editTarget, !canEdit)}
       {:else}
         {@render amount(t('limit.duration'), times, 300, target, hoursMinutes, editTarget, !canEdit)}
@@ -159,7 +191,7 @@
         {@render amount(t('limit.duration'), times, 300, draft.duration, hoursMinutes, value => draft.duration = value, !canEdit)}
       {/if}
     {/if}
-    <button class="apply" type="button" disabled={!canEdit || draft.kind === 'temporary' && !clockSet || !runner.enabled(command)}
+    <button class="apply" type="button" disabled={!canEdit || draft.kind === 'temporary' && !clockSet || draft.kind === 'session' && !usable || !runner.enabled(command)}
       onclick={() => runner.run(command)}>{t('limit.apply')}</button>
   {:else}
     <p>{t(visible ? 'limit.not_configured' : 'limit.unavailable')}</p>

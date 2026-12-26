@@ -119,7 +119,7 @@ jobs:
           (cd firmware/esp32 && cargo fmt --check)
           NOVA_LINT=1 firmware/esp32/build.sh ${{ matrix.kind }} ${{ matrix.chip }}
 
-      - name: Build ${{ matrix.kind }} ${{ matrix.chip }} (size gate 1,372,864 B)
+      - name: Build ${{ matrix.kind }} ${{ matrix.chip }} (size gate 1,422,864 B)
         env:
           NOVA_SIZE_REPORT: ${{ github.workspace }}/ci-out/size-report.txt # one line per build, uploaded
         run: |

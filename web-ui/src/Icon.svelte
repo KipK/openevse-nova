@@ -12,6 +12,7 @@
     home: 'M3 10 12 2l9 8v11h-6v-8H9v8H3z',
     mqtt: 'M4 20v-1h1v1zM4 14a6 6 0 0 1 6 6M4 9a11 11 0 0 1 11 11M4 4a16 16 0 0 1 16 16',
     measurements: 'M3 18a9 9 0 1 1 18 0M12 18l4-6',
+    vehicle: 'M4 17v-5l3-6h10l3 6v5zm0-5h16M7 17v2m10-2v2',
     next: 'm9 6 6 6-6 6',
     back: 'm15 6-6 6 6 6',
     network: 'M2 8q10-9 20 0M5 12q7-6 14 0m-11 4q4-3 8 0m-4 4h.1',

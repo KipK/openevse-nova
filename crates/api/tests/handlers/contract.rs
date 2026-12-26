@@ -21,6 +21,7 @@ use config::clock::ClockStatus;
 use config::{PinStatus, Warnings};
 use evse_core::charger::Rejected;
 use evse_core::constraints::{Gate, Gates};
+use evse_core::measurement::RangeUnit;
 
 use crate::commands::{charging, post};
 // The other test modules reach `assert_declared` through this module.
@@ -74,6 +75,36 @@ fn every_error() -> Vec<(&'static str, ApiError)> {
                 max_wh: 200_000,
             }
             .into(),
+        ),
+        (
+            "soc_out_of_range",
+            Rejected::SocOutOfRange {
+                min_pct: 1,
+                max_pct: 100,
+            }
+            .into(),
+        ),
+        (
+            "range_out_of_range",
+            Rejected::RangeOutOfRange {
+                unit: RangeUnit::Km,
+                min: 10,
+                max: 1_000,
+            }
+            .into(),
+        ),
+        (
+            "range_out_of_range",
+            Rejected::RangeOutOfRange {
+                unit: RangeUnit::Mi,
+                min: 10,
+                max: 1_000,
+            }
+            .into(),
+        ),
+        (
+            "vehicle_value_unavailable",
+            Rejected::VehicleValueUnavailable.into(),
         ),
         ("schedule_off", ApiError::ScheduleOff),
         ("schedule_mode_active", ApiError::ScheduleModeActive),
@@ -340,6 +371,7 @@ fn scenario_response_matches_the_contract_for_every_route() {
         schedule_enabled: false,
         schedule_rev: 0,
         schedule: api::state::ScheduleView::EMPTY,
+        vehicle: api::state::VehicleView::EMPTY,
         energy: Default::default(),
     };
     let ex = exchange(|b| {
@@ -616,6 +648,32 @@ fn scenario_response_matches_the_contract_for_every_route() {
         "InstallerMeasurements",
         "route_put_measurements",
         &measurements,
+    );
+    let vehicle_settings = config::VehicleSettings::default();
+    let vehicle = exchange(|b| {
+        api::mqtt::resource::render_vehicle(
+            &api::mqtt::resource::VehicleResource {
+                settings: &vehicle_settings,
+                session: api::mqtt::resource::SessionStatus::new(),
+                cells: &cells,
+                now_ms: 0,
+            },
+            b,
+        )
+    });
+    done(
+        "GET",
+        "/api/v1/installer/vehicle",
+        "InstallerVehicle",
+        "route_get_vehicle",
+        &vehicle,
+    );
+    done(
+        "PUT",
+        "/api/v1/installer/vehicle",
+        "InstallerVehicle",
+        "route_put_vehicle",
+        &vehicle,
     );
     let shedding =
         exchange(|b| api::installer::render_shedding(&evse_core::shedding::Settings::DISABLED, b));

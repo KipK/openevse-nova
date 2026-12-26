@@ -9,12 +9,13 @@ use api::mqtt::announce::{Announced, Pass};
 use api::mqtt::command::{COMMANDS, REFUSED_SUFFIX};
 use api::mqtt::discovery::{config_topic, Choices, Component, Device, ENTITIES};
 use api::mqtt::publish::{write_payload, Cond, Topic};
-use discovery_rig::{config, device, drain, row, text, Unit, CHOICES, MAC};
+use discovery_rig::{config, device, drain, row, text, Unit, CHOICES, MAC, PASS_STEPS};
 use evse_core::charger::{
     ChargeStatus, LimitValue, SessionLimit, SessionLimitView, Value, BOOST_MAX_S,
-    SESSION_LIMIT_MAX_S, SESSION_LIMIT_MAX_WH,
+    SESSION_LIMIT_MAX_RANGE, SESSION_LIMIT_MAX_S, SESSION_LIMIT_MAX_SOC_PCT, SESSION_LIMIT_MAX_WH,
 };
 use evse_core::constraints::CapSource;
+use evse_core::measurement::RangeUnit;
 use proptest::prelude::*;
 use serde_json::{json, Value as Json};
 
@@ -98,9 +99,10 @@ const SETTINGS: &[&str] = &[
     "boost_time",
     "session_limit_energy",
     "session_limit_time",
+    "session_limit_soc",
+    "session_limit_range",
 ];
-/// Reserved for `m3-vehicle-data`.
-const RESERVED: &[&str] = &[
+const VEHICLE: &[&str] = &[
     "vehicle_soc",
     "vehicle_range",
     "vehicle_charge_time_left",
@@ -136,11 +138,11 @@ fn the_table_holds_the_keys_of_the_design_once_each() {
             SHEDDING,
             &["grid_power"],
             SCHEDULE,
+            VEHICLE,
             ACTIONS
         ])
     );
-    assert_eq!(table.len(), 56);
-    assert!(RESERVED.iter().all(|key| !table.contains(key)));
+    assert_eq!(table.len(), 62);
 }
 
 #[test]
@@ -313,6 +315,7 @@ fn every_entity_has_its_unit_classes_and_conversion() {
                 "temporary_limit_left",
                 "solar_hold_left",
                 "schedule_next_change",
+                "vehicle_charge_time_left",
             ],
             "s",
             "duration",
@@ -335,6 +338,16 @@ fn every_entity_has_its_unit_classes_and_conversion() {
             "dBm",
             "signal_strength",
             "measurement",
+            "",
+        ),
+        measure(&["vehicle_soc"], "%", "battery", "measurement", ""),
+        measure(&["vehicle_range"], "km", "distance", "measurement", ""),
+        measure(&["session_limit_range"], "km", "distance", "", ""),
+        measure(
+            &["vehicle_charge_limit", "session_limit_soc"],
+            "%",
+            "",
+            "",
             "",
         ),
     ]
@@ -397,6 +410,10 @@ fn every_value_reads_the_topic_of_the_design() {
         ("grid_power", "grid_power_w"),
         ("schedule_goal", "schedule_goal_wh"),
         ("schedule_next_change", "schedule_next_change_s"),
+        ("vehicle_soc", "vehicle_soc_pct"),
+        ("vehicle_charge_time_left", "vehicle_charge_time_left_s"),
+        ("vehicle_charge_limit", "vehicle_charge_limit_pct"),
+        ("session_limit_soc", "session_limit_soc_pct"),
     ];
     let mut read = BTreeSet::new();
     for row in ENTITIES.iter().filter(|row| row.topic.is_some()) {
@@ -410,7 +427,7 @@ fn every_value_reads_the_topic_of_the_design() {
         }
         read.insert(topic.to_owned());
     }
-    // Every state topic has its entity: 49 entities over 47 topics.
+    // Every state topic has its entity: 55 entities over 53 topics.
     let all: BTreeSet<_> = Topic::ALL.iter().map(|t| t.suffix().to_owned()).collect();
     assert_eq!(read, all);
 }
@@ -558,7 +575,7 @@ fn scenario_what_limits_the_current() {
 fn scenario_solar_charging_off() {
     let mut unit = Unit::new(32_000);
     let got: BTreeSet<_> = announced(&mut unit, true).into_keys().collect();
-    for key in keys(&[SOLAR, SHEDDING, &["grid_power"], SCHEDULE]) {
+    for key in keys(&[SOLAR, SHEDDING, &["grid_power"], SCHEDULE, VEHICLE]) {
         assert!(!got.contains(key), "{key}");
     }
 }
@@ -585,6 +602,96 @@ fn the_options_bring_their_entities() {
             expected.extend(SCHEDULE);
         }
         assert_eq!(got, expected, "{bits}");
+    }
+}
+
+/// Requirement "Entities of the vehicle", every combination of the topics.
+#[test]
+fn each_topic_of_the_car_brings_its_entities() {
+    for bits in 0..16u8 {
+        let set = [0, 1, 2, 3].map(|i| bits & (1 << i) != 0);
+        let mut expected = keys(&[CHARGE, LIMITS]);
+        for (set, keys) in set.into_iter().zip([
+            &["vehicle_soc", "session_limit_soc"][..],
+            &["vehicle_range", "session_limit_range"],
+            &["vehicle_charge_time_left"],
+            &["vehicle_charge_limit"],
+        ]) {
+            expected.extend(keys.iter().filter(|_| set));
+        }
+        let mut unit = Unit::new(32_000);
+        unit.vehicle(set, RangeUnit::Km);
+        let got: BTreeSet<_> = announced(&mut unit, false).into_keys().collect();
+        assert_eq!(got, expected, "{bits}");
+    }
+}
+
+#[test]
+fn scenario_state_of_charge_only() {
+    let mut unit = Unit::new(32_000);
+    unit.vehicle([true, false, false, false], RangeUnit::Km);
+    let got = announced(&mut unit, true);
+    let of_the_car: Vec<_> = VEHICLE
+        .iter()
+        .filter(|key| got.contains_key(*key))
+        .collect();
+    assert_eq!(of_the_car, [&"vehicle_soc", &"session_limit_soc"]);
+    assert_eq!(got["session_limit_soc"], Component::Number);
+}
+
+/// The names that the user guides give (task 3.4).
+#[test]
+fn the_entities_of_the_car_have_the_names_of_the_guides() {
+    for (key, name) in [
+        ("vehicle_soc", "Vehicle battery"),
+        ("vehicle_range", "Vehicle range"),
+        ("vehicle_charge_time_left", "Vehicle charge time left"),
+        ("vehicle_charge_limit", "Vehicle charge limit"),
+        ("session_limit_soc", "Session battery limit"),
+        ("session_limit_range", "Session range limit"),
+    ] {
+        assert_eq!(config(key, true, CHOICES)["name"], name);
+    }
+}
+
+/// "Car silent": the value reads unknown, and the entity stays announced.
+#[test]
+fn scenario_car_silent() {
+    let mut unit = Unit::new(32_000);
+    unit.vehicle([true, false, false, false], RangeUnit::Km);
+    let mut soc = String::new();
+    write_payload(Topic::VehicleSocPct, &unit.observe(0), &mut soc).unwrap();
+    // Home Assistant reads the payload `None` of a sensor as unknown.
+    assert_eq!(soc, "None");
+    assert_eq!(config("vehicle_soc", false, CHOICES).get("val_tpl"), None);
+    assert!(announced(&mut unit, false).contains_key("vehicle_soc"));
+}
+
+/// The announcement's side: `scenario_eighty_percent` of `mqtt_commands.rs` has the command's.
+#[test]
+fn scenario_limit_set_from_a_dashboard() {
+    let limit = config("session_limit_soc", true, CHOICES);
+    assert_eq!(limit["def_ent_id"], "number.nova_a1b2c3_session_limit_soc");
+    assert_eq!(limit["cmd_t"], "~/set/session_limit_soc_pct");
+    assert_eq!(limit["stat_t"], "~/session_limit_soc_pct");
+}
+
+/// Home Assistant converts 200 mi into 321.87 km, a decimal number that the command refuses: the
+/// template rounds it (its rendering is Home Assistant's, checked on the real one).
+#[test]
+fn scenario_range_shown_in_the_other_unit() {
+    for unit in [RangeUnit::Km, RangeUnit::Mi] {
+        let choices = Choices {
+            range_unit: unit,
+            ..CHOICES
+        };
+        let limit = config("session_limit_range", true, choices);
+        assert_eq!(limit["cmd_tpl"], "{{ value|round|int }}");
+        for key in ["session_limit_range", "vehicle_range"] {
+            let doc = config(key, true, choices);
+            assert_eq!(doc["unit_of_meas"], unit.as_str(), "{key}");
+            assert_eq!(doc["dev_cla"], "distance", "{key}");
+        }
     }
 }
 
@@ -650,6 +757,22 @@ fn every_number_has_the_range_and_the_template_of_the_design() {
             5,
             times_60,
         ),
+        (
+            "session_limit_soc",
+            "session_limit_soc_pct",
+            0,
+            100,
+            1,
+            "{{ value|round|int }}",
+        ),
+        (
+            "session_limit_range",
+            "session_limit_range",
+            0,
+            1_000,
+            10,
+            "{{ value|round|int }}",
+        ),
     ] {
         let doc = config(key, true, CHOICES);
         assert_eq!(row(key).component, Component::Number);
@@ -665,13 +788,22 @@ fn every_number_has_the_range_and_the_template_of_the_design() {
     assert_eq!(BOOST_MAX_S / 60, 1440);
     assert_eq!(SESSION_LIMIT_MAX_S / 60, 1440);
     assert_eq!(SESSION_LIMIT_MAX_WH / 1000, 200);
+    assert_eq!(SESSION_LIMIT_MAX_SOC_PCT, 100);
+    assert_eq!(SESSION_LIMIT_MAX_RANGE, 1_000);
 }
 
 #[test]
 fn scenario_no_limit_set() {
     let mut unit = Unit::new(32_000);
+    unit.vehicle([true; 4], RangeUnit::Km);
     let o = unit.observe(0);
-    for key in ["boost_time", "session_limit_energy", "session_limit_time"] {
+    for key in [
+        "boost_time",
+        "session_limit_energy",
+        "session_limit_time",
+        "session_limit_soc",
+        "session_limit_range",
+    ] {
         let mut s = String::new();
         write_payload(row(key).topic.unwrap(), &o, &mut s).unwrap();
         assert_eq!(s, "0", "{key}");
@@ -707,6 +839,7 @@ fn scenario_choice_of_modes() {
 #[test]
 fn scenario_commands_turned_off() {
     let mut unit = Unit::new(32_000);
+    unit.vehicle([true; 4], RangeUnit::Km);
     let mut pass = Pass::new(true, false);
     pass.subscriptions_answered();
     let steps = drain(&mut pass, &mut Announced::new(), &mut unit, 0);
@@ -787,6 +920,7 @@ fn every_announcement_fits() {
         installer_max_ma: 79_999,
         solar: true,
         scheduled: true,
+        range_unit: RangeUnit::Km,
     };
     let mut largest = (0, "");
     for row in &ENTITIES {
@@ -812,7 +946,9 @@ fn every_announcement_fits() {
         }
     }
     // The transmit arena, 1024 B: the two optional SUBSCRIBE left unanswered (topic and 10 B),
-    // then the publish header (5 B reserved, the topic length, the MQTT 5 properties).
+    // then the publish header (5 B reserved, the topic length, the MQTT 5 properties). Four vehicle
+    // topics left unanswered too take up to 248 B more: with every text at its bound, an
+    // announcement may then not fit; the firmware skips it, and the session goes on.
     let unanswered = (32 + "/set/+".len() + 10) + ("homeassistant/status".len() + 10);
     assert!(unanswered + 8 + largest.0 <= 1024, "{largest:?}");
     println!("largest announcement: {} B, {}", largest.0, largest.1);
@@ -828,12 +964,13 @@ fn a_buffer_too_small_is_an_error() {
     assert!(written.is_err());
 }
 
-fn any_unit() -> impl Strategy<Value = (bool, bool, bool, bool, u32, u8)> {
+fn any_unit() -> impl Strategy<Value = (bool, bool, bool, bool, [bool; 4], u32, u8)> {
     (
         any::<bool>(),
         any::<bool>(),
         any::<bool>(),
         any::<bool>(),
+        any::<[bool; 4]>(),
         prop_oneof![Just(0u32), 6_000..=80_000u32],
         0..4u8,
     )
@@ -844,16 +981,17 @@ proptest! {
     /// emptied in the same pass.
     #[test]
     fn inv4_one_component_per_key(
-        (commands, solar, shedding, schedule, max, mode) in any_unit(),
+        (commands, solar, shedding, schedule, car, max, mode) in any_unit(),
     ) {
         use evse_core::charger::Mode;
         let mut unit = Unit::new(max);
         unit.options(solar, shedding, schedule);
+        unit.vehicle(car, RangeUnit::Km);
         unit.mode([Mode::Normal, Mode::Off, Mode::Solar, Mode::Scheduled][usize::from(mode)]);
         let mut pass = Pass::new(true, commands);
         pass.subscriptions_answered();
         let steps = drain(&mut pass, &mut Announced::new(), &mut unit, 0);
-        prop_assert_eq!(steps.len(), 61);
+        prop_assert_eq!(steps.len(), PASS_STEPS);
         let mut seen = BTreeSet::new();
         for row in &ENTITIES {
             let of_key: Vec<_> = steps.iter().filter(|(s, _)| s.row().key == row.key).collect();
@@ -874,6 +1012,10 @@ proptest! {
                 Cond::Shedding => shedding,
                 Cond::Schedule => schedule,
                 Cond::SolarOrShedding => solar || shedding,
+                Cond::VehicleSoc => car[0],
+                Cond::VehicleRange => car[1],
+                Cond::VehicleChargeTimeLeft => car[2],
+                Cond::VehicleChargeLimit => car[3],
             };
             prop_assert!(applies || !step.message);
             prop_assert_eq!(step.message, !payload.is_empty());
@@ -897,7 +1039,8 @@ proptest! {
         max in 6_000..=80_000u32,
         solar in any::<bool>(),
         scheduled in any::<bool>(),
-        index in 0..56usize,
+        miles in any::<bool>(),
+        index in 0..ENTITIES.len(),
         commands in any::<bool>(),
     ) {
         let row = &ENTITIES[index];
@@ -905,7 +1048,8 @@ proptest! {
             return Ok(());
         };
         let device = Device { mac, host: &host, base_topic: &base, version: &version };
-        let choices = Choices { installer_max_ma: max, solar, scheduled };
+        let range_unit = if miles { RangeUnit::Mi } else { RangeUnit::Km };
+        let choices = Choices { installer_max_ma: max, solar, scheduled, range_unit };
         let payload = text(row, component, &device, choices);
         let doc: Json = serde_json::from_str(&payload).unwrap();
         prop_assert_eq!(doc["~"].as_str(), Some(base.as_str()));

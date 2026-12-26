@@ -349,7 +349,8 @@ impl Rig {
 
     /// Runs the flash writer until nothing is due now.
     pub fn flash_all(&mut self, ok: bool) {
-        for _ in 0..10 {
+        // The longest: an Off, then a factory reset of the eight records.
+        for _ in 0..12 {
             if !self.flash(ok) {
                 return;
             }
@@ -657,6 +658,7 @@ fn warnings_of(rig: &Rig) -> String {
         schedule_enabled: false,
         schedule_rev: 0,
         schedule: api::state::ScheduleView::EMPTY,
+        vehicle: api::state::VehicleView::EMPTY,
         energy: Default::default(),
     };
     let snapshot = Snapshot::read(&rig.h.ch, rig.now());

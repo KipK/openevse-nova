@@ -145,6 +145,24 @@ function stateVariants(schemas, base) {
   }
   add('session_limit_reached_energy', s => reached(s, { target_wh: 200000, used_wh: 200000, reached: true }));
   add('session_limit_reached_time', s => reached(s, { target_s: 7200, used_s: 7200, reached: true }));
+  // Vehicle limits, with the longest figures the screen must hold.
+  const car = { soc_pct: 62, range_mi: 2000, charge_time_left_s: 604800, charge_limit_pct: 90, soc_age_s: 30, range_age_s: 30 };
+  add('vehicle_limit_soc', (s) => {
+    s.vehicle = car;
+    s.session_limit = { target_soc_pct: 100, reached: false };
+  });
+  add('vehicle_limit_waiting', (s) => {
+    s.vehicle = { ...car, soc_pct: 100, soc_age_s: null };
+    s.session_limit = { target_soc_pct: 80, reached: false };
+  });
+  add('vehicle_limit_no_value', (s) => {
+    s.vehicle = { ...car, range_mi: null, range_age_s: null };
+    s.session_limit = { target_range_mi: 1000, reached: false };
+  });
+  add('vehicle_limit_reached', (s) => {
+    s.vehicle = { ...car, soc_pct: 100 };
+    reached(s, { target_soc_pct: 100, reached: true });
+  });
   add('firmware_update', (s) => {
     s.firmware_update = { received_bytes: 524288, total_bytes: 1310720 };
   });

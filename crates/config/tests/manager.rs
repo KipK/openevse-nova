@@ -1007,6 +1007,7 @@ fn scenario_reset_completed() {
             (RecordKey::User, true),
             (RecordKey::System, true),
             (RecordKey::Mqtt, true),
+            (RecordKey::Vehicle, true),
             (RecordKey::Provisioning, true),
             (RecordKey::Credentials, true)
         ]
@@ -1287,6 +1288,7 @@ fn reset_stores_off_before_the_erases() {
             (RecordKey::User, None),
             (RecordKey::System, None),
             (RecordKey::Mqtt, None),
+            (RecordKey::Vehicle, None),
             (RecordKey::Provisioning, None),
             (RecordKey::Credentials, None),
         ]

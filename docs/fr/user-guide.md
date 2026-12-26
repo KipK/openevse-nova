@@ -58,6 +58,8 @@ Le décompte commence à cet instant ou au prochain branchement si la voiture es
 
 Une fois la limite atteinte, attendez 30 secondes avant de choisir **Reprendre sans limite**. Débrancher la voiture efface normalement cette limite. [Que se passe-t-il après une coupure ?](troubleshooting.md#limite-atteinte-ou-coupure-de-courant)
 
+Si Nova reçoit les valeurs de votre voiture, vous pouvez aussi choisir **Batterie** ou **Autonomie**, par exemple pour arrêter à 80 % : voyez [La batterie de ma voiture](vehicle.md).
+
 Toute personne sur votre Wi-Fi peut démarrer ou arrêter la charge et modifier cette limite. Elle ne sert pas de protection électrique.
 
 ## L’écran Charge
@@ -72,6 +74,7 @@ Le haut de l’écran indique si la voiture est branchée, en charge ou en pause
 | **Maximum autorisé** | le courant le plus fort que la voiture peut prendre en ce moment |
 | **Limite choisie** | le courant maximal que vous avez réglé |
 | **Courant mesuré** | ce que la voiture prend maintenant |
+| **Batterie** ou **Autonomie** | la valeur de votre voiture, à la place du courant mesuré, si [Nova la reçoit](vehicle.md) |
 | **Énergie fournie** | l’énergie donnée depuis le branchement |
 | **Durée de charge** | le temps passé à charger depuis le branchement |
 

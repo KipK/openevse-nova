@@ -63,7 +63,11 @@ async function start(hash: string, { build = 'main', phases = 3, state = stateFi
     .on('GET', '/api/v1/installer/shedding', json(200, settings))
     .on('GET', '/api/v1/installer/solar', json(200, sun))
     .on('GET', '/api/v1/installer/limits', json(200, { ...limits, phases }))
-    .on('GET', '/api/v1/installer/system', json(200, system));
+    .on('GET', '/api/v1/installer/system', json(200, system))
+    .on('GET', '/api/v1/installer/vehicle', json(200, {
+      soc_topic: '', range_topic: '', range_unit: 'km', charge_time_left_topic: '', charge_limit_topic: '',
+      mqtt_state: 'connected', readings: { soc: null, range: null, charge_time_left: null, charge_limit: null }, refused: [],
+    }));
   render(App);
   await advance(0);
   fake.ws.last.accept();
@@ -118,6 +122,7 @@ const pages: Record<string, [string, Topic][]> = {
     ['Help: Accepted grid power (W or VA)', 'accepted_grid_power'], ['Help: Keep charging when the sun drops (seconds)', 'solar_hold'],
     ['Help: Meter value is too old after (seconds)', 'refresh_delay'],
   ],
+  '#vehicle': [['Help: Vehicle', 'vehicle']],
   '#installer': [['Help: Extra host names', 'extra_host_names']],
   '#schedule': [['Help: Schedule charging', 'schedule'], ['Help: Stop at a goal', 'goal'], ['Help: Time zone', 'time_zone']],
   '#charge': [['Help: This charge', 'session_limit'], ['Help: Boost', 'boost']],

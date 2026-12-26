@@ -7,6 +7,7 @@ use super::energy::EnergyCounters;
 
 use crate::constraints::{CapSource, CapStatus, ControllerTarget, Gates, CAP_COUNT, MIN_CHARGE_MA};
 use crate::grid::EffectiveVoltage;
+use crate::measurement::RangeUnit;
 use crate::shedding::shedder::SheddingStatus;
 
 /// Lowest user limit: the J1772 minimum.
@@ -19,6 +20,15 @@ pub const SESSION_LIMIT_MIN_S: u32 = 300;
 pub const SESSION_LIMIT_MAX_S: u32 = 86_400;
 pub const SESSION_LIMIT_MIN_WH: u32 = 1_000;
 pub const SESSION_LIMIT_MAX_WH: u32 = 200_000;
+/// Ranges of a session limit by the car's values (change `m3-vehicle-data`): state of charge in %,
+/// range in km or miles.
+pub const SESSION_LIMIT_MIN_SOC_PCT: u32 = 1;
+pub const SESSION_LIMIT_MAX_SOC_PCT: u32 = 100;
+pub const SESSION_LIMIT_MIN_RANGE: u32 = 10;
+pub const SESSION_LIMIT_MAX_RANGE: u32 = 1_000;
+/// Longest time without a message for which a value of the car is available (change
+/// `m3-vehicle-data`, design D2): a car that sleeps may say nothing for a night.
+pub const VEHICLE_MAX_AGE_S: u32 = 86_400;
 /// Duration range of a Boost with a time (change `m2-schedule-boost`, design D7).
 pub const BOOST_MIN_S: u32 = 900;
 pub const BOOST_MAX_S: u32 = 86_400;
@@ -116,12 +126,18 @@ impl UserSettings {
     }
 }
 
-/// What a session limit counts, and how much of it.
+/// What a session limit counts, and how much of it; or the value of the car that reaches it (change
+/// `m3-vehicle-data`, design D4), which counts nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LimitValue {
     /// Charging time.
     DurationS(u32),
     EnergyWh(u32),
+    /// State of charge.
+    SocPct(u32),
+    /// The range keeps the unit it was set in.
+    RangeKm(u32),
+    RangeMi(u32),
 }
 
 /// The session limit as persisted (change `m2-session-limits`, design D2, D6). Not in
@@ -129,9 +145,10 @@ pub enum LimitValue {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SessionLimit {
     pub value: LimitValue,
-    /// The session when the limit was set, in the unit of `value`: 0 with no vehicle.
+    /// The session when the limit was set, in the unit of `value`: 0 with no vehicle. For a limit
+    /// by a value of the car: 1 if it was set with a vehicle connected, 0 if it waits for one.
     pub from: u32,
-    /// The whole value was counted: stays so until the limit ends.
+    /// The whole value was counted, or the car got there: stays so until the limit ends.
     pub reached: bool,
 }
 
@@ -140,8 +157,50 @@ pub struct SessionLimit {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SessionLimitView {
     pub limit: SessionLimit,
-    /// Counted so far, in the unit of the limit and never above its value.
+    /// Counted so far, in the unit of the limit and never above its value; 0 for a limit by a value
+    /// of the car.
     pub used: u32,
+}
+
+/// A value of the car that is available.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VehicleValue {
+    /// Whole units, rounded down.
+    pub value: u32,
+    /// `None` for a retained message: its true age is unknown.
+    pub received_at_ms: Option<u64>,
+}
+
+impl VehicleValue {
+    /// Seconds since its reception; `None` when unknown.
+    pub fn age_s(&self, now_ms: u64) -> Option<u32> {
+        let age_s = now_ms.saturating_sub(self.received_at_ms?) / 1000;
+        // Longer only in a snapshot read late: the value was available when it was taken.
+        Some(u32::try_from(age_s).map_or(VEHICLE_MAX_AGE_S, |s| s.min(VEHICLE_MAX_AGE_S)))
+    }
+}
+
+/// The values of the car (change `m3-vehicle-data`, design D2), a view of its own beside
+/// [`ChargerState`] ([`Charger::vehicle_status`](super::Charger::vehicle_status)). `None`: not
+/// available, or its topic not set, which only the hand-off knows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VehicleStatus {
+    /// The unit of `range`.
+    pub range_unit: RangeUnit,
+    pub soc_pct: Option<VehicleValue>,
+    pub range: Option<VehicleValue>,
+    /// When the car expects its charge to end, on the charger's clock.
+    pub charge_ends_at_ms: Option<u64>,
+    /// The car's own charge limit, only shown.
+    pub charge_limit_pct: Option<VehicleValue>,
+}
+
+impl VehicleStatus {
+    /// Remaining charge time, `None` once it runs out.
+    pub fn charge_time_left_s(&self, now_ms: u64) -> Option<u32> {
+        let left_s = self.charge_ends_at_ms?.saturating_sub(now_ms) / 1000;
+        u32::try_from(left_s).ok().filter(|s| *s > 0)
+    }
 }
 
 /// The schedule now (change `m2-schedule-boost`), a view of its own beside [`ChargerState`]
@@ -198,7 +257,9 @@ pub enum Command {
         duration_s: u32,
     },
     ClearTemporaryLimit,
-    /// Replaces the session limit in force, reached or not, and counts from now.
+    /// Replaces the session limit in force, reached or not, and counts from now. One by a value of
+    /// the car needs that value; asked again once reached, it changes nothing (change
+    /// `m3-vehicle-data`, design D4).
     SetSessionLimit(LimitValue),
     ClearSessionLimit,
     /// Transient: pause until a resume, never persisted.
@@ -235,6 +296,17 @@ pub enum Rejected {
         min_wh: u32,
         max_wh: u32,
     },
+    SocOutOfRange {
+        min_pct: u32,
+        max_pct: u32,
+    },
+    RangeOutOfRange {
+        unit: RangeUnit,
+        min: u32,
+        max: u32,
+    },
+    /// The value of the car that a session limit needs is not available in its unit.
+    VehicleValueUnavailable,
     /// A temporary limit needs the wall clock (owner decision Q2).
     ClockNotSet,
     ModeOff,

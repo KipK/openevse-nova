@@ -9,8 +9,8 @@ use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
 use config::{
-    encode, validate_system, EnergyRecord, Record, RecordKey, SystemInput, UserRecord,
-    BUILD_FLOOR_UNIX_S,
+    encode, validate_system, validate_vehicle, EnergyRecord, Record, RecordKey, SystemInput,
+    UserRecord, VehicleInput, BUILD_FLOOR_UNIX_S,
 };
 use evse_core::charger::{
     LimitValue, Mode, SessionLimit, TemporarySetting, UserSettings, SESSION_LIMIT_MAX_WH,
@@ -286,7 +286,18 @@ fn user_stores_after(
     writes: u32,
     admit: CacheAdmit,
 ) -> Run {
-    let mut map = RecordMap::new(RamFlash::new(unit(largest)), 0..SIZE).expect("five sectors");
+    user_stores_on(unit(largest), skipped, pattern, writes, admit)
+}
+
+/// [`user_stores_after`] on this image.
+fn user_stores_on(
+    image: Vec<u8>,
+    skipped: u32,
+    pattern: Pattern,
+    writes: u32,
+    admit: CacheAdmit,
+) -> Run {
+    let mut map = RecordMap::new(RamFlash::new(image), 0..SIZE).expect("five sectors");
     map.set_cache_admit(admit);
     block_on(map.load(|_, _| {})).expect("the unit loads");
     let mut run = Run::default();
@@ -352,6 +363,41 @@ fn scenario_wear_of_user_writes_is_measured() {
             assert!(run.erases >= WRITES / 200, "no garbage collection measured");
             assert_eq!(run.worst_erases_per_store, 1);
         }
+    }
+}
+
+/// The unit with every record at its largest, and the largest vehicle record beside them
+/// (m3-vehicle-data D5): a garbage collection has one more to move. The figures of the other tests are
+/// those of a unit without it. Measured: 0.0120 erases per write against 0.0114, 0.0396 against 0.0389
+/// with the largest schedule; the worst store 27 calls against 24, 61 reads against 59.
+#[test]
+fn wear_beside_the_largest_vehicle_record_is_measured() {
+    const WRITES: u32 = 10_000;
+    let topics = [1, 2, 3, 4].map(|i| format!("v{i}/{}", "x".repeat(49)));
+    let vehicle = validate_vehicle(&VehicleInput {
+        soc_topic: &topics[0],
+        range_topic: &topics[1],
+        range_unit: "mi",
+        charge_time_left_topic: &topics[2],
+        charge_limit_topic: &topics[3],
+    })
+    .expect("a valid vehicle record");
+    let bytes = encode(&Record::Vehicle(vehicle)).expect("encodes");
+    let mut map = RecordMap::new(RamFlash::new(unit(true)), 0..SIZE).expect("five sectors");
+    block_on(map.store(RecordKey::Vehicle, &bytes)).expect("stored");
+    let image = map.flash().bytes().to_vec();
+    for pattern in [Pattern::Always, Pattern::LargestSchedule] {
+        let run = user_stores_on(image.clone(), 1_000, pattern, WRITES, nvs_map::always);
+        println!(
+            "vehicle record of {} B, pattern={pattern:?}: {:.4} erases per write; worst store {} write/erase calls, {} reads",
+            bytes.len(),
+            f64::from(run.erases) / f64::from(WRITES),
+            run.worst_ops,
+            run.worst_reads,
+        );
+        assert_eq!(run.worst_erases_per_store, 1);
+        assert!(run.worst_ops <= 27, "{} calls", run.worst_ops);
+        assert!(run.worst_reads <= 62, "{} reads", run.worst_reads);
     }
 }
 

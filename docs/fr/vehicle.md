@@ -1,0 +1,147 @@
+[English](../en/vehicle.md) · [Tous les guides](README.md)
+
+# La batterie de ma voiture
+
+Nova peut afficher le niveau de batterie ou l’autonomie de votre voiture, et arrêter une charge à 80 % ou à 300 km.
+
+Nova ne communique pas avec la voiture. Quelque chose chez vous doit déjà connaître ces valeurs, par exemple l’intégration Home Assistant de votre voiture, ou TeslaMate, et les envoyer par MQTT.
+
+## Ce qu’il faut
+
+- Nova [connecté à votre broker MQTT](home-meter.md#se-connecter-au-broker).
+- Un **topic** (un nom de message) pour chaque valeur dont vous disposez. Chaque message contient seulement un nombre.
+
+| Valeur | À envoyer | Exemple |
+|---|---|---|
+| Niveau de batterie | pour cent, de 0 à 100 | `62` |
+| Autonomie | km ou miles, de 0 à 2000 | `312.5` |
+| Temps de charge restant | **secondes** | `5400` pour 1 h 30 |
+| Limite de charge réglée dans la voiture | pour cent, de 0 à 100 | `90` |
+
+Les quatre sont facultatives. N’envoyez ni texte, ni unité, ni JSON : `62 %` et `{"level": 62}` ne sont pas lus.
+
+## Régler les topics
+
+1. Dans Nova, ouvrez **Réglages** > **Véhicule** avec le mot de passe installateur.
+2. Saisissez les topics dont vous disposez, par exemple `car/soc` et `car/range`.
+3. Avec un topic d’autonomie, choisissez **km** ou **mi**, l’unité de vos messages. Nova ne convertit pas.
+4. Appuyez sur **Enregistrer**.
+
+À l’enregistrement, Nova se reconnecte au broker. Avec le délestage, la charge peut se mettre en pause un instant.
+
+## Envoyer les valeurs depuis Home Assistant
+
+Créez une automatisation, ouvrez-la en YAML et collez ceci. Remplacez les deux noms de capteurs par ceux de votre voiture.
+
+```yaml
+alias: Envoyer ma voiture à Nova
+triggers:
+  - trigger: state
+    entity_id:
+      - sensor.ma_voiture_batterie
+      - sensor.ma_voiture_autonomie
+    to:
+conditions:
+  - condition: template
+    value_template: "{{ trigger.to_state.state not in ['unavailable', 'unknown'] }}"
+actions:
+  - action: mqtt.publish
+    data:
+      topic: "{{ 'car/soc' if trigger.entity_id == 'sensor.ma_voiture_batterie' else 'car/range' }}"
+      payload: "{{ trigger.to_state.state }}"
+      retain: true
+mode: queued
+```
+
+- Elle envoie une valeur quand celle-ci change, et ignore `unavailable` et `unknown`.
+- `retain: true` demande au broker de garder la dernière valeur, pour que Nova l’affiche après un redémarrage.
+
+### Le temps restant
+
+Nova attend des **secondes**. Si votre voiture donne des **heures**, créez une **seconde** automatisation, pour le temps restant seulement, sans modifier la première :
+
+```yaml
+alias: Envoyer le temps restant à Nova
+triggers:
+  - trigger: state
+    entity_id: sensor.ma_voiture_temps_restant
+    to:
+conditions:
+  - condition: template
+    value_template: "{{ trigger.to_state.state not in ['unavailable', 'unknown'] }}"
+actions:
+  - action: mqtt.publish
+    data:
+      topic: car/time_left
+      payload: "{{ (trigger.to_state.state | float * 3600) | round | int }}"
+      retain: true
+mode: queued
+```
+
+Saisissez ensuite `car/time_left` dans Nova.
+
+### Avec TeslaMate
+
+TeslaMate envoie déjà `battery_level`, `est_battery_range_km` et `charge_limit_soc` sous forme de nombres : saisissez ses topics dans Nova. Son `time_to_full_charge` est en heures. Convertissez-le avec cette automatisation, puis saisissez `car/time_left` dans Nova :
+
+```yaml
+alias: Envoyer le temps restant de TeslaMate à Nova
+triggers:
+  - trigger: mqtt
+    topic: teslamate/cars/1/time_to_full_charge
+conditions:
+  - condition: template
+    value_template: "{{ trigger.payload not in ['', 'unavailable', 'unknown'] }}"
+actions:
+  - action: mqtt.publish
+    data:
+      topic: car/time_left
+      payload: "{{ (trigger.payload | float * 3600) | round | int }}"
+      retain: true
+mode: queued
+```
+
+## Ce que vous voyez
+
+Quand une voiture est branchée, l’écran **Charge** affiche son niveau de batterie, ou à défaut son autonomie, à la place du courant mesuré. **Détails** montre toutes les valeurs et quand elles sont arrivées.
+
+Une valeur grisée date de plus d’une heure, ou son âge est inconnu. Après 24 heures sans nouvelles, Nova ne l’affiche plus. Débrancher la voiture n’efface pas les valeurs.
+
+**Une voiture par borne.** Nova ne peut pas savoir quelle voiture est branchée. Avec deux voitures, les topics doivent concerner celle qui charge.
+
+## Arrêter à un niveau de batterie ou à une autonomie
+
+1. Ouvrez **Limite de charge** > **Cette charge**.
+2. Choisissez **Batterie** ou **Autonomie**. Ces choix n’apparaissent que si Nova a la valeur.
+3. Réglez la valeur et appuyez sur **Appliquer la limite**.
+
+L’écran affiche par exemple **62 / 80 %**. Débrancher la voiture enlève la limite. Si la limite réglée dans la voiture est plus basse, la voiture s’arrête avant.
+
+Si la voiture ne donne plus de nouvelles, **la charge continue**. Cette limite est un confort : votre voiture protège toujours sa batterie.
+
+## Quand une limite n’arrête pas, ou arrête tard
+
+Nova arrête seulement sur une **nouvelle** valeur envoyée après le branchement.
+
+- **La voiture envoie rarement ses valeurs**, ou dort. La charge s’arrête à l’envoi suivant, parfois bien au-delà de votre limite.
+- **La voiture répète la valeur d’avant.** Branchée à 85 % avec une limite de 80 %, la charge ne s’arrête que lorsque la voiture annonce un autre nombre, par exemple 86 %. L’écran indique **Attend une nouvelle valeur de la voiture**.
+- **Nova vient de se reconnecter au broker.** La valeur que le broker lui redonne alors (gardée grâce à `retain: true`) est affichée, mais n’arrête jamais une charge. Les nouveaux messages, eux, l’arrêtent.
+- **L’unité de l’autonomie a changé.** Enlevez la limite et réglez-la à nouveau.
+
+Après **Reprendre sans limite**, il ne reste aucune limite. Si une de vos automatisations règle la limite encore et encore, elle arrêtera de nouveau la charge.
+
+Une automatisation doit répéter **une seule limite**. Si elle répète à la fois 80 % et 300 km, chacune remplace l’autre : une charge arrêtée reprend, puis s’arrête à nouveau.
+
+## Quand le broker refuse
+
+Si votre broker a des règles d’accès, autorisez Nova à **lire** chaque topic du véhicule. Pour un fichier d’accès Mosquitto :
+
+```text
+user nova
+topic read car/soc
+topic read car/range
+```
+
+Un topic refusé est signalé sur sa ligne dans **Réglages** > **Véhicule**.
+
+En MQTT 3.1.1, un message de plus de 512 octets coupe la connexion, et le délestage ralentit alors ou suspend la charge. Si le message était retenu, effacez-le sur le broker, ou videz le topic dans Nova.

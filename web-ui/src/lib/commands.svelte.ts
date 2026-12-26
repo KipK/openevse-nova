@@ -1,6 +1,7 @@
 // D4: the HTTP response accepts an intent, and a later stream state confirms it.
 import { ApiError } from './api';
-import { limitTarget } from './charge';
+import { limitTarget, type LimitKind } from './charge';
+import { isCarKind } from './vehicle';
 import type { ApiCode } from './api';
 import type { createConnection, State } from './connection.svelte';
 
@@ -12,7 +13,7 @@ export type Command =
   | { kind: 'mode'; mode: State['mode'] }
   | { kind: 'permanent-limit'; limitMa: number }
   | { kind: 'temporary-limit'; limitMa: number; durationS: number }
-  | { kind: 'session-limit'; byEnergy: boolean; target: number }
+  | { kind: 'session-limit'; by: LimitKind; target: number }
   | { kind: 'boost'; durationS: number | null }
   | { kind: 'stop-boost' }
   | { kind: 'clear-temporary-limit' | 'clear-session-limit' | 'pause' | 'stay-paused' | 'resume' };
@@ -64,7 +65,7 @@ function bodyFor(command: Command) {
     case 'boost': return { duration_s: command.durationS };
     case 'permanent-limit': return { limit_ma: command.limitMa };
     case 'temporary-limit': return { limit_ma: command.limitMa, duration_s: command.durationS };
-    case 'session-limit': return command.byEnergy ? { energy_wh: command.target } : { duration_s: command.target };
+    case 'session-limit': return { [command.by === 's' ? 'duration_s' : command.by === 'wh' ? 'energy_wh' : command.by]: command.target };
     default: return {};
   }
 }
@@ -82,8 +83,12 @@ function confirms(state: State, command: Command, revision: number): boolean {
       return hasRevision && state.limits.temporary?.limit_ma === command.limitMa;
     case 'clear-temporary-limit':
       return hasRevision && state.limits.temporary === null;
-    case 'session-limit':
-      return hasRevision && limitTarget(state.session_limit, command.byEnergy) === command.target;
+    case 'session-limit': {
+      const held = limitTarget(state.session_limit, command.by);
+      // A reached limit of the car stays when the same or a lower target is asked again.
+      return hasRevision && held !== null && (held === command.target
+        || isCarKind(command.by) && state.session_limit!.reached && command.target < held);
+    }
     case 'clear-session-limit':
       return hasRevision && state.session_limit === null;
     case 'boost': {
@@ -237,6 +242,12 @@ export function createCommandRunner(connection: ReturnType<typeof createConnecti
       const revision = nonnegativeInteger(answer?.settings_rev);
       if (revision === null || revision > 0xffff_ffff) {
         fail(control, attempt, new ApiError('bad_response', 200));
+        return;
+      }
+      // A reached limit of the car asked again changes nothing: no new state would come to confirm it.
+      if (command.kind === 'session-limit' && connection.latest && confirms(connection.latest, command, revision)) {
+        attempts.delete(control);
+        update(control, { phase: 'confirmed', command });
         return;
       }
       attempt.accepted = { revision, deadline: Date.now() + CONFIRM_MS };

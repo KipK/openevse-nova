@@ -17,8 +17,9 @@
 //! item it does not already have: no tombstone, no poison, and its erase while it has no
 //! intact item writes nothing. That older image reads a copy of an unknown kind on a page
 //! whose collection a cut interrupted as no copy, and latches read-only (design A10). So the
-//! MQTT kind may have no item at all, before the mark and until the first store after it; the
-//! first recovery rule below therefore asks for it only where the map shows an item of it.
+//! MQTT and vehicle kinds may have no item at all, before the mark and until the first store after
+//! it; the first recovery rule below therefore asks for them only where the map shows an item
+//! of them.
 //!
 //! # Corruption and the crate's auto-repair (sequential-storage 8.0.2, checked in its source)
 //! - The variant is `Error::Corrupted { .. }` (a struct variant).
@@ -63,8 +64,8 @@
 //!     record a key byte names. Residuals: damage that turns the trailer into 0xFF (8 bit
 //!     flips) reads as torn; damage to both key bytes and the trailer names no record; two or
 //!     more bits flipped in each key byte, a cleared one among them, can name other records
-//!     only. These rules depend on the codes only; `check::tests` proves them over the six
-//!     codes in use and 0x11 (m2-mqtt-client task 0.4).
+//!     only. These rules depend on the codes only; `check::tests` proves them over the
+//!     codes in use (m2-mqtt-client task 0.4).
 //!
 //!   Before the next store a torn or damaged item becomes an erased item (header CRC 0),
 //!   writing the flash directly (the crate keeps item positions only inside one store call,
@@ -180,7 +181,7 @@ use crate::cache::{CacheAdmit, Cached};
 
 use core::ops::Range;
 
-use config::{Op, RecordBytes, RecordKey, MAX_RECORD_LEN};
+use config::{max_record_len, Op, RecordBytes, RecordKey, MAX_RECORD_LEN};
 use embedded_storage_async::nor_flash::{
     ErrorType, MultiwriteNorFlash, NorFlash, NorFlashError, NorFlashErrorKind, ReadNorFlash,
 };
@@ -211,9 +212,19 @@ const POISON: u8 = 0xA5;
 
 /// The map's work buffer: the key byte plus the largest frame, rounded up to a flash word.
 pub const DATA_BUFFER_LEN: usize = (1 + MAX_FRAME_LEN).next_multiple_of(FLASH_WORD);
-/// One page holds the newest item of every kind at its largest, item headers (8 B) included: a
-/// page has 4,088 B for items. Raising `MAX_RECORD_LEN` past 570 B, or adding a kind, breaks it.
-const _: () = assert!(KEY_SLOTS * (8 + DATA_BUFFER_LEN) <= 4088);
+/// What the newest items of all kinds take at their largest, headers included.
+const fn largest_items() -> usize {
+    let mut bytes = 0;
+    let mut i = 0;
+    while i < KEY_SLOTS {
+        let data = 1 + FRAME_LEN + FLASH_WORD - 1 + max_record_len(RecordKey::ALL[i]);
+        bytes += HEADER_LEN + data.next_multiple_of(FLASH_WORD);
+        i += 1;
+    }
+    bytes
+}
+/// A page holds them all: it has 4,088 B for items (evolve-nvs-config D7).
+const _: () = assert!(largest_items() <= 4088);
 
 /// The code that stands for `key` in the map (its `u8` key, repeated as the first value
 /// byte): two of eight bits set, so that no code's bits hold another's. A key byte that a cut
@@ -222,7 +233,8 @@ const _: () = assert!(KEY_SLOTS * (8 + DATA_BUFFER_LEN) <= 4088);
 ///
 /// The six two-of-four-bit codes are taken (0x03, 0x05, 0x06, 0x09, 0x0A, 0x0C). The seventh
 /// kind, the MQTT settings, takes 0x11, which keeps every damage rule beside them
-/// (m2-mqtt-client task 0.4); any other two-of-eight code would too. `check::Keys` holds keys up to 7.
+/// (m2-mqtt-client task 0.4); any other two-of-eight code would too. The vehicle topics take 0x60,
+/// which shares no bit with the others. `check::Keys` holds keys up to 8.
 pub const fn map_code(key: RecordKey) -> u8 {
     match key {
         RecordKey::User => 0x03,
@@ -232,6 +244,7 @@ pub const fn map_code(key: RecordKey) -> u8 {
         RecordKey::Provisioning => 0x0A,
         RecordKey::Energy => 0x0C,
         RecordKey::Mqtt => 0x11,
+        RecordKey::Vehicle => 0x60,
     }
 }
 
@@ -281,7 +294,7 @@ pub enum MapError<E> {
     ReadBack,
     /// No room left, even after garbage collection. Not latched.
     Full,
-    /// Empty or longer than [`MAX_RECORD_LEN`]; nothing was sent to the flash.
+    /// Empty or longer than the kind may be ([`max_record_len`]); nothing was sent to the flash.
     BadRecord,
 }
 
@@ -660,7 +673,7 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
     pub async fn store(&mut self, key: RecordKey, bytes: &[u8]) -> Result<(), MapError<F::Error>> {
         // Neither a tombstone nor a poison, and no pad byte first (module doc). A record
         // envelope starts with its key, never 0.
-        if matches!(bytes, [] | [POISON] | [PAD, ..]) || bytes.len() > MAX_RECORD_LEN {
+        if matches!(bytes, [] | [POISON] | [PAD, ..]) || bytes.len() > max_record_len(key) {
             return Err(MapError::BadRecord);
         }
         self.write(key, bytes).await

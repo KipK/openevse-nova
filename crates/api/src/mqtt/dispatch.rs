@@ -4,24 +4,31 @@
 //! [`ReadingCells`] is the volatile interface to the meter input: the latest reading per
 //! [`Quantity`], RAM only, readable from either core through one [`ReadingCells::snapshot`]. The
 //! MQTT task writes through [`dispatch`]; the settings applier calls
-//! [`ReadingCells::settings_changed`] in every task state.
+//! [`ReadingCells::settings_changed`], or [`ReadingCells::vehicle_changed`] for the vehicle settings,
+//! in every task state.
 //!
 //! **Rev.** A session takes [`ReadingCells::rev`] when it starts and tags every write with it. A
 //! settings change bumps the rev and clears every cell in one critical section, so an old session
 //! that is still running cannot refill a cell between the clear and its own end: its write finds
 //! another rev and is dropped, in the same critical section as the write (I3).
 //!
+//! **Two revs** (change `m3-vehicle-data`, design D1). `rev` moves at every store: the session, its
+//! writes and its commands follow it. `meter_rev` moves at an MQTT or measurement store only: load
+//! shedding, solar charging and the voltage follow it, so a store of the vehicle settings makes them
+//! forget nothing. That store clears the values of the car alone.
+//!
 //! **Retained messages (D11).** With the option off a RETAIN = 1 message never reaches a cell
-//! (I1), except on the dynamic power limit topic, which can only lower. With it on it is stored
-//! as `Received::Retained` (I12), unless a live message of the same session already stored this
+//! (I1), except on the dynamic power limit topic, which can only lower, and on those of the car: a
+//! car often says nothing for hours, and its values wait for no other message. With it on it is
+//! stored as `Received::Retained` (I12), unless a live message of the same session already stored this
 //! quantity (I13: the order of a replay and a live message is not relied on). `live_stored`
 //! counts live stores only (S2).
 
 use core::cell::RefCell;
 
-use config::MqttSettings;
+use config::{MqttSettings, VehicleSettings};
 use critical_section::Mutex;
-use evse_core::measurement::{parse_raw, Quantity, RawReading, Received};
+use evse_core::measurement::{parse_raw, Quantity, RangeUnit, RawReading, Received};
 
 /// What became of one received PUBLISH.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,15 +58,22 @@ pub struct Counters {
     pub oversized: u32,
 }
 
-/// The readings and the rev they were received under, read in one critical section (S4).
+/// The readings and the revs they were received under, read in one critical section (S4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Snapshot {
-    /// Bumped by every settings change; a consumer drops its own per-quantity memory when it
-    /// differs from the one it saw.
+    /// Bumped by every settings change: for `Charger::observe_vehicle`. A consumer drops its own
+    /// per-quantity memory when its rev differs from the one it saw.
     pub rev: u32,
-    /// The quantities Nova subscribes to under `rev` ([`configured_bits`]).
-    pub configured: u8,
-    /// By [`Quantity::index`]; every reading was received under `rev`.
+    /// Bumped by every settings change but one of the vehicle settings: for
+    /// `Charger::observe_grid`.
+    pub meter_rev: u32,
+    /// The measurements Nova subscribes to under `rev` ([`configured_bits`]), and the values of the
+    /// car whose topic is set, with MQTT disabled too ([`vehicle_bits`]).
+    pub configured: u16,
+    /// The unit of [`Quantity::VehicleRange`].
+    pub range_unit: RangeUnit,
+    /// By [`Quantity::index`]; every value of the car was received under `rev`, every other reading
+    /// under `meter_rev`.
     pub readings: [Option<RawReading>; Quantity::COUNT],
 }
 
@@ -90,7 +104,9 @@ impl SessionRx {
 #[derive(Debug)]
 struct Inner {
     rev: u32,
-    configured: u8,
+    meter_rev: u32,
+    configured: u16,
+    range_unit: RangeUnit,
     readings: [Option<RawReading>; Quantity::COUNT],
     counters: Counters,
 }
@@ -119,7 +135,9 @@ impl ReadingCells {
         ReadingCells {
             inner: Mutex::new(RefCell::new(Inner {
                 rev: 0,
+                meter_rev: 0,
                 configured: 0,
+                range_unit: RangeUnit::Km,
                 readings: [None; Quantity::COUNT],
                 counters: Counters {
                     live_stored: [0; Quantity::COUNT],
@@ -140,24 +158,61 @@ impl ReadingCells {
         self.with(|i| i.rev)
     }
 
-    /// New settings were stored: clear every reading, keep their [`configured_bits`] and bump
-    /// the rev, atomically. Returns the new rev. Called by the applier whatever the task is
-    /// doing, `yielded` included.
-    pub fn settings_changed(&self, configured: u8) -> u32 {
+    /// The unit of the range for a session started under `session_rev`; `None` once settings were
+    /// stored since. In one critical section: the unit is never that of another session.
+    pub(super) fn range_unit_under(&self, session_rev: u32) -> Option<RangeUnit> {
+        self.with(|i| (i.rev == session_rev).then_some(i.range_unit))
+    }
+
+    /// New MQTT or measurement settings were stored: clear every reading, keep the bits of every
+    /// topic ([`configured_bits`] and [`vehicle_bits`]) and bump both revs, atomically. Returns the
+    /// new rev. Called by the applier whatever the task is doing, `yielded` included.
+    pub fn settings_changed(&self, configured: u16) -> u32 {
         self.with(|i| {
             i.configured = configured;
             i.readings = [None; Quantity::COUNT];
+            i.meter_rev = i.meter_rev.wrapping_add(1);
             i.rev = i.rev.wrapping_add(1);
             i.rev
         })
     }
 
-    /// Every reading and the rev they were received under, in one critical section: a settings
+    /// New vehicle settings were stored, or read at the start: clear the values of the car, keep
+    /// their [`vehicle_bits`] and unit, and bump the rev, atomically. The other readings, their bits
+    /// and `meter_rev` stay (`m3-vehicle-data` I8). Returns the new rev. Called like
+    /// [`ReadingCells::settings_changed`].
+    pub fn vehicle_changed(&self, vehicle: u16, range_unit: RangeUnit) -> u32 {
+        self.with(|i| {
+            let others = i.configured & !Quantity::VEHICLE_BITS;
+            i.configured = others | (vehicle & Quantity::VEHICLE_BITS);
+            i.range_unit = range_unit;
+            for quantity in Quantity::VEHICLE {
+                i.readings[quantity.index()] = None;
+            }
+            i.rev = i.rev.wrapping_add(1);
+            i.rev
+        })
+    }
+
+    /// The MQTT record was stored, or read at the start: [`ReadingCells::settings_changed`] with the
+    /// topics of both records.
+    pub fn mqtt_stored(&self, mqtt: &MqttSettings, vehicle: &VehicleSettings) -> u32 {
+        self.settings_changed(configured_bits(mqtt) | stored_vehicle_bits(vehicle))
+    }
+
+    /// The vehicle record was stored, or read at the start: [`ReadingCells::vehicle_changed`].
+    pub fn vehicle_stored(&self, vehicle: &VehicleSettings) -> u32 {
+        self.vehicle_changed(stored_vehicle_bits(vehicle), vehicle.range_unit)
+    }
+
+    /// Every reading and the revs they were received under, in one critical section: a settings
     /// change cannot fall between the two (S4).
     pub fn snapshot(&self) -> Snapshot {
         self.with(|i| Snapshot {
             rev: i.rev,
+            meter_rev: i.meter_rev,
             configured: i.configured,
+            range_unit: i.range_unit,
             readings: i.readings,
         })
     }
@@ -204,18 +259,31 @@ impl ReadingCells {
     }
 }
 
-/// One bit per quantity (`1 << Quantity::index`) that Nova subscribes to under `settings`; 0
+/// One bit per measurement (`1 << Quantity::index`) that Nova subscribes to under `settings`; 0
 /// while MQTT is disabled, which covers an unconfigured or unreadable record.
-pub fn configured_bits(settings: &MqttSettings) -> u8 {
-    if !settings.enabled {
-        return 0;
-    }
+pub fn configured_bits(settings: &MqttSettings) -> u16 {
     // `topics()` is in `Quantity` order: the same pairing as the subscribe list.
-    settings
-        .topics()
-        .into_iter()
-        .zip(Quantity::ALL)
-        .filter(|((_, topic), _)| !topic.is_empty())
+    let topics = settings.topics().into_iter().map(|(_, topic)| topic);
+    if settings.enabled {
+        bits_of(topics.zip(Quantity::ALL))
+    } else {
+        0
+    }
+}
+
+/// One bit per vehicle topic that is set, in [`Quantity::VEHICLE`] order, whether MQTT is enabled
+/// or not: the state shows a value that never arrives as not available, not as absent.
+pub fn vehicle_bits(topics: [&str; Quantity::VEHICLE.len()]) -> u16 {
+    bits_of(topics.into_iter().zip(Quantity::VEHICLE))
+}
+
+fn stored_vehicle_bits(vehicle: &VehicleSettings) -> u16 {
+    vehicle_bits(vehicle.topics().map(|(_, topic)| topic))
+}
+
+fn bits_of<'a>(topics: impl Iterator<Item = (&'a str, Quantity)>) -> u16 {
+    topics
+        .filter(|(topic, _)| !topic.is_empty())
         .fold(0, |bits, (_, quantity)| bits | 1 << quantity.index())
 }
 
@@ -237,8 +305,11 @@ pub fn dispatch(
         return Dispatched::UnknownTopic;
     };
     let seen = &mut rx.live_seen[quantity.index()];
-    // A retained dynamic limit is kept whatever the option: it can only lower (I1 amended).
-    let allowed = rx.use_retained || quantity == Quantity::GridPowerLimit;
+    // Kept whatever the option: a dynamic limit can only lower (I1 amended), and a value of the car
+    // is shown without an age.
+    let allowed = rx.use_retained
+        || quantity == Quantity::GridPowerLimit
+        || Quantity::VEHICLE.contains(&quantity);
     if retain && (!allowed || *seen) {
         cells.count_retained_dropped();
         return Dispatched::RetainedDropped;
@@ -780,6 +851,186 @@ mod tests {
         assert_eq!(configured_bits(&settings), others);
         settings.enabled = false;
         assert_eq!(configured_bits(&settings), 0);
+    }
+
+    const EVERY_TOPIC: [(&str, Quantity); 6] = [
+        ("meter/power", Quantity::GridPower),
+        ("meter/limit", Quantity::GridPowerLimit),
+        ("car/soc", Quantity::VehicleSoc),
+        ("car/range", Quantity::VehicleRange),
+        ("car/left", Quantity::VehicleChargeTimeLeft),
+        ("car/limit", Quantity::VehicleChargeLimit),
+    ];
+
+    fn send_any(cells: &ReadingCells, rx: &mut SessionRx, topic: &str, at: u64) -> Dispatched {
+        dispatch(cells, rx, &EVERY_TOPIC, topic, b"62", false, at)
+    }
+
+    /// Every topic of [`EVERY_TOPIC`] set and read, the range in km.
+    fn all_read() -> (ReadingCells, SessionRx) {
+        let cells = ReadingCells::new();
+        let meter = 1 << Quantity::GridPower.index() | 1 << Quantity::GridPowerLimit.index();
+        cells.settings_changed(meter | Quantity::VEHICLE_BITS);
+        let mut rx = session(&cells, false);
+        for (topic, quantity) in EVERY_TOPIC {
+            let out = send_any(&cells, &mut rx, topic, 10);
+            assert_eq!(out, Dispatched::Stored(quantity));
+        }
+        (cells, rx)
+    }
+
+    /// `m3-vehicle-data` I8 at the hand-off: "Stored during a charge with load shedding".
+    #[test]
+    fn a_vehicle_store_clears_the_car_and_leaves_the_meter() {
+        let (cells, _) = all_read();
+        let before = cells.snapshot();
+        let range_only = 1 << Quantity::VehicleRange.index();
+        // Bits of the measurements given by mistake change nothing.
+        let stray = 1 << Quantity::SolarPower.index();
+        let rev = cells.vehicle_changed(range_only | stray, RangeUnit::Mi);
+        let after = cells.snapshot();
+        assert_eq!((rev, after.rev), (before.rev.wrapping_add(1), rev));
+        assert_eq!(after.meter_rev, before.meter_rev);
+        assert_eq!(after.range_unit, RangeUnit::Mi);
+        let meter = before.configured & !Quantity::VEHICLE_BITS;
+        assert_eq!(after.configured, meter | range_only);
+        for quantity in Quantity::ALL {
+            let i = quantity.index();
+            if Quantity::VEHICLE.contains(&quantity) {
+                assert!(before.readings[i].is_some() && after.readings[i].is_none());
+            } else {
+                assert_eq!(after.readings[i], before.readings[i], "{quantity:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_measurement_store_clears_all_and_keeps_the_range_unit() {
+        let (cells, _) = all_read();
+        cells.vehicle_changed(Quantity::VEHICLE_BITS, RangeUnit::Mi);
+        let before = cells.snapshot();
+        cells.settings_changed(0);
+        let after = cells.snapshot();
+        assert_ne!(after.rev, before.rev);
+        assert_ne!(after.meter_rev, before.meter_rev);
+        assert_eq!((after.configured, after.range_unit), (0, RangeUnit::Mi));
+        assert!(after.readings.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn the_vehicle_bits_follow_their_topics() {
+        let soc_and_limit =
+            1 << Quantity::VehicleSoc.index() | 1 << Quantity::VehicleChargeLimit.index();
+        let topics = ["car/soc", "", "", "car/limit"];
+        assert_eq!(vehicle_bits(topics), soc_and_limit);
+        assert_eq!(vehicle_bits([""; 4]), 0);
+        assert_eq!(vehicle_bits(["a", "b", "c", "d"]), Quantity::VEHICLE_BITS);
+    }
+
+    /// What the firmware calls at the start and after each store: a store of one record keeps the
+    /// bits of the other.
+    #[test]
+    fn a_store_of_one_record_keeps_the_topics_of_the_other() {
+        let vehicle = config::validate_vehicle(&config::VehicleInput {
+            soc_topic: "car/soc",
+            range_topic: "car/range",
+            range_unit: "mi",
+            charge_time_left_topic: "",
+            charge_limit_topic: "",
+        })
+        .unwrap();
+        let of_the_car = 1 << Quantity::VehicleSoc.index() | 1 << Quantity::VehicleRange.index();
+        let mqtt = mqtt_settings();
+        let meter = configured_bits(&mqtt);
+        assert_ne!(meter, 0);
+
+        let cells = ReadingCells::new();
+        cells.mqtt_stored(&mqtt, &vehicle);
+        cells.vehicle_stored(&vehicle);
+        let s = cells.snapshot();
+        assert_eq!(
+            (s.configured, s.range_unit),
+            (meter | of_the_car, RangeUnit::Mi)
+        );
+
+        cells.mqtt_stored(&mqtt, &vehicle);
+        assert_eq!(cells.snapshot().configured, meter | of_the_car);
+        cells.vehicle_stored(&VehicleSettings::default());
+        assert_eq!(cells.snapshot().configured, meter);
+    }
+
+    fn send_soc(
+        cells: &ReadingCells,
+        rx: &mut SessionRx,
+        payload: &str,
+        retain: bool,
+        at: u64,
+    ) -> Dispatched {
+        let topic = "car/soc";
+        dispatch(
+            cells,
+            rx,
+            &EVERY_TOPIC,
+            topic,
+            payload.as_bytes(),
+            retain,
+            at,
+        )
+    }
+
+    /// `mqtt` "Retained vehicle value with the option off", `vehicle-data` "Value kept by the
+    /// broker".
+    #[test]
+    fn scenario_retained_vehicle_value_with_the_option_off() {
+        for (topic, quantity) in &EVERY_TOPIC[2..] {
+            let cells = ReadingCells::new();
+            let mut rx = session(&cells, false);
+            let out = dispatch(&cells, &mut rx, &EVERY_TOPIC, topic, b"62", true, 10);
+            assert_eq!(out, Dispatched::Stored(*quantity));
+            let kept = Some(RawReading::retained(Ok(62_000), 10));
+            assert_eq!(reading(&cells, *quantity), kept, "{topic}");
+            assert_eq!(cells.counters().retained_dropped, 0);
+            assert_eq!(cells.counters().live_stored, [0; Quantity::COUNT], "S2");
+        }
+    }
+
+    /// `vehicle-data` "Retained after live": the replay is dropped and counted.
+    #[test]
+    fn scenario_retained_after_live_on_a_vehicle_topic() {
+        let cells = ReadingCells::new();
+        let mut rx = session(&cells, false);
+        send_soc(&cells, &mut rx, "62", false, 10);
+        let out = send_soc(&cells, &mut rx, "50", true, 20);
+        assert_eq!(out, Dispatched::RetainedDropped);
+        assert_eq!(
+            reading(&cells, Quantity::VehicleSoc),
+            Some(RawReading::live(Ok(62_000), 10))
+        );
+        assert_eq!(cells.counters().retained_dropped, 1);
+    }
+
+    /// The payloads of the user guides (task 5.4).
+    #[test]
+    fn the_vehicle_payloads_of_the_guides_are_read() {
+        for (quantity, payload, milli) in [
+            (Quantity::VehicleSoc, "62", 62_000),
+            (Quantity::VehicleRange, "312.5", 312_500),
+            (Quantity::VehicleChargeTimeLeft, "5400", 5_400_000),
+            (Quantity::VehicleChargeLimit, "90", 90_000),
+        ] {
+            let read = store_one(quantity, payload);
+            assert_eq!(read, Some(RawReading::live(Ok(milli), 10)), "{payload}");
+        }
+    }
+
+    #[test]
+    fn the_range_unit_is_given_to_the_session_of_its_settings_only() {
+        let cells = ReadingCells::new();
+        let km = cells.rev();
+        assert_eq!(cells.range_unit_under(km), Some(RangeUnit::Km));
+        let mi = cells.vehicle_changed(Quantity::VEHICLE_BITS, RangeUnit::Mi);
+        assert_eq!(cells.range_unit_under(km), None);
+        assert_eq!(cells.range_unit_under(mi), Some(RangeUnit::Mi));
     }
 
     #[test]

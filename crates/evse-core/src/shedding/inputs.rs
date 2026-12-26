@@ -238,7 +238,7 @@ impl GridInputs {
     pub fn observe(
         &mut self,
         rev: u32,
-        configured: u8,
+        configured: u16,
         readings: &[Option<RawReading>; Quantity::COUNT],
         refresh_delay_s: u16,
         ev: &EvCurrent,

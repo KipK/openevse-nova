@@ -10,10 +10,10 @@ use shedding_support::{limits, Unit};
 use InputStatus::{Error, Live, Missing, Stale, Waiting};
 use Quantity::{BatteryPower, GridCurrentL1, GridPower, SolarPower};
 
-/// Shedding by power, 60 s of refresh delay, all eight topics configured.
+/// Shedding by power, 60 s of refresh delay, every topic configured.
 fn unit() -> Unit {
     let mut u = Unit::new(limits(9_000, 0), 0);
-    u.configured = u8::MAX;
+    u.configured = u16::MAX;
     u
 }
 

@@ -6,11 +6,14 @@
 use api::mqtt::announce::{Announced, Pass, Step};
 use api::mqtt::discovery::{write_config, Choices, Component, Device, EntityRow, ENTITIES};
 use api::mqtt::publish::{observe, Observation};
-use api::state::{EnergyView, ScheduleView, SheddingView, Snapshot, SolarView, StateContext};
+use api::state::{
+    EnergyView, ScheduleView, SheddingView, Snapshot, SolarView, StateContext, VehicleView,
+};
 use config::clock::ClockStatus;
 use config::{PinStatus, Warnings};
 use evse_core::charger::{ChargeStatus, Charger, ChargerConfig, LinkStatus, Mode, UserSettings};
 use evse_core::constraints::Gates;
+use evse_core::measurement::{Quantity, RangeUnit};
 use evse_core::schedule::Schedule;
 use evse_core::shedding::shedder::SheddingState;
 use serde_json::Value;
@@ -33,10 +36,14 @@ pub fn row(key: &str) -> &'static EntityRow {
         .unwrap_or_else(|| panic!("no entity {key}"))
 }
 
+/// The entities, and those with a second component, for the settings.
+pub const PASS_STEPS: usize = 62 + 7;
+
 pub const CHOICES: Choices = Choices {
     installer_max_ma: 32_000,
     solar: false,
     scheduled: false,
+    range_unit: RangeUnit::Km,
 };
 
 pub fn text(
@@ -94,6 +101,7 @@ impl Unit {
                 schedule_enabled: false,
                 schedule_rev: 0,
                 schedule: ScheduleView::EMPTY,
+                vehicle: VehicleView::EMPTY,
                 energy: EnergyView::default(),
             },
         }
@@ -107,6 +115,16 @@ impl Unit {
             SheddingState::Off
         };
         self.ctx.schedule_enabled = schedule;
+    }
+
+    /// Which topics of the car are set, in the order of [`Quantity::VEHICLE`], and the unit.
+    pub fn vehicle(&mut self, topics: [bool; 4], unit: RangeUnit) {
+        self.ctx.vehicle.topics = Quantity::VEHICLE
+            .into_iter()
+            .zip(topics)
+            .filter(|(_, set)| *set)
+            .fold(0, |bits, (quantity, _)| bits | 1 << quantity.index());
+        self.ctx.vehicle.status.range_unit = unit;
     }
 
     pub fn mode(&mut self, mode: Mode) {
@@ -142,6 +160,6 @@ pub fn drain(
         let mut payload = String::new();
         pass.write(step, &device(), &mut payload).unwrap();
         out.push((step, payload));
-        assert!(out.len() <= 61, "a pass has 61 steps");
+        assert!(out.len() <= PASS_STEPS, "a pass has {PASS_STEPS} steps");
     }
 }

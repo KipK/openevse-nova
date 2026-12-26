@@ -15,8 +15,8 @@
 # Needs:  source ~/.cargo/env && . ~/export-esp.sh
 # Output: dist/nova-<kind>-<chip>.bin (app image) and .merged.bin (bootloader + partition table
 #         [+ nvs image] + app, for esp-emu), plus the size report. Fails when the app image is larger
-#         than its gate: 1,372,864 B for `release` (no TLS: the 1,572,864 B bound, 80 % of the 1,966,080 B OTA
-#         slot, minus the 200,000 B kept for TLS 1.3 only with `embedded-tls`; spec firmware-runtime, M6), 1,572,864 B for `test` and `emu`, which
+#         than its gate: 1,422,864 B for `release` (no TLS: the 1,572,864 B bound, 80 % of the 1,966,080 B OTA
+#         slot, minus the 150,000 B kept for TLS 1.3 only with `embedded-tls`; spec firmware-runtime, M6), 1,572,864 B for `test` and `emu`, which
 #         never ship and never carry TLS (`m1-web-ui` design D13). NOVA_SIZE_GATE overrides the gate of any kind
 #         (to lower it, for the "Oversized image" check). build.rs also fails when the embedded UI exceeds
 #         118,784 B gzipped.
@@ -69,14 +69,15 @@ else
 fi
 cd "$(dirname "$0")"
 # Size gates (`m1-web-ui` design D13, owner Q1, 2026-12-14; raised from 1,074,560 / 1,474,560 B by the
-# owner on 2026-12-16, task 6.6). `release` is 1,372,864 B: 1,572,864 B
-# minus the 200,000 B kept free for TLS (`m1-firmware-integration` D14 had 400,000 B; lowered by the owner
-# on 2026-12-19, `m2-mqtt-client` D2/A7: TLS 1.3 only, `embedded-tls`, in M6). `test` and `emu`
+# owner on 2026-12-16, task 6.6). `release` is 1,422,864 B: 1,572,864 B
+# minus the 150,000 B kept free for TLS (`m1-firmware-integration` D14 had 400,000 B; lowered by the owner
+# to 200,000 B on 2026-12-19, `m2-mqtt-client` D2/A7: TLS 1.3 only, `embedded-tls`, in M6; and to
+# 150,000 B on 2026-12-25, `m3-vehicle-data`: the TLS size itself is measured in M6). `test` and `emu`
 # images are never shipped and never carry TLS, so they are gated at 1,572,864 B, which leaves room
 # for the UI that every kind embeds (at most 108 KB). There is no TLS image kind yet; the M6 one is gated at
 # 1,572,864 B, for that kind only. NOVA_SIZE_GATE overrides the gate of any kind (to lower it).
 case "$kind" in
-  release) gate=${NOVA_SIZE_GATE:-1372864} ;;
+  release) gate=${NOVA_SIZE_GATE:-1422864} ;;
   *) gate=${NOVA_SIZE_GATE:-1572864} ;;
 esac
 target=xtensa-$chip-none-elf

@@ -1,6 +1,8 @@
-# Arrêter cette charge après une durée ou une énergie
+# Une limite pour cette charge
 
-Limitez cette recharge en heures ou en kWh. Nova compte dès **Appliquer la limite**, ou au branchement si la voiture est débranchée. Les pauses sont exclues. La voiture peut s’arrêter plus tôt.
+Arrêtez après une durée ou une énergie (kWh) : Nova compte dès **Appliquer la limite**, ou au branchement si la voiture est débranchée. Les pauses sont exclues.
+
+Ou arrêtez à un niveau de **Batterie** ou à une **Autonomie**, si Nova reçoit les valeurs de la voiture : seule une nouvelle valeur arrête la charge. La voiture peut s’arrêter plus tôt.
 
 Débranchez ou choisissez **Enlever la limite** pour l’effacer. Une nouvelle limite la remplace.
 

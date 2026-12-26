@@ -805,6 +805,7 @@ fn context(firmware_update: Option<FirmwareProgress>) -> StateContext {
         schedule_enabled: false,
         schedule_rev: 0,
         schedule: crate::state::ScheduleView::EMPTY,
+        vehicle: crate::state::VehicleView::EMPTY,
         energy: Default::default(),
     }
 }

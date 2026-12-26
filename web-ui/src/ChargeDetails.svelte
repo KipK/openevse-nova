@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { formatDuration } from './lib/charge';
+  import { formatDuration, hoursMinutes } from './lib/charge';
   import { capSources, type createConnection } from './lib/connection.svelte';
   import { energyView, measurementView, voltageSource } from './lib/health';
   import { t, formatNumber, formatTime } from './lib/i18n.svelte';
   import { gateKey, pausedByShedding } from './lib/shedding';
+  import { carAge, carText, rangeKind } from './lib/vehicle';
 
   let { connection, now, amps, chargingElapsed }: {
     connection: ReturnType<typeof createConnection>;
@@ -30,6 +31,29 @@
     { field: 'voltage_mv', label: 'details.voltage', format: (value: number) => t('unit.voltage', { value: Math.round(value / 1000) }) },
     { field: 'power_w', label: 'charge.power', format: (value: number) => t('unit.kw_value', { value: formatNumber(value / 1000) }) },
   ];
+  // The values of the car that are there. Its ages and its remaining time go on without a new state.
+  const car = $derived.by(() => {
+    const vehicle = state?.vehicle;
+    if (!vehicle) return [];
+    const sinceMs = connection.elapsed(now);
+    const rows: { label: string; value: string; updated?: string }[] = [];
+    const range = rangeKind(vehicle);
+    for (const kind of ['soc_pct', ...range ? [range] : []] as const) {
+      const value = vehicle[kind];
+      if (value == null) continue;
+      const age = carAge(vehicle, kind, sinceMs);
+      rows.push({
+        label: kind === 'soc_pct' ? 'limit.soc' : 'limit.range', value: carText(kind, value),
+        updated: age === null ? t('vehicle.age_unknown') : t('vehicle.updated', { duration: hoursMinutes(Math.max(60, age)) }),
+      });
+    }
+    const left = (vehicle.charge_time_left_s ?? 0) - sinceMs / 1000;
+    if (left > 0) rows.push({ label: 'details.car_time_left', value: hoursMinutes(Math.ceil(left / 60) * 60) });
+    if (vehicle.charge_limit_pct != null) {
+      rows.push({ label: 'details.car_limit', value: carText('soc_pct', vehicle.charge_limit_pct) });
+    }
+    return rows;
+  });
   const session = [
     { label: 'charge.energy', value: () => state?.energy.session_wh, format: (value: number) => t('unit.energy', { value: formatNumber(value / 1000) }) },
     { label: 'charge.time', value: () => state?.energy.session_charge_time_s, format: (value: number) => formatDuration(value + chargingElapsed) },
@@ -97,6 +121,13 @@
     <div class:historical={result.show === 'greyed'}>
       <dt>{t(item.label)}</dt>
       <dd>{result.show === 'none' ? missing : item.format(result.value)}</dd>
+    </div>
+  {/each}
+  {#each car as item (item.label)}
+    <div class:historical={health.layer === 'browser'}>
+      <dt>{t(item.label)}</dt>
+      <dd>{item.value}</dd>
+      {#if item.updated}<dd class="source">{item.updated}</dd>{/if}
     </div>
   {/each}
   <div class:historical={health.layer === 'browser'}>

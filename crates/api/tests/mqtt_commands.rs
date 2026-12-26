@@ -10,10 +10,12 @@ mod link_support;
 
 use api::command::{command_of, Outcome};
 use api::mqtt::command::{Admission, Commands, Message, COMMANDS, PAYLOAD_MAX, PER_WINDOW};
-use api::mqtt::dispatch::ReadingCells;
+use api::mqtt::dispatch::{dispatch, vehicle_bits, Dispatched, ReadingCells, SessionRx};
 use api::mqtt::publish::{observe, Scheduler, Topic};
 use api::queue::Slots;
-use api::state::{EnergyView, ScheduleView, SheddingView, Snapshot, SolarView, StateContext};
+use api::state::{
+    EnergyView, ScheduleView, SheddingView, Snapshot, SolarView, StateContext, VehicleView,
+};
 use charger_support::house::House;
 use charger_support::week::{at, car, night, BY_USER, NIGHT};
 use config::clock::ClockStatus;
@@ -22,6 +24,7 @@ use config::{
 };
 use evse_core::charger::{Accepted, Command, LimitValue, Mode, Rejected, PLAUSIBLE_UNIX_S};
 use evse_core::constraints::{Gate, Gates};
+use evse_core::measurement::{Quantity, RangeUnit};
 use evse_core::schedule::Schedule;
 use proptest::prelude::*;
 
@@ -140,6 +143,17 @@ impl Nova {
         self.receive(&format!("{BASE}/set/{name}"), payload, false)
     }
 
+    /// The vehicle settings are stored with this unit and all four topics, then the session starts
+    /// again under them.
+    fn store_vehicle(&mut self, unit: RangeUnit) {
+        let rev = self
+            .gate
+            .cells
+            .vehicle_changed(vehicle_bits(["x"; 4]), unit);
+        self.house.store_vehicle(unit);
+        self.gate.commands.start_session(rev, true);
+    }
+
     fn refusal(&mut self) -> Option<String> {
         self.gate.refusal(self.house.h.now)
     }
@@ -182,7 +196,7 @@ fn http(path: &str, body: &str) -> Command {
 /// Every command, in the order of the table, with the HTTP request that gives the same one.
 #[test]
 fn every_command_is_the_one_of_the_http_route() {
-    let requests: [(&str, &str, &str, &str); 16] = [
+    let requests: [(&str, &str, &str, &str); 18] = [
         ("mode", "normal", "mode", r#"{"mode":"normal"}"#),
         ("mode", "off", "mode", r#"{"mode":"off"}"#),
         ("mode", "solar", "mode", r#"{"mode":"solar"}"#),
@@ -213,6 +227,18 @@ fn every_command_is_the_one_of_the_http_route() {
             "3600",
             "session-limit",
             r#"{"duration_s":3600}"#,
+        ),
+        (
+            "session_limit_soc_pct",
+            "80",
+            "session-limit",
+            r#"{"soc_pct":80}"#,
+        ),
+        (
+            "session_limit_range",
+            "200",
+            "session-limit",
+            r#"{"range_km":200}"#,
         ),
         ("pause", "PRESS", "pause", "{}"),
         ("resume", "PRESS", "resume", "{}"),
@@ -264,6 +290,33 @@ fn a_refusal_carries_the_members_of_the_http_answer() {
                 max_wh: 200_000,
             }),
             r#""energy_out_of_range","min_wh":1000,"max_wh":200000"#,
+        ),
+        (
+            rejected(Rejected::SocOutOfRange {
+                min_pct: 1,
+                max_pct: 100,
+            }),
+            r#""soc_out_of_range","min_pct":1,"max_pct":100"#,
+        ),
+        (
+            rejected(Rejected::RangeOutOfRange {
+                unit: RangeUnit::Km,
+                min: 10,
+                max: 1_000,
+            }),
+            r#""range_out_of_range","min_km":10,"max_km":1000"#,
+        ),
+        (
+            rejected(Rejected::RangeOutOfRange {
+                unit: RangeUnit::Mi,
+                min: 10,
+                max: 1_000,
+            }),
+            r#""range_out_of_range","min_mi":10,"max_mi":1000"#,
+        ),
+        (
+            rejected(Rejected::VehicleValueUnavailable),
+            r#""vehicle_value_unavailable""#,
         ),
         (rejected(Rejected::ClockNotSet), r#""clock_not_set""#),
         (rejected(Rejected::ModeOff), r#""mode_off""#),
@@ -527,7 +580,12 @@ fn scenario_boost_stopped() {
 fn zero_with_nothing_to_remove_is_accepted_and_changes_nothing() {
     let mut nova = Nova::charging();
     let before = nova.house.h.ch.state(nova.house.h.now).settings_rev;
-    for name in ["session_limit_wh", "session_limit_s"] {
+    for name in [
+        "session_limit_wh",
+        "session_limit_s",
+        "session_limit_soc_pct",
+        "session_limit_range",
+    ] {
         assert_eq!(nova.set(name, "0"), Fate::Settled);
     }
     for name in ["boost_s", "temporary_limit"] {
@@ -536,6 +594,147 @@ fn zero_with_nothing_to_remove_is_accepted_and_changes_nothing() {
     let now = nova.house.h.now;
     assert_eq!(nova.house.h.ch.state(now).settings_rev, before);
     assert_eq!(nova.refusal(), None);
+}
+
+/// "whatever its unit": the unit may have changed since the limit was set.
+#[test]
+fn zero_removes_a_limit_of_its_own_kind_whatever_its_unit() {
+    for (limit, removed_by) in [
+        (LimitValue::EnergyWh(10_000), "session_limit_wh"),
+        (LimitValue::DurationS(3_600), "session_limit_s"),
+        (LimitValue::SocPct(80), "session_limit_soc_pct"),
+        (LimitValue::RangeKm(300), "session_limit_range"),
+        (LimitValue::RangeMi(300), "session_limit_range"),
+    ] {
+        for name in [
+            "session_limit_wh",
+            "session_limit_s",
+            "session_limit_soc_pct",
+            "session_limit_range",
+        ] {
+            let topic = format!("{BASE}/set/{name}");
+            let msg = Message {
+                topic: &topic,
+                payload: b"0",
+                retained: false,
+            };
+            let mut gate = Gatekeeper::new();
+            let command = match gate.admit(&msg, Some(limit), 0) {
+                Admission::Submit(admitted) => Some(admitted.into_parts().0),
+                _ => None,
+            };
+            let expected = (name == removed_by).then_some(Command::ClearSessionLimit);
+            assert_eq!(command, expected, "{limit:?} {name}");
+            assert_eq!(gate.refusal(0), None);
+        }
+    }
+}
+
+// "Vehicle limits can be set over MQTT"
+
+#[test]
+fn scenario_eighty_percent() {
+    let mut nova = Nova::charging();
+    nova.store_vehicle(RangeUnit::Km);
+    nova.house.car_tells(Quantity::VehicleSoc, "62");
+    assert_eq!(nova.set("session_limit_soc_pct", "80"), Fate::Accepted);
+    assert_eq!(nova.session_limit(), Some(LimitValue::SocPct(80)));
+    assert_eq!(nova.refusal(), None);
+}
+
+#[test]
+fn scenario_range_in_miles() {
+    let mut nova = Nova::charging();
+    nova.store_vehicle(RangeUnit::Mi);
+    nova.house.car_tells(Quantity::VehicleRange, "150");
+    assert_eq!(nova.set("session_limit_range", "200"), Fate::Accepted);
+    assert_eq!(nova.session_limit(), Some(LimitValue::RangeMi(200)));
+}
+
+#[test]
+fn scenario_car_silent() {
+    let mut nova = Nova::charging();
+    nova.store_vehicle(RangeUnit::Km);
+    nova.set("session_limit_wh", "10000");
+    assert_eq!(nova.set("session_limit_soc_pct", "80"), Fate::Refused);
+    assert_eq!(
+        nova.refusal().unwrap(),
+        r#"{"event_type":"refused","command":"session_limit_soc_pct","reason":"vehicle_value_unavailable"}"#
+    );
+    assert_eq!(nova.session_limit(), Some(LimitValue::EnergyWh(10_000)));
+}
+
+#[test]
+fn scenario_automation_that_repeats_the_limit() {
+    let mut nova = Nova::charging();
+    nova.store_vehicle(RangeUnit::Km);
+    nova.house.car_tells(Quantity::VehicleSoc, "79");
+    assert_eq!(nova.set("session_limit_soc_pct", "80"), Fate::Accepted);
+    nova.house.car_tells(Quantity::VehicleSoc, "80");
+    nova.house.run(60_000);
+    assert!(!nova.house.is_charging());
+    let from = nova.house.h.sent.len();
+    for value in ["80", "unavailable"] {
+        nova.house.car_tells(Quantity::VehicleSoc, value);
+        assert_eq!(nova.set("session_limit_soc_pct", "80"), Fate::Accepted);
+        nova.house.run(60_000);
+        assert_eq!(nova.refusal(), None, "{value}");
+        let limit = nova.house.h.ch.session_limit().unwrap().limit;
+        assert_eq!(limit.value, LimitValue::SocPct(80));
+        assert!(limit.reached, "{value}");
+    }
+    assert_eq!(nova.house.wakes(from), 0);
+    assert!(!nova.house.is_charging());
+}
+
+#[test]
+fn scenario_removed_without_a_value() {
+    let mut nova = Nova::charging();
+    nova.store_vehicle(RangeUnit::Km);
+    nova.house.car_tells(Quantity::VehicleSoc, "62");
+    assert_eq!(nova.set("session_limit_soc_pct", "80"), Fate::Accepted);
+    nova.house.car_tells(Quantity::VehicleSoc, "unavailable");
+    assert_eq!(nova.set("session_limit_soc_pct", "0"), Fate::Accepted);
+    assert_eq!(nova.session_limit(), None);
+    assert_eq!(nova.refusal(), None);
+}
+
+/// Of the spec `mqtt`: the settings of MQTT or of the car are stored while a session runs. What it
+/// still receives is worth nothing, a command as well as a value.
+#[test]
+fn scenario_message_of_the_earlier_session() {
+    let topics = [("car/range", Quantity::VehicleRange)];
+    for vehicle_store in [false, true] {
+        let mut nova = Nova::charging();
+        nova.store_vehicle(RangeUnit::Km);
+        let cells = &nova.gate.cells;
+        let mut rx = SessionRx::new(cells.rev(), false);
+        let bits = vehicle_bits(["", "car/range", "", ""]);
+        if vehicle_store {
+            cells.vehicle_changed(bits, RangeUnit::Mi);
+        } else {
+            cells.settings_changed(bits);
+        }
+        let told = dispatch(cells, &mut rx, &topics, "car/range", b"200", false, 10);
+        assert_eq!(told, Dispatched::StaleSession);
+        assert!(cells.snapshot().readings.iter().all(Option::is_none));
+        for (name, payload) in [("session_limit_range", "300"), ("pause", "PRESS")] {
+            assert_eq!(nova.set(name, payload), Fate::Settled);
+        }
+        assert_eq!(nova.refusal(), None);
+        // The next session has the unit that is stored.
+        let rev = nova.gate.cells.rev();
+        nova.gate.commands.start_session(rev, true);
+        let expected = if vehicle_store {
+            LimitValue::RangeMi(300)
+        } else {
+            LimitValue::RangeKm(300)
+        };
+        assert_eq!(
+            nova.gate.command("session_limit_range", b"300", 0),
+            Some(Command::SetSessionLimit(expected))
+        );
+    }
 }
 
 // "The temporary limit takes a current and a duration in one message"
@@ -616,6 +815,9 @@ fn other_malformed_payloads_are_refused() {
         ("current_limit_ma", "8 000"),
         ("current_limit_ma", ""),
         ("boost_s", "None"),
+        ("session_limit_soc_pct", "80.5"),
+        ("session_limit_soc_pct", "None"),
+        ("session_limit_range", "200 km"),
         ("temporary_limit", "8000  7200"),
         ("temporary_limit", "8000\t7200"),
         ("temporary_limit", "8000 7200 1"),
@@ -920,6 +1122,7 @@ impl Publisher {
             schedule_enabled: false,
             schedule_rev: 0,
             schedule: ScheduleView::read(ch),
+            vehicle: VehicleView::EMPTY,
             energy: EnergyView::default(),
         };
         let schedule = Schedule::default();
@@ -1011,13 +1214,15 @@ enum Event {
 }
 
 /// The names the spec gives, not those of the table.
-const NAMES: [&str; 11] = [
+const NAMES: [&str; 13] = [
     "mode",
     "current_limit_ma",
     "temporary_limit",
     "boost_s",
     "session_limit_wh",
     "session_limit_s",
+    "session_limit_soc_pct",
+    "session_limit_range",
     "pause",
     "resume",
     "boost",

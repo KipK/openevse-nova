@@ -8,6 +8,7 @@ use config::{PinStatus, Warnings};
 use evse_core::charger::{
     BoostView, ChargeStatus, Charger, ChargerConfig, LimitValue, LinkStatus, PauseCause, PausedBy,
     ScheduleStatus, SessionLimit, SessionLimitView, TemporarySetting, UserSettings, Value,
+    VehicleStatus, VehicleValue,
 };
 use evse_core::constraints::{Gate, Gates};
 use evse_core::schedule::{Schedule, Slot, Slots};
@@ -15,7 +16,9 @@ use evse_core::solar::{self, SolarStatus};
 use proptest::prelude::*;
 
 use super::*;
-use crate::state::{EnergyView, ScheduleView, SheddingView, SolarView, SNAPSHOT_MAX_AGE_MS};
+use crate::state::{
+    EnergyView, ScheduleView, SheddingView, SolarView, VehicleView, SNAPSHOT_MAX_AGE_MS,
+};
 
 /// What core 1 publishes and core 0 knows, from which each step observes.
 struct Rig {
@@ -55,6 +58,7 @@ impl Rig {
                 schedule_enabled: false,
                 schedule_rev: 0,
                 schedule: ScheduleView::EMPTY,
+                vehicle: VehicleView::EMPTY,
                 energy: EnergyView::default(),
             },
             schedule: Schedule::default(),
@@ -309,6 +313,150 @@ fn limits_not_in_force_read_zero_and_the_temporary_limit_needs_the_clock() {
     assert_eq!(rig.payload(Topic::TemporaryLimitMa), "10000");
 }
 
+/// The topics of `quantities` are set, and no value of the car is available yet.
+fn car(quantities: &[Quantity], range_unit: RangeUnit) -> VehicleView {
+    VehicleView {
+        topics: quantities.iter().fold(0, |bits, q| bits | 1 << q.index()),
+        status: VehicleStatus {
+            range_unit,
+            ..VehicleStatus::default()
+        },
+    }
+}
+
+fn told(value: u32) -> Option<VehicleValue> {
+    Some(VehicleValue {
+        value,
+        received_at_ms: Some(0),
+    })
+}
+
+const VEHICLE_TOPICS: [Topic; 6] = [
+    Topic::VehicleSocPct,
+    Topic::VehicleRange,
+    Topic::VehicleChargeTimeLeftS,
+    Topic::VehicleChargeLimitPct,
+    Topic::SessionLimitSocPct,
+    Topic::SessionLimitRange,
+];
+
+/// `62.4` on the topic of the car is 62 in the charger's view (`evse-core`).
+#[test]
+fn scenario_limit_at_eighty_percent() {
+    let mut rig = Rig::new();
+    rig.ctx.vehicle = car(&[Quantity::VehicleSoc], RangeUnit::Km);
+    rig.ctx.vehicle.status.soc_pct = told(62);
+    rig.ctx.session_limit = session_limit(LimitValue::SocPct(80), 0);
+    let out = rig.drain(0);
+    for (topic, payload) in [
+        (Topic::SessionLimitKind, "soc"),
+        (Topic::SessionLimitSocPct, "80"),
+        (Topic::VehicleSocPct, "62"),
+        (Topic::SessionLimitWh, "0"),
+        (Topic::SessionLimitUsedWh, "0"),
+        (Topic::SessionLimitS, "0"),
+        (Topic::SessionLimitUsedS, "0"),
+    ] {
+        assert_eq!(get(&out, topic), Some(payload), "{topic:?}");
+    }
+}
+
+/// The charger's view has no value any more after 86400 s (`evse-core`).
+#[test]
+fn scenario_car_silent() {
+    let mut rig = Rig::new();
+    rig.ctx.vehicle = car(&Quantity::VEHICLE, RangeUnit::Km);
+    let out = rig.drain(0);
+    for topic in [
+        Topic::VehicleSocPct,
+        Topic::VehicleRange,
+        Topic::VehicleChargeTimeLeftS,
+        Topic::VehicleChargeLimitPct,
+    ] {
+        assert_eq!(get(&out, topic), Some("None"), "{topic:?}");
+    }
+    // The limits are settings: none is in force.
+    assert_eq!(get(&out, Topic::SessionLimitSocPct), Some("0"));
+    assert_eq!(get(&out, Topic::SessionLimitRange), Some("0"));
+}
+
+#[test]
+fn scenario_nothing_set() {
+    let mut rig = Rig::new();
+    // A limit that was set before its topic was emptied brings no topic back.
+    rig.ctx.session_limit = session_limit(LimitValue::SocPct(80), 0);
+    let out = rig.drain(0);
+    assert!(out.iter().all(|(t, _)| !VEHICLE_TOPICS.contains(t)));
+    assert_eq!(get(&out, Topic::SessionLimitKind), Some("soc"));
+}
+
+#[test]
+fn each_topic_of_the_car_exists_with_its_own_setting() {
+    for (quantity, topics) in [
+        (
+            Quantity::VehicleSoc,
+            &[Topic::VehicleSocPct, Topic::SessionLimitSocPct][..],
+        ),
+        (
+            Quantity::VehicleRange,
+            &[Topic::VehicleRange, Topic::SessionLimitRange],
+        ),
+        (
+            Quantity::VehicleChargeTimeLeft,
+            &[Topic::VehicleChargeTimeLeftS],
+        ),
+        (
+            Quantity::VehicleChargeLimit,
+            &[Topic::VehicleChargeLimitPct],
+        ),
+    ] {
+        let mut rig = Rig::new();
+        rig.ctx.vehicle = car(&[quantity], RangeUnit::Km);
+        let mut got: Vec<Topic> = rig.drain(0).into_iter().map(|(t, _)| t).collect();
+        got.retain(|t| VEHICLE_TOPICS.contains(t));
+        got.sort_by_key(|t| *t as usize);
+        assert_eq!(got, topics, "{quantity:?}");
+    }
+}
+
+/// The unit may have changed since the limit was set: never a number of the other unit.
+#[test]
+fn a_limit_in_range_reads_in_its_own_unit_only() {
+    for (unit, limit, expected) in [
+        (RangeUnit::Km, LimitValue::RangeKm(300), "300"),
+        (RangeUnit::Mi, LimitValue::RangeMi(200), "200"),
+        (RangeUnit::Mi, LimitValue::RangeKm(300), "None"),
+        (RangeUnit::Km, LimitValue::RangeMi(200), "None"),
+    ] {
+        let mut rig = Rig::new();
+        rig.ctx.vehicle = car(&[Quantity::VehicleRange], unit);
+        rig.ctx.vehicle.status.range = told(150);
+        rig.ctx.session_limit = session_limit(limit, 0);
+        let out = rig.drain(0);
+        assert_eq!(get(&out, Topic::SessionLimitKind), Some("range"));
+        assert_eq!(get(&out, Topic::SessionLimitRange), Some(expected));
+        assert_eq!(get(&out, Topic::VehicleRange), Some("150"));
+    }
+}
+
+#[test]
+fn the_charge_time_left_of_the_car_is_refreshed_not_followed() {
+    let mut rig = Rig::new();
+    rig.ctx.vehicle = car(&[Quantity::VehicleChargeTimeLeft], RangeUnit::Km);
+    let topic = Topic::VehicleChargeTimeLeftS;
+    rig.ctx.vehicle.status.charge_ends_at_ms = Some(3_600_000);
+    let out = rig.publications_of(topic, 0, 60_000, 500);
+    assert_eq!(out, [(0, "3600".to_string())]);
+    // The car tells another end, then nothing: `None`, not the `0` of the other remaining times.
+    rig.ctx.vehicle.status.charge_ends_at_ms = Some(1_860_000);
+    assert_eq!(get(&rig.drain(60_000), topic), Some("1800"));
+    rig.ctx.vehicle.status.charge_ends_at_ms = None;
+    assert_eq!(get(&rig.drain(65_000), topic), Some("None"));
+    // The same once the time has run out.
+    rig.ctx.vehicle.status.charge_ends_at_ms = Some(70_000);
+    assert_eq!(rig.drain(70_000).len(), 0);
+}
+
 #[test]
 fn scenario_options_off() {
     let mut rig = Rig::new();
@@ -317,7 +465,7 @@ fn scenario_options_off() {
         .into_iter()
         .filter(|t| TOPICS[*t as usize].cond != Cond::Always)
         .collect();
-    assert_eq!(optional.len(), 16);
+    assert_eq!(optional.len(), 22);
     assert!(out.iter().all(|(t, _)| !optional.contains(t)), "{out:?}");
     assert_eq!(out.len(), TOPICS.len() - optional.len());
 }
@@ -459,6 +607,11 @@ fn every_topic_publishes_its_own_source() {
     rig.ctx.schedule.status.in_slot = Some(true);
     rig.schedule.goal_wh = Some(5_000);
     rig.unix_s = Some(1_390);
+    rig.ctx.vehicle = car(&Quantity::VEHICLE, RangeUnit::Mi);
+    rig.ctx.vehicle.status.soc_pct = told(62);
+    rig.ctx.vehicle.status.range = told(312);
+    rig.ctx.vehicle.status.charge_ends_at_ms = Some(111_000);
+    rig.ctx.vehicle.status.charge_limit_pct = told(90);
 
     let out = rig.drain(0);
     let warnings = state_doc(&rig.snapshot, 0, &rig.ctx).warnings.join(",");
@@ -510,6 +663,12 @@ fn every_topic_publishes_its_own_source() {
         (Topic::ScheduleGoalWh, "5000"),
         (Topic::ScheduleNextChangeS, "120"),
         (Topic::ScheduleSlots, "none"),
+        (Topic::VehicleSocPct, "62"),
+        (Topic::VehicleRange, "312"),
+        (Topic::VehicleChargeTimeLeftS, "111"),
+        (Topic::VehicleChargeLimitPct, "90"),
+        (Topic::SessionLimitSocPct, "0"),
+        (Topic::SessionLimitRange, "0"),
     ];
     assert_eq!(expected.map(|(t, _)| t), Topic::ALL);
     for (topic, payload) in expected {

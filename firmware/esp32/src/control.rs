@@ -18,9 +18,8 @@ use core::sync::atomic::Ordering;
 use api::console::{effect_name, outcome_name};
 use api::energy::GuAnswer;
 use api::installer::apply_to_charger;
-use api::mqtt::dispatch::configured_bits;
 use api::queue::{SLOTS as SLOT_COUNT, Ticket};
-use api::state::{PUBLISH_PERIOD_MS, ScheduleView, SheddingView, Snapshot, SolarView};
+use api::state::{PUBLISH_PERIOD_MS, ScheduleView, SheddingView, Snapshot, SolarView, VehicleView};
 use config::ConfigManager;
 use embassy_futures::select::{Either3, select3};
 use embassy_time::Instant;
@@ -79,13 +78,14 @@ pub fn build(config: &ConfigManager, hint: Option<StartHint>) -> &'static mut Ch
     APPLIER.lock(|a| *a.borrow_mut() = applier);
     // Before the first turn (`m2-load-shedding` D1, D8, `m2-solar-divert` D7): no turn runs with
     // shedding silently off, with a stored mode Solar and no solar settings, or without the topics
-    // Nova subscribes to (a later MQTT store sets them, `mqtt::completed`).
+    // Nova subscribes to (a later MQTT or vehicle store sets them, `mqtt::completed`).
     store_grid_settings(config);
     // Likewise the schedule: a unit restored in mode Scheduled waits for its slots from the first
     // decision, never for a schedule that is not there yet.
     store_schedule(config);
     follow_schedule(charger);
-    MQTT_READINGS.settings_changed(configured_bits(config.mqtt()));
+    MQTT_READINGS.mqtt_stored(config.mqtt(), config.vehicle());
+    MQTT_READINGS.vehicle_stored(config.vehicle());
     charger
 }
 
@@ -109,6 +109,8 @@ struct Turn {
     next_publish_ms: u64,
     /// The time the last `handle_tick` was given.
     ticked_ms: u64,
+    /// The topics of the readings the charger took last (`observe_readings`).
+    configured: u16,
     /// Until when every turn writes `STATUS_READING` (a foreign switch's final check, `m1-ota`
     /// D5).
     status_watch_until_ms: u64,
@@ -446,12 +448,14 @@ impl Turn {
         let solar = SolarView::read(self.charger);
         let session_limit = self.charger.session_limit();
         let schedule = ScheduleView::read(self.charger);
+        let vehicle = VehicleView::read(self.charger, self.configured, now);
         publish_state(
             Snapshot::read(self.charger, now),
             shedding,
             solar,
             session_limit,
             schedule,
+            vehicle,
         );
         SLOTS.published(runs);
         SNAPSHOT_TO_CONFIG.signal(());
@@ -526,18 +530,24 @@ fn follow_schedule(charger: &mut Charger) -> bool {
     stored
 }
 
-/// The schedule, the shedding and solar settings and the grid readings for this turn
-/// (`m2-grid-voltage` D2, `m2-load-shedding` D1, D8), the settings first: the readings are judged
-/// with them. A plain function so that the 136 B snapshot stays on the stack and never joins the
-/// `control_task` future (it has no await).
+/// The schedule, the shedding and solar settings, the grid readings and the values of the car for
+/// this turn (`m2-grid-voltage` D2, `m2-load-shedding` D1, D8, `m3-vehicle-data` D1), the settings
+/// first: the readings are judged with them. A plain function so that the snapshot, about 210 B, stays
+/// on the stack and never joins the `control_task` future (it has no await). Returns the topics
+/// that are set, of the same snapshot as the readings.
+///
+/// The meter's readings go with `meter_rev`, which a store of the vehicle topics leaves alone:
+/// what shedding and solar charging learned stays (`m3-vehicle-data` I8).
 #[inline(never)]
-fn observe_grid(charger: &mut Charger) {
+fn observe_readings(charger: &mut Charger) -> u16 {
     follow_schedule(charger);
     let (shedding, solar) = GRID_SETTINGS.lock(|s| s.get());
     charger.set_shedding(shedding);
     charger.set_solar(solar);
     let snapshot = MQTT_READINGS.snapshot();
-    charger.observe_grid(snapshot.rev, snapshot.configured, &snapshot.readings);
+    charger.observe_grid(snapshot.meter_rev, snapshot.configured, &snapshot.readings);
+    charger.observe_vehicle(snapshot.rev, snapshot.range_unit, &snapshot.readings);
+    snapshot.configured
 }
 
 /// `control` (core 1): one turn per wake, in the order of design D4.
@@ -556,6 +566,7 @@ pub async fn control_task(
         tx,
         next_publish_ms: 0,
         ticked_ms: 0,
+        configured: 0,
         status_watch_until_ms: 0,
         status_served: 0,
         status_pending: None,
@@ -573,11 +584,11 @@ pub async fn control_task(
     // Bytes the wait below already took from the pipe.
     let mut rx_len = 0usize;
     loop {
-        // 0. The schedule, the shedding and solar settings and the grid readings, before every
+        // 0. The schedule, the shedding and solar settings, the grid and vehicle readings, before every
         // input call (`m2-grid-voltage` D2): one snapshot, called every turn (also with no reading
         // and on a rev change), so the link's `$SV` value and the load shedding cap are never
         // older than this turn.
-        observe_grid(turn.charger);
+        turn.configured = observe_readings(turn.charger);
         // 1-2. Inputs.
         if rx_len == 0 {
             rx_len = rx.try_read(&mut rx_buf).unwrap_or(0);

@@ -3,6 +3,7 @@
 
 use evse_core::charger::Rejected;
 use evse_core::constraints::Gates;
+use evse_core::measurement::RangeUnit;
 
 use crate::console::Refusal;
 use crate::lockout::Refused;
@@ -60,6 +61,12 @@ pub enum ApiError {
     DurationOutOfRange { min_s: u32, max_s: u32 },
     /// 422: a session limit in energy outside its range.
     EnergyOutOfRange { min_wh: u32, max_wh: u32 },
+    /// 422: a session limit in state of charge outside its range.
+    SocOutOfRange { min_pct: u32, max_pct: u32 },
+    /// 422: a session limit in range outside its bounds, which are in the unit of the request.
+    RangeOutOfRange { unit: RangeUnit, min: u32, max: u32 },
+    /// 409: a session limit on a value of the car that is not available in its unit.
+    VehicleValueUnavailable,
     /// 409: a temporary limit needs the wall clock.
     ClockNotSet,
     /// 409: mode Off.
@@ -156,6 +163,7 @@ impl ApiError {
             | Self::ScheduleOff
             | Self::SolarModeActive
             | Self::ScheduleModeActive
+            | Self::VehicleValueUnavailable
             | Self::BoostNotNeeded
             | Self::GateClosed(_)
             | Self::ControllerDisabled
@@ -178,6 +186,8 @@ impl ApiError {
             | Self::LimitOutOfRange { .. }
             | Self::DurationOutOfRange { .. }
             | Self::EnergyOutOfRange { .. }
+            | Self::SocOutOfRange { .. }
+            | Self::RangeOutOfRange { .. }
             | Self::InvalidImage { .. } => 422,
             Self::LengthRequired => 411,
             Self::ImageTooLarge { .. } => 413,
@@ -193,63 +203,68 @@ impl ApiError {
         }
     }
 
-    pub const fn code(self) -> &'static str {
-        match self {
-            Self::InvalidBody => "invalid_body",
-            Self::InvalidField { .. } | Self::InvalidPhases => "invalid_field",
-            Self::TextsTooLong { .. } => "texts_too_long",
-            Self::Unauthorized => "unauthorized",
-            Self::OriginRejected => "origin_rejected",
-            Self::NotFound => "not_found",
-            Self::MethodNotAllowed => "method_not_allowed",
-            Self::BodyTooLarge => "body_too_large",
-            Self::UnsupportedMediaType => "unsupported_media_type",
-            Self::UpgradeRequired => "upgrade_required",
-            Self::WrongPin => "wrong_pin",
-            Self::PinNotSet => "pin_not_set",
-            Self::PinAlreadySet => "pin_already_set",
-            Self::RecoveryRequired => "recovery_required",
-            Self::LockedOut { .. } => "locked_out",
-            Self::Busy => "busy",
-            Self::StorageError => "storage_error",
-            Self::LimitOutOfRange { .. } => "limit_out_of_range",
-            Self::DurationOutOfRange { .. } => "duration_out_of_range",
-            Self::EnergyOutOfRange { .. } => "energy_out_of_range",
-            Self::ClockNotSet => "clock_not_set",
-            Self::ModeOff => "mode_off",
-            Self::SolarOff => "solar_off",
-            Self::ScheduleOff => "schedule_off",
-            Self::SolarModeActive => "solar_mode_active",
-            Self::ScheduleModeActive => "schedule_mode_active",
-            Self::BoostNotNeeded => "boost_not_needed",
-            Self::GateClosed(_) => "gate_closed",
-            Self::ControllerDisabled => "controller_disabled",
-            Self::TooSoon { .. } => "too_soon",
-            Self::OutcomeUnknown => "outcome_unknown",
-            Self::StoredApplyPending => "stored_apply_pending",
-            Self::PauseNotConfirmed => "pause_not_confirmed",
-            Self::TooManyClients => "too_many_clients",
-            Self::ScanFailed => "scan_failed",
-            Self::LengthRequired => "length_required",
-            Self::ImageTooLarge { .. } => "image_too_large",
-            Self::PinRequired => "pin_required",
-            Self::OtaUnavailable => "ota_unavailable",
-            Self::UpdateInProgress => "update_in_progress",
-            Self::ImageNotConfirmed => "image_not_confirmed",
-            Self::LimitsNotSet => "limits_not_set",
-            Self::ChargeInProgress => "charge_in_progress",
-            Self::ConfirmationRequired => "confirmation_required",
-            Self::VehicleConnected => "vehicle_connected",
-            Self::ControllerStateUnknown => "controller_state_unknown",
-            Self::InvalidImage { .. } => "invalid_image",
-            Self::ConsoleDisabled => "console_disabled",
-            Self::LinkNotReady | Self::EnergyLinkNotReady => "link_not_ready",
-            Self::ImportNotAllowed => "import_not_allowed",
-            Self::ControllerTotalChanged => "controller_total_changed",
-            Self::SessionChanging => "session_changing",
-            Self::SavePending => "save_pending",
-            Self::CommandRefused(_) => "command_refused",
-        }
+    pub fn code(self) -> &'static str {
+        names!(self, ApiError {
+            InvalidBody => "invalid_body",
+            InvalidField => "invalid_field",
+            InvalidPhases => "invalid_field",
+            TextsTooLong => "texts_too_long",
+            Unauthorized => "unauthorized",
+            WrongPin => "wrong_pin",
+            OriginRejected => "origin_rejected",
+            NotFound => "not_found",
+            MethodNotAllowed => "method_not_allowed",
+            BodyTooLarge => "body_too_large",
+            UnsupportedMediaType => "unsupported_media_type",
+            UpgradeRequired => "upgrade_required",
+            PinNotSet => "pin_not_set",
+            PinAlreadySet => "pin_already_set",
+            RecoveryRequired => "recovery_required",
+            LockedOut => "locked_out",
+            Busy => "busy",
+            StorageError => "storage_error",
+            LimitOutOfRange => "limit_out_of_range",
+            DurationOutOfRange => "duration_out_of_range",
+            EnergyOutOfRange => "energy_out_of_range",
+            SocOutOfRange => "soc_out_of_range",
+            RangeOutOfRange => "range_out_of_range",
+            VehicleValueUnavailable => "vehicle_value_unavailable",
+            ClockNotSet => "clock_not_set",
+            ModeOff => "mode_off",
+            SolarOff => "solar_off",
+            ScheduleOff => "schedule_off",
+            SolarModeActive => "solar_mode_active",
+            ScheduleModeActive => "schedule_mode_active",
+            BoostNotNeeded => "boost_not_needed",
+            GateClosed => "gate_closed",
+            ControllerDisabled => "controller_disabled",
+            TooSoon => "too_soon",
+            OutcomeUnknown => "outcome_unknown",
+            StoredApplyPending => "stored_apply_pending",
+            PauseNotConfirmed => "pause_not_confirmed",
+            TooManyClients => "too_many_clients",
+            ScanFailed => "scan_failed",
+            LengthRequired => "length_required",
+            ImageTooLarge => "image_too_large",
+            PinRequired => "pin_required",
+            OtaUnavailable => "ota_unavailable",
+            UpdateInProgress => "update_in_progress",
+            ImageNotConfirmed => "image_not_confirmed",
+            LimitsNotSet => "limits_not_set",
+            ChargeInProgress => "charge_in_progress",
+            ConfirmationRequired => "confirmation_required",
+            VehicleConnected => "vehicle_connected",
+            ControllerStateUnknown => "controller_state_unknown",
+            InvalidImage => "invalid_image",
+            ConsoleDisabled => "console_disabled",
+            LinkNotReady => "link_not_ready",
+            ImportNotAllowed => "import_not_allowed",
+            ControllerTotalChanged => "controller_total_changed",
+            SessionChanging => "session_changing",
+            EnergyLinkNotReady => "link_not_ready",
+            SavePending => "save_pending",
+            CommandRefused => "command_refused",
+        })
     }
 
     /// The `Retry-After` header value, in seconds, for a 429.
@@ -285,6 +300,13 @@ impl From<Rejected> for ApiError {
             Rejected::EnergyOutOfRange { min_wh, max_wh } => {
                 Self::EnergyOutOfRange { min_wh, max_wh }
             }
+            Rejected::SocOutOfRange { min_pct, max_pct } => {
+                Self::SocOutOfRange { min_pct, max_pct }
+            }
+            Rejected::RangeOutOfRange { unit, min, max } => {
+                Self::RangeOutOfRange { unit, min, max }
+            }
+            Rejected::VehicleValueUnavailable => Self::VehicleValueUnavailable,
             Rejected::ClockNotSet => Self::ClockNotSet,
             Rejected::ModeOff => Self::ModeOff,
             Rejected::SolarOff => Self::SolarOff,

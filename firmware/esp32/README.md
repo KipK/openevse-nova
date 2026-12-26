@@ -53,14 +53,17 @@ the single-core path on any chip with `-- --features force-single-core` (implies
 
 MQTT (`src/mqtt.rs`, change `m2-mqtt-client`, design D3 to D8; details there, not repeated here): one `mqtt` task on
 core 0 runs a `minimq` client (MQTT 5 by default, 3.1.1 by setting) over one station TCP socket, with the settings of the
-`mqtt` record, no TLS. It subscribes to the eight raw-number topics (grid power, the current of L1, L2 and L3, voltage,
-power limit, battery power, solar power; readings in `shared::MQTT_READINGS`) and publishes a minimal state under its base topic, with a retained
+`mqtt` record, no TLS. It subscribes to the topics of the measurements, raw numbers (grid power, the current of L1, L2 and L3, voltage,
+power limit, battery power, solar power), and of the car (state of charge, range, remaining charge time, charge limit; all
+readings in `shared::MQTT_READINGS`) and publishes a minimal state under its base topic, with a retained
 `online` / `offline` availability as last will. It never sends RAPI, queues a command or writes flash
 (`crates/api/tests/mqtt_never_acts.rs`).
 - Routes (`src/installer_path.rs`, installer session): the one `mqtt` record has two resources, each PUT keeping the
   other part (`m2-measurements-page` D2, D3). `GET`/`PUT /api/v1/installer/mqtt`: the connection and its status.
   `GET`/`PUT /api/v1/installer/measurements`: the eight topics, `use_retained`, `mqtt_state` and the readings. A stored
-  PUT of either clears every reading and reconnects.
+  PUT of either clears every reading and reconnects. `GET`/`PUT /api/v1/installer/vehicle` (`m3-vehicle-data` D6): the
+  four topics of the car, a record of its own; a stored PUT clears the values of the car only and reconnects. The broker
+  may refuse a vehicle topic without ending the session: `refused` names it.
 - Sockets: the station stack has 12 slots (`src/net.rs`): embassy-net's DNS and DHCP sockets, mDNS, the SNTP query,
   the MQTT socket and the 7 HTTP connection sockets.
 - Heap rule (D5): a session takes 2 × 1024 B of TCP buffers, the `minimq` buffer (512 B receive, 1024 B transmit) and its
@@ -91,7 +94,7 @@ NOVA_LINT=1 firmware/esp32/build.sh <kind> <chip>   # clippy -D warnings for tha
 `build.sh` sets `NOVA_IMAGE`; `build.rs` refuses every other combination (design D13). Output:
 `dist/nova-<kind>-<chip>.bin` (app image) and `.merged.bin` (bootloader + partition table + optional
 `nvs` image + app, for esp-emu). The build fails above the gate of its kind
-(`m1-web-ui` design D13): 1,372,864 B for `release` (the 1,572,864 B bound minus the 200,000 B kept for TLS 1.3
+(`m1-web-ui` design D13): 1,422,864 B for `release` (the 1,572,864 B bound minus the 150,000 B kept for TLS 1.3
 only with `embedded-tls`, `m2-mqtt-client` D2, lowered from 400,000 B on 2026-12-19; the TLS images of M6 get 1,572,864 B, for that kind only), 1,572,864 B for `test` and `emu`, which
 are never shipped and carry no TLS; `NOVA_SIZE_GATE` overrides the gate of any kind (to lower it). `build.rs`
 also fails when the embedded UI (`ui/*`, zopfli gzip, `ui_pack.rs`) exceeds 118,784 B and prints its size; the
@@ -172,7 +175,7 @@ restart, and the old image reports `last_update_failed`.
   30 s dwell, and a user pause, an external stop or mode Off stays. If a drop never happens, core 1 stops honouring the hold
   400 s after it first saw it (`control: update hold of upload N outlived its bound of 400 s, the gate reopens`).
 - **Heap reserve.** A hold that the snapshot proves (the controller read asleep after Nova's accepted `$FS`, within 3 s) uses
-  the held reserve (44,576 B instead of 56,864 B: without the 24 hot read-cache lines); otherwise the full one (a foreign-confirmed upload has no hold to prove: always the full one). The upload logs
+  the held reserve (44,864 B instead of 57,152 B: without the 24 hot read-cache lines); otherwise the full one (a foreign-confirmed upload has no hold to prove: always the full one). The upload logs
   `ota: upload N: hold proven, held heap reserve` or `hold not proven, full heap reserve`.
 
 ### Hand-over note
@@ -254,7 +257,7 @@ ESP32 v1.0, running another firmware (upstream or the `fw-std` spike) under its 
    OTA from this image; the way back is the self-mark rollback of the update that installed it, or USB):
    ```sh
    source ~/.cargo/env && . ~/export-esp.sh
-   firmware/esp32/build.sh test esp32        # fails above 1,572,864 B (release: 1,372,864 B); prints the size
+   firmware/esp32/build.sh test esp32        # fails above 1,572,864 B (release: 1,422,864 B); prints the size
    python3 -c "import struct;d=open('firmware/esp32/dist/nova-test-esp32.bin','rb').read(24);print('min chip rev',struct.unpack('<H',d[15:17])[0])"
    ```
    The header must say 100 (a build without the setting says 300 and the 4 MB board's bootloader refuses it).

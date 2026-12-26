@@ -11,8 +11,9 @@ use proptest::prelude::*;
 use rapi::link::Observed;
 use solar_support::{grid, STEP_MS};
 
-const SHEDDING_TOPICS: u8 =
-    !(1 << Quantity::BatteryPower.index() | 1 << Quantity::SolarPower.index());
+const SHEDDING_TOPICS: u16 = !(1 << Quantity::BatteryPower.index()
+    | 1 << Quantity::SolarPower.index()
+    | Quantity::VEHICLE_BITS);
 
 #[derive(Clone, Copy, Debug)]
 enum Feed {
@@ -69,7 +70,7 @@ fn feed() -> impl Strategy<Value = Feed> {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(300))]
 
-    /// INV8, turn by turn.
+    /// INV8, turn by turn; and the values of the car change nothing (`m3-vehicle-data` I8).
     #[test]
     fn property_the_shedding_cap_ignores_solar_charging(
         phases in prop_oneof![Just(1u8), Just(3u8)],
@@ -94,8 +95,11 @@ proptest! {
             }
             let without = {
                 let mut cells = cells;
-                cells[Quantity::BatteryPower.index()] = None;
-                cells[Quantity::SolarPower.index()] = None;
+                for q in Quantity::ALL {
+                    if SHEDDING_TOPICS & (1 << q.index()) == 0 {
+                        cells[q.index()] = None;
+                    }
+                }
                 cells
             };
             for _ in 0..=turns {
@@ -107,7 +111,7 @@ proptest! {
                 alone.observe(rev, SHEDDING_TOPICS, &without);
                 alone.evaluate(&turn);
                 beside.set_settings(shedding);
-                beside.observe(rev, u8::MAX, &cells);
+                beside.observe(rev, u16::MAX, &cells);
                 beside.evaluate(&turn);
                 solar.set_settings(settings);
                 let (inputs, ev) = beside.measured();
@@ -230,7 +234,7 @@ fn overload(
             refresh_delay_s: 90,
             ..Shedding::DISABLED
         });
-        shed.observe(1, u8::MAX, &cells);
+        shed.observe(1, u16::MAX, &cells);
         shed.evaluate(&shedder::Turn {
             now_ms: now,
             meter: heard,

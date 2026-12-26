@@ -110,10 +110,13 @@ fn settings(mode: Mode, permanent_ma: u32) -> UserSettings {
 
 /// A version above 0x80 never enters this list by itself: the previous image cannot read it.
 #[test]
-fn rollback_safe_lists_every_kind_but_energy_and_mqtt_at_the_first_version() {
-    let kinds = RecordKey::ALL
-        .into_iter()
-        .filter(|key| !matches!(key, RecordKey::Energy | RecordKey::Mqtt));
+fn rollback_safe_lists_every_kind_but_energy_mqtt_and_vehicle_at_the_first_version() {
+    let kinds = RecordKey::ALL.into_iter().filter(|key| {
+        !matches!(
+            key,
+            RecordKey::Energy | RecordKey::Mqtt | RecordKey::Vehicle
+        )
+    });
     let expected: Vec<RecordFormat> = kinds.map(|key| (key, 0x80)).collect();
     assert_eq!(ROLLBACK_SAFE, expected);
     for key in [RecordKey::User, RecordKey::Installer] {
@@ -185,6 +188,7 @@ fn a_start_and_the_mark_write_nothing() {
         (RecordKey::Provisioning, "provisioning_80.bin"),
         (RecordKey::Energy, "energy_80.bin"),
         (RecordKey::Mqtt, "mqtt_80.bin"),
+        (RecordKey::Vehicle, "vehicle_80.bin"),
     ]
     .map(|(k, name)| (k, golden(name)))
     .to_vec();
@@ -486,8 +490,9 @@ fn in_mixed_storage_only_the_earlier_record_is_unreadable() {
 /// Storage not converted: no charge, no login, no claim.
 #[test]
 fn scenario_start_on_storage_not_converted() {
-    let m = load(&earlier_storage());
-    for key in RecordKey::ALL {
+    let records = earlier_storage();
+    let m = load(&records);
+    for (key, _) in records {
         assert!(
             matches!(
                 m.boot_status(key),

@@ -14,14 +14,14 @@ use std::cell::Cell;
 use common::*;
 use config::clock::{parse_reply, Refusal};
 use config::{
-    decode, decode_credentials, decode_installer, decode_system, decode_user, encode, Record,
-    RecordKey, MAX_RECORD_LEN,
+    decode, decode_credentials, decode_installer, decode_system, decode_user, decode_user_record,
+    decode_vehicle, encode, Record, RecordKey, MAX_RECORD_LEN,
 };
 use evse_core::charger::{LimitValue, Mode, TemporarySetting, UserSettings};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestRunner};
 
-const KEYS: [RecordKey; 7] = RecordKey::ALL;
+const KEYS: [RecordKey; 8] = RecordKey::ALL;
 const CASES: u32 = 10_000;
 const FLOOR_S: u64 = 1_767_225_600;
 
@@ -44,6 +44,10 @@ fn assert_valid(rec: &Record) {
             match u.limit.map(|l| l.value) {
                 Some(LimitValue::DurationS(s)) => assert!((300..=86_400).contains(&s)),
                 Some(LimitValue::EnergyWh(wh)) => assert!((1_000..=200_000).contains(&wh)),
+                Some(LimitValue::SocPct(pct)) => assert!((1..=100).contains(&pct)),
+                Some(LimitValue::RangeKm(n) | LimitValue::RangeMi(n)) => {
+                    assert!((10..=1_000).contains(&n));
+                }
                 None => {}
             }
             // The schedule's own bounds: `schedule.rs`.
@@ -83,20 +87,22 @@ fn assert_valid(rec: &Record) {
             assert!((1..=23).contains(&m.client_id.len()));
             assert!(!m.password.is_set() || !m.user.is_empty());
             assert!((1..=32).contains(&m.base_topic.len()));
-            let topics = m.topics();
-            for (n, (_, t)) in topics.iter().enumerate() {
-                assert!(t.len() <= 52);
-                assert!(!t.contains(['+', '#', '\0']) && !t.starts_with(['$', '/']));
-                assert!(
-                    t.is_empty() || (!t.ends_with('/') && topics[..n].iter().all(|(_, o)| o != t))
-                );
-            }
+            assert_topics(&m.topics());
         }
+        Record::Vehicle(v) => assert_topics(&v.topics()),
     }
     let bytes = encode(rec).expect("a decoded record re-encodes");
     assert!(bytes.len() <= MAX_RECORD_LEN);
     let again = decode(rec.key(), &bytes).expect("a re-encoded record decodes");
     assert_eq!(encode(&again).as_deref(), Ok(bytes.as_slice()));
+}
+
+fn assert_topics(topics: &[(&str, &str)]) {
+    for (n, (_, t)) in topics.iter().enumerate() {
+        assert!(t.len() <= 52);
+        assert!(!t.contains(['+', '#', '\0']) && !t.starts_with(['$', '/']));
+        assert!(t.is_empty() || (!t.ends_with('/') && topics[..n].iter().all(|(_, o)| o != t)));
+    }
 }
 
 /// Independent statement of the D3 extra host name rule, over bytes.
@@ -397,6 +403,7 @@ fn without_entries(key: RecordKey) -> Vec<u8> {
         RecordKey::Energy => golden("energy_80.bin"),
         // The golden record is the largest one.
         RecordKey::Mqtt => mqtt_bytes(&MqttFields::BASIC),
+        RecordKey::Vehicle => golden("vehicle_80.bin"),
     }
 }
 
@@ -442,8 +449,8 @@ fn numbers_oracle(mut bytes: &[u8]) -> Option<Vec<u8>> {
 
 /// evolve-nvs-config I2: a record of every kind followed by arbitrary entries, its CRC valid. Entries
 /// that this image does not know change nothing and are gone from the next write; malformed ones
-/// make the record unreadable. No kind has an entry yet, so every number is unknown: the first entry
-/// makes this test fail, which must then leave out its number.
+/// make the record unreadable. The entry that this image knows, 1 of the user record, has its own
+/// tests below: left out here, as each new one must be.
 #[test]
 fn scenario_arbitrary_entries_after_every_kind() {
     let malformed = Cell::new(0u32);
@@ -454,6 +461,9 @@ fn scenario_arbitrary_entries_after_every_kind() {
         check(key, &bytes);
         let got = decode(key, &bytes);
         let numbers = numbers_oracle(&entries).filter(|_| bytes.len() <= MAX_RECORD_LEN);
+        if key == RecordKey::User && numbers.as_ref().is_some_and(|n| n.contains(&1)) {
+            return false;
+        }
         let Some(numbers) = numbers else {
             assert!(got.is_err(), "{key:?} {entries:?}");
             malformed.set(malformed.get() + 1);
@@ -466,6 +476,94 @@ fn scenario_arbitrary_entries_after_every_kind() {
     assert!(skipped >= 2_000, "only {skipped} records with entries");
     let m = malformed.get();
     assert!(m >= 1_000, "only {m} records with malformed entries");
+}
+
+// ---- the vehicle record and its limit (m3-vehicle-data 2.1) ----
+
+/// A topic, often valid, sometimes one of a few so that two are equal.
+fn vehicle_topic() -> impl Strategy<Value = String> {
+    prop_oneof![
+        3 => "[a-z]{1,8}/[a-z]{1,8}",
+        2 => prop::sample::select(vec!["", "car/soc", "car/range"]).prop_map(String::from),
+        1 => "[a-z/+#$]{0,8}",
+        1 => "[a-z]{50,54}",
+    ]
+}
+
+fn vehicle_topics() -> impl Strategy<Value = [String; 4]> {
+    prop::array::uniform4(vehicle_topic())
+}
+
+/// The rule of a measurement topic, stated without the crate's code.
+fn topics_oracle(topics: &[String; 4]) -> bool {
+    topics.iter().enumerate().all(|(n, t)| {
+        t.is_empty()
+            || t.len() <= 52
+                && !t.contains(['+', '#', '\0'])
+                && !t.starts_with(['$', '/'])
+                && !t.ends_with('/')
+                && !topics[..n].contains(t)
+    })
+}
+
+#[test]
+fn scenario_arbitrary_vehicle_records() {
+    let decoded = count_cases((vehicle_topics(), 0u8..3), |(topics, unit)| {
+        let refs = topics.each_ref().map(String::as_str);
+        let bytes = vehicle_bytes(refs, unit);
+        check(RecordKey::Vehicle, &bytes);
+        let got = decode_vehicle(&bytes);
+        let valid = unit < 2 && topics_oracle(&topics);
+        assert_eq!(got.is_ok(), valid, "{topics:?} {unit}");
+        if let Ok(v) = &got {
+            assert_eq!(v.topics().map(|(_, t)| t), refs);
+            assert_eq!(v.range_unit.as_str(), ["km", "mi"][usize::from(unit)]);
+        }
+        valid
+    });
+    assert!(decoded >= 1_000, "only {decoded} vehicle records decoded");
+    assert!(decoded < CASES);
+}
+
+/// Arbitrary bytes as the value of the entry 1 of a user record, or its fields near their bounds: a
+/// limit in range, or the whole record is unreadable, whatever limit its fixed part holds.
+#[test]
+fn scenario_arbitrary_vehicle_limits() {
+    let target = prop_oneof![near_u32(1, 100), near_u32(10, 1_000), any::<u32>(),];
+    let fields = (0u8..4, target, any::<bool>(), any::<bool>());
+    let decoded = count_cases((fields, any::<bool>()), |(fields, fixed)| {
+        let (kind, target, reached, with_car) = fields;
+        let record = if fixed {
+            user_limit_bytes(1, 16_000, (0, 7_200, 60, false))
+        } else {
+            user_bytes(true, 16_000, None)
+        };
+        let bytes = with_entries(&record, &car_limit_entry(fields));
+        check(RecordKey::User, &bytes);
+        let value = match kind {
+            0 if (1..=100).contains(&target) => Some(LimitValue::SocPct(target)),
+            1 if (10..=1_000).contains(&target) => Some(LimitValue::RangeKm(target)),
+            2 if (10..=1_000).contains(&target) => Some(LimitValue::RangeMi(target)),
+            _ => None,
+        };
+        let expected = value.map(|value| match fixed {
+            true => (LimitValue::DurationS(7_200), 60, false),
+            false => (value, u32::from(with_car), reached),
+        });
+        let got = decode_user_record(&bytes).ok();
+        let limit = got.map(|u| u.limit.expect("a limit"));
+        assert_eq!(limit.map(|l| (l.value, l.from, l.reached)), expected);
+        value.is_some()
+    });
+    assert!(decoded >= 1_000, "only {decoded} limits decoded");
+    assert!(decoded < CASES);
+
+    let bytes = prop::collection::vec(any::<u8>(), 0..12);
+    count_cases(bytes, |value| {
+        let record = user_bytes(true, 16_000, None);
+        check(RecordKey::User, &with_entries(&record, &entry(1, &value)));
+        false
+    });
 }
 
 // ---- whole envelopes ----
@@ -487,6 +585,9 @@ fn payload() -> impl Strategy<Value = Vec<u8>> {
             let refs: Vec<&str> = x.iter().map(String::as_str).collect();
             system_payload_with(mv, &h, &s, &p, &n, &refs)
         }),
+        (vehicle_topics(), 0u8..3).prop_map(|(topics, unit)| {
+            vehicle_payload(topics.each_ref().map(String::as_str), unit)
+        }),
     ]
 }
 
@@ -504,7 +605,7 @@ proptest! {
     /// Part 2: envelopes with a valid CRC, any key byte, any version, any payload.
     #[test]
     fn scenario_arbitrary_stored_bytes_with_valid_crc(
-        key_byte in prop_oneof![1u8..=4, any::<u8>()],
+        key_byte in prop_oneof![1u8..=8, any::<u8>()],
         version in prop_oneof![3 => Just(0x80u8), 1 => any::<u8>()],
         payload in payload(),
     ) {
@@ -549,6 +650,7 @@ fn oracle_runs_on_valid_records() {
         ("provisioning_80.bin", RecordKey::Provisioning),
         ("energy_80.bin", RecordKey::Energy),
         ("mqtt_80.bin", RecordKey::Mqtt),
+        ("vehicle_80.bin", RecordKey::Vehicle),
     ] {
         let rec = decode(key, &golden(name)).unwrap();
         assert_valid(&rec);

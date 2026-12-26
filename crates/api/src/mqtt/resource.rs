@@ -1,7 +1,8 @@
 //! The installer MQTT and measurements resources (change `m2-mqtt-client`, design D3, D4, D7;
 //! `m2-measurements-page` D2, D3): `GET` and `PUT` of `installer/mqtt` (the connection and its
 //! status) and of `installer/measurements` (the topics and their readings), two parts of one
-//! record. Sans-IO like the other installer resources: the glue passes the config
+//! record; and `installer/vehicle` (`m3-vehicle-data` D6), a record of its own that shares their job
+//! slot. Sans-IO like the other installer resources: the glue passes the config
 //! manager and the monotonic `now_ms`.
 //!
 //! **Staging** ([`stage_mqtt`], [`stage_measurements`]) runs in the task that owns the manager,
@@ -10,7 +11,8 @@
 //! which keeps the other part. The verdict is the next MQTT completion ([`mqtt_result`]): the
 //! manager refuses a second MQTT job until the first ends, so it cannot be another PUT's.
 //! Applying (`ReadingCells::settings_changed`, the task signal) is the applier's, on
-//! `Completion::MqttStored`, not the handler's (D7, I3).
+//! `Completion::MqttStored`, not the handler's (D7, I3). So are [`stage_vehicle`],
+//! `Completion::VehicleStored` and `ReadingCells::vehicle_changed`.
 //!
 //! **Status source.** The MQTT task fills one [`SessionStatus`] (plain data, core 0); the
 //! readings and counters come from the shared [`ReadingCells`]. Ages are computed here, from the
@@ -19,7 +21,7 @@
 //! **Secrets.** The password is never rendered: the wire document has no field that could hold it, only
 //! `password_set`.
 
-use config::{Completion, ConfigManager, MqttSettings};
+use config::{Completion, ConfigManager, MqttSettings, VehicleSettings};
 use evse_core::measurement::{PayloadError, Quantity, RawReading, Received};
 use serde::Serialize;
 
@@ -43,15 +45,15 @@ pub enum ConnectionState {
 }
 
 impl ConnectionState {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            ConnectionState::Disabled => "disabled",
-            ConnectionState::WaitingNetwork => "waiting_network",
-            ConnectionState::Connecting => "connecting",
-            ConnectionState::Connected => "connected",
-            ConnectionState::Backoff => "backoff",
-            ConnectionState::Yielded => "yielded",
-        }
+    pub fn as_str(self) -> &'static str {
+        names!(self, ConnectionState {
+            Disabled => "disabled",
+            WaitingNetwork => "waiting_network",
+            Connecting => "connecting",
+            Connected => "connected",
+            Backoff => "backoff",
+            Yielded => "yielded",
+        })
     }
 }
 
@@ -67,6 +69,10 @@ pub struct SessionStatus {
     /// The broker refused this session's command topic (m3-mqtt-discovery D5); read only while
     /// `state` is `Connected`.
     pub commands_refused: bool,
+    /// The vehicle topics that the broker refused, or did not answer for, in this session, one bit
+    /// per [`Quantity::index`], until a message comes on the topic; read only while `state` is
+    /// `Connected`.
+    pub vehicle_refused: u16,
 }
 
 impl SessionStatus {
@@ -77,6 +83,7 @@ impl SessionStatus {
             last_error: None,
             connected_since_ms: None,
             commands_refused: false,
+            vehicle_refused: 0,
         }
     }
 }
@@ -90,6 +97,14 @@ impl Default for SessionStatus {
 /// What a handler renders: the stored settings and the live status.
 pub struct MqttView<'a> {
     pub settings: &'a MqttSettings,
+    pub session: SessionStatus,
+    pub cells: &'a ReadingCells,
+    pub now_ms: u64,
+}
+
+/// [`MqttView`] for the vehicle settings.
+pub struct VehicleResource<'a> {
+    pub settings: &'a VehicleSettings,
     pub session: SessionStatus,
     pub cells: &'a ReadingCells,
     pub now_ms: u64,
@@ -195,11 +210,26 @@ pub fn stage_measurements(
         .map_err(stage_error)
 }
 
-/// The outcome of a staged PUT of either resource, from the manager's completions; `None` for others.
+/// `PUT installer/vehicle`, run by the task that owns `config`: the whole record. Refused as
+/// [`stage_mqtt`] is (503, 409), then 422 naming a topic under the stored base topic or equal to one
+/// of the measurements.
+pub fn stage_vehicle(
+    config: &mut ConfigManager,
+    slots: &Slots,
+    settings: VehicleSettings,
+) -> Result<(), ApiError> {
+    if resetting(config, slots) {
+        return Err(ApiError::Busy);
+    }
+    config.stage_vehicle(settings).map_err(stage_error)
+}
+
+/// The outcome of a staged PUT of any of the three resources, from the manager's completions; `None`
+/// for others.
 pub fn mqtt_result(completion: &Completion) -> Option<Result<(), ApiError>> {
     match completion {
-        Completion::MqttStored => Some(Ok(())),
-        Completion::MqttRefused => Some(Err(ApiError::StorageError)),
+        Completion::MqttStored | Completion::VehicleStored => Some(Ok(())),
+        Completion::MqttRefused | Completion::VehicleRefused => Some(Err(ApiError::StorageError)),
         _ => None,
     }
 }
@@ -275,6 +305,27 @@ struct MeasurementsDoc<'a> {
     use_retained: bool,
     mqtt_state: &'static str,
     readings: ReadingsDoc,
+}
+
+#[derive(Serialize)]
+struct VehicleReadingsDoc {
+    soc: Option<ReadingDoc>,
+    range: Option<ReadingDoc>,
+    charge_time_left: Option<ReadingDoc>,
+    charge_limit: Option<ReadingDoc>,
+}
+
+/// Body of `GET` and `PUT installer/vehicle`.
+#[derive(Serialize)]
+struct VehicleDoc<'a> {
+    soc_topic: &'a str,
+    range_topic: &'a str,
+    range_unit: &'static str,
+    charge_time_left_topic: &'a str,
+    charge_limit_topic: &'a str,
+    mqtt_state: &'static str,
+    readings: VehicleReadingsDoc,
+    refused: heapless::Vec<&'static str, { Quantity::VEHICLE.len() }>,
 }
 
 fn reading_doc(r: Option<RawReading>, now_ms: u64) -> Option<ReadingDoc> {
@@ -393,6 +444,52 @@ pub fn render_put_measurements(
 ) -> Result<Reply, BufferFull> {
     match result {
         Ok(()) => render_measurements(view, buf),
+        Err(e) => render::error(e, buf),
+    }
+}
+
+/// `GET installer/vehicle`, and the 200 of a stored PUT: the topics as stored, the state of the MQTT
+/// client, the latest readings and the topics that the broker refused.
+pub fn render_vehicle(view: &VehicleResource<'_>, buf: &mut [u8]) -> Result<Reply, BufferFull> {
+    let s = view.settings;
+    // One snapshot, as in `readings_doc`.
+    let readings = view.cells.snapshot().readings;
+    let reading = |q: Quantity| reading_doc(readings[q.index()], view.now_ms);
+    let connected = view.session.state == ConnectionState::Connected;
+    let refused = |q: Quantity| connected && view.session.vehicle_refused & (1 << q.index()) != 0;
+    let doc = VehicleDoc {
+        soc_topic: &s.soc_topic,
+        range_topic: &s.range_topic,
+        range_unit: s.range_unit.as_str(),
+        charge_time_left_topic: &s.charge_time_left_topic,
+        charge_limit_topic: &s.charge_limit_topic,
+        mqtt_state: view.session.state.as_str(),
+        readings: VehicleReadingsDoc {
+            soc: reading(Quantity::VehicleSoc),
+            range: reading(Quantity::VehicleRange),
+            charge_time_left: reading(Quantity::VehicleChargeTimeLeft),
+            charge_limit: reading(Quantity::VehicleChargeLimit),
+        },
+        // `topics()` is in `Quantity::VEHICLE` order.
+        refused: s
+            .topics()
+            .into_iter()
+            .zip(Quantity::VEHICLE)
+            .filter(|(_, quantity)| refused(*quantity))
+            .map(|((name, _), _)| name)
+            .collect(),
+    };
+    render::json(200, &doc, buf)
+}
+
+/// The answer of a vehicle PUT, as [`render_put_mqtt`].
+pub fn render_put_vehicle(
+    result: Result<(), ApiError>,
+    view: &VehicleResource<'_>,
+    buf: &mut [u8],
+) -> Result<Reply, BufferFull> {
+    match result {
+        Ok(()) => render_vehicle(view, buf),
         Err(e) => render::error(e, buf),
     }
 }

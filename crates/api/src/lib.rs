@@ -7,6 +7,9 @@
 #[cfg(test)]
 extern crate std;
 
+#[macro_use]
+mod names;
+
 pub mod auth;
 pub mod captive;
 pub mod command;

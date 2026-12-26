@@ -15,9 +15,9 @@ use super::{
 };
 
 /// The kinds the first recovery rule asks for only when the map shows an item of them
-/// (m2-mqtt-client D7 "First recovery rule"): the optional MQTT settings, which have no item
-/// until the first store after the image mark. Every other kind is required.
-const NOT_REQUIRED: [RecordKey; 1] = [RecordKey::Mqtt];
+/// (m2-mqtt-client D7 "First recovery rule"): the optional MQTT settings and vehicle topics, which
+/// have no item until the first store after the image mark. Every other kind is required.
+const NOT_REQUIRED: [RecordKey; 2] = [RecordKey::Mqtt, RecordKey::Vehicle];
 
 const fn lists(kinds: &[RecordKey], key: RecordKey) -> bool {
     let mut i = 0;
@@ -50,9 +50,13 @@ const _: () = assert!(
     "a kind outside config::ROLLBACK_KINDS must be in NOT_REQUIRED (m2-mqtt-client D7)"
 );
 
-/// A set of record keys.
+/// A set of record keys, whose numbers are 1 to 8.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Keys(u8);
+
+const fn bit(key: RecordKey) -> u8 {
+    1 << (key as u8 - 1)
+}
 
 impl Keys {
     pub(super) const NONE: Keys = Keys(0);
@@ -66,11 +70,11 @@ impl Keys {
     }
 
     pub(super) fn with(self, key: RecordKey) -> Keys {
-        Keys(self.0 | 1 << key as u8)
+        Keys(self.0 | bit(key))
     }
 
     fn without(self, key: RecordKey) -> Keys {
-        Keys(self.0 & !(1 << key as u8))
+        Keys(self.0 & !bit(key))
     }
 
     pub(super) fn union(self, other: Keys) -> Keys {
@@ -82,7 +86,7 @@ impl Keys {
     }
 
     pub(super) fn contains(self, key: RecordKey) -> bool {
-        self.0 & 1 << key as u8 != 0
+        self.0 & bit(key) != 0
     }
 
     pub(super) fn iter(self) -> impl Iterator<Item = RecordKey> {
@@ -993,7 +997,7 @@ mod tests {
                     for t in 0x01..0xFFu8 {
                         let named = named_codes(&[b0, b1, PAD, PAD, t], &CODES);
                         assert!(
-                            named == [false; 7] || named == only(i),
+                            named == NONE_NAMED || named == only(i),
                             "{b0:02x} {b1:02x} {t:02x}: {named:?}"
                         );
                     }
@@ -1023,33 +1027,35 @@ mod tests {
         );
         assert!(suspects(&[0x0B, 0x0B, PAD, PAD, TRAILER], Keys::all()).contains(RecordKey::User));
         assert_eq!(
-            suspects(&[0xF0, 0xF0, PAD, PAD, TRAILER], Keys::all()),
+            suspects(&[0x80, 0x80, PAD, PAD, TRAILER], Keys::all()),
             Keys::all()
         );
         assert_eq!(
-            suspects(&[0xF0, 0xF0, PAD, PAD, 0xFF], Keys::all()),
+            suspects(&[0x80, 0x80, PAD, PAD, 0xFF], Keys::all()),
             Keys::NONE
         );
     }
 
-    /// The six codes in use, then 0x11, the code m2-mqtt-client D7 gives a 7th record kind
-    /// (task 0.4, A8): every damage rule of the module doc that depends on the codes is proved
-    /// below over all seven, each beside every other.
-    const CODES: [u8; 7] = [0x03, 0x05, 0x06, 0x09, 0x0A, 0x0C, 0x11];
+    /// The codes in use, the optional kinds last (m2-mqtt-client task 0.4, A8): every damage rule
+    /// of the module doc that depends on the codes is proved below over all of them, each beside
+    /// every other.
+    const CODES: [u8; 8] = [0x03, 0x05, 0x06, 0x09, 0x0A, 0x0C, 0x11, 0x60];
     const MQTT: usize = 6;
+    const VEHICLE: usize = 7;
+    const NONE_NAMED: [bool; CODES.len()] = [false; CODES.len()];
 
     /// The flags [`named_codes`] returns when the item names the code at `i` alone.
-    fn only(i: usize) -> [bool; 7] {
-        let mut named = [false; 7];
+    fn only(i: usize) -> [bool; CODES.len()] {
+        let mut named = NONE_NAMED;
         named[i] = true;
         named
     }
 
-    /// The table extends the codes in use, and [`suspects`] is [`named_codes`] over them.
+    /// The table is the codes in use, and [`suspects`] is [`named_codes`] over them.
     #[test]
-    fn the_seven_codes_extend_the_codes_in_use() {
+    fn the_table_is_the_codes_in_use() {
         let in_use = RecordKey::ALL.map(map_code);
-        assert_eq!(CODES[..in_use.len()], in_use);
+        assert_eq!(CODES, in_use);
         for b0 in 0..=0xFFu8 {
             for b1 in 0..=0xFFu8 {
                 for t in [TRAILER, 0x7F, 0xFF] {
@@ -1076,7 +1082,12 @@ mod tests {
     #[test]
     fn the_six_kind_check_names_what_the_six_code_table_names() {
         let six = Keys::of(config::ROLLBACK_KINDS);
-        assert_eq!(six, Keys::all().without(RecordKey::Mqtt));
+        assert_eq!(
+            six,
+            Keys::all()
+                .without(RecordKey::Mqtt)
+                .without(RecordKey::Vehicle)
+        );
         let table: [u8; 6] = CODES[..MQTT].try_into().unwrap();
         for b0 in 0..=0xFFu8 {
             for b1 in 0..=0xFFu8 {
@@ -1145,7 +1156,7 @@ mod tests {
                     let named = named_codes(&[b0, b1, PAD, PAD, TRAILER], &CODES);
                     assert!(named[i], "{c:02x}: {b0:02x} {b1:02x}");
                     if b0 & c != c || b1 & c != c {
-                        assert_eq!(named, [true; 7], "{c:02x}: {b0:02x} {b1:02x}");
+                        assert_eq!(named, [true; 8], "{c:02x}: {b0:02x} {b1:02x}");
                     }
                 }
             }
@@ -1176,7 +1187,29 @@ mod tests {
         assert_eq!(named, only(MQTT));
         // A user item's 0x03 damaged to 0x13 twice: User and MQTT.
         let named = named_codes(&[0x13, 0x13, PAD, PAD, TRAILER], &CODES);
-        assert_eq!(named, [true, false, false, false, false, false, true]);
+        assert_eq!(
+            named,
+            [true, false, false, false, false, false, true, false]
+        );
+        // The vehicle code shares no bit with another: one more bit in both key bytes names it alone.
+        for bit in 0..8 {
+            let b = CODES[VEHICLE] | 1 << bit;
+            let named = named_codes(&[b, b, PAD, PAD, TRAILER], &CODES);
+            assert_eq!(named, only(VEHICLE), "{b:02x}");
+        }
+    }
+
+    /// The set tells every kind from every other.
+    #[test]
+    fn a_set_holds_each_kind_apart() {
+        for key in RecordKey::ALL {
+            let one = Keys::NONE.with(key);
+            for other in RecordKey::ALL {
+                assert_eq!(one.contains(other), other == key, "{key:?} {other:?}");
+            }
+            assert!(!Keys::all().without(key).contains(key));
+            assert_eq!(Keys::all().without(key).with(key), Keys::all());
+        }
     }
 
     /// A store cut before its last byte (0xFF) names no record, whatever its key bytes.
@@ -1185,7 +1218,7 @@ mod tests {
         for b0 in 0..=0xFFu8 {
             for b1 in 0..=0xFFu8 {
                 let named = named_codes(&[b0, b1, PAD, PAD, 0xFF], &CODES);
-                assert_eq!(named, [false; 7], "{b0:02x} {b1:02x}");
+                assert_eq!(named, NONE_NAMED, "{b0:02x} {b1:02x}");
             }
         }
     }

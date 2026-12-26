@@ -9,6 +9,7 @@ Sur l’écran **Charge**, touchez une alerte ou ouvrez **Détails** pour voir c
 - [La voiture attend le soleil](solar-charging.md#les-messages-de-lécran-charge) ou [une plage horaire](scheduled-charging.md#lheure-et-le-fuseau-horaire)
 - [La borne attend le compteur](load-shedding.md#quand-quelque-chose-ne-va-pas)
 - [La voiture suivante ne charge pas](#limite-atteinte-ou-coupure-de-courant)
+- [La batterie de ma voiture n’apparaît pas ou la charge ne s’arrête pas](vehicle.md#quand-une-limite-narrête-pas-ou-arrête-tard)
 - [J’ai oublié le mot de passe installateur](installation.md#mot-de-passe-installateur-perdu)
 
 ## En cas de problème
@@ -36,6 +37,8 @@ La limite la plus basse l’emporte toujours. Le message de l’écran Charge la
 | Message | Signification |
 |---|---|
 | **Arrêtée après …, comme prévu.** | [La limite de cette charge](user-guide.md#arrêter-cette-charge-après-une-durée-ou-une-énergie) est atteinte |
+| **Arrêtée à …, comme prévu.** | [Le niveau de batterie ou l’autonomie choisis](vehicle.md#arrêter-à-un-niveau-de-batterie-ou-à-une-autonomie) sont atteints |
+| **Attend une nouvelle valeur de la voiture.** | [Nova arrêtera à la prochaine nouvelle valeur](vehicle.md#quand-une-limite-narrête-pas-ou-arrête-tard) |
 | **Votre réglage fixe le maximum.** | Vous avez choisi cette limite. Relevez-la si vous voulez |
 | **Limite de l’installation** | Le maximum réglé par l’installateur |
 | **Le câble limite la charge** | Votre câble de recharge ne supporte pas plus |

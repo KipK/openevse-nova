@@ -12,6 +12,7 @@
   import Wifi from './Wifi.svelte';
   import MqttEditor from './MqttEditor.svelte';
   import Measurements from './Measurements.svelte';
+  import VehicleEditor from './VehicleEditor.svelte';
   import SheddingEditor from './SheddingEditor.svelte';
   import SolarEditor from './SolarEditor.svelte';
   import Schedule from './Schedule.svelte';
@@ -24,7 +25,7 @@
   import { formatDuration } from './lib/charge';
 
   const tabs = ['charge', 'history', 'settings'] as const;
-  const sections: readonly string[] = ['status', 'installer', 'wifi', 'mqtt', 'measurements', 'shedding', 'solar', 'schedule', 'update', ...planned];
+  const sections: readonly string[] = ['status', 'installer', 'wifi', 'mqtt', 'measurements', 'vehicle', 'shedding', 'solar', 'schedule', 'update', ...planned];
   const pages = [...tabs, ...sections];
 
   // Fragments allow Back and Forward without loading an asset or reopening the stream.
@@ -180,7 +181,7 @@
       <FirmwareUpdate {connection} {now} />
     {:else if page === 'wifi'}
       <Wifi {connection} {now} />
-    {:else if page === 'mqtt' || page === 'measurements' || page === 'shedding' || page === 'solar'}
+    {:else if page === 'mqtt' || page === 'measurements' || page === 'vehicle' || page === 'shedding' || page === 'solar'}
       <!-- Installer sections: the password page stands in for them without a session. -->
       {#if !connection.installer.unlocked}
         <Installer {connection} {now} />
@@ -188,6 +189,8 @@
         <MqttEditor {connection} {now} />
       {:else if page === 'measurements'}
         <Measurements {connection} {now} />
+      {:else if page === 'vehicle'}
+        <VehicleEditor {connection} {now} />
       {:else if page === 'shedding'}
         <SheddingEditor {connection} {now} />
       {:else}

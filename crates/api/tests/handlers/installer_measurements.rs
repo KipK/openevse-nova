@@ -121,7 +121,7 @@ fn get(rig: &mut Rig, cells: &ReadingCells, now_ms: u64) -> Exchange {
     get_with(rig, SessionStatus::new(), cells, now_ms)
 }
 
-fn stage(rig: &mut Rig, body: &str) -> Result<(), ApiError> {
+pub fn stage(rig: &mut Rig, body: &str) -> Result<(), ApiError> {
     rig.installer_call("PUT", PATH, body, |rig, call, authorized| {
         let Call::PutInstallerMeasurements(gated) = call else {
             panic!("not the measurements PUT")
@@ -146,7 +146,7 @@ fn put_with(rig: &mut Rig, body: &str, flash_ok: bool, cells: &ReadingCells) -> 
     ex
 }
 
-fn put(rig: &mut Rig, body: &str) -> Exchange {
+pub fn put(rig: &mut Rig, body: &str) -> Exchange {
     put_with(rig, body, true, &ReadingCells::new())
 }
 

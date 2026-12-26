@@ -8,7 +8,7 @@ use evse_core::schedule::{Change, Schedule, Slot, Slots, Summer, Zone, ZoneName}
 
 use crate::{
     ap_psk_matches, build_image, inspect_image, table, MqttSpec, SheddingSpec, SolarSpec, Spec,
-    SystemSpec,
+    SystemSpec, VehicleSpec,
 };
 
 const USAGE: &str = "usage:
@@ -38,7 +38,10 @@ options:
   --session-limit-s N | --session-limit-wh N
                               session limit of the user record: 300 to 86400 s of charging
                               or 1000 to 200000 Wh
-  --session-limit-from N      the session when it was set, in its unit (default 0)
+  --session-limit-soc-pct N | --session-limit-range-km N | --session-limit-range-mi N
+                              or one of the car: 1 to 100 %, 10 to 1000 km or miles
+  --session-limit-from N      the session when it was set, in its unit (default 0); for a limit of
+                              the car, 1 when it was set with a car connected
   --session-limit-reached     the limit is reached
   --schedule-slot DAYS,START,END
                               a weekly slot of the user record, 6 at most: days as a sum
@@ -65,6 +68,10 @@ options:
   --mqtt-use-retained         accept retained messages as marked readings (default off)
   --mqtt-home-assistant       announce the charger to Home Assistant (default off)
   --mqtt-accept-commands      act on commands received over MQTT (default off)
+  --vehicle-soc-topic T --vehicle-range-topic T --vehicle-charge-time-left-topic T
+  --vehicle-charge-limit-topic T
+                              vehicle topics, at most 52 bytes, empty = not subscribed
+  --vehicle-range-unit km|mi  unit of the values on the range topic (default km)
   --secrets FILE|-            lines key=value, keys: ap_psk, wifi_psk, installer_pin, mqtt_password
                               (`-` reads stdin; nothing secret is accepted on the command line,
                               and mqtt_password only on stdin);
@@ -116,7 +123,7 @@ fn provision(args: &[String], stdin: &mut dyn Read) -> Result<String, String> {
     let (mut fixture, mut ssid, mut hostname, mut sntp) = (false, None, None, None);
     let mut mqtt = MqttSpec::new("", "", "");
     let mut mqtt_flags = false;
-    let (mut limit, mut from, mut reached) = (None, None, false);
+    let (mut limit, mut from, mut reached) = (Vec::new(), None, false);
     let (mut slots, mut schedule_off) = (Vec::new(), false);
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -161,6 +168,11 @@ fn provision(args: &[String], stdin: &mut dyn Read) -> Result<String, String> {
             "--mqtt-use-retained" => mqtt.use_retained = true,
             "--mqtt-home-assistant" => mqtt.home_assistant = true,
             "--mqtt-accept-commands" => mqtt.accept_commands = true,
+            "--vehicle-soc-topic" => vehicle(&mut spec).topics[0] = value()?,
+            "--vehicle-range-topic" => vehicle(&mut spec).topics[1] = value()?,
+            "--vehicle-charge-time-left-topic" => vehicle(&mut spec).topics[2] = value()?,
+            "--vehicle-charge-limit-topic" => vehicle(&mut spec).topics[3] = value()?,
+            "--vehicle-range-unit" => vehicle(&mut spec).range_unit = value()?,
             "--installer-max-ma" => spec.installer_max_ma = Some(number(&value()?)?),
             "--phases" => {
                 let phases = number(&value()?)?;
@@ -190,17 +202,11 @@ fn provision(args: &[String], stdin: &mut dyn Read) -> Result<String, String> {
             "--solar-hold-s" => solar(&mut spec).hold_s = number(&value()?)?,
             "--solar-battery" => solar(&mut spec).battery = value()?,
             "--user-limit-ma" => spec.user_limit_ma = Some(number(&value()?)?),
-            "--session-limit-s" | "--session-limit-wh" => {
-                let n = number(&value()?)?;
-                let value = if flag == "--session-limit-s" {
-                    LimitValue::DurationS(n)
-                } else {
-                    LimitValue::EnergyWh(n)
-                };
-                if limit.replace(value).is_some() {
-                    return Err("give one of --session-limit-s and --session-limit-wh".into());
-                }
-            }
+            "--session-limit-s" => limit.push(LimitValue::DurationS(number(&value()?)?)),
+            "--session-limit-wh" => limit.push(LimitValue::EnergyWh(number(&value()?)?)),
+            "--session-limit-soc-pct" => limit.push(LimitValue::SocPct(number(&value()?)?)),
+            "--session-limit-range-km" => limit.push(LimitValue::RangeKm(number(&value()?)?)),
+            "--session-limit-range-mi" => limit.push(LimitValue::RangeMi(number(&value()?)?)),
             "--session-limit-from" => from = Some(number(&value()?)?),
             "--session-limit-reached" => reached = true,
             "--with-energy" => spec.with_energy = true,
@@ -217,16 +223,17 @@ fn provision(args: &[String], stdin: &mut dyn Read) -> Result<String, String> {
             other => return Err(format!("unknown argument {other:?}\n{USAGE}")),
         }
     }
-    spec.session_limit = match limit {
-        Some(value) => Some(SessionLimit {
+    spec.session_limit = match limit[..] {
+        [value] => Some(SessionLimit {
             value,
             from: from.unwrap_or(0),
             reached,
         }),
-        None if from.is_some() || reached => {
+        [] if from.is_some() || reached => {
             return Err("--session-limit-from and -reached need a session limit".into())
         }
-        None => None,
+        [] => None,
+        _ => return Err("give one session limit".into()),
     };
     if !slots.is_empty() || schedule_off || spec.schedule.is_some() {
         let s = schedule(&mut spec);
@@ -291,6 +298,10 @@ fn shedding(spec: &mut Spec) -> &mut SheddingSpec {
 
 fn solar(spec: &mut Spec) -> &mut SolarSpec {
     spec.solar.get_or_insert_default()
+}
+
+fn vehicle(spec: &mut Spec) -> &mut VehicleSpec {
+    spec.vehicle.get_or_insert_default()
 }
 
 fn schedule(spec: &mut Spec) -> &mut Schedule {

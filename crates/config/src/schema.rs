@@ -103,6 +103,22 @@ pub(crate) enum LimitValue {
     EnergyWh(u32),
 }
 
+/// A session limit on what the car says of itself.
+#[derive(PartialEq, Serialize, Deserialize)]
+pub(crate) struct VehicleLimit {
+    pub value: VehicleLimitValue,
+    pub reached: bool,
+    /// It was set with a car connected.
+    pub with_car: bool,
+}
+
+#[derive(PartialEq, Serialize, Deserialize)]
+pub(crate) enum VehicleLimitValue {
+    SocPct(u32),
+    RangeKm(u32),
+    RangeMi(u32),
+}
+
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Slot {
     /// The days it starts, bit 0 being Monday.
@@ -140,7 +156,10 @@ pub(crate) struct ClockChange {
     pub minute: u16,
 }
 
-entries! { RecordKey::User, version FIRST_VERSION, User<'_>, UserEntries {} }
+entries! { RecordKey::User, version FIRST_VERSION, User<'_>, UserEntries {
+    /// The session limit is `session_limit` or this one, never both: with both, that one is read.
+    1 => vehicle_limit: Option<VehicleLimit> = None, if dropped "the charge goes on without this limit";
+} }
 
 // ---- key 2: what the installer chose ----
 
@@ -287,6 +306,28 @@ pub(crate) enum MqttProtocol {
 
 entries! { RecordKey::Mqtt, version FIRST_VERSION, Mqtt<'_>, MqttEntries {} }
 
+// ---- key 8: what the car says of itself ----
+
+/// The topics that Nova reads, empty when not subscribed. Units: `evse_core::measurement`.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Vehicle<'a> {
+    pub soc_topic: &'a str,
+    pub range_topic: &'a str,
+    /// Of the values that arrive on `range_topic`.
+    pub range_unit: RangeUnit,
+    pub charge_time_left_topic: &'a str,
+    /// Where the car stops by itself.
+    pub charge_limit_topic: &'a str,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) enum RangeUnit {
+    Km,
+    Mi,
+}
+
+entries! { RecordKey::Vehicle, version FIRST_VERSION, Vehicle<'_>, VehicleEntries {} }
+
 #[cfg(test)]
 mod tests {
     use serde::de::DeserializeOwned;
@@ -294,7 +335,7 @@ mod tests {
     use super::*;
 
     /// How many positions of `T` can be read, from 0 on. The byte after the position is the value of
-    /// a [`LimitValue`].
+    /// a [`LimitValue`] or a [`VehicleLimitValue`].
     fn variants<T: DeserializeOwned>() -> usize {
         (0..=0x7F)
             .take_while(|position| postcard::take_from_bytes::<T>(&[*position, 0]).is_ok())
@@ -311,6 +352,8 @@ mod tests {
         assert_eq!(variants::<SolarReference>(), 2);
         assert_eq!(variants::<SolarBattery>(), 3);
         assert_eq!(variants::<MqttProtocol>(), 2);
+        assert_eq!(variants::<VehicleLimitValue>(), 3);
+        assert_eq!(variants::<RangeUnit>(), 2);
     }
 
     /// An option of these records can open the unit or raise a limit. Adding a number here is a
@@ -321,5 +364,7 @@ mod tests {
         assert_eq!(InstallerEntries::NUMBERS, NONE);
         assert_eq!(CredentialsEntries::NUMBERS, NONE);
         assert_eq!(ProvisioningEntries::NUMBERS, NONE);
+        // A limit on a session, which only stops a charge.
+        assert_eq!(UserEntries::NUMBERS, [1]);
     }
 }
