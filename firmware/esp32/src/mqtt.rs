@@ -1,5 +1,5 @@
 //! The MQTT task on core 0 (change `m2-mqtt-client`, design D3 to D8, tasks 5.1 to 5.5): one
-//! station TCP socket, `minimq` on top of it, the readings of the eight measured quantities in
+//! station TCP socket, `minimq` on top of it, the readings of the measurements and of the car in
 //! `shared::MQTT_READINGS`, the state published under `<base>/`.
 //!
 //! Every decision L1 can test lives in `api::mqtt` (the backoff, the dispatch with its retain
@@ -40,10 +40,11 @@
 //! **Order and pace (`m3-mqtt-discovery` D5).** The measurement topics are subscribed first; then
 //! comes the first round of values, `status` first, then `online`: nothing shows a state from before
 //! a cut as current. Then come the optional subscriptions ([`Optional`]), one at a time, which the
-//! broker may refuse without ending the session. Once they are answered come the announcements of
-//! the entities (`api::mqtt::announce`), in turn with the values. Each publish waits for the
-//! broker's acknowledgement (A23) and nothing is read meanwhile, so the loop reads every message
-//! received, then sends one.
+//! broker may refuse without ending the session: the commands, Home Assistant, then the topics of
+//! the car (`m3-vehicle-data` D1). Once the first two are answered come the announcements of the
+//! entities (`api::mqtt::announce`), in turn with the values. Each publish waits for the broker's
+//! acknowledgement (A23) and nothing is read meanwhile, so the loop reads every message received,
+//! then sends one.
 //!
 //! **Commands (`m3-mqtt-discovery` D4).** [`receive`] handles every message of a session and waits
 //! for the outcome of a command: no queue, and the order of arrival is kept. A session that ends
@@ -54,7 +55,8 @@
 //!
 //! **Settings (I3).** The applier is [`completed`], called by the `config` task for every
 //! completion, in every state of this task: on `MqttStored` it bumps the rev and clears every
-//! reading in one critical section (`ReadingCells::settings_changed`), then wakes the task. A
+//! reading in one critical section (`ReadingCells::mqtt_stored`), then wakes the task. On
+//! `VehicleStored` the same, for the values of the car only (`ReadingCells::vehicle_stored`). A
 //! factory reset stops the session when it begins ([`factory_reset_began`]):
 //! `ConfigManager::mqtt()` keeps the erased settings until the restart, so the task makes no
 //! attempt until then (D7).
@@ -77,7 +79,7 @@ use api::error::ApiError;
 use api::mqtt::announce::{Announced, Pass, Step};
 use api::mqtt::command::{Admission, Commands, FILTER_SUFFIX, Message, REFUSED_SUFFIX, Refusal};
 use api::mqtt::discovery::Device;
-use api::mqtt::dispatch::{SessionRx, configured_bits, dispatch};
+use api::mqtt::dispatch::{SessionRx, dispatch};
 use api::mqtt::publish::{Observation, Scheduler, SliceWriter, Topic, observe};
 use api::mqtt::reconnect::{ErrorKind, Reconnect, connack_error, cut_closing_session};
 use api::mqtt::resource::{ConnectionState, SessionStatus, mqtt_result};
@@ -167,12 +169,12 @@ static STOPPED: AtomicBool = AtomicBool::new(false);
 static TASK_WAKE: Signal<CS, ()> = Signal::new();
 /// Wakes the running session on a settings change, so it closes in order (D3).
 static SESSION_WAKE: Signal<CS, ()> = Signal::new();
-/// The verdict of the staged PUT of `installer/mqtt` or `installer/measurements`
-/// (`api::mqtt::resource::mqtt_result`), latest wins; the handler resets it before it stages (as
-/// `config_task::SYSTEM_RESULT`).
+/// The verdict of the staged PUT of `installer/mqtt`, `installer/measurements` or
+/// `installer/vehicle` (`api::mqtt::resource::mqtt_result`), latest wins; the handler resets it
+/// before it stages (as `config_task::SYSTEM_RESULT`).
 pub static RESULT: Signal<CS, Result<(), ApiError>> = Signal::new();
-/// What `GET installer/mqtt` and `installer/measurements` show of the task. Core 0 only; every
-/// hold is one copy.
+/// What `GET installer/mqtt`, `installer/measurements` and `installer/vehicle` show of the task.
+/// Core 0 only; every hold is one copy.
 static STATUS: Mutex<CS, Cell<SessionStatus>> = Mutex::new(Cell::new(SessionStatus::new()));
 
 /// Test images only, set by `POST /debug/mqtt` for `tests/l2/test_mqtt_state.py`: a wait after each
@@ -219,22 +221,43 @@ fn set_error(kind: ErrorKind) {
     warn!("mqtt: session ended: {:?}", kind);
 }
 
-/// The broker refused `optional`, or gave no answer in time: the session goes on without it.
+/// The broker refused `optional`, or gave no answer in time: the session goes on without it. The
+/// name of a vehicle topic stays until the session ends (`m3-vehicle-data` D1).
 fn set_refused(optional: Optional) {
     update_status(|s| {
         s.last_error = Some((ErrorKind::Refused, now_ms()));
-        s.commands_refused |= matches!(optional, Optional::Commands);
+        match optional {
+            Optional::Commands => s.commands_refused = true,
+            Optional::HomeAssistant => {}
+            Optional::Vehicle(quantity) => s.vehicle_refused |= 1 << quantity.index(),
+        }
     });
-    warn!("mqtt: {:?} subscription refused", optional);
+    // Not the topic itself, and not `Debug`: the names of the quantities would cost static RAM.
+    warn!(
+        "mqtt: {} subscription refused",
+        match optional {
+            Optional::Commands => "command",
+            Optional::HomeAssistant => "Home Assistant",
+            Optional::Vehicle(_) => "vehicle",
+        }
+    );
 }
 
 /// The settings applier and the PUT verdict, called by the `config` task for every completion
 /// (I3, D7). On `MqttStored` the rev bump and the clear of every reading happen in one critical
-/// section, whatever state the task is in, and before the PUT is answered.
+/// section, whatever state the task is in, and before the PUT is answered. `VehicleStored` is the
+/// same for the values of the car alone (`m3-vehicle-data` D1); the refused topics are of the
+/// settings before it.
 pub fn completed(completion: &Completion) {
-    if matches!(completion, Completion::MqttStored) {
-        let configured = read_config(|c| configured_bits(c.mqtt())).unwrap_or(0);
-        MQTT_READINGS.settings_changed(configured);
+    let rev = match completion {
+        Completion::MqttStored => read_config(|c| MQTT_READINGS.mqtt_stored(c.mqtt(), c.vehicle())),
+        Completion::VehicleStored => {
+            update_status(|s| s.vehicle_refused = 0);
+            read_config(|c| MQTT_READINGS.vehicle_stored(c.vehicle()))
+        }
+        _ => None,
+    };
+    if rev.is_some() {
         SESSION_WAKE.signal(());
         TASK_WAKE.signal(());
     }
@@ -607,10 +630,10 @@ fn counted_kind<E>(e: &MqError<E>) -> ErrorKind {
     kind_of(e)
 }
 
-/// `<base>/<suffix>`, within the 64 B of the string (a 32 B base and a 13 B suffix at most).
+/// `<base>/<suffix>`, within the 64 B of the string.
 fn topic_under(base: &str, suffix: &str) -> String<64> {
     let mut t = String::new();
-    // Cannot overflow: base <= 32 and every suffix <= 22 bytes.
+    // Cannot overflow: base <= 32 and every suffix <= 26 bytes.
     let _ = write!(t, "{base}/{suffix}");
     t
 }
@@ -625,6 +648,16 @@ struct Inbox<'a> {
     home_assistant: bool,
     /// The announcements, which a start of Home Assistant asks for again.
     pass: Pass,
+}
+
+impl<'a> Inbox<'a> {
+    /// The topic of a value that has one.
+    fn topic_of(&self, quantity: Quantity) -> &'a str {
+        self.topics
+            .iter()
+            .find(|(_, of)| *of == quantity)
+            .map_or("", |(topic, _)| *topic)
+    }
 }
 
 /// Handles one message, a command to its outcome: a few ms, `api::queue::REPLY_TIMEOUT_MS` and
@@ -683,12 +716,14 @@ async fn receive(inbox: &mut Inbox<'_>, kept: &mut Kept, msg: InboundPublish<'_>
 /// session goes on, and asks again only in the next one (`m3-mqtt-discovery` D5). An acceptance that
 /// comes later still counts: its messages are handled like any other, and commands are no longer
 /// said refused.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 enum Optional {
     /// `<base>/set/+`.
     Commands,
     /// `homeassistant/status`.
     HomeAssistant,
+    /// The topic of a value of the car (`m3-vehicle-data` D1).
+    Vehicle(Quantity),
 }
 
 /// Every payload Nova publishes: one type, so that the client's publish path exists once
@@ -774,7 +809,9 @@ async fn session(
         broker,
     } = args;
     // `attempt` read `rev` before the settings copy this session runs on (I1): a store between the
-    // two only makes every write of this session stale, and refuses its commands (INV6).
+    // two only makes every write of this session stale, and refuses its commands (INV6). The same
+    // for the vehicle settings. Above `inbox`, which borrows their topics.
+    let vehicle = read_config(|c| c.vehicle().clone()).unwrap_or_default();
     let mut inbox = Inbox {
         rx: SessionRx::new(rev, s.measurements.use_retained),
         topics: heapless::Vec::new(),
@@ -856,11 +893,22 @@ async fn session(
         }
     }
 
+    // The topics of the car, only known from here on: their subscriptions are optional, so they are
+    // not part of the loop above, which ends the session for one refusal.
+    for ((_, topic), quantity) in vehicle.topics().into_iter().zip(Quantity::VEHICLE) {
+        if !topic.is_empty() {
+            // Cannot fail: no more topics than quantities.
+            let _ = inbox.topics.push((topic, quantity));
+        }
+    }
+    let mut vehicle_topics = next..inbox.topics.len();
+
     kept.scheduler.reset();
     update_status(|st| {
         st.state = ConnectionState::Connected;
         st.connected_since_ms = Some(now_ms());
         st.commands_refused = false;
+        st.vehicle_refused = 0;
     });
     info!("mqtt: connected");
 
@@ -935,7 +983,8 @@ async fn session(
         if let Some((optional, op, until)) = asked {
             let pending = conn.is_pending(&op);
             if !pending || Instant::now() >= until {
-                if pending || refused {
+                // Not after a store, whose answer shows the settings of the next session.
+                if (pending || refused) && !closing(rev) {
                     set_refused(optional);
                 }
                 if pending && matches!(optional, Optional::Commands) {
@@ -949,11 +998,18 @@ async fn session(
             continue;
         }
         if online_by.is_none() && asked.is_none() {
-            if let Some(optional) = to_ask.next() {
+            let optional = to_ask.next().or_else(|| {
+                // The announcements do not wait for the topics of the car.
+                inbox.pass.subscriptions_answered();
+                let (_, quantity) = inbox.topics.get(vehicle_topics.next()?)?;
+                Some(Optional::Vehicle(*quantity))
+            });
+            if let Some(optional) = optional {
                 let commands = topic_under(&s.base_topic, FILTER_SUFFIX);
                 let filter = match optional {
                     Optional::Commands => command_filter(&commands, s.protocol),
                     Optional::HomeAssistant => TopicFilter::new(HOME_ASSISTANT_STATUS),
+                    Optional::Vehicle(quantity) => TopicFilter::new(inbox.topic_of(quantity)),
                 };
                 match subscribe(&mut conn, filter).await {
                     Ok(op) => asked = Some((optional, op, Instant::now() + STEP_TIMEOUT)),
@@ -962,7 +1018,6 @@ async fn session(
                 publish_after = Instant::now() + PUBLISH_GAP;
                 continue;
             }
-            inbox.pass.subscriptions_answered();
         }
         let sent = match next_message(kept, &mut inbox.pass, online_by) {
             None => {
@@ -1134,8 +1189,8 @@ async fn close_in_order<IO: minimq::Io>(
 /// views and the context stay out of the frame of the publish.
 #[inline(never)]
 fn observation_now(now: u64) -> Option<Observation> {
-    let (snapshot, shedding, solar, session_limit, schedule_view) = published_state()?;
-    let ctx = state_context(shedding, solar, session_limit, schedule_view).ok()?;
+    let (snapshot, shedding, solar, session_limit, schedule_view, vehicle) = published_state()?;
+    let ctx = state_context(shedding, solar, session_limit, schedule_view, vehicle).ok()?;
     let schedule = read_config(|c| *c.schedule())?;
     Some(observe(
         &snapshot,

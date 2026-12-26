@@ -17,7 +17,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32};
 use api::energy::GuAnswer;
 use api::installer::{Applier, Doorbell};
 use api::queue::{Slots, Ticket};
-use api::state::{ScheduleView, SheddingView, Snapshot, SolarView};
+use api::state::{ScheduleView, SheddingView, Snapshot, SolarView, VehicleView};
 use config::ConfigManager;
 use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex as CS};
 use embassy_sync::channel::Channel;
@@ -74,6 +74,9 @@ static SESSION_LIMIT_VIEW: Mutex<CS, Cell<Option<SessionLimitView>>> = Mutex::ne
 /// `SHEDDING_VIEW`.
 static SCHEDULE_VIEW: Mutex<CS, Cell<ScheduleView>> = Mutex::new(Cell::new(ScheduleView::EMPTY));
 
+/// The values of the car, of the same publish (`m3-vehicle-data` D6), as `SHEDDING_VIEW`.
+static VEHICLE_VIEW: Mutex<CS, Cell<VehicleView>> = Mutex::new(Cell::new(VehicleView::EMPTY));
+
 /// Core 1: every part of one publish.
 pub fn publish_state(
     snapshot: Snapshot,
@@ -81,6 +84,7 @@ pub fn publish_state(
     solar: SolarView,
     session_limit: Option<SessionLimitView>,
     schedule: ScheduleView,
+    vehicle: VehicleView,
 ) {
     SNAPSHOT.lock(|s| {
         s.set(Some(snapshot));
@@ -88,6 +92,7 @@ pub fn publish_state(
         SOLAR_VIEW.lock(|v| v.set(solar));
         SESSION_LIMIT_VIEW.lock(|v| v.set(session_limit));
         SCHEDULE_VIEW.lock(|v| v.set(schedule));
+        VEHICLE_VIEW.lock(|v| v.set(vehicle));
     });
 }
 
@@ -98,6 +103,7 @@ pub fn published_state() -> Option<(
     SolarView,
     Option<SessionLimitView>,
     ScheduleView,
+    VehicleView,
 )> {
     SNAPSHOT.lock(|s| {
         let snapshot = s.get()?;
@@ -107,6 +113,7 @@ pub fn published_state() -> Option<(
             SOLAR_VIEW.lock(Cell::get),
             SESSION_LIMIT_VIEW.lock(Cell::get),
             SCHEDULE_VIEW.lock(Cell::get),
+            VEHICLE_VIEW.lock(Cell::get),
         ))
     })
 }

@@ -111,7 +111,7 @@ const _: () = assert!(HEAP_RESERVE_HELD_BYTES == HEAP_RESERVE_BYTES - 24 * 512);
 // The figure itself too: a larger `STATE_BUF` raises it, and each open stream lowers the free heap
 // (m2-load-shedding D12). When it moves, work out again how many streams an upload still fits
 // beside, then change the need in `tests/l2/test_stream_heap.py` and the figures in `api`'s tests.
-const _: () = assert!(HEAP_RESERVE_HELD_BYTES == 44_576);
+const _: () = assert!(HEAP_RESERVE_HELD_BYTES == 44_864);
 /// What an update takes from the heap after admission: the work block and the `config` task's
 /// [`Update`]. Admission, [`Block::take`] and [`start`] each check the D4 rule against it in the
 /// same synchronous step as their own allocation.
