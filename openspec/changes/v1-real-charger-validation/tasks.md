@@ -53,6 +53,7 @@ No iPhone or Mac on the bench (owner 2026-12-17): these run on users' iPhones an
 - [ ] 5.2 First-run portal on an iPhone (from `m1-setup-network` 0.4 and 7.4): the portal sheet opens on `/?portal`; "Open in browser" (`/success.html`, F36) ends the sheet and opens Safari, and the phone stays on the access point; the copy action works; then the whole first setup (7.1) in Safari. Pass: each item recorded yes or no; a failure opens a change [L3]
 - [ ] 5.3 First-run portal on a Mac (from `m1-setup-network` Q7 revised, F49): the Captive Network Assistant window opens on `/?portal`; "Open in browser" (`/success.html`) closes the window; whether a browser opens by itself; the Mac stays on the access point; the hint's `http://192.168.4.1` opens the UI in a browser; then the whole first setup in that browser. Pass: each item recorded yes or no; a failure opens a change [L3]
 - [ ] 5.4 Nova on an iPhone's home screen (from `m2-nova-icon` R2 and `m2-installable-app` R2). Over http, "Add to Home Screen" in Safari: the N is shown. Over https: Settings shows "Install on my phone", its sentence matches Safari's menu, and the app opens without Safari's bars, with live values
+- [ ] 5.5 The charger's name on Apple devices (from `own-mdns-responder`): open `http://<hostname>.local` in Safari on an iPhone and on a Mac, and look for the HTTP service in a service browser. Pass: both open the page, and the service shows port 80 [L3]
 
 ## 6. Carried over from M1 at archive (owner 2026-12-18)
 

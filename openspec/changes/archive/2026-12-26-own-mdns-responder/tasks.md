@@ -29,10 +29,14 @@
 
 ## 4. Hardware (owner)
 
-- [ ] 4.1 On a dev board on the owner's network: open `http://<hostname>.local` from the Android phone, a Linux PC and a Windows PC, and see the service in a service browser. Check: each opens the page, and the service shows port 80 [L3]
-- [ ] 4.2 Give the board another address in the router and make it reconnect, with a packet capture on a PC. Check: the new address is announced within 5 s, no later mDNS packet of the board carries the old one, and the name leads to the board without restarting it [L3]
-- [ ] 4.3 From a PC, send a query from another port with a forged source address that nobody has on the network, then look the name up normally. Check: the normal lookup is answered within 5 s [L3]
-- [ ] 4.4 With the test charger on the same network, look up both names. Check: each name gives its own address, and both services are listed [L3]
+- [x] 4.1 On a dev board on the owner's network: open `http://<hostname>.local` from the Android phone, a Linux PC and a Windows PC, and see the service in a service browser. Check: each opens the page, and the service shows port 80 [L3]
+      Pass, reported by the owner on 2026-12-26: test charger, `release esp32` at `56182ff3`.
+- [x] 4.2 Give the board another address in the router and make it reconnect, with a packet capture on a PC. Check: the new address is announced within 5 s, no later mDNS packet of the board carries the old one, and the name leads to the board without restarting it [L3]
+      Pass, reported by the owner on 2026-12-26: test charger, `release esp32` at `56182ff3`.
+- [x] 4.3 From a PC, send a query from another port with a forged source address that nobody has on the network, then look the name up normally. Check: the normal lookup is answered within 5 s [L3]
+      Pass, reported by the owner on 2026-12-26: test charger, `release esp32` at `56182ff3`.
+- [x] 4.4 With the test charger on the same network, look up both names. Check: each name gives its own address, and both services are listed [L3]
+      Pass, reported by the owner on 2026-12-26: test charger, `release esp32` at `56182ff3`.
 
 ## Workflow follow-up
 
