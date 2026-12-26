@@ -101,19 +101,15 @@ pub async fn mdns_task(stack: Stack<'static>) -> ! {
                 && let Some(data) = reply.get(..len)
             {
                 let sent = with_timeout(SEND_TIMEOUT, async {
-                    let queued = socket.send_to(data, to).await;
+                    // Refused only for a sender's port or address 0, which gets no reply. Not
+                    // logged: any device could fill the console with it.
+                    let _ = socket.send_to(data, to).await;
                     socket.flush().await;
-                    queued
                 })
                 .await;
-                match sent {
-                    Ok(Ok(())) => {}
-                    // Only a sender's port or address 0 gets here; the peers ask again.
-                    Ok(Err(e)) => warn!("mdns: reply not sent: {:?}", e),
-                    Err(_) => {
-                        warn!("mdns: send timed out, restarting");
-                        break;
-                    }
+                if sent.is_err() {
+                    warn!("mdns: send timed out, restarting");
+                    break;
                 }
             }
             message = with_timeout(

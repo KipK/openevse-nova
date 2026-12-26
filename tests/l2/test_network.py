@@ -417,7 +417,7 @@ def test_scenario_password_stays_private_over_http(image, chip, workdir):
 MDNS_HOSTNAME = "nova-l2"
 MDNS_GROUP = ("224.0.0.251", 5353)
 TYPE_A, TYPE_PTR, TYPE_SRV = 1, 12, 33
-# Any warning of the task: it cannot start, a reply is refused, a send times out, or no hostname is stored.
+# Any warning of the task: it cannot start, a send times out, or no hostname is stored.
 MDNS_WARNING = re.compile(r"(WARN|ERROR)\s+\S*mdns:")
 
 
@@ -597,8 +597,10 @@ def test_scenario_name_lookup(image, chip, workdir):
     `<hostname>.local` (A) gets the station's address, and the `_http._tcp` browse query gets the PTR, the
     SRV on port 80 and the TXT. Then "Simple resolver" (a query from another port is answered to that port,
     with its identifier and question) and "Malformed packet" (no answer, and the next query is answered).
-    "Asker gone" cannot be run here: esp-emu gives the guest a MAC for every sender it relays. L2 evidence: the datagrams cross esp-emu's mDNS relay and its emulated
-    Wi-Fi and the responder is the real firmware; a resolver on a real LAN is L3 (tasks 9.2, 9.5).
+    "Asker gone" cannot be run here: esp-emu gives the guest a MAC for every sender it relays. The log is not
+    checked for warnings: esp-emu is killed with its last lines still buffered. L2 evidence: the datagrams
+    cross esp-emu's mDNS relay and its emulated Wi-Fi and the responder is the real firmware; a resolver on a
+    real LAN is L3 (tasks 9.2, 9.5).
     Skipped (failed with NOVA_L2_STRICT=1) when the host cannot join the mDNS group."""
     flash = copy_with_nvs(image, workdir, "mdns", _mdns_nvs(workdir))
     log = workdir / "mdns.log"
