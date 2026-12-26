@@ -1,7 +1,7 @@
 //! `m2-load-shedding` task 4.2: `installer/shedding` (whole-document body, the image mark, the
 //! commissioning precondition, one write at a time), L1, through the [`Rig`] of `installer`.
 use api::installer::{render_put_shedding, render_shedding, stage_shedding};
-use api::route::Call;
+use api::route::{Call, InstallerCall};
 use config::RecordKey;
 use evse_core::shedding::Settings;
 
@@ -22,7 +22,7 @@ fn rig() -> Rig {
 fn get(rig: &mut Rig) -> Exchange {
     let ex = rig
         .installer_call("GET", SHEDDING, "", |rig, call, authorized| {
-            let Call::GetInstallerShedding(gated) = call else {
+            let Call::Installer(InstallerCall::GetShedding(gated)) = call else {
                 panic!("not the shedding GET")
             };
             gated.open(authorized)?;
@@ -38,7 +38,7 @@ fn get(rig: &mut Rig) -> Exchange {
 /// then the settings in force.
 fn put(rig: &mut Rig, body: &str, flash_ok: bool) -> Exchange {
     let staged = rig.installer_call("PUT", SHEDDING, body, |rig, call, authorized| {
-        let Call::PutInstallerShedding(gated) = call else {
+        let Call::Installer(InstallerCall::PutShedding(gated)) = call else {
             panic!("not the shedding PUT")
         };
         let settings = gated.open(authorized)?;
@@ -176,9 +176,8 @@ fn scenario_no_installer_session() {
         let call = crate::samples::route(&req).expect("routed");
         assert!(matches!(
             call,
-            Call::GetInstallerShedding(_) | Call::PutInstallerShedding(_)
+            Call::Installer(InstallerCall::GetShedding(_) | InstallerCall::PutShedding(_))
         ));
-        assert_eq!(call.access(), api::route::Access::Installer);
         for header in [None, Some(&b"Bearer nope"[..])] {
             let e = rig.auth.authorize(header, rig.now()).expect_err("refused");
             let ex = error_exchange(e);

@@ -1,6 +1,5 @@
 //! `m2-schedule-boost` task 4.2 (spec `local-api`): the schedule resource, mode Scheduled, the
 //! Boost commands and what the state reports of both, L1, against a real `Charger`.
-use api::command::command_of;
 use api::render::{self, STATE_BUF};
 use api::revision::{schedule_digest, RevisionObserver};
 use api::route::Call;
@@ -498,7 +497,10 @@ fn the_new_routes_map_one_to_one() {
     ];
     for (path, body, want) in cases {
         let call = route(&request("POST", path, body)).expect("routed");
-        assert_eq!(command_of(&call), Some(want), "{path} {body}");
+        assert!(
+            matches!(call, Call::Command(c) if c == want),
+            "{path} {body}"
+        );
     }
     for body in ["{}", r#"{"duration_s":"2h"}"#, r#"{"duration_s":-1}"#] {
         let refused = route(&request("POST", BOOST, body)).expect_err("refused");

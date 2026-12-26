@@ -15,7 +15,7 @@ body! {
     pub struct Empty {}
 }
 
-/// Persistent mode; `command::command_of` maps it to the `evse-core` mode.
+/// Persistent mode, as the `evse-core` mode but with a default to read into.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[cfg_attr(test, derive(serde::Serialize), serde(rename_all = "lowercase"))]
 pub enum Mode {
@@ -25,6 +25,17 @@ pub enum Mode {
     Off,
     Solar,
     Scheduled,
+}
+
+impl From<Mode> for evse_core::charger::Mode {
+    fn from(mode: Mode) -> Self {
+        match mode {
+            Mode::Normal => Self::Normal,
+            Mode::Off => Self::Off,
+            Mode::Solar => Self::Solar,
+            Mode::Scheduled => Self::Scheduled,
+        }
+    }
 }
 
 impl Read for Mode {

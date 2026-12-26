@@ -189,9 +189,10 @@ impl Sessions {
 mod tests {
     extern crate alloc;
     use super::*;
-    use crate::route::{dispatch, Access, Call, Request};
+    use crate::route::{dispatch, Call, InstallerCall, Request};
     use alloc::format;
     use alloc::vec::Vec;
+    use evse_core::charger::Command;
 
     fn bearer(t: &Token) -> Vec<u8> {
         format!("Bearer {}", t.as_str()).into_bytes()
@@ -365,8 +366,7 @@ mod tests {
         };
         let r = request(b"POST", b"/api/v1/commands/mode", br#"{"mode":"off"}"#);
         let call = dispatch(&policy, &r).unwrap();
-        assert!(matches!(call, Call::SetMode(_)));
-        assert_eq!(call.access(), Access::User);
+        assert!(matches!(call, Call::Command(Command::SetMode(_))));
     }
 
     #[test]
@@ -378,8 +378,7 @@ mod tests {
         };
         let r = request(b"GET", b"/api/v1/installer/limits", b"");
         let call = dispatch(&policy, &r).unwrap();
-        assert!(matches!(call, Call::GetInstallerLimits(_)));
-        assert_eq!(call.access(), Access::Installer);
+        assert!(matches!(call, Call::Installer(InstallerCall::GetLimits(_))));
         let mut s = Sessions::new();
         let err = s.authorize(r.authorization, 0).unwrap_err();
         assert_eq!((err.status(), err.code()), (401, "unauthorized"));

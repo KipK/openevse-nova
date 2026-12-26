@@ -8,7 +8,7 @@ mod charger_support;
 #[path = "../../rapi/tests/link_support/mod.rs"]
 mod link_support;
 
-use api::command::{command_of, Outcome};
+use api::command::Outcome;
 use api::mqtt::command::{Admission, Commands, Message, COMMANDS, PAYLOAD_MAX, PER_WINDOW};
 use api::mqtt::dispatch::{dispatch, vehicle_bits, Dispatched, ReadingCells, SessionRx};
 use api::mqtt::publish::{observe, write_payload, Scheduler, Topic};
@@ -208,7 +208,10 @@ fn http(path: &str, body: &str) -> Command {
         websocket_upgrade: false,
         body: body.as_bytes(),
     };
-    command_of(&api::route::dispatch(&policy, &request).unwrap()).unwrap()
+    match api::route::dispatch(&policy, &request) {
+        Ok(api::route::Call::Command(command)) => command,
+        other => panic!("not a command: {other:?}"),
+    }
 }
 
 /// Every command, in the order of the table, with the HTTP request that gives the same one.

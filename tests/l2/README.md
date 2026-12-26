@@ -151,6 +151,7 @@ Files of the suite that the paragraphs above do not describe (each has a docstri
 
 | File | What it checks |
 |---|---|
+| `test_api_routes.py` | http-route-table 1.1, one unit without a controller, about 10 s: each installer route without a session (401, also with a malformed body), then every read and every write with one, told apart by their answers so that two handlers exchanged in the firmware are seen; the tables must name the routes of `crates/api/tests/http_routes.rs`, which has the order of the refusals |
 | `test_commands.py` | the user command path: prompt reply, a stalled control loop (504, nothing applied after the stall), cancelled requests, the 1000-command wake latency, commands on corrupted storage |
 | `test_installer.py` | the installer limits and system resources through a login: commissioning, a decrease applied within a control cycle, `GET` agreeing with the applied current, the busy case |
 | `test_reset.py` | factory reset and restart, one unit per test: reset during a charge (`$FS`, erase, no `$FE`), a client that goes away during the 202, a restart accepted mid-reset |

@@ -41,7 +41,7 @@ use api::error::ApiError;
 use api::installer_auth::{InstallerAuth, Login, LoginStep, PinPoll, PinTicket};
 use api::pin::{NEW_PIN_ITERATIONS, STEP_ITERATIONS};
 use api::render::{self, EmptyDoc, LoginResult, Reply};
-use api::route::{Call, Gated};
+use api::route::Gated;
 use api::session::{ABSOLUTE_TIMEOUT_S, IDLE_TIMEOUT_S};
 use config::{PinStatus, StageError};
 use embassy_futures::yield_now;
@@ -73,23 +73,6 @@ pub(crate) fn with_auth<R>(f: impl FnOnce(&mut InstallerAuth) -> R) -> Result<R,
 /// `install`).
 pub fn pin_status() -> Option<PinStatus> {
     with_auth(|a| a.pin_status()).ok()
-}
-
-/// What [`serve`] did with a routed call.
-pub enum Served<'a> {
-    Reply(Result<Reply, ApiError>),
-    /// Not an auth route.
-    Other(Call<'a>),
-}
-
-/// The auth routes; every other call is handed back.
-pub async fn serve<'a>(call: Call<'a>, authorization: Option<&[u8]>, buf: &mut [u8]) -> Served<'a> {
-    Served::Reply(match call {
-        Call::Login(gated) => login(gated, buf).await,
-        Call::Logout(gated) => logout(gated, authorization, buf),
-        Call::SetPin(gated) => set_pin(gated, authorization, buf).await,
-        other => return Served::Other(other),
-    })
 }
 
 /// The `{}` of logout and PIN. `render` fails only for a buffer under `ERROR_BUF`, never here.
@@ -126,7 +109,7 @@ impl<T> HeapCell<T> {
 
 /// `POST /auth/login`: 200 `{token, idle_timeout_s, expires_in_s}`, or 401 `wrong_pin` (counted),
 /// 429 with `Retry-After` while locked out or while another PIN check or write runs.
-async fn login(
+pub async fn login(
     gated: Gated<'_, LoginRequest, LoginGate>,
     buf: &mut [u8],
 ) -> Result<Reply, ApiError> {
@@ -177,7 +160,7 @@ async fn login(
 
 /// `POST /auth/logout`: the session check (409 on an unclaimed unit, 401), then the `{}` body (400),
 /// then the session the header names ends.
-fn logout(
+pub fn logout(
     gated: Gated<'_, (), api::auth::Authorized>,
     authorization: Option<&[u8]>,
     buf: &mut [u8],
@@ -196,7 +179,7 @@ fn logout(
 
 /// `POST /auth/pin`: a first claim (no session while unclaimed) or a change (session and
 /// `current_pin`); 200 `{}` once the credentials record is stored.
-async fn set_pin(
+pub async fn set_pin(
     gated: Gated<'_, PinRequest, PinGate>,
     authorization: Option<&[u8]>,
     buf: &mut [u8],

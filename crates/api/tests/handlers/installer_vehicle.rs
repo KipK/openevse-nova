@@ -6,7 +6,7 @@ use api::mqtt::resource::{
     render_put_vehicle, render_vehicle, stage_vehicle, ConnectionState, SessionStatus,
     VehicleResource,
 };
-use api::route::{Access, Call};
+use api::route::{Call, InstallerCall};
 use config::{decode_vehicle, validate_vehicle, RecordKey, VehicleInput, VehicleSettings};
 use evse_core::charger::{Command, Mode};
 use evse_core::measurement::{Quantity, RangeUnit};
@@ -44,7 +44,7 @@ fn topics_of(settings: &VehicleSettings) -> [&str; 4] {
 fn get_with(rig: &mut Rig, session: SessionStatus, cells: &ReadingCells, now_ms: u64) -> Exchange {
     let ex = rig
         .installer_call("GET", PATH, "", |rig, call, authorized| {
-            let Call::GetInstallerVehicle(gated) = call else {
+            let Call::Installer(InstallerCall::GetVehicle(gated)) = call else {
                 panic!("not the vehicle GET")
             };
             gated.open(authorized)?;
@@ -67,7 +67,7 @@ fn get(rig: &mut Rig, cells: &ReadingCells, now_ms: u64) -> Exchange {
 
 fn stage(rig: &mut Rig, body: &str) -> Result<(), ApiError> {
     rig.installer_call("PUT", PATH, body, |rig, call, authorized| {
-        let Call::PutInstallerVehicle(gated) = call else {
+        let Call::Installer(InstallerCall::PutVehicle(gated)) = call else {
             panic!("not the vehicle PUT")
         };
         let settings = gated.open(authorized)?;
@@ -211,7 +211,7 @@ fn scenario_without_a_session() {
     for (method, body) in [("GET", String::new()), ("PUT", four())] {
         let req = request(method, PATH, &body);
         let call = route(&req).expect("routed");
-        assert_eq!(call.access(), Access::Installer, "{method}");
+        assert!(matches!(call, Call::Installer(_)), "{method}");
         for header in [None, Some(&b"Bearer nope"[..])] {
             let e = rig.auth.authorize(header, rig.now()).expect_err("refused");
             let ex = error_exchange(e);

@@ -66,7 +66,7 @@ use api::mqtt::resource::{
     stage_measurements, stage_mqtt, stage_vehicle,
 };
 use api::render::{BufferFull, Reply, STATE_BUF};
-use api::route::Call;
+use api::route::InstallerCall;
 use config::Installer;
 use config::wifi::StageTry;
 use embassy_futures::select::select;
@@ -143,32 +143,6 @@ fn now_ms() -> u64 {
     Instant::now().as_millis()
 }
 
-/// The routes this module answers.
-pub fn is_installer_resource(call: &Call<'_>) -> bool {
-    matches!(
-        call,
-        Call::GetInstallerLimits(_)
-            | Call::PutInstallerLimits(_)
-            | Call::GetInstallerSystem(_)
-            | Call::PutInstallerSystem(_)
-            | Call::PutApPassword(_)
-            | Call::GetInstallerMqtt(_)
-            | Call::PutInstallerMqtt(_)
-            | Call::GetInstallerMeasurements(_)
-            | Call::PutInstallerMeasurements(_)
-            | Call::GetInstallerVehicle(_)
-            | Call::PutInstallerVehicle(_)
-            | Call::GetInstallerShedding(_)
-            | Call::PutInstallerShedding(_)
-            | Call::GetInstallerSolar(_)
-            | Call::PutInstallerSolar(_)
-            | Call::WifiScan(_)
-            | Call::GetInstallerEnergy(_)
-            | Call::ImportEnergy(_)
-            | Call::ResetEnergy(_)
-    )
-}
-
 /// A live installer session (`InstallerAuth::authorize`: 409 `pin_not_set` or
 /// `recovery_required`, else 401 without a live session); 503 before the manager is installed.
 fn authorize(authorization: Option<&[u8]>) -> Result<Authorized, ApiError> {
@@ -182,34 +156,34 @@ fn authorize(authorization: Option<&[u8]>) -> Result<Authorized, ApiError> {
         .unwrap_or(Err(ApiError::Busy))
 }
 
-/// Answer one installer resource (`is_installer_resource`). Access control comes before the body
+/// Answer one installer resource. Access control comes before the body
 /// (api route precedence: 409, 401, then 400 and 422).
 pub async fn answer(
-    call: Call<'_>,
+    call: InstallerCall<'_>,
     authorization: Option<&[u8]>,
     buf: &mut [u8],
 ) -> Result<Reply, ApiError> {
     let authorized = authorize(authorization)?;
     let rendered = match call {
-        Call::GetInstallerLimits(gated) => {
+        InstallerCall::GetLimits(gated) => {
             gated.open(&authorized)?;
             let view = view()?;
             // Fed with the document the client is about to read (design D17).
             revision::observe_limits(&view);
             render_limits(view, buf)
         }
-        Call::PutInstallerLimits(gated) => {
+        InstallerCall::PutLimits(gated) => {
             let result = put_limits(gated.open(&authorized)?).await;
             render_put_limits(result, buf)
         }
-        Call::GetInstallerSystem(gated) => {
+        InstallerCall::GetSystem(gated) => {
             gated.open(&authorized)?;
             // A copy, so the document is rendered outside the config lock (design D3).
             let system = with_config(|c| c.system().clone()).ok_or(ApiError::Busy)?;
             revision::observe_system();
             render_system(&system, buf)
         }
-        Call::PutInstallerSystem(gated) => {
+        InstallerCall::PutSystem(gated) => {
             // The lock first: the parsed document (about 500 B) is then never held across an
             // `.await`, so it does not grow the nine connection futures (design D14). Held: 503.
             let _serialised = PUT_LOCK.try_lock().map_err(|_| ApiError::Busy)?;
@@ -220,7 +194,7 @@ pub async fn answer(
             CONFIG_WAKE.signal(());
             render_restart_required(SYSTEM_RESULT.wait().await, buf)
         }
-        Call::PutApPassword(gated) => {
+        InstallerCall::PutApPassword(gated) => {
             let _serialised = PUT_LOCK.try_lock().map_err(|_| ApiError::Busy)?;
             let ap_psk = gated.open(&authorized)?;
             AP_PASSWORD_RESULT.reset();
@@ -233,11 +207,11 @@ pub async fn answer(
         // (`m2-measurements-page` D3): the two parts of one record, the system PUT's lock and flow.
         // Applying is the `config` task's (`mqtt::completed`, on the completion, before it signals
         // the verdict), so a handler dropped here still leaves the store applied.
-        Call::GetInstallerMqtt(gated) => {
+        InstallerCall::GetMqtt(gated) => {
             gated.open(&authorized)?;
             return render_mqtt_now(render_put_mqtt, Ok(()), buf);
         }
-        Call::PutInstallerMqtt(gated) => {
+        InstallerCall::PutMqtt(gated) => {
             let _serialised = begin_mqtt_put(buf, || {
                 let update = gated.open(&authorized)?;
                 with_config(|c| stage_mqtt(c, &SLOTS, update, storage::device_id()))
@@ -246,11 +220,11 @@ pub async fn answer(
             let result = mqtt::RESULT.wait().await;
             return render_mqtt_now(render_put_mqtt, result, buf);
         }
-        Call::GetInstallerMeasurements(gated) => {
+        InstallerCall::GetMeasurements(gated) => {
             gated.open(&authorized)?;
             return render_mqtt_now(render_put_measurements, Ok(()), buf);
         }
-        Call::PutInstallerMeasurements(gated) => {
+        InstallerCall::PutMeasurements(gated) => {
             let _serialised = begin_mqtt_put(buf, || {
                 let update = gated.open(&authorized)?;
                 with_config(|c| stage_measurements(c, &SLOTS, update))
@@ -260,11 +234,11 @@ pub async fn answer(
             return render_mqtt_now(render_put_measurements, result, buf);
         }
         // The topics of the car (`m3-vehicle-data` D6), as the two resources above.
-        Call::GetInstallerVehicle(gated) => {
+        InstallerCall::GetVehicle(gated) => {
             gated.open(&authorized)?;
             return render_vehicle_now(Ok(()), buf);
         }
-        Call::PutInstallerVehicle(gated) => {
+        InstallerCall::PutVehicle(gated) => {
             let _serialised = begin_mqtt_put(buf, || {
                 let settings = gated.open(&authorized)?;
                 with_config(|c| stage_vehicle(c, &SLOTS, settings)).unwrap_or(Err(ApiError::Busy))
@@ -273,14 +247,14 @@ pub async fn answer(
             return render_vehicle_now(result, buf);
         }
         // Load shedding (`m2-load-shedding` D8, D10): the system PUT's lock and flow.
-        Call::GetInstallerShedding(gated) => {
+        InstallerCall::GetShedding(gated) => {
             gated.open(&authorized)?;
             let settings = with_config(|c| c.shedding()).ok_or(ApiError::Busy)?;
             // Fed with the document the client is about to read (design D17).
             revision::observe_shedding(&settings);
             render_shedding(&settings, buf)
         }
-        Call::PutInstallerShedding(gated) => {
+        InstallerCall::PutShedding(gated) => {
             let _serialised = PUT_LOCK.try_lock().map_err(|_| ApiError::Busy)?;
             let update = gated.open(&authorized)?;
             SHEDDING_RESULT.reset();
@@ -294,13 +268,13 @@ pub async fn answer(
         }
         // Solar charging (`m2-solar-divert` D7, D10): the shedding PUT's flow. The document holds
         // the refresh delay that the two share; it fits `ERROR_BUF`.
-        Call::GetInstallerSolar(gated) => {
+        InstallerCall::GetSolar(gated) => {
             gated.open(&authorized)?;
             let (settings, delay_s) = solar_now()?;
             revision::observe_solar(&settings, delay_s);
             render_solar(&settings, delay_s, buf)
         }
-        Call::PutInstallerSolar(gated) => {
+        InstallerCall::PutSolar(gated) => {
             let _serialised = PUT_LOCK.try_lock().map_err(|_| ApiError::Busy)?;
             let update = gated.open(&authorized)?;
             SOLAR_RESULT.reset();
@@ -314,23 +288,22 @@ pub async fn answer(
         // The scan (`m1-web-ui` D10, task 3.2): the access check and the body check as for every
         // installer route, then the hand-off to the `wifi` task, which answers `busy` at once or
         // within 6 s. The reply is rendered into `buf` by `scan::handle`.
-        Call::WifiScan(gated) => {
+        InstallerCall::WifiScan(gated) => {
             gated.open(&authorized)?;
             return scan::handle(buf).await;
         }
         // The meter routes (`m2-phases-energy-meter` tasks 5.3, 5.4): `energy_path` renders them.
-        Call::GetInstallerEnergy(gated) => {
+        InstallerCall::GetEnergy(gated) => {
             gated.open(&authorized)?;
             return energy_path::get(buf).await;
         }
-        Call::ImportEnergy(gated) => {
+        InstallerCall::ImportEnergy(gated) => {
             return energy_path::import(gated.open(&authorized)?, buf).await;
         }
-        Call::ResetEnergy(gated) => {
+        InstallerCall::ResetEnergy(gated) => {
             gated.open(&authorized)?;
             return energy_path::reset(buf).await;
         }
-        _ => return Err(ApiError::NotFound),
     };
     // `ERROR_BUF` bytes hold every installer document; only a smaller buffer fails.
     rendered.map_err(|_| ApiError::Busy)

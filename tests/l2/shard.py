@@ -24,7 +24,7 @@ SECONDS = {
     "test_ota": 290, "test_mqtt_commands": 420, "test_mqtt_discovery": 280, "test_mqtt_state": 240, "test_console_load": 220, "test_sntp": 200, "test_hooks": 180, "test_reset": 180,
     "test_http": 50, "test_ap_password": 50, "test_console_secrets": 40, "test_wifi_join_ap": 40, "test_smoke_chain": 40,
     "test_commands": 30, "test_captive": 30, "test_auth": 15, "test_console": 10, "test_assets": 10, "test_installer": 10,
-    "test_events_chain": 10, "test_config_storage": 10, "test_boot_state": 5,
+    "test_events_chain": 10, "test_api_routes": 10, "test_config_storage": 10, "test_boot_state": 5,
     "test_isolation": 0, "test_mqtt_flood": 0, "test_pause_flood": 0,  # manual soaks, skipped in CI
 }
 

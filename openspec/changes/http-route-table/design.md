@@ -26,23 +26,26 @@
 ```rust
 get(b"/api/v1/state", |_| Ok(Call::GetState)),
 put(b"/api/v1/installer/limits", |r| {
-    installer(r, parse_installer_limits).map(InstallerCall::PutLimits).map(Call::Installer)
+    installer(r, parse_installer_limits, InstallerCall::PutLimits)
+}),
+post(b"/api/v1/installer/restart", |r| {
+    installer(r, parse_empty_object, Call::Restart)
 }),
 ```
 
-A path with no row is 404; a path with rows but none for the method is 405. The upload is `post(firmware_update::PATH, |_| Err(ApiError::NotFound))`: a wrong method stays 405, and its path is written once. A test refuses two rows with the same method and path. Alternatives: a struct with an access field (written twice, in the row and in the type of the gate; six lines a row once formatted); a macro (harder to read and to search); a router crate (its own order of refusals).
+A path with no row is 404; a path with rows but none for the method is 405. The upload is `post(firmware_update::PATH, |r| guard::check_authorization_len(r.authorization).and(Err(ApiError::NotFound)))`: a wrong method stays 405, its path is written once, and an `Authorization` too long stays 401 as before, so the pinned test of D5 does not change; the firmware answers this path before `dispatch`. The rows of the user commands share one helper, `command(r, |body| Command::…)`. A test refuses two rows with the same method and path. Alternatives: a struct with an access field (written twice, in the row and in the type of the gate; six lines a row once formatted); a macro (harder to read and to search); a router crate (its own order of refusals).
 
 ### D2 Access is said once, by the constructor
 
-`installer`, `claim_or_installer` and `open` check the length of `Authorization` (401) and give the body closed behind the witness that the handler must present. A user route uses none and reads its body at once. The order stays 413, 415, 401. `Access` and `Call::access` go; the tests that used them check the kind of call instead.
+`installer`, `claim_or_installer` and `before_session` check the length of `Authorization` (401) and give the call its body, closed behind the witness that the handler must present: a call that expects another witness does not compile. `installer` takes a `Call` or an `InstallerCall`, turned into a `Call` by `From`, so every gated row has the same form. A user route uses none and reads its body at once. The order stays 413, 415, 401. `Access` and `Call::access` go; the tests that used them check the kind of call instead.
 
 ### D3 Grouped calls, matched without a catch-all
 
-`Call::Command(Command)` holds the charger commands and replaces `command_of`'s input list; `Call::Installer(InstallerCall)` holds what `installer_path` answers. `Api::answer` matches `Call`, `installer_path::answer` matches `InstallerCall`, neither with a `_` arm. Restart and factory reset still return their token with the reply, held until the answer is written.
+`Call::Command(Command)` holds the charger's own command (`evse_core::charger::Command`), made in the row, so `command_of` goes; `Call::Installer(InstallerCall)` holds what `installer_path` answers. `Api::answer` matches `Call`, `installer_path::answer` matches `InstallerCall`, neither with a `_` arm. Restart and factory reset still return their token with the reply, held until the answer is written.
 
 ### D4 The call is routed once
 
-Today every request that asks for an upgrade is routed twice. The routed call is now passed on, to `answer_or_hook` of the test images too, so that the emulator runs the path of the release image.
+Today every request that asks for an upgrade is routed twice. The routed call is now passed on to `answer`, called at one place in every image, so that the emulator runs the path of the release image. Test images ask their `/debug/` routes first (`debug_answer`); wrapping `answer` in a second async function cost them 2,784 B.
 
 ### D5 The behaviour is pinned before the change
 
@@ -50,6 +53,19 @@ Written first, on the present code, and passing unchanged after it:
 
 - a host integration test with literal paths that uses `dispatch` only: every path with every method, HEAD and an unknown one, a query string, and each broken request (foreign Host, body too long, wrong media type, 81-byte `Authorization`, malformed body); it records the name of the call on success, the status and the code otherwise;
 - an emulator test: every installer route without a session, then every GET and one harmless write per group with a session, since answers without a session cannot show two handlers exchanged.
+
+## Failure modes
+
+No acting step added; held token and cancellation unchanged.
+
+| Failure | What happens |
+|---|---|
+| The body is cut short, or its length cannot be trusted | 400 before the routing, after the Host and Origin guard; the connection closes |
+| The client goes away before the answer | the handler ends as before; nothing is held by the router |
+| Client gone, or write failed, on a restart or factory reset | the token is dropped with the request and acts, as before |
+| The upgrade of the event stream is refused | 426 without a handshake, 503 without a slot or memory; the slot is freed |
+| A forgotten handler | does not compile (no `_` arm) |
+| A gated route written without its gate | does not compile, or fails the test of `route/tests.rs` that asks every gated row for its 401 and its closed body |
 
 ## Risks / Trade-offs
 

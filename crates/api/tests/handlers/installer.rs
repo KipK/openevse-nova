@@ -14,7 +14,7 @@ use api::installer::{
 use api::installer_auth::{InstallerAuth, LoginStep};
 use api::pin::PinHasher;
 use api::queue::Slots;
-use api::route::{dispatch, Call, Request};
+use api::route::{dispatch, Call, InstallerCall, Request};
 use api::state::{state_doc, Snapshot, StateContext};
 use config::clock::ClockStatus;
 use config::{
@@ -212,7 +212,7 @@ impl Rig {
     /// `PUT installer/limits` up to its staging; a refusal is rendered and checked.
     pub fn put_limits(&mut self, body: &str) -> Result<InstallerTicket, Exchange> {
         let staged = self.installer_call("PUT", LIMITS, body, |rig, call, authorized| {
-            let Call::PutInstallerLimits(gated) = call else {
+            let Call::Installer(InstallerCall::PutLimits(gated)) = call else {
                 panic!("not the limits PUT")
             };
             let installer = gated.open(authorized)?;
@@ -499,7 +499,7 @@ impl Rig {
     pub fn get_limits(&mut self) -> Exchange {
         let view = self
             .installer_call("GET", LIMITS, "", |rig, call, authorized| {
-                let Call::GetInstallerLimits(gated) = call else {
+                let Call::Installer(InstallerCall::GetLimits(gated)) = call else {
                     panic!("not the limits GET")
                 };
                 gated.open(authorized)?;

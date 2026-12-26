@@ -39,7 +39,7 @@ mod samples;
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::Mutex;
 
-use api::command::{command_of, render_outcome, Outcome};
+use api::command::{render_outcome, Outcome};
 use api::error::ApiError;
 use api::installer::{
     apply_to_charger, render_limits, render_put_limits, Applier, Doorbell, PutPoll, RESUBMIT_MS,
@@ -49,7 +49,7 @@ use api::pin::STEP_ITERATIONS;
 use api::queue::{Pending, QueuedCommand, Slots, SLOTS};
 use api::render::{self, EmptyDoc, LoginResult};
 use api::reset::{self, Progress, ResetFlow};
-use api::route::{dispatch, Call, Request};
+use api::route::{dispatch, Call, InstallerCall, Request};
 use api::session::{ABSOLUTE_TIMEOUT_S, IDLE_TIMEOUT_S};
 use api::state::{
     info_doc, state_doc, FlashErases, NetworkView, Snapshot, StateContext, PUBLISH_PERIOD_MS,
@@ -577,14 +577,14 @@ impl Unit {
     /// answered, nothing applied).
     fn submit(&mut self, path: &'static str, body: &str) -> Option<Pending<'static>> {
         let req = request("POST", path, body);
-        let call = match dispatch(&POLICY, &req) {
-            Ok(call) => call,
+        let cmd = match dispatch(&POLICY, &req) {
+            Ok(Call::Command(cmd)) => cmd,
+            Ok(call) => panic!("not a command: {call:?}"),
             Err(e) => {
                 self.refuse("command", "POST", path, e);
                 return None;
             }
         };
-        let cmd = command_of(&call).expect("a command route");
         let now = self.now();
         let Some((pending, queued)) = self.slots.submit(cmd, now) else {
             self.queue_full(path);
@@ -865,7 +865,7 @@ impl Unit {
         let header = self.header.clone();
         let req = req_with(header.as_deref(), "PUT", PATH, &body);
         let call = match dispatch(&POLICY, &req) {
-            Ok(Call::PutInstallerLimits(g)) => g,
+            Ok(Call::Installer(InstallerCall::PutLimits(g))) => g,
             Ok(_) => panic!("not the limits route"),
             Err(e) => return self.refuse("limits", "PUT", PATH, e),
         };
@@ -907,7 +907,7 @@ impl Unit {
         let header = self.header.clone();
         let req = req_with(header.as_deref(), "GET", PATH, "");
         let call = match dispatch(&POLICY, &req) {
-            Ok(Call::GetInstallerLimits(g)) => g,
+            Ok(Call::Installer(InstallerCall::GetLimits(g))) => g,
             Ok(_) => panic!("not the limits route"),
             Err(e) => return self.refuse("limits", "GET", PATH, e),
         };
