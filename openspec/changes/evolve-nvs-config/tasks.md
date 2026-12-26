@@ -50,7 +50,7 @@ Starts once `m3-mqtt-discovery` is merged into `main`. One code review and one s
 - [x] 6.1 [L2] `test_image_validity.py`: a trial image over the old-format storage. Verify: no charge possible, not marked after 30 s, `nvs` byte-identical, and the previous slot starts after a restart. In the same run or on its access point, a login and a first PIN are refused.
 - [x] 6.2 [L2] `test_ota_rollback.py`, in the existing power-cut scenario (same return to the previous image; an Off in the crash one would change what it checks about the hand-over note): Off with a schedule and a session limit during the trial. Verify: the previous image starts Off with all of it, and no warning about lost settings.
 - [x] 6.3 Size of `release esp32` and `test esp32s3`, static memory against 1.2 (limits in the design, Risks).
-- [ ] 6.4 `tools/check.sh` once before the merge. `README.md` and the specs at the archive, after the archive of `m3-mqtt-discovery`.
+- [x] 6.4 `tools/check.sh` once before the merge. `README.md` and the specs at the archive, after the archive of `m3-mqtt-discovery`.
 
 ## 7. The two devices [L3]
 
