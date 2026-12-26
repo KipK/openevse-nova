@@ -184,6 +184,8 @@ pub struct FakeController {
     in_post: bool,
     /// Time of the last [`FakeController::power_on`].
     power_on_at_ms: u64,
+    /// Power cycles so far, also those that change no state.
+    pub boots: u32,
     /// The `$AT 00` of this boot was sent ([`FakeController::boot_report`]).
     reported: bool,
     /// Frames received during the POST, in order: the boot-lock loop (or `loop()`) runs
@@ -285,6 +287,7 @@ impl FakeController {
             silent_presses: Vec::new(),
             in_post: false,
             power_on_at_ms: 0,
+            boots: 0,
             reported: false,
             post_rx: Vec::new(),
             from_console: false,
@@ -503,6 +506,7 @@ impl FakeController {
     }
 
     fn power_cycle(&mut self, now_ms: u64) {
+        self.boots += 1;
         self.capacity_a = self.eeprom_max_a;
         self.voltage_mv = self.default_voltage_mv;
         self.voltage_from_nova = false;
@@ -2301,6 +2305,12 @@ impl Harness {
                     }
                 } else {
                     assert!(self.resend_window, "{body} while not synced, not a re-send");
+                    // Spec "Run current re-sent after a reboot is bounded".
+                    let cap_a = (self.console_limits.permitted_ma / 1000).max(6);
+                    assert!(
+                        !self.limits_handed || u32::from(n) <= cap_a,
+                        "{body} re-sent above the {cap_a} A cap"
+                    );
                     match run_a {
                         Some(current_a) => {
                             assert!(n <= current_a, "{body} above target {current_a}");

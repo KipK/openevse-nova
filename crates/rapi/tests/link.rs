@@ -3,10 +3,12 @@
 //! invariants by the harness (`link_support::Harness::check_invariants`).
 mod link_support;
 
-use link_support::{line, without_boot_notice, FakeController, FrameHook, Harness, Override};
+use link_support::{
+    hold_gg_then, line, without_boot_notice, FakeController, FrameHook, Harness, Override,
+};
 use rapi::link::{
-    BootLockRefusal, CommandKind, FailReason, Fault, Health, LinkConfig, LinkEvent, Start,
-    TargetKind,
+    BootLockRefusal, CommandKind, ConsoleLimits, FailReason, Fault, Health, LinkConfig, LinkEvent,
+    Start, TargetKind,
 };
 
 const RUN_16: TargetKind = TargetKind::Run {
@@ -667,6 +669,82 @@ fn scenario_re_send_after_a_reboot_gets_no_answer() {
             "{failure:?}, notified: {notified}"
         );
         assert_eq!((h.link.health(), h.ctl.capacity_a), (Health::Up, 10));
+    }
+}
+
+/// Nova runs at `target_a` within a cap of the same value. The controller reboots to its 32 A
+/// maximum, and in the turn that learns of it, by `$AB` or by the voltage of a `$GG`, the permitted
+/// current becomes `permitted_ma` and the core wants `core`. Returns the index of the first frame
+/// after that.
+fn cap_changes_as_nova_learns_of_a_reboot(
+    notified: bool,
+    target_a: u8,
+    permitted_ma: u32,
+    core: TargetKind,
+) -> (Harness, usize) {
+    let decide = |h: &mut Harness, permitted_ma, core| {
+        h.set_console_limits(ConsoleLimits {
+            permitted_ma,
+            ..h.console_limits
+        });
+        h.core = Some(core);
+    };
+    let mut ctl = FakeController::charging_v9();
+    ctl.boot_lock_enabled = false;
+    let mut h = Harness::new(LinkConfig::default(), ctl);
+    decide(&mut h, u32::from(target_a) * 1000, run(target_a));
+    h.start();
+    h.advance(3000);
+    assert_eq!(h.ctl.capacity_a, target_a);
+    if notified {
+        let ab = h.ctl.reboot(h.now, 0x03);
+        h.receive(&ab);
+        decide(&mut h, permitted_ma, core);
+        h.pump();
+    } else {
+        assert!(hold_gg_then(&mut h, |h| {
+            let _lost = h.ctl.reboot(h.now, 0x03);
+            decide(h, permitted_ma, core);
+        }));
+    }
+    let lost_notice = !notified;
+    let learned = h.event_index(LinkEvent::ControllerRebooted { lost_notice });
+    let from = h.events[learned.expect("reboot detected")].sent_before;
+    h.advance(1000);
+    (h, from)
+}
+
+#[test]
+fn scenario_permitted_current_falls_in_the_turn_that_learns_of_the_reboot() {
+    for notified in [true, false] {
+        let (h, from) = cap_changes_as_nova_learns_of_a_reboot(notified, 32, 20_000, run(20));
+        assert_eq!(h.bodies_from(from)[..2], ["SC 20 V", "GV"], "{notified}");
+        assert_eq!((h.link.health(), h.ctl.capacity_a), (Health::Up, 20));
+    }
+}
+
+#[test]
+fn scenario_permitted_current_falls_under_the_minimum_in_that_turn() {
+    for notified in [true, false] {
+        let (h, from) = cap_changes_as_nova_learns_of_a_reboot(notified, 32, 0, TargetKind::Pause);
+        assert_eq!(h.bodies_from(from)[..2], ["SC 6 V", "GV"], "{notified}");
+        let gs = index_of(&h, from, "GS").expect("the resync GS");
+        let fs = index_of(&h, from, "FS").expect("the pause");
+        assert!(gs < fs, "{:?}", h.bodies_from(from));
+        assert_eq!((h.ctl.state, h.ctl.capacity_a), (0xFE, 6));
+    }
+}
+
+#[test]
+fn scenario_permitted_current_rises_in_that_turn() {
+    for notified in [true, false] {
+        let (h, from) = cap_changes_as_nova_learns_of_a_reboot(notified, 16, 32_000, run(32));
+        assert_eq!(h.bodies_from(from)[..2], ["SC 16 V", "GV"], "{notified}");
+        let resynced = h.event_index(LinkEvent::Synced { generation: 2 });
+        let resynced = h.events[resynced.expect("resynced")].sent_before;
+        let raised = index_of(&h, from, "SC 32 V").expect("the new target");
+        assert!(raised >= resynced, "{:?}", h.bodies_from(from));
+        assert_eq!(h.ctl.capacity_a, 32);
     }
 }
 

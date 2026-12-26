@@ -188,7 +188,8 @@ fn run_op(house: &mut House, op: Op) -> Option<Result<(), Rejected>> {
         }
         Op::Fault(_) => {}
         Op::Reboot => {
-            // The harness wants the correction after the re-send at once: no answer is lost there.
+            // No answer is lost there: a `$SC` refused without a value (`StartUnanswered`) would leave
+            // the stored maximum up to 1 s after the `$FS`, and the harness wants it lowered at once.
             house.h.ctl.clear_overrides();
             house.h.noise.clear();
             let at = house.h.ctl.boot(now, false);

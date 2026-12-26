@@ -140,8 +140,6 @@ fn run_op(house: &mut House, op: Op) -> Option<Result<(), Rejected>> {
         }
         Op::Fault(_) => {}
         Op::Reboot => {
-            // The harness wants the correction after the re-send at once.
-            house.h.ctl.clear_overrides();
             let at = house.h.ctl.boot(now, false);
             house.h.inject(&at);
         }
@@ -419,8 +417,8 @@ fn a_reached_limit_holds_until_a_resume_and_ends_nothing_else() {
 }
 
 /// Found by the property above: the resume starts the controller, which reboots unseen to its 32 A
-/// maximum. The turn that learns of it takes the solar cap to 0 mA, and the `$SC 32 V` sent again gets
-/// no answer. The next `$SC` is the minimum, at the reply timeout, and Nova pauses in that same turn.
+/// maximum. The turn that learns of it takes the solar cap to 0 mA, and the `$SC 6 V` sent at once gets
+/// no answer. The next one leaves at the reply timeout, and Nova pauses in that same turn.
 #[test]
 fn a_lost_resend_after_an_unseen_reboot_is_corrected_at_the_reply_timeout() {
     let mut house = house(Mode::Normal);
@@ -447,14 +445,14 @@ fn a_lost_resend_after_an_unseen_reboot_is_corrected_at_the_reply_timeout() {
     for op in [Op::Cmd(Command::SetMode(Mode::Solar)), Op::Run(1_000)] {
         step(&mut house, op, &mut met).unwrap();
     }
-    assert_eq!(house.h.control_frames_from(from), ["SC 32 V"]);
+    assert_eq!(house.h.control_frames_from(from), ["SC 6 V"]);
     assert_eq!((house.cap(), house.h.ctl.capacity_a), (0, 32));
-    let resent_ms = house.h.sent[from..].iter().find(|s| s.body == "SC 32 V");
+    let resent_ms = house.h.sent[from..].iter().find(|s| s.body == "SC 6 V");
     let resent_ms = resent_ms.unwrap().at_ms;
     house.run(resent_ms + 2_000 - house.h.now);
     assert_eq!(
         house.h.control_frames_from(from),
-        ["SC 32 V", "SC 6 V", "FS"]
+        ["SC 6 V", "SC 6 V", "FS"]
     );
     assert_eq!((house.h.ctl.capacity_a, house.h.ctl.state), (6, 0xFE));
 }

@@ -562,6 +562,8 @@ enum Op {
     Reboot {
         asleep: bool,
         notice: bool,
+        /// The next `$SC`, sent again at once, gets no answer.
+        lost: bool,
     },
     Cut(u64),
     /// A cut with a controller reboot in the middle.
@@ -587,7 +589,7 @@ fn op() -> impl Strategy<Value = Op> {
         3 => any::<bool>().prop_map(Op::Press),
         1 => Just(Op::LocalWake),
         1 => Just(Op::LocalSleep),
-        2 => any::<(bool, bool)>().prop_map(|(asleep, notice)| Op::Reboot { asleep, notice }),
+        2 => any::<(bool, bool, bool)>().prop_map(|(asleep, notice, lost)| Op::Reboot { asleep, notice, lost }),
         1 => (1u64..60_000).prop_map(Op::Cut),
         1 => any::<bool>().prop_map(Op::UpdateHold),
         1 => (0i32..9_000).prop_map(Op::Retained),
@@ -621,7 +623,14 @@ fn apply(h: &mut ChargerHarness, op: Op) {
             let bytes = h.ctl.sleep_by_itself(h.now, Cause::DelayTimer);
             h.inject(&bytes);
         }
-        Op::Reboot { asleep, notice } => {
+        Op::Reboot {
+            asleep,
+            notice,
+            lost,
+        } => {
+            if lost {
+                h.ctl.override_next("SC", Override::Mute);
+            }
             let bytes = h.ctl.boot(h.now, asleep && notice);
             if notice {
                 h.inject(&bytes);
@@ -765,9 +774,8 @@ fn scenario_commands_while_live_readings_pause_and_resume() {
     }
 }
 
-/// The harness's one exception for a `$SC` above the cap: a reading over the limit comes in the
-/// turn that learns of a controller reboot. The link first re-sends the target of the turn
-/// before, then the new one, before anything can draw more: the controller was at 32 A already.
+/// A reading over the limit comes in the turn that learns of a controller reboot: the first `$SC`
+/// is within the new cap (scenario "Load shedding cap falls in the turn of a controller reboot").
 #[test]
 fn a_reboot_seen_with_an_overload_is_corrected_in_the_same_resync() {
     let mut h = charging(32, Fallback::Min, 8_000);
@@ -778,9 +786,55 @@ fn a_reboot_seen_with_an_overload_is_corrected_in_the_same_resync() {
     h.inject(&bytes);
     assert_eq!(h.now, now);
     let frames = h.control_frames_from(from);
-    assert_eq!(frames[0], "SC 32 V");
-    assert!(frames.contains(&"SC 20 V"), "{frames:?}");
+    assert_eq!(frames[0], "SC 20 V");
     assert_eq!(h.ctl.capacity_a, 20);
+}
+
+/// The same turn, and the re-sent `$SC 20 V` gets no answer: the controller stays at 32 A until the
+/// retry, at the reply timeout.
+#[test]
+fn a_lost_resend_within_a_lower_cap_is_retried_at_the_reply_timeout() {
+    let mut h = charging(32, Fallback::Min, 8_000);
+    let from = h.sent.len();
+    put(&mut h, GridPower, 11_760);
+    let bytes = h.ctl.boot(h.now, false);
+    h.ctl.override_next("SC", Override::Mute);
+    h.inject(&bytes);
+    h.advance(1_999);
+    assert_eq!(h.control_frames_from(from), ["SC 20 V"]);
+    assert_eq!(h.ctl.capacity_a, 32);
+    h.advance(1);
+    assert_eq!(
+        h.control_frames_from(from)[..3],
+        ["SC 20 V", "SC 6 V", "SC 20 V"]
+    );
+    assert_eq!(h.ctl.capacity_a, 20);
+}
+
+/// The cap falls to 0 in the turn that learns of a reboot, and no frame is lost. The controller
+/// waits in 0x00 with its boot lock, is awake without it, or sleeps by its delay timer.
+#[test]
+fn a_pause_in_the_turn_of_a_reboot_starts_with_the_minimum_current() {
+    for (boot_lock, asleep, state) in [
+        (true, false, 0x00),
+        (false, false, 0x03),
+        (false, true, 0xFE),
+    ] {
+        let mut h = charging(32, Fallback::Stop, 8_000);
+        h.ctl.boot_lock_enabled = boot_lock;
+        let from = h.sent.len();
+        put(&mut h, GridPower, 20_000);
+        let bytes = h.ctl.boot(h.now, asleep);
+        assert_eq!((h.ctl.state, h.ctl.capacity_a), (state, 32));
+        h.inject(&bytes);
+        assert_eq!(h.shedding_cap_ma(), Some(0));
+        assert_eq!(
+            h.control_frames_from(from),
+            ["SC 6 V", "FS"],
+            "{state:#04x}"
+        );
+        assert_eq!((h.ctl.state, h.ctl.capacity_a), (0xFE, 6));
+    }
 }
 
 // ---- 3.11: properties on the output ---------------------------------------------------------
