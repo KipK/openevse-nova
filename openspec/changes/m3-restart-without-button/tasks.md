@@ -1,0 +1,23 @@
+Base: after task 1.0 of `m3-controller-health` (version `D9.0.0.legacy` read as generation 9).
+
+## 0. Gate
+
+- [ ] 0.1 On the test charger console, after a sync: the answer to `$FF B 0`, and `$AN` or nothing when the owner presses the front button. Check: `$NK` with the sequence id and no `$AN`, noted in the design; anything else reopens D1 [L3]
+- [ ] 0.2 One review of the design by the `safety-reviewer`, functional and technical points included. Check: no open high or medium finding
+
+## 1. Implementation
+
+- [ ] 1.1 Controller model (D6): no button when the letter is missing; a second model that accepts the command and keeps its flag. Move the "local button" tests to the second. Check: all `evse-core` tests pass on the present code [L1]
+- [ ] 1.2 `rapi`: outcome of a refused write (F6). Tests first. Check: `cargo test -p rapi` [L1]
+- [ ] 1.3 `evse-core`: the three states and `no_local_press()` (D1 to D4). Tests first, one per scenario; the table of `charger_hand_over.rs` gets the absent button. Check: they fail on the present code, then pass; taking a timeout, or a version 7, as absent each fail a test [L1]
+- [ ] 1.4 Random tests: `charger_invariants` with the three kinds of button and restarts of Nova. Invariant: no `$FE` without a user after a stop made at the charger. Check: pass at default size, plus one long run by hand [L1]
+- [ ] 1.5 `nova-rapi-relay`: an option that refuses `$FF B`. Scenario: load shedding stop, restart of Nova, charge resumed alone; the same with a user pause, which stays. Check: both pass in the emulated chain [L2]
+
+## 2. End
+
+- [ ] 2.1 One code review by a read-only `senior-dev` and the `safety-reviewer` on the diff. Check: no open finding
+- [ ] 2.2 `tools/check.sh` on the final tree. The sentence on updates and restarts in the guides, if any, is still right. Check: every job passes [L1, L2]
+
+## 3. Hardware
+
+- [ ] 3.1 Test charger on 9.x, no vehicle, as in task 8.1 of `m2-pause-across-restart`: (a) load shedding stop, installer restart, limit raised: "paused by Nova" at the first reading, one `$FE`, no Resume; (b) the same with a user pause: "paused externally", no `$FE` for 5 min, then a Resume works; (c) an update during a stop [L3]
