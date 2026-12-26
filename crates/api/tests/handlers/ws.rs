@@ -1831,7 +1831,7 @@ fn states_of(s: &mut Session, now_ms: u64, vehicle: VehicleView) -> Vec<String> 
 #[test]
 fn scenario_charge_with_a_remaining_time() {
     // As many states as without a car: those of the forced refresh.
-    let mut sent = [Session::new(), Session::new()].map(|mut s| (s, Vec::new()));
+    let mut sent = [Session::new(), Session::new()].map(|s| (s, Vec::new()));
     for now_ms in (0..=60_000).step_by(100) {
         for ((s, frames), view) in sent.iter_mut().zip([VehicleView::EMPTY, car(0)]) {
             for frame in states_of(s, now_ms, view) {

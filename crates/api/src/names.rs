@@ -34,7 +34,7 @@ macro_rules! names {
 mod tests {
     enum Sample {
         Unit,
-        Tuple(u8),
+        Tuple(()),
         Struct { _at: u8 },
     }
 
@@ -48,7 +48,7 @@ mod tests {
             })
         };
         assert_eq!(name(Sample::Unit), "unit");
-        assert_eq!(name(Sample::Tuple(1)), "a tuple of 16 B.");
+        assert_eq!(name(Sample::Tuple(())), "a tuple of 16 B.");
         assert_eq!(name(Sample::Struct { _at: 1 }), "struct");
     }
 }
