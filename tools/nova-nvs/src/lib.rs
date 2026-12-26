@@ -22,9 +22,9 @@ use std::{format, vec};
 use config::{
     encode, validate_ap_psk, validate_installer, validate_mqtt, validate_schedule,
     validate_session_limit, validate_shedding, validate_solar, validate_system, validate_user,
-    Credentials, EnergyRecord, Installer, MqttInput, MqttMeasurementsInput, Provisioning, Record,
-    RecordKey, Secret, SheddingInput, SolarInput, SystemInput, UserRecord,
-    DEFAULT_NOMINAL_VOLTAGE_MV,
+    validate_vehicle, Credentials, EnergyRecord, Installer, MqttInput, MqttMeasurementsInput,
+    Provisioning, Record, RecordKey, Secret, SheddingInput, SolarInput, SystemInput, UserRecord,
+    VehicleInput, DEFAULT_NOMINAL_VOLTAGE_MV,
 };
 use evse_core::charger::{LimitValue, Mode, SessionLimit, UserSettings};
 use evse_core::schedule::Schedule;
@@ -102,6 +102,23 @@ impl MqttSpec {
     }
 }
 
+/// The vehicle record's inputs (m3-vehicle-data D5): the topics in the order of
+/// `VehicleSettings::topics`, empty when not subscribed.
+pub struct VehicleSpec {
+    pub topics: [String; 4],
+    /// `"km"` or `"mi"`.
+    pub range_unit: String,
+}
+
+impl Default for VehicleSpec {
+    fn default() -> VehicleSpec {
+        VehicleSpec {
+            topics: Default::default(),
+            range_unit: "km".into(),
+        }
+    }
+}
+
 /// The load shedding settings of the installer record (m2-load-shedding D8), with the defaults of a
 /// unit where they were never set, but enabled.
 pub struct SheddingSpec {
@@ -157,6 +174,8 @@ pub struct Spec {
     pub system: Option<SystemSpec>,
     /// An enabled MQTT record (the seventh key of the map).
     pub mqtt: Option<MqttSpec>,
+    /// The vehicle topics (the eighth key of the map). Not checked against the topics of `mqtt`.
+    pub vehicle: Option<VehicleSpec>,
     pub ap_psk: Option<String>,
     pub installer_max_ma: Option<u32>,
     /// Phase count of the installer record (`--phases`, 1 or 3), which every installer record
@@ -411,6 +430,18 @@ fn records(spec: &Spec) -> Result<Vec<Record>, String> {
         .map_err(|e| format!("mqtt: {e:?}"))?;
         out.push(Record::Mqtt(mqtt));
     }
+    if let Some(v) = &spec.vehicle {
+        let [soc, range, charge_time_left, charge_limit] = &v.topics;
+        let vehicle = validate_vehicle(&VehicleInput {
+            soc_topic: soc,
+            range_topic: range,
+            range_unit: &v.range_unit,
+            charge_time_left_topic: charge_time_left,
+            charge_limit_topic: charge_limit,
+        })
+        .map_err(|e| format!("vehicle: {e:?}"))?;
+        out.push(Record::Vehicle(vehicle));
+    }
     if let Some(psk) = &spec.ap_psk {
         validate_ap_psk(psk).map_err(|e| format!("ap_psk: {e:?}"))?;
         let ap_psk = Secret::from_bytes(psk.as_bytes()).ok_or("ap_psk: too long")?;
@@ -467,8 +498,8 @@ pub fn ap_psk_matches(image: &[u8], ap_psk: &str) -> Result<Option<bool>, String
 }
 
 /// One line per record of an image, without any secret: the key, whether it decodes and, when it
-/// does, its format; then mode Solar or Scheduled, the session limit, the schedule and the solar
-/// settings where they are stored.
+/// does, its format; then mode Solar or Scheduled, the session limit, the schedule, the solar
+/// settings and which vehicle topics are set, where they are stored.
 pub fn inspect_image(image: &[u8]) -> Result<Vec<String>, String> {
     let mut lines: Vec<String> = load_records(image)?
         .iter()
@@ -487,8 +518,8 @@ pub fn inspect_image(image: &[u8]) -> Result<Vec<String>, String> {
     Ok(lines)
 }
 
-/// What a record says about solar charging, a session limit and a schedule, in the words of the
-/// options; empty when it says nothing.
+/// What a record says about solar charging, a session limit, a schedule and the vehicle topics, in
+/// the words of the options; empty when it says nothing.
 fn details_of(record: &Record) -> String {
     match record {
         Record::User(user) => {
@@ -502,6 +533,9 @@ fn details_of(record: &Record) -> String {
                 let (value, unit) = match limit.value {
                     LimitValue::DurationS(s) => (s, "s"),
                     LimitValue::EnergyWh(wh) => (wh, "Wh"),
+                    LimitValue::SocPct(pct) => (pct, "%"),
+                    LimitValue::RangeKm(km) => (km, "km"),
+                    LimitValue::RangeMi(mi) => (mi, "mi"),
                 };
                 let reached = if limit.reached { ", reached" } else { "" };
                 out.push_str(&format!(
@@ -530,6 +564,15 @@ fn details_of(record: &Record) -> String {
                 ", solar {option}: reference {reference}, accepted {} W, hold {} s, battery {battery}",
                 s.accepted_w, s.hold_s
             )
+        }
+        Record::Vehicle(v) => {
+            let mut out = format!(", range in {}, set:", v.range_unit.as_str());
+            for (name, topic) in v.topics() {
+                if !topic.is_empty() {
+                    out.push_str(&format!(" {name}"));
+                }
+            }
+            out
         }
         _ => String::new(),
     }

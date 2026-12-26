@@ -698,6 +698,55 @@ fn scenario_inspect_reports_whether_the_mqtt_record_decodes_never_a_value() {
     assert!(lines.contains("Mqtt: unreadable"), "{lines}");
 }
 
+/// m3-vehicle-data 2.4: the `--vehicle-*` flags write the vehicle record, which a boot reads back;
+/// `inspect` names the topics that are set and prints none.
+#[test]
+fn vehicle_options_are_read_back_and_no_topic_is_printed() {
+    let out = temp("vehicle.bin");
+    let provision = |extra: &[&str]| {
+        let mut args = vec!["provision", "--out", &out, "--size", "0x5000"];
+        args.extend_from_slice(extra);
+        run(&args, "")?;
+        let image = std::fs::read(&out).unwrap();
+        let lines = run(&["inspect", &out], "").unwrap();
+        Ok::<_, String>((manager(&image), lines))
+    };
+    let (m, lines) = provision(&[
+        "--vehicle-soc-topic",
+        "garage/car/battery",
+        "--vehicle-range-topic",
+        "garage/car/distance",
+        "--vehicle-range-unit",
+        "mi",
+        "--vehicle-charge-limit-topic",
+        "garage/car/stop",
+    ])
+    .expect("valid");
+    let topics = m.vehicle().topics().map(|(_, topic)| topic.to_string());
+    assert_eq!(
+        topics,
+        ["garage/car/battery", "garage/car/distance", "", "garage/car/stop"]
+    );
+    assert_eq!(m.vehicle().range_unit.as_str(), "mi");
+    assert!(
+        lines.contains(", range in mi, set: soc_topic range_topic charge_limit_topic"),
+        "{lines}"
+    );
+    assert!(lines.contains("Vehicle: ok, 0x80"), "{lines}");
+    assert!(!lines.contains("garage"), "{lines}");
+
+    let long = "t".repeat(53);
+    for refused in [
+        &["--vehicle-soc-topic", "a/#"][..],
+        &["--vehicle-soc-topic", &long],
+        &["--vehicle-soc-topic", "a/b", "--vehicle-range-topic", "a/b"],
+        &["--vehicle-range-unit", "miles"],
+    ] {
+        let err = provision(refused).err().expect("refused");
+        assert!(err.starts_with("vehicle: "), "{err}");
+    }
+}
+
 /// m2-session-limits 2.4: the `--session-limit-*` flags write a session limit in the user record,
 /// which a boot reads back and `inspect` shows.
 #[test]
@@ -749,6 +798,22 @@ fn session_limit_options_are_read_back() {
         Some("User: ok, 0x80 (22 B), mode solar, session limit 7200 s from 60, reached")
     );
 
+    // Of the car, in the entry of the record.
+    for (flag, n, from, value, shown) in [
+        ("--session-limit-soc-pct", "80", "0", LimitValue::SocPct(80), "24 B), session limit 80 % from 0"),
+        ("--session-limit-range-km", "312", "1", LimitValue::RangeKm(312), "25 B), session limit 312 km from 1"),
+        ("--session-limit-range-mi", "90", "1", LimitValue::RangeMi(90), "24 B), session limit 90 mi from 1"),
+    ] {
+        let (m, line) = provision(&[flag, n, "--session-limit-from", from]).expect("valid");
+        let limit = SessionLimit {
+            value,
+            from: from.parse().unwrap(),
+            reached: false,
+        };
+        assert_eq!(m.boot_session_limit(), Some(limit), "{flag}");
+        assert_eq!(line, Some(format!("User: ok, 0x80 ({shown}")));
+    }
+
     let (m, line) = provision(&["--user-limit-ma", "16000"]).expect("valid");
     assert_eq!(m.boot_session_limit(), None);
     assert_eq!(line.as_deref(), Some("User: ok, 0x80 (16 B)"));
@@ -757,6 +822,9 @@ fn session_limit_options_are_read_back() {
         &["--session-limit-s", "299"][..],
         &["--session-limit-wh", "200001"],
         &["--session-limit-s", "300", "--session-limit-wh", "1000"],
+        &["--session-limit-soc-pct", "80", "--session-limit-wh", "1000"],
+        &["--session-limit-soc-pct", "101"],
+        &["--session-limit-range-km", "9"],
         &["--session-limit-from", "1"],
         &["--session-limit-reached"],
     ] {
