@@ -1,6 +1,6 @@
 ## Why
 
-When Nova restarts during a pause of its own (load shedding, sun, schedule), it takes that pause back and resumes the charge by itself. It does so only if it owns the front button, because a press could otherwise have stopped the charge unseen. The Wi-Fi builds of controller firmware 9.x have no working front button, so Nova can never own it. On these controllers, any restart of Nova during such a pause, an update included, leaves the charge in "paused externally" until someone presses Resume. At night, the car is not charged.
+When Nova restarts during a pause of its own (load shedding, sun, schedule), it takes that pause back and resumes the charge by itself. It does so only if it owns the front button, because a press could otherwise have stopped the charge unseen. The Wi-Fi builds of controller firmware 9.x have no working front button, and the chargers sold today have none at all (owner, 2026-12-26), so Nova can never own it. On these controllers, any restart of Nova during such a pause, an update included, leaves the charge in "paused externally" until someone presses Resume. At night, the car is not charged.
 
 The same condition keeps the controller's boot lock closed during a wait after a power cut, and hides that the car left.
 
@@ -14,7 +14,7 @@ The same condition keeps the controller's boot lock closed during a wait after a
 
 ## Out of scope
 
-- Bringing the button back on 9.x: this needs a change in the controller firmware.
+- Any new button feature, in Nova or in the controller firmware (owner, 2026-12-26).
 - A pause by the user, mode Off or an external stop across a restart: unchanged, a Resume is needed.
 - Power cuts and controller restarts: unchanged.
 - The hand-over note, its place and its checks: unchanged.

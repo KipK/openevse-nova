@@ -12,7 +12,7 @@ Today `$FD` is never sent and 0xFF belongs to somebody else. `run_state.rs` owns
 | F4 | In state 0xFF the controller stops its cycle there: no pilot reading, so its "vehicle connected" flag is frozen | `Update`, first lines |
 | F5 | `$GS` carries the relay flag (0x0040) and the vehicle flag (0x0100) | `J1772EvseController.h` |
 | F6 | On the Wi-Fi builds of 9.0 the front button does nothing, so it cannot wake a disabled controller | `BTN_MENU` left out |
-| F7 | The hand-over of a pause across a restart needs a button that Nova owns, which F6 excludes | `charge-control` |
+| F7 | The hand-over of a pause across a restart needs a button that Nova owns, which F6 excludes, until `m3-restart-without-button`; a power cut or a crash before the pause is confirmed leaves no note in any case | `charge-control` |
 
 ## Goals / Non-Goals
 
