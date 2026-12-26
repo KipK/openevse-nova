@@ -132,8 +132,8 @@ pub struct LimitsView {
     pub max_current_ma: Option<u32>,
     /// 1 or 3: the stored count (an unsaved decrease never changes it).
     pub phases: u8,
-    /// Read from a record without a phase count, or the record is unreadable: the installer is
-    /// asked to confirm it. Always [`ConfigManager::installer_phases_defaulted`].
+    /// The record was unreadable and no limits were stored since: the installer is asked for the
+    /// count. Always [`ConfigManager::installer_phases_defaulted`].
     pub phases_defaulted: bool,
     pub saved: bool,
     pub apply_pending: bool,
@@ -465,7 +465,7 @@ pub(crate) fn stage_error(e: StageError) -> ApiError {
         StageError::NotClaimed => ApiError::PinNotSet,
         StageError::RecoveryRequired => ApiError::RecoveryRequired,
         StageError::Busy | StageError::Resetting => ApiError::Busy,
-        // A three-phase PUT before the image mark (m2-phases-energy-meter D9): nothing queued.
+        // Before the image mark: nothing queued.
         StageError::ImageNotConfirmed => ApiError::ImageNotConfirmed,
         StageError::LimitsNotSet => ApiError::LimitsNotSet,
         StageError::SolarModeActive => ApiError::SolarModeActive,

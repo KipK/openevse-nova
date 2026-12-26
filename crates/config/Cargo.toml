@@ -13,7 +13,7 @@ workspace = true
 evse-core = { path = "../evse-core" }
 # `LinkConfig` (heartbeat stays at its default, design D3).
 rapi = { path = "../rapi" }
-# Derive for the persisted DTOs; no std, no alloc.
+# Derive for the stored records; no std, no alloc.
 serde = { version = "1", default-features = false, features = ["derive"] }
 # Compact, stable 1.x wire format for the record payloads; no std, no alloc, no heapless feature.
 postcard = { version = "1", default-features = false }

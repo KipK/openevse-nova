@@ -1395,9 +1395,9 @@ paths:
                     saved: true
                     apply_pending: false
                 defaulted_phases:
-                  summary: "Scenario: Defaulted phase count (record predates the phase count)"
+                  summary: "Scenario: Defaulted phase count (the installer record is unreadable)"
                   value:
-                    max_current_ma: 32000
+                    max_current_ma: null
                     phases: 1
                     phases_defaulted: true
                     saved: true
@@ -1449,10 +1449,10 @@ paths:
           `storage_error`, nothing changes.
         - **Phase count.** `phases` (1 or 3) is stored before it applies, never as part of an
           unsaved decrease: a decrease whose write failed applies the new maximum with the
-          *stored* phase count, and the 200 shows that count with `saved: false`. A three-phase
-          PUT before the running image is marked valid, on a unit whose record cannot take the
-          phase count yet, is refused with 409 `image_not_confirmed` and nothing is queued;
-          a single-phase PUT still works.
+          *stored* phase count, and the 200 shows that count with `saved: false`.
+        - **Before the running image is marked valid**, a PUT over an unreadable installer record
+          is refused with 409 `image_not_confirmed`, whatever its phase count, and nothing is
+          queued. Over a readable record, or without one, it is stored and applied as usual.
         - **Commissioning** (first PUT on a unit without an installer record): also sets the
           permanent user limit to the new maximum. With a vehicle plugged in, charging starts
           after the 30 s resume dwell.
@@ -1483,7 +1483,7 @@ paths:
                   max_current_ma: 24000
                   phases: 1
               three_phase_before_the_mark:
-                summary: "Scenario: Three-phase before the image mark (409)"
+                summary: "Scenario: Three-phase before the image mark (200 on a unit with a readable installer record)"
                 value:
                   max_current_ma: 16000
                   phases: 3
@@ -1538,8 +1538,8 @@ paths:
         "409":
           description: |
             `pin_not_set` or `recovery_required` (see the PIN states), or `image_not_confirmed`: a
-            three-phase PUT, or a PUT over an unreadable installer record, before the running image
-            is marked valid. Nothing is stored or queued.
+            PUT over an unreadable installer record before the running image is marked valid.
+            Nothing is stored or queued.
           content:
             application/json:
               schema:
@@ -1549,7 +1549,7 @@ paths:
                   - $ref: "#/components/schemas/ErrorImageNotConfirmed"
               examples:
                 image_not_confirmed:
-                  summary: "Scenario: Three-phase before the image mark"
+                  summary: "Scenario: Unreadable record before the image mark"
                   value:
                     error:
                       code: image_not_confirmed
@@ -6794,8 +6794,8 @@ components:
         phases_defaulted:
           type: boolean
           description: |
-            `phases` was not stored: the installer record predates the phase count. The installer
-            is asked to confirm it with a PUT. A defaulted count counts as 3 for any power limit
+            `phases` is not known: the installer record is unreadable, and no limits were stored
+            since. The installer is asked for it with a PUT. A defaulted count counts as 3 for any power limit
             of a later change.
         saved:
           type: boolean

@@ -1,0 +1,296 @@
+//! Every stored record: its fixed part, in the order of the bytes, then its optional entries.
+//! The bytes around them are in [`crate::codec`], the ranges in [`crate::validate`], the conversions
+//! to and from the domain types in [`crate::record`].
+//!
+//! These types are the flash format. They stay apart from the domain types, so that a change in
+//! `evse-core` cannot change what is stored, and private to this crate: they hold secrets in clear.
+//! Texts are borrowed, from the record on read and from the settings on write; their longest length
+//! is the one of the domain type.
+//!
+//! # Adding an option
+//!
+//! 1. One line in the `entries!` of the record:
+//!    ```text
+//!    entries! {
+//!        RecordKey::User, version 0x80, User<'_>, UserEntries {
+//!            /// Stop at this state of charge, %.
+//!            1 => target_soc_pct: Option<u8> = None, if dropped "the charge goes on without this limit";
+//!        }
+//!    }
+//!    ```
+//! 2. The field of the domain type, and its range in `validate.rs`.
+//! 3. The conversion: the build fails in `record.rs` where the entry must be read and written.
+//!
+//! An option at its default is not stored. **An older image** ignores an entry that it does not know,
+//! and drops it when it next writes that record: "if dropped" says what the user then loses.
+//!
+//! # Rules
+//!
+//! - A number is above the last one ever used in that record. It is never used again, nor given
+//!   another meaning, unit or type.
+//! - An entry never carries, lowers, or changes the meaning of: Off, the installer maximum, the phase
+//!   count, a load shedding limit, fallback or input (topic, unit, sign), a permission gate, or
+//!   access. A comfort limit on a session (time, energy, state of charge, range) may be an entry.
+//! - The fixed part and the entries that exist never change: no new field, variant or accepted value,
+//!   no wider or narrower range. An older image would find the whole record unreadable.
+//! - The fixed part holds what an older image must apply (Off, for example), an entry holds the rest.
+//!   An entry stays valid whatever an older image changes in the rest of the record.
+//! - An entry of the user record that cannot be encoded is left out of the write, and `encode` never
+//!   refuses the record for its value: it must not block an Off.
+//! - Anything else needs a new version of the record, and the versions from 0x80 on stay readable.
+use evse_core::schedule::MAX_SLOTS;
+use heapless::Vec;
+use serde::{Deserialize, Serialize};
+
+use crate::codec::entries;
+use crate::record::RecordKey;
+use crate::validate::EXTRA_HOST_NAMES_MAX;
+
+// ---- key 1: what the user chose ----
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct User<'a> {
+    /// `Scheduled` only with `schedule_enabled`.
+    pub mode: Mode,
+    /// Per phase.
+    pub permanent_ma: u32,
+    pub temporary: Option<TemporaryLimit>,
+    pub session_limit: Option<SessionLimit>,
+    pub schedule_enabled: bool,
+    pub schedule_slots: Vec<Slot, MAX_SLOTS>,
+    /// The sun may decide outside the slots.
+    pub schedule_sun_outside: bool,
+    /// Counted from plug-in.
+    pub schedule_goal_wh: Option<u32>,
+    #[serde(borrow)]
+    pub time_zone: Option<TimeZone<'a>>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) enum Mode {
+    Normal,
+    Off,
+    Solar,
+    Scheduled,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct TemporaryLimit {
+    /// Per phase.
+    pub limit_ma: u32,
+    pub set_at_unix_s: u64,
+    pub until_unix_s: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct SessionLimit {
+    pub value: LimitValue,
+    /// Where the count started, in the unit of `value`.
+    pub from: u32,
+    pub reached: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) enum LimitValue {
+    DurationS(u32),
+    EnergyWh(u32),
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Slot {
+    /// The days it starts, bit 0 being Monday.
+    pub days: u8,
+    /// Minutes of the local day. An end that is not after the start is on the next day.
+    pub start_minute: u16,
+    pub end_minute: u16,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct TimeZone<'a> {
+    pub name: &'a str,
+    /// From UTC, outside summer time.
+    pub offset_min: i16,
+    pub summer: Option<SummerTime>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct SummerTime {
+    /// From UTC.
+    pub offset_min: i16,
+    pub start: ClockChange,
+    pub end: ClockChange,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct ClockChange {
+    /// 1 to 12.
+    pub month: u8,
+    /// 1 to 4, or 5 for the last one of the month.
+    pub week: u8,
+    /// 1 (Monday) to 7.
+    pub weekday: u8,
+    /// Of the local time in force before the change.
+    pub minute: u16,
+}
+
+entries! { RecordKey::User, version 0x80, User<'_>, UserEntries {} }
+
+// ---- key 2: what the installer chose ----
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Installer {
+    /// Per phase.
+    pub max_current_ma: u32,
+    /// 1 or 3.
+    pub phases: u8,
+    /// Enabled without any limit, and with the fallback `Stop`: the settings were lost.
+    pub shedding_enabled: bool,
+    /// Of the whole installation; 0 is none.
+    pub shedding_power_limit_w: u32,
+    /// Per phase; 0 is none.
+    pub shedding_current_limit_ma: u32,
+    /// Shared with solar charging.
+    pub refresh_delay_s: u16,
+    pub shedding_fallback: SheddingFallback,
+    /// 0 is off.
+    pub shedding_rise_filter_s: u16,
+    pub solar_enabled: bool,
+    pub solar_reference: SolarReference,
+    /// Grid power accepted to reach the minimum current.
+    pub solar_accepted_w: u32,
+    /// How long a charge stays at the minimum without enough sun.
+    pub solar_hold_s: u16,
+    pub solar_battery: SolarBattery,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) enum SheddingFallback {
+    Stop,
+    Min,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) enum SolarReference {
+    Grid,
+    SolarPower,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) enum SolarBattery {
+    None,
+    BatteryFirst,
+    CarFirst,
+}
+
+entries! { RecordKey::Installer, version 0x80, Installer, InstallerEntries {} }
+
+// ---- key 3: the network ----
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct System<'a> {
+    pub nominal_voltage_mv: u32,
+    pub hostname: &'a str,
+    /// Empty: no network.
+    pub wifi_ssid: &'a str,
+    /// A secret. Empty: an open network.
+    pub wifi_psk: &'a str,
+    /// Empty: no time server.
+    pub sntp_server: &'a str,
+    /// Extra names that the API accepts.
+    #[serde(borrow)]
+    pub extra_host_names: Vec<&'a str, EXTRA_HOST_NAMES_MAX>,
+}
+
+entries! { RecordKey::System, version 0x80, System<'_>, SystemEntries {} }
+
+// ---- key 4: the installer PIN ----
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Credentials {
+    /// 1 is PBKDF2.
+    pub alg: u8,
+    pub iterations: u32,
+    pub salt: [u8; 16],
+    pub hash: [u8; 32],
+}
+
+entries! { RecordKey::Credentials, version 0x80, Credentials, CredentialsEntries {} }
+
+// ---- key 5: Nova's own access point ----
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Provisioning<'a> {
+    /// A secret.
+    pub ap_psk: &'a str,
+}
+
+entries! { RecordKey::Provisioning, version 0x80, Provisioning<'_>, ProvisioningEntries {} }
+
+// ---- key 6: the energy meter ----
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Energy {
+    pub total_mwh: u64,
+    pub session_mwh: u64,
+    pub session_time_s: u32,
+    pub session_open: bool,
+    /// The controller's total may still be imported.
+    pub importable: bool,
+}
+
+entries! { RecordKey::Energy, version 0x80, Energy, EnergyEntries {} }
+
+// ---- key 7: the MQTT client ----
+
+/// The only record that can be too long: the texts share 560 bytes with its entries.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Mqtt<'a> {
+    pub enabled: bool,
+    pub host: &'a str,
+    pub port: u16,
+    pub protocol: MqttProtocol,
+    pub client_id: &'a str,
+    pub user: &'a str,
+    /// A secret.
+    pub password: &'a str,
+    pub base_topic: &'a str,
+    /// The topics that Nova reads, empty when not subscribed. Units and signs: `evse_core::measurement`.
+    pub grid_power_topic: &'a str,
+    pub grid_current_l1_topic: &'a str,
+    pub grid_current_l2_topic: &'a str,
+    pub grid_current_l3_topic: &'a str,
+    pub grid_voltage_topic: &'a str,
+    /// Accept retained messages as readings.
+    pub use_retained: bool,
+    /// The dynamic power limit.
+    pub grid_power_limit_topic: &'a str,
+    pub battery_power_topic: &'a str,
+    /// Solar power for the car.
+    pub solar_power_topic: &'a str,
+    /// Announce the entities.
+    pub home_assistant: bool,
+    pub accept_commands: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) enum MqttProtocol {
+    V5,
+    V3_1_1,
+}
+
+entries! { RecordKey::Mqtt, version 0x80, Mqtt<'_>, MqttEntries {} }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An option of these records can open the unit or raise a limit. Adding a number here is a
+    /// decision to review against the rules of the module.
+    #[test]
+    fn safety_records_have_only_the_allowed_entries() {
+        const NONE: &[u8] = &[];
+        assert_eq!(InstallerEntries::NUMBERS, NONE);
+        assert_eq!(CredentialsEntries::NUMBERS, NONE);
+        assert_eq!(ProvisioningEntries::NUMBERS, NONE);
+    }
+}

@@ -55,14 +55,13 @@ pub enum DecodeError {
     BadCrc,
     /// The key inside the envelope is not the key the record was stored under.
     WrongKey,
-    /// A version at or below [`current_version`](crate::current_version) of its kind that was never
-    /// released (today only 0).
-    UnknownVersion(u8),
-    /// A version above the highest known one (downgrade); the record is replaced by the
-    /// next write of its domain, except credentials (design D4).
+    /// A version below 0x80: a format from before this one, which is not decoded.
+    EarlierVersion(u8),
+    /// A version above the one of the schema: the record of a newer firmware, replaced by the next
+    /// write of its domain, except credentials (design D4).
     NewerVersion(u8),
-    /// The payload is not valid postcard for that version, or has trailing bytes.
+    /// The fixed part is not valid, or the entries are malformed.
     Payload,
-    /// The payload decoded but a value is outside its absolute range.
+    /// The record decoded but a value is outside its absolute range.
     Invalid(FieldError),
 }
