@@ -6,7 +6,7 @@
 //! from the caller; nothing here reads a RNG or a clock.
 
 use config::PinRecord;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
 

@@ -21,7 +21,7 @@ embedded-storage-async = "=0.4.2"
 
 # SHA-256 of the app image (`app_image`, design D3). Already in the lockfile through `api`;
 # no_std, no alloc, RustCrypto, maintained; a few KB of code that `api` already links.
-sha2 = { version = "0.10", default-features = false }
+sha2 = { version = "0.11", default-features = false }
 
 [features]
 # `RecordMap::flash`: the flash under the map, bypassing the guard and the latch (L1 tests).
