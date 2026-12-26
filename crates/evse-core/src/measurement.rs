@@ -151,6 +151,17 @@ impl RawReading {
         RawReading::new(value, true, at_ms)
     }
 
+    /// A reading for the inline tests of this crate, which may not name `live` and `retained`
+    /// (`crates/api/tests/grid_readings_built_by_dispatch.rs`).
+    #[cfg(test)]
+    pub(crate) const fn for_test(
+        value: Result<i32, PayloadError>,
+        retained: bool,
+        at_ms: u64,
+    ) -> RawReading {
+        RawReading::new(value, retained, at_ms)
+    }
+
     const fn new(value: Result<i32, PayloadError>, retained: bool, at_ms: u64) -> RawReading {
         let (value_milli, error) = match value {
             Ok(v) => (v, 0),

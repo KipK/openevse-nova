@@ -46,7 +46,7 @@ Two facts shape everything. A car reports rarely, and says nothing while it slee
 
 `charger/vehicle.rs`, new in `evse-core`, turns readings into available values and judges the limits. API, MQTT and page read its result.
 
-**Subscriptions are optional.** They are sent from the main loop once the session is `connected`, after `set/+` and `homeassistant/status`, by the mechanism of `m3-mqtt-discovery` D5: one at a time, so that a refusal is known to be that topic's (F4b). A refusal, or no answer in 10 s, keeps the session, sets `last_error` `refused` and names the topic in `installer/vehicle` until the session ends. The announcements do not wait for them.
+**Subscriptions are optional.** They are sent from the main loop once the session is `connected`, after `set/+` and `homeassistant/status`, by the mechanism of `m3-mqtt-discovery` D5: one at a time, so that a refusal is known to be that topic's (F4b). A refusal, or no answer in 10 s, keeps the session, sets `last_error` `refused` and names the topic in `installer/vehicle` until the session ends, or until a message comes on it: an answer that comes too late is not followed, but the value that arrives shows that the topic was accepted. The announcements do not wait for them.
 
 ### D2. When a value is available
 

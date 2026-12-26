@@ -70,7 +70,8 @@ pub struct SessionStatus {
     /// `state` is `Connected`.
     pub commands_refused: bool,
     /// The vehicle topics that the broker refused, or did not answer for, in this session, one bit
-    /// per [`Quantity::index`]; read only while `state` is `Connected`.
+    /// per [`Quantity::index`], until a message comes on the topic; read only while `state` is
+    /// `Connected`.
     pub vehicle_refused: u16,
 }
 

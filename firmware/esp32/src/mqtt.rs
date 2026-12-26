@@ -79,7 +79,7 @@ use api::error::ApiError;
 use api::mqtt::announce::{Announced, Pass, Step};
 use api::mqtt::command::{Admission, Commands, FILTER_SUFFIX, Message, REFUSED_SUFFIX, Refusal};
 use api::mqtt::discovery::Device;
-use api::mqtt::dispatch::{SessionRx, dispatch};
+use api::mqtt::dispatch::{Dispatched, SessionRx, dispatch};
 use api::mqtt::publish::{Observation, Scheduler, SliceWriter, Topic, observe};
 use api::mqtt::reconnect::{ErrorKind, Reconnect, connack_error, cut_closing_session};
 use api::mqtt::resource::{ConnectionState, SessionStatus, mqtt_result};
@@ -222,7 +222,8 @@ fn set_error(kind: ErrorKind) {
 }
 
 /// The broker refused `optional`, or gave no answer in time: the session goes on without it. The
-/// name of a vehicle topic stays until the session ends (`m3-vehicle-data` D1).
+/// name of a vehicle topic stays until the session ends, or until a message comes on that topic
+/// (`m3-vehicle-data` D1).
 fn set_refused(optional: Optional) {
     update_status(|s| {
         s.last_error = Some((ErrorKind::Refused, now_ms()));
@@ -676,7 +677,7 @@ async fn receive(inbox: &mut Inbox<'_>, kept: &mut Kept, msg: InboundPublish<'_>
         .admit(&MQTT_READINGS, inbox.base_topic, &message, limit, now)
     {
         Admission::NotACommand => {
-            dispatch(
+            let dispatched = dispatch(
                 &MQTT_READINGS,
                 &mut inbox.rx,
                 &inbox.topics,
@@ -685,6 +686,10 @@ async fn receive(inbox: &mut Inbox<'_>, kept: &mut Kept, msg: InboundPublish<'_>
                 message.retained,
                 now,
             );
+            // Its subscription was accepted after all, too late to be waited for.
+            if let Dispatched::Stored(quantity) = dispatched {
+                update_status(|s| s.vehicle_refused &= !(1 << quantity.index()));
+            }
             #[cfg(feature = "test-hooks")]
             if TRACE.load(Ordering::Relaxed) {
                 let payload = core::str::from_utf8(message.payload).unwrap_or("?");

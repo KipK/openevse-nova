@@ -219,7 +219,8 @@ mod tests {
     }
 
     fn live(vehicle: &mut Vehicle, quantity: Quantity, value: i32, at_ms: u64) {
-        observe(vehicle, quantity, RawReading::live(Ok(value * 1000), at_ms));
+        let reading = RawReading::for_test(Ok(value * 1000), false, at_ms);
+        observe(vehicle, quantity, reading);
     }
 
     fn plugged_in(at_ms: u64) -> Vehicle {
@@ -235,9 +236,10 @@ mod tests {
 
     #[test]
     fn available_for_a_day_to_the_millisecond() {
-        for reading in [RawReading::live, RawReading::retained] {
+        for retained in [false, true] {
             let mut vehicle = Vehicle::default();
-            observe(&mut vehicle, SOC, reading(Ok(62_000), 1_000));
+            let reading = RawReading::for_test(Ok(62_000), retained, 1_000);
+            observe(&mut vehicle, SOC, reading);
             assert!(vehicle.allows(EIGHTY, 1_000 + DAY_MS));
             assert!(!vehicle.allows(EIGHTY, 1_001 + DAY_MS));
             assert_eq!(vehicle.status(1_000 + DAY_MS + 1_000).soc_pct, None);
@@ -310,10 +312,10 @@ mod tests {
         let mut vehicle = plugged_in(0);
         live(&mut vehicle, SOC, 90, 1);
         for reading in [
-            RawReading::retained(Ok(10_000), 2),
-            RawReading::live(Err(PayloadError::NotANumber), 3),
-            RawReading::live(Ok(100_001), 4),
-            RawReading::live(Ok(-1), 5),
+            RawReading::for_test(Ok(10_000), true, 2),
+            RawReading::for_test(Err(PayloadError::NotANumber), false, 3),
+            RawReading::for_test(Ok(100_001), false, 4),
+            RawReading::for_test(Ok(-1), false, 5),
         ] {
             observe(&mut vehicle, SOC, reading);
             assert!(vehicle.got_to(EIGHTY), "{reading:?}");
@@ -329,7 +331,7 @@ mod tests {
         vehicle.observe(2, RangeUnit::Km, &[None; Quantity::COUNT]);
         assert!(!vehicle.got_to(EIGHTY) && !vehicle.allows(EIGHTY, 2_000));
         let mut readings = [None; Quantity::COUNT];
-        readings[SOC.index()] = Some(RawReading::live(Ok(90_000), 1_000));
+        readings[SOC.index()] = Some(RawReading::for_test(Ok(90_000), false, 1_000));
         vehicle.observe(2, RangeUnit::Km, &readings);
         assert!(!vehicle.got_to(EIGHTY), "not later than the plug-in");
     }
@@ -344,7 +346,7 @@ mod tests {
         observe(
             &mut vehicle,
             LEFT,
-            RawReading::retained(Ok(3_600_000), 1_500),
+            RawReading::for_test(Ok(3_600_000), true, 1_500),
         );
         assert_eq!(vehicle.status(2_000).charge_ends_at_ms, None, "retained");
         live(&mut vehicle, LEFT, 3_600, 2_000);

@@ -587,7 +587,8 @@ fn a_value_of_the_car_only_ever_stops_a_charge() {
     }
     let met = met.into_inner();
     eprintln!("{cases} cases: {met:?}");
-    // Not measured yet: a third of the shares of a long run, once there is one.
+    // Not measured yet. At the first run, set each minimum to a third of the share printed above,
+    // up as well as down; a share near 0 is a fault of the generator, not a minimum to lower.
     for (what, n, min) in [
         ("reached by state of charge", met.reached[0], 0.2),
         ("reached by range in km", met.reached[1], 0.05),
