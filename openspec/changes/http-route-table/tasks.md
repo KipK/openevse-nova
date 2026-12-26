@@ -31,4 +31,5 @@ Base: `main` after `shared-json-codec`. The firmware half was tried on `probe/ht
       Done 2026-12-26: both reviews find the behaviour unchanged (400,000 random requests, old router against new); their findings
       on names, docs and tests are closed. Every gated row, GETs included, is now asked for its 401 and its closed body.
       Safety self-check: 1 OK, 2 OK (no new await), 3 OK (held token unchanged), 4 N/A (no write), 5 OK (order pinned), 6 OK (tested).
-- [ ] 3.2 `tools/check.sh` on the final tree. Then the full L2 smoke once, which `tools/check.sh` does not run (A6). Check: every job passes [L1, L2]
+- [x] 3.2 `tools/check.sh` on the final tree. Then the full L2 smoke once, which `tools/check.sh` does not run (A6). Check: every job passes [L1, L2]
+      Done 2026-12-26 on `94dc59a4`: every job of `tools/check.sh` passes (924 s) [L1, L2]. Whole L2 suite, GitHub run 51988457106: `test esp32s3` 452 passed, 18 skipped (soak, wear and other tests run by hand), `emu esp32` 13 passed; one shard run again, as the download of esp-emu had failed before any test [L2].
