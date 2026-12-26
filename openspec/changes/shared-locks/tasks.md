@@ -57,7 +57,8 @@ Base and reference: `main` after `shared-json-codec`. Starting point: branch `pr
       Done 2026-12-26: go, no high or medium finding; D3 holds in the source and in the ELF. The two findings on this file are applied. Kept as is: `enter` and `exit` as safe functions (private, one caller). Without `#[inline(never)]` on `next_op` or `poll_write` the image grows by 460 or 696 B and the deepest path does not move: all five kept.
 - [x] 2.4 Safety review of the diff. Check: no open finding
       Done 2026-12-26: go with fixes, no defect in the code. The fixes are the wording of 2.3 and 3.1.
-- [ ] 2.2 `tools/check.sh` on the final tree. Check: every job passes [L1, L2]
+- [x] 2.2 `tools/check.sh` on the final tree. Check: every job passes [L1, L2]
+      Done 2026-12-26: every job passes (images 281 s, host 246 s, L2 smoke 262 s). The first run failed on `mqtt_never_acts`: the lock type was not in the list of what `mqtt.rs` may name; added there, no firmware change. `release esp32` 1,242,736 B.
 - [ ] 2.3 The whole L2 suite on the final tree, before the merge (`nightly.yml` on the branch): the change touches every exchange between the two cores. Check: all pass, single-core cases included; the skips are listed here, and only the manual soak and wear tests may skip [L2]
 
 ## 3. Hardware (owner)
