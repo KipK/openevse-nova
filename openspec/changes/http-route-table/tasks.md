@@ -7,7 +7,14 @@ Base: `main` after `shared-json-codec`. The firmware half was tried on `probe/ht
 
 ## 1. Tests first
 
-- [ ] 1.1 On the present code: the host test and the emulator test of D5 (`tests/l2/test_api_routes.py`). Check: both pass before any other change; every row of `ROUTES` is in the host test [L1, L2]
+- [x] 1.1 On the present code: the host test and the emulator test of D5 (`tests/l2/test_api_routes.py`). Check: both pass before any other change; every row of `ROUTES` is in the host test [L1, L2]
+      Done 2026-12-26 on the present code. `crates/api/tests/http_routes.rs`: 43 routes with every combination of nine faults,
+      10 methods, queries, bounds; a call is named by its `Debug`, without the group around it and the word `Installer`, so the
+      grouped calls of D3 keep their names less `Installer` (`PutInstallerLimits` becomes `PutLimits`). The coverage of `ROUTES`
+      is a test in `route/tests.rs`. `tests/l2/test_api_routes.py`: 8 tests, 12 s, every route with a session and every
+      installer route without one. Mutations of the present code, all seen: ten in `route.rs`, six in the firmware.
+      To settle in 2.1: an 81-byte `Authorization` on `POST installer/firmware` is 401 in `dispatch` today, 404 with the row of
+      D1. Nothing reaches it: the firmware answers this path before `dispatch`.
 
 ## 2. Code
 

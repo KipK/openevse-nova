@@ -218,6 +218,19 @@ fn every_route_resolves() {
     assert!(factory_reset(r#"{"confirm":"factory-reset","current_pin":"482916"}"#).is_ok());
 }
 
+/// `tests/http_routes.rs` names every row, so that a route cannot be added without its line there.
+#[test]
+fn the_host_test_covers_every_row() {
+    let source = include_str!("../../tests/http_routes.rs");
+    for (path, _, methods) in ROUTES {
+        for method in *methods {
+            let method = format!("{method:?}").to_uppercase();
+            let row = format!(r#"("{method}", "{}","#, String::from_utf8_lossy(path));
+            assert!(source.contains(&row), "no line for {method} {path:?}");
+        }
+    }
+}
+
 #[test]
 fn access_levels() {
     assert_eq!(get("/api/v1/state").unwrap().access(), Access::User);
