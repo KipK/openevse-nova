@@ -194,6 +194,8 @@ fn change_config(f: &mut dyn FnMut(&mut ConfigManager)) {
 
 /// Step 3's delivery of one completion. Kinds that a receiver does not handle are ignored by
 /// it, so every completion goes to all three.
+// One caller: out of line for the image size only (change `shared-locks`).
+#[inline(never)]
 fn deliver(completion: Completion) {
     info!("config: {:?}", completion);
     // Before the PUT is answered: a state or a GET after that sees the stored record's digest
@@ -258,6 +260,8 @@ fn record_energy(config: &ConfigManager, completion: &Completion) {
 }
 
 /// Step 1: the latest published snapshot (observing one twice is harmless).
+// One caller: out of line for the image size only (change `shared-locks`).
+#[inline(never)]
 fn observe() {
     let Some((snapshot, limit)) = published_user() else {
         return;

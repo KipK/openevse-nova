@@ -1737,6 +1737,8 @@ impl ConfigManager {
     /// The next step, if one is due. Reports first; then, when nothing is in flight, by
     /// priority: reset steps, a change to Off, installer, credentials, system, other user
     /// settings (rate-limited by class), and last the energy meter (after the image mark).
+    // One caller: out of line for the image size only (change `shared-locks`).
+    #[inline(never)]
     pub fn poll_write(&mut self, now_ms: u64) -> Option<Step> {
         if let Some(c) = self.reports.pop_front() {
             return Some(Step::Report(c));
@@ -1801,6 +1803,8 @@ impl ConfigManager {
 
     /// The result of the operation in flight. `key` is a consistency check: a key that
     /// is not the one in flight is ignored and returns `None`.
+    // One caller: out of line for the image size only (change `shared-locks`).
+    #[inline(never)]
     pub fn done(&mut self, now_ms: u64, key: RecordKey, ok: bool) -> Option<Completion> {
         if self.in_flight.as_ref().map(InFlight::key) != Some(key) {
             return None;
@@ -1928,6 +1932,8 @@ impl ConfigManager {
 
     /// The next operation, or the completion of a job that cannot be encoded (unreachable:
     /// every job was validated when staged).
+    // One caller: out of line for the image size only (change `shared-locks`).
+    #[inline(never)]
     fn next_op(&mut self, now_ms: u64) -> Option<Result<(InFlight, Op), Completion>> {
         if let Some(r) = self.reset {
             if r.not_before_ms > now_ms {
