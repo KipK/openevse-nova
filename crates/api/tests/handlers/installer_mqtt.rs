@@ -5,7 +5,7 @@ use api::mqtt::reconnect::ErrorKind;
 use api::mqtt::resource::{
     render_mqtt, render_put_mqtt, stage_mqtt, ConnectionState, MqttView, SessionStatus,
 };
-use api::route::Call;
+use api::route::{Call, InstallerCall};
 use config::{decode_mqtt, RecordKey};
 use evse_core::charger::{Command, Mode};
 
@@ -32,7 +32,7 @@ pub fn stored(rig: &Rig) -> config::MqttSettings {
 fn get_with(rig: &mut Rig, session: SessionStatus, cells: &ReadingCells, now_ms: u64) -> Exchange {
     let ex = rig
         .installer_call("GET", MQTT, "", |rig, call, authorized| {
-            let Call::GetInstallerMqtt(gated) = call else {
+            let Call::Installer(InstallerCall::GetMqtt(gated)) = call else {
                 panic!("not the MQTT GET")
             };
             gated.open(authorized)?;
@@ -65,7 +65,7 @@ pub fn apply(rig: &Rig, cells: &ReadingCells, result: &Result<(), ApiError>) {
 fn put(rig: &mut Rig, body: &str, flash_ok: bool, debug: &mut Vec<String>) -> Exchange {
     let staged = rig.installer_call("PUT", MQTT, body, |rig, call, authorized| {
         debug.push(format!("{call:?}"));
-        let Call::PutInstallerMqtt(gated) = call else {
+        let Call::Installer(InstallerCall::PutMqtt(gated)) = call else {
             panic!("not the MQTT PUT")
         };
         let update = gated.open(authorized)?;
@@ -131,10 +131,9 @@ fn scenario_no_installer_session() {
     let mut rig = rig();
     with_password(&mut rig);
     let req = crate::samples::request("GET", MQTT, "");
-    let Ok(call @ Call::GetInstallerMqtt(_)) = crate::samples::route(&req) else {
+    let Ok(Call::Installer(InstallerCall::GetMqtt(_))) = crate::samples::route(&req) else {
         panic!("not the MQTT GET")
     };
-    assert_eq!(call.access(), api::route::Access::Installer);
     for header in [None, Some(&b"Bearer nope"[..])] {
         let e = rig.auth.authorize(header, rig.now()).expect_err("refused");
         let ex = error_exchange(e);
@@ -148,10 +147,9 @@ fn scenario_no_installer_session() {
     // The same for the PUT.
     let body = doc("");
     let req = crate::samples::request("PUT", MQTT, &body);
-    let Ok(call @ Call::PutInstallerMqtt(_)) = crate::samples::route(&req) else {
+    let Ok(Call::Installer(InstallerCall::PutMqtt(_))) = crate::samples::route(&req) else {
         panic!("not the MQTT PUT")
     };
-    assert_eq!(call.access(), api::route::Access::Installer);
     // An unclaimed unit: 409 pin_not_set.
     let mut unclaimed = Rig::boot(Default::default());
     let e = unclaimed
@@ -446,7 +444,7 @@ fn storage_failure_changes_nothing_and_busy_is_503() {
     );
     // A job still staged: 503 busy, nothing queued behind it.
     let staged = rig.installer_call("PUT", MQTT, &doc(""), |rig, call, authorized| {
-        let Call::PutInstallerMqtt(gated) = call else {
+        let Call::Installer(InstallerCall::PutMqtt(gated)) = call else {
             panic!("not the MQTT PUT")
         };
         stage_mqtt(
@@ -561,7 +559,7 @@ fn a_kept_password_without_a_user_is_refused_after_the_other_refusals() {
     let mut debug = Vec::new();
     // A job already staged: 503 busy.
     rig.installer_call("PUT", MQTT, &doc(""), |rig, call, authorized| {
-        let Call::PutInstallerMqtt(gated) = call else {
+        let Call::Installer(InstallerCall::PutMqtt(gated)) = call else {
             panic!("not the MQTT PUT")
         };
         stage_mqtt(

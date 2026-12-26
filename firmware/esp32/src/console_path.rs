@@ -47,7 +47,7 @@ use api::dto::{ConsoleRapiRequest, ConsoleToggle};
 use api::error::ApiError;
 use api::installer_auth::ConsoleBeginRefused;
 use api::render::Reply;
-use api::route::{Call, Gated};
+use api::route::Gated;
 use embassy_futures::select::{Either, select};
 use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex as CS};
 use embassy_time::{Instant, Timer};
@@ -162,24 +162,8 @@ pub fn factory_reset_accepted() {
     log_changes();
 }
 
-/// What [`serve`] did with a routed call.
-pub enum Served<'a> {
-    Reply(Result<Reply, ApiError>),
-    /// Not a console route.
-    Other(Call<'a>),
-}
-
-/// The console routes; every other call is handed back.
-pub async fn serve<'a>(call: Call<'a>, authorization: Option<&[u8]>, buf: &mut [u8]) -> Served<'a> {
-    Served::Reply(match call {
-        Call::PutConsole(gated) => toggle(gated, authorization, buf),
-        Call::ConsoleRapi(gated) => command(gated, authorization, buf).await,
-        other => return Served::Other(other),
-    })
-}
-
 /// `PUT installer/console`: 200 `{rapi_console}`.
-fn toggle(
+pub fn toggle(
     gated: Gated<'_, ConsoleToggle, api::auth::Authorized>,
     authorization: Option<&[u8]>,
     buf: &mut [u8],
@@ -300,7 +284,7 @@ fn queue(id: u32, command: &ConsoleCommand) -> Result<(SlotGuard, u64), ApiError
 }
 
 /// `POST installer/console/rapi` (module doc).
-async fn command(
+pub async fn command(
     gated: Gated<'_, ConsoleRapiRequest, api::auth::Authorized>,
     authorization: Option<&[u8]>,
     buf: &mut [u8],

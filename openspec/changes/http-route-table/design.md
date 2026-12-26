@@ -30,7 +30,7 @@ put(b"/api/v1/installer/limits", |r| {
 }),
 ```
 
-A path with no row is 404; a path with rows but none for the method is 405. The upload is `post(firmware_update::PATH, |_| Err(ApiError::NotFound))`: a wrong method stays 405, and its path is written once. A test refuses two rows with the same method and path. Alternatives: a struct with an access field (written twice, in the row and in the type of the gate; six lines a row once formatted); a macro (harder to read and to search); a router crate (its own order of refusals).
+A path with no row is 404; a path with rows but none for the method is 405. The upload is `post(firmware_update::PATH, |r| installer(r, parse_none).and(Err(ApiError::NotFound)))`: a wrong method stays 405, its path is written once, and an `Authorization` too long stays 401 as before, so the pinned test of D5 does not change; the firmware answers this path before `dispatch`. The rows of the user commands share one helper, `command(r, |body| Command::…)`. A test refuses two rows with the same method and path. Alternatives: a struct with an access field (written twice, in the row and in the type of the gate; six lines a row once formatted); a macro (harder to read and to search); a router crate (its own order of refusals).
 
 ### D2 Access is said once, by the constructor
 
@@ -38,11 +38,11 @@ A path with no row is 404; a path with rows but none for the method is 405. The 
 
 ### D3 Grouped calls, matched without a catch-all
 
-`Call::Command(Command)` holds the charger commands and replaces `command_of`'s input list; `Call::Installer(InstallerCall)` holds what `installer_path` answers. `Api::answer` matches `Call`, `installer_path::answer` matches `InstallerCall`, neither with a `_` arm. Restart and factory reset still return their token with the reply, held until the answer is written.
+`Call::Command(Command)` holds the charger's own command (`evse_core::charger::Command`), made in the row, so `command_of` goes; `Call::Installer(InstallerCall)` holds what `installer_path` answers. `Api::answer` matches `Call`, `installer_path::answer` matches `InstallerCall`, neither with a `_` arm. Restart and factory reset still return their token with the reply, held until the answer is written.
 
 ### D4 The call is routed once
 
-Today every request that asks for an upgrade is routed twice. The routed call is now passed on, to `answer_or_hook` of the test images too, so that the emulator runs the path of the release image.
+Today every request that asks for an upgrade is routed twice. The routed call is now passed on to `answer`, called at one place in every image, so that the emulator runs the path of the release image. Test images ask their `/debug/` routes first (`hook`); wrapping `answer` in a second async function cost them 2,784 B.
 
 ### D5 The behaviour is pinned before the change
 

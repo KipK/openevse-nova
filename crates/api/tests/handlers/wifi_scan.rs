@@ -1,7 +1,7 @@
 //! `m1-web-ui` task 2.5: the scan route's access check and the pure reply builder (A8, D10), L1.
 use api::error::ApiError;
 use api::render;
-use api::route::{dispatch, Call};
+use api::route::{dispatch, Call, InstallerCall};
 use api::wifi_scan::{admit, build_reply, render_reply, ScanRecord, MAX_NETWORKS, SCAN_BUF};
 use proptest::prelude::*;
 
@@ -119,7 +119,7 @@ fn scenario_no_session() {
             authorization: header,
             ..request("POST", PATH, "{}")
         };
-        let Ok(Call::WifiScan(gated)) = dispatch(&POLICY, &req) else {
+        let Ok(Call::Installer(InstallerCall::WifiScan(gated))) = dispatch(&POLICY, &req) else {
             panic!("not the scan route")
         };
         assert_eq!(
@@ -133,7 +133,7 @@ fn scenario_no_session() {
         authorization: Some(&header),
         ..request("POST", PATH, "{}")
     };
-    let Ok(Call::WifiScan(gated)) = dispatch(&POLICY, &req) else {
+    let Ok(Call::Installer(InstallerCall::WifiScan(gated))) = dispatch(&POLICY, &req) else {
         panic!("not the scan route")
     };
     assert!(admit(&mut rig.auth, gated, Some(&header), now).is_ok());
@@ -142,7 +142,7 @@ fn scenario_no_session() {
         authorization: Some(&header),
         ..request("POST", PATH, r#"{"x":1}"#)
     };
-    let Ok(Call::WifiScan(gated)) = dispatch(&POLICY, &req) else {
+    let Ok(Call::Installer(InstallerCall::WifiScan(gated))) = dispatch(&POLICY, &req) else {
         panic!("not the scan route")
     };
     assert_eq!(

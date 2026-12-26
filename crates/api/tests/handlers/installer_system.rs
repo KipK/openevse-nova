@@ -1,7 +1,7 @@
 //! Task 4.5 and `m1-setup-network` 1.7: `installer/system` (one record, the stored Wi-Fi network
 //! kept, extra host names validated by `config`), L1, through the [`Rig`] of `installer`.
 use api::installer::{render_restart_required, render_system, stage_system};
-use api::route::Call;
+use api::route::{Call, InstallerCall};
 use config::{decode_system, validate_system, RecordKey, SystemConfig, SystemInput};
 use evse_core::charger::{Command, Mode};
 
@@ -37,7 +37,7 @@ fn stored(rig: &Rig) -> SystemConfig {
 pub fn put_system(rig: &mut Rig, body: &str, flash_ok: bool, debug: &mut Vec<String>) -> Exchange {
     let staged = rig.installer_call("PUT", SYSTEM, body, |rig, call, authorized| {
         debug.push(format!("{call:?}"));
-        let Call::PutInstallerSystem(gated) = call else {
+        let Call::Installer(InstallerCall::PutSystem(gated)) = call else {
             panic!("not the system PUT")
         };
         let update = gated.open(authorized)?;
@@ -58,7 +58,7 @@ pub fn put_system(rig: &mut Rig, body: &str, flash_ok: bool, debug: &mut Vec<Str
 fn get_system(rig: &mut Rig) -> Exchange {
     let ex = rig
         .installer_call("GET", SYSTEM, "", |rig, call, authorized| {
-            let Call::GetInstallerSystem(gated) = call else {
+            let Call::Installer(InstallerCall::GetSystem(gated)) = call else {
                 panic!("not the system GET")
             };
             gated.open(authorized)?;

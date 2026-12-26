@@ -1,8 +1,9 @@
 //! Task 3.1: command mapping and the D4 render, against a real `Charger` driven by the fake
 //! controller. The request goes through the guard and the router, the command through the
 //! harness (which checks every frame against its oracles), the outcome through the renderer.
-use api::command::{command_of, render_outcome, Outcome};
+use api::command::{render_outcome, Outcome};
 use api::queue::{Slots, SLOTS};
+use api::route::Call;
 use evse_core::charger::{Accepted, Command, LimitValue, Mode};
 
 use crate::charger_support::{by_nova, ChargerHarness};
@@ -26,7 +27,9 @@ pub fn post(h: &mut ChargerHarness, path: &str, body: &str, case: &str) -> Excha
     let ex = match route(&request("POST", path, body)) {
         Err(refused) => refused,
         Ok(call) => {
-            let cmd = command_of(&call).expect("a command route");
+            let Call::Command(cmd) = call else {
+                panic!("not a command: {call:?}")
+            };
             // Through the reply slots as the glue does: queue, one synchronous step on the
             // loop, the handler collects the reply.
             let slots = Slots::new();
@@ -284,10 +287,8 @@ fn every_command_route_maps_to_one_command() {
     ];
     for (path, body, want) in cases {
         let call = route(&request("POST", path, body)).expect("routed");
-        assert_eq!(command_of(&call), Some(want), "{path}");
+        assert!(matches!(call, Call::Command(c) if c == want), "{path}");
     }
-    let state = route(&request("GET", "/api/v1/state", "")).expect("routed");
-    assert_eq!(command_of(&state), None);
 }
 
 #[test]

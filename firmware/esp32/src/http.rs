@@ -2,12 +2,27 @@
 //! connection tasks on the station stack and 2 on the access point's, one TCP socket each, all
 //! served by one router, which is `api`'s pipeline and nothing else.
 //!
-//! Every request: the picoserve parts are borrowed into an `api::route::Request` (no picoserve
-//! type reaches `api`), `api::route::dispatch` runs the Host and Origin guard with a per-request
-//! `HostPolicy` view (the device's current IPv4 addresses, the hostname and the extra host names
-//! read once at boot) and routes, the handler renders into one fixed buffer, and the reply is
-//! written with the status, `Content-Type: application/json`, `Cache-Control: no-store` and, for
-//! 429, `Retry-After`.
+//! The steps of a request, in the order of `call_path_router_service`:
+//! 1. **Firmware upload**: `/api/v1/installer/firmware`, whatever the method, leaves here for
+//!    `upload.rs`, before any buffer is taken (below): its body is a stream.
+//! 2. **Captive answer**: on the access point, a foreign Host outside the API gets a redirect.
+//! 3. **Reply buffer**, from the heap (below); an upgrade of the event stream takes none.
+//! 4. **Framing and body**: a body whose length cannot be trusted is 400, one over `MAX_BODY` is left
+//!    unread (below); the Host and Origin guard still comes before the 400.
+//! 5. **UI asset** (task 5.9): a path that names an embedded asset (`assets.rs`) is answered from the
+//!    image (gzip, `no-cache`, ETag, 304) after the Host and Origin guard.
+//! 6. **Routing**, once: the parts are borrowed into an `api::route::Request` (no picoserve type
+//!    reaches `api`) and `api::route::dispatch` gives a `Call` or a refusal. The guard sees a
+//!    `HostPolicy` made for the request: the device's current address, the hostname and the extra
+//!    host names read once at boot. The table of the routes is there.
+//! 7. **Event stream** (task 5.8, design D6): `Call::Events` takes a hub slot, or is 503.
+//! 8. **Handler**: `answer`, one arm for each `Call`. Test images (`test-hooks`, task 5.2) answer
+//!    `/debug/...` from `hooks.rs` instead, behind the same guard.
+//! 9. **Upgrade** of an admitted event stream: `events.rs` runs the session in this connection task.
+//! 10. **The rest of the body** is drained, and the connection closed after a body that was not read.
+//! 11. **The answer** is written: `Content-Type: application/json`, `Cache-Control: no-store` and,
+//!     for 429, `Retry-After`; an error on the path of an asset has the UI's CSP header too.
+//! 12. **The token** of a restart or a factory reset is dropped, which acts (below).
 //!
 //! Memory (design D14): a task's static part is its two socket buffers (1 KB each way). The request
 //! buffer (2048 B: request line, headers and body, design D12) and the reply buffer (the 2944 B
@@ -31,20 +46,6 @@
 //! further one, 30 s in all (`http_socket.rs`). The
 //! socket additionally has picoserve's own keep-alive probe and 45 s idle timeout.
 //!
-//! UI assets (task 5.9): a path that names an embedded asset (`assets.rs`) takes the same Host and
-//! Origin check, then is answered from the image (gzip, `no-cache`, ETag, 304) instead of `api`; a
-//! refusal on such a path is the API's envelope plus the UI's CSP header.
-//!
-//! Hooks for the later tasks: `answer` sends every user command through `command_path` (task 5.3,
-//! design D5: the answer is rendered from `Pending::finish` alone, after up to 1 s) and
-//! `serve_call` is the one place another `Call` becomes a reply. Task 5.1 answers `GetState` and
-//! `GetInfo`; `answer` sends the installer limits and system resources to `installer_path` (task
-//! 5.5), login, logout and PIN to `auth` (task 5.6), and restart and factory reset to `reset_path`
-//! (task 5.7); a WebSocket upgrade of `/api/v1/events` that passes the guard takes a hub slot and is
-//! handed to `events.rs` (task 5.8, design D6), which runs the session in this connection task.
-//! Test images (`test-hooks`, task 5.2) also answer `/debug/...` from `hooks.rs`, behind the same
-//! guard.
-//!
 //! Firmware upload (change `m1-ota`, task 3.1): `POST /api/v1/installer/firmware` is taken
 //! before `read_body` (its body is an image, not a 1 KB JSON document) and served by `upload.rs`
 //! in a heap future of its own; without memory for that future it is answered 503 `busy` after
@@ -64,7 +65,7 @@ use alloc::alloc::{Layout, alloc};
 use alloc::boxed::Box;
 use alloc::vec::Vec as HeapVec;
 use api::captive::{self, CaptiveAnswer};
-use api::command::{command_of, render_outcome};
+use api::command::render_outcome;
 use api::error::ApiError;
 use api::guard::{HostPolicy, MAX_BODY, check_host_origin};
 use api::render::{self, ERROR_BUF, Reply, STATE_BUF};
@@ -94,8 +95,8 @@ use crate::http_socket::{Conn, GuardedSocket, RESPONSE_WRITE};
 use crate::net::{AP_HTTP_TASKS, STA_HTTP_TASKS, station_address};
 use crate::reset_path::{self, Held};
 use crate::shared::{APPLIER, published_state};
-use crate::{assets, auth, command_path, events, installer_path, revision, schedule_path};
-use crate::{ota, sntp, storage, wifi};
+use crate::{assets, auth, command_path, console_path, events, installer_path, join, revision};
+use crate::{ota, schedule_path, sntp, storage, wifi};
 
 mod upload;
 
@@ -606,14 +607,10 @@ impl PathRouterService for Api {
                     websocket_upgrade,
                     body,
                 };
+                let routed = self.with_policy(|policy| dispatch(policy, &request));
                 // The event stream (task 5.8, design D6): an upgrade that passes the guard and the
                 // router takes a hub slot before its 101, or is refused 503 like any answer.
-                let events = request.websocket_upgrade
-                    && matches!(
-                        self.with_policy(|policy| dispatch(policy, &request)),
-                        Ok(Call::Events)
-                    );
-                if events {
+                if matches!(routed, Ok(Call::Events)) {
                     match events::admit(self.shared, self.interface()) {
                         // Upgraded below, once `request` is out of scope (a value in scope at two
                         // awaits is kept apart in the connection task's static future); the 503
@@ -626,18 +623,25 @@ impl PathRouterService for Api {
                     }
                 } else {
                     #[cfg(feature = "test-hooks")]
-                    let (reply, token) = self
-                        .answer_or_hook(
-                            &request,
-                            parts.query().map_or("", |q| q.0),
-                            buf,
-                            &mut content_type,
-                        )
-                        .await;
+                    let hooked = self.hook(
+                        &request,
+                        parts.query().map_or("", |q| q.0),
+                        buf,
+                        &mut content_type,
+                    );
                     #[cfg(not(feature = "test-hooks"))]
-                    let (reply, token) = self.answer(&request, buf).await;
-                    held = token;
-                    Err(reply)
+                    let hooked = None;
+                    let answered = match hooked {
+                        Some(answered) => answered,
+                        None => self.answer(routed, request.authorization, buf).await,
+                    };
+                    match answered {
+                        Ok((reply, token)) => {
+                            held = token;
+                            Err(reply)
+                        }
+                        Err(e) => Err(error_reply(e, buf)),
+                    }
                 }
             }
             // The guard still comes first (design D4): a foreign Host is 403, not 400.
@@ -748,68 +752,42 @@ impl Api {
         self.with_policy(|policy| captive::classify(self.interface(), policy, method, host, path))
     }
 
-    /// The guard and the router (`api::route::dispatch`), then the handler. A user command waits
-    /// for core 1 (≤ `REPLY_TIMEOUT_MS`) and is rendered from its `Outcome` only (design D5); an
-    /// installer resource goes to `installer_path` (task 5.5, design D5); restart and factory reset
-    /// return their token with the reply (task 5.7, design D12).
-    async fn answer(&self, request: &ApiRequest<'_>, buf: &mut [u8]) -> (Reply, Held) {
-        let call = match self.with_policy(|policy| dispatch(policy, request)) {
-            Ok(call) => call,
-            Err(e) => return (error_reply(e, buf), Held::none()),
-        };
-        // Restart and factory reset (task 5.7): the 202 carries the token.
-        let call = match reset_path::serve(call, request.authorization, buf).await {
-            reset_path::Served::Reply(Ok(answer)) => return answer,
-            reset_path::Served::Reply(Err(e)) => return (error_reply(e, buf), Held::none()),
-            reset_path::Served::Other(call) => call,
-        };
-        (
-            self.answer_untokened(call, request, buf).await,
-            Held::none(),
-        )
-    }
-
-    /// Every route whose answer holds nothing.
-    async fn answer_untokened(
+    /// The handler of each call, or the refusal of the router. A call without an arm does not compile.
+    async fn answer(
         &self,
-        call: Call<'_>,
-        request: &ApiRequest<'_>,
+        routed: Result<Call<'_>, ApiError>,
+        authorization: Option<&[u8]>,
         buf: &mut [u8],
-    ) -> Reply {
-        if let Some(command) = command_of(&call) {
-            let outcome = command_path::submit(command).await;
-            // `render_outcome` fails only for a buffer under `ERROR_BUF`, never here.
-            return render_outcome(outcome, buf).unwrap_or(EMPTY_503);
-        }
-        // The Wi-Fi join (`m1-setup-network` task 3.3), on both interfaces: the task needs to know
-        // which one, to give a join through the station its 1 s grace.
-        let call = match call {
+    ) -> Result<(Reply, Held), ApiError> {
+        let reply = match routed? {
+            Call::GetState => state(buf),
+            Call::GetInfo => self.info(buf),
+            Call::GetSchedule => schedule_path::get(buf),
+            Call::PutSchedule(body) => schedule_path::put(body, buf),
+            // Waits for core 1 (≤ `REPLY_TIMEOUT_MS`), rendered from its `Outcome` only (design D5).
+            Call::Command(command) => {
+                let outcome = command_path::submit(command).await;
+                render_outcome(outcome, buf).map_err(|_| ApiError::Busy)
+            }
+            Call::Login(gated) => auth::login(gated, buf).await,
+            Call::Logout(gated) => auth::logout(gated, authorization, buf),
+            Call::SetPin(gated) => auth::set_pin(gated, authorization, buf).await,
+            Call::Installer(call) => installer_path::answer(call, authorization, buf).await,
+            // The interface: a join through the station gets a grace of 1 s (`m1-setup-network` 3.3).
             Call::WifiJoin(gated) => {
-                return crate::join::handle(gated, request.authorization, self.interface(), buf)
-                    .await
-                    .unwrap_or_else(|e| error_reply(e, buf));
+                join::handle(gated, authorization, self.interface(), buf).await
             }
-            call => call,
-        };
-        if installer_path::is_installer_resource(&call) {
-            return installer_path::answer(call, request.authorization, buf)
-                .await
-                .unwrap_or_else(|e| error_reply(e, buf));
-        }
-        // The debug console's routes (`m1-debug-console` task 4.2): a command waits for core 1.
-        let call = match crate::console_path::serve(call, request.authorization, buf).await {
-            crate::console_path::Served::Reply(reply) => {
-                return reply.unwrap_or_else(|e| error_reply(e, buf));
+            Call::PutConsole(gated) => console_path::toggle(gated, authorization, buf),
+            Call::ConsoleRapi(gated) => console_path::command(gated, authorization, buf).await,
+            // These two act once their 202 is written: it comes with a token (module doc).
+            Call::Restart(gated) => return reset_path::restart(gated, authorization, buf),
+            Call::FactoryReset(gated) => {
+                return reset_path::factory_reset(gated, authorization, buf).await;
             }
-            crate::console_path::Served::Other(call) => call,
+            // Never comes here: its upgrade is taken before (module doc, step 7).
+            Call::Events => Err(ApiError::NotFound),
         };
-        // Login, logout and PIN (task 5.6): the PBKDF2 steps yield, so they are awaited here.
-        let call = match auth::serve(call, request.authorization, buf).await {
-            auth::Served::Reply(reply) => return reply.unwrap_or_else(|e| error_reply(e, buf)),
-            auth::Served::Other(call) => call,
-        };
-        self.serve_call(call, buf)
-            .unwrap_or_else(|e| error_reply(e, buf))
+        reply.map(|reply| (reply, Held::none()))
     }
 
     /// A request for an embedded UI asset: the Host and Origin check of every route (403
@@ -844,30 +822,20 @@ impl Api {
         error_reply(e, buf)
     }
 
-    /// The one place a routed `Call` becomes a reply (module doc: hook for the later tasks).
-    fn serve_call(&self, call: Call<'_>, buf: &mut [u8]) -> Result<Reply, ApiError> {
-        match call {
-            Call::GetState => {
-                let (snapshot, shedding, solar, session_limit, schedule, vehicle) =
-                    published_state().ok_or(ApiError::Busy)?;
-                let ctx = state_context(shedding, solar, session_limit, schedule, vehicle)?;
-                let now_ms = Instant::now().as_millis();
-                #[cfg(feature = "test-hooks")]
-                crate::hooks::note_snapshot_age(now_ms, snapshot.read_at_ms);
-                render::json(200, &state_doc(&snapshot, now_ms, &ctx), buf)
-                    .map_err(|_| ApiError::Busy)
-            }
-            Call::GetInfo => {
-                let mut scratch = InfoScratch::default();
-                render::json(200, &self.shared.info(&mut scratch), buf).map_err(|_| ApiError::Busy)
-            }
-            Call::GetSchedule => schedule_path::get(buf),
-            Call::PutSchedule(body) => schedule_path::put(body, buf),
-            // Commands, the installer resources, the auth routes, restart and factory reset never
-            // come here (`answer`), nor does the events route (its upgrade is taken before).
-            _ => Err(ApiError::NotFound),
-        }
+    fn info(&self, buf: &mut [u8]) -> Result<Reply, ApiError> {
+        let mut scratch = InfoScratch::default();
+        render::json(200, &self.shared.info(&mut scratch), buf).map_err(|_| ApiError::Busy)
     }
+}
+
+fn state(buf: &mut [u8]) -> Result<Reply, ApiError> {
+    let (snapshot, shedding, solar, session_limit, schedule, vehicle) =
+        published_state().ok_or(ApiError::Busy)?;
+    let ctx = state_context(shedding, solar, session_limit, schedule, vehicle)?;
+    let now_ms = Instant::now().as_millis();
+    #[cfg(feature = "test-hooks")]
+    crate::hooks::note_snapshot_age(now_ms, snapshot.read_at_ms);
+    render::json(200, &state_doc(&snapshot, now_ms, &ctx), buf).map_err(|_| ApiError::Busy)
 }
 
 /// The headers picoserve's `WebSocketUpgrade` checks, checked the same way before a hub slot is
@@ -980,19 +948,19 @@ fn error_reply(e: ApiError, buf: &mut [u8]) -> Reply {
     render::error(e, buf).unwrap_or(EMPTY_503)
 }
 
-/// Test images (`test-hooks`, task 5.2): `/debug/...` goes to the hook routes after the same Host and
-/// Origin guard as every API route; everything else is the API.
+/// Test images (`test-hooks`, task 5.2): the answer of a `/debug/...` path, from the hook routes after
+/// the same Host and Origin guard as every API route; `None` for every other path.
 #[cfg(feature = "test-hooks")]
 impl Api {
-    async fn answer_or_hook(
+    fn hook(
         &self,
         request: &ApiRequest<'_>,
         query: &str,
         buf: &mut [u8],
         content_type: &mut &'static str,
-    ) -> (Reply, Held) {
+    ) -> Option<Result<(Reply, Held), ApiError>> {
         if !crate::hooks::is_hook_path(request.path) {
-            return self.answer(request, buf).await;
+            return None;
         }
         let served = self
             .with_policy(|policy| check_host_origin(policy, request.host, request.origin))
@@ -1007,13 +975,9 @@ impl Api {
                     buf,
                 )
             });
-        let reply = match served {
-            Ok(served) => {
-                *content_type = served.content_type;
-                served.reply
-            }
-            Err(e) => error_reply(e, buf),
-        };
-        (reply, Held::none())
+        Some(served.map(|served| {
+            *content_type = served.content_type;
+            (served.reply, Held::none())
+        }))
     }
 }

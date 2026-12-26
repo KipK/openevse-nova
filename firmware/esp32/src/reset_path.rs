@@ -38,7 +38,7 @@ use api::pin::STEP_ITERATIONS;
 use api::queue::EraseOrder;
 use api::render::Reply;
 use api::reset::{self, Progress, ResetFlow, Restart};
-use api::route::{Call, FactoryReset, Gated};
+use api::route::{FactoryReset, Gated};
 use embassy_futures::yield_now;
 use embassy_time::{Duration, Instant, Timer};
 use log::info;
@@ -99,22 +99,6 @@ impl Drop for Held {
     }
 }
 
-/// What [`serve`] did with a routed call.
-pub enum Served<'a> {
-    Reply(Result<(Reply, Held), ApiError>),
-    /// Not a reset or restart route.
-    Other(Call<'a>),
-}
-
-/// The reset and restart routes; every other call is handed back.
-pub async fn serve<'a>(call: Call<'a>, authorization: Option<&[u8]>, buf: &mut [u8]) -> Served<'a> {
-    Served::Reply(match call {
-        Call::FactoryReset(gated) => factory_reset(gated, authorization, buf).await,
-        Call::Restart(gated) => restart(gated, authorization, buf),
-        other => return Served::Other(other),
-    })
-}
-
 /// 202 `{}`. `render` fails only for a buffer under `ERROR_BUF`, never here; an empty 202 is still
 /// the right status if it did, and the token must go out with a 202, not an error.
 fn accepted(buf: &mut [u8]) -> Reply {
@@ -128,7 +112,7 @@ fn accepted(buf: &mut [u8]) -> Reply {
 /// `POST /installer/restart`: 409, 401, the body, 503 `busy` while a reset pauses the charger,
 /// else 202 and the restart once it is written (`restart.rs` holds it while an accepted reset's
 /// erase runs, task 6.2 carry-over).
-fn restart(
+pub fn restart(
     gated: Gated<'_, (), Authorized>,
     authorization: Option<&[u8]>,
     buf: &mut [u8],
@@ -146,7 +130,7 @@ enum Next {
 }
 
 /// `POST /installer/factory-reset` (module doc).
-async fn factory_reset(
+pub async fn factory_reset(
     gated: Gated<'_, FactoryReset, Authorized>,
     authorization: Option<&[u8]>,
     buf: &mut [u8],

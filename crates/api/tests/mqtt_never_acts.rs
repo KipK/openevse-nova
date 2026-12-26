@@ -95,7 +95,7 @@ const FIRMWARE_ALLOWED: &[&str] = &[
     "storage::base_mac",
     "wifi::station_rssi_dbm",
 ];
-/// `api::command` is not one: it makes a `Command` from an HTTP route.
+/// `api::route` is not one: it makes a `Command` from an HTTP request.
 const API_ALLOWED: &[&str] = &["error::ApiError", "mqtt"];
 const EVSE_CORE_ALLOWED: &[&str] = &["measurement::Quantity"];
 
@@ -322,7 +322,7 @@ fn planted_faults_are_caught() {
         "crate::shared::SLOTS.submit(command, now);",
         "crate::command_queue::take();",
         "use crate::command_path as path; path::submit(command).await;",
-        "let c = api::command::command_of(&call);",
+        "let c = api::route::dispatch(&policy, &request);",
         "let c = evse_core::charger::Command::Resume;",
         "crate::config_task::with_config(|c| c);",
         "crate::restart::request();",

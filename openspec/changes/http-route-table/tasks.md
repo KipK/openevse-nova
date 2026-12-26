@@ -13,13 +13,17 @@ Base: `main` after `shared-json-codec`. The firmware half was tried on `probe/ht
       grouped calls of D3 keep their names less `Installer` (`PutInstallerLimits` becomes `PutLimits`). The coverage of `ROUTES`
       is a test in `route/tests.rs`. `tests/l2/test_api_routes.py`: 8 tests, 12 s, every route with a session and every
       installer route without one. Mutations of the present code, all seen: ten in `route.rs`, six in the firmware.
-      To settle in 2.1: an 81-byte `Authorization` on `POST installer/firmware` is 401 in `dispatch` today, 404 with the row of
-      D1. Nothing reaches it: the firmware answers this path before `dispatch`.
 
 ## 2. Code
 
 - [ ] 2.1 The endpoint table (D1, D2). Check: the host test of 1.1 passes unchanged; one installer row built without its constructor does not compile or fails it; a duplicate row fails a test [L1]
+      Done 2026-12-26: the test of 1.1 is unchanged. Planted and seen: a restart row without a constructor, or with `open`, does
+      not compile, nor does a login row with `installer`; a gate built by hand in a row, a duplicate row and a row missing from the
+      host test each fail a test.
 - [ ] 2.2 The grouped calls and one match in the firmware, the call routed once (D3, D4); the steps of `call_path_router_service` in the module doc. Check: no `_` arm on `Call`, `Command` or `InstallerCall`; clippy; static RAM and HTTP task size do not grow on `release esp32` and `test esp32s3`, image size recorded; the emulator test of 1.1 passes unchanged [L1, L2]
+      Done 2026-12-26: a call without its arm does not compile, tried in `http.rs` and in `installer_path.rs`. `release esp32`
+      1,256,480 to 1,256,176 B, `test esp32s3` 1,320,416 to 1,321,296 B; `.bss` unchanged, `.data` 32 B less; HTTP tasks unchanged
+      (27,328 B on the station, 11,712 B on the access point).
 
 ## 3. Reviews and checks
 

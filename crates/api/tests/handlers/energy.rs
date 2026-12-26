@@ -8,7 +8,7 @@ use api::energy::{
     ImportFlow, ImportPoll, WaitPoll, BOUND_MS,
 };
 use api::error::ApiError;
-use api::route::{Call, EnergyImport};
+use api::route::{Call, EnergyImport, InstallerCall};
 use config::{encode, validate_installer, EnergyRecord, Record, RecordKey};
 use evse_core::charger::EnergyCounters;
 use proptest::prelude::*;
@@ -131,7 +131,7 @@ impl Bench {
     fn import_body(&mut self, body: &str) -> Result<EnergyImport, ApiError> {
         self.rig
             .installer_call("POST", IMPORT, body, |_, call, authorized| {
-                let Call::ImportEnergy(gated) = call else {
+                let Call::Installer(InstallerCall::ImportEnergy(gated)) = call else {
                     panic!("not the import route")
                 };
                 gated.open(authorized)
@@ -141,7 +141,7 @@ impl Bench {
     fn reset_body(&mut self, body: &str) -> Result<(), ApiError> {
         self.rig
             .installer_call("POST", RESET, body, |_, call, authorized| {
-                let Call::ResetEnergy(gated) = call else {
+                let Call::Installer(InstallerCall::ResetEnergy(gated)) = call else {
                     panic!("not the reset route")
                 };
                 gated.open(authorized)
@@ -164,7 +164,7 @@ impl Bench {
     ) -> Exchange {
         self.rig
             .installer_call("GET", ENERGY, "", |_, call, authorized| {
-                let Call::GetInstallerEnergy(gated) = call else {
+                let Call::Installer(InstallerCall::GetEnergy(gated)) = call else {
                     panic!("not the energy GET")
                 };
                 gated.open(authorized)
@@ -345,7 +345,7 @@ fn the_energy_routes_need_an_installer_session() {
         // Refused before the body is read, whatever it holds.
         let req = crate::samples::request(method, path, "garbage");
         let call = crate::samples::route(&req).expect("routed");
-        assert_eq!(call.access(), api::route::Access::Installer);
+        assert!(matches!(call, Call::Installer(_)));
         let now = b.now();
         assert!(b.rig.auth.authorize(None, now).is_err(), "no token: {path}");
         assert!(

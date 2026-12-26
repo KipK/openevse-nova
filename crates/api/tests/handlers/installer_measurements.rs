@@ -6,7 +6,7 @@ use api::mqtt::resource::{
     render_measurements, render_put_measurements, stage_measurements, stage_mqtt, ConnectionState,
     MqttView, SessionStatus,
 };
-use api::route::Call;
+use api::route::{Call, InstallerCall};
 use config::RecordKey;
 use evse_core::charger::{Command, Mode};
 use evse_core::measurement::Quantity;
@@ -105,7 +105,7 @@ fn view_of<'a>(
 fn get_with(rig: &mut Rig, session: SessionStatus, cells: &ReadingCells, now_ms: u64) -> Exchange {
     let ex = rig
         .installer_call("GET", PATH, "", |rig, call, authorized| {
-            let Call::GetInstallerMeasurements(gated) = call else {
+            let Call::Installer(InstallerCall::GetMeasurements(gated)) = call else {
                 panic!("not the measurements GET")
             };
             gated.open(authorized)?;
@@ -123,7 +123,7 @@ fn get(rig: &mut Rig, cells: &ReadingCells, now_ms: u64) -> Exchange {
 
 pub fn stage(rig: &mut Rig, body: &str) -> Result<(), ApiError> {
     rig.installer_call("PUT", PATH, body, |rig, call, authorized| {
-        let Call::PutInstallerMeasurements(gated) = call else {
+        let Call::Installer(InstallerCall::PutMeasurements(gated)) = call else {
             panic!("not the measurements PUT")
         };
         let update = gated.open(authorized)?;
@@ -323,7 +323,7 @@ fn no_earlier_reading_is_reported_after_the_200_of_either_put() {
             let body = r#"{"enabled":false,"host":"","port":1883,"protocol":"5","client_id":"","user":"","base_topic":"nova/x"}"#;
             let result = rig
                 .installer_call("PUT", "/api/v1/installer/mqtt", body, |rig, call, auth| {
-                    let Call::PutInstallerMqtt(gated) = call else {
+                    let Call::Installer(InstallerCall::PutMqtt(gated)) = call else {
                         panic!("not the MQTT PUT")
                     };
                     let update = gated.open(auth)?;
@@ -354,7 +354,7 @@ fn scenario_measurements_without_an_installer_session() {
     for (method, body) in [("GET", String::new()), ("PUT", eight())] {
         let req = crate::samples::request(method, PATH, &body);
         let call = crate::samples::route(&req).expect("routed");
-        assert_eq!(call.access(), api::route::Access::Installer, "{method}");
+        assert!(matches!(call, Call::Installer(_)), "{method}");
     }
     for header in [None, Some(&b"Bearer nope"[..])] {
         let e = rig.auth.authorize(header, rig.now()).expect_err("refused");
@@ -678,7 +678,7 @@ fn put_longest_connection(rig: &mut Rig) -> Result<(), ApiError> {
         "b".repeat(32),
     );
     rig.installer_call("PUT", "/api/v1/installer/mqtt", &body, |rig, call, auth| {
-        let Call::PutInstallerMqtt(gated) = call else {
+        let Call::Installer(InstallerCall::PutMqtt(gated)) = call else {
             panic!("not the MQTT PUT")
         };
         let update = gated.open(auth)?;

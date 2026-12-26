@@ -3,7 +3,7 @@
 //! only from the write's verdict, the warning from the record read at boot. Test passwords only.
 use api::error::ApiError;
 use api::installer::{render_restart_required, stage_ap_password};
-use api::route::Call;
+use api::route::{Call, InstallerCall};
 use config::{decode_provisioning, RecordKey};
 use evse_core::charger::{Command, Mode};
 
@@ -33,7 +33,7 @@ fn stored_psk(rig: &Rig) -> Option<Vec<u8>> {
 /// Router, session and staging as the glue runs them, up to the wait for the verdict.
 fn stage(rig: &mut Rig, body: &str) -> Result<(), ApiError> {
     rig.installer_call("PUT", AP_PASSWORD, body, |rig, call, authorized| {
-        let Call::PutApPassword(gated) = call else {
+        let Call::Installer(InstallerCall::PutApPassword(gated)) = call else {
             panic!("not the AP password PUT")
         };
         let psk = gated.open(authorized)?;
@@ -151,7 +151,7 @@ fn ap_password_needs_an_installer_session_before_its_body() {
                 authorization: header,
                 ..request("PUT", AP_PASSWORD, &body)
             };
-            let Ok(Call::PutApPassword(_)) = route(&req) else {
+            let Ok(Call::Installer(InstallerCall::PutApPassword(_))) = route(&req) else {
                 panic!("not the AP password PUT")
             };
             let e = rig
@@ -167,7 +167,7 @@ fn ap_password_needs_an_installer_session_before_its_body() {
     let req = request("PUT", AP_PASSWORD, r#"{"ap_psk":"test-ap-psk-1"}"#);
     assert!(matches!(
         api::route::dispatch(&POLICY, &req),
-        Ok(Call::PutApPassword(_))
+        Ok(Call::Installer(InstallerCall::PutApPassword(_)))
     ));
     let e = unclaimed
         .auth
@@ -227,7 +227,7 @@ fn no_response_or_debug_output_contains_the_ap_password() {
     out.push(format!("{:?}", route(&request("PUT", AP_PASSWORD, &raw))));
     rig.installer_call("PUT", AP_PASSWORD, &raw, |_, call, authorized| {
         out.push(format!("{call:?}"));
-        let Call::PutApPassword(gated) = call else {
+        let Call::Installer(InstallerCall::PutApPassword(gated)) = call else {
             panic!("not the AP password PUT")
         };
         out.push(format!("{:?}", gated.open(authorized)?));

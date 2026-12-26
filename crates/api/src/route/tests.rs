@@ -7,6 +7,7 @@ use std::vec::Vec;
 
 use config::Installer;
 use core::net::Ipv4Addr;
+use evse_core::charger::Mode;
 use proptest::prelude::*;
 
 use super::*;
@@ -65,14 +66,14 @@ fn format_error(field: &'static str) -> ApiError {
 
 fn limits(body: &str) -> Result<Installer, ApiError> {
     match put("/api/v1/installer/limits", body)? {
-        Call::PutInstallerLimits(p) => p.open(&Authorized::mint()),
+        Call::Installer(InstallerCall::PutLimits(p)) => p.open(&Authorized::mint()),
         other => panic!("{other:?}"),
     }
 }
 
 fn system(body: &str) -> Result<SystemUpdate, ApiError> {
     match put("/api/v1/installer/system", body)? {
-        Call::PutInstallerSystem(p) => p.open(&Authorized::mint()),
+        Call::Installer(InstallerCall::PutSystem(p)) => p.open(&Authorized::mint()),
         other => panic!("{other:?}"),
     }
 }
@@ -93,7 +94,7 @@ fn login(body: &str) -> Result<LoginRequest, ApiError> {
 
 fn ap_password(body: &str) -> Result<Secret<63>, ApiError> {
     match put("/api/v1/installer/ap-password", body)? {
-        Call::PutApPassword(p) => p.open(&Authorized::mint()),
+        Call::Installer(InstallerCall::PutApPassword(p)) => p.open(&Authorized::mint()),
         other => panic!("{other:?}"),
     }
 }
@@ -111,44 +112,50 @@ fn every_route_resolves() {
     assert!(matches!(get("/api/v1/info?x=1"), Ok(Call::GetInfo)));
     assert!(matches!(
         get("/api/v1/installer/limits"),
-        Ok(Call::GetInstallerLimits(_))
+        Ok(Call::Installer(InstallerCall::GetLimits(_)))
     ));
     assert!(matches!(
         get("/api/v1/installer/system"),
-        Ok(Call::GetInstallerSystem(_))
+        Ok(Call::Installer(InstallerCall::GetSystem(_)))
     ));
     let mut ws = req(b"GET", b"/api/v1/events", b"");
     ws.websocket_upgrade = true;
     assert!(matches!(dispatch(&POLICY, &ws), Ok(Call::Events)));
     assert!(matches!(
         post("/api/v1/commands/mode", r#"{"mode":"off"}"#),
-        Ok(Call::SetMode(Mode::Off))
+        Ok(Call::Command(Command::SetMode(Mode::Off)))
     ));
     assert!(matches!(
         post("/api/v1/commands/permanent-limit", r#"{"limit_ma":10000}"#),
-        Ok(Call::SetPermanentLimit { limit_ma: 10000 })
+        Ok(Call::Command(Command::SetPermanentLimit {
+            limit_ma: 10000
+        }))
     ));
     assert!(matches!(
         post(
             "/api/v1/commands/temporary-limit",
             r#" {"limit_ma": 8000, "duration_s": 3600} "#
         ),
-        Ok(Call::SetTemporaryLimit {
+        Ok(Call::Command(Command::SetTemporaryLimit {
             limit_ma: 8000,
             duration_s: 3600
-        })
+        }))
     ));
     assert!(matches!(
         post("/api/v1/commands/clear-temporary-limit", "{}"),
-        Ok(Call::ClearTemporaryLimit)
+        Ok(Call::Command(Command::ClearTemporaryLimit))
     ));
     assert!(matches!(
         post("/api/v1/commands/session-limit", r#"{"duration_s":7200}"#),
-        Ok(Call::SetSessionLimit(LimitValue::DurationS(7_200)))
+        Ok(Call::Command(Command::SetSessionLimit(
+            LimitValue::DurationS(7_200)
+        )))
     ));
     assert!(matches!(
         post("/api/v1/commands/session-limit", r#"{"energy_wh":10000}"#),
-        Ok(Call::SetSessionLimit(LimitValue::EnergyWh(10_000)))
+        Ok(Call::Command(Command::SetSessionLimit(
+            LimitValue::EnergyWh(10_000)
+        )))
     ));
     for (body, value) in [
         (r#"{"soc_pct":80}"#, LimitValue::SocPct(80)),
@@ -157,7 +164,7 @@ fn every_route_resolves() {
     ] {
         let call = post("/api/v1/commands/session-limit", body);
         assert!(
-            matches!(call, Ok(Call::SetSessionLimit(v)) if v == value),
+            matches!(call, Ok(Call::Command(Command::SetSessionLimit(v))) if v == value),
             "{body}"
         );
     }
@@ -183,15 +190,15 @@ fn every_route_resolves() {
     }
     assert!(matches!(
         post("/api/v1/commands/clear-session-limit", "{}"),
-        Ok(Call::ClearSessionLimit)
+        Ok(Call::Command(Command::ClearSessionLimit))
     ));
     assert!(matches!(
         post("/api/v1/commands/pause", "{}"),
-        Ok(Call::Pause)
+        Ok(Call::Command(Command::Pause))
     ));
     assert!(matches!(
         post("/api/v1/commands/resume", "{}"),
-        Ok(Call::Resume)
+        Ok(Call::Command(Command::Resume))
     ));
     assert!(matches!(
         post("/api/v1/auth/logout", "{}"),
@@ -222,60 +229,43 @@ fn every_route_resolves() {
 #[test]
 fn the_host_test_covers_every_row() {
     let source = include_str!("../../tests/http_routes.rs");
-    for (path, _, methods) in ROUTES {
-        for method in *methods {
-            let method = format!("{method:?}").to_uppercase();
-            let row = format!(r#"("{method}", "{}","#, String::from_utf8_lossy(path));
-            assert!(source.contains(&row), "no line for {method} {path:?}");
-        }
+    for endpoint in ENDPOINTS {
+        let (method, path) = names(endpoint);
+        let row = format!(r#"("{method}", "{path}","#);
+        assert!(source.contains(&row), "no line for {method} {path}");
     }
 }
 
+/// The first of two rows would answer for both.
 #[test]
-fn access_levels() {
-    assert_eq!(get("/api/v1/state").unwrap().access(), Access::User);
-    assert_eq!(
-        post("/api/v1/auth/login", "{}").unwrap().access(),
-        Access::Open
-    );
-    assert_eq!(
-        post("/api/v1/installer/restart", "{}").unwrap().access(),
-        Access::Installer
-    );
-    assert_eq!(
-        post("/api/v1/auth/pin", "{}").unwrap().access(),
-        Access::ClaimOrInstaller
-    );
-    // The table and the call agree on the level of every route.
-    for (method, path, body) in VALID {
-        let r = req(method.as_bytes(), path.as_bytes(), body.as_bytes());
-        let call = dispatch(&POLICY, &r).unwrap();
-        assert_eq!(
-            call.access(),
-            is_known(path.as_bytes(), method.as_bytes())
-                .unwrap()
-                .access()
-        );
+fn no_two_rows_have_the_same_method_and_path() {
+    let mut rows: Vec<_> = ENDPOINTS.iter().map(names).collect();
+    rows.sort_unstable();
+    for pair in rows.windows(2) {
+        assert_ne!(pair[0], pair[1]);
     }
+}
+
+fn names(endpoint: &Endpoint) -> (&'static str, &'static str) {
+    let text = |bytes| core::str::from_utf8(bytes).unwrap();
+    (text(endpoint.method), text(endpoint.path))
+}
+
+/// The routes that read `Authorization`, told by their path.
+fn is_gated(path: &[u8]) -> bool {
+    path.starts_with(b"/api/v1/installer/") || path.starts_with(b"/api/v1/auth/")
 }
 
 #[test]
 fn non_user_bodies_are_not_parsed_before_access_control() {
     // Garbage on a non-user route routes fine: 400/422 are decided only after the witness. The
     // firmware upload never goes through `dispatch`.
-    for (path, route, methods) in ROUTES {
-        if route.access() == Access::User || matches!(route, Route::Firmware) {
+    for &Endpoint { method, path, .. } in ENDPOINTS {
+        if method == b"GET" || !is_gated(path) || path == firmware_update::PATH {
             continue;
         }
-        for method in *methods {
-            let name: &[u8] = match method {
-                Method::Get => continue,
-                Method::Post => b"POST",
-                Method::Put => b"PUT",
-            };
-            let call = dispatch(&POLICY, &req(name, path, b"garbage"));
-            assert!(call.is_ok(), "{method:?} {route:?}");
-        }
+        let call = dispatch(&POLICY, &req(method, path, b"garbage"));
+        assert!(call.is_ok(), "{call:?}");
     }
     // User routes parse at once.
     assert_eq!(
@@ -298,7 +288,7 @@ fn scenario_non_browser_client() {
     r.host = Some(b"NOVA-A1B2C3.local");
     assert!(matches!(
         dispatch(&POLICY, &r),
-        Ok(Call::SetMode(Mode::Off))
+        Ok(Call::Command(Command::SetMode(Mode::Off)))
     ));
 }
 
@@ -413,14 +403,14 @@ fn scenario_put_without_a_phase_count() {
 
 fn import(body: &str) -> Result<EnergyImport, ApiError> {
     match post("/api/v1/installer/energy/import", body)? {
-        Call::ImportEnergy(p) => p.open(&Authorized::mint()),
+        Call::Installer(InstallerCall::ImportEnergy(p)) => p.open(&Authorized::mint()),
         other => panic!("{other:?}"),
     }
 }
 
 fn reset(body: &str) -> Result<(), ApiError> {
     match post("/api/v1/installer/energy/reset", body)? {
-        Call::ResetEnergy(p) => p.open(&Authorized::mint()),
+        Call::Installer(InstallerCall::ResetEnergy(p)) => p.open(&Authorized::mint()),
         other => panic!("{other:?}"),
     }
 }
@@ -429,7 +419,7 @@ fn reset(body: &str) -> Result<(), ApiError> {
 fn energy_routes_resolve_with_their_methods() {
     assert!(matches!(
         get("/api/v1/installer/energy"),
-        Ok(Call::GetInstallerEnergy(_))
+        Ok(Call::Installer(InstallerCall::GetEnergy(_)))
     ));
     for (method, path) in [
         ("POST", "/api/v1/installer/energy"),
@@ -447,7 +437,7 @@ fn energy_routes_resolve_with_their_methods() {
         post("/api/v1/installer/energy/reset", "{}").unwrap(),
         get("/api/v1/installer/energy").unwrap(),
     ] {
-        assert_eq!(call.access(), Access::Installer);
+        assert!(matches!(call, Call::Installer(_)));
     }
 }
 
@@ -843,7 +833,7 @@ fn not_found_and_method_not_allowed() {
 
 #[test]
 fn options_head_and_other_methods_are_405_on_every_route() {
-    for (path, _, _) in ROUTES {
+    for Endpoint { path, .. } in ENDPOINTS {
         for method in [&b"OPTIONS"[..], b"HEAD", b"DELETE", b"PATCH", b"get", b""] {
             assert_eq!(
                 dispatch(&POLICY, &req(method, path, b"")).unwrap_err(),
@@ -862,25 +852,16 @@ fn events_without_upgrade_is_426() {
 #[test]
 fn scenario_oversized_body_on_every_route() {
     let big = [b' '; 2000];
-    for (path, _, methods) in ROUTES {
-        for (name, method) in [
-            (&b"GET"[..], Method::Get),
-            (b"POST", Method::Post),
-            (b"PUT", Method::Put),
-        ] {
-            if !methods.contains(&method) {
-                continue;
-            }
-            // 413 comes before the media type and access control, so it applies to all of them.
-            let mut r = req(name, path, &big);
-            r.content_type = None;
-            assert_eq!(
-                dispatch(&POLICY, &r).unwrap_err(),
-                ApiError::BodyTooLarge,
-                "{}",
-                String::from_utf8_lossy(path)
-            );
-        }
+    for &Endpoint { method, path, .. } in ENDPOINTS {
+        // 413 comes before the media type and access control, so it applies to all of them.
+        let mut r = req(method, path, &big);
+        r.content_type = None;
+        assert_eq!(
+            dispatch(&POLICY, &r).unwrap_err(),
+            ApiError::BodyTooLarge,
+            "{}",
+            String::from_utf8_lossy(path)
+        );
     }
     let at_limit = [b' '; 1024];
     assert_eq!(
@@ -1154,11 +1135,11 @@ const VALID: &[(&str, &str, &str)] = &[
     ),
 ];
 
-fn is_known(path: &[u8], method: &[u8]) -> Option<Route> {
-    let path = path.split(|&b| b == b'?').next()?;
-    let (_, route, methods) = ROUTES.iter().find(|(p, _, _)| *p == path)?;
-    let method = Method::parse(method)?;
-    methods.contains(&method).then_some(*route)
+fn is_known(path: &[u8], method: &[u8]) -> bool {
+    let path = path.split(|&b| b == b'?').next().unwrap();
+    ENDPOINTS
+        .iter()
+        .any(|e| e.path == path && e.method == method)
 }
 
 proptest! {
@@ -1173,9 +1154,8 @@ proptest! {
             proptest::collection::vec(any::<u8>(), 0..8)
         ],
         path in prop_oneof![
-            proptest::sample::select(ROUTES.to_vec()).prop_map(|(p, _, _)| p.to_vec()),
-            proptest::sample::select(ROUTES.to_vec())
-                .prop_map(|(p, _, _)| [p, b"?a=b"].concat()),
+            (0..ENDPOINTS.len()).prop_map(|i| ENDPOINTS[i].path.to_vec()),
+            (0..ENDPOINTS.len()).prop_map(|i| [ENDPOINTS[i].path, b"?a=b"].concat()),
             proptest::collection::vec(any::<u8>(), 0..100)
         ],
         host in proptest::option::weighted(0.95, host_strategy()),
@@ -1213,28 +1193,27 @@ proptest! {
             prop_assert_eq!(outcome.unwrap_err(), ApiError::OriginRejected);
             return Ok(());
         }
-        let route = is_known(&path, &method);
-        if route.is_some() && body.len() > 1024 {
+        let known = is_known(&path, &method);
+        if known && body.len() > 1024 {
             // 413 comes before the media type and access control, on every route.
             prop_assert_eq!(outcome.unwrap_err(), ApiError::BodyTooLarge);
             return Ok(());
         }
         match outcome {
-            Ok(call) => {
-                let route = route.expect("an Ok outcome is a known path and an allowed method");
+            Ok(_) => {
+                prop_assert!(known, "an Ok outcome is a known path and an allowed method");
                 prop_assert!(body.len() <= 1024);
                 if method != b"GET" {
                     prop_assert!(guard::check_content_type(content_type.as_deref()).is_ok());
                 }
-                if route.access() != Access::User {
+                if is_gated(&path) {
                     prop_assert!(authorization.as_deref().is_none_or(|a| a.len() <= 80));
                 }
-                prop_assert_eq!(call.access(), route.access());
             }
             Err(e) => {
                 prop_assert!(matches!(e.status(), 400 | 401 | 404 | 405 | 413 | 415 | 422 | 426));
                 prop_assert!(!e.code().is_empty());
-                if route.is_none() {
+                if !known {
                     prop_assert!(matches!(e, ApiError::NotFound | ApiError::MethodNotAllowed));
                 }
             }
