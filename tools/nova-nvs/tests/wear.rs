@@ -75,7 +75,7 @@ fn unit(largest: bool) -> Vec<u8> {
         ap_psk: largest.then(|| "a".repeat(63)),
         mqtt: largest.then(largest_mqtt),
         installer_max_ma: Some(32_000),
-        installer_phases: largest.then_some(3),
+        installer_phases: Some(if largest { 3 } else { 1 }),
         shedding: largest.then(|| SheddingSpec {
             power_limit_w: Some(500_000),
             current_limit_ma: Some(1_000_000),
@@ -125,9 +125,9 @@ fn unit(largest: bool) -> Vec<u8> {
 /// to 79 A each write, and a temporary limit (the largest user record) never, on every third write
 /// or on every write. `Limit` and
 /// `LimitAndTemporary` (m2-session-limits) put the largest session limit in every
-/// record, so it is in v2: alone, or with `Always`'s temporary limit. `Schedule` is a typical one (two
+/// record: alone, or with `Always`'s temporary limit. `Schedule` is a typical one (two
 /// slots, "Europe/Paris") and nothing else, `LargestSchedule` the largest one beside those two
-/// limits, the largest user record (m2-schedule-boost D8), both in v3. Smaller items fit more per page, so a garbage collection rescans more.
+/// limits, the largest user record (m2-schedule-boost D8). Smaller items fit more per page, so a garbage collection rescans more.
 #[derive(Clone, Copy, Debug)]
 enum Pattern {
     L2Wear,
@@ -354,7 +354,7 @@ fn scenario_wear_of_user_writes_is_measured() {
     }
 }
 
-/// m2-session-limits D6 wear with user records in v2: 10,000 writes with the largest session
+/// m2-session-limits D6 wear of user records with a session limit: 10,000 writes with the largest session
 /// limit cost at most 0.0135 sector erases each with a temporary limit too (the largest user
 /// record, 0.0124 to 0.0134 measured), 0.0093 without (0.0086 to 0.0092), and no store does more than the bounds of `worst_store_operation_counts`
 /// and `worst_store_reads_with_the_hot_lines_only`. The figures are printed for design D6
@@ -390,7 +390,7 @@ fn scenario_wear_of_user_writes_with_a_session_limit_is_measured() {
     }
 }
 
-/// m2-schedule-boost D8 wear with user records in v3, 10,000 writes of each after 1,000 others,
+/// m2-schedule-boost D8 wear of user records with a schedule, 10,000 writes of each after 1,000 others,
 /// against 100,000 erases of each of the five sectors. The typical record holds the owner's 20 years
 /// for an automation that changes a setting every second, a write every 30 s. The floors of the
 /// largest record are only what was measured. The figures are printed for design D8 (`--nocapture`).
@@ -744,6 +744,7 @@ fn aged_spec(aged: Option<u32>) -> Spec {
             s
         }),
         installer_max_ma: Some(16_000),
+        installer_phases: Some(1),
         user_limit_ma: Some(16_000),
         installer_pin: Some("123456".into()),
         pin_salt: Some([7; 16]),

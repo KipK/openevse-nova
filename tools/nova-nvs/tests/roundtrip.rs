@@ -33,6 +33,7 @@ fn temp(name: &str) -> String {
 fn scenario_bench_image_boots_commissioned_off_and_claimed() {
     let spec = Spec {
         installer_max_ma: Some(16_000),
+        installer_phases: Some(1),
         user_off: true,
         installer_pin: Some("123456".into()),
         pin_salt: Some([7; 16]),
@@ -54,6 +55,7 @@ fn scenario_image_is_a_nova_map_never_upstream() {
     assert_eq!(classify_nvs(sectors(&image)), NvsContent::Blank);
     let spec = Spec {
         installer_max_ma: Some(16_000),
+        installer_phases: Some(1),
         ..Spec::default()
     };
     let image = build_image(&spec, SIZE).unwrap();
@@ -226,6 +228,7 @@ fn scenario_inspect_lists_records_without_values() {
     let spec = Spec {
         system: Some(SystemSpec::new("myssid", "mypassword")),
         installer_max_ma: Some(16_000),
+        installer_phases: Some(1),
         ap_psk: Some("ap-password-1".into()),
         ..Spec::default()
     };
@@ -242,6 +245,7 @@ fn scenario_bad_sizes_and_values_are_refused() {
     assert!(build_image(&Spec::default(), 0x5001).is_err());
     let spec = Spec {
         installer_max_ma: Some(1),
+        installer_phases: Some(1),
         ..Spec::default()
     };
     assert!(build_image(&spec, SIZE).is_err());
@@ -275,22 +279,24 @@ fn inspect_compares_the_ap_password_without_printing_it() {
     assert!(absent.contains("ap_psk: absent"), "{absent}");
 }
 
-/// `--phases` (m2-phases-energy-meter D9, task 2.8): a v2 installer record with that phase
-/// count; without it a v1 record, single-phase and defaulted, as on a unit from before it.
+/// `--phases` (m2-phases-energy-meter D9, task 2.8): an installer record holds the phase count, so
+/// `--installer-max-ma` without it is an error (evolve-nvs-config 4.2).
 #[test]
-fn phases_option_writes_an_installer_v2_record() {
-    for (phases, defaulted, expect) in [(None, true, 1), (Some(1), false, 1), (Some(3), false, 3)] {
-        let spec = Spec {
-            installer_max_ma: Some(32_000),
-            installer_phases: phases,
-            ..Spec::default()
-        };
-        let m = manager(&build_image(&spec, SIZE).unwrap());
-        assert_eq!(m.accepted_installer_max_ma(), 32_000, "{phases:?}");
-        assert_eq!(m.installer_phases(), expect, "{phases:?}");
-        assert_eq!(m.installer_phases_defaulted(), defaulted, "{phases:?}");
-        assert_eq!(m.charger_config().installer_phases, expect, "{phases:?}");
+fn an_installer_record_needs_the_phase_count() {
+    let spec = |phases| Spec {
+        installer_max_ma: Some(32_000),
+        installer_phases: phases,
+        ..Spec::default()
+    };
+    for phases in [1, 3] {
+        let m = manager(&build_image(&spec(Some(phases)), SIZE).unwrap());
+        assert_eq!(m.accepted_installer_max_ma(), 32_000, "{phases}");
+        assert_eq!(m.installer_phases(), phases);
+        assert!(!m.installer_phases_defaulted(), "{phases}");
+        assert_eq!(m.charger_config().installer_phases, phases);
     }
+    let err = build_image(&spec(None), SIZE).expect_err("refused");
+    assert!(err.contains("--phases"), "{err}");
     let out = temp("phases.bin");
     let size = format!("{SIZE}");
     let args = |phases: &'static str| {
@@ -318,10 +324,10 @@ fn phases_option_writes_an_installer_v2_record() {
     assert!(build_image(&no_installer, SIZE).is_err());
 }
 
-/// m2-load-shedding task 2.5: the `--shedding-*` flags write an installer record in v3, which a
-/// boot reads back; `inspect` names the version of each installer record the tool can write.
+/// m2-load-shedding task 2.5: the `--shedding-*` flags write settings in the installer record, which
+/// a boot reads back; `inspect` names its format.
 #[test]
-fn shedding_options_write_an_installer_v3_record() {
+fn shedding_options_are_read_back() {
     let out = temp("shedding.bin");
     let provision = |extra: &[&str]| {
         let mut args = vec!["provision", "--out", &out, "--size", "0x5000"];
@@ -358,7 +364,7 @@ fn shedding_options_write_an_installer_v3_record() {
     assert_eq!(m.accepted_installer_max_ma(), 32_000);
     assert_eq!(m.installer_phases(), 3);
     assert!(!m.installer_phases_defaulted());
-    assert!(lines.contains("Installer: ok, v3"), "{lines}");
+    assert!(lines.contains("Installer: ok, 0x80"), "{lines}");
 
     // One option is enough; the others keep their defaults.
     let (m, _) = provision(&with(&["--shedding-power-limit-w", "9000"])).expect("valid");
@@ -368,16 +374,9 @@ fn shedding_options_write_an_installer_v3_record() {
         ..Settings::DISABLED
     };
     assert_eq!(m.shedding(), defaults);
-    let (m, lines) = provision(&with(&["--shedding-disabled"])).expect("valid");
-    assert_eq!(m.shedding(), Settings::DISABLED);
-    assert!(lines.contains("Installer: ok, v3"), "{lines}");
-
-    // Without them, the records from before these settings.
-    for (args, version) in [(&limits[..], "v2"), (&limits[..2], "v1")] {
-        let (m, lines) = provision(args).expect("valid");
+    for none_set in [&with(&["--shedding-disabled"])[..], &limits] {
+        let (m, _) = provision(none_set).expect("valid");
         assert_eq!(m.shedding(), Settings::DISABLED);
-        let expected = format!("Installer: ok, {version}");
-        assert!(lines.contains(&expected), "{lines}");
     }
 
     for (args, names) in [
@@ -402,10 +401,10 @@ fn shedding_options_write_an_installer_v3_record() {
     }
 }
 
-/// m2-solar-divert task 2.5: the `--solar` flags write an installer record in v4 and `--user-solar`
-/// a user record in mode Solar, which a boot reads back; `inspect` shows both.
+/// m2-solar-divert task 2.5: the `--solar` flags write settings in the installer record and
+/// `--user-solar` a user record in mode Solar, which a boot reads back; `inspect` shows both.
 #[test]
-fn solar_options_write_an_installer_v4_record_and_mode_solar() {
+fn solar_options_and_mode_solar_are_read_back() {
     use evse_core::solar::{self, Battery, Reference};
     let out = temp("solar.bin");
     let provision = |extra: &[&str]| {
@@ -454,12 +453,12 @@ fn solar_options_write_an_installer_v4_record_and_mode_solar() {
     };
     assert_eq!(
         line("Installer"),
-        "Installer: ok, v4 (24 B), solar on: reference solar_power, accepted 400 W, hold 600 s, \
+        "Installer: ok, 0x80 (24 B), solar on: reference solar_power, accepted 400 W, hold 600 s, \
          battery car_first"
     );
     let user = line("User");
     assert!(
-        user.starts_with("User: ok, v1") && user.ends_with(", mode solar"),
+        user.starts_with("User: ok, 0x80") && user.ends_with(", mode solar"),
         "{user}"
     );
 
@@ -470,14 +469,13 @@ fn solar_options_write_an_installer_v4_record_and_mode_solar() {
         ..solar::Settings::DEFAULT
     };
     assert_eq!((m.solar(), m.shedding()), (on, Settings::DISABLED));
-    assert!(lines.contains("Installer: ok, v4"), "{lines}");
-    // Off with another setting kept, then everything at its default: the format from before solar.
+    assert!(lines.contains("solar on: reference grid"), "{lines}");
+    // Off with another setting kept, then everything at its default.
     let (m, lines) = provision(&with(&["--solar-disabled", "--solar-hold-s", "0"])).expect("valid");
     assert!(!m.solar().enabled && m.solar().hold_s == 0);
     assert!(lines.contains("solar off: reference grid"), "{lines}");
     let (m, lines) = provision(&with(&["--solar-disabled"])).expect("valid");
     assert_eq!(m.solar(), solar::Settings::DEFAULT);
-    assert!(lines.contains("Installer: ok, v3"), "{lines}");
     assert!(!lines.contains("solar"), "{lines}");
     // Mode Solar with the option off can be built: the L2 image of that state.
     let (m, _) = provision(&with(&["--user-solar"])).expect("valid");
@@ -687,7 +685,7 @@ fn scenario_inspect_reports_whether_the_mqtt_record_decodes_never_a_value() {
     let (_, out) = provision_mqtt(&args, &format!("mqtt_password={pw}\n")).unwrap();
     let image = std::fs::read(&out).unwrap();
     let lines = inspect_image(&image).unwrap().join("\n");
-    assert!(lines.contains("Mqtt: ok, v5"), "{lines}");
+    assert!(lines.contains("Mqtt: ok, 0x80"), "{lines}");
     assert!(!lines.contains(pw) && !lines.contains("192.168") && !lines.contains("linky"));
     // A damaged record reads as unreadable, still without a value.
     let mut damaged = image.clone();
@@ -700,15 +698,15 @@ fn scenario_inspect_reports_whether_the_mqtt_record_decodes_never_a_value() {
     assert!(lines.contains("Mqtt: unreadable"), "{lines}");
 }
 
-/// m2-session-limits 2.4: the `--session-limit-*` flags write a user record in v2, which a boot
-/// reads back and `inspect` shows; without them the record is v1.
+/// m2-session-limits 2.4: the `--session-limit-*` flags write a session limit in the user record,
+/// which a boot reads back and `inspect` shows.
 #[test]
-fn session_limit_options_write_a_v2_user_record() {
+fn session_limit_options_are_read_back() {
     use evse_core::charger::{LimitValue, SessionLimit};
     let out = temp("limit.bin");
     let provision = |extra: &[&str]| {
         let mut args = vec!["provision", "--out", &out, "--size", "0x5000"];
-        args.extend_from_slice(&["--installer-max-ma", "32000"]);
+        args.extend_from_slice(&["--installer-max-ma", "32000", "--phases", "1"]);
         args.extend_from_slice(extra);
         run(&args, "")?;
         let image = std::fs::read(&out).unwrap();
@@ -728,7 +726,7 @@ fn session_limit_options_write_a_v2_user_record() {
     assert!(!m.warnings().user_settings_lost);
     assert_eq!(
         line.as_deref(),
-        Some("User: ok, v2 (17 B), session limit 10000 Wh from 0")
+        Some("User: ok, 0x80 (22 B), session limit 10000 Wh from 0")
     );
 
     let reached = [
@@ -748,12 +746,12 @@ fn session_limit_options_write_a_v2_user_record() {
     assert_eq!(m.boot_session_limit(), Some(limit));
     assert_eq!(
         line.as_deref(),
-        Some("User: ok, v2 (17 B), mode solar, session limit 7200 s from 60, reached")
+        Some("User: ok, 0x80 (22 B), mode solar, session limit 7200 s from 60, reached")
     );
 
     let (m, line) = provision(&["--user-limit-ma", "16000"]).expect("valid");
     assert_eq!(m.boot_session_limit(), None);
-    assert!(line.expect("a user record").starts_with("User: ok, v1"));
+    assert_eq!(line.as_deref(), Some("User: ok, 0x80 (16 B)"));
 
     for refused in [
         &["--session-limit-s", "299"][..],
@@ -766,16 +764,16 @@ fn session_limit_options_write_a_v2_user_record() {
     }
 }
 
-/// m2-schedule-boost 2.4: the `--schedule-*` flags write a user record in v3, which a boot reads
-/// back and `inspect` shows.
+/// m2-schedule-boost 2.4: the `--schedule-*` flags write a schedule in the user record, which a boot
+/// reads back and `inspect` shows.
 #[test]
-fn schedule_options_write_a_v3_user_record() {
+fn schedule_options_are_read_back() {
     use evse_core::charger::Mode;
     use evse_core::schedule::{Change, Schedule, Slot, Slots, Summer, Zone, ZoneName};
     let out = temp("schedule.bin");
     let provision = |extra: &[&str]| {
         let mut args = vec!["provision", "--out", &out, "--size", "0x5000"];
-        args.extend_from_slice(&["--installer-max-ma", "32000"]);
+        args.extend_from_slice(&["--installer-max-ma", "32000", "--phases", "1"]);
         args.extend_from_slice(extra);
         run(&args, "")?;
         let image = std::fs::read(&out).unwrap();
@@ -831,7 +829,7 @@ fn schedule_options_write_a_v3_user_record() {
     assert_eq!(m.boot_settings().mode, Mode::Scheduled);
     assert!(m.boot_session_limit().is_some());
     let line = line.expect("a user record");
-    assert!(line.starts_with("User: ok, v3"), "{line}");
+    assert!(line.starts_with("User: ok, 0x80"), "{line}");
     assert!(
         line.ends_with(
             ", mode scheduled, session limit 10000 Wh from 0, schedule on: slots 127,1320,360 \
