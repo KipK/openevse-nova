@@ -49,13 +49,14 @@ use api::installer::{ap_password_result, shedding_result, solar_result, system_r
 use api::installer_auth::InstallerAuth;
 use config::{Completion, ConfigManager, RecordKey, Step};
 use embassy_futures::select::{Either4, select4};
-use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex as CS};
+use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Instant, Timer};
 use log::{info, warn};
 use static_cell::StaticCell;
 
 use crate::ota::{Mailbox, Next, ToConfig, Updater};
+use crate::raw_lock::CriticalSectionRawMutex as CS;
 use crate::shared::{
     APPLIER, CONFIG_OBSERVED_AT, SLOTS, SNAPSHOT_TO_CONFIG, SUBMIT_WAKE, published_user,
     store_grid_settings,

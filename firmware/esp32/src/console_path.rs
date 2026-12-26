@@ -49,7 +49,7 @@ use api::installer_auth::ConsoleBeginRefused;
 use api::render::Reply;
 use api::route::Gated;
 use embassy_futures::select::{Either, select};
-use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex as CS};
+use embassy_sync::blocking_mutex::Mutex;
 use embassy_time::{Instant, Timer};
 use log::{info, warn};
 use rapi::ConsoleCommand;
@@ -59,6 +59,7 @@ use rapi::link::{
 };
 
 use crate::auth::with_auth;
+use crate::raw_lock::CriticalSectionRawMutex as CS;
 use crate::rng::{self, Purpose};
 use crate::shared::{CONSOLE_DONE, CONSOLE_REQ, CORE1_WAKE};
 

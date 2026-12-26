@@ -92,12 +92,12 @@ use api::reset::{
     restart_waits_for_user_write,
 };
 use config::wifi::UnattendedRestart;
-use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex as CS;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer};
 use log::{info, warn};
 
 use crate::config_task::{CONFIG_WAKE, OP_IN_FLIGHT, last_op_ms, with_config};
+use crate::raw_lock::CriticalSectionRawMutex as CS;
 use crate::shared::{CONFIG_OBSERVED_AT, CORE1_WAKE, PUBLISH_REQ, SLOTS, published_user};
 use crate::validity::OTADATA_REWRITE;
 

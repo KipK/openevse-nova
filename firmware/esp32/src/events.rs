@@ -45,7 +45,6 @@ use api::ws::{
 };
 use core::pin::Pin;
 use embassy_futures::select::select;
-use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex as CS;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use log::info;
@@ -60,6 +59,7 @@ use picoserve::response::ws::{
 use picoserve::response::{IntoResponse, ResponseWriter};
 
 use crate::http::{InfoScratch, Shared, state_context, try_box_with, try_buffer};
+use crate::raw_lock::CriticalSectionRawMutex as CS;
 use crate::shared::{EVENTS, published_state};
 
 /// One per hub slot, raised by the `events` task after each fan-out. Latest wins; a stale one only

@@ -19,7 +19,7 @@ use api::installer::{Applier, Doorbell};
 use api::queue::{Slots, Ticket};
 use api::state::{ScheduleView, SheddingView, Snapshot, SolarView, VehicleView};
 use config::ConfigManager;
-use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex as CS};
+use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::channel::Channel;
 use embassy_sync::signal::Signal;
 use evse_core::charger::{Event, LimitValue, SessionLimitView};
@@ -27,6 +27,8 @@ use evse_core::schedule::Schedule;
 use evse_core::shedding::Settings as SheddingSettings;
 use evse_core::solar::Settings as SolarSettings;
 use rapi::link::{ConsoleOutcome, ConsoleRequest, Health, Observed, Snapshot as LinkSnapshot};
+
+use crate::raw_lock::CriticalSectionRawMutex as CS;
 
 /// The command reply slots and the factory-reset latch (both cores; its own critical sections).
 /// Named as in design D3; the slot count is the `const api::queue::SLOTS`, imported elsewhere as

@@ -30,10 +30,12 @@ use api::render::Reply;
 use api::wifi_scan::{Network, render_reply};
 use config::wifi::{SCAN_MAX_ENTRIES, SCAN_REPLY_BOUND_MS, ScanAnswer, ScanEntry, ScanMailbox};
 use embassy_futures::select::{Either, select};
-use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex as CS};
+use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, with_timeout};
 use heapless::Vec;
+
+use crate::raw_lock::CriticalSectionRawMutex as CS;
 
 /// The boxed hand-off.
 pub struct Scan {

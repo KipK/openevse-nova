@@ -70,7 +70,6 @@ use api::route::InstallerCall;
 use config::Installer;
 use config::wifi::StageTry;
 use embassy_futures::select::select;
-use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::mutex::{Mutex, MutexGuard};
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 
@@ -80,6 +79,7 @@ use crate::config_task::{
 };
 use crate::energy_path;
 use crate::mqtt;
+use crate::raw_lock::CriticalSectionRawMutex;
 use crate::revision;
 use crate::scan;
 use crate::shared::{APPLIER, CORE1_WAKE, DOORBELL, MQTT_READINGS, SLOTS, SUBMIT_WAKE};

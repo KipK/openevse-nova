@@ -50,7 +50,7 @@ use core::cell::Cell;
 use core::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 
 use api::state::FlashErases;
-use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex as CS};
+use embassy_sync::blocking_mutex::Mutex;
 use embassy_time::{Duration, Instant, Timer};
 use embedded_storage_async::nor_flash::{
     ErrorType, MultiwriteNorFlash, NorFlash, NorFlashError, NorFlashErrorKind, ReadNorFlash,
@@ -61,6 +61,7 @@ use log::warn;
 use nvs_map::{FlashRegions, PartitionKind};
 use static_cell::ConstStaticCell;
 
+use crate::raw_lock::CriticalSectionRawMutex as CS;
 use crate::shared::{CORE1_ALIVE, CORE1_WAKE};
 
 /// Minimum time between the end of one write or erase call and the start of the next.

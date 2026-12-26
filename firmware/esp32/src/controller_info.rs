@@ -12,9 +12,11 @@
 use alloc::boxed::Box;
 use core::cell::{Cell, RefCell};
 
-use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex as CS};
+use embassy_sync::blocking_mutex::Mutex;
 use heapless::String;
 use rapi::typed::Version;
+
+use crate::raw_lock::CriticalSectionRawMutex as CS;
 
 /// The strings of one `$GV` reading.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

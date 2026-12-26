@@ -27,11 +27,11 @@
 use api::command::Outcome;
 use api::queue::Ticket;
 use embassy_futures::select::{Either, select};
-use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use evse_core::charger::Command;
 
+use crate::raw_lock::CriticalSectionRawMutex;
 use crate::shared::{REPLY_WAKE, SLOTS};
 
 /// How long an answer that `finish` found applied at the deadline waits for its publish (a batch

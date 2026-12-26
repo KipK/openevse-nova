@@ -45,12 +45,12 @@ use api::route::Gated;
 use api::session::{ABSOLUTE_TIMEOUT_S, IDLE_TIMEOUT_S};
 use config::{PinStatus, StageError};
 use embassy_futures::yield_now;
-use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex as CS;
 use embassy_sync::signal::Signal;
 use embassy_time::Instant;
 use log::info;
 
 use crate::config_task::{CONFIG_WAKE, INSTALLER_AUTH, with_config};
+use crate::raw_lock::CriticalSectionRawMutex as CS;
 use crate::rng::{self, Purpose};
 
 /// Raised by the `config` task after it delivered a completion: the PIN write waiting for its

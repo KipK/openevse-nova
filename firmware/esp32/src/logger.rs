@@ -28,10 +28,8 @@ const MAX_LINE: usize = 320;
 static LOGGER: PipeLogger = PipeLogger;
 
 #[cfg(not(feature = "emu-console-uart0"))]
-static LOG_PIPE: embassy_sync::pipe::Pipe<
-    embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex,
-    4096,
-> = embassy_sync::pipe::Pipe::new();
+static LOG_PIPE: embassy_sync::pipe::Pipe<crate::raw_lock::CriticalSectionRawMutex, 4096> =
+    embassy_sync::pipe::Pipe::new();
 
 /// The console ring. Statics are zero-initialised, so it lives in `.bss` (4 KiB plus a few words).
 static RING: Mutex<RefCell<Ring>> = Mutex::new(RefCell::new(Ring::new()));
