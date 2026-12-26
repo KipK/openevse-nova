@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Controller reboot is handled immediately
-On `$AB`, also during a resync, Nova SHALL fail the in-flight command ("controller rebooted"), mark the heartbeat unavailable and settings unknown, reset the failure count, re-send at once the target in force (`$FS` then `$SC 6 V` if pause, else the run current as `$SC <n> V`), or `$SC 6 V` if none or instead of `$FS` after a POST failure or in a fault, then resync. POST-failure postcodes (07, 08, 09, 11) SHALL be reported as a fault.
+On `$AB`, also during a resync, Nova SHALL fail the in-flight command ("controller rebooted"), mark the heartbeat unavailable and settings unknown, reset the failure count, re-send at once the target in force (`$FS` then `$SC 6 V` if pause, else `$SC <n> V`, n as in "Run current re-sent after a reboot is bounded"), or `$SC 6 V` if none or instead of `$FS` after a POST failure or in a fault, then resync. POST-failure postcodes (07, 08, 09, 11) SHALL be reported as a fault.
 
 #### Scenario: Reboot while a command is pending
 - **WHEN** `$GG :30` is pending, the target in force is 16 A and `$AB 00 9.0.0.core` arrives
@@ -30,7 +30,7 @@ On `$AB`, also during a resync, Nova SHALL fail the in-flight command ("controll
 ## ADDED Requirements
 
 ### Requirement: Run current re-sent after a reboot is bounded
-The run current re-sent after a controller reboot SHALL be the lowest of the target in force, the permitted current when the frame is taken, and 6 A unless the link was synced with a fresh current-generation target. It SHALL NOT be under 6 A: a pause follows in the resync.
+The first run current re-sent after a controller reboot SHALL be the lowest of the target in force, the permitted current when the frame is taken (whole amps, rounded down) once the core has given one, and 6 A unless the link was synced with a fresh current-generation target. A retry SHALL be at most 6 A. Neither SHALL be under 6 A: a pause follows in the resync.
 
 #### Scenario: Permitted current falls in the turn that learns of the reboot
 - **WHEN** the target in force is 32 A, the controller reboots to its 32 A maximum, and the permitted current falls to 20 A in the turn that learns of it

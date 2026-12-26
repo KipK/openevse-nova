@@ -1,6 +1,6 @@
 ## Why
 
-Two rules contradict each other. `charge-control` forbids asking for more than the permitted current, controller reboots included; `rapi-link` re-sends the target in force as soon as Nova learns of a reboot. When a cap falls in that same turn, Nova sends the old target first: `$SC 32 V` while its permitted current is already 0 or 20 A. The right value follows in the same resync, but if a frame of that resync is lost, a vehicle that is charging keeps 32 A for 2 s more than it needs to.
+Two rules contradict each other. `charge-control` forbids asking for more than the permitted current, controller reboots included; `rapi-link` re-sends the target in force as soon as Nova learns of a reboot. When a cap falls in that same turn, Nova sends the old target first: `$SC 32 V` while its permitted current is already 0 or 20 A. The right value follows in the same resync, but if a frame of that resync is lost, a vehicle that is charging keeps 32 A longer than it needs to: 2 s per lost frame, or until the controller's heartbeat fallback if the link goes down.
 
 Found on 2026-12-26 while diagnosing a random test (`901a35dc`). Until now it was an accepted exception (code review 3.13 of `m2-load-shedding`).
 
@@ -19,6 +19,7 @@ None.
 ### Modified Capabilities
 
 - `rapi-link`: a new requirement bounds the run current re-sent after a reboot; "Controller reboot is handled immediately" refers to it.
+- `charge-control`: "Never above the permitted current" names its one exception, `$SC 6 V` before a pause.
 
 ## Impact
 

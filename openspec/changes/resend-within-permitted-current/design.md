@@ -15,9 +15,9 @@ On a reboot, `controller_rebooted` keeps the target in force in `reboot_resend`,
 
 ## Goals / Non-Goals
 
-**Goals:** no `$SC` above the permitted current of the turn that sends it, reboots included.
+**Goals:** no `$SC` above the permitted current of the turn that sends it (6 A at least), reboots included.
 
-**Non-Goals:** the 2 s before the retry when the re-sent `$SC` itself is lost; the `$FS` of a pause decided in that same turn, which still waits for the resync (its state reading tells a fault from a sleep).
+**Non-Goals:** the 2 s before the retry when the re-sent `$SC` itself is lost. A pause decided in that same turn without a lower permitted current (mode Off, user pause, session limit, schedule, firmware update): the old target, within every cap, is re-sent, and `$FS` waits for the resync, as today. The core cannot tell this pause from the one that every reboot causes (heartbeat unavailable).
 
 ## Decisions
 
@@ -29,19 +29,24 @@ In `pick`, a run target of `reboot_resend` is sent at `min(target, max(permitted
 
 ### D2 Without a permitted current, as today
 
-Before the first turn of the core the link has no permitted current. It then has no target either, and sends 6 A. No default is invented.
+Before its first turn the core has given neither a permitted current nor a target, and the link sends 6 A. A direct user of the link that gives no permitted current (`link_host.rs`, some tests) keeps today's behaviour. No default is invented.
 
 ## Failure modes
 
 | Failure | Result |
 |---|---|
 | Re-sent `$SC` lost, or its reply | retry at 6 A or less after 2 s, as today |
-| A later frame of the resync lost | the controller already holds the bounded value, instead of the old target |
+| A later frame of the resync lost | the controller holds the bounded value, instead of the old target: 2 s per lost frame, or until its heartbeat fallback if the link goes down |
 | Permitted current under 6 A | `$SC 6 V`, then the pause in the resync, as today |
 | Permitted current risen in that turn | the old target is sent; the higher one follows with a target of the core, as today |
 | Reboot unseen, or notice lost | same path (`controller_rebooted`), same bound |
 | Core stalled (target not fresh) | 6 A at most, as today; the bound can only lower it |
 | Link down | the re-send is dropped, as today |
+| `$NK n` | n is in force, as today |
+| `$NK` without a value | the stored maximum stays until the resync ends; under a pause at the same cap, the `$SC` waits up to 1 s after `$FS` |
+| Second reboot during the resync | 6 A at most: the target is not vouched for, as today |
+| Nova restarts after the re-send | the controller keeps the bounded value |
+| Command or button press in the same turn | see the non-goal |
 
 ## Risks / Trade-offs
 
