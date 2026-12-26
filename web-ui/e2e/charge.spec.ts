@@ -37,6 +37,10 @@ for (const by of ['user_pause', 'external']) {
   states[`solar_${by}`] = { ...solarWaiting, status: { ...solarWaiting.status, paused_by: by } };
 }
 states.solar_dwell = { ...sun(solarWaiting, { state: 'following' }), resume_in_ms: 30000 };
+// The gauge with a battery and another limit, and a value above its target; the 100 % limit is in the contract.
+const { vehicle_limit_soc: batteryLimit } = states;
+states.gauge_battery_and_energy = { ...batteryLimit, session_limit: { target_wh: 10000, used_wh: 4200, reached: false } };
+states.gauge_range_above = { ...batteryLimit, vehicle: { range_km: 312, range_age_s: 30 }, session_limit: { target_range_km: 300, reached: false } };
 // The setup scenarios cover snapshots that route away from Charge.
 // The solar ones first: the lost and refused stream checks keep the last situation they had before them.
 const situations = Object.keys(states).filter(name => !name.startsWith('warning_') && states[name].installer.commissioned)
@@ -139,6 +143,15 @@ async function expectViewportFit(page: Page, label: string) {
       if (element.scrollWidth > element.clientWidth + 1
         || overflowY !== 'visible' && element.scrollHeight > element.clientHeight + 1) {
         problems.push(`clipped: ${element.tagName} ${element.textContent?.trim()}`);
+      }
+    }
+    const card = document.querySelector('.status-card')!.getBoundingClientRect();
+    const drawn = [...document.querySelectorAll('.fill, .scene, .scene svg')];
+    if (!drawn.length) problems.push('no icon in the status block');
+    for (const element of drawn) {
+      const { left, top, right, bottom } = element.getBoundingClientRect();
+      if (left < card.left - .5 || top < card.top - .5 || right > card.right + .5 || bottom > card.bottom + .5) {
+        problems.push(`outside the status block: ${element.getAttribute('class') ?? element.tagName}`);
       }
     }
     return problems;
@@ -542,19 +555,83 @@ test('scenario_greyscale_reading', async ({ page }) => {
   await expect(page.locator('.status-symbol')).toHaveText('⨯');
 });
 
+// The colours as painted: the empty part is mixed by the browser, and the icon lies under the text.
+for (const colorScheme of themes) {
+  test(`scenario_power_over_the_edge_of_the_fill, every colour, ${colorScheme}`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme });
+    const gauge = { vehicle_connected: true, vehicle: { soc_pct: 30, soc_age_s: 30 }, session_limit: { target_soc_pct: 80, reached: false } };
+    const cases = {
+      accent: 'charging', warning: 'cableLimited', info: 'paused_user_pause', fault: 'fault', idle: 'modeOff',
+    };
+    const charger = await fakeCharger(page);
+    async function measure(label: string, partial: boolean) {
+      const { ratios, grounds } = await page.evaluate(() => {
+        const context = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!;
+        const rgb = (color: string) => {
+          context.fillStyle = '#010203';
+          context.fillStyle = color;
+          if (context.fillStyle === '#010203') throw new Error(`colour not read: ${color}`);
+          context.fillRect(0, 0, 1, 1);
+          return [...context.getImageData(0, 0, 1, 1).data].slice(0, 3);
+        };
+        const luminance = (color: number[]) => color.map(value => value / 255)
+          .map(value => value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4)
+          .reduce((sum, value, index) => sum + value * [.2126, .7152, .0722][index], 0);
+        const contrast = (a: number[], b: number[]) => {
+          const [light, dark] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+          return (light + .05) / (dark + .05);
+        };
+        const card = document.querySelector('.status-card')!;
+        const icon = rgb(getComputedStyle(card).color);
+        const alpha = Number(getComputedStyle(card.querySelector('.scene')!).opacity);
+        const grounds = [card, ...card.querySelectorAll('.fill:not(.mark)')].map(element => rgb(getComputedStyle(element).backgroundColor));
+        const texts = [...card.querySelectorAll('h2, p, dt, dd')].map(element => rgb(getComputedStyle(element).color));
+        return { grounds, ratios: grounds.flatMap(ground => {
+          const under = ground.map((value, index) => value * (1 - alpha) + icon[index] * alpha);
+          return texts.flatMap(text => [contrast(text, ground), contrast(text, under)]);
+        }) };
+      });
+      expect(new Set(grounds.map(String)).size, label).toBe(partial ? 2 : 1);
+      expect(Math.min(...ratios), label).toBeGreaterThanOrEqual(4.5);
+    }
+    for (const [tone, name] of Object.entries(cases)) {
+      states.contrast = { ...states[name], ...gauge };
+      await charger.send('contrast');
+      await expect(page.locator('.status-card')).toContainClass(tone);
+      await measure(tone, true);
+    }
+    // An old power keeps the colour of the block, and its age.
+    const { power_w } = states.charging.measurements;
+    states.contrast = { ...states.charging, ...gauge, measurements: { ...states.charging.measurements, power_w: { ...power_w, stale: true, age_ms: 20000 } } };
+    await charger.send('contrast');
+    await expect(page.locator('.power .age')).toBeVisible();
+    await measure('old power', true);
+    await charger.send('link_syncing');
+    await measure('connecting', false);
+    await charger.loseStream();
+    await measure('browser lost', false);
+  });
+}
+
+test('scenario_limit_at_one_hundred_percent and scenario_value_above_the_target', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  const charger = await fakeCharger(page, 'vehicle_limit_soc');
+  const right = (selector: string) => page.locator(selector).evaluate(element => element.getBoundingClientRect().right);
+  await expect(page.locator('.mark')).toBeVisible();
+  expect(await right('.mark')).toBeCloseTo(await right('.status-card'), 0);
+  await expectViewportFit(page, 'limit at 100 %');
+  await charger.send('gauge_range_above');
+  await expect(page.locator('.mark')).toHaveCount(0);
+  expect(await right('.fill')).toBeCloseTo(await right('.status-card'), 0);
+  await expectViewportFit(page, 'range above its target');
+});
+
 test('scenario_reduced_motion', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  const charger = await fakeCharger(page);
-  const mark = page.locator('.flow');
-  await expect(mark).toBeVisible();
-  expect(await mark.evaluate(element => ({
-    animation: getComputedStyle(element).animationName,
-    transition: getComputedStyle(element).transitionProperty,
-    animations: element.getAnimations({ subtree: true }).length,
-  }))).toEqual({ animation: 'none', transition: 'none', animations: 0 });
+  const charger = await fakeCharger(page, 'session_limit_energy');
+  await expect(page.locator('.fill')).toBeVisible();
+  await charger.send('session_limit_time');
   expect(await page.evaluate(() => document.getAnimations().length)).toBe(0);
-  await charger.send('stale_measurements');
-  await expect(mark).toHaveCount(0);
 });
 
 for (const colorScheme of themes) {

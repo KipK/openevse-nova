@@ -33,7 +33,7 @@ The controller and its firmware are used unchanged, and they keep the last word 
 Simple web UI, served by the module itself
 
 <p align="center">
-  <img src="docs/images/charge-light.png" alt="Charging screen, light theme: estimated power, allowed maximum, measured current, session energy, charging time, mode and pause button" width="300">
+  <img src="docs/images/charge-light.png" alt="Charging screen, light theme: a block filled with the battery of the car up to 62 %, power, allowed maximum, session energy, charging time, mode and pause button" width="300">
   &nbsp;
   <img src="docs/images/charge-dark.png" alt="Charging screen, dark theme" width="300">
 </p>
