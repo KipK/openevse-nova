@@ -103,9 +103,12 @@ the same refusals: `POST /api/v1/commands/...` of `openapi.yaml`.
 
 - One raw value per topic, never JSON: decimal digits for a number, `PRESS` for an action. Spaces and
   line ends around it are ignored. A payload has at most 32 bytes, with them.
-- Do not set the retain flag: Nova drops a retained command, whatever the option "use retained
-  values".
-- Use QoS 0. Nova keeps no command for later: one sent while it is away is lost.
+- Never set the retain flag. Nova drops a retained command, whatever the option "use retained
+  values". With MQTT 3.1.1, a broker sends the flag only at the subscription: a command retained while
+  Nova is connected acts, and a bridge between two brokers can deliver an old one as new when it
+  reconnects.
+- Use QoS 0. Nova keeps no command for later: one sent while it is away, or while its MQTT settings
+  are saved, is lost without a refusal.
 - Commands apply in the order received. In any second, Nova applies at most 4 stops (`pause`, and
   `off` on `mode`) and at most 4 other commands. The others are refused as `busy`.
 - To know whether a command was applied, look at the state topics, not at the command.
@@ -143,6 +146,8 @@ retained:
 - `reason` is `invalid_payload`, or the `code` of the HTTP error (`components.schemas.Error`).
   `outcome_unknown` means that the charger did not answer in time: the command will not be applied
   later.
+- After `busy` or `outcome_unknown` on a stop (`pause`, or `off` on `mode`), look at `status`, and send
+  the stop again if the charge goes on.
 - The other members are those of the HTTP error: `min_ma` and `max_ma`, `min_s` and `max_s`, `min_wh`
   and `max_wh`, `retry_after_s`, `gates`.
 - In any second, at most one refusal of a stop and one of another command are published: the latest.
