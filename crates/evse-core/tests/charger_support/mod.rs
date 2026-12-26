@@ -43,7 +43,8 @@
 //! A `$SC` obeys that cap too, as of the turn that sends it (review 3.13), with one exception:
 //! the target the link re-sends when it learns of a controller reboot is the one of the turn
 //! before. It is the first frame after that, within the cap of the turn before, and the new cap
-//! is applied before the harness is quiet again.
+//! is applied before the harness is quiet again. A frame without an answer, the re-send or one of
+//! the resync, delays that by the time the link waits before its next frame, and by no more.
 //!
 //! Change `m2-solar-divert` (group 3): the solar settings come with the grid readings, and the solar
 //! cap bounds the frames like the load shedding cap. While it alone closes the gate, a resume is
@@ -338,6 +339,8 @@ pub struct ChargerHarness {
     sent_at_reboot: Option<usize>,
     /// The re-send after a reboot went above the new load shedding cap.
     resent_above_cap: bool,
+    /// The last frame of `sent` got no answer.
+    unanswered: bool,
     /// The oracles of [`crash`]; `None`: off.
     pub crashes: Option<crash::Crashes>,
     pub limit: limit::Limit,
@@ -435,6 +438,7 @@ impl ChargerHarness {
             cap_before_rx_ma: None,
             sent_at_reboot: None,
             resent_above_cap: false,
+            unanswered: false,
             crashes: None,
             limit: limit::Limit::default(),
             vehicle: vehicle::Vehicle::default(),
@@ -950,14 +954,15 @@ impl ChargerHarness {
         if is_unlock {
             self.note_unlock(sent_idx);
         }
+        let answered = chunks
+            .iter()
+            .any(|c| c.windows(4).any(|w| matches!(w, b"$OK " | b"$NK ")));
+        self.unanswered = !answered;
         if is_fe {
             // A `$FE` that got a final answer (`$OK`/`$NK` with its id, not a bare `$NK`) or
             // woke the controller consumes the pending decisions: a later drop no longer
             // removes them. One with neither (lost, bare `$NK`) leaves them droppable (change
             // `m2-cancelled-wake-keeps-external-stop`).
-            let answered = chunks
-                .iter()
-                .any(|c| c.windows(4).any(|w| matches!(w, b"$OK " | b"$NK ")));
             if let Some(f) = self.run_frames.last_mut() {
                 f.answered = answered;
             }
@@ -1641,6 +1646,9 @@ impl ChargerHarness {
 
     /// The end of the exception for the re-send after a reboot (module documentation).
     fn check_resent_corrected(&mut self) {
+        if self.waits_after_a_lost_frame() {
+            return;
+        }
         if core::mem::take(&mut self.resent_above_cap) {
             let cap = self.grid_cap_ma().unwrap_or(u32::MAX);
             assert!(
@@ -1655,6 +1663,18 @@ impl ChargerHarness {
                 self.now
             );
         }
+    }
+
+    /// The last frame got no answer, and the next one is not due yet: it leaves at the reply timeout,
+    /// or a probe period later once the link is down.
+    fn waits_after_a_lost_frame(&self) -> bool {
+        let link = self.ch.link();
+        let mut wait_ms = u64::from(link.config().reply_timeout_ms);
+        if link.health() == Health::Down {
+            wait_ms += u64::from(link.config().probe_period_ms);
+        }
+        let sent_ms = self.sent.last().map_or(0, |s| s.at_ms);
+        self.unanswered && self.now < sent_ms.saturating_add(wait_ms)
     }
 
     /// The latest state change is a reboot, after Nova's latest reading.
