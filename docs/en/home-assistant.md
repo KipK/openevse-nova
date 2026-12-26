@@ -56,7 +56,7 @@ actions:
 
 With **Accept commands** ticked you also get:
 
-- **Charge enabled** becomes a switch: off pauses, on resumes. If Nova refuses to resume, the switch stays off and **Command refused** says why.
+- **Charge enabled** becomes a switch: off pauses, on resumes. If Nova refuses to resume, the switch stays off and **Command refused** says why. Do not use an automation that keeps turning it on: it would drop a session limit that was reached, and charging would start again. If the charger has a fault, trust **Status**, not this switch.
 - Buttons: **Boost until unplugged**, **Stop Boost**, **Clear session limit**.
 - **Temporary limit command**: a current in mA, a space, a duration in seconds (1 minute to 24 hours). `8000 7200` means 8 A for 2 hours. `0` removes it. The charger's clock must be set.
 - **Command refused**: an event that says why a command was not applied.
