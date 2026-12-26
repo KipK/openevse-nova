@@ -3,9 +3,9 @@ mod common;
 use common::*;
 use config::{
     charger_config, decode, decode_credentials, decode_energy, decode_installer, decode_provisioning,
-    decode_system, decode_user, encode, validate_installer, Bounds, Credentials, DecodeError,
-    EnergyRecord, FieldError, PinRecord, Provisioning, Record, RecordKey, Secret, SystemConfig,
-    SystemInput, SystemView, MAX_RECORD_LEN,
+    decode_system, decode_user, encode, max_record_len, validate_installer, validate_vehicle, Bounds,
+    Credentials, DecodeError, EnergyRecord, FieldError, PinRecord, Provisioning, Record, RecordKey,
+    Secret, SystemConfig, SystemInput, SystemView, UserRecord, VehicleInput, MAX_RECORD_LEN,
 };
 use evse_core::charger::{LimitValue, Mode, SessionLimit, TemporarySetting, UserSettings};
 
@@ -71,6 +71,9 @@ const GOLDEN: [(RecordKey, &str, &str); 7] = [
     (RecordKey::Mqtt, "mqtt_80.bin", "mqtt_v5_largest.bin"),
 ];
 
+/// The kind that had no earlier format.
+const VEHICLE_GOLDEN: (RecordKey, &str) = (RecordKey::Vehicle, "vehicle_80.bin");
+
 /// evolve-nvs-config I1: the transition image rewrites a record without touching its payload.
 #[test]
 fn the_fixed_part_is_the_payload_of_the_newest_earlier_layout() {
@@ -89,8 +92,9 @@ fn the_fixed_part_is_the_payload_of_the_newest_earlier_layout() {
 
 #[test]
 fn golden_records_are_the_current_encoding() {
-    for (key, current, _) in GOLDEN {
-        let bytes = golden(current);
+    let current = GOLDEN.map(|(key, current, _)| (key, current));
+    for (key, name) in current.into_iter().chain([VEHICLE_GOLDEN]) {
+        let bytes = golden(name);
         let rec = decode(key, &bytes).unwrap();
         assert_eq!(encode(&rec).unwrap().as_slice(), &bytes[..], "{key:?}");
     }
@@ -119,7 +123,7 @@ fn golden_records_decode_to_their_values() {
             importable: false,
         })
     );
-    // The user, installer and MQTT ones: `schedule.rs`, `solar.rs`, `mqtt.rs`.
+    // The user, installer, MQTT and vehicle ones: `schedule.rs`, `solar.rs`, `mqtt.rs`, `vehicle.rs`.
 }
 
 /// Reads as the settings it was written from: `user_bytes` and the encoder agree.
@@ -173,16 +177,15 @@ fn installer_phase_counts() {
 // ---- entries ----
 
 /// One valid record of each kind, without entries.
-fn one_of_each() -> [(RecordKey, Vec<u8>); 7] {
-    GOLDEN.map(|(key, current, _)| match key {
+fn one_of_each() -> Vec<(RecordKey, Vec<u8>)> {
+    let current = GOLDEN.map(|(key, current, _)| (key, current));
+    let all = current.into_iter().chain([VEHICLE_GOLDEN]);
+    all.map(|(key, name)| match key {
         // The largest one leaves no room for entries.
         RecordKey::Mqtt => (key, mqtt_bytes(&MqttFields::BASIC)),
-        _ => (key, golden(current)),
+        _ => (key, golden(name)),
     })
-}
-
-fn with_entries(record: &[u8], entries: &[u8]) -> Vec<u8> {
-    stored(record[0], &[payload_of(record), entries].concat())
+    .collect()
 }
 
 /// Entries that this image does not know: the record reads as if they were not there, and the next
@@ -854,6 +857,23 @@ fn scenario_off_always_fits_and_so_does_every_other_largest_record() {
         }),
         schedule: schedule.value().expect("fits"),
     };
+    let user_with_a_car_limit = UserRecord {
+        limit: Some(SessionLimit {
+            value: LimitValue::RangeMi(1_000),
+            from: 1,
+            reached: true,
+        }),
+        ..user
+    };
+    let topics = ["a", "b", "c", "d"].map(|t| t.repeat(52));
+    let vehicle = validate_vehicle(&VehicleInput {
+        soc_topic: &topics[0],
+        range_topic: &topics[1],
+        range_unit: "mi",
+        charge_time_left_topic: &topics[2],
+        charge_limit_topic: &topics[3],
+    })
+    .expect("valid");
     let installer = decode_installer(&golden("installer_80.bin")).expect("the largest one");
     let ap_psk = Secret::from_bytes(&[b'p'; 63]).expect("fits");
     let credentials = Credentials {
@@ -871,6 +891,8 @@ fn scenario_off_always_fits_and_so_does_every_other_largest_record() {
     };
     for (record, most) in [
         (Record::User(user), 163),
+        (Record::User(user_with_a_car_limit), 162),
+        (Record::Vehicle(vehicle), 219),
         (Record::Installer(installer), 30),
         (Record::Credentials(credentials), 60),
         (Record::Provisioning(Provisioning { ap_psk }), 70),
@@ -879,8 +901,9 @@ fn scenario_off_always_fits_and_so_does_every_other_largest_record() {
         let bytes = encode(&record).expect("valid at every bound");
         let key = record.key();
         assert!(bytes.len() <= most, "{key:?}: {} B", bytes.len());
-        assert!(most <= MAX_RECORD_LEN);
-        assert!(decode(key, &bytes).is_ok(), "{key:?}");
+        assert!(most <= max_record_len(key));
+        let back = decode(key, &bytes).expect("readable");
+        assert_eq!(encode(&back).expect("still valid"), bytes, "{key:?}");
     }
 }
 

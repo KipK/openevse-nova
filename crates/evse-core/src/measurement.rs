@@ -80,6 +80,22 @@ pub enum RangeUnit {
     Mi,
 }
 
+impl RangeUnit {
+    /// The API spelling: `"km"` or `"mi"`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            RangeUnit::Km => "km",
+            RangeUnit::Mi => "mi",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<RangeUnit> {
+        [RangeUnit::Km, RangeUnit::Mi]
+            .into_iter()
+            .find(|unit| unit.as_str() == s)
+    }
+}
+
 /// Why a payload is not a number (D4). Codes `too_long`, `not_a_number` and `out_of_range` on
 /// the API.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

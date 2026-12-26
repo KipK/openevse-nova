@@ -647,6 +647,7 @@ fn op_kind(op: &Op) -> &'static str {
             RecordKey::Provisioning => "write provisioning",
             RecordKey::Energy => "write energy",
             RecordKey::Mqtt => "write mqtt",
+            RecordKey::Vehicle => "write vehicle",
         },
         Op::Erase { key } => match key {
             RecordKey::User => "erase user",
@@ -656,6 +657,7 @@ fn op_kind(op: &Op) -> &'static str {
             RecordKey::Provisioning => "erase provisioning",
             RecordKey::Energy => "erase energy",
             RecordKey::Mqtt => "erase mqtt",
+            RecordKey::Vehicle => "erase vehicle",
         },
     }
 }
@@ -824,6 +826,8 @@ impl Sim {
             }
             // This model never stages it (tests/provisioning.rs covers the record).
             RecordKey::Provisioning => panic!("provisioning is never staged here"),
+            // Nor this one (tests/vehicle.rs).
+            RecordKey::Vehicle => panic!("the vehicle topics are never staged here"),
             RecordKey::Mqtt => {
                 assert!(self.marked, "MQTT store before the image mark");
                 assert!(!self.m.is_resetting(), "MQTT store during a factory reset");

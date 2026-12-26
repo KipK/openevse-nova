@@ -183,6 +183,8 @@ proptest! {
             match record.limit.map(|l| l.value) {
                 Some(LimitValue::DurationS(s)) => prop_assert!((300..=86_400).contains(&s)),
                 Some(LimitValue::EnergyWh(wh)) => prop_assert!((1_000..=200_000).contains(&wh)),
+                // Never in the fixed part.
+                Some(other) => prop_assert!(false, "{:?}", other),
                 None => {}
             }
         }
@@ -551,6 +553,7 @@ fn the_off_of_a_factory_reset_carries_no_session_limit() {
 enum Read {
     Plain,
     WithLimit,
+    WithCarLimit,
     Absent,
     Unreadable,
 }
@@ -558,8 +561,8 @@ enum Read {
 #[derive(Clone, Copy, Debug)]
 enum Event {
     Settings(u8, u32),
-    /// A limit as the charger could give it, or not at all (`ok` false).
-    Limit(Option<(bool, u32, bool)>),
+    /// Its kind, its target, reached: as the charger could give it or, out of range, not at all.
+    Limit(Option<(u8, u32, bool)>),
     Confirm,
     Wait(u64),
     Poll,
@@ -569,8 +572,12 @@ enum Event {
 fn event() -> impl Strategy<Value = Event> {
     prop_oneof![
         3 => (0u8..3, 6u32..=32).prop_map(|(m, a)| Event::Settings(m, a * 1_000)),
-        3 => proptest::option::of((any::<bool>(), 0u32..300_000, any::<bool>()))
-            .prop_map(Event::Limit),
+        3 => proptest::option::of((
+            0u8..5,
+            prop_oneof![0u32..120, 0u32..300_000],
+            any::<bool>(),
+        ))
+        .prop_map(Event::Limit),
         1 => Just(Event::Confirm),
         3 => (0u64..40_000).prop_map(Event::Wait),
         3 => Just(Event::Poll),
@@ -584,8 +591,8 @@ proptest! {
     /// [`config::RETRY_MS`] after a failed one.
     #[test]
     fn inv7_off_never_waits(
-        read in prop_oneof![Just(Read::Plain), Just(Read::WithLimit), Just(Read::Absent),
-                            Just(Read::Unreadable)],
+        read in prop_oneof![Just(Read::Plain), Just(Read::WithLimit), Just(Read::WithCarLimit),
+                            Just(Read::Absent), Just(Read::Unreadable)],
         commissioned_unit in any::<bool>(),
         last_ok in any::<bool>(),
         events in proptest::collection::vec(event(), 0..40),
@@ -595,6 +602,10 @@ proptest! {
             Read::Plain => {}
             Read::WithLimit => {
                 flash.insert(1, forged(false, 16_000, TIME, 7_200, 100, 0));
+            }
+            Read::WithCarLimit => {
+                let entry = car_limit_entry((0, 80, false, true));
+                flash.insert(1, with_entries(&user_bytes(false, 16_000, None), &entry));
             }
             Read::Absent => {
                 flash.remove(&1);
@@ -621,13 +632,16 @@ proptest! {
                     observed = settings(mode, ma);
                 }
                 Event::Limit(l) => {
-                    limit = l.map(|(time, target, reached)| SessionLimit {
-                        value: if time {
-                            LimitValue::DurationS(target)
-                        } else {
-                            LimitValue::EnergyWh(target)
+                    limit = l.map(|(kind, target, reached)| SessionLimit {
+                        value: match kind {
+                            0 => LimitValue::DurationS(target),
+                            1 => LimitValue::EnergyWh(target),
+                            2 => LimitValue::SocPct(target),
+                            3 => LimitValue::RangeKm(target),
+                            _ => LimitValue::RangeMi(target),
                         },
-                        from: target / 2,
+                        // For a limit of the car: whether one was connected.
+                        from: if kind < 2 { target / 2 } else { target % 2 },
                         reached,
                     });
                 }

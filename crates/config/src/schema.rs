@@ -96,6 +96,22 @@ pub(crate) enum LimitValue {
     EnergyWh(u32),
 }
 
+/// A session limit on what the car says of itself.
+#[derive(PartialEq, Serialize, Deserialize)]
+pub(crate) struct VehicleLimit {
+    pub value: VehicleLimitValue,
+    pub reached: bool,
+    /// It was set with a car connected.
+    pub with_car: bool,
+}
+
+#[derive(PartialEq, Serialize, Deserialize)]
+pub(crate) enum VehicleLimitValue {
+    SocPct(u32),
+    RangeKm(u32),
+    RangeMi(u32),
+}
+
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Slot {
     /// The days it starts, bit 0 being Monday.
@@ -133,7 +149,10 @@ pub(crate) struct ClockChange {
     pub minute: u16,
 }
 
-entries! { RecordKey::User, version 0x80, User<'_>, UserEntries {} }
+entries! { RecordKey::User, version 0x80, User<'_>, UserEntries {
+    /// The session limit is `session_limit` or this one, never both: with both, that one is read.
+    1 => vehicle_limit: Option<VehicleLimit> = None, if dropped "the charge goes on without this limit";
+} }
 
 // ---- key 2: what the installer chose ----
 
@@ -279,6 +298,28 @@ pub(crate) enum MqttProtocol {
 }
 
 entries! { RecordKey::Mqtt, version 0x80, Mqtt<'_>, MqttEntries {} }
+
+// ---- key 8: what the car says of itself ----
+
+/// The topics that Nova reads, empty when not subscribed. Units: `evse_core::measurement`.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Vehicle<'a> {
+    pub soc_topic: &'a str,
+    pub range_topic: &'a str,
+    /// Of the values that arrive on `range_topic`.
+    pub range_unit: RangeUnit,
+    pub charge_time_left_topic: &'a str,
+    /// Where the car stops by itself.
+    pub charge_limit_topic: &'a str,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) enum RangeUnit {
+    Km,
+    Mi,
+}
+
+entries! { RecordKey::Vehicle, version 0x80, Vehicle<'_>, VehicleEntries {} }
 
 #[cfg(test)]
 mod tests {

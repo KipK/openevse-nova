@@ -11,7 +11,7 @@ use crate::record::{current_version, RecordKey};
 pub type RecordFormat = (RecordKey, u8);
 
 /// The formats that every image this one may roll back to can read. A new kind or version is not
-/// one of them. The energy and MQTT records wait for the mark.
+/// one of them. The energy, MQTT and vehicle records wait for the mark.
 pub const ROLLBACK_SAFE: &[RecordFormat] = &[
     (RecordKey::User, 0x80),
     (RecordKey::Installer, 0x80),

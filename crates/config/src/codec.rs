@@ -13,6 +13,19 @@ use crate::record::RecordKey;
 /// Largest record (envelope included); also the buffer size the backend must provide.
 pub const MAX_RECORD_LEN: usize = 560;
 
+/// The largest record of `key` that is written, envelope included. A page of the record map holds
+/// the newest record of every kind at its largest (evolve-nvs-config D7): `nvs-map` proves it.
+pub const fn max_record_len(key: RecordKey) -> usize {
+    match key {
+        RecordKey::System | RecordKey::Mqtt | RecordKey::Vehicle => MAX_RECORD_LEN,
+        RecordKey::User => 384,
+        RecordKey::Installer
+        | RecordKey::Credentials
+        | RecordKey::Provisioning
+        | RecordKey::Energy => 128,
+    }
+}
+
 pub type RecordBytes = Vec<u8, MAX_RECORD_LEN>;
 
 /// The lowest version of this format. A record below it is of an earlier one, which this image
@@ -76,8 +89,9 @@ macro_rules! entries {
             }
         }
 
-        // Without an entry, some of it is unused.
-        #[allow(unused_variables, clippy::match_single_binding)]
+        // Without an entry, some of it is unused. An entry is compared with its default, which may
+        // be `None`.
+        #[allow(unused_variables, clippy::match_single_binding, clippy::partialeq_to_none)]
         impl $crate::codec::Entries for $entries {
             fn read(&mut self, number: u8, value: &[u8]) -> Result<(), $crate::error::DecodeError> {
                 match number {
@@ -197,8 +211,6 @@ fn read_entries(mut bytes: &[u8], known: &mut dyn Entries) -> Result<(), DecodeE
     }
 }
 
-// `allow(dead_code)`, here and below: no record has an entry yet. To remove with the first one.
-#[allow(dead_code)]
 pub(crate) fn entry_value<'a, T: Deserialize<'a>>(bytes: &'a [u8]) -> Result<T, DecodeError> {
     match postcard::take_from_bytes(bytes) {
         Ok((value, [])) => Ok(value),
@@ -214,8 +226,9 @@ pub(crate) fn encode<R: Stored + Serialize>(
     entries: &R::Entries,
 ) -> Result<RecordBytes, FieldError> {
     let mut out = RecordBytes::new();
-    // Cannot fail: exactly its capacity.
-    out.resize(MAX_RECORD_LEN, 0).map_err(|()| too_long())?;
+    // Cannot fail: under its capacity. The CRC comes after.
+    out.resize(max_record_len(R::KEY) - CRC_LEN, 0)
+        .map_err(|()| too_long())?;
     let [key, version, room @ ..] = &mut out[..] else {
         return Err(too_long());
     };
@@ -244,7 +257,7 @@ fn seal(out: &mut RecordBytes, len: usize) -> Result<(), FieldError> {
         .map_err(|()| too_long())
 }
 
-/// The length [`encode`] needs, above [`MAX_RECORD_LEN`] or not.
+/// The length [`encode`] needs, above [`max_record_len`] or not.
 pub(crate) fn size<R: Stored + Serialize>(
     fixed: &R,
     entries: &R::Entries,
@@ -258,13 +271,11 @@ fn value_size<T: Serialize>(value: &T) -> Result<usize, FieldError> {
         .map_err(|_| FieldError::format("record", "cannot be serialised"))
 }
 
-#[allow(dead_code)]
 pub(crate) fn entry_size<T: Serialize>(value: &T) -> Result<usize, FieldError> {
     Ok(ENTRY_HEADER_LEN + value_size(value)?)
 }
 
 /// Where the entries of a record are written, after its fixed part.
-#[allow(dead_code)]
 pub(crate) struct Writer<'a> {
     room: &'a mut [u8],
     used: usize,
@@ -272,12 +283,9 @@ pub(crate) struct Writer<'a> {
     leave_out: bool,
 }
 
-#[allow(dead_code)]
 impl Writer<'_> {
     pub(crate) fn entry<T: Serialize>(&mut self, number: u8, value: &T) -> Result<(), FieldError> {
-        // The CRC comes after the entries.
-        let end = self.room.len().saturating_sub(CRC_LEN);
-        let free = self.room.get_mut(self.used..end);
+        let free = self.room.get_mut(self.used..);
         match free.and_then(|free| put_entry(free, number, value)) {
             Some(len) => self.used += len,
             None if self.leave_out => {}
@@ -288,7 +296,6 @@ impl Writer<'_> {
 }
 
 /// The bytes written; `None` when the value cannot be serialised or does not fit.
-#[allow(dead_code)]
 fn put_entry<T: Serialize>(free: &mut [u8], number: u8, value: &T) -> Option<usize> {
     let (header, free) = free.split_at_mut_checked(ENTRY_HEADER_LEN)?;
     let len = postcard::to_slice(value, free).ok()?.len();

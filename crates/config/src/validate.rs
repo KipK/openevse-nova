@@ -4,10 +4,12 @@
 use core::ops::RangeInclusive;
 
 use evse_core::charger::{
-    LimitValue, Mode, SessionLimit, UserSettings, MIN_LIMIT_MA, SESSION_LIMIT_MAX_S,
-    SESSION_LIMIT_MAX_WH, SESSION_LIMIT_MIN_S, SESSION_LIMIT_MIN_WH, TEMPORARY_MAX_S,
+    LimitValue, Mode, SessionLimit, UserSettings, MIN_LIMIT_MA, SESSION_LIMIT_MAX_RANGE,
+    SESSION_LIMIT_MAX_S, SESSION_LIMIT_MAX_SOC_PCT, SESSION_LIMIT_MAX_WH, SESSION_LIMIT_MIN_RANGE,
+    SESSION_LIMIT_MIN_S, SESSION_LIMIT_MIN_SOC_PCT, SESSION_LIMIT_MIN_WH, TEMPORARY_MAX_S,
     TEMPORARY_MIN_S,
 };
+use evse_core::measurement::RangeUnit;
 use evse_core::schedule::{Schedule, Slot, MAX_GOAL_WH, MIN_GOAL_WH};
 use evse_core::shedding::{Fallback, Settings as Shedding};
 use evse_core::solar::{Battery, Reference, Settings as Solar};
@@ -17,6 +19,7 @@ use heapless::{String, Vec};
 use crate::error::FieldError;
 use crate::record::{
     Installer, MqttMeasurements, MqttProtocol, MqttSettings, PinRecord, SystemConfig, UserRecord,
+    VehicleSettings,
 };
 use crate::secret::Secret;
 
@@ -274,6 +277,7 @@ pub fn validate_user(s: &UserSettings) -> Result<(), FieldError> {
 /// Any `from` and `reached` is a state the charger handles: a `from` above the session moves back to
 /// it (m2-session-limits D5).
 pub fn validate_session_limit(limit: &SessionLimit) -> Result<(), FieldError> {
+    let ranges = SESSION_LIMIT_MIN_RANGE..=SESSION_LIMIT_MAX_RANGE;
     let (field, value, range) = match limit.value {
         LimitValue::DurationS(s) => (
             "session_limit_duration_s",
@@ -285,6 +289,13 @@ pub fn validate_session_limit(limit: &SessionLimit) -> Result<(), FieldError> {
             wh,
             SESSION_LIMIT_MIN_WH..=SESSION_LIMIT_MAX_WH,
         ),
+        LimitValue::SocPct(pct) => (
+            "session_limit_soc_pct",
+            pct,
+            SESSION_LIMIT_MIN_SOC_PCT..=SESSION_LIMIT_MAX_SOC_PCT,
+        ),
+        LimitValue::RangeKm(km) => ("session_limit_range_km", km, ranges),
+        LimitValue::RangeMi(mi) => ("session_limit_range_mi", mi, ranges),
     };
     range_u32(field, value, &range)
 }
@@ -559,8 +570,55 @@ pub fn validate_mqtt_measurements(
     i: &MqttMeasurementsInput<'_>,
 ) -> Result<MqttMeasurements, FieldError> {
     let measurements = bounded_measurements(i)?;
-    check_topics(&measurements, None)?;
+    check_topics(&measurements.topics(), &[], None)?;
     Ok(measurements)
+}
+
+/// Unvalidated vehicle settings as submitted by a client (m3-vehicle-data D6).
+#[derive(Clone, Copy, Default)]
+pub struct VehicleInput<'a> {
+    pub soc_topic: &'a str,
+    pub range_topic: &'a str,
+    /// `"km"` or `"mi"`.
+    pub range_unit: &'a str,
+    pub charge_time_left_topic: &'a str,
+    pub charge_limit_topic: &'a str,
+}
+
+/// The rules that the vehicle settings can be held to alone; those against the MQTT settings are
+/// checked at staging, as for [`validate_mqtt_measurements`].
+pub fn validate_vehicle(i: &VehicleInput<'_>) -> Result<VehicleSettings, FieldError> {
+    let settings = VehicleSettings {
+        soc_topic: bounded("soc_topic", i.soc_topic, 0)?,
+        range_topic: bounded("range_topic", i.range_topic, 0)?,
+        range_unit: RangeUnit::parse(i.range_unit)
+            .ok_or_else(|| FieldError::format("range_unit", "\"km\" or \"mi\""))?,
+        charge_time_left_topic: bounded("charge_time_left_topic", i.charge_time_left_topic, 0)?,
+        charge_limit_topic: bounded("charge_limit_topic", i.charge_limit_topic, 0)?,
+    };
+    validate_vehicle_fields(&settings)?;
+    Ok(settings)
+}
+
+/// The rules of [`validate_vehicle`] on a built value: used on write and on read.
+pub(crate) fn validate_vehicle_fields(v: &VehicleSettings) -> Result<(), FieldError> {
+    check_topics(&v.topics(), &[], None)
+}
+
+/// The rules of [`validate_vehicle`], and those against the MQTT settings in force (m3-vehicle-data
+/// D5).
+pub(crate) fn check_vehicle_beside(
+    v: &VehicleSettings,
+    mqtt: &MqttSettings,
+) -> Result<(), FieldError> {
+    check_topics(&v.topics(), &mqtt.topics(), Some(&mqtt.base_topic))
+}
+
+/// The topics of valid MQTT settings against the vehicle ones in force: names a measurement on a
+/// vehicle topic, else a vehicle topic that the base topic covers.
+pub(crate) fn check_mqtt_beside(m: &MqttSettings, v: &VehicleSettings) -> Result<(), FieldError> {
+    check_topics(&m.topics(), &v.topics(), None)?;
+    check_topics(&v.topics(), &[], Some(&m.base_topic))
 }
 
 fn bounded_measurements(i: &MqttMeasurementsInput<'_>) -> Result<MqttMeasurements, FieldError> {
@@ -695,12 +753,16 @@ pub(crate) fn validate_mqtt_fields(m: &MqttSettings) -> Result<(), FieldError> {
         return Err(FieldError::length("base_topic", 1, 32));
     }
     check_topic("base_topic", &m.base_topic)?;
-    check_topics(&m.measurements, Some(&m.base_topic))
+    check_topics(&m.topics(), &[], Some(&m.base_topic))
 }
 
-/// Each set topic is valid, not under `base_topic` when one is given, and unlike the others.
-fn check_topics(m: &MqttMeasurements, base_topic: Option<&str>) -> Result<(), FieldError> {
-    let topics = m.topics();
+/// Each set topic is valid, not under `base_topic` when one is given, and unlike the ones before it
+/// and the `others`.
+fn check_topics(
+    topics: &[(&'static str, &str)],
+    others: &[(&'static str, &str)],
+    base_topic: Option<&str>,
+) -> Result<(), FieldError> {
     for (n, (field, topic)) in topics.iter().enumerate() {
         if topic.is_empty() {
             continue;
@@ -712,7 +774,8 @@ fn check_topics(m: &MqttMeasurements, base_topic: Option<&str>) -> Result<(), Fi
         if under_base {
             return Err(FieldError::format(field, "not under the base topic"));
         }
-        if topics[..n].iter().any(|(_, other)| other == topic) {
+        let mut before = topics.iter().take(n).chain(others);
+        if before.any(|(_, other)| other == topic) {
             return Err(FieldError::format(field, "distinct from the other topics"));
         }
     }
