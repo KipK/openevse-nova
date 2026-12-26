@@ -25,8 +25,10 @@ Base: `main` at the start of the change. Reference: `release esp32` rebuilt at t
 
 ## 3. Reviews and checks
 
-- [ ] 3.1 One code review and the `safety-reviewer` on the diff. Check: no open finding
-- [ ] 3.2 `tools/check.sh` on the final tree, and `main_used` of `/debug/stats` after the same requests on the images before and after. Check: every job passes; at most 256 B more stack [L1, L2]
+- [x] 3.1 One code review and the `safety-reviewer` on the diff. Check: no open finding
+      Done 2026-12-26: no defect in the code; the gaps found in the tests are closed (`311f7835`). The code review compared the reader with the shipped types and `serde-json-core` 0.6.0 on 20,000,000 cases: no difference beyond D3. The safety review compared 400,000 changed records per kind between `heapless` 0.8.0 and 0.9.4: same values, same bytes.
+- [x] 3.2 `tools/check.sh` on the final tree, and `main_used` of `/debug/stats` after the same requests on the images before and after. Check: every job passes; at most 256 B more stack. Also the L2 files of the API, which the smoke of `tools/check.sh` leaves out [L1, L2]
+      Done 2026-12-26 on the tree merged with `main`: every job passed (1,064 s); `release esp32` 1,256,480 B. `main_used` after the same 35 requests, one image at `main` and one with this change (`test esp32s3`): 22,548 B before, 21,620 B now, and never more than 32 B above at any step. L2: `test_commands`, `test_installer`, `test_auth`, `test_schedule`, `test_ap_password`, `test_wifi_join_station`, `test_console`, `test_web_ui_api`, `test_events`, `test_energy_meter`, `test_http`: 63 of 64 passed. The other one, `test_scenario_cancelled_requests`, failed the same way on `main`: it still counted four command slots, five since `bc9af473`; corrected here, it passes three times out of three.
 
 ## 4. Hardware (owner)
 
