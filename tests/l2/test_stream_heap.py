@@ -73,9 +73,8 @@ JSON = {"Content-Type": "application/json"}
 SETTLE_S = 6
 MIN_FREE_FLOOR = 32768  # the free heap's low-water mark must stay above this on every row (D19, `CACHE_HOT_RESERVE`)
 # Streams open at which the heap refuses an upload 503 `busy` on the station (measured, see the table in the module doc
-# and `m2-phases-energy-meter` design A16; current figures: `m2-schedule-boost` design D11): with 3 streams 59,208 B are
-# free against the 62,696 B an upload needs; with 2 streams 65,816 B, 3,120 B over it (both free figures are from before
-# `m3-vehicle-data`, where a stream holds 144 B more: to be measured again).
+# and `m2-phases-energy-meter` design A16; current figures: `m3-vehicle-data`, "Budgets"): with 3 streams 58,632 B are
+# free against the 62,696 B an upload needs; with 2 streams 65,384 B, 2,688 B over it.
 BUSY_AT_STATION = 3
 UPLOAD_BYTES = 100_000
 OTA_0 = 0x10000  # the first app slot of partitions/min_spiffs.csv in a merged image

@@ -17,7 +17,7 @@ SECONDS = {
     "test_solar": 1600,  # measured on a developer host, 2026-12-23
     "test_session_limit": 875,  # measured on a developer host, 2026-12-24: its limits count in real time
     "test_schedule": 1930,  # measured on a developer host, 2026-12-25: its slots count in real time
-    "test_vehicle": 600,  # an estimate, never measured (m3-vehicle-data 4.2)
+    "test_vehicle": 300,  # measured on a developer host, 2026-12-26
     "test_ota_timing": 1900, "test_ota_hold": 1010, "test_ota_handover": 790, "test_mqtt": 770, "test_image_validity": 690,
     "test_ota_hooks": 620, "test_ota_rollback": 600, "test_ota_refusals": 460, "test_stream_heap": 410,
     "test_wifi_scan": 370, "test_network": 350, "test_energy_meter": 330, "test_console_chain": 300, "test_scenarios": 290,

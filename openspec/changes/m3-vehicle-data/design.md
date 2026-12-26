@@ -167,6 +167,24 @@ Before the first build, this change was expected to end under 1,385,928 B (disco
 - Static memory: the new statics take 656 B by name (`config` manager 256, charger 136, `VEHICLE_VIEW` 104, readings 80, task pools 80), and `.data` gives a little more back. `MAIN_BYTES` is unchanged, so the heap is too.
 - The name tables of `api` (`NAMES`) are in flash. The texts `range_km` and `range_mi` are in `.data`, 16 B, and are left there.
 
+**Measured at L2** (task 4.2), `test esp32s3` built at 28c7ef6d, on the emulator:
+
+| | Before, `m3-mqtt-discovery` | Now | Bound |
+|---|---|---|---|
+| Heap of an MQTT session, four vehicle topics of 52 B | 6,536 B | 6,824 B (+288 B) | 7,056 B |
+| Lowest free heap: MQTT, both options, 2 event streams and an upload | 55,184 B | 54,464 B | 32,768 B |
+| Lowest free heap of the suite: 3 event streams and a held upload | | 48,656 B | 32,768 B |
+| Main stack used | 22,940 B | 22,548 B | 24,576 B |
+| Announcements | 61 messages in 5.0 to 5.4 s | 69 in 5.1 to 5.7 s | |
+| The same on a broker that sends nothing, from the first message of the session | 9.1 s | 8.7 and 9.5 s | 30 s |
+| Oldest meter value during the announcements | 0.08 s, once 1.08 s | 0.10 s | 2 s |
+| Worst RAPI gap during them | 1,042 ms | 1,046 ms | 2,000 ms |
+| `test_vehicle.py` | | 295 s (600 s was the estimate) | |
+
+- **An upload beside event streams, esp32s3.** It needs 62,696 B free, 288 B more than before (`STATE_BUF` is 144 B larger, counted twice), and each stream holds 144 B more. Beside 2 streams 65,384 B are free: 2,688 B to spare, 3,120 B before. Beside 3 streams it is refused `busy`, as before; with the hold proven it is accepted, 58,632 B free for 50,408 B.
+- **Classic ESP32, not measured.** `m2-schedule-boost` derived 16 to 216 B to spare beside 3 streams without a proven hold. The 288 B of the need and the 432 B of three streams use that up: such an upload is expected to answer `busy` there. No scenario requires it: the requirement is 2 streams, or 3 with the hold proven. To be checked on a board with 6.1.
+- **Free heap after start with MQTT connected.** The bound of 73,728 B is for the classic ESP32, not measured here. The last figure of a board is 77,320 B beside one stream (`m2-solar-divert` 9.2); since then `MAIN_BYTES` lost 1,232 B and the MQTT session took about 830 B more. To be read on the board with 6.1. The esp32s3, which has no such bound, has 72,064 B.
+
 **Gate.** 1,572,864 − 150,000 = 1,422,864 B. The TLS size itself is not measured with the choice made for M6; 150,000 B is the owner's decision, to be checked in M6.
 
 ## Failure modes
