@@ -12,7 +12,7 @@
 //! 1. One line in the `entries!` of the record:
 //!    ```text
 //!    entries! {
-//!        RecordKey::User, version 0x80, User<'_>, UserEntries {
+//!        RecordKey::User, version FIRST_VERSION, User<'_>, UserEntries {
 //!            /// Stop at this state of charge, %.
 //!            1 => target_soc_pct: Option<u8> = None, if dropped "the charge goes on without this limit";
 //!        }
@@ -20,6 +20,10 @@
 //!    ```
 //! 2. The field of the domain type, and its range in `validate.rs`.
 //! 3. The conversion: the build fails in `record.rs` where the entry must be read and written.
+//! 4. An option of the user record that is a new field of `UserRecord`: the build fails in
+//!    `manager.rs` where it must be taken from the record (`load`), compared (`Candidate::is`) and
+//!    written (`Candidate::record`, then `UserWriter::as_written`). By hand: the function that sets
+//!    it calls `refresh_dirty`, and `factory_reset` puts back its default.
 //!
 //! An option at its default is not stored. **An older image** ignores an entry that it does not know,
 //! and drops it when it next writes that record: "if dropped" says what the user then loses.
@@ -33,16 +37,18 @@
 //!   access. A comfort limit on a session (time, energy, state of charge, range) may be an entry.
 //! - The fixed part and the entries that exist never change: no new field, variant or accepted value,
 //!   no wider or narrower range. An older image would find the whole record unreadable.
+//! - The order of the variants of an enum is part of the format, as the order of the fields is: a
+//!   variant is stored as its position, not as its name.
 //! - The fixed part holds what an older image must apply (Off, for example), an entry holds the rest.
 //!   An entry stays valid whatever an older image changes in the rest of the record.
-//! - An entry of the user record that cannot be encoded is left out of the write, and `encode` never
-//!   refuses the record for its value: it must not block an Off.
+//! - An entry of the user record never blocks an Off. One that cannot be encoded is left out of the
+//!   write; if one is out of range, all are (`codec::encode_despite_entries`).
 //! - Anything else needs a new version of the record, and the versions from 0x80 on stay readable.
 use evse_core::schedule::MAX_SLOTS;
 use heapless::Vec;
 use serde::{Deserialize, Serialize};
 
-use crate::codec::entries;
+use crate::codec::{entries, FIRST_VERSION};
 use crate::record::RecordKey;
 use crate::validate::EXTRA_HOST_NAMES_MAX;
 
@@ -133,7 +139,7 @@ pub(crate) struct ClockChange {
     pub minute: u16,
 }
 
-entries! { RecordKey::User, version 0x80, User<'_>, UserEntries {} }
+entries! { RecordKey::User, version FIRST_VERSION, User<'_>, UserEntries {} }
 
 // ---- key 2: what the installer chose ----
 
@@ -182,7 +188,7 @@ pub(crate) enum SolarBattery {
     CarFirst,
 }
 
-entries! { RecordKey::Installer, version 0x80, Installer, InstallerEntries {} }
+entries! { RecordKey::Installer, version FIRST_VERSION, Installer, InstallerEntries {} }
 
 // ---- key 3: the network ----
 
@@ -201,7 +207,7 @@ pub(crate) struct System<'a> {
     pub extra_host_names: Vec<&'a str, EXTRA_HOST_NAMES_MAX>,
 }
 
-entries! { RecordKey::System, version 0x80, System<'_>, SystemEntries {} }
+entries! { RecordKey::System, version FIRST_VERSION, System<'_>, SystemEntries {} }
 
 // ---- key 4: the installer PIN ----
 
@@ -214,7 +220,7 @@ pub(crate) struct Credentials {
     pub hash: [u8; 32],
 }
 
-entries! { RecordKey::Credentials, version 0x80, Credentials, CredentialsEntries {} }
+entries! { RecordKey::Credentials, version FIRST_VERSION, Credentials, CredentialsEntries {} }
 
 // ---- key 5: Nova's own access point ----
 
@@ -224,7 +230,7 @@ pub(crate) struct Provisioning<'a> {
     pub ap_psk: &'a str,
 }
 
-entries! { RecordKey::Provisioning, version 0x80, Provisioning<'_>, ProvisioningEntries {} }
+entries! { RecordKey::Provisioning, version FIRST_VERSION, Provisioning<'_>, ProvisioningEntries {} }
 
 // ---- key 6: the energy meter ----
 
@@ -238,7 +244,7 @@ pub(crate) struct Energy {
     pub importable: bool,
 }
 
-entries! { RecordKey::Energy, version 0x80, Energy, EnergyEntries {} }
+entries! { RecordKey::Energy, version FIRST_VERSION, Energy, EnergyEntries {} }
 
 // ---- key 7: the MQTT client ----
 
@@ -278,7 +284,7 @@ pub(crate) enum MqttProtocol {
     V3_1_1,
 }
 
-entries! { RecordKey::Mqtt, version 0x80, Mqtt<'_>, MqttEntries {} }
+entries! { RecordKey::Mqtt, version FIRST_VERSION, Mqtt<'_>, MqttEntries {} }
 
 #[cfg(test)]
 mod tests {

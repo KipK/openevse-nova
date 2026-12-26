@@ -298,8 +298,8 @@ pub enum StageError {
     /// an installer record that was unreadable at boot (evolve-nvs-config D4). Nothing was queued;
     /// the API answers 409 `image_not_confirmed`.
     ImageNotConfirmed,
-    /// Shedding or solar settings while no installer maximum is accepted, or while the phase count
-    /// was never chosen (m2-load-shedding D8): 409 `limits_not_set`. Nothing was queued.
+    /// Shedding or solar settings while no installer maximum is accepted, or while the installer
+    /// record is unreadable (m2-load-shedding D8): 409 `limits_not_set`. Nothing was queued.
     LimitsNotSet,
     /// Solar settings with the option off in mode Solar (m2-solar-divert D7): 409
     /// `solar_mode_active`. Nothing was queued.
@@ -483,9 +483,13 @@ struct Candidate<'a> {
 
 impl Candidate<'_> {
     fn is(&self, r: &UserRecord) -> bool {
-        self.settings == r.settings
-            && self.limit == r.limit
-            && *self.schedule == r.schedule
+        // Every field is named: one that is forgotten would never be stored.
+        let UserRecord {
+            settings,
+            limit,
+            schedule,
+        } = r;
+        self.settings == *settings && self.limit == *limit && self.schedule == schedule
     }
 
     fn record(&self) -> UserRecord {
@@ -515,7 +519,7 @@ impl UserWriter {
 
     /// `settings` with the session limit and the schedule, as they can be written. A limit that the
     /// record could not hold (a charger gives none) is left out: it must never keep an Off from being
-    /// written. The same goes for any optional entry of this record.
+    /// written. For the optional entries of this record, `encode` does it.
     ///
     /// The mode and the schedule are judged together only here, where they are written: core 1
     /// accepts a mode and core 0 a schedule, each by a value of the other a little old. Mode
@@ -873,7 +877,11 @@ impl ConfigManager {
             _ => (None, true),
         };
         let (boot, boot_limit, schedule) = match &stored_user {
-            Some(u) => (u.settings, u.limit, u.schedule),
+            Some(UserRecord {
+                settings,
+                limit,
+                schedule,
+            }) => (*settings, *limit, *schedule),
             None => (fail_safe_user(Mode::Off), None, Schedule::default()),
         };
         let pin = match (&credentials, present) {

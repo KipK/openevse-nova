@@ -45,7 +45,7 @@ pub(crate) trait Entries {
 /// See the rules in [`crate::schema`].
 macro_rules! entries {
     (
-        $key:expr, version $version:literal, $record:ty, $entries:ident {
+        $key:expr, version $version:expr, $record:ty, $entries:ident {
             $(
                 $(#[$doc:meta])*
                 $number:literal => $field:ident: $type:ty = $default:expr,
@@ -234,6 +234,26 @@ pub(crate) fn encode<R: Stored + Serialize>(
     let used = writer.used;
     seal(&mut out, HEADER_LEN + used)?;
     Ok(out)
+}
+
+/// [`encode`] for the user record, which carries the Off: whatever is wrong with an option, the fixed
+/// part is stored. `validated` is the verdict on the whole value, `readable` what a start makes of a
+/// record. A value refused only with its options is stored without any of them.
+pub(crate) fn encode_despite_entries<R: Stored + Serialize>(
+    fixed: &R,
+    entries: &R::Entries,
+    validated: Result<(), FieldError>,
+    readable: fn(&[u8]) -> bool,
+) -> Result<RecordBytes, FieldError> {
+    let Err(refused) = validated else {
+        return encode(fixed, entries);
+    };
+    let bytes = encode(fixed, &R::Entries::default())?;
+    if readable(&bytes) {
+        Ok(bytes)
+    } else {
+        Err(refused)
+    }
 }
 
 /// End the record at `len` and add its CRC.
@@ -469,6 +489,60 @@ mod tests {
             text: filled(),
         };
         assert!(encode(&Big { limit_ma: 16_000 }, &entries).is_err());
+    }
+
+    #[derive(Serialize, Deserialize)]
+    struct Switch {
+        off: bool,
+        limit_ma: u32,
+    }
+
+    entries! { RecordKey::User, version FIRST_VERSION, Switch, SwitchEntries {
+        1 => charge_limit_pct: u8 = 100, if dropped "no limit";
+        2 => keep_warm: bool = false, if dropped "the battery is not kept warm";
+    } }
+
+    /// The author of entry 1 put its range with the others of the record, as `validate.rs` does.
+    fn validate_switch(s: &Switch, e: &SwitchEntries) -> Result<(), FieldError> {
+        if s.limit_ma < 6_000 {
+            return Err(FieldError::range("limit_ma", 6_000, 80_000));
+        }
+        if e.charge_limit_pct > 100 {
+            return Err(FieldError::range("charge_limit_pct", 0, 100));
+        }
+        Ok(())
+    }
+
+    /// I4: an option out of range never keeps an Off from being written.
+    #[test]
+    fn an_off_is_stored_beside_an_option_out_of_range() {
+        let readable = |bytes: &[u8]| {
+            decode::<Switch>(bytes).is_ok_and(|(s, e)| validate_switch(&s, &e).is_ok())
+        };
+        let store = |limit_ma, charge_limit_pct| {
+            let off = Switch {
+                off: true,
+                limit_ma,
+            };
+            let entries = SwitchEntries {
+                charge_limit_pct,
+                keep_warm: true,
+            };
+            let validated = validate_switch(&off, &entries);
+            encode_despite_entries(&off, &entries, validated, readable)
+        };
+        for (pct, kept) in [(80, (80, true)), (101, (100, false))] {
+            let bytes = store(16_000, pct).unwrap();
+            assert!(readable(&bytes), "{pct}");
+            let (s, e) = decode::<Switch>(&bytes).unwrap();
+            assert_eq!((s.off, s.limit_ma), (true, 16_000), "{pct}");
+            assert_eq!((e.charge_limit_pct, e.keep_warm), kept, "{pct}");
+        }
+        // The fixed part itself is refused, with the first error.
+        for pct in [80, 101] {
+            let refused = FieldError::range("limit_ma", 6_000, 80_000);
+            assert_eq!(store(5_999, pct), Err(refused), "{pct}");
+        }
     }
 
     /// The last byte of room can be used, and no byte of the CRC is ever taken.

@@ -516,7 +516,10 @@ pub fn encode(record: &Record) -> Result<RecordBytes, FieldError> {
         Record::Credentials(c) => encode_credentials(c),
         Record::Provisioning(p) => encode_provisioning(p),
         Record::Energy(e) => encode_energy(e),
-        Record::Mqtt(m) => codec::encode(&stored_mqtt(m)?, &MqttEntries {}),
+        Record::Mqtt(m) => {
+            let (fixed, entries) = stored_mqtt(m)?;
+            codec::encode(&fixed, &entries)
+        }
     }
 }
 
@@ -542,7 +545,6 @@ pub fn decode(key: RecordKey, bytes: &[u8]) -> Result<Record, DecodeError> {
 
 #[inline(never)]
 fn encode_user(u: &UserRecord) -> Result<RecordBytes, FieldError> {
-    validate_user_record(u)?;
     let change = |c: Change| schema::ClockChange {
         month: c.month,
         week: c.week,
@@ -590,7 +592,9 @@ fn encode_user(u: &UserRecord) -> Result<RecordBytes, FieldError> {
             }),
         }),
     };
-    codec::encode(&stored, &UserEntries {})
+    let validated = validate_user_record(u);
+    let readable = |bytes: &[u8]| decode_user_record(bytes).is_ok();
+    codec::encode_despite_entries(&stored, &UserEntries {}, validated, readable)
 }
 
 /// The settings of the user record; [`decode_user_record`] gives the rest too.
@@ -854,12 +858,13 @@ pub fn decode_energy(bytes: &[u8]) -> Result<EnergyRecord, DecodeError> {
 
 // ---- MQTT ----
 
+/// What is stored of `m`, for [`encode`] and for its length: they cannot differ.
 #[inline(never)]
-fn stored_mqtt(m: &MqttSettings) -> Result<schema::Mqtt<'_>, FieldError> {
+fn stored_mqtt(m: &MqttSettings) -> Result<(schema::Mqtt<'_>, MqttEntries), FieldError> {
     // Re-validate: the fields are public, so the value may not come from `validate_mqtt`.
     validate_mqtt_fields(m)?;
     let topics = &m.measurements;
-    Ok(schema::Mqtt {
+    let fixed = schema::Mqtt {
         enabled: m.enabled,
         host: &m.host,
         port: m.port,
@@ -880,7 +885,8 @@ fn stored_mqtt(m: &MqttSettings) -> Result<schema::Mqtt<'_>, FieldError> {
         solar_power_topic: &topics.solar_power_topic,
         home_assistant: m.home_assistant,
         accept_commands: m.accept_commands,
-    })
+    };
+    Ok((fixed, MqttEntries {}))
 }
 
 /// The length the MQTT record of `m` would have, envelope and entries included, above
@@ -888,7 +894,8 @@ fn stored_mqtt(m: &MqttSettings) -> Result<schema::Mqtt<'_>, FieldError> {
 /// (m2-solar-divert D8). An invalid `m` is refused as [`encode`] refuses it.
 #[inline(never)]
 pub(crate) fn mqtt_record_len(m: &MqttSettings) -> Result<usize, FieldError> {
-    codec::size(&stored_mqtt(m)?, &MqttEntries {})
+    let (fixed, entries) = stored_mqtt(m)?;
+    codec::size(&fixed, &entries)
 }
 
 /// The MQTT record. A record that breaks the validation rules is unreadable, like any other.
