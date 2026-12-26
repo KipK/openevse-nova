@@ -1,8 +1,8 @@
 """L2: heap with up to four long-lived slots (change `m1-web-ui`, task 3.6, design D19): the free heap and its low-water
 mark (`/debug/stats`) idle and with 1, 2, 3 and 4 open event streams, each figure 6 s after the last change; then
 with 4 streams and an installer upload (refused 503 `too_many_clients`, the slot count is the long-lived total), then
-with 3 streams and an upload (refused 503 `busy`: the free heap, about 59.2 kB, is under the 62,408 B an upload needs,
-work block 5,544 + reserve 56,864; the streams stay up), then with 2 streams and an upload running (one slot each): the requirement (owner 2026-12-19, an upload is admitted
+with 3 streams and an upload (refused 503 `busy`: the free heap, about 59.2 kB, is under the 62,696 B an upload needs,
+work block 5,544 + reserve 57,152; the streams stay up), then with 2 streams and an upload running (one slot each): the requirement (owner 2026-12-19, an upload is admitted
 beside 2 streams on a station unit: HA and the client doing the update), asserted: accepted, running, floor held.
 Since `m1-setup-network` D8 (the access point's boxed socket set and DNS state) plus 352 B of later changes every row is
 6,556 B under the figures of `m1-web-ui` D19, which this supersedes: see `m2-phases-energy-meter` design A16 for the
@@ -27,8 +27,8 @@ controller, so the link is down, no hold can be proven and the full reserve appl
 held rows run on the chain (`test_reset.chain_unit`: the simulator behind nova-rapi-relay `--augment`, no vehicle
 connected, so the hold is proven):
 - 2 streams + a held upload: accepted, `min_free` at or above 32,768 B;
-- 3 streams + a held upload, no other request in flight: accepted (the free heap sits between the held need of 50,120 B
-  and the full need of 62,408 B); with other traffic a 503 `busy` is allowed, not promised (probe 0.2);
+- 3 streams + a held upload, no other request in flight: accepted (the free heap sits between the held need of 50,408 B
+  and the full need of 62,696 B); with other traffic a 503 `busy` is allowed, not promised (probe 0.2);
 - 3 streams + an upload with the link cut: 503 `busy`, the streams kept, no reset;
 and the R7 comparison (design R7 decision rule): 2 streams + an upload + 4 extra sequential requests during a
 collecting store, 12 runs on `main` at 0b89ac66 and 12 on this change, the lowest `min_free` and the number of runs under
@@ -40,7 +40,7 @@ of it (they are half of the comparison; the single-run rows above and below stay
 
 With MQTT (change `m2-mqtt-client` task 6.5, design D2, D5, R8; NOVA_L2_MQTT=1): a station unit whose `nvs` holds an
 enabled MQTT record for a Mosquitto broker on the host (`mqtt_support.Broker`), with commands accepted and Home Assistant
-announced (`m3-mqtt-discovery` 6.2), `heap-station-mqtt.json`. Rows with
+announced (`m3-mqtt-discovery` 6.2) and four vehicle topics of 52 bytes (`m3-vehicle-data` 4.2), `heap-station-mqtt.json`. Rows with
 MQTT connected (idle, 1 and 2 streams), then "Upload beside two streams and MQTT": the upload is admitted (the
 session yields, the status reads `yielded` while it runs), row "2 streams, MQTT yielded, upload running"; the stall
 ends it and MQTT connects again. Then MQTT disabled by a PUT: rows idle and 2 streams with MQTT off and "Upload with
@@ -74,7 +74,8 @@ SETTLE_S = 6
 MIN_FREE_FLOOR = 32768  # the free heap's low-water mark must stay above this on every row (D19, `CACHE_HOT_RESERVE`)
 # Streams open at which the heap refuses an upload 503 `busy` on the station (measured, see the table in the module doc
 # and `m2-phases-energy-meter` design A16; current figures: `m2-schedule-boost` design D11): with 3 streams 59,208 B are
-# free against the 62,408 B an upload needs; with 2 streams 65,816 B, 3,408 B over it.
+# free against the 62,696 B an upload needs; with 2 streams 65,816 B, 3,120 B over it (both free figures are from before
+# `m3-vehicle-data`, where a stream holds 144 B more: to be measured again).
 BUSY_AT_STATION = 3
 UPLOAD_BYTES = 100_000
 OTA_0 = 0x10000  # the first app slot of partitions/min_spiffs.csv in a merged image
@@ -315,8 +316,8 @@ def test_scenario_one_long_lived_slot_on_the_access_point(image, chip, workdir):
 
 # ---- the held rows (m2-ota-not-while-charging 6.7) -------------------------------------------------------------------
 
-HELD_NEED = 50_120  # work block 5,544 B + the held reserve 44,576 B (design D7)
-FULL_NEED = 62_408  # work block 5,544 B + the full reserve 56,864 B
+HELD_NEED = 50_408  # work block 5,544 B + the held reserve 44,864 B (design D7)
+FULL_NEED = 62_696  # work block 5,544 B + the full reserve 57,152 B
 R7_RUNS = int(os.environ.get("NOVA_L2_R7_RUNS", "12"))
 R7_SEED = 20261220
 # The comparison with `main` is manual (about 35 min, needs the baseline image of `ci-run.sh nova baseline`).
@@ -533,6 +534,8 @@ def test_scenario_heap_rows_with_mqtt_on_the_station(image, chip, workdir):
     with Broker() as broker:
         args, _ = nvs_args(broker)
         args += ["--mqtt-accept-commands", "--mqtt-home-assistant"]
+        for name in ("soc", "range", "charge-time-left", "charge-limit"):
+            args += [f"--vehicle-{name}-topic", f"nova/car/{name}/".ljust(52, "x")]  # the longest topic allowed
         nvs = nova_nvs_image(workdir, "station-mqtt", ["--fixture", "l2", "--hostname", "nova-l2", "--sntp-server", "",
                                                        *args])
         flash = copy_with_nvs(image, workdir, "station-mqtt", nvs)
