@@ -232,15 +232,8 @@ fn set_refused(optional: Optional) {
             Optional::Vehicle(quantity) => s.vehicle_refused |= 1 << quantity.index(),
         }
     });
-    // Not the topic itself, and not `Debug`: the names of the quantities would cost static RAM.
-    warn!(
-        "mqtt: {} subscription refused",
-        match optional {
-            Optional::Commands => "command",
-            Optional::HomeAssistant => "Home Assistant",
-            Optional::Vehicle(_) => "vehicle",
-        }
-    );
+    // One text for all: a table of names would be placed in static RAM. The status tells which.
+    warn!("mqtt: an optional subscription was refused");
 }
 
 /// The settings applier and the PUT verdict, called by the `config` task for every completion
