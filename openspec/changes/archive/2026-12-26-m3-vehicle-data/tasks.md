@@ -63,8 +63,8 @@ Starts once `m3-mqtt-discovery` and `evolve-nvs-config` are merged into `main`. 
 
 On the test charger, whose storage has been converted (`evolve-nvs-config` D6), and the owner's Home Assistant, which only the owner changes. No car is needed.
 
-- [ ] 6.1 The owner sends test values from Home Assistant. Pass: they appear on the page within 5 s, the entities appear in the device with their units, `session_limit_soc` can be moved, and the range follows a change of unit.
-  Owner, 2026-12-26, build 252d268, Home Assistant 2026.12.3: values appear, entities right, session limits can be moved. Left: the change of unit.
+- [x] 6.1 The owner sends test values from Home Assistant. Pass: they appear on the page within 5 s, the entities appear in the device with their units, `session_limit_soc` can be moved, and the range follows a change of unit.
+  Owner, 2026-12-26, build 252d268, Home Assistant 2026.12.3: values appear, entities right, session limits can be moved. The range follows the change of unit.
 - [x] 6.2 The owner sends `unavailable`. Pass: the battery choice leaves the limit window, and no warning appears.
 
 ## Workflow follow-up

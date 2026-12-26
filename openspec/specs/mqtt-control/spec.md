@@ -22,15 +22,15 @@ Nova SHALL act on commands received over MQTT only while the installer option "a
 - **THEN** no command received after the settings are stored is applied
 
 ### Requirement: Each command has its own topic under the base topic
-With the option on, Nova SHALL accept on `<base>/set/`: `mode`, `current_limit_ma`, `temporary_limit`, `boost_s`, `session_limit_wh` and `session_limit_s` with a value, `charge_enabled` with `ON`, which resumes, or `OFF`, which pauses, and `boost`, `stop_boost` and `clear_session_limit` with the payload `PRESS`. No other user or installer action SHALL be reachable over MQTT.
-
-#### Scenario: Mode
-- **WHEN** `off` is published on `<base>/set/mode`
-- **THEN** mode Off is set as by the web page
+With the option on, Nova SHALL accept on `<base>/set/`: `mode`, `current_limit_ma`, `temporary_limit`, `boost_s`, `session_limit_wh`, `session_limit_s`, `session_limit_soc_pct` and `session_limit_range` with a value, `charge_enabled` with `ON`, which resumes, or `OFF`, which pauses, and `boost`, `stop_boost` and `clear_session_limit` with the payload `PRESS`. No other user or installer action SHALL be reachable over MQTT.
 
 #### Scenario: Pause and resume
 - **WHEN** a charge runs, `OFF` is published on `<base>/set/charge_enabled`, and 60 s later `ON`
 - **THEN** the charge pauses as after a pause on the web page, then resumes as after a resume
+
+#### Scenario: Mode
+- **WHEN** `off` is published on `<base>/set/mode`
+- **THEN** mode Off is set as by the web page
 
 #### Scenario: Current limit
 - **WHEN** `10000` is published on `<base>/set/current_limit_ma`
@@ -64,7 +64,7 @@ A command received over MQTT SHALL be accepted or refused by the same rules, bou
 - **THEN** no more user record writes happen than for the same commands over HTTP
 
 ### Requirement: Zero removes the limit or the Boost of its topic
-`0` on `session_limit_wh` or `session_limit_s` SHALL remove a session limit of that kind and leave one of the other kind in force. `0` on `boost_s` SHALL stop a Boost. `0` on `temporary_limit` SHALL remove the temporary limit. With nothing to remove, `0` SHALL be accepted and change nothing.
+`0` on `session_limit_wh`, `session_limit_s`, `session_limit_soc_pct` or `session_limit_range` SHALL remove a session limit of that kind, whatever its unit, and leave one of another kind in force. `0` on `boost_s` SHALL stop a Boost. `0` on `temporary_limit` SHALL remove the temporary limit. With nothing to remove, `0` SHALL be accepted and change nothing.
 
 #### Scenario: Same limit again
 - **WHEN** a session limit of 10000 Wh has 4000 Wh counted and `10000` is published on `<base>/set/session_limit_wh`
@@ -168,3 +168,26 @@ Nova SHALL publish each refusal on `<base>/command_refused`, not retained, as a 
 #### Scenario: Closed gate
 - **WHEN** a resume is refused because the heartbeat is lost
 - **THEN** `command_refused` carries `charge_enabled`, `gate_closed` and the gate `heartbeat_unavailable`
+
+### Requirement: Vehicle limits can be set over MQTT
+With "accept commands" on, a number on `<base>/set/session_limit_soc_pct` SHALL set a limit in %, and one on `<base>/set/session_limit_range` a limit in the unit chosen for the range. Each SHALL be refused as `vehicle_value_unavailable` while its value is not available, except a reached limit asked again.
+
+#### Scenario: Eighty percent
+- **WHEN** the state of charge is available and `80` is published on `<base>/set/session_limit_soc_pct`
+- **THEN** the session limit is 80 %
+
+#### Scenario: Range in miles
+- **WHEN** the unit is miles, the range is available and `200` is published on `<base>/set/session_limit_range`
+- **THEN** the session limit is 200 mi
+
+#### Scenario: Car silent
+- **WHEN** the state of charge is not available and `80` is published on `<base>/set/session_limit_soc_pct`
+- **THEN** `command_refused` carries `session_limit_soc_pct` and `vehicle_value_unavailable`, and the limit in force is unchanged
+
+#### Scenario: Automation that repeats the limit
+- **WHEN** a limit of 80 % is reached and `80` is published again on `<base>/set/session_limit_soc_pct`, the state of charge being available or not
+- **THEN** nothing is refused, the limit stays reached and the charge stays paused
+
+#### Scenario: Removed without a value
+- **WHEN** a limit of 80 % is in force, the state of charge is not available, and `0` is published on `<base>/set/session_limit_soc_pct`
+- **THEN** no limit is in force

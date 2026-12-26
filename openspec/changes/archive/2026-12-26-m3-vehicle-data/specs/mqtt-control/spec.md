@@ -3,7 +3,11 @@
 ## MODIFIED Requirements
 
 ### Requirement: Each command has its own topic under the base topic
-With the option on, Nova SHALL accept on `<base>/set/`: `mode`, `current_limit_ma`, `temporary_limit`, `boost_s`, `session_limit_wh`, `session_limit_s`, `session_limit_soc_pct` and `session_limit_range` with a value, and `pause`, `resume`, `boost`, `stop_boost` and `clear_session_limit` with the payload `PRESS`. No other user or installer action SHALL be reachable over MQTT.
+With the option on, Nova SHALL accept on `<base>/set/`: `mode`, `current_limit_ma`, `temporary_limit`, `boost_s`, `session_limit_wh`, `session_limit_s`, `session_limit_soc_pct` and `session_limit_range` with a value, `charge_enabled` with `ON`, which resumes, or `OFF`, which pauses, and `boost`, `stop_boost` and `clear_session_limit` with the payload `PRESS`. No other user or installer action SHALL be reachable over MQTT.
+
+#### Scenario: Pause and resume
+- **WHEN** a charge runs, `OFF` is published on `<base>/set/charge_enabled`, and 60 s later `ON`
+- **THEN** the charge pauses as after a pause on the web page, then resumes as after a resume
 
 #### Scenario: Mode
 - **WHEN** `off` is published on `<base>/set/mode`
