@@ -1,7 +1,7 @@
 # Nova MQTT contract
 
-What Nova publishes over MQTT and the commands it accepts, for people who write a card or an
-automation. It goes with [`openapi.yaml`](openapi.yaml): the values and codes are those of the state
+What Nova publishes over MQTT, the commands it accepts and the entities it announces to Home
+Assistant, for people who write a card or an automation. It goes with [`openapi.yaml`](openapi.yaml): the values and codes are those of the state
 document of the HTTP API (`GET /api/v1/state`), and the lists of codes are the schemas of that file.
 
 `<base>` is the base topic of the MQTT settings.
@@ -147,3 +147,116 @@ retained:
   and `max_wh`, `retry_after_s`, `gates`.
 - In any second, at most one refusal of a stop and one of another command are published: the latest.
 - An unknown name under `<base>/set/` and a retained command are ignored without a refusal.
+
+## Entities
+
+With the installer option "Home Assistant" on, Nova announces its entities through the MQTT
+discovery of Home Assistant: one retained message per entity on
+`homeassistant/<component>/nova_<mac>/<key>/config`, where `<mac>` is the factory MAC address, 12
+lower-case hex digits. All entities belong to one device: identifier `nova_<mac>`, manufacturer
+`OpenEVSE`, model `Nova`, the host name as its name. They are unavailable while `<base>/availability`
+is `offline`.
+
+### Identifiers
+
+The unique id of an entity is `nova_<mac>_<key>`. A key has one meaning and one unit, whether its
+entity can be written or not; it never changes, and a released key is never used again. It does not
+depend on the host name, the base topic, the language or the name of the entity. The entity id that
+Nova suggests is `<component>.nova_<last 6 digits of mac>_<key>`; the user can change it.
+
+Names are in English. A state that is a code is the code of the HTTP API.
+
+### Lookup for a card
+
+1. List the devices of the MQTT integration with manufacturer `OpenEVSE` and model `Nova`.
+2. Read the entities of the chosen device from the entity registry, with their unique ids
+   (`config/entity_registry/get_entries`, which needs no administrator account).
+3. Remove the prefix `nova_<mac>_` from a unique id: what remains is the key, whatever the domain of
+   the entity.
+
+Never parse a name or an entity id: the user can change them. A key that is missing means that the
+entity does not apply now.
+
+### Publication of the announcements
+
+- Nova publishes all of them after each connection, when Home Assistant publishes `online` on
+  `homeassistant/status`, and when the installer maximum or the set of options changes, at most once
+  every 10 seconds. The values follow each time.
+- An entity that does not apply is removed with an empty retained message.
+- Turning "Home Assistant" off, with MQTT still enabled, removes all of them at the next connection,
+  unless Nova restarts before that.
+
+### List
+
+"Component" names two platforms for a setting: the first without "accept commands", the second with
+it. A button, a text and an event exist only with "accept commands". With less than 6 A of installer
+maximum, `current_limit` stays a sensor. The command topic is under `<base>/set/`, see "Commands".
+The conversion is made by the template of the entity: the topic keeps the unit its name ends with.
+`None` stays unknown. A number reads `0` when nothing is set.
+
+The modes offered are `normal`, `off`, `solar` while solar charging is on, and `scheduled` while the
+schedule is on; the mode in force is always offered.
+
+| Key | Name | Component | State topic | Unit | Conversion | Device class | State class | Command topic | Range or payload | Announced while |
+|---|---|---|---|---|---|---|---|---|---|---|
+| `status` | Status | sensor | `status` | |  | |  | |  | always |
+| `charging` | Charging | binary sensor | `status` | | on: `charging` | `battery_charging` | |  | | always |
+| `problem` | Problem | binary sensor | `status` | | on: `fault` | `problem` | |  | | always |
+| `vehicle_connected` | Vehicle connected | binary sensor | `vehicle_connected` | |  | `plug` | |  | | always |
+| `pause_reason` | Pause reason | sensor | `pause_reason` | |  | |  | |  | always |
+| `resume_in` | Resumes in | sensor | `resume_in_s` | s | | `duration` | |  | | always |
+| `closed_gates` | Closed gates | sensor | `closed_gates` | |  | |  | |  | always |
+| `fault_code` | Fault code | sensor | `fault_code` | |  | |  | |  | always |
+| `controller_link` | Controller link | sensor | `link` | |  | |  | |  | always |
+| `warnings` | Warnings | sensor | `warnings` | |  | |  | |  | always |
+| `current` | Current | sensor | `current_ma` | A | ÷1000 | `current` | `measurement` | |  | always |
+| `power` | Power | sensor | `power_w` | W | | `power` | `measurement` | |  | always |
+| `voltage` | Voltage | sensor | `voltage_mv` | V | ÷1000 | `voltage` | `measurement` | |  | always |
+| `temperature` | Temperature | sensor | `temperature_ddegc` | °C | ÷10 | `temperature` | `measurement` | |  | always |
+| `session_energy` | Session energy | sensor | `session_wh` | kWh | ÷1000 | `energy` | `total_increasing` | |  | always |
+| `session_charge_time` | Session charging time | sensor | `session_charge_time_s` | s | | `duration` | |  | | always |
+| `total_energy` | Total energy | sensor | `total_wh` | kWh | ÷1000 | `energy` | `total_increasing` | |  | always |
+| `wifi_signal` | Wi-Fi signal | sensor | `wifi_rssi_dbm` | dBm | | `signal_strength` | `measurement` | |  | always |
+| `charging_mode` | Charging mode | sensor, select | `mode` | |  | |  | `mode` | the modes offered | always |
+| `current_limit` | Current limit | sensor, number | `current_limit_ma` | A | ÷1000 | `current` | | `current_limit_ma` | 6 to the installer maximum, step 1 | always |
+| `temporary_limit` | Temporary limit | sensor | `temporary_limit_ma` | A | ÷1000 | `current` | |  | | always |
+| `temporary_limit_left` | Temporary limit left | sensor | `temporary_limit_left_s` | s | | `duration` | |  | | always |
+| `permitted_current` | Permitted current | sensor | `permitted_ma` | A | ÷1000 | `current` | |  | | always |
+| `limited_by` | Limited by | sensor | `limited_by` | |  | |  | |  | always |
+| `installer_max_current` | Installer maximum | sensor | `installer_max_ma` | A | ÷1000 | `current` | |  | | always |
+| `boost` | Boost | binary sensor | `boost` | |  | |  | |  | always |
+| `boost_time` | Boost time | sensor, number | `boost_left_s` | min | ÷60, rounded up | `duration` | | `boost_s` | 0 to 1440, step 5 | always |
+| `session_limit_kind` | Session limit | sensor | `session_limit_kind` | |  | |  | |  | always |
+| `session_limit_energy` | Session energy limit | sensor, number | `session_limit_wh` | kWh | ÷1000 | `energy` | | `session_limit_wh` | 0 to 200, step 1 | always |
+| `session_limit_energy_used` | Session energy limit used | sensor | `session_limit_used_wh` | kWh | ÷1000 | `energy` | |  | | always |
+| `session_limit_time` | Session time limit | sensor, number | `session_limit_s` | min | ÷60, rounded up | `duration` | | `session_limit_s` | 0 to 1440, step 5 | always |
+| `session_limit_time_used` | Session time limit used | sensor | `session_limit_used_s` | min | ÷60, rounded up | `duration` | |  | | always |
+| `session_limit_reached` | Session limit reached | binary sensor | `session_limit_reached` | |  | |  | |  | always |
+| `solar_state` | Solar state | sensor | `solar_state` | |  | |  | |  | solar charging |
+| `solar_reason` | Solar reason | sensor | `solar_reason` | |  | |  | |  | solar charging |
+| `solar_hold_left` | Solar hold left | sensor | `solar_hold_left_s` | s | | `duration` | |  | | solar charging |
+| `solar_current` | Solar current | sensor | `solar_current_ma` | A | ÷1000 | `current` | `measurement` | |  | solar charging |
+| `solar_power` | Solar power for the car | sensor | `solar_power_w` | W | | `power` | `measurement` | |  | solar charging |
+| `battery_power` | Battery power | sensor | `battery_power_w` | W | | `power` | `measurement` | |  | solar charging |
+| `shedding_state` | Load shedding state | sensor | `shedding_state` | |  | |  | |  | load shedding |
+| `shedding_reason` | Load shedding reason | sensor | `shedding_reason` | |  | |  | |  | load shedding |
+| `shedding_current` | Load shedding current | sensor | `shedding_current_ma` | A | ÷1000 | `current` | `measurement` | |  | load shedding |
+| `shedding_power_limit` | Load shedding power limit | sensor | `shedding_power_limit_w` | W | | `power` | |  | | load shedding |
+| `grid_power` | Grid power | sensor | `grid_power_w` | W | | `power` | `measurement` | |  | solar charging or load shedding |
+| `schedule_in_slot` | In a schedule slot | binary sensor | `schedule_in_slot` | |  | |  | |  | schedule |
+| `schedule_goal_reached` | Schedule goal reached | binary sensor | `schedule_goal_reached` | |  | |  | |  | schedule |
+| `schedule_goal` | Schedule goal | sensor | `schedule_goal_wh` | kWh | ÷1000 | `energy` | |  | | schedule |
+| `schedule_next_change` | Next schedule change | sensor | `schedule_next_change_s` | s | | `duration` | |  | | schedule |
+| `schedule_slots` | Schedule slots | sensor | `schedule_slots` | |  | |  | |  | schedule |
+| `pause` | Pause | button | |  | |  | | `pause` | `PRESS` | always |
+| `resume` | Resume | button | |  | |  | | `resume` | `PRESS` | always |
+| `boost_until_unplugged` | Boost until unplugged | button | |  | |  | | `boost` | `PRESS` | always |
+| `stop_boost` | Stop Boost | button | |  | |  | | `stop_boost` | `PRESS` | always |
+| `clear_session_limit` | Clear session limit | button | |  | |  | | `clear_session_limit` | `PRESS` | always |
+| `temporary_limit_command` | Temporary limit command | text | |  | |  | | `temporary_limit` | `0`, or mA, one space, s | always |
+| `command_refused` | Command refused | event | `command_refused` | |  | |  | | `refused` | always |
+
+### Reserved keys
+
+Kept for the data of the vehicle, not announced yet: `vehicle_soc`, `vehicle_range`,
+`vehicle_charge_time_left`, `vehicle_charge_limit`, `session_limit_soc`, `session_limit_range`.
