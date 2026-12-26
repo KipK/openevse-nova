@@ -629,12 +629,14 @@ struct Inbox<'a> {
 
 /// Handles one message, a command to its outcome: a few ms, `api::queue::REPLY_TIMEOUT_MS` and
 /// 50 ms at worst, with the control loop stalled. Meanwhile the messages wait in TCP.
-async fn receive(inbox: &mut Inbox<'_>, kept: &mut Kept, msg: InboundPublish<'_>) {
+///
+/// `true`: a command was accepted, and the setting topics are to be looked at now.
+async fn receive(inbox: &mut Inbox<'_>, kept: &mut Kept, msg: InboundPublish<'_>) -> bool {
     if inbox.home_assistant && msg.topic() == HOME_ASSISTANT_STATUS {
         inbox
             .pass
             .home_assistant_status(msg.payload(), msg.retained());
-        return;
+        return false;
     }
     let message = Message {
         topic: msg.topic(),
@@ -670,9 +672,11 @@ async fn receive(inbox: &mut Inbox<'_>, kept: &mut Kept, msg: InboundPublish<'_>
             let outcome = command_path::submit(command).await;
             if kept.commands.answered(sent, outcome) {
                 kept.scheduler.free_settings();
+                return true;
             }
         }
     }
+    false
 }
 
 /// A subscription that the broker may refuse, or leave without an answer for [`STEP_TIMEOUT`]: the
@@ -837,7 +841,9 @@ async fn session(
         while conn.is_pending(&op) {
             let left = deadline.saturating_duration_since(Instant::now());
             match with_timeout(left, conn.poll()).await {
-                Ok(Ok(Some(msg))) => receive(&mut inbox, kept, msg).await,
+                Ok(Ok(Some(msg))) => {
+                    receive(&mut inbox, kept, msg).await;
+                }
                 Ok(Ok(None)) => {}
                 Ok(Err(e)) => return Outcome::Failed(counted_kind(&e)),
                 Err(_) => return Outcome::Failed(ErrorKind::Timeout),
@@ -890,8 +896,11 @@ async fn session(
         // not `drive()` that reads the socket (A24).
         let publish = match select3(conn.poll(), Timer::at(publish_at), SESSION_WAKE.wait()).await {
             Either3::First(Ok(msg)) => {
-                if let Some(msg) = msg {
-                    receive(&mut inbox, kept, msg).await;
+                if let Some(msg) = msg
+                    && receive(&mut inbox, kept, msg).await
+                {
+                    // Never later than it was: commands without end must not hold a publish back.
+                    look_at = look_at.min(Instant::now());
                 }
                 turn += 1;
                 // Reading has not paused since `publish_at`: a pause would have let the timer win.
