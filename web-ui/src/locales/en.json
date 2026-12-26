@@ -784,6 +784,7 @@
   "unit.seconds": "{value} s",
   "limit.soc": "Battery",
   "limit.range": "Range",
+  "limit.car_mark": "Car: {value}",
   "limit.car_stops": "The car stops at {value}.",
   "charge.limit.reached_at": "Stopped at {value}, as asked. Unplugging removes the limit.",
   "charge.limit.waiting_car": "Waiting for a new value from the car.",

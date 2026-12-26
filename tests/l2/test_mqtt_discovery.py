@@ -40,16 +40,17 @@ SENSORS = ("status pause_reason resume_in closed_gates fault_code controller_lin
            "session_limit_time_used").split()
 BINARY = "charging problem vehicle_connected boost session_limit_reached".split()
 NUMBERS = "current_limit boost_time session_limit_energy session_limit_time".split()
-ACTIONS = {**dict.fromkeys("pause resume boost_until_unplugged stop_boost clear_session_limit".split(), "button"),
+ACTIONS = {**dict.fromkeys("boost_until_unplugged stop_boost clear_session_limit".split(), "button"),
            "temporary_limit_command": "text", "command_refused": "event"}
 OPTIONS = ("solar_state solar_reason solar_hold_left solar_current solar_power battery_power shedding_state shedding_reason "
            "shedding_current shedding_power_limit grid_power").split()
 SCHEDULE = {"schedule_in_slot": "binary_sensor", "schedule_goal_reached": "binary_sensor", "schedule_goal": "sensor",
             "schedule_next_change": "sensor", "schedule_slots": "sensor"}
 READ = {**dict.fromkeys(SENSORS + OPTIONS, "sensor"), **dict.fromkeys(BINARY, "binary_sensor")}
-WITH_COMMANDS = {**READ, **dict.fromkeys(NUMBERS, "number"), "charging_mode": "select", **ACTIONS}
-WITHOUT_COMMANDS = {**READ, **dict.fromkeys([*NUMBERS, "charging_mode"], "sensor")}
-STEPS = 69  # 62 entities, 7 of them under two components
+WITH_COMMANDS = {**READ, **dict.fromkeys(NUMBERS, "number"), "charging_mode": "select", "charge_enabled": "switch",
+                 **ACTIONS}
+WITHOUT_COMMANDS = {**READ, **dict.fromkeys([*NUMBERS, "charging_mode"], "sensor"), "charge_enabled": "binary_sensor"}
+STEPS = 69  # 61 entities, 8 of them under two components
 BOUND_S = 30
 LIMITS = "/api/v1/installer/limits"
 
@@ -329,7 +330,7 @@ def test_scenario_charger_without_power(chain):
 
 def test_scenario_commands_turned_off(chain):
     """Spec "Commands turned off": within 30 s of the reconnection the actions, the select and the numbers are gone, and
-    sensors with the same keys show the values."""
+    sensors (a binary sensor for the switch) with the same keys show the values."""
     unit, sub = chain, chain["sub"]
     mark = sub.mark()
     put(unit, {**unit["settings"], "accept_commands": False})

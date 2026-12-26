@@ -20,13 +20,15 @@ Si le délestage ou la charge solaire est activé, lisez [ceci](#avant-de-change
 
 Les noms sont en anglais, quelle que soit la langue de Home Assistant. Quand la borne n’a plus de courant ou de réseau, tout s’affiche comme indisponible.
 
-- **La charge** : Status, Charging, Problem, Vehicle connected, Pause reason, Resumes in, Closed gates, Fault code, Controller link, Warnings, Current, Power, Voltage, Temperature, Session energy, Session charging time, Total energy, Wi-Fi signal.
+- **La charge** : Charge enabled, Status, Charging, Problem, Vehicle connected, Pause reason, Resumes in, Closed gates, Fault code, Controller link, Warnings, Current, Power, Voltage, Temperature, Session energy, Session charging time, Total energy, Wi-Fi signal.
 - **Les limites et les modes** : Charging mode, Current limit, Temporary limit, Temporary limit left, Permitted current, Limited by, Installer maximum, Boost, Boost time, Session limit, Session energy limit, Session energy limit used, Session time limit, Session time limit used, Session limit reached.
 - **Avec la charge solaire** : Solar state, Solar reason, Solar hold left, Solar current, Solar power for the car, Battery power.
 - **Avec le délestage** : Load shedding state, Load shedding reason, Load shedding current, Load shedding power limit.
 - **Avec l’un des deux** : Grid power.
 - **Avec des [topics du véhicule](vehicle.md)** : Vehicle battery, Vehicle range, Vehicle charge time left, Vehicle charge limit, et les deux réglages Session battery limit et Session range limit.
 - **Avec la programmation** : In a schedule slot, Schedule goal reached, Schedule goal, Next schedule change, Schedule slots. Les plages se modifient dans Nova, pas dans Home Assistant.
+
+**Charge enabled** est désactivé quand la charge reste arrêtée tant que vous n’agissez pas : mode Off, une pause, un arrêt venu d’ailleurs, ou une limite de session atteinte. Il reste activé quand Nova ne fait qu’attendre, par exemple la programmation ou le soleil.
 
 **Current limit** est votre choix. **Permitted current** est ce que Nova autorise en ce moment, et **Limited by** dit pourquoi. **Current** est ce que la voiture prend vraiment.
 
@@ -54,7 +56,8 @@ actions:
 
 Avec **Accepter les commandes**, vous avez en plus :
 
-- Des boutons : **Pause**, **Resume**, **Boost until unplugged**, **Stop Boost**, **Clear session limit**.
+- **Charge enabled** devient un interrupteur : coupé, la charge est en pause ; activé, elle reprend. Si Nova refuse de reprendre, l’interrupteur reste coupé et **Command refused** dit pourquoi. N’utilisez pas d’automatisation qui le remet sans cesse sur activé : elle annulerait une limite de session atteinte, et la charge repartirait. En cas de défaut de la borne, fiez-vous à **Status**, pas à cet interrupteur.
+- Des boutons : **Boost until unplugged**, **Stop Boost**, **Clear session limit**.
 - **Temporary limit command** : un courant en mA, une espace, une durée en secondes (de 1 minute à 24 heures). `8000 7200` veut dire 8 A pendant 2 heures. `0` la supprime. La borne doit être à l’heure.
 - **Command refused** : un évènement qui dit pourquoi une commande n’a pas été appliquée.
 
@@ -64,7 +67,7 @@ Avec des [topics du véhicule](vehicle.md), **Session battery limit** (%) et **S
 
 Les limites de Nova et de votre installateur s’appliquent toujours. Aucun réglage installateur n’est modifiable.
 
-**Quand vous cochez ou décochez Accepter les commandes**, ces cinq entités sont remplacées par de nouvelles. Les noms que vous leur aviez donnés et les automatisations qui les utilisent sont perdus : vérifiez ensuite vos automatisations. Choisissez donc tôt.
+**Quand vous cochez ou décochez Accepter les commandes**, ces cinq entités et **Charge enabled** sont remplacées par de nouvelles. Les noms que vous leur aviez donnés et les automatisations qui les utilisent sont perdus : vérifiez ensuite vos automatisations. Choisissez donc tôt.
 
 ## Les bons réflexes
 
@@ -103,7 +106,7 @@ Si les commandes ne font rien, vérifiez que la lecture de `set/+` est autorisé
 
 En MQTT 3.1.1, un message de plus de 512 octets sur un topic de commande coupe la connexion. S’il était retenu, effacez-le sur le broker.
 
-Les topics de commande, sous `nova/garage/set/`, sont `mode`, `current_limit_ma`, `temporary_limit`, `boost_s`, `session_limit_wh`, `session_limit_s`, `session_limit_soc_pct`, `session_limit_range`, puis `pause`, `resume`, `boost`, `stop_boost`, `clear_session_limit` (envoyez `PRESS`). `mode` accepte `normal`, `off`, `solar` ou `scheduled`. Les autres prennent un nombre entier dans l’unité de la fin du nom (mA, s, Wh, %), et `session_limit_range` dans l’unité choisie pour l’autonomie (km ou miles) ; `temporary_limit` prend des mA, une espace, des secondes.
+Les topics de commande, sous `nova/garage/set/`, sont `mode`, `current_limit_ma`, `temporary_limit`, `boost_s`, `session_limit_wh`, `session_limit_s`, `session_limit_soc_pct`, `session_limit_range`, puis `charge_enabled` (envoyez `ON` pour reprendre, `OFF` pour mettre en pause), et `boost`, `stop_boost`, `clear_session_limit` (envoyez `PRESS`). `mode` accepte `normal`, `off`, `solar` ou `scheduled`. Les autres prennent un nombre entier dans l’unité de la fin du nom (mA, s, Wh, %), et `session_limit_range` dans l’unité choisie pour l’autonomie (km ou miles) ; `temporary_limit` prend des mA, une espace, des secondes.
 
 ## Tout supprimer
 

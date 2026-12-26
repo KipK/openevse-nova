@@ -114,19 +114,23 @@ Every value published on the topic of a number SHALL be `None` or within the ran
 - **THEN** the announcement with the maximum of 32 A is published before the value 32000
 
 ### Requirement: Actions and refusals are entities
-With "accept commands" on, Nova SHALL announce the buttons `pause`, `resume`, `boost_until_unplugged`, `stop_boost` and `clear_session_limit`, the text `temporary_limit_command`, and the event `command_refused`. With it off it SHALL announce none of them. Every command SHALL be usable through an entity of the device.
+With "accept commands" on, Nova SHALL announce the switch `charge_enabled`, the buttons `boost_until_unplugged`, `stop_boost` and `clear_session_limit`, the text `temporary_limit_command`, and the event `command_refused`. With it off it SHALL announce none of the buttons, the text or the event, and `charge_enabled` SHALL be a binary sensor with the same key. The switch SHALL NOT be optimistic: it shows what Nova publishes. Every command SHALL be usable through an entity of the device.
 
 #### Scenario: Pause from a dashboard
-- **WHEN** a charge runs, commands are accepted and the user presses `pause` in Home Assistant
+- **WHEN** a charge runs, commands are accepted and the user turns `charge_enabled` off in Home Assistant
 - **THEN** the charge pauses as after a pause on the web page
+
+#### Scenario: Switch without commands
+- **WHEN** commands are not accepted
+- **THEN** `charge_enabled` is a binary sensor that shows the same state
 
 #### Scenario: Temporary limit from a card
 - **WHEN** a card sends `8000 7200` to `temporary_limit_command` and the clock is set
 - **THEN** the temporary limit is 8000 mA for 7200 s, and the card needed nothing but the device
 
 #### Scenario: Refused action
-- **WHEN** the user presses `resume` 10 s after a pause
-- **THEN** the event `command_refused` fires with the command, the reason `too_soon` and the time to wait
+- **WHEN** the user turns `charge_enabled` on 10 s after a pause
+- **THEN** the event `command_refused` fires with the command, the reason `too_soon` and the time to wait, and the switch stays off
 
 ### Requirement: Announcements follow the settings
 Nova SHALL publish all announcements after each connection, each time Home Assistant announces that it started, and when the installer maximum or the set of options changes, but no more than one pass per 10000 ms. Announcements SHALL be retained. The values SHALL be published again after each pass.

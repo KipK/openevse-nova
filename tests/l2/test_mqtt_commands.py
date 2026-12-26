@@ -153,7 +153,7 @@ def _pause_during_a_stall(unit, pub: Pub, mark: int) -> list[int] | None:
             conn.request("POST", "/api/v1/commands/permanent-limit", body=json.dumps({"limit_ma": limit}).encode(),
                          headers=headers)
             time.sleep(0.06)
-        pub.send(f"{SET}/pause", "PRESS")
+        pub.send(f"{SET}/charge_enabled", "OFF")
         paused = True
         answers = [conn.getresponse().status for conn in connections]
     except (OSError, http.client.HTTPException):
@@ -189,7 +189,7 @@ def test_scenario_stop_while_other_commands_wait(chain):
     a pause over MQTT takes the fifth, is not refused, and stops the charge in the turn that follows. Another command
     in its place is busy: L1. Each try costs the minimum off time."""
     unit, mark, pub = chain, chain["sub"].mark(), Pub(chain["broker"])
-    pub.send(f"{SET}/pause", "x")  # its publisher is up before the stall; the payload is refused
+    pub.send(f"{SET}/charge_enabled", "x")  # its publisher is up before the stall; the payload is refused
     unit["sub"].wait(REFUSED, mark=mark, timeout_s=10)
     mark = unit["sub"].mark()
     answers = None
@@ -291,19 +291,19 @@ def test_scenario_resume_too_soon_then_an_old_resume_kept_by_the_broker(chain):
     unit, sub, home = chain, chain["sub"], chain["broker"]
     wait_kind(unit, "charging", CHARGE_WAIT_S)
     relay_from, mark = relay_len(unit), sub.mark()
-    _set(unit, "pause")
+    _set(unit, "charge_enabled", "OFF")
     wait_kind(unit, "paused", 15)
     paused = time.monotonic()
     time.sleep(10)
-    _set(unit, "resume")
+    _set(unit, "charge_enabled", "ON")
     refusal = json.loads(sub.wait(REFUSED, mark=mark, timeout_s=10).payload)
     left = refusal.pop("retry_after_s")
-    assert refusal == {"event_type": "refused", "command": "resume", "reason": "too_soon"}
+    assert refusal == {"event_type": "refused", "command": "charge_enabled", "reason": "too_soon"}
     assert 17 <= left <= 21, left
 
     time.sleep(max(0.0, paused + MIN_OFF_S + 3 - time.monotonic()))
     unit["proxy"].cut()
-    home.publish(f"{SET}/resume", "PRESS", retain=True)
+    home.publish(f"{SET}/charge_enabled", "ON", retain=True)
     try:
         dropped, mark = status_of(unit)["dropped"], sub.mark()
         unit["proxy"].restore()
@@ -312,7 +312,7 @@ def test_scenario_resume_too_soon_then_an_old_resume_kept_by_the_broker(chain):
                            timeout_s=20, what="the retained resume dropped", step_s=0.3)
         assert after["unknown_topic"] == dropped["unknown_topic"]
         # Live now: Mosquitto keeps the flag for a subscription with Retain As Published.
-        home.publish(f"{SET}/resume", "PRESS", retain=True)
+        home.publish(f"{SET}/charge_enabled", "ON", retain=True)
         wait_until(lambda: status_of(unit)["dropped"]["retained"] > after["retained"], timeout_s=10,
                    what="the live retained resume dropped", step_s=0.3)
         time.sleep(3)
@@ -320,8 +320,8 @@ def test_scenario_resume_too_soon_then_an_old_resume_kept_by_the_broker(chain):
         assert "FE" not in bodies(relay_text(unit, relay_from))
         assert _refusals(unit, mark) == []
     finally:
-        Pub(home).clear_retained(f"{SET}/resume")
-    _set(unit, "resume")
+        Pub(home).clear_retained(f"{SET}/charge_enabled")
+    _set(unit, "charge_enabled", "ON")
     wait_kind(unit, "charging", CHARGE_WAIT_S, "the charge after a live resume")
 
 
@@ -332,7 +332,7 @@ def test_scenario_option_off(chain):
     put(unit, {**unit["settings"], "accept_commands": False})
     unit["sub"].wait(AVAILABILITY, "online", mark=mark, timeout_s=90)
     asked = _subscribed(unit, HOME_ASSISTANT)
-    _set(unit, "pause")
+    _set(unit, "charge_enabled", "OFF")
     time.sleep(5)
     assert state(unit)["status"]["kind"] == "charging"
     assert asked and _subscribed(unit) == before

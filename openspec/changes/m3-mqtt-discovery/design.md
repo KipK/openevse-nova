@@ -20,7 +20,7 @@ The dashboard card is a separate, later project. This change fixes the contract 
 | A8 | The broker sets the retain flag only on a message sent because of a new subscription. So a bridge that reconnects can forward an old retained command as a live one. With MQTT 5 and Retain As Published = 1, the flag of the publisher is kept; 3.1.1 has no such option | MQTT 3.1.1 §3.3.1.3; MQTT 5 §3.8.3.1; `minimq` `SubscriptionOptions::retain_as_published` |
 | A9 | A session starts clean, so commands sent while Nova is away are not delivered later | `m2-mqtt-client` D3 |
 | A10 | Home Assistant ignores unknown keys in a discovery payload | `extra=REMOVE_EXTRA` in `homeassistant/components/mqtt/{sensor,number,select,binary_sensor,button,event}.py`, read 2026-12-25 |
-| A11 | `None` sets a sensor, a binary sensor, a number and a select to unknown | same files: `PAYLOAD_NONE`, `payload_reset`; `select.py` `_message_received`: a payload equal to `none`, any case, clears the option |
+| A11 | `None` sets a sensor, a binary sensor, a number, a select and a switch (`switch.py`, read 2026-12-26) to unknown | same files: `PAYLOAD_NONE`, `payload_reset`; `select.py` `_message_received`: a payload equal to `none`, any case, clears the option |
 | A12 | An empty retained payload on a discovery topic removes the entity. The registry key is (domain, platform, unique id), so a sensor replaced by a number is another entity: its name chosen by the user does not follow | Home Assistant MQTT documentation; `helpers/entity_registry.py` |
 | A13 | The start message of Home Assistant is `online` on `homeassistant/status`, not retained by default | `mqtt/const.py` `DEFAULT_BIRTH` |
 | A14 | A card can read the unique ids of a device's entities without an administrator account: `config/entity_registry/get_entries` has no `require_admin` and returns `unique_id` | `components/config/entity_registry.py:153`, `helpers/entity_registry.py` `extended_dict`, read 2026-12-25 |
@@ -75,7 +75,7 @@ The card's lookup: device, then its registry entries (A14), then the unique id w
 
 A setting keeps one key and one unit whether it can be written or not: `current_limit` is a number with commands on, a sensor otherwise. The component not in use is removed in the same pass.
 
-Counts: 47 topics. 49 entities show a value; with commands on, 5 of them can be written and 7 more act: 56 entities. A pass has 61 rows: 56, plus the 5 other components.
+Counts: 48 topics. 50 entities show a value; with commands on, 6 of them can be written and 5 more act: 55 entities. A pass has 61 rows: 55, plus the 6 other components.
 
 "÷" is the conversion of the topic. "s", "b" are sensor and binary sensor. "m" is state class `measurement`, "ti" `total_increasing`. All sensors that hold a code are plain text sensors, with the codes of `openapi.yaml`.
 
@@ -147,23 +147,24 @@ Counts: 47 topics. 49 entities show a value; with commands on, 5 of them can be 
 
 The first six exist while solar charging is on, the next four while load shedding is on, `grid_power` while either is on, the last five while the schedule is on.
 
-**Actions, only with commands on (7)**
+**Actions, only with commands on, but `charge_enabled` (6)**
 
 | Key | Name | Component | Command topic under `<base>/set/` |
 |---|---|---|---|
-| `pause` | Pause | button | `pause` |
-| `resume` | Resume | button | `resume` |
+| `charge_enabled` | Charge enabled | switch (binary sensor without commands), state on `<base>/charge_enabled` | `charge_enabled` (`ON`, `OFF`) |
 | `boost_until_unplugged` | Boost until unplugged | button | `boost` |
 | `stop_boost` | Stop Boost | button | `stop_boost` |
 | `clear_session_limit` | Clear session limit | button | `clear_session_limit` |
 | `temporary_limit_command` | Temporary limit command | text, no state topic (A21), pattern `^(0\|[0-9]{4,5} [0-9]{2,5})$` | `temporary_limit` |
 | `command_refused` | Command refused | event, on `<base>/command_refused` | |
 
-The five settings write to `mode`, `current_limit_ma`, `boost_s`, `session_limit_wh` and `session_limit_s`. So each of the 11 command topics has an entity: a card that knows only the device never needs the base topic.
+The five settings write to `mode`, `current_limit_ma`, `boost_s`, `session_limit_wh` and `session_limit_s`. With the switch, each of the 10 command topics has an entity: a card that knows only the device never needs the base topic.
 
 **Ranges (A20).** 0, "none", is the lower bound of the last three numbers, below the least value their command accepts (15 min, 1 kWh, 5 min): a value in between is refused with its bounds. Every published value lies in its range (A26), with one exception: a limit raised just after the installer maximum was raised. So, with both options on, `current_limit_ma` waits while it is above the maximum last announced in this session, and until the first pass of the session. Below 6 A of installer maximum, `current_limit` stays a sensor.
 
-**Unknown values.** While `status` is `unknown`, these also read `None`: `pause_reason`, `resume_in_s`, `vehicle_connected`, `current_ma`, `power_w`, `temperature_ddegc`, and, when the snapshot is stale, `voltage_mv`, `grid_power_w`, `solar_power_w` and `battery_power_w`. The settings, the energy and the times counted keep their value.
+**Charge enabled.** One switch instead of the buttons `pause` and `resume` (owner, 2026-12-26). `OFF` when only a resume, or leaving Off, lets the car charge: mode `off`, `paused_by` `user_pause` or `external`, or a reached session limit; `ON` otherwise, as the main button of the web page. Home Assistant is not optimistic, as the entity has a state topic: a refused `ON` leaves it off. Limit: the state document has no pause reason in `fault` or `disabled`, so a user pause or an external stop reads `ON` there until the status changes; no member was added to the HTTP API for it.
+
+**Unknown values.** While `status` is `unknown`, these also read `None`: `charge_enabled`, `pause_reason`, `resume_in_s`, `vehicle_connected`, `current_ma`, `power_w`, `temperature_ddegc`, and, when the snapshot is stale, `voltage_mv`, `grid_power_w`, `solar_power_w` and `battery_power_w`. The settings, the energy and the times counted keep their value.
 
 Reserved for `m3-vehicle-data`: `vehicle_soc`, `vehicle_range`, `vehicle_charge_time_left`, `vehicle_charge_limit`, `session_limit_soc`, `session_limit_range`. The four vehicle values are optional and independent (owner): some cars publish only the state of charge. An entity will exist only for a value that has a source, and a limit only with its value.
 
@@ -173,8 +174,8 @@ Reserved for `m3-vehicle-data`: `vehicle_soc`, `vehicle_range`, `vehicle_charge_
 - `mqtt.rs` awaits `command_path::submit` in the session loop. Order is kept with no queue. The wait is short (task 3.4, emulator: median 0.2 ms, max 0.33 ms), and 1,050 ms at worst when core 1 is stalled (A6); measurement messages wait in TCP meanwhile.
 - The stored revision is read for the admission itself, with no `.await` between it and `SLOTS.submit`. If it moved, the command is dropped: `select` looks at a received message before the wake of a store (A24), so the look at the top of the loop is not enough. A command already queued on core 1 when the option is stored off may still run.
 - One handler serves every place that receives messages, the subscription steps included. `set/` and `homeassistant/status` never count as unknown topics, except an unknown name under `set/`.
-- At most 4 commands per 1,000 ms, else refused as busy without waiting: a flood then costs a parse per message and never a wait. `pause` and mode `off` have a count of 4 of their own, so a slider that sends many limits never makes a stop refused. The refusals of stops are reported apart too, one per 1,000 ms for each kind.
-- `SLOTS` goes from 4 to 5 (A7). The fifth place takes only a stop, `pause` or mode `off`, over HTTP as over MQTT: other commands waiting never make one busy.
+- At most 4 commands per 1,000 ms, else refused as busy without waiting: a flood then costs a parse per message and never a wait. A pause (`OFF` on `charge_enabled`) and mode `off` have a count of 4 of their own, so a slider that sends many limits never makes a stop refused. The refusals of stops are reported apart too, one per 1,000 ms for each kind. An invalid payload takes no place in either count, and its refusal is reported with the other commands, not the stops, also on `charge_enabled`: what it asked is not known.
+- `SLOTS` goes from 4 to 5 (A7). The fifth place takes only a stop, a pause or mode `off`, over HTTP as over MQTT: other commands waiting never make one busy.
 - `set/+` is subscribed with Retain As Published under MQTT 5, so a command published with the retain flag is dropped even when it arrives live (A8). The command channel takes its size from it; `KEPT_PUTS` becomes its own constant, 4: it bounds the kept answers of PUTs, which MQTT never makes.
 - `0` on a session limit topic reads the kind in force from the snapshot. A change between the read and the command can at worst remove a limit set in the same instant.
 - Refusals: `command_refused`, a JSON object, because the event entity of Home Assistant needs one. It is an output only; inputs stay raw values. It carries the fields of the HTTP answer, `gates` included; no answer in time is `outcome_unknown`.
@@ -281,7 +282,7 @@ Two points found on the way: core 0 has no Unix time for `temporary_limit_left_s
 
 - INV1: no message on a measurement topic, `homeassistant/status` or an unknown topic yields a command.
 - INV2: no retained message yields a command.
-- INV3: over any second, at most 4 stops (`pause`, mode `off`) and 4 other commands reach `submit`, and no number of other commands, over MQTT or HTTP, makes a stop refused while core 1 runs.
+- INV3: over any second, at most 4 stops (a pause, mode `off`) and 4 other commands reach `submit`, and no number of other commands, over MQTT or HTTP, makes a stop refused while core 1 runs.
 - INV4: for any inputs, each key is announced by at most one component, and every other component of it is emptied in the same pass.
 - INV5: every announcement is valid JSON within the bound of D8, whatever the host name and base topic allowed by validation.
 - INV6: no command is submitted under a settings revision older than the stored one.
@@ -294,7 +295,7 @@ Two points found on the way: core 0 has no Unix time for `temporary_limit_left_s
 - [R3] Announcements remain when MQTT is turned off, the broker or the unit is replaced, or after a factory reset → the UI warns; deleting the device in Home Assistant clears them.
 - [R4] `current_ma` and the others now publish `None` instead of nothing. A client that reads them as numbers must accept it → no released version yet; stated in `api/mqtt.md`.
 - [R5] More values recorded by Home Assistant → 5 s and 60 s limits, unchanged values sent once a minute.
-- [R6] Turning commands on or off replaces five entities by others with the same key (A12): their names chosen by the user and the automations that use them are lost → said in the guide; the card is not affected (D3).
+- [R6] Turning commands on or off replaces six entities by others with the same key (A12): their names chosen by the user and the automations that use them are lost → said in the guide; the card is not affected (D3).
 - [R8] A session limit sent again, even with the same value, starts its count again, as over HTTP: an automation that repeats it every minute never reaches it → said in the spec and the guide.
 - [R9] Flash wear by an automation: a limit changed every second gives 12 to 29 years, modes toggled at the worst rate 1 to 2.4 years (measured in `m2-schedule-boost`) → same write limits as HTTP; the guide advises against switching the mode all the time.
 - [R7] `default_entity_id` is recent; an older Home Assistant builds the entity id from the names → no effect on the card (D3).

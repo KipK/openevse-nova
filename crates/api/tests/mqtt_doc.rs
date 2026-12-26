@@ -107,9 +107,10 @@ fn the_commands_of_the_document_are_those_of_the_table() {
         .map(|cells| {
             // Without what follows the payload of an action.
             let payload = cells[2].split(':').next().unwrap();
-            let route = cells[3].trim_matches('`');
-            let path = format!("\n  /api/v1/commands/{route}:\n");
-            assert!(OPENAPI.contains(&path), "no route {route} in openapi.yaml");
+            for route in cells[3].split(", ").map(|r| r.trim_matches('`')) {
+                let path = format!("\n  /api/v1/commands/{route}:\n");
+                assert!(OPENAPI.contains(&path), "no route {route} in openapi.yaml");
+            }
             let zero = !cells[4].is_empty();
             format!("{} payload={payload} zero={zero}", cells[1])
         })
@@ -119,6 +120,7 @@ fn the_commands_of_the_document_are_those_of_the_table() {
         .map(|row| {
             let (payload, zero) = match row.accepts {
                 Accepts::Press(_) => ("`PRESS`", false),
+                Accepts::ChargeEnabled => ("`ON`, `OFF`", false),
                 Accepts::Mode => ("code", false),
                 Accepts::CurrentLimitMa => ("number, mA", false),
                 Accepts::TemporaryLimit => ("number, mA, one space, number, s", true),
@@ -226,6 +228,7 @@ fn documented_as(row: &EntityRow) -> String {
             "`0`, or mA, one space, s".to_owned()
         }
         Component::Event => code(text(&doc["evt_typ"][0])),
+        Component::Switch => "`ON`, `OFF`".to_owned(),
         Component::Sensor | Component::BinarySensor => String::new(),
     };
     let units = [&plain, &in_miles].map(|doc| text(&doc["unit_of_meas"]));

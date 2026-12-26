@@ -10,7 +10,7 @@ Defines the commands that Nova accepts over MQTT: who may turn them on, their to
 Nova SHALL act on commands received over MQTT only while the installer option "accept commands" is on. It SHALL be off by default and after an update from an image without it. While it is off, Nova SHALL NOT subscribe to any command topic.
 
 #### Scenario: Option off
-- **WHEN** the option is off, a charge runs, and `PRESS` is published on `<base>/set/pause`
+- **WHEN** the option is off, a charge runs, and `OFF` is published on `<base>/set/charge_enabled`
 - **THEN** the charge goes on and no command reaches the charger
 
 #### Scenario: Updated unit
@@ -22,11 +22,15 @@ Nova SHALL act on commands received over MQTT only while the installer option "a
 - **THEN** no command received after the settings are stored is applied
 
 ### Requirement: Each command has its own topic under the base topic
-With the option on, Nova SHALL accept on `<base>/set/`: `mode`, `current_limit_ma`, `temporary_limit`, `boost_s`, `session_limit_wh` and `session_limit_s` with a value, and `pause`, `resume`, `boost`, `stop_boost` and `clear_session_limit` with the payload `PRESS`. No other user or installer action SHALL be reachable over MQTT.
+With the option on, Nova SHALL accept on `<base>/set/`: `mode`, `current_limit_ma`, `temporary_limit`, `boost_s`, `session_limit_wh` and `session_limit_s` with a value, `charge_enabled` with `ON`, which resumes, or `OFF`, which pauses, and `boost`, `stop_boost` and `clear_session_limit` with the payload `PRESS`. No other user or installer action SHALL be reachable over MQTT.
 
 #### Scenario: Mode
 - **WHEN** `off` is published on `<base>/set/mode`
 - **THEN** mode Off is set as by the web page
+
+#### Scenario: Pause and resume
+- **WHEN** a charge runs, `OFF` is published on `<base>/set/charge_enabled`, and 60 s later `ON`
+- **THEN** the charge pauses as after a pause on the web page, then resumes as after a resume
 
 #### Scenario: Current limit
 - **WHEN** `10000` is published on `<base>/set/current_limit_ma`
@@ -52,7 +56,7 @@ A command received over MQTT SHALL be accepted or refused by the same rules, bou
 - **THEN** the command is refused as out of range and the limit is unchanged
 
 #### Scenario: Resume too soon
-- **WHEN** the charge was paused 10 s ago and `PRESS` is published on `<base>/set/resume`
+- **WHEN** the charge was paused 10 s ago and `ON` is published on `<base>/set/charge_enabled`
 - **THEN** the command is refused as "too soon" with 20 s left, and no `$FE` is sent
 
 #### Scenario: Automation that moves the limit
@@ -86,7 +90,7 @@ The payload of `temporary_limit` SHALL be a current in mA, one space, and a dura
 - **THEN** the command is refused as an invalid payload and nothing changes
 
 ### Requirement: Malformed commands change nothing
-A value SHALL be decimal digits only, a mode one of `normal`, `off`, `solar` and `scheduled`, and a press exactly `PRESS`. ASCII whitespace around the payload SHALL be ignored. Any other payload, one above 32 bytes, whitespace included, or a number above 4294967295 SHALL be refused as invalid, without a panic and without a change.
+A value SHALL be decimal digits only, a mode one of `normal`, `off`, `solar` and `scheduled`, a press exactly `PRESS`, and `charge_enabled` exactly `ON` or `OFF`. ASCII whitespace around the payload SHALL be ignored. Any other payload, one above 32 bytes, whitespace included, or a number above 4294967295 SHALL be refused as invalid, without a panic and without a change.
 
 #### Scenario: Number too large
 - **WHEN** `4294967297` is published on `<base>/set/session_limit_wh`
@@ -97,7 +101,7 @@ A value SHALL be decimal digits only, a mode one of `normal`, `off`, `solar` and
 - **THEN** it is refused as an invalid payload
 
 #### Scenario: Empty payload
-- **WHEN** an empty payload is published on `<base>/set/pause`
+- **WHEN** an empty payload is published on `<base>/set/charge_enabled`
 - **THEN** it is refused and the charge goes on
 
 #### Scenario: Arbitrary bytes
@@ -108,11 +112,11 @@ A value SHALL be decimal digits only, a mode one of `normal`, `off`, `solar` and
 A message delivered with the retain flag on a command topic SHALL be dropped, never applied, and counted with the dropped retained messages, whatever the "use retained values" option.
 
 #### Scenario: Old resume kept by the broker
-- **WHEN** the broker holds a retained `PRESS` on `<base>/set/resume`, the charge is paused by the user, and Nova reconnects
+- **WHEN** the broker holds a retained `ON` on `<base>/set/charge_enabled`, the charge is paused by the user, and Nova reconnects
 - **THEN** the charge stays paused
 
 #### Scenario: Command published with the retain flag
-- **WHEN** Nova is connected with MQTT 5 and `PRESS` is published on `<base>/set/resume` with the retain flag
+- **WHEN** Nova is connected with MQTT 5 and `ON` is published on `<base>/set/charge_enabled` with the retain flag
 - **THEN** nothing is applied
 
 #### Scenario: Retained option on
@@ -120,7 +124,7 @@ A message delivered with the retain flag on a command topic SHALL be dropped, ne
 - **THEN** the mode is unchanged
 
 ### Requirement: Commands apply in order and their rate is bounded
-Nova SHALL apply commands in the order received. In any 1000 ms it SHALL apply at most 4 stops, which are `pause` and mode `off`, and at most 4 other commands, and SHALL refuse the rest as busy, without keeping them for later. A command that the control loop does not answer in time SHALL be refused and never applied later.
+Nova SHALL apply commands in the order received. In any 1000 ms it SHALL apply at most 4 stops, which are a pause (`OFF` on `charge_enabled`) and mode `off`, and at most 4 other commands, and SHALL refuse the rest as busy, without keeping them for later. A command that the control loop does not answer in time SHALL be refused and never applied later.
 
 #### Scenario: Two commands together
 - **WHEN** `solar` on `mode` and then `PRESS` on `boost` arrive in the same packet
@@ -135,7 +139,7 @@ Nova SHALL apply commands in the order received. In any 1000 ms it SHALL apply a
 - **THEN** the command is refused as `outcome_unknown`, and is not applied when the loop runs again
 
 #### Scenario: Pause after a burst
-- **WHEN** a charge runs, and 10 current limits and then `PRESS` on `pause` arrive within one second
+- **WHEN** a charge runs, and 10 current limits and then `OFF` on `charge_enabled` arrive within one second
 - **THEN** the charge is paused
 
 #### Scenario: Flood of commands during a charge
@@ -143,7 +147,7 @@ Nova SHALL apply commands in the order received. In any 1000 ms it SHALL apply a
 - **THEN** the worst gap between two RAPI frames stays below 2000 ms, load shedding keeps its inputs live, no meter value is older than 2000 ms when Nova decodes it, and a mode Off sent over HTTP is applied and stored within 1000 ms
 
 #### Scenario: Stop while other commands wait
-- **WHEN** four other commands wait for the control loop and `PRESS` arrives on `<base>/set/pause`
+- **WHEN** four other commands wait for the control loop and `OFF` arrives on `<base>/set/charge_enabled`
 - **THEN** the pause is not refused as busy
 
 #### Scenario: Factory reset under way
@@ -155,7 +159,7 @@ Nova SHALL publish each refusal on `<base>/command_refused`, not retained, as a 
 
 #### Scenario: Resume too soon
 - **WHEN** a resume is refused as "too soon" with 20 s left
-- **THEN** `command_refused` carries `resume`, `too_soon` and `retry_after_s` 20
+- **THEN** `command_refused` carries `charge_enabled`, `too_soon` and `retry_after_s` 20
 
 #### Scenario: Accepted command
 - **WHEN** a command is accepted
@@ -163,4 +167,4 @@ Nova SHALL publish each refusal on `<base>/command_refused`, not retained, as a 
 
 #### Scenario: Closed gate
 - **WHEN** a resume is refused because the heartbeat is lost
-- **THEN** `command_refused` carries `resume`, `gate_closed` and the gate `heartbeat_unavailable`
+- **THEN** `command_refused` carries `charge_enabled`, `gate_closed` and the gate `heartbeat_unavailable`

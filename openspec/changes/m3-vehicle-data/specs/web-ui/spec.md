@@ -143,6 +143,10 @@ While a vehicle is connected and the state of charge is available, or else the r
 - **WHEN** `vehicle` is `null`
 - **THEN** the screen and the details are those of a unit without vehicle data
 
+#### Scenario: Remaining time not available
+- **WHEN** the car's remaining time is `null`, also just after a new state
+- **THEN** the details show no remaining time
+
 #### Scenario: Smallest phone
 - **WHEN** a vehicle limit is in force or reached at 360×640 in French with every warning
 - **THEN** the screen does not scroll
@@ -157,3 +161,18 @@ A state of charge and a range SHALL be set with the same control as an energy: t
 #### Scenario: Range in miles
 - **WHEN** the range is available in miles and the user chooses a range
 - **THEN** the control shows miles, from 10 to 1000
+
+### Requirement: The battery slider marks the car's limit
+While the state has a car limit of at least 1 %, the slider of a state of charge SHALL mark that value on the thumb's scale, with a label giving it. The mark SHALL NOT bound the choice, take a tap or a focus, or rely on colour alone. The other sliders SHALL have none.
+
+#### Scenario: Car limit marked
+- **WHEN** the car's own limit is 87 %
+- **THEN** a tick stands between the positions of 85 and 90 %, and a label reads "Car: 87%"
+
+#### Scenario: Mark does not bound the choice
+- **WHEN** the car's own limit is 80 % and the user chooses 100 %
+- **THEN** Apply sends `soc_pct: 100`
+
+#### Scenario: No mark
+- **WHEN** the state has no car limit or one below 1 %, or the user chooses a time, an energy or a range
+- **THEN** there is no tick and no label

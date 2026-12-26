@@ -106,6 +106,7 @@ macro_rules! topics {
 topics! {
     Status: "status", Plain, false, Always;
     PauseReason: "pause_reason", Plain, false, Always;
+    ChargeEnabled: "charge_enabled", Plain, true, Always;
     ResumeIn: "resume_in_s", Remaining, false, Always;
     VehicleConnected: "vehicle_connected", Plain, false, Always;
     ClosedGates: "closed_gates", Plain, false, Always;
@@ -285,6 +286,14 @@ impl Observation {
             RangeUnit::Mi => (limit.target_range_mi, limit.target_range_km),
         };
         other.is_none().then(|| own.unwrap_or(0))
+    }
+
+    /// `charge_enabled`: false while only a resume, or leaving mode Off, lets the car charge. True
+    /// while Nova waits by itself. The main button of the web page shows the same.
+    fn charge_enabled(&self) -> bool {
+        let held = matches!(self.doc.status.paused_by, Some("user_pause" | "external"));
+        let reached = self.doc.session_limit.as_ref().is_some_and(|l| l.reached);
+        self.doc.mode != "off" && !held && !reached
     }
 
     /// The seconds of a remaining time: 0 while nothing runs, `None` when unknown.
@@ -477,6 +486,8 @@ pub fn write_payload(topic: Topic, o: &Observation, w: &mut dyn Write) -> fmt::R
         Topic::Status => w.write_str(doc.status.kind),
         Topic::PauseReason if !o.known() => w.write_str("None"),
         Topic::PauseReason => w.write_str(doc.status.paused_by.unwrap_or("none")),
+        Topic::ChargeEnabled if !o.known() => w.write_str("None"),
+        Topic::ChargeEnabled => w.write_str(flag(o.charge_enabled())),
         Topic::ResumeIn
         | Topic::TemporaryLimitLeftS
         | Topic::BoostLeftS

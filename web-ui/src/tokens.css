@@ -97,6 +97,9 @@ a {
 /* The slider of the shared amount control, and of the current limit with its marks. */
 .track { position: relative; display: flex; padding-inline: 8px; }
 .track input { width: 100%; margin: 0; min-height: var(--target); accent-color: var(--ink); }
+/* Ticks under a slider, on the thumb's scale: 8 px of padding and half a thumb on each side. */
+.marks { position: absolute; inset: 32px 16px auto; height: 7px; pointer-events: none; }
+.marks span { position: absolute; width: 2px; height: 100%; background: var(--linestrong); }
 .legend { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 4px 10px; margin-top: -14px; padding-inline: 8px; font-size: .81rem; color: var(--muted); }
 
 /* A dialog of choices: the charging limit and Boost. */

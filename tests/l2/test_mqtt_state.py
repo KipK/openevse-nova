@@ -44,7 +44,7 @@ pytestmark = [
 
 AVAILABILITY = f"{BASE}/availability"
 # The topics of `api/mqtt.md` that exist with every option off, and those of the three options.
-ALWAYS = ("status pause_reason resume_in_s vehicle_connected closed_gates fault_code link warnings current_ma power_w "
+ALWAYS = ("status charge_enabled pause_reason resume_in_s vehicle_connected closed_gates fault_code link warnings current_ma power_w "
           "voltage_mv temperature_ddegc session_wh session_charge_time_s total_wh wifi_rssi_dbm mode current_limit_ma "
           "temporary_limit_ma temporary_limit_left_s permitted_ma limited_by installer_max_ma boost boost_left_s "
           "session_limit_kind session_limit_wh session_limit_used_wh session_limit_s session_limit_used_s "
@@ -52,7 +52,7 @@ ALWAYS = ("status pause_reason resume_in_s vehicle_connected closed_gates fault_
 OPTIONAL = ("solar_state solar_reason solar_hold_left_s solar_current_ma solar_power_w battery_power_w shedding_state "
             "shedding_reason shedding_current_ma shedding_power_limit_w grid_power_w schedule_in_slot "
             "schedule_goal_reached schedule_goal_wh schedule_next_change_s schedule_slots").split()
-MEASURED = ("current_ma", "power_w", "temperature_ddegc", "vehicle_connected", "pause_reason", "resume_in_s")
+MEASURED = ("charge_enabled", "current_ma", "power_w", "temperature_ddegc", "vehicle_connected", "pause_reason", "resume_in_s")
 SESSION_BOUND_B = 6456 + 600  # D8: the session before this change, and the bound of the whole change
 AGE_BOUND_S = 2.0
 ONLINE_BOUND_S = 10.0

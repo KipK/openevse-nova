@@ -45,6 +45,7 @@ const CHARGE: &[&str] = &[
     "session_charge_time",
     "total_energy",
     "wifi_signal",
+    "charge_enabled",
 ];
 const LIMITS: &[&str] = &[
     "charging_mode",
@@ -85,8 +86,6 @@ const SCHEDULE: &[&str] = &[
     "schedule_slots",
 ];
 const ACTIONS: &[&str] = &[
-    "pause",
-    "resume",
     "boost_until_unplugged",
     "stop_boost",
     "clear_session_limit",
@@ -142,7 +141,7 @@ fn the_table_holds_the_keys_of_the_design_once_each() {
             ACTIONS
         ])
     );
-    assert_eq!(table.len(), 62);
+    assert_eq!(table.len(), 61);
 }
 
 #[test]
@@ -427,7 +426,7 @@ fn every_value_reads_the_topic_of_the_design() {
         }
         read.insert(topic.to_owned());
     }
-    // Every state topic has its entity: 55 entities over 53 topics.
+    // Every state topic has its entity: 56 entities over 54 topics.
     let all: BTreeSet<_> = Topic::ALL.iter().map(|t| t.suffix().to_owned()).collect();
     assert_eq!(read, all);
 }
@@ -857,6 +856,14 @@ fn scenario_commands_turned_off() {
             "{key}"
         );
     }
+    let of_switch: Vec<_> = steps
+        .iter()
+        .filter(|(s, _)| s.row().key == "charge_enabled")
+        .map(|(s, _)| (s.component, s.message))
+        .collect();
+    assert_eq!(of_switch.len(), 2);
+    assert!(of_switch.contains(&(Component::BinarySensor, true)));
+    assert!(of_switch.contains(&(Component::Switch, false)));
 }
 
 #[test]
@@ -872,14 +879,28 @@ fn every_command_has_one_entity() {
     assert_eq!(actions, commands);
 }
 
-/// Scenario "Pause from a dashboard", the announcement's side.
+/// Scenario "Pause from a dashboard", the announcement's side: a switch that reads its topic, so
+/// Home Assistant is not optimistic, with its default payloads `ON` and `OFF`.
 #[test]
 fn scenario_pause_from_a_dashboard() {
-    let pause = config("pause", true, CHOICES);
-    assert_eq!(pause["cmd_t"], "~/set/pause");
-    assert_eq!(pause["pl_prs"], "PRESS");
-    assert_eq!(pause["def_ent_id"], "button.nova_a1b2c3_pause");
-    assert_eq!(pause.get("stat_t"), None);
+    let switch = config("charge_enabled", true, CHOICES);
+    assert_eq!(switch["cmd_t"], "~/set/charge_enabled");
+    assert_eq!(switch["stat_t"], "~/charge_enabled");
+    assert_eq!(switch["def_ent_id"], "switch.nova_a1b2c3_charge_enabled");
+    for member in ["opt", "optimistic", "pl_on", "pl_off", "val_tpl"] {
+        assert_eq!(switch.get(member), None, "{member}");
+    }
+}
+
+#[test]
+fn scenario_switch_without_commands() {
+    let sensor = config("charge_enabled", false, CHOICES);
+    assert_eq!(
+        sensor["def_ent_id"],
+        "binary_sensor.nova_a1b2c3_charge_enabled"
+    );
+    assert_eq!(sensor["stat_t"], "~/charge_enabled");
+    assert_eq!(sensor.get("cmd_t"), None);
 }
 
 #[test]
