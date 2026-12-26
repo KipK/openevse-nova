@@ -23,7 +23,7 @@ serde = { version = "1", default-features = false, features = ["derive"] }
 # JSON codec with fixed buffers (design D2); no std, no alloc.
 serde-json-core = { version = "0.6", default-features = false }
 # Bounded strings in the DTOs (PIN, hostname, SSID); already used by `rapi`.
-heapless = { version = "0.8", features = ["serde"] }
+heapless = { version = "0.9.4", features = ["serde"] }
 # PBKDF2-HMAC-SHA256 for the installer PIN (design D11, task 4.1). RustCrypto: no_std, no alloc,
 # maintained; `hmac::Hmac` clones a pre-keyed state, which is what makes the step resumable.
 # The 0.10 / 0.12 line keeps one `digest` major; Cargo.lock pins the exact versions.

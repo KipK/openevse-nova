@@ -14,7 +14,7 @@ license = "GPL-3.0-only"
 unsafe_code = "deny"
 
 [dependencies]
-heapless = "0.8"
+heapless = "0.9.4"
 
 [dev-dependencies]
 proptest = "1"

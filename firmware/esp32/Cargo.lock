@@ -34,7 +34,7 @@ dependencies = [
  "critical-section",
  "edge-captive",
  "evse-core",
- "heapless 0.8.0",
+ "heapless 0.9.4",
  "hmac",
  "rapi",
  "serde",
@@ -155,7 +155,7 @@ name = "config"
 version = "0.1.0"
 dependencies = [
  "evse-core",
- "heapless 0.8.0",
+ "heapless 0.9.4",
  "postcard",
  "rapi",
  "serde",
@@ -1364,7 +1364,7 @@ dependencies = [
 name = "evse-core"
 version = "0.1.0"
 dependencies = [
- "heapless 0.8.0",
+ "heapless 0.9.4",
  "rapi",
 ]
 
@@ -1472,7 +1472,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0bfb9eb618601c89945a70e254898da93b13be0388091d42117462b265bb3fad"
 dependencies = [
  "hash32",
- "serde",
  "stable_deref_trait",
 ]
 
@@ -1989,7 +1988,7 @@ checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
 name = "rapi"
 version = "0.1.0"
 dependencies = [
- "heapless 0.8.0",
+ "heapless 0.9.4",
 ]
 
 [[package]]

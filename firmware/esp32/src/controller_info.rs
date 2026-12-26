@@ -16,8 +16,7 @@ use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex as CS};
 use heapless::String;
 use rapi::typed::Version;
 
-/// The strings of one `$GV` reading, at the link's own bounds (24 B and 16 B; the link's
-/// `heapless` is another major version than this crate's, so they are copied through `&str`).
+/// The strings of one `$GV` reading.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ControllerStrings {
     pub firmware: String<24>,
@@ -47,19 +46,14 @@ pub fn publish(version: Option<&Version>) {
     };
     holder.0.lock(|slot| {
         let mut slot = slot.borrow_mut();
-        let unchanged = slot.as_ref().is_some_and(|s| {
-            s.firmware.as_str() == version.firmware.as_str()
-                && s.rapi.as_str() == version.rapi.as_str()
-        });
-        if !unchanged
-            // The bounds are the link's own (24 B and 16 B): a string that does not fit is not
-            // published rather than cut.
-            && let (Ok(firmware), Ok(rapi)) = (
-                String::try_from(version.firmware.as_str()),
-                String::try_from(version.rapi.as_str()),
-            )
-        {
-            *slot = Some(ControllerStrings { firmware, rapi });
+        let unchanged = slot
+            .as_ref()
+            .is_some_and(|s| s.firmware == version.firmware && s.rapi == version.rapi);
+        if !unchanged {
+            *slot = Some(ControllerStrings {
+                firmware: version.firmware.clone(),
+                rapi: version.rapi.clone(),
+            });
         }
     });
 }
