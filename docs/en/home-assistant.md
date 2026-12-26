@@ -16,6 +16,20 @@ To control the charger from Home Assistant, also tick **Accept commands**. **Any
 
 With load shedding or solar charging on, read [this](#before-you-change-an-option) before you save.
 
+## The card for your dashboard
+
+[**OpenEVSE Nova Card**](https://github.com/KipK/openevse-nova-card) shows your charger and controls it from a dashboard: state, power, current limit, mode, Boost, charge limit. You choose the charger, the card finds the rest.
+
+<img src="../images/home-assistant-card.png" alt="The card: solar charging at 2.5 kW, battery at 64% with a limit of 80%, current slider, mode, pause and Boost" width="320">
+
+You need Home Assistant 2026.11 or later, and an administrator account to install it.
+
+1. In Home Assistant, open **Settings** > **Marketplace** > **Add from link**.
+2. Paste `https://github.com/KipK/openevse-nova-card`, add it, then install **OpenEVSE Nova Card**.
+3. Reload the page. On your dashboard, add the card **OpenEVSE Nova** and choose your charger.
+
+Without **Accept commands**, the card only displays. To read it, or if something goes wrong, see [the guide of the card](https://github.com/KipK/openevse-nova-card/blob/main/docs/en/guide.md).
+
 ## What appears
 
 The names are in English, whatever the language of Home Assistant. When the charger has no power or no network, they all show as unavailable.
@@ -58,7 +72,7 @@ With **Accept commands** ticked you also get:
 
 - **Charge enabled** becomes a switch: off pauses, on resumes. If Nova refuses to resume, the switch stays off and **Command refused** says why. Do not use an automation that keeps turning it on: it would drop a session limit that was reached, and charging would start again. If the charger has a fault, trust **Status**, not this switch.
 - Buttons: **Boost until unplugged**, **Stop Boost**, **Clear session limit**.
-- **Temporary limit command**: a current in mA, a space, a duration in seconds (1 minute to 24 hours). `8000 7200` means 8 A for 2 hours. `0` removes it. The charger’s clock must be set. This field always shows `unknown`: read the result in **Temporary limit** and **Temporary limit left**.
+- **Temporary limit command**: a current in mA, a space, a duration in seconds (1 minute to 24 hours). `8000 7200` means 8 A for 2 hours. `0` removes it. The charger’s clock must be set. This field can show the last command sent, even if it was refused: read the result in **Temporary limit** and **Temporary limit left**.
 - **Command refused**: an event that says why a command was not applied.
 
 Five values become settings you can change: **Charging mode** (a list), **Current limit** (from 6 A to the installer maximum), **Boost time**, **Session energy limit** and **Session time limit**. For the last three, `0` means none. Otherwise use at least 15 minutes for Boost, 1 kWh for energy and 5 minutes for time. If the installer maximum is below 6 A, **Current limit** cannot be changed.

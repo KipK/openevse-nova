@@ -16,6 +16,20 @@ Pour piloter la borne depuis Home Assistant, cochez aussi **Accepter les command
 
 Si le délestage ou la charge solaire est activé, lisez [ceci](#avant-de-changer-une-option) avant d’enregistrer.
 
+## La carte pour votre tableau de bord
+
+[**OpenEVSE Nova Card**](https://github.com/KipK/openevse-nova-card) affiche votre borne et la pilote depuis un tableau de bord : état, puissance, limite de courant, mode, Boost, limite de charge. Vous choisissez la borne, la carte trouve le reste.
+
+<img src="../images/fr/home-assistant-card.png" alt="La carte : charge solaire à 2,5 kW, batterie à 64 % pour une limite de 80 %, curseur du courant, mode, pause et Boost" width="320">
+
+Il faut Home Assistant 2026.11 ou plus récent, et un compte administrateur pour l’installer.
+
+1. Dans Home Assistant, ouvrez **Paramètres** > **Marketplace** > **Ajouter grâce à un lien**.
+2. Collez `https://github.com/KipK/openevse-nova-card`, ajoutez-le, puis installez **OpenEVSE Nova Card**.
+3. Rechargez la page. Sur votre tableau de bord, ajoutez la carte **OpenEVSE Nova** et choisissez votre borne.
+
+Sans **Accepter les commandes**, la carte affiche seulement. Pour la lire ou en cas de problème, voyez [le guide de la carte](https://github.com/KipK/openevse-nova-card/blob/main/docs/fr/guide.md).
+
 ## Ce qui apparaît
 
 Les noms sont en anglais, quelle que soit la langue de Home Assistant. Quand la borne n’a plus de courant ou de réseau, tout s’affiche comme indisponible.
@@ -58,7 +72,7 @@ Avec **Accepter les commandes**, vous avez en plus :
 
 - **Charge enabled** devient un interrupteur : coupé, la charge est en pause ; activé, elle reprend. Si Nova refuse de reprendre, l’interrupteur reste coupé et **Command refused** dit pourquoi. N’utilisez pas d’automatisation qui le remet sans cesse sur activé : elle annulerait une limite de session atteinte, et la charge repartirait. En cas de défaut de la borne, fiez-vous à **Status**, pas à cet interrupteur.
 - Des boutons : **Boost until unplugged**, **Stop Boost**, **Clear session limit**.
-- **Temporary limit command** : un courant en mA, une espace, une durée en secondes (de 1 minute à 24 heures). `8000 7200` veut dire 8 A pendant 2 heures. `0` la supprime. La borne doit être à l’heure. Ce champ affiche toujours `unknown` : lisez le résultat dans **Temporary limit** et **Temporary limit left**.
+- **Temporary limit command** : un courant en mA, une espace, une durée en secondes (de 1 minute à 24 heures). `8000 7200` veut dire 8 A pendant 2 heures. `0` la supprime. La borne doit être à l’heure. Ce champ peut afficher la dernière commande envoyée, même si elle a été refusée : lisez le résultat dans **Temporary limit** et **Temporary limit left**.
 - **Command refused** : un évènement qui dit pourquoi une commande n’a pas été appliquée.
 
 Cinq valeurs deviennent des réglages modifiables : **Charging mode** (une liste), **Current limit** (de 6 A au maximum installateur), **Boost time**, **Session energy limit** et **Session time limit**. Pour les trois derniers, `0` veut dire aucun. Sinon, mettez au moins 15 minutes pour le Boost, 1 kWh pour l’énergie et 5 minutes pour la durée. Si le maximum installateur est sous 6 A, **Current limit** ne se modifie pas.
