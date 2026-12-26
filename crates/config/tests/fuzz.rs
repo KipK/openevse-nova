@@ -1,7 +1,7 @@
 //! Spec "Arbitrary stored bytes" (task 2.4) and "Arbitrary datagram" (task 4.4).
 //!
 //! Raw bytes rarely get past the CRC, and random payloads rarely get past the first field,
-//! so each DTO also has its own strategy: arbitrary field values, biased towards the
+//! so each kind also has its own strategy: arbitrary field values, biased towards the
 //! validity boundaries, encoded with the independent builders of `common`. Those tests
 //! count successful decodes and assert a minimum, so every validator (temporary limits,
 //! PIN records, system strings) is exercised, and compare each decode with an oracle
@@ -13,8 +13,8 @@ use std::cell::Cell;
 use common::*;
 use config::clock::{parse_reply, Refusal};
 use config::{
-    decode, decode_credentials, decode_installer, decode_system, decode_user, encode,
-    encode_version, Record, RecordKey, MAX_RECORD_LEN,
+    decode, decode_credentials, decode_installer, decode_system, decode_user, encode, Record,
+    RecordKey, MAX_RECORD_LEN,
 };
 use evse_core::charger::{LimitValue, Mode, TemporarySetting, UserSettings};
 use proptest::prelude::*;
@@ -92,11 +92,6 @@ fn assert_valid(rec: &Record) {
             }
         }
     }
-    // Only installer v1 holds a phase count never chosen (m2-load-shedding D8).
-    let encode = |rec: &Record| match rec {
-        Record::Installer(i) if i.phases_defaulted() => encode_version(rec, 1),
-        _ => encode(rec),
-    };
     let bytes = encode(rec).expect("a decoded record re-encodes");
     assert!(bytes.len() <= MAX_RECORD_LEN);
     let again = decode(rec.key(), &bytes).expect("a re-encoded record decodes");
@@ -182,6 +177,7 @@ fn user_fields() -> impl Strategy<Value = UserFields> {
         )
 }
 
+/// Up to the temporary limit: `user_record_payload` adds the rest.
 fn user_payload(f: &UserFields) -> Vec<u8> {
     let mut p = varint(u64::from(f.mode));
     p.extend(varint(u64::from(f.permanent_ma)));
@@ -194,13 +190,21 @@ fn user_payload(f: &UserFields) -> Vec<u8> {
     p
 }
 
+/// With no session limit and an empty schedule.
+fn user_record_payload(f: &UserFields) -> Vec<u8> {
+    let mut p = user_payload(f);
+    p.push(0);
+    p.extend(schedule_payload(&ScheduleFields::default()));
+    p
+}
+
 /// Independent oracle: the settings the fields stand for, if valid (design D3).
 fn user_oracle(f: &UserFields) -> Option<UserSettings> {
     let mode = match f.mode {
         0 => Mode::Normal,
         1 => Mode::Off,
         2 => Mode::Solar,
-        // Scheduled (3) needs the schedule of a v3 record.
+        // Scheduled (3) needs a schedule that is on.
         _ => return None,
     };
     let limit_ok = |ma: u32| (6_000..=80_000).contains(&ma);
@@ -235,7 +239,7 @@ fn user_oracle(f: &UserFields) -> Option<UserSettings> {
 fn user_records_with_arbitrary_fields() {
     let with_temporary = Cell::new(0u32);
     let decoded = count_cases(user_fields(), |f| {
-        let bytes = envelope(1, 1, &user_payload(&f));
+        let bytes = stored(1, &user_record_payload(&f));
         let got = decode_user(&bytes).ok();
         assert_eq!(got, user_oracle(&f), "{f:?}");
         check(RecordKey::User, &bytes);
@@ -255,7 +259,7 @@ fn user_records_with_arbitrary_fields() {
 #[test]
 fn installer_records_with_arbitrary_fields() {
     let decoded = count_cases(near_u32(6_000, 80_000), |ma| {
-        let bytes = envelope(2, 1, &varint(u64::from(ma)));
+        let bytes = installer_bytes(ma);
         let got = decode_installer(&bytes).ok().map(|i| i.max_current_ma());
         let expect = (6_000..=80_000).contains(&ma).then_some(ma);
         assert_eq!(got, expect, "{ma}");
@@ -282,7 +286,7 @@ fn credentials_records_with_arbitrary_fields() {
         p.extend(varint(u64::from(iterations)));
         p.extend(salt);
         p.extend(hash);
-        let bytes = envelope(4, 1, &p);
+        let bytes = stored(4, &p);
         let got = decode_credentials(&bytes).ok().map(|c| {
             (
                 c.installer_pin.alg,
@@ -344,9 +348,8 @@ fn system_records_with_arbitrary_fields() {
     let dropped = Cell::new(0u32);
     let decoded = count_cases(system_fields(), |(mv, host, ssid, psk, sntp, extra)| {
         let refs: Vec<&str> = extra.iter().map(String::as_str).collect();
-        let bytes = envelope(
+        let bytes = stored(
             3,
-            1,
             &system_payload_with(mv, &host, &ssid, &psk, &sntp, &refs),
         );
         check(RecordKey::System, &bytes);
@@ -382,11 +385,11 @@ fn system_records_with_arbitrary_fields() {
 
 // ---- whole envelopes ----
 
-/// Any DTO payload, or raw bytes.
+/// The payload of any kind, or raw bytes.
 fn payload() -> impl Strategy<Value = Vec<u8>> {
     prop_oneof![
         prop::collection::vec(any::<u8>(), 0..=1024),
-        user_fields().prop_map(|f| user_payload(&f)),
+        user_fields().prop_map(|f| user_record_payload(&f)),
         (user_fields(), prop::collection::vec(any::<u8>(), 0..60)).prop_map(|(f, tail)| {
             // No session limit, then a schedule that is on with one slot, then anything.
             let mut p = user_payload(&f);
@@ -394,7 +397,7 @@ fn payload() -> impl Strategy<Value = Vec<u8>> {
             p.extend(tail);
             p
         }),
-        near_u32(6_000, 80_000).prop_map(|ma| varint(u64::from(ma))),
+        near_u32(6_000, 80_000).prop_map(|ma| payload_of(&installer_bytes(ma)).to_vec()),
         system_fields().prop_map(|(mv, h, s, p, n, x)| {
             let refs: Vec<&str> = x.iter().map(String::as_str).collect();
             system_payload_with(mv, &h, &s, &p, &n, &refs)
@@ -417,7 +420,7 @@ proptest! {
     #[test]
     fn scenario_arbitrary_stored_bytes_with_valid_crc(
         key_byte in prop_oneof![1u8..=4, any::<u8>()],
-        version in prop_oneof![0u8..=4, any::<u8>()],
+        version in prop_oneof![3 => Just(0x80u8), 1 => any::<u8>()],
         payload in payload(),
     ) {
         let bytes = envelope(key_byte, version, &payload);
@@ -454,11 +457,13 @@ proptest! {
 #[test]
 fn oracle_runs_on_valid_records() {
     for (name, key) in [
-        ("user_v1_off_12000.bin", RecordKey::User),
-        ("user_v1_temporary.bin", RecordKey::User),
-        ("installer_v1_32000.bin", RecordKey::Installer),
-        ("system_v1.bin", RecordKey::System),
-        ("credentials_v1.bin", RecordKey::Credentials),
+        ("user_80.bin", RecordKey::User),
+        ("installer_80.bin", RecordKey::Installer),
+        ("system_80.bin", RecordKey::System),
+        ("credentials_80.bin", RecordKey::Credentials),
+        ("provisioning_80.bin", RecordKey::Provisioning),
+        ("energy_80.bin", RecordKey::Energy),
+        ("mqtt_80.bin", RecordKey::Mqtt),
     ] {
         let rec = decode(key, &golden(name)).unwrap();
         assert_valid(&rec);

@@ -56,7 +56,6 @@ fn assert_no_pair(bytes: &[u8]) {
         return;
     }
     let s = decode_user_record(bytes).expect("readable").schedule;
-    assert_eq!(bytes[1], 3);
     assert!(s.enabled && !s.slots.as_slice().is_empty() && s.zone.is_some());
 }
 
@@ -174,8 +173,8 @@ impl Unit {
 // ---- 2.1 the value and its record ----
 
 #[test]
-fn golden_user_v3_record() {
-    let bytes = golden("user_v3_schedule.bin");
+fn golden_user_record() {
+    let bytes = golden("user_80.bin");
     let fields = ScheduleFields {
         sun_outside: true,
         goal_wh: Some(15_000),
@@ -191,7 +190,7 @@ fn golden_user_v3_record() {
     };
     assert_eq!(
         bytes,
-        user_v3_bytes(SCHEDULED, 12_000, Some(LIMIT), &fields)
+        user_schedule_bytes(SCHEDULED, 12_000, Some(LIMIT), &fields)
     );
     assert_eq!(decode_user_record(&bytes), Ok(record));
     assert_eq!(
@@ -200,30 +199,12 @@ fn golden_user_v3_record() {
     );
 }
 
-/// The released bytes read without a schedule, and are written back unchanged.
+/// Each part of the schedule is stored without the others, with and without a session limit.
 #[test]
-fn golden_v1_and_v2_records_are_unchanged() {
-    for name in [
-        "user_v1_off_12000.bin",
-        "user_v1_temporary.bin",
-        "user_v2_limit.bin",
-    ] {
-        let bytes = golden(name);
-        let record = decode_user_record(&bytes).expect(name);
-        assert_eq!(record.schedule, Schedule::default());
-        assert_eq!(
-            encode(&Record::User(record)).expect(name).to_vec(),
-            bytes,
-            "{name}"
-        );
-    }
-}
-
-/// Anything of the schedule alone needs v3; nothing of it needs v1 or v2.
-#[test]
-fn the_version_follows_the_value() {
+fn each_part_of_the_schedule_is_stored_alone() {
     let nothing = ScheduleFields::default();
-    let parts = [
+    let schedules = [
+        nothing.clone(),
         ScheduleFields {
             slots: vec![(1, 0, 60)],
             ..nothing.clone()
@@ -238,26 +219,20 @@ fn the_version_follows_the_value() {
         },
         ScheduleFields {
             zone: Some(ZoneFields::paris()),
-            ..nothing.clone()
+            ..nothing
         },
         ScheduleFields::nights(),
     ];
     for (limit, stored) in [(None, None), (Some(energy_limit()), Some(LIMIT))] {
-        let encoded = |s: &ScheduleFields| {
+        for s in &schedules {
             let record = UserRecord {
                 settings: user(Mode::Normal),
                 limit,
                 schedule: s.value().expect("fits"),
             };
-            encode(&Record::User(record)).expect("valid").to_vec()
-        };
-        let old = match stored {
-            None => user_bytes(false, 16_000, None),
-            Some(l) => user_v2_bytes(NORMAL, 16_000, l),
-        };
-        assert_eq!(encoded(&nothing), old);
-        for s in &parts {
-            assert_eq!(encoded(s), user_v3_bytes(NORMAL, 16_000, stored, s));
+            let bytes = encode(&Record::User(record)).expect("valid").to_vec();
+            assert_eq!(bytes, user_schedule_bytes(NORMAL, 16_000, stored, s));
+            assert_eq!(decode_user_record(&bytes), Ok(record));
         }
     }
 }
@@ -277,7 +252,7 @@ fn scenario_unit_that_never_used_a_schedule() {
         [
             user_mode_bytes(NORMAL, 20_000, None),
             user_mode_bytes(2, 20_000, None),
-            user_v2_bytes(2, 20_000, LIMIT),
+            user_limit_bytes(2, 20_000, LIMIT),
         ]
     );
 }
@@ -378,7 +353,7 @@ fn scenario_damaged_slot() {
     let refused = refused_schedules().into_iter().map(|(_, s)| s);
     for s in refused.chain(unfit) {
         let mut flash = unit(&installer_bytes(32_000));
-        flash.insert(1, user_v3_bytes(NORMAL, 16_000, None, &s));
+        flash.insert(1, user_schedule_bytes(NORMAL, 16_000, None, &s));
         let m = load(&flash);
         assert!(
             matches!(m.boot_status(RecordKey::User), RecordStatus::Unreadable(_)),
@@ -390,7 +365,7 @@ fn scenario_damaged_slot() {
         assert!(m.warnings().user_settings_lost);
     }
     // The bytes themselves are not what is refused.
-    let bytes = user_v3_bytes(NORMAL, 16_000, None, &ScheduleFields::nights());
+    let bytes = user_schedule_bytes(NORMAL, 16_000, None, &ScheduleFields::nights());
     assert!(decode_user_record(&bytes).is_ok());
 }
 
@@ -413,14 +388,8 @@ fn scenario_pair_in_the_stored_record() {
         },
         ScheduleFields::default(),
     ];
-    let mut records: Vec<Vec<u8>> = pairs
-        .iter()
-        .map(|s| user_v3_bytes(SCHEDULED, 16_000, None, s))
-        .collect();
-    // The formats that hold no schedule.
-    records.push(user_mode_bytes(SCHEDULED, 16_000, None));
-    records.push(user_v2_bytes(SCHEDULED, 16_000, LIMIT));
-    for bytes in records {
+    for s in &pairs {
+        let bytes = user_schedule_bytes(SCHEDULED, 16_000, None, s);
         assert!(matches!(
             decode_user_record(&bytes),
             Err(DecodeError::Invalid(_))
@@ -445,14 +414,13 @@ fn scenario_pair_in_the_stored_record() {
 
 /// A whole valid payload and one byte more, its check correct.
 #[test]
-fn a_v3_record_with_a_byte_too_many_is_unreadable() {
-    let whole = user_v3_bytes(SCHEDULED, 16_000, Some(LIMIT), &ScheduleFields::nights());
+fn a_record_with_a_byte_too_many_is_unreadable() {
+    let whole = user_schedule_bytes(SCHEDULED, 16_000, Some(LIMIT), &ScheduleFields::nights());
     assert!(decode_user_record(&whole).is_ok());
     for extra in [0, 1, 0xff] {
-        let mut payload = whole[2..whole.len() - 4].to_vec();
-        payload.push(extra);
+        let payload = [payload_of(&whole), &[extra]].concat();
         assert_eq!(
-            decode_user_record(&envelope(1, 3, &payload)),
+            decode_user_record(&stored(1, &payload)),
             Err(DecodeError::Payload)
         );
     }
@@ -532,7 +500,7 @@ proptest! {
             limit: limit.then(energy_limit),
             schedule,
         };
-        let stored = user_v3_bytes(
+        let stored = user_schedule_bytes(
             if s.enabled { SCHEDULED } else { OFF },
             16_000,
             limit.then_some(LIMIT),
@@ -541,9 +509,7 @@ proptest! {
         match encode(&Record::User(record)) {
             Ok(bytes) => {
                 prop_assert!(schedule.is_valid());
-                if s != ScheduleFields::default() {
-                    prop_assert_eq!(bytes.to_vec(), stored);
-                }
+                prop_assert_eq!(bytes.to_vec(), stored);
                 prop_assert_eq!(decode_user_record(&bytes), Ok(record));
             }
             Err(_) => {
@@ -553,9 +519,9 @@ proptest! {
         }
     }
 
-    /// A valid v2 part, then anything: no panic, and whatever reads is valid.
+    /// Damage under a valid check: no panic, and whatever reads is valid.
     #[test]
-    fn arbitrary_v3_bytes(
+    fn damaged_user_payloads(
         mode in 0u8..=4,
         cut in 0usize..90,
         at in 0usize..90,
@@ -563,8 +529,8 @@ proptest! {
         tail in proptest::collection::vec(any::<u8>(), 0..4),
     ) {
         // Damage of a real payload: random bytes alone seldom pass the first fields.
-        let whole = user_v3_bytes(mode, 16_000, None, &ScheduleFields::nights());
-        let mut p = whole[2..whole.len() - 4].to_vec();
+        let whole = user_schedule_bytes(mode, 16_000, None, &ScheduleFields::nights());
+        let mut p = payload_of(&whole).to_vec();
         if let Some(b) = p.get_mut(at) {
             *b ^= flip;
         }
@@ -572,7 +538,7 @@ proptest! {
             p.truncate(cut);
             p.extend(tail);
         }
-        let bytes = envelope(1, 3, &p);
+        let bytes = stored(1, &p);
         if let Ok(record) = decode_user_record(&bytes) {
             prop_assert!(record.schedule.is_valid());
             assert_no_pair(&bytes);
@@ -866,7 +832,7 @@ fn scenario_scheduled_stored_late_when_heap_is_low() {
 #[test]
 fn a_schedule_is_stored_while_the_limits_are_held() {
     let mut flash = unit(&installer_bytes(32_000));
-    flash.insert(2, vec![2, 1, 0]);
+    flash.insert(2, vec![2, 0x80, 0]);
     let mut r = Rig::marked(flash);
     let mut live = r.m.boot_settings();
     live.permanent_ma = 6_000;
@@ -876,7 +842,7 @@ fn a_schedule_is_stored_while_the_limits_are_held() {
     r.flush();
     assert_eq!(
         r.flash[&1],
-        user_v3_bytes(NORMAL, 16_000, None, &ScheduleFields::nights())
+        user_schedule_bytes(NORMAL, 16_000, None, &ScheduleFields::nights())
     );
 }
 
@@ -898,7 +864,7 @@ fn a_commissioning_keeps_the_schedule() {
     assert_eq!(key, RecordKey::User);
     assert_eq!(
         bytes.to_vec(),
-        user_v3_bytes(SCHEDULED, 32_000, None, &ScheduleFields::nights())
+        user_schedule_bytes(SCHEDULED, 32_000, None, &ScheduleFields::nights())
     );
 }
 
@@ -934,7 +900,7 @@ fn a_factory_reset_during_a_write_with_a_schedule() {
         let nights = ScheduleFields::nights();
         assert_eq!(
             bytes.to_vec(),
-            user_v3_bytes(SCHEDULED, 16_000, None, &nights)
+            user_schedule_bytes(SCHEDULED, 16_000, None, &nights)
         );
         // The API applies Off, then starts the reset.
         u.live.mode = Mode::Off;
@@ -964,150 +930,65 @@ fn a_factory_reset_during_a_write_with_a_schedule() {
 
 // ---- 2.3 before the image mark ----
 
-/// The user record as the image before this change reads it (v1 and v2).
-mod previous_image {
-    use serde::Deserialize;
-
-    #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
-    pub enum Mode {
-        Normal,
-        Off,
-        Solar,
-    }
-
-    #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
-    pub enum Value {
-        DurationS(u32),
-        EnergyWh(u32),
-    }
-
-    /// Settings, then in v2 the session limit: value, `from`, reached.
-    pub type User = (
-        (Mode, u32, Option<(u32, u64, u64)>),
-        Option<(Value, u32, bool)>,
-    );
-
-    pub fn decode(record: &[u8]) -> Option<User> {
-        let payload = &record[2..record.len() - 4];
-        match record[1] {
-            1 => Some((read(payload)?, None)),
-            2 => read(payload),
-            _ => None,
-        }
-    }
-
-    fn read<'a, T: Deserialize<'a>>(payload: &'a [u8]) -> Option<T> {
-        match postcard::take_from_bytes(payload) {
-            Ok((value, [])) => Some(value),
-            _ => None,
-        }
-    }
-}
-
+/// The schedule is in the format that the previous image reads: it is stored before the mark, and the
+/// mark writes nothing more.
 #[test]
 fn scenario_scheduled_before_the_image_mark() {
-    // With and without a user record that the previous image reads, and with a limit.
-    for record in [
-        user_bytes(false, 16_000, None),
-        user_v2_bytes(NORMAL, 16_000, LIMIT),
+    let nights_fields = ScheduleFields::nights();
+    for (record, limit) in [
+        (user_bytes(false, 16_000, None), None),
+        (user_limit_bytes(NORMAL, 16_000, LIMIT), Some(LIMIT)),
     ] {
-        let mut u = Unit::booted(record.clone(), false);
+        let mut u = Unit::booted(record, false);
         u.run(1_000);
+        let at = u.r.now;
         u.put(&nights());
         u.run(40_000);
-        assert!(u.writes.is_empty() && !u.r.m.user_write_pending());
-        let at = u.r.now;
+        assert_eq!(u.write_times(), [at + LIMIT_WRITE_DELAY_MS]);
         u.mode(Mode::Scheduled);
-        // In force at once; what is written is Off, at once and in the format read.
-        assert_eq!(u.r.m.schedule(), &nights());
-        assert_eq!(u.write_times(), [at]);
-        assert_eq!(u.bytes()[1], record[1]);
-        u.run(60_000);
-        assert_eq!(u.writes.len(), 1);
-        let (settings, limit) =
-            previous_image::decode(u.bytes()).expect("readable after a rollback");
-        assert_eq!(settings, (previous_image::Mode::Off, 16_000, None));
-        assert_eq!(limit.is_some(), u.limit.is_some());
-        // The mark instead of a rollback: both are stored.
-        u.r.m.image_confirmed();
-        u.run(100);
-        assert_eq!(u.stored().settings.mode, Mode::Scheduled);
-        assert_eq!(u.stored().schedule, nights());
-        assert_eq!(u.stored().limit, u.limit);
-        u.run(60_000);
+        assert_eq!(
+            u.bytes(),
+            user_schedule_bytes(SCHEDULED, 16_000, limit, &nights_fields)
+        );
         assert_eq!(u.writes.len(), 2);
+        u.r.m.image_confirmed();
+        u.run(60_000);
+        assert_eq!(u.writes.len(), 2, "nothing left to write at the mark");
     }
 }
 
-/// The schedule alone waits for the mark, then is stored.
-#[test]
-fn a_schedule_waits_for_the_image_mark() {
-    let mut u = Unit::booted(user_bytes(false, 16_000, None), false);
-    u.put(&nights());
-    u.run(60_000);
-    assert!(u.writes.is_empty());
-    u.r.m.image_confirmed();
-    u.run(LIMIT_WRITE_DELAY_MS + 100);
-    assert_eq!(u.writes.len(), 1);
-    assert_eq!(u.stored().schedule, nights());
-}
-
-/// A change to Off never waits for the mark, whatever the schedule is.
+/// A change to Off never waits for the mark, and takes the schedule and the session limit with it.
 #[test]
 fn off_before_the_image_mark_is_stored_at_once() {
-    let mut u = Unit::booted(user_bytes(false, 16_000, None), false);
+    let mut u = Unit::booted(user_limit_bytes(NORMAL, 16_000, LIMIT), false);
     u.put(&nights());
     u.mode(Mode::Off);
     assert_eq!(u.write_times(), [0]);
-    assert_eq!(u.bytes(), user_bytes(true, 16_000, None));
+    assert_eq!(
+        u.bytes(),
+        user_schedule_bytes(OFF, 16_000, Some(LIMIT), &ScheduleFields::nights())
+    );
 }
 
 #[test]
 fn scenario_cleared_before_the_image_mark() {
-    let read = user_v3_bytes(OFF, 16_000, None, &ScheduleFields::nights());
-    let mut u = Unit::booted(read, false);
-    u.run(1_000);
-    let at = u.r.now;
-    u.put(&Schedule::default());
-    u.run(LIMIT_WRITE_DELAY_MS);
-    assert_eq!(u.write_times(), [at + LIMIT_WRITE_DELAY_MS]);
-    let v1 = user_bytes(true, 16_000, None);
-    assert_eq!(u.bytes(), v1);
-    assert!(previous_image::decode(u.bytes()).is_some());
-    u.r.m.image_confirmed();
-    u.run(60_000);
-    assert_eq!(u.writes.len(), 1, "nothing left to write at the mark");
-    assert!(!u.r.m.user_write_pending());
-}
-
-#[test]
-fn scenario_cleared_before_the_image_mark_with_a_session_limit() {
-    let read = user_v3_bytes(OFF, 16_000, Some(LIMIT), &ScheduleFields::nights());
-    let mut u = Unit::booted(read, false);
-    assert_eq!(u.limit, Some(energy_limit()));
-    u.put(&Schedule::default());
-    u.run(LIMIT_WRITE_DELAY_MS);
-    assert_eq!(u.bytes(), user_v2_bytes(OFF, 16_000, LIMIT));
-    let (settings, limit) = previous_image::decode(u.bytes()).expect("readable");
-    assert_eq!(settings.0, previous_image::Mode::Off);
-    let value = previous_image::Value::EnergyWh(10_000);
-    assert_eq!(limit, Some((value, 6_000, false)));
-    u.r.m.image_confirmed();
-    u.run(60_000);
-    assert_eq!(u.writes.len(), 1);
-}
-
-/// Over a record read in v3, everything may be written before the mark: a session limit is not
-/// dropped by the next write.
-#[test]
-fn a_record_read_with_a_schedule_keeps_its_session_limit_before_the_mark() {
-    let nights = ScheduleFields::nights();
-    let read = user_v3_bytes(SCHEDULED, 16_000, Some(LIMIT), &nights);
-    let mut u = Unit::booted(read, false);
-    u.run(60_000);
-    assert!(u.writes.is_empty(), "nothing changed");
-    u.mode(Mode::Off);
-    assert_eq!(u.bytes(), user_v3_bytes(OFF, 16_000, Some(LIMIT), &nights));
+    for (limit, cleared) in [
+        (None, user_bytes(true, 16_000, None)),
+        (Some(LIMIT), user_limit_bytes(OFF, 16_000, LIMIT)),
+    ] {
+        let read = user_schedule_bytes(OFF, 16_000, limit, &ScheduleFields::nights());
+        let mut u = Unit::booted(read, false);
+        u.run(1_000);
+        let at = u.r.now;
+        u.put(&Schedule::default());
+        u.run(LIMIT_WRITE_DELAY_MS);
+        assert_eq!(u.write_times(), [at + LIMIT_WRITE_DELAY_MS]);
+        assert_eq!(u.bytes(), cleared);
+        u.r.m.image_confirmed();
+        u.run(60_000);
+        assert_eq!(u.writes.len(), 1, "nothing left to write at the mark");
+        assert!(!u.r.m.user_write_pending());
+    }
 }
 
 // ---- INV9, INV10 ----
@@ -1115,21 +996,11 @@ fn a_record_read_with_a_schedule_keeps_its_session_limit_before_the_mark() {
 /// The user record at boot.
 #[derive(Clone, Copy, Debug)]
 enum Read {
-    V1,
-    V2,
-    V3,
+    Plain,
+    WithLimit,
+    WithSchedule,
     Absent,
     Unreadable,
-}
-
-impl Read {
-    fn version(self) -> u8 {
-        match self {
-            Read::V1 | Read::Absent | Read::Unreadable => 1,
-            Read::V2 => 2,
-            Read::V3 => 3,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1194,11 +1065,11 @@ proptest! {
     /// INV9: in any order of modes, schedules, observations and writes, with a power cut at any
     /// step, no record pairs mode Scheduled with a missing schedule. INV10: at the end, whatever is
     /// under way, a mode that buys less than the stored one is the next user write, at once or
-    /// [`RETRY_MS`] after a failed one, with the schedule and the limit that the record may hold.
+    /// [`RETRY_MS`] after a failed one, with the schedule and the limit in force.
     #[test]
     fn inv9_inv10_no_pair_and_a_mode_that_buys_less_never_waits(
-        read in prop_oneof![Just(Read::V1), Just(Read::V2), Just(Read::V3), Just(Read::Absent),
-                            Just(Read::Unreadable)],
+        read in prop_oneof![Just(Read::Plain), Just(Read::WithLimit), Just(Read::WithSchedule),
+                            Just(Read::Absent), Just(Read::Unreadable)],
         commissioned in any::<bool>(),
         last_ok in any::<bool>(),
         target in mode(),
@@ -1206,18 +1077,18 @@ proptest! {
     ) {
         let mut flash = unit(&installer_bytes(32_000));
         match read {
-            Read::V1 => {}
-            Read::V2 => {
-                flash.insert(1, user_v2_bytes(NORMAL, 16_000, LIMIT));
+            Read::Plain => {}
+            Read::WithLimit => {
+                flash.insert(1, user_limit_bytes(NORMAL, 16_000, LIMIT));
             }
-            Read::V3 => {
-                flash.insert(1, user_v3_bytes(SCHEDULED, 16_000, None, &ScheduleFields::nights()));
+            Read::WithSchedule => {
+                flash.insert(1, user_schedule_bytes(SCHEDULED, 16_000, None, &ScheduleFields::nights()));
             }
             Read::Absent => {
                 flash.remove(&1);
             }
             Read::Unreadable => {
-                flash.insert(1, vec![1, 1, 0]);
+                flash.insert(1, vec![1, 0x80, 0]);
             }
         }
         // Without an installer record the stored currents are held (`hold_limits`).
@@ -1228,7 +1099,6 @@ proptest! {
         let mut now = 0;
         let mut live = m.boot_settings();
         let mut limit = m.boot_session_limit();
-        let mut confirmed = false;
         let mut in_flight: Option<Vec<u8>> = None;
         let mut failed = false;
         m.observe_user(now, &live, limit);
@@ -1241,10 +1111,7 @@ proptest! {
                     let _ = m.set_schedule(now, &schedule_of(n));
                 }
                 Event::Limit(on) => limit = on.then(energy_limit),
-                Event::Confirm => {
-                    confirmed = true;
-                    m.image_confirmed();
-                }
+                Event::Confirm => m.image_confirmed(),
                 Event::Wait(ms) => {
                     now += ms;
                     m.observe_user(now, &live, limit);
@@ -1257,7 +1124,6 @@ proptest! {
                         prop_assert_eq!(key, RecordKey::User);
                         assert_no_pair(&bytes);
                         prop_assert!(decode_user_record(&bytes).is_ok());
-                        prop_assert!(confirmed || bytes[1] <= read.version());
                         in_flight = Some(bytes.to_vec());
                     }
                 }
@@ -1283,9 +1149,8 @@ proptest! {
                 flash.insert(1, bytes);
             }
         }
-        let holds = |version| confirmed || version <= read.version();
         let expected = match target {
-            Mode::Scheduled if !(schedule.enabled && holds(3)) => Mode::Off,
+            Mode::Scheduled if !schedule.enabled => Mode::Off,
             mode => mode,
         };
         // A fresh unit is as if mode Normal were stored; a lost record is replaced by Off at once.
@@ -1306,9 +1171,8 @@ proptest! {
             assert_no_pair(&bytes);
             let written = decode_user_record(&bytes).expect("readable");
             prop_assert_eq!(written.settings.mode, expected);
-            prop_assert_eq!(written.limit, limit.filter(|_| holds(2)));
-            let kept = if holds(3) { schedule } else { Schedule::default() };
-            prop_assert_eq!(written.schedule, kept);
+            prop_assert_eq!(written.limit, limit);
+            prop_assert_eq!(written.schedule, schedule);
         }
     }
 }

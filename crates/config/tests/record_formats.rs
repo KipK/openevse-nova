@@ -1,18 +1,17 @@
-//! Record formats wait for the image mark (change `m1-ota`, design D7, task 2.7): until the
-//! running image is confirmed, an existing record is written in the version it was read in,
-//! an absent one only in a rollback-safe format, and other writes wait for the mark. L1.
+//! Which records are written before the image mark (`m1-ota` D7, evolve-nvs-config D4), and storage
+//! that an earlier format left (D5). L1.
 //!
-//! Every kind is version 1 today, so a "fake new kind" is a rollback-safe set that leaves a
-//! kind out, and a "fake version 2" is a `current` of 2 given to the [`FormatGate`] (this image
-//! has no v2 encoder to write one with).
+//! Every kind of the previous image is in [`ROLLBACK_SAFE`] at its current version, so a "fake new
+//! kind" is a set that leaves a kind out.
 mod common;
 
 use common::*;
 use config::{
-    decode_user, Completion, ConfigManager, FormatGate, Op, RecordFormat, RecordKey, Secret,
+    current_version, decode_installer, decode_user, storage_not_converted, Completion,
+    ConfigManager, DecodeError, Op, PinStatus, RecordFormat, RecordKey, RecordStatus, Secret,
     StageError, Step, SystemConfig, ROLLBACK_SAFE,
 };
-use evse_core::charger::{Mode, UserSettings};
+use evse_core::charger::{LimitValue, Mode, SessionLimit, UserSettings};
 
 const DEVICE_ID: [u8; 3] = [1, 2, 3];
 const PSK: &str = "k7Tq-93xZ_mA";
@@ -20,23 +19,31 @@ const PSK: &str = "k7Tq-93xZ_mA";
 /// The real set without the provisioning record: it stands for a kind the previous image
 /// does not know.
 const WITHOUT_PROVISIONING: &[RecordFormat] = &[
-    (RecordKey::User, 1),
-    (RecordKey::Installer, 1),
-    (RecordKey::System, 1),
-    (RecordKey::Credentials, 1),
+    (RecordKey::User, 0x80),
+    (RecordKey::Installer, 0x80),
+    (RecordKey::System, 0x80),
+    (RecordKey::Credentials, 0x80),
 ];
+
+type Records = Vec<(RecordKey, Vec<u8>)>;
 
 fn load(records: &[(RecordKey, Vec<u8>)]) -> ConfigManager {
     let stored: Vec<(RecordKey, &[u8])> = records.iter().map(|(k, b)| (*k, b.as_slice())).collect();
     ConfigManager::load(&stored, DEVICE_ID)
 }
 
-fn commissioned() -> Vec<(RecordKey, Vec<u8>)> {
+fn commissioned() -> Records {
     vec![
         (RecordKey::User, user_bytes(false, 16_000, None)),
         (RecordKey::Installer, installer_bytes(32_000)),
         (RecordKey::Credentials, credentials_bytes(1, 2)),
     ]
+}
+
+fn commissioned_with_installer(installer: Vec<u8>) -> Records {
+    let mut records = commissioned();
+    records[1].1 = installer;
+    records
 }
 
 fn leak(set: Vec<RecordFormat>) -> &'static [RecordFormat] {
@@ -83,6 +90,14 @@ fn written(op: &Op) -> (RecordKey, &[u8]) {
     }
 }
 
+/// The one record written.
+fn only(ops: &[Op]) -> (RecordKey, &[u8]) {
+    let [op] = ops else {
+        panic!("one write expected, got {ops:?}");
+    };
+    written(op)
+}
+
 fn settings(mode: Mode, permanent_ma: u32) -> UserSettings {
     UserSettings {
         mode,
@@ -91,70 +106,101 @@ fn settings(mode: Mode, permanent_ma: u32) -> UserSettings {
     }
 }
 
+// ---- before the mark ----
+
 #[test]
-fn rollback_safe_lists_every_kind_at_its_current_version() {
-    // Today the rule costs nothing (D7). A format bump must revisit this set.
-    // The energy record is a new kind, installer v2 to v4 new versions: they wait for the mark,
-    // except a single-phase installer record, written in v1 (m2-phases-energy-meter D9). The MQTT
-    // record is a new kind too (m2-mqtt-client A10).
-    for key in RecordKey::ALL.into_iter().filter(|k| {
-        !matches!(
-            k,
-            RecordKey::User | RecordKey::Energy | RecordKey::Installer | RecordKey::Mqtt
-        )
-    }) {
-        assert!(
-            ROLLBACK_SAFE.contains(&(key, config::current_version(key))),
+fn rollback_safe_lists_every_kind_but_energy_and_mqtt_at_its_current_version() {
+    for key in RecordKey::ALL {
+        let waits = matches!(key, RecordKey::Energy | RecordKey::Mqtt);
+        assert_eq!(
+            ROLLBACK_SAFE.contains(&(key, current_version(key))),
+            !waits,
             "{key:?}"
         );
     }
-    assert!(ROLLBACK_SAFE
-        .iter()
-        .all(|(k, _)| !matches!(k, RecordKey::Energy | RecordKey::Mqtt)));
-    // The user record: v1 without a session limit nor a schedule, v2 and v3 with one, after the
-    // mark (m2-session-limits D6, m2-schedule-boost D8).
-    assert_eq!(config::current_version(RecordKey::User), 3);
-    assert!(ROLLBACK_SAFE.contains(&(RecordKey::User, 1)));
-    for version in [2, 3] {
-        assert!(!ROLLBACK_SAFE.contains(&(RecordKey::User, version)));
-    }
-    assert_eq!(config::current_version(RecordKey::Installer), 4);
-    assert_eq!(config::current_version(RecordKey::Mqtt), 5);
-    assert!(ROLLBACK_SAFE.contains(&(RecordKey::Installer, 1)));
-    for version in [2, 3, 4] {
-        assert!(!ROLLBACK_SAFE.contains(&(RecordKey::Installer, version)));
-    }
-    let mut m = load(&[]);
-    m.stage_provisioning(Secret::from_bytes(PSK.as_bytes()).expect("fits"))
-        .expect("valid");
-    assert!(!m.is_image_confirmed());
-    assert!(!m.writes_wait_for_mark());
-    assert_eq!(drain(&mut m, 0).0.len(), 1, "written before the mark");
+    assert_eq!(ROLLBACK_SAFE.len(), 5, "one version of each");
 }
 
 #[test]
 fn scenario_change_during_the_first_30_s() {
-    // Even with a set that does not list the user record, the existing record is rewritten
-    // in the version it was read in.
+    // Even with a set that does not list the user record: it carries the Off.
     for set in [ROLLBACK_SAFE, &[][..]] {
         let mut m = load(&commissioned()).with_rollback_safe(set);
         m.observe_user(5_000, &settings(Mode::Normal, 20_000), None);
         assert!(drain(&mut m, 5_000).0.is_empty(), "limits wait 30 s");
         let (ops, completions) = drain(&mut m, 35_000);
-        let [op] = ops.as_slice() else {
-            panic!("one write expected, got {ops:?}");
-        };
-        let (key, bytes) = written(op);
-        assert_eq!(key, RecordKey::User);
-        assert_eq!(bytes.get(1), Some(&1), "the version read at boot");
-        // The previous image's decoder (v1) reads it after a rollback.
-        assert_eq!(decode_user(bytes).expect("readable").permanent_ma, 20_000);
+        assert_eq!(
+            only(&ops),
+            (RecordKey::User, &user_bytes(false, 20_000, None)[..])
+        );
         assert_eq!(completions, [Completion::UserStored]);
     }
-    // Fake version 2: this image would write v2, the record was read in v1.
-    let mut gate = FormatGate::new(&[(RecordKey::User, 1)]);
-    gate.found(RecordKey::User, 1);
-    assert_eq!(gate.write_version(RecordKey::User, 2), Some(1));
+}
+
+/// evolve-nvs-config D4: everything a user or an installer can choose is in the one version, so
+/// nothing of it waits for the mark or is lost by a rollback.
+#[test]
+fn a_schedule_a_session_limit_and_three_phases_are_stored_before_the_mark() {
+    let mut m = load(&commissioned());
+    let schedule = ScheduleFields::nights();
+    m.set_schedule(0, &schedule.value().expect("fits"))
+        .expect("valid");
+    let limit = SessionLimit {
+        value: LimitValue::EnergyWh(10_000),
+        from: 0,
+        reached: false,
+    };
+    m.observe_user(0, &settings(Mode::Scheduled, 16_000), Some(limit));
+    let (ops, _) = drain(&mut m, 0);
+    assert_eq!(
+        only(&ops),
+        (
+            RecordKey::User,
+            &user_schedule_bytes(3, 16_000, Some((1, 10_000, 0, false)), &schedule)[..]
+        )
+    );
+
+    m.stage_installer(0, 32_000, 3).expect("claimed");
+    assert!(!m.writes_wait_for_mark());
+    let (ops, completions) = drain(&mut m, 0);
+    assert_eq!(
+        only(&ops),
+        (RecordKey::Installer, &installer_phases_bytes(32_000, 3)[..])
+    );
+    assert!(matches!(
+        completions[..],
+        [Completion::InstallerStored { phases: 3, .. }]
+    ));
+    assert!(!m.is_image_confirmed());
+}
+
+/// evolve-nvs-config I6: neither a start nor the mark rewrites a record.
+#[test]
+fn a_start_and_the_mark_write_nothing() {
+    let mut records: Records = [
+        (RecordKey::User, "user_80.bin"),
+        (RecordKey::Installer, "installer_80.bin"),
+        (RecordKey::System, "system_80.bin"),
+        (RecordKey::Credentials, "credentials_80.bin"),
+        (RecordKey::Provisioning, "provisioning_80.bin"),
+        (RecordKey::Energy, "energy_80.bin"),
+        (RecordKey::Mqtt, "mqtt_80.bin"),
+    ]
+    .map(|(k, name)| (k, golden(name)))
+    .to_vec();
+    // With an entry that this image does not know: it stays until its record is written.
+    let user = &mut records[0].1;
+    *user = stored(1, &[payload_of(user), &entry(9, &[1])].concat());
+    let mut m = load(&records);
+    for key in RecordKey::ALL {
+        assert_eq!(m.boot_status(key), RecordStatus::Loaded, "{key:?}");
+    }
+    let (boot, limit) = (m.boot_settings(), m.boot_session_limit());
+    m.observe_user(0, &boot, limit);
+    assert!(drain(&mut m, 1_000_000).0.is_empty(), "the start");
+    m.image_confirmed();
+    m.observe_user(2_000_000, &boot, limit);
+    assert!(drain(&mut m, 3_000_000).0.is_empty(), "the mark");
 }
 
 #[test]
@@ -177,72 +223,18 @@ fn scenario_absent_record_of_a_new_kind_before_the_mark() {
     m.stage_system(SystemConfig::fail_safe(DEVICE_ID))
         .expect("valid");
     let (ops, completions) = drain(&mut m, 0);
-    assert_eq!(
-        ops.iter().map(Op::key).collect::<Vec<_>>(),
-        [RecordKey::System]
-    );
+    assert_eq!(only(&ops).0, RecordKey::System);
     assert_eq!(completions, [Completion::SystemStored]);
 
     m.image_confirmed();
     assert!(!m.writes_wait_for_mark());
     assert_eq!(m.next_deadline_ms(), Some(0));
     let (ops, completions) = drain(&mut m, 1_000);
-    let [op] = ops.as_slice() else {
-        panic!("one write expected, got {ops:?}");
-    };
     assert_eq!(
-        written(op),
+        only(&ops),
         (RecordKey::Provisioning, &provisioning_bytes(PSK)[..])
     );
     assert_eq!(completions, [Completion::ProvisioningStored]);
-
-    // Fake version 2 outside the set: waits, then this image's version after the mark.
-    let mut gate = FormatGate::new(&[(RecordKey::System, 1)]);
-    assert_eq!(gate.write_version(RecordKey::System, 2), None);
-    assert_eq!(gate.write_version(RecordKey::System, 1), Some(1));
-    gate.confirm();
-    assert_eq!(gate.write_version(RecordKey::System, 2), Some(2));
-}
-
-#[test]
-fn older_version_record_is_not_converted_before_the_mark() {
-    let mut gate = FormatGate::new(ROLLBACK_SAFE);
-    gate.found(RecordKey::Installer, 1);
-    assert_eq!(gate.write_version(RecordKey::Installer, 2), Some(1));
-    gate.confirm();
-    assert_eq!(gate.write_version(RecordKey::Installer, 2), Some(2));
-    // An erased record is absent again: only a safe format is created.
-    let mut gate = FormatGate::new(ROLLBACK_SAFE);
-    gate.found(RecordKey::Installer, 1);
-    gate.erased(RecordKey::Installer);
-    assert_eq!(gate.write_version(RecordKey::Installer, 2), None);
-
-    // The manager writes existing records in their boot version whatever the set.
-    let mut m = load(&commissioned()).with_rollback_safe(&[]);
-    m.stage_installer(0, 24_000, 1).expect("claimed");
-    let (ops, _) = drain(&mut m, 0);
-    let [op] = ops.as_slice() else {
-        panic!("one write expected, got {ops:?}");
-    };
-    assert_eq!(
-        written(op),
-        (RecordKey::Installer, &installer_bytes(24_000)[..])
-    );
-}
-
-#[test]
-fn unreadable_record_counts_as_absent() {
-    let mut records = commissioned();
-    let mut system = envelope(3, 1, &system_payload(230_000, "nova", "", "", ""));
-    if let Some(b) = system.get_mut(2) {
-        *b ^= 0xFF;
-    }
-    records.push((RecordKey::System, system));
-    let mut m = load(&records).with_rollback_safe(&[(RecordKey::User, 1)]);
-    m.stage_system(SystemConfig::fail_safe(DEVICE_ID))
-        .expect("valid");
-    assert!(m.writes_wait_for_mark());
-    assert!(drain(&mut m, 0).0.is_empty());
 }
 
 #[test]
@@ -291,7 +283,7 @@ fn off_store_is_never_deferred() {
 
 #[test]
 fn commissioning_waits_whole_for_the_mark() {
-    let set: &[RecordFormat] = &[(RecordKey::User, 1), (RecordKey::Credentials, 1)];
+    let set: &[RecordFormat] = &[(RecordKey::User, 0x80), (RecordKey::Credentials, 0x80)];
     let mut m = load(&[(RecordKey::Credentials, credentials_bytes(1, 2))]).with_rollback_safe(set);
     let ticket = m.stage_installer(0, 32_000, 1).expect("claimed");
     assert!(m.writes_wait_for_mark());
@@ -329,15 +321,183 @@ fn factory_reset_refuses_a_deferred_job() {
     ));
 }
 
-/// The user record's limit is in version 2: it stays writable over a record read in a later one
-/// (m2-session-limits D6).
+// ---- limits over an unreadable installer record (evolve-nvs-config D4) ----
+
+/// Damaged, of an earlier format, of a newer one, and with malformed entries.
+fn unreadable_installer_records() -> [Vec<u8>; 4] {
+    let good = installer_bytes(32_000);
+    let mut damaged = good.clone();
+    damaged[3] ^= 1;
+    [
+        damaged,
+        golden("installer_v4_largest.bin"),
+        envelope(2, 0x81, payload_of(&good)),
+        stored(2, &[payload_of(&good), &[7]].concat()),
+    ]
+}
+
+/// The gate is closed, and the previous image, which may read the record, must find it unchanged.
 #[test]
-fn an_older_version_than_the_one_read_may_be_written() {
-    for (read, limit) in [(1, false), (2, true), (3, true)] {
-        let mut gate = FormatGate::new(ROLLBACK_SAFE);
-        gate.found(RecordKey::User, read);
-        assert_eq!(gate.may_write(RecordKey::User, 2), limit, "read v{read}");
-        assert!(gate.may_write(RecordKey::User, 1));
-        assert!(!gate.may_write(RecordKey::User, read + 1));
+fn scenario_limits_over_an_unreadable_installer_record_before_the_mark() {
+    for bytes in unreadable_installer_records() {
+        let mut m = load(&commissioned_with_installer(bytes));
+        assert!(matches!(
+            m.boot_status(RecordKey::Installer),
+            RecordStatus::Unreadable(_)
+        ));
+        assert_eq!(m.charger_config().installer_max_ma, 0, "the gate is closed");
+        assert!(m.installer_phases_defaulted() && m.warnings().installer_unreadable);
+        for phases in [1, 3] {
+            assert_eq!(
+                m.stage_installer(0, 32_000, phases),
+                Err(StageError::ImageNotConfirmed),
+                "{phases} phases"
+            );
+        }
+        assert!(!m.writes_wait_for_mark(), "nothing is queued");
+        m.image_confirmed();
+        assert!(drain(&mut m, 0).0.is_empty(), "nothing was queued");
+
+        // After the mark: a commissioning again.
+        m.stage_installer(0, 32_000, 3).expect("claimed");
+        let (ops, _) = drain(&mut m, 0);
+        let last = ops.last().map(written);
+        let (key, bytes) = last.expect("written");
+        assert_eq!(key, RecordKey::Installer);
+        assert_eq!(
+            decode_installer(bytes).map(|i| (i.max_current_ma(), i.phases())),
+            Ok((32_000, 3))
+        );
+        assert!(!m.installer_phases_defaulted());
+        assert!(!m.warnings().installer_unreadable);
     }
+}
+
+/// The refusal is for an unreadable record only.
+#[test]
+fn a_readable_or_absent_installer_record_takes_limits_before_the_mark() {
+    let absent = vec![(RecordKey::Credentials, credentials_bytes(1, 2))];
+    for records in [commissioned(), absent] {
+        let mut m = load(&records);
+        assert!(!m.installer_phases_defaulted());
+        m.stage_installer(0, 24_000, 3).expect("claimed");
+        let (ops, _) = drain(&mut m, 0);
+        assert_eq!(ops.last().map(Op::key), Some(RecordKey::Installer));
+    }
+}
+
+/// A malformed entry never reopens the claim: the credentials record is unreadable, so recovery.
+#[test]
+fn malformed_credentials_entries_give_recovery() {
+    for entries in [vec![0, 0, 0], entry(0, &[1]), vec![1, 9, 0]] {
+        let good = credentials_bytes(1, 2);
+        let bytes = stored(4, &[payload_of(&good), &entries].concat());
+        for commissioned in [true, false] {
+            let mut records = vec![(RecordKey::Credentials, bytes.clone())];
+            if commissioned {
+                records.push((RecordKey::Installer, installer_bytes(32_000)));
+            }
+            let m = load(&records);
+            assert_eq!(m.pin_status(), PinStatus::RecoveryRequired);
+            assert!(m.credentials().is_none());
+        }
+    }
+}
+
+// ---- storage not converted (evolve-nvs-config D5) ----
+
+fn not_converted(records: &[(RecordKey, Vec<u8>)]) -> bool {
+    storage_not_converted(records.iter().map(|(k, b)| (*k, b.as_slice())))
+}
+
+/// The records of a commissioned unit as an earlier image left them.
+fn earlier_storage() -> Records {
+    [
+        (RecordKey::User, "user_v3_schedule.bin"),
+        (RecordKey::Installer, "installer_v4_largest.bin"),
+        (RecordKey::System, "system_v1.bin"),
+        (RecordKey::Credentials, "credentials_v1.bin"),
+        (RecordKey::Provisioning, "provisioning_v1.bin"),
+        (RecordKey::Energy, "energy_v1.bin"),
+        (RecordKey::Mqtt, "mqtt_v5_largest.bin"),
+    ]
+    .map(|(k, name)| (k, golden(name)))
+    .to_vec()
+}
+
+#[test]
+fn storage_with_only_earlier_records_is_not_converted() {
+    assert!(not_converted(&earlier_storage()));
+    // One is enough, whatever it holds.
+    for version in [0x01, 0x7F] {
+        for key in RecordKey::ALL {
+            let bytes = envelope(key as u8, version, &[]);
+            assert!(not_converted(&[(key, bytes)]), "{key:?} {version}");
+        }
+    }
+}
+
+#[test]
+fn storage_with_a_record_of_this_format_or_a_later_one_is_converted() {
+    for version in [0x80, 0x81, 0xFF] {
+        let mut records = earlier_storage();
+        records[5].1 = envelope(6, version, &[1]);
+        assert!(!not_converted(&records), "{version}");
+        assert!(!not_converted(&records[5..6]), "{version} alone");
+    }
+}
+
+#[test]
+fn blank_damaged_or_misplaced_records_do_not_make_storage_not_converted() {
+    assert!(!not_converted(&[]), "a blank map");
+    let mut damaged = golden("user_v3_schedule.bin");
+    damaged[5] ^= 1;
+    let records = [
+        (RecordKey::User, damaged),
+        (RecordKey::System, golden("credentials_v1.bin")),
+        (RecordKey::Energy, vec![6, 1]),
+        (RecordKey::Mqtt, envelope(7, 0, &[1])),
+    ];
+    assert!(!not_converted(&records));
+    // Nor do they hide a sound one, or count as one of this format.
+    let mut with_earlier = records.to_vec();
+    with_earlier.push((RecordKey::Installer, golden("installer_v4_largest.bin")));
+    let mut current = golden("system_80.bin");
+    current[5] ^= 1;
+    with_earlier[1].1 = current;
+    assert!(not_converted(&with_earlier));
+}
+
+/// Mixed storage follows the rule of each record: only the earlier one is unreadable.
+#[test]
+fn in_mixed_storage_only_the_earlier_record_is_unreadable() {
+    let records = commissioned_with_installer(golden("installer_v4_largest.bin"));
+    assert!(!not_converted(&records));
+    let m = load(&records);
+    assert_eq!(
+        m.boot_status(RecordKey::Installer),
+        RecordStatus::Unreadable(DecodeError::EarlierVersion(4))
+    );
+    assert_eq!(m.charger_config().installer_max_ma, 0);
+    assert_eq!(m.boot_settings(), settings(Mode::Normal, 16_000));
+    assert_eq!(m.pin_status(), PinStatus::Claimed);
+}
+
+/// Storage not converted: no charge, no login, no claim.
+#[test]
+fn scenario_start_on_storage_not_converted() {
+    let m = load(&earlier_storage());
+    for key in RecordKey::ALL {
+        assert!(
+            matches!(
+                m.boot_status(key),
+                RecordStatus::Unreadable(DecodeError::EarlierVersion(_))
+            ),
+            "{key:?}"
+        );
+    }
+    assert_eq!(m.boot_settings().mode, Mode::Off);
+    assert_eq!(m.charger_config().installer_max_ma, 0);
+    assert_eq!(m.pin_status(), PinStatus::RecoveryRequired);
+    assert!(m.warnings().user_settings_lost);
 }

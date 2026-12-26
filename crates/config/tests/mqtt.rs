@@ -97,160 +97,64 @@ fn the_largest_six_topic_record_is_554_bytes() {
     let bytes = encode(&Record::Mqtt(settings.clone())).expect("fits");
     assert_eq!(bytes.len(), 554);
     assert!(bytes.len() <= MAX_RECORD_LEN);
-    assert_eq!(bytes.as_slice(), mqtt_stored_bytes(&f));
-    // The v3 golden of the images before the solar topics still reads.
-    let v3 = golden("mqtt_v3_largest.bin");
-    assert_eq!(v3, mqtt_bytes(&f));
-    assert_eq!(decode_mqtt(&v3), Ok(settings));
-}
-
-/// The v2 record of the images before the dynamic power limit (a fixture: the encoder no longer
-/// writes it) still reads, with no topic for it.
-#[test]
-fn the_v2_golden_reads_with_no_limit_topic() {
-    let f = MqttFields {
-        limit_topic: "",
-        ..largest_fields()
-    };
-    let v2 = golden("mqtt_v2_largest.bin");
-    assert_eq!(v2.len(), 497);
-    assert_eq!(v2, mqtt_v2_bytes(&f));
-    assert_eq!(
-        decode_mqtt(&v2),
-        Ok(validate_mqtt(&input_of(&f), DEVICE_ID).expect("valid"))
-    );
-    // v2 is a strict prefix of v3: the same payload without the topic.
-    let v3 = golden("mqtt_v3_largest.bin");
-    assert_eq!(v2[2..v2.len() - 4], v3[2..v3.len() - 4 - 53]);
-}
-
-/// The record b6b6e61 stored (kept as a fixture: the encoder no longer writes it): it still
-/// reads, with the option off.
-#[test]
-fn the_v1_golden_reads_with_the_option_off() {
-    let f = MqttFields {
-        use_retained: false,
-        limit_topic: "",
-        ..largest_fields()
-    };
-    let v1 = golden("mqtt_v1_largest.bin");
-    assert_eq!(v1.len(), 496);
-    assert_eq!(v1, mqtt_v1_bytes(&f));
-    let settings = decode_mqtt(&v1).expect("v1 reads");
-    assert!(!settings.measurements.use_retained);
-    assert_eq!(
-        settings,
-        validate_mqtt(&input_of(&f), DEVICE_ID).expect("valid")
-    );
-    // v1 is a strict prefix of v2: the same payload without the last byte.
-    let v2 = golden("mqtt_v2_largest.bin");
-    assert_eq!(v1[2..v1.len() - 4], v2[2..v2.len() - 5]);
+    assert_eq!(bytes.as_slice(), mqtt_bytes(&f));
+    assert_eq!(decode_mqtt(&bytes), Ok(settings));
 }
 
 #[test]
 fn a_basic_record_encodes_to_the_independent_builder_bytes() {
     let bytes = encode(&Record::Mqtt(basic())).expect("valid");
-    assert_eq!(bytes.as_slice(), mqtt_stored_bytes(&MqttFields::BASIC));
+    assert_eq!(bytes.as_slice(), mqtt_bytes(&MqttFields::BASIC));
     let back = decode(RecordKey::Mqtt, &bytes).expect("decodes");
     assert!(matches!(back, Record::Mqtt(m) if m == basic()));
 }
 
 #[test]
 fn a_damaged_copy_never_decodes() {
-    for name in [
-        "mqtt_v1_largest.bin",
-        "mqtt_v2_largest.bin",
-        "mqtt_v3_largest.bin",
-        "mqtt_v4_largest.bin",
-        "mqtt_v5_largest.bin",
-    ] {
-        let good = golden(name);
-        for at in 0..good.len() {
-            for bit in 0..8u8 {
-                let mut bad = good.clone();
-                bad[at] ^= 1 << bit;
-                assert!(decode_mqtt(&bad).is_err(), "{name} byte {at} bit {bit}");
-            }
+    let good = golden("mqtt_80.bin");
+    for at in 0..good.len() {
+        for bit in 0..8u8 {
+            let mut bad = good.clone();
+            bad[at] ^= 1 << bit;
+            assert!(decode_mqtt(&bad).is_err(), "byte {at} bit {bit}");
         }
-        for len in 0..good.len() {
-            assert!(decode_mqtt(&good[..len]).is_err(), "{name} cut at {len}");
-        }
+    }
+    for len in 0..good.len() {
+        assert!(decode_mqtt(&good[..len]).is_err(), "cut at {len}");
     }
 }
 
 #[test]
-fn versions_and_layouts_outside_v1_to_v5_are_unreadable() {
-    let v1 = mqtt_v1_bytes(&MqttFields::BASIC);
-    let p1 = &v1[2..v1.len() - 4];
+fn other_versions_and_layouts_are_unreadable() {
     let on = MqttFields {
         use_retained: true,
+        limit_topic: "meter/limit",
         ..MqttFields::BASIC
     };
-    let v2 = mqtt_v2_bytes(&on);
-    let p2 = &v2[2..v2.len() - 4];
+    let good = mqtt_full_bytes(&on, "a", "b", [true, false]);
+    let p = payload_of(&good);
+    assert!(decode_mqtt(&good).is_ok());
+    // scenario_record_from_a_newer_firmware, and the layouts before version 0x80.
     assert_eq!(
-        decode_mqtt(&v2).map(|m| m.measurements.use_retained),
-        Ok(true)
+        decode_mqtt(&envelope(7, 0x81, p)),
+        Err(DecodeError::NewerVersion(0x81))
     );
-    let with_topic = MqttFields {
-        limit_topic: "meter/limit",
-        ..on
-    };
-    let v3 = mqtt_bytes(&with_topic);
-    let p3 = &v3[2..v3.len() - 4];
-    // scenario_record_from_a_newer_firmware: a v6 envelope.
-    assert_eq!(
-        decode_mqtt(&envelope(7, 6, p3)),
-        Err(DecodeError::NewerVersion(6))
-    );
-    // v5 without an option byte, with one more byte, with an option byte of 2 or 255, and v4
-    // with the two of them.
-    let v5 = mqtt_v5_bytes(&with_topic, "a", "b", [true, false]);
-    let p5 = &v5[2..v5.len() - 4];
-    let mut bads = vec![p5[..p5.len() - 1].to_vec(), [p5, &[0]].concat()];
-    for (at, bad) in [(p5.len() - 2, 2), (p5.len() - 1, 255)] {
-        let mut p = p5.to_vec();
+    for version in [0, 1, 5, 0x7F] {
+        assert_eq!(
+            decode_mqtt(&envelope(7, version, p)),
+            Err(DecodeError::EarlierVersion(version))
+        );
+    }
+    assert_eq!(decode_mqtt(&stored(6, p)), Err(DecodeError::WrongKey));
+    // Without its last byte, with one more, with an option byte of 2 or 255.
+    let mut bads = vec![p[..p.len() - 1].to_vec(), [p, &[0]].concat()];
+    for (at, bad) in [(p.len() - 2, 2), (p.len() - 1, 255)] {
+        let mut p = p.to_vec();
         p[at] = bad;
         bads.push(p);
     }
     for bad in &bads {
-        assert_eq!(decode_mqtt(&envelope(7, 5, bad)), Err(DecodeError::Payload));
-    }
-    assert_eq!(decode_mqtt(&envelope(7, 4, p5)), Err(DecodeError::Payload));
-    // v4 with no solar topic bytes, with one of them, with one more byte, and v3 with them.
-    let v4 = mqtt_v4_bytes(&with_topic, "a", "b");
-    let p4 = &v4[2..v4.len() - 4];
-    for bad in [p3, &p4[..p4.len() - 2], &[p4, &[0]].concat()] {
-        assert_eq!(decode_mqtt(&envelope(7, 4, bad)), Err(DecodeError::Payload));
-    }
-    assert_eq!(decode_mqtt(&envelope(7, 3, p4)), Err(DecodeError::Payload));
-    // v3 without its topic, with a cut topic, with one more byte, and v2 with a topic.
-    for bad in [p2, &p3[..p3.len() - 1], &[p3, &[0]].concat()] {
-        assert_eq!(decode_mqtt(&envelope(7, 3, bad)), Err(DecodeError::Payload));
-    }
-    assert_eq!(decode_mqtt(&envelope(7, 2, p3)), Err(DecodeError::Payload));
-    assert_eq!(
-        decode_mqtt(&envelope(7, 0, p1)),
-        Err(DecodeError::UnknownVersion(0))
-    );
-    assert_eq!(decode_mqtt(&envelope(6, 2, p2)), Err(DecodeError::WrongKey));
-    // v1 with one more byte, v2 without its last byte, v2 with one more byte: layout errors.
-    assert_eq!(
-        decode_mqtt(&envelope(7, 1, &[p1, &[0]].concat())),
-        Err(DecodeError::Payload)
-    );
-    assert_eq!(decode_mqtt(&envelope(7, 2, p1)), Err(DecodeError::Payload));
-    assert_eq!(
-        decode_mqtt(&envelope(7, 2, &[p2, &[0]].concat())),
-        Err(DecodeError::Payload)
-    );
-    // A bool byte of 2 (postcard: DeserializeBadBool) and 255.
-    for bad in [2u8, 255] {
-        let mut p = p2.to_vec();
-        *p.last_mut().expect("not empty") = bad;
-        assert_eq!(decode_mqtt(&envelope(7, 2, &p)), Err(DecodeError::Payload));
-        p.push(0);
-        assert_eq!(decode_mqtt(&envelope(7, 3, &p)), Err(DecodeError::Payload));
+        assert_eq!(decode_mqtt(&stored(7, bad)), Err(DecodeError::Payload));
     }
     // A protocol that is neither MQTT 5 nor 3.1.1.
     let unknown = MqttFields {
@@ -259,10 +163,6 @@ fn versions_and_layouts_outside_v1_to_v5_are_unreadable() {
     };
     assert_eq!(
         decode_mqtt(&mqtt_bytes(&unknown)),
-        Err(DecodeError::Payload)
-    );
-    assert_eq!(
-        decode_mqtt(&mqtt_v1_bytes(&unknown)),
         Err(DecodeError::Payload)
     );
 }
@@ -343,9 +243,8 @@ proptest! {
     #[test]
     fn arbitrary_payloads_never_panic(
         payload in prop::collection::vec(any::<u8>(), 0..=MAX_RECORD_LEN),
-        version in 1u8..=5,
     ) {
-        if let Ok(m) = decode_mqtt(&envelope(7, version, &payload)) {
+        if let Ok(m) = decode_mqtt(&stored(7, &payload)) {
             let again = encode(&Record::Mqtt(m.clone())).expect("a decoded record re-encodes");
             prop_assert_eq!(decode_mqtt(&again), Ok(m));
         }
@@ -1102,29 +1001,12 @@ fn a_store_in_flight_when_a_reset_starts_is_not_applied() {
     );
 }
 
-// ---- D11: the retained option and record v2; m2-load-shedding D9: the limit topic and v3 ----
-
-fn flash_with_v1_golden() -> Flash {
-    let mut f = unit_flash();
-    f.insert(7, golden("mqtt_v1_largest.bin"));
-    f
-}
-
-#[test]
-fn scenario_record_stored_before_the_retained_option() {
-    let m = load(&flash_with_v1_golden());
-    assert_eq!(m.boot_status(RecordKey::Mqtt), RecordStatus::Loaded);
-    assert!(!m.mqtt().measurements.use_retained);
-    assert!(m.mqtt().enabled);
-    assert!(!m.warnings().mqtt_config_unreadable);
-}
+// ---- m2-mqtt-client D11: the retained option; m2-load-shedding D9: the limit topic ----
 
 #[test]
 fn scenario_record_from_a_newer_firmware() {
-    let v3 = mqtt_bytes(&MqttFields::BASIC);
-    let mut flash = unit_flash();
-    flash.insert(7, envelope(7, 6, &v3[2..v3.len() - 4]));
-    let m = load(&flash);
+    let bytes = mqtt_bytes(&MqttFields::BASIC);
+    let m = load(&flash_of(envelope(7, 0x81, payload_of(&bytes))));
     assert!(matches!(
         m.boot_status(RecordKey::Mqtt),
         RecordStatus::Unreadable(_)
@@ -1135,20 +1017,17 @@ fn scenario_record_from_a_newer_firmware() {
 }
 
 #[test]
-fn a_unit_loaded_from_the_v1_golden_stores_in_version_5() {
-    let mut r = Rig::marked(flash_with_v1_golden());
-    let mut next = r.m.mqtt().clone();
-    next.measurements.use_retained = true;
-    r.m.stage_mqtt_measurements(next.measurements.clone())
-        .expect("staged");
+fn the_retained_option_is_stored() {
+    let mut r = Rig::marked(with_mqtt());
+    let next = MqttMeasurements {
+        use_retained: true,
+        ..basic().measurements
+    };
+    r.m.stage_mqtt_measurements(next.clone()).expect("staged");
     r.flush();
     assert_eq!(r.completions, [Completion::MqttStored]);
-    let stored = r.flash.get(&7).expect("stored");
-    assert_eq!(stored[1], 5, "written in version 5");
-    assert_eq!(decode_mqtt(stored), Ok(next.clone()));
-    assert!(r.m.mqtt().measurements.use_retained);
-    // A reboot reads the option back.
-    assert_eq!(load(&r.flash).mqtt(), &next);
+    // A restart reads it back.
+    assert_eq!(load(&r.flash).mqtt().measurements, next);
 }
 
 #[test]
@@ -1171,28 +1050,13 @@ fn the_option_defaults_off_and_follows_the_input() {
         use_retained: true,
         ..MqttFields::BASIC
     };
-    assert_eq!(bytes.as_slice(), mqtt_stored_bytes(&on_fields));
+    assert_eq!(bytes.as_slice(), mqtt_bytes(&on_fields));
     assert_eq!(
         bytes[bytes.len() - 10..bytes.len() - 4],
         [1, 0, 0, 0, 0, 0],
         "the option, the three empty topics, the two options off"
     );
     assert!(!MqttSettings::fail_safe(DEVICE_ID).measurements.use_retained);
-}
-
-#[test]
-fn scenario_record_stored_before_the_dynamic_power_limit_topic() {
-    let mut flash = unit_flash();
-    flash.insert(7, golden("mqtt_v2_largest.bin"));
-    let m = load(&flash);
-    assert_eq!(m.boot_status(RecordKey::Mqtt), RecordStatus::Loaded);
-    assert!(m.mqtt().enabled && m.mqtt().measurements.use_retained);
-    assert_eq!(
-        m.mqtt().measurements.grid_voltage_topic.as_str(),
-        largest_fields().topics[4]
-    );
-    assert_eq!(m.mqtt().measurements.grid_power_limit_topic.as_str(), "");
-    assert!(!m.warnings().mqtt_config_unreadable);
 }
 
 #[test]
@@ -1292,34 +1156,17 @@ fn new_connection(base_topic: &str) -> MqttSettings {
     .expect("valid")
 }
 
+/// Neither a start nor the mark rewrites a record (evolve-nvs-config I6).
 #[test]
 fn scenario_update_with_topics_stored() {
-    let five = MqttFields {
-        use_retained: false,
-        limit_topic: "",
-        ..SIX
-    };
-    let retained = MqttFields {
-        limit_topic: "",
-        ..SIX
-    };
-    for (bytes, fields) in [
-        (mqtt_v1_bytes(&five), five),
-        (mqtt_v2_bytes(&retained), retained),
-        (mqtt_bytes(&SIX), SIX),
-        (mqtt_v4_bytes(&SIX, "", ""), SIX),
-    ] {
-        let version = bytes[1];
-        let mut r = Rig::marked(flash_of(bytes.clone()));
-        assert_eq!(
-            r.m.mqtt().measurements,
-            measurements_of(&fields),
-            "v{version}"
-        );
-        assert!(!r.m.warnings().mqtt_config_unreadable, "v{version}");
-        assert!(r.m.poll_write(1_000_000).is_none(), "v{version}: no write");
-        assert_eq!(r.flash.get(&7), Some(&bytes));
-    }
+    let bytes = mqtt_bytes(&SIX);
+    let mut r = Rig::boot(flash_of(bytes.clone()));
+    assert_eq!(r.m.mqtt().measurements, measurements_of(&SIX));
+    assert!(!r.m.warnings().mqtt_config_unreadable);
+    assert!(r.m.poll_write(1_000_000).is_none(), "no write");
+    r.m.image_confirmed();
+    assert!(r.m.poll_write(2_000_000).is_none(), "no write by the mark");
+    assert_eq!(r.flash.get(&7), Some(&bytes));
 }
 
 #[test]
@@ -1575,7 +1422,7 @@ proptest! {
     ) {
         let record = |connection: &Owned, m: &Owned| {
             let [battery, solar] = &m.solar;
-            mqtt_v5_bytes(&connection.fields(m), battery, solar, connection.options)
+            mqtt_full_bytes(&connection.fields(m), battery, solar, connection.options)
         };
         let mut r = Rig::marked(flash_of(record(&before, &before)));
         let fields = next.fields(&next);
@@ -1651,7 +1498,7 @@ fn scenario_battery_power_topic_stored() {
         let mut r = Rig::marked(flash_of(mqtt_bytes(&SIX)));
         let m = solar_measurements(battery, solar);
         let stored = stored_measurements(&mut r, m.clone());
-        assert_eq!(stored, mqtt_v5_bytes(&SIX, battery, solar, [false; 2]));
+        assert_eq!(stored, mqtt_full_bytes(&SIX, battery, solar, [false; 2]));
         let after = load(&r.flash);
         assert_eq!(
             after.mqtt(),
@@ -1669,16 +1516,6 @@ fn scenario_battery_power_topic_stored() {
     }
 }
 
-#[test]
-fn scenario_record_stored_before_the_solar_topics() {
-    for bytes in [mqtt_v1_bytes(&SIX), mqtt_v2_bytes(&SIX), mqtt_bytes(&SIX)] {
-        let m = load(&flash_of(bytes));
-        assert_eq!(m.mqtt().measurements.battery_power_topic.as_str(), "");
-        assert_eq!(m.mqtt().measurements.solar_power_topic.as_str(), "");
-        assert!(!m.warnings().mqtt_config_unreadable);
-    }
-}
-
 /// The texts of `largest_fields` with all eight topics cut to `len` bytes.
 fn eight(len: usize) -> MqttSettings {
     let mut f = largest_fields();
@@ -1692,19 +1529,14 @@ fn eight(len: usize) -> MqttSettings {
     validate_mqtt(&input, DEVICE_ID).expect("valid at every field")
 }
 
-/// The largest record that fits: eight topics of 40 bytes, the last cut by the two bytes of the
-/// options. The v4 golden, without them, still reads.
+/// The largest record that fits: eight topics of 40 bytes, the last cut by two.
 #[test]
-fn the_largest_v5_record_is_560_bytes_and_matches_its_golden() {
+fn the_largest_record_is_560_bytes_and_matches_its_golden() {
     let mut f = largest_fields();
     f.topics = f.topics.map(|t| &t[..40]);
     f.limit_topic = &f.limit_topic[..40];
     let battery = format!("m6/{}", "x".repeat(37));
-    let mut solar = format!("m7/{}", "x".repeat(37));
-    let v4 = golden("mqtt_v4_largest.bin");
-    assert_eq!(v4, mqtt_v4_bytes(&f, &battery, &solar));
-    assert_eq!(decode_mqtt(&v4), Ok(eight(40)));
-    solar.truncate(38);
+    let solar = format!("m7/{}", "x".repeat(35));
     let settings = MqttSettings {
         home_assistant: true,
         accept_commands: true,
@@ -1718,10 +1550,10 @@ fn the_largest_v5_record_is_560_bytes_and_matches_its_golden() {
     assert_eq!(bytes.len(), MAX_RECORD_LEN);
     assert_eq!(
         bytes.as_slice(),
-        mqtt_v5_bytes(&f, &battery, &solar, [true; 2])
+        mqtt_full_bytes(&f, &battery, &solar, [true; 2])
     );
-    assert_eq!(bytes.as_slice(), golden("mqtt_v5_largest.bin"));
-    assert_eq!(decode_mqtt(&golden("mqtt_v5_largest.bin")), Ok(settings));
+    assert_eq!(bytes.as_slice(), golden("mqtt_80.bin"));
+    assert_eq!(decode_mqtt(&bytes), Ok(settings));
 }
 
 fn refused_as_too_long(r: Result<(), StageError>, expected: u16) {
@@ -1744,14 +1576,14 @@ fn scenario_everything_at_its_longest() {
     refused_as_too_long(r.m.stage_mqtt_measurements(long.measurements), 98);
     assert!(r.m.poll_write(0).is_none(), "nothing is stored");
     assert_eq!(r.m.mqtt(), &before);
-    // One byte over is refused as one byte, and nothing over fits.
-    let mut at_limit = connection.clone();
-    at_limit
-        .measurements
-        .solar_power_topic
-        .push('y')
-        .expect("fits");
-    refused_as_too_long(r.m.stage_mqtt_measurements(at_limit.measurements), 1);
+    // One byte over is refused as one byte, three as three (563 B), and nothing over fits.
+    for over in [1, 3] {
+        let mut m = connection.measurements.clone();
+        for _ in 0..over {
+            m.solar_power_topic.push('y').expect("fits");
+        }
+        refused_as_too_long(r.m.stage_mqtt_measurements(m), over);
+    }
     r.m.stage_mqtt_measurements(connection.measurements)
         .expect("560 B fit");
 }
@@ -1818,47 +1650,6 @@ fn scenario_connection_texts_too_long_for_the_stored_topics() {
 // ---- m3-mqtt-discovery 1.1: the options, and the base topic ----
 
 #[test]
-fn scenario_record_from_before_the_options() {
-    let v4 = mqtt_v4_bytes(&SIX, BATTERY, SOLAR);
-    let older = MqttFields {
-        limit_topic: "",
-        ..SIX
-    };
-    for bytes in [
-        mqtt_v1_bytes(&older),
-        mqtt_v2_bytes(&older),
-        mqtt_bytes(&SIX),
-        v4,
-    ] {
-        let version = bytes[1];
-        let m = load(&flash_of(bytes));
-        let s = m.mqtt();
-        assert!(!s.home_assistant && !s.accept_commands, "v{version}");
-        let f = if version < 3 { older } else { SIX };
-        let (battery, solar) = if version == 4 {
-            (BATTERY, SOLAR)
-        } else {
-            ("", "")
-        };
-        let mut measurements = MqttMeasurements {
-            battery_power_topic: topic(battery),
-            solar_power_topic: topic(solar),
-            ..measurements_of(&f)
-        };
-        measurements.use_retained = version >= 2;
-        assert_eq!(
-            s,
-            &MqttSettings {
-                measurements,
-                ..basic()
-            },
-            "v{version}"
-        );
-        assert!(!m.warnings().mqtt_config_unreadable, "v{version}");
-    }
-}
-
-#[test]
 fn scenario_options_kept() {
     for [home_assistant, accept_commands] in [[true, true], [true, false], [false, true]] {
         let mut r = Rig::marked(flash_of(mqtt_bytes(&SIX)));
@@ -1871,7 +1662,7 @@ fn scenario_options_kept() {
         r.flush();
         assert_eq!(
             r.flash[&7],
-            mqtt_v5_bytes(&SIX, "", "", [home_assistant, accept_commands])
+            mqtt_full_bytes(&SIX, "", "", [home_assistant, accept_commands])
         );
         // A store of the other part keeps them.
         r.m.stage_mqtt_measurements(measurements_of(&SIX))

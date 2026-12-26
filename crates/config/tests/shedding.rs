@@ -1,5 +1,5 @@
 //! The load shedding settings in the installer record (change `m2-load-shedding`, tasks 2.1 to
-//! 2.3, design D8): the codec of record v3, the validation rules and the job in the
+//! 2.3, design D8): the record, the validation rules and the job in the
 //! `ConfigManager`. Stored bytes are compared with the independent builders of `common`. The
 //! random sequences with power cuts are in `restart.rs`. L1.
 mod common;
@@ -7,9 +7,9 @@ mod common;
 use common::rig::*;
 use common::*;
 use config::{
-    decode_installer, encode, encode_version, validate_installer, validate_shedding, Bounds,
-    Completion, DecodeError, FieldError, Record, RecordKey, RecordStatus, SheddingInput,
-    StageError, SystemConfig, MAX_RECORD_LEN, RETRY_MS,
+    decode_installer, encode, validate_installer, validate_shedding, Bounds, Completion,
+    FieldError, Record, RecordKey, RecordStatus, SheddingInput, StageError, SystemConfig,
+    RETRY_MS,
 };
 use evse_core::charger::{Charger, Mode, UserSettings};
 use evse_core::constraints::Gate;
@@ -53,7 +53,7 @@ fn largest_fields() -> SheddingFields {
 // ---- 2.1 the record ----
 
 #[test]
-fn the_largest_v3_record_matches_its_golden() {
+fn the_largest_shedding_settings_are_stored() {
     let shedding = validate_shedding(&SheddingInput {
         enabled: true,
         power_limit_w: Some(500_000),
@@ -67,37 +67,22 @@ fn the_largest_v3_record_matches_its_golden() {
         .expect("valid")
         .with_shedding(shedding);
     let bytes = encode(&Record::Installer(installer)).expect("fits");
-    let v3 = golden("installer_v3_largest.bin");
-    assert_eq!(v3.len(), 22);
-    assert_eq!(bytes.as_slice(), v3);
-    assert_eq!(v3, installer_v3_bytes(80_000, 3, &largest_fields()));
-    let back = decode_installer(&v3).expect("readable");
+    assert_eq!(
+        bytes.as_slice(),
+        installer_shedding_bytes(80_000, 3, &largest_fields())
+    );
+    let back = decode_installer(&bytes).expect("readable");
     assert_eq!(back, installer);
     assert_eq!(back.shedding(), shedding);
 }
 
 #[test]
-fn a_damaged_v3_record_never_decodes() {
-    let good = golden("installer_v3_largest.bin");
-    for at in 0..good.len() {
-        for bit in 0..8u8 {
-            let mut bad = good.clone();
-            bad[at] ^= 1 << bit;
-            assert!(decode_installer(&bad).is_err(), "byte {at} bit {bit}");
-        }
-    }
-    for len in 0..good.len() {
-        assert!(decode_installer(&good[..len]).is_err(), "cut at {len}");
-    }
-}
-
-#[test]
-fn a_v3_value_outside_the_rules_is_unreadable() {
+fn a_value_outside_the_rules_is_unreadable() {
     let ok = largest_fields();
     let with =
-        |phases, s: SheddingFields| decode_installer(&installer_v3_bytes(32_000, phases, &s));
+        |phases, s: SheddingFields| decode_installer(&installer_shedding_bytes(32_000, phases, &s));
     for phases in [1, 3] {
-        assert!(with(phases, ok).is_ok_and(|i| i.phases() == phases && !i.phases_defaulted()));
+        assert!(with(phases, ok).is_ok_and(|i| i.phases() == phases));
     }
     let cases = [
         (
@@ -162,60 +147,6 @@ fn a_v3_value_outside_the_rules_is_unreadable() {
         assert!(with(1, s).is_err(), "{name}");
     }
     assert!(with(2, ok).is_err(), "2 phases");
-    // A v2 payload in a v3 envelope, one more byte, a newer version.
-    let v2 = installer_v2_bytes(32_000, 3);
-    assert_eq!(
-        decode_installer(&envelope(2, 3, &v2[2..v2.len() - 4])),
-        Err(DecodeError::Payload)
-    );
-    let v3 = installer_v3_bytes(32_000, 3, &ok);
-    let payload = &v3[2..v3.len() - 4];
-    assert_eq!(
-        decode_installer(&envelope(2, 3, &[payload, &[0]].concat())),
-        Err(DecodeError::Payload)
-    );
-    assert_eq!(
-        decode_installer(&envelope(2, 4, payload)),
-        Err(DecodeError::Payload),
-        "a v3 payload in a v4 envelope"
-    );
-    assert_eq!(
-        decode_installer(&envelope(2, 5, payload)),
-        Err(DecodeError::NewerVersion(5))
-    );
-}
-
-/// An older format is written only for a value it holds whole: settings, "settings lost", three
-/// phases and the mark of a defaulted count are never dropped by the choice of the format.
-#[test]
-fn an_older_version_never_drops_a_value() {
-    let one = validate_installer(32_000, 1).expect("valid");
-    let three = validate_installer(32_000, 3).expect("valid");
-    let defaulted = decode_installer(&installer_bytes(32_000)).expect("v1");
-    let cases = [
-        ("one phase", one, vec![1, 2, 3]),
-        ("three phases", three, vec![2, 3]),
-        ("defaulted", defaulted, vec![1]),
-        ("shedding set", one.with_shedding(limit(9_000)), vec![3]),
-        (
-            "settings lost",
-            one.with_shedding(Settings::UNREADABLE),
-            vec![3],
-        ),
-    ];
-    for (name, value, versions) in cases {
-        let record = Record::Installer(value);
-        for v in 0..=4 {
-            let bytes = encode_version(&record, v);
-            assert_eq!(bytes.is_ok(), versions.contains(&v), "{name} in v{v}");
-            if let Ok(bytes) = bytes {
-                let back = decode_installer(&bytes).expect("readable");
-                assert_eq!(back.phases(), value.phases(), "{name} in v{v}");
-                assert_eq!(back.shedding(), value.shedding(), "{name} in v{v}");
-                assert!(back.phases_defaulted() || !value.phases_defaulted());
-            }
-        }
-    }
 }
 
 proptest! {
@@ -224,13 +155,9 @@ proptest! {
     #[test]
     fn arbitrary_payloads_never_panic(
         payload in prop::collection::vec(any::<u8>(), 0..=32),
-        version in 1u8..=3,
     ) {
-        if let Ok(i) = decode_installer(&envelope(2, version, &payload)) {
-            // Only v1 holds a phase count never chosen.
-            let version = if i.phases_defaulted() { 1 } else { 3 };
-            let again =
-                encode_version(&Record::Installer(i), version).expect("a decoded record re-encodes");
+        if let Ok(i) = decode_installer(&stored(2, &payload)) {
+            let again = encode(&Record::Installer(i)).expect("a decoded record re-encodes");
             prop_assert_eq!(decode_installer(&again), Ok(i));
         }
     }
@@ -270,9 +197,8 @@ proptest! {
             let bytes = encode(&Record::Installer(value)).expect("fits");
             prop_assert_eq!(
                 bytes.as_slice(),
-                installer_v3_bytes(32_000, 3, &SheddingFields::from(s))
+                installer_shedding_bytes(32_000, 3, &SheddingFields::from(s))
             );
-            prop_assert!(bytes.len() <= 22 && bytes.len() <= MAX_RECORD_LEN);
             prop_assert_eq!(decode_installer(&bytes), Ok(value));
         }
     }
@@ -386,7 +312,7 @@ fn scenario_enabled_without_a_limit() {
     })
     .is_ok());
     // The manager refuses the built value too, so "settings lost" never comes from a store.
-    let mut r = Rig::marked(unit(&installer_v2_bytes(32_000, 1)));
+    let mut r = Rig::marked(unit(&installer_phases_bytes(32_000, 1)));
     let before = r.flash.clone();
     assert!(matches!(
         r.m.stage_shedding(Settings::UNREADABLE),
@@ -460,45 +386,38 @@ fn the_rise_filter_is_0_to_900_s() {
 
 // ---- 2.1 and 2.3 in the manager ----
 
-/// v3 with a power limit, W.
+/// An installer record with a power limit, W.
 fn limited(max_ma: u32, phases: u8, power_limit_w: u32) -> Vec<u8> {
-    installer_v3_bytes(max_ma, phases, &SheddingFields::from(limit(power_limit_w)))
+    installer_shedding_bytes(max_ma, phases, &SheddingFields::from(limit(power_limit_w)))
 }
 
+/// Commissioned, and shedding never set.
 #[test]
-fn scenario_installer_record_from_before_shedding() {
-    for (name, record, phases) in [
-        ("v1", golden("installer_v1_32000.bin"), 1),
-        ("v2", golden("installer_v2_32000_3.bin"), 3),
-    ] {
-        let m = load(&unit(&record));
-        assert_eq!(m.shedding(), Settings::DISABLED, "{name}");
-        assert_eq!(m.accepted_installer_max_ma(), 32_000, "{name}");
-        assert_eq!(m.installer_phases(), phases, "{name}");
-        assert!(!m.warnings().installer_unreadable, "{name}");
-        assert_eq!(m.boot_status(RecordKey::Installer), RecordStatus::Loaded);
-    }
-    // A fresh unit has no settings either.
-    assert_eq!(load(&Flash::new()).shedding(), Settings::DISABLED);
+fn scenario_limits_stored_without_shedding() {
+    let mut r = Rig::marked(Flash::from([(4, credentials_bytes(1, 2))]));
+    assert_eq!(r.m.shedding(), Settings::DISABLED, "a fresh unit");
+    r.stage_limits(32_000, 3).expect("claimed");
+    r.flush();
+    assert_eq!(r.installer(), installer_phases_bytes(32_000, 3));
+    let m = load(&r.flash);
+    assert_eq!(m.shedding(), Settings::DISABLED);
+    assert_eq!(m.accepted_installer_max_ma(), 32_000);
+    assert_eq!(m.installer_phases(), 3);
+    assert!(!m.warnings().installer_unreadable);
+    assert_eq!(m.boot_status(RecordKey::Installer), RecordStatus::Loaded);
 }
 
 #[test]
 fn scenario_damaged_installer_record() {
-    for record in [
-        installer_bytes(32_000),
-        installer_v2_bytes(32_000, 3),
-        limited(32_000, 1, 9_000),
-        // A record from a newer image is unreadable as well.
-        envelope(2, 5, &[1, 2, 3]),
+    let limited = limited(32_000, 1, 9_000);
+    for (name, record) in [
+        ("damaged", damaged(limited.clone())),
+        ("newer format", envelope(2, 0x81, payload_of(&limited))),
+        ("earlier format", golden("installer_v4_largest.bin")),
     ] {
-        let version = record[1];
-        let m = load(&unit(&if version == 5 {
-            record
-        } else {
-            damaged(record)
-        }));
-        assert!(m.warnings().installer_unreadable, "v{version}");
-        assert_eq!(m.shedding(), Settings::UNREADABLE, "v{version}");
+        let m = load(&unit(&record));
+        assert!(m.warnings().installer_unreadable, "{name}");
+        assert_eq!(m.shedding(), Settings::UNREADABLE, "{name}");
         let lost = m.shedding();
         assert!(lost.enabled && lost.power_limit_w == 0 && lost.current_limit_ma == 0);
         assert_eq!(lost.fallback, Fallback::Stop);
@@ -520,7 +439,7 @@ fn scenario_mqtt_record_unreadable() {
 
 #[test]
 fn stored_settings_are_in_force_once_written_and_after_a_restart() {
-    let mut r = Rig::marked(unit(&installer_v2_bytes(32_000, 3)));
+    let mut r = Rig::marked(unit(&installer_phases_bytes(32_000, 3)));
     r.m.stage_shedding(limit(9_000)).expect("staged");
     assert_eq!(r.m.next_deadline_ms(), Some(0), "due at once");
     assert_eq!(r.m.shedding(), Settings::DISABLED, "staged is not stored");
@@ -638,11 +557,16 @@ fn shedding_staged_during_a_retry_is_written_after_it() {
     }
 }
 
-/// Before the mark a limits job is written in the version read, whole value kept.
+/// Before the mark a limits job is written at once, the whole value kept.
 #[test]
 fn scenario_lower_maximum_before_the_image_mark() {
-    // The scenario: a three-phase record from before shedding.
-    let mut r = Rig::boot(unit(&installer_v2_bytes(32_000, 3)));
+    let solar = SolarFields {
+        enabled: true,
+        ..SolarFields::DEFAULT
+    };
+    let shed = SheddingFields::from(limit(9_000));
+    let record = |max_ma| installer_solar_bytes(max_ma, 3, &shed, &solar);
+    let mut r = Rig::boot(unit(&record(32_000)));
     r.stage_limits(16_000, 3).expect("a decrease never waits");
     assert!(!r.m.writes_wait_for_mark());
     r.flush();
@@ -654,44 +578,24 @@ fn scenario_lower_maximum_before_the_image_mark() {
             ..
         }]
     ));
-    assert_eq!(
-        r.installer(),
-        installer_v2_bytes(16_000, 3),
-        "readable by the previous image"
-    );
-    assert_eq!(load(&r.flash).accepted_installer_max_ma(), 16_000);
-    // The other versions: v1, and v3 when the previous image wrote it.
-    for (read, phases, written) in [
-        (installer_bytes(32_000), 1, installer_bytes(16_000)),
-        (
-            installer_v2_bytes(32_000, 1),
-            1,
-            installer_v2_bytes(16_000, 1),
-        ),
-        (limited(32_000, 3, 9_000), 3, limited(16_000, 3, 9_000)),
-    ] {
-        let mut r = Rig::boot(unit(&read));
-        r.stage_limits(16_000, phases).expect("staged");
-        r.flush();
-        assert_eq!(r.installer(), written, "read in v{}", read[1]);
-        // The retry of an unsaved decrease keeps the version as well.
-        let mut r = Rig::boot(unit(&read));
-        r.failing = true;
-        r.stage_limits(16_000, phases).expect("staged");
-        r.flush();
-        r.failing = false;
-        r.now += RETRY_MS;
-        r.flush();
-        assert_eq!(r.installer(), written, "retry, read in v{}", read[1]);
-        assert!(!r.m.warnings().installer_not_saved);
-    }
+    assert_eq!(r.installer(), record(16_000));
+    // The retry of an unsaved decrease too.
+    let mut r = Rig::boot(unit(&record(32_000)));
+    r.failing = true;
+    r.stage_limits(16_000, 3).expect("staged");
+    r.flush();
+    r.failing = false;
+    r.now += RETRY_MS;
+    r.flush();
+    assert_eq!(r.installer(), record(16_000));
+    assert!(!r.m.warnings().installer_not_saved);
 }
 
 #[test]
 fn scenario_limits_stored_again_after_the_damage() {
     let flash = unit(&damaged(limited(32_000, 1, 9_000)));
-    // Before the mark no format of the previous image can say "settings lost": refused, whatever
-    // the phase count, and never queued.
+    // Before the mark, refused whatever the phase count, and never queued: the previous image may
+    // still read the record (evolve-nvs-config D4).
     let mut r = Rig::boot(flash.clone());
     for phases in [1, 3] {
         assert_eq!(
@@ -714,7 +618,7 @@ fn scenario_limits_stored_again_after_the_damage() {
     r.flush();
     assert_eq!(
         r.installer(),
-        installer_v3_bytes(20_000, 3, &SheddingFields::LOST)
+        installer_shedding_bytes(20_000, 3, &SheddingFields::LOST)
     );
     assert!(!r.m.warnings().installer_unreadable);
     assert_eq!(r.m.shedding(), Settings::UNREADABLE, "still lost");
@@ -768,7 +672,7 @@ fn scenario_no_installer_maximum_yet() {
 fn scenario_before_the_image_mark() {
     for record in [
         installer_bytes(32_000),
-        installer_v2_bytes(32_000, 3),
+        installer_phases_bytes(32_000, 3),
         limited(32_000, 3, 9_000),
     ] {
         let flash = unit(&record);
@@ -789,7 +693,7 @@ fn scenario_before_the_image_mark() {
 /// One requested write of the installer record at a time, whichever resource asks.
 #[test]
 fn limits_and_shedding_jobs_are_serialised() {
-    let mut r = Rig::marked(unit(&installer_v2_bytes(32_000, 1)));
+    let mut r = Rig::marked(unit(&installer_phases_bytes(32_000, 1)));
     r.m.stage_shedding(limit(9_000)).expect("staged");
     let shedding = |r: &mut Rig| r.m.stage_shedding(limit(4_000));
     assert_eq!(shedding(&mut r), Err(StageError::Busy));
@@ -811,7 +715,7 @@ fn limits_and_shedding_jobs_are_serialised() {
 /// Every power limit needs the real phase count, so settings wait for one the installer chose.
 #[test]
 fn scenario_no_chosen_phase_count_yet() {
-    let flash = unit(&installer_bytes(32_000));
+    let flash = unit(&damaged(limited(32_000, 3, 9_000)));
     let mut r = Rig::marked(flash.clone());
     assert!(r.m.installer_phases_defaulted());
     for settings in [limit(9_000), Settings::DISABLED] {
@@ -819,21 +723,19 @@ fn scenario_no_chosen_phase_count_yet() {
     }
     r.flush();
     assert_eq!(r.flash, flash, "nothing is stored or queued");
-    // The retry of an unsaved decrease chooses no count either: still v1, still refused.
+    // Limits that are not stored choose no count.
     r.failing = true;
     r.stage_limits(16_000, 3).expect("staged");
     r.flush();
-    r.failing = false;
-    r.now += RETRY_MS;
-    r.flush();
-    assert_eq!(r.installer(), installer_bytes(16_000));
+    assert!(r.m.installer_phases_defaulted());
     assert_eq!(
         r.m.stage_shedding(limit(9_000)),
         Err(StageError::LimitsNotSet)
     );
-    // A limits PUT chooses it.
+    r.failing = false;
     r.stage_limits(16_000, 3).expect("staged");
     r.flush();
+    assert!(!r.m.installer_phases_defaulted());
     r.m.stage_shedding(limit(9_000)).expect("accepted");
     r.flush();
     assert_eq!(r.installer(), limited(16_000, 3, 9_000));
@@ -842,7 +744,7 @@ fn scenario_no_chosen_phase_count_yet() {
 
 #[test]
 fn a_due_off_goes_before_a_shedding_store() {
-    let mut r = Rig::marked(unit(&installer_v2_bytes(32_000, 1)));
+    let mut r = Rig::marked(unit(&installer_phases_bytes(32_000, 1)));
     r.m.stage_shedding(limit(9_000)).expect("staged");
     r.m.observe_user(
         0,
