@@ -248,8 +248,8 @@ pub fn build_image(spec: &Spec, size: u32) -> Result<Vec<u8>, String> {
         }
     }
     if spec.aged_for_energy {
-        let energy = encode(&Record::Energy(EnergyRecord::ZERO))
-            .map_err(|e| format!("energy: {e:?}"))?;
+        let energy =
+            encode(&Record::Energy(EnergyRecord::ZERO)).map_err(|e| format!("energy: {e:?}"))?;
         let user = user.as_ref().ok_or("aging needs a user record")?;
         let mut stores = 0;
         while !store_collects(flash.bytes(), RecordKey::Energy, &energy)? {

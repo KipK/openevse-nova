@@ -89,9 +89,7 @@ const _: () = assert!(
 ///
 /// With both, an earlier record is only unreadable, by the rule of its kind. A damaged record does
 /// not count, whatever its version reads.
-pub fn storage_not_converted<'a>(
-    records: impl IntoIterator<Item = (RecordKey, &'a [u8])>,
-) -> bool {
+pub fn storage_not_converted<'a>(records: impl IntoIterator<Item = (RecordKey, &'a [u8])>) -> bool {
     let (mut earlier, mut current) = (false, false);
     for (key, bytes) in records {
         match intact(key, bytes) {

@@ -2,10 +2,10 @@ mod common;
 
 use common::*;
 use config::{
-    charger_config, decode, decode_credentials, decode_energy, decode_installer, decode_provisioning,
-    decode_system, decode_user, encode, validate_installer, Bounds, Credentials, DecodeError,
-    EnergyRecord, FieldError, PinRecord, Provisioning, Record, RecordKey, Secret, SystemConfig,
-    SystemInput, SystemView, MAX_RECORD_LEN,
+    charger_config, decode, decode_credentials, decode_energy, decode_installer,
+    decode_provisioning, decode_system, decode_user, encode, validate_installer, Bounds,
+    Credentials, DecodeError, EnergyRecord, FieldError, PinRecord, Provisioning, Record, RecordKey,
+    Secret, SystemConfig, SystemInput, SystemView, UserRecord, MAX_RECORD_LEN,
 };
 use evse_core::charger::{LimitValue, Mode, SessionLimit, TemporarySetting, UserSettings};
 
@@ -755,10 +755,7 @@ fn scenario_too_many_extra_host_names() {
 #[test]
 fn stored_lists_beyond_the_schema_do_not_decode() {
     let five = ["a.lan", "b.lan", "c.lan", "d.lan", "e.lan"];
-    let bytes = stored(
-        3,
-        &system_payload_with(230_000, "nova", "", "", "", &five),
-    );
+    let bytes = stored(3, &system_payload_with(230_000, "nova", "", "", "", &five));
     assert_eq!(decode_system(&bytes).err(), Some(DecodeError::Payload));
     let long = "a".repeat(65);
     let bytes = stored(

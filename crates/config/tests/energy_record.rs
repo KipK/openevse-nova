@@ -85,15 +85,9 @@ fn energy_record_with_crc_damage_is_unreadable() {
 fn energy_record_with_trailing_or_missing_payload_is_unreadable() {
     let mut p = energy_payload(&sample());
     p.push(0);
-    assert_eq!(
-        decode_energy(&stored(6, &p)),
-        Err(DecodeError::Payload)
-    );
+    assert_eq!(decode_energy(&stored(6, &p)), Err(DecodeError::Payload));
     p.truncate(p.len() - 3);
-    assert_eq!(
-        decode_energy(&stored(6, &p)),
-        Err(DecodeError::Payload)
-    );
+    assert_eq!(decode_energy(&stored(6, &p)), Err(DecodeError::Payload));
 }
 
 #[test]

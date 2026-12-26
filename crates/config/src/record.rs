@@ -501,10 +501,25 @@ macro_rules! same_variants {
     };
 }
 
-same_variants!(Mode, Mode { Normal, Off, Solar, Scheduled });
+same_variants!(
+    Mode,
+    Mode {
+        Normal,
+        Off,
+        Solar,
+        Scheduled
+    }
+);
 same_variants!(SheddingFallback, Fallback { Stop, Min });
 same_variants!(SolarReference, Reference { Grid, SolarPower });
-same_variants!(SolarBattery, Battery { None, BatteryFirst, CarFirst });
+same_variants!(
+    SolarBattery,
+    Battery {
+        None,
+        BatteryFirst,
+        CarFirst
+    }
+);
 same_variants!(MqttProtocol, MqttProtocol { V5, V3_1_1 });
 
 /// Validate, then serialise.

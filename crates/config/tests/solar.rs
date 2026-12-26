@@ -6,9 +6,9 @@ mod common;
 use common::rig::*;
 use common::*;
 use config::{
-    decode_installer, decode_user, encode, validate_installer, validate_solar, Bounds,
-    Completion, DecodeError, FieldError, Installer, Op, Record, RecordKey, SolarInput, SolarUpdate,
-    StageError, Step, SystemConfig, NORMAL_WRITE_PERIOD_MS, RETRY_MS,
+    decode_installer, decode_user, encode, validate_installer, validate_solar, Bounds, Completion,
+    DecodeError, FieldError, Installer, Op, Record, RecordKey, SolarInput, SolarUpdate, StageError,
+    Step, SystemConfig, NORMAL_WRITE_PERIOD_MS, RETRY_MS,
 };
 use evse_core::charger::{Charger, Mode, UserSettings};
 use evse_core::constraints::Gate;
@@ -76,7 +76,10 @@ fn the_largest_record_matches_its_golden() {
     let bytes = encode(&Record::Installer(value)).expect("fits");
     assert_eq!(bytes.as_slice(), golden);
     let shedding = SheddingFields::from(value.shedding());
-    assert_eq!(golden, installer_solar_bytes(80_000, 3, &shedding, &LARGEST));
+    assert_eq!(
+        golden,
+        installer_solar_bytes(80_000, 3, &shedding, &LARGEST)
+    );
     assert_eq!(decode_installer(&golden), Ok(value));
 }
 
@@ -97,8 +100,9 @@ fn a_damaged_record_never_decodes() {
 
 #[test]
 fn a_value_outside_the_rules_is_unreadable() {
-    let with =
-        |s: SolarFields| decode_installer(&installer_solar_bytes(32_000, 3, &SheddingFields::OFF, &s));
+    let with = |s: SolarFields| {
+        decode_installer(&installer_solar_bytes(32_000, 3, &SheddingFields::OFF, &s))
+    };
     assert_eq!(with(LARGEST).map(|i| i.solar().accepted_w), Ok(5_000));
     let cases = [
         SolarFields {
@@ -700,7 +704,10 @@ fn scenario_unreadable_installer_record() {
     assert_eq!(m.boot_settings().mode, Mode::Solar);
     assert_eq!(m.accepted_installer_max_ma(), 20_000);
     assert!(!m.solar().enabled);
-    assert_eq!(r.installer(), shed_bytes(20_000, 1, shedding::Settings::UNREADABLE));
+    assert_eq!(
+        r.installer(),
+        shed_bytes(20_000, 1, shedding::Settings::UNREADABLE)
+    );
 }
 
 /// A solar store never makes lost shedding settings look disabled.
