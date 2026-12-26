@@ -1,0 +1,12 @@
+No `design.md`: one source replaces another inside the upload, and the API and the firmware do not change. Size: `tools/ui-size.sh origin/main` reported.
+
+## 1. Web UI
+
+- [ ] 1.1 While `uploadFirmware` runs, read `/api/v1/state` one request at a time, 1 s after the previous one ended, and set the progress from `firmware_update`; stop with the upload; remove the `upload.onprogress` path. Check: tests for "Browser ahead of the charger", "State read fails during an upload", no read after the end (accepted, refused, aborted), and the progress back to 0 for the retry after `too_many_clients` [L1]
+- [ ] 1.2 `npm run check`, `npm test`, `npm run build` (the committed `firmware/esp32/ui/` is rebuilt), the update e2e tests on chromium, and the UI size. Check: all pass, size recorded here [L1]
+- [ ] 1.3 One code review by an agent that did not write the code. Check: no open finding
+- [ ] 1.4 `tools/check.sh` on the final tree. Check: every job passes [L1, L2]
+
+## 2. Hardware (owner)
+
+- [ ] 2.1 Update a board from the page. The page of the version already installed does the upload, so the new bar shows from the second update. Check: the bar moves from 0 to 100 % during the upload [L3]
