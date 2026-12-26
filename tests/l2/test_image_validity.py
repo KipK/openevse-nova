@@ -25,6 +25,7 @@ import os
 import re
 import shutil
 import struct
+import time
 import zlib
 from pathlib import Path
 
@@ -32,8 +33,9 @@ import pytest
 
 import nvs_support as nv
 from nvs_support import SECTOR, boot, copy_with_nvs, nova_nvs_image
-from test_http import wait_until
+from test_http import AP_ADDRESS, DEFAULT_AP_PSK, Emu, _info_ok, http_request_retry, wait_until
 from test_reset import BANNER, RESTART, _log, _post, _wait_reboot, chain_unit
+from test_smoke_chain import _control
 
 pytestmark = pytest.mark.skipif(os.environ.get("NOVA_L2_CONFIG") != "1", reason="NOVA_L2_CONFIG not set")
 
@@ -458,3 +460,71 @@ def test_scenario_normal_boot_writes_nothing_to_otadata(image, chip, workdir):
     assert INVALIDATED not in text and REWRITTEN not in text and MARKED_ANY not in text
     nvs_off, nvs_size = nv.nvs_row()
     assert not _changed_outside(before, flash.read_bytes(), [(nvs_off, nvs_off + nvs_size)])
+
+
+# --- an update over storage that was not converted (evolve-nvs-config D5) --------------------------------------
+
+# Every record in its last format before 0x80, on a unit in mode Normal that would charge, written by `nova-nvs` of the
+# last revision that reads them (85070004): User v3, Installer v4, System, Credentials, Provisioning and Energy v1,
+# Mqtt v5.
+OLD_FORMATS = Path(__file__).parent / "fixtures" / "nvs-old-formats.bin"
+
+
+@pytest.mark.skipif(os.environ.get("NOVA_L2_HTTP") != "1", reason="NOVA_L2_HTTP not set")
+def test_scenario_update_on_a_unit_that_was_not_converted(image, chip, workdir):
+    """Specs `firmware-update` "Update on a unit that was not converted" and "Off on a unit that was not converted",
+    `config` "Storage that was not converted": the new image finds every record unreadable, so it runs its own access
+    point with the default password. It permits no charge, takes no login and no first PIN, applies an Off and reports
+    it as not saved, and is not marked. `nvs` keeps every byte, and the next start is the previous slot. That slot
+    holds the same image here: what the real previous image reads there is L1 and the transition branch's run."""
+    old = OLD_FORMATS.read_bytes()
+    offset, size = nv.nvs_row()
+    assert len(old) == size
+    flash = _switched_unit(image, workdir, "not-converted")
+    nv.place(flash, offset, old)
+    emu = Emu(chip, flash, workdir / "not-converted.log", ap_password=DEFAULT_AP_PSK, timeout_s=300, control=True)
+    console = lambda: emu.log.read_text(errors="replace")  # noqa: E731
+    json_type = {"Content-Type": "application/json"}
+
+    def state():
+        status, _, doc = http_request_retry(emu.port, "GET", "/api/v1/state", host=AP_ADDRESS)
+        return doc if status == 200 else None
+
+    def refused(path: str, body: str) -> str:
+        status, _, doc = http_request_retry(emu.port, "POST", path, host=AP_ADDRESS, headers=json_type,
+                                            body=body.encode())
+        assert status == 409, (path, status, doc)
+        return doc["error"]["code"]
+
+    try:
+        wait_until(lambda: _info_ok(emu.port, AP_ADDRESS), timeout_s=120, what="HTTP over the access point")
+        shown = wait_until(state, timeout_s=30, what="the first state snapshot")
+        assert shown["mode"] == "off" and shown["limits"]["installer_max_ma"] == 0, shown
+        assert shown["installer"]["pin_status"] == "recovery_required", shown["installer"]
+        assert "storage_read_only" in shown["warnings"], shown["warnings"]
+        assert refused("/api/v1/auth/login", f'{{"pin": "{nv.TEST_PIN}"}}') == "recovery_required"
+        assert refused("/api/v1/auth/pin", '{"new_pin": "135790"}') == "recovery_required"
+
+        for mode in ("normal", "off"):
+            status, _, doc = http_request_retry(emu.port, "POST", "/api/v1/commands/mode", host=AP_ADDRESS,
+                                                headers=json_type, body=f'{{"mode": "{mode}"}}'.encode())
+            assert status == 200, (mode, status, doc)
+        shown = wait_until(lambda: (lambda d: d if d and "settings_not_saved" in d["warnings"] else None)(state()),
+                           timeout_s=10, what="the Off reported as not saved")
+        assert shown["mode"] == "off" and shown["limits"]["permitted_ma"] == 0, shown
+
+        # Past the 30 s of the mark.
+        wait_until(lambda: "image: not marked valid: the storage is read-only or absent" in console(), timeout_s=90,
+                   what="the refusal of the mark")
+        time.sleep(3)
+        assert emu.read_region(offset, size, workdir / "not-converted-after.bin") == old, "nvs changed"
+
+        assert _control(emu.control_port, "reset") == "ok"
+        wait_until(lambda: LAST_FAILED in console(), timeout_s=60, what="the previous slot")
+    finally:
+        text = emu.stop()
+    assert _slots_booted(text) == ["0x1f0000", "0x10000"], _slots_booted(text)
+    first = text[:text.index(LAST_FAILED)]
+    assert INVALIDATED in first and MARKED_ANY not in first
+    assert "records of an earlier format only" in first and "storage=read-only" in first
+    assert "config: UserStored" not in first

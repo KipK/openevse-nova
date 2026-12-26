@@ -14,7 +14,7 @@ Il faut Home Assistant avec son intégration **MQTT**, et Nova [connecté au mê
 
 Pour piloter la borne depuis Home Assistant, cochez aussi **Accepter les commandes**. **Toute personne qui peut publier sur le broker peut alors piloter la charge.** La connexion n’est pas chiffrée : gardez-la dans votre réseau domestique, avec un mot de passe sur le broker.
 
-Si le délestage est activé, lisez [ceci](#avant-de-changer-une-option) avant d’enregistrer.
+Si le délestage ou la charge solaire est activé, lisez [ceci](#avant-de-changer-une-option) avant d’enregistrer.
 
 ## Ce qui apparaît
 
@@ -34,7 +34,7 @@ Les noms sont en anglais, quelle que soit la langue de Home Assistant. Quand la 
 
 ## Un exemple : être prévenu quand la charge s’arrête
 
-Créez une automatisation, ouvrez-la en YAML et collez ceci. Remplacez `a1b2c3` par la fin des noms de vos entités, visibles sur la page de l’appareil, et `notify.mobile_app_my_phone` par votre téléphone.
+Créez une automatisation, ouvrez-la en YAML et collez ceci. Remplacez les deux identifiants d’entité par les vôtres : sur la page de l’appareil, cliquez sur **Charging**, puis sur la roue dentée, et copiez l’**ID d’entité**. Faites de même pour **Session energy**. Remplacez `notify.mobile_app_my_phone` par votre téléphone.
 
 ```yaml
 alias: La voiture ne charge plus
@@ -55,7 +55,7 @@ actions:
 Avec **Accepter les commandes**, vous avez en plus :
 
 - Des boutons : **Pause**, **Resume**, **Boost until unplugged**, **Stop Boost**, **Clear session limit**.
-- **Temporary limit command** : un courant en mA, une espace, une durée en secondes. `8000 7200` veut dire 8 A pendant 2 heures. `0` la supprime.
+- **Temporary limit command** : un courant en mA, une espace, une durée en secondes (de 1 minute à 24 heures). `8000 7200` veut dire 8 A pendant 2 heures. `0` la supprime. La borne doit être à l’heure.
 - **Command refused** : un évènement qui dit pourquoi une commande n’a pas été appliquée.
 
 Cinq valeurs deviennent des réglages modifiables : **Charging mode** (une liste), **Current limit** (de 6 A au maximum installateur), **Boost time**, **Session energy limit** et **Session time limit**. Pour les trois derniers, `0` veut dire aucun. Sinon, mettez au moins 15 minutes pour le Boost, 1 kWh pour l’énergie et 5 minutes pour la durée. Si le maximum installateur est sous 6 A, **Current limit** ne se modifie pas.
@@ -99,11 +99,11 @@ topic read homeassistant/status
 topic read nova/meter/#
 ```
 
-Si la page de Nova dit `Le broker ne laisse pas passer les commandes`, autorisez la lecture de `set/+`. Les mesures fonctionnent toujours. Si au contraire la connexion tombe sans arrêt, décochez les deux cases ou corrigez les règles.
+Si les commandes ne font rien, vérifiez que la lecture de `set/+` est autorisée. Mosquitto ne le signale pas ; avec d’autres brokers, la page de Nova peut afficher `Le broker ne laisse pas passer les commandes`. Les mesures fonctionnent toujours. Si au contraire la connexion tombe sans arrêt, décochez les deux cases ou corrigez les règles.
 
 En MQTT 3.1.1, un message de plus de 512 octets sur un topic de commande coupe la connexion. S’il était retenu, effacez-le sur le broker.
 
-Les topics de commande, sous `nova/garage/set/`, sont `mode`, `current_limit_ma`, `temporary_limit`, `boost_s`, `session_limit_wh`, `session_limit_s`, `session_limit_soc_pct`, `session_limit_range`, puis `pause`, `resume`, `boost`, `stop_boost`, `clear_session_limit` (envoyez `PRESS`).
+Les topics de commande, sous `nova/garage/set/`, sont `mode`, `current_limit_ma`, `temporary_limit`, `boost_s`, `session_limit_wh`, `session_limit_s`, `session_limit_soc_pct`, `session_limit_range`, puis `pause`, `resume`, `boost`, `stop_boost`, `clear_session_limit` (envoyez `PRESS`). `mode` accepte `normal`, `off`, `solar` ou `scheduled`. Les autres prennent un nombre entier dans l’unité de la fin du nom (mA, s, Wh, %), et `session_limit_range` dans l’unité choisie pour l’autonomie (km ou miles) ; `temporary_limit` prend des mA, une espace, des secondes.
 
 ## Tout supprimer
 

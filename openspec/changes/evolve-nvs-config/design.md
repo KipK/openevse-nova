@@ -216,4 +216,12 @@ Decided here, built in `m3-vehicle-data`:
 
   The bounds in years are for a change every second: 26 years at least with a typical schedule, 12.2 with the largest one.
 - Image size: `release esp32` has a gate of 1,372,864 B, and the vehicle data comes next. The change should make the image smaller or leave it equal (estimate: 0 to -2 KB). Above +1,024 B, or with more static memory than before: stop and ask.
+  Measured against `main` at 08df4e2d, the discovery change included; 85070004 is the revision that still reads the old formats and wrote `tests/l2/fixtures/nvs-old-formats.bin`:
+
+  | Image | Before | After |
+  |---|---|---|
+  | `release esp32` | 1,358,112 B | 1,350,544 B |
+  | `test esp32` | 1,393,600 B | 1,386,352 B |
+  | `test esp32s3` | 1,419,280 B | 1,412,096 B |
+  | Main stack of `release esp32`, above its 32,768 B floor | 416 B | 464 B |
 - A firmware sent by mistake to a unit that was not converted: D5. No record is lost, but the unit needs a power cycle, and an Off chosen meanwhile is not kept.
