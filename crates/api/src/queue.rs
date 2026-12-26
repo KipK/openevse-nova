@@ -178,9 +178,9 @@ impl Slots {
     }
 
     /// Handler: take a slot for `command` queued at `now_ms`. `None` when no slot is free for it
-    /// (the last one takes only a stop) or a factory reset holds the latch, which the handler answers with 503 `busy`, applying
-    /// nothing. Send the [`QueuedCommand`] with a non-blocking `try_send`; if the channel is
-    /// full, drop the [`Pending`].
+    /// (the last one takes only a stop) or a factory reset holds the latch, which the handler
+    /// answers with 503 `busy`, applying nothing. Send the [`QueuedCommand`] with a non-blocking
+    /// `try_send`; if the channel is full, drop the [`Pending`].
     pub fn submit(&self, command: Command, now_ms: u64) -> Option<(Pending<'_>, QueuedCommand)> {
         let ticket = self.with_table(|t| {
             if t.latch != Latch::Open {
