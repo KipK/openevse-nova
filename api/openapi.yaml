@@ -9347,7 +9347,7 @@ components:
             code:
               const: controller_disabled
     ErrorTooSoon:
-      description: 409. Within 60000 ms of Nova's last pause.
+      description: 409. Within 30000 ms of Nova's last pause.
       type: object
       additionalProperties: false
       required: [error]
@@ -9362,7 +9362,7 @@ components:
             retry_after_s:
               type: integer
               minimum: 1
-              maximum: 60
+              maximum: 30
     ErrorBusy:
       description: 503. Nothing applied; retrying is safe (charger channel full, or a factory reset running).
       type: object
