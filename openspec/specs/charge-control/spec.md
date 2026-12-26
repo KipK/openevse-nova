@@ -56,11 +56,15 @@ Nova SHALL recompute the controller target from the resolver after every control
 - **THEN** the next control frame is not `$FS`, and the target is run at the permitted current
 
 ### Requirement: Never above the permitted current
-Every run target SHALL be the resolver's controller target for the latest inputs. Nova SHALL NOT ask the controller for a current above the permitted current, including across resyncs, controller reboots and commands.
+Every run target SHALL be the resolver's controller target for the latest inputs. Nova SHALL NOT ask the controller for a current above the permitted current, including across resyncs, controller reboots and commands. The one exception is `$SC 6 V`, the lowest value, when a pause follows or is in force.
 
 #### Scenario: Cable cap below the user limit
 - **WHEN** the user limit is 32000 mA and the cable cap 20000 mA
 - **THEN** every `$SC n V` sent has n ≤ 20
+
+#### Scenario: Load shedding cap falls in the turn of a controller reboot
+- **WHEN** Nova charges at 32 A, and the load shedding cap falls to 20 A in the turn that learns of a controller reboot
+- **THEN** no `$SC n V` sent from that turn on has n > 20 while the cap lasts
 
 ### Requirement: Commands are validated synchronously
 Each command SHALL be accepted or refused in the call that submits it. A refused command SHALL change nothing and SHALL give a reason. An accepted command SHALL take effect in the same call. Settings commands (mode, limits) SHALL be idempotent: repeating one SHALL change nothing more and emit no further event.

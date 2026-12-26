@@ -309,6 +309,7 @@ An item is ticked once it is done and verified at least on host tests (L1). Deta
 - [x] Smaller firmware image: log records and crash locations that nobody could see are left out (38 KB); checked by host tests and in the emulator
 - [x] Smaller mDNS responder of our own (34 KB less), which also recovers when a device asks for the name then leaves the network
 - [x] One shared JSON reader and writer for every page and command (51 KB less); checked on a test charger
+- [x] After a controller reboot, the current Nova sends again never exceeds what is allowed at that moment; checked by host tests
 - [ ] Signed OTA with rollback, security review, long-run tests
 - [ ] User and installer documentation, migration guide from upstream
 - [ ] Validation with a real vehicle on the owner's chargers (`v1-real-charger-validation`; comms-loss checks first)

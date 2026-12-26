@@ -492,7 +492,7 @@ fn solar_op() -> impl Strategy<Value = Op> {
             Op::Cmd(Command::SetMode(Mode::Normal)) if normal > 0 => {
                 Op::Cmd(Command::SetMode(Mode::Solar))
             }
-            // The harness reads the reboots, whose re-send a cap excuses, from the events.
+            // The harness reads the reboots, after which it judges the current, from the events.
             Op::Drain(_) | Op::Overflow(_) => Op::Advance(1_000),
             op => op,
         }),
