@@ -151,6 +151,12 @@ Estimates, from similar changes (`m2-session-limits` +9,904 B, `m2-solar-divert`
 
 With discovery at its full budget the image is at most 1,365,928 B, so this change ends under 1,385,928 B: at least 36,900 B stay under the new gate for what follows. Static memory is taken from `MAIN_BYTES`, so that the main stack keeps its margin.
 
+**Static memory, to be measured.** By reading, the new statics (`VehicleSettings` in the `config` manager, `Vehicle` in the charger, `VEHICLE_VIEW`, `ReadingCells`, task pools and literals) take 550 to 725 B, and moving the name tables of `api` to flash gives 600 to 800 B back. `MAIN_BYTES` is unchanged until this is measured. At the first esp32 build (tasks 0.2 and 4.1):
+
+1. compare the static memory of both esp32 images with the discovery image. Look among the symbols of `.data` for tables and short texts that came back, `range_km` and `range_mi` included;
+2. if the main stack does not keep its floor of 32,768 B with at least 128 B to spare, take the measured delta off both esp32 lines of `MAIN_BYTES` (`heap.rs`), then check `min_free` against its bound. The floor is never lowered;
+3. write the figures here.
+
 **Gate.** 1,572,864 − 150,000 = 1,422,864 B. The TLS size itself is not measured with the choice made for M6; 150,000 B is the owner's decision, to be checked in M6.
 
 ## Failure modes
@@ -166,6 +172,7 @@ With discovery at its full budget the image is at most 1,365,928 B, so this chan
 | | another car's value | received before the plug-in: ignored. After it: may stop early, said in the guide |
 | | message received before presence is known, after a start | not `live`: it only becomes the known value |
 | Subscribing | broker refuses a vehicle topic, or no answer in 10 s | the session, the meter's values and shedding go on; the topic is named in `installer/vehicle` |
+| | the four vehicle topics and the two optional ones of `m3-mqtt-discovery` never answered, texts near their bounds | `minimq` keeps the unanswered requests in its 1,024 B send buffer: an announcement near 900 B may not fit. It is skipped with a line in the log, and Home Assistant gets it in the next session. Values, commands and shedding go on |
 | | broker that drops the connection instead of refusing | reconnection with the backoff, shedding on its fallback, as in `m3-mqtt-discovery`; the guide says to remove the topic |
 | | message above 512 B on a vehicle topic, MQTT 3.1.1 | the session ends, and every session if the message is retained: shedding falls back, which lowers or pauses. The status shows the error; the guide says to clear or remove the topic. Under MQTT 5 the broker withholds it |
 | Setting a limit | value just gone, unit just changed | refused, the limit in force unchanged |

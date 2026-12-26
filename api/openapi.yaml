@@ -6656,7 +6656,7 @@ components:
       type: object
       additionalProperties: false
       description: |
-        Canonical charger state (design D6). Serialised size ≤ 3344 bytes (`m3-vehicle-data` adds `vehicle` and the vehicle limits; `m2-schedule-boost` adds `boost` and `schedule`; `m2-session-limits` adds `session_limit`; `m2-solar-divert` D11; `m2-load-shedding` D10; `m1-web-ui` D9: 1.1 adds
+        Canonical charger state (design D6). Serialised size ≤ 3264 bytes (`m3-vehicle-data` adds `vehicle` and the vehicle limits; `m2-schedule-boost` adds `boost` and `schedule`; `m2-session-limits` adds `session_limit`; `m2-solar-divert` D11; `m2-load-shedding` D10; `m1-web-ui` D9: 1.1 adds
         `vehicle_connected`, `limits.caps` and `installer.limits_rev` / `installer.system_rev`;
         `m2-phases-energy-meter` adds `measurements.power_w` and `energy`, and drops the
         controller-sourced `charge_time_s`, `session_energy_wh` and `lifetime_energy_wh`).
