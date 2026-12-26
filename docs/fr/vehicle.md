@@ -58,6 +58,8 @@ mode: queued
 
 ### Le temps restant
 
+Nova l’affiche seulement **pendant une charge**, dès que votre voiture envoie une nouvelle valeur. Le reste du temps, il est indisponible dans Home Assistant, même si le broker garde une ancienne valeur : elle ne serait plus juste.
+
 Nova attend des **secondes**. Si votre voiture donne des **heures**, créez une **seconde** automatisation, pour le temps restant seulement, sans modifier la première :
 
 ```yaml

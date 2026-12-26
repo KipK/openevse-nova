@@ -58,6 +58,8 @@ mode: queued
 
 ### Time left
 
+Nova shows it only **during a charge**, as soon as your car sends a new value. The rest of the time it is unknown in Home Assistant, even if the broker keeps an old value: it would no longer be right.
+
 Nova expects **seconds**. If your car gives **hours**, create a **second** automation for the time left only, and do not change the first one:
 
 ```yaml
