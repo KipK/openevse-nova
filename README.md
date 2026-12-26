@@ -74,7 +74,7 @@ Nova takes another route. It is one `no_std` Rust program running directly on th
   time. The RAM budget is part of the design, and the build checks it:
   - the linker refuses a main stack under 32 KB;
   - the build refuses an image over its size gate.
-- **Small and reproducible images.** The release image is about 1.26 MB today. That covers Wi-Fi
+- **Small and reproducible images.** The release image is about 1.24 MB today. That covers Wi-Fi
   with access-point fallback, DHCP, mDNS, SNTP, MQTT, power-cut-safe storage, the HTTP and
   WebSocket API, the web UI, over-the-air updates, load shedding, solar and
   scheduled charging, and session limits.
