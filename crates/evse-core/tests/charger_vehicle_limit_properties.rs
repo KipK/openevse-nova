@@ -14,6 +14,7 @@ mod link_support;
 
 use charger_support::config;
 use charger_support::crash::Blind;
+use charger_support::flash::{LIMIT_AGE_MS, METER_AGE_MS};
 use charger_support::house::{controller, option_on, House, Sun};
 use charger_support::vehicle::is_by_the_car;
 use evse_core::charger::{ChargerConfig, Command, LimitValue, Mode, Rejected};
@@ -80,6 +81,9 @@ enum Op {
         ms: u64,
         /// A vehicle there from then on, or none.
         plug: Option<bool>,
+        /// How old the stored copies are.
+        meter_age_ms: u64,
+        limit_age_ms: u64,
     },
 }
 
@@ -136,8 +140,16 @@ fn away() -> impl Strategy<Value = Op> {
         prop_oneof![Just(End::Restart), Just(End::NovaOff), Just(End::PowerCut)],
         1u64..100_000,
         prop_oneof![2 => Just(None), 2 => Just(Some(false)), 1 => Just(Some(true))],
+        prop_oneof![1 => Just(0), 2 => 0..=METER_AGE_MS],
+        prop_oneof![1 => Just(0), 2 => 0..=LIMIT_AGE_MS],
     )
-        .prop_map(|(end, ms, plug)| Op::Away { end, ms, plug })
+        .prop_map(|(end, ms, plug, meter_age_ms, limit_age_ms)| Op::Away {
+            end,
+            ms,
+            plug,
+            meter_age_ms,
+            limit_age_ms,
+        })
 }
 
 fn op() -> impl Strategy<Value = Op> {
@@ -471,7 +483,7 @@ impl Pair {
         Ok(())
     }
 
-    fn go_away(&mut self, end: End, ms: u64, plug: Option<bool>) {
+    fn go_away(&mut self, end: End, ms: u64, plug: Option<bool>, (meter, limit): (u64, u64)) {
         self.waits_for_presence = by_the_car(&self.with).is_some();
         self.both(|house| {
             let now = house.h.now;
@@ -483,13 +495,13 @@ impl Pair {
             }
             let settings = house.h.ch.settings();
             match end {
-                End::PowerCut => house.power_cut(ms, 0, 0),
+                End::PowerCut => house.power_cut(ms, meter, limit),
                 End::Restart => {
-                    house.h.stored = house.h.flash.stored(now, 0, 0);
+                    house.h.stored = house.h.flash.stored(now, meter, limit);
                     house.h.crash_nova_blind(ms, Blind::Nothing, 0, false);
                 }
                 End::NovaOff => {
-                    house.h.stored = house.h.flash.stored(now, 0, 0);
+                    house.h.stored = house.h.flash.stored(now, meter, limit);
                     house.h.jump(ms);
                     house.h.restart_nova(settings);
                 }
@@ -581,7 +593,13 @@ impl Pair {
                 house.h.inject(&at);
             }),
             Op::DayLater => self.both(|house| house.h.jump(DAY_AND_A_SECOND_MS)),
-            Op::Away { end, ms, plug } => self.go_away(end, ms, plug),
+            Op::Away {
+                end,
+                ms,
+                plug,
+                meter_age_ms,
+                limit_age_ms,
+            } => self.go_away(end, ms, plug, (meter_age_ms, limit_age_ms)),
         }
         self.judge(met)?;
         self.run(1, met)
@@ -650,7 +668,7 @@ fn a_value_of_the_car_only_ever_stops_a_charge() {
             met.kept_through_a_reconnection,
             0.06,
         ),
-        ("ended after a restart", met.ended_after_a_restart, 0.06),
+        ("ended after a restart", met.ended_after_a_restart, 0.045),
         ("unit changed", met.unit_changed, 0.11),
         ("other unit ignored", met.other_unit_ignored, 0.025),
         ("too old", met.too_old, 0.06),

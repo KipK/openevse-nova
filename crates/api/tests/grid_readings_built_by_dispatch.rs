@@ -156,6 +156,23 @@ fn scenario_a_consumer_builds_a_reading() {
     );
 }
 
+/// `m3-vehicle-data` D1, in the control loop, which no host test runs: the meter follows `meter_rev`,
+/// which a store of the vehicle topics leaves alone, and the car follows `rev`, which every store
+/// moves. With `meter_rev` a live value of the old topic would reach a limit after the store.
+#[test]
+fn each_consumer_follows_its_own_revision() {
+    let control = fs::read_to_string(root().join("firmware/esp32/src/control.rs")).unwrap();
+    let code = strip_comments(&control);
+    for (call, first) in [
+        ("observe_grid(", "snapshot.meter_rev,"),
+        ("observe_vehicle(", "snapshot.rev,"),
+    ] {
+        let calls: Vec<&str> = code.split(call).skip(1).collect();
+        assert_eq!(calls.len(), 1, "{call}");
+        assert!(calls[0].trim_start().starts_with(first), "{call}");
+    }
+}
+
 #[test]
 fn the_scanner_catches_what_it_must_and_only_that() {
     let hit = |code: &str| !violations(code).is_empty();

@@ -7,6 +7,7 @@ mod charger_support;
 #[path = "../../rapi/tests/link_support/mod.rs"]
 mod link_support;
 
+use charger_support::flash::METER_AGE_MS;
 use charger_support::house::{controller, option_on, House, Sun};
 use charger_support::{by_nova, config};
 use evse_core::charger::{
@@ -576,14 +577,20 @@ fn scenario_next_car() {
 
 #[test]
 fn scenario_car_gone_during_the_cut() {
-    for was_reached in [false, true] {
+    // The stored meter is from the session, or from before it.
+    for (was_reached, meter_age_ms) in [
+        (false, 0),
+        (false, METER_AGE_MS),
+        (true, 0),
+        (true, METER_AGE_MS),
+    ] {
         let mut house = if was_reached {
             stopped_at_eighty()
         } else {
             charging_with("62", SocPct(80))
         };
         house.h.ctl.awake_state = 0x01;
-        house.power_cut(3_600_000, 0, 0);
+        house.power_cut(3_600_000, meter_age_ms, 0);
         assert_eq!(limit(&house).unwrap().reached, was_reached);
         run_until(&mut house, START_MS, |house| vehicle(house) == Some(false));
         assert_eq!(limit(&house), None);
