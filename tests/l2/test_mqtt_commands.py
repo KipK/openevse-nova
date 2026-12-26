@@ -286,7 +286,8 @@ def test_scenario_boost_until_unplugged(chain):
 
 def test_scenario_resume_too_soon_then_an_old_resume_kept_by_the_broker(chain):
     """Spec "Resume too soon": 10 s after a pause (the stop seen, from which the time counts), refused with the time left, and no `$FE`. Then "Old resume kept by the
-    broker": the minimum off time over, a reconnection delivers a retained resume; the charge stays paused."""
+    broker": the minimum off time over, a reconnection delivers a retained resume; the charge stays paused. Then "Command
+    published with the retain flag": the same while connected."""
     unit, sub, home = chain, chain["sub"], chain["broker"]
     wait_kind(unit, "charging", CHARGE_WAIT_S)
     relay_from, mark = relay_len(unit), sub.mark()
@@ -310,6 +311,10 @@ def test_scenario_resume_too_soon_then_an_old_resume_kept_by_the_broker(chain):
         after = wait_until(lambda: (d := status_of(unit)["dropped"])["retained"] > dropped["retained"] and d,
                            timeout_s=20, what="the retained resume dropped", step_s=0.3)
         assert after["unknown_topic"] == dropped["unknown_topic"]
+        # Live now: Mosquitto keeps the flag for a subscription with Retain As Published.
+        home.publish(f"{SET}/resume", "PRESS", retain=True)
+        wait_until(lambda: status_of(unit)["dropped"]["retained"] > after["retained"], timeout_s=10,
+                   what="the live retained resume dropped", step_s=0.3)
         time.sleep(3)
         assert state(unit)["status"] == {"kind": "paused", "paused_by": "user_pause", "fault_state": None}
         assert "FE" not in bodies(relay_text(unit, relay_from))
@@ -366,6 +371,8 @@ def test_scenario_command_topic_refused(chain, protocol):
         assert status["state"] == "connected" and status["commands_refused"], status
         _reads_and_publishes(unit, stub, 1234)
         wait_until(lambda: HOME_ASSISTANT in stub.subscriptions, timeout_s=5, what="the start topic asked")
+        # Retain As Published, bit 3, where the protocol has it (design A8).
+        assert {f: byte for f, byte in stub.options.items() if byte} == ({FILTER: 8} if protocol == "5" else {})
         time.sleep(2)
         _reads_and_publishes(unit, stub, 1235)
         assert stub.subscriptions.count(FILTER) == 1, stub.subscriptions

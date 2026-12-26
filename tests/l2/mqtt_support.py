@@ -280,7 +280,7 @@ class StubBroker:
     """A broker for one client at a time that does what Mosquitto never does (`m3-mqtt-discovery` 3.2): it refuses the
     subscriptions of `refuse` (0x87 under MQTT 5, 0x80 under 3.1.1), leaves those of `hold` without an answer, sends the
     `(topic, payload)` messages of `before_suback[filter]` before it answers that filter, and `publish` sends several
-    messages in one write. It routes nothing. Everything is at QoS 0."""
+    messages in one write. `options` is the options byte of each subscription. It routes nothing. Everything is at QoS 0."""
 
     def __init__(self, refuse: tuple[str, ...] = (), hold: tuple[str, ...] = (),
                  before_suback: dict[str, list[tuple[str, str]]] | None = None):
@@ -288,6 +288,7 @@ class StubBroker:
         self.user = self.password = ""
         self.connections = 0
         self.subscriptions: list[str] = []
+        self.options: dict[str, int] = {}
         self.messages: list[Message] = []
         self._v5 = False
         self._client: socket.socket | None = None
@@ -334,6 +335,7 @@ class StubBroker:
             self._client.sendall(bytes([0x20, 3, 0, 0, 0] if self._v5 else [0x20, 2, 0, 0]))
         elif kind == 8:  # SUBSCRIBE, of one filter
             topic_filter, _ = self._text(body, 3 + body[2] if self._v5 else 2)
+            self.options[topic_filter] = body[-1]
             self.subscriptions.append(topic_filter)
             self.publish(*self.before_suback.get(topic_filter, []))
             if topic_filter in self.hold:

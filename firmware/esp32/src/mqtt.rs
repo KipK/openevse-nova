@@ -92,7 +92,7 @@ use heapless::String;
 use log::{info, warn};
 use minimq::{
     ConfigBuilder, Error as MqError, InboundPublish, Op, PeerError, Protocol, PubError,
-    Publication, Session, ToPayload, TopicFilter, Will,
+    Publication, Session, SubscriptionOptions, ToPayload, TopicFilter, Will,
 };
 
 use crate::command_path;
@@ -779,7 +779,7 @@ async fn session(
     let mut next = 0;
     while let Some(&(topic, _)) = inbox.topics.get(next) {
         next += 1;
-        let op = match subscribe(&mut conn, topic).await {
+        let op = match subscribe(&mut conn, TopicFilter::new(topic)).await {
             Ok(op) => op,
             Err(kind) => return Outcome::Failed(kind),
         };
@@ -882,8 +882,8 @@ async fn session(
         {
             let commands = topic_under(&s.base_topic, FILTER_SUFFIX);
             let filter = match optional {
-                Optional::Commands => commands.as_str(),
-                Optional::HomeAssistant => HOME_ASSISTANT_STATUS,
+                Optional::Commands => command_filter(&commands, s.protocol),
+                Optional::HomeAssistant => TopicFilter::new(HOME_ASSISTANT_STATUS),
             };
             match subscribe(&mut conn, filter).await {
                 Ok(op) => asked = Some((optional, op, Instant::now() + STEP_TIMEOUT)),
@@ -951,17 +951,23 @@ fn next_message(kept: &mut Kept, online_by: Option<Instant>) -> Option<Next> {
         .or(value.map(Next::Value))
 }
 
+/// The filter of the commands. MQTT 5 is asked to keep the retain flag of the publisher (Retain As
+/// Published), so that a command published with it is dropped even when it arrives live, as from a
+/// bridge that reconnects (`m3-mqtt-discovery` A8). 3.1.1 has no such option: `minimq` refuses it.
+fn command_filter(filter: &str, protocol: MqttProtocol) -> TopicFilter<'_> {
+    let options = match protocol {
+        MqttProtocol::V5 => SubscriptionOptions::default().retain_as_published(),
+        MqttProtocol::V3_1_1 => SubscriptionOptions::default(),
+    };
+    TopicFilter::new(filter).options(options)
+}
+
 /// One SUBSCRIBE sent; its answer comes with a later `poll()`.
 async fn subscribe<IO: minimq::Io>(
     conn: &mut minimq::Connection<'_, '_, IO>,
-    filter: &str,
+    filter: TopicFilter<'_>,
 ) -> Result<Op, ErrorKind> {
-    match with_timeout(
-        WRITE_TIMEOUT,
-        conn.subscribe(&[TopicFilter::new(filter)], &[]),
-    )
-    .await
-    {
+    match with_timeout(WRITE_TIMEOUT, conn.subscribe(&[filter], &[])).await {
         Ok(Ok(op)) => Ok(op),
         Ok(Err(e)) => Err(kind_of(&e)),
         Err(_) => Err(ErrorKind::Timeout),
