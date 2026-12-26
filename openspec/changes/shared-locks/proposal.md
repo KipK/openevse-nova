@@ -21,6 +21,6 @@ None (`skip_specs`): no requirement changes.
 
 ## Impact
 
-- `firmware/esp32/src/raw_lock.rs` (new, `unsafe`: it implements `RawMutex`), the import line of the modules that own a lock, `auth.rs`, `config_task.rs`, `crates/config/src/manager.rs` (attributes only).
+- `firmware/esp32/src/raw_lock.rs` (new, `unsafe`: it implements `RawMutex`), the import line of the modules that own a lock, `logger.rs` which names the type by its full path, `auth.rs`, `config_task.rs`, `crates/config/src/manager.rs` (attributes only).
 - Every lock takes two calls more. Locks held by dependencies (embassy, esp-hal, esp-radio) are not touched.
 - Comes after `shared-json-codec`: its size is the reference.

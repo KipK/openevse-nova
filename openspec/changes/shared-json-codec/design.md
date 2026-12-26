@@ -4,6 +4,15 @@
 
 Measured on the probe, cumulative, each step on top of the previous one: `heapless` 3,472 B; reader 38,880 B; writer 8,352 B. `serde-json-core` 0.7.0 alone: 0 B. Static RAM and task sizes: unchanged. The probe passed L1 only; it is the starting point of the code, not reviewed code.
 
+## Facts
+
+| # | Fact | Source |
+|---|---|---|
+| A1 | `serde-json-core` 0.6.0 and 0.7.0 read and write alike, so 0.7.0 is a valid reference for what ships today | sources compared (design review) |
+| A2 | The WebSocket client frames and the MQTT commands have parsers of their own and do not use this reader | `ws.rs`, `mqtt/command.rs` |
+| A3 | The serde form of `heapless` strings and vectors is the same in 0.8.0 and 0.9.4 | sources compared |
+| A4 | `picoserve` 0.21.0 keeps `heapless` 0.8.0 in the firmware | `firmware/esp32/Cargo.lock` |
+
 ## Goals / Non-Goals
 
 **Goals:** 45,000 B or more off `release esp32`, the same answer to every body but the two refused texts, the same bytes in every document.
@@ -28,19 +37,24 @@ The loops are bounded by the body (1024 bytes) and every body has a fixed depth:
 
 ### D4 Secrets
 
-`SecretText` is still decoded in place and wiped on drop, a failure half-way included. `Text` and `SecretText` keep their redacted `Debug`. The reader keeps no copy and reports no text: a refusal is `None`, then 400 `invalid_body`.
+`SecretText` is still decoded in place and wiped on drop, a failure half-way included. `Text` and `SecretText` keep their redacted `Debug`. The reader keeps no copy of its own and reports no text: a refusal is `None`, then 400 `invalid_body`. A value that is moved can still leave bytes on the stack, the gap already recorded under I13 of `m1-setup-network`; this change neither closes nor widens it on purpose.
 
 ### D5 A writer without failures
 
-The serializer's error type has no value, so the derived code has no error path; running out of room is noted and told once at the end, as `BufferFull` today. A type that serde would refuse to write (`Error::custom`) cannot occur in our documents; it must not panic: the writer marks the document as not written. Kinds that no document has (floats, bytes, maps) are treated the same way.
+The serializer's error type has no value, so the derived code has no error path; running out of room is noted and told once at the end, as `BufferFull` today. Kinds that no document has (floats, bytes, characters, maps, tuple variants, `collect_str`) mark the document as not written and never panic. `Error::custom` alone has to return a value of a type without values, so it diverges, as in the present codec; only a `Serialize` written by hand can call it, and task 1.3 writes every document.
 
 ### D6 `heapless` 0.9.4 everywhere
 
-The firmware already links 0.9.4, so 0.8 is a second copy. Its serde form decides the bytes of the stored records: the present record tests must pass unchanged, and stored bytes written by the present release must decode to the same values.
+The firmware crate uses 0.9.4, so our crates bring a second copy of the same code (0.8.0 stays for `picoserve`, A4). Its serde form decides the bytes of the stored records: the present record tests must pass unchanged, and stored bytes written by the present release must decode to the same values.
 
 ### D7 How equality is shown
 
-The present serde types stay in the test tree with `serde-json-core` as the reference. Random edits of every valid body give the same verdict and the same values with both, except the two texts of D3. Every document of the API is written with both and compared byte for byte.
+The present serde types stay in the test tree with `serde-json-core` as the reference. Two tests compare them on every body type:
+
+- member by member: from a body with all its members, nested ones included, each member is removed, repeated, set to `null` and given another type. This is what finds a wrong field table (`default` or `optional` in place of required), which random edits are too small to find;
+- random edits, at the default number of cases, with one long run recorded in the tasks.
+
+Values are compared by content, the redacted strings included: `Debug` hides them, so it cannot be the comparison. Both give the same verdict and values, except for the two texts of D3. Every document of the API is written with both and compared byte for byte.
 
 ## Risks / Trade-offs
 

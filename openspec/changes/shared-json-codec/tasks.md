@@ -1,14 +1,15 @@
-Base: `main` at the start of the change. Reference: 1,306,544 B, `release esp32` at `1edda6db`. Starting point: branch `probe/http-json-size`, commits `ecd757c9`, `51c5081f`, `8b358bf8`.
+Base: `main` at the start of the change. Reference: `release esp32` rebuilt at that base (1,306,544 B at `1edda6db`). Starting point: branch `probe/http-json-size`, commits `ecd757c9`, `51c5081f`, `8b358bf8`.
 
 ## 0. Gates
 
-- [ ] 0.1 Design review by a fresh `architect`. Check: no open high or medium finding
+- [x] 0.1 Design review by a fresh `architect`. Check: no open high or medium finding
+      Done 2026-12-26: go with fixes, all applied to the design and the tasks.
 - [ ] 0.2 Safety review of the design. Check: no open finding on the mode, limit and installer bodies
 
 ## 1. Host crates
 
 - [ ] 1.1 `heapless` 0.9.4 in `rapi`, `evse-core`, `config`, `api` (D6). Check: the record tests pass unchanged; bytes of every record kind written before the change decode to the same values, and the same values give the same bytes [L1]
-- [ ] 1.2 The shared reader and the bodies as tables (D1 to D4). Check: comparison with `serde-json-core` on every body type; each scenario of the spec delta; arbitrary bytes never panic; mutations of "required", "repeated", "unknown" and "nothing after the value" each fail a test [L1]
+- [ ] 1.2 The shared reader and the bodies as tables (D1 to D4). Check: both comparisons of D7 on every body type, `solar_power_topic`, `soc_pct`, `range_km` and `range_mi` included, one long run recorded here; a field table with `default` in place of required fails; each scenario of the spec delta; arbitrary bytes never panic; mutations of "required", "repeated", "unknown" and "nothing after the value" each fail a test [L1]
 - [ ] 1.3 The shared writer (D5). Check: every document of the API and the WebSocket frames are byte-identical with both writers, and fail at the same buffer lengths [L1]
 - [ ] 1.4 `serde-json-core` as a test dependency only. Check: absent from `firmware/esp32/Cargo.lock` [L1]
 
