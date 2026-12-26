@@ -1,0 +1,38 @@
+## ADDED Requirements
+
+### Requirement: Status shows the charger health
+Status SHALL show the fault counters and the state of each safety check, with no control and no request of its own. A check that is not reported SHALL say so.
+
+#### Scenario: Counters
+- **WHEN** the health holds 0 GFCI trips, 14 missing grounds and 0 stuck relays
+- **THEN** Status shows the three counts with their names
+
+#### Scenario: GFCI self-test off
+- **WHEN** only the GFCI self-test is off
+- **THEN** Status shows it as off, in a neutral style, and no warning badge appears
+
+#### Scenario: Ground check off
+- **WHEN** the ground check is off
+- **THEN** a warning badge opens a detail that leads to the health panel, where the check is emphasised
+
+### Requirement: The Charge screen explains a thermal reduction
+While `limits.temperature_ma` is not null, the Charge screen SHALL give the temperature as what limits the current, with the current applied, in place of the binding limit. The layout rules of the Charge screen SHALL hold.
+
+#### Scenario: Charging hot
+- **WHEN** the charger charges with `limits.temperature_ma` 12000 and `permitted_ma` 20000
+- **THEN** the screen says that the current is lowered to 12 A because the charger is hot
+
+#### Scenario: Smallest phone
+- **WHEN** this is shown at 360×640 in French with every warning
+- **THEN** the screen fits without scrolling
+
+### Requirement: Controller faults have a name
+The UI SHALL name each fault state of the controller in French and in English, with its number. An unknown number SHALL still be shown.
+
+#### Scenario: Cable fault
+- **WHEN** the fault state is 16
+- **THEN** the UI says that no cable rating was found, with code 16
+
+#### Scenario: Unknown fault
+- **WHEN** the fault state is 13
+- **THEN** the UI shows an unknown controller fault with code 13
