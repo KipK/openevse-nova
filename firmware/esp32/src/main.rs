@@ -346,13 +346,13 @@ async fn main(spawner: Spawner) -> ! {
                     spawner.spawn(net::sta_watch_task(sta_stack).expect("sta watch task"));
                     spawner.spawn(sntp::sntp_task(sta_stack).expect("sntp task"));
                     spawner.spawn(mdns::mdns_task(sta_stack).expect("mdns task"));
-                    // MQTT (`m2-mqtt-client`): idle, and holding no heap, until enabled and stored.
-                    spawner.spawn(mqtt::mqtt_task(sta_stack).expect("mqtt task"));
                     spawner.spawn(
                         ap_dhcp::ap_dhcp_task(ap_stack, ap_dhcp::dns_state())
                             .expect("ap dhcp task"),
                     );
                     let app = http::init(sta_stack, ota_mailbox);
+                    // MQTT (`m2-mqtt-client`): idle, and holding no heap, until enabled and stored.
+                    spawner.spawn(mqtt::mqtt_task(sta_stack, app.hostname()).expect("mqtt task"));
                     // The event stream's fan-out (task 5.8, design D6). Without a network nobody
                     // drains `EVENTS`, and core 1 drops what does not fit, as it always may.
                     spawner.spawn(events::events_task(app.hub()).expect("events task"));
