@@ -115,14 +115,14 @@ Rejected: a separate limit beside the time or energy one (two gates, two sets of
 
 ### D7. MQTT and Home Assistant
 
-| Topic | Entity key | Kind of entity |
-|---|---|---|
-| `vehicle_soc_pct` | `vehicle_soc` | sensor, `battery`, % |
-| `vehicle_range` | `vehicle_range` | sensor, `distance`, km or mi |
-| `vehicle_charge_time_left_s` | `vehicle_charge_time_left` | sensor, `duration`, s |
-| `vehicle_charge_limit_pct` | `vehicle_charge_limit` | sensor, % |
-| `session_limit_soc_pct` | `session_limit_soc` | number 0 to 100, step 1 (sensor without commands) |
-| `session_limit_range` | `session_limit_range` | number 0 to 1,000, step 10 (sensor without commands) |
+| Topic | Entity key | Kind of entity | Device class | State class |
+|---|---|---|---|---|
+| `vehicle_soc_pct` | `vehicle_soc` | sensor, % | `battery` | `measurement` |
+| `vehicle_range` | `vehicle_range` | sensor, km or mi | `distance` | `measurement` |
+| `vehicle_charge_time_left_s` | `vehicle_charge_time_left` | sensor, s | `duration` | none |
+| `vehicle_charge_limit_pct` | `vehicle_charge_limit` | sensor, % | none | none |
+| `session_limit_soc_pct` | `session_limit_soc` | number 0 to 100, step 1 (sensor without commands) | none | none |
+| `session_limit_range` | `session_limit_range` | number 0 to 1,000, step 10 (sensor without commands) | `distance` | none |
 
 - Topic and entity exist only while their source topic is configured. They do not follow the availability minute by minute: entities that come and go break dashboards. A value not available is `None`; a limit set at that time is refused with its reason.
 - The two range topics are in the chosen unit, given in the announcement. Always km was rejected: it needs conversions, and a slider in the wrong unit for miles. `session_limit_range` is `None` while a limit in the other unit is in force.
@@ -187,6 +187,7 @@ With discovery at its full budget the image is at most 1,365,928 B, so this chan
 | | client gone during the `PUT` | the store goes on; the next `GET` shows it |
 | | factory reset requested | a store under way ends, one that waits is refused, then the records are erased in order |
 | | before the image mark | refused, nothing written |
+| Reading the two records at the start | the same topic in both | not checked: the stores refuse it (I5), so it takes an image made by hand or with `nova-nvs`. The value goes to the measurement only, the one of the car stays not available |
 | Factory reset | power cut at any step | the existing order goes on from the Off |
 
 ## Invariants
