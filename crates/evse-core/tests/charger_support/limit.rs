@@ -7,7 +7,7 @@ use super::vehicle::{is_by_the_car, Vehicle};
 use evse_core::charger::{Charger, EnergyCounters, LimitValue, Rejected};
 use evse_core::constraints::{ControllerTarget, Gate};
 use evse_core::measurement::RangeUnit;
-use rapi::link::TargetKind;
+use rapi::link::{Health, TargetKind};
 
 const NJ_PER_WH: i128 = 3_600_000_000_000;
 const NJ_PER_MWH: i128 = NJ_PER_WH / 1_000;
@@ -280,7 +280,14 @@ impl Limit {
                 c.presence != Some(false) && !plugged_in,
                 "at {now_ms}: a plug-in finds the limit reached"
             );
-            let target = ch.link().target_in_force().map(|t| t.kind);
+            // The link uses a target of this synchronisation only. The one from before a cut stays
+            // there when a command reaches the limit during the cut.
+            let link = ch.link();
+            let usable = link.health() == Health::Up;
+            let target = link
+                .target_in_force()
+                .filter(|t| usable && t.generation == link.snapshot().sync_generation);
+            let target = target.map(|t| t.kind);
             assert!(
                 state.requested == ControllerTarget::Pause
                     && !matches!(target, Some(TargetKind::Run { .. })),

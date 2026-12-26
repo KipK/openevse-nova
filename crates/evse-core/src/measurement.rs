@@ -12,7 +12,7 @@
 //! - [`Quantity::SolarPower`]: milliwatts, the solar power for the car;
 //! - [`Quantity::VehicleSoc`], [`Quantity::VehicleChargeLimit`]: thousandths of %;
 //! - [`Quantity::VehicleRange`]: thousandths of the [`RangeUnit`] chosen with the topics;
-//! - [`Quantity::VehicleChargeTimeLeft`]: milliseconds.
+//! - [`Quantity::VehicleChargeTimeLeft`][]: milliseconds.
 //!
 //! Enforcing these conventions, plausibility and staleness belong to the consumer; this module
 //! only carries the number and the time it was received.

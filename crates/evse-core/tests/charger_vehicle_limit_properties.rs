@@ -17,7 +17,7 @@ use charger_support::crash::Blind;
 use charger_support::house::{controller, option_on, House, Sun};
 use charger_support::vehicle::is_by_the_car;
 use evse_core::charger::{ChargerConfig, Command, LimitValue, Mode, Rejected};
-use evse_core::constraints::{CapSource, ControllerTarget, Gate};
+use evse_core::constraints::{CapSource, CapState, ControllerTarget, Gate};
 use evse_core::measurement::{Quantity, RangeUnit};
 use evse_core::shedding::Settings as Shedding;
 use proptest::prelude::*;
@@ -65,6 +65,10 @@ enum Op {
     Plug(bool),
     Sun(Sun),
     StoreVehicle(RangeUnit),
+    /// The car leaves and comes back, a limit is set, and the last message is told again, live.
+    ComesBack(Quantity),
+    /// The installer changes the unit under a limit, and the car tells its range in it.
+    OtherUnit(&'static str),
     StoreMqtt,
     /// The line to the controller is cut for this long.
     Cut(u64),
@@ -152,6 +156,8 @@ fn op() -> impl Strategy<Value = Op> {
         5 => prop_oneof![1 => Just(false), 2 => Just(true)].prop_map(Op::Plug),
         2 => sun().prop_map(Op::Sun),
         2 => unit().prop_map(Op::StoreVehicle),
+        2 => prop_oneof![Just(SOC), Just(RANGE)].prop_map(Op::ComesBack),
+        3 => payload(RANGE).prop_map(Op::OtherUnit),
         1 => Just(Op::StoreMqtt),
         1 => (1_000u64..60_000).prop_map(Op::Cut),
         1 => Just(Op::Reboot),
@@ -367,6 +373,11 @@ impl Pair {
                 ));
                 continue;
             };
+            // Too old after a jump of the clock, so held at the least until the controller is asked
+            // again; the two ask at other times, once one of them sleeps.
+            if matches!(twin.state, CapState::Stale { .. }) {
+                continue;
+            }
             let follows_the_draw = matches!(
                 with.source,
                 CapSource::CommsLoss | CapSource::LoadShedding | CapSource::Solar
@@ -410,6 +421,14 @@ impl Pair {
         }
     }
 
+    fn store_vehicle(&mut self, unit: RangeUnit, met: &mut Met) {
+        let limit = by_the_car(&self.with);
+        self.with.store_vehicle(unit);
+        self.twin.run(1);
+        let other = limit.is_some_and(|(limit, _)| !reads(&self.with, limit));
+        met.unit_changed += u32::from(other);
+    }
+
     fn command(&mut self, cmd: Command) -> Checked {
         let with = self.with.h.command(cmd).map(|_| ());
         let twin = self.twin.h.command(cmd).map(|_| ());
@@ -431,7 +450,12 @@ impl Pair {
             met.too_old += u32::from(reads(&self.with, value) && latest_milli.is_some());
             return Ok(());
         }
-        let (kept, reached) = after.expect("accepted");
+        let Some((kept, reached)) = after else {
+            // The frames of this call showed that the vehicle left: the limit ended at once.
+            prop_assert_eq!(presence(&self.with), Some(false), "accepted");
+            self.twin.command(Command::ClearSessionLimit);
+            return Ok(());
+        };
         if after == before && before.is_some_and(|(_, reached)| reached) {
             // I4.
             met.asked_again += 1;
@@ -521,12 +545,29 @@ impl Pair {
             Op::Press => self.both(House::press),
             Op::Plug(there) => self.both(|house| house.plug(there)),
             Op::Sun(sun) => self.both(|house| house.sun(sun)),
-            Op::StoreVehicle(unit) => {
-                let limit = by_the_car(&self.with);
-                self.with.store_vehicle(unit);
-                self.twin.run(1);
-                let other = limit.is_some_and(|(limit, _)| !reads(&self.with, limit));
-                met.unit_changed += u32::from(other);
+            Op::StoreVehicle(unit) => self.store_vehicle(unit, met),
+            Op::ComesBack(quantity) => {
+                for there in [false, true] {
+                    self.both(|house| house.plug(there));
+                    self.run(5_000, met)?;
+                }
+                let target = match (quantity, self.with.h.vehicle.unit()) {
+                    (SOC, _) => LimitValue::SocPct(50),
+                    (_, RangeUnit::Km) => LimitValue::RangeKm(200),
+                    (_, RangeUnit::Mi) => LimitValue::RangeMi(200),
+                };
+                self.car_limit(target, met)?;
+                if let Some(value) = self.latest(quantity) {
+                    self.message(quantity, &value, false, met);
+                }
+            }
+            Op::OtherUnit(payload) => {
+                let unit = match self.with.h.vehicle.unit() {
+                    RangeUnit::Km => RangeUnit::Mi,
+                    RangeUnit::Mi => RangeUnit::Km,
+                };
+                self.store_vehicle(unit, met);
+                self.message(RANGE, payload, false, met);
             }
             Op::StoreMqtt => self.both(House::store_mqtt),
             Op::Cut(ms) => {
@@ -534,7 +575,11 @@ impl Pair {
                 self.run(ms, met)?;
                 self.both(|house| house.h.ctl.mute = false);
             }
-            Op::Reboot => self.both(House::reboot),
+            // Not `House::reboot`: the resync may release the boot lock at once.
+            Op::Reboot => self.both(|house| {
+                let at = house.h.ctl.boot(house.h.now, false);
+                house.h.inject(&at);
+            }),
             Op::DayLater => self.both(|house| house.h.jump(DAY_AND_A_SECOND_MS)),
             Op::Away { end, ms, plug } => self.go_away(end, ms, plug),
         }
@@ -587,29 +632,28 @@ fn a_value_of_the_car_only_ever_stops_a_charge() {
     }
     let met = met.into_inner();
     eprintln!("{cases} cases: {met:?}");
-    // Not measured yet. At the first run, set each minimum to a third of the share printed above,
-    // up as well as down; a share near 0 is a fault of the generator, not a minimum to lower.
+    // A third of the shares of three runs of the default size.
     for (what, n, min) in [
-        ("reached by state of charge", met.reached[0], 0.2),
-        ("reached by range in km", met.reached[1], 0.05),
-        ("reached by range in miles", met.reached[2], 0.05),
-        ("repeats ignored", met.repeats_ignored, 0.05),
+        ("reached by state of charge", met.reached[0], 0.16),
+        ("reached by range in km", met.reached[1], 0.09),
+        ("reached by range in miles", met.reached[2], 0.08),
+        ("repeats ignored", met.repeats_ignored, 0.08),
         ("retained ignored", met.retained_ignored, 0.05),
-        ("asked again", met.asked_again, 0.05),
+        ("asked again", met.asked_again, 0.3),
         (
             "asked again without the value",
             met.asked_again_without_the_value,
-            0.01,
+            0.13,
         ),
         (
             "kept through a reconnection",
             met.kept_through_a_reconnection,
-            0.01,
+            0.06,
         ),
-        ("ended after a restart", met.ended_after_a_restart, 0.02),
-        ("unit changed", met.unit_changed, 0.02),
-        ("other unit ignored", met.other_unit_ignored, 0.01),
-        ("too old", met.too_old, 0.01),
+        ("ended after a restart", met.ended_after_a_restart, 0.06),
+        ("unit changed", met.unit_changed, 0.11),
+        ("other unit ignored", met.other_unit_ignored, 0.025),
+        ("too old", met.too_old, 0.06),
     ] {
         assert!(
             f64::from(n) > min * f64::from(cases),

@@ -259,8 +259,8 @@ fn shed_to_10_a() -> House {
         grid.readings[quantity.index()] = Some(RawReading::live(Ok(value), 0));
     }
     house.start();
-    house.until_charging();
-    house.run(60_000);
+    house.run(120_000);
+    assert_eq!(house.h.ctl.state, 0x03, "charging");
     let state = house.h.ch.state(house.h.now);
     assert_eq!(state.shedding.power_limit_w, Some(9_000));
     assert_eq!(state.permitted_ma / 1_000, 10);
