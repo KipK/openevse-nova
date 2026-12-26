@@ -7,7 +7,7 @@
   import ChargeLimit, { type LimitDraft } from './ChargeLimit.svelte';
   import Icon from './Icon.svelte';
   import Reload from './Reload.svelte';
-  import { countedLimit, formatDuration, hoursMinutes, limitKind, limitTarget, limitTexts, mainAction, progress, scene, stateTone, warningSymbol } from './lib/charge';
+  import { countedLimit, formatDuration, hoursMinutes, isFault, limitKind, limitTarget, limitTexts, mainAction, progress, scene, stateTone, warningSymbol } from './lib/charge';
   import type { createConnection } from './lib/connection.svelte';
   import type { ControlState, createCommandRunner } from './lib/commands.svelte';
   import { getLang, t, formatNumber } from './lib/i18n.svelte';
@@ -149,13 +149,15 @@
   // A reached limit is not named where the banner says it in plain words.
   const gate = $derived(snapshot?.closed_gates.find(gate => gate !== 'mode_off' && !(gate === 'session_limit' && reached)));
   // A shedding or solar pause closes "below minimum": the banner already names it, so it is not an "other item".
-  const otherCount = $derived((snapshot?.closed_gates.filter(gate => gate !== 'mode_off'
+  const otherGates = $derived(snapshot?.closed_gates.filter(gate => gate !== 'mode_off'
     && solar?.key !== `charge.gate.${gate}` && !(gate === 'session_limit' && limitKey) && !(gate === 'schedule' && scheduled)
-    && !(gate === 'below_minimum' && (snapshot.limits.binding === 'load_shedding' || snapshot.limits.binding === 'solar'))).length ?? 0)
-    + (snapshot?.warnings.length ?? 0));
+    && !(gate === 'below_minimum' && (snapshot.limits.binding === 'load_shedding' || snapshot.limits.binding === 'solar'))).length ?? 0);
+  const otherCount = $derived(otherGates + (snapshot?.warnings.length ?? 0));
+  // A lasting notice, such as a default password, colours the banner but not the state block.
+  const hindered = $derived(!!otherGates || snapshot?.limits.binding === 'cable' || !!shedding || !!solar?.warning || !!scheduled?.warning);
   const bannerLevel = $derived.by(() => {
-    if (snapshot?.status.kind === 'fault' || snapshot?.closed_gates.includes('controller_fault')) return 'fault';
-    if (otherCount || snapshot?.limits.binding === 'cable' || shedding || solar?.warning || scheduled?.warning) return 'warning';
+    if (snapshot && isFault(snapshot)) return 'fault';
+    if (hindered || otherCount) return 'warning';
     return snapshot && snapshot.mode !== 'off' && (snapshot.status.kind === 'connected' || snapshot.status.kind === 'disconnected'
       || snapshot.status.kind === 'charging') ? 'success' : 'info';
   });
@@ -163,7 +165,7 @@
   // The state block is a gauge, in the colour of the state, with a large icon behind the text.
   const live = $derived(health.layer === 'charger' ? snapshot : null);
   const filled = $derived(live && progress(live));
-  const tone = $derived(health.layer === 'browser' ? 'old' : health.banner?.level ?? stateTone(snapshot!, bannerLevel));
+  const tone = $derived(health.layer === 'browser' ? 'old' : health.banner?.level ?? stateTone(snapshot!, hindered));
 
   function feedback(control: ControlState): string {
     if (control.phase === 'pending') return t('command.pending');

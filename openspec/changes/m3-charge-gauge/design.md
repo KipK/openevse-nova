@@ -49,6 +49,9 @@ With a range limit whose range is lost, the tile shows "–" of the target and n
 ### D10. No icon of a stop while power flows
 Mode Off, a reached limit or a slot that ends close the gates before the relay opens. Until then the heading says "Charging", and so does the icon. An unplugged car is neutral even with a warning, as in the approved mockup: the banner carries the warning.
 
+### D11. A notice does not colour the state (owner, 2026-12-26)
+A warning such as the default password of the access point can last for weeks, and would hide the green of every charge. The block takes the warning colour only for what limits or blocks the charge. The banner still counts every notice, in its own colour.
+
 ## Failure modes
 
 | Case | Behaviour |

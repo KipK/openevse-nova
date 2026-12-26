@@ -48,12 +48,10 @@ describe('scene and tone', () => {
     session_limit_reached_energy: 'flag info', vehicle_limit_reached: 'flag info', session_limit_waiting: 'plug idle',
     status_connected: 'vehicle info', status_disconnected: 'plug idle', status_disabled: 'pause info', fault: 'fault fault',
   };
-  const levels: Record<string, 'warning' | 'fault'> = {
-    cableLimited: 'warning', sheddingActive: 'warning', sheddingFallback: 'warning', solarNoData: 'warning', fault: 'fault',
-  };
+  const hindered = ['cableLimited', 'sheddingActive', 'sheddingFallback', 'solarNoData'];
   it.each(Object.entries(expected))('%s: %s', (name, look) => {
     const state = stateFixture(name);
-    expect(`${scene(state)} ${stateTone(state, levels[name] ?? 'info')}`).toBe(look);
+    expect(`${scene(state)} ${stateTone(state, hindered.includes(name))}`).toBe(look);
   });
 
   it('shows missing data without a live state', () => { expect(scene(null)).toBe('offline'); });
@@ -61,12 +59,13 @@ describe('scene and tone', () => {
   it('a fault comes before an unplugged car, and an unplugged car before the mode', () => {
     expect(scene(charging({ status: stateFixture('fault').status, vehicle_connected: false }))).toBe('fault');
     const away = { ...stateFixture('solarWaiting'), vehicle_connected: false };
-    expect([scene(away), stateTone(away, 'info')]).toEqual(['plug', 'idle']);
+    expect([scene(away), stateTone(away, false)]).toEqual(['plug', 'idle']);
   });
 
-  it('a warning leaves an unplugged car neutral, a fault does not', () => {
+  it('what hinders the charge leaves an unplugged car neutral, a fault does not', () => {
     const away = stateFixture('status_disconnected');
-    expect(['warning', 'fault'].map(level => stateTone(away, level as 'warning'))).toEqual(['idle', 'fault']);
+    expect(stateTone(away, true)).toBe('idle');
+    expect(stateTone({ ...away, closed_gates: ['controller_fault'] }, true)).toBe('fault');
   });
 
   it('a closed fault gate is a fault, and the schedule icon needs the schedule alone', () => {
@@ -77,7 +76,7 @@ describe('scene and tone', () => {
 
   it('scenario_mode_off_while_charging', () => {
     const state = charging({ mode: 'off' });
-    expect([scene(state), stateTone(state, 'info')]).toEqual(['charge', 'accent']);
+    expect([scene(state), stateTone(state, false)]).toEqual(['charge', 'accent']);
   });
 });
 
@@ -133,6 +132,20 @@ describe('the status block', () => {
     for (const [name, tone] of [['link_down', 'fault'], ['stalled', 'fault'], ['link_syncing', 'info']] as const) {
       await send(stateFixture(name));
       expect(card().classList.contains(tone), name).toBe(true);
+    }
+  });
+
+  it('scenario_lasting_notice: the banner warns and the charge stays green, unless something limits or blocks it', async () => {
+    const notice = { warnings: ['ap_password_default'] };
+    const level = () => document.querySelector('.banner')!.classList.contains('warning');
+    await start(charging(notice));
+    expect([level(), card().classList.contains('accent')]).toEqual([true, true]);
+    await send({ ...stateFixture('paused_user_pause'), ...notice });
+    expect([level(), card().classList.contains('info')]).toEqual([true, true]);
+    for (const state of [stateFixture('cableLimited'), stateFixture('sheddingActive'), stateFixture('solarNoData'),
+      stateFixture('paused_gate'), charging({ closed_gates: ['heartbeat_unavailable'] })]) {
+      await send(state);
+      expect([level(), card().classList.contains('warning')]).toEqual([true, true]);
     }
   });
 

@@ -90,7 +90,7 @@ The status block SHALL carry one large icon, whole inside the block, behind its 
 An unknown vehicle presence SHALL NOT count as unplugged.
 
 #### Scenario: Waiting for the sun
-- **WHEN** a plugged car waits for the sun in mode Solar and the banner has no warning
+- **WHEN** a plugged car waits for the sun in mode Solar and nothing else hinders the charge
 - **THEN** the block shows the sun icon in the informational colour
 
 #### Scenario: Unplugged in mode Solar
@@ -118,14 +118,18 @@ An unknown vehicle presence SHALL NOT count as unplugged.
 - **THEN** nothing of the icon is outside the block, and the text stays readable
 
 ### Requirement: The status block takes the colour of the state
-With a live state the status block SHALL be red for a fault (status `fault` or closed gate `controller_fault`), else neutral when unplugged, else in the warning colour while the banner has the level warning, else accent while charging, neutral in mode Off, and informational otherwise.
+With a live state the status block SHALL be red for a fault (status `fault` or closed gate `controller_fault`), else neutral when unplugged, else in the warning colour while something hinders the charge (the cable, load shedding, a missing solar value, a schedule turned off, another closed gate), else accent while charging, neutral in mode Off, and informational otherwise.
 
 #### Scenario: Charging with a warning
-- **WHEN** a charge runs and the banner has the level warning
+- **WHEN** a charge runs and the cable limits the current
 - **THEN** the block has the warning colour, in its full part and in its empty part
 
+#### Scenario: Lasting notice during a charge
+- **WHEN** a charge runs with nothing in its way and the state has the warning `ap_password_default`
+- **THEN** the status block has the accent colour and the banner keeps the warning colour
+
 #### Scenario: Paused by the user
-- **WHEN** a plugged car is paused by the user and the banner has no warning
+- **WHEN** a plugged car is paused by the user and nothing else hinders the charge
 - **THEN** the block has the informational colour
 
 #### Scenario: Unplugged with a warning

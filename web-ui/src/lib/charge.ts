@@ -109,11 +109,15 @@ function unplugged({ status, vehicle_connected }: State): boolean {
   return status.kind === 'disconnected' || (vehicle_connected === false && status.kind !== 'charging');
 }
 
+export function isFault({ status, closed_gates }: State): boolean {
+  return status.kind === 'fault' || closed_gates.includes('controller_fault');
+}
+
 /** The icon behind the status block; `state` is null while it says nothing of the charger now. The first that applies. */
 export function scene(state: State | null) {
   if (!state) return 'offline';
   const { status, limits } = state;
-  if (status.kind === 'fault' || state.closed_gates.includes('controller_fault')) return 'fault';
+  if (isFault(state)) return 'fault';
   // While power still flows, nothing says that the charge has stopped.
   if (status.kind !== 'charging') {
     if (unplugged(state)) return 'plug';
@@ -128,11 +132,11 @@ export function scene(state: State | null) {
   return status.kind === 'charging' ? 'charge' : 'vehicle';
 }
 
-/** The colour of the status block, under a banner of this level. */
-export function stateTone(state: State, banner: 'fault' | 'warning' | 'success' | 'info') {
-  if (banner === 'fault') return banner;
+/** The colour of the status block; `hindered` when something other than a choice of the user limits or blocks the charge. */
+export function stateTone(state: State, hindered: boolean) {
+  if (isFault(state)) return 'fault';
   if (unplugged(state)) return 'idle';
-  if (banner === 'warning') return banner;
+  if (hindered) return 'warning';
   if (state.status.kind === 'charging') return 'accent';
   return state.mode === 'off' ? 'idle' : 'info';
 }
