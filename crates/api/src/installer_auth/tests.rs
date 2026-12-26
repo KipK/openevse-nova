@@ -1916,39 +1916,27 @@ fn every_redacting_type_shows_none_of_its_secret_bytes() {
     ];
     shown.push(format!(
         "{:?}",
-        serde_json_core::from_slice::<LoginRequest>(bodies[0].as_bytes())
-            .unwrap()
-            .0
+        crate::route::parse::<LoginRequest>(bodies[0].as_bytes()).unwrap()
     ));
     shown.push(format!(
         "{:?}",
-        serde_json_core::from_slice::<PinRequest>(bodies[1].as_bytes())
-            .unwrap()
-            .0
+        crate::route::parse::<PinRequest>(bodies[1].as_bytes()).unwrap()
     ));
     shown.push(format!(
         "{:?}",
-        serde_json_core::from_slice::<FactoryResetRequest>(bodies[2].as_bytes())
-            .unwrap()
-            .0
+        crate::route::parse::<FactoryResetRequest>(bodies[2].as_bytes()).unwrap()
     ));
     shown.push(format!(
         "{:?}",
-        serde_json_core::from_slice::<InstallerApPasswordUpdate>(bodies[3].as_bytes())
-            .unwrap()
-            .0
+        crate::route::parse::<InstallerApPasswordUpdate>(bodies[3].as_bytes()).unwrap()
     ));
     shown.push(format!(
         "{:?}",
-        serde_json_core::from_slice::<ConsoleRapiRequest>(bodies[4].as_bytes())
-            .unwrap()
-            .0
+        crate::route::parse::<ConsoleRapiRequest>(bodies[4].as_bytes()).unwrap()
     ));
     shown.push(format!(
         "{:?}",
-        serde_json_core::from_slice::<WifiJoinRequest>(bodies[5].as_bytes())
-            .unwrap()
-            .0
+        crate::route::parse::<WifiJoinRequest>(bodies[5].as_bytes()).unwrap()
     ));
     for (path, body) in [
         ("/api/v1/auth/login", &bodies[0]),

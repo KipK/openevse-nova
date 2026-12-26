@@ -192,6 +192,19 @@ fn scenario_too_many_extra_host_names() {
 }
 
 #[test]
+fn scenario_list_that_starts_with_a_comma() {
+    let mut rig = rig();
+    let mut debug = Vec::new();
+    let ex = put_system(&mut rig, &body(Some(r#"[,"a"]"#)), true, &mut debug);
+    assert_eq!(
+        (ex.status, ex.body.as_str()),
+        (400, r#"{"error":{"code":"invalid_body"}}"#)
+    );
+    assert!(!rig.flash(true), "nothing stored");
+    assert_eq!(stored(&rig), stored_system());
+}
+
+#[test]
 fn system_storage_failure_changes_nothing() {
     let mut rig = rig();
     let mut debug = Vec::new();

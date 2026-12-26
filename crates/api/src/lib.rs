@@ -22,6 +22,7 @@ pub mod guard;
 pub mod handover;
 pub mod installer;
 pub mod installer_auth;
+mod json;
 pub mod lockout;
 pub mod mdns;
 pub mod mqtt;

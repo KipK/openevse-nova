@@ -11,13 +11,17 @@ Base: `main` at the start of the change. Reference: `release esp32` rebuilt at t
 
 - [x] 1.1 `heapless` 0.9.4 in `rapi`, `evse-core`, `config`, `api` (D6). Check: the record tests pass unchanged; bytes of every record kind written before the change decode to the same values, and the same values give the same bytes [L1]
       Done 2026-12-26: `release esp32` 1,306,544 to 1,302,864 B. The golden records of the eight kinds, written before the change, are unchanged and pass both ways (`golden_records_decode_to_their_values`, `golden_records_are_the_current_encoding`; the entry of a vehicle limit in `vehicle.rs`). Two copies of strings between versions of `heapless` in the firmware (`mdns.rs`, `controller_info.rs`) are now clones.
-- [ ] 1.2 The shared reader and the bodies as tables (D1 to D4). Check: both comparisons of D7 on every body type, `solar_power_topic`, `soc_pct`, `range_km` and `range_mi` included, one long run recorded here; strings compared by content (reading `~` as `7` fails a test); a field table with `default` in place of required fails, tried on `power_limit_w`, `goal_wh`, `max_current_ma` and `accepted_grid_power_w`; a `SecretText` whose reading fails is wiped; installer bodies are still read only after the authorization witness; each scenario of the spec delta; arbitrary bytes never panic; mutations of "required", "repeated", "unknown" and "nothing after the value" each fail a test [L1]
-- [ ] 1.3 The shared writer (D5). Check: every document of the API and the WebSocket frames are byte-identical with both writers, and fail at the same buffer lengths [L1]
-- [ ] 1.4 `serde-json-core` as a test dependency only. Check: absent from `firmware/esp32/Cargo.lock` [L1]
+- [x] 1.2 The shared reader and the bodies as tables (D1 to D4). Check: both comparisons of D7 on every body type, `solar_power_topic`, `soc_pct`, `range_km` and `range_mi` included, one long run recorded here; strings compared by content (reading `~` as `7` fails a test); a field table with `default` in place of required fails, tried on `power_limit_w`, `goal_wh`, `max_current_ma` and `accepted_grid_power_w`; a `SecretText` whose reading fails is wiped; installer bodies are still read only after the authorization witness; each scenario of the spec delta; arbitrary bytes never panic; mutations of "required", "repeated", "unknown" and "nothing after the value" each fail a test [L1]
+      Done 2026-12-26: 23 body types, compared with the former serde types read by `serde_json`: each full body, every single change of a member, edited and arbitrary bytes. Default size on every run; one long run of 20,000,000 cases (87 s) passed. All the mutations named here fail a test, also: leading comma, `null` for an optional field, `solar_power_topic` with `default`, no wipe of `SecretText`. The order "witness, then installer body" is held by `non_user_bodies_are_not_parsed_before_access_control`, which is unchanged.
+- [x] 1.3 The shared writer (D5). Check: every document of the API and the WebSocket frames are byte-identical with both writers, and fail at the same buffer lengths [L1]
+      Done 2026-12-26: 25 document types, WebSocket frames included, at every buffer length; every document that a unit test writes is compared too. The 448 sample bodies of the test suite are byte-identical before and after. One run of 200,000 cases of any text and number passed.
+- [x] 1.4 `serde-json-core` as a test dependency only. Check: absent from `firmware/esp32/Cargo.lock` [L1]
+      Done 2026-12-26: 0 mentions in `firmware/esp32/Cargo.lock`.
 
 ## 2. Firmware
 
-- [ ] 2.1 Build `release esp32` and `test esp32s3`, clippy on both; record image size, static RAM and the size of the HTTP tasks. Check: 45,000 B or more less than the reference; otherwise stop and tell the owner [L1]
+- [x] 2.1 Build `release esp32` and `test esp32s3`, clippy on both; record image size, static RAM and the size of the HTTP tasks. Check: 45,000 B or more less than the reference; otherwise stop and tell the owner [L1]
+      Done 2026-12-26: `release esp32` 1,306,544 B at the base, 1,255,872 B now: 50,672 B less. Static RAM: `.data` 8 B less, the other sections unchanged. HTTP tasks unchanged (27,328 and 11,712 B). `test esp32s3` 1,319,808 B. Clippy clean on both. Without `#[inline(never)]` on five small functions the gain is 44,672 B only.
 
 ## 3. Reviews and checks
 

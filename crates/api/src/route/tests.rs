@@ -753,11 +753,10 @@ fn debug_output_never_shows_a_secret() {
         ),
         format!(
             "{:?}",
-            serde_json_core::from_slice::<WifiJoinRequest>(
+            crate::route::parse::<WifiJoinRequest>(
                 br#"{"wifi_ssid":"x","wifi_psk":"hunter2hunter2"}"#
             )
             .unwrap()
-            .0
         ),
         format!(
             "{:?}",

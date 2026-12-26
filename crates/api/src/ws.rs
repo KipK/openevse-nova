@@ -39,6 +39,7 @@ use serde::Serialize;
 
 use crate::console::{render_message, ConsoleSource, Cursor, CONSOLE_MIN_INTERVAL_MS};
 use crate::error::ApiError;
+use crate::json;
 use crate::render::{gate_name, BufferFull, GATE_COUNT, STATE_BUF};
 use crate::revision::Digest;
 use crate::state::{
@@ -612,7 +613,7 @@ impl Session {
     }
 
     fn render_info(&self, info: &InfoDoc<'_>, buf: &mut [u8]) -> Result<usize, BufferFull> {
-        serde_json_core::to_slice(&InfoFrame { kind: "info", info }, buf).map_err(|_| BufferFull)
+        json::to_slice(&InfoFrame { kind: "info", info }, buf)
     }
 
     fn send_state(
@@ -632,7 +633,7 @@ impl Session {
         // A state that overflowed `buf` would silence the stream with no trace: nothing is marked
         // as sent, so every later poll fails here again, and this crate has no logger. Only the
         // worst-case tests of the buffer sizes guard against it.
-        let len = serde_json_core::to_slice(&frame, buf).map_err(|_| BufferFull)?;
+        let len = json::to_slice(&frame, buf)?;
         self.state_first = false;
         self.resync = false;
         self.gap = false;
@@ -960,5 +961,5 @@ pub fn render_event(event: &Event, now_ms: u64, buf: &mut [u8]) -> Result<usize,
         age_ms: now_ms.saturating_sub(event.at_ms),
         event: event_doc(event.kind),
     };
-    serde_json_core::to_slice(&frame, buf).map_err(|_| BufferFull)
+    json::to_slice(&frame, buf)
 }

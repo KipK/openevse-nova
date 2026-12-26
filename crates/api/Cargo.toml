@@ -18,10 +18,8 @@ evse-core = { path = "../evse-core" }
 config = { path = "../config" }
 # Installer-grant types for the installer RAPI path (design D13, task 4.x); no_std, no alloc.
 rapi = { path = "../rapi" }
-# Derive for the request and response DTOs; no std, no alloc.
+# `Serialize` and its derive for the documents, which `src/json/write.rs` writes; no std, no alloc.
 serde = { version = "1", default-features = false, features = ["derive"] }
-# JSON codec with fixed buffers (design D2); no std, no alloc.
-serde-json-core = { version = "0.6", default-features = false }
 # Bounded strings in the DTOs (PIN, hostname, SSID); already used by `rapi`.
 heapless = { version = "0.9.4", features = ["serde"] }
 # PBKDF2-HMAC-SHA256 for the installer PIN (design D11, task 4.1). RustCrypto: no_std, no alloc,
@@ -43,8 +41,10 @@ edge-captive = { version = "=0.8.1", default-features = false }
 
 [dev-dependencies]
 proptest = "1"
+# The reference that the tests of `src/json` compare with. Host tests only, not in the firmware.
+serde-json-core = { version = "0.7", default-features = false }
 # Reads the Home Assistant announcements back in `tests/mqtt_discovery.rs` (`m3-mqtt-discovery`
-# 4.1): serde-json-core does not unescape strings. Host tests only, not in the firmware.
+# 4.1) and shows the values of the request bodies in `src/json`. Host tests only, not in the firmware.
 serde_json = "1"
 # The std lock that the `critical_section` mutex of `queue::Slots` needs on the host.
 critical-section = { version = "1", features = ["std"] }
