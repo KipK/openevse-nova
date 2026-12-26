@@ -119,7 +119,7 @@ fn rollback_safe_lists_every_kind_at_its_current_version() {
         assert!(!ROLLBACK_SAFE.contains(&(RecordKey::User, version)));
     }
     assert_eq!(config::current_version(RecordKey::Installer), 4);
-    assert_eq!(config::current_version(RecordKey::Mqtt), 4);
+    assert_eq!(config::current_version(RecordKey::Mqtt), 5);
     assert!(ROLLBACK_SAFE.contains(&(RecordKey::Installer, 1)));
     for version in [2, 3, 4] {
         assert!(!ROLLBACK_SAFE.contains(&(RecordKey::Installer, version)));

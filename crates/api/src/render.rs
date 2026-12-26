@@ -2,6 +2,8 @@
 //! the crate needs no allocator. Domain types are converted to wire types here and in
 //! [`crate::state`]; they stay serde-free.
 
+use core::fmt::{self, Write};
+
 use evse_core::constraints::Gate;
 use heapless::Vec;
 use rapi::ConsoleHint;
@@ -186,6 +188,23 @@ pub fn error(e: ApiError, buf: &mut [u8]) -> Result<Reply, BufferFull> {
     let mut reply = json(e.status(), &envelope, buf)?;
     reply.retry_after_s = e.retry_after_s();
     Ok(reply)
+}
+
+/// The members of the HTTP `error` object of `e` as a refusal over MQTT gives them
+/// ([`crate::mqtt::command::Refusal`]), from the value of its first one, `code`, to the closing
+/// brace. Taken from the HTTP answer itself, so that the two cannot differ.
+pub(crate) fn write_reason(e: ApiError, w: &mut dyn Write) -> fmt::Result {
+    let mut buf = [0; ERROR_BUF];
+    let len = error(e, &mut buf).map_err(|BufferFull| fmt::Error)?.len;
+    let members = buf
+        .get(..len)
+        .and_then(|json| core::str::from_utf8(json).ok())
+        .and_then(|json| {
+            json.strip_prefix("{\"error\":{\"code\":")?
+                .strip_suffix('}')
+        })
+        .ok_or(fmt::Error)?;
+    w.write_str(members)
 }
 
 /// `{}`: the 200 of logout and PIN, the 202 of restart and factory reset.

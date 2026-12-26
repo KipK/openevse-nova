@@ -64,6 +64,9 @@ pub struct SessionStatus {
     pub last_error: Option<(ErrorKind, u64)>,
     /// When the current session was established; read only while `state` is `Connected`.
     pub connected_since_ms: Option<u64>,
+    /// The broker refused this session's command topic (m3-mqtt-discovery D5); read only while
+    /// `state` is `Connected`.
+    pub commands_refused: bool,
 }
 
 impl SessionStatus {
@@ -73,6 +76,7 @@ impl SessionStatus {
             state: ConnectionState::Disabled,
             last_error: None,
             connected_since_ms: None,
+            commands_refused: false,
         }
     }
 }
@@ -112,8 +116,9 @@ const fn payload_error_name(e: PayloadError) -> &'static str {
 }
 
 /// `PUT installer/mqtt`, run by the task that owns `config`: the router's connection settings,
-/// with the stored password kept when its field was absent and the default client id when it was
-/// empty. The stored measurements stay (422 `base_topic` if it would cover one of their topics).
+/// with the stored password and options each kept when their field was absent and the default
+/// client id when it was empty. The stored measurements stay (422 `base_topic` if it would cover
+/// one of their topics).
 /// 503 `busy` during a factory reset or while another MQTT job is staged; 409
 /// `image_not_confirmed` before the image mark (nothing queued); 422 `password` when a kept password would
 /// be left without a user (after the 503 and 409 checks).
@@ -129,6 +134,8 @@ pub fn stage_mqtt(
     let MqttUpdate {
         mut settings,
         keep_password,
+        keep_home_assistant,
+        keep_accept_commands,
         default_client_id,
     } = update;
     if default_client_id {
@@ -139,6 +146,12 @@ pub fn stage_mqtt(
         // `StageError::Invalid` that comes after its 503 and 409 checks: those win, and nothing is
         // staged.
         settings.password = config.mqtt().password.clone();
+    }
+    if keep_home_assistant {
+        settings.home_assistant = config.mqtt().home_assistant;
+    }
+    if keep_accept_commands {
+        settings.accept_commands = config.mqtt().accept_commands;
     }
     config.stage_mqtt_connection(settings).map_err(stage_error)
 }
@@ -228,6 +241,7 @@ struct StatusDoc {
     last_error: Option<&'static str>,
     last_error_age_ms: Option<u64>,
     connected_for_ms: Option<u64>,
+    commands_refused: bool,
     dropped: DroppedDoc,
 }
 
@@ -242,6 +256,8 @@ struct MqttDoc<'a> {
     user: &'a str,
     password_set: bool,
     base_topic: &'a str,
+    home_assistant: bool,
+    accept_commands: bool,
     status: StatusDoc,
 }
 
@@ -291,6 +307,7 @@ fn status_doc(v: &MqttView<'_>) -> StatusDoc {
             .connected_since_ms
             .filter(|_| s.state == ConnectionState::Connected)
             .map(age),
+        commands_refused: s.commands_refused && s.state == ConnectionState::Connected,
         dropped: DroppedDoc {
             retained: counters.retained_dropped,
             unknown_topic: counters.unknown_topic,
@@ -328,6 +345,8 @@ pub fn render_mqtt(view: &MqttView<'_>, buf: &mut [u8]) -> Result<Reply, BufferF
         user: &m.user,
         password_set: m.password_set(),
         base_topic: &m.base_topic,
+        home_assistant: m.home_assistant,
+        accept_commands: m.accept_commands,
         status: status_doc(view),
     };
     render::json(200, &doc, buf)

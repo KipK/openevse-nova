@@ -69,6 +69,10 @@ Nova SHALL connect with a last will of `offline` on `<base>/availability`, retai
 - **WHEN** the charge is paused, the session is lost, the charge resumes, and Nova connects again
 - **THEN** `status` publishes `charging` before `availability` publishes `online`
 
+#### Scenario: Slow broker
+- **WHEN** the values are not all out 10 s after the subscriptions
+- **THEN** `online` is the next message, right after the one being sent at that time
+
 ## ADDED Requirements
 
 ### Requirement: Topics of the charge

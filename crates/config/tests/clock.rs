@@ -400,3 +400,16 @@ fn a_backward_step_is_reported_too() {
         }
     );
 }
+
+/// The accessor of core 0 for the time left of a temporary limit (`m3-mqtt-discovery` D11).
+#[test]
+fn unix_time_runs_on_from_the_last_accepted_sample() {
+    let mut c = SntpClient::new(BUILD);
+    c.set_server_configured(0, true);
+    c.network_up(0);
+    assert_eq!(c.unix_s(1_000), None);
+    c.start_query(1_000, NONCE).unwrap();
+    c.on_reply(1_000, &reply(BUILD + 100, NONCE));
+    assert_eq!(c.unix_s(1_000), Some(BUILD + 100));
+    assert_eq!(c.unix_s(61_999), Some(BUILD + 160));
+}

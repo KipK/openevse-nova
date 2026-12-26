@@ -592,6 +592,8 @@ pub struct MqttInput<'a> {
     pub user: &'a str,
     pub password: &'a str,
     pub base_topic: &'a str,
+    pub home_assistant: bool,
+    pub accept_commands: bool,
     /// A PUT of the connection alone leaves it at its default.
     pub measurements: MqttMeasurementsInput<'a>,
 }
@@ -626,14 +628,30 @@ pub fn validate_mqtt(i: &MqttInput<'_>, device_id: [u8; 3]) -> Result<MqttSettin
         password: Secret::from_bytes(i.password.as_bytes())
             .ok_or(FieldError::length("password", 0, 64))?,
         base_topic: bounded("base_topic", i.base_topic, 1)?,
+        home_assistant: i.home_assistant,
+        accept_commands: i.accept_commands,
         measurements: bounded_measurements(&i.measurements)?,
     };
     validate_mqtt_fields(&settings)?;
+    check_base_topic_of_others(&settings.base_topic)?;
     Ok(settings)
 }
 
-/// The rules of [`validate_mqtt`] on a built value (lengths are the types'): used on write and
-/// on read, so a record that breaks one is unreadable.
+/// Nova's own topics must not land among those of others (m3-mqtt-discovery D7): `homeassistant`
+/// is Home Assistant's, and under `<base of another charger>/set` they would be commands for it.
+/// Refused from a client only, not in a record stored before the rule.
+fn check_base_topic_of_others(base: &str) -> Result<(), FieldError> {
+    if base.split('/').next() == Some("homeassistant") || base.rsplit('/').next() == Some("set") {
+        return Err(FieldError::format(
+            "base_topic",
+            "not under homeassistant, not ending in set",
+        ));
+    }
+    Ok(())
+}
+
+/// The rules of [`validate_mqtt`] on a built value (lengths are the types'), except the one on
+/// the topics of others: used on write and on read, so a record that breaks one is unreadable.
 pub(crate) fn validate_mqtt_fields(m: &MqttSettings) -> Result<(), FieldError> {
     if m.host.is_empty() {
         if m.enabled {

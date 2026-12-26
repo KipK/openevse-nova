@@ -54,12 +54,18 @@ pub struct Storage {
     pub own_seq: Option<u32>,
 }
 
+/// The factory MAC address of the unit, the station's.
+pub fn base_mac() -> [u8; 6] {
+    match esp_hal::efuse::base_mac_address().as_bytes() {
+        &[a, b, c, d, e, f] => [a, b, c, d, e, f],
+        _ => [0; 6],
+    }
+}
+
 /// The last three bytes of the base MAC address, the `<id>` of `nova-<id>` (m1-config D4).
 pub fn device_id() -> [u8; 3] {
-    match esp_hal::efuse::base_mac_address().as_bytes() {
-        [.., a, b, c] => [*a, *b, *c],
-        _ => [0; 3],
-    }
+    let [.., a, b, c] = base_mac();
+    [a, b, c]
 }
 
 /// The boot sequence of the module doc. Call before core 1 starts.

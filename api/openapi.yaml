@@ -2085,6 +2085,52 @@ paths:
               schema:
                 $ref: "#/components/schemas/InstallerMqtt"
               examples:
+                commands_refused:
+                  summary: "Scenario: Access rules of the broker"
+                  value:
+                    enabled: true
+                    host: broker.lan
+                    port: 1883
+                    protocol: "5"
+                    client_id: nova-garage
+                    user: nova
+                    password_set: true
+                    base_topic: nova/garage
+                    home_assistant: true
+                    accept_commands: true
+                    status:
+                      state: connected
+                      last_error: refused
+                      last_error_age_ms: 400
+                      connected_for_ms: 900
+                      commands_refused: true
+                      dropped:
+                        retained: 0
+                        unknown_topic: 0
+                        oversized: 0
+                rules_corrected:
+                  summary: "Scenario: Rules corrected"
+                  value:
+                    enabled: true
+                    host: broker.lan
+                    port: 1883
+                    protocol: "5"
+                    client_id: nova-garage
+                    user: nova
+                    password_set: true
+                    base_topic: nova/garage
+                    home_assistant: true
+                    accept_commands: true
+                    status:
+                      state: connected
+                      last_error: null
+                      last_error_age_ms: null
+                      connected_for_ms: 900
+                      commands_refused: false
+                      dropped:
+                        retained: 0
+                        unknown_topic: 0
+                        oversized: 0
                 password_stored:
                   summary: "Scenario: Read with a password stored"
                   value:
@@ -2096,11 +2142,14 @@ paths:
                     user: nova
                     password_set: true
                     base_topic: nova/garage
+                    home_assistant: false
+                    accept_commands: false
                     status:
                       state: connected
                       last_error: null
                       last_error_age_ms: null
                       connected_for_ms: 3000
+                      commands_refused: false
                       dropped:
                         retained: 0
                         unknown_topic: 0
@@ -2116,11 +2165,14 @@ paths:
                     user: nova
                     password_set: true
                     base_topic: nova/garage
+                    home_assistant: false
+                    accept_commands: false
                     status:
                       state: yielded
                       last_error: null
                       last_error_age_ms: null
                       connected_for_ms: null
+                      commands_refused: false
                       dropped:
                         retained: 0
                         unknown_topic: 0
@@ -2136,11 +2188,14 @@ paths:
                     user: nova
                     password_set: true
                     base_topic: nova/garage
+                    home_assistant: false
+                    accept_commands: false
                     status:
                       state: backoff
                       last_error: refused_auth
                       last_error_age_ms: 600
                       connected_for_ms: null
+                      commands_refused: false
                       dropped:
                         retained: 0
                         unknown_topic: 0
@@ -2156,11 +2211,14 @@ paths:
                     user: nova
                     password_set: true
                     base_topic: nova/garage
+                    home_assistant: false
+                    accept_commands: false
                     status:
                       state: connected
                       last_error: null
                       last_error_age_ms: null
                       connected_for_ms: 800
+                      commands_refused: false
                       dropped:
                         retained: 1
                         unknown_topic: 0
@@ -2186,6 +2244,7 @@ paths:
         replaces it and `""` clears it; a kept password with an empty `user` is 422
         `invalid_field` on `password`. No response contains the password. Refused with 409
         `image_not_confirmed` until the running image is marked valid; nothing is queued.
+        `home_assistant` or `accept_commands` absent keeps its stored value.
       security:
         - bearerAuth: []
       requestBody:
@@ -2196,7 +2255,7 @@ paths:
               $ref: "#/components/schemas/InstallerMqttUpdate"
             examples:
               password_kept:
-                summary: "Scenario: Password kept (no `password` field)"
+                summary: "Scenario: Password kept, Options omitted"
                 value:
                   enabled: true
                   host: other.lan
@@ -2205,6 +2264,30 @@ paths:
                   client_id: nova-garage
                   user: nova
                   base_topic: nova/garage
+              options_stored:
+                summary: "Scenario: Options stored"
+                value:
+                  enabled: true
+                  host: broker.lan
+                  port: 1883
+                  protocol: "5"
+                  client_id: nova-garage
+                  user: nova
+                  base_topic: nova/garage
+                  home_assistant: true
+                  accept_commands: false
+              commands_without_home_assistant:
+                summary: "Scenario: Commands without Home Assistant"
+                value:
+                  enabled: true
+                  host: broker.lan
+                  port: 1883
+                  protocol: "5"
+                  client_id: nova-garage
+                  user: nova
+                  base_topic: nova/garage
+                  home_assistant: false
+                  accept_commands: true
               password_replaced:
                 summary: A new password
                 value:
@@ -2266,11 +2349,14 @@ paths:
                     user: nova
                     password_set: true
                     base_topic: nova/garage
+                    home_assistant: false
+                    accept_commands: false
                     status:
                       state: connecting
                       last_error: null
                       last_error_age_ms: null
                       connected_for_ms: null
+                      commands_refused: false
                       dropped:
                         retained: 0
                         unknown_topic: 0
@@ -2329,7 +2415,7 @@ paths:
                   value:
                     error:
                       code: texts_too_long
-                      over_bytes: 96
+                      over_bytes: 98
                 kept_password_without_user:
                   summary: "Scenario: Kept password without a user"
                   value:
@@ -2688,7 +2774,7 @@ paths:
                   value:
                     error:
                       code: texts_too_long
-                      over_bytes: 96
+                      over_bytes: 98
                 invalid_topic:
                   summary: "Scenario: Invalid topic"
                   value:
@@ -7071,7 +7157,7 @@ components:
     MqttStatus:
       type: object
       additionalProperties: false
-      required: [state, last_error, last_error_age_ms, connected_for_ms, dropped]
+      required: [state, last_error, last_error_age_ms, connected_for_ms, commands_refused, dropped]
       properties:
         state:
           $ref: "#/components/schemas/MqttState"
@@ -7089,6 +7175,11 @@ components:
           type: [integer, "null"]
           minimum: 0
           description: Time since the session was established; `null` unless `state` is `connected`.
+        commands_refused:
+          type: boolean
+          description: |
+            The broker refused the command topic of the current session: commands do not arrive,
+            the rest works. `false` unless `state` is `connected`. `last_error` is then `refused`.
         dropped:
           type: object
           additionalProperties: false
@@ -7121,6 +7212,8 @@ components:
         - user
         - password_set
         - base_topic
+        - home_assistant
+        - accept_commands
         - status
       properties:
         enabled:
@@ -7149,6 +7242,12 @@ components:
           type: string
           minLength: 1
           maxLength: 32
+        home_assistant:
+          type: boolean
+          description: Announce the charger's entities to Home Assistant. Off by default.
+        accept_commands:
+          type: boolean
+          description: Act on commands received over MQTT. Off by default.
         status:
           $ref: "#/components/schemas/MqttStatus"
     InstallerMqttUpdate:
@@ -7163,8 +7262,8 @@ components:
         - user
         - base_topic
       description: |
-        The connection settings, whole; only `password` may be absent (it then keeps its stored
-        value). The schema states type-level bounds only; a string a little over its bound or a
+        The connection settings, whole; only `password`, `home_assistant` and `accept_commands`
+        may be absent (each then keeps its stored value). The schema states type-level bounds only; a string a little over its bound or a
         value that breaks a rule in a `description` is 422 `invalid_field` naming the field, and
         a string far beyond it is 400. Lengths are UTF-8 bytes on the server.
       properties:
@@ -7205,7 +7304,14 @@ components:
           maxLength: 48
           description: |
             1 to 32 bytes. The topic of the published values, `<base_topic>/…`. No stored
-            measurement topic is under `<base_topic>/`.
+            measurement topic is under `<base_topic>/`. Refused: `homeassistant`, a topic under
+            it, and a last level `set`.
+        home_assistant:
+          type: boolean
+          description: Absent keeps the stored value.
+        accept_commands:
+          type: boolean
+          description: Absent keeps the stored value. It needs no other option.
     InstallerMeasurements:
       type: object
       additionalProperties: false

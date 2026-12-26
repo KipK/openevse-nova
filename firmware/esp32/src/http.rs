@@ -88,7 +88,7 @@ use picoserve::{Config, ResponseSent, Router, Timeouts};
 use static_cell::StaticCell;
 
 use crate::assets::Payload;
-use crate::config_task::with_config;
+use crate::config_task::{read_config, with_config};
 use crate::controller_info::{self, ControllerStrings};
 use crate::http_socket::{Conn, GuardedSocket, RESPONSE_WRITE};
 use crate::net::{AP_HTTP_TASKS, STA_HTTP_TASKS, station_address};
@@ -193,6 +193,11 @@ impl Shared {
         self.hub
     }
 
+    /// The host name in force: a stored one applies at the next restart.
+    pub fn hostname(&self) -> &'static str {
+        self.hostname
+    }
+
     /// `GET /api/v1/info` and the stream's `info` message (`m1-web-ui` A5, A6). `scratch` is the
     /// caller's scratch for the strings the document borrows (the controller's version strings and the
     /// stored station SSID); the document borrows from it.
@@ -287,14 +292,10 @@ pub fn init(sta: Stack<'static>, ota: &'static ota::Mailbox) -> &'static Shared 
     // The console's boot identifier (`m1-debug-console` D3): here, after the radio, before any
     // HTTP task can serve a console message.
     crate::console_path::draw_boot_id();
-    let mac = match esp_hal::efuse::base_mac_address().as_bytes() {
-        &[a, b, c, d, e, f] => [a, b, c, d, e, f],
-        _ => [0; 6],
-    };
     SHARED.init(Shared {
         hostname: names.hostname.as_str(),
         extra_host_names: extra.as_slice(),
-        mac,
+        mac: storage::base_mac(),
         sta,
         hub: events::init(),
         ota,
@@ -894,8 +895,9 @@ pub(crate) fn state_context(
     // nested inside in the one order (config -> applier, `installer_path`), and hashed after
     // both are released (design D17). The system record is not copied: its digest is kept by
     // `revision` (it holds the station password, which no render path touches).
+    // `read_config`: this only reads, and the MQTT task calls it too.
     let (pin_status, commissioned, warnings, limits, shedding, solar, energy, schedule) =
-        with_config(|c| {
+        read_config(|c| {
             (
                 c.pin_status(),
                 c.is_commissioned(),
@@ -944,7 +946,7 @@ pub(crate) fn state_context(
 
 /// `NOVA_VERSION` is `<crate version>+<source revision>`; the contract's `firmware_version` and
 /// `build` are the two halves (at most 32 and 48 characters).
-fn split_version(full: &str) -> (&str, &str) {
+pub(crate) fn split_version(full: &str) -> (&str, &str) {
     let (version, build) = full.split_once('+').unwrap_or((full, ""));
     (
         version.get(..32).unwrap_or(version),

@@ -404,7 +404,7 @@ fn mqtt_record(bytes: &[u8]) -> Option<(String, MqttTopics)> {
     for t in topics.iter_mut().take(5) {
         *t = string(&mut p)?;
     }
-    if version == 3 {
+    if version >= 3 {
         p = p.get(1..)?; // use_retained
         topics[5] = string(&mut p)?;
     }
@@ -1035,6 +1035,8 @@ fn mqtt_input() -> MqttInput<'static> {
         user: f.user,
         password: f.password,
         base_topic: f.base_topic,
+        home_assistant: false,
+        accept_commands: false,
         measurements: MqttMeasurementsInput {
             grid_power_topic: f.topics[0],
             grid_current_l1_topic: f.topics[1],

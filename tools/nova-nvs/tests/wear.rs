@@ -42,7 +42,7 @@ fn long_name(c: char) -> String {
     format!("{label}.{label}a")
 }
 
-/// The MQTT record at its largest (550 B, as the golden of `config`): every field at its bound.
+/// The MQTT record at its largest with six topics (554 B): every field at its bound.
 fn largest_mqtt() -> MqttSpec {
     let mut m = MqttSpec::new(&long_name('m'), &"c".repeat(23), &"b".repeat(32));
     m.port = 65_535;
@@ -50,6 +50,8 @@ fn largest_mqtt() -> MqttSpec {
     m.user = "u".repeat(32);
     m.password = "p".repeat(64);
     m.use_retained = true;
+    m.home_assistant = true;
+    m.accept_commands = true;
     // Six of them: eight this long do not fit beside these texts.
     for (i, t) in m.topics.iter_mut().enumerate().take(6) {
         *t = format!("m{i}/{}", "x".repeat(49));
@@ -330,7 +332,7 @@ fn user_stores_after(
 
 /// m1-config D6 wear, measured instead of estimated: 10,000 user writes of every [`Pattern`] cost
 /// at most 0.011 sector erases each (0.0062 to 0.0103 measured, 0.0099 before the largest MQTT record joined the unit; the most with a temporary limit on
-/// every write, the largest item; the same with the 550 B MQTT record of m2-load-shedding), the garbage collection included, on the L2 fixture's unit and
+/// every write, the largest item; the same with the largest MQTT record of m2-load-shedding), the garbage collection included, on the L2 fixture's unit and
 /// on a unit with every record at its largest. Each store erases at most one sector. The figures
 /// are printed for design D6 (`--nocapture`).
 #[test]
@@ -752,14 +754,14 @@ fn aged_spec(aged: Option<u32>) -> Spec {
     }
 }
 
-/// m2-mqtt-client A32, m2-load-shedding D9: the largest MQTT record (550 B) takes a map item of
-/// 553 B, as any record of 547 B up; the next bytes (M6's TLS fields) cost 4 B more. The item's data
+/// m2-mqtt-client A32, m2-load-shedding D9: the largest MQTT record of six topics (554 B) takes a
+/// map item of 557 B, as any record of 551 B up; the next bytes (M6's TLS fields) cost 4 B more. The item's data
 /// is the key byte, the frame (code, zero pad, body, trailer) padded to one byte more than a multiple
 /// of the flash word. Measured as the span of flash that a store of the MQTT record leaves
 /// programmed, on an empty map (the tombstones of the other kinds, written first, are the same in
 /// every run).
 #[test]
-fn the_mqtt_item_is_553_bytes_for_547_to_550_byte_records() {
+fn the_mqtt_item_is_557_bytes_for_551_to_554_byte_records() {
     let largest = {
         let spec = Spec {
             mqtt: Some(largest_mqtt()),
@@ -773,7 +775,7 @@ fn the_mqtt_item_is_553_bytes_for_547_to_550_byte_records() {
             .expect("the MQTT record")
             .1
     };
-    assert_eq!(largest.len(), 550, "the largest record");
+    assert_eq!(largest.len(), 554, "the largest record of six topics");
     let span = |len: usize| {
         let mut map =
             RecordMap::new(RamFlash::new(vec![0xFF; SIZE as usize]), 0..SIZE).expect("sectors");
@@ -789,9 +791,9 @@ fn the_mqtt_item_is_553_bytes_for_547_to_550_byte_records() {
             .expect("something written")
             + 1
     };
-    let (s546, s547, s550, s551) = (span(546), span(547), span(550), span(551));
-    println!("span 546: {s546}, 547: {s547}, 550: {s550}, 551: {s551}");
-    assert_eq!(s547, s550, "the same item for 547 B and 550 B");
-    assert_eq!(s547 - s546, 4, "553 B against 549 B");
+    let (s550, s551, s554, s555) = (span(550), span(551), span(554), span(555));
+    println!("span 550: {s550}, 551: {s551}, 554: {s554}, 555: {s555}");
+    assert_eq!(s551, s554, "the same item for 551 B and 554 B");
     assert_eq!(s551 - s550, 4, "557 B against 553 B");
+    assert_eq!(s555 - s554, 4, "561 B against 557 B");
 }

@@ -16,8 +16,8 @@ The dashboard card is a separate, later project. This change fixes the contract 
 | A4 | A session holds 6,456 B of heap (3,584 B of buffers, 2,872 B of future); outside a session, none | probe 0.1 [L2 esp32s3], baseline f4755264, 2026-12-25 |
 | A5 | On esp32 every static byte costs a heap byte; the scheduler is a static of the task future | `m2-mqtt-client` A3 |
 | A6 | `command_path::submit` waits at most 1,000 ms plus 50 ms; dropping its future frees the slot, and a copy still queued is refused | `command_path.rs`, `queue.rs` |
-| A7 | `SLOTS` is 4, shared by 10 HTTP connection tasks (7 on the station, 3 on the access point): a client that finds none free gets 503. MQTT never holds more than one, so a fifth leaves HTTP what it has today. The command channel has its own literal 4, and `KEPT_PUTS` copies `SLOTS` | `net.rs:37`, `:47`, `queue.rs:48`, `command_queue.rs:12`, `crates/api/src/installer.rs:95` |
-| A8 | The broker sets the retain flag only on a message sent because of a new subscription | MQTT 3.1.1 §3.3.1.3; MQTT 5 with Retain As Published = 0 |
+| A7 | `SLOTS` is 4, shared by 10 HTTP connection tasks (7 on the station, 3 on the access point): a client that finds none free gets 503. MQTT never holds more than one. A command that timed out keeps its place in the channel until core 1 takes it, so a control loop stalled for several seconds fills it whatever its size. The command channel has its own literal 4, and `KEPT_PUTS` copies `SLOTS` | `net.rs:37`, `:47`, `queue.rs:48`, `command_queue.rs:12`, `crates/api/src/installer.rs:95` |
+| A8 | The broker sets the retain flag only on a message sent because of a new subscription. So a bridge that reconnects can forward an old retained command as a live one. With MQTT 5 and Retain As Published = 1, the flag of the publisher is kept; 3.1.1 has no such option | MQTT 3.1.1 §3.3.1.3; MQTT 5 §3.8.3.1; `minimq` `SubscriptionOptions::retain_as_published` |
 | A9 | A session starts clean, so commands sent while Nova is away are not delivered later | `m2-mqtt-client` D3 |
 | A10 | Home Assistant ignores unknown keys in a discovery payload | `extra=REMOVE_EXTRA` in `homeassistant/components/mqtt/{sensor,number,select,binary_sensor,button,event}.py`, read 2026-12-25 |
 | A11 | `None` sets a sensor, a binary sensor, a number and a select to unknown | same files: `PAYLOAD_NONE`, `payload_reset`; `select.py` `_message_received`: a payload equal to `none`, any case, clears the option |
@@ -32,7 +32,7 @@ The dashboard card is a separate, later project. This change fixes the contract 
 | A20 | A number outside `min` and `max` is logged as an error and ignored | `mqtt/number.py`, read 2026-12-25 |
 | A21 | MQTT `text` accepts no `state_topic` (it then shows the last text sent) and has `pattern` | `mqtt/text.py`, read 2026-12-25 |
 | A22 | `~` is replaced at the start or end of any string value whose key ends with `topic` | Home Assistant MQTT source, read 2026-12-25 |
-| A23 | A QoS 0 publish waits until the broker has acknowledged its bytes: `flush` returns only when the send queue is empty | `minimq` `operations.rs` `send_qos0`; `embassy-net-0.9.1/src/tcp.rs:630`. Median 30 ms, p90 50 ms, max 320 ms over 282 publishes [L2, emulator, probe 0.1], not representative of Wi-Fi (tasks 2.3, 4.3) |
+| A23 | A QoS 0 publish waits until the broker has acknowledged its bytes: `flush` returns only when the send queue is empty | `minimq` `operations.rs` `send_qos0`; `embassy-net-0.9.1/src/tcp.rs:630`. Median 30 ms, p90 50 ms, max 320 ms over 282 publishes [L2, emulator, probe 0.1], not representative of Wi-Fi. Task 2.3, same emulator: median 22 to 31 ms, p90 42 ms, max 51 ms |
 | A24 | `Connection::drive()` never reads the socket; only `poll()` does. `select` polls its first future first, and a dropped `poll()` loses nothing | `minimq` `session/drive.rs:59-104`, `:153-175`; `embassy-futures` `select.rs` |
 | A25 | Validation accepts control characters in a base topic, 6 B each in JSON | `config/src/validate.rs:705` |
 | A26 | The permanent limit is clamped to the installer maximum in the same call; a Boost, a session limit and its restored value stay within their command's upper bound | `charge-control` spec; `charger/types.rs:13-27`; `validate.rs:277` |
@@ -170,25 +170,28 @@ Reserved for `m3-vehicle-data`: `vehicle_soc`, `vehicle_range`, `vehicle_charge_
 ### D4. Commands
 - One subscription, `<base>/set/+`, only with the option on. Measurement topics are never under the base topic (existing validation), so the two never mix.
 - `api::mqtt::command` holds the whole admission, pure: topic suffix, payload, retain flag, option, session revision, stored revision and time in; an `Admitted` command or a refusal out. `Admitted` has a private constructor and is the only thing `mqtt.rs` can submit, so INV1, INV2, INV3 and INV6 are tested on the code that runs. It copies nothing from the receive buffer.
-- `mqtt.rs` awaits `command_path::submit` in the session loop. Order is kept with no queue. The wait is a few ms (to be measured, task 3.4), and 1,050 ms at worst when core 1 is stalled (A6); measurement messages wait in TCP meanwhile.
+- `mqtt.rs` awaits `command_path::submit` in the session loop. Order is kept with no queue. The wait is short (task 3.4, emulator: median 0.2 ms, max 0.33 ms), and 1,050 ms at worst when core 1 is stalled (A6); measurement messages wait in TCP meanwhile.
 - The stored revision is read for the admission itself, with no `.await` between it and `SLOTS.submit`. If it moved, the command is dropped: `select` looks at a received message before the wake of a store (A24), so the look at the top of the loop is not enough. A command already queued on core 1 when the option is stored off may still run.
 - One handler serves every place that receives messages, the subscription steps included. `set/` and `homeassistant/status` never count as unknown topics, except an unknown name under `set/`.
 - At most 4 commands per 1,000 ms, else refused as busy without waiting: a flood then costs a parse per message and never a wait. `pause` and mode `off` have a count of 4 of their own, so a slider that sends many limits never makes a stop refused. The refusals of stops are reported apart too, one per 1,000 ms for each kind.
-- `SLOTS` goes from 4 to 5 (A7). The command channel takes its size from it; `KEPT_PUTS` becomes its own constant, 4: it bounds the kept answers of PUTs, which MQTT never makes.
+- `SLOTS` goes from 4 to 5 (A7). The fifth place takes only a stop, `pause` or mode `off`, over HTTP as over MQTT: other commands waiting never make one busy.
+- `set/+` is subscribed with Retain As Published under MQTT 5, so a command published with the retain flag is dropped even when it arrives live (A8). The command channel takes its size from it; `KEPT_PUTS` becomes its own constant, 4: it bounds the kept answers of PUTs, which MQTT never makes.
 - `0` on a session limit topic reads the kind in force from the snapshot. A change between the read and the command can at worst remove a limit set in the same instant.
 - Refusals: `command_refused`, a JSON object, because the event entity of Home Assistant needs one. It is an output only; inputs stay raw values. It carries the fields of the HTTP answer, `gates` included; no answer in time is `outcome_unknown`.
-- After an accepted command, the setting topics are free of the 5 s limit once, so that a slider does not jump back. They are looked at once per second, so a burst of commands costs one message per topic and second.
+- After an accepted command, the setting topics are free of the 5 s limit once, so that a slider does not jump back. They are looked at once per second, and at once when a command is accepted: the 1 s of the rate window and the 1 s of the look-up added up to 2.01 s once at L2. A burst of commands still costs one message per topic and second.
 
 *Rejected:* a queue drained by a second task (static RAM, order across tasks, one more owner of the commands). Commands at QoS 1: a duplicate would restart the count of a session limit.
 
-### D5. When messages are published
-**Session order.** The measurement topics are subscribed first; the session is then `connected`. The first round of values follows, `status` first, then `online`, 10 s after the subscriptions at the latest, then the pass. Home Assistant keeps the last state of an entity that is unavailable: with `online` first, as today, it could show "paused" from before the cut while the car charges. `set/+` and `homeassistant/status`, each only with its option on, are subscribed after that, from the main loop. A refusal of either is recorded as last error `refused` and the session goes on without it: no reconnection, and the meter values that load shedding needs keep coming (A17). For `set/+`, the status also says `commands_refused` until the session ends. No answer in 10 s counts as refused. A refused subscription maps to `refused` whatever its code, never to `refused_auth`. A refused measurement topic still ends the session, as today.
+Flood of 220 commands per second for 60 s during a charge (3.4, L2): 240 run, oldest meter value 0.18 s at its decoding, worst RAPI gap 1,045 ms, a `pause` sent in the flood reaches `$FS` in 108 ms, load shedding active throughout, no stop refused.
 
-**Loop turn.** Received messages are read until `poll()` has none left, with a yield every 8. Only then, or after 1,000 ms of reading without a pause, one message is published, value or announcement, at least 50 ms after the end of the previous one (to be confirmed in 2.3). A reading is stamped when it is decoded: if messages were left to pile up at the broker, an old meter value would pass for a fresh one, and commands would wait with it. Each publish waits for the broker (A23), so 47 values in a row, as `publish_due` does today with 5, would stop the reading of measurements for as long. While something is due, the turn does not wait for input: `select(poll(), ready)`, `poll()` first. Not `drive()`, which reads nothing (A24).
+### D5. When messages are published
+**Session order.** The measurement topics are subscribed first; the session is then `connected`. The first round of values follows, `status` first, then `online`, 10 s after the subscriptions at the latest (plus the publish under way at that time: 10.5 s measured with a slow broker, 15 s at the write timeout), then the pass. Home Assistant keeps the last state of an entity that is unavailable: with `online` first, as today, it could show "paused" from before the cut while the car charges. `set/+` and `homeassistant/status`, each only with its option on, are subscribed after that, from the main loop. A refusal of either is recorded as last error `refused` and the session goes on without it: no reconnection, and the meter values that load shedding needs keep coming (A17). For `set/+`, the status also says `commands_refused`, until the session ends or the broker accepts it late. No answer in 10 s counts as refused. A refused subscription maps to `refused` whatever its code, never to `refused_auth`. A refused measurement topic still ends the session, as today.
+
+**Loop turn.** Received messages are read until `poll()` has none left, with a yield every 8. Only then, or after 1,000 ms of reading without a pause, one message is published, value or announcement, at least 50 ms after the end of the previous one (held in 2.3: oldest meter value 0.08 s, and 0.58 s with a broker that acknowledges after 500 ms). Among the topics due, the one published longest ago goes first, `status` excepted: in table order, a few busy topics would starve the others when the broker takes about 1 s per message. A reading is stamped when it is decoded: if messages were left to pile up at the broker, an old meter value would pass for a fresh one, and commands would wait with it. Each publish waits for the broker (A23), so 47 values in a row, as `publish_due` does today with 5, would stop the reading of measurements for as long. While something is due, the turn does not wait for input: `select(poll(), ready)`, `poll()` first. Not `drive()`, which reads nothing (A24).
 
 **Pass.** It writes every row of the entity table, either its message or an empty one. It starts once the two subscriptions are answered, on a live `online` on `homeassistant/status`, and on a change of the inputs of the table (options, commands, installer maximum). At most one pass per 10 s; a request in between waits.
 
-The state scheduler is reset at the end of the pass and once more 10 s later: Home Assistant subscribes to a value only after it has processed the entity, and the values are not retained.
+Every value is published again at the end of the pass and once more 10 s later, at the usual rate: `status` and a setting that has just changed keep their turn, which a plain reset of the scheduler took from them. Home Assistant subscribes to a value only after it has processed the entity, and the values are not retained.
 
 Announcements are retained: the entities survive a restart of Home Assistant while the charger is off. The price is what remains on the broker when Nova never comes back (R3).
 
@@ -210,10 +213,23 @@ A base topic `homeassistant`, or under it, is refused when the connection is sto
 | Resource | Bound |
 |---|---|
 | Flash, `release esp32` | +31,000 B at most for the whole change, UI included (raised from 20,000 B by the owner, 2026-12-25, after D11). Above it: stop and ask the owner |
-| Static RAM, esp32 | +400 B |
+| Static RAM, esp32 | +624 B, as built; the hard rule is the 32,768 B floor of the main stack |
 | Session heap | +600 B, in the future only (raised from 512 B by the owner, 2026-12-25) |
 | Largest announcement, its topic included, 32 B base topic and host name | 900 B, asserted at L1 for every row |
 | UI | the budget of `web-ui`, reported with `tools/ui-size.sh` |
+
+Measured with everything in (4.3, L2 and `release esp32`):
+
+| Resource | Figure |
+|---|---|
+| Flash | 1,358,096 B: +23,168 B, 14,768 B under the gate |
+| Static RAM | +624 B; 416 B left above the floor of the main stack |
+| Session heap | 6,536 B, for a bound of 7,056 B |
+| `min_free` with MQTT, both options on, two event streams and an upload | 55,184 B |
+| Main stack used | 22,940 B, for a bound of 24,576 B |
+| Pass | 61 messages in 5.0 to 5.4 s; 9.1 s from the first message of the session on a broker that sends nothing |
+| Oldest meter value during a pass | 0.08 s, 1.08 s in one run, for a bound of 2 s |
+| Worst RAPI gap during a pass | 1,042 ms |
 
 ### D9. What the owner's Home Assistant sees
 Nothing until the option is turned on. No local Home Assistant is set up (owner, 2026-12-25): the checks against a real one are made on the owner's, in group 7, and turning the option on there is theirs to decide. Before that, the announcements are checked at L1 (fields, sizes) and at L2 (a test client on the broker of the suite), and the facts about Home Assistant come from its source and documentation.
@@ -225,7 +241,7 @@ Nothing until the option is turned on. No local Home Assistant is set up (owner,
 | Resource | Measured, MQTT part only | Bound at the time |
 |---|---|---|
 | Flash, `release esp32` | +20,576 B; 24,400 to 27,900 B for the whole change (A18) | +20,000 B: exceeded |
-| Static RAM, esp32 | +352 B | +400 B |
+| Static RAM, esp32 | +352 B | +600 B, raised from +400 in group 3: the rate counts and the refusals outlive a session. The hard rule stays the 32,768 B floor of the main stack, which had 1,040 B to spare |
 | Session heap | +544 B; about +580 B at the end | +512 B: exceeded by about 70 B, with `min_free` at 54,720 B for a floor of 32,768 B |
 | Largest announcement, topic included | 844 B | 900 B |
 
@@ -243,12 +259,16 @@ Two points found on the way: core 0 has no Unix time for `temporary_limit_left_s
 | Command received | settings stored in the same turn | dropped: the revision is read again just before `submit` (D4) |
 | Command received | subscription steps not finished | same handler, same rules (D4) |
 | Broker replays an old command | reconnection | dropped: retain flag set (A8), clean session (A9) |
+| Broker replays an old command | a bridge between two brokers reconnects | MQTT 5: dropped, the flag is kept (A8). MQTT 3.1.1: applied as live; the guide says never to retain a command |
+| Commands received | core 1 stalled for several seconds | each waits 1,050 ms, so the next ones wait in TCP, and meter values behind them are stamped late by as much. The places fill up and even a stop is busy: core 1 does not act then anyway, and its watchdog restarts it after 8 s |
 | Command delayed in the network or at the broker | up to 45 s on a silent link; not bounded by Nova while the broker still delivers | applied late: a late `resume` can undo a newer pause made on the web page. The reading rule of D5 keeps Nova from adding to the delay; the state shows the result. Accepted, said to the owner |
 | Command lost in the network | QoS 0 | no refusal comes: only `status` tells. Said in the guide |
+| Command sent just after `online` | `set/+` is subscribed one publish turn later | lost without a refusal, a stop included: about 50 ms and one round trip, about 1 s more while messages keep arriving. Same after commands are turned off, until the pass has removed the buttons. As for a lost command, `status` tells |
 | Message above 512 B on `set/+`, MQTT 3.1.1 | sent on purpose or by mistake | ends the session, as on a measurement topic today; if retained, each session. Load shedding falls back, the status shows the error; the guide says to clear the topic |
 | Either option stored | new settings | every reading is cleared, as for any MQTT setting: with load shedding on, the fallback applies until fresh readings come, and with "stop" the charge pauses. Said in the guide |
 | Pass under way | cut, or upload | the next session starts a full pass; every row is idempotent |
 | Pass under way | option changes | the inputs differ at the end: another pass |
+| Pass under way | installer maximum lowered | the pass may still announce the former maximum; the next one, 10 s later at the earliest, corrects it, or the next session if the link is down. A limit above the maximum in force is refused as `limit_out_of_range` all the same |
 | Home Assistant restarts in a loop | many `online` | one pass per 10 s at most |
 | Access rules refuse `set/+` | A17 | the session goes on: values are read and published, no command arrives. The MQTT section says so; the guide lists the topics to allow |
 | Access rules refuse `homeassistant/status` | A17 | the session goes on. After a restart of Home Assistant the values come back at their refresh, within 60 s |
@@ -261,7 +281,7 @@ Two points found on the way: core 0 has no Unix time for `temporary_limit_left_s
 
 - INV1: no message on a measurement topic, `homeassistant/status` or an unknown topic yields a command.
 - INV2: no retained message yields a command.
-- INV3: over any second, at most 4 stops (`pause`, mode `off`) and 4 other commands reach `submit`, and no number of other commands makes a stop refused.
+- INV3: over any second, at most 4 stops (`pause`, mode `off`) and 4 other commands reach `submit`, and no number of other commands, over MQTT or HTTP, makes a stop refused while core 1 runs.
 - INV4: for any inputs, each key is announced by at most one component, and every other component of it is emptied in the same pass.
 - INV5: every announcement is valid JSON within the bound of D8, whatever the host name and base topic allowed by validation.
 - INV6: no command is submitted under a settings revision older than the stored one.

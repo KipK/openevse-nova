@@ -31,6 +31,8 @@ fn input_of<'a>(f: &MqttFields<'a>) -> MqttInput<'a> {
         user: f.user,
         password: f.password,
         base_topic: f.base_topic,
+        home_assistant: false,
+        accept_commands: false,
         measurements: MqttMeasurementsInput {
             grid_power_topic: f.topics[0],
             grid_current_l1_topic: f.topics[1],
@@ -86,18 +88,20 @@ fn largest_fields() -> MqttFields<'static> {
 // ---- 2.2 the record ----
 
 #[test]
-fn the_largest_record_is_550_bytes_and_matches_its_golden() {
+fn the_largest_six_topic_record_is_554_bytes() {
     let f = largest_fields();
     assert!(f.topics.iter().all(|t| t.len() == MQTT_TOPIC_MAX_LEN));
     assert_eq!(f.limit_topic.len(), MQTT_TOPIC_MAX_LEN);
     let settings = validate_mqtt(&input_of(&f), DEVICE_ID).expect("valid at every bound");
     assert!(settings.measurements.use_retained);
     let bytes = encode(&Record::Mqtt(settings.clone())).expect("fits");
-    assert_eq!(bytes.len(), 550);
+    assert_eq!(bytes.len(), 554);
     assert!(bytes.len() <= MAX_RECORD_LEN);
-    assert_eq!(bytes.as_slice(), golden("mqtt_v3_largest.bin"));
-    assert_eq!(bytes.as_slice(), mqtt_bytes(&f));
-    assert_eq!(decode_mqtt(&golden("mqtt_v3_largest.bin")), Ok(settings));
+    assert_eq!(bytes.as_slice(), mqtt_stored_bytes(&f));
+    // The v3 golden of the images before the solar topics still reads.
+    let v3 = golden("mqtt_v3_largest.bin");
+    assert_eq!(v3, mqtt_bytes(&f));
+    assert_eq!(decode_mqtt(&v3), Ok(settings));
 }
 
 /// The v2 record of the images before the dynamic power limit (a fixture: the encoder no longer
@@ -146,7 +150,7 @@ fn the_v1_golden_reads_with_the_option_off() {
 #[test]
 fn a_basic_record_encodes_to_the_independent_builder_bytes() {
     let bytes = encode(&Record::Mqtt(basic())).expect("valid");
-    assert_eq!(bytes.as_slice(), mqtt_bytes(&MqttFields::BASIC));
+    assert_eq!(bytes.as_slice(), mqtt_stored_bytes(&MqttFields::BASIC));
     let back = decode(RecordKey::Mqtt, &bytes).expect("decodes");
     assert!(matches!(back, Record::Mqtt(m) if m == basic()));
 }
@@ -158,6 +162,7 @@ fn a_damaged_copy_never_decodes() {
         "mqtt_v2_largest.bin",
         "mqtt_v3_largest.bin",
         "mqtt_v4_largest.bin",
+        "mqtt_v5_largest.bin",
     ] {
         let good = golden(name);
         for at in 0..good.len() {
@@ -174,7 +179,7 @@ fn a_damaged_copy_never_decodes() {
 }
 
 #[test]
-fn versions_and_layouts_outside_v1_to_v4_are_unreadable() {
+fn versions_and_layouts_outside_v1_to_v5_are_unreadable() {
     let v1 = mqtt_v1_bytes(&MqttFields::BASIC);
     let p1 = &v1[2..v1.len() - 4];
     let on = MqttFields {
@@ -193,11 +198,25 @@ fn versions_and_layouts_outside_v1_to_v4_are_unreadable() {
     };
     let v3 = mqtt_bytes(&with_topic);
     let p3 = &v3[2..v3.len() - 4];
-    // scenario_record_from_a_newer_firmware: a v5 envelope.
+    // scenario_record_from_a_newer_firmware: a v6 envelope.
     assert_eq!(
-        decode_mqtt(&envelope(7, 5, p3)),
-        Err(DecodeError::NewerVersion(5))
+        decode_mqtt(&envelope(7, 6, p3)),
+        Err(DecodeError::NewerVersion(6))
     );
+    // v5 without an option byte, with one more byte, with an option byte of 2 or 255, and v4
+    // with the two of them.
+    let v5 = mqtt_v5_bytes(&with_topic, "a", "b", [true, false]);
+    let p5 = &v5[2..v5.len() - 4];
+    let mut bads = vec![p5[..p5.len() - 1].to_vec(), [p5, &[0]].concat()];
+    for (at, bad) in [(p5.len() - 2, 2), (p5.len() - 1, 255)] {
+        let mut p = p5.to_vec();
+        p[at] = bad;
+        bads.push(p);
+    }
+    for bad in &bads {
+        assert_eq!(decode_mqtt(&envelope(7, 5, bad)), Err(DecodeError::Payload));
+    }
+    assert_eq!(decode_mqtt(&envelope(7, 4, p5)), Err(DecodeError::Payload));
     // v4 with no solar topic bytes, with one of them, with one more byte, and v3 with them.
     let v4 = mqtt_v4_bytes(&with_topic, "a", "b");
     let p4 = &v4[2..v4.len() - 4];
@@ -324,7 +343,7 @@ proptest! {
     #[test]
     fn arbitrary_payloads_never_panic(
         payload in prop::collection::vec(any::<u8>(), 0..=MAX_RECORD_LEN),
-        version in 1u8..=4,
+        version in 1u8..=5,
     ) {
         if let Ok(m) = decode_mqtt(&envelope(7, version, &payload)) {
             let again = encode(&Record::Mqtt(m.clone())).expect("a decoded record re-encodes");
@@ -337,7 +356,7 @@ proptest! {
         let _ = decode_mqtt(&bytes);
     }
 
-    /// What validation accepts always encodes in at most 550 bytes and reads back.
+    /// What validation accepts of six topics always encodes in at most 554 bytes and reads back.
     #[test]
     fn accepted_settings_round_trip(
         host in "[a-z0-9.-]{0,70}",
@@ -347,11 +366,12 @@ proptest! {
         port in prop_oneof![0u32..=2, 65_534u32..=65_537],
         use_retained in any::<bool>(),
         limit_topic in "[a-z0-9/+#$]{0,60}",
+        options in any::<[bool; 2]>(),
     ) {
-        let i = MqttInput { host: &host, port, user: &user, password: &password, measurements: MqttMeasurementsInput { grid_power_topic: &topic, use_retained, grid_power_limit_topic: &limit_topic, ..base().measurements }, ..base() };
+        let i = MqttInput { host: &host, port, user: &user, password: &password, measurements: MqttMeasurementsInput { grid_power_topic: &topic, use_retained, grid_power_limit_topic: &limit_topic, ..base().measurements }, home_assistant: options[0], accept_commands: options[1], ..base() };
         if let Ok(m) = validate_mqtt(&i, DEVICE_ID) {
             let bytes = encode(&Record::Mqtt(m.clone())).expect("fits");
-            prop_assert!(bytes.len() <= 550);
+            prop_assert!(bytes.len() <= 554);
             prop_assert_eq!(decode_mqtt(&bytes), Ok(m));
         }
     }
@@ -1103,7 +1123,7 @@ fn scenario_record_stored_before_the_retained_option() {
 fn scenario_record_from_a_newer_firmware() {
     let v3 = mqtt_bytes(&MqttFields::BASIC);
     let mut flash = unit_flash();
-    flash.insert(7, envelope(7, 4, &v3[2..v3.len() - 4]));
+    flash.insert(7, envelope(7, 6, &v3[2..v3.len() - 4]));
     let m = load(&flash);
     assert!(matches!(
         m.boot_status(RecordKey::Mqtt),
@@ -1115,7 +1135,7 @@ fn scenario_record_from_a_newer_firmware() {
 }
 
 #[test]
-fn a_unit_loaded_from_the_v1_golden_stores_in_version_3() {
+fn a_unit_loaded_from_the_v1_golden_stores_in_version_5() {
     let mut r = Rig::marked(flash_with_v1_golden());
     let mut next = r.m.mqtt().clone();
     next.measurements.use_retained = true;
@@ -1124,7 +1144,7 @@ fn a_unit_loaded_from_the_v1_golden_stores_in_version_3() {
     r.flush();
     assert_eq!(r.completions, [Completion::MqttStored]);
     let stored = r.flash.get(&7).expect("stored");
-    assert_eq!(stored[1], 3, "written in version 3");
+    assert_eq!(stored[1], 5, "written in version 5");
     assert_eq!(decode_mqtt(stored), Ok(next.clone()));
     assert!(r.m.mqtt().measurements.use_retained);
     // A reboot reads the option back.
@@ -1151,11 +1171,11 @@ fn the_option_defaults_off_and_follows_the_input() {
         use_retained: true,
         ..MqttFields::BASIC
     };
-    assert_eq!(bytes.as_slice(), mqtt_bytes(&on_fields));
+    assert_eq!(bytes.as_slice(), mqtt_stored_bytes(&on_fields));
     assert_eq!(
-        bytes[bytes.len() - 6..bytes.len() - 4],
-        [1, 0],
-        "the option, then the empty topic"
+        bytes[bytes.len() - 10..bytes.len() - 4],
+        [1, 0, 0, 0, 0, 0],
+        "the option, the three empty topics, the two options off"
     );
     assert!(!MqttSettings::fail_safe(DEVICE_ID).measurements.use_retained);
 }
@@ -1263,6 +1283,8 @@ fn new_connection(base_topic: &str) -> MqttSettings {
             user: "other",
             password: "other-pass",
             base_topic,
+            home_assistant: false,
+            accept_commands: false,
             measurements: MqttMeasurementsInput::default(),
         },
         DEVICE_ID,
@@ -1285,6 +1307,7 @@ fn scenario_update_with_topics_stored() {
         (mqtt_v1_bytes(&five), five),
         (mqtt_v2_bytes(&retained), retained),
         (mqtt_bytes(&SIX), SIX),
+        (mqtt_v4_bytes(&SIX, "", ""), SIX),
     ] {
         let version = bytes[1];
         let mut r = Rig::marked(flash_of(bytes.clone()));
@@ -1486,6 +1509,8 @@ struct Owned {
     /// Battery power and solar power for the car.
     solar: [String; 2],
     use_retained: bool,
+    /// "Home Assistant" and "accept commands": part of the connection.
+    options: [bool; 2],
 }
 
 impl Owned {
@@ -1521,6 +1546,7 @@ prop_compose! {
         suffixes in prop::array::uniform6(prop::option::of("[a-z]{1,49}")),
         use_retained in any::<bool>(),
         solar_suffixes in prop::array::uniform2(prop::option::of("[a-z]{1,16}")),
+        options in any::<[bool; 2]>(),
     ) -> Owned {
         let mut n = 0;
         let topics = suffixes.map(|s| {
@@ -1533,7 +1559,7 @@ prop_compose! {
         });
         Owned {
             enabled, port, protocol, client_id, user, password,
-            base_topic: format!("base/{base}"), topics, solar, use_retained,
+            base_topic: format!("base/{base}"), topics, solar, use_retained, options,
         }
     }
 }
@@ -1548,11 +1574,8 @@ proptest! {
         connection in any::<bool>(),
     ) {
         let record = |connection: &Owned, m: &Owned| {
-            let fields = connection.fields(m);
-            match &m.solar {
-                [battery, solar] if battery.is_empty() && solar.is_empty() => mqtt_bytes(&fields),
-                [battery, solar] => mqtt_v4_bytes(&fields, battery, solar),
-            }
+            let [battery, solar] = &m.solar;
+            mqtt_v5_bytes(&connection.fields(m), battery, solar, connection.options)
         };
         let mut r = Rig::marked(flash_of(record(&before, &before)));
         let fields = next.fields(&next);
@@ -1563,6 +1586,8 @@ proptest! {
                     solar_power_topic: &next.solar[1],
                     ..input_of(&fields).measurements
                 },
+                home_assistant: next.options[0],
+                accept_commands: next.options[1],
                 ..input_of(&fields)
             },
             DEVICE_ID,
@@ -1579,19 +1604,6 @@ proptest! {
         prop_assert_eq!(&r.completions, &[Completion::MqttStored]);
         prop_assert_eq!(r.flash.get(&7), Some(&expected));
     }
-}
-
-// ---- m2-measurements-page 1.3: the record the previous image reads ----
-
-/// `mqtt_bytes` is the previous encoder's layout, built without the crate's (the v3 golden pins
-/// both).
-#[test]
-fn scenario_return_to_the_previous_image() {
-    let mut r = Rig::marked(with_mqtt());
-    r.m.stage_mqtt_measurements(measurements_of(&SIX))
-        .expect("staged");
-    r.flush();
-    assert_eq!(r.flash.get(&7), Some(&mqtt_bytes(&SIX)));
 }
 
 // ---- m2-solar-divert 4.1, 4.2: the topics of the solar measurements ----
@@ -1634,30 +1646,12 @@ fn scenario_battery_power_not_configured() {
 }
 
 #[test]
-fn scenario_unit_without_solar_topics() {
-    let mut r = Rig::marked(flash_of(mqtt_bytes(&SIX)));
-    let other = MqttFields {
-        topics: [
-            "home/other_power",
-            SIX.topics[1],
-            SIX.topics[2],
-            SIX.topics[3],
-            SIX.topics[4],
-        ],
-        ..SIX
-    };
-    let stored = stored_measurements(&mut r, measurements_of(&other));
-    assert_eq!(stored, mqtt_bytes(&other), "the v3 record, byte for byte");
-    assert_eq!(stored[1], 3);
-}
-
-#[test]
 fn scenario_battery_power_topic_stored() {
     for (battery, solar) in [(BATTERY, ""), ("", SOLAR), (BATTERY, SOLAR)] {
         let mut r = Rig::marked(flash_of(mqtt_bytes(&SIX)));
         let m = solar_measurements(battery, solar);
         let stored = stored_measurements(&mut r, m.clone());
-        assert_eq!(stored, mqtt_v4_bytes(&SIX, battery, solar));
+        assert_eq!(stored, mqtt_v5_bytes(&SIX, battery, solar, [false; 2]));
         let after = load(&r.flash);
         assert_eq!(
             after.mqtt(),
@@ -1685,16 +1679,8 @@ fn scenario_record_stored_before_the_solar_topics() {
     }
 }
 
-#[test]
-fn scenario_topic_cleared_before_going_back() {
-    let mut r = Rig::marked(flash_of(mqtt_v4_bytes(&SIX, BATTERY, SOLAR)));
-    // What the previous image reads: the v3 record, connection and six topics as stored.
-    let stored = stored_measurements(&mut r, measurements_of(&SIX));
-    assert_eq!(stored, mqtt_bytes(&SIX));
-}
-
 /// The texts of `largest_fields` with all eight topics cut to `len` bytes.
-fn eight(len: usize) -> (MqttSettings, Vec<u8>) {
+fn eight(len: usize) -> MqttSettings {
     let mut f = largest_fields();
     f.topics = f.topics.map(|t| &t[..len]);
     f.limit_topic = &f.limit_topic[..len];
@@ -1703,19 +1689,39 @@ fn eight(len: usize) -> (MqttSettings, Vec<u8>) {
     let mut input = input_of(&f);
     input.measurements.battery_power_topic = &battery;
     input.measurements.solar_power_topic = &solar;
-    let settings = validate_mqtt(&input, DEVICE_ID).expect("valid at every field");
-    let bytes = mqtt_v4_bytes(&f, &battery, &solar);
-    (settings, bytes)
+    validate_mqtt(&input, DEVICE_ID).expect("valid at every field")
 }
 
+/// The largest record that fits: eight topics of 40 bytes, the last cut by the two bytes of the
+/// options. The v4 golden, without them, still reads.
 #[test]
-fn the_largest_v4_record_is_560_bytes_and_matches_its_golden() {
-    let (settings, built) = eight(40);
+fn the_largest_v5_record_is_560_bytes_and_matches_its_golden() {
+    let mut f = largest_fields();
+    f.topics = f.topics.map(|t| &t[..40]);
+    f.limit_topic = &f.limit_topic[..40];
+    let battery = format!("m6/{}", "x".repeat(37));
+    let mut solar = format!("m7/{}", "x".repeat(37));
+    let v4 = golden("mqtt_v4_largest.bin");
+    assert_eq!(v4, mqtt_v4_bytes(&f, &battery, &solar));
+    assert_eq!(decode_mqtt(&v4), Ok(eight(40)));
+    solar.truncate(38);
+    let settings = MqttSettings {
+        home_assistant: true,
+        accept_commands: true,
+        measurements: MqttMeasurements {
+            solar_power_topic: topic(&solar),
+            ..eight(40).measurements
+        },
+        ..eight(40)
+    };
     let bytes = encode(&Record::Mqtt(settings.clone())).expect("fits");
     assert_eq!(bytes.len(), MAX_RECORD_LEN);
-    assert_eq!(bytes.as_slice(), built);
-    assert_eq!(bytes.as_slice(), golden("mqtt_v4_largest.bin"));
-    assert_eq!(decode_mqtt(&golden("mqtt_v4_largest.bin")), Ok(settings));
+    assert_eq!(
+        bytes.as_slice(),
+        mqtt_v5_bytes(&f, &battery, &solar, [true; 2])
+    );
+    assert_eq!(bytes.as_slice(), golden("mqtt_v5_largest.bin"));
+    assert_eq!(decode_mqtt(&golden("mqtt_v5_largest.bin")), Ok(settings));
 }
 
 fn refused_as_too_long(r: Result<(), StageError>, expected: u16) {
@@ -1729,16 +1735,17 @@ fn refused_as_too_long(r: Result<(), StageError>, expected: u16) {
 
 #[test]
 fn scenario_everything_at_its_longest() {
-    let (connection, _) = eight(40);
-    let (long, _) = eight(52);
+    let mut connection = eight(40);
+    connection.measurements.solar_power_topic.truncate(38);
+    let long = eight(52);
     let mut r = Rig::marked(flash_of(mqtt_bytes(&largest_fields())));
     let before = r.m.mqtt().clone();
     assert_eq!(before.host, connection.host);
-    refused_as_too_long(r.m.stage_mqtt_measurements(long.measurements), 96);
+    refused_as_too_long(r.m.stage_mqtt_measurements(long.measurements), 98);
     assert!(r.m.poll_write(0).is_none(), "nothing is stored");
     assert_eq!(r.m.mqtt(), &before);
     // One byte over is refused as one byte, and nothing over fits.
-    let (mut at_limit, _) = eight(40);
+    let mut at_limit = connection.clone();
     at_limit
         .measurements
         .solar_power_topic
@@ -1751,15 +1758,15 @@ fn scenario_everything_at_its_longest() {
 
 #[test]
 fn scenario_usual_lengths() {
-    // Host, client id, user, password and base topic: 119 bytes together.
+    // Host, client id, user, password and base topic: 117 bytes together.
     let host = "broker.lan";
     let client_id = "nova-garage";
     let user = "u".repeat(20);
-    let password = "p".repeat(46);
+    let password = "p".repeat(44);
     let base_topic = "b".repeat(32);
     assert_eq!(
         host.len() + client_id.len() + user.len() + password.len() + base_topic.len(),
-        119
+        117
     );
     let topics: Vec<String> = (0..8).map(|n| format!("m{n}/{}", "x".repeat(49))).collect();
     let input = MqttInput {
@@ -1796,14 +1803,148 @@ fn scenario_usual_lengths() {
 
 #[test]
 fn scenario_connection_texts_too_long_for_the_stored_topics() {
-    let (long, _) = eight(52);
+    let long = eight(52);
     let mut r = Rig::marked(with_mqtt());
     r.m.stage_mqtt_measurements(long.measurements.clone())
         .expect("fits beside the basic connection");
     r.flush();
     let before = r.m.mqtt().clone();
     let largest = validate_mqtt(&input_of(&largest_fields()), DEVICE_ID).expect("valid");
-    refused_as_too_long(r.m.stage_mqtt_connection(largest), 96);
+    refused_as_too_long(r.m.stage_mqtt_connection(largest), 98);
     assert!(r.m.poll_write(0).is_none(), "nothing is stored");
     assert_eq!(r.m.mqtt(), &before);
+}
+
+// ---- m3-mqtt-discovery 1.1: the options, and the base topic ----
+
+#[test]
+fn scenario_record_from_before_the_options() {
+    let v4 = mqtt_v4_bytes(&SIX, BATTERY, SOLAR);
+    let older = MqttFields {
+        limit_topic: "",
+        ..SIX
+    };
+    for bytes in [
+        mqtt_v1_bytes(&older),
+        mqtt_v2_bytes(&older),
+        mqtt_bytes(&SIX),
+        v4,
+    ] {
+        let version = bytes[1];
+        let m = load(&flash_of(bytes));
+        let s = m.mqtt();
+        assert!(!s.home_assistant && !s.accept_commands, "v{version}");
+        let f = if version < 3 { older } else { SIX };
+        let (battery, solar) = if version == 4 {
+            (BATTERY, SOLAR)
+        } else {
+            ("", "")
+        };
+        let mut measurements = MqttMeasurements {
+            battery_power_topic: topic(battery),
+            solar_power_topic: topic(solar),
+            ..measurements_of(&f)
+        };
+        measurements.use_retained = version >= 2;
+        assert_eq!(
+            s,
+            &MqttSettings {
+                measurements,
+                ..basic()
+            },
+            "v{version}"
+        );
+        assert!(!m.warnings().mqtt_config_unreadable, "v{version}");
+    }
+}
+
+#[test]
+fn scenario_options_kept() {
+    for [home_assistant, accept_commands] in [[true, true], [true, false], [false, true]] {
+        let mut r = Rig::marked(flash_of(mqtt_bytes(&SIX)));
+        let connection = MqttSettings {
+            home_assistant,
+            accept_commands,
+            ..basic()
+        };
+        r.m.stage_mqtt_connection(connection).expect("staged");
+        r.flush();
+        assert_eq!(
+            r.flash[&7],
+            mqtt_v5_bytes(&SIX, "", "", [home_assistant, accept_commands])
+        );
+        // A store of the other part keeps them.
+        r.m.stage_mqtt_measurements(measurements_of(&SIX))
+            .expect("staged");
+        r.flush();
+        let after = load(&r.flash);
+        assert_eq!(
+            after.mqtt(),
+            &MqttSettings {
+                home_assistant,
+                accept_commands,
+                measurements: measurements_of(&SIX),
+                ..basic()
+            }
+        );
+    }
+}
+
+fn base_topic_refused(base_topic: &str) {
+    let e = refused(MqttInput {
+        base_topic,
+        ..base()
+    });
+    assert_eq!(e.field, "base_topic", "{base_topic}");
+}
+
+#[test]
+fn scenario_base_topic_refused() {
+    base_topic_refused("homeassistant");
+    base_topic_refused("homeassistant/nova");
+    // Only that first level, spelled that way.
+    for base_topic in ["homeassistant2", "HomeAssistant", "a/homeassistant"] {
+        validate_mqtt(
+            &MqttInput {
+                base_topic,
+                ..base()
+            },
+            DEVICE_ID,
+        )
+        .expect(base_topic);
+    }
+}
+
+#[test]
+fn scenario_base_topic_among_the_commands_of_another_charger() {
+    base_topic_refused("nova/set");
+    base_topic_refused("set");
+    for base_topic in ["nova/settings", "nova/reset", "set/nova"] {
+        validate_mqtt(
+            &MqttInput {
+                base_topic,
+                ..base()
+            },
+            DEVICE_ID,
+        )
+        .expect(base_topic);
+    }
+}
+
+#[test]
+fn scenario_stored_before_this_rule() {
+    for base_topic in ["homeassistant/nova", "homeassistant", "nova/set"] {
+        let fields = MqttFields {
+            base_topic,
+            ..MqttFields::BASIC
+        };
+        let mut r = Rig::marked(flash_of(mqtt_bytes(&fields)));
+        assert_eq!(r.m.mqtt().base_topic.as_str(), base_topic);
+        assert!(r.m.mqtt().enabled && !r.m.warnings().mqtt_config_unreadable);
+        // The other part still stores over it.
+        r.m.stage_mqtt_measurements(measurements_of(&fields))
+            .expect("staged");
+        r.flush();
+        assert_eq!(load(&r.flash).mqtt().base_topic.as_str(), base_topic);
+    }
 }

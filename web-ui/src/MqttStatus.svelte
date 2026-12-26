@@ -14,6 +14,7 @@
     <dd>
       {t('mqtt.state.' + status.state)}
       {#if status.connected_for_ms !== null}({age(status.connected_for_ms)}){/if}
+      {#if status.commands_refused}<br />{t('mqtt.commands_refused')}{/if}
     </dd>
     {#if status.last_error}
       <dt>{t('mqtt.last_error')}</dt>

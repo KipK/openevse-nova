@@ -40,6 +40,8 @@ fn settings(host: &str, power_topic: &str) -> MqttSettings {
             user: "",
             password: "",
             base_topic: "nova/bench",
+            home_assistant: false,
+            accept_commands: false,
             measurements: MqttMeasurementsInput {
                 grid_power_topic: power_topic,
                 grid_voltage_topic: "meter/volts",

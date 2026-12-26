@@ -22,7 +22,7 @@ const meters = (over: Record<string, Json> = {}, readings: Record<string, Json> 
   readings: { ...Object.fromEntries(quantities.map(quantity => [quantity, null])), ...readings },
 });
 const mqtt = {
-  enabled: true, host: 'broker.lan', port: 1883, protocol: '5', client_id: 'nova', user: '', base_topic: 'nova/garage', password_set: false,
+  enabled: true, host: 'broker.lan', port: 1883, protocol: '5', client_id: 'nova', user: '', base_topic: 'nova/garage', home_assistant: false, accept_commands: false, password_set: false,
   status: { state: 'connected', last_error: null, last_error_age_ms: null, connected_for_ms: 800, dropped: { retained: 0, unknown_topic: 0, oversized: 0 } },
 };
 let fake: FakeApi;

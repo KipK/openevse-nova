@@ -1,12 +1,15 @@
 //! The MQTT task on core 0 (change `m2-mqtt-client`, design D3 to D8, tasks 5.1 to 5.5): one
 //! station TCP socket, `minimq` on top of it, the readings of the eight measured quantities in
-//! `shared::MQTT_READINGS`, a minimal state published under `<base>/`.
+//! `shared::MQTT_READINGS`, the state published under `<base>/`.
 //!
 //! Every decision L1 can test lives in `api::mqtt` (the backoff, the dispatch with its retain
-//! rules (D11) and rev-tagged writes, the publication scheduler, the installer resource). This file owns
-//! the socket, the buffers, the client library and the clock. **Nothing here sends RAPI, queues a
-//! command, touches a setting or writes flash** (spec "MQTT never acts on the charger"): a message
-//! can only update a reading or the status, which task 5.8 checks structurally.
+//! rules (D11) and rev-tagged writes, the admission of the commands, the publication scheduler, the
+//! installer resource). This file owns the socket, the buffers, the client library and the clock.
+//! **Nothing here sends RAPI, touches a setting or writes flash.** A message on a measurement topic
+//! can only update a reading (spec "MQTT never acts on the charger"). A message under `<base>/set/`
+//! can only become an `Admitted` command (`api::mqtt::command`, `m3-mqtt-discovery` D4), which takes
+//! the path of the HTTP commands, `command_path::submit`. `tests/mqtt_never_acts.rs` of `api` checks
+//! both structurally.
 //!
 //! **Memory (D5).** A session takes its memory from the heap when an attempt starts and frees it
 //! when the session ends: the two TCP buffers (1024 B each), one `minimq` buffer (512 B for one
@@ -27,12 +30,24 @@
 //! `TcpSocket` copies bytes only in the poll that returns `Ready`); `publish()` is not, so it never
 //! sits in a `select`: it runs under a 5000 ms bound, and a timeout or an error ends the session,
 //! whose client is then discarded. A settings change or a factory reset is the only end that sends
-//! a DISCONNECT: the session sees it at a step boundary (at most 8 `poll()` returns or one 1 s tick
-//! away), publishes `offline` (retained, old base topic, within 700 ms) and closes in order, so the
+//! a DISCONNECT: the session sees it at a step boundary (one message read or published away),
+//! publishes `offline` (retained, old base topic, within 700 ms) and closes in order, so the
 //! broker sends no will; the [`watch`] future cuts it at 1000 ms, and the abort then lets the will
-//! go out. An attempt not connected yet (DNS, TCP connect, CONNECT, `online`, SUBSCRIBE) is cut at
+//! go out. An attempt not connected yet (DNS, TCP connect, CONNECT, SUBSCRIBE) is cut at
 //! once instead: nothing of it goes out after the change (safety review N1). The yield, the link
 //! going down and a lost session drop the future at whatever `.await` it is in.
+//!
+//! **Order and pace (`m3-mqtt-discovery` D5).** The measurement topics are subscribed first; then
+//! comes the first round of values, `status` first, then `online`: nothing shows a state from before
+//! a cut as current. Then come the optional subscriptions ([`Optional`]), one at a time, which the
+//! broker may refuse without ending the session. Once they are answered come the announcements of
+//! the entities (`api::mqtt::announce`), in turn with the values. Each publish waits for the
+//! broker's acknowledgement (A23) and nothing is read meanwhile, so the loop reads every message
+//! received, then sends one.
+//!
+//! **Commands (`m3-mqtt-discovery` D4).** [`receive`] handles every message of a session and waits
+//! for the outcome of a command: no queue, and the order of arrival is kept. A session that ends
+//! during the wait drops it, and with it the command unless core 1 ran it (`command_path`).
 //!
 //! **Core-0 share (D6).** Every return of `poll()` counts toward 8 per turn, then `yield_now`; no
 //! log line per message.
@@ -59,12 +74,14 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use api::error::ApiError;
+use api::mqtt::announce::{Announced, Pass, Step};
+use api::mqtt::command::{Admission, Commands, FILTER_SUFFIX, Message, REFUSED_SUFFIX, Refusal};
+use api::mqtt::discovery::Device;
 use api::mqtt::dispatch::{SessionRx, configured_bits, dispatch};
-use api::mqtt::publish::{Observation, Scheduler, observe};
+use api::mqtt::publish::{Observation, Scheduler, SliceWriter, Topic, observe};
 use api::mqtt::reconnect::{ErrorKind, Reconnect, connack_error, cut_closing_session};
 use api::mqtt::resource::{ConnectionState, SessionStatus, mqtt_result};
 use api::mqtt::upload_yield::{Resume, UploadMemory, YieldGate};
-use api::state::EnergyView;
 use config::{Completion, MqttProtocol, MqttSettings};
 use embassy_futures::select::{Either, Either3, select, select3};
 use embassy_futures::yield_now;
@@ -78,15 +95,19 @@ use evse_core::measurement::Quantity;
 use heapless::String;
 use log::{info, warn};
 use minimq::{
-    ConfigBuilder, Error as MqError, InboundPublish, PeerError, Protocol, Publication, Session,
-    TopicFilter, Will,
+    ConfigBuilder, Error as MqError, InboundPublish, Op, PeerError, Protocol, PubError,
+    Publication, Session, SubscriptionOptions, ToPayload, TopicFilter, Will,
 };
 
+use crate::command_path;
 use crate::config_task::read_config;
-use crate::http::{try_box_with, try_buffer};
+use crate::http::{split_version, state_context, try_box_with, try_buffer};
 use crate::net;
 use crate::rng::{self, Purpose};
-use crate::shared::{MQTT_READINGS, SNAPSHOT};
+use crate::shared::{MQTT_READINGS, published_session_limit, published_state};
+use crate::sntp::unix_s;
+use crate::storage::base_mac;
+use crate::wifi::station_rssi_dbm;
 
 /// TCP buffers of one session (D5, A29).
 const TCP_RX: usize = 1024;
@@ -117,12 +138,20 @@ const FLUSH_TIMEOUT: Duration = Duration::from_millis(200);
 const OFFLINE_TIMEOUT: Duration = Duration::from_millis(700);
 /// Look-up period of [`watch`] once a settings change is pending, so the grace is kept to ~20 ms.
 const SETTINGS_TICK: Duration = Duration::from_millis(20);
-/// The publication scheduler is polled this often; it decides what is due (D8).
-const PUBLISH_TICK: Duration = Duration::from_secs(1);
+/// How often the scheduler is asked what is due, once it answered nothing.
+const LOOK_TICK: Duration = Duration::from_secs(1);
+/// Least time between the end of a publish and the next one (`m3-mqtt-discovery` D5).
+const PUBLISH_GAP: Duration = Duration::from_millis(50);
+/// Reading without a pause holds a due publish back no longer than this (D5).
+const READ_MAX: Duration = Duration::from_secs(1);
+/// `online` goes out this long after the subscriptions at the latest, the values published or not.
+const ONLINE_WAIT: Duration = Duration::from_secs(10);
 /// Resume check while yielded: the upload's memory may be freed by another task at any time (D5).
 const YIELD_TICK: Duration = Duration::from_millis(20);
 /// `poll()` returns handled per turn before `yield_now` (D6, F5).
 const TURN: u8 = 8;
+/// Where Home Assistant says that it starts (`m3-mqtt-discovery` A13).
+const HOME_ASSISTANT_STATUS: &str = "homeassistant/status";
 
 /// The yield flag (held by the upload's resume token) and the live upload memory count (D5, F1,
 /// I9): `api::mqtt::upload_yield`.
@@ -145,6 +174,14 @@ pub static RESULT: Signal<CS, Result<(), ApiError>> = Signal::new();
 /// What `GET installer/mqtt` and `installer/measurements` show of the task. Core 0 only; every
 /// hold is one copy.
 static STATUS: Mutex<CS, Cell<SessionStatus>> = Mutex::new(Cell::new(SessionStatus::new()));
+
+/// Test images only, set by `POST /debug/mqtt` for `tests/l2/test_mqtt_state.py`: a wait after each
+/// publish, as behind a broker that acknowledges late (A23).
+#[cfg(feature = "test-hooks")]
+pub static ACK_DELAY_MS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+/// The same route: log each publish's time and each message as it is decoded.
+#[cfg(feature = "test-hooks")]
+pub static TRACE: AtomicBool = AtomicBool::new(false);
 
 fn now_ms() -> u64 {
     Instant::now().as_millis()
@@ -180,6 +217,15 @@ fn set_state(state: ConnectionState) {
 fn set_error(kind: ErrorKind) {
     update_status(|s| s.last_error = Some((kind, now_ms())));
     warn!("mqtt: session ended: {:?}", kind);
+}
+
+/// The broker refused `optional`, or gave no answer in time: the session goes on without it.
+fn set_refused(optional: Optional) {
+    update_status(|s| {
+        s.last_error = Some((ErrorKind::Refused, now_ms()));
+        s.commands_refused |= matches!(optional, Optional::Commands);
+    });
+    warn!("mqtt: {:?} subscription refused", optional);
 }
 
 /// The settings applier and the PUT verdict, called by the `config` task for every completion
@@ -264,8 +310,8 @@ enum Outcome {
 
 /// Ends an attempt from outside: a factory reset, an upload, the station losing its address, or
 /// the settings changing under a session that did not close within the grace period, or that was
-/// not connected yet (then at once: no DISCONNECT to send, and no CONNECT, `online` or SUBSCRIBE may
-/// go out after the close began; safety review N1). Every wake is followed by a look at all four,
+/// not connected yet (then at once: no DISCONNECT to send, and no CONNECT or SUBSCRIBE may go out
+/// after the close began; safety review N1). Every wake is followed by a look at all four,
 /// so a spurious signal costs one pass. `Connected` is set by the session with no `.await` before
 /// its next look at `closing`, so a session seen not connected here has not reached that look.
 async fn watch(stack: Stack<'static>, rev: u32) -> Cancel {
@@ -315,11 +361,26 @@ fn jitter_permille() -> i32 {
     i32::from(u16::from_le_bytes(b) % 401) - 200
 }
 
-/// `mqtt` (core 0): see the module doc. Never ends.
+/// What the task keeps from one session to the next: when each topic was published, the rate
+/// counts of the commands, and whether announcements may be on the broker. And the host name in
+/// force.
+struct Kept {
+    host: &'static str,
+    scheduler: Scheduler,
+    commands: Commands,
+    announced: Announced,
+}
+
+/// `mqtt` (core 0): see the module doc. `host`: the host name in force. Never ends.
 #[embassy_executor::task]
-pub async fn mqtt_task(stack: Stack<'static>) -> ! {
+pub async fn mqtt_task(stack: Stack<'static>, host: &'static str) -> ! {
     let mut policy = Reconnect::new();
-    let mut scheduler = Scheduler::new();
+    let mut kept = Kept {
+        host,
+        scheduler: Scheduler::new(),
+        commands: Commands::new(),
+        announced: Announced::new(),
+    };
     let mut seen_rev = MQTT_READINGS.rev();
     loop {
         let now = now_ms();
@@ -335,7 +396,10 @@ pub async fn mqtt_task(stack: Stack<'static>) -> ! {
             idle(None).await;
             continue;
         }
-        if !read_config(|c| c.mqtt().enabled).unwrap_or(false) {
+        let (enabled, home_assistant) =
+            read_config(|c| (c.mqtt().enabled, c.mqtt().home_assistant)).unwrap_or_default();
+        kept.announced.stored(home_assistant);
+        if !enabled {
             set_state(ConnectionState::Disabled);
             idle(None).await;
             continue;
@@ -367,7 +431,7 @@ pub async fn mqtt_task(stack: Stack<'static>) -> ! {
             continue;
         }
         set_state(ConnectionState::Connecting);
-        let outcome = attempt(stack, &mut scheduler).await;
+        let outcome = attempt(stack, &mut kept).await;
         let ended = now_ms();
         if let Some(since) = status().connected_since_ms {
             policy.connected(since);
@@ -436,7 +500,7 @@ struct Args {
 }
 
 /// One attempt: resolve, admit, connect, run the session, and tear it down in order (module doc).
-async fn attempt(stack: Stack<'static>, scheduler: &mut Scheduler) -> Outcome {
+async fn attempt(stack: Stack<'static>, kept: &mut Kept) -> Outcome {
     update_status(|s| s.connected_since_ms = None);
     // The rev first: the settings below are then at least as new as the rev (a change between the
     // two can only make the session's writes stale, never the reverse).
@@ -471,11 +535,13 @@ async fn attempt(stack: Stack<'static>, scheduler: &mut Scheduler) -> Outcome {
         broker: IpEndpoint::new(address, port),
     };
     // A refusal drops `args` with the closure; what `admit` took goes back as the scope ends.
-    let fut = match try_box_with((), |()| session(&mut socket, &mut storage, scheduler, args)) {
+    let fut = match try_box_with((), |()| session(&mut socket, &mut storage, kept, args)) {
         Ok(boxed) => boxed,
         Err(()) => return Outcome::Failed(ErrorKind::NoMemory),
     };
     let session_bytes = core::mem::size_of_val(&*fut);
+    #[cfg(feature = "test-hooks")]
+    info!("mqtt: session holds {} B", BUFFER_BYTES + session_bytes);
     HELD_BYTES.store(BUFFER_BYTES + session_bytes, Ordering::Release);
     // The first `.await` of the admitted attempt.
     let mut pinned = Box::into_pin(fut);
@@ -514,9 +580,9 @@ async fn resolve(stack: Stack<'static>, host: &str) -> Result<IpAddress, ErrorKi
 }
 
 /// The kind of a client error, for the status and the backoff. `refused_auth` is the CONNACK
-/// reason codes 0x86 and 0x87 (`connack_error`, one table for both protocols). A SUBACK that the
-/// broker's ACL refuses ends the session with the same reason code (0x87), so it shows as
-/// `refused`.
+/// reason codes 0x86 and 0x87 (`connack_error`, one table for both protocols). The refusal of a
+/// measurement topic ends the session with the same reason code (0x87), so it shows as
+/// `refused`. That of an optional subscription never comes here ([`Optional`]).
 fn kind_of<E>(e: &MqError<E>) -> ErrorKind {
     match e {
         MqError::Peer(PeerError::Rejected(reason)) => {
@@ -544,31 +610,162 @@ fn counted_kind<E>(e: &MqError<E>) -> ErrorKind {
 /// `<base>/<suffix>`, within the 64 B of the string (a 32 B base and a 13 B suffix at most).
 fn topic_under(base: &str, suffix: &str) -> String<64> {
     let mut t = String::new();
-    // Cannot overflow: base <= 32 and every suffix <= 13 bytes.
+    // Cannot overflow: base <= 32 and every suffix <= 22 bytes.
     let _ = write!(t, "{base}/{suffix}");
     t
 }
 
-fn on_message(rx: &mut SessionRx, topics: &[(&str, Quantity)], msg: &InboundPublish<'_>) {
-    dispatch(
-        &MQTT_READINGS,
-        rx,
-        topics,
-        msg.topic(),
-        msg.payload(),
-        msg.retained(),
-        now_ms(),
-    );
+/// What a session needs to handle a message. One per session, for every place that receives: `rx`
+/// holds the live-seen bits (I13).
+struct Inbox<'a> {
+    rx: SessionRx,
+    topics: heapless::Vec<(&'a str, Quantity), { Quantity::COUNT }>,
+    base_topic: &'a str,
+    /// The option, with which `homeassistant/status` is a known topic.
+    home_assistant: bool,
+    /// The announcements, which a start of Home Assistant asks for again.
+    pass: Pass,
 }
 
-/// The session: TCP connect, CONNECT with the will, `online`, one SUBSCRIBE per configured topic,
-/// then the receive and publish loop. Boxed by [`attempt`], which owns the socket and the buffers
-/// and tears them down however this ends. Returns only [`Outcome::Failed`] or
-/// [`Outcome::Settings`].
+/// Handles one message, a command to its outcome: a few ms, `api::queue::REPLY_TIMEOUT_MS` and
+/// 50 ms at worst, with the control loop stalled. Meanwhile the messages wait in TCP.
+///
+/// `true`: a command was accepted, and the setting topics are to be looked at now.
+async fn receive(inbox: &mut Inbox<'_>, kept: &mut Kept, msg: InboundPublish<'_>) -> bool {
+    if inbox.home_assistant && msg.topic() == HOME_ASSISTANT_STATUS {
+        inbox
+            .pass
+            .home_assistant_status(msg.payload(), msg.retained());
+        return false;
+    }
+    let message = Message {
+        topic: msg.topic(),
+        payload: msg.payload(),
+        retained: msg.retained(),
+    };
+    let now = now_ms();
+    let limit = published_session_limit();
+    match kept
+        .commands
+        .admit(&MQTT_READINGS, inbox.base_topic, &message, limit, now)
+    {
+        Admission::NotACommand => {
+            dispatch(
+                &MQTT_READINGS,
+                &mut inbox.rx,
+                &inbox.topics,
+                message.topic,
+                message.payload,
+                message.retained,
+                now,
+            );
+            #[cfg(feature = "test-hooks")]
+            if TRACE.load(Ordering::Relaxed) {
+                let payload = core::str::from_utf8(message.payload).unwrap_or("?");
+                info!("mqtt: decoded {payload}");
+            }
+        }
+        Admission::Settled => {}
+        // No `.await` since the admission, which read the stored revision (INV6).
+        Admission::Submit(admitted) => {
+            let (command, sent) = admitted.into_parts();
+            let outcome = command_path::submit(command).await;
+            if kept.commands.answered(sent, outcome) {
+                kept.scheduler.free_settings();
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// A subscription that the broker may refuse, or leave without an answer for [`STEP_TIMEOUT`]: the
+/// session goes on, and asks again only in the next one (`m3-mqtt-discovery` D5). An acceptance that
+/// comes later still counts: its messages are handled like any other, and commands are no longer
+/// said refused.
+#[derive(Clone, Copy, Debug)]
+enum Optional {
+    /// `<base>/set/+`.
+    Commands,
+    /// `homeassistant/status`.
+    HomeAssistant,
+}
+
+/// Every payload Nova publishes: one type, so that the client's publish path exists once
+/// (`m3-mqtt-discovery` D2).
+enum Payload<'a> {
+    Bytes(&'a [u8]),
+    /// A state topic, observed and written in one synchronous step straight into the transmit
+    /// arena: nothing of the observation is held across the publish.
+    State {
+        topic: Topic,
+        scheduler: &'a mut Scheduler,
+        /// [`Pass::current_limit_max_ma`].
+        max_ma: Option<u32>,
+    },
+    Refusal(&'a Refusal),
+    /// The announcement of an entity, or nothing, which removes it. Written like a state topic.
+    Announcement {
+        step: Step,
+        pass: &'a mut Pass,
+        host: &'static str,
+        base_topic: &'a str,
+    },
+}
+
+impl ToPayload for Payload<'_> {
+    type Error = ();
+
+    fn serialize(self, buf: &mut [u8]) -> Result<usize, ()> {
+        match self {
+            Payload::Bytes(bytes) => bytes.serialize(buf),
+            Payload::State {
+                topic,
+                scheduler,
+                max_ma,
+            } => {
+                let now = now_ms();
+                let mut observation = observation_now(now).ok_or(())?;
+                observation.current_limit_max_ma = max_ma;
+                let mut w = SliceWriter::new(buf);
+                scheduler
+                    .write(topic, now, &observation, &mut w)
+                    .map_err(|_| ())?;
+                Ok(w.written())
+            }
+            Payload::Refusal(refusal) => {
+                let mut w = SliceWriter::new(buf);
+                refusal.write(&mut w).map_err(|_| ())?;
+                Ok(w.written())
+            }
+            Payload::Announcement {
+                step,
+                pass,
+                host,
+                base_topic,
+            } => {
+                let device = Device {
+                    mac: base_mac(),
+                    host,
+                    base_topic,
+                    version: split_version(crate::NOVA_VERSION).0,
+                };
+                let mut w = SliceWriter::new(buf);
+                pass.write(step, &device, &mut w).map_err(|_| ())?;
+                Ok(w.written())
+            }
+        }
+    }
+}
+
+/// The session: TCP connect, CONNECT with the will, one SUBSCRIBE per configured topic, then the
+/// receive and publish loop, in which `online` follows the first round of values and the optional
+/// subscriptions follow `online`. Boxed by [`attempt`], which owns the socket and the buffers and
+/// tears them down however this ends. Returns only [`Outcome::Failed`] or [`Outcome::Settings`].
 async fn session(
     socket: &mut TcpSocket<'_>,
     storage: &mut [u8],
-    scheduler: &mut Scheduler,
+    kept: &mut Kept,
     args: Args,
 ) -> Outcome {
     let Args {
@@ -576,10 +773,16 @@ async fn session(
         rev,
         broker,
     } = args;
-    // One set of live-seen bits per session (I13), with the option of the settings copy this
-    // session runs on. `attempt` read `rev` before those settings (I1): a store between the two
-    // only makes every write of this session stale. Both receive points below share `rx`.
-    let mut rx = SessionRx::new(rev, s.measurements.use_retained);
+    // `attempt` read `rev` before the settings copy this session runs on (I1): a store between the
+    // two only makes every write of this session stale, and refuses its commands (INV6).
+    let mut inbox = Inbox {
+        rx: SessionRx::new(rev, s.measurements.use_retained),
+        topics: heapless::Vec::new(),
+        base_topic: &s.base_topic,
+        home_assistant: s.home_assistant,
+        pass: Pass::new(s.home_assistant, s.accept_commands),
+    };
+    kept.commands.start_session(rev, s.accept_commands);
     match with_timeout(STEP_TIMEOUT, socket.connect(broker)).await {
         Ok(Ok(())) => {}
         Ok(Err(_)) => return Outcome::Failed(ErrorKind::Tcp),
@@ -617,38 +820,30 @@ async fn session(
         Err(_) => return Outcome::Failed(ErrorKind::Timeout),
     };
 
-    let mut topics: heapless::Vec<(&str, Quantity), { Quantity::COUNT }> = heapless::Vec::new();
     for ((_, topic), quantity) in s.topics().into_iter().zip(Quantity::ALL) {
         if !topic.is_empty() {
             // Cannot fail: no more topics than quantities.
-            let _ = topics.push((topic, quantity));
+            let _ = inbox.topics.push((topic, quantity));
         }
-    }
-
-    // `online`, retained (D3 step 6).
-    let online = Publication::bytes(&availability, b"online").retain();
-    match with_timeout(WRITE_TIMEOUT, conn.publish(online)).await {
-        Ok(Ok(_)) => {}
-        Ok(Err(minimq::PubError::Session(e))) => return Outcome::Failed(kind_of(&e)),
-        Ok(Err(_)) => return Outcome::Failed(ErrorKind::Protocol),
-        Err(_) => return Outcome::Failed(ErrorKind::Timeout),
     }
 
     // One SUBSCRIBE per topic, each waited for (a retained replay may arrive meanwhile: stored
     // marked retained or dropped and counted by `dispatch`, I1, I12, I13).
-    for &(topic, _) in &topics {
-        let filter = [TopicFilter::new(topic)];
-        let op = match with_timeout(WRITE_TIMEOUT, conn.subscribe(&filter, &[])).await {
-            Ok(Ok(op)) => op,
-            Ok(Err(e)) => return Outcome::Failed(kind_of(&e)),
-            Err(_) => return Outcome::Failed(ErrorKind::Timeout),
+    let mut next = 0;
+    while let Some(&(topic, _)) = inbox.topics.get(next) {
+        next += 1;
+        let op = match subscribe(&mut conn, TopicFilter::new(topic)).await {
+            Ok(op) => op,
+            Err(kind) => return Outcome::Failed(kind),
         };
         let deadline = Instant::now() + STEP_TIMEOUT;
         let mut returns = 0u8;
         while conn.is_pending(&op) {
             let left = deadline.saturating_duration_since(Instant::now());
             match with_timeout(left, conn.poll()).await {
-                Ok(Ok(Some(msg))) => on_message(&mut rx, &topics, &msg),
+                Ok(Ok(Some(msg))) => {
+                    receive(&mut inbox, kept, msg).await;
+                }
                 Ok(Ok(None)) => {}
                 Ok(Err(e)) => return Outcome::Failed(counted_kind(&e)),
                 Err(_) => return Outcome::Failed(ErrorKind::Timeout),
@@ -661,15 +856,32 @@ async fn session(
         }
     }
 
-    scheduler.reset();
+    kept.scheduler.reset();
     update_status(|st| {
         st.state = ConnectionState::Connected;
         st.connected_since_ms = Some(now_ms());
+        st.commands_refused = false;
     });
     info!("mqtt: connected");
 
+    // Sent from the loop below, so that measurements keep coming while they wait for an answer.
+    let mut to_ask = [
+        (s.accept_commands, Optional::Commands),
+        (s.home_assistant, Optional::HomeAssistant),
+    ]
+    .into_iter()
+    .filter_map(|(on, optional)| on.then_some(optional));
+    // The one that waits for its answer, and until when.
+    let mut asked: Option<(Optional, Op, Instant)> = None;
+    // The subscription to the commands, given up without an answer.
+    let mut given_up: Option<Op> = None;
+
+    // When `online` goes out at the latest; `None` once it is out.
+    let mut online_by = Some(Instant::now() + ONLINE_WAIT);
+    // Nothing is due before `look_at`, and nothing goes out before `publish_after`.
+    let mut look_at = Instant::now();
+    let mut publish_after = Instant::now();
     let mut turn = 0u8;
-    let mut next_publish = Instant::now();
     loop {
         if closing(rev) {
             // New settings or a factory reset: `offline` on this session's base topic, then a
@@ -677,26 +889,228 @@ async fn session(
             close_in_order(&mut conn, &availability).await;
             return Outcome::Settings;
         }
-        if Instant::now() >= next_publish {
-            next_publish = Instant::now() + PUBLISH_TICK;
-            if let Err(kind) = publish_due(&mut conn, scheduler, &s.base_topic).await {
-                return Outcome::Failed(kind);
-            }
-        }
-        match select3(conn.poll(), Timer::at(next_publish), SESSION_WAKE.wait()).await {
-            Either3::First(Ok(Some(msg))) => {
-                on_message(&mut rx, &topics, &msg);
+        let due = online_by.map_or(look_at, |by| look_at.min(by));
+        let publish_at = due.max(publish_after);
+        let mut refused = false;
+        // `poll()` comes first: while it has a message, nothing else is taken. It is `poll()` and
+        // not `drive()` that reads the socket (A24).
+        let publish = match select3(conn.poll(), Timer::at(publish_at), SESSION_WAKE.wait()).await {
+            Either3::First(Ok(msg)) => {
+                if let Some(msg) = msg
+                    && receive(&mut inbox, kept, msg).await
+                {
+                    // Never later than it was: commands without end must not hold a publish back.
+                    look_at = look_at.min(Instant::now());
+                }
                 turn += 1;
+                // Reading has not paused since `publish_at`: a pause would have let the timer win.
+                let now = Instant::now();
+                now >= publish_at + READ_MAX
+                    || online_by.is_some_and(|by| now >= by.max(publish_after))
             }
-            Either3::First(Ok(None)) => turn += 1,
+            // Of an optional subscription: the others were all answered, and nothing published at
+            // QoS 0 is. The client goes on (A17).
+            Either3::First(Err(MqError::Peer(PeerError::Rejected(_)))) => {
+                refused = true;
+                false
+            }
             Either3::First(Err(e)) => return Outcome::Failed(counted_kind(&e)),
-            Either3::Second(()) | Either3::Third(()) => {}
-        }
+            Either3::Second(()) => true,
+            Either3::Third(()) => false,
+        };
         if turn >= TURN {
             turn = 0;
             yield_now().await;
         }
+        // `poll()` returns after each answer, so `refused` is about the only operation it settled.
+        if let Some(op) = given_up
+            && !conn.is_pending(&op)
+        {
+            given_up = None;
+            if !refused {
+                update_status(|st| st.commands_refused = false);
+                info!("mqtt: commands accepted late");
+            }
+        }
+        if let Some((optional, op, until)) = asked {
+            let pending = conn.is_pending(&op);
+            if !pending || Instant::now() >= until {
+                if pending || refused {
+                    set_refused(optional);
+                }
+                if pending && matches!(optional, Optional::Commands) {
+                    given_up = Some(op);
+                }
+                asked = None;
+                look_at = Instant::now();
+            }
+        }
+        if !publish {
+            continue;
+        }
+        if online_by.is_none() && asked.is_none() {
+            if let Some(optional) = to_ask.next() {
+                let commands = topic_under(&s.base_topic, FILTER_SUFFIX);
+                let filter = match optional {
+                    Optional::Commands => command_filter(&commands, s.protocol),
+                    Optional::HomeAssistant => TopicFilter::new(HOME_ASSISTANT_STATUS),
+                };
+                match subscribe(&mut conn, filter).await {
+                    Ok(op) => asked = Some((optional, op, Instant::now() + STEP_TIMEOUT)),
+                    Err(kind) => return Outcome::Failed(kind),
+                }
+                publish_after = Instant::now() + PUBLISH_GAP;
+                continue;
+            }
+            inbox.pass.subscriptions_answered();
+        }
+        let sent = match next_message(kept, &mut inbox.pass, online_by) {
+            None => {
+                look_at = Instant::now() + LOOK_TICK;
+                continue;
+            }
+            Some(Next::Online) => {
+                online_by = None;
+                let payload = Payload::Bytes(b"online");
+                send(&mut conn, &availability, payload, true).await
+            }
+            Some(Next::Refusal(refusal)) => {
+                let name = topic_under(&s.base_topic, REFUSED_SUFFIX);
+                send(&mut conn, &name, Payload::Refusal(&refusal), false).await
+            }
+            Some(Next::Value(topic)) => {
+                let name = topic_under(&s.base_topic, topic.suffix());
+                let payload = Payload::State {
+                    topic,
+                    scheduler: &mut kept.scheduler,
+                    max_ma: inbox.pass.current_limit_max_ma(),
+                };
+                send(&mut conn, &name, payload, topic.retained()).await
+            }
+            Some(Next::Announcement(step)) => {
+                let name = step.topic(base_mac());
+                let payload = Payload::Announcement {
+                    step,
+                    pass: &mut inbox.pass,
+                    host: kept.host,
+                    base_topic: &s.base_topic,
+                };
+                send(&mut conn, &name, payload, true).await
+            }
+        };
+        if let Err(kind) = sent {
+            return Outcome::Failed(kind);
+        }
+        publish_after = Instant::now() + PUBLISH_GAP;
     }
+}
+
+/// The message to publish now.
+enum Next {
+    Online,
+    Refusal(Refusal),
+    Announcement(Step),
+    Value(Topic),
+}
+
+/// `online` once every value of the session's first round is out, or at `online_by` (`None`: it is
+/// out already); else a refused command, but never two in a row while a value or an announcement is
+/// due; else `status` when it is due; else an announcement, never two in a row either while a value
+/// is due; else the next value due. Asked at least once per [`LOOK_TICK`], which starts a pass that
+/// had to wait. Synchronous, and never inlined: the observation, which holds the whole state
+/// document, enters neither the session future nor the frame of its poll.
+#[inline(never)]
+fn next_message(kept: &mut Kept, pass: &mut Pass, online_by: Option<Instant>) -> Option<Next> {
+    let now = now_ms();
+    if pass.repeat_due(now) {
+        kept.scheduler.repeat();
+    }
+    let mut observation = observation_now(now);
+    if let Some(o) = &mut observation {
+        o.current_limit_max_ma = pass.current_limit_max_ma();
+    }
+    if let Some(by) = online_by
+        && (Instant::now() >= by
+            || observation
+                .as_ref()
+                .is_some_and(|o| kept.scheduler.round_complete(o)))
+    {
+        return Some(Next::Online);
+    }
+    let value = observation
+        .as_ref()
+        .and_then(|o| kept.scheduler.next_due(now, o));
+    // Without a snapshot, a refusal is all that can go out.
+    let other_due = value.is_some() || (observation.is_some() && pass.under_way());
+    if let Some(refusal) = kept.commands.next_refusal(now, other_due) {
+        return Some(Next::Refusal(refusal));
+    }
+    if value != Some(Topic::Status)
+        && let Some(o) = &observation
+        && let Some(step) = pass.next_step(&mut kept.announced, now, o, value.is_some())
+    {
+        return Some(Next::Announcement(step));
+    }
+    value.map(Next::Value)
+}
+
+/// The filter of the commands. MQTT 5 is asked to keep the retain flag of the publisher (Retain As
+/// Published), so that a command published with it is dropped even when it arrives live, as from a
+/// bridge that reconnects (`m3-mqtt-discovery` A8). 3.1.1 has no such option: `minimq` refuses it.
+fn command_filter(filter: &str, protocol: MqttProtocol) -> TopicFilter<'_> {
+    let options = match protocol {
+        MqttProtocol::V5 => SubscriptionOptions::default().retain_as_published(),
+        MqttProtocol::V3_1_1 => SubscriptionOptions::default(),
+    };
+    TopicFilter::new(filter).options(options)
+}
+
+/// One SUBSCRIBE sent; its answer comes with a later `poll()`.
+async fn subscribe<IO: minimq::Io>(
+    conn: &mut minimq::Connection<'_, '_, IO>,
+    filter: TopicFilter<'_>,
+) -> Result<Op, ErrorKind> {
+    match with_timeout(WRITE_TIMEOUT, conn.subscribe(&[filter], &[])).await {
+        Ok(Ok(op)) => Ok(op),
+        Ok(Err(e)) => Err(kind_of(&e)),
+        Err(_) => Err(ErrorKind::Timeout),
+    }
+}
+
+/// One publish, bounded: a failure or a timeout ends the session (a dropped `publish()` leaves the
+/// client unusable). A message that does not fit is skipped (`m3-mqtt-discovery` D2).
+async fn send<IO: minimq::Io>(
+    conn: &mut minimq::Connection<'_, '_, IO>,
+    topic: &str,
+    payload: Payload<'_>,
+    retain: bool,
+) -> Result<(), ErrorKind> {
+    let mut message = Publication::new(topic, payload);
+    if retain {
+        message = message.retain();
+    }
+    #[cfg(feature = "test-hooks")]
+    let started = Instant::now();
+    let sent = match with_timeout(WRITE_TIMEOUT, conn.publish(message)).await {
+        Ok(Ok(_)) => Ok(()),
+        Ok(Err(PubError::Payload(()))) => {
+            warn!("mqtt: {topic} skipped");
+            Ok(())
+        }
+        Ok(Err(PubError::Session(e))) => Err(kind_of(&e)),
+        Err(_) => Err(ErrorKind::Timeout),
+    };
+    #[cfg(feature = "test-hooks")]
+    {
+        if TRACE.load(Ordering::Relaxed) {
+            info!("mqtt: published in {} us", started.elapsed().as_micros());
+        }
+        let delay = ACK_DELAY_MS.load(Ordering::Relaxed);
+        if delay > 0 {
+            Timer::after(Duration::from_millis(u64::from(delay))).await;
+        }
+    }
+    sent
 }
 
 /// `offline`, retained, on the old base topic, then DISCONNECT. If `offline` is not out in time the
@@ -705,7 +1119,7 @@ async fn close_in_order<IO: minimq::Io>(
     conn: &mut minimq::Connection<'_, '_, IO>,
     availability: &str,
 ) {
-    let offline = Publication::bytes(availability, b"offline").retain();
+    let offline = Publication::new(availability, Payload::Bytes(b"offline")).retain();
     if matches!(
         with_timeout(OFFLINE_TIMEOUT, conn.publish(offline)).await,
         Ok(Ok(_))
@@ -714,39 +1128,21 @@ async fn close_in_order<IO: minimq::Io>(
     }
 }
 
-/// What the scheduler needs now, read in one synchronous step so the snapshot and the meter copy
-/// are not held across the awaits of the publishes. `None` when there is no snapshot yet or no
-/// config: nothing is published (a missing meter must not read as 0 Wh).
-fn observation_now(now: u64) -> Option<Observation<'static>> {
-    let snapshot = SNAPSHOT.lock(|s| s.get())?;
-    let energy = read_config(|c| EnergyView::of(c.energy_meter()))?;
-    Some(observe(&snapshot, now, &energy))
-}
-
-/// Publish what the scheduler says is due (D8): the observation is the snapshot and the meter the
-/// state renderer reads (A26), never a JSON render. Each publish is bounded; a failure or a timeout
-/// ends the session (a dropped `publish()` leaves the client unusable).
-async fn publish_due<IO: minimq::Io>(
-    conn: &mut minimq::Connection<'_, '_, IO>,
-    scheduler: &mut Scheduler,
-    base: &str,
-) -> Result<(), ErrorKind> {
-    let now = now_ms();
-    let Some(observation) = observation_now(now) else {
-        return Ok(());
-    };
-    while let Some(due) = scheduler.poll(now, &observation) {
-        let topic = topic_under(base, due.topic.suffix());
-        let mut message = Publication::bytes(&topic, due.payload.as_bytes());
-        if due.retain {
-            message = message.retain();
-        }
-        match with_timeout(WRITE_TIMEOUT, conn.publish(message)).await {
-            Ok(Ok(_)) => {}
-            Ok(Err(minimq::PubError::Session(e))) => return Err(kind_of(&e)),
-            Ok(Err(_)) => return Err(ErrorKind::Protocol),
-            Err(_) => return Err(ErrorKind::Timeout),
-        }
-    }
-    Ok(())
+/// The values of `GET /api/v1/state`, from the same sources, with the station's signal of
+/// `GET /api/v1/info`. One synchronous step. `None` when there is no snapshot yet or no config:
+/// nothing is published (a missing meter must not read as 0 Wh). Not inlined: the snapshot, the
+/// views and the context stay out of the frame of the publish.
+#[inline(never)]
+fn observation_now(now: u64) -> Option<Observation> {
+    let (snapshot, shedding, solar, session_limit, schedule_view) = published_state()?;
+    let ctx = state_context(shedding, solar, session_limit, schedule_view).ok()?;
+    let schedule = read_config(|c| *c.schedule())?;
+    Some(observe(
+        &snapshot,
+        now,
+        &ctx,
+        &schedule,
+        unix_s(),
+        station_rssi_dbm(),
+    ))
 }

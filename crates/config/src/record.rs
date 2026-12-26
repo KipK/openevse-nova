@@ -18,7 +18,7 @@ use heapless::{String, Vec};
 use crate::crc::crc32;
 use crate::dto::{
     ChangeV1, CredentialsV1, EnergyV1, InstallerV1, InstallerV2, InstallerV3, InstallerV4,
-    LimitValueV1, ModeV1, MqttProtocolV1, MqttV1, MqttV2, MqttV3, MqttV4, ProvisioningV1,
+    LimitValueV1, ModeV1, MqttProtocolV1, MqttV1, MqttV2, MqttV3, MqttV4, MqttV5, ProvisioningV1,
     ScheduleV1, SessionLimitV1, SheddingV1, SlotV1, SolarV1, SummerV1, SystemV1, TemporaryV1,
     UserV1, UserV2, UserV3, ZoneV1,
 };
@@ -51,8 +51,9 @@ pub const fn current_version(key: RecordKey) -> u8 {
         | RecordKey::Energy => 1,
         // v2 adds `use_retained` (m2-mqtt-client D11), v3 the topic of the dynamic power limit
         // (m2-load-shedding D9), v4 the topics of battery power and solar power for the car
-        // (m2-solar-divert D8). v3 is still written while neither is set, v1 and v2 never.
-        RecordKey::Mqtt => 4,
+        // (m2-solar-divert D8), v5 the Home Assistant and command options (m3-mqtt-discovery D7).
+        // Only the newest is written.
+        RecordKey::Mqtt => 5,
     }
 }
 /// The version of a user record without a session limit, which images from before the limit read.
@@ -178,7 +179,7 @@ impl MqttProtocol {
     }
 }
 
-/// Longest measurement topic, in bytes: six of them keep the largest record at 550 B, under
+/// Longest measurement topic, in bytes: six of them keep the largest record at 554 B, under
 /// [`MAX_RECORD_LEN`] (m2-load-shedding D9). Eight do not always fit with the connection texts
 /// (m2-solar-divert D8): `mqtt_record_len` says by how much.
 pub const MQTT_TOPIC_MAX_LEN: usize = 52;
@@ -236,6 +237,10 @@ pub struct MqttSettings {
     pub user: String<32>,
     pub password: Secret<64>,
     pub base_topic: String<32>,
+    /// Announce entities to Home Assistant (m3-mqtt-discovery D7). Off by default.
+    pub home_assistant: bool,
+    /// Act on commands received over MQTT. Off by default.
+    pub accept_commands: bool,
     pub measurements: MqttMeasurements,
 }
 
@@ -265,6 +270,8 @@ impl MqttSettings {
             user: String::new(),
             password: Secret::empty(),
             base_topic: with_device_id("nova/", device_id),
+            home_assistant: false,
+            accept_commands: false,
             measurements: MqttMeasurements::default(),
         }
     }
@@ -272,17 +279,6 @@ impl MqttSettings {
     /// What a client may see: the password as a flag (A13).
     pub fn password_set(&self) -> bool {
         self.password.is_set()
-    }
-
-    /// The version this value is written in: v4 only when a topic of the solar measurements is
-    /// set, so a unit without them stays readable by the image before them.
-    pub(crate) fn newest_version(&self) -> u8 {
-        let m = &self.measurements;
-        if m.battery_power_topic.is_empty() && m.solar_power_topic.is_empty() {
-            3
-        } else {
-            current_version(RecordKey::Mqtt)
-        }
     }
 
     /// [`MqttMeasurements::topics`] of these settings.
@@ -566,12 +562,11 @@ pub fn charger_config(installer: Option<&Installer>, system: &SystemConfig) -> C
 }
 
 /// Validate, then serialise as the current schema version (a user record without a session limit
-/// nor a schedule: v1, without a schedule: v2; an installer record without solar settings, or an MQTT record without solar topics: v3).
+/// nor a schedule: v1, without a schedule: v2; an installer record without solar settings: v3).
 pub fn encode(record: &Record) -> Result<RecordBytes, FieldError> {
     let version = match record {
         Record::User(u) => u.version(),
         Record::Installer(i) => i.newest_version(),
-        Record::Mqtt(m) => m.newest_version(),
         _ => current_version(record.key()),
     };
     encode_version(record, version)
@@ -580,14 +575,12 @@ pub fn encode(record: &Record) -> Result<RecordBytes, FieldError> {
 /// Validate, then serialise in `version` (m1-ota D7: before the image mark an existing record
 /// is rewritten in the version it was read in). One payload per version this image writes:
 /// the one of [`current_version`], and installer v1 to v3 for a value they hold whole
-/// (`Installer::fits`). A user or MQTT record has one version per value (`UserRecord::version`,
-/// `MqttSettings::newest_version`).
+/// (`Installer::fits`). A user record has one version per value (`UserRecord::version`).
 pub fn encode_version(record: &Record, version: u8) -> Result<RecordBytes, FieldError> {
     let unknown = || FieldError::format("record", "unknown version");
     let writable = match record {
         Record::User(u) => version == u.version(),
         Record::Installer(i) => i.fits(version),
-        Record::Mqtt(m) => version == m.newest_version(),
         _ => version == current_version(record.key()),
     };
     if !writable {
@@ -648,13 +641,7 @@ pub fn encode_version(record: &Record, version: u8) -> Result<RecordBytes, Field
             },
             &mut payload,
         )?,
-        Record::Mqtt(m) => {
-            let v3 = mqtt_to_dto(m)?;
-            match version {
-                3 => to_payload(&v3, &mut payload)?,
-                _ => to_payload(&mqtt_v4(v3, m), &mut payload)?,
-            }
-        }
+        Record::Mqtt(m) => to_payload(&mqtt_v5(mqtt_to_dto(m)?, m), &mut payload)?,
     };
     let mut out = RecordBytes::new();
     let too_big = || FieldError::format("record", "does not fit in 560 bytes");
@@ -686,11 +673,15 @@ fn user_payload(u: &UserRecord, version: u8, buf: &mut [u8]) -> Result<usize, Fi
     to_payload(&UserV3 { v2, schedule }, buf)
 }
 
-fn mqtt_v4(v3: MqttV3, m: &MqttSettings) -> MqttV4 {
-    MqttV4 {
-        v3,
-        battery_power_topic: m.measurements.battery_power_topic.clone(),
-        solar_power_topic: m.measurements.solar_power_topic.clone(),
+fn mqtt_v5(v3: MqttV3, m: &MqttSettings) -> MqttV5 {
+    MqttV5 {
+        v4: MqttV4 {
+            v3,
+            battery_power_topic: m.measurements.battery_power_topic.clone(),
+            solar_power_topic: m.measurements.solar_power_topic.clone(),
+        },
+        home_assistant: m.home_assistant,
+        accept_commands: m.accept_commands,
     }
 }
 
@@ -699,11 +690,7 @@ fn mqtt_v4(v3: MqttV3, m: &MqttSettings) -> MqttV4 {
 /// as [`encode`] refuses it.
 #[inline(never)]
 pub(crate) fn mqtt_record_len(m: &MqttSettings) -> Result<usize, FieldError> {
-    let v3 = mqtt_to_dto(m)?;
-    let payload = match m.newest_version() {
-        3 => postcard::experimental::serialized_size(&v3),
-        _ => postcard::experimental::serialized_size(&mqtt_v4(v3, m)),
-    };
+    let payload = postcard::experimental::serialized_size(&mqtt_v5(mqtt_to_dto(m)?, m));
     // Cannot fail: counting bytes needs no buffer.
     let payload = payload.map_err(|_| FieldError::format("record", "cannot be serialised"))?;
     Ok(HEADER_LEN + payload + CRC_LEN)
@@ -941,20 +928,28 @@ pub fn decode_mqtt(bytes: &[u8]) -> Result<MqttSettings, DecodeError> {
     match open(RecordKey::Mqtt, bytes)? {
         // One DTO is live whichever arm runs (A34): the v1 payload is read first, and what follows
         // it says which version it is. A v2 record is that payload plus one bool byte (A31), a v3
-        // record a v2 one plus a topic, a v4 record a v3 one plus two topics; a byte other than 0 or 1, a missing one or a longer tail is
+        // record a v2 one plus a topic, a v4 record a v3 one plus two topics, a v5 record a v4 one
+        // plus two bool bytes; a byte other than 0 or 1, a missing one or a longer tail is
         // `Payload`, as `parse` would say.
-        (v @ 1..=4, payload) => {
+        (v @ 1..=5, payload) => {
             let (v1, rest): (MqttV1, &[u8]) =
                 postcard::take_from_bytes(payload).map_err(|_| DecodeError::Payload)?;
             let none = MqttTopic::new;
-            let (use_retained, later) = match (v, rest) {
-                (1, []) => (false, [none(), none(), none()]),
-                (2, [flag @ (0 | 1)]) => (*flag == 1, [none(), none(), none()]),
-                (3, [flag @ (0 | 1), topic @ ..]) => (*flag == 1, [parse(topic)?, none(), none()]),
-                (4, [flag @ (0 | 1), topics @ ..]) => (*flag == 1, parse(topics)?),
+            let off = (false, false);
+            let (use_retained, later, options) = match (v, rest) {
+                (1, []) => (false, [none(), none(), none()], off),
+                (2, [flag @ (0 | 1)]) => (*flag == 1, [none(), none(), none()], off),
+                (3, [flag @ (0 | 1), topic @ ..]) => {
+                    (*flag == 1, [parse(topic)?, none(), none()], off)
+                }
+                (4, [flag @ (0 | 1), topics @ ..]) => (*flag == 1, parse(topics)?, off),
+                (5, [flag @ (0 | 1), tail @ ..]) => {
+                    let (topics, home_assistant, accept_commands) = parse(tail)?;
+                    (*flag == 1, topics, (home_assistant, accept_commands))
+                }
                 _ => return Err(DecodeError::Payload),
             };
-            mqtt_from_dto(v1, use_retained, later)
+            mqtt_from_dto(v1, use_retained, later, options)
         }
         (v, _) => Err(DecodeError::UnknownVersion(v)),
     }
@@ -965,6 +960,8 @@ fn mqtt_from_dto(
     use_retained: bool,
     // The topics added after v2: dynamic power limit, battery power, solar power for the car.
     [grid_power_limit_topic, battery_power_topic, solar_power_topic]: [MqttTopic; 3],
+    // Added by v5: the Home Assistant and command options.
+    (home_assistant, accept_commands): (bool, bool),
 ) -> Result<MqttSettings, DecodeError> {
     let protocol = match d.protocol {
         MqttProtocolV1::V5 => MqttProtocol::V5,
@@ -979,6 +976,8 @@ fn mqtt_from_dto(
         user: d.user,
         password: Secret::from_bytes(d.password.as_bytes()).ok_or(DecodeError::Payload)?,
         base_topic: d.base_topic,
+        home_assistant,
+        accept_commands,
         measurements: MqttMeasurements {
             grid_power_topic: d.grid_power_topic,
             grid_current_l1_topic: d.grid_current_l1_topic,

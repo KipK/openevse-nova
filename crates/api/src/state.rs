@@ -168,60 +168,60 @@ pub struct FirmwareProgress {
 #[derive(Serialize)]
 pub struct StateDoc {
     seq: u32,
-    link: &'static str,
-    status: StatusDoc,
-    mode: &'static str,
-    limits: LimitsDoc,
+    pub(crate) link: &'static str,
+    pub(crate) status: StatusDoc,
+    pub(crate) mode: &'static str,
+    pub(crate) limits: LimitsDoc,
     settings_rev: u32,
-    session_limit: Option<SessionLimitDoc>,
-    boost: Option<BoostDoc>,
-    schedule: ScheduleDoc,
-    closed_gates: Vec<&'static str, GATE_COUNT>,
+    pub(crate) session_limit: Option<SessionLimitDoc>,
+    pub(crate) boost: Option<BoostDoc>,
+    pub(crate) schedule: ScheduleDoc,
+    pub(crate) closed_gates: Vec<&'static str, GATE_COUNT>,
     requested: RequestedDoc,
-    measurements: MeasurementsDoc,
-    energy: EnergyView,
-    vehicle_connected: Option<bool>,
-    resume_in_ms: Option<u64>,
+    pub(crate) measurements: MeasurementsDoc,
+    pub(crate) energy: EnergyView,
+    pub(crate) vehicle_connected: Option<bool>,
+    pub(crate) resume_in_ms: Option<u64>,
     button_owned: bool,
     events_dropped: u32,
     clock: ClockDoc,
     installer: InstallerDoc,
-    shedding: SheddingDoc,
-    solar: SolarDoc,
-    warnings: Vec<&'static str, WARNING_COUNT>,
+    pub(crate) shedding: SheddingDoc,
+    pub(crate) solar: SolarDoc,
+    pub(crate) warnings: Vec<&'static str, WARNING_COUNT>,
     firmware_update: Option<FirmwareProgress>,
 }
 
 #[derive(Serialize)]
 pub(crate) struct StatusDoc {
-    kind: &'static str,
-    paused_by: Option<&'static str>,
-    fault_state: Option<u8>,
+    pub(crate) kind: &'static str,
+    pub(crate) paused_by: Option<&'static str>,
+    pub(crate) fault_state: Option<u8>,
 }
 
 #[derive(Serialize)]
-struct LimitsDoc {
-    permanent_ma: u32,
-    temporary: Option<TemporaryDoc>,
+pub(crate) struct LimitsDoc {
+    pub(crate) permanent_ma: u32,
+    pub(crate) temporary: Option<TemporaryDoc>,
     user_limit_ma: u32,
-    installer_max_ma: u32,
+    pub(crate) installer_max_ma: u32,
     /// The controller's stored maximum (`$GC`), `null` until read.
     controller_max_ma: Option<u32>,
-    permitted_ma: u32,
-    binding: &'static str,
-    caps: CapsDoc,
+    pub(crate) permitted_ma: u32,
+    pub(crate) binding: &'static str,
+    pub(crate) caps: CapsDoc,
 }
 
 /// `limits.caps`: the value that entered the minimum, `null` when the cap is absent.
 #[derive(Serialize)]
-struct CapsDoc {
+pub(crate) struct CapsDoc {
     comms_loss: Option<u32>,
     cable: Option<u32>,
     controller_max: Option<u32>,
     installer: Option<u32>,
     user: Option<u32>,
-    load_shedding: Option<u32>,
-    solar: Option<u32>,
+    pub(crate) load_shedding: Option<u32>,
+    pub(crate) solar: Option<u32>,
 }
 
 impl CapsDoc {
@@ -251,16 +251,16 @@ pub(crate) struct TemporaryDoc {
 
 /// The pair of the limit's kind; the other pair is absent.
 #[derive(Serialize)]
-struct SessionLimitDoc {
+pub(crate) struct SessionLimitDoc {
     #[serde(skip_serializing_if = "Option::is_none")]
-    target_s: Option<u32>,
+    pub(crate) target_s: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    used_s: Option<u32>,
+    pub(crate) used_s: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    target_wh: Option<u32>,
+    pub(crate) target_wh: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    used_wh: Option<u32>,
-    reached: bool,
+    pub(crate) used_wh: Option<u32>,
+    pub(crate) reached: bool,
 }
 
 impl SessionLimitDoc {
@@ -281,8 +281,8 @@ impl SessionLimitDoc {
 
 /// `left_s` is `null` for a Boost that lasts until unplug; a started second counts as left.
 #[derive(Serialize)]
-struct BoostDoc {
-    left_s: Option<u32>,
+pub(crate) struct BoostDoc {
+    pub(crate) left_s: Option<u32>,
 }
 
 impl BoostDoc {
@@ -297,13 +297,13 @@ impl BoostDoc {
 }
 
 #[derive(Serialize)]
-struct ScheduleDoc {
-    enabled: bool,
+pub(crate) struct ScheduleDoc {
+    pub(crate) enabled: bool,
     rev: u32,
-    in_slot: Option<bool>,
-    goal_reached: bool,
-    now_minute: Option<u16>,
-    next_minute: Option<u32>,
+    pub(crate) in_slot: Option<bool>,
+    pub(crate) goal_reached: bool,
+    pub(crate) now_minute: Option<u16>,
+    pub(crate) next_minute: Option<u32>,
 }
 
 /// The `schedule` object, not inlined, like [`shedding_doc`].
@@ -332,21 +332,21 @@ struct RequestedDoc {
 }
 
 #[derive(Serialize)]
-struct MeasurementDoc {
-    value: i64,
+pub(crate) struct MeasurementDoc {
+    pub(crate) value: i64,
     age_ms: u64,
-    stale: bool,
+    pub(crate) stale: bool,
 }
 
 #[derive(Serialize)]
-struct MeasurementsDoc {
-    current_ma: Option<MeasurementDoc>,
+pub(crate) struct MeasurementsDoc {
+    pub(crate) current_ma: Option<MeasurementDoc>,
     /// The effective voltage (`m2-grid-voltage` D4): never null.
-    voltage_mv: MeasurementDoc,
+    pub(crate) voltage_mv: MeasurementDoc,
     voltage_source: &'static str,
-    temperature_ddegc: Option<MeasurementDoc>,
+    pub(crate) temperature_ddegc: Option<MeasurementDoc>,
     /// Charging power over every phase of the charger (core 1, `m2-phases-energy-meter` D2).
-    power_w: Option<MeasurementDoc>,
+    pub(crate) power_w: Option<MeasurementDoc>,
     controller_capacity_ma: Option<MeasurementDoc>,
 }
 
@@ -367,19 +367,19 @@ struct InstallerDoc {
 }
 
 #[derive(Serialize)]
-struct SheddingDoc {
-    state: &'static str,
+pub(crate) struct SheddingDoc {
+    pub(crate) state: &'static str,
     fallback: Option<&'static str>,
-    reason: Option<&'static str>,
-    power_limit_w: Option<u32>,
-    inputs: SheddingInputsDoc,
+    pub(crate) reason: Option<&'static str>,
+    pub(crate) power_limit_w: Option<u32>,
+    pub(crate) inputs: SheddingInputsDoc,
 }
 
 /// One member per needed input.
 #[derive(Serialize)]
-struct SheddingInputsDoc {
+pub(crate) struct SheddingInputsDoc {
     #[serde(skip_serializing_if = "Option::is_none")]
-    grid_power: Option<SheddingInputDoc>,
+    pub(crate) grid_power: Option<SheddingInputDoc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     grid_current_l1: Option<SheddingInputDoc>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -389,9 +389,9 @@ struct SheddingInputsDoc {
 }
 
 #[derive(Serialize)]
-struct SheddingInputDoc {
-    status: &'static str,
-    value_milli: Option<i32>,
+pub(crate) struct SheddingInputDoc {
+    pub(crate) status: &'static str,
+    pub(crate) value_milli: Option<i32>,
     age_ms: Option<u64>,
     #[serde(skip_serializing_if = "core::ops::Not::not")]
     retained: bool,
@@ -462,14 +462,14 @@ fn shedding_doc(status: SheddingStatus, view: &SheddingView, now_ms: u64) -> She
 }
 
 #[derive(Serialize)]
-struct SolarDoc {
-    enabled: bool,
-    state: &'static str,
-    reason: Option<&'static str>,
-    hold_left_ms: Option<u64>,
-    grid_power_w: Option<i32>,
-    battery_power_w: Option<i32>,
-    solar_power_w: Option<i32>,
+pub(crate) struct SolarDoc {
+    pub(crate) enabled: bool,
+    pub(crate) state: &'static str,
+    pub(crate) reason: Option<&'static str>,
+    pub(crate) hold_left_ms: Option<u64>,
+    pub(crate) grid_power_w: Option<i32>,
+    pub(crate) battery_power_w: Option<i32>,
+    pub(crate) solar_power_w: Option<i32>,
 }
 
 /// The `solar` object, not inlined, like [`shedding_doc`]. The readings of an outdated snapshot
@@ -538,11 +538,6 @@ pub(crate) fn status(s: ChargeStatus) -> StatusDoc {
         paused_by,
         fault_state,
     }
-}
-
-/// The `status.kind` of the state document, for the MQTT publication (D8).
-pub(crate) fn status_kind(s: ChargeStatus) -> &'static str {
-    status(s).kind
 }
 
 /// `gate` covers a closed gate and the dwell after it reopened; the minimum off time and a
@@ -673,6 +668,9 @@ fn outdated<T>(v: Option<Value<T>>) -> Option<Value<T>> {
 /// is `stale: true` and the status is `unknown`, as for a link that is down; the other fields
 /// (`link`, `requested`, `permitted_ma`, gates) stay as of that last snapshot, and `status:
 /// unknown` overrides them (see the contract).
+///
+/// Not inlined: the HTTP render and the MQTT observation share the one copy.
+#[inline(never)]
 pub fn state_doc(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> StateDoc {
     let Snapshot {
         state: mut s,

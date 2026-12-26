@@ -53,7 +53,7 @@ function readings(age_ms: number) {
 
 function mqtt(age_ms: number) {
   return {
-    enabled: true, host: 'broker.lan', port: 1883, protocol: '5', client_id: 'nova', user: '', base_topic: 'nova', password_set: false,
+    enabled: true, host: 'broker.lan', port: 1883, protocol: '5', client_id: 'nova', user: '', base_topic: 'nova', home_assistant: false, accept_commands: false, password_set: false,
     status: { state: 'connected', last_error: null, last_error_age_ms: null, connected_for_ms: age_ms, dropped: { retained: 0, unknown_topic: 0, oversized: 0 } },
   };
 }
