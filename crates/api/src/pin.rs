@@ -249,6 +249,38 @@ mod tests {
         h.step(u32::MAX).unwrap()
     }
 
+    /// Records as `sha2` 0.10 and `hmac` 0.12 wrote them, which units in the field hold; the hashes are
+    /// those of Python's `hashlib.pbkdf2_hmac`. A change of hash library must not lock an installer out
+    /// (change `update-dependencies` 1.4).
+    #[test]
+    fn a_stored_record_is_still_accepted_and_hashed_the_same() {
+        let cases: [(&[u8], u8, u32, &str); 2] = [
+            (
+                b"482916",
+                0x10,
+                NEW_PIN_ITERATIONS,
+                "0a35874bbf72cd5bff7d86cdad8883a9472050c8a717b182b9c07a395657e543",
+            ),
+            (
+                b"correct horse battery staple 32b",
+                0xe0,
+                1000,
+                "9c204627e3af1688ebe45ff1c88731d6fa26297f017363146cc0532adac9a953",
+            ),
+        ];
+        for (pin, first_salt_byte, iterations, want) in cases {
+            let salt = core::array::from_fn(|i| first_salt_byte + i as u8);
+            let stored = PinRecord {
+                alg: PIN_ALG_PBKDF2_SHA256,
+                iterations,
+                salt,
+                hash: hex(want).try_into().unwrap(),
+            };
+            assert_eq!(PinVerifier::new(&stored, pin).step(u32::MAX), Some(true));
+            assert_eq!(record(pin, salt, iterations).hash, stored.hash);
+        }
+    }
+
     #[test]
     fn scenario_pin_too_short() {
         assert_eq!(validate_pin(b"4829"), Err(PinError::Length));
