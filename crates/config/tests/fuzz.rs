@@ -5,7 +5,8 @@
 //! validity boundaries, encoded with the independent builders of `common`. Those tests
 //! count successful decodes and assert a minimum, so every validator (temporary limits,
 //! PIN records, system strings) is exercised, and compare each decode with an oracle
-//! computed from the generated fields.
+//! computed from the generated fields. The optional entries are generated the same way, after the
+//! fixed part of every kind.
 mod common;
 
 use std::cell::Cell;
@@ -381,6 +382,97 @@ fn system_records_with_arbitrary_fields() {
     assert!(decoded >= 1_000, "only {decoded} system records decoded");
     assert!(dropped.get() >= 100, "only {} lists dropped", dropped.get());
     assert!(decoded < CASES);
+}
+
+// ---- optional entries ----
+
+/// The numbers from here on are not of any entry that this image knows.
+const FIRST_UNKNOWN: u8 = 100;
+
+/// A record of `key` with room for entries.
+fn without_entries(key: RecordKey) -> Vec<u8> {
+    match key {
+        RecordKey::User => golden("user_80.bin"),
+        RecordKey::Installer => golden("installer_80.bin"),
+        RecordKey::System => golden("system_80.bin"),
+        RecordKey::Credentials => golden("credentials_80.bin"),
+        RecordKey::Provisioning => golden("provisioning_80.bin"),
+        RecordKey::Energy => golden("energy_80.bin"),
+        // The golden record is the largest one.
+        RecordKey::Mqtt => mqtt_bytes(&MqttFields::BASIC),
+    }
+}
+
+/// What follows the fixed part: mostly entries in order, sometimes shuffled or with one byte
+/// changed, sometimes anything.
+fn entries() -> impl Strategy<Value = Vec<u8>> {
+    let number = prop_oneof![9 => FIRST_UNKNOWN..=u8::MAX, 1 => any::<u8>()];
+    let value = prop::collection::vec(any::<u8>(), 0..40);
+    let ordered = prop_oneof![4 => Just(true), 1 => Just(false)];
+    let change = (any::<prop::sample::Index>(), any::<u8>());
+    let change = prop_oneof![3 => Just(None), 1 => change.prop_map(Some)];
+    let written = (
+        prop::collection::vec((number, value), 0..5),
+        ordered,
+        change,
+    )
+        .prop_map(|(mut entries, ordered, change)| {
+            if ordered {
+                entries.sort_by_key(|(number, _)| *number);
+                entries.dedup_by_key(|(number, _)| *number);
+            }
+            let mut bytes: Vec<u8> = entries.iter().flat_map(|(n, v)| entry(*n, v)).collect();
+            if let Some((at, byte)) = change.filter(|_| !bytes.is_empty()) {
+                let at = at.index(bytes.len());
+                bytes[at] = byte;
+            }
+            bytes
+        });
+    prop_oneof![4 => written, 1 => prop::collection::vec(any::<u8>(), 0..60)]
+}
+
+/// The numbers of well-formed entries, read without the crate's code; `None` when malformed.
+fn numbers_oracle(mut bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut numbers = Vec::new();
+    while !bytes.is_empty() {
+        let (header, rest) = bytes.split_at_checked(3)?;
+        let len = usize::from(header[1]) + 256 * usize::from(header[2]);
+        numbers.push(header[0]);
+        bytes = rest.get(len..)?;
+    }
+    let ascend = numbers.first() != Some(&0) && numbers.windows(2).all(|w| w[0] < w[1]);
+    ascend.then_some(numbers)
+}
+
+/// evolve-nvs-config I2: a record of every kind followed by arbitrary entries, its CRC valid. Entries
+/// that this image does not know change nothing and are gone from the next write; malformed ones
+/// make the record unreadable.
+#[test]
+fn scenario_arbitrary_entries_after_every_kind() {
+    let malformed = Cell::new(0u32);
+    let kinds = prop::sample::select(KEYS.to_vec());
+    let skipped = count_cases((kinds, entries()), |(key, entries)| {
+        let base = without_entries(key);
+        let bytes = stored(key as u8, &[payload_of(&base), &entries].concat());
+        check(key, &bytes);
+        let got = decode(key, &bytes);
+        let numbers = numbers_oracle(&entries).filter(|_| bytes.len() <= MAX_RECORD_LEN);
+        let Some(numbers) = numbers else {
+            assert!(got.is_err(), "{key:?} {entries:?}");
+            malformed.set(malformed.get() + 1);
+            return false;
+        };
+        if numbers.iter().any(|n| *n < FIRST_UNKNOWN) {
+            // This image may know it: its value decides.
+            return false;
+        }
+        let again = encode(&got.expect("the entries are skipped")).expect("still valid");
+        assert_eq!(again.as_slice(), base, "{key:?} {entries:?}");
+        !entries.is_empty()
+    });
+    assert!(skipped >= 2_000, "only {skipped} records with entries");
+    let m = malformed.get();
+    assert!(m >= 1_000, "only {m} records with malformed entries");
 }
 
 // ---- whole envelopes ----
