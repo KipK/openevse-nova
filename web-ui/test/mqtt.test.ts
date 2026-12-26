@@ -346,6 +346,11 @@ it('warns that the entities stay when MQTT is unchecked with Home Assistant stor
   expect(screen.getByRole('button', { name: 'Save' }).getAttribute('aria-describedby')).toContain(warning.id);
 });
 
+it('does not warn when MQTT is already off: saving would remove nothing', async () => {
+  await start(json(200, document_({}, { home_assistant: true, enabled: false })));
+  expect(screen.queryByText(entitiesStay)).toBeNull();
+});
+
 it('does not warn when Home Assistant was never stored on', async () => {
   await start();
   await fireEvent.click(field('Home Assistant'));
@@ -365,7 +370,7 @@ it('gives the reason of a refused base topic', async () => {
   await start();
   await fireEvent.input(field(/Base topic/), { target: { value: 'homeassistant' } });
   await save();
-  expect(screen.getByText(/not “homeassistant” or below it, nor “set” as last part/)).toBeTruthy();
+  expect(screen.getByText(/not “homeassistant” as first part nor “set” as last part/)).toBeTruthy();
 });
 
 it('shows the two options and the broker text in French', async () => {

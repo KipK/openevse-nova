@@ -14,7 +14,7 @@ You need Home Assistant with its **MQTT** integration, and Nova [connected to th
 
 To control the charger from Home Assistant, also tick **Accept commands**. **Anyone who can publish on the broker can then control charging.** The connection is not encrypted: keep it on your home network, with a password on the broker.
 
-With load shedding on, read [this](#before-you-change-an-option) before you save.
+With load shedding or solar charging on, read [this](#before-you-change-an-option) before you save.
 
 ## What appears
 
@@ -33,7 +33,7 @@ The names are in English, whatever the language of Home Assistant. When the char
 
 ## An example: be told when charging stops
 
-Create a new automation, open it as YAML and paste this. Replace `a1b2c3` with the end of your own entity names, shown on the device page, and `notify.mobile_app_my_phone` with your phone.
+Create a new automation, open it as YAML and paste this. Replace the two entity IDs with yours: on the device page, click **Charging**, then the gear, and copy the **Entity ID**. Do the same for **Session energy**. Replace `notify.mobile_app_my_phone` with your phone.
 
 ```yaml
 alias: Car stopped charging
@@ -54,7 +54,7 @@ actions:
 With **Accept commands** ticked you also get:
 
 - Buttons: **Pause**, **Resume**, **Boost until unplugged**, **Stop Boost**, **Clear session limit**.
-- **Temporary limit command**: a current in mA, a space, a duration in seconds. `8000 7200` means 8 A for 2 hours. `0` removes it.
+- **Temporary limit command**: a current in mA, a space, a duration in seconds (1 minute to 24 hours). `8000 7200` means 8 A for 2 hours. `0` removes it. The charger's clock must be set.
 - **Command refused**: an event that says why a command was not applied.
 
 Five values become settings you can change: **Charging mode** (a list), **Current limit** (from 6 A to the installer maximum), **Boost time**, **Session energy limit** and **Session time limit**. For the last three, `0` means none. Otherwise use at least 15 minutes for Boost, 1 kWh for energy and 5 minutes for time. If the installer maximum is below 6 A, **Current limit** cannot be changed.
@@ -96,11 +96,11 @@ topic read homeassistant/status
 topic read nova/meter/#
 ```
 
-If the Nova page says `The broker does not let commands through`, allow reading `set/+`. Measurements still work. If the connection keeps dropping instead, untick the two boxes or correct the rules.
+If commands do nothing, check that reading `set/+` is allowed. Mosquitto gives no message for this; some other brokers make the Nova page say `The broker does not let commands through`. Measurements still work. If the connection keeps dropping instead, untick the two boxes or correct the rules.
 
 With MQTT 3.1.1, a message over 512 bytes on a command topic cuts the connection. If it was retained, delete it on the broker.
 
-The command topics, under `nova/garage/set/`, are `mode`, `current_limit_ma`, `temporary_limit`, `boost_s`, `session_limit_wh`, `session_limit_s`, and `pause`, `resume`, `boost`, `stop_boost`, `clear_session_limit` (send `PRESS`).
+The command topics, under `nova/garage/set/`, are `mode`, `current_limit_ma`, `temporary_limit`, `boost_s`, `session_limit_wh`, `session_limit_s`, and `pause`, `resume`, `boost`, `stop_boost`, `clear_session_limit` (send `PRESS`). `mode` takes `normal`, `off`, `solar` or `scheduled`. The others take a whole number in the unit their name ends with (mA, s, Wh); `temporary_limit` takes mA, a space, seconds.
 
 ## Remove everything
 

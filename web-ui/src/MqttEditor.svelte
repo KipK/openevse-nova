@@ -20,7 +20,7 @@
   const saveError = $derived(editor.view.saveError);
   const sheddingOn = $derived(!!connection.latest?.shedding && connection.latest.shedding.state !== 'off');
   const solarMode = $derived(!!connection.latest && sunDecides(connection.latest));
-  const entitiesStay = $derived(!!doc?.home_assistant && !form?.enabled);
+  const entitiesStay = $derived(!!doc?.enabled && !!doc.home_assistant && !form?.enabled);
   const warnings = $derived([entitiesStay && 'mqtt-entities-warning', sheddingOn && 'mqtt-shedding-warning', solarMode && 'mqtt-solar-warning']
     .filter(Boolean).join(' ') || undefined);
   const shown = ['host', 'port', 'protocol', 'client_id', 'user', 'password', 'base_topic'];

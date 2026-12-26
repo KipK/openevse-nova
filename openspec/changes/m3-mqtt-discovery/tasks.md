@@ -44,13 +44,13 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 - [x] 4.2 Pass, triggers, removal (D5, D6). Verify: the scenarios of "Announcements follow the settings" and "Entities that no longer apply are removed", and "Installer maximum raised", on a simulated clock; INV7 [L1]
 - [x] 4.3 Firmware glue. Verify: `tests/l2/test_mqtt_discovery.py` with "Option turned on", "Option turned off", "Installer maximum changed", "Reconnection with load shedding on", "Charger without power"; a pass on a broker that sends nothing ends within 30 s; sizes against D8 [L2]
 - [x] 4.4 `api/mqtt.md`, part "Entities", with the lookup for a card and the reserved keys. Verify: the comparison test [L1]
-- [ ] 4.5 Code review by a read-only `rust-dev`. Verify: findings fixed or answered
+- [x] 4.5 Code review by a read-only `rust-dev`. Verify: findings fixed or answered
 
 ## 5. Web UI and guides (`web-ui-dev`)
 
 - [x] 5.1 The two checkboxes, sent only when the user changed them (a page left open must not turn commands on again; test in `web-ui/test/mqtt.test.ts`), the warning, the text of `commands_refused`, the last error `refused`, and the reason of a refused base topic (not `homeassistant`, not ending in `/set`). Verify: the scenarios of `web-ui`, English and French; `tools/ui-size.sh origin/main` reported [L1]
 - [x] 5.2 A guide `home-assistant.md` in English and French, for non-technicians: turn it on, what appears, an example of automation, the topics to allow on a broker with access rules, what changes when commands are turned on or off (R6), the effect of a change of option on load shedding, a lost command, repeated session limits and permanent mode switching (failure modes, R8, R9), how to remove everything. Help text of the MQTT section. Verify: the help check passes; the French says "firmware"
-- [ ] 5.3 Code review by a fresh `web-ui-dev`, once group 4 is in, so that the guide is compared with the code. Verify: findings fixed or answered
+- [x] 5.3 Code review by a fresh `web-ui-dev`, once group 4 is in, so that the guide is compared with the code. Verify: findings fixed or answered
 
 ## 6. Integration
 

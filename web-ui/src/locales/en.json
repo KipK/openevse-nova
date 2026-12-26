@@ -529,7 +529,7 @@
   "mqtt.accept_commands": "Accept commands",
   "mqtt.commands_hint": "Anyone who can publish on the broker can control charging.",
   "mqtt.commands_refused": "The broker does not let commands through. Measurements still work.",
-  "mqtt.invalid_base_topic": "Refused: not “homeassistant” or below it, nor “set” as last part. Measurement topics must not be under it.",
+  "mqtt.invalid_base_topic": "Refused: 1 to 32 characters, no + or #, no / at either end, no $ at the start, not “homeassistant” as first part nor “set” as last part. Measurement topics must not be under it.",
   "mqtt.entities_stay": "Home Assistant will keep the entities, as unavailable. To remove them, first untick “Home Assistant” and save.",
   "mqtt.use_retained": "Use retained values",
   "mqtt.use_retained_hint": "Leave off, even with a received limit.",
