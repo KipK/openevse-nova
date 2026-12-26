@@ -10,6 +10,7 @@ use super::types::{
     LimitValue, Mode, Rejected, SessionLimit, TemporarySetting, UserSettings, MIN_LIMIT_MA,
     PLAUSIBLE_UNIX_S, TEMPORARY_MAX_S, TEMPORARY_MIN_S,
 };
+use super::vehicle::Vehicle;
 use crate::constraints::{TemporaryLimit, UserLimit};
 
 #[derive(Clone, Copy, Debug)]
@@ -244,8 +245,8 @@ impl UserState {
     }
 
     /// No vehicle at the first presence known since boot, and no session to end: a limit that a
-    /// session began to count, or reached, ends as if Nova had seen the car leave. One set before a
-    /// plug-in goes on waiting for it (design D4).
+    /// session began to count, or reached, or by a value of the car and set with one connected, ends
+    /// as if Nova had seen the car leave. One set before a plug-in goes on waiting for it (design D4).
     pub(super) fn end_limit_of_a_past_session(&mut self) -> bool {
         let past = |limit: SessionLimit| limit.reached || limit.from > 0;
         self.session_limit.is_some_and(past) && self.end_session_limit()
@@ -260,11 +261,11 @@ impl UserState {
         self.session_limit.is_some_and(|limit| limit.reached)
     }
 
-    /// The session limit is reached once the session has counted all of it.
-    pub(super) fn follow_session(&mut self, session: Option<Session>) -> bool {
+    /// The session limit is reached once the session has counted all of it, or the car got there.
+    pub(super) fn follow_session(&mut self, session: Option<Session>, vehicle: &Vehicle) -> bool {
         let mut limit = self.session_limit;
         if let Some(limit) = &mut limit {
-            limit.follow(session);
+            limit.follow(session, vehicle);
         }
         self.put_session_limit(limit)
     }

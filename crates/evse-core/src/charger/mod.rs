@@ -21,6 +21,7 @@ mod run_state;
 mod session_limit;
 mod types;
 mod user;
+mod vehicle;
 
 pub use energy::EnergyCounters;
 /// Bounds of the counters, for core 0's meter (`crate::energy`).
@@ -31,10 +32,12 @@ pub use types::{
     Accepted, BoostView, ButtonAction, ChargeStatus, ChargerConfig, ChargerState, Command,
     ControllerFault, Event, EventKind, LimitValue, LinkStatus, Mode, PauseCause, PausedBy,
     Rejected, ScheduleStatus, SessionLimit, SessionLimitView, StartHint, TemporarySetting,
-    UpdateHold, UserSettings, Value, Warning, BOOST_MAX_S, BOOST_MIN_S, DEFAULT_RESUME_DWELL_MS,
-    EVENT_QUEUE_CAP, HANDOVER_MAX_MS, HOLD_MAX_MS, MIN_LIMIT_MA, MIN_OFF_MS, PLAUSIBLE_UNIX_S,
-    SESSION_LIMIT_MAX_S, SESSION_LIMIT_MAX_WH, SESSION_LIMIT_MIN_S, SESSION_LIMIT_MIN_WH,
-    TEMPORARY_MAX_S, TEMPORARY_MIN_S,
+    UpdateHold, UserSettings, Value, VehicleStatus, VehicleValue, Warning, BOOST_MAX_S,
+    BOOST_MIN_S, DEFAULT_RESUME_DWELL_MS, EVENT_QUEUE_CAP, HANDOVER_MAX_MS, HOLD_MAX_MS,
+    MIN_LIMIT_MA, MIN_OFF_MS, PLAUSIBLE_UNIX_S, SESSION_LIMIT_MAX_RANGE, SESSION_LIMIT_MAX_S,
+    SESSION_LIMIT_MAX_SOC_PCT, SESSION_LIMIT_MAX_WH, SESSION_LIMIT_MIN_RANGE, SESSION_LIMIT_MIN_S,
+    SESSION_LIMIT_MIN_SOC_PCT, SESSION_LIMIT_MIN_WH, TEMPORARY_MAX_S, TEMPORARY_MIN_S,
+    VEHICLE_MAX_AGE_S,
 };
 
 use rapi::link::{
@@ -49,7 +52,7 @@ use crate::constraints::{
 };
 use crate::energy::Saved;
 use crate::grid::{EffectiveVoltage, VoltageSelector};
-use crate::measurement::{Quantity, RawReading};
+use crate::measurement::{Quantity, RangeUnit, RawReading};
 use crate::schedule::Schedule;
 use crate::shedding::shedder::{self, InputView, Shedder};
 use crate::shedding::Settings as SheddingSettings;
@@ -64,6 +67,7 @@ fn after(t: u64, ms: impl Into<u64>) -> u64 {
     t.saturating_add(ms.into())
 }
 use user::UserState;
+use vehicle::Vehicle;
 
 /// `ECVF_EV_CONNECTED`, vflags bit 0x0100: valid with the pilot not at N12, which state A and
 /// the sleeping state keep.
@@ -198,6 +202,8 @@ pub struct Charger {
     shedder: Shedder,
     /// Solar charging (`m2-solar-divert`): moved after the shedder, whose inputs it reads.
     solar: Solar,
+    /// The values of the car (`m3-vehicle-data`): they reach a session limit, and nothing else.
+    vehicle: Vehicle,
     /// The schedule (`m2-schedule-boost`), and the mode and who decided at the last evaluation.
     slotted: Slotted,
     decided: (Mode, Decision),
@@ -270,6 +276,7 @@ impl Charger {
             grid_voltage: VoltageSelector::new(),
             shedder: Shedder::new(),
             solar: Solar::new(),
+            vehicle: Vehicle::default(),
             slotted: Slotted::default(),
             decided: (mode, decide(mode, false, Scheduled::default())),
             boost: None,
@@ -309,7 +316,8 @@ impl Charger {
     pub fn restore_session(&mut self, saved: &Saved, limit: Option<SessionLimit>) {
         self.energy = EnergyTracker::restored(saved);
         self.user.session_limit = limit;
-        self.user.follow_session(self.energy.session());
+        self.user
+            .follow_session(self.energy.session(), &self.vehicle);
         self.resolution = first_resolution(&self.cfg, self.ages, &self.link, &self.user);
     }
 
@@ -361,6 +369,9 @@ impl Charger {
     /// belong to, all from one snapshot (`m2-grid-voltage` D1, `m2-load-shedding` D1).
     /// `configured` has one bit per quantity that Nova subscribes to (`1 << Quantity::index`).
     ///
+    /// `rev` is the hand-off's `meter_rev`, which a store of the vehicle settings does not move: all
+    /// that was learned from the readings is dropped when it does (`m3-vehicle-data` D1).
+    ///
     /// Call it at every control turn before `handle_tick` / `handle_bytes`, without readings, on a
     /// rev change and with shedding disabled too: it is the only place that hands the effective
     /// voltage to the link, and shedding needs the past when it is enabled. It judges no age: the
@@ -369,13 +380,34 @@ impl Charger {
     pub fn observe_grid(
         &mut self,
         rev: u32,
-        configured: u8,
+        configured: u16,
         readings: &[Option<RawReading>; Quantity::COUNT],
     ) {
         self.grid_voltage
             .observe(rev, readings[Quantity::GridVoltage.index()]);
         self.link.set_voltage(self.effective_voltage().value_mv);
         self.shedder.observe(rev, configured, readings);
+    }
+
+    /// Takes the values of the car (`m3-vehicle-data` D1), from the same snapshot and at the same
+    /// place as [`Charger::observe_grid`]. `rev` is the hand-off's `rev`, which every store moves:
+    /// what was received before it is dropped. `range_unit` is the one stored with the topics.
+    ///
+    /// They act from the next input call, on one gate only: a session limit by one of them is
+    /// reached.
+    pub fn observe_vehicle(
+        &mut self,
+        rev: u32,
+        range_unit: RangeUnit,
+        readings: &[Option<RawReading>; Quantity::COUNT],
+    ) {
+        self.vehicle.observe(rev, range_unit, readings);
+    }
+
+    /// The values of the car at `now_ms`. Not in [`ChargerState`], like [`Charger::solar_status`];
+    /// no change of it is a settings change.
+    pub fn vehicle_status(&self, now_ms: u64) -> VehicleStatus {
+        self.vehicle.status(now_ms)
     }
 
     /// The installer's load shedding settings (`m2-load-shedding` D8), a level: call it at every
@@ -605,7 +637,8 @@ impl Charger {
 
     /// Validate and apply a command in this call (D8). A refused command changes nothing:
     /// it is validated before the call evaluates anything (no expiry, no event). A Boost is judged
-    /// again after that, and refused if the evaluation closed a gate.
+    /// again after that, and refused if the evaluation closed a gate; a session limit too, which the
+    /// evaluation may have reached or ended.
     pub fn command(&mut self, now_ms: u64, cmd: Command) -> Result<Accepted, Rejected> {
         self.begin(now_ms);
         self.validate(cmd)?;
@@ -656,10 +689,17 @@ impl Charger {
                 .set_temporary(now, limit_ma, duration_s, max_ma)
                 .unwrap_or(false),
             Command::ClearTemporaryLimit => self.user.clear_temporary(),
-            Command::SetSessionLimit(value) => {
-                let session = self.energy.session();
-                self.user.set_session_limit(value, session)
-            }
+            Command::SetSessionLimit(value) => match self.session_limit_check(value) {
+                Ok(true) => {
+                    let session = self.energy.session();
+                    self.user.set_session_limit(value, session)
+                }
+                Ok(false) => false,
+                Err(refused) => {
+                    self.update();
+                    return Err(refused);
+                }
+            },
             Command::ClearSessionLimit => self.user.end_session_limit(),
             Command::Pause => {
                 if self.user.settings.mode.allows_charging() {
@@ -720,7 +760,7 @@ impl Charger {
             Command::Resume => self.resume_check(&self.resolve_now()).map(|_| ()),
             Command::SetMode(Mode::Solar) if !self.solar.enabled() => Err(Rejected::SolarOff),
             Command::SetMode(Mode::Scheduled) if !self.slotted.on() => Err(Rejected::ScheduleOff),
-            Command::SetSessionLimit(value) => value.check(),
+            Command::SetSessionLimit(value) => self.session_limit_check(value).map(|_| ()),
             Command::Boost { duration_s } => self.boost_check(duration_s).map(|_| ()),
             Command::SetMode(_)
             | Command::ClearTemporaryLimit
@@ -728,6 +768,20 @@ impl Charger {
             | Command::StopBoost
             | Command::Pause => Ok(()),
         }
+    }
+
+    /// `SetSessionLimit` (`m2-session-limits` D1, `m3-vehicle-data` D4). `Ok(false)`: the reached
+    /// limit asked again, which changes nothing, its value available or not. Pure.
+    fn session_limit_check(&self, value: LimitValue) -> Result<bool, Rejected> {
+        value.check()?;
+        let in_force = self.user.session_limit;
+        if in_force.is_some_and(|limit| limit.is_asked_again(value)) {
+            return Ok(false);
+        }
+        if !self.vehicle.allows(value, self.now_ms) {
+            return Err(Rejected::VehicleValueUnavailable);
+        }
+        Ok(true)
     }
 
     // ---- debug console (change `m1-debug-console`, design D5, D6) ----------------------
@@ -1113,6 +1167,9 @@ impl Charger {
             voltage_mv: self.effective_voltage().value_mv,
             phases: self.cfg.installer_phases,
         });
+        let present = self.energy.counters().presence == Some(true);
+        let charging = self.status(now) == ChargeStatus::Charging;
+        self.vehicle.follow(now, present, charging);
         // Not `departure`, which also tells an absence found at boot: no vehicle left then.
         if was_present && self.energy.counters().presence == Some(false) {
             self.boost = None;
@@ -1183,7 +1240,8 @@ impl Charger {
         if self.user.expire(now) {
             self.settings_changed();
         }
-        if self.user.follow_session(self.energy.session()) {
+        let session = self.energy.session();
+        if self.user.follow_session(session, &self.vehicle) {
             self.settings_changed();
         }
         let asked_ma = self.asked_ma();

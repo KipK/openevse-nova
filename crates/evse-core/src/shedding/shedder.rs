@@ -207,7 +207,7 @@ impl Shedder {
     pub fn observe(
         &mut self,
         rev: u32,
-        configured: u8,
+        configured: u16,
         readings: &[Option<RawReading>; Quantity::COUNT],
     ) {
         let delay_s = self.settings.refresh_delay_s;
