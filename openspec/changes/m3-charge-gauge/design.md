@@ -29,7 +29,7 @@ The mockup drew the use of a time or energy limit also while unplugged. It count
 A car often sends its battery level rarely, and a retained value has no known age. Hiding the gauge each time would make it come and go during a charge. The figure in words is already marked as old, and remains the reference.
 
 ### D4. The dashed line is Nova's limit, not the car's
-It shows where Nova stops the charge. The car's own limit stays on the slider, where it is explained.
+It shows the target of Nova's limit; an old or repeated value can go past it (`session-limits`). The car's own limit stays on the slider, where it is explained.
 
 ### D5. A new token for the empty part of the green
 `--limerest`: `#ebf9cb` light, `#84a446` dark, with the pair `limeink` / `limerest` in `tokens.pairs.json`. A `color-mix` of the lime and the dark paper gave an unreadable "kW" in the dark theme. The other states keep light text on a dark ground, so their empty part is a `color-mix` of 38 % of their colour with the paper. The contrast script reads only plain colours: a browser test measures these.
@@ -38,10 +38,19 @@ It shows where Nova stops the charge. The car's own limit stays on the slider, w
 Unplugged, pause, Boost, fault, missing data, limit reached, in the style of the others. The rest already exist. The Material icons of the card would cost about 1 KB more and mix two styles.
 
 ### D7. The icon is a decoration
-`aria-hidden`, behind the text, opacity 0.2, in a frame with `overflow: hidden` at the bottom right. The symbol and the words stay: colour and picture are never alone.
+`aria-hidden`, behind the text, opacity 0.2 (0.1 on the dark green and on the greyed block, where text over the icon would fall under 4.5:1), in a frame with `overflow: hidden` at the bottom right. The symbol and the words stay: colour and picture are never alone.
 
 ### D8. The accent tone of the allowed maximum goes away
 `allowedMaxTone` loses `accent`. Two green blocks side by side would hide which one is the gauge.
+
+### D9. The words of the tile decide what is drawn
+With a range limit whose range is lost, the tile shows "–" of the target and not the battery: the block stays plain rather than draw a figure that is nowhere in words.
+
+### D10. No icon of a stop while power flows
+Mode Off, a reached limit or a slot that ends close the gates before the relay opens. Until then the heading says "Charging", and so does the icon. An unplugged car is neutral even with a warning, as in the approved mockup: the banner carries the warning.
+
+### D11. A notice does not colour the state (owner, 2026-12-26)
+A warning such as the default password of the access point can last for weeks, and would hide the green of every charge. The block takes the warning colour only for what limits or blocks the charge. The banner still counts every notice, in its own colour.
 
 ## Failure modes
 

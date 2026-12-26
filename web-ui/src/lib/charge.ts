@@ -1,12 +1,16 @@
 import type { State } from './connection.svelte';
 import type { Command } from './commands.svelte';
 import { formatNumber, t } from './i18n.svelte';
-import { carKinds, type CarKind } from './vehicle';
+import { carKinds, isRange, type CarKind } from './vehicle';
 import { waitsForSun } from './solar';
+
+function onlyScheduleGate({ closed_gates: gates }: State): boolean {
+  return gates.length > 0 && gates.every(gate => gate === 'schedule');
+}
 
 /** Whether Nova only waits for a slot: only the user can keep the charge from starting. */
 function waitsForSlot(state: State): boolean {
-  return state.vehicle_connected === true && state.closed_gates.length > 0 && state.closed_gates.every(gate => gate === 'schedule');
+  return state.vehicle_connected === true && onlyScheduleGate(state);
 }
 
 export const warningSymbol = '▲';
@@ -77,4 +81,62 @@ export function mainAction(state: State | null): { key: string; command?: Comman
     return { key: 'charge.action.pause', command: { kind: 'pause' } };
   }
   return null;
+}
+
+type Progress = { percent: number; mark: number | null };
+
+function filledTo(value: number, target: number, mark: number | null = null): Progress | null {
+  return target > 0 ? { percent: Math.min(100, Math.max(0, value / target * 100)), mark } : null;
+}
+
+/** How full the status block is, and where the battery stops the charge; null without anything to follow. */
+export function progress(state: State): Progress | null {
+  const { vehicle, session_limit: limit } = state;
+  if (state.vehicle_connected !== true) return null;
+  const kind = limitKind(limit);
+  // Only what the screen also says in words: a range limit takes the place of the battery there, even without a value.
+  if (kind && isRange(kind)) {
+    const range = vehicle?.[kind];
+    return range == null ? null : filledTo(range, limitTarget(limit, kind)!);
+  }
+  if (vehicle?.soc_pct != null) return filledTo(vehicle.soc_pct, 100, limitTarget(limit, 'soc_pct'));
+  const counted = countedLimit(limit);
+  if (!counted) return null;
+  return 'target_s' in counted ? filledTo(counted.used_s, counted.target_s) : filledTo(counted.used_wh, counted.target_wh);
+}
+
+function unplugged({ status, vehicle_connected }: State): boolean {
+  return status.kind === 'disconnected' || (vehicle_connected === false && status.kind !== 'charging');
+}
+
+export function isFault({ status, closed_gates }: State): boolean {
+  return status.kind === 'fault' || closed_gates.includes('controller_fault');
+}
+
+/** The icon behind the status block; `state` is null while it says nothing of the charger now. The first that applies. */
+export function scene(state: State | null) {
+  if (!state) return 'offline';
+  const { status, limits } = state;
+  if (isFault(state)) return 'fault';
+  // While power still flows, nothing says that the charge has stopped.
+  if (status.kind !== 'charging') {
+    if (unplugged(state)) return 'plug';
+    if (state.session_limit?.reached) return 'flag';
+    if (status.paused_by === 'user_pause' || status.paused_by === 'external' || status.kind === 'disabled' || state.mode === 'off') return 'pause';
+    if (onlyScheduleGate(state)) return 'schedule';
+  }
+  if (limits.binding === 'load_shedding') return 'shedding';
+  if (state.boost) return 'boost';
+  if (limits.binding === 'solar') return 'solar';
+  if (status.kind === 'paused') return 'pause';
+  return status.kind === 'charging' ? 'charge' : 'vehicle';
+}
+
+/** The colour of the status block; `hindered` when something other than a choice of the user limits or blocks the charge. */
+export function stateTone(state: State, hindered: boolean) {
+  if (isFault(state)) return 'fault';
+  if (unplugged(state)) return 'idle';
+  if (hindered) return 'warning';
+  if (state.status.kind === 'charging') return 'accent';
+  return state.mode === 'off' ? 'idle' : 'info';
 }

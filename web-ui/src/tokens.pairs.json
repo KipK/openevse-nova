@@ -4,7 +4,7 @@
     ["ink", "paper"],
     ["muted", "bg"],
     ["muted", "paper"],
-    ["limeink", "lime"],
+    ["limeink", "lime"], ["limeink", "limerest"],
     ["blueink", "blue"],
     ["greenink", "green"],
     ["greenink", "bg"],

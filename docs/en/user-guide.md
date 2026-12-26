@@ -64,9 +64,11 @@ Anyone on your Wi-Fi can start or stop charging and change this limit. Never rel
 
 ## The Charging screen
 
-![The Charging screen: power, allowed maximum, current, energy, time, mode and the Pause button](../images/en/charging.png)
+![The Charging screen: power on a green block filled with the car’s battery, allowed maximum, battery, energy, time, mode and the Pause button](../images/en/charging.png)
 
 The top of the screen says what is happening, for example **No vehicle connected**, **Vehicle connected**, **Charging now** or **Charging paused**.
+
+During a charge, this block fills like a gauge: with your car’s battery, or else with what a charging limit has used. The dashed line marks the battery level where the charge stops. Without either, the block is one plain colour.
 
 | On screen | What it means |
 |---|---|

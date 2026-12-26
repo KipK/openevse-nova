@@ -11,7 +11,7 @@ export type Vehicle = Partial<Record<
 export const carKinds = ['soc_pct', 'range_km', 'range_mi'] as const;
 export type CarKind = typeof carKinds[number];
 export const isCarKind = (kind: string): kind is CarKind => (carKinds as readonly string[]).includes(kind);
-export const isRange = (kind: string) => kind.startsWith('range');
+export const isRange = (kind: string): kind is 'range_km' | 'range_mi' => kind.startsWith('range');
 
 const units = { soc_pct: 'unit.percent', range_km: 'unit.km', range_mi: 'unit.mi' } as const;
 /** "80 %", "312 km". */

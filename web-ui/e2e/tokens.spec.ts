@@ -25,11 +25,11 @@ test('tokens apply with exactly two static assets, in both themes', async ({ pag
   await page.goto('/');
   await expect(page.locator('h1')).toHaveText('Charging');
   await expect(page.getByRole('heading', { name: 'Charging now' })).toBeVisible();
-  expect(await page.locator('.status-card').evaluate((e) => getComputedStyle(e).backgroundColor)).toBe('rgb(255, 254, 250)');
+  expect(await page.locator('.status-card').evaluate((e) => getComputedStyle(e).backgroundColor)).toBe('rgb(201, 243, 106)');
   expect(await page.evaluate(() => document.documentElement.dataset.theme)).toBe('light');
 
   await page.emulateMedia({ colorScheme: 'dark' });
-  await expect.poll(() => page.locator('.status-card').evaluate((e) => getComputedStyle(e).backgroundColor)).toBe('rgb(25, 35, 38)');
+  await expect.poll(() => page.locator('.status-card').evaluate((e) => getComputedStyle(e).backgroundColor)).toBe('rgb(184, 231, 90)');
 
   expect(urls.sort()).toEqual(['/', '/api/v1/state', '/app.js']);
   expect(upgrades).toBe(1);

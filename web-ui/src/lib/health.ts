@@ -49,9 +49,8 @@ export interface Health {
   currentHidden: boolean;
   /** The allowed maximum to show (`limits.permitted_ma`), null when hidden or no state. */
   allowedMaxMa: number | null;
-  /** Colour of the allowed-maximum block: accent when nominal, neutral in mode Off and in a fault, amber on a lost
-   *  controller link or a Nova stall. */
-  allowedMaxTone: 'accent' | 'neutral' | 'amber';
+  /** Colour of the allowed-maximum block: amber on a lost controller link or a Nova stall. */
+  allowedMaxTone: 'neutral' | 'amber';
   /** The whole page's values are as of the last message (browser layer): greyed with "as of hh:mm:ss". */
   greyedAsOfMs: number | null;
   /** Mode, pause/resume, permanent and temporary limits, clear of the temporary limit. */
@@ -90,9 +89,8 @@ export function deriveHealth(conn: Connection, state: HealthState | null, nowMs:
     return { ...base, layer: 'syncing', banner: { level: 'info', key: 'health.syncing' }, currentHidden: true,
       allowedMaxMa: null, allowedMaxTone: 'neutral', chargeCommands: false };
   }
-  const neutral = state.mode === 'off' || state.status.kind === 'fault';
   return { ...base, layer: 'charger', banner: null, currentHidden: false, allowedMaxMa: allowedMax(state),
-    allowedMaxTone: neutral ? 'neutral' : 'accent', chargeCommands: true };
+    allowedMaxTone: 'neutral', chargeCommands: true };
 }
 
 /** A load shedding cap under 6 A is a pause: nothing is allowed then, and the cap itself stays in the details. */

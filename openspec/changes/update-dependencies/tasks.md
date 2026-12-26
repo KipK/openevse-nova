@@ -9,8 +9,7 @@ No `design.md`: no design choice. Each task is a commit of its own, so that one 
 
 ## 2. Web UI
 
-- [ ] 2.1 Every package but TypeScript. Check: `npm run check`, `npm test`, build, e2e on chromium, `tools/ui-size.sh origin/main`; an update that costs more than 500 B of the UI budget is reported to the owner [L1]
-- [ ] 2.2 TypeScript 7. Check: `svelte-check` supports it by its documentation and `npm run check` passes with the same strictness; otherwise stay on the latest 6.x and record why [L1]
+- [ ] 2.1 Every package but TypeScript, which stays on 6.x. Check: `npm run check`, `npm test`, build, e2e on chromium, `tools/ui-size.sh origin/main`; an update that costs more than 500 B of the UI budget is reported to the owner [L1]
 
 ## 3. Reviews and checks
 

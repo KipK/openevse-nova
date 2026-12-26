@@ -64,9 +64,11 @@ Toute personne sur votre Wi-Fi peut démarrer ou arrêter la charge et modifier 
 
 ## L’écran Charge
 
-![L’écran Charge : puissance, maximum autorisé, courant, énergie, durée, mode et bouton Mettre en pause](../images/fr/charging.png)
+![L’écran Charge : puissance sur un bloc vert rempli selon la batterie de la voiture, maximum autorisé, batterie, énergie, durée, mode et bouton Mettre en pause](../images/fr/charging.png)
 
 Le haut de l’écran indique si la voiture est branchée, en charge ou en pause.
+
+Pendant la charge, ce bloc se remplit comme une jauge : selon la batterie de votre voiture, ou sinon selon ce qu’une limite de charge a déjà utilisé. Le trait en pointillés marque le niveau de batterie où la charge s’arrête. Sans l’un ni l’autre, le bloc garde une couleur unie.
 
 | À l’écran | Signification |
 |---|---|

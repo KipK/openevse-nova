@@ -5,8 +5,9 @@
   import ChargeDetails from './ChargeDetails.svelte';
   import ChargeDialog from './ChargeDialog.svelte';
   import ChargeLimit, { type LimitDraft } from './ChargeLimit.svelte';
+  import Icon from './Icon.svelte';
   import Reload from './Reload.svelte';
-  import { countedLimit, formatDuration, hoursMinutes, limitKind, limitTarget, limitTexts, mainAction, warningSymbol } from './lib/charge';
+  import { countedLimit, formatDuration, hoursMinutes, isFault, limitKind, limitTarget, limitTexts, mainAction, progress, scene, stateTone, warningSymbol } from './lib/charge';
   import type { createConnection } from './lib/connection.svelte';
   import type { ControlState, createCommandRunner } from './lib/commands.svelte';
   import { getLang, t, formatNumber } from './lib/i18n.svelte';
@@ -94,8 +95,6 @@
     : snapshot.mode === 'off' && snapshot.status.kind !== 'fault' && snapshot.status.kind !== 'charging'
       ? 'charge.status.off' : `charge.status.${snapshot.status.kind}`);
 
-  const statusTone = $derived(health.layer === 'browser' ? 'old'
-    : health.banner?.level ?? (snapshot?.status.kind === 'fault' ? 'fault' : undefined));
   const liveCharge = $derived(snapshot?.status.kind === 'charging' && powerView.show === 'live' && health.layer === 'charger');
   const statusSymbol = $derived(health.banner && health.layer !== 'browser'
     ? symbols[health.banner.level]
@@ -150,16 +149,23 @@
   // A reached limit is not named where the banner says it in plain words.
   const gate = $derived(snapshot?.closed_gates.find(gate => gate !== 'mode_off' && !(gate === 'session_limit' && reached)));
   // A shedding or solar pause closes "below minimum": the banner already names it, so it is not an "other item".
-  const otherCount = $derived((snapshot?.closed_gates.filter(gate => gate !== 'mode_off'
+  const otherGates = $derived(snapshot?.closed_gates.filter(gate => gate !== 'mode_off'
     && solar?.key !== `charge.gate.${gate}` && !(gate === 'session_limit' && limitKey) && !(gate === 'schedule' && scheduled)
-    && !(gate === 'below_minimum' && (snapshot.limits.binding === 'load_shedding' || snapshot.limits.binding === 'solar'))).length ?? 0)
-    + (snapshot?.warnings.length ?? 0));
+    && !(gate === 'below_minimum' && (snapshot.limits.binding === 'load_shedding' || snapshot.limits.binding === 'solar'))).length ?? 0);
+  const otherCount = $derived(otherGates + (snapshot?.warnings.length ?? 0));
+  // A lasting notice, such as a default password, colours the banner but not the state block.
+  const hindered = $derived(!!otherGates || snapshot?.limits.binding === 'cable' || !!shedding || !!solar?.warning || !!scheduled?.warning);
   const bannerLevel = $derived.by(() => {
-    if (snapshot?.status.kind === 'fault' || snapshot?.closed_gates.includes('controller_fault')) return 'fault';
-    if (otherCount || snapshot?.limits.binding === 'cable' || shedding || solar?.warning || scheduled?.warning) return 'warning';
+    if (snapshot && isFault(snapshot)) return 'fault';
+    if (hindered || otherCount) return 'warning';
     return snapshot && snapshot.mode !== 'off' && (snapshot.status.kind === 'connected' || snapshot.status.kind === 'disconnected'
       || snapshot.status.kind === 'charging') ? 'success' : 'info';
   });
+
+  // The state block is a gauge, in the colour of the state, with a large icon behind the text.
+  const live = $derived(health.layer === 'charger' ? snapshot : null);
+  const filled = $derived(live && progress(live));
+  const tone = $derived(health.layer === 'browser' ? 'old' : health.banner?.level ?? stateTone(snapshot!, hindered));
 
   function feedback(control: ControlState): string {
     if (control.phase === 'pending') return t('command.pending');
@@ -196,7 +202,12 @@
   <div class="charge-columns">
     <div class="summary">
   <section class={['hero', noFigures && 'bare']} aria-label={t('charge.status.label')}>
-    <div class={['status-card', statusTone, liveCharge && 'live-charge']}>
+    <div class={['status-card', tone, liveCharge && 'live-charge', filled && 'partial']}>
+      {#if filled}
+        <div class="fill" style:width={`${filled.percent}%`}></div>
+        {#if filled.mark !== null}<div class="fill mark" style:width={`${filled.mark}%`}></div>{/if}
+      {/if}
+      <div class="scene"><Icon name={scene(live)} /></div>
       <div aria-live="polite">
         <h2>
           {#if liveCharge}
@@ -229,12 +240,6 @@
       </div>
       {#if resumeMs !== null && (health.layer === 'charger' || health.layer === 'browser')}
         <p class="resume">{t('charge.resumes_in', { duration: formatDuration(Math.ceil((resumeMs - elapsedMs) / 1000)) })}</p>
-      {/if}
-      {#if liveCharge}
-        <svg class="flow" aria-hidden="true" viewBox="0 0 300 30" preserveAspectRatio="xMinYMid meet" fill="none" stroke="currentColor"
-          stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M3 5v8h14V5M7 1v4m6-4v4m-3 8v5q0 5 5 5h48q6 0 10-6l7-10 8 16 9-16 9 16 9-16 9 16 9-16 6 10q4 6 10 6h146m-7-7 7 7-7 7" />
-        </svg>
       {/if}
       {#if !noFigures}
       <dl class={['power', 'tile', powerView.show === 'greyed' && 'old']}>
@@ -388,7 +393,21 @@
   dt, .mode-label { color: var(--muted); }
   .hero { display: grid; background: var(--line); gap: 1px; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
   .hero.bare { grid-template-columns: minmax(0, 1fr); }
-  .status-card { padding: clamp(14px, 3vw, 36px); background: var(--paper); }
+  .status-card { position: relative; isolation: isolate; padding: clamp(14px, 3vw, 36px); background-color: var(--tone); }
+  .status-card.accent { --tone: var(--lime); --rest: var(--limerest); }
+  .status-card.info { --tone: var(--blue); }
+  .status-card.warning { --tone: var(--amber); }
+  .status-card.fault { --tone: var(--red); }
+  .status-card.idle, .status-card.old { --tone: var(--bg); }
+  .status-card.partial { background-color: var(--rest, color-mix(in srgb, var(--tone) 38%, var(--paper))); }
+  .fill { box-sizing: border-box; position: absolute; inset-block: 0; inset-inline-start: 0; z-index: -1; background: var(--tone); }
+  .fill.mark { background: none; border-inline-end: 2px dashed; opacity: .7; }
+  .scene { position: absolute; z-index: -1; inset-block: 34% 0; inset-inline-end: 10px; aspect-ratio: 1; overflow: hidden; opacity: .2; }
+  .scene :global(svg) { display: block; width: 100%; height: 100%; }
+  /* Text that crosses the icon keeps 4.5:1. */
+  .old .scene { opacity: .1; }
+  :global([data-theme='dark']) .accent .scene { opacity: .1; }
+  .bare .scene { inset-block-start: 55%; }
   .status-symbol { display: inline-block; font-size: .62em; vertical-align: .16em; margin-inline-end: .15em; }
   h2 {
     max-width: 18ch;
@@ -453,7 +472,7 @@
   }
   .tile { min-width: 0; padding: 6px 12px; background: var(--paper); }
   .power.tile { margin: 8px 0 0; padding: 0; background: transparent; }
-  .power dt { color: inherit; }
+  .power dt, .status-card:not(.old) .power.old { color: inherit; }
   .power dd { font-size: 1.25rem; line-height: .96; }
   .live-charge h2 { max-width: none; font-size: .82rem; letter-spacing: .1em; text-transform: uppercase; }
   .charge-bolt { width: 1.15rem; height: 1.15rem; margin-inline-end: .28rem; vertical-align: -.2rem; }
@@ -461,7 +480,6 @@
   .live-charge .power dd { font-size: clamp(2.8rem, 6vw, 4.55rem); font-weight: 880; letter-spacing: -.065em; }
   .power-unit { font-size: .8em; letter-spacing: -.02em; }
   .live-charge .power-unit { font-size: .43em; }
-  .flow { display: block; width: min(100%, 22rem); height: 30px; margin-block-start: 10px; }
   dd { margin: 1px 0 0; font-size: clamp(1.2rem, 3vw, 2rem); font-weight: 780; letter-spacing: -.045em; font-variant-numeric: tabular-nums; }
   /* A limit's figure is longer: the columns follow their content. */
   .facts:has(small) { grid-template-columns: repeat(3, auto); }
@@ -573,7 +591,6 @@
     .status-card { padding: 21px 17px; min-height: 104px; }
     .status-card:not(.live-charge) h2 { font-size: clamp(1.75rem, 7vw, 2.45rem); }
     .live-charge .power dd { font-size: clamp(3.8rem, 15vw, 4.35rem); }
-    .live-charge .flow { margin-top: 15px; }
     .allowed { padding: 17px; }
     .maximum strong { font-size: clamp(3.2rem, 13vw, 4.5rem); }
     .banner, .facts { margin-top: 12px; }
@@ -594,15 +611,13 @@
     .allowed { padding-block: 6px; gap: 3px; }
     .facts { margin-block: 6px; }
     .controls { padding-block: 5px; }
-    /* The row of the actions takes the place of the words "Mode" (the group keeps its name) and of the drawing. */
-    .summary:has(.stacked) .flow { display: none; }
+    /* The row of the actions takes the place of the words "Mode" (the group keeps its name). */
     .summary:has(.stacked) :is(.status-card, .controls) { padding-block: 5px; }
     .summary:has(.stacked) :is(.facts, .banner) { margin-block: 4px; }
     .stacked .modes { padding: 0; }
     .stacked .mode-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
     .status-card { padding-block: 9px; }
     .live-charge .power dd { font-size: 2.8rem; }
-    .flow { height: 22px; margin-top: 5px; }
     .tile { padding: 4px 7px; }
     .facts dt { min-height: 2lh; }
   }

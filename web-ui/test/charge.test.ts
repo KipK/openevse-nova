@@ -59,7 +59,7 @@ describe('6.1 Charge layout', () => {
     await start('cableLimited');
     expect(document.querySelector('.banner')?.textContent).toContain('The cable limits charging to 13 A.');
     expect(allowed().textContent).toContain('13 A');
-    expect(allowed().classList.contains('accent')).toBe(true);
+    expect(allowed().classList.contains('neutral')).toBe(true);
     expect(allowed().querySelector('.gauge > div')?.getAttribute('style')).toContain('81.25%');
     expect(screen.getByText('Chosen limit').parentElement?.textContent).toContain('16 A');
     expect(button('Details').getAttribute('aria-haspopup')).toBe('dialog');

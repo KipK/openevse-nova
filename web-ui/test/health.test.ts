@@ -50,13 +50,11 @@ describe('D3 rows', () => {
     expect([h.chargeCommands, h.installerActions]).toEqual([false, true]);
   });
 
-  it('charger: no D3 banner, allowed maximum = permitted_ma, accent when nominal, neutral in mode Off and a fault', () => {
+  it('charger: no D3 banner, allowed maximum = permitted_ma, neutral', () => {
     const h = health('charging');
     expect([h.layer, h.banner, h.currentHidden, h.chargeCommands]).toEqual(['charger', null, false, true]);
     expect(h.allowedMaxMa).toBe(stateFixture('charging').limits.permitted_ma);
-    expect(h.allowedMaxTone).toBe('accent');
-    expect(health('modeOff').allowedMaxTone).toBe('neutral');
-    expect(health('fault').allowedMaxTone).toBe('neutral');
+    for (const name of ['charging', 'modeOff', 'fault']) expect(health(name).allowedMaxTone).toBe('neutral');
   });
 });
 

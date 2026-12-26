@@ -6,8 +6,8 @@ The purpose is readable code (owner, 2026-12-26). Size is not a goal: a trial of
 
 ## What Changes
 
-- One table row per path and method holds the access rule and the function that builds the `Call`. The `Route` enum, its access list and the method matches in `build` go away.
-- The firmware has one `match` from `Call` to its handler, without a catch-all: a new call without a handler does not compile.
+- One table row per method and path holds the function that builds the `Call`; the constructor it uses (`installer`, `claim_or_installer`, `open`, or none for a user route) is the only statement of who may call it. `Route`, `Access`, both `access` lists and the method matches of `build` go away.
+- `Call` groups the charger commands and the installer resources in two enums of their own. Every `match` on them is without a catch-all: a new call without a handler does not compile.
 - The `Served::Other` round trips of `reset_path`, `console_path` and `auth`, and `installer_path::is_installer_resource`, go away.
 - No behaviour change: same paths, methods, access, order of refusals, statuses and bodies.
 

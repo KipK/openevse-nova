@@ -11,9 +11,8 @@ Owner, 2026-12-26: bring the libraries of the project up to date. An inventory o
 | Firmware: `rtos-trace` | 0.2.0 | 0.2.1 | optional, test images |
 | Both `Cargo.lock` | | compatible releases | `serde`, `thiserror`, `lhash` 1.2.0 and others |
 | Web UI: `svelte`, `vite`, `@sveltejs/vite-plugin-svelte`, `svelte-check`, `@playwright/test` | | latest | |
-| Web UI: `typescript` | 6.0.3 | 7.1.2 | major release; kept only if `svelte-check` supports it |
 
-Not changed: the Rust and Xtensa toolchains (Xtensa 1.100.0.0 is the latest one published), the frozen spikes, the emulator and simulator images of the L2 suite. `heapless` and `serde-json-core` are in `shared-json-codec`.
+Not changed: TypeScript, which stays on 6.x until Svelte declares version 7 stable for its tools (owner's rule); the Rust and Xtensa toolchains (Xtensa 1.100.0.0 is the latest one published), the frozen spikes, the emulator and simulator images of the L2 suite. `heapless` and `serde-json-core` are in `shared-json-codec`.
 
 ## Capabilities
 
