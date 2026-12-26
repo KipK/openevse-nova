@@ -74,7 +74,7 @@ Nova takes another route. It is one `no_std` Rust program running directly on th
   time. The RAM budget is part of the design, and the build checks it:
   - the linker refuses a main stack under 32 KB;
   - the build refuses an image over its size gate.
-- **Small and reproducible images.** The release image is about 1.31 MB today. That covers Wi-Fi
+- **Small and reproducible images.** The release image is about 1.26 MB today. That covers Wi-Fi
   with access-point fallback, DHCP, mDNS, SNTP, MQTT, power-cut-safe storage, the HTTP and
   WebSocket API, the web UI, over-the-air updates, load shedding, solar and
   scheduled charging, and session limits.
@@ -308,6 +308,7 @@ An item is ticked once it is done and verified at least on host tests (L1). Deta
 **M5: hardening**
 - [x] Smaller firmware image: log records and crash locations that nobody could see are left out (38 KB); checked by host tests and in the emulator
 - [x] Smaller mDNS responder of our own (34 KB less), which also recovers when a device asks for the name then leaves the network
+- [x] One shared JSON reader and writer for every page and command (51 KB less); checked on a test charger
 - [ ] Signed OTA with rollback, security review, long-run tests
 - [ ] User and installer documentation, migration guide from upstream
 - [ ] Validation with a real vehicle on the owner's chargers (`v1-real-charger-validation`; comms-loss checks first)
