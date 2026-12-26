@@ -5,7 +5,7 @@ Starts once `m3-mqtt-discovery` and `evolve-nvs-config` are merged into `main`. 
 ## 0. Before the code
 
 - [x] 0.1 Fresh `architect`, then `safety-reviewer`, on `design.md` and the specs. Verify: every blocking finding is resolved in the artifacts.
-- [ ] 0.2 On the merged tree: compare the facts F1 to F14 with the code and correct the design; note the size of `release esp32`, the static memory and the main stack margin of `test esp32`. Verify: the numbers are in the design, and the budgets still hold.
+- [x] 0.2 On the merged tree: compare the facts F1 to F14 with the code and correct the design; note the size of `release esp32`, the static memory and the main stack margin of `test esp32`. Verify: the numbers are in the design, and the budgets still hold.
 - [x] 0.3 The gate: `firmware/esp32/build.sh` (value and comments), the step names of `firmware.yml` and `nightly.yml`, `AGENTS.md`, `firmware/esp32/README.md`: 1,422,864 B, 150,000 B for TLS. Verify: `git grep` finds the old gate only in archives and dated documents; `check-guard.sh` still refuses an oversized image.
 - [x] 0.4 `api/openapi.yaml`, before any code: `vehicle` and the new limits in the state, the command, `installer/vehicle` with its 409, 422 and 503 answers, the new codes. Verify: `api/check.py` passes, examples included; `api_version` unchanged.
 
@@ -38,7 +38,7 @@ Starts once `m3-mqtt-discovery` and `evolve-nvs-config` are merged into `main`. 
 
 ## 4. Firmware, `esp-firmware-dev`
 
-- [ ] 4.1 Wire the record, both callers of `configured_bits`, the store and its two revisions, the optional subscriptions one at a time (D1), the hand-off to core 1, the route, the state. `MAIN_BYTES` pays for the static memory. Verify: `release esp32` and `test esp32s3` build under the gate; size, static memory and main stack margin within the budgets.
+- [x] 4.1 Wire the record, both callers of `configured_bits`, the store and its two revisions, the optional subscriptions one at a time (D1), the hand-off to core 1, the route, the state. `MAIN_BYTES` pays for the static memory. Verify: `release esp32` and `test esp32s3` build under the gate; size, static memory and main stack margin within the budgets.
 - [x] 4.2 [L2] `test_vehicle.py`, one run on `esp32s3`:
   - topics stored over HTTP with load shedding on: its inputs stay live;
   - a live value in the state and on the published topic; the announcements after a change of unit;

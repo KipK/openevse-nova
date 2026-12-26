@@ -162,7 +162,7 @@ Before the first build, this change was expected to end under 1,385,928 B (disco
 | `test esp32`, main stack above its floor | not measured | 512 B | |
 | `test esp32s3`, main stack | 86,312 B | 86,376 B | +64 B |
 
-- **Flash is over the "stop and ask" bound of +20,000 B, by 7,232 B.** The image is still under the 1,385,928 B expected and under the gate, because the new storage format made the base smaller. The decision is the owner's.
+- **Flash is over the "stop and ask" bound of +20,000 B, by 7,232 B.** The image is still under the 1,385,928 B expected and under the gate, because the new storage format made the base smaller. Accepted by the owner on 2026-12-26.
 - Where it goes, `release esp32`: code +22,024 B, constants +5,736 B (about half is the page), `.data` -536 B. Largest named items: reading `installer/vehicle` 3,174 B and answering it 2,146 B, one more settings store 1,284 B, the vehicle record 1,561 B, the vehicle in the state document 610 B, the MQTT task about 3,150 B with the optional subscriptions.
 - Static memory: the new statics take 656 B by name (`config` manager 256, charger 136, `VEHICLE_VIEW` 104, readings 80, task pools 80), and `.data` gives a little more back. `MAIN_BYTES` is unchanged, so the heap is too.
 - The name tables of `api` (`NAMES`) are in flash. The texts `range_km` and `range_mi` are in `.data`, 16 B, and are left there.
