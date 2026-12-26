@@ -170,6 +170,18 @@ describe('the Charge screen', () => {
   });
 });
 
+describe('the remaining time in the details', () => {
+  // The page's clock ticks once a second: a state that arrives between two ticks is newer than it.
+  it.each([null, 30])('scenario_remaining_time_not_available, and %s s just received', async left => {
+    await start(state(car()));
+    await advance(1500);
+    await send(state(car({ charge_time_left_s: left })));
+    const text = await details();
+    expect(text.includes('Timeleft')).toBe(left !== null);
+    expect(text).not.toContain('2min');
+  });
+});
+
 describe('the limit window', () => {
   const open = async (first: Json) => {
     await start(first);
@@ -246,78 +258,54 @@ describe('the limit window', () => {
     expect(banner()).toContain('Stopped at 80%');
   });
 
-  const slider = () => document.querySelector<HTMLInputElement>('.panel input[type=range]')!;
-  const increase = async (times: number) => {
-    for (let i = 0; i < times; i++) await fireEvent.click(button('Increase: Battery')!);
-  };
-
-  it('scenario_car_that_stops_first, also for a limit in force above it', async () => {
-    fake.http.on('POST', command, json(200, { settings_rev: 9 }));
-    await open(state(car({ charge_limit_pct: 80 }), { session_limit: { target_soc_pct: 90, reached: false } }));
-    expect(value()).toBe('80%');
-    expect(note()).toBe('Limit set in the car: 80%.');
-    expect(button('Increase: Battery')!.disabled).toBe(true);
-    expect(slider().value).toBe(slider().max);
-    expect(slider().getAttribute('aria-valuetext')).toBe('80%');
-    await fireEvent.click(button('Apply limit')!);
-    await advance(0);
-    expect(post()).toEqual({ soc_pct: 80 });
-  });
-
-  it('scenario_car_limit_between_two_positions', async () => {
-    await open(state(car({ charge_limit_pct: 87 })));
+  it('scenario_car_that_stops_first', async () => {
+    await open(state(car({ charge_limit_pct: 80 })));
     await fireEvent.click(button('Battery')!);
     expect(note()).toBe('');
-    await increase(10);
-    expect(value()).toBe('87%');
-    expect(note()).toBe('Limit set in the car: 87%.');
-    const last = Number(slider().max);
-    for (const [at, shown] of [[last - 1, '85%'], [last - 2, '80%'], [last, '87%']] as const) {
-      await fireEvent.input(slider(), { target: { value: String(at) } });
-      expect(value()).toBe(shown);
+    for (let i = 0; i < 10; i++) await fireEvent.click(button('Increase: Battery')!);
+    expect(note()).toBe('The car stops at 80%.');
+  });
+
+  const mark = () => document.querySelector<HTMLElement>('.panel .track .marks span');
+  const legend = () => document.querySelector('.panel .legend')!.textContent!.replace(/\s+/g, ' ');
+
+  // The positions are 1, 5, 10 ... 100 %: twenty steps.
+  it.each([[1, 0], [87, 17.4], [90, 18], [100, 20]])('scenario_car_limit_marked at %i %%', async (limit, step) => {
+    await open(state(car({ charge_limit_pct: limit })));
+    await fireEvent.click(button('Battery')!);
+    expect(parseFloat(mark()!.style.left)).toBeCloseTo(step * 5);
+    expect(legend()).toContain(`Car: ${limit}%`);
+    expect(mark()!.closest('[aria-hidden="true"]')).toBeTruthy();
+    expect(mark()!.tabIndex).toBe(-1);
+  });
+
+  it('scenario_mark_does_not_bound_the_choice', async () => {
+    fake.http.on('POST', command, json(200, { settings_rev: 9 }));
+    await open(state(car({ charge_limit_pct: 80 })));
+    await fireEvent.click(button('Battery')!);
+    for (let i = 0; i < 30; i++) await fireEvent.click(button('Increase: Battery')!);
+    await fireEvent.click(button('Apply limit')!);
+    await advance(0);
+    expect(post()).toEqual({ soc_pct: 100 });
+  });
+
+  it.each([null, 0])('scenario_no_mark without a car limit (%s)', async limit => {
+    await open(state(car({ charge_limit_pct: limit, range_km: 312, range_age_s: 3 })));
+    for (const kind of ['Battery', 'Range', 'Energy', 'Duration']) {
+      await fireEvent.click(button(kind)!);
+      expect(mark()).toBeNull();
+      expect(legend()).not.toContain('Car:');
     }
   });
 
-  it.each([null, 0])('scenario_no_car_limit (%s)', async limit => {
-    await open(state(car({ charge_limit_pct: limit })));
-    await fireEvent.click(button('Battery')!);
-    await increase(30);
-    expect(value()).toBe('100%');
-    expect(note()).toBe('');
+  it('scenario_no_mark on the other kinds', async () => {
+    await open(state(car({ charge_limit_pct: 80, range_km: 312, range_age_s: 3 })));
+    for (const kind of ['Range', 'Energy', 'Duration']) {
+      await fireEvent.click(button(kind)!);
+      expect(mark()).toBeNull();
+      expect(legend()).not.toContain('Car:');
+    }
   });
-
-  it('scenario_car_limit_changes_while_the_window_is_open', async () => {
-    fake.http.on('POST', command, json(200, { settings_rev: 9 }));
-    await open(state(car()));
-    await fireEvent.click(button('Increase: Duration')!);
-    const duration = value();
-    await fireEvent.click(button('Battery')!);
-    await increase(12);
-    await send(state(car({ charge_limit_pct: 90 })));
-    expect(value()).toBe('90%');
-    expect(note()).toBe('Limit set in the car: 90%.');
-    await fireEvent.click(button('Duration')!);
-    expect(value()).toBe(duration);
-    await fireEvent.click(button('Battery')!);
-    await fireEvent.click(button('Apply limit')!);
-    await advance(0);
-    expect(post()).toEqual({ soc_pct: 90 });
-  });
-
-  it.each([[90, true], [85, false], [95, false]] as const)(
-    'scenario_value_lowered_by_the_charger: 95 asked, %i in force, confirmed %s', async (held, confirmed) => {
-      fake.http.on('POST', command, json(200, { settings_rev: 9 }));
-      await open(state(car({ charge_limit_pct: 95 })));
-      await fireEvent.click(button('Battery')!);
-      await increase(15);
-      await fireEvent.click(button('Apply limit')!);
-      await advance(0);
-      expect(post()).toEqual({ soc_pct: 95 });
-      await send(state(car({ charge_limit_pct: 90 }), { settings_rev: 9, session_limit: { target_soc_pct: held, reached: false } }));
-      expect(screen.queryByText('In progress…') === null).toBe(confirmed);
-      await advance(6000);
-      expect(screen.queryByText(t('command.not_confirmed')) === null).toBe(confirmed);
-    });
 
   it.each([[80, true], [90, false]] as const)('a limit reached at 80 asked again at %i: confirmed %s', async (asked, confirmed) => {
     fake.http.on('POST', command, json(200, { settings_rev: 7 }));

@@ -47,7 +47,7 @@
         updated: age === null ? t('vehicle.age_unknown') : t('vehicle.updated', { duration: hoursMinutes(Math.max(60, age)) }),
       });
     }
-    const left = (vehicle.charge_time_left_s ?? 0) - sinceMs / 1000;
+    const left = vehicle.charge_time_left_s == null ? 0 : vehicle.charge_time_left_s - sinceMs / 1000;
     if (left > 0) rows.push({ label: 'details.car_time_left', value: hoursMinutes(Math.ceil(left / 60) * 60) });
     if (vehicle.charge_limit_pct != null) {
       rows.push({ label: 'details.car_limit', value: carText('soc_pct', vehicle.charge_limit_pct) });

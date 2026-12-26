@@ -553,7 +553,8 @@ export function createConnection(options: ConnectionOptions = {}) {
     elapsed(now: number, atMs = latestAtMs) {
       if (atMs === null) return 0;
       const until = health.layer === 'browser' ? Math.max(latestAtMs ?? 0, atMs) : now;
-      return until - atMs;
+      // `now` ticks once a second: it can be older than the arrival.
+      return Math.max(0, until - atMs);
     },
     get info() { return info; },
     get connection() { return connection; },

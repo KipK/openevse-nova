@@ -85,11 +85,9 @@ function confirms(state: State, command: Command, revision: number): boolean {
       return hasRevision && state.limits.temporary === null;
     case 'session-limit': {
       const held = limitTarget(state.session_limit, command.by);
-      // The charger lowers a state of charge to the car's own limit.
-      const asked = command.by === 'soc_pct' ? Math.min(command.target, state.vehicle?.charge_limit_pct || 100) : command.target;
       // A reached limit of the car stays when the same or a lower target is asked again.
-      return hasRevision && held !== null && (held === asked
-        || isCarKind(command.by) && state.session_limit!.reached && asked < held);
+      return hasRevision && held !== null && (held === command.target
+        || isCarKind(command.by) && state.session_limit!.reached && command.target < held);
     }
     case 'clear-session-limit':
       return hasRevision && state.session_limit === null;
