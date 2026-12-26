@@ -1,6 +1,6 @@
 //! What `dispatch` answers to every method and path, and in which order it refuses (OpenSpec change
 //! `http-route-table`, design D5), L1. The paths are written out here on purpose and nothing of the
-//! router but `dispatch` is used, so that this file passes unchanged before and after the change.
+//! router but `dispatch` is used, so that this table is a second statement of the routes.
 
 use std::format;
 use std::string::String;
@@ -112,9 +112,8 @@ const ROUTES: &[Row] = &[
     ("POST", "/api/v1/installer/firmware", "{}", TOKEN, "404 not_found"),
 ];
 
-/// The name of a call, taken from its `Debug` so that this file names no variant, without what the
-/// change may move: the group around a call, and the word `Installer` in a name. A payload that
-/// `dispatch` parsed is part of the name, the raw bytes of a schedule are not.
+/// The name of a call, taken from its `Debug`, without the group around it. A payload that `dispatch`
+/// parsed is part of the name, the raw bytes of a schedule are not.
 fn name(call: &Call) -> String {
     let shown = format!("{call:?}").replace("(Gated(<withheld>))", "");
     ["Command(", "Installer("]
@@ -124,7 +123,7 @@ fn name(call: &Call) -> String {
         .split("([")
         .next()
         .unwrap_or_default()
-        .replace("Installer", "")
+        .into()
 }
 
 fn outcome(req: &Request) -> String {

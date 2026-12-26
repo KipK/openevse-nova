@@ -256,22 +256,49 @@ fn is_gated(path: &[u8]) -> bool {
     path.starts_with(b"/api/v1/installer/") || path.starts_with(b"/api/v1/auth/")
 }
 
+/// Every gated row, the GETs included, reads `Authorization` and withholds its body: 400 and 422 are
+/// decided only after the witness. A row written without its constructor fails here.
 #[test]
-fn non_user_bodies_are_not_parsed_before_access_control() {
-    // Garbage on a non-user route routes fine: 400/422 are decided only after the witness. The
-    // firmware upload never goes through `dispatch`.
-    for &Endpoint { method, path, .. } in ENDPOINTS {
-        if method == b"GET" || !is_gated(path) || path == firmware_update::PATH {
-            continue;
+fn every_gated_row_is_closed() {
+    let long = [b'a'; 81];
+    for &Endpoint { method, path, .. } in ENDPOINTS.iter().filter(|e| is_gated(e.path)) {
+        let route = format!("{} {}", method.escape_ascii(), path.escape_ascii());
+        let mut request = req(method, path, b"garbage");
+        // The firmware upload never goes through `dispatch`.
+        if path != firmware_update::PATH {
+            let call = format!("{:?}", dispatch(&POLICY, &request));
+            assert!(call.contains("Gated(<withheld>)"), "{route}: {call}");
         }
-        let call = dispatch(&POLICY, &req(method, path, b"garbage"));
-        assert!(call.is_ok(), "{call:?}");
+        request.authorization = Some(&long);
+        let refusal = dispatch(&POLICY, &request).unwrap_err();
+        assert_eq!(refusal, ApiError::Unauthorized, "{route}");
     }
     // User routes parse at once.
     assert_eq!(
         post("/api/v1/commands/pause", "garbage").unwrap_err(),
         ApiError::InvalidBody
     );
+}
+
+/// The three writes without any field read their body all the same: only `{}` is good.
+#[test]
+fn a_write_without_fields_still_reads_its_body() {
+    let open = |path, body| {
+        let gated = match post(path, body)? {
+            Call::Logout(gated) | Call::Restart(gated) => gated,
+            Call::Installer(InstallerCall::WifiScan(gated)) => gated,
+            other => panic!("{other:?}"),
+        };
+        gated.open(&Authorized::mint())
+    };
+    for path in [
+        "/api/v1/auth/logout",
+        "/api/v1/installer/restart",
+        "/api/v1/installer/wifi-scan",
+    ] {
+        assert_eq!(open(path, "{}"), Ok(()), "{path}");
+        assert_eq!(open(path, "garbage"), Err(ApiError::InvalidBody), "{path}");
+    }
 }
 
 #[test]
