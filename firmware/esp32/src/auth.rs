@@ -64,9 +64,24 @@ fn now_ms() -> u64 {
 
 /// `f` on the auth state under its lock (a short sans-IO call); 503 `busy` before `install`.
 pub(crate) fn with_auth<R>(f: impl FnOnce(&mut InstallerAuth) -> R) -> Result<R, ApiError> {
-    INSTALLER_AUTH
-        .lock(|a| a.borrow_mut().as_deref_mut().map(f))
-        .ok_or(ApiError::Busy)
+    let mut f = Some(f);
+    let mut result = None;
+    change_auth(&mut |a| {
+        if let Some(f) = f.take() {
+            result = Some(f(a));
+        }
+    });
+    result.ok_or(ApiError::Busy)
+}
+
+/// The lock and the check of [`with_auth`], once for all its callers (change `shared-locks`, D2).
+#[inline(never)]
+fn change_auth(f: &mut dyn FnMut(&mut InstallerAuth)) {
+    INSTALLER_AUTH.lock(|a| {
+        if let Some(a) = a.borrow_mut().as_deref_mut() {
+            f(a);
+        }
+    });
 }
 
 /// The PIN status for the state document: a pending first claim counts as claimed (`None` before

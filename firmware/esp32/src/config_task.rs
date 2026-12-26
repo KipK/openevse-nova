@@ -150,12 +150,46 @@ pub fn install(config: &'static mut ConfigManager) {
 
 /// `f` on the manager, which it can only read; `None` only before `install`.
 pub fn read_config<R>(f: impl FnOnce(&ConfigManager) -> R) -> Option<R> {
-    CONFIG.lock(|c| c.borrow().as_deref().map(f))
+    let mut f = Some(f);
+    let mut result = None;
+    visit_config(&mut |c| {
+        if let Some(f) = f.take() {
+            result = Some(f(c));
+        }
+    });
+    result
+}
+
+/// The lock and the check of [`read_config`], once for all its callers (change `shared-locks`, D2).
+#[inline(never)]
+fn visit_config(f: &mut dyn FnMut(&ConfigManager)) {
+    CONFIG.lock(|c| {
+        if let Some(c) = c.borrow().as_deref() {
+            f(c);
+        }
+    });
 }
 
 /// `f` on the manager; `None` only before `install`.
 pub fn with_config<R>(f: impl FnOnce(&mut ConfigManager) -> R) -> Option<R> {
-    CONFIG.lock(|c| c.borrow_mut().as_deref_mut().map(f))
+    let mut f = Some(f);
+    let mut result = None;
+    change_config(&mut |c| {
+        if let Some(f) = f.take() {
+            result = Some(f(c));
+        }
+    });
+    result
+}
+
+/// As [`visit_config`], for [`with_config`].
+#[inline(never)]
+fn change_config(f: &mut dyn FnMut(&mut ConfigManager)) {
+    CONFIG.lock(|c| {
+        if let Some(c) = c.borrow_mut().as_deref_mut() {
+            f(c);
+        }
+    });
 }
 
 /// Step 3's delivery of one completion. Kinds that a receiver does not handle are ignored by
