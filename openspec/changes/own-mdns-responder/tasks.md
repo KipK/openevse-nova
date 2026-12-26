@@ -1,0 +1,32 @@
+# Tasks
+
+## 1. Answers (`crates/api`)
+
+- [ ] 1.1 Bring `api::mdns` from the probe (design D1 to D4), with its host tests: name lookup, service discovery, service enumeration, simple resolver, response ignored, malformed and looping packets, reply buffer too short. Check: the tests pass, one proptest at default size included, and a mutation of the loop guard and of the "is a response" test each fail one [L1]
+- [ ] 1.2 Add the replies of `edge-mdns` 0.9.0 as reference bytes (design D6): announcement, A lookup, service browse, simple resolver. Check: byte-identical for the first three, same records for the last [L1]
+- [ ] 1.3 Run the comparison with `edge-mdns` once on the final code, 20,000 random packets, in a scratch copy. Check: no difference in the multicast replies; result recorded here, nothing committed [L1]
+
+## 2. Firmware
+
+- [ ] 2.1 Rewrite `firmware/esp32/src/mdns.rs` on embassy-net's UDP socket (design D5), remove `edge-mdns` from `Cargo.toml`, and correct the comments that name it (`crates/api/Cargo.toml`, `ap_dhcp.rs`). Check: `release esp32` and `test esp32s3` build, clippy passes, `edge-mdns` is gone from `Cargo.lock` [L1]
+- [ ] 2.2 Record here the size and the static RAM of `release esp32`, before and after. Check: gain of at least 20,000 B; otherwise stop and tell the owner [L1]
+
+## 3. Emulator
+
+- [ ] 3.1 Run `test_scenario_name_lookup` and `test_scenario_name_lookup_responder_starts_after_the_address` (`tests/l2/test_network.py`), unchanged. Check: both pass [L2]
+- [ ] 3.2 Extend the name lookup test: a malformed packet then a valid query, and a query from another port than 5353 where esp-emu relays it. Check: the valid query is answered; what the emulator cannot relay is recorded here [L2]
+- [ ] 3.3 `tools/check.sh` on the final tree. Check: every job passes [L1, L2]
+- [ ] 3.4 One code review by an agent that did not write the code. Check: no open finding
+
+## 4. Hardware (owner)
+
+- [ ] 4.1 On a dev board on the owner's network: open `http://<hostname>.local` from the Android phone, a Linux PC and a Windows PC, and see the service in a service browser. Check: each opens the page, and the service shows port 80 [L3]
+- [ ] 4.2 Turn the access point off and on, or give the board another address in the router. Check: the name leads to the board again without restarting it [L3]
+- [ ] 4.3 With the test charger on the same network, look up both names. Check: each name gives its own address, and both services are listed [L3]
+
+## Workflow follow-up
+
+- Add the Apple check (iPhone, Mac, Safari) to `v1-real-charger-validation` group 5.
+- Archive with `README.md` updated in the same commit: image size, the libraries paragraph that names edge-mdns, roadmap line.
+- Delete the branch `probe/mdns-responder-size` and its worktree.
+- The next change (HTTP, JSON, `config_task`) takes the size of 2.2 as its reference.
