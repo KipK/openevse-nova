@@ -784,7 +784,7 @@
   "unit.seconds": "{value} s",
   "limit.soc": "Batterie",
   "limit.range": "Autonomie",
-  "limit.car_stops": "La voiture s’arrête à {value}.",
+  "limit.car_max": "Limite réglée dans la voiture : {value}.",
   "charge.limit.reached_at": "Arrêtée à {value}, comme prévu. Débrancher enlève la limite.",
   "charge.limit.waiting_car": "Attend une nouvelle valeur de la voiture.",
   "details.car_time_left": "Temps restant selon la voiture",

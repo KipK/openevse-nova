@@ -271,7 +271,7 @@ test('scenario_smallest_phone, a limit of the car in French', async ({ page }) =
       expect(await target.evaluate(element => element.scrollWidth - element.clientWidth), kind).toBeLessThanOrEqual(1);
     }
   }
-  await expect(dialog.getByText('La voiture s’arrête à 90 %.')).toBeVisible();
+  await expect(dialog.getByText('Limite réglée dans la voiture : 90 %.')).toBeVisible();
   await page.screenshot({ path: 'test-results/screens/limit-car-fr-360.png' });
 });
 

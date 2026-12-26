@@ -33,10 +33,6 @@ The limit control SHALL offer, beside permanent and temporary, a limit for this 
 - **WHEN** a limit of 80 % is reached and the user confirms 70 %
 - **THEN** the change is shown as done, and the screen still says that the charge stopped at 80 %
 
-#### Scenario: Car that stops first
-- **WHEN** the car's own limit is 80 % and the user chooses 90 %
-- **THEN** one line says that the car stops at 80 %
-
 ### Requirement: The Charge screen follows the session limit
 While a limit is in force the Charge screen SHALL show what is used and what is left, in kWh or in hours and minutes; for a state of charge or a range it SHALL show the present value and the target. Once it is reached the banner SHALL say so in plain words, with the value, and SHALL NOT show a fault or a gate name.
 
@@ -157,3 +153,26 @@ A state of charge and a range SHALL be set with the same control as an energy: t
 #### Scenario: Range in miles
 - **WHEN** the range is available in miles and the user chooses a range
 - **THEN** the control shows miles, from 10 to 1000
+
+### Requirement: The state of charge offered stops at the car's limit
+The highest state of charge the limit dialog offers SHALL be the car's own charge limit when the state has one of at least 1 %, and 100 % otherwise. A choice or a limit in force above it SHALL be shown and sent at the car's limit, also when that limit changes while the dialog is open. At that value one line SHALL say that it is set in the car. An asked state of charge SHALL be confirmed only at the lower of the value asked and the car's limit.
+
+#### Scenario: Car that stops first
+- **WHEN** the car's own limit is 80 % and a limit of 90 % is in force
+- **THEN** the dialog shows 80 %, nothing goes higher, one line says that 80 % is set in the car, and Apply sends `soc_pct: 80`
+
+#### Scenario: Car limit between two positions
+- **WHEN** the car's own limit is 87 %
+- **THEN** the slider ends with 80, 85 and 87 %, and the buttons stop at 87 %
+
+#### Scenario: No car limit
+- **WHEN** the state has no car limit, or one below 1 %
+- **THEN** the state of charge goes up to 100 %, with no line about the car
+
+#### Scenario: Car limit changes while the window is open
+- **WHEN** the user has chosen 92 % and the car's limit becomes 90 %
+- **THEN** the dialog shows 90 % at once, and a time chosen before is kept
+
+#### Scenario: Value lowered by the charger
+- **WHEN** 95 % is asked, the car's limit falls to 90 % and the state holds a limit of 90 %
+- **THEN** the change is shown as done, and any other value is not

@@ -60,11 +60,12 @@
     .filter(kind => !isCarKind(kind) || kind === draft.by || kind === inForce || vehicle?.[kind] != null));
   const by: LimitKind = $derived(draft.by ?? (inForce && isRange(inForce) ? range : inForce) ?? 's');
   const usable = $derived(!isCarKind(by) || vehicle?.[by] != null);
-  const target = $derived(draft.targets[by] ?? limitTarget(snapshot?.session_limit, by)
-    ?? { s: 7200, wh: 10_000, soc_pct: 80, range_km: 200, range_mi: 200 }[by]);
-  // The car's own limit, in %, stops the charge before a higher target.
-  const carStops = $derived(by === 'soc_pct' && usable && vehicle?.charge_limit_pct != null && vehicle.charge_limit_pct < target
-    ? vehicle.charge_limit_pct : null);
+  // The car's own limit is the highest state of charge offered; 0, below every target, is ignored.
+  const carMax = $derived(by === 'soc_pct' && vehicle?.charge_limit_pct || null);
+  const stops = $derived(isRange(by) ? ranges : carMax ? [...socs.filter(stop => stop < carMax), carMax] : socs);
+  // The draft is kept: it comes back if the car's limit rises again.
+  const target = $derived(Math.min(draft.targets[by] ?? limitTarget(snapshot?.session_limit, by)
+    ?? { s: 7200, wh: 10_000, soc_pct: 80, range_km: 200, range_mi: 200 }[by], carMax ?? Infinity));
   const command: Command = $derived(draft.kind === 'session' ? { kind: 'session-limit', by, target }
     : draft.kind === 'temporary' ? { kind: 'temporary-limit', limitMa: draft.amps * 1000, durationS: draft.duration }
     : { kind: 'permanent-limit', limitMa: draft.amps * 1000 });
@@ -149,7 +150,7 @@
     {#if draft.kind === 'session'}
       <div class="with-help">
         <p class="note">{!isCarKind(by) ? t(snapshot?.vehicle_connected === false ? 'charge.limit.unplugged' : 'limit.from_now')
-          : carStops === null ? '' : t('limit.car_stops', { value: carText('soc_pct', carStops) })}</p>
+          : target === carMax ? t('limit.car_max', { value: carText('soc_pct', target) }) : ''}</p>
         <Help topic="session_limit" label={t('limit.session')} />
       </div>
       <div class="choices" role="group" aria-label={t('limit.session')}>
@@ -158,7 +159,7 @@
         {/each}
       </div>
       {#if isCarKind(by)}
-        {@render amount(t(kindName(by)), isRange(by) ? ranges : socs, isRange(by) ? 10 : 1, target,
+        {@render amount(t(kindName(by)), stops, isRange(by) ? 10 : 1, target,
           value => carText(by as CarKind, value), editTarget, !canEdit || !usable)}
       {:else if by === 'wh'}
         {@render amount(t('limit.energy'), energies, 1000, target, kwh, editTarget, !canEdit)}
