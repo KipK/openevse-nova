@@ -71,12 +71,20 @@ enum Step {
 /// `damage`: in one step of 40 or so, a few bits of the map flipped between two calls.
 fn step(damage: u32) -> impl Strategy<Value = Step> {
     prop_oneof![
-        40 => (0..RecordKey::ALL.len(), value()).prop_map(|(k, v)| Step::Store(k, v)),
+        40 => record().prop_map(|(k, v)| Step::Store(k, v)),
         4 => (0..RecordKey::ALL.len()).prop_map(Step::Erase),
         damage => (0..LEN, 1u8..=255).prop_map(|(at, m)| Step::Damage(at, m)),
-        2 => (0..RecordKey::ALL.len(), value(), 0usize..9000).prop_map(|(k, v, n)| Step::CutStore(k, v, n)),
+        2 => (record(), 0usize..9000).prop_map(|((k, v), n)| Step::CutStore(k, v, n)),
         4 => Just(Step::Load),
     ]
+}
+
+/// A record of a random kind and its body, no longer than the limit of the kind.
+fn record() -> impl Strategy<Value = (usize, Vec<u8>)> {
+    (0..RecordKey::ALL.len(), value()).prop_map(|(k, mut v)| {
+        v.truncate(config::max_record_len(RecordKey::ALL[k]));
+        (k, v)
+    })
 }
 
 /// A record body: never empty, never starting with a zero byte (a record envelope).

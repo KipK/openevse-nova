@@ -10,9 +10,9 @@ use core::pin::pin;
 use core::task::{Context, Poll, Waker};
 
 use config::{
-    classify_nvs, encode, storage_not_converted, validate_installer, Completion, ConfigManager,
-    Credentials, NvsContent, PinRecord, PinStatus, Record, RecordKey, RecordStatus, StageError,
-    Step, MAX_RECORD_LEN, NVS_SECTOR_SIZE,
+    classify_nvs, encode, max_record_len, storage_not_converted, validate_installer, Completion,
+    ConfigManager, Credentials, NvsContent, PinRecord, PinStatus, Record, RecordKey, RecordStatus,
+    StageError, Step, MAX_RECORD_LEN, NVS_SECTOR_SIZE,
 };
 use evse_core::charger::{Mode, UserSettings};
 use nvs_map::{
@@ -103,6 +103,14 @@ fn store(
     block_on(map.store(key, bytes))
 }
 
+/// The largest user record.
+const USER_MAX: usize = max_record_len(RecordKey::User);
+
+/// The value of store number `i`, of `key`: its length varies up to the limit of the kind.
+fn varied(key: RecordKey, i: usize) -> Vec<u8> {
+    vec![(i % 251) as u8 + 1; 1 + (i * 37) % max_record_len(key)]
+}
+
 /// What the boot read gives for `key`: `None` absent, `Some(vec![])` unreadable.
 fn fetch(map: &mut Map, key: RecordKey) -> Option<Vec<u8>> {
     let mut seen = None;
@@ -143,11 +151,8 @@ fn records_round_trip_and_erase_reads_absent() {
     let mut map = commissioned();
     assert_eq!(fetch(&mut map, RecordKey::Installer), Some(vec![0x22; 40]));
     assert_eq!(fetch(&mut map, RecordKey::System), None);
-    store(&mut map, RecordKey::User, &[0x12; MAX_RECORD_LEN]).unwrap();
-    assert_eq!(
-        fetch(&mut map, RecordKey::User),
-        Some(vec![0x12; MAX_RECORD_LEN])
-    );
+    store(&mut map, RecordKey::User, &[0x12; USER_MAX]).unwrap();
+    assert_eq!(fetch(&mut map, RecordKey::User), Some(vec![0x12; USER_MAX]));
     block_on(map.erase(RecordKey::User)).unwrap();
     assert_eq!(fetch(&mut map, RecordKey::User), None);
     assert_eq!(
@@ -167,7 +172,7 @@ fn records_round_trip_and_erase_reads_absent() {
 #[test]
 fn records_that_are_empty_or_too_long_never_reach_the_flash() {
     let mut map = blank();
-    for bad in [&[][..], &[0u8; MAX_RECORD_LEN + 1][..]] {
+    for bad in [&[][..], &[1u8; USER_MAX + 1][..]] {
         assert_eq!(
             store(&mut map, RecordKey::User, bad),
             Err(MapError::BadRecord)
@@ -349,7 +354,7 @@ fn a_damaged_item_before_an_intact_one_latches_before_any_write() {
 fn a_damaged_item_on_a_closed_page_latches_at_boot() {
     let mut map = commissioned();
     for i in 1..9u8 {
-        store(&mut map, RecordKey::User, &[i; MAX_RECORD_LEN]).unwrap();
+        store(&mut map, RecordKey::System, &[i; MAX_RECORD_LEN]).unwrap();
     }
     let page0_end = &map.flash().bytes()[NVS_SECTOR_SIZE - 4..NVS_SECTOR_SIZE];
     assert_ne!(page0_end, [0xFF; 4], "page 0 is closed");
@@ -543,8 +548,7 @@ fn garbage_collection_keeps_the_newest_records() {
     let mut last: [Option<Vec<u8>>; RecordKey::ALL.len()] = Default::default();
     for i in 0..3000usize {
         let key = RecordKey::ALL[i % RecordKey::ALL.len()];
-        let len = 1 + (i * 37) % MAX_RECORD_LEN;
-        let value = vec![(i % 251) as u8 + 1; len];
+        let value = varied(key, i);
         store(&mut map, key, &value).unwrap();
         last[i % RecordKey::ALL.len()] = Some(value);
     }
@@ -589,7 +593,7 @@ fn boot(image: Vec<u8>, what: &str) -> (Map, Seen) {
 /// After a cut: further stores all succeed, and after a reboot every record reads as its last
 /// acknowledged value and the map stays writable.
 fn stores_then_reboot(mut map: Map, what: &str) {
-    let len = 300;
+    let len = 120;
     let later: [(RecordKey, Vec<u8>); 4] = [
         (RecordKey::User, vec![0x61; 17]),
         (RecordKey::System, vec![0x33; 20]),
@@ -663,12 +667,12 @@ fn damage_longer_than_a_header_at_the_tail_latches() {
 /// Power cuts are a normal event (design D7): a cut at any byte of a store never latches,
 /// neither at the next boot nor after further stores and another reboot, and every record
 /// reads as its last acknowledged value. Every cut position, for lengths around the word size
-/// and the largest record. (Without the neutralizing of the torn item, the second store after
+/// and the largest user record. (Without the neutralizing of the torn item, the second store after
 /// a cut latched.)
 #[test]
 fn scenario_power_cut_during_a_store_then_more_stores_never_latch() {
     let base = bytes(&mut commissioned());
-    for len in [1usize, 2, 3, 4, 5, 188, 511, 512, 550, 559, MAX_RECORD_LEN] {
+    for len in [1usize, 2, 3, 4, 5, 188, 381, 382, 383, USER_MAX] {
         let value = vec![0x5A; len];
         let total = bytes_written(&base, RecordKey::User, &value);
         for cut in 0..total {
@@ -686,7 +690,7 @@ fn scenario_power_cut_during_a_store_then_more_stores_never_latch() {
 fn a_power_cut_while_neutralizing_a_torn_item_never_latches() {
     let base = bytes(&mut commissioned());
     let next = [0x61u8; 17];
-    for len in [1usize, 4, 5, 188, 512, 550, MAX_RECORD_LEN] {
+    for len in [1usize, 4, 5, 188, 382, USER_MAX] {
         let value = vec![0x5A; len];
         let total = bytes_written(&base, RecordKey::User, &value);
         for cut in 0..total {
@@ -715,7 +719,7 @@ fn a_neutralized_item_goes_through_garbage_collection() {
     let mut last: [Option<Vec<u8>>; RecordKey::ALL.len()] = Default::default();
     for i in 0..1500usize {
         let key = RecordKey::ALL[i % RecordKey::ALL.len()];
-        let value = vec![(i % 251) as u8 + 1; 1 + (i * 37) % MAX_RECORD_LEN];
+        let value = varied(key, i);
         store(&mut map, key, &value).unwrap();
         last[i % RecordKey::ALL.len()] = Some(value);
     }
@@ -765,7 +769,7 @@ fn before_gc() -> (Vec<u8>, RecordKey, Vec<u8>, Seen) {
         let image = bytes(&mut map);
         let erases = stats(&mut map).erases;
         let key = [RecordKey::User, RecordKey::System, RecordKey::Credentials][i % 3];
-        let value = vec![(i % 251) as u8 + 1; 1 + (i * 37) % MAX_RECORD_LEN];
+        let value = varied(key, i);
         store(&mut map, key, &value).unwrap();
         if stats(&mut map).erases > erases {
             let (_, seen) = boot(image.clone(), "before");
@@ -803,7 +807,7 @@ fn after_cut(
     let mut last: Seen = before.to_vec();
     for (k, v) in [
         (key, vec![0x71; 33]),
-        (RecordKey::Provisioning, vec![0x72; 300]),
+        (RecordKey::Provisioning, vec![0x72; 120]),
         (RecordKey::User, vec![0x73; 7]),
     ] {
         assert_eq!(store(&mut map, k, &v), Ok(()), "{what}");
@@ -994,11 +998,11 @@ fn a_partly_written_marker_reads_as_not_written() {
         let (mut map, seen) = boot(bytes(&mut map), "marker");
         assert_eq!(seen.len(), 3);
         for i in 1..13u8 {
-            store(&mut map, RecordKey::User, &[i; 500]).unwrap();
+            store(&mut map, RecordKey::User, &[i; USER_MAX]).unwrap();
         }
         assert_eq!(page_states(&bytes(&mut map))[..2], *"CP");
         let (_, seen) = boot(bytes(&mut map), "after");
-        assert_eq!(seen[0], (RecordKey::User, vec![12; 500]));
+        assert_eq!(seen[0], (RecordKey::User, vec![12; USER_MAX]));
 
         // Neither is a sector whose first word has so few zero bits a map page (format rule).
         let mut sector = vec![0xFF; NVS_SECTOR_SIZE];
@@ -1151,12 +1155,7 @@ fn scenario_installer_max_lowered_then_damaged_never_reads_the_higher_value() {
 
         for i in 0..1500usize {
             let key = [RecordKey::User, RecordKey::System, RecordKey::Credentials][i % 3];
-            store(
-                &mut map,
-                key,
-                &vec![(i % 251) as u8 + 1; 1 + (i * 37) % MAX_RECORD_LEN],
-            )
-            .unwrap();
+            store(&mut map, key, &varied(key, i)).unwrap();
         }
         assert!(stats(&mut map).erases > 10, "pages were recycled");
         assert_eq!(
@@ -1176,7 +1175,7 @@ fn scenario_installer_max_lowered_then_damaged_never_reads_the_higher_value() {
 
 /// The golden records of `config`: what `ConfigManager` reads as a
 /// commissioned, claimed unit; the provisioning and energy records as plain bytes.
-fn records() -> [(RecordKey, Vec<u8>); 7] {
+fn records() -> [(RecordKey, Vec<u8>); RecordKey::ALL.len()] {
     [
         (
             RecordKey::User,
@@ -1198,6 +1197,10 @@ fn records() -> [(RecordKey, Vec<u8>); 7] {
         (RecordKey::Energy, vec![0x60; 33]),
         // The largest MQTT record (550 B): the longest frame the map stores.
         (RecordKey::Mqtt, vec![0x70; 550]),
+        (
+            RecordKey::Vehicle,
+            include_bytes!("../../config/tests/golden/vehicle_80.bin").to_vec(),
+        ),
     ]
 }
 
@@ -1287,7 +1290,7 @@ fn scenario_power_cut_during_a_store_or_erase_of_any_record_never_makes_it_unrea
 fn stores_then_reboot_all(mut map: Map, what: &str) {
     let mut last = Vec::new();
     for (i, key) in RecordKey::ALL.into_iter().enumerate() {
-        let value = vec![0x60 + i as u8; 3 + 50 * i];
+        let value = vec![0x60 + i as u8; (3 + 50 * i).min(max_record_len(key))];
         assert_eq!(store(&mut map, key, &value), Ok(()), "{what}");
         last.push((key, value));
     }
@@ -1438,7 +1441,7 @@ fn cut_after_item(image: &[u8], op: impl Fn(&mut Map), item: &[u8]) -> (Vec<u8>,
 
 /// A second valid record of each key, where one is at hand (no other system record: the same
 /// bytes again).
-fn new_records() -> [(RecordKey, Vec<u8>); 7] {
+fn new_records() -> [(RecordKey, Vec<u8>); RecordKey::ALL.len()] {
     let pin = PinRecord {
         alg: 1,
         iterations: 10_000,
@@ -1457,6 +1460,7 @@ fn new_records() -> [(RecordKey, Vec<u8>); 7] {
         (RecordKey::Provisioning, vec![0x51; 25]),
         (RecordKey::Energy, vec![0x61; 33]),
         (RecordKey::Mqtt, vec![0x71; 550]),
+        (RecordKey::Vehicle, vec![0x62; 70]),
     ]
 }
 
@@ -1669,12 +1673,7 @@ fn used_map() -> Vec<u8> {
     let mut map = blank();
     for i in 0..700usize {
         let key = RecordKey::ALL[i % RecordKey::ALL.len()];
-        store(
-            &mut map,
-            key,
-            &vec![(i % 251) as u8 + 1; 1 + (i * 37) % MAX_RECORD_LEN],
-        )
-        .unwrap();
+        store(&mut map, key, &varied(key, i)).unwrap();
     }
     bytes(&mut map)
 }
@@ -1946,7 +1945,8 @@ proptest! {
         let mut map = blank();
         let mut stored = false;
         for (key, value) in &writes {
-            if value.first() != Some(&0) && value.as_slice() != [0xA5] {
+            let value = &value[..value.len().min(max_record_len(RecordKey::ALL[*key]))];
+            if value.first() != Some(&0) && value != [0xA5] {
                 store(&mut map, RecordKey::ALL[*key], value).unwrap();
                 stored = true;
             }
@@ -1965,7 +1965,7 @@ proptest! {
     #[test]
     fn a_header_cut_with_any_bits_programmed_never_latches(
         mask in prop::array::uniform8(any::<u8>()),
-        len in prop::sample::select(vec![1usize, 5, 188, 512, 550, MAX_RECORD_LEN]),
+        len in prop::sample::select(vec![1usize, 5, 188, 382, USER_MAX]),
     ) {
         let base = bytes(&mut commissioned());
         let value = vec![0x5A; len];
@@ -2061,7 +2061,7 @@ fn item_keys(image: &[u8]) -> Vec<[u8; 2]> {
 
 /// Review of 2.7: the oracle walks past a neutralized header. A store cut in its header leaves
 /// a header the next store turns into one of length 0; the items written after it (here the
-/// MQTT tombstone of a marked map) are still seen.
+/// tombstones of the new kinds, on a marked map) are still seen.
 #[test]
 fn item_keys_walks_past_a_neutralized_header() {
     marked(|| {
@@ -2070,17 +2070,32 @@ fn item_keys_walks_past_a_neutralized_header() {
         store(&mut map, RecordKey::System, &[0x33; 20]).unwrap();
         let image = bytes(&mut map);
         assert_eq!(image[84 + 4..84 + 6], [0, 0], "a length-0 header at 84");
-        assert!(holds_key_7(&image), "the MQTT tombstone after it");
+        assert!(holds_new_kind(&image), "the MQTT and vehicle tombstones after it");
     });
 }
 
-/// Whether `image` holds an item of the MQTT kind (code 0x11) in either key byte.
-fn holds_key_7(image: &[u8]) -> bool {
-    let code = map_code(RecordKey::Mqtt);
-    item_keys(image).iter().any(|k| k.contains(&code))
+/// The kinds the rollback target does not know: the MQTT settings (key 7) and the vehicle topics
+/// (key 8), written after the image mark only (m3-vehicle-data I6).
+const NEW_KINDS: [RecordKey; 2] = [RecordKey::Mqtt, RecordKey::Vehicle];
+
+/// Whether `image` holds an item of a new kind (code 0x11 or 0x60) in either key byte.
+fn holds_new_kind(image: &[u8]) -> bool {
+    item_keys(image)
+        .iter()
+        .any(|k| NEW_KINDS.iter().any(|new| k.contains(&map_code(*new))))
 }
 
-/// Boot on `image` as the image a 7-kind image rolls back to (`m2-phases-energy-meter`: its
+/// Every kind is either known to the rollback target or a new one: a ninth kind joins these tests.
+#[test]
+fn the_new_kinds_are_those_the_rollback_target_does_not_know() {
+    let unknown: Vec<RecordKey> = RecordKey::ALL
+        .into_iter()
+        .filter(|key| !config::ROLLBACK_KINDS.contains(key))
+        .collect();
+    assert_eq!(unknown, NEW_KINDS);
+}
+
+/// Boot on `image` as the image an 8-kind image rolls back to (`m2-phases-energy-meter`: its
 /// check and its tombstones know kinds 1 to 6 only, `RecordMap::as_older_image`).
 fn boot_older(image: Vec<u8>) -> (Map, Result<Seen, MapError<nvs_map::RamFlashError>>) {
     let mut map = map_on(image);
@@ -2091,18 +2106,20 @@ fn boot_older(image: Vec<u8>) -> (Map, Result<Seen, MapError<nvs_map::RamFlashEr
 }
 
 /// Task 2.7: before the mark, a user store on a blank map writes the tombstones of kinds 1 to
-/// 6 and no item of kind 7, and an erase of the absent MQTT record writes nothing; after the
-/// mark, the first store writes kind 7's tombstone, and the MQTT record still reads absent.
+/// 6 and no item of kinds 7 and 8, and an erase of their absent records writes nothing; after the
+/// mark, the first store writes their tombstones, and their records still read absent.
 #[test]
-fn before_the_mark_no_store_or_erase_writes_a_key_7_item() {
+fn before_the_mark_no_store_or_erase_writes_an_item_of_a_new_kind() {
     let mut map = blank();
     store(&mut map, RecordKey::User, &[0x12; 30]).unwrap();
     let image = bytes(&mut map);
-    assert!(!holds_key_7(&image));
+    assert!(!holds_new_kind(&image));
     assert_eq!(item_keys(&image).len(), 6, "5 tombstones and the record");
 
     let before = stats(&mut map);
-    block_on(map.erase(RecordKey::Mqtt)).unwrap();
+    for key in NEW_KINDS {
+        block_on(map.erase(key)).unwrap();
+    }
     let after = stats(&mut map);
     assert_eq!((after.writes, after.erases), (before.writes, before.erases));
     assert_eq!(
@@ -2110,53 +2127,54 @@ fn before_the_mark_no_store_or_erase_writes_a_key_7_item() {
         image,
         "the erase of an absent record is a no-op"
     );
-    assert_eq!(fetch(&mut map, RecordKey::Mqtt), None);
+    for key in NEW_KINDS {
+        assert_eq!(fetch(&mut map, key), None);
+    }
 
     map.keep_every_kind();
     store(&mut map, RecordKey::System, &[0x33; 20]).unwrap();
     let image = bytes(&mut map);
-    let code = map_code(RecordKey::Mqtt);
-    assert_eq!(
-        item_keys(&image)
+    for key in NEW_KINDS {
+        let items = item_keys(&image)
             .iter()
-            .filter(|k| **k == [code; 2])
-            .count(),
-        1,
-        "one tombstone"
-    );
-    assert_eq!(fetch(&mut map, RecordKey::Mqtt), None);
+            .filter(|k| **k == [map_code(key); 2])
+            .count();
+        assert_eq!(items, 1, "one tombstone of {key:?}");
+        assert_eq!(fetch(&mut map, key), None);
+    }
     assert!(!map.is_read_only());
 }
 
-/// Task 2.7: a key-7 record already on flash (an earlier marked run) is read before the mark,
-/// copied by every garbage collection like any other record, and an erase of it writes its
+/// Task 2.7: a record of a new kind already on flash (an earlier marked run) is read before the
+/// mark, copied by every garbage collection like any other record, and an erase of it writes its
 /// tombstone (it has an item); the map never latches.
 #[test]
-fn a_key_7_record_already_on_flash_is_read_and_copied_before_the_mark() {
-    let mqtt = vec![0x77; 550];
+fn a_record_of_a_new_kind_already_on_flash_is_read_and_copied_before_the_mark() {
+    for key in NEW_KINDS {
+        read_and_copied_before_the_mark(key);
+    }
+}
+
+fn read_and_copied_before_the_mark(new: RecordKey) {
+    let value = vec![0x77; 550];
     let mut map = blank();
     map.keep_every_kind();
-    store(&mut map, RecordKey::Mqtt, &mqtt).unwrap();
+    store(&mut map, new, &value).unwrap();
     store(&mut map, RecordKey::Installer, &[0x22; 40]).unwrap();
 
     let (mut map, seen) = boot(bytes(&mut map), "trial boot");
-    assert!(seen.contains(&(RecordKey::Mqtt, mqtt.clone())));
+    assert!(seen.contains(&(new, value.clone())));
     let erases = stats(&mut map).erases;
     for i in 0..400usize {
         let key = [RecordKey::User, RecordKey::System, RecordKey::Credentials][i % 3];
-        store(
-            &mut map,
-            key,
-            &vec![(i % 251) as u8 + 1; 1 + (i * 37) % MAX_RECORD_LEN],
-        )
-        .unwrap();
+        store(&mut map, key, &varied(key, i)).unwrap();
     }
     assert!(stats(&mut map).erases > erases + 5, "every page collected");
-    assert_eq!(fetch(&mut map, RecordKey::Mqtt), Some(mqtt));
+    assert_eq!(fetch(&mut map, new), Some(value));
     assert_eq!(fetch(&mut map, RecordKey::Installer), Some(vec![0x22; 40]));
 
-    block_on(map.erase(RecordKey::Mqtt)).unwrap();
-    assert_eq!(fetch(&mut map, RecordKey::Mqtt), None);
+    block_on(map.erase(new)).unwrap();
+    assert_eq!(fetch(&mut map, new), None);
     assert!(!map.is_read_only());
 }
 
@@ -2165,7 +2183,7 @@ fn older_unit() -> Vec<u8> {
     let mut map = blank();
     map.as_older_image(config::ROLLBACK_KINDS);
     for (key, value) in records() {
-        if key != RecordKey::Mqtt {
+        if !NEW_KINDS.contains(&key) {
             store(&mut map, key, &value).unwrap();
         }
     }
@@ -2173,23 +2191,24 @@ fn older_unit() -> Vec<u8> {
 }
 
 /// A factory reset (`ConfigManager`'s steps, run on `map` until complete); the flash calls
-/// of its MQTT step.
+/// of its MQTT and vehicle steps.
 fn factory_reset(map: &mut Map) -> u32 {
     let mut seen = Vec::new();
     block_on(map.load(|k, b| seen.push((k, b.to_vec())))).unwrap();
     let stored: Vec<(RecordKey, &[u8])> = seen.iter().map(|(k, b)| (*k, b.as_slice())).collect();
     let mut config = ConfigManager::load(&stored, [1, 2, 3]);
     config.factory_reset(0);
-    let (mut now, mut mqtt_calls) = (0, None);
+    let (mut now, mut calls, mut steps) = (0, 0, Vec::new());
     while !config.reset_complete() {
         match config.poll_write(now) {
             Some(Step::Run(op)) => {
                 let before = stats(map);
                 let ok = block_on(map.perform(&op)).is_ok();
                 assert!(ok, "{op:?}");
-                if op.key() == RecordKey::Mqtt {
+                if NEW_KINDS.contains(&op.key()) {
                     let after = stats(map);
-                    mqtt_calls = Some(after.writes + after.erases - before.writes - before.erases);
+                    calls += after.writes + after.erases - before.writes - before.erases;
+                    steps.push(op.key());
                 }
                 config.done(now, op.key(), ok);
             }
@@ -2198,19 +2217,20 @@ fn factory_reset(map: &mut Map) -> u32 {
         }
         assert!(now < 60_000, "reset stalled");
     }
-    mqtt_calls.expect("the reset erases the MQTT record")
+    assert_eq!(steps, NEW_KINDS, "the reset erases both records");
+    calls
 }
 
-/// Config spec "Factory reset before the mark": on a unit that never stored MQTT settings,
-/// the reset completes, its MQTT step writes nothing, and no MQTT item is on flash; the
-/// rollback target reads the reset map. After the mark the same reset gives kind 7 its
-/// tombstone (the first store after the mark does).
+/// Config spec "Factory reset before the mark": on a unit that never stored MQTT settings nor
+/// vehicle topics, the reset completes, their steps write nothing, and no item of theirs is on
+/// flash; the rollback target reads the reset map. After the mark the same reset gives them their
+/// tombstones (the first store after the mark does).
 #[test]
 fn scenario_factory_reset_before_the_mark() {
     let mut map = map_on(older_unit());
-    assert_eq!(factory_reset(&mut map), 0, "the MQTT step writes nothing");
+    assert_eq!(factory_reset(&mut map), 0, "their steps write nothing");
     let image = bytes(&mut map);
-    assert!(!holds_key_7(&image));
+    assert!(!holds_new_kind(&image));
     let (map, seen) = boot_older(image.clone());
     assert_eq!(seen, Ok(vec![]), "every record erased");
     assert!(!map.is_read_only());
@@ -2220,14 +2240,14 @@ fn scenario_factory_reset_before_the_mark() {
     let mut map = map_on(older_unit());
     map.keep_every_kind();
     factory_reset(&mut map);
-    assert!(holds_key_7(&bytes(&mut map)), "after the mark");
+    assert!(holds_new_kind(&bytes(&mut map)), "after the mark");
 }
 
 /// Before the mark, a record whose newest item was damaged so that its key bytes name no
 /// code (the broad rule: every record is a suspect) gets its poison, and so does every kind
-/// 1 to 6, but not the MQTT kind, which has no item: nothing of kind 7 is written.
+/// 1 to 6, but not the new kinds, which have no item: nothing of kinds 7 and 8 is written.
 #[test]
-fn before_the_mark_no_poison_of_kind_7_is_written() {
+fn before_the_mark_no_poison_of_a_new_kind_is_written() {
     let mut map = commissioned();
     let at = item_header(&mut map, RecordKey::Credentials, &[0x44; 70]);
     map.flash().bytes_mut()[at + HEADER..at + HEADER + 2].fill(0xF0);
@@ -2236,15 +2256,17 @@ fn before_the_mark_no_poison_of_kind_7_is_written() {
         seen.iter().all(|(_, b)| b.is_empty()),
         "every record unreadable"
     );
-    assert!(seen.iter().any(|(k, _)| *k == RecordKey::Mqtt), "a suspect");
+    for key in NEW_KINDS {
+        assert!(seen.iter().any(|(k, _)| *k == key), "{key:?}: a suspect");
+    }
     store(&mut map, RecordKey::User, &[0x13; 30]).unwrap();
-    assert!(!holds_key_7(&bytes(&mut map)));
+    assert!(!holds_new_kind(&bytes(&mut map)));
     assert_eq!(fetch(&mut map, RecordKey::User), Some(vec![0x13; 30]));
     assert_eq!(fetch(&mut map, RecordKey::Installer), Some(vec![]));
 }
 
-/// Steps of the "nothing of kind 7 before the mark" property: stores of kinds 1 to 6, erases
-/// of any kind (the MQTT one included), stores cut by a power loss, reboots.
+/// Steps of the "no new kind before the mark" property: stores of kinds 1 to 6, erases
+/// of any kind (the new ones included), stores cut by a power loss, reboots.
 #[derive(Clone, Debug)]
 enum TrialStep {
     Store(usize, usize),
@@ -2267,21 +2289,22 @@ fn trial_steps() -> impl Strategy<Value = Vec<TrialStep>> {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 
-    /// Config spec "Nothing of the MQTT kind is written before the image mark" (a never):
-    /// before the mark, no sequence of stores, erases, power cuts and reboots on the rollback
-    /// target's map writes an item of kind 7, and that image boots on the map after every step.
+    /// Config spec "Nothing of the MQTT kind is written before the image mark" and m3-vehicle-data
+    /// I6 for the vehicle kind (a never): before the mark, no sequence of stores, erases, power
+    /// cuts and reboots on the rollback target's map writes an item of kind 7 or 8, and that image
+    /// boots on the map after every step.
     #[test]
-    fn before_the_mark_nothing_of_kind_7_is_ever_written(steps in trial_steps()) {
+    fn before_the_mark_nothing_of_a_new_kind_is_ever_written(steps in trial_steps()) {
         let mut map = map_on(older_unit());
         for (i, step) in steps.iter().enumerate() {
             match *step {
                 TrialStep::Store(k, n) => {
-                    let value = vec![(i % 250) as u8 + 1; n];
+                    let value = vec![(i % 250) as u8 + 1; n.min(max_record_len(config::ROLLBACK_KINDS[k]))];
                     store(&mut map, config::ROLLBACK_KINDS[k], &value).unwrap();
                 }
                 TrialStep::Erase(k) => block_on(map.erase(RecordKey::ALL[k])).unwrap(),
                 TrialStep::CutStore(k, n, cut) => {
-                    let value = vec![(i % 250) as u8 + 1; n];
+                    let value = vec![(i % 250) as u8 + 1; n.min(max_record_len(config::ROLLBACK_KINDS[k]))];
                     map.flash().cut_after = Some(cut);
                     let _ = store(&mut map, config::ROLLBACK_KINDS[k], &value);
                     map = map_on(bytes(&mut map));
@@ -2290,7 +2313,7 @@ proptest! {
                 TrialStep::Reboot => map = map_on(bytes(&mut map)),
             }
             let image = bytes(&mut map);
-            prop_assert!(!holds_key_7(&image), "step {}: {:?}", i, step);
+            prop_assert!(!holds_new_kind(&image), "step {}: {:?}", i, step);
             let (_, seen) = boot_older(image);
             prop_assert!(seen.is_ok(), "step {}: {:?}", i, step);
         }
@@ -2317,7 +2340,7 @@ fn trial_boot_collection() -> (Vec<u8>, RecordKey, Vec<u8>, Seen) {
         let image = bytes(&mut map);
         let erases = stats(&mut map).erases;
         let key = [RecordKey::User, RecordKey::System, RecordKey::Credentials][i % 3];
-        let value = vec![(i % 251) as u8 + 1; 1 + (i * 37) % MAX_RECORD_LEN];
+        let value = varied(key, i);
         store(&mut map, key, &value).unwrap();
         if stats(&mut map).erases > erases {
             let (_, seen) = boot_older(image.clone());
@@ -2334,10 +2357,10 @@ fn trial_boot_collection() -> (Vec<u8>, RecordKey, Vec<u8>, Seen) {
 /// copies page reads as the newest page, and the energy save is on the source page only).
 /// The trial image itself (every kind known) reads every such map.
 #[test]
-fn rollback_target_latches_on_a_key_7_copy_without_keys_before_the_mark() {
+fn rollback_target_latches_on_a_copy_of_a_new_kind_without_keys_before_the_mark() {
     marked(|| {
         let (image, key, value, before) = trial_boot_collection();
-        assert!(holds_key_7(&image));
+        assert!(holds_new_kind(&image));
         assert!(before.contains(&(RecordKey::Energy, vec![0x67; 33])));
         let total = bytes_written(&image, key, &value);
         let mut latched = 0;
@@ -2361,14 +2384,14 @@ fn rollback_target_latches_on_a_key_7_copy_without_keys_before_the_mark() {
 }
 
 /// Task 2.8 (b), config spec "Rollback after an interrupted trial boot": with the kept kinds
-/// of task 2.7, the same trial boot writes no kind-7 item, and a power cut at every byte of
+/// of task 2.7, the same trial boot writes no item of a new kind, and a power cut at every byte of
 /// every write and erase of its collection leaves a map the rollback target reads (never
 /// latched): every record it knows as before, the stored one old or new; then it stores and
 /// boots again with every record as last stored. The trial image reads each map too.
 #[test]
 fn scenario_rollback_after_an_interrupted_trial_boot() {
     let (image, key, value, before) = trial_boot_collection();
-    assert!(!holds_key_7(&image));
+    assert!(!holds_new_kind(&image));
     let total = bytes_written(&image, key, &value);
     let full = {
         let mut map = map_on(image.clone());
@@ -2380,7 +2403,7 @@ fn scenario_rollback_after_an_interrupted_trial_boot() {
     for cut in 0..total {
         let what = format!("rollback, cut {cut}/{total}");
         let torn = cut_store(&image, key, &value, cut);
-        assert!(!holds_key_7(&torn), "{what}");
+        assert!(!holds_new_kind(&torn), "{what}");
         migrating += usize::from(page_states(&torn).contains("PC"));
         boot(torn.clone(), &what);
         let (map, seen) = boot_older(torn);
@@ -2419,7 +2442,7 @@ fn closed_erase_cuts(image: &[u8], page: usize) -> Vec<(String, Vec<u8>)> {
 #[test]
 fn before_the_mark_a_cut_source_erase_that_reads_closed_is_repaired() {
     let (image, key, value, before) = before_gc();
-    assert!(!holds_key_7(&image));
+    assert!(!holds_new_kind(&image));
     let (source, page) = before_erase(&image, key, &value, 1);
     let mut closed = 0;
     for ones in [1, 2, 4, 6, 7] {
@@ -2438,13 +2461,13 @@ fn before_the_mark_a_cut_source_erase_that_reads_closed_is_repaired() {
 }
 
 /// Config spec "Power cut in the first collection after the mark" (task 2.9; the residual
-/// 2a5053de pinned): the first store after the mark that collects a page before the MQTT kind
-/// has an item, cut at every byte of every write and erase, and at random bits of its erase
+/// 2a5053de pinned): the first store after the mark that collects a page before the MQTT and
+/// vehicle kinds have an item, cut at every byte of every write and erase, and at random bits of its erase
 /// of the emptied page (both markers left written): no boot latches, every record reads as
 /// before or with the store, and the map stores and boots again. Two such stores are sampled.
 #[test]
 fn scenario_power_cut_in_the_first_collection_after_the_mark() {
-    // The map of a unit before the mark (kinds 1 to 6 kept): no MQTT item.
+    // The map of a unit before the mark (kinds 1 to 6 kept): no item of a new kind.
     let mut map = blank();
     store(&mut map, RecordKey::Installer, &[0x22; 40]).unwrap();
     let (key, value) = (RecordKey::User, vec![0x55; 30]);
@@ -2461,7 +2484,7 @@ fn scenario_power_cut_in_the_first_collection_after_the_mark() {
             return;
         }
         let other = [RecordKey::User, RecordKey::System, RecordKey::Credentials][i % 3];
-        let len = 1 + (i * 53) % 509;
+        let len = 1 + (i * 53) % max_record_len(other).min(509);
         store(&mut map, other, &vec![(i % 251) as u8 + 1; len]).unwrap();
     }
     panic!("only {sampled} first stores after the mark collect before their tombstone");
@@ -2469,7 +2492,7 @@ fn scenario_power_cut_in_the_first_collection_after_the_mark() {
 
 /// The cuts of [`scenario_power_cut_in_the_first_collection_after_the_mark`] for a store of
 /// `key` on `image` (every map marked): how many, 0 unless that store collects a page before
-/// the MQTT tombstone lands.
+/// the tombstone of a new kind lands.
 fn first_store_after_the_mark(image: &[u8], key: RecordKey, value: &[u8], i: usize) -> usize {
     let mut probe = map_on(image.to_vec());
     store(&mut probe, key, value).unwrap();
@@ -2477,7 +2500,7 @@ fn first_store_after_the_mark(image: &[u8], key: RecordKey, value: &[u8], i: usi
         return 0;
     }
     let (source, page) = before_erase(image, key, value, 1);
-    if holds_key_7(&source) {
+    if holds_new_kind(&source) {
         return 0;
     }
     let (_, before) = boot(image.to_vec(), "before");
@@ -2518,7 +2541,7 @@ fn an_intact_source_holding_the_only_mqtt_item_is_migrated_never_erased() {
             let image = bytes(&mut map);
             let erases = stats(&mut map).erases;
             let key = [RecordKey::User, RecordKey::System, RecordKey::Credentials][i % 3];
-            let value = vec![(i % 251) as u8 + 1; 1 + (i * 37) % MAX_RECORD_LEN];
+            let value = varied(key, i);
             store(&mut map, key, &value).unwrap();
             (stats(&mut map).erases > erases).then_some((image, key, value))
         })
@@ -2595,7 +2618,7 @@ fn a_damaged_source_with_a_damaged_mqtt_item_off_it_latches() {
     let (image, key, value) = (0..)
         .find_map(|i: usize| {
             let key = [RecordKey::User, RecordKey::System, RecordKey::Credentials][i % 3];
-            let value = vec![(i % 251) as u8 + 1; 1 + (i * 37) % MAX_RECORD_LEN];
+            let value = varied(key, i);
             let mut probe = map_on(bytes(&mut map));
             store(&mut probe, RecordKey::Mqtt, &mqtt).unwrap();
             let image = bytes(&mut probe);
@@ -2641,7 +2664,7 @@ fn an_intact_source_whose_erased_item_names_mqtt_is_not_erased_at_boot() {
             let image = bytes(&mut map);
             let erases = stats(&mut map).erases;
             let key = [RecordKey::User, RecordKey::System, RecordKey::Credentials][i % 3];
-            let value = vec![(i % 251) as u8 + 1; 1 + (i * 37) % MAX_RECORD_LEN];
+            let value = varied(key, i);
             store(&mut map, key, &value).unwrap();
             (stats(&mut map).erases > erases).then_some((image, key, value))
         })
@@ -2689,12 +2712,7 @@ fn before_the_mark_a_damaged_mqtt_record_with_an_older_version_is_poisoned() {
     let erases = stats(&mut map).erases;
     for i in 0..300usize {
         let key = [RecordKey::User, RecordKey::System, RecordKey::Credentials][i % 3];
-        store(
-            &mut map,
-            key,
-            &vec![(i % 251) as u8 + 1; 1 + (i * 37) % MAX_RECORD_LEN],
-        )
-        .unwrap();
+        store(&mut map, key, &varied(key, i)).unwrap();
         if i == 0 {
             let image = bytes(&mut map);
             let found = image.windows(poison.len()).any(|w| w == poison.as_slice());

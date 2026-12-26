@@ -16,7 +16,7 @@ use core::ops::Range;
 use core::pin::pin;
 use core::task::{Context, Poll, Waker};
 
-use config::{RecordKey, MAX_RECORD_LEN, NVS_SECTOR_SIZE};
+use config::{max_record_len, RecordKey, MAX_RECORD_LEN, NVS_SECTOR_SIZE};
 use embedded_storage_async::nor_flash::{ErrorType, MultiwriteNorFlash, NorFlash, ReadNorFlash};
 use nvs_map::{map_code, MapError, RamFlash, RamFlashError, RecordMap, DATA_BUFFER_LEN};
 use proptest::prelude::*;
@@ -297,21 +297,21 @@ impl Lcg {
 }
 
 /// A map that has collected garbage several times, as a unit ages: every record, then 30 to 59
-/// stores of `seed`-chosen lengths, mostly of the user record (one in eight of another), so the
+/// stores of `seed`-chosen lengths, mostly of the system record (one in eight of another), so the
 /// records written rarely sit on the oldest pages and collections copy them.
 fn aged(seed: u64) -> Vec<u8> {
     let mut rng = Lcg(seed);
     let mut map = map_on(vec![0xFF; LEN], false);
     for (i, key) in RecordKey::ALL.into_iter().enumerate() {
-        let len = rng.next(MAX_RECORD_LEN / 4) + 1;
+        let len = rng.next(max_record_len(key) / 4) + 1;
         run(&mut map, &Step::Store(key, body(len, i as u8 + 1))).unwrap();
     }
     for i in 0..30 + rng.next(30) {
         let key = match rng.next(8) {
             0 => RecordKey::ALL[rng.next(RecordKey::ALL.len())],
-            _ => RecordKey::User,
+            _ => RecordKey::System,
         };
-        let len = rng.next(MAX_RECORD_LEN) + 1;
+        let len = rng.next(max_record_len(key)) + 1;
         run(&mut map, &Step::Store(key, body(len, (i % 0x7F) as u8 + 1))).unwrap();
     }
     image(&mut map)
@@ -381,7 +381,7 @@ fn steps() -> impl Strategy<Value = Vec<Step>> {
                 if kind == 0 {
                     Step::Erase(key)
                 } else {
-                    Step::Store(key, body(len, fill))
+                    Step::Store(key, body(len.min(max_record_len(key)), fill))
                 }
             })
             .collect()
@@ -430,19 +430,19 @@ proptest! {
 
 /// Design D17 test 1 on fixed seeds, with the collections counted (`--nocapture`). One store
 /// collects at most once in this geometry: after the oldest page is migrated, the new page holds
-/// at most the five newest items (under 2.7 KiB) and the item fits; a store that also redoes an
+/// at most the newest item of each kind (under 2.7 KiB) and the item fits; a store that also redoes an
 /// interrupted migration erases twice (`a_migration_redone_inside_a_store_runs_the_guard`).
 #[test]
 fn the_key_cache_changes_no_write_on_fixed_seeds() {
     let mut all = DiffSeen::default();
     for seed in 0..12 {
         let mut rng = Lcg(seed ^ 0x5A5A);
-        let steps: Vec<Step> = (0..40)
+        let steps: Vec<Step> = (0..70)
             .map(|i| {
                 let key = RecordKey::ALL[rng.next(RecordKey::ALL.len())];
                 Step::Store(
                     key,
-                    body(rng.next(MAX_RECORD_LEN) + 1, (i % 0x7F) as u8 + 1),
+                    body(rng.next(max_record_len(key)) + 1, (i % 0x7F) as u8 + 1),
                 )
             })
             .collect();
@@ -465,7 +465,7 @@ fn the_key_cache_changes_no_write_on_fixed_seeds() {
 #[test]
 #[cfg_attr(feature = "crate-cache-asserts", ignore = "fault injection")]
 fn power_cuts_in_a_collecting_store_reboot_the_same() {
-    let step = Step::Store(RecordKey::Installer, body(200, 0x21));
+    let step = Step::Store(RecordKey::Installer, body(120, 0x21));
     let next = Step::Store(RecordKey::User, body(60, 0x33));
     for seed in 0..4 {
         let image = before_collection(seed, &step);
@@ -497,7 +497,7 @@ fn power_cuts_in_a_collecting_store_reboot_the_same() {
 #[test]
 #[cfg_attr(feature = "crate-cache-asserts", ignore = "fault injection")]
 fn a_dropped_or_failed_call_of_a_collecting_store_gives_the_same_outcome() {
-    let step = Step::Store(RecordKey::Installer, body(200, 0x21));
+    let step = Step::Store(RecordKey::Installer, body(120, 0x21));
     for seed in 0..4 {
         let image = before_collection(seed, &step);
         let calls = outcome(&mut map_on(image.clone(), false), &step)
@@ -612,7 +612,7 @@ proptest! {
 #[test]
 #[cfg_attr(feature = "crate-cache-asserts", ignore = "fault injection")]
 fn a_migration_redone_inside_a_store_runs_the_guard() {
-    let step = Step::Store(RecordKey::Installer, body(200, 0x21));
+    let step = Step::Store(RecordKey::Installer, body(120, 0x21));
     let next = Step::Store(RecordKey::User, body(60, 0x33));
     let mut redone = 0;
     for seed in 0..8 {
@@ -663,7 +663,7 @@ fn more_key_bytes_than_cache_slots_change_no_write() {
         let config = MapConfig::new(0..LEN as u32);
         let mut raw = MapStorage::<u8, _, _>::new(&mut ram, config, Cache::new_uncached());
         let mut buf = [0u8; DATA_BUFFER_LEN];
-        for code in [0x30u8, 0x50, 0x60] {
+        for code in [0x30u8, 0x50, 0x90] {
             let value = [code, 0, 0, 0x00];
             raw.store_item(&mut buf, &code, &&value[..]).await.unwrap();
         }
@@ -674,7 +674,7 @@ fn more_key_bytes_than_cache_slots_change_no_write() {
     }
     let steps: Vec<Step> = (0..150)
         .map(|i| {
-            let key = [RecordKey::User, RecordKey::System][i % 2];
+            let key = [RecordKey::Mqtt, RecordKey::System][i % 2];
             Step::Store(key, body(300 + i, (i % 0x7F) as u8 + 1))
         })
         .collect();
@@ -692,7 +692,7 @@ fn more_key_bytes_than_cache_slots_change_no_write() {
         let config = MapConfig::new(0..LEN as u32);
         let mut raw = MapStorage::<u8, _, _>::new(&mut ram, config, Cache::new_uncached());
         let mut buf = [0u8; DATA_BUFFER_LEN];
-        for code in [0x30u8, 0x50, 0x60] {
+        for code in [0x30u8, 0x50, 0x90] {
             let value = raw.fetch_item::<&[u8]>(&mut buf, &code).await.unwrap();
             assert_eq!(value, Some(&[code, 0, 0, 0x00][..]));
         }
@@ -874,7 +874,7 @@ fn regression_case(regressed: RecordKey) -> (Vec<u8>, Step, Vec<u8>, Vec<u8>) {
 #[test]
 #[cfg_attr(feature = "crate-cache-asserts", ignore = "fault injection")]
 fn scenario_collection_that_loses_a_record_latches() {
-    let step = Step::Store(RecordKey::Installer, body(200, 0x21));
+    let step = Step::Store(RecordKey::Installer, body(120, 0x21));
     let mut tried = 0;
     for seed in 0..6 {
         let image = before_collection(seed, &step);
@@ -894,7 +894,7 @@ fn scenario_collection_that_loses_a_record_latches() {
             let seen = boot(o.image, key_cache).0.unwrap();
             assert!(seen.iter().all(|(k, _)| *k != lost), "{at}: {seen:?}");
             assert!(
-                seen.contains(&(RecordKey::Installer, body(200, 0x21))),
+                seen.contains(&(RecordKey::Installer, body(120, 0x21))),
                 "{at}"
             );
         }
@@ -967,7 +967,7 @@ fn a_regression_of_credentials_or_provisioning_keeps_the_older_value_latched() {
 #[test]
 #[cfg_attr(feature = "crate-cache-asserts", ignore = "fault injection")]
 fn a_collection_loss_on_an_error_exit_latches() {
-    let step = Step::Store(RecordKey::Installer, body(200, 0x21));
+    let step = Step::Store(RecordKey::Installer, body(120, 0x21));
     for seed in 0..6 {
         let image = before_collection(seed, &step);
         let calls = outcome(&mut map_on(image.clone(), false), &step).calls;
@@ -1024,7 +1024,7 @@ fn a_failed_guard_with_a_store_that_does_not_read_back_is_corrupted() {
 #[test]
 #[cfg_attr(feature = "crate-cache-asserts", ignore = "fault injection")]
 fn a_collection_that_leaves_the_map_unsound_is_corrupted() {
-    let step = Step::Store(RecordKey::Installer, body(200, 0x21));
+    let step = Step::Store(RecordKey::Installer, body(120, 0x21));
     let mut cases = 0;
     for seed in 0..40 {
         let image = before_collection(seed, &step);
@@ -1071,7 +1071,7 @@ fn a_collection_that_leaves_the_map_unsound_is_corrupted() {
 #[test]
 #[cfg_attr(feature = "crate-cache-asserts", ignore = "fault injection")]
 fn refused_reads_in_the_guard_latch_only_when_they_last() {
-    let step = Step::Store(RecordKey::Installer, body(200, 0x21));
+    let step = Step::Store(RecordKey::Installer, body(120, 0x21));
     let image = before_collection(1, &step);
     for (refused, latched) in [(1, false), (2, false), (3, false), (u32::MAX, true)] {
         for key_cache in [true, false] {
@@ -1134,11 +1134,11 @@ fn refused_after_the_write(image: Vec<u8>, step: &Step, swap: Option<(Vec<u8>, V
 #[cfg_attr(feature = "crate-cache-asserts", ignore = "fault injection")]
 fn a_store_whose_read_back_is_refused_is_stored_and_latched() {
     let image = aged(3);
-    let step = Step::Store(RecordKey::Installer, body(200, 0x23));
+    let step = Step::Store(RecordKey::Installer, body(120, 0x23));
     assert_eq!(outcome(&mut map_on(image.clone(), true), &step).erases(), 0);
     let seen = refused_after_the_write(image.clone(), &step, None).unwrap();
     assert!(
-        seen.contains(&(RecordKey::Installer, body(200, 0x23))),
+        seen.contains(&(RecordKey::Installer, body(120, 0x23))),
         "{seen:?}"
     );
     // Refused a few times only: the read-back is tried again, nothing latches.
@@ -1157,11 +1157,11 @@ fn a_store_whose_read_back_is_refused_is_stored_and_latched() {
 #[test]
 #[cfg_attr(feature = "crate-cache-asserts", ignore = "fault injection")]
 fn a_collecting_store_whose_guard_cannot_read_is_stored_and_latched() {
-    let step = Step::Store(RecordKey::Installer, body(200, 0x21));
+    let step = Step::Store(RecordKey::Installer, body(120, 0x21));
     let image = before_collection(1, &step);
     let seen = refused_after_the_write(image, &step, None).unwrap();
     assert!(
-        seen.contains(&(RecordKey::Installer, body(200, 0x21))),
+        seen.contains(&(RecordKey::Installer, body(120, 0x21))),
         "{seen:?}"
     );
     assert_eq!(seen.len(), RecordKey::ALL.len(), "{seen:?}");
