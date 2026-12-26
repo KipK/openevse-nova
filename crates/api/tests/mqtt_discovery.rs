@@ -946,7 +946,9 @@ fn every_announcement_fits() {
         }
     }
     // The transmit arena, 1024 B: the two optional SUBSCRIBE left unanswered (topic and 10 B),
-    // then the publish header (5 B reserved, the topic length, the MQTT 5 properties).
+    // then the publish header (5 B reserved, the topic length, the MQTT 5 properties). Four vehicle
+    // topics left unanswered too take up to 248 B more: with every text at its bound, an
+    // announcement may then not fit; the firmware skips it, and the session goes on.
     let unanswered = (32 + "/set/+".len() + 10) + ("homeassistant/status".len() + 10);
     assert!(unanswered + 8 + largest.0 <= 1024, "{largest:?}");
     println!("largest announcement: {} B, {}", largest.0, largest.1);

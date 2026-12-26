@@ -342,9 +342,10 @@ fn solar_now() -> Result<(evse_core::solar::Settings, u16), ApiError> {
 }
 
 /// A PUT of either part of the MQTT record, or of the vehicle record, up to the wait for
-/// `mqtt::RESULT`. The returned guard is held until that verdict: with it, and with the manager refusing a second MQTT job
-/// while one is staged, a PUT only ever reads its own. A function of its own so the parsed
-/// settings (about 500 B) are never held in the handler's future across its `.await`.
+/// `mqtt::RESULT`. The returned guard is held until that verdict: with it, and with the manager
+/// refusing a second job of either record while one is staged, a PUT only ever reads its own. A
+/// function of its own so the parsed settings (about 500 B) are never held in the handler's future
+/// across its `.await`.
 #[inline(never)]
 fn begin_mqtt_put(
     buf: &[u8],
