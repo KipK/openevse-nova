@@ -1,7 +1,7 @@
 //! The provisioning access point's DHCP server (change `m1-firmware-integration`, task 5.1,
 //! design D10, D11): without it a phone that joined the access point gets no address and cannot
-//! reach the HTTP server. `edge-dhcp` (no_std, no alloc, MIT OR Apache-2.0, the family of the
-//! `edge-mdns` responder) runs over `edge-nal-embassy`'s UDP socket on the access point's stack.
+//! reach the HTTP server. `edge-dhcp` (no_std, no alloc, MIT OR Apache-2.0, from the `edge-net`
+//! family) runs over `edge-nal-embassy`'s UDP socket on the access point's stack.
 //!
 //! Leases: 4 addresses (`.2` to `.5`), the same number as the radio's cap of 4 associated clients
 //! (`config::wifi::AP_MAX_CLIENTS`), so a client that is associated can always get one; the table is 4

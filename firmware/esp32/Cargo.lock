@@ -500,21 +500,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "edge-mdns"
-version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ecb039f13789309d485dced905585dfbd8b902b5d0e46da819cfb69aba7595f4"
-dependencies = [
- "domain",
- "edge-nal",
- "embassy-futures",
- "embassy-sync 0.8.0",
- "embassy-time",
- "heapless 0.9.4",
- "rand_core 0.10.1",
-]
-
-[[package]]
 name = "edge-nal"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1718,7 +1703,6 @@ dependencies = [
  "config",
  "critical-section",
  "edge-dhcp",
- "edge-mdns",
  "edge-nal",
  "edge-nal-embassy",
  "embassy-executor",

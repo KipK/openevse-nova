@@ -92,7 +92,8 @@ embassy-net-driver = "=0.2.0"
 # release, about 40 B of static resources, no patch.
 # `auto-icmp-echo-reply`: both stacks (station and access point) answer a ping (`m1-web-ui` task 3.7, a
 # diagnostic; +528 B on `release esp32`); a crates.io feature of the same release, no patch.
-embassy-net = { version = "=0.9.1", features = ["log", "dhcpv4", "dhcpv4-hostname", "dns", "proto-ipv4", "medium-ethernet", "tcp", "udp", "auto-icmp-echo-reply"] }
+# `multicast`: the mDNS group (`mdns.rs`).
+embassy-net = { version = "=0.9.1", features = ["log", "dhcpv4", "dhcpv4-hostname", "dns", "proto-ipv4", "medium-ethernet", "tcp", "udp", "multicast", "auto-icmp-echo-reply"] }
 # `release_max_level_info`: Debug and Trace records are compiled out of every image kind. `main.rs` fixes the
 # level at Info, so they were never printed; -31,648 B on `release esp32` (change `flash-build-settings` D1).
 log = { version = "=0.4.35", features = ["release_max_level_info"] }
@@ -126,12 +127,9 @@ esp-radio-rtos-driver = "=0.5.0"
 rtos-trace = { version = "=0.2.0", optional = true }
 # The async NOR flash traits `ParkedFlash` implements for the record map; already in the tree.
 embedded-storage-async = "=0.4.2"
-# mDNS responder (task 4.3, design D11): `<hostname>.local` and `_http._tcp`. no_std, no alloc,
-# MIT OR Apache-2.0, maintained (0.9.0 and 0.9.1 released 2026-11-28), the same versions the M0
-# spike measured. `domain` (heapless) and `rand_core` come with it. Size: design D14 (task 4.3).
-edge-mdns = "=0.9.0"
+# UDP sockets of the access point's DHCP and DNS servers (`ap_dhcp.rs`). no_std, no alloc.
 edge-nal = "=0.7.0"
-edge-nal-embassy = { version = "=0.9.1", default-features = false, features = ["proto-ipv4", "medium-ethernet", "udp", "multicast"] }
+edge-nal-embassy = { version = "=0.9.1", default-features = false, features = ["proto-ipv4", "medium-ethernet", "udp"] }
 # MQTT client (`m2-mqtt-client` D1, owner decision 2026-12-19): no_std, no alloc, MIT, MQTT 5 and
 # 3.1.1, async over `embedded-io-async` 0.7 and `embassy-time` 0.5 (both in the tree). `defmt` is a
 # default feature and stays off. +28,896 B on `release esp32` measured by probe 0.1 (task 0.1).

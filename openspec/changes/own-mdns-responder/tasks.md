@@ -11,8 +11,10 @@
 
 ## 2. Firmware
 
-- [ ] 2.1 Rewrite `firmware/esp32/src/mdns.rs` on embassy-net's UDP socket (design D5 to D7), remove `edge-mdns` from `Cargo.toml` (the `multicast` feature moves to `embassy-net`), and correct the comments that name it (`crates/api/Cargo.toml`, `ap_dhcp.rs`). Check: `release esp32` and `test esp32s3` build, clippy passes, `edge-mdns` is gone from `Cargo.lock` [L1]
-- [ ] 2.2 Record here the size and the static RAM of `release esp32`, before and after. Check: gain of at least 20,000 B; otherwise stop and tell the owner [L1]
+- [x] 2.1 Rewrite `firmware/esp32/src/mdns.rs` on embassy-net's UDP socket (design D5 to D7), remove `edge-mdns` from `Cargo.toml` (the `multicast` feature moves to `embassy-net`), and correct the comments that name it (`crates/api/Cargo.toml`, `ap_dhcp.rs`). Check: `release esp32` and `test esp32s3` build, clippy passes, `edge-mdns` is gone from `Cargo.lock` [L1]
+      Done: `release esp32` and `test esp32s3` build, clippy passes on both (`NOVA_LINT=1`), no `edge-mdns` in `Cargo.lock`.
+- [x] 2.2 Record here the size and the static RAM of `release esp32`, before and after. Check: gain of at least 20,000 B; otherwise stop and tell the owner [L1]
+      Done: image 1,340,016 to 1,306,608 B (-33,408 B, headroom 116,256 B); static RAM (`.data` + `.data.wifi` + `.bss`) 162,604 to 160,716 B (-1,888 B). Free heap and stack high-water marks not measured.
 
 ## 3. Emulator
 
