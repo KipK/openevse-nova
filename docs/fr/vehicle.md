@@ -130,6 +130,8 @@ Nova arrête seulement sur une **nouvelle** valeur envoyée après le branchemen
 
 Après **Reprendre sans limite**, il ne reste aucune limite. Si une de vos automatisations règle la limite encore et encore, elle arrêtera de nouveau la charge.
 
+Une automatisation doit répéter **une seule limite**. Si elle répète à la fois 80 % et 300 km, chacune remplace l’autre : une charge arrêtée reprend, puis s’arrête à nouveau.
+
 ## Quand le broker refuse
 
 Si votre broker a des règles d’accès, autorisez Nova à **lire** chaque topic du véhicule. Pour un fichier d’accès Mosquitto :

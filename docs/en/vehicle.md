@@ -130,6 +130,8 @@ Nova stops only on a **new** value sent after you plug in.
 
 After **Resume without limit**, no limit is left. If an automation of yours sets the limit again and again, it will stop the charge again.
 
+An automation should repeat **one limit only**. If it repeats both 80 % and 300 km, each replaces the other: a stopped charge starts again, then stops again.
+
 ## When the broker refuses
 
 If your broker has access rules, allow Nova to **read** each vehicle topic. For a Mosquitto access file:
