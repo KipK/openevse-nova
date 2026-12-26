@@ -256,7 +256,7 @@ fn scenario_meter_back_after_a_stop() {
 #[test]
 fn scenario_topic_of_a_set_limit_removed_during_a_charge() {
     // The MQTT settings stored: a new revision, no reading kept.
-    let store_topics = |h: &mut ChargerHarness, configured: u8| {
+    let store_topics = |h: &mut ChargerHarness, configured: u16| {
         let grid = h.grid.as_mut().unwrap();
         grid.rev += 1;
         grid.configured = configured;

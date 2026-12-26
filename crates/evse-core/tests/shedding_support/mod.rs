@@ -11,9 +11,9 @@ use rapi::link::Observed;
 pub use Quantity::{GridCurrentL1, GridCurrentL2, GridCurrentL3, GridPower, GridPowerLimit};
 
 pub const STEP_MS: u64 = 250;
-pub const ALL_TOPICS: u8 = 0b11_1111;
+pub const ALL_TOPICS: u16 = 0b11_1111;
 
-pub fn bits(topics: &[Quantity]) -> u8 {
+pub fn bits(topics: &[Quantity]) -> u16 {
     topics.iter().fold(0, |b, q| b | 1 << q.index())
 }
 
@@ -35,7 +35,7 @@ pub struct Unit {
     pub settings: Settings,
     pub cells: [Option<RawReading>; Quantity::COUNT],
     pub rev: u32,
-    pub configured: u8,
+    pub configured: u16,
     pub phases: u8,
     pub voltage_mv: u32,
     /// What `$GG` tells each second; `None`: nothing comes.

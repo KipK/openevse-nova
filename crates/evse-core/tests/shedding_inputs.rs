@@ -9,7 +9,7 @@ use rapi::link::Observed;
 use InputStatus::{Error, Live, Missing, Stale, Waiting};
 use Quantity::{GridCurrentL1, GridCurrentL2, GridCurrentL3, GridPower, GridPowerLimit};
 
-const ALL_TOPICS: u8 = 0b11_1111;
+const ALL_TOPICS: u16 = 0b11_1111;
 
 type Readings = [Option<RawReading>; Quantity::COUNT];
 

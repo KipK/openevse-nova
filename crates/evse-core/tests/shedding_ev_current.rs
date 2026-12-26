@@ -6,7 +6,7 @@ use evse_core::shedding::inputs::GridInputs;
 use proptest::prelude::*;
 use rapi::link::Observed;
 
-const POWER_ONLY: u8 = 1;
+const POWER_ONLY: u16 = 1;
 const DELAY_S: u16 = 600;
 
 /// Core 1's turns: the window, the power input and the last `$GG`.

@@ -61,6 +61,10 @@
 //! mode Normal stop deciding, by the clock, the goal or a Boost, a resume whose `$FE` got no final
 //! answer is dropped: the external stop is back (D6b).
 //!
+//! Change `m3-vehicle-data` (group 1): the values of the car come with the grid readings. [`vehicle`]
+//! says from the messages when each is available and when the car got to the target of a limit;
+//! [`limit`] follows a limit by one of them, and judges the answer to each of those commands.
+//!
 //! Change `m1-debug-console` (task 2.5): debug-console frames are recorded apart
 //! (`console_sent`), not in `sent`, and the state changes they cause are
 //! [`Cause::Console`], so a console `$FS` is an external stop in the oracles. They are
@@ -74,6 +78,7 @@ pub mod flash;
 pub mod house;
 pub mod limit;
 pub mod unlock;
+pub mod vehicle;
 pub mod week;
 
 use crate::link_support::{parse_frame, Cause, FakeController};
@@ -192,7 +197,7 @@ pub struct Grid {
     pub settings: Settings,
     pub solar: solar::Settings,
     pub rev: u32,
-    pub configured: u8,
+    pub configured: u16,
     pub readings: [Option<RawReading>; Quantity::COUNT],
 }
 
@@ -325,6 +330,8 @@ pub struct ChargerHarness {
     /// The oracles of [`crash`]; `None`: off.
     pub crashes: Option<crash::Crashes>,
     pub limit: limit::Limit,
+    /// Handed over with the grid readings: no message, unless a test sends one.
+    pub vehicle: vehicle::Vehicle,
     pub flash: flash::Flash,
     /// What the next restart finds stored: nothing, unless a test says so.
     pub stored: flash::Stored,
@@ -419,6 +426,7 @@ impl ChargerHarness {
             resent_above_cap: false,
             crashes: None,
             limit: limit::Limit::default(),
+            vehicle: vehicle::Vehicle::default(),
             flash: flash::Flash::new(flash::Stored::default()),
             stored: flash::Stored::default(),
             unlocks: Vec::new(),
@@ -494,7 +502,9 @@ impl ChargerHarness {
         self.pauses.clear();
         self.decision.restart(settings.mode);
         self.limit.restart(&stored);
-        self.limit.follow(&self.ch, self.now);
+        self.vehicle.restart();
+        self.vehicle.follow(&self.ch, self.now);
+        self.limit.follow(&self.ch, self.now, &self.vehicle);
         self.flash = flash::Flash::new(stored);
         self.run_frames.clear();
         self.active_reads.clear();
@@ -516,7 +526,14 @@ impl ChargerHarness {
     pub fn command(&mut self, cmd: Command) -> Result<u32, Rejected> {
         let was_off = self.mode_off;
         let outlives_start = cmd == Command::Resume && self.only_a_start_keeps();
+        let expected = match cmd {
+            Command::SetSessionLimit(value) => self.limit.answer(value, &self.vehicle, self.now),
+            _ => None,
+        };
         let r = self.ch.command(self.now, cmd);
+        if let Some(expected) = expected {
+            assert_eq!(r.map(|_| ()), expected, "{cmd:?} at {}", self.now);
+        }
         if r.is_ok() {
             let decides = match cmd {
                 Command::SetMode(Mode::Normal | Mode::Solar | Mode::Scheduled) => was_off,
@@ -662,6 +679,9 @@ impl ChargerHarness {
             self.ch
                 .observe_grid(grid.rev, grid.configured, &grid.readings);
         }
+        self.vehicle.hand_over(&mut self.ch);
+        // Judged now: a press read in this turn finds the limit reached.
+        self.limit.judge(&self.vehicle, self.now);
     }
 
     /// Core 0 stored this schedule: a control turn.
@@ -1155,7 +1175,8 @@ impl ChargerHarness {
             self.now
         );
         // Its resumes are among the events.
-        self.limit.follow(&self.ch, self.now);
+        self.vehicle.follow(&self.ch, self.now);
+        self.limit.follow(&self.ch, self.now, &self.vehicle);
         self.flash.follow(&self.ch, self.now);
         let given = decision::Given {
             now_ms: self.now,
