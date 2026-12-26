@@ -278,9 +278,10 @@ class Feeder:
 
 class StubBroker:
     """A broker for one client at a time that does what Mosquitto never does (`m3-mqtt-discovery` 3.2): it refuses the
-    subscriptions of `refuse` (0x87 under MQTT 5, 0x80 under 3.1.1), leaves those of `hold` without an answer, sends the
-    `(topic, payload)` messages of `before_suback[filter]` before it answers that filter, and `publish` sends several
-    messages in one write. `options` is the options byte of each subscription. It routes nothing. Everything is at QoS 0."""
+    subscriptions of `refuse` (0x87 under MQTT 5, 0x80 under 3.1.1), leaves those of `hold` without an answer until
+    `answer`, sends the `(topic, payload)` messages of `before_suback[filter]` before it answers that filter, and
+    `publish` sends several messages in one write. `options` is the options byte of each subscription. It routes nothing.
+    Everything is at QoS 0."""
 
     def __init__(self, refuse: tuple[str, ...] = (), hold: tuple[str, ...] = (),
                  before_suback: dict[str, list[tuple[str, str]]] | None = None):
@@ -290,6 +291,7 @@ class StubBroker:
         self.subscriptions: list[str] = []
         self.options: dict[str, int] = {}
         self.messages: list[Message] = []
+        self._held: dict[str, bytes] = {}
         self._v5 = False
         self._client: socket.socket | None = None
         self._listener = socket.create_server(("127.0.0.1", 0))
@@ -339,16 +341,24 @@ class StubBroker:
             self.subscriptions.append(topic_filter)
             self.publish(*self.before_suback.get(topic_filter, []))
             if topic_filter in self.hold:
-                return
-            code = 0 if topic_filter not in self.refuse else 0x87 if self._v5 else 0x80
-            answer = body[:2] + (b"\0" if self._v5 else b"") + bytes([code])
-            self._client.sendall(bytes([0x90, len(answer)]) + answer)
+                self._held[topic_filter] = body[:2]
+            else:
+                self._suback(body[:2], topic_filter not in self.refuse)
         elif kind == 3:  # PUBLISH
             topic, at = self._text(body, 0)
             payload = body[at + 1 + body[at]:] if self._v5 else body[at:]
             self.messages.append(Message(time.monotonic(), bool(head & 1), topic, payload.decode()))
         elif kind == 12:  # PINGREQ
             self._client.sendall(bytes([0xD0, 0]))
+
+    def _suback(self, packet_id: bytes, accept: bool) -> None:
+        code = 0 if accept else 0x87 if self._v5 else 0x80
+        answer = packet_id + (b"\0" if self._v5 else b"") + bytes([code])
+        self._client.sendall(bytes([0x90, len(answer)]) + answer)
+
+    def answer(self, topic_filter: str, accept: bool) -> None:
+        """The late answer to a subscription of `hold`."""
+        self._suback(self._held.pop(topic_filter), accept)
 
     @staticmethod
     def _text(body: bytes, at: int) -> tuple[str, int]:

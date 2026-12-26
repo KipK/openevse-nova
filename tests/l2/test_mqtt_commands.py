@@ -353,10 +353,14 @@ def _refused(unit) -> dict | None:
 
 
 def _reads_and_publishes(unit, stub: StubBroker, value: int) -> None:
-    """The session goes on: a meter value is read, and the unit is still on its first connection."""
-    stub.publish((METER, str(value)))
-    wait_until(lambda: (r := readings_of(unit)["grid_power"]) and r["value_milli"] == value * 1000, timeout_s=5,
-               what="a meter value read", step_s=0.2)
+    """The session goes on: a meter value, new at each call, is read, then published as `grid_power_w` (solar charging is
+    on), at most 5 s after the last one, and the unit is still on its first connection."""
+    def published() -> bool:
+        stub.publish((METER, str(value)))
+        return stub.latest(f"{BASE}/grid_power_w") == str(value)
+
+    wait_until(published, timeout_s=20, what=f"{value} W in a new state message", step_s=0.5)
+    assert readings_of(unit)["grid_power"]["value_milli"] == value * 1000
     assert stub.connections == 1
 
 
@@ -410,12 +414,49 @@ def test_scenario_command_during_the_connection(chain):
         _wait(unit, lambda s: s["limits"]["permanent_ma"] == 9_000 and s["session_limit"], "both commands applied")
         assert status_of(unit)["dropped"]["unknown_topic"] == unknown
         assert not _refused(unit)
-        # Meter values are read while the answer is awaited, and commands taken.
-        _reads_and_publishes(unit, stub, 1234)
+        # Commands are taken while the answer is awaited, and meter values read.
         stub.publish((f"{SET}/clear_session_limit", "PRESS"), (f"{SET}/current_limit_ma", "16000"))
         _wait(unit, lambda s: s["limits"]["permanent_ma"] == 16_000 and not s["session_limit"], "commands applied")
+        _reads_and_publishes(unit, stub, 1234)
         status = wait_until(lambda: _refused(unit), timeout_s=SUBSCRIBE_WAIT_S + 5,
                             what="no answer counted as a refusal", step_s=0.5)
         assert status["state"] == "connected" and not status["commands_refused"], status
         _reads_and_publishes(unit, stub, 1235)
+    _home(unit)
+
+
+def _refused_at(unit) -> int:
+    """When the last subscription was refused, in ms of the session."""
+    status = _refused(unit)
+    return status["connected_for_ms"] - status["last_error_age_ms"]
+
+
+@pytest.mark.parametrize("accept", [True, False], ids=["accepted", "refused"])
+def test_command_topic_answered_late(chain, accept):
+    """Design D5: the command topic has no answer in 10 s and counts as refused. Accepted later, `commands_refused` is
+    cleared and commands act. Refused later, while Home Assistant's topic waits for its own answer, it stays, and that
+    other topic is not taken for refused."""
+    unit = chain
+    with StubBroker(hold=(FILTER, HOME_ASSISTANT)) as stub:
+        _use(unit, stub)
+        status = wait_until(lambda: _refused(unit), timeout_s=SUBSCRIBE_WAIT_S + 5, what="no answer counted as a refusal",
+                            step_s=0.5)
+        assert status["commands_refused"], status
+        wait_until(lambda: HOME_ASSISTANT in stub.subscriptions, timeout_s=5, what="the start topic asked", step_s=0.1)
+        given_up = _refused_at(unit)
+        stub.answer(FILTER, accept)
+        if accept:
+            wait_until(lambda: not status_of(unit)["commands_refused"], timeout_s=5, what="commands accepted late",
+                       step_s=0.2)
+            stub.publish((f"{SET}/current_limit_ma", "9000"))
+            _wait(unit, lambda s: s["limits"]["permanent_ma"] == 9_000, "a command applied")
+            stub.publish((f"{SET}/current_limit_ma", "16000"))
+            _wait(unit, lambda s: s["limits"]["permanent_ma"] == 16_000, "a command applied")
+        else:
+            time.sleep(2)
+            assert status_of(unit)["commands_refused"]
+        stub.answer(HOME_ASSISTANT, True)
+        time.sleep(1)
+        assert abs(_refused_at(unit) - given_up) <= 100, "the start topic was taken for refused"
+        _reads_and_publishes(unit, stub, 1234)
     _home(unit)
