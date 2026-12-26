@@ -170,6 +170,18 @@ describe('the Charge screen', () => {
   });
 });
 
+describe('the remaining time in the details', () => {
+  // The page's clock ticks once a second: a state that arrives between two ticks is newer than it.
+  it.each([null, 30])('scenario_remaining_time_not_available, and %s s just received', async left => {
+    await start(state(car()));
+    await advance(1500);
+    await send(state(car({ charge_time_left_s: left })));
+    const text = await details();
+    expect(text.includes('Timeleft')).toBe(left !== null);
+    expect(text).not.toContain('2min');
+  });
+});
+
 describe('the limit window', () => {
   const open = async (first: Json) => {
     await start(first);
@@ -252,6 +264,47 @@ describe('the limit window', () => {
     expect(note()).toBe('');
     for (let i = 0; i < 10; i++) await fireEvent.click(button('Increase: Battery')!);
     expect(note()).toBe('The car stops at 80%.');
+  });
+
+  const mark = () => document.querySelector<HTMLElement>('.panel .track .marks span');
+  const legend = () => document.querySelector('.panel .legend')!.textContent!.replace(/\s+/g, ' ');
+
+  // The positions are 1, 5, 10 ... 100 %: twenty steps.
+  it.each([[1, 0], [87, 17.4], [90, 18], [100, 20]])('scenario_car_limit_marked at %i %%', async (limit, step) => {
+    await open(state(car({ charge_limit_pct: limit })));
+    await fireEvent.click(button('Battery')!);
+    expect(parseFloat(mark()!.style.left)).toBeCloseTo(step * 5);
+    expect(legend()).toContain(`Car: ${limit}%`);
+    expect(mark()!.closest('[aria-hidden="true"]')).toBeTruthy();
+    expect(mark()!.tabIndex).toBe(-1);
+  });
+
+  it('scenario_mark_does_not_bound_the_choice', async () => {
+    fake.http.on('POST', command, json(200, { settings_rev: 9 }));
+    await open(state(car({ charge_limit_pct: 80 })));
+    await fireEvent.click(button('Battery')!);
+    for (let i = 0; i < 30; i++) await fireEvent.click(button('Increase: Battery')!);
+    await fireEvent.click(button('Apply limit')!);
+    await advance(0);
+    expect(post()).toEqual({ soc_pct: 100 });
+  });
+
+  it.each([null, 0])('scenario_no_mark without a car limit (%s)', async limit => {
+    await open(state(car({ charge_limit_pct: limit, range_km: 312, range_age_s: 3 })));
+    for (const kind of ['Battery', 'Range', 'Energy', 'Duration']) {
+      await fireEvent.click(button(kind)!);
+      expect(mark()).toBeNull();
+      expect(legend()).not.toContain('Car:');
+    }
+  });
+
+  it('scenario_no_mark on the other kinds', async () => {
+    await open(state(car({ charge_limit_pct: 80, range_km: 312, range_age_s: 3 })));
+    for (const kind of ['Range', 'Energy', 'Duration']) {
+      await fireEvent.click(button(kind)!);
+      expect(mark()).toBeNull();
+      expect(legend()).not.toContain('Car:');
+    }
   });
 
   it.each([[80, true], [90, false]] as const)('a limit reached at 80 asked again at %i: confirmed %s', async (asked, confirmed) => {

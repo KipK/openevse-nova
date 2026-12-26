@@ -24,7 +24,7 @@
 {/snippet}
 
 {#snippet amount(name: string, stops: number[], fine: number, value: number, format: (value: number) => string,
-  set: (value: number) => void, disabled: boolean)}
+  set: (value: number) => void, disabled: boolean, mark?: { at: number; text: string })}
   {@const last = stops.length - 1}
   {@render stepper(name, format(value), disabled, value <= stops[0], value >= stops[last], by => {
     // To the next or previous fine step, also from a value set elsewhere.
@@ -36,8 +36,18 @@
   <div class="track">
     <input type="range" aria-label={name} max={last} value={at} aria-valuetext={format(value)}
       {disabled} oninput={event => set(stops[event.currentTarget.valueAsNumber])} />
+    {#if mark}
+      <!-- On the thumb's scale: the positions are even, the values between two of them are not. -->
+      {@const below = Math.min(stops.filter(stop => stop <= mark.at).length, last) - 1}
+      {@const position = below + (mark.at - stops[below]) / (stops[below + 1] - stops[below])}
+      <div class="marks" aria-hidden="true"><span class="key" style:left={`${position * 100 / last}%`}></span></div>
+    {/if}
   </div>
-  <div class="legend"><span>{format(stops[0])}</span><span>{format(stops[last])}</span></div>
+  <div class="legend">
+    <span>{format(stops[0])}</span>
+    {#if mark}<span><i class="key"></i> {mark.text}</span>{/if}
+    <span>{format(stops[last])}</span>
+  </div>
 {/snippet}
 
 <style>
@@ -52,4 +62,7 @@
   }
   button:not(:disabled) { cursor: pointer; }
   button:disabled { color: var(--muted); }
+  /* The tick of a value on the track, and the same beside its label. Above the thumb, clear of the legend. */
+  .key { display: inline-block; width: 3px; height: 9px; background: var(--ink); }
+  .marks .key { height: 9px; margin-top: -28px; translate: -50%; }
 </style>

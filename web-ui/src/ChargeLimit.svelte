@@ -62,9 +62,9 @@
   const usable = $derived(!isCarKind(by) || vehicle?.[by] != null);
   const target = $derived(draft.targets[by] ?? limitTarget(snapshot?.session_limit, by)
     ?? { s: 7200, wh: 10_000, soc_pct: 80, range_km: 200, range_mi: 200 }[by]);
-  // The car's own limit, in %, stops the charge before a higher target.
-  const carStops = $derived(by === 'soc_pct' && usable && vehicle?.charge_limit_pct != null && vehicle.charge_limit_pct < target
-    ? vehicle.charge_limit_pct : null);
+  // The car's own limit, in %, is marked on the slider and stops the charge before a higher target. Below 1 it is ignored.
+  const carLimit = $derived(by === 'soc_pct' && vehicle?.charge_limit_pct || null);
+  const carStops = $derived(usable && carLimit !== null && carLimit < target ? carLimit : null);
   const command: Command = $derived(draft.kind === 'session' ? { kind: 'session-limit', by, target }
     : draft.kind === 'temporary' ? { kind: 'temporary-limit', limitMa: draft.amps * 1000, durationS: draft.duration }
     : { kind: 'permanent-limit', limitMa: draft.amps * 1000 });
@@ -159,7 +159,8 @@
       </div>
       {#if isCarKind(by)}
         {@render amount(t(kindName(by)), isRange(by) ? ranges : socs, isRange(by) ? 10 : 1, target,
-          value => carText(by as CarKind, value), editTarget, !canEdit || !usable)}
+          value => carText(by as CarKind, value), editTarget, !canEdit || !usable,
+          carLimit === null ? undefined : { at: carLimit, text: t('limit.car_mark', { value: carText('soc_pct', carLimit) }) })}
       {:else if by === 'wh'}
         {@render amount(t('limit.energy'), energies, 1000, target, kwh, editTarget, !canEdit)}
       {:else}
@@ -215,8 +216,6 @@
 </div>
 
 <style>
-  .marks { position: absolute; inset: 32px 16px auto; height: 7px; pointer-events: none; }
-  .marks span { position: absolute; width: 2px; height: 100%; background: var(--linestrong); }
   .marks .allowed-mark { width: 3px; height: 7px; background: var(--ink); }
   .installer-mark { right: 0; }
   .historical { color: var(--muted); }
