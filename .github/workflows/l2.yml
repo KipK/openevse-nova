@@ -63,10 +63,10 @@ jobs:
           set -euo pipefail
           mkdir -p ~/.cargo/bin
           base=https://github.com/esp-rs
-          curl -fsSL -o ~/.cargo/bin/espup "$base/espup/releases/download/v${ESPUP_VERSION}/espup-x86_64-unknown-linux-gnu"
+          curl -fsSL --retry 5 --retry-all-errors -o ~/.cargo/bin/espup "$base/espup/releases/download/v${ESPUP_VERSION}/espup-x86_64-unknown-linux-gnu"
           chmod +x ~/.cargo/bin/espup
           tmp=$(mktemp -d)
-          curl -fsSL -o "$tmp/espflash.zip" "$base/espflash/releases/download/v${ESPFLASH_VERSION}/espflash-x86_64-unknown-linux-gnu.zip"
+          curl -fsSL --retry 5 --retry-all-errors -o "$tmp/espflash.zip" "$base/espflash/releases/download/v${ESPFLASH_VERSION}/espflash-x86_64-unknown-linux-gnu.zip"
           unzip -q "$tmp/espflash.zip" -d "$tmp"
           install -m 0755 "$tmp/espflash" ~/.cargo/bin/espflash
           cargo install ldproxy --version "$LDPROXY_VERSION" --locked
@@ -137,8 +137,12 @@ jobs:
       - name: Install esp-emu ${{ env.ESP_EMU_VERSION }}
         run: |
           set -euo pipefail
-          curl -fsSL https://raw.githubusercontent.com/espressif/esp-emulator/main/install.sh \
-            | sh -s -- --version "$ESP_EMU_VERSION" --quiet
+          # The download answers 503 now and then (nightly 2026-12-26): five tries, then the check below fails.
+          for wait in 10 20 40 60 0; do
+            curl -fsSL https://raw.githubusercontent.com/espressif/esp-emulator/main/install.sh \
+              | sh -s -- --version "$ESP_EMU_VERSION" --quiet && break
+            sleep "$wait"
+          done
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           "$HOME/.local/bin/esp-emu" --version | grep -F "$ESP_EMU_VERSION"
 
