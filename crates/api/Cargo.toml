@@ -24,9 +24,10 @@ serde = { version = "1", default-features = false, features = ["derive"] }
 heapless = { version = "0.9.4", features = ["serde"] }
 # PBKDF2-HMAC-SHA256 for the installer PIN (design D11, task 4.1). RustCrypto: no_std, no alloc,
 # maintained; `hmac::Hmac` clones a pre-keyed state, which is what makes the step resumable.
-# The 0.10 / 0.12 line keeps one `digest` major; Cargo.lock pins the exact versions.
-sha2 = { version = "0.10", default-features = false }
-hmac = { version = "0.12", default-features = false }
+# The 0.11 / 0.13 line keeps one `digest` major; `sha2` 0.11 is the one that esp-hal links (change
+# `update-dependencies` 1.4). Cargo.lock pins the exact versions.
+sha2 = { version = "0.11", default-features = false }
+hmac = { version = "0.13", default-features = false }
 # Lock of the command reply slots, shared by the network core and the charger core (design D4,
 # `queue`): no_std, no alloc, the standard crate that esp-hal and embassy builds already provide
 # an implementation for, a few hundred bytes of code. Its `std` feature is dev-only.

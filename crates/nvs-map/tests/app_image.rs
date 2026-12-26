@@ -103,6 +103,21 @@ fn valid_synthetic_image_parses_to_its_descriptor() {
     assert!(v.descriptor.is_nova());
 }
 
+/// The digest is Python's `hashlib.sha256` of the same bytes: the parser's running hash is checked against
+/// a value that the hash library under test did not compute (change `update-dependencies` 1.4).
+#[test]
+fn the_digest_of_a_known_image_is_accepted() {
+    let mut image = Spec::nova().build();
+    let at = image.len() - 32;
+    let want = 0x5038_52c5_2352_db8a_7056_4033_5b2c_27b7_u128.to_be_bytes();
+    let want_tail = 0x19ca_4230_e5ff_2843_e98b_f85a_cd76_72f7_u128.to_be_bytes();
+    image[at..at + 16].copy_from_slice(&want);
+    image[at + 16..].copy_from_slice(&want_tail);
+    for cuts in [&[][..], &[1, 63, 64, 65, 200]] {
+        assert!(parse_split(&image, image.len(), cuts).is_ok(), "{cuts:?}");
+    }
+}
+
 #[test]
 fn foreign_project_is_not_nova() {
     let spec = Spec {
