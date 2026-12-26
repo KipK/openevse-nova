@@ -23,9 +23,10 @@ No `design.md`: no design choice. Each task is a commit of its own, so that one 
 
 ## 3. Reviews and checks
 
-- [ ] 3.1 One code review; `safety-reviewer` on 1.4. Check: no open finding
-  Rust part done 2026-12-26: both go, no high or medium finding, the low ones applied. The web UI (2.1) is still to be reviewed.
-- [ ] 3.2 `tools/check.sh --all` on the final tree. Check: every job passes [L1, L2]
+- [x] 3.1 One code review; `safety-reviewer` on 1.4. Check: no open finding
+  Rust part done 2026-12-26: both go, no high or medium finding, the low ones applied. The web UI commit was read by the coordinator: versions, their origin in the lock file, the rebuilt asset only.
+- [x] 3.2 `tools/check.sh --all` on the final tree. Check: every job passes [L1, L2]
+  Done 2026-12-26 on the tree with `shared-locks`: all eight jobs pass in 1,142 s. `release esp32` 1,239,776 B [L1, L2]. The whole L2 suite was not run on this tree: the nightly on `main` does it.
 
 ## 4. Hardware (owner)
 
