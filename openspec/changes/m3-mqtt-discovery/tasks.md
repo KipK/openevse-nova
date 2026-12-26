@@ -54,7 +54,7 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 
 ## 6. Integration
 
-- [ ] 6.1 `tools/check.sh` on the merged tree. Verify: it passes [L1, L2]
+- [x] 6.1 `tools/check.sh` on the merged tree. Verify: it passes [L1, L2]
 - [x] 6.2 Heap with MQTT connected and both options on, 2 event streams and an upload (`test_stream_heap.py`, `test_mqtt_yield.py`). Verify: the upload is admitted; figures in D8 [L2]
 
 ## 7. Hardware [L3], owner
