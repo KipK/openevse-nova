@@ -1,0 +1,508 @@
+//! The bytes of a stored record. What a record holds is in [`crate::schema`].
+//!
+//! `key u8 | version u8 | fixed part | entries | CRC-32 LE`, the CRC covering everything before it.
+//! The fixed part is one postcard value. An entry is `number u8 | length u16 LE | value`, the value
+//! being one postcard value of exactly that length; numbers ascend and are never 0.
+use heapless::Vec;
+use serde::{Deserialize, Serialize};
+
+use crate::crc::crc32;
+use crate::error::{DecodeError, FieldError};
+use crate::record::RecordKey;
+
+/// Largest record (envelope included); also the buffer size the backend must provide.
+pub const MAX_RECORD_LEN: usize = 560;
+
+pub type RecordBytes = Vec<u8, MAX_RECORD_LEN>;
+
+/// The lowest version of this format. A record below it is of an earlier one, which this image
+/// recognises and never decodes (evolve-nvs-config D5).
+pub(crate) const FIRST_VERSION: u8 = 0x80;
+
+const HEADER_LEN: usize = 2;
+const CRC_LEN: usize = 4;
+/// The number and the length of an entry.
+const ENTRY_HEADER_LEN: usize = 3;
+
+/// A record of the schema: its fixed part, and what goes with it. Implemented by [`entries!`].
+pub(crate) trait Stored {
+    const KEY: RecordKey;
+    const VERSION: u8;
+    type Entries: Entries + Default;
+}
+
+/// The optional entries of one record kind. Implemented by [`entries!`].
+pub(crate) trait Entries {
+    /// Take the value of entry `number`; an unknown number is ignored.
+    fn read(&mut self, number: u8, value: &[u8]) -> Result<(), DecodeError>;
+    /// Write each entry that is not at its default, in the order of the numbers.
+    fn write(&self, out: &mut Writer<'_>) -> Result<(), FieldError>;
+    /// The bytes that [`Entries::write`] needs.
+    fn size(&self) -> Result<usize, FieldError>;
+}
+
+/// Declares the optional entries of a record: `number => field: type = default, if dropped "text";`.
+/// See the rules in [`crate::schema`].
+macro_rules! entries {
+    (
+        $key:expr, version $version:literal, $record:ty, $entries:ident {
+            $(
+                $(#[$doc:meta])*
+                $number:literal => $field:ident: $type:ty = $default:expr,
+                    if dropped $if_dropped:literal;
+            )*
+        }
+    ) => {
+        pub(crate) struct $entries {
+            $(
+                $(#[$doc])*
+                #[doc = concat!("\n\nIf an older image drops it: ", $if_dropped)]
+                pub $field: $type,
+            )*
+        }
+
+        impl $entries {
+            pub(crate) const NUMBERS: &'static [u8] = &[$($number),*];
+        }
+
+        const _: () = assert!(
+            $crate::codec::ascend_from_one($entries::NUMBERS),
+            "the numbers of the entries must ascend from 1"
+        );
+
+        impl Default for $entries {
+            fn default() -> Self {
+                $entries { $($field: $default),* }
+            }
+        }
+
+        // Without an entry, some of it is unused.
+        #[allow(unused_variables, clippy::match_single_binding)]
+        impl $crate::codec::Entries for $entries {
+            fn read(&mut self, number: u8, value: &[u8]) -> Result<(), $crate::error::DecodeError> {
+                match number {
+                    $($number => self.$field = $crate::codec::entry_value(value)?,)*
+                    _ => {}
+                }
+                Ok(())
+            }
+
+            fn write(
+                &self,
+                out: &mut $crate::codec::Writer<'_>,
+            ) -> Result<(), $crate::error::FieldError> {
+                $(if self.$field != $default {
+                    out.entry($number, &self.$field)?;
+                })*
+                Ok(())
+            }
+
+            fn size(&self) -> Result<usize, $crate::error::FieldError> {
+                Ok(0 $(+ if self.$field != $default {
+                    $crate::codec::entry_size(&self.$field)?
+                } else {
+                    0
+                })*)
+            }
+        }
+
+        impl $crate::codec::Stored for $record {
+            const KEY: $crate::record::RecordKey = $key;
+            const VERSION: u8 = $version;
+            type Entries = $entries;
+        }
+    };
+}
+pub(crate) use entries;
+
+pub(crate) const fn ascend_from_one(numbers: &[u8]) -> bool {
+    let mut last = 0;
+    let mut i = 0;
+    while i < numbers.len() {
+        if numbers[i] <= last {
+            return false;
+        }
+        last = numbers[i];
+        i += 1;
+    }
+    true
+}
+
+// ---- reading ----
+
+/// The record stored under the key of `R`. Total over arbitrary bytes. The values are not
+/// validated here.
+pub(crate) fn decode<'a, R: Stored + Deserialize<'a>>(
+    bytes: &'a [u8],
+) -> Result<(R, R::Entries), DecodeError> {
+    let body = open(R::KEY, R::VERSION, bytes)?;
+    let (fixed, rest) = postcard::take_from_bytes(body).map_err(|_| DecodeError::Payload)?;
+    let mut entries = R::Entries::default();
+    read_entries(rest, &mut entries)?;
+    Ok((fixed, entries))
+}
+
+/// The fixed part and the entries of an intact record of `version`.
+fn open(key: RecordKey, version: u8, bytes: &[u8]) -> Result<&[u8], DecodeError> {
+    match intact(key, bytes)? {
+        (v, body) if v == version => Ok(body),
+        (v, _) if v > version => Err(DecodeError::NewerVersion(v)),
+        (v, _) => Err(DecodeError::EarlierVersion(v)),
+    }
+}
+
+/// The version of the record stored under `key`, and what follows it. An intact record has a
+/// correct length, CRC and key; its content is not looked at.
+pub(crate) fn intact(key: RecordKey, bytes: &[u8]) -> Result<(u8, &[u8]), DecodeError> {
+    if bytes.len() < HEADER_LEN + CRC_LEN {
+        return Err(DecodeError::TooShort);
+    }
+    if bytes.len() > MAX_RECORD_LEN {
+        return Err(DecodeError::TooLong);
+    }
+    let (body, crc_bytes) = bytes.split_at(bytes.len() - CRC_LEN);
+    let stored = crc_bytes
+        .try_into()
+        .map(u32::from_le_bytes)
+        .map_err(|_| DecodeError::TooShort)?;
+    if crc32(body) != stored {
+        return Err(DecodeError::BadCrc);
+    }
+    let [stored_key, version, rest @ ..] = body else {
+        return Err(DecodeError::TooShort);
+    };
+    if *stored_key != key as u8 {
+        return Err(DecodeError::WrongKey);
+    }
+    Ok((*version, rest))
+}
+
+/// A number out of order, a length past the end or bytes left over make the record unreadable.
+fn read_entries(mut bytes: &[u8], known: &mut dyn Entries) -> Result<(), DecodeError> {
+    let mut last = 0;
+    while let [number, low, high, rest @ ..] = bytes {
+        let len = usize::from(u16::from_le_bytes([*low, *high]));
+        let (value, rest) = rest.split_at_checked(len).ok_or(DecodeError::Payload)?;
+        if *number <= last {
+            return Err(DecodeError::Payload);
+        }
+        known.read(*number, value)?;
+        last = *number;
+        bytes = rest;
+    }
+    if bytes.is_empty() {
+        Ok(())
+    } else {
+        Err(DecodeError::Payload)
+    }
+}
+
+// `allow(dead_code)`, here and below: no record has an entry yet. To remove with the first one.
+#[allow(dead_code)]
+pub(crate) fn entry_value<'a, T: Deserialize<'a>>(bytes: &'a [u8]) -> Result<T, DecodeError> {
+    match postcard::take_from_bytes(bytes) {
+        Ok((value, [])) => Ok(value),
+        _ => Err(DecodeError::Payload),
+    }
+}
+
+// ---- writing ----
+
+/// The bytes to store. The caller has validated the values.
+pub(crate) fn encode<R: Stored + Serialize>(
+    fixed: &R,
+    entries: &R::Entries,
+) -> Result<RecordBytes, FieldError> {
+    let mut out = RecordBytes::new();
+    // Cannot fail: exactly its capacity.
+    out.resize(MAX_RECORD_LEN, 0).map_err(|()| too_long())?;
+    let [key, version, room @ ..] = &mut out[..] else {
+        return Err(too_long());
+    };
+    *key = R::KEY as u8;
+    *version = R::VERSION;
+    let used = postcard::to_slice(fixed, room)
+        .map_err(|_| too_long())?
+        .len();
+    let mut writer = Writer {
+        room,
+        used,
+        // An Off is in the fixed part of the user record: no option may keep it from being written.
+        leave_out: matches!(R::KEY, RecordKey::User),
+    };
+    entries.write(&mut writer)?;
+    let used = writer.used;
+    seal(&mut out, HEADER_LEN + used)?;
+    Ok(out)
+}
+
+/// End the record at `len` and add its CRC.
+fn seal(out: &mut RecordBytes, len: usize) -> Result<(), FieldError> {
+    out.truncate(len);
+    let crc = crc32(out);
+    out.extend_from_slice(&crc.to_le_bytes())
+        .map_err(|()| too_long())
+}
+
+/// The length [`encode`] needs, above [`MAX_RECORD_LEN`] or not.
+pub(crate) fn size<R: Stored + Serialize>(
+    fixed: &R,
+    entries: &R::Entries,
+) -> Result<usize, FieldError> {
+    Ok(HEADER_LEN + value_size(fixed)? + entries.size()? + CRC_LEN)
+}
+
+fn value_size<T: Serialize>(value: &T) -> Result<usize, FieldError> {
+    // Cannot fail for a value of the schema: counting bytes needs no buffer.
+    postcard::experimental::serialized_size(value)
+        .map_err(|_| FieldError::format("record", "cannot be serialised"))
+}
+
+#[allow(dead_code)]
+pub(crate) fn entry_size<T: Serialize>(value: &T) -> Result<usize, FieldError> {
+    Ok(ENTRY_HEADER_LEN + value_size(value)?)
+}
+
+/// Where the entries of a record are written, after its fixed part.
+#[allow(dead_code)]
+pub(crate) struct Writer<'a> {
+    room: &'a mut [u8],
+    used: usize,
+    /// Leave out an entry that cannot be encoded, instead of refusing the record.
+    leave_out: bool,
+}
+
+#[allow(dead_code)]
+impl Writer<'_> {
+    pub(crate) fn entry<T: Serialize>(&mut self, number: u8, value: &T) -> Result<(), FieldError> {
+        // The CRC comes after the entries.
+        let end = self.room.len().saturating_sub(CRC_LEN);
+        let free = self.room.get_mut(self.used..end);
+        match free.and_then(|free| put_entry(free, number, value)) {
+            Some(len) => self.used += len,
+            None if self.leave_out => {}
+            None => return Err(too_long()),
+        }
+        Ok(())
+    }
+}
+
+/// The bytes written; `None` when the value cannot be serialised or does not fit.
+#[allow(dead_code)]
+fn put_entry<T: Serialize>(free: &mut [u8], number: u8, value: &T) -> Option<usize> {
+    let (header, free) = free.split_at_mut_checked(ENTRY_HEADER_LEN)?;
+    let len = postcard::to_slice(value, free).ok()?.len();
+    let [low, high] = u16::try_from(len).ok()?.to_le_bytes();
+    header.copy_from_slice(&[number, low, high]);
+    Some(ENTRY_HEADER_LEN + len)
+}
+
+fn too_long() -> FieldError {
+    FieldError::format("record", "does not fit in 560 bytes")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One record as two images know it: the later one has added entry 2.
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    struct Older {
+        limit_ma: u32,
+    }
+
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    struct Newer {
+        limit_ma: u32,
+    }
+
+    entries! { RecordKey::User, version 0x80, Older, OlderEntries {
+        /// Battery charge, %.
+        1 => charge_limit_pct: u8 = 100, if dropped "no limit";
+    } }
+
+    entries! { RecordKey::User, version 0x80, Newer, NewerEntries {
+        /// Battery charge, %.
+        1 => charge_limit_pct: u8 = 100, if dropped "no limit";
+        2 => keep_warm: bool = false, if dropped "the battery is not kept warm";
+    } }
+
+    const OLDER: Older = Older { limit_ma: 16_000 };
+    const NEWER: Newer = Newer { limit_ma: 16_000 };
+    /// 16,000 mA in postcard.
+    const FIXED: [u8; 2] = [0x80, 0x7D];
+
+    /// A user record with these entries, written without [`encode`].
+    fn record(entries: &[u8]) -> RecordBytes {
+        let mut out = RecordBytes::new();
+        out.extend_from_slice(&[1, 0x80]).unwrap();
+        out.extend_from_slice(&FIXED).unwrap();
+        out.extend_from_slice(entries).unwrap();
+        let len = out.len();
+        seal(&mut out, len).unwrap();
+        out
+    }
+
+    fn newer_entries(charge_limit_pct: u8, keep_warm: bool) -> NewerEntries {
+        NewerEntries {
+            charge_limit_pct,
+            keep_warm,
+        }
+    }
+
+    #[test]
+    fn entries_are_written_in_order_and_read_back() {
+        let bytes = encode(&NEWER, &newer_entries(80, true)).unwrap();
+        assert_eq!(bytes, record(&[1, 1, 0, 80, 2, 1, 0, 1]));
+        let (fixed, entries) = decode::<Newer>(&bytes).unwrap();
+        assert_eq!(fixed, NEWER);
+        assert_eq!((entries.charge_limit_pct, entries.keep_warm), (80, true));
+    }
+
+    #[test]
+    fn a_default_is_not_written_and_an_absent_entry_reads_as_it() {
+        let bytes = encode(&NEWER, &NewerEntries::default()).unwrap();
+        assert_eq!(bytes, record(&[]));
+        let (_, entries) = decode::<Newer>(&bytes).unwrap();
+        assert_eq!((entries.charge_limit_pct, entries.keep_warm), (100, false));
+        // One at its default, the other not.
+        let bytes = encode(&NEWER, &newer_entries(100, true)).unwrap();
+        assert_eq!(bytes, record(&[2, 1, 0, 1]));
+    }
+
+    /// Spec "Edit after a rollback": the older image keeps what it knows and drops the rest.
+    #[test]
+    fn an_unknown_entry_is_skipped_and_dropped_by_the_next_write() {
+        let newer = encode(&NEWER, &newer_entries(80, true)).unwrap();
+        let (fixed, entries) = decode::<Older>(&newer).unwrap();
+        assert_eq!((&fixed, entries.charge_limit_pct), (&OLDER, 80));
+        let older = encode(&fixed, &entries).unwrap();
+        assert_eq!(older, record(&[1, 1, 0, 80]));
+        let (_, entries) = decode::<Newer>(&older).unwrap();
+        assert_eq!((entries.charge_limit_pct, entries.keep_warm), (80, false));
+    }
+
+    #[test]
+    fn malformed_or_invalid_entries_make_the_record_unreadable() {
+        let cases: [(&str, &[u8]); 11] = [
+            ("number 0", &[0, 1, 0, 80]),
+            ("repeated", &[1, 1, 0, 80, 1, 1, 0, 80]),
+            ("out of order", &[2, 1, 0, 1, 1, 1, 0, 80]),
+            ("unknown one repeated", &[9, 0, 0, 9, 0, 0]),
+            ("no length", &[1]),
+            ("half a length", &[1, 1]),
+            ("length past the end", &[1, 2, 0, 80]),
+            ("length shorter than the value", &[2, 0, 0]),
+            ("length longer than the value", &[2, 2, 0, 1, 1]),
+            ("bytes left over", &[1, 1, 0, 80, 0]),
+            ("not a boolean", &[2, 1, 0, 2]),
+        ];
+        for (name, entries) in cases {
+            assert_eq!(
+                decode::<Newer>(&record(entries)).err(),
+                Some(DecodeError::Payload),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_size_counts_the_entries() {
+        for entries in [
+            NewerEntries::default(),
+            newer_entries(80, false),
+            newer_entries(80, true),
+        ] {
+            let bytes = encode(&NEWER, &entries).unwrap();
+            assert_eq!(size(&NEWER, &entries), Ok(bytes.len()));
+        }
+        // Also above the largest record.
+        let big = BigEntries {
+            text: filled(),
+            ..BigEntries::default()
+        };
+        // Header, fixed part, entry (number, length, a 2-byte count, 600 bytes), CRC.
+        assert_eq!(size(&Big { limit_ma: 1 }, &big), Ok(2 + 1 + 3 + 602 + 4));
+    }
+
+    type Text = Vec<u8, 600>;
+
+    fn filled() -> Text {
+        let mut text = Text::new();
+        text.resize(600, 7).unwrap();
+        text
+    }
+
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    struct BigUser {
+        limit_ma: u32,
+    }
+
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    struct Big {
+        limit_ma: u32,
+    }
+
+    entries! { RecordKey::User, version 0x80, BigUser, BigUserEntries {
+        1 => before: u8 = 0, if dropped "nothing";
+        2 => text: Text = Text::new(), if dropped "nothing";
+        3 => after: u8 = 0, if dropped "nothing";
+    } }
+
+    entries! { RecordKey::System, version 0x80, Big, BigEntries {
+        1 => before: u8 = 0, if dropped "nothing";
+        2 => text: Text = Text::new(), if dropped "nothing";
+    } }
+
+    /// I4: the Off is in the fixed part of the user record, so an entry never keeps it from being written.
+    #[test]
+    fn an_entry_that_cannot_be_encoded_is_left_out_of_a_user_record_only() {
+        let entries = BigUserEntries {
+            before: 1,
+            text: filled(),
+            after: 3,
+        };
+        let bytes = encode(&BigUser { limit_ma: 16_000 }, &entries).unwrap();
+        assert_eq!(bytes, record(&[1, 1, 0, 1, 3, 1, 0, 3]));
+        let entries = BigEntries {
+            before: 1,
+            text: filled(),
+        };
+        assert!(encode(&Big { limit_ma: 16_000 }, &entries).is_err());
+    }
+
+    /// The last byte of room can be used, and no byte of the CRC is ever taken.
+    #[test]
+    fn an_entry_fits_up_to_the_last_byte() {
+        // Header 2, fixed part 1, entry header 3, count 2, CRC 4.
+        let room = MAX_RECORD_LEN - 12;
+        for (len, fits) in [(room, true), (room + 1, false)] {
+            let mut text = Text::new();
+            text.resize(len, 7).unwrap();
+            let entries = BigEntries { before: 0, text };
+            let bytes = encode(&Big { limit_ma: 1 }, &entries);
+            assert_eq!(bytes.is_ok(), fits, "{len}");
+            if let Ok(bytes) = bytes {
+                assert_eq!(bytes.len(), MAX_RECORD_LEN);
+                let (_, back) = decode::<Big>(&bytes).unwrap();
+                assert_eq!(back.text, entries.text);
+            }
+        }
+    }
+
+    #[test]
+    fn entry_numbers_ascend_from_one() {
+        for (numbers, ok) in [
+            (&[][..], true),
+            (&[1, 2, 7], true),
+            (&[3], true),
+            (&[0], false),
+            (&[0, 1], false),
+            (&[1, 1], false),
+            (&[2, 1], false),
+        ] {
+            assert_eq!(ascend_from_one(numbers), ok, "{numbers:?}");
+        }
+        assert_eq!(NewerEntries::NUMBERS, [1, 2]);
+    }
+}

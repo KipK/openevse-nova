@@ -57,7 +57,8 @@ def _flash_with(image: Path, workdir: Path, name: str, args: list[str]) -> Path:
 def test_scenario_commissioned_unit_boots_off_and_claimed(image, chip, workdir):
     """Installer, user (Off) and credentials records: the unit boots commissioned, Off and claimed, with the
     records loaded before core 1 starts and the map writable."""
-    flash = _flash_with(image, workdir, "commissioned", ["--installer-max-ma", "16000", "--user-off"])
+    flash = _flash_with(image, workdir, "commissioned",
+                        ["--installer-max-ma", "16000", "--phases", "1", "--user-off"])
     text = _boot(chip, flash, workdir / "commissioned.log", "--timeout", "20s",
                  "--exit-on", "nova_esp32::heap: HEAP control-started")
     assert re.search(r"config: commissioned=true installer_max_ma=16000 pin=Claimed mode=Off "
@@ -74,7 +75,7 @@ def test_scenario_user_record_stored_at_run_time_and_read_back(image, chip, work
     record loads and nothing is written again."""
     if chip == "esp32":
         pytest.skip("esp32 emu image: esp-emu blocks core 0 in the Wi-Fi setup, so the config task never runs")
-    flash = _flash_with(image, workdir, "no-user", ["--installer-max-ma", "16000"])
+    flash = _flash_with(image, workdir, "no-user", ["--installer-max-ma", "16000", "--phases", "1"])
     first = _boot(chip, flash, workdir / "no-user-boot1.log", "--timeout", "60s",
                   "--exit-on", "config: UserStored", "--save-state")
     assert "config: User Absent" in first

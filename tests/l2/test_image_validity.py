@@ -226,7 +226,7 @@ def test_scenario_torn_inactive_entry_is_ignored(image, chip, workdir):
 def test_scenario_image_that_cannot_read_its_configuration(image, chip, workdir):
     """A corrupted storage map (read-only from boot): no mark, not even after 30 s, and `otadata` is
     byte-identical after the run."""
-    good = nova_nvs_image(workdir, "corrupted", ["--installer-max-ma", "16000", "--user-off"]).read_bytes()
+    good = nova_nvs_image(workdir, "corrupted", ["--installer-max-ma", "16000", "--phases", "1", "--user-off"]).read_bytes()
     damaged = bytearray(good)
     assert damaged[3 * SECTOR + 100] == 0xFF
     damaged[3 * SECTOR + 100] = 0x7F  # a byte in a page that must be blank (nvs-map: latched)
@@ -253,7 +253,7 @@ def _damage_last_item(nvs: bytes) -> bytes:
 def test_scenario_image_with_an_unreadable_record(image, chip, workdir):
     """A record whose newest item is damaged on an otherwise healthy map: the map is writable, one record
     is unreadable, and the image is not marked valid."""
-    good = nova_nvs_image(workdir, "unreadable", ["--installer-max-ma", "16000", "--user-off"]).read_bytes()
+    good = nova_nvs_image(workdir, "unreadable", ["--installer-max-ma", "16000", "--phases", "1", "--user-off"]).read_bytes()
     flash = copy_with_nvs(image, workdir, "unreadable", _damage_last_item(good))
     seed_otadata(flash, STATE_PENDING)
     text, before = _run(chip, flash, workdir / "unreadable.log", "--timeout", "45s")

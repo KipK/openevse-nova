@@ -6,9 +6,9 @@ mod common;
 use common::rig::*;
 use common::*;
 use config::{
-    decode_installer, decode_user, encode, encode_version, validate_installer, validate_solar,
-    Bounds, Completion, DecodeError, FieldError, Installer, Op, Record, RecordKey, RecordStatus,
-    SolarInput, SolarUpdate, StageError, Step, SystemConfig, NORMAL_WRITE_PERIOD_MS, RETRY_MS,
+    decode_installer, decode_user, encode, validate_installer, validate_solar, Bounds,
+    Completion, DecodeError, FieldError, Installer, Op, Record, RecordKey, SolarInput, SolarUpdate,
+    StageError, Step, SystemConfig, NORMAL_WRITE_PERIOD_MS, RETRY_MS,
 };
 use evse_core::charger::{Charger, Mode, UserSettings};
 use evse_core::constraints::Gate;
@@ -38,12 +38,12 @@ fn shed(power_limit_w: u32) -> shedding::Settings {
     }
 }
 
-fn v3(max_ma: u32, phases: u8, s: shedding::Settings) -> Vec<u8> {
-    installer_v3_bytes(max_ma, phases, &s.into())
+fn shed_bytes(max_ma: u32, phases: u8, s: shedding::Settings) -> Vec<u8> {
+    installer_shedding_bytes(max_ma, phases, &s.into())
 }
 
-fn v4(max_ma: u32, phases: u8, s: shedding::Settings, solar: Settings) -> Vec<u8> {
-    installer_v4_bytes(max_ma, phases, &s.into(), &solar.into())
+fn solar_bytes(max_ma: u32, phases: u8, s: shedding::Settings, solar: Settings) -> Vec<u8> {
+    installer_solar_bytes(max_ma, phases, &s.into(), &solar.into())
 }
 
 fn installer(phases: u8) -> Installer {
@@ -53,7 +53,7 @@ fn installer(phases: u8) -> Installer {
 // ---- 2.1 the record ----
 
 #[test]
-fn the_largest_v4_record_matches_its_golden() {
+fn the_largest_record_matches_its_golden() {
     let value = validate_installer(80_000, 3)
         .expect("valid")
         .with_shedding(shedding::Settings {
@@ -71,18 +71,18 @@ fn the_largest_v4_record_matches_its_golden() {
             hold_s: 3_600,
             battery: Battery::CarFirst,
         });
-    let golden = golden("installer_v4_largest.bin");
+    let golden = golden("installer_80.bin");
     assert_eq!(golden.len(), 29);
     let bytes = encode(&Record::Installer(value)).expect("fits");
     assert_eq!(bytes.as_slice(), golden);
     let shedding = SheddingFields::from(value.shedding());
-    assert_eq!(golden, installer_v4_bytes(80_000, 3, &shedding, &LARGEST));
+    assert_eq!(golden, installer_solar_bytes(80_000, 3, &shedding, &LARGEST));
     assert_eq!(decode_installer(&golden), Ok(value));
 }
 
 #[test]
-fn a_damaged_v4_record_never_decodes() {
-    let good = golden("installer_v4_largest.bin");
+fn a_damaged_record_never_decodes() {
+    let good = golden("installer_80.bin");
     for at in 0..good.len() {
         for bit in 0..8u8 {
             let mut bad = good.clone();
@@ -96,9 +96,9 @@ fn a_damaged_v4_record_never_decodes() {
 }
 
 #[test]
-fn a_v4_value_outside_the_rules_is_unreadable() {
+fn a_value_outside_the_rules_is_unreadable() {
     let with =
-        |s: SolarFields| decode_installer(&installer_v4_bytes(32_000, 3, &SheddingFields::OFF, &s));
+        |s: SolarFields| decode_installer(&installer_solar_bytes(32_000, 3, &SheddingFields::OFF, &s));
     assert_eq!(with(LARGEST).map(|i| i.solar().accepted_w), Ok(5_000));
     let cases = [
         SolarFields {
@@ -121,7 +121,7 @@ fn a_v4_value_outside_the_rules_is_unreadable() {
     for s in cases {
         assert!(with(s).is_err(), "{s:?}");
     }
-    // The rules of the v3 part hold too.
+    // The rules of the limits and of load shedding hold too.
     for (phases, shedding) in [
         (2, SheddingFields::OFF),
         (
@@ -132,37 +132,9 @@ fn a_v4_value_outside_the_rules_is_unreadable() {
             },
         ),
     ] {
-        let bytes = installer_v4_bytes(32_000, phases, &shedding, &LARGEST);
+        let bytes = installer_solar_bytes(32_000, phases, &shedding, &LARGEST);
         assert!(decode_installer(&bytes).is_err(), "{phases} {shedding:?}");
     }
-    let good = golden("installer_v4_largest.bin");
-    let longer = [&good[2..good.len() - 4], &[0]].concat();
-    assert_eq!(
-        decode_installer(&envelope(2, 4, &longer)),
-        Err(DecodeError::Payload)
-    );
-}
-
-/// v4 is written only for solar settings that differ from the defaults, and no older version ever
-/// drops them.
-#[test]
-fn v4_is_written_only_when_it_is_needed() {
-    let hold_only = Settings {
-        hold_s: 60,
-        ..Settings::DEFAULT
-    };
-    for solar in [ON, hold_only] {
-        let value = Record::Installer(installer(1).with_solar(solar));
-        for v in 0..=5 {
-            assert_eq!(encode_version(&value, v).is_ok(), v == 4, "v{v}");
-        }
-    }
-    let plain = Record::Installer(installer(1).with_solar(Settings::DEFAULT));
-    for v in 0..=5 {
-        let ok = encode_version(&plain, v).is_ok();
-        assert_eq!(ok, (1..=3).contains(&v), "v{v}");
-    }
-    assert_eq!(encode(&plain).expect("fits")[1], 3);
 }
 
 /// The second barrier behind the job: a stored bad value would read back as an unreadable record.
@@ -187,15 +159,17 @@ proptest! {
     /// Total: any payload under a valid envelope decodes or is refused; a decoded record
     /// re-encodes and reads back.
     #[test]
-    fn arbitrary_v4_payloads_never_panic(
+    fn arbitrary_payloads_never_panic(
         noise in prop::collection::vec(any::<u8>(), 0..=32),
         tail in prop::collection::vec(prop_oneof![0u8..=3, any::<u8>()], 0..=8),
         valid_start in any::<bool>(),
     ) {
-        // A valid v3 part first, half of the time, so that the solar part is reached.
-        let v3 = golden("installer_v3_largest.bin");
-        let payload = if valid_start { [&v3[2..v3.len() - 4], &tail].concat() } else { noise };
-        if let Ok(i) = decode_installer(&envelope(2, 4, &payload)) {
+        // Valid limits and shedding first, half of the time, so that the solar part is reached. It
+        // is 6 bytes long at its defaults.
+        let whole = installer_bytes(32_000);
+        let start = &payload_of(&whole)[..payload_of(&whole).len() - 6];
+        let payload = if valid_start { [start, &tail].concat() } else { noise };
+        if let Ok(i) = decode_installer(&stored(2, &payload)) {
             let again = encode(&Record::Installer(i)).expect("a decoded record re-encodes");
             prop_assert_eq!(decode_installer(&again), Ok(i));
         }
@@ -203,53 +177,26 @@ proptest! {
 }
 
 #[test]
-fn scenario_record_from_before_solar() {
-    let v3_limited = v3(32_000, 3, shed(9_000));
-    for (name, record, phases, shedding) in [
-        (
-            "v1",
-            golden("installer_v1_32000.bin"),
-            1,
-            shedding::Settings::DISABLED,
-        ),
-        (
-            "v2",
-            golden("installer_v2_32000_3.bin"),
-            3,
-            shedding::Settings::DISABLED,
-        ),
-        ("v3", v3_limited, 3, shed(9_000)),
-    ] {
-        let m = load(&unit(&record));
-        assert_eq!(m.solar(), Settings::DEFAULT, "{name}");
-        assert!(!m.solar().enabled, "{name}");
-        assert_eq!(m.accepted_installer_max_ma(), 32_000, "{name}");
-        assert_eq!(m.installer_phases(), phases, "{name}");
-        assert_eq!(m.shedding(), shedding, "{name}");
-        assert!(!m.warnings().installer_unreadable, "{name}");
-        assert_eq!(m.boot_status(RecordKey::Installer), RecordStatus::Loaded);
-    }
-}
-
-#[test]
 fn scenario_unit_that_never_used_solar() {
-    let mut r = Rig::marked(unit(&v3(32_000, 3, shed(9_000))));
+    let mut r = Rig::marked(unit(&shed_bytes(32_000, 3, shed(9_000))));
     r.m.stage_shedding(shed(4_000)).expect("staged");
     r.flush();
-    assert_eq!(r.installer(), v3(32_000, 3, shed(4_000)));
+    assert_eq!(r.installer(), shed_bytes(32_000, 3, shed(4_000)));
     r.stage_limits(20_000, 3).expect("staged");
     r.flush();
-    assert_eq!(r.installer(), v3(20_000, 3, shed(4_000)));
+    assert_eq!(r.installer(), shed_bytes(20_000, 3, shed(4_000)));
+    let m = load(&r.flash);
+    assert_eq!((m.solar(), m.shedding()), (Settings::DEFAULT, shed(4_000)));
 }
 
 /// The other way round: every other store of the record keeps the solar settings.
 #[test]
 fn limits_and_shedding_stores_keep_the_solar_settings() {
-    let mut r = Rig::marked(unit(&v4(32_000, 3, shed(9_000), ON)));
+    let mut r = Rig::marked(unit(&solar_bytes(32_000, 3, shed(9_000), ON)));
     assert_eq!(r.m.solar(), ON);
     r.m.stage_shedding(shed(4_000)).expect("staged");
     r.flush();
-    assert_eq!(r.installer(), v4(32_000, 3, shed(4_000), ON));
+    assert_eq!(r.installer(), solar_bytes(32_000, 3, shed(4_000), ON));
     // A decrease that fails, then its retry.
     r.failing = true;
     r.stage_limits(20_000, 3).expect("staged");
@@ -257,18 +204,18 @@ fn limits_and_shedding_stores_keep_the_solar_settings() {
     r.failing = false;
     r.now += RETRY_MS;
     r.flush();
-    assert_eq!(r.installer(), v4(20_000, 3, shed(4_000), ON));
-    // Before the image mark of a later update: written in the version read.
+    assert_eq!(r.installer(), solar_bytes(20_000, 3, shed(4_000), ON));
+    // Before the image mark of a later update too.
     let mut r = Rig::boot(r.flash);
     r.stage_limits(16_000, 1).expect("staged");
     r.flush();
-    assert_eq!(r.installer(), v4(16_000, 1, shed(4_000), ON));
+    assert_eq!(r.installer(), solar_bytes(16_000, 1, shed(4_000), ON));
     assert_eq!(load(&r.flash).solar(), ON);
 }
 
 #[test]
-fn a_damaged_v4_record_never_lets_a_charge_start() {
-    let m = load(&unit(&damaged(v4(32_000, 3, shed(9_000), ON))));
+fn a_damaged_record_never_lets_a_charge_start() {
+    let m = load(&unit(&damaged(solar_bytes(32_000, 3, shed(9_000), ON))));
     assert!(m.warnings().installer_unreadable);
     assert_eq!(m.solar(), Settings::DEFAULT, "the option is off");
     let ch = Charger::new(m.charger_config(), m.boot_settings());
@@ -291,21 +238,20 @@ fn stored_mode(flash: &Flash) -> Mode {
 }
 
 #[test]
-fn mode_solar_is_a_third_value_of_user_record_v1() {
+fn mode_solar_is_the_third_mode_of_the_user_record() {
     let bytes = encode(&Record::User(user(Mode::Solar).into())).expect("fits");
     assert_eq!(bytes.as_slice(), user_mode_bytes(2, 16_000, None));
-    assert_eq!(bytes[1], 1, "still version 1");
     assert_eq!(decode_user(&bytes), Ok(user(Mode::Solar)));
     let unknown = decode_user(&user_mode_bytes(4, 16_000, None));
     assert_eq!(unknown, Err(DecodeError::Payload));
-    // Scheduled, which only a v3 record may hold (m2-schedule-boost D8).
+    // Scheduled, which needs a schedule that is on (m2-schedule-boost D8).
     let scheduled = decode_user(&user_mode_bytes(3, 16_000, None));
     assert!(matches!(scheduled, Err(DecodeError::Invalid(_))));
 }
 
 #[test]
 fn scenario_mode_solar_restored() {
-    let mut r = Rig::marked(unit(&v4(32_000, 1, shed(9_000), ON)));
+    let mut r = Rig::marked(unit(&solar_bytes(32_000, 1, shed(9_000), ON)));
     r.m.observe_user(0, &user(Mode::Solar), None);
     assert_eq!(r.m.next_deadline_ms(), Some(0), "due at once");
     r.flush();
@@ -316,51 +262,9 @@ fn scenario_mode_solar_restored() {
     assert_eq!(ch.state(0).settings.mode, Mode::Solar);
 }
 
-/// The user record as the image before mode Solar reads it.
-mod previous_image {
-    use serde::Deserialize;
-
-    #[derive(Debug, PartialEq, Deserialize)]
-    pub enum Mode {
-        Normal,
-        Off,
-    }
-
-    #[derive(Debug, Deserialize)]
-    pub struct User {
-        pub mode: Mode,
-        pub permanent_ma: u32,
-        pub _temporary: Option<(u32, u64, u64)>,
-    }
-
-    pub fn decode(record: &[u8]) -> Result<User, postcard::Error> {
-        postcard::from_bytes(&record[2..record.len() - 4])
-    }
-}
-
-#[test]
-fn the_previous_image_reads_mode_solar_as_lost_settings() {
-    let record = |mode| encode(&Record::User(user(mode).into())).expect("fits");
-    for (mode, before) in [
-        (Mode::Normal, previous_image::Mode::Normal),
-        (Mode::Off, previous_image::Mode::Off),
-    ] {
-        let u = previous_image::decode(&record(mode)).expect("readable");
-        assert_eq!((u.mode, u.permanent_ma), (before, 16_000));
-    }
-    assert!(previous_image::decode(&record(Mode::Solar)).is_err());
-    // What a record with an unknown mode gives, here as in that image: Off, never a charge.
-    let mut flash = unit(&v3(32_000, 1, shed(9_000)));
-    flash.insert(1, user_mode_bytes(3, 16_000, None));
-    let m = load(&flash);
-    assert_eq!(m.boot_settings().mode, Mode::Off);
-    assert_eq!(m.boot_settings().permanent_ma, 6_000);
-    assert!(m.warnings().user_settings_lost);
-}
-
 #[test]
 fn scenario_mode_toggling_flood_with_three_modes() {
-    let mut r = Rig::marked(unit(&v4(32_000, 1, shed(9_000), ON)));
+    let mut r = Rig::marked(unit(&solar_bytes(32_000, 1, shed(9_000), ON)));
     // Normal, then Solar: the order in which the most changes are written at once.
     let cycle = [Mode::Off, Mode::Normal, Mode::Solar];
     let mut last = Mode::Normal;
@@ -388,7 +292,7 @@ fn scenario_mode_toggling_flood_with_three_modes() {
 /// back waits for the period after the write of Solar.
 #[test]
 fn scenario_solar_right_after_normal() {
-    let mut r = Rig::marked(unit(&v4(32_000, 1, shed(9_000), ON)));
+    let mut r = Rig::marked(unit(&solar_bytes(32_000, 1, shed(9_000), ON)));
     r.m.observe_user(r.now, &user(Mode::Off), None);
     r.flush();
     r.m.observe_user(r.now, &user(Mode::Normal), None);
@@ -417,7 +321,7 @@ fn scenario_solar_right_after_normal() {
 /// Off to Solar keeps the period, as Off to Normal does: until then the stored Off never charges.
 #[test]
 fn solar_after_off_waits_for_the_write_period() {
-    let mut r = Rig::marked(unit(&v4(32_000, 1, shed(9_000), ON)));
+    let mut r = Rig::marked(unit(&solar_bytes(32_000, 1, shed(9_000), ON)));
     r.m.observe_user(r.now, &user(Mode::Solar), None);
     r.flush();
     let stored = r.now;
@@ -436,7 +340,7 @@ fn solar_after_off_waits_for_the_write_period() {
 #[test]
 fn mode_solar_is_stored_right_after_a_slow_store() {
     const SLOW_MS: u64 = 2_450;
-    let mut r = Rig::marked(unit(&v4(32_000, 1, shed(9_000), ON)));
+    let mut r = Rig::marked(unit(&solar_bytes(32_000, 1, shed(9_000), ON)));
     r.m.stage_shedding(shed(4_000)).expect("staged");
     let slow = r.start();
     r.m.observe_user(50, &user(Mode::Solar), None);
@@ -459,7 +363,7 @@ fn mode_solar_is_stored_right_after_a_slow_store() {
 /// A change to Off never waits for the period of a stored Solar.
 #[test]
 fn off_right_after_solar_is_stored_at_once() {
-    let mut r = Rig::marked(unit(&v4(32_000, 1, shed(9_000), ON)));
+    let mut r = Rig::marked(unit(&solar_bytes(32_000, 1, shed(9_000), ON)));
     r.m.observe_user(0, &user(Mode::Solar), None);
     let solar = r.start();
     r.m.observe_user(10, &user(Mode::Off), None);
@@ -632,11 +536,7 @@ proptest! {
             };
             let value = installer(3).with_solar(u.settings);
             let bytes = encode(&Record::Installer(value)).expect("fits");
-            let expected = if fields == SolarFields::DEFAULT {
-                installer_v3_bytes(32_000, 3, &SheddingFields::OFF)
-            } else {
-                installer_v4_bytes(32_000, 3, &SheddingFields::OFF, &fields)
-            };
+            let expected = installer_solar_bytes(32_000, 3, &SheddingFields::OFF, &fields);
             prop_assert_eq!(bytes.as_slice(), expected);
             prop_assert_eq!(decode_installer(&bytes), Ok(value));
         }
@@ -673,7 +573,7 @@ const SHEDDING: shedding::Settings = shedding::Settings {
 
 #[test]
 fn scenario_solar_stored_beside_shedding() {
-    let mut r = Rig::marked(unit(&v3(32_000, 3, SHEDDING)));
+    let mut r = Rig::marked(unit(&shed_bytes(32_000, 3, SHEDDING)));
     r.m.stage_solar(update(ALL_CHANGED, 45)).expect("staged");
     assert_eq!(r.m.next_deadline_ms(), Some(0), "due at once");
     let op = r.start();
@@ -686,7 +586,7 @@ fn scenario_solar_stored_beside_shedding() {
         ..SHEDDING
     };
     assert_eq!((r.m.solar(), r.m.shedding()), (ALL_CHANGED, shedding));
-    assert_eq!(r.installer(), v4(32_000, 3, shedding, ALL_CHANGED));
+    assert_eq!(r.installer(), solar_bytes(32_000, 3, shedding, ALL_CHANGED));
     let after = load(&r.flash);
     assert_eq!((after.solar(), after.shedding()), (ALL_CHANGED, shedding));
     assert_eq!(after.accepted_installer_max_ma(), 32_000);
@@ -697,23 +597,22 @@ fn scenario_solar_stored_beside_shedding() {
     // The shedding page writes the same delay and keeps the solar settings.
     r.m.stage_shedding(SHEDDING).expect("staged");
     r.flush();
-    assert_eq!(r.installer(), v4(32_000, 3, SHEDDING, ALL_CHANGED));
+    assert_eq!(r.installer(), solar_bytes(32_000, 3, SHEDDING, ALL_CHANGED));
 }
 
-/// The way back to the image before solar: every setting at its default again.
 #[test]
-fn solar_settings_back_at_their_defaults_are_stored_in_v3() {
-    let mut r = Rig::marked(unit(&v4(32_000, 1, SHEDDING, ALL_CHANGED)));
+fn solar_settings_are_stored_back_at_their_defaults() {
+    let mut r = Rig::marked(unit(&solar_bytes(32_000, 1, SHEDDING, ALL_CHANGED)));
     r.m.stage_solar(update(Settings::DEFAULT, 60))
         .expect("staged");
     r.flush();
-    assert_eq!(r.installer(), v3(32_000, 1, SHEDDING));
+    assert_eq!(r.installer(), shed_bytes(32_000, 1, SHEDDING));
     assert_eq!(r.m.solar(), Settings::DEFAULT);
 }
 
 #[test]
 fn scenario_write_failed() {
-    let before = v4(32_000, 3, SHEDDING, ON);
+    let before = solar_bytes(32_000, 3, SHEDDING, ON);
     let mut r = Rig::marked(unit(&before));
     r.failing = true;
     r.m.stage_solar(update(ALL_CHANGED, 45)).expect("staged");
@@ -735,7 +634,7 @@ fn scenario_write_failed() {
 /// cuts inside the flash calls are in `tools/nova-nvs/tests/solar_cut.rs`.
 #[test]
 fn a_power_cut_gives_the_old_or_the_new_settings() {
-    let mut r = Rig::marked(unit(&v3(32_000, 3, SHEDDING)));
+    let mut r = Rig::marked(unit(&shed_bytes(32_000, 3, SHEDDING)));
     r.m.stage_solar(update(ALL_CHANGED, 45)).expect("staged");
     let staged = load(&r.flash);
     let op = r.start();
@@ -756,7 +655,7 @@ fn scenario_option_turned_off_in_mode_solar() {
         enabled: false,
         ..ALL_CHANGED
     };
-    let mut flash = unit(&v4(32_000, 1, SHEDDING, ALL_CHANGED));
+    let mut flash = unit(&solar_bytes(32_000, 1, SHEDDING, ALL_CHANGED));
     flash.insert(1, user_mode_bytes(2, 16_000, None));
     let mut r = Rig::marked(flash);
     let before = r.flash.clone();
@@ -786,7 +685,7 @@ fn scenario_option_turned_off_in_mode_solar() {
 
 #[test]
 fn scenario_unreadable_installer_record() {
-    let mut flash = unit(&damaged(v4(32_000, 1, SHEDDING, ON)));
+    let mut flash = unit(&damaged(solar_bytes(32_000, 1, SHEDDING, ON)));
     flash.insert(1, user_mode_bytes(2, 16_000, None));
     let mut r = Rig::marked(flash);
     assert_eq!(r.m.boot_settings().mode, Mode::Solar);
@@ -801,14 +700,14 @@ fn scenario_unreadable_installer_record() {
     assert_eq!(m.boot_settings().mode, Mode::Solar);
     assert_eq!(m.accepted_installer_max_ma(), 20_000);
     assert!(!m.solar().enabled);
-    assert_eq!(r.installer(), v3(20_000, 1, shedding::Settings::UNREADABLE));
+    assert_eq!(r.installer(), shed_bytes(20_000, 1, shedding::Settings::UNREADABLE));
 }
 
 /// A solar store never makes lost shedding settings look disabled.
 #[test]
 fn lost_shedding_settings_stay_lost_after_a_solar_store() {
     let lost = shedding::Settings::UNREADABLE;
-    let mut r = Rig::marked(unit(&v3(32_000, 1, lost)));
+    let mut r = Rig::marked(unit(&shed_bytes(32_000, 1, lost)));
     r.m.stage_solar(update(ON, 30)).expect("staged");
     r.flush();
     let expected = shedding::Settings {
@@ -827,20 +726,20 @@ fn a_solar_store_is_refused_without_queueing_anything() {
         hold_s: 4_000,
         ..ON
     };
-    let v3_unit = unit(&v3(32_000, 3, SHEDDING));
-    let v4_unit = unit(&v4(32_000, 3, SHEDDING, ON));
+    let shed_unit = unit(&shed_bytes(32_000, 3, SHEDDING));
+    let solar_unit = unit(&solar_bytes(32_000, 3, SHEDDING, ON));
     // (what, the unit, the image is marked, the settings, the refusal)
     let cases = [
         (
             "before the mark",
-            v3_unit.clone(),
+            shed_unit.clone(),
             false,
             ON,
             StageError::ImageNotConfirmed,
         ),
         (
-            "before the mark, over v4",
-            v4_unit,
+            "before the mark, over solar settings",
+            solar_unit,
             false,
             ALL_CHANGED,
             StageError::ImageNotConfirmed,
@@ -854,14 +753,7 @@ fn a_solar_store_is_refused_without_queueing_anything() {
         ),
         (
             "unreadable record",
-            unit(&damaged(v3(32_000, 3, SHEDDING))),
-            true,
-            ON,
-            StageError::LimitsNotSet,
-        ),
-        (
-            "no chosen phase count",
-            unit(&installer_bytes(32_000)),
+            unit(&damaged(shed_bytes(32_000, 3, SHEDDING))),
             true,
             ON,
             StageError::LimitsNotSet,
@@ -885,7 +777,7 @@ fn a_solar_store_is_refused_without_queueing_anything() {
         assert!(r.completions.is_empty(), "{what}");
     }
     // Built values are checked too.
-    let mut r = Rig::marked(v3_unit.clone());
+    let mut r = Rig::marked(shed_unit.clone());
     for (bad, field) in [
         (update(invalid, 60), "hold_s"),
         (update(ON, 4), "refresh_delay_s"),
@@ -896,14 +788,14 @@ fn a_solar_store_is_refused_without_queueing_anything() {
         ));
     }
     r.flush();
-    assert_eq!(r.flash, v3_unit, "nothing is stored");
+    assert_eq!(r.flash, shed_unit, "nothing is stored");
 }
 
 /// One requested write of the installer record at a time, whichever resource asks.
 #[test]
 fn solar_limits_and_shedding_jobs_are_serialised() {
     type Stage<'a> = &'a dyn Fn(&mut Rig) -> Result<(), StageError>;
-    let mut r = Rig::marked(unit(&v3(32_000, 3, SHEDDING)));
+    let mut r = Rig::marked(unit(&shed_bytes(32_000, 3, SHEDDING)));
     let solar = |r: &mut Rig| r.m.stage_solar(update(ON, 60));
     let shedding = |r: &mut Rig| r.m.stage_shedding(SHEDDING);
     let limits = |r: &mut Rig| r.stage_limits(20_000, 3);
@@ -919,12 +811,12 @@ fn solar_limits_and_shedding_jobs_are_serialised() {
         }
         r.complete(&op);
     }
-    assert_eq!(r.installer(), v4(20_000, 3, SHEDDING, ON));
+    assert_eq!(r.installer(), solar_bytes(20_000, 3, SHEDDING, ON));
 }
 
 #[test]
 fn a_solar_store_saves_an_unsaved_lower_maximum() {
-    let mut r = Rig::marked(unit(&v3(32_000, 1, SHEDDING)));
+    let mut r = Rig::marked(unit(&shed_bytes(32_000, 1, SHEDDING)));
     r.failing = true;
     r.stage_limits(16_000, 1).expect("staged");
     r.flush();
@@ -933,7 +825,7 @@ fn a_solar_store_saves_an_unsaved_lower_maximum() {
     r.m.stage_solar(update(ON, 60))
         .expect("a retry is not a pending request");
     r.flush();
-    assert_eq!(r.installer(), v4(16_000, 1, SHEDDING, ON));
+    assert_eq!(r.installer(), solar_bytes(16_000, 1, SHEDDING, ON));
     assert!(!r.m.warnings().installer_not_saved);
     r.now += 10 * RETRY_MS;
     r.flush();
@@ -942,7 +834,7 @@ fn a_solar_store_saves_an_unsaved_lower_maximum() {
 
 #[test]
 fn a_due_off_goes_before_a_solar_store() {
-    let mut r = Rig::marked(unit(&v3(32_000, 1, SHEDDING)));
+    let mut r = Rig::marked(unit(&shed_bytes(32_000, 1, SHEDDING)));
     r.m.stage_solar(update(ON, 60)).expect("staged");
     r.m.observe_user(0, &user(Mode::Off), None);
     r.m.stage_system(SystemConfig::fail_safe(DEVICE_ID))
@@ -957,7 +849,7 @@ fn a_due_off_goes_before_a_solar_store() {
 #[test]
 fn a_factory_reset_drops_a_solar_store() {
     for in_flight in [false, true] {
-        let mut r = Rig::marked(unit(&v3(32_000, 1, SHEDDING)));
+        let mut r = Rig::marked(unit(&shed_bytes(32_000, 1, SHEDDING)));
         r.m.stage_solar(update(ON, 60)).expect("staged");
         let op = in_flight.then(|| r.start());
         r.m.factory_reset(0);

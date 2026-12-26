@@ -72,14 +72,13 @@ def _sim(port: int, method: str, path: str) -> str:
 
 @contextlib.contextmanager
 def chain_unit(image: Path, workdir: Path, emu_timeout: str = "600s", nvs_args: tuple[str, ...] = (),
-               limit_ma: int = 16_000, prepare=None, access_point: bool = False, phases: int | None = 1,
+               limit_ma: int = 16_000, prepare=None, access_point: bool = False, phases: int = 1,
                secrets: dict[str, str] | None = None):
     """A commissioned, claimed, mode Normal unit on the full chain with a vehicle plugged in and asking for charge,
     and one installer session (`auth`). Also used by test_supervision.py (task 6.1), test_isolation.py (task 7.3) and
     test_flash_churn.py (task 7.2); the last two lengthen `emu_timeout`: esp-emu exits when it runs out.
     `nvs_args` are extra `nova-nvs provision` arguments (task 7.2); `phases` is the installer record's phase count
-    (`--phases`, an installer v2 record that is not "defaulted"; `None` writes a v1 record, m2-phases-energy-meter
-    6.1); `secrets` (`ap_psk`...) go into the `nvs` image through stdin (m2-phases-energy-meter 6.5: a provisioning
+    (m2-phases-energy-meter 6.1); `secrets` (`ap_psk`...) go into the `nvs` image through stdin (m2-phases-energy-meter 6.5: a provisioning
     record makes the map hold six keys); `limit_ma` is both the installer maximum and the
     user limit of the unit (task 8.4 starts at 32000 mA). `prepare` is called with the flash copy before the boot
     (test_image_validity.py seeds `otadata` with it, task 10.1). `access_point` boots the unit with no stored network
@@ -102,7 +101,7 @@ def chain_unit(image: Path, workdir: Path, emu_timeout: str = "600s", nvs_args: 
     nvs = nova_nvs_image(workdir, "commissioned", [*([] if access_point else
                                                       ["--fixture", "l2", "--hostname", "nova-l2", "--sntp-server", ""]),
                                                    "--installer-max-ma", str(limit_ma), "--user-limit-ma", str(limit_ma),
-                                                   *([] if phases is None else ["--phases", str(phases)]),
+                                                   "--phases", str(phases),
                                                    *nvs_args], secrets=secrets)
     host = AP_ADDRESS if access_point else STATION
     flash = copy_with_nvs(image, workdir, "commissioned", nvs)

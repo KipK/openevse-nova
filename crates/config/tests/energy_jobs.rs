@@ -62,12 +62,7 @@ fn load(flash: &Flash) -> ConfigManager {
 fn unit_flash(phases: u8, energy: Option<Vec<u8>>) -> Flash {
     let mut f = Flash::new();
     f.insert(1, user_bytes(false, 16_000, None));
-    let installer = if phases == 1 {
-        installer_bytes(32_000)
-    } else {
-        installer_v2_bytes(32_000, phases)
-    };
-    f.insert(2, installer);
+    f.insert(2, installer_phases_bytes(32_000, phases));
     f.insert(4, credentials_bytes(0xA5, 0x5A));
     if let Some(e) = energy {
         f.insert(6, e);
@@ -561,7 +556,7 @@ fn energy_writes_wait_for_the_mark_with_an_absent_record() {
 
 #[test]
 fn energy_writes_wait_for_the_mark_with_a_present_record() {
-    // A readable v1 record exists: the format gate alone would allow rewriting it (D4, D5).
+    // Also over a record that is already there (m2-phases-energy-meter D4, D5).
     let mut u = Unit::boot(unit_flash(1, Some(energy_bytes(7_000, 0, 0, true, true))));
     u.reading(true);
     u.power_uw = P16_UW;

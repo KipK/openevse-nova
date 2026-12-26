@@ -480,7 +480,7 @@
   "installer.phases_defaulted": "The phase count of this unit was never saved and shows single-phase by default. Check it before saving.",
   "installer.phases_confirm": "I confirm the phase count.",
   "installer.invalid_phases": "The phase count must be single-phase or three-phase.",
-  "installer.image_not_confirmed": "Three-phase cannot be saved before this firmware is confirmed as running correctly. Restart Nova after it has run for a while, then try again.",
+  "installer.image_not_confirmed": "Cannot save until this firmware is confirmed as running correctly. Try again in a few minutes. If it is still refused, restart Nova.",
   "installer.energy": "Energy meter",
   "energy.total": "Meter total",
   "energy.controller_total": "Total read from the controller:",
