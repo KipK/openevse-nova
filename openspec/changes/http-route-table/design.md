@@ -6,37 +6,54 @@
 
 **Goals:** a reader finds everything about a route in one row and one `match` arm; the compiler finds a forgotten handler; the order of the refusals is written once and tested.
 
-**Non-Goals:** the firmware upload, which streams its body and keeps its own path; the embedded UI, captive answers and event stream upgrade; the bodies and their rules; flash size.
+**Non-Goals:** the firmware upload, which streams its body and keeps its own path; the embedded UI, the captive answers and the upgrade of the event stream; the bodies and their rules; flash size. Splitting `call_path_router_service` (over 200 lines: framing, captive answer, buffers, upgrade, writing the answer) is a change of its own: its shape decides the static size of every HTTP task. Its steps are listed, in order, in the module doc.
+
+## Facts
+
+| # | Fact | Source |
+|---|---|---|
+| A1 | `Call::access` is used by tests only | `grep` of `crates/` and `firmware/` |
+| A2 | `installer_path::answer` ends in `_ => NotFound` and `command_of` in `_ => None`, so a forgotten handler compiles today | source |
+| A3 | `Call::Events` exists only when the request is an upgrade; without one the answer is 426 | `route.rs` `build` |
+| A4 | A bad framing is answered 400 before the path is looked at, and the upload has its own order | `http.rs`, `firmware_update::admit` |
+| A5 | The trial of the firmware half left the static RAM and the HTTP tasks of `release esp32` unchanged | `probe/http-json-size`, `3ab98dba` |
+| A6 | `tools/check.sh` runs the seven `smoke-pr` tests on the emulator, none on these routes | `tests/l2/ci-run.sh` |
 
 ## Decisions
 
-### D1 One row per path and method
+### D1 One row per method and path
 
 ```rust
-Endpoint { path: b"/api/v1/installer/limits", method: Get, access: Installer, build: |r| Ok(Call::GetInstallerLimits(gated(r, parse_none))) },
-Endpoint { path: b"/api/v1/installer/limits", method: Put, access: Installer, build: |r| Ok(Call::PutInstallerLimits(gated(r, parse_installer_limits))) },
+get(b"/api/v1/state", |_| Ok(Call::GetState)),
+put(b"/api/v1/installer/limits", |r| {
+    installer(r, parse_installer_limits).map(InstallerCall::PutLimits).map(Call::Installer)
+}),
 ```
 
-A path with no row is 404; a path with rows but not for the method is 405. The upload's row has no `build`: it keeps a wrong method at 405 and stays out of `dispatch`. Alternatives: a macro (shorter rows, harder to read and to search); a router crate (another dependency, and the order of the refusals would be its own).
+A path with no row is 404; a path with rows but none for the method is 405. The upload is `post(firmware_update::PATH, |_| Err(ApiError::NotFound))`: a wrong method stays 405, and its path is written once. A test refuses two rows with the same method and path. Alternatives: a struct with an access field (written twice, in the row and in the type of the gate; six lines a row once formatted); a macro (harder to read and to search); a router crate (its own order of refusals).
 
-### D2 The access rule is read from the row
+### D2 Access is said once, by the constructor
 
-`Call::access` is used only by tests: they look the row up instead. A test asserts for every row that an `Installer`, `Open` or `ClaimOrInstaller` row builds a gated call and a `User` row does not, so the table cannot promise a protection that the type does not give.
+`installer`, `claim_or_installer` and `open` check the length of `Authorization` (401) and give the body closed behind the witness that the handler must present. A user route uses none and reads its body at once. The order stays 413, 415, 401. `Access` and `Call::access` go; the tests that used them check the kind of call instead.
 
-### D3 One match in the firmware
+### D3 Grouped calls, matched without a catch-all
 
-`Api::answer` matches every `Call` once. Commands go to `command_path`, installer resources to `installer_path::answer`, the others to their function. No `_` arm. `Call::Events` without an upgrade and any other impossible pair is written out with its answer of today. Restart and factory reset still return their token with the reply, held until the answer is written.
+`Call::Command(Command)` holds the charger commands and replaces `command_of`'s input list; `Call::Installer(InstallerCall)` holds what `installer_path` answers. `Api::answer` matches `Call`, `installer_path::answer` matches `InstallerCall`, neither with a `_` arm. Restart and factory reset still return their token with the reply, held until the answer is written.
 
 ### D4 The call is routed once
 
-Today an upgrade request is dispatched twice, once to see whether it is the event stream. It is routed once and the result is used by both.
+Today every request that asks for an upgrade is routed twice. The routed call is now passed on, to `answer_or_hook` of the test images too, so that the emulator runs the path of the release image.
 
-### D5 The order is pinned before the change
+### D5 The behaviour is pinned before the change
 
-A test written first, on the present code, walks every path with every method and a set of broken requests (foreign Host, long body, wrong media type, long `Authorization`, malformed body) and records status and code. It must pass unchanged after the change. On the emulator, one request without a session per installer route records the 401 or 409 before and after.
+Written first, on the present code, and passing unchanged after it:
+
+- a host integration test with literal paths that uses `dispatch` only: every path with every method, HEAD and an unknown one, a query string, and each broken request (foreign Host, body too long, wrong media type, 81-byte `Authorization`, malformed body); it records the name of the call on success, the status and the code otherwise;
+- an emulator test: every installer route without a session, then every GET and one harmless write per group with a session, since answers without a session cannot show two handlers exchanged.
 
 ## Risks / Trade-offs
 
-- [A route becomes open by mistake] → the `Gated` types, D2, D5, safety review.
-- [Larger task futures from one big `match`] → the size of the HTTP tasks is recorded; the build refuses an image without room for the main stack.
+- [A route becomes open by mistake] → the witness types, D5, safety review.
+- [Two handlers exchanged] → distinct body types where there is a body; the emulator test with a session for the others.
+- [Larger HTTP tasks] → static RAM and HTTP task size may not grow, on `release esp32` and `test esp32s3`; the build refuses an image without room for the main stack.
 - [Function pointers in a table cost flash] → measured; up to 1,000 B more is accepted for the readability.
