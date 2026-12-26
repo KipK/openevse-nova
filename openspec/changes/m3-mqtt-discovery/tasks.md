@@ -59,12 +59,12 @@ Levels: [L1] host, [L2] esp-emu, [L3] hardware (owner only; agents never tick th
 
 ## 7. Hardware [L3], owner
 
-- [ ] 7.1 On the test charger, with the owner's agreement: update with the options off. Verify: the meter values still arrive, nothing new in Home Assistant [L3]
-  Agent run of 2026-12-26 with the owner's agreement, build 29faabe (with the vehicle data): options off, meter values live, load shedding active, energy total and settings equal. Left: the owner sees nothing new in Home Assistant.
+- [x] 7.1 On the test charger, with the owner's agreement: update with the options off. Verify: the meter values still arrive, nothing new in Home Assistant [L3]
+  Agent run of 2026-12-26 with the owner's agreement, build 29faabe (with the vehicle data): options off, meter values live, load shedding active, energy total and settings equal. Owner, 2026-12-26: with the option off, no Nova device in Home Assistant.
 - [ ] 7.2 The owner turns on "Home Assistant", then "Accept commands". Verify: one device, every entity with a value or unknown, no error about Nova in the log of Home Assistant, whose version is noted in design.md; a setting that was a sensor becomes a number or a select under the same key; the lookup of D3 with an account that is not an administrator; pause, resume, mode, current limit, temporary limit, Boost and session limit work from Home Assistant; with the link to the controller down, current and power read unknown [L3]
-  Owner, 2026-12-26, build 252d268, Home Assistant 2026.12.3: the device is back with one Charge enabled switch and without the two old buttons; off works, on is refused before 60 s and accepted after; the vehicle values are right; nothing about Nova in the log. Left: mode, current limit, temporary limit, Boost and session limit from Home Assistant, a setting that was a sensor, the account that is not an administrator, the link down.
-- [ ] 7.3 Restart of Home Assistant, power cut of the charger, both options off again. Verify: values back within 30 s, entities unavailable then back, the device gone at the end [L3]
-  Owner, 2026-12-26, build 252d268: Home Assistant restarted, values back within 30 s; power cut, entities unavailable then back. The device went away when the "Home Assistant" option was turned off with build 29faabe. Left: both options off at the end.
+  Owner, 2026-12-26, build 252d268, Home Assistant 2026.12.3: the device is back with one Charge enabled switch and without the two old buttons; off works, on is refused before 60 s and accepted after; the vehicle values are right; nothing about Nova in the log. Then mode, current limit, Boost and session limits from Home Assistant: all right. Left: the temporary limit (the owner did not find how to use the text entity), the account that is not an administrator, the link down.
+- [x] 7.3 Restart of Home Assistant, power cut of the charger, both options off again. Verify: values back within 30 s, entities unavailable then back, the device gone at the end [L3]
+  Owner, 2026-12-26, build 252d268: Home Assistant restarted, values back within 30 s; power cut, entities unavailable then back. Both options off at the end: the device is gone.
 
 ## Workflow follow-up
 
