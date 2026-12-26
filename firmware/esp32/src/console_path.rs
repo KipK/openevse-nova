@@ -284,7 +284,7 @@ fn queue(id: u32, command: &ConsoleCommand) -> Result<(SlotGuard, u64), ApiError
 }
 
 /// `POST installer/console/rapi` (module doc).
-pub async fn command(
+pub async fn send_rapi(
     gated: Gated<'_, ConsoleRapiRequest, api::auth::Authorized>,
     authorization: Option<&[u8]>,
     buf: &mut [u8],

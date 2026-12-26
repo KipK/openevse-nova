@@ -2,7 +2,7 @@
 //! connection tasks on the station stack and 2 on the access point's, one TCP socket each, all
 //! served by one router, which is `api`'s pipeline and nothing else.
 //!
-//! The steps of a request, in the order of `call_path_router_service`:
+//! The steps of a request, numbered in `call_path_router_service`:
 //! 1. **Firmware upload**: `/api/v1/installer/firmware`, whatever the method, leaves here for
 //!    `upload.rs`, before any buffer is taken (below): its body is a stream.
 //! 2. **Captive answer**: on the access point, a foreign Host outside the API gets a redirect.
@@ -14,7 +14,7 @@
 //! 6. **Routing**, once: the parts are borrowed into an `api::route::Request` (no picoserve type
 //!    reaches `api`) and `api::route::dispatch` gives a `Call` or a refusal. The guard sees a
 //!    `HostPolicy` made for the request: the device's current address, the hostname and the extra
-//!    host names read once at boot. The table of the routes is there.
+//!    host names read once at boot. `api::route` holds the table of routes.
 //! 7. **Event stream** (task 5.8, design D6): `Call::Events` takes a hub slot, or is 503.
 //! 8. **Handler**: `answer`, one arm for each `Call`. Test images (`test-hooks`, task 5.2) answer
 //!    `/debug/...` from `hooks.rs` instead, behind the same guard.
@@ -509,7 +509,7 @@ impl PathRouterService for Api {
             parts,
             body_connection,
         } = request;
-        // The firmware upload (module doc), before any buffer of this handler is taken.
+        // 1. Firmware upload (module doc), before any buffer of this handler is taken.
         let upload = parts.path().encoded().as_bytes() == api::firmware_update::PATH;
         let (mut body_connection, mut response_writer) = if upload {
             let args = (*self, parts, body_connection, response_writer);
@@ -522,7 +522,7 @@ impl PathRouterService for Api {
         } else {
             (body_connection, response_writer)
         };
-        // The access point's captive answer (task 3.2, design D3): a foreign Host on a GET or HEAD
+        // 2. Captive answer of the access point (task 3.2, design D3): a foreign Host on a GET or HEAD
         // outside `/api/` and `/debug/` gets a body-free 302 instead of the guard's 403. Asked before
         // any buffer is taken (the answer is static bytes) and before the guard; the station's tasks
         // always get `None` (I1, I6). The connection closes after it, so nothing after the head of
@@ -539,7 +539,7 @@ impl PathRouterService for Api {
             self.conn.close_after_response();
             return assets::write_captive(answer, connection, response_writer).await;
         }
-        // The reply buffer is taken from the heap per request; without memory the small one still
+        // 3. Reply buffer, taken from the heap per request; without memory the small one still
         // holds every error envelope (`Busy` for a state document that does not fit). An event-stream
         // upgrade is answered 101 or by an error envelope: it takes none, so its heap peak
         // (`events::UPGRADE_PEAK_BYTES`) counts the state document once, in the session's buffer.
@@ -563,6 +563,7 @@ impl PathRouterService for Api {
         #[cfg(not(feature = "test-hooks"))]
         let content_type = "application/json";
 
+        // 4. Framing and body.
         let host = wanted.host.get(None);
         let origin = wanted.origin.get(Some(NULL_ORIGIN));
         let body = if upload {
@@ -578,7 +579,7 @@ impl PathRouterService for Api {
         // A restart or reset token, dropped once the answer is written (module doc); every early
         // return below drops it too, which is what the design asks for a failed write.
         let mut held = Held::none();
-        // A path that names an embedded UI asset (task 5.9) is answered by `assets` after the same
+        // 5. UI asset: a path that names one (task 5.9) is answered by `assets` after the same
         // Host and Origin check; its errors are the API's envelopes, with the UI's CSP header.
         let ui = assets::find(parts.path().encoded().as_bytes());
         // An admitted event-stream client (task 5.8), upgraded instead of answered.
@@ -596,6 +597,7 @@ impl PathRouterService for Api {
                 .map_err(|e| error_reply(e, buf))
             }
             (Ok(body), None) => {
+                // 6. Routing.
                 let request = ApiRequest {
                     method: parts.method().as_bytes(),
                     path: parts.path().encoded().as_bytes(),
@@ -608,7 +610,7 @@ impl PathRouterService for Api {
                     body,
                 };
                 let routed = self.with_policy(|policy| dispatch(policy, &request));
-                // The event stream (task 5.8, design D6): an upgrade that passes the guard and the
+                // 7. Event stream (task 5.8, design D6): an upgrade that passes the guard and the
                 // router takes a hub slot before its 101, or is refused 503 like any answer.
                 if matches!(routed, Ok(Call::Events)) {
                     match events::admit(self.shared, self.interface()) {
@@ -622,16 +624,17 @@ impl PathRouterService for Api {
                         Err(e) => Err(error_reply(e, buf)),
                     }
                 } else {
+                    // 8. Handler.
                     #[cfg(feature = "test-hooks")]
-                    let hooked = self.hook(
+                    let debug_answer = self.debug_answer(
                         &request,
                         parts.query().map_or("", |q| q.0),
                         buf,
                         &mut content_type,
                     );
                     #[cfg(not(feature = "test-hooks"))]
-                    let hooked = None;
-                    let answered = match hooked {
+                    let debug_answer = None;
+                    let answered = match debug_answer {
                         Some(answered) => answered,
                         None => self.answer(routed, request.authorization, buf).await,
                     };
@@ -648,6 +651,7 @@ impl PathRouterService for Api {
             (Err(e), _) => Err(self.refuse(host, origin, e, buf)),
         };
 
+        // 9. Upgrade of an admitted event stream.
         let outcome = match events_session {
             None => outcome,
             Some(session) => {
@@ -672,13 +676,14 @@ impl PathRouterService for Api {
                 }
             }
         };
-        // Drains what is left of an over-long body (bounded by the read timeout) and cancels the
-        // read timer before the write starts.
+        // 10. The rest of the body: drains what is left of an over-long one (bounded by the read
+        // timeout) and cancels the read timer before the write starts.
         let connection = body_connection.finalize().await?;
         if close {
             self.conn.close_after_response();
         }
-        // One `Response` type for the 200 of an asset and for every JSON answer (`assets` module doc).
+        // 11. The answer: one `Response` type for the 200 of an asset and for every JSON answer
+        // (`assets` module doc).
         let (status, payload, content_type, headers) = match outcome {
             Ok(assets::Served::Full(asset)) => (
                 StatusCode::OK,
@@ -704,9 +709,10 @@ impl PathRouterService for Api {
             .with_headers(headers)
             .write_to(connection, response_writer)
             .await;
-        // Written and flushed, or abandoned: either way the token acts now (design D12). Unlike
-        // the upload route, a token answer never closes the connection (`close` is set only for
-        // a body refused before any handler runs), so an error here is a real failed write.
+        // 12. The token: the answer is written and flushed, or abandoned; either way it acts now
+        // (design D12). Unlike the upload route, a token answer never closes the connection (`close`
+        // is set only for a body refused before any handler runs), so an error here is a real failed
+        // write.
         if sent.is_err() && held.is_token() {
             warn!("http: a reset or restart answer could not be written, acting on it anyway");
         }
@@ -778,13 +784,13 @@ impl Api {
                 join::handle(gated, authorization, self.interface(), buf).await
             }
             Call::PutConsole(gated) => console_path::toggle(gated, authorization, buf),
-            Call::ConsoleRapi(gated) => console_path::command(gated, authorization, buf).await,
+            Call::ConsoleRapi(gated) => console_path::send_rapi(gated, authorization, buf).await,
             // These two act once their 202 is written: it comes with a token (module doc).
             Call::Restart(gated) => return reset_path::restart(gated, authorization, buf),
             Call::FactoryReset(gated) => {
                 return reset_path::factory_reset(gated, authorization, buf).await;
             }
-            // Never comes here: its upgrade is taken before (module doc, step 7).
+            // Unreachable: `call_path_router_service` takes `Ok(Call::Events)` before it calls `answer`.
             Call::Events => Err(ApiError::NotFound),
         };
         reply.map(|reply| (reply, Held::none()))
@@ -952,7 +958,7 @@ fn error_reply(e: ApiError, buf: &mut [u8]) -> Reply {
 /// the same Host and Origin guard as every API route; `None` for every other path.
 #[cfg(feature = "test-hooks")]
 impl Api {
-    fn hook(
+    fn debug_answer(
         &self,
         request: &ApiRequest<'_>,
         query: &str,
