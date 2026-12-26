@@ -40,6 +40,7 @@ pytestmark = [
 VEHICLE = "/api/v1/installer/vehicle"
 SOC, RANGE, TIME_LEFT, CAR_LIMIT = "nova/car/soc", "nova/car/range", "nova/car/time_left", "nova/car/limit"
 TOPICS = {"soc_topic": SOC, "range_topic": RANGE, "charge_time_left_topic": TIME_LEFT, "charge_limit_topic": CAR_LIMIT}
+OTHER_SOC = "nova/car/battery"
 HOUSE_W = 6700  # leaves (9000 - 6700) / 230 = 10 A
 REFRESH_DELAY_S = 30  # longer than a new MQTT session
 PAST_MIN_OFF_S = 40
@@ -195,6 +196,31 @@ def test_scenario_live_values_and_a_change_of_unit(chain):
     sub.wait(f"{BASE}/vehicle_range", "131", mark=mark, timeout_s=10)
 
 
+def test_change_of_topic_forgets_the_live_value(chain):
+    """Design D1: the values of the car follow the revision that every store moves. A live 85 on the first topic, then a
+    store of another topic, same unit, where the broker holds a retained 62: a limit of 80 % can be set and is not
+    reached. Fails if core 1 is given `meter_rev`: the 85 is then still the last live value."""
+    unit, pub = chain, chain["pub"]
+    pub.send(SOC, "85")
+    _wait_vehicle(unit, soc_pct=85)
+    unit["broker"].publish(OTHER_SOC, "62", retain=True)
+    before = _subscribed(unit, CAR_LIMIT)
+    put_resource(unit, VEHICLE, {**TOPICS, "soc_topic": OTHER_SOC, "range_unit": "mi"})
+    _wait_subscribed(unit, before, 10)
+    assert _wait_vehicle(unit, soc_pct=62)["vehicle"]["soc_age_s"] is None
+    offset = len(emu_log(unit))
+    _command(unit, LIMIT_COMMAND, {"soc_pct": 80})
+    for s in samples(unit, 5):
+        assert s["session_limit"] == IN_FORCE and s["status"]["kind"] == "charging", (s["session_limit"], s["status"])
+    assert _frames(unit, offset) == []
+
+    _command(unit, CLEAR, {})
+    pub.clear_retained(OTHER_SOC)
+    before = _subscribed(unit, CAR_LIMIT)
+    put_resource(unit, VEHICLE, {**TOPICS, "range_unit": "mi"})
+    _wait_subscribed(unit, before, 10)
+
+
 # --- the limit ------------------------------------------------------------------------------------------------------
 
 def test_scenario_limit_reached_repeated_and_kept_by_a_restart(chain):
@@ -319,6 +345,11 @@ def test_scenario_vehicle_topic_refused(chain, answered):
         _meter_is_live(unit, stub, 1235)
         assert {FILTER, HOME_ASSISTANT} <= set(stub.subscriptions)
         assert [stub.subscriptions.count(t) for t in TOPICS.values()] == [1] * 4, stub.subscriptions
+        if not answered:  # accepted late: a value that comes is read, and the topic no longer said refused
+            stub.answer(SOC, True)
+            stub.publish((SOC, "62"))
+            _wait_vehicle(unit, soc_pct=62)
+            assert _resource(unit)["refused"] == []
     put(unit, unit["settings"])
     _wait_subscribed(unit, home, 60)
     assert _resource(unit)["refused"] == []
