@@ -7,7 +7,7 @@ Nova publishes five values over MQTT and accepts no action. Home Assistant (HA) 
 ## What Changes
 
 - **Complete state (owner):** the charge, its measurements, limits, mode, Boost, session limit, and solar, schedule and load shedding when they are on. Each value has its own topic with a raw payload. A value that becomes unknown is published as `None`; until now the last number stayed.
-- **Commands (owner):** mode, current limit, temporary limit, pause, resume, Boost and session limit, with the rules of the web page. Off by default, behind "Accept commands". Retained commands are ignored. A refusal is published with its reason. A broker that refuses the command topic does not cut the measurements.
+- **Commands (owner):** mode, current limit, temporary limit, pause and resume (one switch), Boost and session limit, with the rules of the web page. Off by default, behind "Accept commands". Retained commands are ignored. A refusal is published with its reason. A broker that refuses the command topic does not cut the measurements.
 - **HA discovery:** with "Home Assistant" on, Nova announces one device with all its entities and actions. Off by default.
 - **Everything a dashboard card needs (owner):** the user chooses only the device, and the card finds each entity by a fixed identifier. The list is a documented contract.
 - **Entity names in English only (owner):** the card translates.

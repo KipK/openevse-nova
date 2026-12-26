@@ -127,7 +127,7 @@ Rejected: a separate limit beside the time or energy one (two gates, two sets of
 - Topic and entity exist only while their source topic is configured. They do not follow the availability minute by minute: entities that come and go break dashboards. A value not available is `None`; a limit set at that time is refused with its reason.
 - The two range topics are in the chosen unit, given in the announcement. Always km was rejected: it needs conversions, and a slider in the wrong unit for miles. `session_limit_range` is `None` while a limit in the other unit is in force.
 - The step of 10 is a comfort of the slider: Home Assistant may show the range in the other unit and send a fraction, so the command template rounds to a whole number.
-- `session_limit_kind` gains `soc` and `range`. Commands: `set/session_limit_soc_pct` and `set/session_limit_range`, `0` removes a limit of that kind. 53 topics (F13), 13 commands.
+- `session_limit_kind` gains `soc` and `range`. Commands: `set/session_limit_soc_pct` and `set/session_limit_range`, `0` removes a limit of that kind. 54 topics (F13), 12 commands.
 
 ### D8. Web page
 
