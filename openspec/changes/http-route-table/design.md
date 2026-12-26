@@ -26,15 +26,18 @@
 ```rust
 get(b"/api/v1/state", |_| Ok(Call::GetState)),
 put(b"/api/v1/installer/limits", |r| {
-    installer(r, parse_installer_limits).map(InstallerCall::PutLimits).map(Call::Installer)
+    installer(r, parse_installer_limits, InstallerCall::PutLimits)
+}),
+post(b"/api/v1/installer/restart", |r| {
+    installer(r, parse_empty, Call::Restart)
 }),
 ```
 
-A path with no row is 404; a path with rows but none for the method is 405. The upload is `post(firmware_update::PATH, |r| installer(r, parse_none).and(Err(ApiError::NotFound)))`: a wrong method stays 405, its path is written once, and an `Authorization` too long stays 401 as before, so the pinned test of D5 does not change; the firmware answers this path before `dispatch`. The rows of the user commands share one helper, `command(r, |body| Command::…)`. A test refuses two rows with the same method and path. Alternatives: a struct with an access field (written twice, in the row and in the type of the gate; six lines a row once formatted); a macro (harder to read and to search); a router crate (its own order of refusals).
+A path with no row is 404; a path with rows but none for the method is 405. The upload is `post(firmware_update::PATH, |r| guard::check_authorization_len(r.authorization).and(Err(ApiError::NotFound)))`: a wrong method stays 405, its path is written once, and an `Authorization` too long stays 401 as before, so the pinned test of D5 does not change; the firmware answers this path before `dispatch`. The rows of the user commands share one helper, `command(r, |body| Command::…)`. A test refuses two rows with the same method and path. Alternatives: a struct with an access field (written twice, in the row and in the type of the gate; six lines a row once formatted); a macro (harder to read and to search); a router crate (its own order of refusals).
 
 ### D2 Access is said once, by the constructor
 
-`installer`, `claim_or_installer` and `open` check the length of `Authorization` (401) and give the body closed behind the witness that the handler must present. A user route uses none and reads its body at once. The order stays 413, 415, 401. `Access` and `Call::access` go; the tests that used them check the kind of call instead.
+`installer`, `claim_or_installer` and `open` check the length of `Authorization` (401) and give the call its body, closed behind the witness that the handler must present: a call that expects another witness does not compile. `installer` takes a `Call` or an `InstallerCall`, turned into a `Call` by `From`, so every gated row has the same form. A user route uses none and reads its body at once. The order stays 413, 415, 401. `Access` and `Call::access` go; the tests that used them check the kind of call instead.
 
 ### D3 Grouped calls, matched without a catch-all
 

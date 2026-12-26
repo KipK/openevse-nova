@@ -2,10 +2,10 @@
 //! call or an [`ApiError`]. [`dispatch`] is the only entry point.
 //!
 //! A route is one row of [`ENDPOINTS`]: its method, its path, and the function that builds its call.
-//! The body comes from one of the constructors [`installer`], [`claim_or_installer`] and [`open`],
-//! which say who may call the route, or is read at once: then the route is open on the LAN. To add a
-//! route, add its row, its variant of [`Call`] or [`InstallerCall`], and the arm that the firmware
-//! then asks for.
+//! A gated route goes through [`installer`], [`claim_or_installer`] or [`open`], which says who may
+//! call it and closes its body until the handler has checked. Any other route is open on the LAN, its
+//! body read at once. To add a route, add its row, its variant of [`Call`] or [`InstallerCall`], and
+//! the arm that the firmware then asks for.
 //!
 //! Precedence of refusals (design D4): Host/Origin 403, unknown path 404, wrong method 405, body
 //! size 413, media type 415 (writes), then
@@ -243,6 +243,12 @@ pub enum InstallerCall<'a> {
     WifiScan(Gated<'a, (), Authorized>),
 }
 
+impl<'a> From<InstallerCall<'a>> for Call<'a> {
+    fn from(call: InstallerCall<'a>) -> Self {
+        Call::Installer(call)
+    }
+}
+
 /// Builds the call of a request whose path, method, body length and media type are good.
 type Build = for<'a> fn(&Request<'a>) -> Result<Call<'a>, ApiError>;
 
@@ -329,131 +335,93 @@ const ENDPOINTS: &[Endpoint] = &[
     }),
     // The PIN and the session.
     post(b"/api/v1/auth/login", |r| {
-        open(r, parse::<LoginRequest>).map(Call::Login)
+        open(r, parse::<LoginRequest>, Call::Login)
     }),
     post(b"/api/v1/auth/logout", |r| {
-        installer(r, parse_empty).map(Call::Logout)
+        installer(r, parse_empty, Call::Logout)
     }),
     // Shape only (400): the handler checks the rule of the new PIN (422) once it knows that
     // `current_pin` is there, so a missing field is 400 even with an invalid new PIN (design D5).
     post(b"/api/v1/auth/pin", |r| {
-        claim_or_installer(r, parse::<PinRequest>).map(Call::SetPin)
+        claim_or_installer(r, parse::<PinRequest>, Call::SetPin)
     }),
     // The installer.
     get(b"/api/v1/installer/limits", |r| {
-        installer(r, parse_none)
-            .map(InstallerCall::GetLimits)
-            .map(Call::Installer)
+        installer(r, parse_none, InstallerCall::GetLimits)
     }),
     put(b"/api/v1/installer/limits", |r| {
-        installer(r, parse_installer_limits)
-            .map(InstallerCall::PutLimits)
-            .map(Call::Installer)
+        installer(r, parse_installer_limits, InstallerCall::PutLimits)
     }),
     get(b"/api/v1/installer/energy", |r| {
-        installer(r, parse_none)
-            .map(InstallerCall::GetEnergy)
-            .map(Call::Installer)
+        installer(r, parse_none, InstallerCall::GetEnergy)
     }),
     post(b"/api/v1/installer/energy/import", |r| {
-        installer(r, parse_energy_import)
-            .map(InstallerCall::ImportEnergy)
-            .map(Call::Installer)
+        installer(r, parse_energy_import, InstallerCall::ImportEnergy)
     }),
     post(b"/api/v1/installer/energy/reset", |r| {
-        installer(r, parse_energy_reset)
-            .map(InstallerCall::ResetEnergy)
-            .map(Call::Installer)
+        installer(r, parse_energy_reset, InstallerCall::ResetEnergy)
     }),
     get(b"/api/v1/installer/system", |r| {
-        installer(r, parse_none)
-            .map(InstallerCall::GetSystem)
-            .map(Call::Installer)
+        installer(r, parse_none, InstallerCall::GetSystem)
     }),
     put(b"/api/v1/installer/system", |r| {
-        installer(r, parse_system)
-            .map(InstallerCall::PutSystem)
-            .map(Call::Installer)
+        installer(r, parse_system, InstallerCall::PutSystem)
     }),
     get(b"/api/v1/installer/mqtt", |r| {
-        installer(r, parse_none)
-            .map(InstallerCall::GetMqtt)
-            .map(Call::Installer)
+        installer(r, parse_none, InstallerCall::GetMqtt)
     }),
     put(b"/api/v1/installer/mqtt", |r| {
-        installer(r, parse_mqtt)
-            .map(InstallerCall::PutMqtt)
-            .map(Call::Installer)
+        installer(r, parse_mqtt, InstallerCall::PutMqtt)
     }),
     get(b"/api/v1/installer/measurements", |r| {
-        installer(r, parse_none)
-            .map(InstallerCall::GetMeasurements)
-            .map(Call::Installer)
+        installer(r, parse_none, InstallerCall::GetMeasurements)
     }),
     put(b"/api/v1/installer/measurements", |r| {
-        installer(r, parse_measurements)
-            .map(InstallerCall::PutMeasurements)
-            .map(Call::Installer)
+        installer(r, parse_measurements, InstallerCall::PutMeasurements)
     }),
     get(b"/api/v1/installer/vehicle", |r| {
-        installer(r, parse_none)
-            .map(InstallerCall::GetVehicle)
-            .map(Call::Installer)
+        installer(r, parse_none, InstallerCall::GetVehicle)
     }),
     put(b"/api/v1/installer/vehicle", |r| {
-        installer(r, parse_vehicle)
-            .map(InstallerCall::PutVehicle)
-            .map(Call::Installer)
+        installer(r, parse_vehicle, InstallerCall::PutVehicle)
     }),
     get(b"/api/v1/installer/shedding", |r| {
-        installer(r, parse_none)
-            .map(InstallerCall::GetShedding)
-            .map(Call::Installer)
+        installer(r, parse_none, InstallerCall::GetShedding)
     }),
     put(b"/api/v1/installer/shedding", |r| {
-        installer(r, parse_shedding)
-            .map(InstallerCall::PutShedding)
-            .map(Call::Installer)
+        installer(r, parse_shedding, InstallerCall::PutShedding)
     }),
     get(b"/api/v1/installer/solar", |r| {
-        installer(r, parse_none)
-            .map(InstallerCall::GetSolar)
-            .map(Call::Installer)
+        installer(r, parse_none, InstallerCall::GetSolar)
     }),
     put(b"/api/v1/installer/solar", |r| {
-        installer(r, parse_solar)
-            .map(InstallerCall::PutSolar)
-            .map(Call::Installer)
+        installer(r, parse_solar, InstallerCall::PutSolar)
     }),
     put(b"/api/v1/installer/ap-password", |r| {
-        installer(r, parse_ap_password)
-            .map(InstallerCall::PutApPassword)
-            .map(Call::Installer)
+        installer(r, parse_ap_password, InstallerCall::PutApPassword)
     }),
     post(b"/api/v1/installer/wifi-scan", |r| {
-        installer(r, parse_empty)
-            .map(InstallerCall::WifiScan)
-            .map(Call::Installer)
+        installer(r, parse_empty, InstallerCall::WifiScan)
     }),
     post(b"/api/v1/installer/wifi-join", |r| {
-        installer(r, parse_wifi_join).map(Call::WifiJoin)
+        installer(r, parse_wifi_join, Call::WifiJoin)
     }),
     put(b"/api/v1/installer/console", |r| {
-        installer(r, parse::<ConsoleToggle>).map(Call::PutConsole)
+        installer(r, parse::<ConsoleToggle>, Call::PutConsole)
     }),
     post(b"/api/v1/installer/console/rapi", |r| {
-        installer(r, parse::<ConsoleRapiRequest>).map(Call::ConsoleRapi)
+        installer(r, parse::<ConsoleRapiRequest>, Call::ConsoleRapi)
     }),
     post(b"/api/v1/installer/restart", |r| {
-        installer(r, parse_empty).map(Call::Restart)
+        installer(r, parse_empty, Call::Restart)
     }),
     post(b"/api/v1/installer/factory-reset", |r| {
-        installer(r, parse_factory_reset).map(Call::FactoryReset)
+        installer(r, parse_factory_reset, Call::FactoryReset)
     }),
-    // Streams its body, so `firmware_update::admit` answers it before `dispatch`; the row makes a wrong
-    // method 405.
+    // Streams its body, so `firmware_update::admit` answers it before `dispatch`. The row makes a wrong
+    // method 405; the right one is refused like a gated route (401), then 404.
     post(firmware_update::PATH, |r| {
-        installer(r, parse_none).and(Err(ApiError::NotFound))
+        guard::check_authorization_len(r.authorization).and(Err(ApiError::NotFound))
     }),
 ];
 
@@ -486,24 +454,30 @@ fn route<'a>(req: &Request<'a>) -> Result<Call<'a>, ApiError> {
 type Parse<T> = fn(&[u8]) -> Result<T, ApiError>;
 
 /// Needs an installer session.
-fn installer<'a, T>(
+fn installer<'a, T, C: Into<Call<'a>>>(
     req: &Request<'a>,
     parse: Parse<T>,
-) -> Result<Gated<'a, T, Authorized>, ApiError> {
-    gated(req, parse)
+    call: fn(Gated<'a, T, Authorized>) -> C,
+) -> Result<Call<'a>, ApiError> {
+    gated(req, parse).map(call).map(Into::into)
 }
 
 /// First PIN without a session while unclaimed, else an installer session.
 fn claim_or_installer<'a, T>(
     req: &Request<'a>,
     parse: Parse<T>,
-) -> Result<Gated<'a, T, PinGate>, ApiError> {
-    gated(req, parse)
+    call: fn(Gated<'a, T, PinGate>) -> Call<'a>,
+) -> Result<Call<'a>, ApiError> {
+    gated(req, parse).map(call)
 }
 
 /// No session needed (login); the lockout still applies.
-fn open<'a, T>(req: &Request<'a>, parse: Parse<T>) -> Result<Gated<'a, T, LoginGate>, ApiError> {
-    gated(req, parse)
+fn open<'a, T>(
+    req: &Request<'a>,
+    parse: Parse<T>,
+    call: fn(Gated<'a, T, LoginGate>) -> Call<'a>,
+) -> Result<Call<'a>, ApiError> {
+    gated(req, parse).map(call)
 }
 
 /// The body, closed until the handler presents the witness `W`. Only these routes read
