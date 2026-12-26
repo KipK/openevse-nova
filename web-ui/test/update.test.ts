@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/sve
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App from '../src/App.svelte';
 import { setLang } from '../src/lib/i18n.svelte';
-import { apiError, infoFixture, installFakeApi, json, stateFixture, type FakeApi } from './fake';
+import { apiError, infoFixture, installFakeApi, json, networkError, silence, stateFixture, text, type FakeApi, type Reply } from './fake';
 import { FakeUpload } from './fake/xhr';
 
 const advance = vi.advanceTimersByTimeAsync;
@@ -72,9 +72,10 @@ function state(name = 'charging') {
   return { ...snapshot, limits: { ...snapshot.limits, controller_max_ma: 40000, installer_max_ma: 24000 } };
 }
 
-async function start(name = 'charging', login = true, info = oldInfo(), limits = json(200, {})) {
+async function start(name = 'charging', login = true, info = oldInfo(), limits = json(200, {}), reads: Reply[] = []) {
   const snapshot = state(name);
-  fake.http.on('GET', '/api/v1/state', json(200, snapshot))
+  // The first reply answers the boot read, the others the reads during an upload.
+  fake.http.on('GET', '/api/v1/state', json(200, snapshot), ...reads)
     .on('GET', '/api/v1/installer/limits', limits)
     .on('POST', '/api/v1/auth/login', json(200, { token: '0123456789abcdef0123456789abcdef' }));
   render(App);
@@ -105,6 +106,114 @@ async function install() {
   await advance(0);
 }
 
+/** A state read that says how much of a 1,000,000 B image the charger has received. */
+function received(bytes: number) {
+  return json(200, { ...state(), firmware_update: { received_bytes: bytes, total_bytes: 1_000_000 } });
+}
+
+async function upload(...reads: Reply[]) {
+  await start('charging', true, oldInfo(), json(200, {}), reads);
+  await select(image());
+  await review();
+  await install();
+}
+
+const bar = () => screen.getByRole('progressbar').getAttribute('value');
+const stateReads = () => fake.http.sent('GET', '/api/v1/state');
+// The boot read is the first one.
+const readCount = () => stateReads().length - 1;
+
+it('scenario_browser_ahead_of_the_charger', async () => {
+  await upload(received(400_000));
+  uploads[0]!.progress(1_000_000, 1_000_000);
+  await advance(0);
+  expect(bar()).toBe('0');
+  await advance(1000);
+  expect(bar()).toBe('0.4');
+  expect(screen.getByText('40%')).toBeTruthy();
+  expect(stateReads()[1]!.headers).toEqual({});
+});
+
+it('scenario_state_read_fails_during_an_upload', async () => {
+  await upload(received(400_000), networkError(), apiError(503, 'too_many_clients'), text(200, 'junk'), received(600_000));
+  await advance(1000);
+  for (let failed = 0; failed < 3; failed++) {
+    await advance(1001);
+    expect(readCount()).toBe(2 + failed);
+    expect(bar()).toBe('0.4');
+  }
+  await advance(1001);
+  expect(bar()).toBe('0.6');
+  expect(uploads).toHaveLength(1);
+  expect(fake.ws.sockets).toHaveLength(1);
+});
+
+it('keeps the progress for a state without a running update', async () => {
+  const { firmware_update: _, ...without } = { firmware_update: null, ...state() };
+  await upload(received(400_000), json(200, { ...state(), firmware_update: null }), json(200, without));
+  await advance(3100);
+  expect(readCount()).toBe(3);
+  expect(bar()).toBe('0.4');
+});
+
+it('reads one state at a time, the next one second after the previous ended', async () => {
+  await upload(json(200, state(), 3000));
+  await advance(1000);
+  expect(readCount()).toBe(1);
+  await advance(3999);
+  expect(readCount()).toBe(1);
+  await advance(1);
+  expect(readCount()).toBe(2);
+});
+
+it('gives up a state read that gets no answer, and reads again', async () => {
+  await upload(received(400_000), silence(), received(600_000));
+  await advance(2000);
+  await advance(4999);
+  expect(readCount()).toBe(2);
+  expect(bar()).toBe('0.4');
+  await advance(1002);
+  expect(stateReads()[2]!.aborted).toBe(true);
+  expect(bar()).toBe('0.6');
+});
+
+it.each([
+  ['accepted', () => uploads[0]!.respond(202, accepted)],
+  ['refused', () => uploads[0]!.respond(409, { error: { code: 'charge_in_progress' } })],
+  ['cut by a network error', () => uploads[0]!.resetConnection()],
+  ['stopped by the page', () => cleanup()],
+])('scenario_upload_ended: no state read once the upload is %s, and a pending one is dropped', async (_, end) => {
+  await upload(silence());
+  await advance(1500);
+  expect(readCount()).toBe(1);
+  end();
+  await advance(0);
+  expect(stateReads()[1]!.aborted).toBe(true);
+  await advance(20_000);
+  expect(readCount()).toBe(1);
+});
+
+it('sends no state read for an upload that ends before the first one', async () => {
+  await upload();
+  uploads[0]!.respond(409, { error: { code: 'charge_in_progress' } });
+  await advance(20_000);
+  expect(readCount()).toBe(0);
+});
+
+it('starts the progress of the retry again at zero', async () => {
+  await upload(received(400_000), json(200, state()));
+  await advance(1000);
+  expect(bar()).toBe('0.4');
+  uploads[0]!.respond(503, { error: { code: 'too_many_clients' } });
+  await advance(999);
+  expect(readCount()).toBe(1);
+  await advance(1);
+  expect(uploads).toHaveLength(2);
+  expect(bar()).toBe('0');
+  await advance(1000);
+  expect(readCount()).toBe(2);
+});
+
 it('scenario_update_through_the_access_point', async () => {
   await start();
   const file = image();
@@ -126,10 +235,6 @@ it('scenario_update_through_the_access_point', async () => {
   expect(uploads[0]!.headers.get('Content-Type')).toBe('application/octet-stream');
   expect(uploads[0]!.path).toBe('/api/v1/installer/firmware');
   expect(screen.queryByRole('button', { name: 'Lock' })).toBeNull();
-  uploads[0]!.progress(1, 4);
-  await advance(0);
-  expect(screen.getByRole('progressbar').getAttribute('value')).toBe('0.25');
-  expect(screen.getByText('25%')).toBeTruthy();
 });
 
 it('scenario_phone_back_online_during_an_upload', async () => {

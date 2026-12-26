@@ -89,6 +89,36 @@ function base64(text: string): string {
   return btoa(bin);
 }
 
+/**
+ * The progress of an update is what Nova has received of the image (`firmware_update` of the state), not what the browser
+ * has handed to its system. One read at a time, the next 1 s after the previous one ended, until the returned function is
+ * called. They run beside the upload, outside the queue and the health layer: a failed one changes nothing.
+ */
+function watchUpload(progress: (fraction: number) => void): () => void {
+  let ended = false;
+  let abort: AbortController | undefined;
+  // The pause before a read, then the bound of that read.
+  let timer = setTimeout(read, 1000);
+  async function read() {
+    const current = (abort = new AbortController());
+    timer = setTimeout(() => current.abort(), 5000);
+    try {
+      const res = await fetch('/api/v1/state', { signal: current.signal, cache: 'no-store', credentials: 'same-origin' });
+      const update = (await res.json()).firmware_update;
+      if (!ended && update?.total_bytes > 0) progress(Math.min(1, update.received_bytes / update.total_bytes));
+    } catch {
+      // The next read may answer.
+    }
+    clearTimeout(timer);
+    if (!ended) timer = setTimeout(read, 1000);
+  }
+  return () => {
+    ended = true;
+    clearTimeout(timer);
+    abort?.abort();
+  };
+}
+
 async function decode(res: Response): Promise<unknown> {
   let body: unknown;
   try {
@@ -246,14 +276,12 @@ export class ApiClient {
   /** Exclusive transport: call only after beginUpload() closes the stream and drains the HTTP queue. */
   async uploadFirmware(file: File, pin: string, foreign: boolean, signal: AbortSignal, progress: (fraction: number) => void) {
     if (!this.token) throw new ApiError('unauthorized', 401);
+    const stopWatching = watchUpload(progress);
     const response = await new Promise<Response>((resolve, reject) => {
       const xhr = new XMLHttpRequest();
       const networkError = () => reject(new ApiError('network_error', 0));
       const abort = () => xhr.abort();
       if (signal.aborted) return networkError();
-      xhr.upload.onprogress = event => {
-        if (event.lengthComputable && event.total > 0) progress(Math.min(1, event.loaded / event.total));
-      };
       xhr.onload = () => {
         try {
           resolve(new Response(xhr.status === 204 || xhr.status === 205 || xhr.status === 304 ? null : xhr.responseText,
@@ -276,7 +304,7 @@ export class ApiClient {
         signal.removeEventListener('abort', abort);
         networkError();
       }
-    });
+    }).finally(stopWatching);
     const body = await this.decodeResponse(response, true) as { version?: unknown } | null;
     if (response.status !== 202 || typeof body?.version !== 'string') throw new ApiError('bad_response', response.status);
     return body.version;
