@@ -1,0 +1,27 @@
+Base: `main` at the start of the change. Reference: 1,306,544 B, `release esp32` at `1edda6db`. Starting point: branch `probe/http-json-size`, commits `ecd757c9`, `51c5081f`, `8b358bf8`.
+
+## 0. Gates
+
+- [ ] 0.1 Design review by a fresh `architect`. Check: no open high or medium finding
+- [ ] 0.2 Safety review of the design. Check: no open finding on the mode, limit and installer bodies
+
+## 1. Host crates
+
+- [ ] 1.1 `heapless` 0.9.4 in `rapi`, `evse-core`, `config`, `api` (D6). Check: the record tests pass unchanged; bytes of every record kind written before the change decode to the same values, and the same values give the same bytes [L1]
+- [ ] 1.2 The shared reader and the bodies as tables (D1 to D4). Check: comparison with `serde-json-core` on every body type; each scenario of the spec delta; arbitrary bytes never panic; mutations of "required", "repeated", "unknown" and "nothing after the value" each fail a test [L1]
+- [ ] 1.3 The shared writer (D5). Check: every document of the API and the WebSocket frames are byte-identical with both writers, and fail at the same buffer lengths [L1]
+- [ ] 1.4 `serde-json-core` as a test dependency only. Check: absent from `firmware/esp32/Cargo.lock` [L1]
+
+## 2. Firmware
+
+- [ ] 2.1 Build `release esp32` and `test esp32s3`, clippy on both; record image size and static RAM. Check: 45,000 B or more less than the reference; otherwise stop and tell the owner [L1]
+
+## 3. Reviews and checks
+
+- [ ] 3.1 One code review and the `safety-reviewer` on the diff. Check: no open finding
+- [ ] 3.2 `tools/check.sh` on the final tree. Check: every job passes [L1, L2]
+
+## 4. Hardware (owner)
+
+- [ ] 4.1 On the test charger, from the page: change the mode, a limit, the schedule and one installer setting, then reload the page. Check: each is accepted and still there after a restart [L3]
+- [ ] 4.2 The settings of the unit survive the update to this image. Check: network, MQTT, schedule and limits are the same as before [L3]
