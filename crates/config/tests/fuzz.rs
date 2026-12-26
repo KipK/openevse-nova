@@ -449,8 +449,8 @@ fn numbers_oracle(mut bytes: &[u8]) -> Option<Vec<u8>> {
 
 /// evolve-nvs-config I2: a record of every kind followed by arbitrary entries, its CRC valid. Entries
 /// that this image does not know change nothing and are gone from the next write; malformed ones
-/// make the record unreadable. No kind has an entry yet, so every number is unknown: the first entry
-/// makes this test fail, which must then leave out its number.
+/// make the record unreadable. The entry that this image knows, 1 of the user record, has its own
+/// tests below: left out here, as each new one must be.
 #[test]
 fn scenario_arbitrary_entries_after_every_kind() {
     let malformed = Cell::new(0u32);
@@ -461,6 +461,9 @@ fn scenario_arbitrary_entries_after_every_kind() {
         check(key, &bytes);
         let got = decode(key, &bytes);
         let numbers = numbers_oracle(&entries).filter(|_| bytes.len() <= MAX_RECORD_LEN);
+        if key == RecordKey::User && numbers.as_ref().is_some_and(|n| n.contains(&1)) {
+            return false;
+        }
         let Some(numbers) = numbers else {
             assert!(got.is_err(), "{key:?} {entries:?}");
             malformed.set(malformed.get() + 1);

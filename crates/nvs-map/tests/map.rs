@@ -2253,7 +2253,7 @@ fn scenario_factory_reset_before_the_mark() {
 fn before_the_mark_no_poison_of_a_new_kind_is_written() {
     let mut map = commissioned();
     let at = item_header(&mut map, RecordKey::Credentials, &[0x44; 70]);
-    map.flash().bytes_mut()[at + HEADER..at + HEADER + 2].fill(0xF0);
+    map.flash().bytes_mut()[at + HEADER..at + HEADER + 2].fill(0x80);
     let (mut map, seen) = boot(bytes(&mut map), "damaged");
     assert!(
         seen.iter().all(|(_, b)| b.is_empty()),

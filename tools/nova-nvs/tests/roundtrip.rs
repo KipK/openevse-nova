@@ -747,7 +747,7 @@ fn vehicle_options_are_read_back_and_no_topic_is_printed() {
         &["--vehicle-soc-topic", "a/b", "--vehicle-range-topic", "a/b"],
         &["--vehicle-range-unit", "miles"],
     ] {
-        let err = provision(refused).err().expect("refused");
+        let err = provision(refused).expect_err("refused");
         assert!(err.starts_with("vehicle: "), "{err}");
     }
 }
@@ -810,21 +810,21 @@ fn session_limit_options_are_read_back() {
             "80",
             "0",
             LimitValue::SocPct(80),
-            "24 B), session limit 80 % from 0",
+            "25 B), session limit 80 % from 0",
         ),
         (
             "--session-limit-range-km",
             "312",
             "1",
             LimitValue::RangeKm(312),
-            "25 B), session limit 312 km from 1",
+            "26 B), session limit 312 km from 1",
         ),
         (
             "--session-limit-range-mi",
             "90",
             "1",
             LimitValue::RangeMi(90),
-            "24 B), session limit 90 mi from 1",
+            "25 B), session limit 90 mi from 1",
         ),
     ] {
         let (m, line) = provision(&[flag, n, "--session-limit-from", from]).expect("valid");

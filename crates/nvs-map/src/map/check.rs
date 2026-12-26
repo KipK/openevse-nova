@@ -1027,11 +1027,11 @@ mod tests {
         );
         assert!(suspects(&[0x0B, 0x0B, PAD, PAD, TRAILER], Keys::all()).contains(RecordKey::User));
         assert_eq!(
-            suspects(&[0xF0, 0xF0, PAD, PAD, TRAILER], Keys::all()),
+            suspects(&[0x80, 0x80, PAD, PAD, TRAILER], Keys::all()),
             Keys::all()
         );
         assert_eq!(
-            suspects(&[0xF0, 0xF0, PAD, PAD, 0xFF], Keys::all()),
+            suspects(&[0x80, 0x80, PAD, PAD, 0xFF], Keys::all()),
             Keys::NONE
         );
     }

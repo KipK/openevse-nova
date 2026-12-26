@@ -367,9 +367,9 @@ fn scenario_wear_of_user_writes_is_measured() {
 }
 
 /// The unit with every record at its largest, and the largest vehicle record beside them
-/// (m3-vehicle-data D5): a garbage collection has one more to move. TO BE MEASURED: the figures of
-/// the other tests are those of a unit without it. This one bounds only what is a rule, and prints
-/// the rest (`--nocapture`) for design D5.
+/// (m3-vehicle-data D5): a garbage collection has one more to move. The figures of the other tests are
+/// those of a unit without it. Measured: 0.0120 erases per write against 0.0114, 0.0396 against 0.0389
+/// with the largest schedule; the worst store 27 calls against 24, 61 reads against 59.
 #[test]
 fn wear_beside_the_largest_vehicle_record_is_measured() {
     const WRITES: u32 = 10_000;
@@ -396,6 +396,8 @@ fn wear_beside_the_largest_vehicle_record_is_measured() {
             run.worst_reads,
         );
         assert_eq!(run.worst_erases_per_store, 1);
+        assert!(run.worst_ops <= 27, "{} calls", run.worst_ops);
+        assert!(run.worst_reads <= 62, "{} reads", run.worst_reads);
     }
 }
 
