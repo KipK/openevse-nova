@@ -178,7 +178,8 @@ pub struct RunFrame {
 
 /// An active state (0x01-0x03) carried back to Nova on a live line (`$GS` reply or `$AT`),
 /// ordered like [`RunFrame`]: the index in `sent` of the frame whose answer carried it (of the next
-/// frame, for an `$AT` that answers none) and the fake's transition count after that exchange.
+/// frame, for an `$AT` that answers none) and the fake's transition count after that exchange, or
+/// before the sleep reported in the same chunk.
 #[derive(Clone, Copy, Debug)]
 pub struct ActiveRead {
     pub sent_idx: usize,
@@ -189,6 +190,16 @@ pub struct ActiveRead {
 pub struct Sent {
     pub at_ms: u64,
     pub body: String,
+}
+
+/// An `$AT` with an active state comes before the last `$AT fe` of `bytes`.
+fn wake_then_sleep(bytes: &[u8]) -> bool {
+    let sleep = bytes.windows(7).rposition(|w| w == b"$AT fe ");
+    sleep.is_some_and(|end| {
+        bytes[..end]
+            .windows(7)
+            .any(|w| matches!(w, b"$AT 01 " | b"$AT 02 " | b"$AT 03 "))
+    })
 }
 
 /// What core 1 hands over at each control turn: the shedding settings and the MQTT cells.
@@ -806,8 +817,18 @@ impl ChargerHarness {
                 self.note_sleep_read();
             }
             let new = self.active_read_ms.last() != Some(&o.observed_at_ms);
-            if matches!(o.value, 0x01..=0x03) && new {
+            let active = matches!(o.value, 0x01..=0x03) && new;
+            if active {
                 self.active_read_ms.push(o.observed_at_ms);
+            }
+            // The late `$AT` of a wake, in one chunk with the `$AT fe` of the sleep after it: the
+            // snapshot holds the sleep only, but Nova read both, in that order.
+            let before_sleep =
+                (o.value == 0xFE && o.observed_at_ms == self.now && wake_then_sleep(bytes))
+                    .then(|| self.ctl.transitions.iter().rposition(|t| t.to == 0xFE))
+                    .flatten();
+            let read = active.then_some(self.ctl.transitions.len());
+            if let Some(transitions_after) = read.or(before_sleep) {
                 // An `$AT` that answers no frame counts too, but not while a lost `$FS` waits for
                 // its reply: only what is read after its outcome tells that nobody slept from it.
                 let timeout_ms = u64::from(self.ch.link().config().reply_timeout_ms);
@@ -818,7 +839,7 @@ impl ChargerHarness {
                 if !waits {
                     self.active_reads.push(ActiveRead {
                         sent_idx: self.sent.len(),
-                        transitions_after: self.ctl.transitions.len(),
+                        transitions_after,
                     });
                 }
             }
