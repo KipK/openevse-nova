@@ -81,6 +81,14 @@ The API SHALL refuse with 400 a body that is not valid JSON, has an unknown fiel
 - **WHEN** arbitrary method, path, header and body bytes are submitted
 - **THEN** the API returns a status code without panic
 
+#### Scenario: List that starts with a comma
+- **WHEN** an installer puts a body with `"extra_host_names": [,"a"]`
+- **THEN** the response is 400 with code "invalid_body" and nothing is stored
+
+#### Scenario: Mode written as an object
+- **WHEN** a client posts {"mode": {"off": null}} to /api/v1/commands/mode
+- **THEN** the response is 400 with code "invalid_body" and the mode is unchanged
+
 ### Requirement: Core unavailability is reported honestly
 If a command cannot be queued to the charger, the API SHALL return 503 "busy" and apply nothing. If no reply arrives within 1000 ms after queueing, it SHALL return 504 "outcome_unknown", and the contract SHALL tell clients to re-read the state before any retry. A command that got 504 SHALL NOT be applied later: the charger loop drops a queued command whose deadline has passed or whose request was cancelled, and a cancelled request SHALL NOT keep a command slot.
 

@@ -32,5 +32,7 @@ Base: `main` at the start of the change. Reference: `release esp32` rebuilt at t
 
 ## 4. Hardware (owner)
 
-- [ ] 4.1 On the test charger, from the page: change the mode, a limit, the schedule and one installer setting, then reload the page. Check: each is accepted and still there after a restart [L3]
-- [ ] 4.2 The settings of the unit survive the update to this image. Check: network, MQTT, schedule, limits and the installer maximum are the same as before, and a mode Off set before the update is still Off after it [L3]
+- [x] 4.1 On the test charger, from the page: change the mode, a limit, the schedule and one installer setting, then reload the page. Check: each is accepted and still there after a restart [L3]
+      Done 2026-12-26 on the test charger, image of `1bbdb7e6`: passed, reported by the owner.
+- [x] 4.2 The settings of the unit survive the update to this image. Check: network, MQTT, schedule, limits and the installer maximum are the same as before, and a mode Off set before the update is still Off after it [L3]
+      Done 2026-12-26 on the test charger, image of `1bbdb7e6`: passed, reported by the owner.
