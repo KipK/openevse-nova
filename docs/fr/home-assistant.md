@@ -58,7 +58,7 @@ Avec **Accepter les commandes**, vous avez en plus :
 
 - **Charge enabled** devient un interrupteur : coupé, la charge est en pause ; activé, elle reprend. Si Nova refuse de reprendre, l’interrupteur reste coupé et **Command refused** dit pourquoi. N’utilisez pas d’automatisation qui le remet sans cesse sur activé : elle annulerait une limite de session atteinte, et la charge repartirait. En cas de défaut de la borne, fiez-vous à **Status**, pas à cet interrupteur.
 - Des boutons : **Boost until unplugged**, **Stop Boost**, **Clear session limit**.
-- **Temporary limit command** : un courant en mA, une espace, une durée en secondes (de 1 minute à 24 heures). `8000 7200` veut dire 8 A pendant 2 heures. `0` la supprime. La borne doit être à l’heure.
+- **Temporary limit command** : un courant en mA, une espace, une durée en secondes (de 1 minute à 24 heures). `8000 7200` veut dire 8 A pendant 2 heures. `0` la supprime. La borne doit être à l’heure. Ce champ affiche toujours `unknown` : lisez le résultat dans **Temporary limit** et **Temporary limit left**.
 - **Command refused** : un évènement qui dit pourquoi une commande n’a pas été appliquée.
 
 Cinq valeurs deviennent des réglages modifiables : **Charging mode** (une liste), **Current limit** (de 6 A au maximum installateur), **Boost time**, **Session energy limit** et **Session time limit**. Pour les trois derniers, `0` veut dire aucun. Sinon, mettez au moins 15 minutes pour le Boost, 1 kWh pour l’énergie et 5 minutes pour la durée. Si le maximum installateur est sous 6 A, **Current limit** ne se modifie pas.
@@ -68,6 +68,35 @@ Avec des [topics du véhicule](vehicle.md), **Session battery limit** (%) et **S
 Les limites de Nova et de votre installateur s’appliquent toujours. Aucun réglage installateur n’est modifiable.
 
 **Quand vous cochez ou décochez Accepter les commandes**, ces cinq entités et **Charge enabled** sont remplacées par de nouvelles. Les noms que vous leur aviez donnés et les automatisations qui les utilisent sont perdus : vérifiez ensuite vos automatisations. Choisissez donc tôt.
+
+### Une limite temporaire avec deux curseurs
+
+Créez un script, ouvrez-le en YAML et collez ceci. Remplacez l’identifiant par celui de votre entité **Temporary limit command**, et `16` par votre maximum.
+
+```yaml
+alias: Limite temporaire Nova
+fields:
+  current:
+    name: Courant
+    required: true
+    default: 8
+    selector:
+      number: {min: 6, max: 16, step: 1, unit_of_measurement: A}
+  duration:
+    name: Durée
+    required: true
+    default: 60
+    selector:
+      number: {min: 5, max: 1440, step: 5, unit_of_measurement: min}
+sequence:
+  - action: text.set_value
+    target:
+      entity_id: text.nova_a1b2c3_temporary_limit_command
+    data:
+      value: "{{ (current | float * 1000) | int }} {{ (duration | float * 60) | int }}"
+```
+
+Au lancement, Home Assistant demande le courant et la durée.
 
 ## Les bons réflexes
 

@@ -58,7 +58,7 @@ With **Accept commands** ticked you also get:
 
 - **Charge enabled** becomes a switch: off pauses, on resumes. If Nova refuses to resume, the switch stays off and **Command refused** says why. Do not use an automation that keeps turning it on: it would drop a session limit that was reached, and charging would start again. If the charger has a fault, trust **Status**, not this switch.
 - Buttons: **Boost until unplugged**, **Stop Boost**, **Clear session limit**.
-- **Temporary limit command**: a current in mA, a space, a duration in seconds (1 minute to 24 hours). `8000 7200` means 8 A for 2 hours. `0` removes it. The charger's clock must be set.
+- **Temporary limit command**: a current in mA, a space, a duration in seconds (1 minute to 24 hours). `8000 7200` means 8 A for 2 hours. `0` removes it. The charger’s clock must be set. This field always shows `unknown`: read the result in **Temporary limit** and **Temporary limit left**.
 - **Command refused**: an event that says why a command was not applied.
 
 Five values become settings you can change: **Charging mode** (a list), **Current limit** (from 6 A to the installer maximum), **Boost time**, **Session energy limit** and **Session time limit**. For the last three, `0` means none. Otherwise use at least 15 minutes for Boost, 1 kWh for energy and 5 minutes for time. If the installer maximum is below 6 A, **Current limit** cannot be changed.
@@ -68,6 +68,35 @@ With [vehicle topics](vehicle.md), **Session battery limit** (%) and **Session r
 The limits of Nova and of your installer still apply. No installer setting can be changed.
 
 **When you tick or untick Accept commands**, these five and **Charge enabled** are replaced by new entities. The names you gave them and the automations that use them are lost: check your automations afterwards. So decide early.
+
+### A temporary limit with two sliders
+
+Create a script, open it in YAML and paste this. Replace the ID with the one of your **Temporary limit command** entity, and `16` with your maximum.
+
+```yaml
+alias: Nova temporary limit
+fields:
+  current:
+    name: Current
+    required: true
+    default: 8
+    selector:
+      number: {min: 6, max: 16, step: 1, unit_of_measurement: A}
+  duration:
+    name: Duration
+    required: true
+    default: 60
+    selector:
+      number: {min: 5, max: 1440, step: 5, unit_of_measurement: min}
+sequence:
+  - action: text.set_value
+    target:
+      entity_id: text.nova_a1b2c3_temporary_limit_command
+    data:
+      value: "{{ (current | float * 1000) | int }} {{ (duration | float * 60) | int }}"
+```
+
+When you run it, Home Assistant asks for the current and the duration.
 
 ## Good habits
 
