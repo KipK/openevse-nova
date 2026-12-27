@@ -8,7 +8,7 @@ Base: after `m3-cable-current-detection` (C1), `m3-settings-by-subject` (S) and 
 
 - [x] 0.1 On the test charger console, read `$GE` and `$GC`: they tell why its maximum is 24 A. Check: result noted in the design (F11) [L3]
 - [x] 0.2 Fresh design review by an `architect` (done 2026-12-27, findings applied), then the `safety-reviewer` (done 2026-12-27, findings applied). Second safety review after the owner's decisions of 2026-12-27 (D4, D5, D6, D8, D9), findings applied the same day. Check: no open high or medium finding
-- [ ] 0.3 Probe, with the owner, test charger without a vehicle: `$FR` from the debug console, three times, as the charger is today (one check off). Check: the time from `$FR` to `$AB` is noted as F32. With 1.5 s more for each of the five other checks (F26), it stays under 15 s; if not, the 20 s of D13 are raised [L3]
+- [x] 0.3 Probe, agreed with the owner, test charger without a vehicle (done 2026-12-27): `$FR` from the debug console, three times, one check off. Check: 4.93 s each time (F32), 12.4 s calculated with the six off, under 15 s, so the 20 s of D13 stay [L3]
 - [ ] 0.4 `safety-reviewer` on D12, D13, D9 (0x0A) and the texts moved from S, before group 2. Check: no open high or medium finding
 
 ## 1. Relay
@@ -16,7 +16,7 @@ Base: after `m3-cable-current-detection` (C1), `m3-settings-by-subject` (S) and 
 - [x] 1.1 `nova-rapi-relay`: the boot lock is set at a controller start only if it is enabled then. Today `reboot()` sets it always, so `$FF L 1` would lock at once, which no controller does (F12). Check: `$FF L 1` changes no vflag; after `reboot` the flag 0x4000 is shown until `$SB`; with the lock off it never is [L1]
 - [x] 1.2 `nova-rapi-relay`: a controller model with these commands and their effects (F1, F4, F6, F10): a kept maximum per service level, applied by `$SL` and shown in `$GC`, which is constant today; a hardware maximum that is unwritten (80, or 32 as on some 8.2 builds) or written; fault 0x09; a thermal reduction. Check: relay tests [L1]
 - [x] 1.3 `nova-rapi-relay`, what the decisions of 2026-12-27 add: starts blocked by a ground (0x07) or stuck relay (0x08) fault, with the same loop as 0x09 (F14); a fault 0x0A without a vehicle; `$GA` and `$SA`, with and without the sign (F20); `$S0`; `$FC`, and a build that refuses it. Check: relay tests [L1]
-- [ ] 1.4 `nova-rapi-relay`, for the restart and D9: `$FR` from a failed start and with a slow start of 14 s; a lost `$FR`; a stuck relay with the check on and off, at start and while running (flag 0x0002); a check changed as on the controller's menu, without a word on the line; 0x0A without a vehicle that listens once every 5 s (F31), if 1.3 does not already do it. Check: relay tests [L1]
+- [x] 1.4 `nova-rapi-relay`, for the restart and D9: `$FR` from a failed start and with a slow start of 14 s; a lost `$FR`; a stuck relay with the check on and off, at start and while running (flag 0x0002); a check changed as on the controller's menu, without a word on the line; 0x0A without a vehicle that listens once every 5 s (F31), if 1.3 does not already do it. Check: relay tests [L1]
 
 ## 2. Link and core
 

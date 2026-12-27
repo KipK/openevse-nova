@@ -35,7 +35,12 @@ Line-based TCP on the control port; each command gets one reply line, `ok` or `e
 | `cable 13\|20\|32\|63\|none\|short` | (`--augment`) what the PP pin reads at the next plug-in or start (initial 32): a rating, no resistor, a short circuit |
 | `selftest fail\|ok` | (`--augment`) the GFCI self-test result at the next start (initial ok) |
 | `ground fail\|ok`, `stuck-relay on\|off` | (`--augment`) what the ground and stuck relay checks find at the next start (initial ok, off) |
-| `overheat on\|off` | (`--augment`) a sensor reads too hot: state 0x0A while the temperature check is on, without a vehicle too |
+| `stuck-relay now` | (`--augment`) the relay sticks while running: with the check on, not boot locked and the relay open, state 0x08 and flag 0x0002 until a restart |
+| `menu diode\|vent\|ground\|relay\|selftest\|temp on\|off`, `menu display mono\|rgb` | (`--augment`) a setting changed on the controller's own display: nothing on the line (level and maximum: `level`, `maximum`) |
+| `fr-real on\|off` | (`--augment`) `on`: `$FR` as a controller does it, no reply, `$AT 00` at once, deaf until the `$AB` (initial off: the simulator's `$OK`, and the relay keeps answering) |
+| `fr-delay <s>` | (`--augment`) seconds from a `$FR` to its `$AB` (initial `--fr-boot-delay`, 5), e.g. 14 for a slow start |
+| `lose-fr` | (`--augment`) the next `$FR` never reaches the controller |
+| `overheat on\|off\|slow` | (`--augment`) a sensor reads too hot: state 0x0A while the temperature check is on, without a vehicle too. `slow`: without a vehicle it also listens only once every 5 s |
 | `ammeter <scale> <offset>` | (`--augment`) the calibration kept (initial 220 0) |
 | `faults <gfci> <ground> <relay>` | (`--augment`) the fault counts (0 to 255) in place of the simulator's |
 | `sa-build signed\|unsigned` | (`--augment`) `unsigned`: an older build, `$SA` reads `-135` as `-2865` |
@@ -99,8 +104,11 @@ everything else is forwarded as before. Bad checksums still get `$NK^21`. Contro
 A start that shows a fault (ground, stuck relay or self-test failed, or `cable short` with the detection on) never reaches the main loop: after
 `$AB` comes an `$AT` with the fault, `$GS` has no vehicle flag, `$SB` is refused, `$FS` makes the state read 0xFE and
 then `$FE` 0x00. `$FF P 0` ends the short-circuit one (the relay then sends `$FE` to the simulator); only a `reboot`
-ends the three others. An overheating (`$FF T`, flag 0x0400) is looked at once the start is over (not while boot
-locked): 0x0A, `$SB` refused, `$GG` current 0, `$GP` 75.0 °C, an `$AT` at `overheat on|off`.
+ends the three others.
+
+A deaf controller (between `$FR` and `$AB` with `fr-real on`, or `overheat slow`) keeps what arrives in a 63-byte buffer,
+loses the rest, and reads it when it listens again. An overheating (`$FF T`, flag 0x0400) is looked at once the start is over (not while boot
+locked): 0x0A, flag 0x0002, `$SB` refused, `$GG` current 0, `$GP` 75.0 °C, an `$AT` at `overheat on|off`.
 
 **Hot controller** (`hot half`, `hot quarter`, `hot off`; change `m3-controller-health`, facts F2 to F5). Going hot lowers
 the current to a half or a quarter of the maximum (32 A: 16 or 8 A; 6 A at least), even when the ESP asked for less, and
@@ -110,7 +118,7 @@ is followed by an `$AT`); the `$GP` ambient sensors read 66.0 (half) or 69.0 °C
 `$AT` carry the current applied. It does not wait for a charge (the controller throttles only while charging), and a
 `reboot` or `$FR` ends it.
 
-Differences from the real controller: an installer write sends no `$AT` of its own; a self-test failing just before a charge is not emulated, nor a ground or relay fault in the main loop, nor the slow (5 s) answers of an overheated controller; the boot lock only changes the reported state (`state`: `locked`,
+Differences from the real controller: an installer write sends no `$AT` of its own; a self-test failing just before a charge is not emulated, nor a ground fault in the main loop, nor the 3 s a `$FR` waits with the relay on (`fr-delay`), nor the 1.5 s per disabled check at a start (`fr-delay`), nor an `$AT` for a current changed by `level` or `maximum`; the boot lock only changes the reported state (`state`: `locked`,
 `lock_flag`) and holds back the temperature check: the simulator is not told to stop charging, so ending the wait does
 not wake or start anything there; `$SV` is rejected unless it is one integer.
 

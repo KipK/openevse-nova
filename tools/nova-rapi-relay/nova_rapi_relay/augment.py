@@ -45,6 +45,7 @@ FF_NO_FLAG = "E"  # command echo: accepted, no persistent flag bit
 
 AB_FW = b"8.2.3"  # firmware version announced by a simulated reboot (`$AB 00 <fw>`)
 INTERCEPTED = (b"$GY", b"$SY", b"$SV", b"$SB", b"$FF", b"$SL", b"$GA", b"$SA", b"$S0", b"$FC")
+VFLAG_HARD_FAULT = 0x0002  # a fault that blocks the main loop
 VFLAG_BOOT_LOCK = 0x4000  # `$GS` / `$AT` vflags: locked at boot, shown until `$SB`
 REWRITTEN = (b"$GG", b"$GE", b"$GS", b"$GU", b"$GC", b"$GF", b"$GP", b"$GV")
 # A hot controller, level -> (part of its maximum, ambient temperature in 0.1 degC): design F2 of m3-controller-health.
@@ -62,6 +63,8 @@ STATE_GFI_TEST_FAILED = 0x09
 STATE_OVER_TEMPERATURE = 0x0A
 STATE_PP_SHORTED = 0x0F
 STATE_PP_MISSING = 0x10
+# The switches of the controller's own menu; the boot lock, over-current and cable detection have none.
+MENU_CHECKS = {"diode": "D", "vent": "V", "ground": "G", "relay": "R", "selftest": "F", "temp": "T"}
 STATE_SLEEPING = 0xFE
 VFLAG_EV_CONNECTED = 0x0100
 
@@ -88,7 +91,8 @@ class ControllerState:
         self.pp_build = True
         self.cable: int | None = 32
         self.selftest_fails = self.ground_bad = self.relay_stuck = False
-        self.overheat = False  # a sensor reads too hot
+        self.overheat = self.overheat_slow = False  # a sensor reads too hot; deaf between two listens
+        self.relay_welded = False  # a relay that stuck while running
         self.sa_signed = self.fc_build = self.rgb_build = True
         # EEPROM: the ammeter scale and offset. None for the counts: the simulator's, until set or reset.
         self.ammeter = (220, 0)
@@ -139,6 +143,7 @@ class ControllerState:
         if self.start_fault is None and self.pp_enabled and self.cable == 0:
             self.start_fault = STATE_PP_SHORTED
         self.loop_state = self.start_fault
+        self.hard_fault = False  # the loop state comes from a fault of the main loop, not of the start
 
     @property
     def boot_lock_enabled(self) -> bool:
@@ -244,6 +249,32 @@ class ControllerState:
         self.rgb_build = rgb
         if not rgb:
             self.flags |= ECF_MONO_LCD
+
+    def weld_relay(self) -> None:
+        self.relay_stuck = self.relay_welded = True
+
+    def look(self) -> bool:
+        """The main loop's stuck relay check, on an open relay: true when it finds it now."""
+        if (not self.relay_welded or self.locked or self.loop_state is not None or self.evse_state == 3
+                or self.flags & ECF_STUCK_RELAY_CHK_DISABLED):
+            return False
+        self.loop_state, self.hard_fault = STATE_STUCK_RELAY, True
+        return True
+
+    def menu(self, name: str, value: str) -> bool:
+        """A setting changed on the controller's own menu. False when it has no such choice."""
+        if name in MENU_CHECKS and value in ("on", "off"):
+            self._ff([MENU_CHECKS[name].encode(), b"1" if value == "on" else b"0"])
+        elif name == "display" and value in ("mono", "rgb") and self.rgb_build:
+            self.flags = self.flags & ~ECF_MONO_LCD | (ECF_MONO_LCD if value == "mono" else 0)
+        else:
+            return False
+        return True
+
+    @property
+    def deaf_between_listens(self) -> bool:
+        """An overheated controller without a vehicle listens once, then not for 5 s, again and again."""
+        return self.overheat_slow and self.state == STATE_OVER_TEMPERATURE and self.evse_state not in (2, 3)
 
     def ab_body(self) -> bytes:
         return b"$AB 00 " + (self.version or AB_FW)
@@ -477,11 +508,14 @@ class ControllerState:
         return b"%04x" % (v | VFLAG_BOOT_LOCK if self.lock_flag else v)
 
     def _shown_vflags(self, field: bytes) -> bytes:
-        if self.loop_state is not None:  # the pilot is not read
-            try:
-                field = b"%04x" % (int(field, 16) & ~VFLAG_EV_CONNECTED)
-            except ValueError:
-                pass
+        try:
+            flags = int(field, 16)
+            if self.loop_state is not None and not self.hard_fault:  # a failed start: the pilot is not read
+                field = b"%04x" % (flags & ~VFLAG_EV_CONNECTED)
+            elif self.hard_fault or self.state == STATE_OVER_TEMPERATURE:
+                field = b"%04x" % (flags | VFLAG_HARD_FAULT)
+        except ValueError:
+            pass
         return self._with_lock_vflag(field)
 
     def _observe(self, field: bytes) -> bytes:

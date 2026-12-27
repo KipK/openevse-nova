@@ -788,9 +788,9 @@ def test_overheating_is_a_fault_without_a_vehicle():
     c.overheat = True
     assert c.locked and c.rewrite_gs(b"$OK 01 0 01 0000") == b"$OK 01 0 01 4000"  # waiting for `$SB`: not looking
     assert c.handle(b"$SB") == (b"$OK 0", None)
-    assert c.rewrite_gs(b"$OK 01 0 01 0000") == b"$OK 0a 0 01 0000"
+    assert c.rewrite_gs(b"$OK 01 0 01 0000") == b"$OK 0a 0 01 0002"
     assert c.handle(b"$SB") == (b"$OK 1", None)
-    assert c.rewrite_gs(b"$OK 02 0 02 0100") == b"$OK 0a 0 02 0100"  # the vehicle flag is a reading
+    assert c.rewrite_gs(b"$OK 02 0 02 0100") == b"$OK 0a 0 02 0102"  # the vehicle flag is a reading
     assert c.rewrite_gg(b"$OK 16000 240000 3 0").split()[1] == b"0"
     assert c.rewrite_gp(b"$OK 250 251 0 0") == b"$OK 750 750 0 0"
     c.handle(b"$FF T 0")
@@ -871,7 +871,7 @@ async def test_new_writes_and_controls_on_the_wire():
         assert rig.evse.rx == b""  # none of them reaches the simulator
 
         assert await rig.ctl("overheat on") == "ok"
-        assert await rig.esp.wait_rx(Rig.frame("$AT 0a 01 32 0000"))
+        assert await rig.esp.wait_rx(Rig.frame("$AT 0a 01 32 0002"))
         assert await rig.ctl("overheat off") == "ok"
         assert await rig.esp.wait_rx(Rig.frame("$AT 01 01 32 0000"))
         assert await rig.ctl("ground fail") == "ok"
@@ -883,4 +883,147 @@ async def test_new_writes_and_controls_on_the_wire():
         assert await rig.esp.wait_rx(Rig.frame("$AT 08 01 32 4000"))
         for bad in ("ammeter 1", "ammeter x 0", "faults 1 2", "faults 1 2 300", "ground", "stuck-relay maybe",
                     "overheat", "sa-build no", "fc-build", "rgb-build 1"):
+            assert (await rig.ctl(bad)).startswith("err"), bad
+
+
+# ---- m3-controller-installer-tools 1.4: the restart and the controller's own menu ---------------------------------
+def test_stuck_relay_while_running_is_a_hard_fault_until_a_restart():
+    c = ControllerState(FakeClock())
+    c.handle(b"$SB")
+    c.rewrite_gs(b"$OK 03 10 03 0140")
+    c.weld_relay()
+    assert not c.look() and c.state == 0x03  # looked for while the relay is open only
+    c.rewrite_gs(b"$OK 02 0 02 0100")
+    assert c.look() and not c.look()
+    assert c.rewrite_gs(b"$OK 02 0 02 0100") == b"$OK 08 0 02 0102"  # 0x0002, and the vehicle flag is a reading
+    c.run_command(b"$FS")
+    assert c.rewrite_gs(b"$OK fe 0 01 0000") == b"$OK fe 0 01 0002"
+    c.handle(b"$FF R 0")
+    assert c.state == 0xFE and c.hard_fault  # until a restart
+    c.reboot()
+    assert not c.look() and c.state is None and not c.hard_fault  # check off: nothing sees it
+    c.handle(b"$SB")
+    c.handle(b"$FF R 1")
+    assert c.look() and c.state == 0x08
+    c.reboot()
+    assert c.rewrite_gs(b"$OK 01 0 01 0000") == b"$OK 08 0 01 4000"  # a failed start: no 0x0002
+
+
+def test_stuck_relay_is_not_looked_for_while_boot_locked():
+    c = ControllerState(FakeClock())
+    c.weld_relay()
+    assert c.locked and not c.look()
+    c.handle(b"$SB")
+    assert c.look()
+
+
+@pytest.mark.parametrize("name,bit", [("diode", 0x0002), ("vent", 0x0004), ("ground", 0x0008), ("relay", 0x0010),
+                                      ("selftest", 0x0200), ("temp", 0x0400)])
+def test_menu_switches_a_check(name, bit):
+    c = ControllerState(FakeClock())
+    assert c.menu(name, "off") and c.flags & bit
+    assert c.menu(name, "on") and not c.flags & bit
+
+
+def test_menu_display_and_what_has_no_menu():
+    c = ControllerState(FakeClock())
+    assert c.menu("display", "mono") and c.flags & 0x0100
+    assert c.menu("display", "rgb") and not c.flags & 0x0100
+    for name, value in (("bootlock", "off"), ("overcurrent", "off"), ("cable", "on"), ("diode", "mono"),
+                        ("display", "off")):
+        assert not c.menu(name, value), name
+    c.set_rgb_build(False)
+    assert not c.menu("display", "rgb")
+
+
+async def wait_frame(rig: Rig, frame: bytes) -> None:
+    assert await rig.esp.wait_rx(frame), bytes(rig.esp.rx)
+
+
+@arun
+async def test_real_fr_has_no_reply_and_is_deaf_until_the_boot():
+    async with Rig(strict=True, augment=True) as rig:
+        await ask(rig, "$SB", "01")
+        assert await rig.ctl("fr-real on") == "ok"
+        assert await rig.ctl("fr-delay 0.6") == "ok"
+        await rig.esp.send(Rig.frame("$FR :02"))
+        assert await rig.evse.wait_rx(Rig.frame("$FR"))  # the simulator resets too
+        await rig.evse.send(b"$OK\r")
+        await wait_frame(rig, Rig.frame("$AT 00 00 16 4000"))  # at once, before the slow part of the start
+        await rig.esp.send(Rig.frame("$GY :03"))
+        await asyncio.sleep(0.2)
+        assert b":02^" not in bytes(rig.esp.rx) and b":03^" not in bytes(rig.esp.rx)
+        assert b"$AB" not in bytes(rig.esp.rx)
+        await wait_frame(rig, Rig.frame("$AB 00 8.2.3"))
+        await wait_frame(rig, Rig.frame("$OK 0 0 0 :03"))  # waited in the controller's buffer
+        rx = bytes(rig.esp.rx)
+        assert rx.index(b"$AB") < rx.index(b":03^") and b":02^" not in rx
+
+
+@arun
+async def test_the_buffer_of_a_deaf_controller_overflows():
+    async with Rig(strict=True, augment=True) as rig:
+        await rig.ctl("fr-real on")
+        await rig.ctl("fr-delay 0.5")
+        await rig.esp.send(Rig.frame("$FR :01"))
+        await wait_frame(rig, Rig.frame("$AT 00 00 16 4000"))
+        for i in range(10):
+            await rig.esp.send(Rig.frame(f"$GY :{i + 16:02X}"))  # 12 bytes each: five fit in 63
+        await wait_frame(rig, Rig.frame("$OK 0 0 0 :14"))
+        await asyncio.sleep(0.2)
+        assert b":15^" not in bytes(rig.esp.rx)
+
+
+@arun
+async def test_a_lost_fr_does_nothing():
+    async with Rig(strict=True, augment=True, fr_boot_delay_s=0.1) as rig:
+        await ask(rig, "$SB", "01")
+        assert await rig.ctl("lose-fr") == "ok"
+        await rig.esp.send(Rig.frame("$FR :02"))
+        await asyncio.sleep(0.4)
+        assert b"$AB" not in bytes(rig.esp.rx) and rig.evse.rx == b"" and "locked=0" in await rig.ctl("state")
+        await rig.esp.send(Rig.frame("$FR :03"))  # the next one arrives
+        assert await rig.evse.wait_rx(Rig.frame("$FR"))
+        await wait_frame(rig, Rig.frame("$AB 00 8.2.3"))
+
+
+@arun
+async def test_fr_from_a_failed_start():
+    async with Rig(strict=True, augment=True) as rig:
+        for cmd in ("fr-real on", "fr-delay 0.1", "stuck-relay on", "reboot"):
+            assert await rig.ctl(cmd) == "ok"
+        fault = Rig.frame("$AT 08 01 32 4000")
+        await wait_frame(rig, fault)
+        rig.esp.rx.clear()
+        await rig.esp.send(Rig.frame("$FR :01"))
+        await wait_frame(rig, Rig.frame("$AB 00 8.2.3") + fault)  # still stuck: the start fails again
+        rig.esp.rx.clear()
+        assert await rig.ctl("menu relay off") == "ok"
+        assert b"$" not in bytes(rig.esp.rx)  # not a word on the line
+        await rig.esp.send(Rig.frame("$FR :02"))
+        await wait_frame(rig, Rig.frame("$AB 00 8.2.3"))
+        assert "evse_state=- " in await rig.ctl("state")
+
+
+@arun
+async def test_stuck_relay_now_and_slow_overheat_on_the_wire():
+    async with Rig(strict=True, augment=True, deaf_s=0.6) as rig:
+        await ask(rig, "$SB", "01")
+        assert await rig.ctl("stuck-relay now") == "ok"
+        await wait_frame(rig, Rig.frame("$AT 08 01 32 0002"))
+        await rig.ctl("stuck-relay off")
+        await rig.ctl("reboot nolock")
+
+        assert await rig.ctl("overheat slow") == "ok"
+        await wait_frame(rig, Rig.frame("$AT 0a 01 32 0002"))
+        rig.esp.rx.clear()
+        await rig.esp.send(Rig.frame("$GY :02"))
+        await asyncio.sleep(0.3)
+        assert b":02^" not in bytes(rig.esp.rx)  # deaf
+        await wait_frame(rig, Rig.frame("$OK 0 0 0 :02"))
+        await rig.evse.send(Rig.frame("$AT 02 02 32 0100"))  # with a vehicle it stays in the fault, listening
+        await wait_frame(rig, Rig.frame("$AT 0a 02 32 0102"))
+        await rig.esp.send(Rig.frame("$GY :03"))
+        assert await rig.esp.wait_rx(Rig.frame("$OK 0 0 0 :03"), timeout=0.3)
+        for bad in ("fr-real", "fr-delay x", "menu bootlock off", "lose-fr 2", "stuck-relay later"):
             assert (await rig.ctl(bad)).startswith("err"), bad

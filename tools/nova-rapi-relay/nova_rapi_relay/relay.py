@@ -18,8 +18,11 @@ RECONNECT_S = 0.25
 # Seconds from a `$FR` to its `$AB` (--augment). The controller source puts the `$AB` about 4.5-9 s after a `$FR`
 # (m1-debug-console task 1.2); the simulator emits none, so the relay stands in. Unmeasured on a real controller (L3).
 FR_BOOT_DELAY_S = 5.0
+# An overheated controller listens once in this long; its serial buffer holds this many bytes meanwhile.
+DEAF_S = 5.0
+RX_BUFFER = 63
 # Control commands that set the emulated controller up (--augment).
-SETUP_COMMANDS = ("cable", "selftest", "ground", "stuck-relay", "overheat", "pp-build", "sa-build", "fc-build",
+SETUP_COMMANDS = ("fr-real", "fr-delay", "menu", "cable", "selftest", "ground", "stuck-relay", "overheat", "pp-build", "sa-build", "fc-build",
                   "rgb-build", "version", "level", "maximum", "hwmax", "ammeter", "faults")
 
 
@@ -105,7 +108,7 @@ class Relay:
                  control: tuple[str, int] = ("127.0.0.1", 0),
                  log_path: str | None = None, strict: bool = False, augment: bool = False,
                  clock: Callable[[], float] = time.monotonic, tick_s: float = 0.05,
-                 fr_boot_delay_s: float | None = FR_BOOT_DELAY_S, button: bool = True) -> None:
+                 fr_boot_delay_s: float | None = FR_BOOT_DELAY_S, button: bool = True, deaf_s: float = DEAF_S) -> None:
         if augment and not strict:
             raise ValueError("augment needs strict framing")
         if not button and not augment:
@@ -121,6 +124,13 @@ class Relay:
         self.tick_s = tick_s
         # Augment only: seconds from a `$FR` to the `$AB` of the reboot it causes (None: the simulator's silence).
         self.fr_boot_delay_s = fr_boot_delay_s
+        # `$FR` as on a controller (no reply, deaf until the `$AB`) rather than as the simulator answers it.
+        self.fr_real = False
+        self.lose_fr = False
+        self.booting = False
+        self.deaf_s = deaf_s
+        self.held: list[tuple[bytes, bytes]] = []  # ESP lines waiting in a deaf controller's buffer
+        self.listen_at = 0.0
         # FIFO of in-flight commands toward the simulator: command name (from the ESP) or b'int' (ours)
         self.inflight: list[bytes] = []
         self.at_due = False  # a hot controller's current changed by a `$SC`: `$AT` after its reply
@@ -196,6 +206,7 @@ class Relay:
             writer.close()
             self.pending_seq.clear()
             self.inflight.clear()
+            self.held.clear()
             self.log_event(f"{side.name} disconnected")
             await asyncio.sleep(RECONNECT_S)
 
@@ -230,6 +241,14 @@ class Relay:
         """Heartbeat expiry check; forwards `$SC <hb> V` to the simulator so its state follows."""
         if not self.augment_active:
             return
+        if self.held and not self.booting and (not self.ctl.deaf_between_listens
+                                               or time.monotonic() >= self.listen_at):
+            await self._listen()
+        if self.booting:
+            return
+        if self.ctl.look():
+            self.log_event("stuck relay found")
+            await self._send_at()
         expired, amps = self.ctl.tick()
         if expired:
             self.log_event(f"heartbeat expired: fallback={self.ctl.hb_current} A, trigger=2")
@@ -273,13 +292,54 @@ class Relay:
         await asyncio.sleep(delay_s)
         self.ctl.reboot(lock=None)
         self.log_event(f"simulated controller reboot after $FR ({delay_s:g}s)")
+        await self._send_boot_state()
+        await self._send_boot()
+
+    def _hold(self, line: bytes, term: bytes) -> None:
+        if not self.held:
+            self.listen_at = time.monotonic() + self.deaf_s
+        if sum(len(x) + 1 for x, _ in self.held) + len(line) + 1 > RX_BUFFER:
+            self.log_frame(ESP_TO_EVSE, "dropped", line + term)
+            return
+        self.held.append((line, term))
+
+    async def _listen(self) -> None:
+        held, self.held = self.held, []
+        for line, term in held:
+            if self.booting:  # one of them was a `$FR`
+                self._hold(line, term)
+            else:
+                await self._hear(line, term)
+
+    async def _real_fr(self, delay_s: float) -> None:
+        """A controller's `$FR`: it resets without a reply, says `$AT 00`, then nothing until the `$AB`."""
+        await self._send_internal(b"$FR")
+        self.ctl.reboot(lock=None)
+        await self._send_boot_state()
+        await asyncio.sleep(delay_s)
+        self.ctl.last_pulse = self.ctl.clock()
+        self.log_event(f"simulated controller reboot after $FR ({delay_s:g}s)")
+        await self._send_boot()
+        self.booting = False
+        await self._listen()
+
+    async def _send_boot_state(self) -> None:
+        """`Init()`'s forced `$AT 00`, before the start's checks."""
         at = b"$AT 00 00 16 %s" % (b"4000" if self.ctl.lock_flag else b"0000")
         await self._send(self.esp, EVSE_TO_ESP, with_checksum(at) + b"\r", "injected")
-        await self._send_boot()
 
     async def _augment_esp(self, body: bytes, seq: bytes | None, with_chk: bool, raw: bytes) -> bool:
         """Answer an augmented command. True when handled (not forwarded)."""
         name = body.split(b" ", 1)[0].upper()
+        if name == b"$FR" and self.lose_fr:
+            self.lose_fr = False
+            self.log_frame(ESP_TO_EVSE, "dropped", raw)
+            return True
+        if name == b"$FR" and self.fr_real and self.fr_boot_delay_s is not None:
+            self.log_frame(ESP_TO_EVSE, "answered", raw)
+            self.booting = True
+            self._tasks.append(asyncio.create_task(self._real_fr(self.fr_boot_delay_s)))
+            return True
         if name == b"$FR" and self.fr_boot_delay_s is not None:
             # The simulator answers `$OK` and never reboots (no `$AB`): the real controller does, and the link's
             # reboot handling is what a console `$FR` is for. The `$FR` itself is still forwarded.
@@ -344,6 +404,14 @@ class Relay:
         if self.cut_active:
             self.log_frame(ESP_TO_EVSE, "dropped", raw)
             return
+        if self.augment_active and (self.booting or self.ctl.deaf_between_listens):
+            self._hold(line, term)
+            return
+        await self._hear(line, term)
+
+    async def _hear(self, line: bytes, term: bytes) -> None:
+        """A line the controller reads."""
+        raw = line + term
         if not self.strict:
             await self._send(self.evse, ESP_TO_EVSE, raw, "forwarded")
             return
@@ -468,16 +536,25 @@ class Relay:
         ctl, word = self.ctl, words[0] if words else ""
         amps = int(word) if word.isdigit() else 0
         before, state = ctl.applied, ctl.state
-        if cmd == "cable" and len(words) == 1 and (word in ("none", "short") or amps in CABLE_RATINGS):
+        if cmd == "fr-real" and words in (["on"], ["off"]):
+            self.fr_real = word == "on"
+        elif cmd == "fr-delay" and len(words) == 1:
+            self.fr_boot_delay_s = float(word)
+        elif cmd == "menu" and len(words) == 2 and ctl.menu(*words):
+            pass
+        elif cmd == "cable" and len(words) == 1 and (word in ("none", "short") or amps in CABLE_RATINGS):
             ctl.cable = None if word == "none" else amps  # "short" has no digits: 0
         elif cmd == "selftest" and words in (["ok"], ["fail"]):
             ctl.selftest_fails = word == "fail"
         elif cmd == "ground" and words in (["ok"], ["fail"]):
             ctl.ground_bad = word == "fail"
+        elif cmd == "stuck-relay" and words == ["now"]:
+            ctl.weld_relay()
         elif cmd == "stuck-relay" and words in (["on"], ["off"]):
             ctl.relay_stuck = word == "on"
-        elif cmd == "overheat" and words in (["on"], ["off"]):
-            ctl.overheat = word == "on"
+            ctl.relay_welded = ctl.relay_welded and ctl.relay_stuck
+        elif cmd == "overheat" and words in (["on"], ["off"], ["slow"]):
+            ctl.overheat, ctl.overheat_slow = word != "off", word == "slow"
         elif cmd == "pp-build" and words in (["on"], ["off"]):
             ctl.pp_build = word == "on"
         elif cmd == "sa-build" and words in (["signed"], ["unsigned"]):
@@ -521,6 +598,10 @@ class Relay:
                 if not self.ctl:
                     return "err augment off"
                 self.drop_write = True
+            elif cmd == "lose-fr":
+                if not self.ctl or rest:
+                    return "err usage: lose-fr (with --augment)"
+                self.lose_fr = True
             elif cmd in SETUP_COMMANDS:
                 if not self.ctl:
                     return "err augment off"
