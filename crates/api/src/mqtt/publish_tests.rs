@@ -1013,6 +1013,25 @@ fn with_a_slow_broker_a_freed_setting_passes_first_but_not_twice_in_a_row() {
     assert!(next.contains(&Some(Topic::Mode)), "{next:?}");
 }
 
+/// The other settings, freed by the same command, do not delay the one it changed when all are due.
+#[test]
+fn a_changed_setting_passes_before_the_unchanged_ones() {
+    let mut rig = Rig::new();
+    rig.drain(0);
+    rig.scheduler.repeat();
+    rig.snapshot.state.settings.permanent_ma = 10_000;
+    rig.scheduler.free_settings();
+    let o = rig.observe(6_000);
+    let mut next = || {
+        let topic = rig.scheduler.next_due(6_000, &o).unwrap();
+        let mut payload = String::new();
+        rig.scheduler.write(topic, 6_000, &o, &mut payload).unwrap();
+        (topic, payload)
+    };
+    assert_eq!(next().0, Topic::Status);
+    assert_eq!(next(), (Topic::CurrentLimitMa, "10000".to_string()));
+}
+
 /// `status` passes before every other topic whenever it is due, not only at the start of a round.
 #[test]
 fn a_status_that_changes_does_not_wait_for_a_turn() {

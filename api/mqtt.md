@@ -236,6 +236,7 @@ schedule is on; the mode in force is always offered.
 | Key | Name | Component | State topic | Unit | Conversion | Device class | State class | Command topic | Range or payload | Announced while |
 |---|---|---|---|---|---|---|---|---|---|---|
 | `status` | Status | sensor | `status` | |  | |  | |  | always |
+| `current_limit` | Current limit | sensor, number | `current_limit_ma` | A | ÷1000 | `current` | | `current_limit_ma` | 6 to the installer maximum, step 1 | always |
 | `charging` | Charging | binary sensor | `status` | | on: `charging` | `battery_charging` | |  | | always |
 | `problem` | Problem | binary sensor | `status` | | on: `fault` | `problem` | |  | | always |
 | `vehicle_connected` | Vehicle connected | binary sensor | `vehicle_connected` | |  | `plug` | |  | | always |
@@ -254,7 +255,6 @@ schedule is on; the mode in force is always offered.
 | `total_energy` | Total energy | sensor | `total_wh` | kWh | ÷1000 | `energy` | `total_increasing` | |  | always |
 | `wifi_signal` | Wi-Fi signal | sensor | `wifi_rssi_dbm` | dBm | | `signal_strength` | `measurement` | |  | always |
 | `charging_mode` | Charging mode | sensor, select | `mode` | |  | |  | `mode` | the modes offered | always |
-| `current_limit` | Current limit | sensor, number | `current_limit_ma` | A | ÷1000 | `current` | | `current_limit_ma` | 6 to the installer maximum, step 1 | always |
 | `temporary_limit` | Temporary limit | sensor | `temporary_limit_ma` | A | ÷1000 | `current` | |  | | always |
 | `temporary_limit_left` | Temporary limit left | sensor | `temporary_limit_left_s` | s | | `duration` | |  | | always |
 | `permitted_current` | Permitted current | sensor | `permitted_ma` | A | ÷1000 | `current` | |  | | always |

@@ -208,6 +208,8 @@ macro_rules! entities {
 /// The entities, in the order of the tables of `api/mqtt.md`.
 pub static ENTITIES: [EntityRow; 61] = entities! {
     "status" "Status": Sensor(Status), Plain, Always;
+    // Early: its value is held until this is announced (INV7), and a command may just have set it.
+    "current_limit" "Current limit": Number(CurrentLimitMa), Limit, Always, "current_limit_ma";
     "charging" "Charging": BinarySensor(Status), Charging, Always;
     "problem" "Problem": BinarySensor(Status), Problem, Always;
     "vehicle_connected" "Vehicle connected": BinarySensor(VehicleConnected), Plug, Always;
@@ -227,7 +229,6 @@ pub static ENTITIES: [EntityRow; 61] = entities! {
     "wifi_signal" "Wi-Fi signal": Sensor(WifiRssiDbm), Signal, Always;
 
     "charging_mode" "Charging mode": Select(Mode), Plain, Always, "mode";
-    "current_limit" "Current limit": Number(CurrentLimitMa), Limit, Always, "current_limit_ma";
     "temporary_limit" "Temporary limit": Sensor(TemporaryLimitMa), Limit, Always;
     "temporary_limit_left" "Temporary limit left": Sensor(TemporaryLimitLeftS), Seconds, Always;
     "permitted_current" "Permitted current": Sensor(PermittedMa), Limit, Always;

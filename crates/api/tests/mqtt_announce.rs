@@ -339,9 +339,10 @@ fn a_removal_cut_short_is_made_again() {
 }
 
 /// The end of a pass, and the repetition 10 s later, delay no answer to a command (`mqtt` spec, "Two
-/// limits in a row").
+/// limits in a row": 2000 ms, less what the turns of 100 ms here leave out: the wait of a second look
+/// and the way to the broker).
 #[test]
-fn a_limit_set_after_a_pass_is_published_within_2_s() {
+fn a_limit_set_after_a_pass_is_published_within_1500_ms() {
     for delay in (0..=12_000).step_by(500) {
         let mut unit = Unit::new(32_000);
         let mut announced = Announced::new();
@@ -360,13 +361,34 @@ fn a_limit_set_after_a_pass_is_published_within_2_s() {
         session.run_for(&mut announced, &mut unit, at - 500, at);
         unit.snapshot.state.settings.permanent_ma = 10_000;
         session.scheduler.free_settings();
-        let sent = session.run_for(&mut announced, &mut unit, at, at + 2_000);
+        let sent = session.run_for(&mut announced, &mut unit, at, at + 1_500);
         let values = state_of(&sent, Topic::CurrentLimitMa);
         assert!(
             values.iter().any(|(_, v)| *v == "10000"),
             "{delay} ms after the pass: {values:?}"
         );
     }
+}
+
+/// The limit is held until its own announcement in the session (INV7), which comes early: a command
+/// given while the pass starts is answered at once.
+#[test]
+fn a_limit_set_as_a_pass_starts_is_published_within_1000_ms() {
+    let mut unit = Unit::new(32_000);
+    let mut announced = Announced::new();
+    let mut session = Session {
+        pass: Pass::new(true, true),
+        scheduler: Scheduler::new(),
+    };
+    let sent = session.run_for(&mut announced, &mut unit, 0, 10_000);
+    assert_eq!(state_of(&sent, Topic::CurrentLimitMa), []);
+
+    session.pass.subscriptions_answered();
+    unit.snapshot.state.settings.permanent_ma = 10_000;
+    session.scheduler.free_settings();
+    let sent = session.run_for(&mut announced, &mut unit, 10_000, 11_000);
+    let values = state_of(&sent, Topic::CurrentLimitMa);
+    assert!(matches!(values[..], [(_, "10000")]), "{values:?}");
 }
 
 #[test]

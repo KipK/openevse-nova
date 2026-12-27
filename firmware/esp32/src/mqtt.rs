@@ -80,7 +80,7 @@ use api::mqtt::announce::{Announced, Pass, Step};
 use api::mqtt::command::{Admission, Commands, FILTER_SUFFIX, Message, REFUSED_SUFFIX, Refusal};
 use api::mqtt::discovery::Device;
 use api::mqtt::dispatch::{Dispatched, SessionRx, dispatch};
-use api::mqtt::publish::{Observation, Scheduler, SliceWriter, Topic, observe};
+use api::mqtt::publish::{FREED_INTERVAL_MS, Observation, Scheduler, SliceWriter, Topic, observe};
 use api::mqtt::reconnect::{ErrorKind, Reconnect, connack_error, cut_closing_session};
 use api::mqtt::resource::{ConnectionState, SessionStatus, mqtt_result};
 use api::mqtt::upload_yield::{Resume, UploadMemory, YieldGate};
@@ -143,6 +143,10 @@ const OFFLINE_TIMEOUT: Duration = Duration::from_millis(700);
 const SETTINGS_TICK: Duration = Duration::from_millis(20);
 /// How often the scheduler is asked what is due, once it answered nothing.
 const LOOK_TICK: Duration = Duration::from_secs(1);
+/// The same until the settings changed by a command are due: each has its own time, and a later
+/// command moves the end of the wait.
+const ANSWER_TICK: Duration = Duration::from_millis(200);
+const FREED_INTERVAL: Duration = Duration::from_millis(FREED_INTERVAL_MS);
 /// Least time between the end of a publish and the next one (`m3-mqtt-discovery` D5).
 const PUBLISH_GAP: Duration = Duration::from_millis(50);
 /// Reading without a pause holds a due publish back no longer than this (D5).
@@ -927,6 +931,8 @@ async fn session(
     let mut online_by = Some(Instant::now() + ONLINE_WAIT);
     // Nothing is due before `look_at`, and nothing goes out before `publish_after`.
     let mut look_at = Instant::now();
+    // The settings changed by the last accepted command are due at the latest then.
+    let mut answer_by = Instant::now();
     let mut publish_after = Instant::now();
     let mut turn = 0u8;
     loop {
@@ -948,6 +954,7 @@ async fn session(
                 {
                     // Never later than it was: commands without end must not hold a publish back.
                     look_at = look_at.min(Instant::now());
+                    answer_by = Instant::now() + FREED_INTERVAL;
                 }
                 turn += 1;
                 // Reading has not paused since `publish_at`: a pause would have let the timer win.
@@ -1018,9 +1025,14 @@ async fn session(
                 continue;
             }
         }
+        let looked_at = Instant::now();
         let sent = match next_message(kept, &mut inbox.pass, online_by) {
             None => {
-                look_at = Instant::now() + LOOK_TICK;
+                look_at = if looked_at < answer_by {
+                    answer_by.min(looked_at + ANSWER_TICK)
+                } else {
+                    looked_at + LOOK_TICK
+                };
                 continue;
             }
             Some(Next::Online) => {

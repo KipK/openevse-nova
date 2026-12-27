@@ -671,9 +671,13 @@ impl Scheduler {
         if elapsed < least {
             return false;
         }
-        if self.sent & bit == 0 || elapsed >= REFRESH_MS {
-            return true;
-        }
+        self.sent & bit == 0 || elapsed >= REFRESH_MS || self.changed(topic, now_ms, o)
+    }
+
+    /// The value of `topic` is no longer the one last published, by the rule of its [`Kind`].
+    fn changed(&self, topic: Topic, now_ms: u32, o: &Observation) -> bool {
+        let bit = topic.bit();
+        let last = self.last[topic as usize];
         match TOPICS[topic as usize].kind {
             Kind::Plain => digest(topic, o) != last.value,
             Kind::ChargingTime => {
@@ -693,10 +697,11 @@ impl Scheduler {
     /// The next topic due at `now_ms`. Nothing is recorded: that is [`Scheduler::write`].
     ///
     /// `status` comes first, and nothing before it in a session. Then the topic published longest
-    /// ago, one never published before any other. A setting freed by a command passes before older
-    /// topics, so that the answer to a command does not wait for a whole turn of the busy ones, but
-    /// never twice in a row: an automation that sends commands without end takes one message in two
-    /// at most.
+    /// ago, one never published before any other. A setting that a command freed and changed passes
+    /// before older topics, so that the answer to a command does not wait for a whole turn of the
+    /// busy ones, but never twice in a row: an automation that sends commands without end takes one
+    /// message in two at most. A freed setting that did not change goes by age: passing too, the
+    /// others would delay the changed one by a turn of their own.
     pub fn next_due(&self, now_ms: u64, o: &Observation) -> Option<Topic> {
         let now_ms = now_ms as u32;
         if self.due(Topic::Status, now_ms, o) {
@@ -713,8 +718,12 @@ impl Scheduler {
             } else {
                 now_ms.wrapping_sub(self.last[topic as usize].at_ms)
             };
-            let rank = (self.freed & bit != 0 && !self.jumped, age);
-            if next.is_none_or(|(best, _)| rank > best) && self.due(topic, now_ms, o) {
+            if !self.due(topic, now_ms, o) {
+                continue;
+            }
+            let passes = self.freed & bit != 0 && !self.jumped && self.changed(topic, now_ms, o);
+            let rank = (passes, age);
+            if next.is_none_or(|(best, _)| rank > best) {
                 next = Some((rank, topic));
             }
         }
