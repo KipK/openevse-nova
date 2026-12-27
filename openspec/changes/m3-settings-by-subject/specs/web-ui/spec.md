@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: A page asks for the password only while it is protected
-A settings page SHALL show the login in its place when it is not open and there is no session, and its content otherwise. Through the access point only Schedule SHALL count as open. A 401 on an open page SHALL show the login. In the list, a padlock with a text for screen readers SHALL mark the pages that ask. Where another requirement says that a section asks for the PIN, it does so only while protected.
+A settings page SHALL show the login in its place when it is not open and there is no session, and its content otherwise. It SHALL be the same through the access point. A 401 on an open page SHALL show the login. In the list, a padlock with a text for screen readers SHALL mark the pages that ask. Where another requirement says that a section asks for the PIN, it does so only while protected.
 
 #### Scenario: Open page
 - **WHEN** Solar is open and a user without a session opens it
@@ -16,7 +16,7 @@ A settings page SHALL show the login in its place when it is not open and there 
 - **THEN** the next save shows the login, and the page says that nothing was saved
 
 ### Requirement: The Access page chooses the protected pages
-Access SHALL hold the password change, the extra host names and one switch "Ask for the password" per page that can be open. It SHALL say in one line that Access, Electrical installation and Safety are always protected, without a control for them, naming Safety once it is listed, and in another that through the charger's own Wi-Fi only Schedule can do without the password. It SHALL send the choice only with the current password, and show it as saved once Nova confirmed it.
+Access SHALL hold the password change, the extra host names and one switch "Ask for the password" per page that can be open. It SHALL say in one line that Access, Electrical installation and Safety are always protected, without a control for them, naming Safety once it is listed. It SHALL send the choice only with the current password, and show it as saved once Nova confirmed it.
 
 #### Scenario: First visit
 - **WHEN** the installer opens Access on a unit where nothing was chosen
@@ -26,39 +26,53 @@ Access SHALL hold the password change, the extra host names and one switch "Ask 
 - **WHEN** the installer looks for Electrical installation on Access
 - **THEN** it is named as always protected and has no switch
 
-#### Scenario: The charger's own Wi-Fi
-- **WHEN** the installer opens Access
-- **THEN** one line says that through the charger's own Wi-Fi the password is always asked, except for Schedule if it was left open
-
 #### Scenario: Save refused
 - **WHEN** the choice is saved with a wrong password
 - **THEN** the page says so and the switches keep the unsaved choice
 
 ### Requirement: Opening a page says what it allows
-Access SHALL say once, above the switches, that anyone on the network can change the settings of a page without password. Some pages SHALL add their own sentence while their switch is off, before the save: Load shedding, Measurements, MQTT and Solar, that wrong values can stop load shedding from protecting the main breaker. Firmware, that anyone on the network can install a firmware, and that a malicious one could change everything, the electrical limits and the safety checks included.
-
-#### Scenario: Firmware switched off
-- **WHEN** the installer turns the switch of Firmware off
-- **THEN** its sentence is shown before the save, and nothing is sent
+Access SHALL say once, above the switches, that without the password anyone on the home network or on the charger's own Wi-Fi can change the page, and anyone on the Internet if the user opened access to it. The sentence of a page SHALL be shown while its switch is off, before the save.
 
 #### Scenario: Page already open
 - **WHEN** the installer opens Access again while Solar is open
 - **THEN** its switch is off and its sentence is still shown
 
 #### Scenario: Page without a sentence of its own
-- **WHEN** the installer turns the switch of Vehicle off
+- **WHEN** the installer turns the switch of Vehicle off, and the access point password was changed
 - **THEN** only the sentence above the switches is shown
 
+### Requirement: Pages with more risk say more
+Load shedding, Measurements, MQTT and Solar SHALL say that wrong values can stop load shedding from protecting the main breaker. Network SHALL say that the charger can be connected to another network, which can receive the MQTT password. Firmware SHALL say that any firmware can be installed, and that it could change everything, the electrical limits and the safety checks included, read the Wi-Fi and MQTT passwords, and stay after the page is protected again.
+
+#### Scenario: Firmware switched off
+- **WHEN** the installer turns the switch of Firmware off
+- **THEN** its sentence is shown before the save, and nothing is sent
+
+#### Scenario: Network switched off
+- **WHEN** the installer turns the switch of Network off
+- **THEN** its sentence, on the other network and the MQTT password, is shown before the save
+
+### Requirement: Access warns about the factory password of the charger's own Wi-Fi
+While the state carries `ap_password_default` and a page other than Schedule is open or being opened, Access SHALL say that the charger's own Wi-Fi still has its factory password, which anyone can find, that it starts by itself when the home Wi-Fi is lost, and that it is changed on Network.
+
+#### Scenario: Page being opened
+- **WHEN** the state carries `ap_password_default` and the installer turns the switch of Solar off
+- **THEN** the warning is shown before the save
+
+#### Scenario: Only Schedule open
+- **WHEN** the state carries `ap_password_default` and only Schedule is open
+- **THEN** the warning is not shown
+
 ### Requirement: The Firmware page holds the firmware and the restarts
-Firmware SHALL show the versions of Nova and of the controller and offer the update, the restart of Nova and the factory reset. While it is open and without a session, a Nova image and the restart SHALL ask for no password; another firmware and a factory reset SHALL ask for it once, in their confirmation.
+Firmware SHALL show the versions of Nova and of the controller and offer the update, the restart of Nova and the factory reset. While it is open and without a session, an update and the restart SHALL ask for no password; a factory reset SHALL ask for it once, in its confirmation.
 
 #### Scenario: Update on an open page
 - **WHEN** Firmware is open and a user without a session chooses a Nova image
 - **THEN** no password field is shown, and the image is sent after the confirmation, with no request to a protected resource before it
 
 #### Scenario: Another firmware on an open page
-- **WHEN** the chosen file is not a Nova image
-- **THEN** the confirmation asks for the password, and nothing is sent before it
+- **WHEN** Firmware is open and a user without a session chooses a file that is not a Nova image
+- **THEN** the confirmation for another firmware is shown without a password field, and nothing is sent before it
 
 #### Scenario: Factory reset on an open page
 - **WHEN** a user without a session starts a factory reset
@@ -323,7 +337,7 @@ The Measurements, MQTT, Load shedding and Solar sections, and the extra host nam
 - **THEN** a window shows the French text of that topic, which says that battery first needs a grid value in W and not in VA
 
 ### Requirement: Firmware update closes the stream and shows its own progress
-The firmware update page SHALL read the image descriptor in the browser, require the PIN again unless the page is open and the image is a Nova image, show a confirmation with the controller and installer maximums for a non-Nova image, close the UI's event stream and wait for its close before uploading, retry the upload once after a `too_many_clients` refusal, show the upload progress, then show the restart and the version found after reconnecting.
+The firmware update page SHALL read the image descriptor in the browser, require the PIN again unless the page is open, show a confirmation with the controller and installer maximums for a non-Nova image, close the UI's event stream and wait for its close before uploading, retry the upload once after a `too_many_clients` refusal, show the upload progress, then show the restart and the version found after reconnecting.
 
 #### Scenario: Phone back online during an upload
 - **WHEN** the page closed its stream for an upload and the device fires `online` and becomes visible while the upload runs

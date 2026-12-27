@@ -20,7 +20,6 @@ The "Installer" entry of Settings confuses: most other entries ask for the insta
 - The settings of the controller: `m3-cable-current-detection` and `m3-controller-installer-tools` add them to these pages. Safety is listed once it has its first setting.
 - The "Restart the controller" button of the Firmware page: `m3-controller-installer-tools` brings it.
 - Backup and restore of the settings.
-- Signed firmware images (see the open question of the design).
 - MQTT and Home Assistant commands: they keep their own switch.
 
 ## Capabilities
@@ -40,10 +39,10 @@ None.
 
 ## Safety impact
 
-- **Authorization.** An open page can be used by anyone on the home network. The pages of the electrical limits and of the safety checks can never be opened, and neither can Access, which holds the choice itself. An open page counts only through the home network, never through Nova's own access point.
+- **Authorization.** An open page can be used by anyone on the home network or on the charger's own Wi-Fi, and from the Internet if the user opened that way. The pages of the electrical limits and of the safety checks can never be opened, and neither can Access, which holds the choice itself. Access warns while the charger's own Wi-Fi still has its factory password.
 - Requests from other web sites stay refused on an open page, by the checks that exist today. The list of names behind these checks changes only with the password.
-- An open MQTT page cannot be used to get the stored broker password.
-- An open Firmware page lets anyone on the network install a firmware. One made to pass for Nova could change everything: the page says so, and the design asks the owner.
+- An open MQTT page cannot be used to get the stored broker password. An open Network page can, by moving the charger to another network: said in its warning.
+- An open Firmware page lets anyone who reaches it install any firmware, which can change everything and read every stored password. Owner decision; the page says so. The factory reset always asks for the password.
 - **RAPI.** No new command. The grant of an installer command is now made for that command, and none of the commands that exist can come from an open page.
 - `safety-reviewer` pass required before implementation and before archiving.
 

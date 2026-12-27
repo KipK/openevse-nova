@@ -1,27 +1,27 @@
 ## ADDED Requirements
 
 ### Requirement: An upload on an open Firmware page needs no password
-While Firmware is an open page, an upload without `confirm=foreign-image` SHALL need neither the session nor the `Nova-Installer-Pin` header, and SHALL NOT read them. Every other check SHALL stay. An upload with `confirm=foreign-image` SHALL always need both.
+While Firmware is an open page, an upload SHALL need neither the session nor the `Nova-Installer-Pin` header, and SHALL NOT read them, with `confirm=foreign-image` or without. Every other check SHALL stay, the confirmation and the vehicle checks included.
 
 #### Scenario: Nova image on an open page
 - **WHEN** Firmware is open, no vehicle charges, and a client without a token posts a Nova image
 - **THEN** the image is written, validated and switched, and the response is 202
 
 #### Scenario: Another firmware on an open page
-- **WHEN** Firmware is open and a client without a token posts an image with `confirm=foreign-image`
-- **THEN** the response is 401 and no flash operation runs
+- **WHEN** Firmware is open, no vehicle is connected, and a client without a token posts an upstream image with `confirm=foreign-image`
+- **THEN** the image is written, validated and switched, and the response is 202
+
+#### Scenario: Another firmware with a vehicle
+- **WHEN** Firmware is open, a vehicle is connected, and a client without a token posts an upstream image with `confirm=foreign-image`
+- **THEN** the response is 409 `vehicle_connected` and nothing is switched
 
 #### Scenario: Another firmware without the confirmation
 - **WHEN** Firmware is open and a client without a token posts an upstream image without `confirm=foreign-image`
 - **THEN** the response is 409 "confirmation_required" and no flash sector was erased
 
-#### Scenario: Through the access point
-- **WHEN** Firmware is open and a client on the access point posts a Nova image without a token
-- **THEN** the response is 401 and no flash operation runs
-
 #### Scenario: Lockout
 - **WHEN** Firmware is open and wrong passwords have put the login into lockout
-- **THEN** an upload of a Nova image is still accepted
+- **THEN** an upload is still accepted
 
 ## MODIFIED Requirements
 

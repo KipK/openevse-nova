@@ -178,6 +178,10 @@ The pages are those of `m3-settings-by-subject`. The rows and the confirmation c
 
 A resource never holds settings of a page that can be open together with settings of one that cannot. So the calibration and the display type have a resource each, with the same body, the same rules and the same code as `installer/controller`, which does not hold them. The slot is one for all.
 
+Energy counter can be opened, so its switch on Access gets a sentence once the calibration is there:
+- English: "The current calibration can then be changed too. Wrong values can stop load shedding and the overcurrent check from protecting your installation."
+- French: « Le calibrage du courant peut alors être modifié aussi. De mauvaises valeurs peuvent empêcher le délestage et le contrôle de surintensité de protéger votre installation. »
+
 The commands of the last two rows are the first ones that an open page can give a grant for. Each command names its page in the `match` of `auth.rs` (D8 of `m3-settings-by-subject`).
 
 ### D11 The hardware maximum is offered only when it was never set
@@ -233,11 +237,12 @@ The link sends `$GE`, then `$GS`, and decides in the next frame. `$GE` is read e
 
 - **Stuck relay seen.** The plug can be live and the flags do not always show it (F27). With the check on, the controller reports it again after the restart. With the check off nothing would. `$FS` can also write 0xFE over 0x08. So the link keeps one fact: `$AB`, a `$GS` or an `$AT` reported 0x08, and since then no `$AB` reported something else and no reading showed 0x01 or 0x02. Neither a link cut nor a restart that was only inferred clears it.
 - **Nova restarted since.** This fact is then lost. "Heard an `$AB`" is false too, so with the check off the three states that can hide a 0x08 are refused, until the controller restarts at the breaker. 0x01 and 0x02 come from the main loop, which a stuck relay never reaches: they stay accepted.
-- **Faults.** After a failed start the restart is the only way out without the breaker (F14), so the heartbeat and a fresh target are not asked for: a restart raises no cap, and by F30 Nova's current goes first after it. With a vehicle, a restart would clear a ground fault from a distance and charge again (F28): unplug first. The flags 0x0002 and 0x0080 say it when `$FS` has written over the fault.
+- **Faults.** After a failed start the restart is the only way out without the breaker (F14), so the heartbeat and a fresh target are not asked for: a restart raises no cap, and by F30 Nova's current goes first after it. With a vehicle, a restart would clear a ground fault from a distance and charge again (F28): unplug first. The flags 0x0002 and 0x0080 say it when `$FS` has written over the fault. They do not show a ground fault (0x07) found later in a charge: the restart then tests the ground again at the next charge, as ending the pause would.
 - **Race.** If a charge starts in the one frame in between, the controller lowers the pilot and waits 3 s before it opens the relay (F26).
 - **Boot lock off.** After any restart, a vehicle plugged in can start at the controller's own maximum until Nova speaks, as after a power cut (D8).
 - **Rate.** 60 s between two of these restarts: 409 `too_soon` with the time left. The console keeps its own spacing; the two do not count each other.
-- Refused with 503 `busy` while the slot is taken, and during a firmware update, a factory reset or a restart of Nova, checked again when the frame leaves.
+- Refused with 503 `busy` while the slot is taken, and during a firmware update, a factory reset or a restart of Nova, checked again when the frame leaves. The other way round, `installer/restart` answers 503 `busy` while this restart waits for the start of the controller.
+- **Wake without `$AB`.** With the boot lock off and `$AB` lost, the controller is read awake while Nova pauses a vehicle. Within 20 s of `$FR` this is its start, never the button: the pause holds and `$FS` is sent.
 
 **Outcome.** `$AB` within 20 s of the frame is the success, also when it reports a failed start: the restart was done, and the fault shows in the state. By F26 the 10 s of the console are too short when checks are off. A reboot that is only inferred from the readings counts too. Otherwise: 504 `outcome_unknown`, never sent again.
 
@@ -292,7 +297,9 @@ The table of `m3-cable-current-detection` applies. In addition:
 | `$FR` lost | nothing happens; 504 after 20 s, not sent again |
 | `$AB` lost | the boot lock or the default voltage shows the reboot, as today; else 504 |
 | Link down before `$AB` | the wait goes on; `$AB` starts the resync, as after any cut |
-| Nova restarts after `$FR` | the command is forgotten; the next sync reads the state |
+| Nova restarts after `$FR`, by a power cut or an update | the command and the 60 s are forgotten; the next sync reads the state, and a new restart is judged on new readings |
+| Restart of Nova asked while the controller restarts | 503 `busy` |
+| Restart with a vehicle plugged in, on a build with automatic service level and no CGMI | it can start at level 1, then go to level 2 at its kept maximum until the next `$GC` (5 s), as after a power cut (`J1772EvseController.cpp` l.1596). The 9.0 WiFi build does not have the automatic level |
 | Client gone during the restart | the slot is free after `$AB` or 20 s |
 | Second restart, or a setting, during the restart | 503 `busy`; a restart soon after it, 409 `too_soon` |
 | Update or factory reset that starts before `$FR` leaves | nothing sent, 503 `busy` |

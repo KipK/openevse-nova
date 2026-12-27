@@ -191,7 +191,7 @@ A stuck relay SHALL count as seen from any `$AB`, `$GS` or `$AT` that reports 0x
 - **THEN** `$FR` is not sent
 
 ### Requirement: The restart ends with the start of the controller
-The restart SHALL be done when `$AB` arrives, or a reboot is detected, within 20 s of the frame, also when the start reports a failure. Otherwise its outcome SHALL be unknown. The missing reply to `$FR`, or a link that goes down meanwhile, SHALL NOT end the wait. The reboot SHALL be handled as any other.
+The restart SHALL be done when `$AB` arrives, or a reboot is detected, within 20 s of the frame, also when the start reports a failure. Otherwise its outcome SHALL be unknown. The missing reply to `$FR`, or a link that goes down meanwhile, SHALL NOT end the wait. The reboot SHALL be handled as any other. During the wait, a wake of the controller SHALL be taken for its start, never for the button.
 
 #### Scenario: Slow start
 - **WHEN** `$AB` arrives 14 s after `$FR`, after the link went down
@@ -200,6 +200,10 @@ The restart SHALL be done when `$AB` arrives, or a reboot is detected, within 20
 #### Scenario: Vehicle plugged in, paused
 - **WHEN** the controller is restarted while Nova pauses a connected vehicle, and starts without a fault
 - **THEN** `$FS` is the first command after `$AB`
+
+#### Scenario: Start not heard
+- **WHEN** `$AB` is lost, the boot lock is off, Nova pauses a connected vehicle, and the controller is read awake within 20 s of `$FR`
+- **THEN** the pause holds and `$FS` is sent
 
 #### Scenario: Frame lost
 - **WHEN** `$FR` is lost and no start is seen for 20 s

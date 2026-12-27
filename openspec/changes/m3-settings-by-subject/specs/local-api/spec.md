@@ -16,7 +16,7 @@
 - **THEN** the response is 503 "storage_error" and the pages open before stay the only ones
 
 ### Requirement: Info reports the open pages and the phase count
-`GET /api/v1/info` and the `info` message SHALL include `open_pages`, the pages open on the home network now, and `phases`, 1 or 3, or null until the installer chose it. A change of either SHALL send a new `info` message.
+`GET /api/v1/info` and the `info` message SHALL include `open_pages`, the pages open now, and `phases`, 1 or 3, or null until the installer chose it. A change of either SHALL send a new `info` message.
 
 #### Scenario: Page opened by another client
 - **WHEN** an installer opens Solar

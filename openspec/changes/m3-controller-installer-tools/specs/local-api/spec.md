@@ -26,3 +26,10 @@
 #### Scenario: Open and protected page
 - **WHEN** a client without a token asks for the restart, first while Firmware is open, then while it is not
 - **THEN** the first request is processed and the second gets 401
+
+### Requirement: Nova does not restart while the controller restarts
+`POST /api/v1/installer/restart` SHALL answer 503 "busy", and Nova SHALL NOT restart, while a restart of the controller waits for its start.
+
+#### Scenario: Both restarts
+- **WHEN** the restart of the controller was sent 3 s ago, its start is not reported yet, and the restart of Nova is asked
+- **THEN** the response is 503 "busy" and Nova goes on

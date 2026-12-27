@@ -6,7 +6,7 @@ Every route under `/api/v1/installer/` needs a session today, and `/api/v1/sched
 
 "Open" below means: the page does not ask for the installer password. "Protected" means that it does.
 
-The owner decided the pages, their order, the default and the three pages that are always protected (2026-12-27). They are not discussed here.
+The owner decided the pages, their order, the default, the three pages that are always protected, and what an open page allows (D3, D7) on 2026-12-27.
 
 ## Facts
 
@@ -22,8 +22,7 @@ L1 = read in Nova's source or covered by its host tests. "Source" = read in the 
 | F6 | Browsers add Origin to every cross-origin request except GET and HEAD without CORS. Those two media types are not allowed without a preflight, which fails without CORS headers | MDN, "Origin" and "CORS", read 2026-12-27 |
 | F7 | `Sec-Fetch-Site` is not sent to an address that is not "potentially trustworthy". Plain http on a home network is not, except localhost | W3C Fetch Metadata §3; the second sentence from Secure Contexts, not checked in a browser |
 | F8 | The UI cannot be shown inside another site (`frame-ancestors 'none'`) | `api/src/ui.rs:12` (L1) |
-| F9 | Nova's access point starts after 60 s without the home Wi-Fi. Its password is `openevse` until it is changed | `network` spec; `config/src/manager.rs:117` (L1) |
-| F10 | The handlers know which interface a request came through | `firmware/esp32/src/http.rs:729` |
+| F9 | Nova's access point starts after 60 s without the home Wi-Fi. Its password is `openevse` until it is changed, and again when the stored one is unreadable. The warning `ap_password_default` follows the password in force | `network` spec; `config/src/manager.rs:117`, `:990`, `:1163` (L1) |
 | F11 | No answer holds a stored password: only "set or not". But a PUT of `installer/mqtt` without `password` keeps the stored one, **also with another host**, and Nova then sends it to that host | `installer.rs:709`, `mqtt/resource.rs:287`, and `stage_mqtt`, `mqtt/resource.rs:159` (L1) |
 | F11b | The three other stored secrets do not have this fault. Wi-Fi: another network needs its password, checked twice. Access point password and installer password: Nova sends them nowhere | `wifi_join.rs`, `admit`, and the check at the take; `Secret<` in `config/src/record.rs` (L1) |
 | F12 | A record can hold optional entries. An absent one reads as its default; an invalid one makes the whole record unreadable; an older image drops one that it does not know | `config/src/schema.rs`, "Rules"; `config` spec (L1) |
@@ -80,11 +79,11 @@ A write that stores a setting names one page at most. A read can name several, b
 Rejected: checks by page in the UI only (anyone could call the route); a table in the UI and one in Nova (they would drift).
 
 ### D2 One function decides
-`authorize` takes the set of the route and the caller (token and interface), and gives the same witness as today (F1, F2):
+`authorize` takes the set of the route and the token, and gives the same witness as today (F1, F2):
 1. The pages open now are:
    - unit without a password: Schedule only;
    - credentials unreadable or lost ("recovery required"): none, because the choice is lost with them;
-   - otherwise: the stored choice. Through the access point: Schedule at most, and only if it is open (D3).
+   - otherwise: the stored choice, whatever the network (D3).
 2. If one of them is in the set of the route, the request passes. The token is not looked at, and no session is prolonged.
 3. Otherwise, the rules of today: 409 `pin_not_set`, 409 `recovery_required`, or a live session, else 401.
 
@@ -92,10 +91,8 @@ The choice lives in `InstallerAuth`, beside the state of the password, and chang
 
 The length limit of `Authorization` moves into step 3. A proxy that adds its own long header still reaches an open page, as Schedule does today.
 
-### D3 Open means open on the home network
-By F9, whoever makes the home Wi-Fi fail for a minute meets an access point whose default password is public. An open Firmware page would then be open to the street. So the choice does not count through the access point. The setup uses a session there anyway.
-
-This limits where the choice applies, not which pages can be opened. It is question Q2 for the owner.
+### D3 The charger's own Wi-Fi counts like the home network
+An open page is open on both (owner). By F9 the access point starts by itself when the home Wi-Fi is lost, and its factory password is public. The user is responsible for changing it. So the Access page warns while that password is in force and a page other than Schedule is open or being opened (D10).
 
 ### D4 Other web sites stay out, with what exists
 On a protected page, a page of another site fails because it has no token. On an open page, these stop it, and ask nothing of the user:
@@ -118,7 +115,7 @@ No GET stores anything or sends a command that changes something. This becomes a
 
 **Behind a proxy.** A proxy that answers `OPTIONS` itself, with its own CORS headers, takes away the fourth row of the table: Nova accepts an allowed name on any port. The guide says that the proxy must not add them.
 
-What remains is accepted: any device or program on the home network can use an open page. If a proxy makes Nova reachable from the Internet, so can anyone there. The UI and the guide say it.
+What remains is accepted: any device or program on the home network or on the charger's own Wi-Fi can use an open page. If a proxy makes Nova reachable from the Internet, so can anyone there. The UI and the guide say it.
 
 ### D5 The choice is an entry of the credentials record
 One 16-bit number, `open_pages`. By F12 and F13 an entry costs one line, and a new record touches the storage format.
@@ -139,7 +136,7 @@ By F3 the firmware upload asks for the password again, so that a stolen token is
 - It uses the one slot of the password change: same lockout, same 429 while another check runs, same store.
 - An unknown name, or one of the three pages, is 422 `invalid_field` and nothing is stored.
 - 200 only once it is stored. The sessions stay.
-- `info` carries `open_pages` (F18): the pages that are open on the home network now. That is the stored choice, Schedule alone on a unit without a password, and an empty list with lost credentials. It tells an intruder nothing that one request would not, and it saves a GET and a revision counter.
+- `info` carries `open_pages` (F18): the pages that are open now. That is the stored choice, Schedule alone on a unit without a password, and an empty list with lost credentials. It tells an intruder nothing that one request would not, and it saves a GET and a revision counter.
 
 A request that passed before a page was closed goes on: one installer command within 10 s, or an upload that already runs.
 
@@ -147,16 +144,15 @@ A request that passed before a page was closed goes on: one installer command wi
 | Action | On an open page |
 |---|---|
 | Versions, restart Nova; with C2, restart the controller and the display type | no password |
-| Install a Nova image | no password. `Nova-Installer-Pin` is not read |
-| Install another firmware (`confirm=foreign-image`) | session and password, always |
+| Install a firmware, of Nova or not | no password. `Nova-Installer-Pin` is not read |
 | Factory reset | session, current password and typed confirmation, always |
 | Change the password or the choice | on Access, always protected |
 
-Another firmware does not know the installer maximum, and a factory reset erases the password and the choice: without the password, each would be a way round the three protected pages. The checks of the image, the vehicle check and the confirmations stay as they are.
+Any firmware is accepted (owner). A firmware that is not Nova still needs `confirm=foreign-image`, and no vehicle. The checks of the image and the confirmations stay as they are. They protect from a mistake, not from an attack: by F19 an image can call itself Nova.
 
-An open Firmware page is thus no way to get past a forgotten password. That still takes a USB cable, as today.
+So whoever reaches an open Firmware page can change everything, the three protected pages included, read every stored password, and stay after the page is closed. This is accepted, and the warning says it (D10).
 
-**What is not closed.** By F19 a firmware made on purpose can call itself Nova. On an open Firmware page, anyone on the network can install it without the password, and it can then change everything, the protected pages included. Only two things close this: ask for the password for every file, or sign the images. See Q1. The warning says it in plain words (D10).
+The factory reset is never open: it erases the password and the choice.
 
 ### D8 A grant is made for a command, not for a page
 Installer commands need an `InstallerGrant`, made today from a live session. On an open page there is none.
@@ -176,7 +172,7 @@ So an open page can only give a grant for its own commands, even if a handler is
 
 **Phases.** Three pages read `installer/limits` for the phase count only (F16). `info` gets `phases`, null until the installer chose them, so that the electrical settings need no exception.
 
-**Refresh delay.** One value on two pages (F17). Whoever can save one of the two can change it, within 5 to 600 s. Asking for the password of the other page would lock an open Solar page because Load shedding is protected; the owner refused such links between pages. The warning of Solar names it.
+**Refresh delay.** One value on two pages (F17). Whoever can save one of the two can change it, within 5 to 600 s. Asking for the password of the other page would lock an open Solar page because Load shedding is protected; the owner refused such links between pages.
 
 Rejected: decide from the body of the PUT. The body would be read before the access check, and the GET would still need a filter.
 
@@ -195,14 +191,24 @@ Rejected: decide from the body of the PUT. The body would be read before the acc
 - Old addresses: `#wifi` leads to `#network`, `#update` to `#firmware`, `#installer` to the list.
 - One table in the UI gives each page its group, its icon and whether it can be opened. A page asks for the password if it is not open and there is no session. A padlock marks these pages in the list. The login form is the one of today, on the page itself.
 - An unexpected 401 on an open page shows the login, as today: the choice changed meanwhile.
-- **Access** shows one switch per page, "Ask for the password", and the three others in one line, "Always protected", without a switch. One password field and one button save them all.
-- One line there says: "Through the charger's own Wi-Fi, the password is always asked, except for Schedule if you left it open." (D3).
-- **Warnings.** One sentence stands above the switches, always: "Anyone on your network can change the settings of a page that does not ask for the password." Only the pages with more to say have a sentence of their own, shown as soon as the switch is off, before saving:
-  - Load shedding, Measurements, MQTT, Solar: "Wrong values can stop load shedding from protecting your main breaker.";
-  - Firmware: "Anyone on your network can then install a firmware. A malicious one could change everything, the electrical limits and the safety checks included."
+- **Access** shows one switch per page, "Ask for the password", and names the three others in one line, without a switch. One password field and one button save them all.
+- **Warnings.** One sentence stands above the switches, always. Some pages add their own as soon as their switch is off, before the save. The guide explains the rest.
 - The links inside the UI go to the new pages: the warning on the access point password to `#network`, the locked console to `#access`, the missing phase count of Load shedding to `#electrical`.
-- **Factory reset** without a session has one password field: the page logs in with it, then sends the reset. The same for another firmware.
+- **Factory reset** without a session has one password field: the page logs in with it, then sends the reset.
 - The setup keeps its steps and its session.
+
+| Where | English | French |
+|---|---|---|
+| Above the switches | Without the password, anyone on your home network or on the charger's own Wi-Fi can change the page. From the Internet too, if you opened access to it. | Sans mot de passe, toute personne sur votre réseau ou sur le Wi-Fi de la borne peut modifier la page. Depuis Internet aussi, si vous y avez ouvert l'accès. |
+| The same place, while `ap_password_default` is there and a page other than Schedule is open or being opened | The charger's own Wi-Fi still has its factory password, which anyone can find. It starts by itself if your home Wi-Fi is lost. Change it on the Network page. | Le Wi-Fi de la borne a encore son mot de passe d'usine, que tout le monde peut trouver. Il démarre tout seul si votre Wi-Fi est coupé. Changez-le dans Réseau. |
+| Load shedding, Solar, Measurements, MQTT | Wrong values can stop load shedding from protecting your main breaker. | De mauvaises valeurs peuvent empêcher le délestage de protéger votre disjoncteur général. |
+| Network | The charger can then be connected to another network, which can receive the MQTT password. | La borne peut alors être connectée à un autre réseau, qui peut recevoir le mot de passe MQTT. |
+| Firmware | Any firmware can then be installed. It could change everything, electrical limits and safety checks included, read your Wi-Fi and MQTT passwords, and stay even if you protect the page again. | N'importe quel firmware peut alors être installé. Il pourrait tout modifier, limites électriques et contrôles de sécurité compris, lire vos mots de passe Wi-Fi et MQTT, et rester même si vous protégez à nouveau la page. |
+| Protected pages, one line | Access, Electrical installation and Safety always ask for the password. | Accès, Installation électrique et Sécurité demandent toujours le mot de passe. |
+| Each switch | Ask for the password | Demander le mot de passe |
+| MQTT page, address edited (D11) | New address: type the MQTT password again, or clear it. | Nouvelle adresse : saisissez à nouveau le mot de passe MQTT, ou effacez-le. |
+
+Until C2 lists Safety, the line of the protected pages leaves it out.
 
 ### D11 A stored password never follows a new address
 By F11, whoever can write the MQTT settings can name a broker of their own, leave the password out, and receive the stored one. Today that takes a session, which already allows worse. On an open MQTT page anyone on the network could do it, and the password of the home's broker is worth more than the charger.
@@ -213,6 +219,8 @@ So a PUT that changes `host` or `port` while a password is stored must carry `pa
 - Host and port are compared as they are written. A change of case only asks for the password once more.
 - The page says it beside the password field as soon as the address is edited.
 
+**What is left.** On another network the same address can be another machine. Whoever reaches an open Network page can connect the charger there, and Nova sends the password to that machine. Nova cannot tell. It is accepted and said in the sentence of Network.
+
 ### D12 The size limit
 126,976 B (+8,192), for this change and the UI of the two others. By F21 the release image keeps at least 167,129 B under its gate if the UI takes everything up to the new limit. The Rust code of the three changes is on top and measured by each. Places: `ui_pack.rs`, `build.sh`, `Cargo.toml` and `README.md` of `firmware/esp32`, `AGENTS.md`, `crates/api/tests/ui_budget.rs`, `web-ui/scripts/size.mjs`, and two specs.
 
@@ -220,10 +228,10 @@ So a PUT that changes `host` or `port` while a password is stored must carry `pa
 
 Invariants, each with a test:
 - I1: Access, Electrical installation and Safety never pass without a live session, whatever is stored or sent.
-- I2: no page but Schedule passes without a session through the access point, on a unit without a password, or with lost credentials.
+- I2: on a unit without a password, no page but Schedule passes without a session; with lost credentials, none. The network of the request changes nothing.
 - I3: a route that can be open refuses a foreign Host, a foreign or `null` Origin and a wrong media type before anything else happens; the names that it accepts change only with a session.
 - I4: a grant is made only for a command of a page that is open or behind a live session.
-- I5: a stored password goes only to the address for which it was typed.
+- I5: the stored broker password goes only to the host and port for which it was typed. Nova cannot tell another machine that has this address on another network.
 
 | Step | Failure | Result |
 |---|---|---|
@@ -243,7 +251,8 @@ Invariants, each with a test:
 | Upload on an open page | page closed during it | it ends: it was allowed when it began |
 | | image cut, refused, or that does not start | as today: checks, read back, return to the previous version |
 | | a vehicle charges | 409 `charge_in_progress`, as today |
-| | foreign image without the confirmation | 409 `confirmation_required`; then session and password |
+| | foreign image without the confirmation | 409 `confirmation_required`, nothing erased |
+| | foreign image with a vehicle plugged in | 409 `vehicle_connected`, nothing switched, as today |
 | MQTT address changed | without the password | 422, the old settings stay in force |
 | | host changed, then set back | each PUT is judged on the record in force: no way around in two steps |
 | | write fails, or power cut | the old or the new record, whole; the password is in the same record |
@@ -251,27 +260,16 @@ Invariants, each with a test:
 
 ## Risks / Trade-offs
 
-What an open page gives to anyone on the home network:
+What an open page gives to anyone who reaches it, on the home network, on the charger's own Wi-Fi, or from the Internet if the user opened that way:
 
 | Page | Worst use | Answer |
 |---|---|---|
 | Schedule, Vehicle | charge at another time, wrong battery level | accepted; Schedule is so today |
 | Solar, Load shedding, Measurements, MQTT | load shedding off or fed with false values: the main breaker trips. With MQTT, a false server that sends charge commands | accepted (owner), said in the warning. The installer maximum and the controller still hold. The stored broker password does not leave (D11) |
-| Network | the charger leaves the home Wi-Fi, or gets another access point password | accepted; the access point and the installer password remain. The names of allowed sites are not on this page (D4) |
-| Energy counter | total set to 0; later, a false calibration, which also misleads load shedding and the over-current check | accepted (owner); the row of the calibration brings its own sentence |
-| Firmware | restarts again and again; a firmware made to pass for Nova | restarts accepted, those of the controller spaced by 60 s (C2); the firmware is Q1 |
-| All | passwords read back, or sent elsewhere | impossible (F11, F11b, D11) |
+| Network | the charger leaves the home Wi-Fi, or gets another access point password. On another network, the machine that has the broker's address receives the MQTT password | accepted, said in the warning; the access point and the installer password remain. The names of allowed sites are not on this page (D4) |
+| Energy counter | total set to 0; later, a false calibration, which also misleads load shedding and the over-current check | accepted (owner); C2 brings the calibration, and with it the sentence of this page |
+| Firmware | restarts again and again; any firmware, with what D7 says | accepted (owner), said in the warning; the restarts of the controller are spaced by 60 s (C2) |
+| All | passwords read back | impossible through the API (F11, F11b); a firmware installed on an open Firmware page can read them all |
 
 - [Plain http: a password typed on a hostile network can be read] → as today, until TLS.
 - [Three changes modify "Installer controller commands need an installer grant"] → fixed order, C1, then this change, then C2, to build the API and to archive. Each text starts from the one before (done 2026-12-27).
-
-## Open questions for the owner
-
-**Q1. An open Firmware page and a false Nova image (D7).** The three pages are "always protected", but an image made to pass for Nova gets round them.
-- (a) Accept it, with the warning. It takes somebody already on the network who builds a firmware on purpose.
-- (b) Always ask for the password to install a file. The open page then only saves it for the restarts.
-- (c) Sign the official images, in a later change: an open page would take signed images only, and ask for the password for the others. It must also ask for it for an older signed image than the one that runs: otherwise a version with a known fault would be a way in.
-
-Recommendation: (a) now, because the owner wants this page to be the user's choice, and (c) before the first public release if possible. The tasks follow (a). Going to (b) removes code.
-
-**Q2. Open pages through Nova's own access point (D3).** Recommendation: always ask for the password there, as designed. The alternative, asking only while the access point has its default password, is harder to explain.

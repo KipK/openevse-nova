@@ -45,20 +45,20 @@ Every route that is not open to all SHALL name the pages that give access to it,
 - **WHEN** Network is open and a client without a token puts a system document that carries `nominal_voltage_mv`
 - **THEN** the response is 400 "invalid_body" and the voltage is unchanged
 
-### Requirement: Open pages count on the home network only
-Through the provisioning access point, and on a unit without a password, no page but Schedule SHALL be open. With credentials unreadable or lost, none SHALL be.
+### Requirement: Open pages need a password that Nova knows
+On a unit without a password, no page but Schedule SHALL be open. With credentials unreadable or lost, none SHALL be. Otherwise the choice SHALL count the same on the home network and through the access point.
 
-#### Scenario: Through the access point
-- **WHEN** Firmware is open and a client on the access point posts to `installer/restart` without a token
-- **THEN** the response is 401 and Nova does not restart
-
-#### Scenario: Schedule closed, through the access point
-- **WHEN** Schedule is not open and a client on the access point puts a schedule without a token
-- **THEN** the response is 401
+#### Scenario: No password yet
+- **WHEN** the unit has no installer password and a client on the access point posts an image without a token
+- **THEN** the response is 409 "pin_not_set" and no flash operation runs
 
 #### Scenario: Lost credentials
-- **WHEN** the credentials record is unreadable and a client puts a schedule
-- **THEN** the response is 409 "recovery_required" and the schedule is unchanged, and a read of it answers 200
+- **WHEN** the credentials record is unreadable and a client puts a schedule or posts an image, on the home network or on the access point
+- **THEN** each response is 409 "recovery_required" and nothing changes, and a read of the schedule answers 200
+
+#### Scenario: Through the access point
+- **WHEN** a password is set, Firmware is open and a client on the access point posts to `installer/restart` without a token
+- **THEN** Nova restarts
 
 ### Requirement: An open page refuses other web sites
 On every route that can be open, Nova SHALL refuse a Host that is not allowed, an Origin that is not allowed or is `null`, and a write with another media type, before it reads the body, whether the page is open or not. No GET SHALL store anything, or send the controller a command that changes something.

@@ -126,3 +126,10 @@ The web UI SHALL show the controller's maximum current, its hardware maximum and
 #### Scenario: Safety
 - **WHEN** a user without a session opens Safety
 - **THEN** the login is shown
+
+### Requirement: Opening Energy counter says what it allows
+While the switch of Energy counter is off, Access SHALL say that the current calibration can then be changed too, and that wrong values can stop load shedding and the overcurrent check from protecting the installation.
+
+#### Scenario: Energy counter switched off
+- **WHEN** the installer turns the switch of Energy counter off
+- **THEN** its sentence is shown before the save, and nothing is sent
