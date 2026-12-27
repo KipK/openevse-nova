@@ -452,6 +452,8 @@ fn scenario_bit_0x0040_on_each_generation() {
     assert_eq!(auto_start_disabled(Family::V9, 0x0040), None);
     assert!(pp_auto_ampacity_active(&v9, 0x0040));
     assert!(!pp_auto_ampacity_active(&v9, 0x0000));
+    let development = Variant::parse("D9.0.0.legacy");
+    assert!(pp_auto_ampacity_active(&development, 0x0040));
     // v8.2: PP is a build property (`.T2`), never the bit.
     assert!(pp_auto_ampacity_active(&v8, 0x0000));
     assert!(!pp_auto_ampacity_active(&Variant::parse("8.2.3"), 0x0040));

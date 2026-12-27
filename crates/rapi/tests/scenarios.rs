@@ -364,6 +364,27 @@ fn scenario_unknown_version_string() {
     ));
 }
 
+/// The test charger's development build (L3, 2026-12-26). The version shown keeps its prefix.
+#[test]
+fn scenario_development_build() {
+    let v = typed::version("D9.0.0.legacy 6.0.0").unwrap();
+    assert_eq!(v.firmware, "D9.0.0.legacy");
+    assert_eq!(
+        v.variant,
+        Variant::Known {
+            generation: 9,
+            minor: 0,
+            patch: 0,
+            suffix: Suffix::Legacy,
+            tested: true
+        }
+    );
+    assert_eq!(Variant::parse("D9.0.0"), Variant::parse("9.0.0"));
+    for other in ["X9.0.0", "D", "DD9.0.0", "d9.0.0"] {
+        assert_eq!(Variant::parse(other), Variant::Unknown, "{other}");
+    }
+}
+
 #[test]
 fn scenario_heartbeat_configuration() {
     let hb = |interval_s| Command::Heartbeat { interval_s };

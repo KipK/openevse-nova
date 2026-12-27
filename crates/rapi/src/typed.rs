@@ -63,9 +63,11 @@ impl Variant {
         matches!(self, Variant::Known { tested: true, .. })
     }
 
-    /// Parse `M.m.p[.suffix]`. Only a string that does not start with three numbers is
-    /// `Unknown`; an unrecognised suffix (everything after the third dot) is `Suffix::Other`.
+    /// Parse `[D]M.m.p[.suffix]`: one leading `D` marks a development build and changes nothing
+    /// else. Only a string that then does not start with three numbers is `Unknown`; an
+    /// unrecognised suffix (everything after the third dot) is `Suffix::Other`.
     pub fn parse(version: &str) -> Variant {
+        let version = version.strip_prefix('D').unwrap_or(version);
         let mut parts = version.splitn(4, '.');
         let mut num = || parts.next().and_then(|p| field::<u8>(Some(p), 10).ok());
         let (Some(generation), Some(minor), Some(patch)) = (num(), num(), num()) else {
