@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Controller settings in the web UI
-The web UI SHALL show an installer the settings of the controller, each saved by itself and shown as read back. A setting that this controller lacks SHALL say so and have no control. While a vehicle is connected, the UI SHALL show the values and ask to unplug it. It SHALL ask for a confirmation where the API needs one, and send nothing before it.
+The web UI SHALL show an installer the settings of the controller, each saved by itself and shown as read back. A setting that this controller lacks SHALL say so and have no control. While a vehicle is connected, the UI SHALL show the values and ask to unplug it. With a stuck relay it SHALL name the breaker instead. It SHALL ask for a confirmation where the API needs one, and send nothing before it.
 
 #### Scenario: Maximum below the installer maximum
 - **WHEN** the controller maximum is 24 A and the installer maximum 32 A
@@ -43,8 +43,12 @@ The web UI SHALL show an installer the settings of the controller, each saved by
 - **WHEN** the installer resets the fault counters
 - **THEN** the UI says that the controller's own energy total is erased too, and that Nova's total is kept, before asking for the confirmation
 
+#### Scenario: Vehicle connected with a stuck relay
+- **WHEN** a vehicle is connected and the controller reports 0x08
+- **THEN** the UI says to switch the circuit off at the breaker and have the relay checked, and does not ask to unplug: the plug can be live
+
 ### Requirement: Safety checks in the web UI
-The web UI SHALL offer an installer a switch for each safety check and the boot lock. Before turning one off, it SHALL ask to unplug the vehicle, say what is no longer protected, and ask for a confirmation. The text SHALL hold whether the check has failed or not. Before turning the boot lock on, it SHALL say that after a restart the charger waits for Nova before it charges.
+The web UI SHALL offer an installer a switch for each safety check and the boot lock. Before turning one off, it SHALL ask to unplug the vehicle, except for the stuck relay check, whose text starts from the breaker, say what is no longer protected, and ask for a confirmation. The text SHALL hold whether the check has failed or not. Before turning the boot lock on, it SHALL say that after a restart the charger waits for Nova before it charges.
 
 #### Scenario: Ground check off
 - **WHEN** the installer turns the ground check off
@@ -114,6 +118,10 @@ The Firmware page SHALL offer the restart of the controller. The UI SHALL send i
 #### Scenario: Stuck relay
 - **WHEN** the restart answers 409 `stuck_relay`
 - **THEN** the UI says to switch the circuit off at the breaker and to have the relay checked
+
+#### Scenario: Stuck relay with a vehicle
+- **WHEN** the controller reports 0x08 and the restart answers 409 `vehicle_connected`, `link_not_ready` or `controller_state_unknown`
+- **THEN** the UI says to switch the circuit off at the breaker and to have the relay checked, and does not ask to unplug or to switch the charger back on
 
 #### Scenario: Overheating without a vehicle
 - **WHEN** the controller reports 0x0A and the restart answers 409 `link_not_ready` or `controller_state_unknown`

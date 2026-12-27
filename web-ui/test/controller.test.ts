@@ -232,7 +232,8 @@ it.each(sentences.flatMap(([name, english, , en, fr]) => [['en', name, english, 
     const { locale } = { locale: (await import(`../src/locales/${lang}.json`)).default as Record<string, string> };
     const label = locale['status.check.' + name]!;
     await click(box(label));
-    expect(group(label).textContent).toContain(locale['ctl.unplug']!);
+    // The stuck relay sentence starts with the breaker: a plug that may be live is not touched first.
+    expect(group(label).textContent!.includes(locale['ctl.unplug']!)).toBe(name !== 'stuck_relay');
     expect(group(label).textContent).toContain(sentence);
     expect(puts()).toEqual([]);
   });
@@ -406,6 +407,28 @@ it.each([
   await click(button('Confirm restart'));
   expect(has(message)).toBe(true);
   expect(fake.http.sent('POST', restart)).toHaveLength(1);
+});
+
+it.each([
+  ['vehicle_connected', apiError(409, 'vehicle_connected')],
+  ['charge_in_progress', apiError(409, 'charge_in_progress')],
+  ['link_not_ready', apiError(409, 'link_not_ready')],
+  ['controller_state_unknown', apiError(409, 'controller_state_unknown')],
+])('names the breaker and never the plug when a restart is refused in 0x08: %s', async (_, reply) => {
+  const status = { ...stateFixture('charging').status, kind: 'fault', fault_state: 8 };
+  await start({ page: 'firmware', state: { status, vehicle_connected: true }, script: restarting(reply) });
+  await askRestart();
+  await click(button('Confirm restart'));
+  expect(has('Switch the circuit off at the breaker and have the relay checked.')).toBe(true);
+  expect(main()).not.toContain('Unplug the vehicle first.');
+  expect(main()).not.toContain('Switch the charger off and on at the breaker.');
+});
+
+it('names the breaker, not the plug, on the settings pages with a vehicle in 0x08', async () => {
+  const status = { ...stateFixture('charging').status, kind: 'fault', fault_state: 8 };
+  await start({ page: 'safety', state: { status, vehicle_connected: true } });
+  expect(has('Switch the circuit off at the breaker and have the relay checked.')).toBe(true);
+  expect(main()).not.toContain('Unplug the vehicle first.');
 });
 
 // The restart asked after the self-test stays until it is done with.

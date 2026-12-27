@@ -28,8 +28,11 @@
   // A check turned off here: while a fault stays, the controller may have to be restarted.
   let turnedOff = $state<Name>();
   const faulted = $derived(live?.status.kind === 'fault' || live?.status.kind === 'unknown');
+  // The plug may be live (0x08): the breaker comes before the plug.
+  const stuck = $derived(live?.status.fault_state === 8);
+  const unplug = $derived(stuck ? 'ctl.restart_stuck' : 'ctl.unplug');
   // In 0x08 with the stuck relay check off, a restart is refused: the sentence of that row says what to do.
-  const noRestart = $derived(live?.status.fault_state === 8 && controller.stored?.stuck_relay?.value === false);
+  const noRestart = $derived(stuck && controller.stored?.stuck_relay?.value === false);
   const counts = ['gfci', 'ground', 'stuck_relay'] as const;
 
   const checks: readonly Name[] = ['diode', 'vent', 'ground', 'stuck_relay', 'gfi_self_test', 'temperature', 'over_current', 'boot_lock'];
@@ -78,7 +81,7 @@
       return t(off && name === 'cable_detection' ? 'ctl.err_leave_off' : 'ctl.err_not_ready');
     }
     if (error.code === 'command_refused') return t('ctl.err_refused');
-    if (error.code === 'vehicle_connected') return t('ctl.unplug');
+    if (error.code === 'vehicle_connected') return t(unplug);
     if (error.code === 'limits_not_set') return t('ctl.err_limits');
     if (error.code === 'limit_out_of_range') {
       return t('ctl.err_range', { min: amps(Number(error.details.min_ma)), max: amps(Number(error.details.max_ma)) });
@@ -180,7 +183,7 @@
 
 <section class="card">
   <InstallerForm onsubmit={event => event.preventDefault()}>
-    {#if vehicle}<p data-warning="vehicle">{t('ctl.unplug')}</p>{/if}
+    {#if vehicle}<p data-warning="vehicle">{t(unplug)}</p>{/if}
     {#if controller.stored}
       {#each rows as name (name)}
         <div class="row" id={'row-' + name} tabindex="-1">
@@ -189,7 +192,7 @@
             <div class="row" role="group" aria-label={label(name)} tabindex="-1" {@attach node => node.focus()}>
               <p><strong>{label(name)}</strong></p>
               {#if asked === false}
-                <p>{t('ctl.unplug')}</p>
+                {#if name !== 'stuck_relay'}<p>{t(unplug)}</p>{/if}
                 <p data-warning>{t('ctl.without_' + name)}</p>
               {:else if name === 'fault_counters'}
                 <p data-warning>{t('ctl.confirm_reset')}</p>

@@ -86,7 +86,7 @@ It is useful after a failed GFCI self-test, or after a check was turned off. It 
 | Message | What to do |
 |---|---|
 | **Pause the charge first.** | Press **Pause** on the Charge screen |
-| **Unplug the vehicle first.** | Unplug it |
+| **Unplug the vehicle first.** | Unplug it. With a stuck relay fault, switch the circuit off at the breaker before you touch the plug |
 | **Wait a minute, then try again.** | Wait |
 | **Switch the circuit off at the breaker and have the relay checked.** | Do so, without trying again |
 | **Switch the charger off and on at the breaker.** | Do so. This cancels a pause |

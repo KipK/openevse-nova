@@ -86,7 +86,7 @@ Utile après un test du différentiel échoué, ou après la désactivation d’
 | Message | Que faire |
 |---|---|
 | **Mettez d’abord la charge en pause.** | Appuyez sur **Mettre en pause** sur l’écran Charge |
-| **Débranchez d’abord le véhicule.** | Débranchez-le |
+| **Débranchez d’abord le véhicule.** | Débranchez-le. Avec un défaut de relais collé, coupez le circuit au disjoncteur avant de toucher la prise |
 | **Patientez une minute, puis réessayez.** | Attendez |
 | **Coupez le circuit au disjoncteur et faites vérifier le relais.** | Faites-le, sans autre essai |
 | **Coupez puis remettez la borne au disjoncteur.** | Faites-le. Cela annule une pause |

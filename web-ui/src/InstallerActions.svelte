@@ -121,6 +121,8 @@
       const key = ({ vehicle_connected: 'ctl.unplug', charge_in_progress: 'ctl.restart_charging', too_soon: 'ctl.restart_wait',
         busy: 'ctl.restart_wait', stuck_relay: 'ctl.restart_stuck', link_not_ready: 'ctl.restart_breaker',
         controller_state_unknown: 'ctl.restart_breaker' } as Partial<Record<ApiError['code'], string>>)[error.code];
+      // The plug may be live: the breaker comes before the plug and before another power-up.
+      if (key && key !== 'ctl.restart_wait' && connection.latest?.status.fault_state === 8) return 'ctl.restart_stuck';
       if (key) return key;
     }
     if (invalid) return 'installer.invalid_ap_password';

@@ -257,7 +257,7 @@ This is not the end of the other commands. The reply never comes, so its timeout
 
 The whole request takes 23 s at most; the page waits 25 s. The slot is taken until then, so a setting asked meanwhile gets 503 `busy`.
 
-**What the page says** when it is refused: stop the charge; unplug; wait; for `stuck_relay`, switch the circuit off at the breaker and have the relay checked; for `link_not_ready` and `controller_state_unknown`, switch the charger off and on at the breaker.
+**What the page says** when it is refused: stop the charge; unplug; wait; for `stuck_relay`, switch the circuit off at the breaker and have the relay checked; for `link_not_ready` and `controller_state_unknown`, switch the charger off and on at the breaker. While 0x08 is shown, all of them but "wait" become the `stuck_relay` sentence: a welded relay normally shows with the vehicle still plugged in, and the plug can be live.
 
 ## Failure modes
 
