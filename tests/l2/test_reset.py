@@ -73,7 +73,8 @@ def _sim(port: int, method: str, path: str) -> str:
 @contextlib.contextmanager
 def chain_unit(image: Path, workdir: Path, emu_timeout: str = "600s", nvs_args: tuple[str, ...] = (),
                limit_ma: int = 16_000, prepare=None, access_point: bool = False, phases: int = 1,
-               secrets: dict[str, str] | None = None, relay_args: tuple[str, ...] = ()):
+               secrets: dict[str, str] | None = None, relay_args: tuple[str, ...] = (),
+               relay_setup: tuple[str, ...] = (), before_link=None):
     """A commissioned, claimed, mode Normal unit on the full chain with a vehicle plugged in and asking for charge,
     and one installer session (`auth`). Also used by test_supervision.py (task 6.1), test_isolation.py (task 7.3) and
     test_flash_churn.py (task 7.2); the last two lengthen `emu_timeout`: esp-emu exits when it runs out.
@@ -83,7 +84,9 @@ def chain_unit(image: Path, workdir: Path, emu_timeout: str = "600s", nvs_args: 
     user limit of the unit (task 8.4 starts at 32000 mA). `prepare` is called with the flash copy before the boot
     (test_image_validity.py seeds `otadata` with it, task 10.1). `access_point` boots the unit with no stored network
     instead (no network, so no hostname or SNTP setting either: `nova-nvs` needs an SSID for those): its access point runs, esp-emu's station joins it and the requests go through it (Host 192.168.4.1,
-    `unit["host"]`; test_setup_restart.py, m1-setup-network 4.4). `relay_args` are extra relay options."""
+    `unit["host"]`; test_setup_restart.py, m1-setup-network 4.4). `relay_args` are extra relay options,
+    `relay_setup` control lines sent to the relay before the unit starts (what its controller is), `before_link` is
+    called with (port, host, relay control port) once HTTP answers and before the RAPI link is waited for."""
     # The chip first: on esp32 the chain cannot run at all, and the forced-single image is built for esp32s3 only,
     # so a strict esp32 run must skip here rather than fail on that missing image.
     chip = os.environ.get("NOVA_L2_CHIP") or ("esp32s3" if "esp32s3" in image.name else "esp32")
@@ -132,8 +135,12 @@ def chain_unit(image: Path, workdir: Path, emu_timeout: str = "600s", nvs_args: 
                              "--control", f"127.0.0.1:{relay_ctl}", "--log", str(relay_log)],
                             workdir / "relay.out", cwd=RELAY_DIR))
         _wait_relay_connected(relay_ctl, 60)
+        for line in relay_setup:
+            assert _control(relay_ctl, line) == "ok", f"the relay refused `{line}`"
         assert _control(emu_ctl, "en high") == "ok", "esp-emu refused `en high`"
         wait_until(lambda: _info_ok(http_port, host), timeout_s=120, what=f"HTTP on {host}")
+        if before_link is not None:
+            before_link(http_port, host, relay_ctl)
         wait_until(lambda: "Link(Up)" in emu_log.read_text(errors="replace"), timeout_s=60, what="the RAPI link up")
         wait_until(lambda: wait_sim_api(sim_http), timeout_s=30, what="the simulator's HTTP API")
         for path in ("/api/evse/enable", "/api/ev/connect", "/api/ev/request_charge"):
