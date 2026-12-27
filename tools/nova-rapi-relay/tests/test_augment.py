@@ -496,10 +496,23 @@ def test_enabling_the_boot_lock_locks_only_at_the_next_start():
     assert not c.locked and c.rewrite_gs(b"$OK 01 0 01 0000") == b"$OK 01 0 01 0000"
     c.reboot(lock=None)
     assert c.locked and c.rewrite_gs(b"$OK 01 0 01 0000") == b"$OK 01 0 01 4000"
-    assert c.handle(b"$FF L 0") == (b"$OK", None) and c.locked  # the vflag stays until `$SB`
-    assert c.handle(b"$SB") == (b"$OK 0", None) and not c.locked
+    # The setting off ends the wait at once (`IsBootLocked`); only the flag stays, until `$SB` or a restart.
+    assert c.handle(b"$FF L 0") == (b"$OK", None) and not c.locked and c.lock_flag
+    assert " locked=0 lock_flag=1 " in c.state_text()
+    assert c.rewrite_gs(b"$OK 01 0 01 0000") == b"$OK 01 0 01 4000"
+    assert c.handle(b"$FF L 1") == (b"$OK", None) and not c.locked and c.lock_flag  # the wait is over
+    assert c.handle(b"$SB") == (b"$OK 0", None) and not c.locked and not c.lock_flag
+    c.handle(b"$FF L 0")
     c.reboot(lock=None)
-    assert not c.locked and c.rewrite_at(b"$AT 01 01 16 0000") == b"$AT 01 01 16 0000"
+    assert not c.locked and not c.lock_flag and c.rewrite_at(b"$AT 01 01 16 0000") == b"$AT 01 01 16 0000"
+
+
+def test_turning_the_boot_lock_off_lets_the_controller_look_at_the_temperature():
+    c = ControllerState(FakeClock())
+    c.overheat = True
+    assert c.locked and c.state is None
+    c.handle(b"$FF L 0")
+    assert c.state == 0x0A and c.lock_flag
 
 
 @arun

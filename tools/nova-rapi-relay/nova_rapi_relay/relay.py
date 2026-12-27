@@ -273,7 +273,7 @@ class Relay:
         await asyncio.sleep(delay_s)
         self.ctl.reboot(lock=None)
         self.log_event(f"simulated controller reboot after $FR ({delay_s:g}s)")
-        at = b"$AT 00 00 16 %s" % (b"4000" if self.ctl.locked else b"0000")
+        at = b"$AT 00 00 16 %s" % (b"4000" if self.ctl.lock_flag else b"0000")
         await self._send(self.esp, EVSE_TO_ESP, with_checksum(at) + b"\r", "injected")
         await self._send_boot()
 

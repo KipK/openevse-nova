@@ -45,7 +45,7 @@ FF_NO_FLAG = "E"  # command echo: accepted, no persistent flag bit
 
 AB_FW = b"8.2.3"  # firmware version announced by a simulated reboot (`$AB 00 <fw>`)
 INTERCEPTED = (b"$GY", b"$SY", b"$SV", b"$SB", b"$FF", b"$SL", b"$GA", b"$SA", b"$S0", b"$FC")
-VFLAG_BOOT_LOCK = 0x4000  # `$GS` / `$AT` vflags: locked at boot until `$SB`
+VFLAG_BOOT_LOCK = 0x4000  # `$GS` / `$AT` vflags: locked at boot, shown until `$SB`
 REWRITTEN = (b"$GG", b"$GE", b"$GS", b"$GU", b"$GC", b"$GF", b"$GP", b"$GV")
 # A hot controller, level -> (part of its maximum, ambient temperature in 0.1 degC): design F2 of m3-controller-health.
 HOT_LEVELS = {"half": (2, 660), "quarter": (4, 690)}
@@ -125,7 +125,8 @@ class ControllerState:
         self.pilot_state, self.vflags = b"01", b"0000"  # likewise, for the relay's own `$AT`
         self.last_pulse = self.clock()
         self.voltage_mv: int | None = None
-        self._vlocked = self.boot_lock_enabled  # set at a start only, cleared by `$SB` only
+        # Both set at a start only. The flag is cleared by `$SB`; the wait also by the setting turned off.
+        self.lock_flag = self.locked = self.boot_lock_enabled
         self.commanded = None
         self.cable_amps: int | None = None  # the rating read at plug-in
         self.plug_fault: int | None = None  # a PP fault that unplugging ends
@@ -144,10 +145,6 @@ class ControllerState:
         return not self.flags & FLAG_BOOT_LOCK_DISABLED
 
     @property
-    def locked(self) -> bool:
-        return self._vlocked
-
-    @property
     def expired(self) -> bool:
         """A heartbeat miss is outstanding (trigger 2, not acknowledged)."""
         return self.hb_trigger == HS_MISSEDPULSE_NOACK
@@ -163,7 +160,7 @@ class ControllerState:
         if self.loop_state is not None:
             return self.loop_state
         # The main loop looks at the temperature: not while a boot lock holds the start.
-        if self.overheat and not self._vlocked and not self.flags & ECF_TEMP_CHK_DISABLED:
+        if self.overheat and not self.locked and not self.flags & ECF_TEMP_CHK_DISABLED:
             return STATE_OVER_TEMPERATURE
         return self.evse_state if self.plug_fault is None else self.plug_fault
 
@@ -271,7 +268,7 @@ class ControllerState:
 
     def state_text(self) -> str:
         return (f"hb_interval={self.hb_interval} hb_current={self.hb_current} hb_trigger={self.hb_trigger} "
-                f"hb_expired={int(self.expired)} locked={int(self.locked)} "
+                f"hb_expired={int(self.expired)} locked={int(self.locked)} lock_flag={int(self.lock_flag)} "
                 f"boot_lock={int(self.boot_lock_enabled)} "
                 f"voltage_mv={'-' if self.voltage_mv is None else self.voltage_mv} flags={self.flags:04x} "
                 f"evse_state={'-' if self.state is None else format(self.state, '02x')} "
@@ -326,7 +323,7 @@ class ControllerState:
         if cmd == b"$SB":
             if self.in_fault:
                 return b"$OK 1", None  # refused: the lock stays
-            self._vlocked = False
+            self.lock_flag = self.locked = False
             return b"$OK 0", None
         if cmd == b"$FF":
             return self._ff(args), None
@@ -408,6 +405,8 @@ class ControllerState:
             self.flags &= ~bit
         else:
             self.flags |= bit
+        if letter == "L" and not on:
+            self.locked = False  # `IsBootLocked` reads the setting first: the wait at start ends at once
         if letter == "P" and not on and self.start_fault == STATE_PP_SHORTED and self.loop_state is not None:
             self.loop_state = self.start_fault = None  # the detection off ends the loop, at once
             self.loop_ended = True
@@ -475,7 +474,7 @@ class ControllerState:
             v = int(field, 16)
         except ValueError:
             return field
-        return b"%04x" % (v | VFLAG_BOOT_LOCK if self.locked else v)
+        return b"%04x" % (v | VFLAG_BOOT_LOCK if self.lock_flag else v)
 
     def _shown_vflags(self, field: bytes) -> bytes:
         if self.loop_state is not None:  # the pilot is not read

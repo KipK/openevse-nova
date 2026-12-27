@@ -30,7 +30,7 @@ Line-based TCP on the control port; each command gets one reply line, `ok` or `e
 | `cut <seconds>` | no bytes pass in either direction for that long; traffic during the cut is lost |
 | `strict on\|off` | toggle strict framing |
 | `status` | connection state and pending faults |
-| `state` | (`--augment`) `ok hb_interval= hb_current= hb_trigger= hb_expired= locked= boot_lock= voltage_mv= flags= evse_state= hot= commanded= level= kept_l1= kept_l2= hw_max= hw_written= cable= selftest= ground= stuck_relay= overheat= ammeter= faults=` |
+| `state` | (`--augment`) `ok hb_interval= hb_current= hb_trigger= hb_expired= locked= lock_flag= boot_lock= voltage_mv= flags= evse_state= hot= commanded= level= kept_l1= kept_l2= hw_max= hw_written= cable= selftest= ground= stuck_relay= overheat= ammeter= faults=` |
 | `hot half\|quarter\|off` | (`--augment`) the controller's thermal throttling, see below |
 | `cable 13\|20\|32\|63\|none\|short` | (`--augment`) what the PP pin reads at the next plug-in or start (initial 32): a rating, no resistor, a short circuit |
 | `selftest fail\|ok` | (`--augment`) the GFCI self-test result at the next start (initial ok) |
@@ -76,7 +76,7 @@ everything else is forwarded as before. Bad checksums still get `$NK^21`. Contro
 | `$SV <mV>` | `$OK`, remembered; the simulator's `$GG` voltage field is rewritten to it |
 | `$GC` reply | the simulator's fourth field (its last `$SC`, the relay's heartbeat fallback included) is replaced by the controller's configured maximum (32 unless changed, see below; the second field is 24 at level 1), Nova would otherwise read each decrease as a lower controller maximum |
 | `$GU` reply | the simulator's `$OK <Wh> <Ws>` (second field exactly 3600 times the first) is swapped to the controller's `$OK <Ws> <Wh>` order, so Nova's session energy is not 0 |
-| `$SB` | `$OK 0`, clears the boot lock (set only at a start, if enabled then: `$FF L` changes nothing before the next one); `$OK 1` (refused) if the last state seen from the simulator (`$GS`/`$AT`) is a fault state 0x04-0x11. While locked (after start and after `reboot`) the vflags of the simulator's `$GS` reply and of async `$AT` carry 0x4000, which is what makes a link send `$SB` |
+| `$SB` | `$OK 0`, clears the boot lock (set only at a start, if enabled then: `$FF L 1` changes nothing before the next one. `$FF L 0` ends the wait at once, `locked=0`, while the flag 0x4000 stays, `lock_flag=1`, until `$SB` or a restart); `$OK 1` (refused) if the last state seen from the simulator (`$GS`/`$AT`) is a fault state 0x04-0x11. While locked (after start and after `reboot`) the vflags of the simulator's `$GS` reply and of async `$AT` carry 0x4000, which is what makes a link send `$SB` |
 | `$FR` | forwarded to the simulator (its `$OK`, no reboot, no `$AB`), then the controller's reboot after `--fr-boot-delay` seconds: `$AT 00 00 16 4000` (the boot state `Init()` forces, boot lock flag) and `$AB 00 8.2.3` (default 5; the controller source puts it at about 4.5 to 9 s, unmeasured), the boot lock back if enabled (`state`: `locked`; the `$AT` vflags are `0000` otherwise) |
 | `$FF <letter> <0\|1>` | `$OK`, updates the flags word (letters B D F G L O P R T V Z, E accepted without a flag); anything else `$NK`. With `--no-button` (a controller built without `BTN_MENU`, as the 9.x Wi-Fi builds) `$FF B` gets `$NK` too, with the sequence id, and changes nothing. `$GE` flags field (`%04x`) is replaced by this word (initial 0001) |
 | `$GF` reply | the simulator's three fault counts, printed in decimal, are re-printed in hexadecimal as the controller does (`%x %x %x`) |
@@ -110,8 +110,9 @@ is followed by an `$AT`); the `$GP` ambient sensors read 66.0 (half) or 69.0 °C
 `$AT` carry the current applied. It does not wait for a charge (the controller throttles only while charging), and a
 `reboot` or `$FR` ends it.
 
-Differences from the real controller: an installer write sends no `$AT` of its own; a self-test failing just before a charge is not emulated, nor a ground or relay fault in the main loop, nor the slow (5 s) answers of an overheated controller; the boot lock only changes the reported state (`state`: `locked`), the
-simulator is not told to stop charging; `$SV` is rejected unless it is one integer.
+Differences from the real controller: an installer write sends no `$AT` of its own; a self-test failing just before a charge is not emulated, nor a ground or relay fault in the main loop, nor the slow (5 s) answers of an overheated controller; the boot lock only changes the reported state (`state`: `locked`,
+`lock_flag`) and holds back the temperature check: the simulator is not told to stop charging, so ending the wait does
+not wake or start anything there; `$SV` is rejected unless it is one integer.
 
 ## Frame log
 
