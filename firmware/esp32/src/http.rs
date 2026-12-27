@@ -97,6 +97,7 @@ use crate::reset_path::{self, Held};
 use crate::shared::{APPLIER, published_state};
 use crate::{assets, auth, command_path, console_path, events, installer_path, join, revision};
 use crate::{ota, schedule_path, sntp, storage, wifi};
+use evse_core::charger::ControllerHealth;
 
 mod upload;
 
@@ -166,7 +167,7 @@ static EXTRA_NAMES: StaticCell<Vec<&'static str, { config::EXTRA_HOST_NAMES_MAX 
 /// that core 1 publishes them under) and the stored station SSID, one per document being built.
 #[derive(Default)]
 pub struct InfoScratch {
-    controller: Option<ControllerStrings>,
+    controller: Option<(ControllerStrings, ControllerHealth)>,
     station_ssid: String<32>,
 }
 
@@ -216,9 +217,10 @@ impl Shared {
             self.mac,
             self.hostname,
             crate::flash::erases(),
-            controller.as_ref().map(|c| ControllerVersion {
+            controller.as_ref().map(|(c, health)| ControllerVersion {
                 firmware: c.firmware.as_str(),
                 rapi: c.rapi.as_str(),
+                health: *health,
             }),
             self.network(station_ssid.as_str()),
         )
@@ -905,6 +907,7 @@ pub(crate) fn state_context(
         warnings,
         firmware_update: ota::progress(),
         last_update_failed: ota::last_update_failed(),
+        safety_check_disabled: controller_info::safety_check_disabled(),
         limits_rev,
         system_rev,
         shedding_rev,

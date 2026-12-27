@@ -1,18 +1,19 @@
-//! The controller's firmware and RAPI version strings (change `m1-web-ui`, task 3.1, A5): core 1
-//! publishes what the link's last `$GV` reading holds, next to the snapshot, and core 0 reads it
-//! for `GET /api/v1/info` and the stream's `info` message. No new RAPI traffic: the link reads
-//! `$GV` itself.
+//! What `GET /api/v1/info` and the stream's `info` message say of the controller: its firmware and
+//! RAPI version strings (change `m1-web-ui`, task 3.1, A5) and its health (change
+//! `m3-controller-health`, D3). Core 1 publishes what the link last read, next to the snapshot, and
+//! core 0 reads it. No RAPI traffic of its own.
 //!
-//! The strings are a few bytes, but the holder is boxed on the heap at boot (`init`, before core 1
+//! The values are a few bytes, but the holder is boxed on the heap at boot (`init`, before core 1
 //! starts), so it adds one pointer to the static data that the core-0 stack margin is measured
 //! against (design D19, F44). Both sides take the critical section for one copy and never across
-//! an `.await`. Core 1 writes only when the strings changed, so a steady controller costs a
-//! comparison per publish.
+//! an `.await`. Core 1 copies the strings only when they changed; the health is a
+//! copy of a few bytes per publish.
 
 use alloc::boxed::Box;
 use core::cell::{Cell, RefCell};
 
 use embassy_sync::blocking_mutex::Mutex;
+use evse_core::charger::ControllerHealth;
 use heapless::String;
 use rapi::typed::Version;
 
@@ -25,7 +26,15 @@ pub struct ControllerStrings {
     pub rapi: String<16>,
 }
 
-struct Holder(Mutex<CS, RefCell<Option<ControllerStrings>>>);
+#[derive(Default)]
+struct Published {
+    /// `None` until the first `$GV` reading.
+    strings: Option<ControllerStrings>,
+    /// `None` until core 1's first publish.
+    health: Option<ControllerHealth>,
+}
+
+struct Holder(Mutex<CS, RefCell<Published>>);
 
 /// The boxed holder: set once at boot, before core 1 runs.
 static HOLDER: Mutex<CS, Cell<Option<&'static Holder>>> = Mutex::new(Cell::new(None));
@@ -33,7 +42,7 @@ static HOLDER: Mutex<CS, Cell<Option<&'static Holder>>> = Mutex::new(Cell::new(N
 /// Box the holder. Call once, at boot, before core 1 starts (a second call leaks one empty
 /// holder and replaces the first, which nothing has written yet).
 pub fn init() {
-    let holder: &'static Holder = Box::leak(Box::new(Holder(Mutex::new(RefCell::new(None)))));
+    let holder: &'static Holder = Box::leak(Box::new(Holder(Mutex::new(RefCell::default()))));
     HOLDER.lock(|h| h.set(Some(holder)));
 }
 
@@ -41,18 +50,24 @@ fn holder() -> Option<&'static Holder> {
     HOLDER.lock(|h| h.get())
 }
 
-/// Core 1: publish the link's last `$GV` reading (`None`: none yet, nothing changes).
-pub fn publish(version: Option<&Version>) {
-    let (Some(version), Some(holder)) = (version, holder()) else {
+/// Core 1: publish the health and the link's last `$GV` reading (`None`: none yet, the strings do
+/// not change).
+pub fn publish(version: Option<&Version>, health: ControllerHealth) {
+    let Some(holder) = holder() else {
         return;
     };
     holder.0.lock(|slot| {
         let mut slot = slot.borrow_mut();
+        slot.health = Some(health);
+        let Some(version) = version else {
+            return;
+        };
         let unchanged = slot
+            .strings
             .as_ref()
             .is_some_and(|s| s.firmware == version.firmware && s.rapi == version.rapi);
         if !unchanged {
-            *slot = Some(ControllerStrings {
+            slot.strings = Some(ControllerStrings {
                 firmware: version.firmware.clone(),
                 rapi: version.rapi.clone(),
             });
@@ -60,7 +75,23 @@ pub fn publish(version: Option<&Version>) {
     });
 }
 
-/// Core 0: the strings of the last reading, `None` before the first.
-pub fn read() -> Option<ControllerStrings> {
-    holder().and_then(|h| h.0.lock(|slot| slot.borrow().clone()))
+/// Core 0: the strings and the health of one publish, `None` before the first `$GV` reading.
+pub fn read() -> Option<(ControllerStrings, ControllerHealth)> {
+    holder().and_then(|h| {
+        h.0.lock(|slot| {
+            let slot = slot.borrow();
+            slot.strings.clone().zip(slot.health)
+        })
+    })
+}
+
+/// Core 0: warning `safety_check_disabled`, which does not wait for the version strings.
+pub fn safety_check_disabled() -> bool {
+    holder().is_some_and(|h| {
+        h.0.lock(|slot| {
+            slot.borrow()
+                .health
+                .is_some_and(|health| health.safety_check_disabled())
+        })
+    })
 }

@@ -431,8 +431,8 @@ impl Turn {
 
     fn publish(&mut self, now: u64) {
         self.note_status();
-        // The controller's `$GV` strings for `GET /info` (`m1-web-ui` A5): a comparison, and a
-        // copy of 40 B only when they changed; no RAPI traffic of its own.
+        // The controller's `$GV` strings and health for `GET /info` (`m1-web-ui` A5,
+        // `m3-controller-health` D3): no RAPI traffic of its own.
         crate::controller_info::publish(
             self.charger
                 .link()
@@ -440,6 +440,7 @@ impl Turn {
                 .version
                 .as_ref()
                 .map(|v| &v.value),
+            self.charger.controller_health(),
         );
         // Every command applied so far is in this snapshot (both on this core, in this order); the
         // restart waits until the count is published (`restart.rs`).
