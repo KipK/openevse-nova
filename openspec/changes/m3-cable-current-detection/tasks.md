@@ -41,7 +41,7 @@ Steps 4 and 5 touch different crates, except `auth.rs`, and can change places. *
 - [x] 3.2 Firmware: request and answer between the two cores, on the model of `ENERGY_READ` (D9), checked again by core 1, with the six requirements at the end of D9. Check: host tests of the late request and of each hold; release build, clippy; image size and main stack recorded [L1]
   Recorded 2026-12-27, with the resources and the restart of `m3-controller-installer-tools` (one build): `release esp32` 1,265,648 → 1,278,416 B (headroom 144,448), `test esp32s3` 1,331,712 → 1,343,824 B; main stack 35,648 → 35,472 B (esp32), 90,776 → 90,568 B (esp32s3); HTTP pools +8 B per connection; stack frame of `Api::answer` 3,200 → 3,280 B.
 - [x] 3.4 Random test of the charger with installer commands, in `api`, which alone can make a grant: pause of the user, stop at the charger, minimum off time and load limits hold across the resync. Check: passes at default size; a version that sets `in_cut` in the installer resync fails it [L1]
-- [ ] 3.3 Scenarios: on and off, 20 A cable, no rating, lost reply, vehicle connected, controller without the command, off after a short circuit at start (0x0F, then 0xFE after Nova's `$FS`). Check: pass in the emulated chain [L2]
+- [x] 3.3 (2026-12-27: `test_controller_settings.py` 13 passed, `test_controller_faults.py` 7 passed) Scenarios: on and off, 20 A cable, no rating, lost reply, vehicle connected, controller without the command, off after a short circuit at start (0x0F, then 0xFE after Nova's `$FS`). Check: pass in the emulated chain [L2]
 
 ## 4. Web UI and documentation
 
