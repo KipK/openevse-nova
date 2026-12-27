@@ -28,8 +28,12 @@
 - **THEN** the first request is processed and the second gets 401
 
 ### Requirement: Nova does not restart while the controller restarts
-`POST /api/v1/installer/restart` SHALL answer 503 "busy", and Nova SHALL NOT restart, while a restart of the controller waits for its start.
+While a restart of the controller waits for its start, the restart of Nova, the factory reset and the upload of a firmware SHALL answer 503 "busy", and Nova SHALL NOT restart, erase or write anything for them.
 
 #### Scenario: Both restarts
 - **WHEN** the restart of the controller was sent 3 s ago, its start is not reported yet, and the restart of Nova is asked
 - **THEN** the response is 503 "busy" and Nova goes on
+
+#### Scenario: Update or factory reset meanwhile
+- **WHEN** the restart of the controller was sent 3 s ago, its start is not reported yet, and a firmware upload or a factory reset is asked
+- **THEN** the response is 503 "busy", nothing is erased or written, and the same request is accepted once the controller has started
