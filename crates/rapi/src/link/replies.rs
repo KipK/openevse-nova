@@ -403,6 +403,7 @@ impl Link {
     fn observe_settings(&mut self, settings: typed::Settings) {
         self.observe_capacity(settings.current_a);
         self.snapshot.settings = observed(settings, self.now_ms);
+        self.snapshot.settings_variant = Some(self.snapshot.variant());
     }
 
     /// Spec "Disabled safety checks are reported": warn only (owner decision Q2).

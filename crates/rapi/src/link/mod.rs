@@ -266,8 +266,8 @@ pub struct Link {
     boot: BootState,
     poll_due_ms: [u64; Poll::ALL.len()],
     /// The `$GF` that follows a fault is due then, whatever `poll_due_ms` says: neither a resync
-    /// nor the answer to an earlier `$GF` moves it, only a `$GF` sent from that time on ends it
-    /// (change `m3-controller-health`, design D5).
+    /// nor the answer to an earlier `$GF` moves it, only a `$GF` sent from that time on ends it. An
+    /// earlier `$GF` that fails makes it wait for a `$GG` (change `m3-controller-health`, design D5).
     fault_read_at_ms: Option<u64>,
     snapshot: Snapshot,
     /// Last `$SC n V` sent (value, time): rate limit of above-target corrections.
@@ -582,9 +582,13 @@ impl Link {
             }
             Op::Poll(Poll::Status) => self.state_read_failed(),
             // Not due again at once: other answers come before the next one, so that a controller
-            // that never answers it does not take the link down (design D5).
+            // that never answers it does not take the link down (design D5). The reading after a
+            // fault too: one meter period later, a `$GG` is always due before it, even one that is
+            // lost and sent again.
             Op::Poll(poll @ Poll::FaultCounters) => {
                 self.poll_due_ms[poll.index()] = after(self.now_ms, self.poll_period_ms(poll));
+                let after_meter = after(self.now_ms, self.poll_period_ms(Poll::Meter));
+                self.fault_read_at_ms = self.fault_read_at_ms.map(|at| at.max(after_meter));
             }
             Op::SetVoltage { mv, resync: false } => self.voltage_unanswered(mv),
             Op::EnergyRead => self.energy_attempt_failed(),

@@ -6,7 +6,8 @@ mod link_support;
 use link_support::{line, FakeController, Harness, Override};
 use proptest::prelude::*;
 use rapi::link::{
-    CheckState, FeatureOutcome, Health, Link, LinkConfig, LinkEvent, SafetyCheck, Start, TargetKind,
+    CheckState, Family, FeatureOutcome, Health, Link, LinkConfig, LinkEvent, SafetyCheck, Start,
+    TargetKind,
 };
 use rapi::typed::FaultCounters;
 use rapi::Feature;
@@ -39,15 +40,16 @@ fn silent_to_gf(ctl: &mut FakeController) {
     }
 }
 
-/// Never down nor synced again since the first sync, and no gap in the pulses or the polls longer
-/// than their period and one reply timeout.
+/// Never down nor synced again since the first sync, and no gap in the pulses or in the polls whose
+/// period does not depend on the state, up to now, longer than their period and one reply timeout.
 fn assert_undisturbed(h: &Harness) {
     assert_eq!(h.link.health(), Health::Up);
     assert_eq!(h.link.snapshot().sync_generation, 1);
     assert!(!h.has_event(LinkEvent::Down));
-    for (body, period_ms) in [("SY", 10_000), ("GG", 1000), ("GS", 5000), ("GC", 5000)] {
-        let sent = times(h, body);
-        assert!(sent.len() > 10, "{body} sent {} times", sent.len());
+    for (body, period_ms) in [("SY", 10_000), ("GG", 1000), ("GS", 5000), ("GP", 30_000)] {
+        let mut sent = times(h, body);
+        assert!(!sent.is_empty(), "no {body}");
+        sent.push(h.now);
         for w in sent.windows(2) {
             let gap_ms = w[1] - w[0];
             assert!(
@@ -92,22 +94,40 @@ fn scenario_fault_counters_refused() {
 
 #[test]
 fn scenario_fault_counters_never_answered() {
-    let mut ctl = FakeController::charging_v9();
-    silent_to_gf(&mut ctl);
-    let mut h = Harness::started(ctl, Some(RUN_16));
-    let second = REPLY_TIMEOUT_MS + GF_PERIOD_MS;
-    // The reading after a fault comes due while the poll waits for its answer: two in a row.
-    h.advance(second - 4000 - h.now);
-    enter(&mut h, 0x07);
-    h.advance(1000);
-    enter(&mut h, 0x03);
-    h.advance(4 * GF_PERIOD_MS);
-    let sent = times(&h, "GF");
-    let after_fault = second + REPLY_TIMEOUT_MS;
-    assert_eq!(sent[..3], [0, second, after_fault]);
-    let third = after_fault + REPLY_TIMEOUT_MS + GF_PERIOD_MS;
-    assert_eq!(sent[3], third, "back to the period");
-    assert_undisturbed(&h);
+    for meter_lost in [false, true] {
+        let mut ctl = FakeController::charging_v9();
+        silent_to_gf(&mut ctl);
+        let mut h = Harness::started(ctl, Some(RUN_16));
+        let second = REPLY_TIMEOUT_MS + GF_PERIOD_MS;
+        // The reading after a fault comes due while the poll waits for its answer, before the next
+        // `$GG`: the oldest due when that poll fails.
+        h.advance(second - 4500 - h.now);
+        enter(&mut h, 0x07);
+        h.advance(4500);
+        assert_eq!(h.sent.last().unwrap().body, "GF");
+        let from = h.sent.len();
+        if meter_lost {
+            h.ctl.override_next("GG", Override::Mute);
+        }
+        h.advance(20_000);
+        let after_fault = from + h.bodies_from(from).iter().position(|b| *b == "GF").unwrap();
+        let meters: Vec<u64> = h.sent[from..after_fault]
+            .iter()
+            .filter(|s| s.body == "GG")
+            .map(|s| s.at_ms)
+            .collect();
+        // One of them answered: the one lost is sent again first.
+        assert!(meters.len() > usize::from(meter_lost), "{meters:?}");
+        assert_eq!(meters[0], second + REPLY_TIMEOUT_MS);
+        assert_undisturbed(&h);
+        h.advance(4 * GF_PERIOD_MS);
+        let sent = times(&h, "GF");
+        assert_eq!(sent[..2], [0, second]);
+        assert_eq!(sent[2], h.sent[after_fault].at_ms);
+        let next = sent[2] + REPLY_TIMEOUT_MS + GF_PERIOD_MS;
+        assert_eq!(sent[3], next, "back to the period");
+        assert_undisturbed(&h);
+    }
 }
 
 #[test]
@@ -165,8 +185,7 @@ proptest! {
             enter(&mut h, state);
         }
         h.advance(20_000);
-        prop_assert_eq!(h.link.health(), Health::Up);
-        prop_assert!(!h.has_event(LinkEvent::Down));
+        assert_undisturbed(&h);
     }
 }
 
@@ -301,6 +320,33 @@ fn scenario_before_the_first_sync() {
     for check in SafetyCheck::ALL {
         assert_eq!(link.snapshot().check_state(check), CheckState::NotReported);
     }
+}
+
+/// The controller is updated while Nova runs: its flags of before say nothing of the checks that the
+/// new version has.
+#[test]
+fn controller_update_reports_new_checks_only_once_read() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.version = "8.2.3.T2";
+    ctl.ge_flags = 0x0008;
+    let mut h = Harness::started(ctl, Some(RUN_16));
+    let read = |h: &Harness| SafetyCheck::ALL.map(|c| h.link.snapshot().check_state(c));
+    let before = read(&h);
+    h.ctl.version = "9.0.0.core";
+    // The line drops between `$GV` and `$GE`.
+    for _ in 0..3 {
+        h.ctl.override_next("GE", Override::Mute);
+    }
+    let ab = h.ctl.reboot(h.now, 0x03);
+    h.inject(&ab);
+    h.advance_until(10_000, |h| h.link.health() == Health::Down);
+    assert_eq!(h.link.snapshot().family(), Family::V9);
+    assert_eq!(read(&h), before);
+    assert_eq!(before[6..], [CheckState::NotReported; 2]);
+    assert_eq!(before[2], CheckState::Off, "the ground warning lasts");
+    h.advance_until(20_000, |h| h.link.health() == Health::Up);
+    let ground = [(SafetyCheck::Ground, CheckState::Off)];
+    assert_eq!(read(&h), all_but(CheckState::On, &ground));
 }
 
 #[test]

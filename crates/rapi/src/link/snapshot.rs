@@ -42,6 +42,9 @@ pub struct Snapshot {
     /// observed.
     pub cable_cap_a: Option<Observed<Option<u8>>>,
     pub settings: Option<Observed<Settings>>,
+    /// The build that `settings` was read from. Not always the one of `version`: a resync reads
+    /// `$GV` first, and the controller may have been updated.
+    pub settings_variant: Option<Variant>,
     pub meter: Option<Observed<Meter>>,
     pub temperatures: Option<Observed<Temperatures>>,
     /// The last `$GF` answered; a refused or failed one leaves it.
@@ -81,11 +84,12 @@ impl Snapshot {
         out
     }
 
-    /// What the last `$GE` tells of `check`.
+    /// What the last `$GE` tells of `check`, on the build it was read from.
     pub fn check_state(&self, check: SafetyCheck) -> CheckState {
-        self.settings.as_ref().map_or(CheckState::NotReported, |s| {
-            variant::check_state(&self.variant(), s.value.flags, check)
-        })
+        match (&self.settings, &self.settings_variant) {
+            (Some(s), Some(build)) => variant::check_state(build, s.value.flags, check),
+            _ => CheckState::NotReported,
+        }
     }
 
     /// Whether PP auto-ampacity clamps the controller maximum (D10 "PP active").

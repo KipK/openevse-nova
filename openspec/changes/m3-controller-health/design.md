@@ -39,10 +39,10 @@ The widest state is 3,258 B in a buffer of 3,264 B, and an overflow silences the
 `limits.caps` has the rule "the minimum equals the permitted current". The reduction is not decided by Nova, so it stays out of it.
 
 ### D5 `$GF` is a poll that cannot hold the link
-It is a `Poll`, not a resync `Step`: a step refused twice could end as an unsupported controller. A failed `$GF` moves its due time to its next period, so other answers come between two attempts and `consecutive_failures` starts again. The reading after a fault has its own due time, set at the first entry and cleared only when its `$GF` is sent: neither the resync nor the answer to an earlier `$GF` may move it.
+It is a `Poll`, not a resync `Step`: a step refused twice could end as an unsupported controller. A failed `$GF` moves its due time to its next period, so other answers come between two attempts and `consecutive_failures` starts again. The reading after a fault has its own due time, set at the first entry and cleared only when its `$GF` is sent: neither the resync nor the answer to an earlier `$GF` may move it. Only an earlier `$GF` that fails does, to one `$GG` period later at least: a `$GG` is then always due before it, even one that is lost and sent again, and two unanswered `$GF` never follow each other.
 
 ### D6 On only when it is known
-A disabled flag is certain; its absence is not. `9.0.0.noWIFI` is built without the boot lock, and an unknown version is read with the nearest table. Hence "not reported" in the spec. `variant::disabled_safety_checks` keeps every check: only `report_disabled_safety_checks` and the lasting warning leave the GFCI self-test out.
+A disabled flag is certain; its absence is not. `9.0.0.noWIFI` is built without the boot lock, and an unknown version is read with the nearest table. Hence "not reported" in the spec. The flags are read with the version they came from: after a controller update, `$GV` is answered before `$GE`. `variant::disabled_safety_checks` keeps every check: only `report_disabled_safety_checks` and the lasting warning leave the GFCI self-test out.
 
 ### D7 The report cannot reach a command
 The rule runs only where the charger publishes its state, after the resolver, and nothing reads its result back. `current_applied_for` is copied into the snapshot when it is read, not at each place that changes it.

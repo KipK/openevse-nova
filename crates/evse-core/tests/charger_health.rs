@@ -9,8 +9,10 @@ use charger_support::{config, normal, ChargerHarness};
 use evse_core::charger::{ChargerState, Command};
 use link_support::{line, FakeController, Override};
 use proptest::prelude::*;
+use proptest::test_runner::{Config, TestRunner};
 use rapi::link::{CheckState, Health, SafetyCheck};
 use rapi::typed::FaultCounters;
+use std::cell::Cell;
 
 const ABSENT: i16 = -2560;
 const HOT: [i16; 3] = [660, ABSENT, ABSENT];
@@ -221,6 +223,10 @@ enum Step {
     Reboot,
     /// The temperature check, in `$GE` after the next reboot.
     CheckOff(bool),
+    /// The line is cut for this long.
+    Cut(u64),
+    /// `$GP` is refused, or answered again.
+    NoTemperature(bool),
 }
 
 fn play(temperature_dc: i16, steps: &[Step]) -> (ChargerHarness, Vec<String>, bool) {
@@ -248,6 +254,17 @@ fn play(temperature_dc: i16, steps: &[Step]) -> (ChargerHarness, Vec<String>, bo
                 h.inject(&bytes);
             }
             Step::CheckOff(off) => h.ctl.ge_flags = if off { 0x0400 } else { 0 },
+            Step::Cut(ms) => {
+                h.ctl.mute = true;
+                h.advance(ms);
+                h.ctl.mute = false;
+            }
+            Step::NoTemperature(none) => {
+                h.ctl.absent.retain(|name| *name != "GP");
+                if none {
+                    h.ctl.absent.push("GP");
+                }
+            }
         }
         let s = state(&h);
         reported |= s.temperature_limited_a.is_some();
@@ -301,14 +318,27 @@ fn step() -> impl Strategy<Value = Step> {
         1 => Just(Step::Resume),
         1 => Just(Step::Reboot),
         1 => any::<bool>().prop_map(Step::CheckOff),
+        1 => (0u64..40_000).prop_map(Step::Cut),
+        1 => any::<bool>().prop_map(Step::NoTemperature),
     ]
 }
 
-proptest! {
-    #[test]
-    fn the_report_never_reaches_a_command(steps in prop::collection::vec(step(), 1..25)) {
-        assert_same_hot_and_cold(&steps);
+#[test]
+fn the_report_never_reaches_a_command() {
+    let reports = Cell::new(0u32);
+    let mut runner = TestRunner::new(Config {
+        source_file: Some(file!()),
+        ..Config::default()
+    });
+    let result = runner.run(&prop::collection::vec(step(), 1..25), |steps| {
+        let reported = assert_same_hot_and_cold(&steps);
+        reports.set(reports.get() + u32::from(reported));
+        Ok(())
+    });
+    if let Err(e) = result {
+        panic!("{e}");
     }
+    assert!(reports.get() > 20, "reported in {} runs", reports.get());
 }
 
 // ---------------------------------------------------------------- safety checks and counts
