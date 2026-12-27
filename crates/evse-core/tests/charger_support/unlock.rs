@@ -46,7 +46,7 @@ impl ChargerHarness {
             self.wait_alone_closes(others)
         };
         assert!(waits, "unlock at {now} with {closed:?} closed");
-        assert!(self.button_is_novas(), "unlock at {now}, not its button");
+        assert!(self.no_press_acts(), "unlock at {now}, not its button");
         assert!(self.ctl.boot_locked, "second unlock of a boot at {now}");
         // By the order of the frames, within one ms too: the `$GS` behind the last status reading
         // left after the `$FS` that got through.

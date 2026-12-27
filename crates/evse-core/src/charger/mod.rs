@@ -45,6 +45,7 @@ use rapi::link::{
     FeatureOutcome, Health, Link, LinkEvent, Observed, RequestId, RunCommand, RunOp, RunOutcome,
     Snapshot, Start, Target, TargetKind,
 };
+use rapi::typed::Variant;
 use rapi::{Feature, Frame};
 
 use crate::constraints::{
@@ -220,12 +221,15 @@ pub struct Charger {
     /// Sync generation whose `$GE` flags were checked for the button (0: none yet).
     button_checked_gen: u32,
     button_request: Option<RequestId>,
+    /// Sync generation in which the controller refused `$FF B 0` (0: none), see
+    /// [`Self::button_absent`].
+    button_refused_gen: u32,
     /// `$GV` firmware string on which a button takeover ended `NotFollowed`. No new request
     /// until it changes or Nova restarts: each `$FF` is an EEPROM write on the controller,
     /// so a controller that never shows the bit must not cost 3 writes per resync.
     button_failed_on: Option<heapless::String<24>>,
-    /// `Warning(ButtonNotOwned)` was emitted and the button has not been owned since: it is
-    /// not repeated at every resync (warn on change only).
+    /// `Warning(ButtonNotOwned)` was emitted and the button has been neither owned nor absent
+    /// since: it is not repeated at every resync (warn on change only).
     button_warned: bool,
     /// Core 0 holds local resumes back (a factory reset is running); see
     /// [`Charger::hold_local_resume`].
@@ -284,6 +288,7 @@ impl Charger {
             resume_outlives_start: false,
             button_checked_gen: 0,
             button_request: None,
+            button_refused_gen: 0,
             button_failed_on: None,
             button_warned: false,
             local_resume_held: false,
@@ -351,7 +356,7 @@ impl Charger {
                 };
         let offered = gate_pause
             // 2. A press cannot have put the controller to sleep.
-            && self.button_owned()
+            && self.no_local_press()
             // 3. A reading after the accepted `$FS` showed the sleep. The one before it could
             // still be an external stop that the next reading latches again.
             && self.obs.pause_confirmed_at_ms.is_some()
@@ -1135,7 +1140,7 @@ impl Charger {
             self.obs.pause_confirmed_at_ms =
                 (pause_accepted && !rc_changed && o.value == STATE_SLEEPING)
                     .then_some(o.observed_at_ms);
-            let owned = self.button_owned();
+            let no_local_press = self.no_local_press();
             // Only the first observation after Nova's start may use the hint, whatever it shows.
             let handed_over = self.handover_from_ms.take().is_some_and(|from_ms| {
                 o.value == STATE_SLEEPING
@@ -1143,7 +1148,7 @@ impl Charger {
                     && boot_lock_released(snap)
                     && o.observed_at_ms.saturating_sub(from_ms) < HANDOVER_MAX_MS
             });
-            self.run.on_state(now, o.value, rc, owned);
+            self.run.on_state(now, o.value, rc, no_local_press);
             // The vflags of the same line.
             let relay_closed = snap.vflags.is_some_and(|v| {
                 v.observed_at_ms == o.observed_at_ms && v.value & VFLAG_RELAY_CLOSED != 0
@@ -1212,14 +1217,15 @@ impl Charger {
             LinkEvent::BootLockRefused(_) => EventKind::Warning(Warning::BootLockRefused),
             LinkEvent::FeatureDone { id, outcome } if Some(id) == self.button_request => {
                 self.button_request = None;
-                if outcome == FeatureOutcome::NotFollowed {
-                    self.button_failed_on = self.firmware_string();
+                match outcome {
+                    FeatureOutcome::NotFollowed => self.button_failed_on = self.firmware_string(),
+                    // A request does not outlive the sync generation that made it.
+                    FeatureOutcome::WriteRefused => {
+                        self.button_refused_gen = self.button_checked_gen;
+                    }
+                    _ => {}
                 }
-                let owned = matches!(
-                    outcome,
-                    FeatureOutcome::AlreadySet | FeatureOutcome::Applied
-                );
-                self.button_ownership(owned);
+                self.button_ownership(self.no_local_press());
                 return;
             }
             // Levels (health, gates, current) are reported by change-only events.
@@ -1421,7 +1427,7 @@ impl Charger {
             && self.run.nova_paused
             && !self.run.user_pause()
             && !self.run.external_stop
-            && self.button_owned()
+            && self.no_local_press()
             && self.now_ms >= self.run.min_off_end_ms()
     }
 
@@ -1495,6 +1501,27 @@ impl Charger {
         self.button_enabled() == Some(false)
     }
 
+    /// The controller has no front button: in this sync generation it refused `$FF B 0`, which it
+    /// compiles together with the button code. Before generation 8 the refusal may only mean that
+    /// the command does not exist yet (`m3-restart-without-button` D1 to D3).
+    fn button_absent(&self) -> bool {
+        let snap = self.link.snapshot();
+        self.button_refused_gen != 0
+            && self.button_refused_gen == snap.sync_generation
+            && matches!(
+                snap.variant(),
+                Variant::Known {
+                    generation: 8..,
+                    ..
+                }
+            )
+    }
+
+    /// No press at the controller can act on it, unlike when nothing is known of the button.
+    fn no_local_press(&self) -> bool {
+        self.button_owned() || self.button_absent()
+    }
+
     /// Once per sync generation: take the button over with a read-verified `$FF B 0`.
     fn check_button(&mut self) {
         let generation = self.link.snapshot().sync_generation;
@@ -1527,9 +1554,9 @@ impl Charger {
         self.button_ownership(owned);
     }
 
-    /// Warn when the button stops (or fails) to be Nova's, once until it is owned again.
-    fn button_ownership(&mut self, owned: bool) {
-        if owned {
+    /// Warn when presses start to act on the controller (or may), once until they no longer do.
+    fn button_ownership(&mut self, no_local_press: bool) {
+        if no_local_press {
             self.button_warned = false;
         } else if !self.button_warned {
             self.button_warned = true;

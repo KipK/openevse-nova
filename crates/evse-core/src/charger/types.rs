@@ -434,7 +434,8 @@ pub struct ChargerState {
     pub vehicle_fresh_until_ms: Option<u64>,
     /// When a pending resume is due (dwell end or end of the minimum off time).
     pub resume_at_ms: Option<u64>,
-    /// `$GE` shows the controller button disabled (`$FF B 0`): presses arrive as `$AN`.
+    /// `$GE` shows the controller button disabled (`$FF B 0`): presses arrive as `$AN`. False for
+    /// a controller without a button too.
     pub button_owned: bool,
     pub events_dropped: u32,
     /// When the latest state reading was received, if it shows the controller asleep (0xFE)
@@ -518,6 +519,6 @@ pub enum Warning {
     BootLockRefused,
     /// A restored setting was out of range and was clamped.
     SettingsClamped,
-    /// `$FF B 0` was refused or failed: local presses act on the controller.
+    /// `$FF B 0` failed, or an old controller refused it: local presses act on the controller.
     ButtonNotOwned,
 }

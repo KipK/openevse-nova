@@ -242,11 +242,18 @@ impl ChargerHarness {
         self.stop_resumes.len() <= c.resumes_from && !woken
     }
 
-    /// After each exchange: an offered pause is only Nova's. Not "and the boot lock is
-    /// released": a reboot not read yet leaves the offer, and the takeover judges it.
+    /// After each exchange: a pause is offered only where no press can have made it, and an offered
+    /// pause is only Nova's. Not "and the boot lock is released": a reboot not read yet leaves the
+    /// offer, and the takeover judges it.
     pub(super) fn check_offer(&mut self) {
         // Its `debug_assert` on the latches holds after every input, whatever the test.
         let offered = self.ch.own_pause_to_hand_over();
+        assert!(
+            !offered || self.no_press_acts(),
+            "pause offered at {} with {:?}",
+            self.now,
+            self.ctl.button
+        );
         let down = self.health() == Health::Down;
         let Some(c) = self.crashes.as_mut() else {
             return;

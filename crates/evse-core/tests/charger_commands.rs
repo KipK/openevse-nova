@@ -829,19 +829,26 @@ fn pause_while_a_wake_of_nova_is_pending_holds() {
 
 #[test]
 fn scenario_controller_wake_does_not_end_a_user_pause() {
-    let mut h = charging(16_000);
-    assert!(h.ch.state(h.now).button_owned);
-    h.command(Command::Pause).unwrap();
-    assert_eq!(h.ctl.state, 0xFE);
-    h.advance(10_000);
-    let from = h.sent.len();
-    let woke_at = h.now;
-    let at = h.ctl.wake_by_itself(h.now);
-    h.inject(&at);
-    h.advance(1000);
-    let fs = h.index_of(from, "FS").expect("FS again");
-    assert!(h.sent[fs].at_ms <= woke_at + 1000);
-    assert_eq!(h.status(), by_nova(PauseCause::UserPause));
+    // Without a button, no press explains the wake either (`m3-restart-without-button`).
+    for button in [FrontButton::Obeys, FrontButton::Absent] {
+        let mut ctl = at_events(FakeController::charging_v9());
+        ctl.button = button;
+        let mut h = ChargerHarness::started(ctl, 16_000);
+        h.advance(60_000);
+        let owned = h.ch.state(h.now).button_owned;
+        assert_eq!(owned, button == FrontButton::Obeys);
+        h.command(Command::Pause).unwrap();
+        assert_eq!(h.ctl.state, 0xFE);
+        h.advance(10_000);
+        let from = h.sent.len();
+        let woke_at = h.now;
+        let at = h.ctl.wake_by_itself(h.now);
+        h.inject(&at);
+        h.advance(1000);
+        let fs = h.index_of(from, "FS").expect("FS again");
+        assert!(h.sent[fs].at_ms <= woke_at + 1000, "{button:?}");
+        assert_eq!(h.status(), by_nova(PauseCause::UserPause), "{button:?}");
+    }
 }
 
 #[test]

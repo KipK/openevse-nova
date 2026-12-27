@@ -259,7 +259,7 @@ impl RunLatches {
         now_ms: u64,
         state: u8,
         rc: Option<RunCommand>,
-        button_owned: bool,
+        no_local_press: bool,
     ) {
         let prev = self.prev_state;
         self.prev_state = Some(state);
@@ -353,7 +353,7 @@ impl RunLatches {
                 self.nova_paused = false;
             }
             // A local resume after Nova's accepted pause: a transient user pause yields to
-            // it, unless Nova owns the button (then the wake is the delay timer's). Only the
+            // it, unless no press can act on the controller (then the wake is the delay timer's). Only the
             // wake itself counts, seen while the link was up: a pause taken after it (e.g.
             // during a link cut, when no new `$FS` replaces the run command) must survive
             // later active readings, and a wake first seen after a cut may be a reboot. So must
@@ -375,7 +375,7 @@ impl RunLatches {
                         && rc.outcome == RunOutcome::Accepted
                         && rc.active_after_outcome
                 });
-            if local_resume && !button_owned && self.intent == UserIntent::Pause {
+            if local_resume && !no_local_press && self.intent == UserIntent::Pause {
                 self.intent = UserIntent::None;
             }
         }

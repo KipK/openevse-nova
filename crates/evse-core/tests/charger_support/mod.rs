@@ -21,8 +21,8 @@
 //!   dropped (closing gate, Off, pause) before its `$FE` was taken;
 //! - `$FE`, `$SB`: never while a user pause (accepted `Pause` in Normal, button `Paused`)
 //!   is held, i.e. not followed by a resume decision, a local wake it yields to (button,
-//!   or the controller's own wake when the button is not owned; never a boot, D5) or a Nova
-//!   restart;
+//!   or the controller's own wake when the button is neither owned nor known to be absent;
+//!   never a boot, D5) or a Nova restart;
 //! - no `$FD`, `$FC`, `$Z0`, and event sequence numbers strictly +1, a gap being exactly
 //!   the events counted as dropped since the last drain.
 //!
@@ -84,7 +84,7 @@ pub mod unlock;
 pub mod vehicle;
 pub mod week;
 
-use crate::link_support::{parse_frame, Cause, FakeController};
+use crate::link_support::{parse_frame, Cause, FakeController, FrontButton};
 use evse_core::charger::{
     ButtonAction, ChargeStatus, Charger, ChargerConfig, Command, Event, EventKind, Mode,
     PauseCause, PausedBy, Rejected, StartHint, UserSettings, HANDOVER_MAX_MS, HOLD_MAX_MS,
@@ -361,6 +361,9 @@ pub struct ChargerHarness {
     /// The link went down and, since then, was not synced and got no news of a controller reboot
     /// (change `m2-stop-while-resyncing`), from the health and the lines delivered.
     in_cut: bool,
+    /// Sync generation of the latest `$FF B` refused by a controller without a button, and its
+    /// transitions before that answer (change `m3-restart-without-button`).
+    button_refused: Option<(u32, usize)>,
     /// `settings_rev` when the events were last drained.
     last_rev: u32,
 }
@@ -449,6 +452,7 @@ impl ChargerHarness {
             unread_boot_until_ms: 0,
             crossed_a_reset: false,
             in_cut: false,
+            button_refused: None,
             last_rev: 0,
         }
     }
@@ -527,6 +531,7 @@ impl ChargerHarness {
         self.last_dropped = 0;
         self.last_rev = 0;
         self.in_cut = false;
+        self.button_refused = None;
         self.start();
     }
 
@@ -927,6 +932,7 @@ impl ChargerHarness {
         let is_gs = body == "GS";
         let is_fe = body == "FE";
         let is_sb = body == "SB";
+        let is_ff_b = body.starts_with("FF B ");
         self.sent.push(Sent {
             at_ms: self.now,
             body,
@@ -957,6 +963,11 @@ impl ChargerHarness {
             .iter()
             .any(|c| c.windows(4).any(|w| matches!(w, b"$OK " | b"$NK ")));
         self.unanswered = !answered;
+        let refused = chunks.iter().any(|c| c.starts_with(b"$NK "));
+        if is_ff_b && refused && self.ctl.button == FrontButton::Absent {
+            let generation = self.ch.link().snapshot().sync_generation;
+            self.button_refused = Some((generation, self.ctl.transitions.len()));
+        }
         if is_fe {
             // A `$FE` that got a final answer (`$OK`/`$NK` with its id, not a bare `$NK`) or
             // woke the controller consumes the pending decisions: a later drop no longer
@@ -965,7 +976,7 @@ impl ChargerHarness {
             if let Some(f) = self.run_frames.last_mut() {
                 f.answered = answered;
             }
-            if chunks.iter().any(|c| c.starts_with(b"$NK ")) {
+            if refused {
                 self.note_refused_wake();
             }
             let done = answered || (asleep_before && self.ctl.state != 0xFE);
@@ -1539,6 +1550,7 @@ impl ChargerHarness {
     pub fn user_pause_truth(&self) -> Option<u64> {
         let p = *self.pauses.last()?;
         let owned = self.button_is_novas();
+        let absent_since = self.no_button_since();
         let transitions = &self.ctl.transitions;
         let ended = self.resumes.iter().any(|r| *r >= p)
             || transitions.iter().enumerate().any(|(i, t)| {
@@ -1550,9 +1562,26 @@ impl ChargerHarness {
                 t.at_ms >= p
                     && from == 0xFE
                     && matches!(t.to, 0x01..=0x03)
-                    && (t.cause == Cause::Button || (t.cause == Cause::Own && !owned))
+                    && (t.cause == Cause::Button
+                        || (t.cause == Cause::Own
+                            && !owned
+                            && absent_since.is_none_or(|known| i < known)))
             });
         (!ended).then_some(p)
+    }
+
+    /// The controller has no button and told Nova so in this sync generation: its transitions
+    /// before that. From then on no press explains a wake or a sleep.
+    pub fn no_button_since(&self) -> Option<usize> {
+        let generation = self.ch.link().snapshot().sync_generation;
+        self.button_refused
+            .filter(|(refused_in, _)| *refused_in == generation)
+            .map(|(_, transitions)| transitions)
+    }
+
+    /// Nova may know that no press acts on the controller: the button is its own, or absent.
+    pub(super) fn no_press_acts(&self) -> bool {
+        self.button_is_novas() || self.no_button_since().is_some()
     }
 
     /// Ground truth: an external stop is held (not ended by a resume decision that ends

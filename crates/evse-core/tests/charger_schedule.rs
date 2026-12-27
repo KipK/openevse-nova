@@ -15,7 +15,7 @@ use evse_core::charger::{
 };
 use evse_core::constraints::{Gate, Gates};
 use evse_core::schedule::Schedule;
-use link_support::{Cause, Override};
+use link_support::{Cause, FakeController, FrontButton, Override};
 
 /// In the slot of [`night`], charging for minutes.
 fn charging_at_night() -> House {
@@ -1124,7 +1124,37 @@ fn scenario_normal_to_scheduled_keeps_every_pause() {
 /// Before the slot, the lock is released: an unplug in the afternoon is seen.
 #[test]
 fn scenario_power_cut_before_a_slot() {
-    let mut house = House::scheduled(night(), NIGHT, at(0, 13, 0));
+    power_cut_before_a_slot(car());
+}
+
+/// Change `m3-restart-without-button`.
+#[test]
+fn scenario_power_cut_before_a_slot_without_a_button() {
+    let mut ctl = car();
+    ctl.button = FrontButton::Absent;
+    power_cut_before_a_slot(ctl);
+}
+
+/// A press may have made the sleep that Nova sees: the lock is kept.
+#[test]
+fn scenario_button_present_and_not_owned_during_a_wait() {
+    let mut ctl = car();
+    ctl.button = FrontButton::Kept;
+    let mut house = House::with_schedule(ctl, Mode::Scheduled, night(), NIGHT, Some(at(0, 13, 0)));
+    house.run(60_000);
+    let from = house.h.sent.len();
+    house.power_cut_until(at(0, 14, 0), 0);
+    house.until(at(0, 21, 59));
+    assert_eq!(house.h.count(from, "SB"), 0);
+    assert!(house.h.ctl.boot_locked);
+    // The resume, at the start of the slot.
+    house.until(at(0, 22, 5));
+    assert_eq!(house.h.count(from, "SB"), 1);
+    assert!(house.is_charging());
+}
+
+fn power_cut_before_a_slot(ctl: FakeController) {
+    let mut house = House::with_schedule(ctl, Mode::Scheduled, night(), NIGHT, Some(at(0, 13, 0)));
     house.run(60_000);
     let from = house.h.sent.len();
     house.power_cut_until(at(0, 14, 0), 0);

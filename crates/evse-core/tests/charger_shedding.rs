@@ -14,7 +14,7 @@ use evse_core::constraints::{CapSource, CapState, ControllerTarget, Gate, Gates}
 use evse_core::measurement::{PayloadError, Quantity, RawReading};
 use evse_core::shedding::shedder::{Reason, SheddingState};
 use evse_core::shedding::{Fallback, Settings};
-use link_support::{Cause, FakeController, Override};
+use link_support::{Cause, FakeController, FrontButton, Override};
 use proptest::prelude::*;
 use proptest::test_runner::TestRunner;
 use std::cell::RefCell;
@@ -66,7 +66,16 @@ fn feed(h: &mut ChargerHarness, q: Quantity, value: i32, ms: u64) {
 /// Charging at `limit_a` with shedding on (9,000 W, single phase, 230 V) and grid power live at
 /// `power_w`, the vehicle's draw included, for 20 s.
 fn charging(limit_a: u32, fallback: Fallback, power_w: i32) -> ChargerHarness {
-    let mut h = ChargerHarness::new(config(), normal(limit_a * 1000), controller());
+    charging_on(controller(), limit_a, fallback, power_w)
+}
+
+fn charging_on(
+    ctl: FakeController,
+    limit_a: u32,
+    fallback: Fallback,
+    power_w: i32,
+) -> ChargerHarness {
+    let mut h = ChargerHarness::new(config(), normal(limit_a * 1000), ctl);
     h.grid = Some(Grid::new(power_limit(9_000, fallback)));
     h.start();
     feed(&mut h, GridPower, 0, 80_000);
@@ -1047,7 +1056,11 @@ fn crash(h: &mut ChargerHarness) -> bool {
 
 /// 9,000 W of house load alone: no room for the vehicle.
 fn stopped_by_the_house(fallback: Fallback) -> ChargerHarness {
-    let mut h = charging(16, fallback, 8_000);
+    stop_by_the_house(controller(), fallback)
+}
+
+fn stop_by_the_house(ctl: FakeController, fallback: Fallback) -> ChargerHarness {
+    let mut h = charging_on(ctl, 16, fallback, 8_000);
     feed(&mut h, GridPower, 12_000, 10_000);
     feed(&mut h, GridPower, 9_000, 60_000);
     assert_eq!(h.ctl.state, 0xFE);
@@ -1057,7 +1070,18 @@ fn stopped_by_the_house(fallback: Fallback) -> ChargerHarness {
 
 #[test]
 fn scenario_restart_during_a_load_shedding_stop() {
-    let mut h = stopped_by_the_house(Fallback::Stop);
+    restart_during_a_load_shedding_stop(stopped_by_the_house(Fallback::Stop));
+}
+
+/// Change `m3-restart-without-button`.
+#[test]
+fn scenario_restart_on_a_controller_without_a_button() {
+    let mut ctl = controller();
+    ctl.button = FrontButton::Absent;
+    restart_during_a_load_shedding_stop(stop_by_the_house(ctl, Fallback::Stop));
+}
+
+fn restart_during_a_load_shedding_stop(mut h: ChargerHarness) {
     assert!(crash(&mut h));
     let (start, from) = (h.nova_start_ms, h.sent.len());
     assert_eq!(h.status(), by_nova(PauseCause::Gate));

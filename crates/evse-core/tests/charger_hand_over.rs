@@ -1,13 +1,16 @@
 //! Change `m2-pause-across-restart`, task 1.1: which pause the charger offers for a hand-over
 //! to the next Nova start (`Charger::own_pause_to_hand_over`, design D2) and which first
 //! reading takes it over. One test per scenario of the `charge-control` delta; those of a load
-//! shedding stop are in `charger_shedding.rs`. L1.
+//! shedding stop are in `charger_shedding.rs`. Change `m3-restart-without-button`: the same without
+//! a front button, which only the offer shows (the state says "not owned"). L1.
 mod charger_support;
 #[path = "../../rapi/tests/link_support/mod.rs"]
 mod link_support;
 
 use charger_support::{by_nova, config, normal, ChargerHarness, EXTERNAL};
-use evse_core::charger::{ChargeStatus, Command, LinkStatus, Mode, PauseCause, MIN_OFF_MS};
+use evse_core::charger::{
+    ChargeStatus, Command, EventKind, LinkStatus, Mode, PauseCause, Warning, MIN_OFF_MS,
+};
 use link_support::{Cause, FakeController, FrontButton, Override};
 use rapi::link::Health;
 
@@ -79,6 +82,9 @@ fn conditions(h: &ChargerHarness) -> [bool; 5] {
     ]
 }
 
+/// [`conditions`] when only the button is missing.
+const NOT_OWNED: [bool; 5] = [true, true, false, true, true];
+
 /// The link was cut during the pause and resyncs, the last reading still fresh.
 fn resyncing() -> ChargerHarness {
     let mut h = paused_by_a_gate(vehicle_in_b());
@@ -123,11 +129,15 @@ fn pending_resume() -> ChargerHarness {
     h
 }
 
-/// The controller cannot give its button to Nova.
-fn button_not_owned() -> ChargerHarness {
+fn with_button(button: FrontButton) -> FakeController {
     let mut ctl = vehicle_in_b();
-    ctl.button = FrontButton::Kept;
-    paused_by_a_gate(ctl)
+    ctl.button = button;
+    ctl
+}
+
+/// The controller keeps its button.
+fn button_not_owned() -> ChargerHarness {
+    paused_by_a_gate(with_button(FrontButton::Kept))
 }
 
 /// Taken over with every gate open: no `$FS` goes out during the dwell.
@@ -177,6 +187,11 @@ fn each_condition_alone_refuses_the_offer() {
         assert_eq!(conditions(&h), expected, "{name}");
         assert!(!offered(&h), "{name}");
     }
+
+    // No button at all: not owned, and no press to fear.
+    let h = paused_by_a_gate(with_button(FrontButton::Absent));
+    assert_eq!(conditions(&h), NOT_OWNED);
+    assert!(offered(&h));
 }
 
 // ---- the offer -------------------------------------------------------------------------------
@@ -436,4 +451,230 @@ fn scenario_user_pause_before_the_first_reading() {
     h.command(Command::Resume).unwrap();
     h.advance(5_000);
     assert_eq!(h.count(from, "FE"), 1);
+}
+
+// ---- a controller without a front button (change `m3-restart-without-button`) ------------------
+
+fn takeovers(h: &ChargerHarness) -> usize {
+    h.count(0, "FF B 0")
+}
+
+fn warned(h: &ChargerHarness) -> bool {
+    h.has_event(EventKind::Warning(Warning::ButtonNotOwned))
+}
+
+/// The line is cut until the link is down, then until it is up again.
+fn flap(h: &mut ChargerHarness) {
+    h.ctl.mute = true;
+    h.advance_until(20_000, |h| h.health() == Health::Down);
+    assert!(!offered(h));
+    h.ctl.mute = false;
+    h.advance_until(30_000, |h| h.health() == Health::Up);
+}
+
+/// The answers to a whole request, three `$FF`, are lost.
+fn lose_the_answers(ctl: &mut FakeController, how: &Override) {
+    for _ in 0..3 {
+        ctl.override_next("FF", how.clone());
+    }
+}
+
+#[test]
+fn scenario_wifi_build_of_9_x() {
+    for version in ["9.0.0.legacy", "D9.0.0.legacy", "8.2.3"] {
+        let mut ctl = with_button(FrontButton::Absent);
+        ctl.version = version;
+        let h = paused_by_a_gate(ctl);
+        assert!(offered(&h), "{version}");
+        assert!(!h.ch.state(h.now).button_owned, "{version}");
+        assert!(!warned(&h), "{version}");
+        assert_eq!(takeovers(&h), 1, "{version}");
+    }
+}
+
+/// No answer, one without its sequence id and a damaged one say nothing about the button.
+#[test]
+fn scenario_reply_lost() {
+    for button in [FrontButton::Absent, FrontButton::Kept] {
+        for how in [Override::Mute, Override::BareNak, Override::Corrupt] {
+            let mut ctl = with_button(button);
+            lose_the_answers(&mut ctl, &how);
+            let mut h = paused_by_a_gate(ctl);
+            assert_eq!(conditions(&h), NOT_OWNED, "{button:?} {how:?}");
+            assert!(!offered(&h), "{button:?} {how:?}");
+            assert!(warned(&h), "{button:?} {how:?}");
+            assert_eq!(takeovers(&h), 3, "{button:?} {how:?}");
+            assert!(!h.crash_nova());
+            assert_eq!(h.status(), EXTERNAL);
+        }
+    }
+}
+
+/// Nor does a refused `$GE` of the request, the second after the one of the sync.
+#[test]
+fn a_refused_reading_does_not_make_the_button_absent() {
+    let mut ctl = with_button(FrontButton::Absent);
+    ctl.override_next("GE", Override::Ok("32 0000"));
+    ctl.override_next("GE", Override::Nk(""));
+    let h = paused_by_a_gate(ctl);
+    assert_eq!(takeovers(&h), 0);
+    assert_eq!(conditions(&h), NOT_OWNED);
+    assert!(!offered(&h));
+}
+
+#[test]
+fn scenario_button_that_stays_with_the_controller() {
+    let h = button_not_owned();
+    assert!(!offered(&h));
+    assert!(warned(&h));
+    assert_eq!(takeovers(&h), 3);
+}
+
+#[test]
+fn scenario_old_or_unknown_version() {
+    for version in ["5.1.2", "7.1.3", "D8.5.0", "X9.0.0", "banana"] {
+        for button in [FrontButton::Old, FrontButton::Absent] {
+            let mut ctl = with_button(button);
+            ctl.version = version;
+            let mut h = paused_by_a_gate(ctl);
+            assert_eq!(conditions(&h), NOT_OWNED, "{version} {button:?}");
+            assert!(!offered(&h), "{version} {button:?}");
+            assert!(warned(&h), "{version} {button:?}");
+            assert_eq!(takeovers(&h), 1, "{version} {button:?}");
+            assert!(!h.crash_nova());
+            assert_eq!(h.status(), EXTERNAL);
+        }
+    }
+}
+
+/// The same controller or another one, whose answers are lost: no offer in that sync generation,
+/// whatever the one before showed. Only a refusal in the next one brings it back.
+#[test]
+fn scenario_controller_replaced_or_restarted() {
+    for button in FrontButton::ALL {
+        let mut ctl = with_button(FrontButton::Absent);
+        // Without the boot lock, which alone would refuse the offer.
+        ctl.boot_lock_enabled = false;
+        let mut h = paused_by_a_gate(ctl);
+        assert!(offered(&h));
+        lose_the_answers(&mut h.ctl, &Override::Mute);
+        h.ctl.button = button;
+        if button == FrontButton::Old {
+            h.ctl.version = "7.1.3";
+        }
+        let boot = h.ctl.boot(h.now, false);
+        h.inject(&boot);
+        let mut only_the_button = 0;
+        for _ in 0..200 {
+            assert!(!offered(&h), "{button:?} at {}", h.now);
+            only_the_button += u32::from(conditions(&h) == NOT_OWNED);
+            h.advance(100);
+        }
+        assert!(only_the_button > 100, "{button:?}: {only_the_button}");
+        flap(&mut h);
+        h.advance(6_000);
+        let harmless = matches!(button, FrontButton::Absent | FrontButton::Obeys);
+        assert_eq!(offered(&h), harmless, "{button:?}");
+    }
+}
+
+#[test]
+fn scenario_link_cut_and_back() {
+    let mut h = paused_by_a_gate(with_button(FrontButton::Absent));
+    flap(&mut h);
+    h.advance(6_000);
+    assert_eq!(takeovers(&h), 2, "refused again");
+    assert!(offered(&h));
+    assert!(!warned(&h));
+}
+
+#[test]
+fn scenario_every_reply_lost_then_a_new_sync() {
+    let mut ctl = with_button(FrontButton::Absent);
+    lose_the_answers(&mut ctl, &Override::Mute);
+    let mut h = paused_by_a_gate(ctl);
+    assert_eq!((takeovers(&h), offered(&h)), (3, false));
+    flap(&mut h);
+    h.advance(6_000);
+    assert_eq!((takeovers(&h), offered(&h)), (4, true));
+}
+
+/// The first two answers of a sync are lost, and an `$AT` confirms the pause meanwhile: no offer
+/// until the third answer comes, and a restart before it finds an external stop.
+#[test]
+fn scenario_restart_before_the_button_is_known() {
+    let unknown = || {
+        let mut h = paused_by_a_gate(with_button(FrontButton::Absent));
+        h.ctl.override_next("FF", Override::Mute);
+        h.ctl.override_next("FF", Override::Mute);
+        flap(&mut h);
+        h.advance(1_000);
+        let at = h.ctl.at_line();
+        h.inject(&at);
+        assert_eq!(conditions(&h), NOT_OWNED);
+        assert!(!offered(&h));
+        h
+    };
+    let mut h = unknown();
+    h.advance_until(4_000, offered);
+    assert_eq!(
+        takeovers(&h),
+        4,
+        "one refused, then two lost and one refused"
+    );
+
+    let mut h = unknown();
+    assert!(!h.crash_nova());
+    h.set_installer_max(32_000);
+    stays_stopped_until_a_resume(&mut h);
+}
+
+#[test]
+fn scenario_button_present_and_not_owned() {
+    let mut h = button_not_owned();
+    assert!(!h.crash_nova());
+    h.set_installer_max(32_000);
+    stays_stopped_until_a_resume(&mut h);
+}
+
+/// The user pauses a charge, or a controller that a gate already holds.
+#[test]
+fn scenario_user_pause_on_a_controller_without_a_button() {
+    for gate_first in [false, true] {
+        let mut h = settled(with_button(FrontButton::Absent));
+        if gate_first {
+            close_gate(&mut h);
+            assert!(offered(&h));
+        }
+        h.command(Command::Pause).unwrap();
+        assert!(!offered(&h), "gate first: {gate_first}");
+        h.advance(40_000);
+        assert!(!h.crash_nova());
+        h.set_installer_max(32_000);
+        stays_stopped_until_a_resume(&mut h);
+    }
+}
+
+#[test]
+fn scenario_update_on_a_controller_without_a_button() {
+    let mut h = settled(with_button(FrontButton::Absent));
+    h.hold_for_update(1);
+    h.advance(6_000);
+    assert!(h.crash_nova());
+    let (start, from) = (h.nova_start_ms, h.sent.len());
+    assert_eq!(h.status(), by_nova(PauseCause::Gate));
+    h.advance(120_000);
+    assert_eq!(h.count(from, "FE"), 1);
+    assert!(h.sent[h.index_of(from, "FE").unwrap()].at_ms >= start + MIN_OFF_MS);
+    assert_eq!(h.ctl.state, h.ctl.awake_state);
+}
+
+/// Spec `firmware-update`: the same update, the button kept by the controller.
+#[test]
+fn scenario_button_not_owned_at_the_restart() {
+    let mut h = settled(with_button(FrontButton::Kept));
+    h.hold_for_update(1);
+    h.advance(6_000);
+    assert!(!h.crash_nova());
+    stays_stopped_until_a_resume(&mut h);
 }
