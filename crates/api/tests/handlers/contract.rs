@@ -27,7 +27,7 @@ use crate::commands::{charging, post};
 // The other test modules reach `assert_declared` through this module.
 pub use crate::contract_doc::assert_declared;
 use crate::contract_doc::{contract, Op};
-use crate::samples::{error_exchange, exchange, request, route, write, Exchange};
+use crate::samples::{error_exchange, exchange, request, route, settings, write, Exchange};
 
 fn gates(list: &[Gate]) -> Gates {
     let mut g = Gates::NONE;
@@ -391,7 +391,7 @@ fn scenario_response_matches_the_contract_for_every_route() {
                 "0.1.0",
                 "2026-12-08.g1a2b3c4",
                 mac,
-                "nova-a1b2c3",
+                settings("nova-a1b2c3"),
                 FlashErases::default(),
                 Some(ControllerVersion {
                     firmware: "8.2.1",
@@ -563,9 +563,7 @@ fn scenario_response_matches_the_contract_for_every_route() {
 
     let system = exchange(|b| {
         let doc = InstallerSystemDoc {
-            nominal_voltage_mv: 230_000,
             hostname: "nova-a1b2c3",
-            extra_host_names: &["nova.lan", "evse.example.org"],
             wifi_ssid: "home",
             wifi_psk_set: true,
             sntp_server: "pool.ntp.org",
@@ -702,12 +700,36 @@ fn scenario_response_matches_the_contract_for_every_route() {
             b,
         )
     });
+    for (route, case) in [
+        ("/api/v1/installer/system", "route_put_system"),
+        ("/api/v1/installer/voltage", "route_put_voltage"),
+        ("/api/v1/installer/host-names", "route_put_host_names"),
+    ] {
+        done("PUT", route, "RestartRequired", case, &restart_required);
+    }
+    let stored = config::SystemConfig::fail_safe([0xa1, 0xb2, 0xc3]);
+    let voltage = exchange(|b| api::installer::render_voltage(&stored, b));
+    done(
+        "GET",
+        "/api/v1/installer/voltage",
+        "InstallerVoltage",
+        "route_get_voltage",
+        &voltage,
+    );
+    let names = exchange(|b| api::installer::render_host_names(&stored, b));
+    done(
+        "GET",
+        "/api/v1/installer/host-names",
+        "InstallerHostNames",
+        "route_get_host_names",
+        &names,
+    );
     done(
         "PUT",
-        "/api/v1/installer/system",
-        "RestartRequired",
-        "route_put_system",
-        &restart_required,
+        "/api/v1/installer/access",
+        "Empty",
+        "route_put_access",
+        &exchange(|b| render::json(200, &EmptyDoc {}, b)),
     );
     done(
         "PUT",

@@ -16,8 +16,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use charger_support::ChargerHarness;
 use common::*;
 use config::{
-    validate_system, Completion, ConfigManager, Credentials, InstallerTicket, Op, PinRecord,
-    PinStatus, RecordKey, RecordStatus, StageError, Step, SystemInput, RESET_ORDER, RETRY_MS,
+    validate_system, Completion, ConfigManager, Credentials, InstallerTicket, Op, Pages, PinRecord,
+    PinStatus, RecordKey, RecordStatus, StageError, Step, SystemConfig, SystemInput, RESET_ORDER,
+    RETRY_MS,
 };
 use evse_core::charger::{ChargeStatus, Command, Mode, PauseCause, PausedBy, UserSettings};
 use evse_core::constraints::{ControllerTarget, Gate};
@@ -406,6 +407,7 @@ fn scenario_corrupted_credentials_on_a_commissioned_unit() {
             salt: [1; 16],
             hash: [2; 32],
         },
+        open_pages: Pages::DEFAULT,
     };
     assert_eq!(
         n.m.stage_credentials(first_pin),
@@ -930,6 +932,7 @@ fn credentials_are_stored_before_the_unit_is_claimed() {
             salt: [0xA5; 16],
             hash: [0x5A; 32],
         },
+        open_pages: Pages::DEFAULT,
     };
     n.failing.insert(RecordKey::Credentials as u8);
     n.m.stage_credentials(pin.clone()).unwrap();
@@ -943,6 +946,48 @@ fn credentials_are_stored_before_the_unit_is_claimed() {
         n.stored(RecordKey::Credentials),
         Some(&credentials_bytes(0xA5, 0x5A))
     );
+}
+
+/// m3-settings-by-subject D5: the choice of open pages is stored by the store of the PIN, and goes
+/// with it at a factory reset.
+#[test]
+fn the_open_pages_live_and_die_with_the_password() {
+    let mut n = Nova::boot(commissioned(32_000, 32_000), FakeController::idle_v9());
+    let open_pages = Pages::SOLAR.with(Pages::FIRMWARE);
+    let choice = Credentials {
+        open_pages,
+        ..pin(0xA5)
+    };
+    n.m.stage_credentials(choice).unwrap();
+    n.flush();
+    let stored = |n: &Nova| {
+        let bytes = n.stored(RecordKey::Credentials)?;
+        Some(config::decode_credentials(bytes).unwrap().open_pages)
+    };
+    assert_eq!(stored(&n), Some(open_pages));
+    let mut n = n.power_cut();
+    assert_eq!(stored(&n), Some(open_pages));
+    let now = n.now();
+    n.m.factory_reset(now);
+    n.flush();
+    assert_eq!(stored(&n), None);
+    assert_eq!(n.power_cut().m.pin_status(), PinStatus::Unclaimed);
+}
+
+#[test]
+fn scenario_page_of_a_newer_image() {
+    let mut flash = commissioned(32_000, 32_000);
+    let known = flash[&4].clone();
+    // Solar, and the highest bit, which is no page here.
+    flash.insert(4, with_entries(&known, &entry(1, &varint(0x8002))));
+    let m = load(&flash);
+    assert_eq!(m.pin_status(), PinStatus::Claimed);
+    let credentials = m.credentials().expect("readable");
+    assert_eq!(credentials.open_pages, Pages::SOLAR);
+    let stored = config::decode_credentials(&known).unwrap().installer_pin;
+    assert_eq!(credentials.installer_pin.hash, stored.hash);
+    let without_choice = load(&commissioned(32_000, 32_000));
+    assert_eq!(m.warnings(), without_choice.warnings());
 }
 
 // ---- 3.4 factory reset (design D8) ----
@@ -1314,6 +1359,7 @@ fn pin(byte: u8) -> Credentials {
             salt: [byte; 16],
             hash: [byte; 32],
         },
+        open_pages: Pages::DEFAULT,
     }
 }
 
@@ -1555,22 +1601,34 @@ fn scenario_stored_extra_host_name_outside_the_rule() {
     assert!(s.extra_host_names.is_empty());
     assert!(n.m.warnings().extra_host_names_dropped);
     assert!(!n.m.warnings().system_unreadable);
-    // The warning stays until the next successful system write, then goes.
+    // A write of the rest of the record keeps the warning, over a restart too.
     n.advance(1_000);
-    assert!(n.m.warnings().extra_host_names_dropped);
     let kept = n.m.system().clone();
     n.m.stage_system(kept).unwrap();
     n.flush();
+    assert!(n.m.warnings().extra_host_names_dropped);
+    let mut n = n.power_cut();
+    assert!(n.m.warnings().extra_host_names_dropped);
+    // A record that says the list was chosen ends it.
+    let chosen = SystemConfig {
+        extra_host_names_dropped: false,
+        ..n.m.system().clone()
+    };
+    n.m.stage_system(chosen).unwrap();
+    n.flush();
     assert!(!n.m.warnings().extra_host_names_dropped);
-    let n = n.power_cut();
-    assert!(!n.m.warnings().extra_host_names_dropped);
+    assert!(!n.power_cut().m.warnings().extra_host_names_dropped);
 }
 
 #[test]
 fn scenario_stored_system_record_that_does_not_decode() {
     let names = ["a.lan", "b.lan", "c.lan", "d.lan", "e.lan"];
     let n = Nova::boot(flash_with_system(&names), FakeController::idle_v9());
-    assert_eq!(*n.m.system(), config::SystemConfig::fail_safe(DEVICE_ID));
+    let fail_safe = SystemConfig {
+        voltage_lost: true,
+        ..SystemConfig::fail_safe(DEVICE_ID)
+    };
+    assert_eq!(*n.m.system(), fail_safe);
     assert!(n.m.warnings().system_unreadable);
     assert!(!n.m.warnings().extra_host_names_dropped);
 }
@@ -1849,13 +1907,26 @@ fn scenario_three_phase_before_the_image_mark() {
 #[test]
 fn phases_defaulted_for_an_unreadable_record() {
     let cases = [
-        ("single-phase", commissioned(32_000, 32_000), false, 1),
-        ("three-phase", commissioned_phases(32_000, 3), false, 3),
-        ("absent", claimed_fresh(), false, 1),
-        ("unreadable", installer_unreadable(), true, 1),
+        (
+            "single-phase",
+            commissioned(32_000, 32_000),
+            false,
+            1,
+            Some(1),
+        ),
+        (
+            "three-phase",
+            commissioned_phases(32_000, 3),
+            false,
+            3,
+            Some(3),
+        ),
+        ("absent", claimed_fresh(), false, 1, None),
+        ("unreadable", installer_unreadable(), true, 1, None),
     ];
-    for (name, flash, defaulted, phases) in cases {
+    for (name, flash, defaulted, phases, chosen) in cases {
         let m = load(&flash);
+        assert_eq!(m.chosen_phases(), chosen, "{name}");
         assert_eq!(m.installer_phases_defaulted(), defaulted, "{name}");
         assert_eq!(m.installer_phases(), phases, "{name}");
         assert_eq!(m.charger_config().installer_phases, phases, "{name}");

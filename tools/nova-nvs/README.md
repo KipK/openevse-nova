@@ -12,7 +12,7 @@ for a unit whose records you want to keep.
 
 ```sh
 nova-nvs provision --out nvs.bin (--size 0x5000 | --partition-table partitions/min_spiffs.csv) [options]
-nova-nvs inspect nvs.bin          # which records are present and decode (`Mqtt: ok, 0x80`: readable, format 0x80), with mode solar or scheduled, the session limit, the schedule, the solar settings and the vehicle topics that are set; never prints a secret nor a topic
+nova-nvs inspect nvs.bin          # which records are present and decode (`Mqtt: ok, 0x80`: readable, format 0x80), with mode solar or scheduled, the session limit, the schedule, the solar settings, the vehicle topics that are set and the open pages; never prints a secret nor a topic
 nova-nvs inspect nvs.bin --secrets -   # stdin `ap_psk=...`: is it the stored AP password?
 ```
 
@@ -40,6 +40,7 @@ Options (all optional, each adds one record):
 | `--mqtt-host H`, `--mqtt-client-id ID`, `--mqtt-base-topic T` (all three required), `--mqtt-port N` (1883), `--mqtt-protocol 5\|3.1.1` (5), `--mqtt-user U`, `mqtt_password` in secrets (stdin only), and the measurement topics `--mqtt-grid-power-topic`, `--mqtt-grid-current-l1-topic`, `-l2-`, `-l3-`, `--mqtt-grid-voltage-topic` and, for the dynamic power limit, the home battery and the solar power for the car, `--mqtt-topic grid_power_limit=T`, `battery_power=T`, `solar_power=T` (at most 52 bytes each, empty = not subscribed), `--mqtt-use-retained` (accept retained messages as marked readings, default off), `--mqtt-home-assistant`, `--mqtt-accept-commands` (both default off) | `mqtt`: an enabled MQTT record (the seventh key of the map). The same rules as the installer route; there is no default client id, because the tool does not know the unit's MAC and two units with one client id take each other's session over |
 | `--vehicle-soc-topic T`, `--vehicle-range-topic T`, `--vehicle-charge-time-left-topic T`, `--vehicle-charge-limit-topic T` (at most 52 bytes each, empty = not subscribed), `--vehicle-range-unit km\|mi` (km) | `vehicle`: the vehicle topics (the eighth key of the map, `m3-vehicle-data` D5). Not checked against the MQTT topics, which the unit does when they are set through it |
 | `installer_pin` in secrets | `credentials`: PBKDF2 hash (5000 iterations, random salt) of the PIN: the unit boots claimed |
+| `--open-pages A,B` (needs `installer_pin`): `schedule`, `solar`, `shedding`, `vehicle`, `network`, `mqtt`, `measurements`, `energy`, `firmware`; empty for none | the pages that do not ask for the PIN, in the `credentials` record (`m3-settings-by-subject` D5). Without it, `schedule` alone |
 
 `--partition-table` takes the build's CSV or a binary table read from flash; the `nvs` row gives
 the size and the flash offset printed in the `espflash` command.

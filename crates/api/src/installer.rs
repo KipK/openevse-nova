@@ -1,5 +1,6 @@
 //! The installer resources: `installer/limits` through the [`Applier`] (design D3, "Installer
-//! applier"), `installer/system`, `installer/shedding`, `installer/solar` and `installer/ap-password`. Sans-IO: callers pass `now_ms` and
+//! applier"), `installer/system` with `installer/voltage` and `installer/host-names` (one record),
+//! `installer/shedding`, `installer/solar` and `installer/ap-password`. Sans-IO: callers pass `now_ms` and
 //! the config manager.
 //!
 //! **Goal.** The charger, the stored record and the retry writer converge on one value, the
@@ -68,18 +69,18 @@
 
 use config::{
     Completion, ConfigManager, Installer, InstallerTicket, Secret, SolarUpdate, StageError,
-    SystemConfig, EXTRA_HOST_NAMES_MAX, INSTALLER_MAX_MA_RANGE,
+    SystemConfig, INSTALLER_MAX_MA_RANGE,
 };
 use evse_core::charger::{Charger, Command};
 use evse_core::shedding::Settings as Shedding;
 use evse_core::solar::{Battery, Reference, Settings as Solar};
-use heapless::{Deque, Vec};
+use heapless::Deque;
 
 use crate::error::ApiError;
 use crate::queue::Slots;
 use crate::render::{
-    self, BufferFull, InstallerLimitsDoc, InstallerSheddingDoc, InstallerSolarDoc,
-    InstallerSystemDoc, Reply,
+    self, BufferFull, InstallerHostNamesDoc, InstallerLimitsDoc, InstallerSheddingDoc,
+    InstallerSolarDoc, InstallerSystemDoc, InstallerVoltageDoc, Reply,
 };
 use crate::route::{invalid_field, SystemUpdate};
 use crate::state::fallback_name;
@@ -473,12 +474,13 @@ pub(crate) fn stage_error(e: StageError) -> ApiError {
     }
 }
 
-/// `PUT installer/system`, run by the task that owns `config`: one record, the stored Wi-Fi
-/// network always kept, and the stored extra host names kept when their field was absent. The
-/// merge is made here, at staging time, against the stored record (a join may have replaced the
-/// network since the request was parsed, I15). The verdict is the next system completion
-/// ([`system_result`]): the manager refuses a second system job until the first one ends, so it
-/// cannot be another PUT's. 503 `busy` during a factory reset.
+/// `PUT` of `installer/system`, `installer/voltage` and `installer/host-names`, run by the task that
+/// owns `config`: one record, where only what `update` holds changes. The merge is made here, at
+/// staging time, against the stored record (a join or another PUT may have replaced a part since the
+/// request was parsed, I15), and a warning about a lost value goes only with a write of that value.
+/// The verdict is the next system completion ([`system_result`]): the manager refuses a second
+/// system job until the first one ends, so it cannot be another PUT's. 503 `busy` during a factory
+/// reset.
 pub fn stage_system(
     config: &mut ConfigManager,
     slots: &Slots,
@@ -487,12 +489,23 @@ pub fn stage_system(
     if resetting(config, slots) {
         return Err(ApiError::Busy);
     }
-    let stored = config.system();
-    let mut system = update.system;
-    system.wifi_ssid = stored.wifi_ssid.clone();
-    system.wifi_psk = stored.wifi_psk.clone();
-    if update.keep_extra_host_names {
-        system.extra_host_names = stored.extra_host_names.clone();
+    let mut system = config.system().clone();
+    match update {
+        SystemUpdate::Names {
+            hostname,
+            sntp_server,
+        } => {
+            system.hostname = hostname;
+            system.sntp_server = sntp_server;
+        }
+        SystemUpdate::Voltage { nominal_voltage_mv } => {
+            system.nominal_voltage_mv = nominal_voltage_mv;
+            system.voltage_lost = false;
+        }
+        SystemUpdate::ExtraHostNames(names) => {
+            system.extra_host_names = names;
+            system.extra_host_names_dropped = false;
+        }
     }
     config.stage_system(system).map_err(stage_error)
 }
@@ -521,6 +534,8 @@ pub fn stage_wifi_join(
         wifi_psk: psk,
         sntp_server: stored.sntp_server.clone(),
         extra_host_names: stored.extra_host_names.clone(),
+        voltage_lost: stored.voltage_lost,
+        extra_host_names_dropped: stored.extra_host_names_dropped,
     };
     config.stage_system(system).map_err(stage_error)
 }
@@ -696,15 +711,8 @@ pub fn render_put_solar(
 
 /// `GET installer/system`: the stored settings, the password only as set or not.
 pub fn render_system(system: &SystemConfig, buf: &mut [u8]) -> Result<Reply, BufferFull> {
-    let mut names: Vec<&str, EXTRA_HOST_NAMES_MAX> = Vec::new();
-    for name in &system.extra_host_names {
-        // Cannot fail: both hold at most `EXTRA_HOST_NAMES_MAX`.
-        let _ = names.push(name.as_str());
-    }
     let doc = InstallerSystemDoc {
-        nominal_voltage_mv: system.nominal_voltage_mv,
         hostname: &system.hostname,
-        extra_host_names: &names,
         wifi_ssid: &system.wifi_ssid,
         wifi_psk_set: system.wifi_psk.is_set(),
         sntp_server: &system.sntp_server,
@@ -712,8 +720,24 @@ pub fn render_system(system: &SystemConfig, buf: &mut [u8]) -> Result<Reply, Buf
     render::json(200, &doc, buf)
 }
 
-/// The answer of a write that applies at the next restart (`installer/system`,
-/// `installer/ap-password`): `{"restart_required":true}` or the error.
+/// `GET installer/voltage`: the stored value.
+pub fn render_voltage(system: &SystemConfig, buf: &mut [u8]) -> Result<Reply, BufferFull> {
+    let doc = InstallerVoltageDoc {
+        nominal_voltage_mv: system.nominal_voltage_mv,
+    };
+    render::json(200, &doc, buf)
+}
+
+/// `GET installer/host-names`: the stored names.
+pub fn render_host_names(system: &SystemConfig, buf: &mut [u8]) -> Result<Reply, BufferFull> {
+    let doc = InstallerHostNamesDoc {
+        extra_host_names: &system.extra_host_names,
+    };
+    render::json(200, &doc, buf)
+}
+
+/// The answer of a write that applies at the next restart (`installer/system`, `installer/voltage`,
+/// `installer/host-names`, `installer/ap-password`): `{"restart_required":true}` or the error.
 pub fn render_restart_required(
     result: Result<(), ApiError>,
     buf: &mut [u8],

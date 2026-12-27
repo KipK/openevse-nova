@@ -11,7 +11,7 @@ use rapi::link::{Observed, Snapshot as LinkSnapshot};
 
 use super::*;
 use crate::guard::HostPolicy;
-use crate::installer_auth::tests::{b64, Rig};
+use crate::installer_auth::tests::{b64, pin_body, Rig};
 use crate::installer_auth::PinCheckStep;
 use crate::pin::STEP_ITERATIONS;
 use crate::state::{state_doc, FirmwareProgress, Snapshot, StateContext};
@@ -126,7 +126,7 @@ impl Session {
         &mut self,
         req: &Request<'_>,
         unit: &Unit<'a, '_>,
-    ) -> Result<(PinCheck, Held<'a>), ApiError> {
+    ) -> Result<(UploadCheck, Held<'a>), ApiError> {
         admit(&POLICY, req, unit, &mut self.rig.auth, self.rig.now_ms)
     }
 
@@ -147,7 +147,11 @@ impl Session {
         view: Option<&ChargerView<'_>>,
         number: u32,
     ) -> Result<Upload<'a>, ApiError> {
-        let (mut check, held) = self.admit(req, unit)?;
+        let (check, held) = self.admit(req, unit)?;
+        let mut check = match check {
+            UploadCheck::Pin(check) => check,
+            UploadCheck::Open(proof) => return held.matched(proof, view, number),
+        };
         loop {
             match self
                 .rig
@@ -155,7 +159,7 @@ impl Session {
                 .step_pin_check(check, STEP_ITERATIONS, self.rig.now_ms)?
             {
                 PinCheckStep::Pending(next) => check = next,
-                PinCheckStep::Matched(proof) => return held.matched(proof, view, number),
+                PinCheckStep::Matched(proof) => return held.matched(proof.into(), view, number),
             }
         }
     }
@@ -816,7 +820,11 @@ fn info() -> crate::state::InfoDoc<'static> {
         "0.1.0",
         "test",
         [0; 6],
-        "nova",
+        crate::state::SettingsView {
+            hostname: "nova",
+            open_pages: config::Pages::DEFAULT,
+            phases: None,
+        },
         crate::state::FlashErases::default(),
         None,
         crate::state::NetworkView::default(),
@@ -1345,6 +1353,197 @@ proptest! {
             prop_assert!(state_at >= T_REQ && flags_at >= T_REQ);
             prop_assert!(state_at <= T_REQ + 1000 && flags_at <= T_REQ + 1000);
         }
+    }
+}
+
+// ---- m3-settings-by-subject 3.1: the upload on an open and on a protected page ----------------
+
+/// A unit whose password is [`PIN`], with only the Firmware page open.
+fn open_firmware_page() -> Session {
+    let mut rig = Rig::claimed(PIN);
+    rig.choose_open_pages(Pages::FIRMWARE, PIN);
+    Session { rig }
+}
+
+fn foreign(mut req: Request<'_>) -> Request<'_> {
+    req.query = CONFIRM_FOREIGN;
+    req
+}
+
+/// D7: neither header is read, so nothing in them refuses, and no wrong password is counted.
+#[test]
+fn an_open_firmware_page_takes_any_image_without_the_password() {
+    let mut s = open_firmware_page();
+    let st = Statics::new();
+    let wrong_pin = b64(b"000000");
+    let long = [b'a'; 81];
+    for token in [None, Some(&b"Bearer expired"[..]), Some(&long)] {
+        for pin in [None, Some(&wrong_pin[..]), Some(b"no base64")] {
+            for req in [
+                request(token, pin, 935_312),
+                foreign(request(token, pin, 935_312)),
+            ] {
+                let upload = s.upload(&req, &st.unit()).expect("accepted");
+                assert_eq!(upload.foreign_confirmed(), !req.query.is_empty());
+                drop(upload);
+                assert_nothing_held(&st);
+            }
+        }
+    }
+    assert_eq!(s.rig.auth.lockout_failures(), 0);
+}
+
+/// Every other open page, and the default, leave the upload as it was.
+#[test]
+fn a_protected_firmware_page_asks_for_the_session_and_the_password() {
+    let (mut s, c) = Session::new();
+    let others = Pages::NAMED
+        .into_iter()
+        .filter(|(name, _)| *name != "firmware");
+    let others = others.fold(Pages::NONE, |all, (_, page)| all.with(page));
+    s.rig.choose_open_pages(others, PIN);
+    let st = Statics::new();
+    for (token, pin, refusal) in [
+        (None, None, Some(ApiError::Unauthorized)),
+        (None, Some(&c.pin), Some(ApiError::Unauthorized)),
+        (Some(&c.token), None, Some(ApiError::PinRequired)),
+        (Some(&c.token), Some(&c.pin), None),
+    ] {
+        let req = request(token.map(Vec::as_slice), pin.map(Vec::as_slice), 935_312);
+        for req in [req, foreign(req)] {
+            assert_eq!(s.upload(&req, &st.unit()).err(), refusal, "{req:?}");
+            assert_nothing_held(&st);
+        }
+    }
+}
+
+#[test]
+fn an_upload_on_a_unit_without_a_known_password_is_409() {
+    for (rig, refusal, code) in [
+        (Rig::fresh(), ApiError::PinNotSet, "pin_not_set"),
+        (
+            Rig::lost_credentials(),
+            ApiError::RecoveryRequired,
+            "recovery_required",
+        ),
+    ] {
+        let mut s = Session { rig };
+        let st = Statics::new();
+        for req in [
+            request(None, None, 935_312),
+            foreign(request(None, None, 935_312)),
+        ] {
+            assert_eq!(s.refused(&req, &st.unit()), refusal);
+        }
+        assert_eq!((refusal.status(), refusal.code()), (409, code));
+        assert_nothing_held(&st);
+    }
+}
+
+/// A lockout, a login that hashes and a change of the password hold up the protected pages only.
+#[test]
+fn an_open_firmware_page_does_not_wait_for_a_password_check() {
+    let mut s = open_firmware_page();
+    let st = Statics::new();
+    for _ in 0..5 {
+        assert_eq!(s.rig.login("000000"), Err(ApiError::WrongPin));
+    }
+    assert!(matches!(
+        s.rig.login(PIN),
+        Err(ApiError::LockedOut { retry_after_s: 30 })
+    ));
+    let req = request(None, None, 935_312);
+    assert!(s.upload(&req, &st.unit()).is_ok());
+    assert_eq!(s.rig.auth.lockout_failures(), 5);
+
+    // A login that hashes: no other password check starts.
+    let mut s = open_firmware_page();
+    let login = s.rig.begin_login(PIN).expect("no check runs");
+    assert!(matches!(s.rig.login(PIN), Err(ApiError::LockedOut { .. })));
+    assert!(s.upload(&req, &st.unit()).is_ok());
+    drop(login);
+
+    // A change of the password that waits for its turn.
+    let mut s = open_firmware_page();
+    let token = s.rig.login(PIN).unwrap();
+    let body = pin_body("739105", Some(PIN));
+    s.rig.set_pin(&body, Some(&token)).expect("accepted");
+    assert!(matches!(s.rig.login(PIN), Err(ApiError::LockedOut { .. })));
+    assert!(s.upload(&req, &st.unit()).is_ok());
+}
+
+/// Scenario "Firmware from another site" (I3): each check that `dispatch` makes for the other
+/// routes, here too, before the admission.
+#[test]
+fn an_open_firmware_page_refuses_other_web_sites() {
+    let mut s = open_firmware_page();
+    let st = Statics::new();
+    let own = request(None, None, 935_312);
+    for (host, origin) in [
+        (None, None),
+        (Some(&b"evil.example"[..]), None),
+        (own.host, Some(&b"http://evil.example"[..])),
+        (own.host, Some(b"null")),
+    ] {
+        let req = Request {
+            host,
+            origin,
+            ..own
+        };
+        assert_eq!(s.refused(&req, &st.unit()), ApiError::OriginRejected);
+    }
+    let method = b"OPTIONS";
+    let preflight = Request { method, ..own };
+    assert_eq!(
+        s.refused(&preflight, &st.unit()),
+        ApiError::MethodNotAllowed
+    );
+    for content_type in [
+        None,
+        Some(&b"text/plain"[..]),
+        Some(b"multipart/form-data; boundary=x"),
+        Some(b"application/x-www-form-urlencoded"),
+        Some(b"application/json"),
+    ] {
+        let req = Request {
+            content_type,
+            ..own
+        };
+        assert_eq!(s.refused(&req, &st.unit()), ApiError::UnsupportedMediaType);
+    }
+    assert_nothing_held(&st);
+}
+
+/// The checks that protect from a mistake stay: the admission, and the look at the charger once
+/// more when the upload starts.
+#[test]
+fn an_open_firmware_page_keeps_the_checks_of_the_charger() {
+    use evse_core::charger::{ChargeStatus, LinkStatus};
+
+    let mut s = open_firmware_page();
+    let st = Statics::new();
+    let mut charging = idle_snapshot(NOW);
+    charging.state.status = ChargeStatus::Charging;
+    charging.state.link = LinkStatus::Up;
+    let view = |now_ms| ChargerView {
+        state: &charging.state,
+        read_at_ms: charging.read_at_ms,
+        now_ms,
+    };
+    for req in [
+        request(None, None, 935_312),
+        foreign(request(None, None, 935_312)),
+    ] {
+        let mut unit = st.unit();
+        let late = s.upload_with(&req, &unit, Some(&view(NOW + 100)), 7);
+        assert_eq!(late.unwrap_err(), ApiError::ChargeInProgress);
+        unit.charger = Some(view(NOW + 100));
+        assert_eq!(s.refused(&req, &unit), ApiError::ChargeInProgress);
+        unit.charger = None;
+        unit.storage_read_only = true;
+        assert_eq!(s.refused(&req, &unit), ApiError::OtaUnavailable);
+        assert_eq!(st.slots.update_hold(), 0);
+        assert_nothing_held(&st);
     }
 }
 

@@ -14,7 +14,8 @@ use api::render;
 use api::render::BufferFull;
 use api::state::{
     info_doc, state_doc, AccessPointLink, ControllerVersion, FlashErases, InfoDoc, JoinReason,
-    JoinView, NetworkView, ScheduleView, Snapshot, StateContext, StationLink, VehicleView,
+    JoinView, NetworkView, ScheduleView, SettingsView, Snapshot, StateContext, StationLink,
+    VehicleView,
 };
 use api::ws::{
     client_frame, render_event, Client, ClientAction, Hub, Interface, Session, FRAME_BUF,
@@ -22,7 +23,7 @@ use api::ws::{
     SLOT_BYTES, STATE_MAX_INTERVAL_MS, STATE_MIN_INTERVAL_MS,
 };
 use config::clock::ClockStatus;
-use config::{PinStatus, Warnings};
+use config::{Pages, PinStatus, Warnings};
 use evse_core::charger::{
     BoostView, ButtonAction, ChargeStatus, ControllerFault, Event, EventKind, LinkStatus, Mode,
     PauseCause, PausedBy, UserSettings, Value, Warning,
@@ -36,7 +37,7 @@ use proptest::prelude::*;
 use rapi::link::{CheckState, SafetyCheck};
 use rapi::typed::FaultCounters;
 
-use crate::samples::{error_exchange, write, Exchange};
+use crate::samples::{error_exchange, settings, write, Exchange};
 use crate::state::{context, full_state, info, unread_health};
 
 pub(crate) fn snapshot(seq: u32, permitted_ma: u32, now_ms: u64) -> Snapshot {
@@ -1050,7 +1051,7 @@ fn scenario_installer_data_stays_off_the_stream() {
             "0.1.0",
             "build",
             [0xff; 6],
-            &host,
+            settings(&host),
             FlashErases::default(),
             None,
             NetworkView {
@@ -1085,7 +1086,9 @@ fn scenario_installer_data_stays_off_the_stream() {
             // A JSON key, not a substring: warning names such as `settings_not_saved` contain
             // field names.
             let key = format!("\"{field}\":");
-            assert!(!frame.contains(&key), "{field} in {frame}");
+            // `info` keeps its own phase count, without `phases_defaulted`.
+            let own = field == "phases" && frame.starts_with(r#"{"type":"info""#);
+            assert!(own || !frame.contains(&key), "{field} in {frame}");
         }
     }
 }
@@ -1107,7 +1110,7 @@ fn info_with(rssi_dbm: i8) -> InfoDoc<'static> {
         "0.1.0",
         "2026-12-08.g1a2b3c4",
         [0x24, 0xa1, 0xb2, 0xa1, 0xb2, 0xc3],
-        "nova-a1b2c3",
+        settings("nova-a1b2c3"),
         FlashErases::default(),
         None,
         NetworkView {
@@ -1186,6 +1189,51 @@ fn scenario_station_signal_changes() {
     // The last one holds a value read at most 5 s before it was sent.
     let last = &infos.last().expect("an info").1;
     assert!(last.contains(r#""rssi_dbm":-70"#), "{last}");
+}
+
+/// m3-settings-by-subject, scenario "Page opened by another client"; the same for the phase count.
+#[test]
+fn scenario_page_opened_by_another_client() {
+    let info = |open_pages, phases| {
+        let settings = SettingsView {
+            open_pages,
+            phases,
+            ..settings("nova-a1b2c3")
+        };
+        let network = NetworkView::default();
+        info_doc(
+            "0.1.0",
+            "build",
+            [1; 6],
+            settings,
+            FlashErases::default(),
+            None,
+            network,
+        )
+    };
+    let mut s = Session::new();
+    drain_all(&mut s, 0, &snapshot(0, 16_000, 0), || {
+        info(Pages::DEFAULT, None)
+    });
+    let opened = Pages::DEFAULT.with(Pages::SOLAR);
+    for (at_ms, phases, shown) in [
+        (
+            5_000,
+            None,
+            r#""open_pages":["schedule","solar"],"phases":null"#,
+        ),
+        (
+            10_000,
+            Some(3),
+            r#""open_pages":["schedule","solar"],"phases":3"#,
+        ),
+    ] {
+        let snap = snapshot(0, 16_000, at_ms);
+        let frames = drain_all(&mut s, at_ms, &snap, || info(opened, phases));
+        let infos: Vec<_> = frames.iter().filter(|f| is_info(f)).collect();
+        assert_eq!(infos.len(), 1, "{frames:?}");
+        assert!(infos[0].contains(shown), "{}", infos[0]);
+    }
 }
 
 #[test]
@@ -1294,7 +1342,11 @@ fn the_worst_case_info_frame_fits_the_frame_buffer() {
             &version,
             &build,
             [0xff; 6],
-            &host,
+            SettingsView {
+                open_pages: Pages::ALL,
+                phases: Some(3),
+                ..settings(&host)
+            },
             FlashErases {
                 nvs: u32::MAX,
                 otadata: u32::MAX,
@@ -1334,8 +1386,8 @@ fn the_worst_case_info_frame_fits_the_frame_buffer() {
         .expect("an info");
     // Control characters are `\u0001` (6 B) in the controller strings: far inside the buffer. The worst join outcome (number 4294967295,
     // `wrong_password`) adds 70 B: 844 B before `m1-setup-network` 1.6, 914 B with it, 1,166 B with
-    // the controller health (`m3-controller-health`).
-    assert!(len <= 1200, "{len} bytes");
+    // the controller health (`m3-controller-health`), 1,284 B with every open page and the phases.
+    assert!(len <= 1300, "{len} bytes");
     assert!(len <= FRAME_BUF);
     println!("worst info frame: {len} bytes");
 }
@@ -1370,7 +1422,7 @@ fn no_info_document_holds_a_stored_password() {
         "0.1.0",
         "build",
         [1; 6],
-        "nova-010101",
+        settings("nova-010101"),
         FlashErases::default(),
         Some(ControllerVersion {
             firmware: "8.2.1",
@@ -1415,7 +1467,7 @@ fn info_with_join(join: Option<JoinView>) -> InfoDoc<'static> {
         "0.1.0",
         "2026-12-08.g1a2b3c4",
         [0x24, 0xa1, 0xb2, 0xa1, 0xb2, 0xc3],
-        "nova-a1b2c3",
+        settings("nova-a1b2c3"),
         FlashErases::default(),
         None,
         NetworkView {
@@ -1478,7 +1530,7 @@ fn scenario_join_succeeded() {
         "0.1.0",
         "2026-12-08.g1a2b3c4",
         [0x24, 0xa1, 0xb2, 0xa1, 0xb2, 0xc3],
-        "nova-a1b2c3",
+        settings("nova-a1b2c3"),
         FlashErases::default(),
         None,
         NetworkView {

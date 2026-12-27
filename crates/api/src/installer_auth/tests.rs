@@ -19,6 +19,7 @@ const POLICY: HostPolicy = HostPolicy {
     ipv4: &[],
     extra_host_names: &[],
 };
+const COMMAND: InstallerCommand = InstallerCommand::SetCableDetection(true);
 /// The smallest count the record validator accepts, to keep the proptest fast.
 const ITERATIONS: u32 = 1000;
 
@@ -36,11 +37,15 @@ fn request<'a>(path: &'a str, body: &'a str, authorization: Option<&'a [u8]>) ->
     }
 }
 
-fn pin_body(new: &str, current: Option<&str>) -> std::string::String {
+pub(crate) fn pin_body(new: &str, current: Option<&str>) -> std::string::String {
     match current {
         Some(c) => format!(r#"{{"new_pin":"{new}","current_pin":"{c}"}}"#),
         None => format!(r#"{{"new_pin":"{new}"}}"#),
     }
+}
+
+fn access_body(open_pages: &[&str], pin: &str) -> std::string::String {
+    format!(r#"{{"open_pages":{open_pages:?},"current_pin":"{pin}"}}"#)
 }
 
 #[allow(clippy::large_enum_variant)] // test-only, short-lived
@@ -70,12 +75,12 @@ impl Rig {
         }
     }
 
-    fn fresh() -> Self {
+    pub(crate) fn fresh() -> Self {
         Self::new(ConfigManager::load(&[], [1, 2, 3]))
     }
 
     /// Commissioned (installer record present), credentials record missing.
-    fn lost_credentials() -> Self {
+    pub(crate) fn lost_credentials() -> Self {
         let installer = encode(&Record::Installer(validate_installer(32000, 1).unwrap())).unwrap();
         Self::new(ConfigManager::load(
             &[(RecordKey::Installer, &installer)],
@@ -95,7 +100,11 @@ impl Rig {
         [self.random; 16]
     }
 
-    fn set_pin(&mut self, body: &str, authorization: Option<&[u8]>) -> Result<PinTicket, ApiError> {
+    pub(crate) fn set_pin(
+        &mut self,
+        body: &str,
+        authorization: Option<&[u8]>,
+    ) -> Result<PinTicket, ApiError> {
         let req = request("/api/v1/auth/pin", body, authorization);
         let Call::SetPin(gated) = dispatch(&POLICY, &req)? else {
             panic!("not the PIN route");
@@ -105,7 +114,29 @@ impl Rig {
             .set_pin(gated, req.authorization, self.now_ms, salt, ITERATIONS)
     }
 
-    fn begin_login(&mut self, pin: &str) -> Result<Login, ApiError> {
+    fn set_access(
+        &mut self,
+        body: &str,
+        authorization: Option<&[u8]>,
+    ) -> Result<PinTicket, ApiError> {
+        let req = put_request("PUT", "/api/v1/installer/access", body, authorization);
+        let Call::SetAccess(gated) = dispatch(&POLICY, &req)? else {
+            panic!("not the access route");
+        };
+        self.auth.set_access(gated, req.authorization, self.now_ms)
+    }
+
+    /// Opens `pages` and closes the others, as the installer does: a session for it, ended after.
+    pub(crate) fn choose_open_pages(&mut self, pages: Pages, pin: &str) {
+        let token = self.login(pin).unwrap();
+        let names: Vec<_> = pages.names().collect();
+        self.set_access(&access_body(&names, pin), Some(&token))
+            .unwrap();
+        assert_eq!(self.finish(true), Ok(()));
+        self.auth.logout(Some(&token), self.now_ms).unwrap();
+    }
+
+    pub(crate) fn begin_login(&mut self, pin: &str) -> Result<Login, ApiError> {
         let body = format!(r#"{{"pin":"{pin}"}}"#);
         let req = request("/api/v1/auth/login", &body, None);
         let Call::Login(gated) = dispatch(&POLICY, &req)? else {
@@ -231,11 +262,14 @@ fn scenario_concurrent_claims() {
     rig.set_pin(&pin_body("482916", None), None).unwrap();
     // Accepted, still hashing: the unit already counts as claimed.
     assert_eq!(rig.auth.pin_status(), PinStatus::Claimed);
+    // The default choice already: no page opens with the claim.
+    assert_eq!(rig.auth.open_pages(), Pages::DEFAULT);
     let second = rig.set_pin(&pin_body("739105", None), None).unwrap_err();
     assert_eq!((second.status(), second.code()), (409, "pin_already_set"));
     // Hashed and staged, the write in progress: still refused, the body unread.
     assert!(rig.poll(u32::MAX).is_none());
     assert_eq!(rig.set_pin("{", None), Err(ApiError::PinAlreadySet));
+    assert_eq!(rig.auth.open_pages(), Pages::DEFAULT);
     assert_eq!(rig.finish(true), Ok(()));
     assert_eq!(rig.login("739105"), Err(ApiError::WrongPin));
     assert!(rig.login("482916").is_ok());
@@ -270,7 +304,10 @@ fn scenario_change_with_a_stolen_token() {
     assert_eq!(rig.auth.lockout.failures(), 1);
     assert!(rig.nothing_staged());
     // The PIN is unchanged and the session lives on.
-    assert!(rig.auth.authorize(Some(&token), rig.now_ms).is_ok());
+    assert!(rig
+        .auth
+        .authorize(Access::SESSION, Some(&token), rig.now_ms)
+        .is_ok());
     assert!(rig.login("482916").is_ok());
 }
 
@@ -295,7 +332,7 @@ fn scenario_claim_on_a_unit_with_lost_credentials() {
         ApiError::RecoveryRequired
     );
     assert_eq!(
-        rig.auth.authorize(None, 0).unwrap_err(),
+        rig.auth.authorize(Access::SESSION, None, 0).unwrap_err(),
         ApiError::RecoveryRequired
     );
     assert!(rig.auth.lockout.begin(0).is_ok());
@@ -311,7 +348,7 @@ fn a_change_revokes_every_session_and_replaces_the_pin() {
     assert_eq!(rig.finish(true), Ok(()));
     for t in [&a, &b] {
         assert_eq!(
-            rig.auth.authorize(Some(t), 1).unwrap_err(),
+            rig.auth.authorize(Access::SESSION, Some(t), 1).unwrap_err(),
             ApiError::Unauthorized
         );
     }
@@ -327,7 +364,7 @@ fn a_failed_change_write_keeps_the_pin_and_the_sessions() {
         .unwrap();
     let e = rig.finish(false).unwrap_err();
     assert_eq!((e.status(), e.code()), (503, "storage_error"));
-    assert!(rig.auth.authorize(Some(&t), 1).is_ok());
+    assert!(rig.auth.authorize(Access::SESSION, Some(&t), 1).is_ok());
     assert!(rig.login("482916").is_ok());
 }
 
@@ -400,13 +437,13 @@ fn an_over_long_login_pin_is_400_and_does_not_count() {
 #[test]
 fn installer_routes_answer_pin_not_set_until_claimed() {
     let mut rig = Rig::fresh();
-    let e = rig.auth.authorize(None, 0).unwrap_err();
+    let e = rig.auth.authorize(Access::SESSION, None, 0).unwrap_err();
     assert_eq!((e.status(), e.code()), (409, "pin_not_set"));
     assert_eq!(rig.begin_login("482916").unwrap_err(), ApiError::PinNotSet);
     rig.set_pin(&pin_body("482916", None), None).unwrap();
     // A pending claim counts as claimed: no session yet, so 401.
     assert_eq!(
-        rig.auth.authorize(None, 0).unwrap_err(),
+        rig.auth.authorize(Access::SESSION, None, 0).unwrap_err(),
         ApiError::Unauthorized
     );
     // No PIN check runs while a PIN write is pending.
@@ -414,7 +451,7 @@ fn installer_routes_answer_pin_not_set_until_claimed() {
     assert_eq!((e.status(), e.retry_after_s()), (429, Some(1)));
     assert_eq!(rig.finish(true), Ok(()));
     assert_eq!(
-        rig.auth.authorize(None, 0).unwrap_err(),
+        rig.auth.authorize(Access::SESSION, None, 0).unwrap_err(),
         ApiError::Unauthorized
     );
 }
@@ -427,8 +464,13 @@ fn a_grant_needs_what_the_installer_routes_need() {
     use crate::session::IDLE_TIMEOUT_S;
 
     let refused = |rig: &mut Rig, header: Option<&[u8]>, now_ms: u64| {
-        let e = rig.auth.grant(header, now_ms).unwrap_err();
-        assert_eq!(rig.auth.authorize(header, now_ms).unwrap_err(), e);
+        let e = rig.auth.grant(COMMAND, header, now_ms).unwrap_err();
+        assert_eq!(
+            rig.auth
+                .authorize(Access::SESSION, header, now_ms)
+                .unwrap_err(),
+            e
+        );
         e
     };
     let mut rig = Rig::fresh();
@@ -446,8 +488,8 @@ fn a_grant_needs_what_the_installer_routes_need() {
 
     // A grant does not keep the session alive: it ends at its idle time all the same.
     let end = now + u64::from(IDLE_TIMEOUT_S) * 1000;
-    let grant = rig.auth.grant(Some(&t), end).unwrap();
-    assert_eq!(grant.expires_ms(), end + GRANT_TTL_MS);
+    let grant = rig.auth.grant(COMMAND, Some(&t), end).unwrap();
+    assert_eq!(grant.grant().expires_ms(), end + GRANT_TTL_MS);
     let e = refused(&mut rig, Some(&t), end + 1);
     assert_eq!(e, ApiError::Unauthorized);
 }
@@ -653,10 +695,12 @@ fn logout_ends_only_the_named_session() {
     assert_eq!(rig.auth.logout(Some(&a), 1), Ok(()));
     assert_eq!(rig.auth.logout(Some(&a), 2), Err(ApiError::Unauthorized));
     assert_eq!(
-        rig.auth.authorize(Some(&a), 3).unwrap_err(),
+        rig.auth
+            .authorize(Access::SESSION, Some(&a), 3)
+            .unwrap_err(),
         ApiError::Unauthorized
     );
-    assert!(rig.auth.authorize(Some(&b), 3).is_ok());
+    assert!(rig.auth.authorize(Access::SESSION, Some(&b), 3).is_ok());
 }
 
 // ---- interleaved claims, changes and logins ----
@@ -985,7 +1029,10 @@ impl Model {
                     self.matches_since_revoke = 0;
                     self.sessions = SessionModel::default();
                     for t in &self.tokens {
-                        prop_assert!(rig.auth.authorize(Some(t), rig.now_ms).is_err());
+                        prop_assert!(rig
+                            .auth
+                            .authorize(Access::SESSION, Some(t), rig.now_ms)
+                            .is_err());
                     }
                     self.tokens.clear();
                 }
@@ -1153,7 +1200,10 @@ impl Rig {
 fn scenario_login_hashed_outside_the_lock() {
     let mut rig = Rig::claimed("482916");
     let header = rig.login_outside("482916").unwrap();
-    assert!(rig.auth.authorize(Some(&header), rig.now_ms).is_ok());
+    assert!(rig
+        .auth
+        .authorize(Access::SESSION, Some(&header), rig.now_ms)
+        .is_ok());
     // Wrong PINs are counted the same way: the 5th locks, the 6th gets 429 without a hash.
     for _ in 0..5 {
         assert_eq!(rig.login_outside("000000"), Err(ApiError::WrongPin));
@@ -1193,7 +1243,10 @@ fn a_login_taken_over_outside_the_lock_stops_hashing() {
     let Stepped::Session(header) = rig.step_login(second, u32::MAX) else {
         panic!("the live login did not finish");
     };
-    assert!(rig.auth.authorize(Some(&header), rig.now_ms).is_ok());
+    assert!(rig
+        .auth
+        .authorize(Access::SESSION, Some(&header), rig.now_ms)
+        .is_ok());
 }
 
 #[test]
@@ -1212,7 +1265,9 @@ fn scenario_claim_and_change_hashed_outside_the_lock() {
         .unwrap();
     assert_eq!(rig.finish_outside(true), Ok(()));
     assert_eq!(
-        rig.auth.authorize(Some(&header), rig.now_ms).unwrap_err(),
+        rig.auth
+            .authorize(Access::SESSION, Some(&header), rig.now_ms)
+            .unwrap_err(),
         ApiError::Unauthorized
     );
     assert!(rig.login_outside("135790").is_ok());
@@ -1363,9 +1418,12 @@ impl Rig {
         authorization: Option<&[u8]>,
         pin_header: Option<&[u8]>,
     ) -> Result<(), ApiError> {
-        let (mut check, ()) =
+        let (check, ()) =
             self.auth
                 .begin_firmware_update(authorization, pin_header, self.now_ms, || Ok(()))?;
+        let UploadCheck::Pin(mut check) = check else {
+            panic!("the Firmware page is open");
+        };
         loop {
             match self
                 .auth
@@ -1789,7 +1847,7 @@ fn a_session_that_expired_but_is_still_in_the_table_is_not_live() {
     for _ in 0..7 {
         rig.now_ms += 500_000;
         rig.auth
-            .authorize(Some(&h), rig.now_ms)
+            .authorize(Access::SESSION, Some(&h), rig.now_ms)
             .unwrap_or_else(|_| panic!("live"));
         if rig.now_ms > 3_600_000 {
             break;
@@ -1870,15 +1928,14 @@ fn a_factory_reset_clears_the_option() {
 
 /// Every type that carries a secret, built with known secret bytes and formatted with `{:?}`:
 /// none of the bytes appears. Replacing any one `Debug` impl by a derive makes this fail (the
-/// check of the task: `Token`, `Secret`, `Text`, `PinRecord`, `SystemConfig`, `Request` and
-/// `SystemUpdate` were each tried).
+/// check of the task: `Token`, `Secret`, `Text`, `PinRecord`, `SystemConfig` and `Request`
+/// were each tried).
 #[test]
 fn every_redacting_type_shows_none_of_its_secret_bytes() {
     use crate::dto::{
         ConsoleRapiRequest, FactoryResetRequest, InstallerApPasswordUpdate, LoginRequest,
         PinRequest, WifiJoinRequest,
     };
-    use crate::route::SystemUpdate;
     use config::{Credentials, PinRecord, Provisioning, Secret, SystemInput};
 
     const PIN: &str = "482916";
@@ -1903,7 +1960,8 @@ fn every_redacting_type_shows_none_of_its_secret_bytes() {
     shown.push(format!(
         "{:?}",
         Credentials {
-            installer_pin: record.clone()
+            installer_pin: record.clone(),
+            open_pages: Pages::DEFAULT,
         }
     ));
     let secret = Secret::<63>::from_bytes(PSK.as_bytes()).unwrap();
@@ -1924,13 +1982,6 @@ fn every_redacting_type_shows_none_of_its_secret_bytes() {
     })
     .unwrap();
     shown.push(format!("{system:?}"));
-    shown.push(format!(
-        "{:?}",
-        SystemUpdate {
-            system,
-            keep_extra_host_names: true
-        }
-    ));
     // The session table, the whole authorizer and the token itself.
     shown.push(format!("{:?}", rig.auth));
     let mut sessions = Sessions::new();
@@ -2066,5 +2117,288 @@ proptest! {
                 prop_assert!(s.is_empty() || (s.len() <= 3 && s.bytes().all(|b| b == b'$' || b.is_ascii_uppercase() || b.is_ascii_digit())));
             }
         }
+    }
+}
+
+// ---- the open pages (`m3-settings-by-subject` 2.3 and 2.4, D5, D6, D8) -----------------------
+
+const BUSY: ApiError = ApiError::LockedOut { retry_after_s: 1 };
+
+impl Rig {
+    /// The choice in force, in the record in flash and after a restart.
+    fn assert_open(&self, want: Pages) {
+        assert_eq!(self.auth.open_pages(), want, "in force");
+        let stored = self.config.credentials().map(|c| c.open_pages);
+        assert_eq!(stored, Some(want), "stored");
+        let restarted = InstallerAuth::from_config(&self.config);
+        assert_eq!(restarted.open_pages(), want, "after a restart");
+    }
+
+    fn is_live(&mut self, token: &[u8]) -> bool {
+        self.auth
+            .authorize(Access::SESSION, Some(token), self.now_ms)
+            .is_ok()
+    }
+}
+
+#[test]
+fn a_choice_applies_once_stored_and_ends_no_session() {
+    let mut rig = Rig::claimed("482916");
+    rig.assert_open(Pages::SCHEDULE);
+    let a = rig.login("482916").unwrap();
+    let b = rig.login("482916").unwrap();
+    rig.set_access(&access_body(&["solar", "firmware"], "482916"), Some(&a))
+        .unwrap();
+    // Hashed and staged: the old choice until the flash says so.
+    assert!(rig.poll(u32::MAX).is_none());
+    rig.assert_open(Pages::SCHEDULE);
+    assert_eq!(rig.finish(true), Ok(()));
+    let chosen = Pages::SOLAR.with(Pages::FIRMWARE);
+    rig.assert_open(chosen);
+    assert!(rig.is_live(&a) && rig.is_live(&b));
+    // The same through the work that is hashed outside the lock, as the firmware does. No page.
+    rig.set_access(&access_body(&[], "482916"), Some(&b))
+        .unwrap();
+    assert_eq!(rig.finish_outside(true), Ok(()));
+    rig.assert_open(Pages::NONE);
+    assert!(rig.is_live(&a) && rig.login("482916").is_ok());
+}
+
+#[test]
+fn scenario_stolen_token() {
+    let mut rig = Rig::claimed("482916");
+    let stolen = rig.login("482916").unwrap();
+    let body = access_body(&["schedule", "firmware"], "000000");
+    for failures in 1..=5 {
+        rig.set_access(&body, Some(&stolen)).unwrap();
+        let e = rig.finish(true).unwrap_err();
+        assert_eq!((e.status(), e.code()), (401, "wrong_pin"));
+        assert_eq!(rig.auth.lockout.failures(), failures);
+        assert!(rig.nothing_staged());
+        rig.assert_open(Pages::SCHEDULE);
+    }
+    // The lockout is the one of the login, and it holds with the right password too.
+    let locked = ApiError::LockedOut { retry_after_s: 30 };
+    let right = access_body(&["firmware"], "482916");
+    let before = iterations_run();
+    assert_eq!(rig.set_access(&right, Some(&stolen)), Err(locked));
+    assert_eq!(rig.login("482916"), Err(locked));
+    assert_eq!(iterations_run(), before, "nothing was hashed");
+    // Open pages go on.
+    let open = Access::pages(Pages::SCHEDULE);
+    assert!(rig.auth.authorize(open, None, rig.now_ms).is_ok());
+    rig.assert_open(Pages::SCHEDULE);
+}
+
+#[test]
+fn a_refused_choice_counts_nothing_and_frees_the_slot() {
+    let mut rig = Rig::claimed("482916");
+    let t = rig.login("482916").unwrap();
+    let no_page = ApiError::InvalidField {
+        field: "open_pages",
+        min: None,
+        max: None,
+    };
+    for name in ["access", "electrical", "safety", "nothing"] {
+        let body = access_body(&["solar", name], "000000");
+        assert_eq!(rig.set_access(&body, Some(&t)), Err(no_page), "{name}");
+    }
+    let malformed = r#"{"open_pages":["solar"]}"#;
+    assert_eq!(
+        rig.set_access(malformed, Some(&t)),
+        Err(ApiError::InvalidBody)
+    );
+    assert_eq!(rig.auth.lockout.failures(), 0);
+    assert!(rig.nothing_staged());
+    rig.assert_open(Pages::SCHEDULE);
+    assert!(rig.login("482916").is_ok(), "the slot is free at once");
+}
+
+/// One slot (D6): the second is refused, in both orders, and what was accepted is all kept.
+#[test]
+fn scenario_two_changes_at_once() {
+    for password_first in [true, false] {
+        let mut rig = Rig::claimed("482916");
+        let t = rig.login("482916").unwrap();
+        let pin = pin_body("739105", Some("482916"));
+        let access = access_body(&["solar"], "482916");
+        if password_first {
+            rig.set_pin(&pin, Some(&t)).unwrap();
+            // While it hashes, then while it is written.
+            assert_eq!(rig.set_access(&access, Some(&t)), Err(BUSY));
+            while !matches!(rig.auth.write.as_ref().unwrap().phase, Phase::Writing(_)) {
+                assert!(rig.poll(STEP_ITERATIONS).is_none());
+                assert_eq!(rig.set_access(&access, Some(&t)), Err(BUSY));
+            }
+            assert_eq!(rig.finish(true), Ok(()));
+            let t = rig.login("739105").unwrap();
+            let access = access_body(&["solar"], "739105");
+            rig.set_access(&access, Some(&t)).unwrap();
+            assert_eq!(rig.finish(true), Ok(()));
+        } else {
+            rig.set_access(&access, Some(&t)).unwrap();
+            assert_eq!(rig.set_pin(&pin, Some(&t)), Err(BUSY));
+            assert!(rig.poll(u32::MAX).is_none());
+            assert_eq!(rig.set_pin(&pin, Some(&t)), Err(BUSY));
+            assert_eq!(rig.set_access(&access, Some(&t)), Err(BUSY));
+            assert_eq!(rig.finish(true), Ok(()));
+            rig.set_pin(&pin, Some(&t)).unwrap();
+            assert_eq!(rig.finish(true), Ok(()));
+            // Scenario "Password changed": every session is revoked, Solar is still open.
+            assert!(!rig.is_live(&t));
+        }
+        rig.assert_open(Pages::SOLAR);
+        assert_eq!(rig.login("482916"), Err(ApiError::WrongPin));
+        assert!(rig.login("739105").is_ok());
+    }
+}
+
+#[test]
+fn a_choice_that_is_not_stored_changes_nothing() {
+    let mut rig = Rig::claimed("482916");
+    let t = rig.login("482916").unwrap();
+    let body = access_body(&["firmware"], "482916");
+    rig.set_access(&body, Some(&t)).unwrap();
+    let e = rig.finish(false).unwrap_err();
+    assert_eq!((e.status(), e.code()), (503, "storage_error"));
+    rig.assert_open(Pages::SCHEDULE);
+    assert!(rig.is_live(&t));
+
+    // A factory reset holds the manager.
+    rig.set_access(&body, Some(&t)).unwrap();
+    rig.config.factory_reset(rig.now_ms);
+    assert!(rig.poll(u32::MAX).is_none());
+    assert_eq!(rig.poll(1).unwrap().1, Err(ApiError::Busy));
+    assert_eq!(rig.auth.open_pages(), Pages::SCHEDULE);
+}
+
+/// Nobody waits for the ticket, and the session is gone too: the change was allowed when it began.
+#[test]
+fn a_choice_is_stored_without_its_client() {
+    let mut rig = Rig::claimed("482916");
+    let t = rig.login("482916").unwrap();
+    let _ = rig
+        .set_access(&access_body(&["mqtt"], "482916"), Some(&t))
+        .unwrap();
+    rig.auth.logout(Some(&t), rig.now_ms).unwrap();
+    assert_eq!(rig.finish(true), Ok(()));
+    rig.assert_open(Pages::MQTT);
+}
+
+/// D2: a request on an open page does not prolong the session of the token that it carries.
+#[test]
+fn an_open_page_prolongs_no_session() {
+    use crate::session::IDLE_TIMEOUT_S;
+    let mut rig = Rig::claimed("482916");
+    let t = rig.login("482916").unwrap();
+    let idle = u64::from(IDLE_TIMEOUT_S) * 1000;
+    rig.now_ms += idle;
+    let open = Access::pages(Pages::SCHEDULE);
+    assert!(rig.auth.authorize(open, Some(&t), rig.now_ms).is_ok());
+    rig.now_ms += 1;
+    assert!(!rig.is_live(&t));
+    // Scenario "Old token on an open page".
+    assert!(rig.auth.authorize(open, Some(&t), rig.now_ms).is_ok());
+}
+
+/// The pages of each command, written apart from `access_of`; without a default arm, so that a new
+/// command is added to `COMMANDS` too.
+fn pages_of(command: InstallerCommand) -> &'static [&'static str] {
+    match command {
+        InstallerCommand::SetCurrentPersistent(_)
+        | InstallerCommand::SetHardwareMax(_)
+        | InstallerCommand::HeartbeatAck
+        | InstallerCommand::SetCableDetection(_) => &[],
+    }
+}
+
+const COMMANDS: [InstallerCommand; 5] = [
+    InstallerCommand::SetCurrentPersistent(16),
+    InstallerCommand::SetHardwareMax(32),
+    InstallerCommand::HeartbeatAck,
+    InstallerCommand::SetCableDetection(false),
+    InstallerCommand::SetCableDetection(true),
+];
+
+/// I4: whatever is open, a command without a page needs the session.
+#[test]
+fn an_open_page_gives_a_grant_for_its_own_commands_only() {
+    for (_, page) in Pages::NAMED.into_iter().chain([("all", Pages::ALL)]) {
+        let mut rig = Rig::claimed("482916");
+        rig.choose_open_pages(page, "482916");
+        for command in COMMANDS {
+            let open = page.names().any(|name| pages_of(command).contains(&name));
+            let refusal = (!open).then_some(ApiError::Unauthorized);
+            for header in [None, Some(&b"Bearer 0123456789abcdef0123456789abcdef"[..])] {
+                let granted = rig.auth.grant(command, header, rig.now_ms);
+                assert_eq!(granted.err(), refusal, "{command:?} {page:?}");
+            }
+        }
+        let t = rig.login("482916").unwrap();
+        for command in COMMANDS {
+            assert!(rig.auth.grant(command, Some(&t), rig.now_ms).is_ok());
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum AnyChange {
+    Pin { current: usize, new: usize },
+    Pages { current: usize, pages: Pages },
+}
+
+fn change() -> impl Strategy<Value = AnyChange> {
+    let pages = proptest::sample::subsequence(Pages::NAMED.to_vec(), 0..=9)
+        .prop_map(|s| s.iter().fold(Pages::NONE, |all, (_, page)| all.with(*page)));
+    prop_oneof![
+        (guess(), 0usize..2).prop_map(|(current, new)| AnyChange::Pin { current, new }),
+        (guess(), pages).prop_map(|(current, pages)| AnyChange::Pages { current, pages }),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(2_000))]
+
+    /// Neither change loses the other, in any order and with any failure: the password and the pages
+    /// in force are the last of each that was stored, and flash says the same.
+    #[test]
+    fn a_change_of_the_password_or_of_the_pages_changes_nothing_else(
+        changes in proptest::collection::vec((change(), 0u32..4, flash_ok()), 1..12),
+    ) {
+        let mut rig = Rig::claimed(PINS[0]);
+        let (mut pin, mut open) = (0, Pages::SCHEDULE);
+        for (change, polls, flash_ok) in changes {
+            rig.now_ms += 1_000_000; // past any lockout and session
+            let t = rig.login(PINS[pin]).unwrap();
+            let (current, accepted) = match change {
+                AnyChange::Pin { current, new } => {
+                    let body = pin_body(PINS[new], Some(PINS[current]));
+                    (current, rig.set_pin(&body, Some(&t)))
+                }
+                AnyChange::Pages { current, pages } => {
+                    let names: Vec<_> = pages.names().collect();
+                    (current, rig.set_access(&access_body(&names, PINS[current]), Some(&t)))
+                }
+            };
+            prop_assert!(accepted.is_ok());
+            let mut ended = None;
+            for _ in 0..polls {
+                ended = ended.or_else(|| rig.poll(STEP_ITERATIONS));
+                if ended.is_none() {
+                    prop_assert_eq!(rig.set_access(&access_body(&[], PINS[pin]), Some(&t)), Err(BUSY));
+                }
+            }
+            let result = ended.map_or_else(|| rig.finish(flash_ok), |(_, result)| result);
+            prop_assert_eq!(result.is_ok(), current == pin && flash_ok);
+            if result.is_ok() {
+                match change {
+                    AnyChange::Pin { new, .. } => pin = new,
+                    AnyChange::Pages { pages, .. } => open = pages,
+                }
+            }
+            rig.assert_open(open);
+        }
+        rig.now_ms += 1_000_000;
+        prop_assert!(rig.login(PINS[pin]).is_ok());
     }
 }

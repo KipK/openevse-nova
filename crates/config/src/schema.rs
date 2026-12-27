@@ -34,7 +34,8 @@
 //!   another meaning, unit or type.
 //! - An entry never carries, lowers, or changes the meaning of: Off, the installer maximum, the phase
 //!   count, a load shedding limit, fallback or input (topic, unit, sign), a permission gate, or
-//!   access. A comfort limit on a session (time, energy, state of charge, range) may be an entry.
+//!   access. Two may be entries: the list of open pages, whose loss closes every page but Schedule,
+//!   and a comfort limit on a session (time, energy, state of charge, range).
 //! - The fixed part and the entries that exist never change: no new field, variant or accepted value,
 //!   no wider or narrower range. An older image would find the whole record unreadable.
 //! - The order of the variants of an enum is part of the format, as the order of the fields is: a
@@ -50,6 +51,7 @@ use heapless::Vec;
 use serde::{Deserialize, Serialize};
 
 use crate::codec::{entries, FIRST_VERSION};
+use crate::pages::Pages;
 use crate::record::RecordKey;
 use crate::validate::EXTRA_HOST_NAMES_MAX;
 
@@ -227,7 +229,12 @@ pub(crate) struct System<'a> {
     pub extra_host_names: Vec<&'a str, EXTRA_HOST_NAMES_MAX>,
 }
 
-entries! { RecordKey::System, version FIRST_VERSION, System<'_>, SystemEntries {} }
+entries! { RecordKey::System, version FIRST_VERSION, System<'_>, SystemEntries {
+    /// `nominal_voltage_mv` is the default in place of a stored one that was lost, not a choice.
+    1 => voltage_lost: bool = false, if dropped "the warning goes, the default voltage stays";
+    /// `extra_host_names` is empty in place of a stored list that broke the rule, not by choice.
+    2 => extra_host_names_dropped: bool = false, if dropped "the warning goes, the list stays empty";
+} }
 
 // ---- key 4: the installer PIN ----
 
@@ -240,7 +247,10 @@ pub(crate) struct Credentials {
     pub hash: [u8; 32],
 }
 
-entries! { RecordKey::Credentials, version FIRST_VERSION, Credentials, CredentialsEntries {} }
+entries! { RecordKey::Credentials, version FIRST_VERSION, Credentials, CredentialsEntries {
+    /// The pages that do not ask for the password, one bit each ([`Pages`]).
+    1 => open_pages: u16 = Pages::DEFAULT.bits(), if dropped "every page but Schedule asks for the password";
+} }
 
 // ---- key 5: Nova's own access point ----
 
@@ -362,8 +372,9 @@ mod tests {
     fn safety_records_have_only_the_allowed_entries() {
         const NONE: &[u8] = &[];
         assert_eq!(InstallerEntries::NUMBERS, NONE);
-        assert_eq!(CredentialsEntries::NUMBERS, NONE);
         assert_eq!(ProvisioningEntries::NUMBERS, NONE);
+        // The open pages, whose loss closes every page but Schedule.
+        assert_eq!(CredentialsEntries::NUMBERS, [1]);
         // A limit on a session, which only stops a charge.
         assert_eq!(UserEntries::NUMBERS, [1]);
     }

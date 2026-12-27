@@ -84,7 +84,7 @@ pub fn limits_digest(view: &LimitsView) -> u64 {
     d.finish()
 }
 
-/// The digest of the `installer/system` document: what that document shows, so the password
+/// The digest of the `installer/system`, `.../voltage` and `.../host-names` documents: what they show, so the password
 /// counts as set or not, like in the document.
 pub fn system_digest(system: &SystemConfig) -> u64 {
     let mut d = Digest::new();

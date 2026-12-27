@@ -226,9 +226,9 @@ fn d13_sites() -> Vec<Mention> {
     vec![
         mention(
             "crates/api/src/auth.rs",
-            "/// and no grant. The idle timer is not refreshed.",
+            "/// after `now_ms`, the time of that check.",
             &allow(),
-            "pub fn grant(",
+            "pub(crate) fn new(",
         ),
         mention(
             "crates/rapi/src/installer.rs",
@@ -296,7 +296,7 @@ fn only_allowlisted_lines_name_the_lint() {
 fn scanner_refuses_every_other_mention() {
     let file = "crates/api/src/auth.rs";
     let site = format!(
-        "impl Sessions {{\n    /// and no grant. The idle timer is not refreshed.\n    {}\n    pub fn grant(\n",
+        "impl GrantedCommand {{\n    /// after `now_ms`, the time of that check.\n    {}\n    pub(crate) fn new(\n",
         allow()
     );
     let allowed = [d13_sites().remove(0)];

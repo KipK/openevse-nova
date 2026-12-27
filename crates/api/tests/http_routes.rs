@@ -55,8 +55,8 @@ type Row = (
     &'static str,
 );
 
-/// A route that reads `Authorization` leaves its body for after access control, and a route that
-/// checks its body here does not read `Authorization`: no route makes both checks.
+/// The login and the PIN bound `Authorization` here. Any other route with access control has neither
+/// check: its handler looks at the open pages, then at the header, then at the body.
 const TOKEN: Option<Fault> = Some(LongToken);
 const BODY: Option<Fault> = Some(MalformedBody);
 
@@ -66,7 +66,6 @@ const ROUTES: &[Row] = &[
     ("GET", "/api/v1/info", "", None, "GetInfo"),
     ("GET", "/api/v1/events", "", Some(NoUpgrade), "Events"),
     ("GET", "/api/v1/schedule", "", None, "GetSchedule"),
-    // The raw body goes to the handler, which reads it.
     ("PUT", "/api/v1/schedule", "{}", None, "PutSchedule"),
 
     ("POST", "/api/v1/commands/mode", r#"{"mode":"solar"}"#, BODY, "SetMode(Solar)"),
@@ -81,48 +80,56 @@ const ROUTES: &[Row] = &[
     ("POST", "/api/v1/commands/stop-boost", "{}", BODY, "StopBoost"),
 
     ("POST", "/api/v1/auth/login", "{}", TOKEN, "Login"),
-    ("POST", "/api/v1/auth/logout", "{}", TOKEN, "Logout"),
+    ("POST", "/api/v1/auth/logout", "{}", None, "Logout"),
     ("POST", "/api/v1/auth/pin", "{}", TOKEN, "SetPin"),
+    ("PUT", "/api/v1/installer/access", "{}", None, "SetAccess"),
 
-    ("GET", "/api/v1/installer/limits", "", TOKEN, "GetLimits"),
-    ("PUT", "/api/v1/installer/limits", "{}", TOKEN, "PutLimits"),
-    ("GET", "/api/v1/installer/energy", "", TOKEN, "GetEnergy"),
-    ("POST", "/api/v1/installer/energy/import", "{}", TOKEN, "ImportEnergy"),
-    ("POST", "/api/v1/installer/energy/reset", "{}", TOKEN, "ResetEnergy"),
-    ("GET", "/api/v1/installer/system", "", TOKEN, "GetSystem"),
-    ("PUT", "/api/v1/installer/system", "{}", TOKEN, "PutSystem"),
-    ("GET", "/api/v1/installer/mqtt", "", TOKEN, "GetMqtt"),
-    ("PUT", "/api/v1/installer/mqtt", "{}", TOKEN, "PutMqtt"),
-    ("GET", "/api/v1/installer/measurements", "", TOKEN, "GetMeasurements"),
-    ("PUT", "/api/v1/installer/measurements", "{}", TOKEN, "PutMeasurements"),
-    ("GET", "/api/v1/installer/vehicle", "", TOKEN, "GetVehicle"),
-    ("PUT", "/api/v1/installer/vehicle", "{}", TOKEN, "PutVehicle"),
-    ("GET", "/api/v1/installer/shedding", "", TOKEN, "GetShedding"),
-    ("PUT", "/api/v1/installer/shedding", "{}", TOKEN, "PutShedding"),
-    ("GET", "/api/v1/installer/solar", "", TOKEN, "GetSolar"),
-    ("PUT", "/api/v1/installer/solar", "{}", TOKEN, "PutSolar"),
-    ("PUT", "/api/v1/installer/ap-password", "{}", TOKEN, "PutApPassword"),
-    ("POST", "/api/v1/installer/restart", "{}", TOKEN, "Restart"),
-    ("POST", "/api/v1/installer/wifi-scan", "{}", TOKEN, "WifiScan"),
-    ("POST", "/api/v1/installer/wifi-join", "{}", TOKEN, "WifiJoin"),
-    ("POST", "/api/v1/installer/factory-reset", "{}", TOKEN, "FactoryReset"),
-    ("PUT", "/api/v1/installer/console", "{}", TOKEN, "PutConsole"),
-    ("POST", "/api/v1/installer/console/rapi", "{}", TOKEN, "ConsoleRapi"),
+    ("GET", "/api/v1/installer/limits", "", None, "GetLimits"),
+    ("PUT", "/api/v1/installer/limits", "{}", None, "PutLimits"),
+    ("GET", "/api/v1/installer/energy", "", None, "GetEnergy"),
+    ("POST", "/api/v1/installer/energy/import", "{}", None, "ImportEnergy"),
+    ("POST", "/api/v1/installer/energy/reset", "{}", None, "ResetEnergy"),
+    ("GET", "/api/v1/installer/system", "", None, "GetSystem"),
+    ("PUT", "/api/v1/installer/system", "{}", None, "PutSystem"),
+    ("GET", "/api/v1/installer/voltage", "", None, "GetVoltage"),
+    ("PUT", "/api/v1/installer/voltage", "{}", None, "PutSystem"),
+    ("GET", "/api/v1/installer/host-names", "", None, "GetHostNames"),
+    ("PUT", "/api/v1/installer/host-names", "{}", None, "PutSystem"),
+    ("GET", "/api/v1/installer/mqtt", "", None, "GetMqtt"),
+    ("PUT", "/api/v1/installer/mqtt", "{}", None, "PutMqtt"),
+    ("GET", "/api/v1/installer/measurements", "", None, "GetMeasurements"),
+    ("PUT", "/api/v1/installer/measurements", "{}", None, "PutMeasurements"),
+    ("GET", "/api/v1/installer/vehicle", "", None, "GetVehicle"),
+    ("PUT", "/api/v1/installer/vehicle", "{}", None, "PutVehicle"),
+    ("GET", "/api/v1/installer/shedding", "", None, "GetShedding"),
+    ("PUT", "/api/v1/installer/shedding", "{}", None, "PutShedding"),
+    ("GET", "/api/v1/installer/solar", "", None, "GetSolar"),
+    ("PUT", "/api/v1/installer/solar", "{}", None, "PutSolar"),
+    ("PUT", "/api/v1/installer/ap-password", "{}", None, "PutApPassword"),
+    ("POST", "/api/v1/installer/restart", "{}", None, "Restart"),
+    ("POST", "/api/v1/installer/wifi-scan", "{}", None, "WifiScan"),
+    ("POST", "/api/v1/installer/wifi-join", "{}", None, "WifiJoin"),
+    ("POST", "/api/v1/installer/factory-reset", "{}", None, "FactoryReset"),
+    ("PUT", "/api/v1/installer/console", "{}", None, "PutConsole"),
+    ("POST", "/api/v1/installer/console/rapi", "{}", None, "ConsoleRapi"),
     // The upload streams its body and never comes through `dispatch`: only its 405 matters.
-    ("POST", "/api/v1/installer/firmware", "{}", TOKEN, "404 not_found"),
+    ("POST", "/api/v1/installer/firmware", "{}", None, "404 not_found"),
 ];
 
-/// The name of a call, taken from its `Debug`, without the group around it. A payload that `dispatch`
-/// parsed is part of the name, the raw bytes of a schedule are not.
+/// The name of a call, taken from its `Debug`, without the group around it nor the access beside it. A
+/// payload that `dispatch` parsed is part of the name.
 fn name(call: &Call) -> String {
     let shown = format!("{call:?}").replace("(Gated(<withheld>))", "");
-    ["Command(", "Installer("]
-        .iter()
-        .find_map(|group| shown.strip_prefix(group)?.strip_suffix(')'))
+    if let Some((call, _access)) = shown
+        .strip_prefix("Installer(")
+        .and_then(|s| s.split_once(", Access("))
+    {
+        return call.into();
+    }
+    shown
+        .strip_prefix("Command(")
+        .and_then(|s| s.strip_suffix(')'))
         .unwrap_or(&shown)
-        .split("([")
-        .next()
-        .unwrap_or_default()
         .into()
 }
 

@@ -6,6 +6,7 @@
 use core::fmt;
 use core::ops::Deref;
 
+use config::Pages;
 use heapless::{String, Vec};
 
 use crate::json::{body, Read, Reader};
@@ -249,6 +250,24 @@ body! {
     }
 }
 
+/// A list of page names, in any order and with repeats, or `None` when one of them is no page that
+/// can be open. Read name by name, so that no length of the list or of a name is a 400.
+#[derive(Debug, Default)]
+pub struct PageNames(pub Option<Pages>);
+
+impl Read for PageNames {
+    fn read(&mut self, r: &mut Reader<'_>) -> Option<()> {
+        let mut pages = Some(Pages::NONE);
+        r.items(b"[", b"]", &mut |r| {
+            let page = Pages::named(r.string()?);
+            pages = pages.zip(page).map(|(all, page)| all.with(page));
+            Some(())
+        })?;
+        self.0 = pages;
+        Some(())
+    }
+}
+
 /// Room for more slots than a request body can hold (a slot is at least 42 B of its 1024), so
 /// that too many are a 422 naming `slots` and never a 400.
 pub const SLOT_DTO_ROOM: usize = 24;
@@ -314,11 +333,23 @@ body! {
     }
 
     pub struct InstallerSystemUpdate {
-        pub nominal_voltage_mv: u32,
         pub hostname: Text<32>,
-        /// Absent keeps the stored names; more than 4, or one over 64 bytes, is 400.
-        pub extra_host_names: Option<Vec<Text<64>, { config::EXTRA_HOST_NAMES_MAX }>> = optional,
         pub sntp_server: Text<64>,
+    }
+
+    pub struct InstallerVoltageUpdate {
+        pub nominal_voltage_mv: u32,
+    }
+
+    /// The whole list: more than 4 names, or one over 64 bytes, is 400.
+    pub struct InstallerHostNamesUpdate {
+        pub extra_host_names: Vec<Text<64>, { config::EXTRA_HOST_NAMES_MAX }>,
+    }
+
+    /// `PUT installer/access` (m3-settings-by-subject D6).
+    pub struct AccessRequest {
+        pub open_pages: PageNames,
+        pub current_pin: Text<32>,
     }
 
     /// `PUT installer/mqtt` (m2-mqtt-client D7): the whole connection settings; a measurement topic

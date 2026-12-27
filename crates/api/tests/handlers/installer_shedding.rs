@@ -1,8 +1,9 @@
 //! `m2-load-shedding` task 4.2: `installer/shedding` (whole-document body, the image mark, the
 //! commissioning precondition, one write at a time), L1, through the [`Rig`] of `installer`.
+use api::error::ApiError;
 use api::installer::{render_put_shedding, render_shedding, stage_shedding};
 use api::route::{Call, InstallerCall};
-use config::RecordKey;
+use config::{Pages, RecordKey};
 use evse_core::shedding::Settings;
 
 use crate::contract::assert_declared;
@@ -22,7 +23,7 @@ fn rig() -> Rig {
 fn get(rig: &mut Rig) -> Exchange {
     let ex = rig
         .installer_call("GET", SHEDDING, "", |rig, call, authorized| {
-            let Call::Installer(InstallerCall::GetShedding(gated)) = call else {
+            let Call::Installer(InstallerCall::GetShedding(gated), _) = call else {
                 panic!("not the shedding GET")
             };
             gated.open(authorized)?;
@@ -38,7 +39,7 @@ fn get(rig: &mut Rig) -> Exchange {
 /// then the settings in force.
 fn put(rig: &mut Rig, body: &str, flash_ok: bool) -> Exchange {
     let staged = rig.installer_call("PUT", SHEDDING, body, |rig, call, authorized| {
-        let Call::Installer(InstallerCall::PutShedding(gated)) = call else {
+        let Call::Installer(InstallerCall::PutShedding(gated), _) = call else {
             panic!("not the shedding PUT")
         };
         let settings = gated.open(authorized)?;
@@ -85,6 +86,20 @@ fn scenario_store_and_read_back() {
     let other = r#"{"enabled":true,"power_limit_w":null,"current_limit_ma":25000,"refresh_delay_s":90,"fallback":"min","rise_filter_s":0}"#;
     assert_eq!(put(&mut rig, other, true).body, other);
     assert_eq!(rig.config.accepted_installer_max_ma(), 32_000);
+}
+
+#[test]
+fn scenario_load_shedding_opened() {
+    let mut rig = rig().with_open_pages(Pages::SHEDDING);
+    rig.config.image_confirmed();
+    assert!(rig.anonymous, "no token is sent");
+    let ex = put(&mut rig, DOC, true);
+    assert_eq!((ex.status, ex.body.as_str()), (200, DOC));
+    let refused = rig.installer_call("GET", "/api/v1/installer/mqtt", "", |_, _, _| Ok(()));
+    assert_eq!(refused, Err(ApiError::Unauthorized));
+    // Stored: a restart reads it back.
+    let mut rig = Rig::boot(rig.flash);
+    assert_eq!(get(&mut rig).body, DOC);
 }
 
 #[test]
@@ -174,12 +189,14 @@ fn scenario_no_installer_session() {
     for (method, body) in [("GET", ""), ("PUT", DOC)] {
         let req = crate::samples::request(method, SHEDDING, body);
         let call = crate::samples::route(&req).expect("routed");
-        assert!(matches!(
-            call,
-            Call::Installer(InstallerCall::GetShedding(_) | InstallerCall::PutShedding(_))
-        ));
+        let Call::Installer(_, access) = call else {
+            panic!("not an installer route")
+        };
         for header in [None, Some(&b"Bearer nope"[..])] {
-            let e = rig.auth.authorize(header, rig.now()).expect_err("refused");
+            let e = rig
+                .auth
+                .authorize(access, header, rig.now())
+                .expect_err("refused");
             let ex = error_exchange(e);
             assert_declared(method, SHEDDING, &ex);
             assert_eq!(ex.status, 401);

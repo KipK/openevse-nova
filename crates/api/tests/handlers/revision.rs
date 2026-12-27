@@ -6,7 +6,7 @@ use api::revision::{limits_digest, system_digest, RevisionObserver};
 use proptest::prelude::*;
 
 use crate::installer::Rig;
-use crate::installer_system::{put_system, rig as system_rig};
+use crate::installer_system::{put_part, put_system, rig as system_rig, HOST_NAMES, VOLTAGE};
 
 fn feed_limits(rig: &Rig, observer: &mut RevisionObserver) -> (LimitsView, u32) {
     let view = rig.applier.view(&rig.config);
@@ -102,8 +102,7 @@ fn scenario_system_stored_by_another_client() {
     let mut rig = system_rig();
     let mut observer = RevisionObserver::new();
     assert_eq!(observer.observe(system_digest(rig.config.system())), 0);
-    let body =
-        r#"{"nominal_voltage_mv":230000,"hostname":"nova-attic","sntp_server":"pool.ntp.org"}"#;
+    let body = r#"{"hostname":"nova-attic","sntp_server":"pool.ntp.org"}"#;
     let ex = put_system(&mut rig, body, true, &mut Vec::new());
     assert_eq!(ex.status, 200);
     assert_eq!(observer.observe(system_digest(rig.config.system())), 1);
@@ -114,6 +113,25 @@ fn scenario_system_stored_by_another_client() {
     let bad = r#"{"hostname":"nova-garage"}"#;
     assert_eq!(put_system(&mut rig, bad, true, &mut Vec::new()).status, 400);
     assert_eq!(observer.observe(system_digest(rig.config.system())), 1);
+}
+
+/// m3-settings-by-subject D9: `system_rev` counts the two other parts of the record too.
+#[test]
+fn a_voltage_and_the_extra_host_names_move_the_system_revision() {
+    let mut rig = system_rig();
+    let mut observer = RevisionObserver::new();
+    observer.observe(system_digest(rig.config.system()));
+    for (route, body, revision) in [
+        (VOLTAGE, r#"{"nominal_voltage_mv":240000}"#, 1),
+        (VOLTAGE, r#"{"nominal_voltage_mv":240000}"#, 1),
+        (HOST_NAMES, r#"{"extra_host_names":["a.lan"]}"#, 2),
+        (HOST_NAMES, r#"{"extra_host_names":[]}"#, 3),
+    ] {
+        let ex = put_part(&mut rig, route, body, true, &mut Vec::new());
+        assert_eq!(ex.status, 200, "{body}");
+        let digest = system_digest(rig.config.system());
+        assert_eq!(observer.observe(digest), revision, "{body}");
+    }
 }
 
 #[test]

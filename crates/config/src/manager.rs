@@ -62,7 +62,7 @@ use crate::error::{DecodeError, FieldError};
 use crate::formats::{holds_current, RecordFormat, ROLLBACK_SAFE};
 use crate::record::{
     charger_config, decode_credentials, decode_energy, decode_installer, decode_mqtt,
-    decode_provisioning, decode_system_report, decode_user_record, decode_vehicle, encode,
+    decode_provisioning, decode_system, decode_user_record, decode_vehicle, encode,
     mqtt_record_len, Credentials, EnergyBoot, EnergyRecord, Installer, MqttMeasurements,
     MqttSettings, Provisioning, Record, RecordKey, SystemConfig, UserRecord, VehicleSettings,
 };
@@ -198,10 +198,11 @@ pub struct Warnings {
     /// The user record was unreadable, or missing on a commissioned unit: the charger
     /// started Off at 6000 mA. Kept until the next restart.
     pub user_settings_lost: bool,
-    /// Cleared when a system record is stored.
+    /// The system record was unreadable and its voltage is still the default: kept over restarts
+    /// and writes of the other parts, cleared when a voltage is stored.
     pub system_unreadable: bool,
     /// "extra_host_names_dropped": the stored extra host names broke the current rule and
-    /// were emptied; cleared when a system record is stored (design D3).
+    /// were emptied (design D3); kept like the one above, cleared when a list is stored.
     pub extra_host_names_dropped: bool,
     /// "settings not saved": a user write failed and the latest settings are not stored, or a
     /// session limit out of range, which no charger gives, was left out of the record.
@@ -894,7 +895,7 @@ impl ConfigManager {
         let find = |key: RecordKey| stored.iter().rev().find(|(k, _)| *k == key).map(|e| e.1);
         let user = find(RecordKey::User).map(decode_user_record);
         let installer = find(RecordKey::Installer).map(decode_installer);
-        let system = find(RecordKey::System).map(decode_system_report);
+        let system = find(RecordKey::System).map(decode_system);
         let credentials = find(RecordKey::Credentials).map(decode_credentials);
         // Unreadable reads as absent; the status tells the firmware to log a warning.
         let provisioning = find(RecordKey::Provisioning).map(decode_provisioning);
@@ -912,6 +913,13 @@ impl ConfigManager {
             status_of(&mqtt),
             status_of(&vehicle),
         ];
+        let system = match system {
+            Some(Ok(s)) => s,
+            absent_or_unreadable => SystemConfig {
+                voltage_lost: absent_or_unreadable.is_some(),
+                ..SystemConfig::fail_safe(device_id)
+            },
+        };
         let present = installer.is_some();
         let (accepted_ma, phases, shedding, solar) = match &installer {
             Some(Ok(i)) => (i.max_current_ma(), i.phases(), i.shedding(), i.solar()),
@@ -944,11 +952,8 @@ impl ConfigManager {
         let warnings = Warnings {
             installer_unreadable: matches!(installer, Some(Err(_))),
             user_settings_lost: user_lost,
-            system_unreadable: matches!(system, Some(Err(_))),
-            extra_host_names_dropped: matches!(
-                &system,
-                Some(Ok(s)) if s.extra_host_names_dropped
-            ),
+            system_unreadable: system.voltage_lost,
+            extra_host_names_dropped: system.extra_host_names_dropped,
             mqtt_config_unreadable: matches!(mqtt, Some(Err(_))),
             ..Warnings::default()
         };
@@ -982,10 +987,7 @@ impl ConfigManager {
                 retry_at_ms: None,
                 failed: false,
             },
-            system: match system {
-                Some(Ok(s)) => s.config,
-                _ => SystemConfig::fail_safe(device_id),
-            },
+            system,
             credentials: credentials.and_then(Result::ok),
             ap_psk_at_boot: match &provisioning {
                 Some(Ok(p)) => p.ap_psk.clone(),
@@ -1201,6 +1203,16 @@ impl ConfigManager {
     /// limits were stored since. It reads as 1 meanwhile, and shedding settings are refused.
     pub fn installer_phases_defaulted(&self) -> bool {
         self.warnings.installer_unreadable
+    }
+
+    /// The phase count that the installer chose, `None` until then: never the default one.
+    pub fn chosen_phases(&self) -> Option<u8> {
+        self.limits_set().then_some(self.installer.phases)
+    }
+
+    /// An installer maximum is accepted, and its phase count is not a default.
+    fn limits_set(&self) -> bool {
+        self.installer.accepted_ma >= MIN_LIMIT_MA && !self.installer_phases_defaulted()
     }
 
     /// The load shedding settings in force (m2-load-shedding D8): the stored ones; disabled when
@@ -1508,7 +1520,7 @@ impl ConfigManager {
         if !self.confirmed {
             return Err(StageError::ImageNotConfirmed);
         }
-        if self.installer.accepted_ma < MIN_LIMIT_MA || self.installer_phases_defaulted() {
+        if !self.limits_set() {
             return Err(StageError::LimitsNotSet);
         }
         Ok(())
@@ -1638,8 +1650,8 @@ impl ConfigManager {
         Ok(())
     }
 
-    /// The refusals common to the MQTT settings and the vehicle topics.
-    fn mqtt_stage_allowed(&self) -> Result<(), StageError> {
+    /// The refusals common to the MQTT settings and the vehicle topics, which come before any other.
+    pub fn mqtt_stage_allowed(&self) -> Result<(), StageError> {
         if self.reset.is_some() {
             return Err(StageError::Resetting);
         }
@@ -1830,9 +1842,9 @@ impl ConfigManager {
                 job.refused()
             }),
             InFlight::System(s) => Some(if ok {
+                self.warnings.system_unreadable = s.voltage_lost;
+                self.warnings.extra_host_names_dropped = s.extra_host_names_dropped;
                 self.system = s;
-                self.warnings.system_unreadable = false;
-                self.warnings.extra_host_names_dropped = false;
                 Completion::SystemStored
             } else {
                 Completion::SystemRefused

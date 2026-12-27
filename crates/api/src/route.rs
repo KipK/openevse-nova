@@ -1,42 +1,44 @@
 //! Method + path + body to a [`Call`] (design D1, D3, D4, D5). Pure and total: any bytes yield a
 //! call or an [`ApiError`]. [`dispatch`] is the only entry point.
 //!
-//! A route is one row of `ENDPOINTS`: its method, its path, and the function that builds its call.
-//! A gated route goes through `installer`, `claim_or_installer` or `before_session`, which says who
-//! may call it and closes its body until the handler has checked. Any other route is open on the LAN;
-//! a command's body is read at once, the schedule's by its handler; the upload row is the exception,
-//! see it.
+//! A route is one row of `ENDPOINTS`: its method, its path, who may call it, and the function that
+//! builds its call. Who may call it is anyone (`OPEN`), an installer session (`SESSION`), or
+//! anyone while one of the pages it `needs` is open (`m3-settings-by-subject` D1). A gated route goes
+//! through `installer`, `claim_or_installer` or `before_session`, which closes its body until the
+//! handler has checked, and gives it the [`Access`] of the row. Any other route is open on the LAN,
+//! and its body is read at once; the upload row is the exception, see it.
 //!
 //! To add a route, add its row, its variant of [`Call`] or [`InstallerCall`], the arm that the firmware
-//! then asks for, and its line in the tables of `tests/http_routes.rs` and of
-//! `tests/l2/test_api_routes.py` (at the root of the repository).
+//! then asks for, and its line in the tables of `route/access_tests.rs`, of `tests/http_routes.rs` and of
+//! `tests/l2/test_api_routes.py` (at the root of the repository). A write that stores a setting
+//! needs one page at most; a read may name every page that shows it.
 //!
 //! Precedence of refusals (design D4): Host/Origin 403, unknown path 404, wrong method 405, body
 //! size 413, media type 415 (writes), then
 //! - user routes: body shape 400, range or format 422;
-//! - every other route: access control (`Authorization` bound 401 here; sessions, PIN state and
-//!   lockout in the handler), and only then the body, which stays unparsed in a [`Gated`] until
-//!   the caller presents a witness from [`crate::auth`].
+//! - every other route: access control (open pages, PIN state, sessions and lockout, in the
+//!   handler), and only then the body, which stays unparsed in a [`Gated`] until the caller presents
+//!   a witness from [`crate::auth`].
 
 use core::fmt;
 use core::marker::PhantomData;
 
 use config::{
     Bounds, FieldError, Installer, MqttInput, MqttMeasurements, MqttMeasurementsInput,
-    MqttSettings, Secret, SheddingInput, SolarInput, SolarUpdate, SystemConfig, SystemInput,
-    VehicleInput, VehicleSettings,
+    MqttSettings, Pages, Secret, SheddingInput, SolarInput, SolarUpdate, SystemInput, VehicleInput,
+    VehicleSettings,
 };
 use evse_core::charger::{Command, LimitValue};
 use evse_core::shedding::Settings as Shedding;
 
-use crate::auth::{Authorized, LoginGate, PinGate};
+use crate::auth::{Access, Authorized, LoginGate, PinGate};
 use crate::dto::{
-    BoostCommand, ConsoleRapiRequest, ConsoleToggle, Empty, EnergyImportRequest,
-    EnergyResetRequest, FactoryResetRequest, InstallerApPasswordUpdate, InstallerLimitsUpdate,
-    InstallerMeasurementsUpdate, InstallerMqttUpdate, InstallerSheddingUpdate,
-    InstallerSolarUpdate, InstallerSystemUpdate, InstallerVehicleUpdate, LoginRequest, ModeCommand,
-    PermanentLimitCommand, PinRequest, SessionLimitCommand, TemporaryLimitCommand, Text,
-    WifiJoinRequest,
+    AccessRequest, BoostCommand, ConsoleRapiRequest, ConsoleToggle, Empty, EnergyImportRequest,
+    EnergyResetRequest, FactoryResetRequest, InstallerApPasswordUpdate, InstallerHostNamesUpdate,
+    InstallerLimitsUpdate, InstallerMeasurementsUpdate, InstallerMqttUpdate,
+    InstallerSheddingUpdate, InstallerSolarUpdate, InstallerSystemUpdate, InstallerVehicleUpdate,
+    InstallerVoltageUpdate, LoginRequest, ModeCommand, PermanentLimitCommand, PinRequest,
+    SessionLimitCommand, TemporaryLimitCommand, Text, WifiJoinRequest,
 };
 use crate::error::ApiError;
 use crate::firmware_update;
@@ -83,11 +85,17 @@ impl fmt::Debug for Request<'_> {
 /// which may hold a PIN.
 pub struct Gated<'a, T, W> {
     body: &'a [u8],
-    parse: fn(&[u8]) -> Result<T, ApiError>,
+    parse: Parse<'a, T>,
+    access: Access,
     witness: PhantomData<fn(&W)>,
 }
 
 impl<T, W> Gated<'_, T, W> {
+    /// Who may call the route: what [`crate::installer_auth::InstallerAuth::authorize`] asks for.
+    pub fn access(&self) -> Access {
+        self.access
+    }
+
     /// Yields the action, parsing and validating the body when it has one (400, or 422 for a
     /// well-typed value out of range). A handler cannot reach an installer action without the
     /// witness.
@@ -109,10 +117,10 @@ pub enum Call<'a> {
     GetState,
     GetInfo,
     GetSchedule,
-    /// The raw body, for `schedule::put`. Not the parsed schedule: a `Call` lives across the
-    /// awaits of every HTTP task, and a `Schedule` in it grew their pools until the firmware no
-    /// longer linked (`m2-schedule-boost` probe 0.2).
-    PutSchedule(&'a [u8]),
+    /// Opens to the raw body, for `schedule::put`. Not to the parsed schedule: it must not live
+    /// across an await, where it grew the pools of the HTTP tasks until the firmware no longer
+    /// linked (`m2-schedule-boost` probe 0.2).
+    PutSchedule(Gated<'a, &'a [u8], Authorized>),
     /// A valid upgrade of the event stream.
     Events,
     /// A command for the charger, which checks its values.
@@ -121,7 +129,10 @@ pub enum Call<'a> {
     Logout(Gated<'a, (), Authorized>),
     /// A claimed unit answers 401 without a session whatever the body (design D12).
     SetPin(Gated<'a, PinRequest, PinGate>),
-    Installer(InstallerCall<'a>),
+    /// The pages that do not ask for the PIN; `InstallerAuth::set_access` takes it.
+    SetAccess(Gated<'a, AccessUpdate, Authorized>),
+    /// With the access of its row, for the one check that `answer` makes.
+    Installer(InstallerCall<'a>, Access),
     WifiJoin(Gated<'a, WifiJoin, Authorized>),
     PutConsole(Gated<'a, ConsoleToggle, Authorized>),
     ConsoleRapi(Gated<'a, ConsoleRapiRequest, Authorized>),
@@ -129,7 +140,7 @@ pub enum Call<'a> {
     FactoryReset(Gated<'a, FactoryReset, Authorized>),
 }
 
-/// Answered by `installer_path::answer`, which checks the session once for all of them. The other
+/// Answered by `installer_path::answer`, which checks the access once for all of them. The other
 /// session routes are in [`Call`]: their module checks for itself.
 #[derive(Debug)]
 pub enum InstallerCall<'a> {
@@ -139,6 +150,9 @@ pub enum InstallerCall<'a> {
     ImportEnergy(Gated<'a, EnergyImport, Authorized>),
     ResetEnergy(Gated<'a, (), Authorized>),
     GetSystem(Gated<'a, (), Authorized>),
+    GetVoltage(Gated<'a, (), Authorized>),
+    GetHostNames(Gated<'a, (), Authorized>),
+    /// Of `installer/system`, `installer/voltage` and `installer/host-names`: one record.
     PutSystem(Gated<'a, SystemUpdate, Authorized>),
     GetMqtt(Gated<'a, (), Authorized>),
     PutMqtt(Gated<'a, MqttUpdate, Authorized>),
@@ -157,180 +171,276 @@ pub enum InstallerCall<'a> {
     WifiScan(Gated<'a, (), Authorized>),
 }
 
-impl<'a> From<InstallerCall<'a>> for Call<'a> {
-    fn from(call: InstallerCall<'a>) -> Self {
-        Call::Installer(call)
+/// What [`installer`] builds from a closed body, and what it makes of it.
+trait Routed<'a> {
+    fn call(self, access: Access) -> Call<'a>;
+}
+
+impl<'a> Routed<'a> for Call<'a> {
+    fn call(self, _: Access) -> Call<'a> {
+        self
+    }
+}
+
+impl<'a> Routed<'a> for InstallerCall<'a> {
+    fn call(self, access: Access) -> Call<'a> {
+        Call::Installer(self, access)
     }
 }
 
 /// The event stream: the glue takes no reply buffer for its upgrade.
 pub const EVENTS_PATH: &[u8] = b"/api/v1/events";
 
-/// Every method and path of the API: the only place they are named, but for two that the glue
-/// looks for itself, [`EVENTS_PATH`] and [`firmware_update::PATH`].
+/// Anyone may call the route, or its handler has its own rule (the login).
+const OPEN: Option<Access> = None;
+/// Always an installer session: the settings of Access, Electrical installation and Safety.
+const SESSION: Option<Access> = Some(Access::SESSION);
+
+/// Anyone while one of `pages` is open, else an installer session.
+const fn needs(pages: Pages) -> Option<Access> {
+    Some(Access::pages(pages))
+}
+
+/// Every method and path of the API, with who may call it: the only place they are named, but for
+/// two that the glue looks for itself, [`EVENTS_PATH`] and [`firmware_update::PATH`].
 const ENDPOINTS: &[Endpoint] = &[
-    // Open on the LAN: no constructor.
-    get(b"/api/v1/state", |_| Ok(Call::GetState)),
-    get(b"/api/v1/info", |_| Ok(Call::GetInfo)),
-    get(EVENTS_PATH, events),
-    get(b"/api/v1/schedule", |_| Ok(Call::GetSchedule)),
-    put(b"/api/v1/schedule", |r| Ok(Call::PutSchedule(r.body))),
-    post(b"/api/v1/commands/mode", |r| {
+    // Open on the LAN: no constructor. The write of the schedule is not (its page can be closed).
+    get(b"/api/v1/state", OPEN, |_, _| Ok(Call::GetState)),
+    get(b"/api/v1/info", OPEN, |_, _| Ok(Call::GetInfo)),
+    get(EVENTS_PATH, OPEN, |r, _| events(r)),
+    get(b"/api/v1/schedule", OPEN, |_, _| Ok(Call::GetSchedule)),
+    put(b"/api/v1/schedule", needs(Pages::SCHEDULE), |r, access| {
+        installer(r, access, Ok, Call::PutSchedule)
+    }),
+    post(b"/api/v1/commands/mode", OPEN, |r, _| {
         command(r, |c: ModeCommand| Command::SetMode(c.mode.into()))
     }),
-    post(b"/api/v1/commands/permanent-limit", |r| {
+    post(b"/api/v1/commands/permanent-limit", OPEN, |r, _| {
         command(r, |c: PermanentLimitCommand| Command::SetPermanentLimit {
             limit_ma: c.limit_ma,
         })
     }),
-    post(b"/api/v1/commands/temporary-limit", |r| {
+    post(b"/api/v1/commands/temporary-limit", OPEN, |r, _| {
         command(r, |c: TemporaryLimitCommand| Command::SetTemporaryLimit {
             limit_ma: c.limit_ma,
             duration_s: c.duration_s,
         })
     }),
-    post(b"/api/v1/commands/clear-temporary-limit", |r| {
+    post(b"/api/v1/commands/clear-temporary-limit", OPEN, |r, _| {
         command(r, |_: Empty| Command::ClearTemporaryLimit)
     }),
-    post(b"/api/v1/commands/session-limit", session_limit),
-    post(b"/api/v1/commands/clear-session-limit", |r| {
+    post(b"/api/v1/commands/session-limit", OPEN, |r, _| {
+        session_limit(r)
+    }),
+    post(b"/api/v1/commands/clear-session-limit", OPEN, |r, _| {
         command(r, |_: Empty| Command::ClearSessionLimit)
     }),
-    post(b"/api/v1/commands/pause", |r| {
+    post(b"/api/v1/commands/pause", OPEN, |r, _| {
         command(r, |_: Empty| Command::Pause)
     }),
-    post(b"/api/v1/commands/resume", |r| {
+    post(b"/api/v1/commands/resume", OPEN, |r, _| {
         command(r, |_: Empty| Command::Resume)
     }),
-    post(b"/api/v1/commands/boost", |r| {
+    post(b"/api/v1/commands/boost", OPEN, |r, _| {
         command(r, |c: BoostCommand| Command::Boost {
             duration_s: c.duration_s,
         })
     }),
-    post(b"/api/v1/commands/stop-boost", |r| {
+    post(b"/api/v1/commands/stop-boost", OPEN, |r, _| {
         command(r, |_: Empty| Command::StopBoost)
     }),
     // The PIN and the session.
-    post(b"/api/v1/auth/login", |r| {
+    post(b"/api/v1/auth/login", OPEN, |r, _| {
         before_session(r, parse::<LoginRequest>, Call::Login)
     }),
-    post(b"/api/v1/auth/logout", |r| {
-        installer(r, parse_empty_object, Call::Logout)
+    post(b"/api/v1/auth/logout", SESSION, |r, access| {
+        installer(r, access, parse_empty_object, Call::Logout)
     }),
     // Shape only (400): the handler checks the rule of the new PIN (422) once it knows that
     // `current_pin` is there, so a missing field is 400 even with an invalid new PIN (design D5).
-    post(b"/api/v1/auth/pin", |r| {
-        claim_or_installer(r, parse::<PinRequest>, Call::SetPin)
+    post(b"/api/v1/auth/pin", SESSION, |r, access| {
+        claim_or_installer(r, access, parse::<PinRequest>, Call::SetPin)
+    }),
+    put(b"/api/v1/installer/access", SESSION, |r, access| {
+        installer(r, access, parse_access, Call::SetAccess)
     }),
     // The installer.
-    get(b"/api/v1/installer/limits", |r| {
-        installer(r, ignore_body, InstallerCall::GetLimits)
+    get(b"/api/v1/installer/limits", SESSION, |r, access| {
+        installer(r, access, ignore_body, InstallerCall::GetLimits)
     }),
-    put(b"/api/v1/installer/limits", |r| {
-        installer(r, parse_installer_limits, InstallerCall::PutLimits)
+    put(b"/api/v1/installer/limits", SESSION, |r, access| {
+        installer(r, access, parse_installer_limits, InstallerCall::PutLimits)
     }),
-    get(b"/api/v1/installer/energy", |r| {
-        installer(r, ignore_body, InstallerCall::GetEnergy)
+    get(
+        b"/api/v1/installer/energy",
+        needs(Pages::ENERGY),
+        |r, access| installer(r, access, ignore_body, InstallerCall::GetEnergy),
+    ),
+    post(
+        b"/api/v1/installer/energy/import",
+        needs(Pages::ENERGY),
+        |r, access| installer(r, access, parse_energy_import, InstallerCall::ImportEnergy),
+    ),
+    post(
+        b"/api/v1/installer/energy/reset",
+        needs(Pages::ENERGY),
+        |r, access| installer(r, access, parse_energy_reset, InstallerCall::ResetEnergy),
+    ),
+    get(
+        b"/api/v1/installer/system",
+        needs(Pages::NETWORK),
+        |r, access| installer(r, access, ignore_body, InstallerCall::GetSystem),
+    ),
+    put(
+        b"/api/v1/installer/system",
+        needs(Pages::NETWORK),
+        |r, access| installer(r, access, parse_system, InstallerCall::PutSystem),
+    ),
+    get(b"/api/v1/installer/voltage", SESSION, |r, access| {
+        installer(r, access, ignore_body, InstallerCall::GetVoltage)
     }),
-    post(b"/api/v1/installer/energy/import", |r| {
-        installer(r, parse_energy_import, InstallerCall::ImportEnergy)
+    put(b"/api/v1/installer/voltage", SESSION, |r, access| {
+        installer(r, access, parse_voltage, InstallerCall::PutSystem)
     }),
-    post(b"/api/v1/installer/energy/reset", |r| {
-        installer(r, parse_energy_reset, InstallerCall::ResetEnergy)
+    get(b"/api/v1/installer/host-names", SESSION, |r, access| {
+        installer(r, access, ignore_body, InstallerCall::GetHostNames)
     }),
-    get(b"/api/v1/installer/system", |r| {
-        installer(r, ignore_body, InstallerCall::GetSystem)
+    put(b"/api/v1/installer/host-names", SESSION, |r, access| {
+        installer(r, access, parse_host_names, InstallerCall::PutSystem)
     }),
-    put(b"/api/v1/installer/system", |r| {
-        installer(r, parse_system, InstallerCall::PutSystem)
+    get(
+        b"/api/v1/installer/mqtt",
+        needs(Pages::MQTT),
+        |r, access| installer(r, access, ignore_body, InstallerCall::GetMqtt),
+    ),
+    put(
+        b"/api/v1/installer/mqtt",
+        needs(Pages::MQTT),
+        |r, access| installer(r, access, parse_mqtt, InstallerCall::PutMqtt),
+    ),
+    get(
+        b"/api/v1/installer/measurements",
+        needs(
+            Pages::MEASUREMENTS
+                .with(Pages::SHEDDING)
+                .with(Pages::SOLAR)
+                .with(Pages::MQTT),
+        ),
+        |r, access| installer(r, access, ignore_body, InstallerCall::GetMeasurements),
+    ),
+    put(
+        b"/api/v1/installer/measurements",
+        needs(Pages::MEASUREMENTS),
+        |r, access| {
+            installer(
+                r,
+                access,
+                parse_measurements,
+                InstallerCall::PutMeasurements,
+            )
+        },
+    ),
+    get(
+        b"/api/v1/installer/vehicle",
+        needs(Pages::VEHICLE),
+        |r, access| installer(r, access, ignore_body, InstallerCall::GetVehicle),
+    ),
+    put(
+        b"/api/v1/installer/vehicle",
+        needs(Pages::VEHICLE),
+        |r, access| installer(r, access, parse_vehicle, InstallerCall::PutVehicle),
+    ),
+    get(
+        b"/api/v1/installer/shedding",
+        needs(Pages::SHEDDING.with(Pages::MEASUREMENTS)),
+        |r, access| installer(r, access, ignore_body, InstallerCall::GetShedding),
+    ),
+    put(
+        b"/api/v1/installer/shedding",
+        needs(Pages::SHEDDING),
+        |r, access| installer(r, access, parse_shedding, InstallerCall::PutShedding),
+    ),
+    get(
+        b"/api/v1/installer/solar",
+        needs(Pages::SOLAR.with(Pages::MEASUREMENTS)),
+        |r, access| installer(r, access, ignore_body, InstallerCall::GetSolar),
+    ),
+    put(
+        b"/api/v1/installer/solar",
+        needs(Pages::SOLAR),
+        |r, access| installer(r, access, parse_solar, InstallerCall::PutSolar),
+    ),
+    put(
+        b"/api/v1/installer/ap-password",
+        needs(Pages::NETWORK),
+        |r, access| installer(r, access, parse_ap_password, InstallerCall::PutApPassword),
+    ),
+    post(
+        b"/api/v1/installer/wifi-scan",
+        needs(Pages::NETWORK),
+        |r, access| installer(r, access, parse_empty_object, InstallerCall::WifiScan),
+    ),
+    post(
+        b"/api/v1/installer/wifi-join",
+        needs(Pages::NETWORK),
+        |r, access| installer(r, access, parse_wifi_join, Call::WifiJoin),
+    ),
+    put(b"/api/v1/installer/console", SESSION, |r, access| {
+        installer(r, access, parse::<ConsoleToggle>, Call::PutConsole)
     }),
-    get(b"/api/v1/installer/mqtt", |r| {
-        installer(r, ignore_body, InstallerCall::GetMqtt)
+    post(b"/api/v1/installer/console/rapi", SESSION, |r, access| {
+        installer(r, access, parse::<ConsoleRapiRequest>, Call::ConsoleRapi)
     }),
-    put(b"/api/v1/installer/mqtt", |r| {
-        installer(r, parse_mqtt, InstallerCall::PutMqtt)
+    post(
+        b"/api/v1/installer/restart",
+        needs(Pages::NETWORK.with(Pages::FIRMWARE)),
+        |r, access| installer(r, access, parse_empty_object, Call::Restart),
+    ),
+    post(b"/api/v1/installer/factory-reset", SESSION, |r, access| {
+        installer(r, access, parse_factory_reset, Call::FactoryReset)
     }),
-    get(b"/api/v1/installer/measurements", |r| {
-        installer(r, ignore_body, InstallerCall::GetMeasurements)
-    }),
-    put(b"/api/v1/installer/measurements", |r| {
-        installer(r, parse_measurements, InstallerCall::PutMeasurements)
-    }),
-    get(b"/api/v1/installer/vehicle", |r| {
-        installer(r, ignore_body, InstallerCall::GetVehicle)
-    }),
-    put(b"/api/v1/installer/vehicle", |r| {
-        installer(r, parse_vehicle, InstallerCall::PutVehicle)
-    }),
-    get(b"/api/v1/installer/shedding", |r| {
-        installer(r, ignore_body, InstallerCall::GetShedding)
-    }),
-    put(b"/api/v1/installer/shedding", |r| {
-        installer(r, parse_shedding, InstallerCall::PutShedding)
-    }),
-    get(b"/api/v1/installer/solar", |r| {
-        installer(r, ignore_body, InstallerCall::GetSolar)
-    }),
-    put(b"/api/v1/installer/solar", |r| {
-        installer(r, parse_solar, InstallerCall::PutSolar)
-    }),
-    put(b"/api/v1/installer/ap-password", |r| {
-        installer(r, parse_ap_password, InstallerCall::PutApPassword)
-    }),
-    post(b"/api/v1/installer/wifi-scan", |r| {
-        installer(r, parse_empty_object, InstallerCall::WifiScan)
-    }),
-    post(b"/api/v1/installer/wifi-join", |r| {
-        installer(r, parse_wifi_join, Call::WifiJoin)
-    }),
-    put(b"/api/v1/installer/console", |r| {
-        installer(r, parse::<ConsoleToggle>, Call::PutConsole)
-    }),
-    post(b"/api/v1/installer/console/rapi", |r| {
-        installer(r, parse::<ConsoleRapiRequest>, Call::ConsoleRapi)
-    }),
-    post(b"/api/v1/installer/restart", |r| {
-        installer(r, parse_empty_object, Call::Restart)
-    }),
-    post(b"/api/v1/installer/factory-reset", |r| {
-        installer(r, parse_factory_reset, Call::FactoryReset)
-    }),
-    // Streams its body, so `firmware_update::admit` answers it before `dispatch`. The row makes a wrong
-    // method 405; the right one is refused like a gated route (401), then 404.
-    post(firmware_update::PATH, |r| {
-        guard::check_authorization_len(r.authorization).and(Err(ApiError::NotFound))
-    }),
+    // Streams its body, so `firmware_update::admit` answers it before `dispatch`, with the same
+    // access. The row makes a wrong method 405.
+    post(
+        firmware_update::PATH,
+        Some(firmware_update::ACCESS),
+        |_, _| Err(ApiError::NotFound),
+    ),
 ];
 
 /// Builds the call of a request whose path, method, body length and media type are good.
-type Build = for<'a> fn(&Request<'a>) -> Result<Call<'a>, ApiError>;
+type Build = for<'a> fn(&Request<'a>, Access) -> Result<Call<'a>, ApiError>;
 
 struct Endpoint {
     method: &'static [u8],
     path: &'static [u8],
+    access: Option<Access>,
     build: Build,
 }
 
-const fn get(path: &'static [u8], build: Build) -> Endpoint {
+const fn get(path: &'static [u8], access: Option<Access>, build: Build) -> Endpoint {
     Endpoint {
         method: b"GET",
         path,
+        access,
         build,
     }
 }
 
-const fn post(path: &'static [u8], build: Build) -> Endpoint {
+const fn post(path: &'static [u8], access: Option<Access>, build: Build) -> Endpoint {
     Endpoint {
         method: b"POST",
         path,
+        access,
         build,
     }
 }
 
-const fn put(path: &'static [u8], build: Build) -> Endpoint {
+const fn put(path: &'static [u8], access: Option<Access>, build: Build) -> Endpoint {
     Endpoint {
         method: b"PUT",
         path,
+        access,
         build,
     }
 }
@@ -356,47 +466,52 @@ fn route<'a>(req: &Request<'a>) -> Result<Call<'a>, ApiError> {
     if endpoint.method != b"GET" {
         guard::check_content_type(req.content_type)?;
     }
-    (endpoint.build)(req)
+    // A row that is `OPEN` by mistake, with a gated body, still asks for a session.
+    (endpoint.build)(req, endpoint.access.unwrap_or(Access::SESSION))
 }
 
-type Parse<T> = fn(&[u8]) -> Result<T, ApiError>;
+type Parse<'a, T> = fn(&'a [u8]) -> Result<T, ApiError>;
 
-/// Needs an installer session.
-fn installer<'a, T, C: Into<Call<'a>>>(
+/// Needs `access`: an open page, or an installer session.
+fn installer<'a, T, C: Routed<'a>>(
     req: &Request<'a>,
-    parse: Parse<T>,
+    access: Access,
+    parse: Parse<'a, T>,
     call: fn(Gated<'a, T, Authorized>) -> C,
 ) -> Result<Call<'a>, ApiError> {
-    gated(req, parse).map(call).map(Into::into)
+    Ok(call(gated(req, access, parse)).call(access))
 }
 
 /// First PIN without a session while unclaimed, else an installer session.
 fn claim_or_installer<'a, T>(
     req: &Request<'a>,
-    parse: Parse<T>,
+    access: Access,
+    parse: Parse<'a, T>,
     call: fn(Gated<'a, T, PinGate>) -> Call<'a>,
 ) -> Result<Call<'a>, ApiError> {
-    gated(req, parse).map(call)
+    guard::check_authorization_len(req.authorization)?;
+    Ok(call(gated(req, access, parse)))
 }
 
 /// No session needed (login); the lockout still applies.
 fn before_session<'a, T>(
     req: &Request<'a>,
-    parse: Parse<T>,
+    parse: Parse<'a, T>,
     call: fn(Gated<'a, T, LoginGate>) -> Call<'a>,
 ) -> Result<Call<'a>, ApiError> {
-    gated(req, parse).map(call)
+    guard::check_authorization_len(req.authorization)?;
+    Ok(call(gated(req, Access::SESSION, parse)))
 }
 
-/// The body, closed until the handler presents the witness `W`. Only these routes read
-/// `Authorization`; user routes drop it unread (design D8).
-fn gated<'a, T, W>(req: &Request<'a>, parse: Parse<T>) -> Result<Gated<'a, T, W>, ApiError> {
-    guard::check_authorization_len(req.authorization)?;
-    Ok(Gated {
+/// The body, closed until the handler presents the witness `W`. Only these routes look at
+/// `Authorization`; user routes drop it unread (design D8), as an open page does.
+fn gated<'a, T, W>(req: &Request<'a>, access: Access, parse: Parse<'a, T>) -> Gated<'a, T, W> {
+    Gated {
         body: req.body,
         parse,
+        access,
         witness: PhantomData,
-    })
+    }
 }
 
 /// A user command: its body, read at once, then the command it stands for.
@@ -433,26 +548,28 @@ fn session_limit<'a>(req: &Request<'a>) -> Result<Call<'a>, ApiError> {
     }
 }
 
-/// The installer system settings of a PUT, validated by `config`. The document has no Wi-Fi
-/// field, so `system.wifi_ssid` and `system.wifi_psk` are empty placeholders that
-/// [`crate::installer::stage_system`] always replaces with the stored pair (a PUT never changes
-/// the network, I15); likewise `keep_extra_host_names` says `extra_host_names` was absent.
-#[derive(Clone)]
-pub struct SystemUpdate {
-    pub system: SystemConfig,
-    pub keep_extra_host_names: bool,
+/// The part of the system record that a PUT changes, validated by `config`.
+/// [`crate::installer::stage_system`] writes it into the stored record, so that the parts of the
+/// other routes, the network included (I15), are kept (`m3-settings-by-subject` D9).
+#[derive(Clone, Debug)]
+pub enum SystemUpdate {
+    /// `installer/system`.
+    Names {
+        hostname: heapless::String<32>,
+        sntp_server: heapless::String<64>,
+    },
+    /// `installer/voltage`.
+    Voltage { nominal_voltage_mv: u32 },
+    /// `installer/host-names`.
+    ExtraHostNames(heapless::Vec<heapless::String<64>, { config::EXTRA_HOST_NAMES_MAX }>),
 }
 
-impl fmt::Debug for SystemUpdate {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SystemUpdate")
-            .field("nominal_voltage_mv", &self.system.nominal_voltage_mv)
-            .field("hostname", &self.system.hostname)
-            .field("sntp_server", &self.system.sntp_server)
-            .field("extra_host_names", &self.system.extra_host_names)
-            .field("keep_extra_host_names", &self.keep_extra_host_names)
-            .finish()
-    }
+/// The change of `PUT installer/access`: the pages that will not ask for the password, and the
+/// password itself (`m3-settings-by-subject` D6).
+#[derive(Debug)]
+pub struct AccessUpdate {
+    pub open_pages: Pages,
+    pub current_pin: Text<32>,
 }
 
 /// The MQTT connection settings of a PUT, validated by `config`; `settings.measurements` is
@@ -603,27 +720,60 @@ fn parse_energy_reset(body: &[u8]) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// Valid for `config`, and never stored: the parts of the system record that a PUT does not carry.
+const NOT_GIVEN: SystemInput<'static> = SystemInput {
+    nominal_voltage_mv: config::DEFAULT_NOMINAL_VOLTAGE_MV,
+    hostname: "nova",
+    wifi_ssid: "",
+    wifi_psk: "",
+    sntp_server: "",
+    extra_host_names: &[],
+};
+
 fn parse_system(body: &[u8]) -> Result<SystemUpdate, ApiError> {
     let r: InstallerSystemUpdate = parse(body)?;
-    let mut names: heapless::Vec<&str, { config::EXTRA_HOST_NAMES_MAX }> = heapless::Vec::new();
-    for name in r.extra_host_names.iter().flatten() {
-        // Cannot fail: the DTO holds at most as many.
-        let _ = names.push(name.as_str());
-    }
-    // The empty Wi-Fi pair is a placeholder that `config` accepts (no network); `stage_system`
-    // replaces it with the stored one.
     let system = config::validate_system(&SystemInput {
-        nominal_voltage_mv: r.nominal_voltage_mv,
         hostname: &r.hostname,
-        wifi_ssid: "",
-        wifi_psk: "",
         sntp_server: &r.sntp_server,
-        extra_host_names: &names,
+        ..NOT_GIVEN
     })
     .map_err(invalid_field)?;
-    Ok(SystemUpdate {
-        system,
-        keep_extra_host_names: r.extra_host_names.is_none(),
+    Ok(SystemUpdate::Names {
+        hostname: system.hostname,
+        sntp_server: system.sntp_server,
+    })
+}
+
+fn parse_voltage(body: &[u8]) -> Result<SystemUpdate, ApiError> {
+    let InstallerVoltageUpdate { nominal_voltage_mv } = parse(body)?;
+    config::validate_nominal_voltage(nominal_voltage_mv).map_err(invalid_field)?;
+    Ok(SystemUpdate::Voltage { nominal_voltage_mv })
+}
+
+fn parse_host_names(body: &[u8]) -> Result<SystemUpdate, ApiError> {
+    let r: InstallerHostNamesUpdate = parse(body)?;
+    let names: heapless::Vec<&str, { config::EXTRA_HOST_NAMES_MAX }> =
+        r.extra_host_names.iter().map(Text::as_str).collect();
+    let system = config::validate_system(&SystemInput {
+        extra_host_names: &names,
+        ..NOT_GIVEN
+    })
+    .map_err(invalid_field)?;
+    Ok(SystemUpdate::ExtraHostNames(system.extra_host_names))
+}
+
+/// Shape (400), then the names of the pages (422): Access, Electrical installation and Safety are as
+/// unknown as any other.
+fn parse_access(body: &[u8]) -> Result<AccessUpdate, ApiError> {
+    let r: AccessRequest = parse(body)?;
+    let open_pages = r.open_pages.0.ok_or(ApiError::InvalidField {
+        field: "open_pages",
+        min: None,
+        max: None,
+    })?;
+    Ok(AccessUpdate {
+        open_pages,
+        current_pin: r.current_pin,
     })
 }
 
@@ -725,5 +875,7 @@ fn parse_factory_reset(body: &[u8]) -> Result<FactoryReset, ApiError> {
     })
 }
 
+#[cfg(test)]
+mod access_tests;
 #[cfg(test)]
 mod tests;

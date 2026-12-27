@@ -6,7 +6,7 @@ use core::fmt::{self, Write};
 
 use evse_core::constraints::Gate;
 use evse_core::measurement::RangeUnit;
-use heapless::Vec;
+use heapless::{String, Vec};
 use rapi::ConsoleHint;
 use serde::Serialize;
 
@@ -296,10 +296,20 @@ pub struct InstallerSolarDoc {
 /// Body of `GET /installer/system`; secrets are reported only as set or not.
 #[derive(Serialize)]
 pub struct InstallerSystemDoc<'a> {
-    pub nominal_voltage_mv: u32,
     pub hostname: &'a str,
-    pub extra_host_names: &'a [&'a str],
     pub wifi_ssid: &'a str,
     pub wifi_psk_set: bool,
     pub sntp_server: &'a str,
+}
+
+/// Body of `GET /installer/voltage`.
+#[derive(Serialize)]
+pub struct InstallerVoltageDoc {
+    pub nominal_voltage_mv: u32,
+}
+
+/// Body of `GET /installer/host-names`.
+#[derive(Serialize)]
+pub struct InstallerHostNamesDoc<'a> {
+    pub extra_host_names: &'a [String<64>],
 }

@@ -389,6 +389,8 @@ pub fn validate_system(i: &SystemInput<'_>) -> Result<SystemConfig, FieldError> 
             .try_into()
             .map_err(|_| fit("sntp_server", 64))?,
         extra_host_names,
+        voltage_lost: false,
+        extra_host_names_dropped: false,
     })
 }
 

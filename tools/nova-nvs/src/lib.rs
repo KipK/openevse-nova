@@ -23,8 +23,8 @@ use config::{
     encode, validate_ap_psk, validate_installer, validate_mqtt, validate_schedule,
     validate_session_limit, validate_shedding, validate_solar, validate_system, validate_user,
     validate_vehicle, Credentials, EnergyRecord, Installer, MqttInput, MqttMeasurementsInput,
-    Provisioning, Record, RecordKey, Secret, SheddingInput, SolarInput, SystemInput, UserRecord,
-    VehicleInput, DEFAULT_NOMINAL_VOLTAGE_MV,
+    Pages, Provisioning, Record, RecordKey, Secret, SheddingInput, SolarInput, SystemInput,
+    UserRecord, VehicleInput, DEFAULT_NOMINAL_VOLTAGE_MV,
 };
 use evse_core::charger::{LimitValue, Mode, SessionLimit, UserSettings};
 use evse_core::schedule::Schedule;
@@ -197,6 +197,9 @@ pub struct Spec {
     /// The schedule of the user record (m2-schedule-boost D8).
     pub schedule: Option<Schedule>,
     pub installer_pin: Option<String>,
+    /// The pages that do not ask for `installer_pin`, which they need (m3-settings-by-subject D5).
+    /// `None`: Schedule alone, as on a unit where they were never chosen.
+    pub open_pages: Option<Pages>,
     /// Salt of the credentials record. `None`: 16 bytes of the host's `/dev/urandom`.
     pub pin_salt: Option<[u8; 16]>,
     /// Store the user record again until the next store collects garbage (erases a sector), be it of
@@ -457,7 +460,12 @@ fn records(spec: &Spec) -> Result<Vec<Record>, String> {
         let installer_pin = hasher
             .step(u32::MAX)
             .ok_or("installer_pin: hash did not finish")?;
-        out.push(Record::Credentials(Credentials { installer_pin }));
+        out.push(Record::Credentials(Credentials {
+            installer_pin,
+            open_pages: spec.open_pages.unwrap_or(Pages::DEFAULT),
+        }));
+    } else if spec.open_pages.is_some() {
+        return Err("the open pages need an installer_pin: they are stored with it".into());
     }
     if spec.with_energy || spec.aged_for_energy {
         // The sixth key, so the collecting store is the worst case of the map (design A11).
@@ -499,7 +507,7 @@ pub fn ap_psk_matches(image: &[u8], ap_psk: &str) -> Result<Option<bool>, String
 
 /// One line per record of an image, without any secret: the key, whether it decodes and, when it
 /// does, its format; then mode Solar or Scheduled, the session limit, the schedule, the solar
-/// settings and which vehicle topics are set, where they are stored.
+/// settings, which vehicle topics are set and which pages are open, where they are stored.
 pub fn inspect_image(image: &[u8]) -> Result<Vec<String>, String> {
     let mut lines: Vec<String> = load_records(image)?
         .iter()
@@ -518,8 +526,8 @@ pub fn inspect_image(image: &[u8]) -> Result<Vec<String>, String> {
     Ok(lines)
 }
 
-/// What a record says about solar charging, a session limit, a schedule and the vehicle topics, in
-/// the words of the options; empty when it says nothing.
+/// What a record says about solar charging, a session limit, a schedule, the vehicle topics and the
+/// open pages, in the words of the options; empty when it says nothing.
 fn details_of(record: &Record) -> String {
     match record {
         Record::User(user) => {
@@ -573,6 +581,10 @@ fn details_of(record: &Record) -> String {
                 }
             }
             out
+        }
+        Record::Credentials(c) if c.open_pages != Pages::DEFAULT => {
+            let names: Vec<_> = c.open_pages.names().collect();
+            format!(", open pages: {}", names.join(","))
         }
         _ => String::new(),
     }

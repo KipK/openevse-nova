@@ -3,6 +3,7 @@ use std::format;
 use std::io::Read;
 use std::prelude::v1::*;
 
+use config::Pages;
 use evse_core::charger::{LimitValue, SessionLimit};
 use evse_core::schedule::{Change, Schedule, Slot, Slots, Summer, Zone, ZoneName};
 
@@ -72,6 +73,9 @@ options:
   --vehicle-charge-limit-topic T
                               vehicle topics, at most 52 bytes, empty = not subscribed
   --vehicle-range-unit km|mi  unit of the values on the range topic (default km)
+  --open-pages A,B            the pages that do not ask for the installer_pin of --secrets
+                              (default schedule, empty = none): schedule, solar, shedding, vehicle,
+                              network, mqtt, measurements, energy, firmware
   --secrets FILE|-            lines key=value, keys: ap_psk, wifi_psk, installer_pin, mqtt_password
                               (`-` reads stdin; nothing secret is accepted on the command line,
                               and mqtt_password only on stdin);
@@ -211,6 +215,7 @@ fn provision(args: &[String], stdin: &mut dyn Read) -> Result<String, String> {
             "--session-limit-reached" => reached = true,
             "--with-energy" => spec.with_energy = true,
             "--aged-for-energy" => spec.aged_for_energy = true,
+            "--open-pages" => spec.open_pages = Some(pages(&value()?)?),
             "--user-off" => spec.user_off = true,
             "--user-solar" => spec.user_solar = true,
             "--user-scheduled" => spec.user_scheduled = true,
@@ -306,6 +311,16 @@ fn vehicle(spec: &mut Spec) -> &mut VehicleSpec {
 
 fn schedule(spec: &mut Spec) -> &mut Schedule {
     spec.schedule.get_or_insert_default()
+}
+
+/// `A,B`, or nothing for no page.
+fn pages(s: &str) -> Result<Pages, String> {
+    let mut open = Pages::NONE;
+    for name in s.split(',').filter(|_| !s.is_empty()) {
+        let page = Pages::named(name).ok_or(format!("--open-pages {name:?}: see the usage"))?;
+        open = open.with(page);
+    }
+    Ok(open)
 }
 
 /// `DAYS,START,END`; the values are checked with the record.

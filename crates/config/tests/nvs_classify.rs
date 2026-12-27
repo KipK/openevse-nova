@@ -7,7 +7,7 @@ mod common;
 
 use common::provisioning_bytes;
 use config::{
-    classify_nvs, encode, Credentials, NvsContent, PinRecord, Record, Secret, SystemConfig,
+    classify_nvs, encode, Credentials, NvsContent, Pages, PinRecord, Record, Secret, SystemConfig,
     NVS_SECTOR_SIZE,
 };
 use proptest::prelude::*;
@@ -167,9 +167,12 @@ fn nova_sectors() -> Vec<Vec<u8>> {
     };
     let records = [
         encode(&Record::System(system)).unwrap().to_vec(),
-        encode(&Record::Credentials(Credentials { installer_pin: pin }))
-            .unwrap()
-            .to_vec(),
+        encode(&Record::Credentials(Credentials {
+            installer_pin: pin,
+            open_pages: Pages::ALL,
+        }))
+        .unwrap()
+        .to_vec(),
         provisioning_bytes("k7Tq-93xZ_mA"),
     ];
     let mut out = Vec::new();

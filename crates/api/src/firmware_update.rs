@@ -7,27 +7,29 @@
 //! 1. 403 (Host, Origin); 2. 404, 405; 3. 400 (framing, query), 411;
 //! 4. 413 `image_too_large`, or 409 `ota_unavailable` while the OTA state is not published;
 //! 5. 415; 6. access control: 401 (header bound, session), 409 (PIN state), 429 (lockout, a
-//!    verification or a PIN write running);
+//!    verification or a PIN write running), all skipped while the Firmware page is open;
 //! 7. admission, cheap checks first, before the PIN is hashed: 409 `ota_unavailable`, 503 `busy`
 //!    (a factory reset holds its latch), 409 `update_in_progress`, 409 `image_not_confirmed`,
 //!    409 `charge_in_progress` (`m2-ota-not-while-charging` D3), 503 `too_many_clients`, 503
 //!    `busy` (heap, with the held reserve);
 //! 8. the step-up PIN: 401 `pin_required` (not counted), then the hash: 401 `wrong_pin`
-//!    (counted).
+//!    (counted). On an open page it is not asked for, and `Nova-Installer-Pin` is not read
+//!    (`m3-settings-by-subject` D7).
 //!
 //! A refusal at any step drops what the steps before it took: the lockout slot (uncounted), the
 //! update latch and the hub slot. [`Held::matched`] is the only way to an [`Upload`], and it
-//! needs the [`PinMatched`] proof of the PIN check that [`admit`] returned.
+//! needs an [`UploadProof`], from the PIN check or the open page that [`admit`] returned.
 //!
 //! **Glue obligations** (firmware `http.rs`, `config_task.rs`, tasks 3.1 and 3.2):
 //! - branch on `POST` and [`PATH`] before `read_body`, call [`admit`] with the headers, drive the
-//!   returned [`PinCheck`] as the factory reset does (`hash` outside the lock, then
-//!   `InstallerAuth::settle_pin_check`), and give its `Matched` proof to [`Held::matched`];
+//!   [`PinCheck`] of an [`UploadCheck::Pin`] as the factory reset does (`hash` outside the lock,
+//!   then `InstallerAuth::settle_pin_check`), and give its `Matched` proof, or the
+//!   [`UploadCheck::Open`] one, to [`Held::matched`];
 //! - hold the [`Upload`] for the life of the request, whatever happens: its drop releases the
 //!   latch and the hub slot;
 //! - the final foreign check, in the `config` task, is [`final_vehicle_check`] on a link snapshot
 //!   taken after `Link::request_status_now`, with the request time on the link's clock;
-//! - give the PIN's [`PinMatched`] proof, the latest snapshot and a nonzero upload number to
+//! - give the [`UploadProof`], the latest snapshot and a nonzero upload number to
 //!   [`Held::matched`], with no `.await` between taking the snapshot and the call: it repeats the
 //!   charge check and raises the update hold (not for `confirm=foreign-image`); then wake core 1.
 //!   The firmware's `mailbox.next_upload()` must never return 0 (0 is "no hold": `matched`
@@ -41,11 +43,13 @@
 
 use core::cell::Cell;
 
+use config::Pages;
 use evse_core::charger::{charge_in_progress, vehicle_presence, ChargerState};
 use heapless::Vec;
 use rapi::link::{Health, Snapshot as LinkSnapshot};
 use serde::Serialize;
 
+use crate::auth::{Access, OpenPage};
 use crate::error::ApiError;
 use crate::guard::{self, HostPolicy};
 use crate::installer_auth::{InstallerAuth, PinCheck};
@@ -58,6 +62,8 @@ use crate::ws::{Client, Hub, Interface};
 
 /// The one route of this module.
 pub const PATH: &[u8] = b"/api/v1/installer/firmware";
+/// Who may call it: on a protected page, a session with the PIN again.
+pub(crate) const ACCESS: Access = Access::pages(Pages::FIRMWARE);
 /// The only query parameter, and its only value (design D2).
 pub const CONFIRM_FOREIGN: &[u8] = b"confirm=foreign-image";
 /// Longest `Nova-Installer-Pin` value: the base64 of a 32 B PIN, padded.
@@ -255,13 +261,40 @@ pub struct Unit<'a, 'v> {
     pub latch: &'a UpdateLatch,
 }
 
-/// An admitted upload whose PIN is not proven yet. Dropping it undoes the admission.
+/// What the upload still needs before it may stream.
+#[allow(clippy::large_enum_variant)] // returned by value; no allocator to box into
+#[derive(Debug)]
+pub enum UploadCheck {
+    /// The Firmware page is protected: its `Matched` proof, once hashed.
+    Pin(PinCheck),
+    /// The page is open: nothing.
+    Open(UploadProof),
+}
+
+/// Proof that an upload may start: the PIN was given with it, or the Firmware page is open. A
+/// session alone is no proof.
+#[derive(Debug)]
+pub struct UploadProof(());
+
+impl From<PinMatched> for UploadProof {
+    fn from(_: PinMatched) -> Self {
+        Self(())
+    }
+}
+
+impl From<OpenPage> for UploadProof {
+    fn from(_: OpenPage) -> Self {
+        Self(())
+    }
+}
+
+/// An admitted upload without its [`UploadProof`] yet. Dropping it undoes the admission.
 #[must_use = "dropping it ends the admission"]
 #[derive(Debug)]
 pub struct Held<'a>(Upload<'a>);
 
 impl<'a> Held<'a> {
-    /// The PIN check matched: the upload may stream. In this one synchronous call (design D3
+    /// The upload may stream. In this one synchronous call (design D3
     /// steps 3 and 4) it checks for a charge again on the latest snapshot, 409
     /// `charge_in_progress` with nothing raised, then raises the update hold for upload
     /// `number` (no hold for `confirm=foreign-image`). The check and the raise cannot be parted
@@ -269,7 +302,7 @@ impl<'a> Held<'a> {
     /// the latch. 503 `busy`, nothing raised, for `number` 0, which means "no hold" to core 1.
     pub fn matched(
         mut self,
-        _proof: PinMatched,
+        _proof: UploadProof,
         view: Option<&ChargerView<'_>>,
         number: u32,
     ) -> Result<Upload<'a>, ApiError> {
@@ -396,7 +429,7 @@ pub fn admit<'a>(
     unit: &Unit<'a, '_>,
     auth: &mut InstallerAuth,
     now_ms: u64,
-) -> Result<(PinCheck, Held<'a>), ApiError> {
+) -> Result<(UploadCheck, Held<'a>), ApiError> {
     guard::check_host_origin(policy, req.host, req.origin)?;
     if req.path != PATH {
         return Err(ApiError::NotFound);
@@ -419,7 +452,6 @@ pub fn admit<'a>(
         }
     }
     check_octet_stream(req.content_type)?;
-    guard::check_authorization_len(req.authorization)?;
     let (check, admitted) =
         auth.begin_firmware_update(req.authorization, req.installer_pin, now_ms, || {
             admission(unit, &ota, length, foreign_confirmed)

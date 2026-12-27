@@ -41,8 +41,7 @@ pub fn admit(
     authorization: Option<&[u8]>,
     now_ms: u64,
 ) -> Result<ScanRequest, ApiError> {
-    let authorized = auth.authorize(authorization, now_ms)?;
-    call.open(&authorized)?;
+    auth.open(call, authorization, now_ms)?;
     Ok(ScanRequest(()))
 }
 

@@ -131,7 +131,7 @@ impl Bench {
     fn import_body(&mut self, body: &str) -> Result<EnergyImport, ApiError> {
         self.rig
             .installer_call("POST", IMPORT, body, |_, call, authorized| {
-                let Call::Installer(InstallerCall::ImportEnergy(gated)) = call else {
+                let Call::Installer(InstallerCall::ImportEnergy(gated), _) = call else {
                     panic!("not the import route")
                 };
                 gated.open(authorized)
@@ -141,7 +141,7 @@ impl Bench {
     fn reset_body(&mut self, body: &str) -> Result<(), ApiError> {
         self.rig
             .installer_call("POST", RESET, body, |_, call, authorized| {
-                let Call::Installer(InstallerCall::ResetEnergy(gated)) = call else {
+                let Call::Installer(InstallerCall::ResetEnergy(gated), _) = call else {
                     panic!("not the reset route")
                 };
                 gated.open(authorized)
@@ -164,7 +164,7 @@ impl Bench {
     ) -> Exchange {
         self.rig
             .installer_call("GET", ENERGY, "", |_, call, authorized| {
-                let Call::Installer(InstallerCall::GetEnergy(gated)) = call else {
+                let Call::Installer(InstallerCall::GetEnergy(gated), _) = call else {
                     panic!("not the energy GET")
                 };
                 gated.open(authorized)
@@ -345,15 +345,20 @@ fn the_energy_routes_need_an_installer_session() {
         // Refused before the body is read, whatever it holds.
         let req = crate::samples::request(method, path, "garbage");
         let call = crate::samples::route(&req).expect("routed");
-        assert!(matches!(call, Call::Installer(_)));
+        let Call::Installer(_, access) = call else {
+            panic!("not an installer route")
+        };
         let now = b.now();
-        assert!(b.rig.auth.authorize(None, now).is_err(), "no token: {path}");
         assert!(
-            b.rig.auth.authorize(Some(&forged), now).is_err(),
+            b.rig.auth.authorize(access, None, now).is_err(),
+            "no token: {path}"
+        );
+        assert!(
+            b.rig.auth.authorize(access, Some(&forged), now).is_err(),
             "a token that is no installer session: {path}"
         );
         assert!(
-            b.rig.auth.authorize(Some(&valid), now).is_ok(),
+            b.rig.auth.authorize(access, Some(&valid), now).is_ok(),
             "an installer session passes: {path}"
         );
     }

@@ -135,8 +135,9 @@ const fn payload_error_name(e: PayloadError) -> &'static str {
 /// client id when it was empty. The stored measurements stay (422 `base_topic` if it would cover
 /// one of their topics).
 /// 503 `busy` during a factory reset or while another MQTT job is staged; 409
-/// `image_not_confirmed` before the image mark (nothing queued); 422 `password` when a kept password would
-/// be left without a user (after the 503 and 409 checks).
+/// `image_not_confirmed` before the image mark (nothing queued); after them, 422 `password` when a
+/// kept password would be left without a user, or would go to another host or port than the one it
+/// was typed for (`m3-settings-by-subject` D11).
 pub fn stage_mqtt(
     config: &mut ConfigManager,
     slots: &Slots,
@@ -153,14 +154,22 @@ pub fn stage_mqtt(
         keep_accept_commands,
         default_client_id,
     } = update;
+    config.mqtt_stage_allowed().map_err(stage_error)?;
     if default_client_id {
         settings.client_id = MqttSettings::fail_safe(device_id).client_id;
     }
     if keep_password {
-        // A kept password with an empty user is refused by the manager's own encode check, as a
-        // `StageError::Invalid` that comes after its 503 and 409 checks: those win, and nothing is
-        // staged.
-        settings.password = config.mqtt().password.clone();
+        let stored = config.mqtt();
+        let moved = settings.host != stored.host || settings.port != stored.port;
+        if moved && stored.password.is_set() {
+            return Err(ApiError::InvalidField {
+                field: "password",
+                min: None,
+                max: None,
+            });
+        }
+        // With an empty user, the manager's own encode check refuses it.
+        settings.password = stored.password.clone();
     }
     if keep_home_assistant {
         settings.home_assistant = config.mqtt().home_assistant;

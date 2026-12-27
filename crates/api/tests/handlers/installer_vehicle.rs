@@ -1,5 +1,6 @@
 //! `m3-vehicle-data` task 3.3: `installer/vehicle` (the four topics, the unit, the readings and the
 //! refused topics), L1, through the [`Rig`] of `installer` and the helpers of `installer_mqtt`.
+use api::auth::Access;
 use api::error::ApiError;
 use api::mqtt::dispatch::{dispatch, vehicle_bits, ReadingCells, SessionRx};
 use api::mqtt::resource::{
@@ -44,7 +45,7 @@ fn topics_of(settings: &VehicleSettings) -> [&str; 4] {
 fn get_with(rig: &mut Rig, session: SessionStatus, cells: &ReadingCells, now_ms: u64) -> Exchange {
     let ex = rig
         .installer_call("GET", PATH, "", |rig, call, authorized| {
-            let Call::Installer(InstallerCall::GetVehicle(gated)) = call else {
+            let Call::Installer(InstallerCall::GetVehicle(gated), _) = call else {
                 panic!("not the vehicle GET")
             };
             gated.open(authorized)?;
@@ -67,7 +68,7 @@ fn get(rig: &mut Rig, cells: &ReadingCells, now_ms: u64) -> Exchange {
 
 fn stage(rig: &mut Rig, body: &str) -> Result<(), ApiError> {
     rig.installer_call("PUT", PATH, body, |rig, call, authorized| {
-        let Call::Installer(InstallerCall::PutVehicle(gated)) = call else {
+        let Call::Installer(InstallerCall::PutVehicle(gated), _) = call else {
             panic!("not the vehicle PUT")
         };
         let settings = gated.open(authorized)?;
@@ -211,9 +212,14 @@ fn scenario_without_a_session() {
     for (method, body) in [("GET", String::new()), ("PUT", four())] {
         let req = request(method, PATH, &body);
         let call = route(&req).expect("routed");
-        assert!(matches!(call, Call::Installer(_)), "{method}");
+        let Call::Installer(_, access) = call else {
+            panic!("not an installer route")
+        };
         for header in [None, Some(&b"Bearer nope"[..])] {
-            let e = rig.auth.authorize(header, rig.now()).expect_err("refused");
+            let e = rig
+                .auth
+                .authorize(access, header, rig.now())
+                .expect_err("refused");
             let ex = error_exchange(e);
             assert_declared(method, PATH, &ex);
             assert_eq!(ex.status, 401);
@@ -223,7 +229,7 @@ fn scenario_without_a_session() {
     let mut unclaimed = Rig::boot(Default::default());
     let e = unclaimed
         .auth
-        .authorize(None, unclaimed.now())
+        .authorize(Access::SESSION, None, unclaimed.now())
         .expect_err("refused");
     let ex = error_exchange(e);
     assert_declared("GET", PATH, &ex);

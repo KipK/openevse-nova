@@ -190,11 +190,20 @@ pub struct EnergyResetRequest {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct InstallerSystemUpdate {
-    pub nominal_voltage_mv: u32,
     pub hostname: Text<32>,
-    #[serde(default, deserialize_with = "present")]
-    pub extra_host_names: Option<heapless::Vec<Text<64>, { config::EXTRA_HOST_NAMES_MAX }>>,
     pub sntp_server: Text<64>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstallerVoltageUpdate {
+    pub nominal_voltage_mv: u32,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstallerHostNamesUpdate {
+    pub extra_host_names: heapless::Vec<Text<64>, { config::EXTRA_HOST_NAMES_MAX }>,
 }
 
 #[derive(Deserialize, Serialize)]

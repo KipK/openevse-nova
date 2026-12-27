@@ -52,11 +52,12 @@ use api::reset::{self, Progress, ResetFlow};
 use api::route::{dispatch, Call, InstallerCall, Request};
 use api::session::{ABSOLUTE_TIMEOUT_S, IDLE_TIMEOUT_S};
 use api::state::{
-    info_doc, state_doc, FlashErases, NetworkView, Snapshot, StateContext, PUBLISH_PERIOD_MS,
+    info_doc, state_doc, FlashErases, NetworkView, SettingsView, Snapshot, StateContext,
+    PUBLISH_PERIOD_MS,
 };
 use api::ws::{Client, Hub, Interface, MAX_CLIENTS};
 use config::clock::ClockStatus;
-use config::{Completion, ConfigManager, InstallerTicket, Op as FlashOp, RecordKey, Step};
+use config::{Completion, ConfigManager, InstallerTicket, Op as FlashOp, Pages, RecordKey, Step};
 use evse_core::charger::{Accepted, ChargeStatus, Command, MIN_LIMIT_MA, MIN_OFF_MS};
 use link_support::{Cause, FakeController};
 use proptest::prelude::*;
@@ -66,6 +67,12 @@ use contract_doc::assert_declared;
 use samples::{error_exchange, exchange, request, sample, Exchange, POLICY};
 
 const PIN: &str = "482916";
+/// What `info` shows of the settings of this unit.
+const SETTINGS: SettingsView = SettingsView {
+    hostname: "nova-a1b2c3",
+    open_pages: Pages::DEFAULT,
+    phases: None,
+};
 /// PBKDF2 iterations of a new PIN record: few, the test hashes dozens of PINs.
 const PIN_ITERATIONS: u32 = 1000;
 /// The channel from the network core to core 1 (design D4): a full one is 503 `busy`.
@@ -866,16 +873,15 @@ impl Unit {
         let header = self.header.clone();
         let req = req_with(header.as_deref(), "PUT", PATH, &body);
         let call = match dispatch(&POLICY, &req) {
-            Ok(Call::Installer(InstallerCall::PutLimits(g))) => g,
+            Ok(Call::Installer(InstallerCall::PutLimits(g), _)) => g,
             Ok(_) => panic!("not the limits route"),
             Err(e) => return self.refuse("limits", "PUT", PATH, e),
         };
         let now = self.now();
         let staged = self
             .auth
-            .authorize(req.authorization, now)
-            .and_then(|authorized| {
-                let installer = call.open(&authorized)?;
+            .open(call, req.authorization, now)
+            .and_then(|installer| {
                 self.applier
                     .stage(&mut self.config, self.slots, now, installer)
             });
@@ -908,16 +914,12 @@ impl Unit {
         let header = self.header.clone();
         let req = req_with(header.as_deref(), "GET", PATH, "");
         let call = match dispatch(&POLICY, &req) {
-            Ok(Call::Installer(InstallerCall::GetLimits(g))) => g,
+            Ok(Call::Installer(InstallerCall::GetLimits(g), _)) => g,
             Ok(_) => panic!("not the limits route"),
             Err(e) => return self.refuse("limits", "GET", PATH, e),
         };
         let now = self.now();
-        match self
-            .auth
-            .authorize(req.authorization, now)
-            .and_then(|authorized| call.open(&authorized))
-        {
+        match self.auth.open(call, req.authorization, now) {
             Ok(()) => {
                 let view = self.applier.view(&self.config);
                 let ex = exchange(|buf| render_limits(view, buf));
@@ -1043,7 +1045,7 @@ impl Unit {
                 "0.1.0",
                 "2026-12-08.g1a2b3c4",
                 [0x24, 0xa1, 0xb2, 0xa1, 0xb2, 0xc3],
-                "nova-a1b2c3",
+                SETTINGS,
                 FlashErases::default(),
                 None,
                 NetworkView::default(),
@@ -1490,7 +1492,7 @@ fn scenario_console_subscription_round_trip_over_the_event_stream() {
             "0.1.0",
             "2026-12-08.g1a2b3c4",
             [0x24, 0xa1, 0xb2, 0xa1, 0xb2, 0xc3],
-            "nova-a1b2c3",
+            SETTINGS,
             FlashErases::default(),
             None,
             NetworkView::default(),

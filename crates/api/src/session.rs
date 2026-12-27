@@ -125,14 +125,15 @@ impl Sessions {
         Ok(Authorized::from_session(&LiveSession(())))
     }
 
-    /// Proof that the header names a live session, for [`Sessions::grant`]. Unlike
-    /// [`Sessions::authorize`] it does not refresh the idle timer.
-    pub(crate) fn live(
+    /// [`Sessions::authorize`] without refreshing the idle timer, for the grant of an installer
+    /// command.
+    pub(crate) fn check(
         &mut self,
         authorization: Option<&[u8]>,
         now_ms: u64,
-    ) -> Result<LiveSession, ApiError> {
-        self.find(authorization, now_ms).map(|_| LiveSession(()))
+    ) -> Result<Authorized, ApiError> {
+        self.find(authorization, now_ms)?;
+        Ok(Authorized::from_session(&LiveSession(())))
     }
 
     /// Ends the session the header names; its token gets 401 afterwards.
@@ -378,7 +379,10 @@ mod tests {
         };
         let r = request(b"GET", b"/api/v1/installer/limits", b"");
         let call = dispatch(&policy, &r).unwrap();
-        assert!(matches!(call, Call::Installer(InstallerCall::GetLimits(_))));
+        assert!(matches!(
+            call,
+            Call::Installer(InstallerCall::GetLimits(_), _)
+        ));
         let mut s = Sessions::new();
         let err = s.authorize(r.authorization, 0).unwrap_err();
         assert_eq!((err.status(), err.code()), (401, "unauthorized"));

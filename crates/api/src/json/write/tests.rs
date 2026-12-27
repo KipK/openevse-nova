@@ -3,7 +3,7 @@
 use std::{any::type_name, cell::RefCell, collections::BTreeSet, string::String, vec, vec::Vec};
 
 use config::clock::ClockStatus;
-use config::{MqttSettings, PinStatus, SystemConfig, VehicleSettings, Warnings};
+use config::{MqttSettings, Pages, PinStatus, SystemConfig, VehicleSettings, Warnings};
 use evse_core::charger::{
     BoostView, ButtonAction, Charger, ChargerConfig, ControllerFault, ControllerHealth, Event,
     EventKind, LimitValue, LinkStatus, SessionLimit, SessionLimitView, TemporarySetting,
@@ -29,8 +29,8 @@ use crate::mqtt::resource::{self, ConnectionState, MqttView, SessionStatus, Vehi
 use crate::render::{self, BufferFull, LoginResult};
 use crate::state::{
     info_doc, state_doc, AccessPointLink, ControllerVersion, EnergyView, FirmwareProgress,
-    FlashErases, InfoDoc, JoinReason, JoinView, NetworkView, ScheduleView, SheddingView, Snapshot,
-    SolarView, StateContext, StationLink, VehicleView,
+    FlashErases, InfoDoc, JoinReason, JoinView, NetworkView, ScheduleView, SettingsView,
+    SheddingView, Snapshot, SolarView, StateContext, StationLink, VehicleView,
 };
 use crate::ws::{render_event, Session, FRAME_BUF};
 
@@ -204,7 +204,11 @@ fn info(full: bool) -> InfoDoc<'static> {
         "0.1.0",
         "main",
         [0, 1, 2, 0xfd, 0xfe, 0xff],
-        "nova",
+        SettingsView {
+            hostname: "nova",
+            open_pages: if full { Pages::ALL } else { Pages::NONE },
+            phases: full.then_some(3),
+        },
         FlashErases::default(),
         full.then_some(controller),
         if full {
@@ -324,13 +328,15 @@ fn answers() {
     at_every_length(|buf| installer::render_restart_required(Ok(()), buf));
     let mut system = SystemConfig::fail_safe([1, 2, 3]);
     at_every_length(|buf| installer::render_system(&system, buf));
+    at_every_length(|buf| installer::render_voltage(&system, buf));
+    at_every_length(|buf| installer::render_host_names(&system, buf));
     for name in ["nova.lan", "nova.fritz.box"] {
         system
             .extra_host_names
             .push(name.try_into().unwrap())
             .unwrap();
     }
-    at_every_length(|buf| installer::render_system(&system, buf));
+    at_every_length(|buf| installer::render_host_names(&system, buf));
 }
 
 fn mqtt() {
@@ -388,7 +394,7 @@ fn errors() {
 }
 
 /// Every type given to [`to_slice`] outside the tests.
-const DOCUMENTS: [&str; 25] = [
+const DOCUMENTS: [&str; 27] = [
     "Accepted",
     "AcceptedDoc",
     "AnswerDoc",
@@ -399,10 +405,12 @@ const DOCUMENTS: [&str; 25] = [
     "EventFrame",
     "InfoDoc",
     "InfoFrame",
+    "InstallerHostNamesDoc",
     "InstallerLimitsDoc",
     "InstallerSheddingDoc",
     "InstallerSolarDoc",
     "InstallerSystemDoc",
+    "InstallerVoltageDoc",
     "LoginResult",
     "MeasurementsDoc",
     "MqttDoc",

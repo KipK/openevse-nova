@@ -1,5 +1,6 @@
 //! `m2-mqtt-client` tasks 4.1 and 4.2, `m2-measurements-page` 2.2: `installer/mqtt` (strict body, kept/replaced/cleared
 //! password, the image mark, the status block), L1, through the [`Rig`] of `installer`.
+use api::auth::Access;
 use api::mqtt::dispatch::{configured_bits, ReadingCells};
 use api::mqtt::reconnect::ErrorKind;
 use api::mqtt::resource::{
@@ -8,6 +9,7 @@ use api::mqtt::resource::{
 use api::route::{Call, InstallerCall};
 use config::{decode_mqtt, RecordKey};
 use evse_core::charger::{Command, Mode};
+use proptest::prelude::*;
 
 use crate::contract::assert_declared;
 use crate::installer::Rig;
@@ -32,7 +34,7 @@ pub fn stored(rig: &Rig) -> config::MqttSettings {
 fn get_with(rig: &mut Rig, session: SessionStatus, cells: &ReadingCells, now_ms: u64) -> Exchange {
     let ex = rig
         .installer_call("GET", MQTT, "", |rig, call, authorized| {
-            let Call::Installer(InstallerCall::GetMqtt(gated)) = call else {
+            let Call::Installer(InstallerCall::GetMqtt(gated), _) = call else {
                 panic!("not the MQTT GET")
             };
             gated.open(authorized)?;
@@ -65,7 +67,7 @@ pub fn apply(rig: &Rig, cells: &ReadingCells, result: &Result<(), ApiError>) {
 fn put(rig: &mut Rig, body: &str, flash_ok: bool, debug: &mut Vec<String>) -> Exchange {
     let staged = rig.installer_call("PUT", MQTT, body, |rig, call, authorized| {
         debug.push(format!("{call:?}"));
-        let Call::Installer(InstallerCall::PutMqtt(gated)) = call else {
+        let Call::Installer(InstallerCall::PutMqtt(gated), _) = call else {
             panic!("not the MQTT PUT")
         };
         let update = gated.open(authorized)?;
@@ -131,11 +133,14 @@ fn scenario_no_installer_session() {
     let mut rig = rig();
     with_password(&mut rig);
     let req = crate::samples::request("GET", MQTT, "");
-    let Ok(Call::Installer(InstallerCall::GetMqtt(_))) = crate::samples::route(&req) else {
+    let Ok(Call::Installer(InstallerCall::GetMqtt(_), access)) = crate::samples::route(&req) else {
         panic!("not the MQTT GET")
     };
     for header in [None, Some(&b"Bearer nope"[..])] {
-        let e = rig.auth.authorize(header, rig.now()).expect_err("refused");
+        let e = rig
+            .auth
+            .authorize(access, header, rig.now())
+            .expect_err("refused");
         let ex = error_exchange(e);
         assert_declared("GET", MQTT, &ex);
         assert_eq!(ex.status, 401);
@@ -147,14 +152,14 @@ fn scenario_no_installer_session() {
     // The same for the PUT.
     let body = doc("");
     let req = crate::samples::request("PUT", MQTT, &body);
-    let Ok(Call::Installer(InstallerCall::PutMqtt(_))) = crate::samples::route(&req) else {
+    let Ok(Call::Installer(InstallerCall::PutMqtt(_), _)) = crate::samples::route(&req) else {
         panic!("not the MQTT PUT")
     };
     // An unclaimed unit: 409 pin_not_set.
     let mut unclaimed = Rig::boot(Default::default());
     let e = unclaimed
         .auth
-        .authorize(None, unclaimed.now())
+        .authorize(Access::SESSION, None, unclaimed.now())
         .expect_err("refused");
     let ex = error_exchange(e);
     assert_declared("GET", MQTT, &ex);
@@ -262,15 +267,15 @@ fn scenario_password_kept() {
     let mut rig = rig();
     with_password(&mut rig);
     let mut debug = Vec::new();
-    let body = doc("").replace("broker.lan", "other.lan");
+    let body = doc("").replace("nova/garage", "nova/car");
     let ex = put(&mut rig, &body, true, &mut debug);
     sample("InstallerMqtt", "password_kept", &ex);
     assert_eq!(ex.status, 200, "{}", ex.body);
-    assert!(ex.body.contains(r#""host":"other.lan""#));
+    assert!(ex.body.contains(r#""base_topic":"nova/car""#));
     assert!(ex.body.contains(r#""password_set":true"#));
     let s = stored(&rig);
     assert_eq!(s.password.expose(), PASSWORD.as_bytes());
-    assert_eq!(s.host.as_str(), "other.lan");
+    assert_eq!(s.base_topic.as_str(), "nova/car");
     assert!(!ex.body.contains(PASSWORD));
 }
 
@@ -427,7 +432,7 @@ fn storage_failure_changes_nothing_and_busy_is_503() {
     let mut debug = Vec::new();
     let ex = put(
         &mut rig,
-        &doc("").replace("broker.lan", "x.lan"),
+        &doc("").replace("nova-garage", "nova-car"),
         false,
         &mut debug,
     );
@@ -444,7 +449,7 @@ fn storage_failure_changes_nothing_and_busy_is_503() {
     );
     // A job still staged: 503 busy, nothing queued behind it.
     let staged = rig.installer_call("PUT", MQTT, &doc(""), |rig, call, authorized| {
-        let Call::Installer(InstallerCall::PutMqtt(gated)) = call else {
+        let Call::Installer(InstallerCall::PutMqtt(gated), _) = call else {
             panic!("not the MQTT PUT")
         };
         stage_mqtt(
@@ -559,7 +564,7 @@ fn a_kept_password_without_a_user_is_refused_after_the_other_refusals() {
     let mut debug = Vec::new();
     // A job already staged: 503 busy.
     rig.installer_call("PUT", MQTT, &doc(""), |rig, call, authorized| {
-        let Call::Installer(InstallerCall::PutMqtt(gated)) = call else {
+        let Call::Installer(InstallerCall::PutMqtt(gated), _) = call else {
             panic!("not the MQTT PUT")
         };
         stage_mqtt(
@@ -722,4 +727,145 @@ fn scenario_rules_corrected() {
         "{}",
         ex.body
     );
+}
+
+// ---- m3-settings-by-subject 2.6 (D11, I5): the password goes where it was typed for ------------
+
+/// [`doc`] for a broker at another address.
+fn doc_at(host: &str, port: u16, extra: &str) -> String {
+    doc(extra)
+        .replace("broker.lan", host)
+        .replace("1883", &port.to_string())
+}
+
+/// Nothing stored, nothing on its way to flash, and the settings in force are the old ones.
+fn assert_unchanged(rig: &mut Rig, before: &Rig) {
+    assert_eq!(rig.flash, before.flash);
+    assert_eq!(rig.config.mqtt(), before.config.mqtt());
+    let now = rig.now();
+    assert!(rig.config.poll_write(now).is_none(), "a write is staged");
+}
+
+#[test]
+fn scenario_another_broker_without_the_password() {
+    let mut claimed = rig();
+    with_password(&mut claimed);
+    let mut open = claimed.with_every_page_open();
+    open.config.image_confirmed();
+    let mut debug = Vec::new();
+    for rig in [&mut claimed, &mut open] {
+        let before = Rig::boot(rig.flash.clone());
+        for (host, port) in [
+            ("evil.lan", 1883),
+            ("broker.lan", 1884),
+            ("evil.lan", 1884),
+            // Compared as it is written.
+            ("Broker.lan", 1883),
+        ] {
+            // Twice: a refused address is not the one in force.
+            for _ in 0..2 {
+                let ex = put(rig, &doc_at(host, port, ""), true, &mut debug);
+                assert_eq!(
+                    (ex.status, ex.body.as_str()),
+                    (422, invalid_field_body("password", None).as_str()),
+                    "{host}:{port}"
+                );
+                sample("InstallerMqtt", "password_other_broker", &ex);
+                assert_unchanged(rig, &before);
+            }
+        }
+        // The address in force still keeps it.
+        let ex = put(rig, &doc(""), true, &mut debug);
+        assert_eq!(ex.status, 200, "{}", ex.body);
+        assert_eq!(stored(rig).password.expose(), PASSWORD.as_bytes());
+    }
+    assert!(debug.iter().all(|shown| !shown.contains(PASSWORD)));
+}
+
+#[test]
+fn another_broker_with_a_password_or_without_one() {
+    let mut debug = Vec::new();
+    let mut rig = rig();
+    with_password(&mut rig);
+    let typed = doc_at("other.lan", 8883, r#","password":"second-secret""#);
+    let ex = put(&mut rig, &typed, true, &mut debug);
+    assert_eq!(ex.status, 200, "{}", ex.body);
+    assert_eq!(stored(&rig).password.expose(), b"second-secret");
+    // Back to the first address: the password was typed for the second.
+    let back = put(&mut rig, &doc(""), true, &mut debug);
+    assert_eq!(back.status, 422);
+    // Cleared with the address, and then there is nothing to ask for any more.
+    let cleared = doc_at("third.lan", 1883, r#","password":"""#);
+    let ex = put(&mut rig, &cleared, true, &mut debug);
+    assert_eq!(ex.status, 200, "{}", ex.body);
+    let ex = put(&mut rig, &doc_at("fourth.lan", 1885, ""), true, &mut debug);
+    assert_eq!(ex.status, 200, "{}", ex.body);
+    let s = stored(&rig);
+    assert_eq!((s.host.as_str(), s.port), ("fourth.lan", 1885));
+    assert!(!s.password.is_set());
+}
+
+/// The 503 and the 409 come first, as for the rule on the user.
+#[test]
+fn another_broker_is_refused_after_the_other_refusals() {
+    let mut first = rig();
+    with_password(&mut first);
+    let moved = doc_at("evil.lan", 1883, "");
+    // A restart: the image mark is not set yet.
+    let mut rig = Rig::boot(first.flash.clone());
+    let ex = put(&mut rig, &moved, true, &mut Vec::new());
+    assert!(ex.body.contains("image_not_confirmed"), "{}", ex.body);
+    rig.config.image_confirmed();
+    rig.installer_call("PUT", MQTT, &doc(""), |rig, call, authorized| {
+        let Call::Installer(InstallerCall::PutMqtt(gated), _) = call else {
+            panic!("not the MQTT PUT")
+        };
+        stage_mqtt(
+            &mut rig.config,
+            rig.slots,
+            gated.open(authorized)?,
+            DEVICE_ID,
+        )
+    })
+    .expect("staged");
+    let ex = put(&mut rig, &moved, true, &mut Vec::new());
+    assert!(ex.body.contains("busy"), "{}", ex.body);
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(500))]
+
+    /// I5, whatever is put and whatever flash does: a stored password is with the address of the PUT
+    /// that carried it.
+    #[test]
+    fn a_stored_password_stays_with_its_address(
+        puts in proptest::collection::vec(
+            (0usize..2, 1883u16..1885, proptest::option::of(0usize..3), any::<bool>()),
+            1..12,
+        ),
+    ) {
+        let mut rig = rig();
+        let mut typed_for = None;
+        for (host, port, password, flash_ok) in puts {
+            let host = ["a.lan", "b.lan"][host];
+            let secret = password.map(|n| ["", "first", "second"][n]);
+            let field = secret.map_or(String::new(), |s| format!(r#","password":"{s}""#));
+            let ex = put(&mut rig, &doc_at(host, port, &field), flash_ok, &mut Vec::new());
+            if ex.status == 200 {
+                if let Some(secret) = secret {
+                    typed_for = (!secret.is_empty()).then_some((secret, host, port));
+                }
+            } else {
+                prop_assert!(!flash_ok || ex.status == 422, "{}", ex.body);
+            }
+            let s = rig.config.mqtt();
+            match typed_for {
+                Some((secret, host, port)) => {
+                    prop_assert_eq!(s.password.expose(), secret.as_bytes());
+                    prop_assert_eq!((s.host.as_str(), s.port), (host, port));
+                }
+                None => prop_assert!(!s.password.is_set()),
+            }
+        }
+    }
 }

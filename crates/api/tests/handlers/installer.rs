@@ -6,6 +6,7 @@
 //! a "lost" doorbell is removed from the channel unread.
 use std::collections::{BTreeMap, VecDeque};
 
+use api::auth::Access;
 use api::error::ApiError;
 use api::installer::{
     apply_to_charger, render_limits, render_put_limits, Applier, Doorbell, LimitsView, PutPoll,
@@ -15,11 +16,14 @@ use api::installer_auth::{InstallerAuth, LoginStep};
 use api::pin::PinHasher;
 use api::queue::Slots;
 use api::route::{dispatch, Call, InstallerCall, Request};
-use api::state::{state_doc, Snapshot, StateContext};
+use api::state::{
+    info_doc, state_doc, FlashErases, NetworkView, SettingsView, Snapshot, StateContext,
+};
 use config::clock::ClockStatus;
 use config::{
-    decode_installer, decode_user, encode, validate_installer, Completion, ConfigManager,
-    Credentials, InstallerTicket, Op, Record, RecordKey, Step, SystemConfig, RETRY_MS,
+    decode_credentials, decode_installer, decode_user, encode, validate_installer, Completion,
+    ConfigManager, Credentials, InstallerTicket, Op, Pages, Record, RecordKey, Step, SystemConfig,
+    RETRY_MS,
 };
 use evse_core::charger::{Command, Mode};
 use proptest::prelude::*;
@@ -41,7 +45,57 @@ fn credentials() -> Vec<u8> {
         .expect("a valid PIN")
         .step(u32::MAX)
         .expect("one step hashes it all");
-    record(&Record::Credentials(Credentials { installer_pin }))
+    record(&Record::Credentials(Credentials {
+        installer_pin,
+        open_pages: Pages::DEFAULT,
+    }))
+}
+
+/// m3-settings-by-subject 2.5: what `info` says of the pages and the phases, by the state of the unit.
+#[test]
+fn info_shows_the_pages_open_now_and_the_chosen_phases() {
+    let shown = |rig: &Rig, case: &str| {
+        let settings = SettingsView {
+            hostname: rig.config.system().hostname.as_str(),
+            open_pages: rig.auth.open_pages(),
+            phases: rig.config.chosen_phases(),
+        };
+        let network = NetworkView::default();
+        let doc = info_doc(
+            "0.1.0",
+            "build",
+            [1; 6],
+            settings,
+            FlashErases::default(),
+            None,
+            network,
+        );
+        let ex = exchange(|b| api::render::json(200, &doc, b));
+        assert_declared("GET", "/api/v1/info", &ex);
+        sample("Info", case, &ex);
+        let at = ex.body.find(r#""open_pages""#).expect("the field");
+        ex.body[at..].to_string()
+    };
+    let claimed = Rig::bare(Some(32_000), None);
+    assert_eq!(
+        shown(&claimed, "pages_default"),
+        r#""open_pages":["schedule"],"phases":1}"#
+    );
+    assert_eq!(
+        shown(&claimed.with_every_page_open(), "pages_all"),
+        r#""open_pages":["schedule","solar","shedding","vehicle","network","mqtt","measurements","energy","firmware"],"phases":1}"#
+    );
+    let fresh = Rig::boot(BTreeMap::new());
+    assert_eq!(
+        shown(&fresh, "pages_no_password"),
+        r#""open_pages":["schedule"],"phases":null}"#
+    );
+    let mut flash = claimed.flash.clone();
+    flash.remove(&(RecordKey::Credentials as u8));
+    assert_eq!(
+        shown(&Rig::boot(flash), "pages_lost"),
+        r#""open_pages":[],"phases":1}"#
+    );
 }
 
 /// The firmware around one applier. Every response it renders goes through `assert_declared`.
@@ -87,6 +141,8 @@ pub struct Rig {
     /// PUTs staged so far.
     pub stages: usize,
     session: Option<Vec<u8>>,
+    /// The client sends no token.
+    pub anonymous: bool,
 }
 
 impl Rig {
@@ -113,6 +169,27 @@ impl Rig {
             );
         }
         Rig::boot(flash)
+    }
+
+    /// Restarted with every page that can be open, and a client without a token.
+    pub fn with_every_page_open(&self) -> Rig {
+        self.with_open_pages(Pages::ALL)
+    }
+
+    /// Restarted with only `open_pages` open, and a client without a token.
+    pub fn with_open_pages(&self, open_pages: Pages) -> Rig {
+        let mut flash = self.flash.clone();
+        let credentials = flash[&(RecordKey::Credentials as u8)].as_slice();
+        let choice = Credentials {
+            open_pages,
+            ..decode_credentials(credentials).expect("readable")
+        };
+        let choice = record(&Record::Credentials(choice));
+        flash.insert(RecordKey::Credentials as u8, choice);
+        Rig {
+            anonymous: true,
+            ..Rig::boot(flash)
+        }
     }
 
     /// Nova boots from `flash`.
@@ -152,6 +229,7 @@ impl Rig {
             applied_gens: Vec::new(),
             stages: 0,
             session: None,
+            anonymous: false,
         }
     }
 
@@ -199,20 +277,24 @@ impl Rig {
         body: &str,
         act: impl FnOnce(&mut Rig, Call<'_>, &api::auth::Authorized) -> Result<T, ApiError>,
     ) -> Result<T, ApiError> {
-        let header = self.authorization();
+        let header = (!self.anonymous).then(|| self.authorization());
         let req = Request {
-            authorization: Some(&header),
+            authorization: header.as_deref(),
             ..request(method, path, body)
         };
         let call = dispatch(&POLICY, &req)?;
-        let authorized = self.auth.authorize(req.authorization, self.now())?;
+        let access = match &call {
+            Call::Installer(_, access) => *access,
+            _ => Access::SESSION,
+        };
+        let authorized = self.auth.authorize(access, req.authorization, self.now())?;
         act(self, call, &authorized)
     }
 
     /// `PUT installer/limits` up to its staging; a refusal is rendered and checked.
     pub fn put_limits(&mut self, body: &str) -> Result<InstallerTicket, Exchange> {
         let staged = self.installer_call("PUT", LIMITS, body, |rig, call, authorized| {
-            let Call::Installer(InstallerCall::PutLimits(gated)) = call else {
+            let Call::Installer(InstallerCall::PutLimits(gated), _) = call else {
                 panic!("not the limits PUT")
             };
             let installer = gated.open(authorized)?;
@@ -499,7 +581,7 @@ impl Rig {
     pub fn get_limits(&mut self) -> Exchange {
         let view = self
             .installer_call("GET", LIMITS, "", |rig, call, authorized| {
-                let Call::Installer(InstallerCall::GetLimits(gated)) = call else {
+                let Call::Installer(InstallerCall::GetLimits(gated), _) = call else {
                     panic!("not the limits GET")
                 };
                 gated.open(authorized)?;

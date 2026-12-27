@@ -13,6 +13,7 @@ use heapless::{String, Vec};
 
 use crate::codec::{self, RecordBytes, Stored};
 use crate::error::{DecodeError, FieldError};
+use crate::pages::Pages;
 use crate::schema::{
     self, CredentialsEntries, EnergyEntries, InstallerEntries, MqttEntries, ProvisioningEntries,
     SystemEntries, UserEntries, VehicleEntries,
@@ -324,6 +325,13 @@ pub struct SystemConfig {
     pub sntp_server: String<64>,
     /// Extra names the API accepts in Host and Origin; see `is_valid_host_name`.
     pub extra_host_names: Vec<String<64>, 4>,
+    /// The voltage is the default because the stored record was unreadable. Stored with the record,
+    /// so that a write of its other parts does not turn the default into a choice: only a write of
+    /// the voltage clears it.
+    pub voltage_lost: bool,
+    /// The list is empty because the stored one broke the rule (design D3). Stored as well: only a
+    /// write of the list clears it.
+    pub extra_host_names_dropped: bool,
 }
 
 impl SystemConfig {
@@ -346,6 +354,8 @@ impl SystemConfig {
             wifi_psk: Secret::empty(),
             sntp_server,
             extra_host_names: Vec::new(),
+            voltage_lost: false,
+            extra_host_names_dropped: false,
         }
     }
 }
@@ -359,6 +369,8 @@ impl fmt::Debug for SystemConfig {
             .field("wifi_psk", &self.wifi_psk)
             .field("sntp_server", &self.sntp_server)
             .field("extra_host_names", &self.extra_host_names)
+            .field("voltage_lost", &self.voltage_lost)
+            .field("extra_host_names_dropped", &self.extra_host_names_dropped)
             .finish()
     }
 }
@@ -408,9 +420,13 @@ impl fmt::Debug for PinRecord {
     }
 }
 
+/// The installer PIN, and what it guards: in one record, so that the PIN is never read without the
+/// choice, nor the choice without the PIN (m3-settings-by-subject D5).
 #[derive(Clone, Debug)]
 pub struct Credentials {
     pub installer_pin: PinRecord,
+    /// The pages that do not ask for it.
+    pub open_pages: Pages,
 }
 
 /// The provisioning record: the WPA2 password of Nova's own access point. Absent until
@@ -846,28 +862,19 @@ fn encode_system(s: &SystemConfig) -> Result<RecordBytes, FieldError> {
         sntp_server: &s.sntp_server,
         extra_host_names,
     };
-    codec::encode(&stored, &SystemEntries {})
+    let entries = SystemEntries {
+        voltage_lost: s.voltage_lost,
+        extra_host_names_dropped: s.extra_host_names_dropped,
+    };
+    codec::encode(&stored, &entries)
 }
 
-pub fn decode_system(bytes: &[u8]) -> Result<SystemConfig, DecodeError> {
-    decode_system_report(bytes).map(|r| r.config)
-}
-
-/// A readable system record, and whether its extra host names were dropped.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DecodedSystem {
-    pub config: SystemConfig,
-    /// The stored list broke the current rule and was replaced by an empty one (design
-    /// D3); the manager raises `extra_host_names_dropped`.
-    pub extra_host_names_dropped: bool,
-}
-
-/// Like [`decode_system`]. A list breaking the extra host name rule does not make the
-/// record unreadable: it is emptied, which fails closed (fewer allowed names). A record
+/// A list breaking the extra host name rule does not make the record unreadable: it is emptied,
+/// which fails closed (fewer allowed names), and `extra_host_names_dropped` says so. A record
 /// that no version of the rule allows (more than 4 names, a name over 64 bytes) stays unreadable.
 #[inline(never)]
-pub fn decode_system_report(bytes: &[u8]) -> Result<DecodedSystem, DecodeError> {
-    let (s, SystemEntries {}) = codec::decode::<schema::System>(bytes)?;
+pub fn decode_system(bytes: &[u8]) -> Result<SystemConfig, DecodeError> {
+    let (s, entries) = codec::decode::<schema::System>(bytes)?;
     let names = &s.extra_host_names;
     if names.iter().any(|n| n.len() > HOST_NAME_MAX_LEN) {
         return Err(DecodeError::Payload);
@@ -882,9 +889,10 @@ pub fn decode_system_report(bytes: &[u8]) -> Result<DecodedSystem, DecodeError> 
         extra_host_names: if dropped { &[] } else { names },
     })
     .map_err(DecodeError::Invalid)?;
-    Ok(DecodedSystem {
-        config,
-        extra_host_names_dropped: dropped,
+    Ok(SystemConfig {
+        voltage_lost: entries.voltage_lost,
+        extra_host_names_dropped: dropped || entries.extra_host_names_dropped,
+        ..config
     })
 }
 
@@ -900,12 +908,15 @@ fn encode_credentials(c: &Credentials) -> Result<RecordBytes, FieldError> {
         salt: pin.salt,
         hash: pin.hash,
     };
-    codec::encode(&stored, &CredentialsEntries {})
+    let entries = CredentialsEntries {
+        open_pages: c.open_pages.bits(),
+    };
+    codec::encode(&stored, &entries)
 }
 
 #[inline(never)]
 pub fn decode_credentials(bytes: &[u8]) -> Result<Credentials, DecodeError> {
-    let (c, CredentialsEntries {}) = codec::decode::<schema::Credentials>(bytes)?;
+    let (c, CredentialsEntries { open_pages }) = codec::decode::<schema::Credentials>(bytes)?;
     let installer_pin = PinRecord {
         alg: c.alg,
         iterations: c.iterations,
@@ -913,7 +924,10 @@ pub fn decode_credentials(bytes: &[u8]) -> Result<Credentials, DecodeError> {
         hash: c.hash,
     };
     validate_pin_record(&installer_pin).map_err(DecodeError::Invalid)?;
-    Ok(Credentials { installer_pin })
+    Ok(Credentials {
+        installer_pin,
+        open_pages: Pages::from_bits(open_pages),
+    })
 }
 
 // ---- provisioning ----

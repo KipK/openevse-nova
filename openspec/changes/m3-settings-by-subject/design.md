@@ -229,7 +229,7 @@ So a PUT that changes `host` or `port` while a password is stored must carry `pa
 Invariants, each with a test:
 - I1: Access, Electrical installation and Safety never pass without a live session, whatever is stored or sent.
 - I2: on a unit without a password, no page but Schedule passes without a session; with lost credentials, none. The network of the request changes nothing.
-- I3: a route that can be open refuses a foreign Host, a foreign or `null` Origin and a wrong media type before anything else happens; the names that it accepts change only with a session.
+- I3: a route that can be open refuses a foreign Host, a foreign or `null` Origin and a wrong media type before anything else happens (a short JSON body may already be in the buffer, but nothing interprets it); the names that it accepts change only with a session.
 - I4: a grant is made only for a command of a page that is open or behind a live session.
 - I5: the stored broker password goes only to the host and port for which it was typed. Nova cannot tell another machine that has this address on another network.
 
@@ -257,6 +257,9 @@ Invariants, each with a test:
 | | host changed, then set back | each PUT is judged on the record in force: no way around in two steps |
 | | write fails, or power cut | the old or the new record, whole; the password is in the same record |
 | Voltage, host names, Wi-Fi join and system settings | two writes one after the other | each starts from the stored record, so neither undoes the other |
+| | system record unreadable, then a host name or a Wi-Fi join stored from an open page | the default voltage is stored with a mark, so the warning stays, after a restart too, until the voltage itself is stored. Extra names that were lost with the record are not announced: Nova answers to fewer names, never more |
+| | extra names dropped, then another setting stored | their own mark: the warning stays until the names are stored |
+| | older image, after an update that failed, writes this record | the marks go, the default voltage stays |
 
 ## Risks / Trade-offs
 

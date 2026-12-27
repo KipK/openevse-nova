@@ -1,6 +1,9 @@
-//! Task 4.5 and `m1-setup-network` 1.7: `installer/system` (one record, the stored Wi-Fi network
-//! kept, extra host names validated by `config`), L1, through the [`Rig`] of `installer`.
-use api::installer::{render_restart_required, render_system, stage_system};
+//! Task 4.5 and `m1-setup-network` 1.7: `installer/system`, `installer/voltage` and
+//! `installer/host-names` (parts of one record, the stored Wi-Fi network kept, extra host names
+//! validated by `config`), L1, through the [`Rig`] of `installer`.
+use api::installer::{
+    render_host_names, render_restart_required, render_system, render_voltage, stage_system,
+};
 use api::route::{Call, InstallerCall};
 use config::{decode_system, validate_system, RecordKey, SystemConfig, SystemInput};
 use evse_core::charger::{Command, Mode};
@@ -10,6 +13,8 @@ use crate::installer::Rig;
 use crate::samples::{error_exchange, exchange, sample, Exchange};
 
 const SYSTEM: &str = "/api/v1/installer/system";
+pub const VOLTAGE: &str = "/api/v1/installer/voltage";
+pub const HOST_NAMES: &str = "/api/v1/installer/host-names";
 const PSK: &str = "hunter2hunter2";
 
 fn stored_system() -> SystemConfig {
@@ -32,13 +37,23 @@ fn stored(rig: &Rig) -> SystemConfig {
     decode_system(&rig.flash[&(RecordKey::System as u8)]).expect("a readable system record")
 }
 
-/// `PUT installer/system` as the glue runs it: router, session, stage, flash writer, verdict.
-/// Pushes the `Debug` of the opened update to `debug`.
 pub fn put_system(rig: &mut Rig, body: &str, flash_ok: bool, debug: &mut Vec<String>) -> Exchange {
-    let staged = rig.installer_call("PUT", SYSTEM, body, |rig, call, authorized| {
+    put_part(rig, SYSTEM, body, flash_ok, debug)
+}
+
+/// A `PUT` of a part of the record as the glue runs it: router, session, stage, flash writer,
+/// verdict. Pushes the `Debug` of the opened update to `debug`.
+pub fn put_part(
+    rig: &mut Rig,
+    path: &str,
+    body: &str,
+    flash_ok: bool,
+    debug: &mut Vec<String>,
+) -> Exchange {
+    let staged = rig.installer_call("PUT", path, body, |rig, call, authorized| {
         debug.push(format!("{call:?}"));
-        let Call::Installer(InstallerCall::PutSystem(gated)) = call else {
-            panic!("not the system PUT")
+        let Call::Installer(InstallerCall::PutSystem(gated), _) = call else {
+            panic!("not a PUT of the system record")
         };
         let update = gated.open(authorized)?;
         debug.push(format!("{update:?}"));
@@ -51,71 +66,87 @@ pub fn put_system(rig: &mut Rig, body: &str, flash_ok: bool, debug: &mut Vec<Str
         rig.system_results.pop().expect("one verdict")
     });
     let ex = exchange(|b| render_restart_required(result, b));
-    assert_declared("PUT", SYSTEM, &ex);
+    assert_declared("PUT", path, &ex);
+    ex
+}
+
+fn put_voltage(rig: &mut Rig, mv: u32) -> Exchange {
+    let body = format!(r#"{{"nominal_voltage_mv":{mv}}}"#);
+    put_part(rig, VOLTAGE, &body, true, &mut Vec::new())
+}
+
+fn put_names(rig: &mut Rig, names: &str) -> Exchange {
+    let body = format!(r#"{{"extra_host_names":{names}}}"#);
+    put_part(rig, HOST_NAMES, &body, true, &mut Vec::new())
+}
+
+fn get_part(rig: &mut Rig, path: &str) -> Exchange {
+    let ex = rig
+        .installer_call("GET", path, "", |rig, call, authorized| {
+            let Call::Installer(call, _) = call else {
+                panic!("not an installer route")
+            };
+            let (gated, render): (_, fn(&SystemConfig, &mut [u8]) -> _) = match call {
+                InstallerCall::GetSystem(gated) => (gated, render_system),
+                InstallerCall::GetVoltage(gated) => (gated, render_voltage),
+                InstallerCall::GetHostNames(gated) => (gated, render_host_names),
+                other => panic!("{other:?}"),
+            };
+            gated.open(authorized)?;
+            Ok(exchange(|b| render(rig.config.system(), b)))
+        })
+        .unwrap_or_else(error_exchange);
+    assert_declared("GET", path, &ex);
     ex
 }
 
 fn get_system(rig: &mut Rig) -> Exchange {
-    let ex = rig
-        .installer_call("GET", SYSTEM, "", |rig, call, authorized| {
-            let Call::Installer(InstallerCall::GetSystem(gated)) = call else {
-                panic!("not the system GET")
-            };
-            gated.open(authorized)?;
-            Ok(exchange(|b| render_system(rig.config.system(), b)))
-        })
-        .unwrap_or_else(error_exchange);
-    assert_declared("GET", SYSTEM, &ex);
-    ex
+    get_part(rig, SYSTEM)
 }
 
 const RESTART: &str = r#"{"restart_required":true}"#;
 
-fn body(names: Option<&str>) -> String {
-    let names = names.map_or(String::new(), |n| format!(r#","extra_host_names":{n}"#));
-    format!(
-        r#"{{"nominal_voltage_mv":230000,"hostname":"nova-attic","sntp_server":"pool.ntp.org"{names}}}"#
-    )
+const BODY: &str = r#"{"hostname":"nova-attic","sntp_server":"time.lan"}"#;
+
+/// [`stored_system`] with the names of [`BODY`].
+fn renamed() -> SystemConfig {
+    let mut system = stored_system();
+    system.hostname = "nova-attic".try_into().expect("fits");
+    system.sntp_server = "time.lan".try_into().expect("fits");
+    system
 }
+
+const INVALID_BODY: &str = r#"{"error":{"code":"invalid_body"}}"#;
 
 #[test]
 fn scenario_wi_fi_network_kept() {
     let mut rig = rig();
-    let mut debug = Vec::new();
-    let ex = put_system(&mut rig, &body(Some("[]")), true, &mut debug);
+    let ex = put_system(&mut rig, BODY, true, &mut Vec::new());
     sample("RestartRequired", "network_kept", &ex);
     assert_eq!((ex.status, ex.body.as_str()), (200, RESTART));
-    let s = stored(&rig);
-    assert_eq!(s.wifi_psk.expose(), PSK.as_bytes(), "the password is kept");
-    assert_eq!(s.wifi_ssid.as_str(), "home", "the network is kept");
-    assert_eq!(
-        s.hostname.as_str(),
-        "nova-attic",
-        "the rest is the new document"
-    );
-    assert!(s.extra_host_names.is_empty());
+    // The network, the voltage and the extra names are those of before.
+    assert_eq!(stored(&rig), renamed());
     assert!(!ex.body.contains(PSK));
 }
 
 #[test]
-fn scenario_wi_fi_fields_refused() {
+fn scenario_wi_fi_voltage_and_name_fields_refused() {
     let mut rig = rig();
     let mut debug = Vec::new();
     let fields = [
+        // On routes of their own since m3-settings-by-subject.
+        r#","nominal_voltage_mv":230000"#,
+        r#","extra_host_names":[]"#,
         r#","wifi_ssid":"other""#,
         r#","wifi_psk":"new-passphrase""#,
         r#","wifi_ssid":"home","wifi_psk":"""#,
         r#","wifi_ssid":"""#,
     ];
     for f in fields {
-        let b = body(None).replace('}', &format!("{f}}}"));
+        let b = BODY.replace('}', &format!("{f}}}"));
         let ex = put_system(&mut rig, &b, true, &mut debug);
         sample("RestartRequired", "wifi_fields_refused", &ex);
-        assert_eq!(
-            (ex.status, ex.body.as_str()),
-            (400, r#"{"error":{"code":"invalid_body"}}"#),
-            "{f}"
-        );
+        assert_eq!((ex.status, ex.body.as_str()), (400, INVALID_BODY), "{f}");
         assert!(!ex.body.contains("new-passphrase"));
     }
     assert!(!rig.flash(true), "nothing stored");
@@ -125,90 +156,151 @@ fn scenario_wi_fi_fields_refused() {
 #[test]
 fn scenario_extra_host_names_stored() {
     let mut rig = rig();
-    let mut debug = Vec::new();
-    let names = r#"["nova.lan","evse.example.org"]"#;
-    let ex = put_system(&mut rig, &body(Some(names)), true, &mut debug);
+    let ex = put_names(&mut rig, r#"["nova.lan","evse.example.org"]"#);
     sample("RestartRequired", "extra_names", &ex);
     assert_eq!(ex.body, RESTART);
-    let ex = get_system(&mut rig);
-    sample("InstallerSystem", "extra_names", &ex);
+    let ex = get_part(&mut rig, HOST_NAMES);
+    sample("InstallerHostNames", "extra_names", &ex);
     assert_eq!(
         ex.body,
-        r#"{"nominal_voltage_mv":230000,"hostname":"nova-attic","extra_host_names":["nova.lan","evse.example.org"],"wifi_ssid":"home","wifi_psk_set":true,"sntp_server":"pool.ntp.org"}"#
+        r#"{"extra_host_names":["nova.lan","evse.example.org"]}"#
     );
+    let ex = get_system(&mut rig);
+    sample("InstallerSystem", "without_the_names", &ex);
+    assert_eq!(
+        ex.body,
+        r#"{"hostname":"nova-garage","wifi_ssid":"home","wifi_psk_set":true,"sntp_server":"pool.ntp.org"}"#
+    );
+    assert_eq!(put_names(&mut rig, "[]").status, 200);
+    assert!(stored(&rig).extra_host_names.is_empty());
 }
 
 #[test]
-fn extra_host_names_absent_are_kept() {
+fn scenario_voltage_stored() {
     let mut rig = rig();
-    let mut debug = Vec::new();
-    let ex = put_system(&mut rig, &body(None), true, &mut debug);
-    assert_eq!(ex.body, RESTART);
-    let names = stored(&rig).extra_host_names;
-    assert_eq!(names.len(), 1);
-    assert_eq!(
-        names[0].as_str(),
-        "evse.lan",
-        "a PUT without the field keeps them"
-    );
-}
-
-#[test]
-fn scenario_loopback_extra_host_name() {
-    let mut rig = rig();
-    let mut debug = Vec::new();
-    let ex = put_system(&mut rig, &body(Some(r#"["localhost"]"#)), true, &mut debug);
-    sample("InstallerSystem", "loopback_extra_name", &ex);
-    assert_eq!(
-        (ex.status, ex.body.as_str()),
-        (
-            422,
-            r#"{"error":{"code":"invalid_field","field":"extra_host_names","min":1,"max":64}}"#
-        )
-    );
-    assert!(!rig.flash(true), "nothing stored");
-    assert_eq!(stored(&rig), stored_system());
-}
-
-#[test]
-fn scenario_too_many_extra_host_names() {
-    let mut rig = rig();
-    let mut debug = Vec::new();
-    let five = r#"["a.lan","b.lan","c.lan","d.lan","e.lan"]"#;
-    let ex = put_system(&mut rig, &body(Some(five)), true, &mut debug);
-    sample("InstallerSystem", "too_many_extra_names", &ex);
-    assert_eq!(
-        (ex.status, ex.body.as_str()),
-        (400, r#"{"error":{"code":"invalid_body"}}"#)
-    );
-    // A name over 64 bytes and an explicit null are 400 too.
-    let long = format!(r#"["{}.lan"]"#, "a".repeat(61));
-    for names in [long.as_str(), "null"] {
-        let ex = put_system(&mut rig, &body(Some(names)), true, &mut debug);
-        assert_eq!(ex.status, 400, "{names}");
+    let ex = put_voltage(&mut rig, 240_000);
+    sample("RestartRequired", "voltage", &ex);
+    assert_eq!((ex.status, ex.body.as_str()), (200, RESTART));
+    let ex = get_part(&mut rig, VOLTAGE);
+    sample("InstallerVoltage", "stored", &ex);
+    assert_eq!(ex.body, r#"{"nominal_voltage_mv":240000}"#);
+    for mv in [99_999, 260_001] {
+        let ex = put_voltage(&mut rig, mv);
+        assert_eq!(
+            (ex.status, ex.body.as_str()),
+            (
+                422,
+                r#"{"error":{"code":"invalid_field","field":"nominal_voltage_mv","min":100000,"max":260000}}"#
+            )
+        );
     }
+    for body in [
+        "{}",
+        r#"{"nominal_voltage_mv":"230000"}"#,
+        r#"{"nominal_voltage_mv":230000,"hostname":"x"}"#,
+    ] {
+        let ex = put_part(&mut rig, VOLTAGE, body, true, &mut Vec::new());
+        assert_eq!((ex.status, ex.body.as_str()), (400, INVALID_BODY), "{body}");
+    }
+    assert_eq!(stored(&rig).nominal_voltage_mv, 240_000);
+}
+
+#[test]
+fn scenario_extra_host_names_refused() {
+    let mut rig = rig();
+    for name in ["localhost", "a.local", "UP.lan", "192.168.1.9"] {
+        let ex = put_names(&mut rig, &format!(r#"["{name}"]"#));
+        sample("InstallerHostNames", "refused_name", &ex);
+        assert_eq!(
+            (ex.status, ex.body.as_str()),
+            (
+                422,
+                r#"{"error":{"code":"invalid_field","field":"extra_host_names","min":1,"max":64}}"#
+            ),
+            "{name}"
+        );
+    }
+    let five = r#"["a.lan","b.lan","c.lan","d.lan","e.lan"]"#;
+    let long = format!(r#"["{}.lan"]"#, "a".repeat(61));
+    for names in [five, &long, "null", r#"[,"a"]"#] {
+        let ex = put_names(&mut rig, names);
+        assert_eq!(
+            (ex.status, ex.body.as_str()),
+            (400, INVALID_BODY),
+            "{names}"
+        );
+    }
+    let ex = put_part(&mut rig, HOST_NAMES, "{}", true, &mut Vec::new());
+    assert_eq!((ex.status, ex.body.as_str()), (400, INVALID_BODY));
     assert!(!rig.flash(true), "nothing stored");
     assert_eq!(stored(&rig), stored_system());
 }
 
+/// m3-settings-by-subject I3: whatever the Network page can store without a session, no web site's
+/// name becomes one that Nova answers to.
 #[test]
-fn scenario_list_that_starts_with_a_comma() {
-    let mut rig = rig();
-    let mut debug = Vec::new();
-    let ex = put_system(&mut rig, &body(Some(r#"[,"a"]"#)), true, &mut debug);
+fn an_open_network_page_adds_no_name_of_a_web_site() {
+    use crate::samples::{request, route};
+    use api::error::ApiError;
+    use api::guard::{check_host_origin, HostPolicy};
+
+    let mut rig = rig().with_every_page_open();
+
+    for (path, body, refusal) in [
+        (
+            HOST_NAMES,
+            r#"{"extra_host_names":["evil.example"]}"#,
+            Some(ApiError::Unauthorized),
+        ),
+        (
+            SYSTEM,
+            r#"{"hostname":"nova","sntp_server":"","extra_host_names":["evil.example"]}"#,
+            Some(ApiError::InvalidBody),
+        ),
+        (
+            SYSTEM,
+            r#"{"hostname":"evil.example","sntp_server":""}"#,
+            Some(ApiError::InvalidField {
+                field: "hostname",
+                min: None,
+                max: None,
+            }),
+        ),
+        // The page can store a host name, which has no dot.
+        (SYSTEM, r#"{"hostname":"evil","sntp_server":""}"#, None),
+    ] {
+        let req = request("PUT", path, body);
+        let Ok(Call::Installer(InstallerCall::PutSystem(gated), _)) = route(&req) else {
+            panic!("not a PUT of the system record")
+        };
+        let update = rig.auth.open(gated, None, rig.h.now);
+        assert_eq!(update.as_ref().err(), refusal.as_ref(), "{body}");
+        if let Ok(update) = update {
+            stage_system(&mut rig.config, rig.slots, update).expect("staged");
+            rig.flash_all(true);
+        }
+    }
+    let system = stored(&rig);
+    assert_eq!(system.hostname.as_str(), "evil");
+    let extra: Vec<&str> = system.extra_host_names.iter().map(|n| n.as_str()).collect();
+    let policy = HostPolicy {
+        hostname: &system.hostname,
+        ipv4: &[],
+        extra_host_names: &extra,
+    };
+    let refused = Err(ApiError::OriginRejected);
     assert_eq!(
-        (ex.status, ex.body.as_str()),
-        (400, r#"{"error":{"code":"invalid_body"}}"#)
+        check_host_origin(&policy, Some(b"evil.example"), None),
+        refused
     );
-    assert!(!rig.flash(true), "nothing stored");
-    assert_eq!(stored(&rig), stored_system());
+    assert_eq!(check_host_origin(&policy, Some(b"evse.lan"), None), Ok(()));
 }
 
 #[test]
 fn system_storage_failure_changes_nothing() {
     let mut rig = rig();
     let mut debug = Vec::new();
-    let ex = put_system(&mut rig, &body(Some("[]")), false, &mut debug);
+    let ex = put_system(&mut rig, BODY, false, &mut debug);
     sample("RestartRequired", "storage_error", &ex);
     assert_eq!(
         (ex.status, ex.body.as_str()),
@@ -220,7 +312,7 @@ fn system_storage_failure_changes_nothing() {
         .slots
         .submit_exclusive(Command::SetMode(Mode::Off), rig.now())
         .expect("latched");
-    let ex = put_system(&mut rig, &body(Some("[]")), true, &mut debug);
+    let ex = put_system(&mut rig, BODY, true, &mut debug);
     assert_eq!(
         (ex.status, ex.body.as_str()),
         (503, r#"{"error":{"code":"busy"}}"#)
@@ -228,7 +320,7 @@ fn system_storage_failure_changes_nothing() {
     assert!(!rig.flash(true), "nothing staged");
     drop(hold);
     rig.config.factory_reset(rig.now());
-    let ex = put_system(&mut rig, &body(Some("[]")), true, &mut debug);
+    let ex = put_system(&mut rig, BODY, true, &mut debug);
     assert_eq!(
         (ex.status, ex.body.as_str()),
         (503, r#"{"error":{"code":"busy"}}"#)
@@ -240,10 +332,10 @@ fn no_response_or_debug_output_contains_a_stored_secret() {
     let mut rig = rig();
     let mut out = Vec::new();
     let new_psk = "s3cr3t-passphrase";
-    let refused = body(None).replace('}', &format!(r#","wifi_psk":"{new_psk}"}}"#));
+    let refused = BODY.replace('}', &format!(r#","wifi_psk":"{new_psk}"}}"#));
     let responses = [
         get_system(&mut rig),
-        put_system(&mut rig, &body(None), true, &mut out),
+        put_system(&mut rig, BODY, true, &mut out),
         put_system(&mut rig, &refused, true, &mut out),
         get_system(&mut rig),
         rig.get_limits(),
@@ -278,35 +370,6 @@ fn store_join(
 }
 
 #[test]
-fn scenario_put_and_join_in_either_order() {
-    // I15: the record ends with the PUT's settings and the join's network, whatever the order.
-    for put_first in [true, false] {
-        let mut rig = rig();
-        let mut debug = Vec::new();
-        let names = r#"["nova.lan"]"#;
-        if put_first {
-            assert_eq!(
-                put_system(&mut rig, &body(Some(names)), true, &mut debug).status,
-                200
-            );
-            store_join(&mut rig, "new-net", "new-passphrase", true).expect("stored");
-        } else {
-            store_join(&mut rig, "new-net", "new-passphrase", true).expect("stored");
-            assert_eq!(
-                put_system(&mut rig, &body(Some(names)), true, &mut debug).status,
-                200
-            );
-        }
-        let s = stored(&rig);
-        assert_eq!(s.wifi_ssid.as_str(), "new-net", "put_first {put_first}");
-        assert_eq!(s.wifi_psk.expose(), b"new-passphrase");
-        assert_eq!(s.hostname.as_str(), "nova-attic");
-        assert_eq!(s.extra_host_names.len(), 1);
-        assert_eq!(s.extra_host_names[0].as_str(), "nova.lan");
-    }
-}
-
-#[test]
 fn a_join_store_changes_only_the_wifi_pair() {
     let mut rig = rig();
     store_join(&mut rig, "other", "", true).expect("an open network is stored");
@@ -337,6 +400,109 @@ fn a_join_store_changes_only_the_wifi_pair() {
     assert_eq!(stored(&rig), stored_system());
 }
 
+/// The two warnings about lost system values: the voltage, the extra host names.
+fn lost(rig: &Rig) -> (bool, bool) {
+    let warnings = rig.config.warnings();
+    (
+        warnings.system_unreadable,
+        warnings.extra_host_names_dropped,
+    )
+}
+
+/// A unit whose system record is `bytes`, with the Network page open and a client without a token.
+fn unit_with(bytes: Vec<u8>) -> Rig {
+    let mut flash = rig().flash;
+    flash.insert(RecordKey::System as u8, bytes);
+    Rig::boot(flash).with_open_pages(config::Pages::NETWORK)
+}
+
+/// `record` with its name `evse.lan` replaced by one that the rule refuses, and its CRC made right.
+fn with_a_broken_name(record: &[u8]) -> Vec<u8> {
+    let (body, _) = record.split_at(record.len() - 4);
+    let at = body.windows(8).position(|w| w == b"evse.lan");
+    let at = at.expect("the stored name");
+    let mut body = body.to_vec();
+    body[at..at + 8].copy_from_slice(b"ev.local");
+    let mut crc = !0u32;
+    for byte in &body {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg());
+        }
+    }
+    [body, (!crc).to_le_bytes().to_vec()].concat()
+}
+
+/// A write of one part of the record: whether the flash takes it, then whether it was stored.
+type Write = fn(&mut Rig, bool) -> bool;
+
+fn write_hostname(rig: &mut Rig, flash_ok: bool) -> bool {
+    put_system(rig, BODY, flash_ok, &mut Vec::new()).status == 200
+}
+
+fn write_join(rig: &mut Rig, flash_ok: bool) -> bool {
+    store_join(rig, "other", "passphrase-1", flash_ok).is_ok()
+}
+
+/// The default voltage, stored by a client with a session: a choice all the same.
+fn write_voltage(rig: &mut Rig, flash_ok: bool) -> bool {
+    rig.anonymous = false;
+    let body = r#"{"nominal_voltage_mv":230000}"#;
+    put_part(rig, VOLTAGE, body, flash_ok, &mut Vec::new()).status == 200
+}
+
+/// The empty list, stored by a client with a session: a choice all the same.
+fn write_extra_names(rig: &mut Rig, flash_ok: bool) -> bool {
+    rig.anonymous = false;
+    let body = r#"{"extra_host_names":[]}"#;
+    put_part(rig, HOST_NAMES, body, flash_ok, &mut Vec::new()).status == 200
+}
+
+/// m3-settings-by-subject: a lost value is a choice again only once it is stored itself. Each write
+/// starts from a unit that lost it, is refused by the flash once, then stored, then reloaded.
+#[test]
+fn a_lost_value_stays_visible_until_it_is_stored() {
+    let intact = rig().flash[&(RecordKey::System as u8)].clone();
+    let mut unreadable = intact.clone();
+    unreadable[10] ^= 1;
+    let broken_list = with_a_broken_name(&intact);
+
+    for (name, write, after_unreadable, after_broken_list) in [
+        (
+            "host name",
+            write_hostname as Write,
+            (true, false),
+            (false, true),
+        ),
+        ("join", write_join, (true, false), (false, true)),
+        ("voltage", write_voltage, (false, false), (false, true)),
+        (
+            "extra names",
+            write_extra_names,
+            (true, false),
+            (false, false),
+        ),
+    ] {
+        for (bytes, before, after) in [
+            (&unreadable, (true, false), after_unreadable),
+            (&broken_list, (false, true), after_broken_list),
+            (&intact, (false, false), (false, false)),
+        ] {
+            let mut rig = unit_with(bytes.clone());
+            assert_eq!(lost(&rig), before, "{name}");
+            assert!(!write(&mut rig, false), "{name}: the flash refuses");
+            assert_eq!(lost(&rig), before, "{name}: refused");
+            assert!(write(&mut rig, true), "{name}");
+            assert_eq!(lost(&rig), after, "{name}");
+            let mut rig = Rig::boot(rig.flash);
+            assert_eq!(lost(&rig), after, "{name}: after a restart");
+            // Both values stored: nothing is left to warn of.
+            assert!(write_voltage(&mut rig, true) && write_extra_names(&mut rig, true));
+            assert_eq!(lost(&Rig::boot(rig.flash)), (false, false), "{name}");
+        }
+    }
+}
+
 mod either_order {
     use proptest::prelude::*;
 
@@ -344,60 +510,72 @@ mod either_order {
 
     #[derive(Debug, Clone)]
     enum Step {
-        Put {
-            hostname: &'static str,
-            names: bool,
-        },
-        Join {
-            ssid: &'static str,
-            psk: &'static str,
-        },
+        Names(&'static str),
+        Voltage(u32),
+        ExtraNames(&'static str),
+        Join(&'static str, &'static str),
     }
 
     fn step() -> impl Strategy<Value = Step> {
         prop_oneof![
-            (prop_oneof![Just("nova-a"), Just("nova-b")], any::<bool>())
-                .prop_map(|(hostname, names)| Step::Put { hostname, names }),
+            prop_oneof![Just("nova-a"), Just("nova-b")].prop_map(Step::Names),
+            prop_oneof![Just(230_000), Just(240_000)].prop_map(Step::Voltage),
+            prop_oneof![Just("x.lan"), Just("y.lan")].prop_map(Step::ExtraNames),
             (
                 prop_oneof![Just("net-a"), Just("net-b")],
                 prop_oneof![Just(""), Just("passphrase-1"), Just("passphrase-2")]
             )
-                .prop_map(|(ssid, psk)| Step::Join { ssid, psk }),
+                .prop_map(|(ssid, psk)| Step::Join(ssid, psk)),
         ]
     }
 
     proptest! {
-        // I15 over any sequence: a PUT never changes the Wi-Fi pair, a join never changes
-        // another field, and a refused write changes nothing.
+        // I15 and m3-settings-by-subject D9, over any sequence: each route and the join change their
+        // own part of the record only, and a refused write changes nothing.
         #[test]
-        fn a_put_never_changes_the_network_and_a_join_never_another_field(
-            steps in proptest::collection::vec((step(), any::<bool>()), 1..8),
+        fn each_route_changes_its_own_part_of_the_record(
+            steps in proptest::collection::vec((step(), any::<bool>()), 1..10),
+            voltage_lost in any::<bool>(),
+            extra_host_names_dropped in any::<bool>(),
         ) {
-            let mut rig = rig();
-            let mut model = stored_system();
+            let mut model = SystemConfig {
+                voltage_lost,
+                extra_host_names_dropped,
+                ..stored_system()
+            };
+            let mut rig = Rig::bare(Some(32_000), Some(&model));
             for (step, flash_ok) in steps {
-                match step {
-                    Step::Put { hostname, names } => {
-                        let list = names.then_some(r#"["x.lan"]"#);
-                        let body = body(list).replace("nova-attic", hostname);
-                        let ex = put_system(&mut rig, &body, flash_ok, &mut Vec::new());
-                        if flash_ok {
-                            prop_assert_eq!(ex.status, 200);
-                            model.hostname = heapless::String::try_from(hostname).unwrap();
-                            if names {
-                                model.extra_host_names =
-                                    heapless::Vec::from_slice(&[heapless::String::try_from("x.lan").unwrap()]).unwrap();
-                            }
-                        }
+                let mut next = model.clone();
+                let (path, body) = match step {
+                    Step::Names(hostname) => {
+                        next.hostname = hostname.try_into().unwrap();
+                        next.sntp_server.clear();
+                        (SYSTEM, format!(r#"{{"hostname":"{hostname}","sntp_server":""}}"#))
                     }
-                    Step::Join { ssid, psk } => {
-                        let r = store_join(&mut rig, ssid, psk, flash_ok);
-                        if flash_ok {
-                            prop_assert_eq!(r, Ok(()));
-                            model.wifi_ssid = heapless::String::try_from(ssid).unwrap();
-                            model.wifi_psk = config::Secret::from_bytes(psk.as_bytes()).unwrap();
-                        }
+                    Step::Voltage(mv) => {
+                        next.nominal_voltage_mv = mv;
+                        next.voltage_lost = false;
+                        (VOLTAGE, format!(r#"{{"nominal_voltage_mv":{mv}}}"#))
                     }
+                    Step::ExtraNames(name) => {
+                        next.extra_host_names_dropped = false;
+                        next.extra_host_names.clear();
+                        next.extra_host_names.push(name.try_into().unwrap()).unwrap();
+                        (HOST_NAMES, format!(r#"{{"extra_host_names":["{name}"]}}"#))
+                    }
+                    Step::Join(ssid, psk) => {
+                        next.wifi_ssid = ssid.try_into().unwrap();
+                        next.wifi_psk = config::Secret::from_bytes(psk.as_bytes()).unwrap();
+                        prop_assert_eq!(store_join(&mut rig, ssid, psk, flash_ok).is_ok(), flash_ok);
+                        ("", String::new())
+                    }
+                };
+                if !path.is_empty() {
+                    let ex = put_part(&mut rig, path, &body, flash_ok, &mut Vec::new());
+                    prop_assert_eq!(ex.status == 200, flash_ok);
+                }
+                if flash_ok {
+                    model = next;
                 }
                 prop_assert!(stored(&rig) == model);
             }

@@ -27,7 +27,7 @@ use crate::charger_support::house::{option_on, House, Sun};
 use crate::charger_support::{config, normal, ChargerHarness, Grid};
 use crate::commands::post;
 use crate::link_support::{FakeController, Override};
-use crate::samples::{exchange, request, route, sample, write, Exchange};
+use crate::samples::{exchange, request, route, sample, settings, write, Exchange};
 
 /// The information document of a unit with nothing known about its controller or network.
 pub fn info() -> InfoDoc<'static> {
@@ -35,7 +35,7 @@ pub fn info() -> InfoDoc<'static> {
         "0.1.0",
         "2026-12-08.g1a2b3c4",
         [0x24, 0xa1, 0xb2, 0xa1, 0xb2, 0xc3],
-        "nova-a1b2c3",
+        settings("nova-a1b2c3"),
         FlashErases::default(),
         None,
         NetworkView::default(),
@@ -173,7 +173,7 @@ fn scenario_version_reported() {
         "0.1.0",
         "2026-12-08.g1a2b3c4",
         [0x24, 0xa1, 0xb2, 0xa1, 0xb2, 0xc3],
-        "nova-a1b2c3",
+        settings("nova-a1b2c3"),
         FlashErases {
             nvs: 12,
             otadata: 1,
@@ -201,7 +201,7 @@ fn scenario_version_reported() {
     write("Info", "version_reported", &ex);
     assert_eq!(
         ex.body,
-        r#"{"api_version":"1.1","firmware_version":"0.1.0","build":"2026-12-08.g1a2b3c4","device_id":"24a1b2a1b2c3","hostname":"nova-a1b2c3","flash_erases":{"nvs":12,"otadata":1,"app":0,"other":0},"controller":{"firmware":"8.2.1","rapi":"5.1.0","health":{"fault_counts":null,"safety_checks":{"diode":null,"vent":null,"ground":null,"stuck_relay":null,"gfi_self_test":null,"temperature":null,"over_current":null,"boot_lock":null}}},"network":{"station":{"ssid":"home","ipv4":"192.168.1.42","rssi_dbm":-61},"access_point":null,"join":null}}"#
+        r#"{"api_version":"1.1","firmware_version":"0.1.0","build":"2026-12-08.g1a2b3c4","device_id":"24a1b2a1b2c3","hostname":"nova-a1b2c3","flash_erases":{"nvs":12,"otadata":1,"app":0,"other":0},"controller":{"firmware":"8.2.1","rapi":"5.1.0","health":{"fault_counts":null,"safety_checks":{"diode":null,"vent":null,"ground":null,"stuck_relay":null,"gfi_self_test":null,"temperature":null,"over_current":null,"boot_lock":null}}},"network":{"station":{"ssid":"home","ipv4":"192.168.1.42","rssi_dbm":-61},"access_point":null,"join":null},"open_pages":["schedule"],"phases":null}"#
     );
     assert!(api::state::API_VERSION.starts_with("1."));
 }

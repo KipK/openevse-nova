@@ -1,6 +1,7 @@
 //! Task 5.11 of `m1-firmware-integration`: `PUT installer/ap-password` (design D8, owner Q1), L1,
 //! through the [`Rig`] of `installer`: access control before the body, the WPA2 rule, the answer
 //! only from the write's verdict, the warning from the record read at boot. Test passwords only.
+use api::auth::Access;
 use api::error::ApiError;
 use api::installer::{render_restart_required, stage_ap_password};
 use api::route::{Call, InstallerCall};
@@ -33,7 +34,7 @@ fn stored_psk(rig: &Rig) -> Option<Vec<u8>> {
 /// Router, session and staging as the glue runs them, up to the wait for the verdict.
 fn stage(rig: &mut Rig, body: &str) -> Result<(), ApiError> {
     rig.installer_call("PUT", AP_PASSWORD, body, |rig, call, authorized| {
-        let Call::Installer(InstallerCall::PutApPassword(gated)) = call else {
+        let Call::Installer(InstallerCall::PutApPassword(gated), _) = call else {
             panic!("not the AP password PUT")
         };
         let psk = gated.open(authorized)?;
@@ -151,12 +152,12 @@ fn ap_password_needs_an_installer_session_before_its_body() {
                 authorization: header,
                 ..request("PUT", AP_PASSWORD, &body)
             };
-            let Ok(Call::Installer(InstallerCall::PutApPassword(_))) = route(&req) else {
+            let Ok(Call::Installer(InstallerCall::PutApPassword(_), access)) = route(&req) else {
                 panic!("not the AP password PUT")
             };
             let e = rig
                 .auth
-                .authorize(req.authorization, rig.now())
+                .authorize(access, req.authorization, rig.now())
                 .expect_err("refused");
             let ex = error_exchange(e);
             assert_declared("PUT", AP_PASSWORD, &ex);
@@ -167,11 +168,11 @@ fn ap_password_needs_an_installer_session_before_its_body() {
     let req = request("PUT", AP_PASSWORD, r#"{"ap_psk":"test-ap-psk-1"}"#);
     assert!(matches!(
         api::route::dispatch(&POLICY, &req),
-        Ok(Call::Installer(InstallerCall::PutApPassword(_)))
+        Ok(Call::Installer(InstallerCall::PutApPassword(_), _))
     ));
     let e = unclaimed
         .auth
-        .authorize(None, unclaimed.now())
+        .authorize(Access::SESSION, None, unclaimed.now())
         .expect_err("refused");
     let ex = error_exchange(e);
     assert_declared("PUT", AP_PASSWORD, &ex);
@@ -227,7 +228,7 @@ fn no_response_or_debug_output_contains_the_ap_password() {
     out.push(format!("{:?}", route(&request("PUT", AP_PASSWORD, &raw))));
     rig.installer_call("PUT", AP_PASSWORD, &raw, |_, call, authorized| {
         out.push(format!("{call:?}"));
-        let Call::Installer(InstallerCall::PutApPassword(gated)) = call else {
+        let Call::Installer(InstallerCall::PutApPassword(gated), _) = call else {
             panic!("not the AP password PUT")
         };
         out.push(format!("{:?}", gated.open(authorized)?));

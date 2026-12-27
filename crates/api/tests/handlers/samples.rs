@@ -8,6 +8,8 @@ use api::error::ApiError;
 use api::guard::HostPolicy;
 use api::render::{self, BufferFull, Reply};
 use api::route::{dispatch, Call, Request};
+use api::state::SettingsView;
+use config::Pages;
 use core::net::Ipv4Addr;
 
 pub const POLICY: HostPolicy = HostPolicy {
@@ -15,6 +17,15 @@ pub const POLICY: HostPolicy = HostPolicy {
     ipv4: &[Ipv4Addr::new(192, 168, 1, 50)],
     extra_host_names: &[],
 };
+
+/// What the information document of a unit without a PIN shows of the settings.
+pub fn settings(hostname: &str) -> SettingsView<'_> {
+    SettingsView {
+        hostname,
+        open_pages: Pages::DEFAULT,
+        phases: None,
+    }
+}
 
 /// A rendered response as a client sees it.
 #[derive(Debug, PartialEq, Eq)]

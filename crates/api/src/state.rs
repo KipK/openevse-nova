@@ -3,7 +3,7 @@
 //! observed is `null`. Wire types here, domain types untouched.
 
 use config::clock::ClockStatus;
-use config::{PinStatus, Warnings};
+use config::{Pages, PinStatus, Warnings};
 use evse_core::charger::{
     BoostView, ChargeStatus, Charger, ChargerState, ControllerHealth, LimitValue, LinkStatus, Mode,
     PauseCause, PausedBy, ScheduleStatus, SessionLimitView, Value, VehicleStatus, VehicleValue,
@@ -1103,6 +1103,21 @@ struct NetworkDoc<'a> {
     join: Option<JoinDoc>,
 }
 
+/// What `info` shows of the settings, so that a page needs no route of another page for it
+/// (`m3-settings-by-subject` D6, D9).
+#[derive(Debug, Clone, Copy)]
+pub struct SettingsView<'a> {
+    pub hostname: &'a str,
+    /// The pages open now: `InstallerAuth::open_pages`.
+    pub open_pages: Pages,
+    /// `ConfigManager::chosen_phases`.
+    pub phases: Option<u8>,
+}
+
+fn page_names<S: Serializer>(pages: &Pages, s: S) -> Result<S::Ok, S::Error> {
+    s.collect_seq(pages.names())
+}
+
 /// `GET /api/v1/info`.
 #[derive(Serialize)]
 pub struct InfoDoc<'a> {
@@ -1114,6 +1129,9 @@ pub struct InfoDoc<'a> {
     flash_erases: FlashErases,
     controller: Option<ControllerVersion<'a>>,
     network: NetworkDoc<'a>,
+    #[serde(serialize_with = "page_names")]
+    open_pages: Pages,
+    phases: Option<u8>,
 }
 
 fn ipv4_text(octets: [u8; 4]) -> String<15> {
@@ -1133,7 +1151,7 @@ pub fn info_doc<'a>(
     firmware_version: &'a str,
     build: &'a str,
     mac: [u8; 6],
-    hostname: &'a str,
+    settings: SettingsView<'a>,
     flash_erases: FlashErases,
     controller: Option<ControllerVersion<'a>>,
     network: NetworkView<'a>,
@@ -1151,7 +1169,7 @@ pub fn info_doc<'a>(
         firmware_version,
         build,
         device_id,
-        hostname,
+        hostname: settings.hostname,
         flash_erases,
         controller,
         network: NetworkDoc {
@@ -1166,5 +1184,7 @@ pub fn info_doc<'a>(
             access_point: network.access_point,
             join: network.join.map(JoinDoc::from),
         },
+        open_pages: settings.open_pages,
+        phases: settings.phases,
     }
 }

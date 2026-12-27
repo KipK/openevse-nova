@@ -65,8 +65,9 @@ impl InstallerGrant {
     ///
     /// # Safety
     ///
-    /// The caller has verified a live installer session, and `expires_ms` is at most 10000 ms
-    /// after the time of that check. Nothing memory-related depends on it: `unsafe` is used so
+    /// The caller has verified a live installer session, or a page of the command that the installer
+    /// opened, and `expires_ms` is at most 10000 ms after the time of that check. Nothing
+    /// memory-related depends on it: `unsafe` is used so
     /// that the unsafe-code lint confines the call sites (design D13).
     #[allow(unsafe_code)]
     pub unsafe fn new(expires_ms: u64) -> Self {

@@ -11,8 +11,8 @@ use core::task::{Context, Poll, Waker};
 
 use config::{
     classify_nvs, encode, max_record_len, storage_not_converted, validate_installer, Completion,
-    ConfigManager, Credentials, NvsContent, PinRecord, PinStatus, Record, RecordKey, RecordStatus,
-    StageError, Step, MAX_RECORD_LEN, NVS_SECTOR_SIZE,
+    ConfigManager, Credentials, NvsContent, Pages, PinRecord, PinStatus, Record, RecordKey,
+    RecordStatus, StageError, Step, MAX_RECORD_LEN, NVS_SECTOR_SIZE,
 };
 use evse_core::charger::{Mode, UserSettings};
 use nvs_map::{
@@ -1448,7 +1448,10 @@ fn new_records() -> [(RecordKey, Vec<u8>); RecordKey::ALL.len()] {
         salt: [0x5A; 16],
         hash: [0xA5; 32],
     };
-    let credentials = Record::Credentials(Credentials { installer_pin: pin });
+    let credentials = Record::Credentials(Credentials {
+        installer_pin: pin,
+        open_pages: Pages::DEFAULT,
+    });
     [
         (RecordKey::User, user_off()),
         (RecordKey::Installer, installer(16_000)),
@@ -2785,7 +2788,10 @@ fn scenario_storage_that_was_not_converted() {
         hash: [0xA5; 32],
     };
     assert_eq!(
-        config.stage_credentials(Credentials { installer_pin: pin }),
+        config.stage_credentials(Credentials {
+            installer_pin: pin,
+            open_pages: Pages::DEFAULT,
+        }),
         Err(StageError::RecoveryRequired)
     );
 

@@ -1123,6 +1123,7 @@ fn a_factory_reset_reports_one_dropped_job_per_kind_energy_included() {
             salt: [1; 16],
             hash: [2; 32],
         },
+        open_pages: config::Pages::DEFAULT,
     })
     .expect("credentials");
     u.m.stage_provisioning(config::Secret::from_bytes(b"password1").expect("psk"))

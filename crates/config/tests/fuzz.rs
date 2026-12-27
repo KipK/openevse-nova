@@ -366,8 +366,8 @@ fn system_records_with_arbitrary_fields() {
             let all_ok = extra.iter().all(|n| host_name_oracle(n));
             let kept: Vec<&str> = s.extra_host_names.iter().map(|n| n.as_str()).collect();
             assert_eq!(kept, if all_ok { refs.clone() } else { Vec::new() });
-            let report = config::decode_system_report(&bytes).unwrap();
-            assert_eq!(report.extra_host_names_dropped, !all_ok);
+            assert_eq!(s.extra_host_names_dropped, !all_ok);
+            assert!(!s.voltage_lost);
             if !all_ok {
                 dropped.set(dropped.get() + 1);
             }
@@ -449,8 +449,9 @@ fn numbers_oracle(mut bytes: &[u8]) -> Option<Vec<u8>> {
 
 /// evolve-nvs-config I2: a record of every kind followed by arbitrary entries, its CRC valid. Entries
 /// that this image does not know change nothing and are gone from the next write; malformed ones
-/// make the record unreadable. The entry that this image knows, 1 of the user record, has its own
-/// tests below: left out here, as each new one must be.
+/// make the record unreadable. The entries that this image knows have their own tests (1 of the
+/// user record below, 1 of the credentials, 1 and 2 of the system record in `records.rs`): left out
+/// here, as each new one must be.
 #[test]
 fn scenario_arbitrary_entries_after_every_kind() {
     let malformed = Cell::new(0u32);
@@ -461,7 +462,12 @@ fn scenario_arbitrary_entries_after_every_kind() {
         check(key, &bytes);
         let got = decode(key, &bytes);
         let numbers = numbers_oracle(&entries).filter(|_| bytes.len() <= MAX_RECORD_LEN);
-        if key == RecordKey::User && numbers.as_ref().is_some_and(|n| n.contains(&1)) {
+        let known: &[u8] = match key {
+            RecordKey::User | RecordKey::Credentials => &[1],
+            RecordKey::System => &[1, 2],
+            _ => &[],
+        };
+        if numbers.iter().flatten().any(|n| known.contains(n)) {
             return false;
         }
         let Some(numbers) = numbers else {

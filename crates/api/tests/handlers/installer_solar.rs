@@ -25,7 +25,7 @@ pub fn rig() -> Rig {
 fn get(rig: &mut Rig) -> Exchange {
     let ex = rig
         .installer_call("GET", SOLAR, "", |rig, call, authorized| {
-            let Call::Installer(InstallerCall::GetSolar(gated)) = call else {
+            let Call::Installer(InstallerCall::GetSolar(gated), _) = call else {
                 panic!("not the solar GET")
             };
             gated.open(authorized)?;
@@ -41,7 +41,7 @@ fn get(rig: &mut Rig) -> Exchange {
 /// then the settings in force.
 pub fn put(rig: &mut Rig, body: &str, flash_ok: bool) -> Exchange {
     let staged = rig.installer_call("PUT", SOLAR, body, |rig, call, authorized| {
-        let Call::Installer(InstallerCall::PutSolar(gated)) = call else {
+        let Call::Installer(InstallerCall::PutSolar(gated), _) = call else {
             panic!("not the solar PUT")
         };
         let update: SolarUpdate = gated.open(authorized)?;
@@ -167,8 +167,13 @@ fn a_solar_put_needs_a_session_one_writer_and_a_working_flash() {
     for (method, body) in [("GET", ""), ("PUT", DOC)] {
         let req = crate::samples::request(method, SOLAR, body);
         let call = crate::samples::route(&req).expect("routed");
-        assert!(matches!(call, Call::Installer(_)));
-        let e = rig.auth.authorize(None, rig.now()).expect_err("refused");
+        let Call::Installer(_, access) = call else {
+            panic!("not an installer route")
+        };
+        let e = rig
+            .auth
+            .authorize(access, None, rig.now())
+            .expect_err("refused");
         assert_declared(method, SOLAR, &error_exchange(e));
     }
     let ex = put(&mut rig, DOC, false);

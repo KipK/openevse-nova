@@ -964,3 +964,45 @@ fn schedule_options_are_read_back() {
         assert!(provision(refused).is_err(), "{refused:?}");
     }
 }
+
+/// m3-settings-by-subject D5, for the L2 images: the chosen pages are in the credentials record,
+/// and `inspect` says which.
+#[test]
+fn open_pages_are_read_back() {
+    let out = temp("open-pages.bin");
+    let provision = |pages: &[&str], secrets: &str| {
+        let base = [
+            "provision",
+            "--out",
+            &out,
+            "--size",
+            "0x5000",
+            "--secrets",
+            "-",
+        ];
+        run(&[&base[..], pages].concat(), secrets)?;
+        let image = std::fs::read(&out).expect("written");
+        let open = manager(&image)
+            .credentials()
+            .map(|c| c.open_pages.names().collect::<Vec<_>>().join(","));
+        Ok::<_, String>((open.expect("claimed"), run(&["inspect", &out], "")?))
+    };
+    let pin = "installer_pin=123456\n";
+    let every = "schedule,solar,shedding,vehicle,network,mqtt,measurements,energy,firmware";
+    for pages in ["solar,firmware", every, ""] {
+        let (open, inspected) = provision(&["--open-pages", pages], pin).expect("valid");
+        assert_eq!(open, pages);
+        assert!(inspected.contains("Credentials: ok, 0x80"), "{inspected}");
+        let said = format!(", open pages: {pages}\n");
+        assert!(inspected.contains(&said), "{inspected}");
+    }
+    let (open, inspected) = provision(&[], pin).expect("valid");
+    assert_eq!(open, "schedule", "never chosen");
+    assert!(!inspected.contains("open pages"), "{inspected}");
+    for (pages, secrets) in [("access", pin), ("solar,", pin), ("solar", "")] {
+        assert!(
+            provision(&["--open-pages", pages], secrets).is_err(),
+            "{pages}"
+        );
+    }
+}

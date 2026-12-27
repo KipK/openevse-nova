@@ -1,8 +1,10 @@
-//! Installer PIN state, `POST /auth/pin`, login and logout (design D11, D12; task 4.4).
+//! Installer PIN state, `POST /auth/pin`, login and logout (design D11, D12; task 4.4), and the
+//! pages that do not ask for the PIN (`m3-settings-by-subject` D2, D6).
 //!
 //! Ownership: the firmware's network task (core 0) owns one [`InstallerAuth`]. It holds the
-//! lockout, the sessions, a mirror of the PIN state and at most one PIN write (a first claim or
-//! a change). The mirror is seeded from the config manager at boot and then changed only by the
+//! lockout, the sessions, a mirror of the credentials record (the PIN and the open pages) and at
+//! most one PIN write (a first claim, a change of the PIN or a change of the open pages: one record,
+//! so one slot). The mirror is seeded from the config manager at boot and then changed only by the
 //! completion of the write staged here; the only other credentials writer, a factory reset,
 //! ends in a restart.
 //!
@@ -42,8 +44,8 @@
 //! ```
 //!
 //! **PIN write.** A sans-IO state machine that the firmware drives with
-//! [`InstallerAuth::poll_pin`]: check `current_pin` (a change only), hash the new PIN, hand the
-//! credentials to the config manager, wait for its completion. Each poll runs at most
+//! [`InstallerAuth::poll_pin`]: check `current_pin` (a change only), hash the new PIN if there is
+//! one, hand the credentials to the config manager, wait for its completion. Each poll runs at most
 //! `max_iterations` PBKDF2 iterations, so the caller yields between steps. The write lives here
 //! and not in the HTTP handler, so a client that disconnects cannot leave a claim reserved or a
 //! verification uncounted: once accepted, a write runs to its end and its outcome is dropped if
@@ -74,17 +76,18 @@
 
 use core::fmt;
 
-use config::{Completion, ConfigManager, Credentials, PinRecord, PinStatus, StageError};
-use rapi::{ConsoleCommand, InstallerGrant};
+use config::{Completion, ConfigManager, Credentials, Pages, PinRecord, PinStatus, StageError};
+use rapi::{ConsoleCommand, InstallerCommand};
 
-use crate::auth::{Authorized, LoginGate, PinGate};
+use crate::auth::{Access, Authorized, GrantedCommand, LoginGate, PinGate};
 use crate::console::{ConsoleCause, RapiConsole};
 use crate::dto::{ConsoleRapiRequest, ConsoleToggle, LoginRequest, PinRequest};
 use crate::error::ApiError;
-use crate::firmware_update::decode_pin;
+use crate::firmware_update::{self, decode_pin, UploadCheck};
+use crate::guard;
 use crate::lockout::{Lockout, PinMatched, Step, Verification};
 use crate::pin::{HashError, PinError, PinHasher};
-use crate::route::{FactoryReset, Gated};
+use crate::route::{AccessUpdate, FactoryReset, Gated};
 use crate::session::{Sessions, Token};
 
 /// Proof that the unit is unclaimed and no claim is pending. Only this module builds one; it
@@ -164,14 +167,14 @@ pub struct PinWork(Work);
 enum Work {
     Verifying {
         verification: Verification,
-        hasher: PinHasher,
+        then: Change,
     },
     Hashing(PinHasher),
 }
 
 impl PinWork {
     /// Up to `max_iterations` PBKDF2 iterations of the current check or hash; true once this part
-    /// is done (a change then still hashes the new PIN: take the work again).
+    /// is done (a change of the PIN then still hashes the new one: take the work again).
     pub fn hash(&mut self, max_iterations: u32) -> bool {
         match &mut self.0 {
             Work::Verifying { verification, .. } => verification.hash(max_iterations),
@@ -200,22 +203,30 @@ impl fmt::Debug for PinCheck {
 
 enum Pin {
     Unclaimed,
-    Claimed(PinRecord),
+    /// The stored record.
+    Claimed(Credentials),
     RecoveryRequired,
+}
+
+/// What a change does once `current_pin` matched.
+#[allow(clippy::large_enum_variant)] // as `Phase`
+enum Change {
+    /// The new PIN, held as keyed HMAC states, not as text.
+    Pin(PinHasher),
+    OpenPages(Pages),
 }
 
 // One write exists at a time and lives in its owner: no allocator to box the hash states into.
 #[allow(clippy::large_enum_variant)]
 enum Phase {
-    /// A change: `current_pin` under check. The hasher holds the new PIN as keyed HMAC states,
-    /// not as text.
+    /// A change: `current_pin` under check.
     Verifying {
         verification: Verification,
-        hasher: PinHasher,
+        then: Change,
     },
     Hashing(PinHasher),
     /// Staged with the manager; waiting for its completion.
-    Writing(PinRecord),
+    Writing(Credentials),
     Done(Result<(), ApiError>),
     /// The hashing is out, in a [`PinWork`].
     Out,
@@ -244,8 +255,9 @@ pub struct ConsoleBeginRefused {
 
 struct PinWrite {
     ticket: PinTicket,
-    /// A change revokes every session when stored; a first claim has none to revoke.
-    change: bool,
+    /// A new PIN ends every session when stored. A first claim has none to end, and a change of the
+    /// open pages keeps them.
+    ends_sessions: bool,
     phase: Phase,
 }
 
@@ -309,7 +321,7 @@ impl InstallerAuth {
     /// At boot, from the loaded configuration.
     pub fn from_config(config: &ConfigManager) -> Self {
         let pin = match (config.pin_status(), config.credentials()) {
-            (PinStatus::Claimed, Some(c)) => Pin::Claimed(c.installer_pin.clone()),
+            (PinStatus::Claimed, Some(c)) => Pin::Claimed(c.clone()),
             (PinStatus::Unclaimed, _) => Pin::Unclaimed,
             // Claimed without readable credentials cannot come from `load`; fail closed.
             _ => Pin::RecoveryRequired,
@@ -334,32 +346,75 @@ impl InstallerAuth {
         }
     }
 
-    /// Access to an installer resource: 409 `pin_not_set` on an unclaimed unit, 409
-    /// `recovery_required` when the credentials are lost, else a live session or 401.
-    pub fn authorize(
-        &mut self,
-        authorization: Option<&[u8]>,
-        now_ms: u64,
-    ) -> Result<Authorized, ApiError> {
-        match self.pin_status() {
-            PinStatus::Unclaimed => Err(ApiError::PinNotSet),
-            PinStatus::RecoveryRequired => Err(ApiError::RecoveryRequired),
-            PinStatus::Claimed => self.sessions.authorize(authorization, now_ms),
+    /// The pages that ask for no password now (`m3-settings-by-subject` D2): the stored choice;
+    /// Schedule alone until a PIN is stored; none when the choice is lost with the PIN.
+    pub fn open_pages(&self) -> Pages {
+        match &self.pin {
+            Pin::Unclaimed => Pages::DEFAULT,
+            Pin::Claimed(credentials) => credentials.open_pages,
+            Pin::RecoveryRequired => Pages::NONE,
         }
     }
 
-    /// The grant of one installer command (`Sessions::grant`), refused in the same cases as
-    /// [`Self::authorize`]. The idle timer is not refreshed.
-    pub fn grant(
-        &mut self,
+    /// The part of the access check that no session decides: `Some` when a page of `access` is open,
+    /// and then `authorization` is not looked at; `None` when it needs a live session. 401 for a
+    /// header over the bound, 409 `pin_not_set` on an unclaimed unit, 409 `recovery_required` when
+    /// the credentials are lost.
+    fn by_open_page(
+        &self,
+        access: Access,
         authorization: Option<&[u8]>,
-        now_ms: u64,
-    ) -> Result<InstallerGrant, ApiError> {
+    ) -> Result<Option<Authorized>, ApiError> {
+        if let Some(page) = access.by_page(self.open_pages()) {
+            return Ok(Some(Authorized::from_page(page)));
+        }
+        guard::check_authorization_len(authorization)?;
         match self.pin_status() {
             PinStatus::Unclaimed => Err(ApiError::PinNotSet),
             PinStatus::RecoveryRequired => Err(ApiError::RecoveryRequired),
-            PinStatus::Claimed => self.sessions.grant(authorization, now_ms),
+            PinStatus::Claimed => Ok(None),
         }
+    }
+
+    /// Access to an installer resource, `access` being what came with its call: an open page, 409
+    /// on a unit without a PIN or with lost credentials, else a live session or 401.
+    pub fn authorize(
+        &mut self,
+        access: Access,
+        authorization: Option<&[u8]>,
+        now_ms: u64,
+    ) -> Result<Authorized, ApiError> {
+        match self.by_open_page(access, authorization)? {
+            Some(authorized) => Ok(authorized),
+            None => self.sessions.authorize(authorization, now_ms),
+        }
+    }
+
+    /// [`Self::authorize`] for the access that `call` came with, then its body.
+    pub fn open<T>(
+        &mut self,
+        call: Gated<'_, T, Authorized>,
+        authorization: Option<&[u8]>,
+        now_ms: u64,
+    ) -> Result<T, ApiError> {
+        let authorized = self.authorize(call.access(), authorization, now_ms)?;
+        call.open(&authorized)
+    }
+
+    /// `command` with its grant, refused in the same cases as [`Self::authorize`] for the pages of
+    /// this command (`m3-settings-by-subject` D8). The idle timer is not refreshed.
+    pub fn grant(
+        &mut self,
+        command: InstallerCommand,
+        authorization: Option<&[u8]>,
+        now_ms: u64,
+    ) -> Result<GrantedCommand, ApiError> {
+        GrantedCommand::new(command, now_ms, |access| {
+            match self.by_open_page(access, authorization)? {
+                Some(authorized) => Ok(authorized),
+                None => self.sessions.check(authorization, now_ms),
+            }
+        })
     }
 
     /// `POST /auth/logout`: ends the session the header names (401 if none).
@@ -406,8 +461,7 @@ impl InstallerAuth {
         now_ms: u64,
     ) -> Result<bool, ApiError> {
         self.console_supervise(now_ms);
-        let authorized = self.authorize(authorization, now_ms)?;
-        let request = call.open(&authorized)?;
+        let request = self.open(call, authorization, now_ms)?;
         self.console
             .set(request.rapi_console, ConsoleCause::Installer);
         Ok(self.console.is_on())
@@ -440,8 +494,7 @@ impl InstallerAuth {
         let unlogged = |error| ConsoleBeginRefused { error, shown: None };
         // First: an option left on by a session that has just ended is off before it is read.
         self.console_supervise(now_ms);
-        let authorized = self.authorize(authorization, now_ms).map_err(unlogged)?;
-        let request = call.open(&authorized).map_err(unlogged)?;
+        let request = self.open(call, authorization, now_ms).map_err(unlogged)?;
         if !self.console.is_on() {
             return Err(ConsoleBeginRefused {
                 error: ApiError::ConsoleDisabled,
@@ -465,24 +518,28 @@ impl InstallerAuth {
         if self.write.is_some() {
             return Err(ApiError::LockedOut { retry_after_s: 1 });
         }
-        let Pin::Claimed(record) = &self.pin else {
+        let Pin::Claimed(credentials) = &self.pin else {
             return Err(ApiError::PinNotSet);
         };
-        Ok((LoginGate::new(self.lockout.begin(now_ms)?), record))
+        let gate = LoginGate::new(self.lockout.begin(now_ms)?);
+        Ok((gate, &credentials.installer_pin))
     }
 
     /// [`Self::admit`], then `open` reads the body (and may refuse the request for another
     /// reason). A refusal there frees the lockout slot and counts nothing; otherwise the PIN
-    /// that `pin` names is checked against the stored record.
+    /// that `pin` names is checked against the stored record. The body comes back with the check.
     fn verify_body<T>(
         &mut self,
         now_ms: u64,
         open: impl FnOnce(&LoginGate) -> Result<T, ApiError>,
         pin: fn(&T) -> &[u8],
-    ) -> Result<Verification, ApiError> {
+    ) -> Result<(Verification, T), ApiError> {
         let (gate, record) = self.admit(now_ms)?;
         match open(&gate) {
-            Ok(body) => Ok(Verification::new(gate.into_attempt(), record, pin(&body))),
+            Ok(body) => {
+                let verification = Verification::new(gate.into_attempt(), record, pin(&body));
+                Ok((verification, body))
+            }
             Err(e) => {
                 self.lockout.release(gate.into_attempt());
                 Err(e)
@@ -498,7 +555,7 @@ impl InstallerAuth {
         now_ms: u64,
     ) -> Result<Login, ApiError> {
         self.verify_body(now_ms, |gate| call.open(gate), |r| r.pin.as_bytes())
-            .map(Login)
+            .map(|(verification, _)| Login(verification))
     }
 
     /// Runs up to `max_iterations` of a login. A wrong PIN is 401 `wrong_pin` and counted; a
@@ -552,7 +609,7 @@ impl InstallerAuth {
         now_ms: u64,
         reset_running: bool,
     ) -> Result<PinCheck, ApiError> {
-        let authorized = self.authorize(authorization, now_ms)?;
+        let authorized = self.authorize(call.access(), authorization, now_ms)?;
         let open = |_: &LoginGate| {
             let request = call.open(&authorized)?;
             if reset_running {
@@ -561,7 +618,7 @@ impl InstallerAuth {
             Ok(request)
         };
         self.verify_body(now_ms, open, |r| r.current_pin.as_bytes())
-            .map(PinCheck)
+            .map(|(verification, _)| PinCheck(verification))
     }
 
     /// `POST /installer/firmware` up to the hash of the step-up PIN (`m1-ota` D2): 409 (PIN
@@ -570,14 +627,20 @@ impl InstallerAuth {
     /// nothing), then the `Nova-Installer-Pin` header: missing or malformed is 401
     /// `pin_required` and counts nothing. Only then is the PIN hashed, one verification like a
     /// login's; a wrong PIN is 401 `wrong_pin` and counted by [`Self::step_pin_check`].
+    ///
+    /// While the Firmware page is open, `admission` alone decides: no session, no lockout, and the
+    /// header is not read (`m3-settings-by-subject` D7).
     pub fn begin_firmware_update<T>(
         &mut self,
         authorization: Option<&[u8]>,
         pin_header: Option<&[u8]>,
         now_ms: u64,
         admission: impl FnOnce() -> Result<T, ApiError>,
-    ) -> Result<(PinCheck, T), ApiError> {
-        let _session = self.authorize(authorization, now_ms)?;
+    ) -> Result<(UploadCheck, T), ApiError> {
+        if let Some(page) = firmware_update::ACCESS.by_page(self.open_pages()) {
+            return Ok((UploadCheck::Open(page.into()), admission()?));
+        }
+        let _session = self.authorize(Access::SESSION, authorization, now_ms)?;
         let (gate, record) = self.admit(now_ms)?;
         let admitted = match admission() {
             Ok(admitted) => admitted,
@@ -591,7 +654,7 @@ impl InstallerAuth {
             return Err(ApiError::PinRequired);
         };
         let verification = Verification::new(gate.into_attempt(), record, &pin);
-        Ok((PinCheck(verification), admitted))
+        Ok((UploadCheck::Pin(PinCheck(verification)), admitted))
     }
 
     /// Failed PIN attempts counted toward the lockout (tests).
@@ -657,7 +720,7 @@ impl InstallerAuth {
                 // From here the unit counts as claimed (the write slot is taken).
                 Ok(self.accept(false, Phase::Hashing(hasher)))
             }
-            Pin::Claimed(record) => {
+            Pin::Claimed(credentials) => {
                 let session = self.sessions.authorize(authorization, now_ms)?;
                 if self.write.is_some() {
                     return Err(ApiError::LockedOut { retry_after_s: 1 });
@@ -674,25 +737,41 @@ impl InstallerAuth {
                         return Err(e);
                     }
                 };
+                let record = &credentials.installer_pin;
                 let verification = Verification::new(attempt, record, current.as_bytes());
-                Ok(self.accept(
-                    true,
-                    Phase::Verifying {
-                        verification,
-                        hasher,
-                    },
-                ))
+                let then = Change::Pin(hasher);
+                Ok(self.accept(true, Phase::Verifying { verification, then }))
             }
         }
     }
 
-    fn accept(&mut self, change: bool, phase: Phase) -> PinTicket {
+    /// `PUT /installer/access` up to its acceptance (`m3-settings-by-subject` D6): 409 (PIN state),
+    /// 401 without a live session, 429 while a PIN write or check runs or while locked, then the
+    /// body: 400, then 422 for a name that is no page. A refused body frees the lockout slot and
+    /// counts nothing. On acceptance, drive the write as [`Self::set_pin`] says.
+    pub fn set_access(
+        &mut self,
+        call: Gated<'_, AccessUpdate, Authorized>,
+        authorization: Option<&[u8]>,
+        now_ms: u64,
+    ) -> Result<PinTicket, ApiError> {
+        let authorized = self.authorize(call.access(), authorization, now_ms)?;
+        let (verification, update) = self.verify_body(
+            now_ms,
+            |_| call.open(&authorized),
+            |update| update.current_pin.as_bytes(),
+        )?;
+        let then = Change::OpenPages(update.open_pages);
+        Ok(self.accept(false, Phase::Verifying { verification, then }))
+    }
+
+    fn accept(&mut self, ends_sessions: bool, phase: Phase) -> PinTicket {
         debug_assert!(self.write.is_none(), "a second PIN write was accepted");
         let ticket = PinTicket(self.next_ticket);
         self.next_ticket = self.next_ticket.wrapping_add(1);
         self.write = Some(PinWrite {
             ticket,
-            change,
+            ends_sessions,
             phase,
         });
         ticket
@@ -726,25 +805,39 @@ impl InstallerAuth {
     /// With no hashing to do, takes the step a finished hash leads to and returns what
     /// [`Self::poll_pin`] would (never `Yield`): the verdict of a finished `current_pin` check (a
     /// wrong PIN, or an attempt taken over, ends the write with 401 `wrong_pin`), the `Stage` of a
-    /// finished hash, `Done`, or `Idle` (no write, waiting for the manager, or the work is out).
+    /// matched check that stores no new PIN or of a finished hash, `Done`, or `Idle` (no write,
+    /// waiting for the manager, or the work is out).
     pub fn take_pin_work(&mut self, now_ms: u64) -> Result<PinWork, PinPoll> {
         let Some(mut write) = self.write.take() else {
             return Err(PinPoll::Idle);
         };
         let phase = match write.phase {
-            Phase::Verifying {
-                verification,
-                hasher,
-            } => match verification.settle(&mut self.lockout, now_ms) {
+            Phase::Verifying { verification, then } => match verification
+                .settle(&mut self.lockout, now_ms)
+            {
                 Step::Pending(verification) => {
                     write.phase = Phase::Out;
                     self.write = Some(write);
-                    return Ok(PinWork(Work::Verifying {
-                        verification,
-                        hasher,
-                    }));
+                    return Ok(PinWork(Work::Verifying { verification, then }));
                 }
-                Step::Matched(_) => Phase::Hashing(hasher),
+                Step::Matched(_) => match then {
+                    Change::Pin(hasher) => Phase::Hashing(hasher),
+                    Change::OpenPages(open_pages) => {
+                        // Always so: only a claimed unit takes a change, and the PIN is written by
+                        // nothing else while this one is pending.
+                        let Pin::Claimed(current) = &self.pin else {
+                            let lost = Err(ApiError::RecoveryRequired);
+                            return Err(PinPoll::Done(write.ticket, lost));
+                        };
+                        let credentials = Credentials {
+                            open_pages,
+                            ..current.clone()
+                        };
+                        write.phase = Phase::Writing(credentials.clone());
+                        self.write = Some(write);
+                        return Err(PinPoll::Stage(credentials));
+                    }
+                },
                 Step::Wrong => return Err(PinPoll::Done(write.ticket, Err(ApiError::WrongPin))),
             },
             phase => phase,
@@ -752,11 +845,14 @@ impl InstallerAuth {
         let (phase, result) = match phase {
             // A finished hasher runs no iteration: `step` only builds the record.
             Phase::Hashing(mut hasher) if hasher.is_done() => match hasher.step(0) {
-                Some(record) => {
+                Some(installer_pin) => {
+                    // A new PIN keeps the choice of open pages.
                     let credentials = Credentials {
-                        installer_pin: record.clone(),
+                        installer_pin,
+                        open_pages: self.open_pages(),
                     };
-                    (Phase::Writing(record), Err(PinPoll::Stage(credentials)))
+                    let stage = Err(PinPoll::Stage(credentials.clone()));
+                    (Phase::Writing(credentials), stage)
                 }
                 None => (Phase::Hashing(hasher), Err(PinPoll::Idle)),
             },
@@ -782,13 +878,7 @@ impl InstallerAuth {
         );
         if matches!(write.phase, Phase::Out) {
             write.phase = match work.0 {
-                Work::Verifying {
-                    verification,
-                    hasher,
-                } => Phase::Verifying {
-                    verification,
-                    hasher,
-                },
+                Work::Verifying { verification, then } => Phase::Verifying { verification, then },
                 Work::Hashing(hasher) => Phase::Hashing(hasher),
             };
         }
@@ -821,12 +911,12 @@ impl InstallerAuth {
         let Some(write) = self.write.as_mut() else {
             return;
         };
-        let Phase::Writing(record) = &write.phase else {
+        let Phase::Writing(credentials) = &write.phase else {
             return;
         };
         if stored {
-            self.pin = Pin::Claimed(record.clone());
-            if write.change {
+            self.pin = Pin::Claimed(credentials.clone());
+            if write.ends_sessions {
                 self.sessions.revoke_all();
                 self.console.set(false, ConsoleCause::PinChange);
             }

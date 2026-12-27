@@ -55,8 +55,7 @@ pub fn admit(
     interface: Interface,
     stored_ssid: &str,
 ) -> Result<JoinRequest, ApiError> {
-    let authorized = auth.authorize(authorization, now_ms)?;
-    let WifiJoin { ssid, psk } = call.open(&authorized)?;
+    let WifiJoin { ssid, psk } = auth.open(call, authorization, now_ms)?;
     if psk.is_none() && ssid.as_str() != stored_ssid {
         return Err(ApiError::InvalidField {
             field: "wifi_psk",

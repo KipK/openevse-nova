@@ -66,14 +66,43 @@ fn format_error(field: &'static str) -> ApiError {
 
 fn limits(body: &str) -> Result<Installer, ApiError> {
     match put("/api/v1/installer/limits", body)? {
-        Call::Installer(InstallerCall::PutLimits(p)) => p.open(&Authorized::mint()),
+        Call::Installer(InstallerCall::PutLimits(p), _) => p.open(&Authorized::mint()),
         other => panic!("{other:?}"),
     }
 }
 
 fn system(body: &str) -> Result<SystemUpdate, ApiError> {
     match put("/api/v1/installer/system", body)? {
-        Call::Installer(InstallerCall::PutSystem(p)) => p.open(&Authorized::mint()),
+        Call::Installer(InstallerCall::PutSystem(p), _) => p.open(&Authorized::mint()),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn voltage(body: &str) -> Result<u32, ApiError> {
+    match put("/api/v1/installer/voltage", body)? {
+        Call::Installer(InstallerCall::PutSystem(p), _) => match p.open(&Authorized::mint())? {
+            SystemUpdate::Voltage { nominal_voltage_mv } => Ok(nominal_voltage_mv),
+            other => panic!("{other:?}"),
+        },
+        other => panic!("{other:?}"),
+    }
+}
+
+fn host_names(body: &str) -> Result<Vec<String>, ApiError> {
+    match put("/api/v1/installer/host-names", body)? {
+        Call::Installer(InstallerCall::PutSystem(p), _) => match p.open(&Authorized::mint())? {
+            SystemUpdate::ExtraHostNames(names) => {
+                Ok(names.iter().map(ToString::to_string).collect())
+            }
+            other => panic!("{other:?}"),
+        },
+        other => panic!("{other:?}"),
+    }
+}
+
+fn access(body: &str) -> Result<AccessUpdate, ApiError> {
+    match put("/api/v1/installer/access", body)? {
+        Call::SetAccess(p) => p.open(&Authorized::mint()),
         other => panic!("{other:?}"),
     }
 }
@@ -94,7 +123,7 @@ fn login(body: &str) -> Result<LoginRequest, ApiError> {
 
 fn ap_password(body: &str) -> Result<Secret<63>, ApiError> {
     match put("/api/v1/installer/ap-password", body)? {
-        Call::Installer(InstallerCall::PutApPassword(p)) => p.open(&Authorized::mint()),
+        Call::Installer(InstallerCall::PutApPassword(p), _) => p.open(&Authorized::mint()),
         other => panic!("{other:?}"),
     }
 }
@@ -112,11 +141,11 @@ fn every_route_resolves() {
     assert!(matches!(get("/api/v1/info?x=1"), Ok(Call::GetInfo)));
     assert!(matches!(
         get("/api/v1/installer/limits"),
-        Ok(Call::Installer(InstallerCall::GetLimits(_)))
+        Ok(Call::Installer(InstallerCall::GetLimits(_), _))
     ));
     assert!(matches!(
         get("/api/v1/installer/system"),
-        Ok(Call::Installer(InstallerCall::GetSystem(_)))
+        Ok(Call::Installer(InstallerCall::GetSystem(_), _))
     ));
     let mut ws = req(b"GET", b"/api/v1/events", b"");
     ws.websocket_upgrade = true;
@@ -216,12 +245,17 @@ fn every_route_resolves() {
             .max_current_ma(),
         16000
     );
-    let sys = system(
-        r#"{"nominal_voltage_mv":230000,"hostname":"nova-a1b2c3","sntp_server":"pool.ntp.org"}"#,
-    )
-    .unwrap();
-    assert!(sys.keep_extra_host_names);
-    assert_eq!(sys.system.hostname.as_str(), "nova-a1b2c3");
+    let names = system(r#"{"hostname":"nova-a1b2c3","sntp_server":"pool.ntp.org"}"#).unwrap();
+    assert!(matches!(
+        names,
+        SystemUpdate::Names { hostname, sntp_server }
+            if hostname == "nova-a1b2c3" && sntp_server == "pool.ntp.org"
+    ));
+    assert_eq!(voltage(r#"{"nominal_voltage_mv":240000}"#), Ok(240_000));
+    assert_eq!(
+        host_names(r#"{"extra_host_names":["nova.lan"]}"#),
+        Ok(std::vec!["nova.lan".to_string()])
+    );
     assert!(factory_reset(r#"{"confirm":"factory-reset","current_pin":"482916"}"#).is_ok());
 }
 
@@ -251,29 +285,15 @@ fn names(endpoint: &Endpoint) -> (&'static str, &'static str) {
     (text(endpoint.method), text(endpoint.path))
 }
 
-/// The routes that read `Authorization`, told by their path.
-fn is_gated(path: &[u8]) -> bool {
-    path.starts_with(b"/api/v1/installer/") || path.starts_with(b"/api/v1/auth/")
+/// The two routes that bound `Authorization` in the router: they are never on an open page. Any
+/// other route with access control bounds it in `InstallerAuth::authorize`, after the open pages.
+fn bounds_the_token(path: &[u8]) -> bool {
+    path == b"/api/v1/auth/login" || path == b"/api/v1/auth/pin"
 }
 
-/// Every gated row, the GETs included, reads `Authorization` and withholds its body: 400 and 422 are
-/// decided only after the witness. A row written without its constructor fails here.
+/// 400 and 422 of a gated route are decided only after the witness; user routes parse at once.
 #[test]
-fn every_gated_row_is_closed() {
-    let long = [b'a'; 81];
-    for &Endpoint { method, path, .. } in ENDPOINTS.iter().filter(|e| is_gated(e.path)) {
-        let route = format!("{} {}", method.escape_ascii(), path.escape_ascii());
-        let mut request = req(method, path, b"garbage");
-        // The firmware upload never goes through `dispatch`.
-        if path != firmware_update::PATH {
-            let call = format!("{:?}", dispatch(&POLICY, &request));
-            assert!(call.contains("Gated(<withheld>)"), "{route}: {call}");
-        }
-        request.authorization = Some(&long);
-        let refusal = dispatch(&POLICY, &request).unwrap_err();
-        assert_eq!(refusal, ApiError::Unauthorized, "{route}");
-    }
-    // User routes parse at once.
+fn a_user_route_parses_at_once() {
     assert_eq!(
         post("/api/v1/commands/pause", "garbage").unwrap_err(),
         ApiError::InvalidBody
@@ -286,7 +306,7 @@ fn a_write_without_fields_still_reads_its_body() {
     let open = |path, body| {
         let gated = match post(path, body)? {
             Call::Logout(gated) | Call::Restart(gated) => gated,
-            Call::Installer(InstallerCall::WifiScan(gated)) => gated,
+            Call::Installer(InstallerCall::WifiScan(gated), _) => gated,
             other => panic!("{other:?}"),
         };
         gated.open(&Authorized::mint())
@@ -430,14 +450,14 @@ fn scenario_put_without_a_phase_count() {
 
 fn import(body: &str) -> Result<EnergyImport, ApiError> {
     match post("/api/v1/installer/energy/import", body)? {
-        Call::Installer(InstallerCall::ImportEnergy(p)) => p.open(&Authorized::mint()),
+        Call::Installer(InstallerCall::ImportEnergy(p), _) => p.open(&Authorized::mint()),
         other => panic!("{other:?}"),
     }
 }
 
 fn reset(body: &str) -> Result<(), ApiError> {
     match post("/api/v1/installer/energy/reset", body)? {
-        Call::Installer(InstallerCall::ResetEnergy(p)) => p.open(&Authorized::mint()),
+        Call::Installer(InstallerCall::ResetEnergy(p), _) => p.open(&Authorized::mint()),
         other => panic!("{other:?}"),
     }
 }
@@ -446,7 +466,7 @@ fn reset(body: &str) -> Result<(), ApiError> {
 fn energy_routes_resolve_with_their_methods() {
     assert!(matches!(
         get("/api/v1/installer/energy"),
-        Ok(Call::Installer(InstallerCall::GetEnergy(_)))
+        Ok(Call::Installer(InstallerCall::GetEnergy(_), _))
     ));
     for (method, path) in [
         ("POST", "/api/v1/installer/energy"),
@@ -464,7 +484,7 @@ fn energy_routes_resolve_with_their_methods() {
         post("/api/v1/installer/energy/reset", "{}").unwrap(),
         get("/api/v1/installer/energy").unwrap(),
     ] {
-        assert!(matches!(call, Call::Installer(_)));
+        assert!(matches!(call, Call::Installer(_, _)));
     }
 }
 
@@ -607,41 +627,37 @@ proptest! {
 
 #[test]
 fn system_resource_validation() {
-    let body = |v: &str, host: &str| {
-        format!(r#"{{"nominal_voltage_mv":{v},"hostname":"{host}","sntp_server":"pool.ntp.org"}}"#)
-    };
-    let ok = system(&body("230000", "nova")).unwrap();
-    // No Wi-Fi field: the pair is an empty placeholder that `stage_system` replaces.
-    assert!(!ok.system.wifi_psk.is_set() && ok.system.wifi_ssid.is_empty());
+    let body =
+        |host: &str, sntp: &str| format!(r#"{{"hostname":"{host}","sntp_server":"{sntp}"}}"#);
+    assert!(system(&body("nova", "pool.ntp.org")).is_ok());
     assert_eq!(
-        system(&body("90000", "nova")).unwrap_err(),
-        invalid_field("nominal_voltage_mv", 100_000, 260_000)
-    );
-    assert_eq!(
-        system(&body("230000", "")).unwrap_err(),
+        system(&body("", "")).unwrap_err(),
         invalid_field("hostname", 1, 32)
     );
+    // No dot: a host name can never be the name of a public site (m3-settings-by-subject F15b).
     for host in ["-nova", "nova-", "No", "a.b", "a b"] {
         assert_eq!(
-            system(&body("230000", host)).unwrap_err(),
+            system(&body(host, "")).unwrap_err(),
             format_error("hostname"),
             "{host:?}"
         );
     }
     // A string over its buffer is a wrong type.
     assert_eq!(
-        system(&body("230000", &"a".repeat(33))).unwrap_err(),
+        system(&body(&"a".repeat(33), "")).unwrap_err(),
         ApiError::InvalidBody
     );
     // `config` also validates the SNTP server.
-    let bad_sntp =
-        r#"{"nominal_voltage_mv":230000,"hostname":"nova","sntp_server":"pool.ntp.org."}"#;
-    assert_eq!(system(bad_sntp).unwrap_err(), format_error("sntp_server"));
+    assert_eq!(
+        system(&body("nova", "pool.ntp.org.")).unwrap_err(),
+        format_error("sntp_server")
+    );
 }
 
+/// The parts of the record that a session guards, and those of the Wi-Fi join, are unknown fields:
+/// 400, before any value rule.
 #[test]
-fn scenario_wi_fi_fields_refused() {
-    // Unknown fields, like any other: 400, before any value rule.
+fn scenario_other_fields_of_the_record_refused_on_the_system_resource() {
     for field in [
         r#","wifi_ssid":"home""#,
         r#","wifi_ssid":"""#,
@@ -649,10 +665,104 @@ fn scenario_wi_fi_fields_refused() {
         r#","wifi_psk":"""#,
         r#","wifi_psk":null"#,
         r#","wifi_ssid":"home","wifi_psk":"longenough""#,
+        r#","nominal_voltage_mv":230000"#,
+        r#","extra_host_names":[]"#,
+        r#","extra_host_names":["evil.example"]"#,
     ] {
-        let body =
-            format!(r#"{{"nominal_voltage_mv":230000,"hostname":"nova","sntp_server":""{field}}}"#);
+        let body = format!(r#"{{"hostname":"nova","sntp_server":""{field}}}"#);
         assert_eq!(system(&body).unwrap_err(), ApiError::InvalidBody, "{field}");
+    }
+}
+
+#[test]
+fn voltage_resource_validation() {
+    let body = |mv: &str| format!(r#"{{"nominal_voltage_mv":{mv}}}"#);
+    for mv in [100_000, 260_000] {
+        assert_eq!(voltage(&body(&mv.to_string())), Ok(mv));
+    }
+    let out_of_range = invalid_field("nominal_voltage_mv", 100_000, 260_000);
+    for mv in ["99999", "260001"] {
+        assert_eq!(voltage(&body(mv)), Err(out_of_range), "{mv}");
+    }
+    for bad in [
+        "{}",
+        &body("null"),
+        r#"{"nominal_voltage_mv":230000,"hostname":"x"}"#,
+    ] {
+        assert_eq!(voltage(bad), Err(ApiError::InvalidBody), "{bad}");
+    }
+}
+
+#[test]
+fn host_names_resource_validation() {
+    let body = |names: &str| format!(r#"{{"extra_host_names":[{names}]}}"#);
+    assert_eq!(host_names(&body("")), Ok(Vec::new()));
+    assert!(host_names(&body(r#""a.lan","b.lan","c.lan","d.lan""#)).is_ok());
+    assert_eq!(
+        host_names(&body(r#""nova.lan","a..b""#)),
+        Err(invalid_field("extra_host_names", 1, 64))
+    );
+    for bad in [
+        "{}",
+        r#"{"extra_host_names":null}"#,
+        &body(r#""a.lan","b.lan","c.lan","d.lan","e.lan""#),
+        &body(&format!(r#""{}""#, "a".repeat(65))),
+    ] {
+        assert_eq!(host_names(bad), Err(ApiError::InvalidBody), "{bad}");
+    }
+}
+
+/// m3-settings-by-subject D6: a name that is no page is 422, whatever its length and its place, and
+/// the three pages that are never open are no pages.
+#[test]
+fn access_resource_validation() {
+    let body = |pages: &str| format!(r#"{{"open_pages":[{pages}],"current_pin":"482916"}}"#);
+    let pages = |names: &str| access(&body(names)).map(|update| update.open_pages);
+    assert_eq!(pages(""), Ok(Pages::NONE));
+    assert_eq!(
+        pages(r#""solar","schedule","solar""#),
+        Ok(Pages::SCHEDULE.with(Pages::SOLAR))
+    );
+    let every: Vec<_> = Pages::ALL.names().map(|name| format!("{name:?}")).collect();
+    assert_eq!(pages(&every.join(",")), Ok(Pages::ALL));
+    for unknown in [
+        "access",
+        "electrical",
+        "safety",
+        "limits",
+        "",
+        "Solar",
+        r"caf\u00e9",
+    ] {
+        for names in [
+            format!(r#""{unknown}""#),
+            format!(r#""{unknown}","solar""#),
+            format!(r#""solar","{unknown}""#),
+        ] {
+            assert_eq!(pages(&names), Err(format_error("open_pages")), "{names}");
+        }
+    }
+    let long = format!("{:?}", "a".repeat(200));
+    assert_eq!(pages(&long), Err(format_error("open_pages")));
+    // As many as the body holds.
+    let many = [r#""solar""#; 100].join(",");
+    assert_eq!(pages(&many), Ok(Pages::SOLAR));
+
+    for bad in [
+        "{}",
+        r#"{"open_pages":[]}"#,
+        r#"{"current_pin":"482916"}"#,
+        r#"{"open_pages":null,"current_pin":"482916"}"#,
+        r#"{"open_pages":"solar","current_pin":"482916"}"#,
+        r#"{"open_pages":[1],"current_pin":"482916"}"#,
+        r#"{"open_pages":["solar"],"current_pin":null}"#,
+        r#"{"open_pages":["solar"],"current_pin":"482916","x":1}"#,
+        r#"{"open_pages":["solar"],"open_pages":[],"current_pin":"482916"}"#,
+        r#"{"open_pages":["access",],"current_pin":"482916"}"#,
+        // A wrong shape after an unknown name is still 400.
+        r#"{"open_pages":["access"],"current_pin":1}"#,
+    ] {
+        assert_eq!(access(bad).unwrap_err(), ApiError::InvalidBody, "{bad}");
     }
 }
 
@@ -813,6 +923,17 @@ fn debug_output_never_shows_a_secret() {
                 r#"{"wifi_psk":"hunter2hunter2"}"#
             )
         ),
+        format!(
+            "{:?}",
+            access(r#"{"open_pages":["solar"],"current_pin":"482916"}"#).unwrap()
+        ),
+        format!(
+            "{:?}",
+            put(
+                "/api/v1/installer/access",
+                r#"{"open_pages":["solar"],"current_pin":"482916"}"#
+            )
+        ),
     ];
     assert!(outputs.iter().any(|o| o.contains("body_len")));
     for out in &outputs {
@@ -928,19 +1049,15 @@ fn precedence_guard_then_size_then_media_type_then_access() {
     assert!(dispatch(&POLICY, &r).is_ok());
 }
 
+/// The other routes with access control bound it later, `route/access_tests.rs` checks each one.
 #[test]
-fn long_authorization_is_401_on_installer_and_auth_routes_only() {
+fn long_authorization_is_401_on_the_pin_routes_and_unread_on_user_routes() {
     let long = [b'a'; 81];
-    for (method, path, body) in [
-        (&b"POST"[..], &b"/api/v1/installer/restart"[..], &b"{}"[..]),
-        (b"GET", b"/api/v1/installer/limits", b""),
-        (b"GET", b"/api/v1/installer/system", b""),
-        (b"PUT", b"/api/v1/installer/ap-password", b"{}"),
-        (b"POST", b"/api/v1/auth/logout", b"{}"),
-        (b"POST", b"/api/v1/auth/pin", b"{}"),
-        (b"POST", b"/api/v1/auth/login", br#"{"pin":"482916"}"#),
+    for (path, body) in [
+        (&b"/api/v1/auth/pin"[..], &b"{}"[..]),
+        (b"/api/v1/auth/login", br#"{"pin":"482916"}"#),
     ] {
-        let mut r = req(method, path, body);
+        let mut r = req(b"POST", path, body);
         r.authorization = Some(&long);
         assert_eq!(dispatch(&POLICY, &r).unwrap_err(), ApiError::Unauthorized);
     }
@@ -1122,7 +1239,24 @@ const VALID: &[(&str, &str, &str)] = &[
     (
         "PUT",
         "/api/v1/installer/system",
-        r#"{"nominal_voltage_mv":230000,"hostname":"nova","sntp_server":""}"#,
+        r#"{"hostname":"nova","sntp_server":""}"#,
+    ),
+    ("GET", "/api/v1/installer/voltage", ""),
+    (
+        "PUT",
+        "/api/v1/installer/voltage",
+        r#"{"nominal_voltage_mv":230000}"#,
+    ),
+    ("GET", "/api/v1/installer/host-names", ""),
+    (
+        "PUT",
+        "/api/v1/installer/host-names",
+        r#"{"extra_host_names":["nova.lan"]}"#,
+    ),
+    (
+        "PUT",
+        "/api/v1/installer/access",
+        r#"{"open_pages":["schedule"],"current_pin":"482916"}"#,
     ),
     (
         "PUT",
@@ -1233,7 +1367,7 @@ proptest! {
                 if method != b"GET" {
                     prop_assert!(guard::check_content_type(content_type.as_deref()).is_ok());
                 }
-                if is_gated(&path) {
+                if bounds_the_token(path.split(|&b| b == b'?').next().unwrap()) {
                     prop_assert!(authorization.as_deref().is_none_or(|a| a.len() <= 80));
                 }
             }
@@ -1309,9 +1443,9 @@ fn ap_password_bounds() {
     );
 }
 
-/// A `Call` is held across the awaits of every HTTP task: it stays the size of a gated body and
-/// its tag, as before `m2-schedule-boost`, whose parsed schedule broke the link of the firmware.
+/// A `Call` is held across the awaits of every HTTP task: it stays the size of a gated body, its
+/// access and its tags. The parsed schedule of `m2-schedule-boost` broke the link of the firmware.
 #[test]
-fn a_call_stays_four_words() {
-    assert!(core::mem::size_of::<Call<'_>>() <= 4 * core::mem::size_of::<usize>());
+fn a_call_stays_six_words() {
+    assert!(core::mem::size_of::<Call<'_>>() <= 6 * core::mem::size_of::<usize>());
 }

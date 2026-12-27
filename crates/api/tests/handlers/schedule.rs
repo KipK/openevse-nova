@@ -1,10 +1,14 @@
 //! `m2-schedule-boost` task 4.2 (spec `local-api`): the schedule resource, mode Scheduled, the
 //! Boost commands and what the state reports of both, L1, against a real `Charger`.
+use api::auth::Authorized;
+use api::error::ApiError;
+use api::installer_auth::InstallerAuth;
 use api::render::{self, STATE_BUF};
 use api::revision::{schedule_digest, RevisionObserver};
-use api::route::Call;
+use api::route::{Call, Gated};
 use api::schedule::{put as put_schedule, render as render_schedule};
 use api::state::{state_doc, ScheduleView, Snapshot, SolarView, StateContext};
+use config::ConfigManager;
 use evse_core::charger::{BoostView, Command, Mode, ScheduleStatus};
 use evse_core::schedule::{Change, Schedule, Slot, Slots, Summer, Zone, ZoneName};
 use proptest::prelude::*;
@@ -77,11 +81,18 @@ fn body(enabled: bool, slots: &str, goal: &str, zone: &str) -> String {
 
 const NIGHT: &str = r#"{"days":127,"start_minute":1320,"end_minute":360}"#;
 
-/// `PUT` as the glue runs it: router, `schedule::put` with the published mode, store, answer.
+/// The body, on a unit without a password: Schedule is open there, as by default.
+fn opened<'a>(gated: Gated<'a, &'a [u8], Authorized>) -> Result<&'a [u8], ApiError> {
+    let unit = ConfigManager::load(&[], [1, 2, 3]);
+    InstallerAuth::from_config(&unit).open(gated, None, 0)
+}
+
+/// `PUT` as the glue runs it: router, page, `schedule::put` with the published mode, store, answer.
 fn put(stored: &mut Schedule, mode: Mode, body: &str, case: &str) -> Exchange {
     let ex = match route(&request("PUT", SCHEDULE, body)) {
         Err(refused) => refused,
-        Ok(Call::PutSchedule(raw)) => match put_schedule(raw, mode) {
+        Ok(Call::PutSchedule(gated)) => match opened(gated).and_then(|raw| put_schedule(raw, mode))
+        {
             Ok(new) => {
                 *stored = new;
                 exchange(|b| render_schedule(stored, b))

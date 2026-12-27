@@ -79,8 +79,7 @@ pub fn restart(
     now_ms: u64,
     slots: &Slots,
 ) -> Result<Restart, ApiError> {
-    let authorized = auth.authorize(authorization, now_ms)?;
-    call.open(&authorized)?;
+    auth.open(call, authorization, now_ms)?;
     if slots.latch() == Latch::Pausing {
         return Err(ApiError::Busy);
     }

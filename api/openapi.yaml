@@ -43,7 +43,7 @@ info:
     - a rejected Host or Origin answers 403 `origin_rejected` before anything else;
     - **precedence** when several refusals apply: 403 (Host, Origin), 404, 405, 413 (body over
       1024 bytes), 415 (writes), then, for a user route, 400/422 on the body. For every other
-      route (login, logout, PIN, installer) access control comes next, and the body is read
+      route (login, logout, PIN, schedule PUT, installer) access control comes next, and the body is read
       only after it, in this order: the PIN-state 409 (`recovery_required`; `pin_not_set` on
       an unclaimed unit, where a pending first claim counts as claimed; `pin_already_set` for a
       first PIN while a claim is pending), then 401 (bad or missing token, `Authorization` over
@@ -88,26 +88,48 @@ info:
     - POST and PUT need `Content-Type: application/json`, case-insensitive, with at most the
       parameter `charset=utf-8`. Anything else: 415. This forces a CORS preflight, and Nova sends
       no CORS headers, so cross-site writes fail.
-    - Installer authorization is `Authorization: Bearer <token>`, never a cookie. User routes
-      ignore the Authorization header.
+    - Installer authorization is `Authorization: Bearer <token>`, never a cookie. User routes and
+      those of an open page ignore the Authorization header.
 
     ## Limits (D8)
     - Request body ≤ 1024 bytes (else 413), path ≤ 64 bytes, `Origin` ≤ 128. `Host`: the raw
       header ≤ 70 bytes and the name without its port ≤ 64 bytes. A header over its bound
       answers 403.
-    - `Authorization` ≤ 80 bytes on installer and auth routes (over: 401). User routes drop the
-      header unread, whatever its length.
+    - `Authorization` ≤ 80 bytes on installer and auth routes (over: 401). User routes and those of
+      an open page drop the header unread, whatever its length.
     - At least 3 HTTP connections beside at most 4 long-lived clients (WebSocket or firmware
       upload); requests must arrive within 5 s.
     - Relay cycling is bounded by the charger itself, not by an API rate limit: no resume within
       30000 ms of a pause, whatever the path (`too_soon`).
 
     ## Access levels (D10–D12)
-    - User level (state, info, events, the ten commands and the schedule) is open on the LAN.
-    - Installer level needs a session from `POST /api/v1/auth/login`. While the unit is unclaimed,
-      `POST /api/v1/auth/pin` sets the first PIN without a session, and installer routes answer
-      409 `pin_not_set`. A unit whose credentials were lost answers 409 `recovery_required` and can
-      only be recovered by a physical flash erase.
+    - User level (state, info, events, the ten commands, and reading the schedule) is open on the
+      LAN.
+    - Every other route needs a session from `POST /api/v1/auth/login`, unless one of its pages is
+      open. The installer chooses the open pages (`PUT /api/v1/installer/access`), `open_pages` of
+      `info` tells them, and only `schedule` is open until then. On a route of an open page the
+      `Authorization` header is not read, whatever it holds, and no session is prolonged.
+
+      | Page | Routes |
+      |---|---|
+      | `schedule` | `PUT schedule` |
+      | `solar` | `installer/solar`; `GET installer/measurements` |
+      | `shedding` | `installer/shedding`; `GET installer/measurements` |
+      | `vehicle` | `installer/vehicle` |
+      | `network` | `installer/system`, `ap-password`, `wifi-scan`, `wifi-join`, `restart` |
+      | `mqtt` | `installer/mqtt`; `GET installer/measurements` |
+      | `measurements` | `installer/measurements`; `GET installer/solar`, `GET installer/shedding` |
+      | `energy` | `installer/energy`, `energy/import`, `energy/reset` |
+      | `firmware` | `installer/firmware`, `restart` |
+
+      Always a session, whatever is open: `installer/limits`, `voltage`, `host-names`, `access`,
+      `factory-reset`, `console`, `console/rapi`, `auth/logout`, and `auth/pin` on a claimed unit.
+    - An open page is open to anyone who reaches the charger, on the home network and through its
+      access point. The Host, Origin and media type rules above still keep other web sites out.
+    - While the unit is unclaimed, `POST /api/v1/auth/pin` sets the first PIN without a session,
+      and every page but `schedule` answers 409 `pin_not_set`. A unit whose credentials were lost
+      has no open page: it answers 409 `recovery_required` and can only be recovered by a physical
+      flash erase.
 servers:
   - url: http://{host}
     description: The device, by mDNS name or IPv4 address.
@@ -125,7 +147,7 @@ tags:
       A 200 means the intent is recorded and applied to the target; the controller state
       confirms it later.
   - name: schedule
-    description: The weekly slots of mode Scheduled, its goal and the time zone. User level.
+    description: The weekly slots of mode Scheduled, its goal and the time zone. Reading is user level; a PUT needs the page `schedule` open, as it is by default, or a session.
   - name: events
     description: WebSocket stream of states and charger events.
   - name: auth
@@ -282,6 +304,8 @@ paths:
                         rssi_dbm: -61
                       access_point: null
                       join: null
+                    open_pages: [schedule, solar]
+                    phases: 3
                 join_failed:
                   summary: "Scenario: Outcome of a wrong password"
                   value:
@@ -305,6 +329,8 @@ paths:
                         join: 1
                         state: failed
                         reason: wrong_password
+                    open_pages: [schedule]
+                    phases: null
                 join_succeeded:
                   summary: "Scenario: Join succeeded"
                   value:
@@ -330,6 +356,8 @@ paths:
                       join:
                         join: 2
                         state: joined
+                    open_pages: []
+                    phases: 1
         "403":
           $ref: "#/components/responses/OriginRejected"
   /api/v1/commands/mode:
@@ -1003,9 +1031,11 @@ paths:
         Takes the whole schedule, validates it, applies it at once and answers with what is
         stored. It is written to flash within 30 s, so a restart or a power cut in between loses
         it; a failed write raises `settings_not_saved`. While `enabled` is true it needs at least one slot and a time zone. Refused with 409
-        `schedule_mode_active` when it turns the schedule off while the mode is Scheduled. No
-        installer session. "Clear the schedule" is this request with every field at its default.
-      security: []
+        `schedule_mode_active` when it turns the schedule off while the mode is Scheduled. It needs
+        an installer session only while the page `schedule` is not open. "Clear the schedule" is this request with every field at its default.
+      security:
+        - {}
+        - bearerAuth: []
       requestBody:
         required: true
         content:
@@ -1072,20 +1102,31 @@ paths:
                   value: {enabled: false, slots: [], sun_outside: false, goal_wh: null, time_zone: null}
         "400":
           $ref: "#/components/responses/InvalidBody"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/OriginRejected"
         "409":
-          description: The schedule cannot be turned off while the mode is Scheduled. Nothing changed.
+          description: |
+            `schedule_mode_active`: the schedule cannot be turned off while the mode is Scheduled.
+            `recovery_required`: the credentials are lost, and no page is open. Nothing changed.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ErrorScheduleModeActive"
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorScheduleModeActive"
+                  - $ref: "#/components/schemas/ErrorRecoveryRequired"
               examples:
                 schedule_mode_active:
                   summary: "Scenario: Turned off in mode Scheduled"
                   value:
                     error:
                       code: schedule_mode_active
+                lost_credentials:
+                  summary: "Scenario: Lost credentials"
+                  value:
+                    error:
+                      code: recovery_required
         "413":
           $ref: "#/components/responses/BodyTooLarge"
         "415":
@@ -1310,7 +1351,7 @@ paths:
         - **Claimed unit:** the session check comes first: without a session, 401 `unauthorized`
           whatever the body. With a session, `current_pin` is required (missing: 400). A wrong
           `current_pin` is 401 `wrong_pin` and counts toward the lockout. A successful change
-          revokes every session, the caller's included.
+          revokes every session, the caller's included, and keeps the open pages.
         - **Recovery required:** 409 `recovery_required`; nothing is stored.
         - The new PIN is 6 to 32 printable ASCII characters (space to `~`); otherwise 422
           `invalid_field` with field `new_pin`.
@@ -1417,6 +1458,115 @@ paths:
         "503":
           description: |
             Nothing changed; a first claim is released. `storage_error`: the credentials write
+            failed. `busy`: the write could not be queued (a factory reset is running).
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorStorageError"
+                  - $ref: "#/components/schemas/ErrorBusy"
+              examples:
+                storage_error:
+                  summary: Flash write failed
+                  value:
+                    error:
+                      code: storage_error
+                busy:
+                  summary: Factory reset running
+                  value:
+                    error:
+                      code: busy
+  /api/v1/installer/access:
+    put:
+      tags: [installer]
+      operationId: putInstallerAccess
+      summary: Choose the pages that need no session
+      description: |
+        Stores the whole choice of open pages (see "Access levels"). Always with a session **and**
+        the current PIN, checked like a login: a wrong one is 401 `wrong_pin` and counts toward the
+        lockout. One slot with the PIN change: while either is being checked or stored, the other
+        gets 429. The 200 comes once it is stored, the choice applies from then on, and no session
+        ends. `info` tells the pages that are open.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InstallerAccessUpdate"
+            examples:
+              two_pages:
+                summary: "Scenario: Two pages opened"
+                value:
+                  open_pages: [schedule, solar]
+                  current_pin: "482916"
+              stolen_token:
+                summary: "Scenario: Stolen token (401 wrong_pin)"
+                value:
+                  open_pages: [schedule, firmware]
+                  current_pin: "000000"
+              never_open:
+                summary: "Scenario: Page that cannot be opened (422)"
+                value:
+                  open_pages: [electrical]
+                  current_pin: "482916"
+      responses:
+        "200":
+          description: Stored.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Empty"
+              examples:
+                stored:
+                  summary: "Scenario: Two pages opened"
+                  value: {}
+        "400":
+          $ref: "#/components/responses/InvalidBody"
+        "401":
+          description: No valid session, or a wrong `current_pin`.
+          headers:
+            WWW-Authenticate:
+              $ref: "#/components/headers/WWW-Authenticate"
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorUnauthorized"
+                  - $ref: "#/components/schemas/ErrorWrongPin"
+              examples:
+                stolen_token:
+                  summary: "Scenario: Stolen token"
+                  value:
+                    error:
+                      code: wrong_pin
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          $ref: "#/components/responses/PinUnavailable"
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "422":
+          description: A name in `open_pages` is no page that can be open. Nothing stored, nothing counted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorInvalidField"
+              examples:
+                never_open:
+                  summary: "Scenario: Page that cannot be opened"
+                  value:
+                    error:
+                      code: invalid_field
+                      field: open_pages
+        "429":
+          $ref: "#/components/responses/LockedOut"
+        "503":
+          description: |
+            Nothing changed: the pages open before stay the only ones. `storage_error`: the credentials write
             failed. `busy`: the write could not be queued (a factory reset is running).
           content:
             application/json:
@@ -1700,6 +1850,7 @@ paths:
         still 200. `import_wh` is the total an import would set: `controller_total_wh` times the
         stored phase count, plus the energy of an open session.
       security:
+        - {}
         - bearerAuth: []
       responses:
         "200":
@@ -1744,6 +1895,7 @@ paths:
         A save not finished within 5000 ms answers 504 `save_pending`; the job still completes and
         the state shows the result.
       security:
+        - {}
         - bearerAuth: []
       requestBody:
         required: true
@@ -1858,6 +2010,7 @@ paths:
         session stays open) and allows one import again. A save not finished within 5000 ms
         answers 504 `save_pending`; the job still completes.
       security:
+        - {}
         - bearerAuth: []
       requestBody:
         required: true
@@ -1946,6 +2099,7 @@ paths:
       description: |
         Secrets are reported only as set or not (`wifi_psk_set`).
       security:
+        - {}
         - bearerAuth: []
       responses:
         "200":
@@ -1958,18 +2112,7 @@ paths:
                 configured:
                   summary: Station mode configured
                   value:
-                    nominal_voltage_mv: 230000
                     hostname: nova-a1b2c3
-                    extra_host_names: []
-                    wifi_ssid: home
-                    wifi_psk_set: true
-                    sntp_server: pool.ntp.org
-                extra_names:
-                  summary: "Scenario: Extra host names stored (GET after the PUT)"
-                  value:
-                    nominal_voltage_mv: 230000
-                    hostname: nova-garage
-                    extra_host_names: [nova.lan, evse.example.org]
                     wifi_ssid: home
                     wifi_psk_set: true
                     sntp_server: pool.ntp.org
@@ -1984,13 +2127,15 @@ paths:
       operationId: putInstallerSystem
       summary: Store the system settings
       description: |
-        Validates and stores the system settings (voltage, host name, extra host names, SNTP) in
-        one write. It applies at the next Nova restart. The document carries no Wi-Fi field: a
+        Validates and stores the host name and SNTP settings in one write. It applies at the next
+        Nova restart. The nominal voltage (`installer/voltage`) and the extra host names
+        (`installer/host-names`) are kept, and unknown here. The document carries no Wi-Fi field: a
         PUT that carries `wifi_ssid` or `wifi_psk` is 400 `invalid_body` like any unknown field
         and stores nothing, and a PUT keeps the stored Wi-Fi network whatever it holds. The
         station network is set only by `POST /api/v1/installer/wifi-join`. The response never
         contains the password.
       security:
+        - {}
         - bearerAuth: []
       requestBody:
         required: true
@@ -2002,45 +2147,31 @@ paths:
               network_kept:
                 summary: "Scenario: Wi-Fi network kept (a PUT has no Wi-Fi field)"
                 value:
-                  nominal_voltage_mv: 230000
                   hostname: nova-garage
-                  extra_host_names: []
                   sntp_server: pool.ntp.org
               invalid_wifi_fields:
                 summary: "Scenario: Wi-Fi fields refused (400, the PUT document has no Wi-Fi field)"
                 value:
-                  nominal_voltage_mv: 230000
                   hostname: nova-garage
                   wifi_ssid: home
                   wifi_psk: correct horse
                   sntp_server: pool.ntp.org
-              extra_names:
-                summary: "Scenario: Extra host names stored"
+              invalid_extra_names:
+                summary: "Scenario: Extra host names stored (400, they have their own resource)"
+                value:
+                  hostname: nova-garage
+                  extra_host_names: [nova.lan]
+                  sntp_server: pool.ntp.org
+              invalid_voltage:
+                summary: "Scenario: Host name and voltage (400)"
                 value:
                   nominal_voltage_mv: 230000
                   hostname: nova-garage
-                  extra_host_names: [nova.lan, evse.example.org]
                   sntp_server: pool.ntp.org
               out_of_range_hostname:
                 summary: Upper-case host name (422)
                 value:
-                  nominal_voltage_mv: 230000
                   hostname: Nova-Garage
-                  extra_host_names: []
-                  sntp_server: pool.ntp.org
-              loopback_extra_name:
-                summary: "Scenario: Loopback extra host name (422)"
-                value:
-                  nominal_voltage_mv: 230000
-                  hostname: nova-garage
-                  extra_host_names: [localhost]
-                  sntp_server: pool.ntp.org
-              invalid_too_many_extra_names:
-                summary: "Scenario: Too many extra host names (400, schema-level)"
-                value:
-                  nominal_voltage_mv: 230000
-                  hostname: nova-garage
-                  extra_host_names: [a.lan, b.lan, c.lan, d.lan, e.lan]
                   sntp_server: pool.ntp.org
       responses:
         "200":
@@ -2056,8 +2187,8 @@ paths:
                     restart_required: true
         "400":
           description: |
-            Not JSON, an unknown or missing field, or a wrong type. `wifi_ssid` and `wifi_psk` are
-            unknown fields here. Nothing stored.
+            Not JSON, an unknown or missing field, or a wrong type. `wifi_ssid`, `wifi_psk`,
+            `nominal_voltage_mv` and `extra_host_names` are unknown fields here. Nothing stored.
           content:
             application/json:
               schema:
@@ -2093,16 +2224,107 @@ paths:
                       field: hostname
                       min: 1
                       max: 32
-                extra_host_names:
-                  summary: "Scenario: Loopback extra host name"
+        "503":
+          description: |
+            Nothing changed. `storage_error`: the record write failed. `busy`: the write could not
+            be staged (a factory reset is running, or the previous system write has not ended).
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorStorageError"
+                  - $ref: "#/components/schemas/ErrorBusy"
+              examples:
+                storage_error:
+                  summary: Flash write failed
                   value:
                     error:
-                      code: invalid_field
-                      field: extra_host_names
-                      min: 1
-                      max: 64
-                voltage:
-                  summary: Nominal voltage of 400000 mV
+                      code: storage_error
+                busy:
+                  summary: Factory reset running
+                  value:
+                    error:
+                      code: busy
+  /api/v1/installer/voltage:
+    get:
+      tags: [installer]
+      operationId: getInstallerVoltage
+      summary: Read the nominal voltage
+      description: Always with a session.
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: As stored (it applies at the next restart).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InstallerVoltage"
+              examples:
+                stored:
+                  summary: "Scenario: Voltage stored (GET after the PUT)"
+                  value: {nominal_voltage_mv: 240000}
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          $ref: "#/components/responses/PinUnavailable"
+    put:
+      tags: [installer]
+      operationId: putInstallerVoltage
+      summary: Store the nominal voltage
+      description: |
+        Stores `nominal_voltage_mv` alone; the other settings of the system record are kept.
+        Always with a session.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InstallerVoltageUpdate"
+            examples:
+              stored:
+                summary: "Scenario: Voltage stored"
+                value: {nominal_voltage_mv: 240000}
+              out_of_range:
+                summary: "Scenario: Out of range (422)"
+                value: {nominal_voltage_mv: 400000}
+      responses:
+        "200":
+          description: Stored. A restart is required to apply it.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RestartRequired"
+              examples:
+                stored:
+                  summary: "Scenario: Voltage stored"
+                  value:
+                    restart_required: true
+        "400":
+          $ref: "#/components/responses/InvalidBody"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          $ref: "#/components/responses/PinUnavailable"
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "422":
+          description: The voltage is outside its range. Nothing stored.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorInvalidField"
+              examples:
+                out_of_range:
+                  summary: "Scenario: Out of range"
                   value:
                     error:
                       code: invalid_field
@@ -2112,7 +2334,120 @@ paths:
         "503":
           description: |
             Nothing changed. `storage_error`: the record write failed. `busy`: the write could not
-            be staged (a factory reset is running, or the previous system write has not ended).
+            be staged (a factory reset is running, or the previous write of the record has not
+            ended).
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorStorageError"
+                  - $ref: "#/components/schemas/ErrorBusy"
+              examples:
+                storage_error:
+                  summary: Flash write failed
+                  value:
+                    error:
+                      code: storage_error
+                busy:
+                  summary: Factory reset running
+                  value:
+                    error:
+                      code: busy
+  /api/v1/installer/host-names:
+    get:
+      tags: [installer]
+      operationId: getInstallerHostNames
+      summary: Read the extra host names
+      description: Always with a session.
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: As stored (it applies at the next restart).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InstallerHostNames"
+              examples:
+                stored:
+                  summary: "Scenario: Names stored (GET after the PUT)"
+                  value: {extra_host_names: [nova.lan, evse.example.org]}
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          $ref: "#/components/responses/PinUnavailable"
+    put:
+      tags: [installer]
+      operationId: putInstallerHostNames
+      summary: Store the extra host names
+      description: |
+        Stores `extra_host_names` alone; the other settings of the system record are kept. Always
+        with a session, whatever pages are open: the Host rule, which keeps other web sites out of
+        the open pages, accepts these names.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InstallerHostNamesUpdate"
+            examples:
+              stored:
+                summary: "Scenario: Names stored"
+                value: {extra_host_names: [nova.lan, evse.example.org]}
+              loopback:
+                summary: "Scenario: Loopback extra host name (422)"
+                value: {extra_host_names: [localhost]}
+              invalid_too_many:
+                summary: "Scenario: Too many extra host names (400, schema-level)"
+                value: {extra_host_names: [a.lan, b.lan, c.lan, d.lan, e.lan]}
+      responses:
+        "200":
+          description: Stored. A restart is required to apply it.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RestartRequired"
+              examples:
+                stored:
+                  summary: "Scenario: Names stored"
+                  value:
+                    restart_required: true
+        "400":
+          $ref: "#/components/responses/InvalidBody"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          $ref: "#/components/responses/PinUnavailable"
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "422":
+          description: A name breaks the rule of the schema. Nothing stored.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorInvalidField"
+              examples:
+                loopback:
+                  summary: "Scenario: Loopback extra host name"
+                  value:
+                    error:
+                      code: invalid_field
+                      field: extra_host_names
+                      min: 1
+                      max: 64
+        "503":
+          description: |
+            Nothing changed. `storage_error`: the record write failed. `busy`: the write could not
+            be staged (a factory reset is running, or the previous write of the record has not
+            ended).
           content:
             application/json:
               schema:
@@ -2140,6 +2475,7 @@ paths:
         reported only as set or not (`password_set`). The measurement topics, `use_retained` and
         the readings are in `/api/v1/installer/measurements`.
       security:
+        - {}
         - bearerAuth: []
       responses:
         "200":
@@ -2306,10 +2642,13 @@ paths:
         `invalid_field` on `base_topic`. The 200 comes once the record is stored and carries the
         stored document, as the `GET` does. `password` absent keeps the stored password, a string
         replaces it and `""` clears it; a kept password with an empty `user` is 422
-        `invalid_field` on `password`. No response contains the password. Refused with 409
+        `invalid_field` on `password`, and so is a PUT without `password` that changes `host` or
+        `port` while one is stored: a stored password goes only to the address that it was typed
+        for. No response contains the password. Refused with 409
         `image_not_confirmed` until the running image is marked valid; nothing is queued.
         `home_assistant` or `accept_commands` absent keeps its stored value.
       security:
+        - {}
         - bearerAuth: []
       requestBody:
         required: true
@@ -2320,6 +2659,16 @@ paths:
             examples:
               password_kept:
                 summary: "Scenario: Password kept, Options omitted"
+                value:
+                  enabled: true
+                  host: broker.lan
+                  port: 1883
+                  protocol: "5"
+                  client_id: nova-car
+                  user: nova
+                  base_topic: nova/garage
+              other_broker_without_password:
+                summary: "Scenario: Another broker without the password (422)"
                 value:
                   enabled: true
                   host: other.lan
@@ -2406,10 +2755,10 @@ paths:
                   summary: "Scenario: Password kept"
                   value:
                     enabled: true
-                    host: other.lan
+                    host: broker.lan
                     port: 1883
                     protocol: "5"
-                    client_id: nova-garage
+                    client_id: nova-car
                     user: nova
                     password_set: true
                     base_topic: nova/garage
@@ -2527,6 +2876,7 @@ paths:
         clock; `null` when nothing arrived since boot or since the last change of the MQTT or
         measurements settings.
       security:
+        - {}
         - bearerAuth: []
       responses:
         "200":
@@ -2668,6 +3018,7 @@ paths:
         and carries the stored document, as the `GET` does. Refused with 409
         `image_not_confirmed` until the running image is marked valid; nothing is queued.
       security:
+        - {}
         - bearerAuth: []
       requestBody:
         required: true
@@ -2891,6 +3242,7 @@ paths:
         whether the value is in its range and recent enough is in `vehicle` of the state.
         A retained message on these topics is read whatever `use_retained`.
       security:
+        - {}
         - bearerAuth: []
       responses:
         "200":
@@ -2961,6 +3313,7 @@ paths:
         stored document, as the `GET` does. Refused with 409 `image_not_confirmed` until the
         running image is marked valid; nothing is queued.
       security:
+        - {}
         - bearerAuth: []
       requestBody:
         required: true
@@ -3100,6 +3453,7 @@ paths:
         record it reads as enabled with no limit and the fallback `stop`
         (`shedding.reason` `settings_unreadable` in the state).
       security:
+        - {}
         - bearerAuth: []
       responses:
         "200":
@@ -3155,6 +3509,7 @@ paths:
         `limits_not_set` while no installer maximum is set or while the phase count is defaulted
         (`phases_defaulted` of the installer limits); nothing is stored or queued.
       security:
+        - {}
         - bearerAuth: []
       requestBody:
         required: true
@@ -3317,6 +3672,7 @@ paths:
         as off with the default values. `refresh_delay_s` is the one of
         `.../shedding`: a change through either resource changes both.
       security:
+        - {}
         - bearerAuth: []
       responses:
         "200":
@@ -3348,6 +3704,7 @@ paths:
         and 409 `solar_mode_active` when it turns the option off while the mode is Solar; nothing
         is stored or queued.
       security:
+        - {}
         - bearerAuth: []
       requestBody:
         required: true
@@ -3475,6 +3832,7 @@ paths:
         state warning `ap_password_default` stays until then. There is no read: the password is
         never returned, by this route or any other.
       security:
+        - {}
         - bearerAuth: []
       requestBody:
         required: true
@@ -3565,8 +3923,8 @@ paths:
       operationId: scanWifi
       summary: Scan for Wi-Fi networks
       description: |
-        Lists the visible networks so that the installer can pick one. Needs an installer session.
-        The scan stores nothing and never changes the radio mode. It never waits for the radio:
+        Lists the visible networks so that the installer can pick one. Needs an installer session
+        unless the page `network` is open. The scan stores nothing and never changes the radio mode. It never waits for the radio:
         it is refused at once with 503 `busy` while another scan, a station connection attempt or a
         retry after a refused radio configuration runs, for 3 s after a completed scan and for
         10 s after a scan that timed out. Every request is answered within 6000 ms. 503
@@ -3577,6 +3935,7 @@ paths:
         access control (the PIN-state 409, 401 session, 429 lockout); then the body (400/422);
         then 503 `busy`.
       security:
+        - {}
         - bearerAuth: []
       requestBody:
         $ref: "#/components/requestBodies/Empty"
@@ -3650,8 +4009,8 @@ paths:
       summary: Join a Wi-Fi network and store it
       description: |
         Makes the station join the given network at once, with no restart, and stores it only once
-        the station is associated and has an IPv4 address. Needs an installer session, through the
-        provisioning access point and through the station alike. `wifi_psk` absent reuses the
+        the station is associated and has an IPv4 address. Needs an installer session unless the
+        page `network` is open, through the provisioning access point and through the station alike. `wifi_psk` absent reuses the
         stored password, and is accepted only when `wifi_ssid` is the stored SSID (a rejoin); for
         any other SSID it is 422 `invalid_field` `wifi_psk`. `""` is an open network. The rules
         are those of the stored settings: `wifi_ssid` 1 to 32 bytes with no control character,
@@ -3667,6 +4026,7 @@ paths:
         access control (the PIN-state 409, 401 session, 429 lockout); then the body (400/422);
         then 503 `busy`.
       security:
+        - {}
         - bearerAuth: []
       requestBody:
         required: true
@@ -3980,6 +4340,7 @@ paths:
         Nova answers, then restarts. Sessions and the lockout counter are lost; the controller
         keeps running under its heartbeat fallback until Nova resynchronises.
       security:
+        - {}
         - bearerAuth: []
       requestBody:
         $ref: "#/components/requestBodies/Empty"
@@ -4148,7 +4509,9 @@ paths:
       summary: Replace the running firmware (OTA)
       description: |
         Streams a raw app image into the inactive OTA slot, validates it, switches the boot slot
-        and restarts. Needs an installer session and the installer PIN again, base64-encoded in
+        and restarts. While the page `firmware` is open it needs neither a session nor the PIN,
+        and both headers are ignored, a foreign image included. Otherwise it needs
+        an installer session and the installer PIN again, base64-encoded in
         `Nova-Installer-Pin` (a PIN may begin or end with a space, which header parsing strips).
         The PIN is checked like a login: the same lockout (a wrong one is 401 `wrong_pin` and
         counts), the same 429. The body is the image itself with `Content-Type:
@@ -4167,12 +4530,13 @@ paths:
         **Precedence of refusals** (this route reads no JSON body, so it differs from the other
         installer routes): 403; 404, 405; 400 (framing, or a query other than
         `confirm=foreign-image`), 411; 413 (or 409 `ota_unavailable` while the OTA layout is not
-        known yet); 415; then access control (409 PIN state, 401 session, 429 lockout); then the
+        known yet); 415; then, unless the page is open, access control (409 PIN state, 401 session,
+        429 lockout); then the
         admission checks (409 `ota_unavailable`, 503 `busy`, 409 `update_in_progress`, 409
         `image_not_confirmed`, 409 `charge_in_progress`, 503 `too_many_clients`, 503 `busy`);
-        then 401 `pin_required` (no usable PIN header, not counted) and the PIN check; then 409
-        `charge_in_progress` again, on the latest reading, right after the PIN matched (no failed
-        attempt is counted); then the image itself.
+        then, unless the page is open, 401 `pin_required` (no usable PIN header, not counted) and
+        the PIN check; then 409 `charge_in_progress` again, on the latest reading, right after the
+        PIN matched (no failed attempt is counted); then the image itself.
 
         A refusal closes the connection. One made before the body is streamed is written about
         5 s after the request start (the unread body is drained until then); one made during the
@@ -4183,12 +4547,15 @@ paths:
         The 202 is sent after the boot slot is switched; the unit restarts within 3000 ms of the
         switch (waiting for a pending mode Off to be stored). Sessions are lost.
       security:
+        - {}
         - bearerAuth: []
       parameters:
         - name: Nova-Installer-Pin
           in: header
-          required: true
-          description: Base64 (standard alphabet, padded, at most 44 characters) of the installer PIN bytes.
+          required: false
+          description: |
+            Required, and read, only while the page `firmware` is not open.
+            Base64 (standard alphabet, padded, at most 44 characters) of the installer PIN bytes.
           schema:
             type: string
             maxLength: 44
@@ -6150,9 +6517,12 @@ components:
         - `user_settings_lost`: the user record was absent or unreadable on a commissioned
           unit; Nova started in mode Off at 6000 mA.
         - `settings_not_saved`: a user settings write failed and is being retried.
-        - `system_config_unreadable`: defaults are in use.
+        - `system_config_unreadable`: the system record was unreadable and the nominal voltage in
+          use is the default. A restart, a new host name or a Wi-Fi join does not clear it:
+          `PUT /api/v1/installer/voltage` does.
         - `extra_host_names_dropped`: the stored extra host names break this firmware's rule and
-          are ignored (the rest of the system settings apply) until the next system write.
+          are ignored (the rest of the system settings apply). Only
+          `PUT /api/v1/installer/host-names` clears it.
         - `clock_jump`: a wall-clock step of more than 60 s happened since Nova started.
         - `reset_stalled`: a factory reset step failed three times in a row and is still being
           retried every second.
@@ -6911,7 +7281,9 @@ components:
               type: integer
               minimum: 0
               maximum: 4294967295
-              description: Same for the `GET /api/v1/installer/system` document.
+              description: |
+                Same for the `GET /api/v1/installer/system`, `/api/v1/installer/voltage` and
+                `/api/v1/installer/host-names` documents, counted together.
             shedding_rev:
               type: integer
               minimum: 0
@@ -7095,6 +7467,24 @@ components:
             - type: "null"
         network:
           $ref: "#/components/schemas/NetworkInfo"
+        open_pages:
+          description: |
+            The settings pages that need no session now: what the installer chose, `schedule` alone
+            on a unit without a PIN, none when the credentials are lost.
+          type: array
+          maxItems: 9
+          uniqueItems: true
+          items:
+            $ref: "#/components/schemas/Page"
+        phases:
+          description: The phase count that the installer chose, `null` until then.
+          enum: [1, 3, null]
+    Page:
+      description: |
+        A settings page that can be open. Access, Electrical installation and Safety cannot, and
+        have no name here.
+      type: string
+      enum: [schedule, solar, shedding, vehicle, network, mqtt, measurements, energy, firmware]
     ControllerInfo:
       type: object
       additionalProperties: false
@@ -7487,23 +7877,11 @@ components:
     InstallerSystem:
       type: object
       additionalProperties: false
-      required: [nominal_voltage_mv, hostname, extra_host_names, wifi_ssid, wifi_psk_set, sntp_server]
+      required: [hostname, wifi_ssid, wifi_psk_set, sntp_server]
       properties:
-        nominal_voltage_mv:
-          type: integer
-          minimum: 100000
-          maximum: 260000
         hostname:
           type: string
           maxLength: 32
-        extra_host_names:
-          type: array
-          maxItems: 4
-          items:
-            type: string
-            minLength: 1
-            maxLength: 64
-          description: Stored extra host names accepted in Host and Origin after the next restart.
         wifi_ssid:
           type: string
           maxLength: 32
@@ -7518,25 +7896,61 @@ components:
     InstallerSystemUpdate:
       type: object
       additionalProperties: false
-      required: [nominal_voltage_mv, hostname, sntp_server]
+      required: [hostname, sntp_server]
       description: |
-        `extra_host_names` absent keeps its stored value. There is no Wi-Fi field: the stored
-        station network is kept, and one in the document is an unknown field (400).
+        There is no Wi-Fi field, voltage or extra host name: the stored ones are kept, and one in
+        the document is an unknown field (400).
         The schema states type-level bounds only (u32, `maxLength`); a violation is 400. Range
         and format rules are in each `description`; a well-typed value that breaks one is 422
         `invalid_field`. Lengths are UTF-8 bytes on the server.
       properties:
-        nominal_voltage_mv:
-          type: integer
-          minimum: 0
-          maximum: 4294967295
-          description: 100000 to 260000 mV.
         hostname:
           type: string
           maxLength: 32
           description: |
             One RFC 1123 label, lowercase, no dot (`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`). Applies at
             restart; becomes `<hostname>.local`.
+        sntp_server:
+          type: string
+          maxLength: 64
+          description: Host name or IPv4 address; empty = SNTP off.
+    InstallerVoltage:
+      type: object
+      additionalProperties: false
+      required: [nominal_voltage_mv]
+      properties:
+        nominal_voltage_mv:
+          type: integer
+          minimum: 100000
+          maximum: 260000
+    InstallerVoltageUpdate:
+      type: object
+      additionalProperties: false
+      required: [nominal_voltage_mv]
+      properties:
+        nominal_voltage_mv:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+          description: 100000 to 260000 mV; otherwise 422 `invalid_field`. Applies at restart.
+    InstallerHostNames:
+      type: object
+      additionalProperties: false
+      required: [extra_host_names]
+      properties:
+        extra_host_names:
+          type: array
+          maxItems: 4
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+          description: Stored extra host names accepted in Host and Origin after the next restart.
+    InstallerHostNamesUpdate:
+      type: object
+      additionalProperties: false
+      required: [extra_host_names]
+      properties:
         extra_host_names:
           type: array
           maxItems: 4
@@ -7545,20 +7959,32 @@ components:
             maxLength: 64
           description: |
             Additional exact host names accepted in Host and Origin (D9), for a router-assigned
-            name or a reverse proxy; `[]` for none, absent keeps the stored names. Applies at
-            restart. Each name: lowercase DNS
+            name or a reverse proxy; `[]` for none. Applies at restart. Each name: lowercase DNS
             labels per RFC 1123 (`[a-z0-9]`, `-` inside, 1 to 63 bytes) joined by single dots, 1 to
             64 bytes in all, last label not all digits (no IP literals), not `localhost` or under
             `.localhost`, not `local` or under `.local`. Duplicates are accepted. A violation is 422
             `invalid_field` with field `extra_host_names`, min 1, max 64. A name that the owner does
-            not control lets a web page under that name reach user-level routes. A reverse
+            not control lets a web page under that name reach user-level routes and those of the
+            open pages. A reverse
             proxy reachable from the internet must enforce its own authentication: user-level
-            routes (pause, mode Off, limits) are open, and wrong PINs through it can hold the
-            installer lockout.
-        sntp_server:
+            routes (pause, mode Off, limits) and the open pages are open, and wrong PINs through it
+            can hold the installer lockout. The proxy must not add CORS headers nor answer
+            `OPTIONS` itself.
+    InstallerAccessUpdate:
+      type: object
+      additionalProperties: false
+      required: [open_pages, current_pin]
+      properties:
+        open_pages:
+          description: |
+            Every page that will need no session, in any order; the others are closed. A string that
+            is no `Page` is 422 `invalid_field` with field `open_pages`, whatever its length.
+          type: array
+          items:
+            type: string
+        current_pin:
           type: string
-          maxLength: 64
-          description: Host name or IPv4 address; empty = SNTP off.
+          maxLength: 32
     InstallerShedding:
       type: object
       additionalProperties: false
@@ -7915,8 +8341,9 @@ components:
           type: string
           maxLength: 96
           description: |
-            Absent keeps the stored password, a string replaces it and `""` clears it. At most 64
-            bytes, no NUL, and only with a `user`.
+            Absent keeps the stored password, a string replaces it and `""` clears it. Required
+            when `host` or `port` changes while a password is stored. At most 64 bytes, no NUL, and
+            only with a `user`.
         base_topic:
           type: string
           maxLength: 48
@@ -8562,7 +8989,7 @@ components:
       description: |
         The `GET /api/v1/info` document. Sent right after the first state of every connection,
         then when the document changed, at most once per 5000 ms per client (Nova renders it
-        at most every 5000 ms and compares; nothing signals a change). Serialised size ≤ 1200 bytes.
+        at most every 5000 ms and compares; nothing signals a change). Serialised size ≤ 1300 bytes.
       properties:
         type:
           const: info
@@ -8594,6 +9021,8 @@ components:
                 rssi_dbm: -61
               access_point: null
               join: null
+            open_pages: [schedule]
+            phases: 1
     WsConsole:
       type: object
       additionalProperties: false

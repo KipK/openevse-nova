@@ -15,7 +15,7 @@ use rapi::link::Health;
 
 use crate::charger_support::{config, normal, ChargerHarness};
 use crate::link_support::{line, FakeController};
-use crate::samples::{exchange, write, Exchange};
+use crate::samples::{exchange, settings, write, Exchange};
 use crate::state::context;
 
 /// Charging on a stored maximum of 24 A, at these temperatures.
@@ -53,7 +53,7 @@ fn info(health: ControllerHealth) -> InfoDoc<'static> {
         "0.1.0",
         "2026-12-08.g1a2b3c4",
         [0x24, 0xa1, 0xb2, 0xa1, 0xb2, 0xc3],
-        "nova-a1b2c3",
+        settings("nova-a1b2c3"),
         FlashErases::default(),
         Some(ControllerVersion {
             firmware: "9.0.0",

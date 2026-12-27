@@ -22,6 +22,12 @@ impl<const N: usize> Serialize for SecretText<N> {
     }
 }
 
+impl Serialize for dto::PageNames {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_seq(self.0.into_iter().flat_map(config::Pages::names))
+    }
+}
+
 /// The values as `serde_json` shows them: `Debug` hides the texts.
 fn ours<T: Read + Default + Serialize>(body: &[u8]) -> Option<Value> {
     let value: T = crate::route::parse(body).ok()?;
@@ -64,7 +70,9 @@ bodies! {
     InstallerSolarUpdate r#"{"enabled":true,"reference":"grid","accepted_grid_power_w":200,"hold_s":300,"battery":"none","refresh_delay_s":30}"#
     EnergyImportRequest r#"{"controller_total_wh":18446744073709551615}"#
     EnergyResetRequest r#"{"confirm":"energy-reset"}"#
-    InstallerSystemUpdate r#"{"nominal_voltage_mv":230000,"hostname":"nova","extra_host_names":["nova.lan","évse"],"sntp_server":"pool.ntp.org"}"#
+    InstallerSystemUpdate r#"{"hostname":"nova","sntp_server":"pool.ntp.org"}"#
+    InstallerVoltageUpdate r#"{"nominal_voltage_mv":230000}"#
+    InstallerHostNamesUpdate r#"{"extra_host_names":["nova.lan","évse"]}"#
     InstallerMqttUpdate r#"{"enabled":true,"host":"broker","port":1883,"protocol":"5","client_id":"nova","user":"me","password":"~\"\\\ud83d\ude00","base_topic":"n","home_assistant":true,"accept_commands":false}"#
     InstallerMeasurementsUpdate r#"{"grid_power_topic":"p","grid_current_l1_topic":"1","grid_current_l2_topic":"2","grid_current_l3_topic":"3","grid_voltage_topic":"v","grid_power_limit_topic":"m","battery_power_topic":"b","solar_power_topic":"s","use_retained":true}"#
     InstallerVehicleUpdate r#"{"soc_topic":"a","range_topic":"b","range_unit":"km","charge_time_left_topic":"c","charge_limit_topic":"d"}"#
@@ -168,11 +176,7 @@ fn each_rule_of_the_text_is_held() {
         assert!(is_taken(body), "{body:?}");
     }
 
-    let system = |names: &str| {
-        let system =
-            r#"{"nominal_voltage_mv":1,"hostname":"n","extra_host_names":_,"sntp_server":"s"}"#;
-        system.replace(":_", &format!(":{names}"))
-    };
+    let system = |names: &str| format!(r#"{{"extra_host_names":{names}}}"#);
     for names in [r#"["a" "b"]"#, r#"["a",]"#, r#"["a",,"b"]"#, "[,]"] {
         assert!(!is_taken(&system(names)), "{names}");
     }

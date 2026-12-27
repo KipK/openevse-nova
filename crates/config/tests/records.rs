@@ -4,7 +4,7 @@ use common::*;
 use config::{
     charger_config, decode, decode_credentials, decode_energy, decode_installer,
     decode_provisioning, decode_system, decode_user, encode, max_record_len, validate_installer,
-    validate_vehicle, Bounds, Credentials, DecodeError, EnergyRecord, FieldError, PinRecord,
+    validate_vehicle, Bounds, Credentials, DecodeError, EnergyRecord, FieldError, Pages, PinRecord,
     Provisioning, Record, RecordKey, Secret, SystemConfig, SystemInput, SystemView, UserRecord,
     VehicleInput, MAX_RECORD_LEN,
 };
@@ -112,6 +112,7 @@ fn golden_records_decode_to_their_values() {
     assert_eq!(names(&s), ["nova.lan", "nova.fritz.box"]);
     let c = decode_credentials(&golden("credentials_80.bin")).expect("credentials golden");
     assert_eq!(pin_fields(&c.installer_pin), pin_fields(&pin()));
+    assert_eq!(c.open_pages, Pages::SCHEDULE, "never chosen");
     let p = decode_provisioning(&golden("provisioning_80.bin")).expect("provisioning golden");
     assert_eq!(p.ap_psk.expose(), b"k7Tq-93xZ_mA");
     assert_eq!(
@@ -290,6 +291,7 @@ fn encode_decode_round_trip() {
         Record::System(config::validate_system(&sys_input()).unwrap()),
         Record::Credentials(Credentials {
             installer_pin: pin(),
+            open_pages: Pages::DEFAULT,
         }),
     ];
     for r in recs {
@@ -302,12 +304,68 @@ fn encode_decode_round_trip() {
         RecordKey::Credentials,
         &encode(&Record::Credentials(Credentials {
             installer_pin: pin(),
+            open_pages: Pages::DEFAULT,
         }))
         .unwrap(),
     ) else {
         panic!("credentials round trip")
     };
     assert_eq!(pin_fields(&c.installer_pin), pin_fields(&pin()));
+}
+
+/// The credentials record of [`pin`] with `pages` open, as the encoder writes it.
+fn credentials_opening(pages: Pages) -> Vec<u8> {
+    let record = Record::Credentials(Credentials {
+        installer_pin: pin(),
+        open_pages: pages,
+    });
+    encode(&record).expect("valid").to_vec()
+}
+
+/// m3-settings-by-subject D5: the choice is an entry of the credentials record, and every set of
+/// pages is read back.
+#[test]
+fn the_open_pages_are_kept_with_the_password() {
+    let golden = golden("credentials_80.bin");
+    assert_eq!(credentials_opening(Pages::DEFAULT), golden, "no entry");
+    // The entry holds two bytes at most (postcard varint of 9 bits).
+    let every_page = with_entries(&golden, &entry(1, &varint(0x1FF)));
+    assert_eq!(credentials_opening(Pages::ALL), every_page);
+    for bits in 0..512u32 {
+        let pages = Pages::NAMED.iter().enumerate();
+        let pages = pages.filter(|(n, _)| bits & (1 << n) != 0);
+        let pages = pages.fold(Pages::NONE, |set, (_, (_, page))| set.with(*page));
+        let stored = credentials_opening(pages);
+        let back = decode_credentials(&stored).expect("readable");
+        assert_eq!(back.open_pages, pages, "{bits:#x}");
+        assert_eq!(pin_fields(&back.installer_pin), pin_fields(&pin()));
+    }
+}
+
+/// A bit that is no page opens nothing: neither Access, Electrical installation nor Safety has one.
+#[test]
+fn an_unknown_bit_of_the_open_pages_opens_nothing() {
+    let golden = golden("credentials_80.bin");
+    let decoded = |bits| {
+        let bytes = with_entries(&golden, &entry(1, &varint(bits)));
+        decode_credentials(&bytes).map(|c| c.open_pages)
+    };
+    assert_eq!(decoded(0xFE00), Ok(Pages::NONE));
+    assert_eq!(decoded(0xFE02), Ok(Pages::SOLAR));
+    assert_eq!(decoded(0x1_0000), Err(DecodeError::Payload), "not 16 bits");
+}
+
+/// A cut or changed record never opens a page: it is unreadable as a whole, which asks for a
+/// factory reset.
+#[test]
+fn a_damaged_credentials_record_opens_nothing() {
+    let whole = credentials_opening(Pages::ALL);
+    for cut in 0..whole.len() {
+        assert!(decode_credentials(&whole[..cut]).is_err(), "{cut} bytes");
+        let mut changed = whole.clone();
+        changed[cut] ^= 0x10;
+        assert!(decode_credentials(&changed).is_err(), "byte {cut}");
+    }
 }
 
 /// Codec half of spec "Stored limit above the installer maximum": the record stays
@@ -605,6 +663,7 @@ fn formatted_config_types_never_contain_a_secret() {
     };
     let creds = Credentials {
         installer_pin: secret_pin.clone(),
+        open_pages: Pages::DEFAULT,
     };
     let secret = Secret::<63>::from_bytes(PSK.as_bytes()).unwrap();
     let rec_sys = Record::System(sys.clone());
@@ -644,6 +703,34 @@ fn assert_no_secret(outputs: &[String]) {
         assert!(!o.contains(&hash_dec[1..8]), "{o}");
         assert!(!o.contains("90, 90"), "{o}");
         assert!(!o.contains("165, 165"), "{o}");
+    }
+}
+
+/// m3-settings-by-subject: what was lost is an entry of the system record. Without one nothing was
+/// lost, and nothing is written.
+#[test]
+fn the_lost_system_values_are_kept_with_the_record() {
+    let golden = golden("system_80.bin");
+    let intact = decode_system(&golden).unwrap();
+    assert!(!intact.voltage_lost && !intact.extra_host_names_dropped);
+    for (voltage_lost, extra_host_names_dropped, entries) in [
+        (false, false, vec![]),
+        (true, false, entry(1, &[1])),
+        (false, true, entry(2, &[1])),
+        (true, true, [entry(1, &[1]), entry(2, &[1])].concat()),
+    ] {
+        let system = SystemConfig {
+            voltage_lost,
+            extra_host_names_dropped,
+            ..intact.clone()
+        };
+        let bytes = encode(&Record::System(system.clone())).unwrap();
+        assert_eq!(bytes.as_slice(), with_entries(&golden, &entries));
+        assert_eq!(decode_system(&bytes), Ok(system));
+    }
+    for value in [&[2][..], &[], &[1, 1]] {
+        let bytes = with_entries(&golden, &entry(1, value));
+        assert_eq!(decode_system(&bytes), Err(DecodeError::Payload));
     }
 }
 
@@ -775,10 +862,10 @@ fn a_stored_list_breaking_the_rule_is_emptied_not_the_record() {
         3,
         &system_payload_with(230_000, "nova", "Net", "", "", &["nova.lan", "x.local"]),
     );
-    let got = config::decode_system_report(&bytes).unwrap();
+    let got = decode_system(&bytes).unwrap();
     assert!(got.extra_host_names_dropped);
-    assert!(got.config.extra_host_names.is_empty());
-    assert_eq!(got.config.wifi_ssid.as_str(), "Net");
+    assert!(got.extra_host_names.is_empty());
+    assert_eq!(got.wifi_ssid.as_str(), "Net");
     // A bad field elsewhere still makes it unreadable.
     let bytes = stored(
         3,
@@ -879,6 +966,7 @@ fn scenario_off_always_fits_and_so_does_every_other_largest_record() {
             iterations: 100_000,
             ..pin()
         },
+        open_pages: Pages::DEFAULT,
     };
     let energy = EnergyRecord {
         total_mwh: u64::MAX,

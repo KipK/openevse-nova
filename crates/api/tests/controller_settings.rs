@@ -17,7 +17,7 @@ use config::{ConfigManager, Step};
 use evse_core::charger::{ChargeStatus, Command, EventKind, PauseCause, MIN_OFF_MS};
 use link_support::{Cause, FakeController, FrontButton, Override};
 use rapi::link::{Health, InstallerNotSent, InstallerOutcome, INSTALLER_SEND_WINDOW_MS};
-use rapi::{InstallerCommand, InstallerGrant};
+use rapi::InstallerCommand;
 
 const PIN: &str = "482916";
 const POLICY: HostPolicy = HostPolicy {
@@ -87,14 +87,12 @@ fn logged_in(now_ms: u64) -> (InstallerAuth, Vec<u8>) {
     }
 }
 
-fn grant(now_ms: u64) -> InstallerGrant {
-    let (mut auth, header) = logged_in(now_ms);
-    auth.grant(Some(&header), now_ms).expect("a live session")
-}
-
 fn submit(h: &mut ChargerHarness) -> Result<(), InstallerOutcome> {
-    let grant = grant(h.now);
-    h.ch.submit_installer(h.now, ON, grant, h.now + INSTALLER_SEND_WINDOW_MS)
+    let (mut auth, header) = logged_in(h.now);
+    let granted = auth
+        .grant(ON, Some(&header), h.now)
+        .expect("a live session");
+    granted.submit(&mut h.ch, h.now, h.now + INSTALLER_SEND_WINDOW_MS)
 }
 
 /// Submit the command and exchange frames up to its own, answered: the resync begins. Returns the
@@ -163,9 +161,9 @@ fn a_session_turns_the_cable_detection_on() {
 #[test]
 fn a_session_that_ended_gives_no_grant() {
     let (mut auth, header) = logged_in(1_000);
-    assert!(auth.grant(Some(&header), 1_000).is_ok());
+    assert!(auth.grant(ON, Some(&header), 1_000).is_ok());
     auth.logout(Some(&header), 1_000).unwrap();
-    let e = auth.grant(Some(&header), 1_000).unwrap_err();
+    let e = auth.grant(ON, Some(&header), 1_000).unwrap_err();
     assert_eq!(e, ApiError::Unauthorized);
 }
 

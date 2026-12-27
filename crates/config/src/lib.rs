@@ -14,6 +14,7 @@ mod error;
 mod formats;
 mod manager;
 mod nvs;
+mod pages;
 mod record;
 mod schema;
 mod secret;
@@ -30,13 +31,14 @@ pub use manager::{
     NORMAL_WRITE_PERIOD_MS, RESET_ORDER, RESET_STALLED_FAILURES, RETRY_MS,
 };
 pub use nvs::{classify_nvs, NvsContent, NVS_SECTOR_SIZE};
+pub use pages::Pages;
 pub use record::{
     charger_config, current_version, decode, decode_credentials, decode_energy, decode_installer,
-    decode_mqtt, decode_provisioning, decode_system, decode_system_report, decode_user,
-    decode_user_record, decode_vehicle, encode, Credentials, DecodedSystem, EnergyBoot,
-    EnergyRecord, Installer, MqttMeasurements, MqttProtocol, MqttSettings, MqttTopic, PinRecord,
-    Provisioning, Record, RecordKey, SystemConfig, SystemView, UserRecord, VehicleSettings,
-    DEFAULT_NOMINAL_VOLTAGE_MV, MQTT_TOPIC_MAX_LEN,
+    decode_mqtt, decode_provisioning, decode_system, decode_user, decode_user_record,
+    decode_vehicle, encode, Credentials, EnergyBoot, EnergyRecord, Installer, MqttMeasurements,
+    MqttProtocol, MqttSettings, MqttTopic, PinRecord, Provisioning, Record, RecordKey,
+    SystemConfig, SystemView, UserRecord, VehicleSettings, DEFAULT_NOMINAL_VOLTAGE_MV,
+    MQTT_TOPIC_MAX_LEN,
 };
 pub use secret::Secret;
 pub use validate::{

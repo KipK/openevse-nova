@@ -61,7 +61,7 @@ On a unit without a password, no page but Schedule SHALL be open. With credentia
 - **THEN** Nova restarts
 
 ### Requirement: An open page refuses other web sites
-On every route that can be open, Nova SHALL refuse a Host that is not allowed, an Origin that is not allowed or is `null`, and a write with another media type, before it reads the body, whether the page is open or not. No GET SHALL store anything, or send the controller a command that changes something.
+On every route that can be open, Nova SHALL refuse a Host that is not allowed, an Origin that is not allowed or is `null`, and a write with another media type, before it interprets the body, whether the page is open or not. No GET SHALL store anything, or send the controller a command that changes something.
 
 #### Scenario: Write from another site
 - **WHEN** every page that can be open is open, and a browser page of http://evil.example sends a write to each of their routes

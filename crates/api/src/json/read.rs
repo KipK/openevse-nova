@@ -80,7 +80,7 @@ impl<'b> Reader<'b> {
     }
 
     /// The items between `open` and `close`, separated by commas.
-    fn items(
+    pub fn items(
         &mut self,
         open: &[u8],
         close: &[u8],

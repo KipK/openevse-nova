@@ -119,7 +119,7 @@ fn scenario_no_session() {
             authorization: header,
             ..request("POST", PATH, "{}")
         };
-        let Ok(Call::Installer(InstallerCall::WifiScan(gated))) = dispatch(&POLICY, &req) else {
+        let Ok(Call::Installer(InstallerCall::WifiScan(gated), _)) = dispatch(&POLICY, &req) else {
             panic!("not the scan route")
         };
         assert_eq!(
@@ -133,7 +133,7 @@ fn scenario_no_session() {
         authorization: Some(&header),
         ..request("POST", PATH, "{}")
     };
-    let Ok(Call::Installer(InstallerCall::WifiScan(gated))) = dispatch(&POLICY, &req) else {
+    let Ok(Call::Installer(InstallerCall::WifiScan(gated), _)) = dispatch(&POLICY, &req) else {
         panic!("not the scan route")
     };
     assert!(admit(&mut rig.auth, gated, Some(&header), now).is_ok());
@@ -142,7 +142,7 @@ fn scenario_no_session() {
         authorization: Some(&header),
         ..request("POST", PATH, r#"{"x":1}"#)
     };
-    let Ok(Call::Installer(InstallerCall::WifiScan(gated))) = dispatch(&POLICY, &req) else {
+    let Ok(Call::Installer(InstallerCall::WifiScan(gated), _)) = dispatch(&POLICY, &req) else {
         panic!("not the scan route")
     };
     assert_eq!(

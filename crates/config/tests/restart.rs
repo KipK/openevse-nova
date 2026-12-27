@@ -45,8 +45,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use common::{crc32, energy_value, mqtt_host, Core1, ScheduleFields, SheddingFields, SolarFields};
 use config::{
     validate_mqtt, validate_shedding, validate_solar, validate_system, Completion, ConfigManager,
-    Credentials, MqttInput, MqttMeasurements, MqttMeasurementsInput, Op, PinRecord, PinStatus,
-    RecordKey, ScheduleError, SheddingInput, SolarInput, StageError, Step, SystemInput,
+    Credentials, MqttInput, MqttMeasurements, MqttMeasurementsInput, Op, Pages, PinRecord,
+    PinStatus, RecordKey, ScheduleError, SheddingInput, SolarInput, StageError, Step, SystemInput,
     RESET_ORDER,
 };
 use evse_core::charger::{Charger, Command, Mode, TemporarySetting, UserSettings};
@@ -988,6 +988,7 @@ fn pin(byte: u8) -> Credentials {
             salt: [byte; 16],
             hash: [byte; 32],
         },
+        open_pages: Pages::DEFAULT,
     }
 }
 
