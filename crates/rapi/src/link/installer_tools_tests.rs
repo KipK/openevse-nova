@@ -54,12 +54,20 @@ fn limits(installer_max_a: u32, permitted_a: u32) -> ConsoleLimits {
 /// Synced on a level 2 supply with a kept maximum of 16 A, commissioned at 32 A, `core` applied,
 /// nothing due for a while.
 fn ready_as(core: TargetKind, change: impl FnOnce(&mut FakeController)) -> Harness {
+    ready_with(LinkConfig::default(), core, change)
+}
+
+fn ready_with(
+    config: LinkConfig,
+    core: TargetKind,
+    change: impl FnOnce(&mut FakeController),
+) -> Harness {
     let mut ctl = FakeController::idle_v9();
     ctl.ge_flags = LEVEL_2_SET;
     ctl.eeprom_max_a = 16;
     ctl.capacity_a = 16;
     change(&mut ctl);
-    let mut h = Harness::new(LinkConfig::default(), ctl);
+    let mut h = Harness::new(config, ctl);
     h.core = Some(core);
     h.set_console_limits(limits(32, 16));
     h.start();
@@ -1688,6 +1696,59 @@ fn a_pause_asked_during_the_start_does_not_hide_its_fault() {
             assert!(!h.bodies_from(from).contains(&"FS"), "{context}");
         }
     }
+}
+
+/// "Console during a start that fails": the console's `$GS` gets no answer, and the start reports
+/// state 0x00 before its fault. The command ends by itself, in its own time.
+#[test]
+fn scenario_console_during_a_start_that_fails() {
+    for (text, lock, meter_ms) in [
+        ("$FS", false, 10_000),
+        ("$FS", true, 10_000),
+        ("$FD", false, 10_000),
+        ("$FD", true, 10_000),
+        ("$FS", false, 1000),
+        ("$FD", true, 1000),
+    ] {
+        let context = format!("{text} lock {lock} meter {meter_ms}");
+        // At its usual period, a `$GG` without an answer goes again before anything of the console.
+        let mut config = LinkConfig::default();
+        config.polls.meter_ms = meter_ms;
+        let mut h = ready_with(config, RUN_16, |c| c.boot_lock_enabled = lock);
+        submit(&mut h, RestartController).unwrap();
+        h.advance(1000);
+        h.ctl.power_on(h.now);
+        h.advance(500);
+        let id = h.console(text).unwrap();
+        // F32: `$AT` 0x00 at 3.37 s, `$AB` at 4.93 s.
+        h.advance(1870);
+        let first = if meter_ms == 1000 { "GG" } else { "GS" };
+        assert_eq!(h.ctl.buffered(), [first], "{context}");
+        let report = h.ctl.boot_report();
+        h.inject(&report);
+        h.advance(1130);
+        let result = h.console_outcome(id).map(|o| &o.result);
+        assert_eq!(result, Some(&ConsoleResult::Expired), "{context}");
+        h.advance(430);
+        let boot = h.ctl.fail_boot(h.now, 0x08);
+        h.inject(&boot);
+        h.advance(30_000);
+        assert!(h.console_bodies().is_empty(), "{context}");
+        assert_eq!(h.ctl.state, 0x08, "{context}");
+    }
+}
+
+/// The frame of the restart was lost: the console's command goes after its `$GS`.
+#[test]
+fn a_console_command_after_a_lost_restart_goes_after_a_new_reading() {
+    let mut h = ready(|_| {});
+    submit(&mut h, RestartController).unwrap();
+    h.advance(1500);
+    let id = h.console("$FS").unwrap();
+    h.advance(1000);
+    assert_eq!(h.console_bodies(), ["FS"]);
+    let result = &h.console_outcome(id).unwrap().result;
+    assert!(matches!(result, ConsoleResult::Ok(_)), "{result:?}");
 }
 
 /// The frame of the restart was lost: a pause asked meanwhile goes after one `$GS`.

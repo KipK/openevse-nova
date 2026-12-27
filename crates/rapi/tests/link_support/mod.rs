@@ -2424,6 +2424,19 @@ impl Harness {
         }
     }
 
+    /// Spec "Nothing writes over the fault of a failed start": the controller may still be starting
+    /// after an installer `$FR`, and would run the frame after its POST.
+    fn check_read_since_restart(&self, body: &str) {
+        let restart = self.installer.as_ref().filter(|w| w.body == "FR");
+        if let Some((sent, _)) = restart.and_then(|w| w.written_at) {
+            assert!(
+                self.reads.status.is_some_and(|read| read > sent),
+                "{body} at {} on a state read before the restart",
+                self.now
+            );
+        }
+    }
+
     /// Change `m1-debug-console` (spec "Allowed console commands", design D5): a console
     /// frame is an allowed command, sent synced, one at a time, its sets only under the
     /// guards, judged here from the harness's own mirrors where it has them.
@@ -2452,6 +2465,7 @@ impl Harness {
             .any(|s| matches!(s, 0x04..=0x11));
         let run_state = || {
             set_guards();
+            self.check_read_since_restart(body);
             assert!(
                 !in_fault,
                 "console {body} in a fault state {state:?}/{seen:?}"
@@ -2738,15 +2752,7 @@ impl Harness {
         let seen = self.seen_state.map(|(s, _)| s);
         let name = tokens[0];
         if up && name == "FS" {
-            // The controller may still be starting: it would run the frame over a failed start.
-            let restart = self.installer.as_ref().filter(|w| w.body == "FR");
-            if let Some((sent, _)) = restart.and_then(|w| w.written_at) {
-                assert!(
-                    self.reads.status.is_some_and(|read| read > sent),
-                    "FS at {} on a state read before the restart",
-                    self.now
-                );
-            }
+            self.check_read_since_restart(body);
         }
         if matches!(name, "FS" | "FE") {
             // `$FS` turns a fault (a POST failure included) into sleeping: a fault clear.

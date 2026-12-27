@@ -836,7 +836,9 @@ impl Link {
     /// latest one if fresh, else `Err(Pass)` (judged at the pick). At the pick: the latest
     /// one received after the pick's `$GS` was sent; before that `$GS`, `Err(Refresh)` (or
     /// `Err(Wait)` while the `$GS` retry spacing runs); after it, `Err(Wait)` until a
-    /// reading arrives, so a failed `$GS` leaves the command to expire at `send_by_ms`.
+    /// reading arrives, so a failed `$GS` leaves the command to expire at `send_by_ms`. While a
+    /// restart of the installer waits, only a `$GS` answered since tells: the `$AT` 0x00 of a start
+    /// comes before its fault, which the frame would write over.
     fn console_judged_state(&self, active: Option<&Active>) -> Result<(u8, u16), Check> {
         let Some(a) = active else {
             return self.console_state_reading().ok_or(Check::Pass);
@@ -848,6 +850,7 @@ impl Link {
                 self.now_ms < self.state_read_retry_at_ms,
             )),
             Some(n) if n == self.console.state_readings => Err(Check::Wait),
+            Some(_) if self.state_unread_since_restart() => Err(Check::Wait),
             Some(_) => self
                 .snapshot
                 .state

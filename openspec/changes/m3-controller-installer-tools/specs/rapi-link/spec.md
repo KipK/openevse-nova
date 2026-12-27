@@ -199,7 +199,7 @@ A stuck relay SHALL count as seen from any `$AB`, `$GS` or `$AT` that reports 0x
 - **THEN** `$FR` is not sent
 
 ### Requirement: The restart ends with the start of the controller
-The restart SHALL be done when `$AB` arrives, or a reboot is detected, within 20 s of the frame, also when the start reports a failure. Otherwise its outcome SHALL be unknown. The missing reply to `$FR`, or a link that goes down meanwhile, SHALL NOT end the wait. The reboot SHALL be handled as any other. During the wait, a wake of the controller SHALL be taken for its start, never for the button, and `$FS`, or the `$FD` of the console, SHALL be sent only on a state whose `$GS` was sent after `$FR` and answered.
+The restart SHALL be done when `$AB` arrives, or a reboot is detected, within 20 s of the frame, also when the start reports a failure. Otherwise its outcome SHALL be unknown. The missing reply to `$FR`, or a link that goes down meanwhile, SHALL NOT end the wait. The reboot SHALL be handled as any other. During the wait, a wake of the controller SHALL be taken for its start, never for the button.
 
 #### Scenario: Slow start
 - **WHEN** `$AB` arrives 14 s after `$FR`, after the link went down
@@ -213,6 +213,13 @@ The restart SHALL be done when `$AB` arrives, or a reboot is detected, within 20
 - **WHEN** `$AB` is lost, the boot lock is off, Nova pauses a connected vehicle, and the controller is read awake within 20 s of `$FR`
 - **THEN** the pause holds and `$FS` is sent
 
+#### Scenario: Frame lost
+- **WHEN** `$FR` is lost and no start is seen for 20 s
+- **THEN** the outcome is unknown, `$FR` is not sent again, and control went on meanwhile
+
+### Requirement: Nothing writes over the fault of a failed start
+From the `$FR` of the installer to the end of the wait, `$FS`, and the `$FD` of the console, SHALL be sent only on a state whose `$GS` was sent after `$FR` and answered.
+
 #### Scenario: Pause asked during a start that fails
 - **WHEN** a pause is asked 2.5 s after `$FR`, the controller keeps the frames that it receives while it starts, and its start reports 0x08 or 0x09
 - **THEN** no `$FS` writes over the fault, and Nova shows it
@@ -220,10 +227,6 @@ The restart SHALL be done when `$AB` arrives, or a reboot is detected, within 20
 #### Scenario: Console during a start that fails
 - **WHEN** `$FS` is typed on the console 1.5 s after `$FR`, its `$GS` is not answered, the start reports state 0x00, then 0x08
 - **THEN** no `$FS` writes over the fault
-
-#### Scenario: Frame lost
-- **WHEN** `$FR` is lost and no start is seen for 20 s
-- **THEN** the outcome is unknown, `$FR` is not sent again, and control went on meanwhile
 
 ### Requirement: An installer command that cannot be encoded is invalid
 An installer command that cannot be encoded SHALL be refused as invalid when it is submitted, never as an expired grant, and nothing SHALL be sent for it, not even a reading.

@@ -29,7 +29,7 @@ Base: after `m3-cable-current-detection` (C1), `m3-settings-by-subject` (S) and 
 - [x] 2.7 `rapi`: `RestartController` (D13). Tests first. Check: one test per line of the table, with the vehicle flag clear and set, the check on and off; "Nova restarted since" for 0x00, 0xFE and 0xFF; each of these versions fails a test: one that decides on an older `$GS` or `$GE` (I1, I2), one that ignores the relay flag, one that trusts 0xFE after a 0x08, one that resyncs or counts a failure at the reply timeout, one that ends the wait when the link goes down, one that sends twice; 0x0A without a vehicle, deaf for 5 s at a time: refused or unknown, never stuck; the console's `$FR` is unchanged [L1]
 - [x] 2.8 `evse-core`: a restart in Off, in a pause, in Normal with a vehicle, longer than the time to a link down. Check: no stop at the charger is recorded, no pause of the user ends, the first command after `$AB` is `$FS` or Nova's current; `$AB` lost, vehicle paused, boot lock off: a wake read within 20 s of `$FR` is not taken for the button, the pause holds and `$FS` is sent [L1]
 - [x] 2.9 `link_invariants` with every installer command, the restart included. Check: random tests pass at default size [L1]
-- [ ] 2.10 Review of group 2, this change's diff only, by a read-only `senior-dev` and the `safety-reviewer`. Check: no open finding
+- [x] 2.10 Review of group 2, this change's diff only, by a read-only `senior-dev` and the `safety-reviewer`. Check: no open finding
 
 ## 3. API, web UI, scenarios
 
