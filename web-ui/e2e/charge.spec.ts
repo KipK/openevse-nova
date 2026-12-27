@@ -805,6 +805,26 @@ test('installer credentials stay out of navigation, persistent storage and logs'
   for (const secret of [token, pin, next]) expect([surface, ...logs].join(' ')).not.toContain(secret);
 });
 
+test('the list of alerts closes on a click outside, and stays behind the window of an alert', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  const charger = await fakeCharger(page, 'temperature_hot');
+  await charger.send('temperature_hot', true);
+  const list = page.locator('details', { hasText: `${contractWarnings.length} warnings` });
+  const badge = list.getByRole('button').first();
+  await list.locator('summary').click();
+  await badge.click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await page.mouse.click(180, 5);
+  await expect(page.getByRole('dialog')).toBeHidden();
+  await expect(badge).toBeVisible();
+  await page.locator('main h1').click();
+  await expect(badge).toBeHidden();
+  await list.locator('summary').click();
+  await expect(badge).toBeVisible();
+  await list.locator('summary').click();
+  await expect(badge).toBeHidden();
+});
+
 test('scenario_smallest_phone, a hot charger in French with every warning, then the charger health', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 640 });
   await page.addInitScript(() => localStorage.setItem('nova.lang', 'fr'));
