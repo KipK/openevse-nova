@@ -7,7 +7,7 @@
   import ChargeLimit, { type LimitDraft } from './ChargeLimit.svelte';
   import Icon from './Icon.svelte';
   import Reload from './Reload.svelte';
-  import { countedLimit, formatDuration, hoursMinutes, isFault, limitKind, limitTarget, limitTexts, mainAction, progress, scene, stateTone, warningSymbol } from './lib/charge';
+  import { countedLimit, faultText, formatDuration, hoursMinutes, isFault, limitKind, limitTarget, limitTexts, mainAction, progress, scene, stateTone, warningSymbol } from './lib/charge';
   import type { createConnection } from './lib/connection.svelte';
   import type { ControlState, createCommandRunner } from './lib/commands.svelte';
   import { getLang, t, formatNumber } from './lib/i18n.svelte';
@@ -127,11 +127,16 @@
   // neither shedding nor solar speaks: a missing meter value stays visible.
   const reached = $derived(health.layer === 'charger' && snapshot?.session_limit?.reached === true
     && snapshot.status.kind !== 'fault');
-  const shedding = $derived(snapshot && health.layer === 'charger' && !reached ? sheddingBanner(snapshot) : null);
-  const solar = $derived(snapshot && health.layer === 'charger' && !reached ? solarBanner(snapshot) : null);
-  const scheduled = $derived(snapshot && health.layer === 'charger' && !reached ? scheduleBanner(snapshot) : null);
+  // The current a hot controller applies: the reason shown, after a fault and a reached limit.
+  const hotMa = $derived(snapshot && health.layer === 'charger' && !reached && !isFault(snapshot)
+    ? snapshot.limits.temperature_ma : null);
+  const outranked = $derived(reached || hotMa !== null);
+  const shedding = $derived(snapshot && health.layer === 'charger' && !outranked ? sheddingBanner(snapshot) : null);
+  const solar = $derived(snapshot && health.layer === 'charger' && !outranked ? solarBanner(snapshot) : null);
+  const scheduled = $derived(snapshot && health.layer === 'charger' && !outranked ? scheduleBanner(snapshot) : null);
   const goal = $derived(stored.stored?.goal_wh ? kwh(stored.stored.goal_wh) : '');
   const limitKey = $derived(reached ? (carLimit ? 'charge.limit.reached_at' : 'charge.limit.reached')
+    : hotMa !== null ? 'charge.binding.temperature'
     : shedding || solar ? null
     // The line never takes the place of what limits the current, or of a fault.
     : waitsForCar && !scheduled && snapshot?.limits.binding === 'user' && snapshot.status.kind !== 'fault' ? 'charge.limit.waiting_car'
@@ -152,9 +157,10 @@
   const otherGates = $derived(snapshot?.closed_gates.filter(gate => gate !== 'mode_off'
     && solar?.key !== `charge.gate.${gate}` && !(gate === 'session_limit' && limitKey) && !(gate === 'schedule' && scheduled)
     && !(gate === 'below_minimum' && (snapshot.limits.binding === 'load_shedding' || snapshot.limits.binding === 'solar'))).length ?? 0);
-  const otherCount = $derived(otherGates + (snapshot?.warnings.length ?? 0));
+  const otherCount = $derived(otherGates
+    + (snapshot?.warnings.filter(code => !(hotMa !== null && code === 'temperature_limited')).length ?? 0));
   // A lasting notice, such as a default password, colours the banner but not the state block.
-  const hindered = $derived(!!otherGates || snapshot?.limits.binding === 'cable' || !!shedding || !!solar?.warning || !!scheduled?.warning);
+  const hindered = $derived(!!otherGates || hotMa !== null || snapshot?.limits.binding === 'cable' || !!shedding || !!solar?.warning || !!scheduled?.warning);
   const bannerLevel = $derived.by(() => {
     if (snapshot && isFault(snapshot)) return 'fault';
     if (hindered || otherCount) return 'warning';
@@ -223,7 +229,7 @@
         {#if health.layer === 'controller'}
           <p>{t('health.controller_explanation')}</p>
         {:else if (health.layer === 'charger' || health.layer === 'browser') && snapshot?.status.kind === 'fault' && snapshot.status.fault_state !== null}
-          <p>{t('charge.fault_code', { code: number.format(snapshot.status.fault_state) })}</p>
+          <p>{faultText(snapshot.status.fault_state)}</p>
         {:else if scheduled && snapshot?.status.paused_by === 'gate'}
           <!-- The banner says why. -->
         {:else if snapshot?.status.paused_by === 'gate' && resumeMs === null && gate}
@@ -281,7 +287,7 @@
       <span class="banner-symbol" role="img" aria-label={t(`charge.level.${bannerLevel}`)}>{symbols[bannerLevel]}</span>
       <!-- Before the text: the styles count on the text being last, or just before the count. -->
       {#if holdLeft}<span class="sr-only">{t(`${bindingKey}.said`, { why })}</span>{/if}
-      <strong class={{ wrap: sentence }} aria-hidden={holdLeft ? 'true' : undefined}>{t(bindingKey, { current: amps(health.allowedMaxMa),
+      <strong class={{ wrap: sentence }} aria-hidden={holdLeft ? 'true' : undefined}>{t(bindingKey, { current: amps(hotMa ?? health.allowedMaxMa),
         why, time: holdLeft, when: scheduled?.when ?? '', value: scheduled ? goal : shownTarget })}</strong>
       {#if otherCount}
         <span class="banner-count">

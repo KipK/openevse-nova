@@ -213,7 +213,7 @@ test('scenario_smallest_phone_french_all_warnings', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('nova.lang', 'fr'));
   const charger = await fakeCharger(page, 'fault', true);
   await expect(page.getByRole('heading', { name: 'Défaut de la borne' })).toBeVisible();
-  await expect(page.getByText(/Code défaut du contrôleur.*5/)).toBeVisible();
+  await expect(page.getByText('Contrôle de diode échoué (code 5)')).toBeVisible();
   await expect(page.locator('.banner-count')).toContainText(`+${contractWarnings.length + 1} `); // and the closed gate
   await expectViewportFit(page, 'fault and all French warnings');
   await charger.send('cableLimited', true);
@@ -792,4 +792,39 @@ test('installer credentials stay out of navigation, persistent storage and logs'
   await expect(input).toHaveAttribute('type', 'password');
   const surface = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage, document.cookie, location.href, document.body.innerHTML]));
   for (const secret of [token, pin, next]) expect([surface, ...logs].join(' ')).not.toContain(secret);
+});
+
+test('scenario_smallest_phone, a hot charger in French with every warning, then the charger health', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  await page.addInitScript(() => localStorage.setItem('nova.lang', 'fr'));
+  const charger = await fakeCharger(page, 'temperature_hot');
+  for (const scheme of themes) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await charger.send('temperature_hot', true);
+    await expect(page.locator('.banner')).toContainText('Borne chaude : courant abaissé à 12 A.');
+    await expect(page.locator('.banner-count')).toContainText(`+${contractWarnings.length - 1} `);
+    await expectViewportFit(page, `hot, every warning, ${scheme}`);
+  }
+  await page.emulateMedia({ colorScheme: 'light' });
+  await charger.send('temperature_hot');
+  await page.screenshot({ path: 'test-results/screens/health-hot-fr-360.png' });
+  const info = structuredClone(extractFixtures(contract).info) as any;
+  info.controller.health.fault_counts = { gfci: 0, ground: 14, stuck_relay: 0 };
+  Object.assign(info.controller.health.safety_checks, { ground: false, gfi_self_test: false, boot_lock: null });
+  await page.goto('/#status');
+  await page.evaluate(([state, info]) => {
+    window.chargeTestSocket.last.sendState(state);
+    window.chargeTestSocket.last.sendInfo(info);
+  }, [{ ...states.charging, seq: 1000, warnings: ['safety_check_disabled'] }, info]);
+  const panel = page.locator('section', { has: page.getByRole('heading', { name: 'Santé de la borne' }) });
+  await expect(panel.locator('.alert')).toHaveText('Contrôle de terreDésactivé');
+  await panel.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: 'test-results/screens/health-status-fr-360.png', fullPage: true });
+  await panel.screenshot({ path: 'test-results/screens/health-panel-fr-360.png' });
+  for (const scheme of themes) {
+    await page.emulateMedia({ colorScheme: scheme });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
+    await page.evaluate(source => new Function(source)(), axe.source);
+    await audit(page);
+  }
 });

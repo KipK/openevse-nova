@@ -54,6 +54,8 @@
     {:else}
       <a href="#installer">{t('installer.ap-password')}</a>
     {/if}
+  {:else if selected === 'safety_check_disabled' || selected === 'temperature_limited'}
+    <a href="#status">{t('status.health')}</a>
   {:else if selected === 'mqtt_config_unreadable'}
     <a href="#mqtt">{t('nav.mqtt')}</a>
   {/if}

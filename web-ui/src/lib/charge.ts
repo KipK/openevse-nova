@@ -15,6 +15,13 @@ function waitsForSlot(state: State): boolean {
 
 export const warningSymbol = '▲';
 
+/** The name of a fault state of the controller, with its number. */
+export function faultText(code: number): string {
+  const key = `fault.${code}`;
+  const name = t(key);
+  return t('charge.fault_code', { name: name === key ? t('fault.unknown') : name, code: formatNumber(code) });
+}
+
 export function formatDuration(seconds: number): string {
   const whole = Math.max(0, Math.floor(seconds));
   const hours = Math.floor(whole / 3600);

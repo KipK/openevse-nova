@@ -92,7 +92,7 @@ describe('6.1 Charge layout', () => {
     await start('fault');
     expect(button('Normal').getAttribute('aria-pressed')).toBe('true');
     expect(screen.getByRole('heading', { name: 'Charger fault' })).toBeTruthy();
-    expect(screen.getByText(/Controller fault code/).textContent).toContain('5');
+    expect(screen.getByText('Diode check failed (code 5)')).toBeTruthy();
     expect(allowed().classList.contains('neutral')).toBe(true);
     expect(document.querySelector('.banner')?.classList.contains('fault')).toBe(true);
   });
@@ -871,7 +871,7 @@ describe('6.4 Charge details', () => {
     expect(row(panel.getByText('Allowed maximum')).textContent).toContain('13 A');
     expect(row(panel.getByText('Chosen limit')).textContent).toContain('16 A');
     expect(panel.getByText('Vehicle connected')).toBeTruthy();
-    expect(panel.getByText('Fault code')).toBeTruthy();
+    expect(panel.getByText('Fault')).toBeTruthy();
   });
 
   it('scenario_details_during_a_link_loss', async () => {
@@ -931,9 +931,9 @@ describe('7.8 Charge warnings', () => {
     await start('fault');
     const warnings = [...new Set(Object.keys(fixtures.states)
       .filter(name => name.startsWith('warning_')).flatMap(name => stateFixture(name).warnings))];
-    expect(warnings).toHaveLength(14);
+    expect(warnings).toHaveLength(16);
     await send('fault', snapshot => { snapshot.warnings = warnings; });
-    const list = await openWarnings('14 warnings');
+    const list = await openWarnings('16 warnings');
     for (const code of warnings) {
       const title = t('warning.' + code);
       const badge = list.getByRole('button', { name: title });

@@ -56,10 +56,18 @@ export interface State extends HealthState {
     binding: CapSource;
     caps: Record<CapSource, number | null>;
     temporary: { limit_ma: number; until_unix_s: number } | null;
+    /** The current a hot controller applies, else null. Not a cap. */
+    temperature_ma: number | null;
   };
 }
 
 type StreamStateListener = (state: State | null) => void;
+
+interface ControllerHealth {
+  fault_counts: Record<'gfci' | 'ground' | 'stuck_relay', number> | null;
+  /** Null: not reported. */
+  safety_checks: Record<string, boolean | null>;
+}
 
 export interface Info {
   build: string;
@@ -67,7 +75,7 @@ export interface Info {
   hostname: string;
   firmware_version: string;
   device_id: string;
-  controller: { firmware: string; rapi: string } | null;
+  controller: { firmware: string; rapi: string; health?: ControllerHealth } | null;
   network: {
     station: { ssid: string; ipv4: string; rssi_dbm: number } | null;
     access_point: { ssid: string; clients: number } | null;

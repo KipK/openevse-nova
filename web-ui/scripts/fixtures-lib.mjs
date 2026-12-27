@@ -49,6 +49,9 @@ const PAUSED_BY = {
 
 /** Side effects of a warning on the rest of the state; the others only add the warning. */
 const WARNING_EXTRAS = {
+  temperature_limited: (s) => {
+    s.limits.temperature_ma = 12000;
+  },
   installer_config_unreadable: (s) => {
     s.limits.installer_max_ma = 0;
     s.limits.caps.installer = null;
@@ -120,6 +123,11 @@ function stateVariants(schemas, base) {
   add('fault', (s) => {
     s.status = { kind: 'fault', paused_by: null, fault_state: 5 };
     pause(s, ['controller_fault']);
+  });
+  // A hot controller applies less than the permitted current.
+  add('temperature_hot', (s) => {
+    s.limits.temperature_ma = 12000;
+    s.warnings = ['temperature_limited'];
   });
   add('temporary_limit', (s) => {
     s.limits.temporary = { limit_ma: 10000, until_unix_s: 1790000000 };

@@ -14,6 +14,9 @@
   const offline = $derived(health.layer === 'browser');
   const link = $derived(health.layer === 'nova' ? undefined : state?.link);
   const missing = $derived(t('charge.missing'));
+  const safety = $derived(info?.controller?.health);
+  const counts = ['gfci', 'ground', 'stuck_relay'] as const;
+  const checks = ['diode', 'vent', 'ground', 'stuck_relay', 'gfi_self_test', 'temperature', 'over_current', 'boot_lock'] as const;
 </script>
 
 {#snippet reading(kind: 'charge' | 'temperature', divisor: number)}
@@ -27,8 +30,8 @@
   </div>
 {/snippet}
 
-{#snippet row(label: string, value: string | undefined, good = false)}
-  <div><dt>{t('status.' + label)}</dt><dd><span class:good={good && !offline}>{value || missing}</span></dd></div>
+{#snippet row(label: string, value: string | undefined, good = false, alert = false)}
+  <div class:alert><dt>{t('status.' + label)}</dt><dd><span class:good={good && !offline}>{value || missing}</span></dd></div>
 {/snippet}
 
 {#if !offline && health.banner}
@@ -62,6 +65,22 @@
     </div>
   </dl>
   <div class="columns">
+    <section>
+      <h2><Icon name="status" />{t('status.health')}</h2>
+      {#if safety && health.layer !== 'charger'}<p>{t('status.last_values')}</p>{/if}
+      <dl class="rows">
+        {#each counts as name (name)}
+          {@const count = safety?.fault_counts?.[name]}
+          {@render row('count.' + name, count == null ? t('status.not_reported') : formatNumber(count))}
+        {/each}
+        {#each checks as name (name)}
+          {@const on = safety?.safety_checks[name]}
+          <!-- A charger behind its own residual current device does without the GFCI self-test. -->
+          {@render row('check.' + name, t(on == null ? 'status.not_reported' : on ? 'status.on' : 'status.off'), false,
+            on === false && name !== 'gfi_self_test')}
+        {/each}
+      </dl>
+    </section>
     <section>
       <h2><Icon name="network" />{t('status.network')}</h2>
       <dl class="rows">

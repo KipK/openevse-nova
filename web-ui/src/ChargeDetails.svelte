@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { formatDuration, hoursMinutes } from './lib/charge';
+  import { formatDuration, hoursMinutes, faultText } from './lib/charge';
   import { capSources, type createConnection } from './lib/connection.svelte';
   import { energyView, measurementView, voltageSource } from './lib/health';
   import { t, formatNumber, formatTime } from './lib/i18n.svelte';
@@ -136,7 +136,7 @@
   </div>
   <div class:historical={health.layer === 'browser'}>
     <dt>{t('details.fault')}</dt>
-    <dd>{state?.status.fault_state == null ? missing : formatNumber(state.status.fault_state)}</dd>
+    <dd>{state?.status.fault_state == null ? missing : faultText(state.status.fault_state)}</dd>
   </div>
 </dl>
 
