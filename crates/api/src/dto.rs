@@ -432,4 +432,51 @@ body! {
     pub struct ConsoleRapiRequest {
         pub command: Text<128>,
     }
+
+    /// `PUT` of the three resources of the controller: one setting of the resource, and `confirm`
+    /// with its name when it needs a confirmation. The numbers are wider than their ranges, so a
+    /// value outside is a 422.
+    pub struct ControllerUpdate {
+        pub cable_detection: Option<bool> = optional,
+        pub max_current_ma: Option<u32> = optional,
+        pub hardware_max_current_ma: Option<u32> = optional,
+        pub service_level: Option<u32> = optional,
+        pub diode: Option<bool> = optional,
+        pub vent: Option<bool> = optional,
+        pub ground: Option<bool> = optional,
+        pub stuck_relay: Option<bool> = optional,
+        pub gfi_self_test: Option<bool> = optional,
+        pub temperature: Option<bool> = optional,
+        pub over_current: Option<bool> = optional,
+        pub boot_lock: Option<bool> = optional,
+        pub fault_counters: Option<u32> = optional,
+        pub current_calibration: Option<CalibrationUpdate> = optional,
+        pub display_type: Option<DisplayType> = optional,
+        pub confirm: Option<Text<24>> = optional,
+    }
+
+    pub struct CalibrationUpdate {
+        pub scale: i32,
+        pub offset_ma: i32,
+    }
+}
+
+/// Backlight of the controller's display, in a request and in an answer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DisplayType {
+    #[default]
+    Colour,
+    Monochrome,
+}
+
+impl Read for DisplayType {
+    fn read(&mut self, r: &mut Reader<'_>) -> Option<()> {
+        *self = match r.string()? {
+            "colour" => DisplayType::Colour,
+            "monochrome" => DisplayType::Monochrome,
+            _ => return None,
+        };
+        Some(())
+    }
 }

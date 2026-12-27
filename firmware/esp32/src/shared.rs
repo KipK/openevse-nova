@@ -30,7 +30,8 @@ use rapi::link::{ConsoleOutcome, ConsoleRequest, Health, Observed, Snapshot as L
 
 use crate::raw_lock::CriticalSectionRawMutex as CS;
 
-/// The command reply slots and the factory-reset latch (both cores; its own critical sections).
+/// The command reply slots, the factory-reset latch and the one installer command (both cores; its
+/// own critical sections).
 /// Named as in design D3; the slot count is the `const api::queue::SLOTS`, imported elsewhere as
 /// `SLOT_COUNT` to keep the two apart.
 pub static SLOTS: Slots = Slots::new();

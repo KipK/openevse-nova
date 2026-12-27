@@ -68,10 +68,10 @@ impl Restart {
 
 /// `POST /installer/restart`: 409, 401, then the body (400), and 503 `busy` while a factory
 /// reset pauses the charger (at most the PIN check plus 11 s; a restart would abandon it
-/// half-way). Once the erase is accepted a restart is allowed: every prefix of the erase is
-/// safe (`m1-config` D8), and it is the way out of a stalled erase (`reset_stalled`). The glue
-/// holds an accepted restart while the erase runs and has not stalled, so it never cuts a
-/// progressing erase (firmware `restart.rs`, task 5.7).
+/// half-way), or while the controller restarts (at most 23 s). Once the erase is accepted a restart
+/// is allowed: every prefix of the erase is safe (`m1-config` D8), and it is the way out of a
+/// stalled erase (`reset_stalled`). The glue holds an accepted restart while the erase runs and has
+/// not stalled, so it never cuts a progressing erase (firmware `restart.rs`, task 5.7).
 pub fn restart(
     auth: &mut InstallerAuth,
     call: Gated<'_, (), Authorized>,
@@ -80,9 +80,7 @@ pub fn restart(
     slots: &Slots,
 ) -> Result<Restart, ApiError> {
     auth.open(call, authorization, now_ms)?;
-    if slots.latch() == Latch::Pausing {
-        return Err(ApiError::Busy);
-    }
+    slots.accept_restart()?;
     Ok(Restart(()))
 }
 
@@ -431,7 +429,8 @@ impl fmt::Debug for ResetFlow<'_> {
 impl<'a> ResetFlow<'a> {
     /// Admission of `POST /installer/factory-reset` up to the PIN check: 409 and 401 (session),
     /// 429 (lockout, a PIN write or check running), the body (400), then 503 `busy` while
-    /// another reset holds the latch. Nothing is counted for a 400 or a 503.
+    /// another reset holds the latch or the controller restarts. Nothing is counted for a 400 or a
+    /// 503.
     pub fn begin(
         auth: &mut InstallerAuth,
         call: Gated<'_, FactoryReset, Authorized>,
@@ -439,7 +438,7 @@ impl<'a> ResetFlow<'a> {
         now_ms: u64,
         slots: &'a Slots,
     ) -> Result<Self, ApiError> {
-        let running = slots.is_latched() || slots.is_switched();
+        let running = slots.is_latched() || slots.is_switched() || slots.controller_restarting();
         let check = auth.begin_factory_reset(call, authorization, now_ms, running)?;
         Ok(Self {
             slots,

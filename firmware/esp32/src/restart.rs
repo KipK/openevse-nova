@@ -78,6 +78,13 @@
 //! (`SettleWait::patient_once_switched`), through its own test of `Slots`, not through
 //! `config::wifi::UnattendedRestart`.
 //!
+//! Hold while the controller restarts (change `m3-controller-installer-tools`, D13): while an
+//! installer command `RestartController` has not ended, the restart waits, as for the image mark,
+//! so that Nova is there while the controller starts at its own maximum. The restarts that a client
+//! asks for are refused then (503 `busy`), so this holds an unattended one. [`request`] tells the
+//! command slot that Nova restarts, so no installer command starts after it, and the hold ends
+//! with the command that was in the link, 23 s after its request at most.
+//!
 //! No part in the hand-over note: the control loop keeps it up to date, whatever ends this run
 //! (`handover_note`, change `m2-pause-across-restart` D3).
 //!
@@ -112,6 +119,7 @@ static UNATTENDED: AtomicBool = AtomicBool::new(false);
 
 /// Ask for a restart (once is enough; later requests change nothing).
 pub fn request() {
+    SLOTS.nova_restarts();
     REQUESTED.store(true, Ordering::Release);
     RESTART.signal(());
 }
@@ -161,6 +169,8 @@ struct Hold {
     expired: bool,
     /// The image mark's hold was logged (once per restart).
     mark_logged: bool,
+    /// The same for the restart of the controller.
+    controller_logged: bool,
 }
 
 impl Hold {
@@ -172,6 +182,18 @@ impl Hold {
         if !self.mark_logged {
             self.mark_logged = true;
             info!("restart: held while the image mark rewrites otadata");
+        }
+        true
+    }
+
+    /// Whether the restart waits for the start of the controller now (module doc).
+    fn controller_holds(&mut self) -> bool {
+        if !SLOTS.controller_restarting() {
+            return false;
+        }
+        if !self.controller_logged {
+            self.controller_logged = true;
+            info!("restart: held while the controller restarts");
         }
         true
     }
@@ -261,9 +283,10 @@ impl Waited {
     }
 }
 
-/// Whether a factory reset or the image mark holds the restart now (module doc).
+/// Whether a factory reset, the image mark or a restart of the controller holds the restart now
+/// (module doc).
 fn held(hold: &mut Hold, now: u64) -> bool {
-    hold.mark_holds() || hold.holds(now)
+    hold.mark_holds() || hold.controller_holds() || hold.holds(now)
 }
 
 /// The wait turns patient once the update has switched (module doc), logged once.
@@ -275,7 +298,7 @@ fn become_patient(wait: &mut SettleWait) {
     }
 }
 
-/// Waits until neither a factory reset nor the image mark holds the restart and the configuration
+/// Waits until nothing holds the restart ([`held`]) and the configuration
 /// settled (true), or the bound of `wait` (`api::reset::SettleWait`, kept across the log flush)
 /// passed (false).
 async fn wait_for_settings(
@@ -354,9 +377,7 @@ pub async fn restart_task() -> ! {
         let gave_up = !settled && remaining == 0;
         match after_log_flush(held, gave_up, || waited.settled(t_req, remaining)) {
             AfterFlush::Reset => break,
-            AfterFlush::Held => info!(
-                "restart: a factory reset or the image mark moved on during the log flush, waiting again"
-            ),
+            AfterFlush::Held => info!("restart: held again after the log flush, waiting"),
             AfterFlush::Unsettled => {
                 info!("restart: the configuration changed during the log flush, waiting again")
             }

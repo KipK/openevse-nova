@@ -30,8 +30,10 @@ use config::{
 };
 use evse_core::charger::{Command, LimitValue};
 use evse_core::shedding::Settings as Shedding;
+use rapi::InstallerCommand;
 
 use crate::auth::{Access, Authorized, LoginGate, PinGate};
+use crate::controller::{parse_change, Resource};
 use crate::dto::{
     AccessRequest, BoostCommand, ConsoleRapiRequest, ConsoleToggle, Empty, EnergyImportRequest,
     EnergyResetRequest, FactoryResetRequest, InstallerApPasswordUpdate, InstallerHostNamesUpdate,
@@ -169,6 +171,11 @@ pub enum InstallerCall<'a> {
     /// The validated access-point password (`config::validate_ap_psk`).
     PutApPassword(Gated<'a, Secret<63>, Authorized>),
     WifiScan(Gated<'a, (), Authorized>),
+    /// `installer/controller`, `.../calibration` or `.../display`: opens to the one asked for.
+    GetController(Gated<'a, Resource, Authorized>),
+    /// One setting of one of them, or the restart of the controller. The command names its resource
+    /// ([`crate::controller::resource_of`]).
+    ChangeController(Gated<'a, InstallerCommand, Authorized>),
 }
 
 /// What [`installer`] builds from a closed body, and what it makes of it.
@@ -385,6 +392,39 @@ const ENDPOINTS: &[Endpoint] = &[
         needs(Pages::NETWORK),
         |r, access| installer(r, access, parse_wifi_join, Call::WifiJoin),
     ),
+    // The settings of the controller, and its restart. The pages of a write are those of its command
+    // (`auth::access_of`).
+    get(b"/api/v1/installer/controller", SESSION, |r, access| {
+        show(r, access, |_| Ok(Resource::Settings))
+    }),
+    put(b"/api/v1/installer/controller", SESSION, |r, access| {
+        change(r, access, |body| parse_change(body, Resource::Settings))
+    }),
+    get(
+        b"/api/v1/installer/controller/calibration",
+        needs(Pages::ENERGY),
+        |r, access| show(r, access, |_| Ok(Resource::Calibration)),
+    ),
+    put(
+        b"/api/v1/installer/controller/calibration",
+        needs(Pages::ENERGY),
+        |r, access| change(r, access, |body| parse_change(body, Resource::Calibration)),
+    ),
+    get(
+        b"/api/v1/installer/controller/display",
+        needs(Pages::FIRMWARE),
+        |r, access| show(r, access, |_| Ok(Resource::Display)),
+    ),
+    put(
+        b"/api/v1/installer/controller/display",
+        needs(Pages::FIRMWARE),
+        |r, access| change(r, access, |body| parse_change(body, Resource::Display)),
+    ),
+    post(
+        b"/api/v1/installer/controller/restart",
+        needs(Pages::FIRMWARE),
+        |r, access| change(r, access, parse_controller_restart),
+    ),
     put(b"/api/v1/installer/console", SESSION, |r, access| {
         installer(r, access, parse::<ConsoleToggle>, Call::PutConsole)
     }),
@@ -480,6 +520,22 @@ fn installer<'a, T, C: Routed<'a>>(
     call: fn(Gated<'a, T, Authorized>) -> C,
 ) -> Result<Call<'a>, ApiError> {
     Ok(call(gated(req, access, parse)).call(access))
+}
+
+fn show<'a>(
+    req: &Request<'a>,
+    access: Access,
+    resource: Parse<'a, Resource>,
+) -> Result<Call<'a>, ApiError> {
+    installer(req, access, resource, InstallerCall::GetController)
+}
+
+fn change<'a>(
+    req: &Request<'a>,
+    access: Access,
+    parse: Parse<'a, InstallerCommand>,
+) -> Result<Call<'a>, ApiError> {
+    installer(req, access, parse, InstallerCall::ChangeController)
 }
 
 /// First PIN without a session while unclaimed, else an installer session.
@@ -648,6 +704,10 @@ fn ignore_body(_: &[u8]) -> Result<(), ApiError> {
 
 fn parse_empty_object(body: &[u8]) -> Result<(), ApiError> {
     parse::<Empty>(body).map(|_| ())
+}
+
+fn parse_controller_restart(body: &[u8]) -> Result<InstallerCommand, ApiError> {
+    parse_empty_object(body).map(|()| InstallerCommand::RestartController)
 }
 
 /// `config`'s refusal as a 422: value bounds or length bounds, none for a format rule.

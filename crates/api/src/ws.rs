@@ -873,7 +873,7 @@ fn gate_names(gates: Gates) -> Vec<&'static str, GATE_COUNT> {
     names
 }
 
-fn check_name(c: SafetyCheck) -> &'static str {
+pub(crate) fn check_name(c: SafetyCheck) -> &'static str {
     names!(c, SafetyCheck {
         Diode => "diode",
         Vent => "vent",

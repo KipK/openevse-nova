@@ -1,17 +1,19 @@
-//! What `GET /api/v1/info` and the stream's `info` message say of the controller: its firmware and
-//! RAPI version strings (change `m1-web-ui`, task 3.1, A5) and its health (change
-//! `m3-controller-health`, D3). Core 1 publishes what the link last read, next to the snapshot, and
-//! core 0 reads it. No RAPI traffic of its own.
+//! What core 0 knows of the controller: its firmware and RAPI version strings (change `m1-web-ui`,
+//! task 3.1, A5) and its health (change `m3-controller-health`, D3), for `GET /api/v1/info` and the
+//! stream's `info` message, and its own settings for `installer/controller` (change
+//! `m3-cable-current-detection`, D9). Core 1 publishes what the link last read, next to the
+//! snapshot, and core 0 reads it. No RAPI traffic of its own.
 //!
-//! The values are a few bytes, but the holder is boxed on the heap at boot (`init`, before core 1
+//! The values are small, but the holder is boxed on the heap at boot (`init`, before core 1
 //! starts), so it adds one pointer to the static data that the core-0 stack margin is measured
 //! against (design D19, F44). Both sides take the critical section for one copy and never across
-//! an `.await`. Core 1 copies the strings only when they changed; the health is a
-//! copy of a few bytes per publish.
+//! an `.await`. Core 1 copies the strings only when they changed; the health and the
+//! settings are copied on each publish.
 
 use alloc::boxed::Box;
 use core::cell::{Cell, RefCell};
 
+use api::controller::ControllerView;
 use embassy_sync::blocking_mutex::Mutex;
 use evse_core::charger::ControllerHealth;
 use heapless::String;
@@ -32,6 +34,8 @@ struct Published {
     strings: Option<ControllerStrings>,
     /// `None` until core 1's first publish.
     health: Option<ControllerHealth>,
+    /// `None` until core 1's first publish.
+    view: Option<ControllerView>,
 }
 
 struct Holder(Mutex<CS, RefCell<Published>>);
@@ -73,6 +77,19 @@ pub fn publish(version: Option<&Version>, health: ControllerHealth) {
             });
         }
     });
+}
+
+/// Core 1: publish the controller's settings, with every snapshot and before the outcome of an
+/// installer command (`Slots::installer_from_link`).
+pub fn publish_view(view: ControllerView) {
+    if let Some(holder) = holder() {
+        holder.0.lock(|slot| slot.borrow_mut().view = Some(view));
+    }
+}
+
+/// Core 0: the controller's settings, `None` before core 1's first publish.
+pub fn view() -> Option<ControllerView> {
+    holder().and_then(|h| h.0.lock(|slot| slot.borrow().view))
 }
 
 /// Core 0: the strings and the health of one publish, `None` before the first `$GV` reading.

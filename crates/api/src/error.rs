@@ -85,9 +85,10 @@ pub enum ApiError {
     GateClosed(Gates),
     /// 409: the controller was disabled by someone else.
     ControllerDisabled,
-    /// 409: a resume inside the minimum off time.
+    /// 409: a resume inside the minimum off time, or a restart of the controller too soon after one.
     TooSoon { retry_after_s: u32 },
-    /// 504: queued, no reply within 1000 ms; the client must re-read the state.
+    /// 504: queued, no reply within 1000 ms, or a command to the controller that nothing confirmed;
+    /// the client must read again.
     OutcomeUnknown,
     /// 504: installer maximum stored, charger not yet confirmed.
     StoredApplyPending,
@@ -141,6 +142,15 @@ pub enum ApiError {
     /// 422 for a parse class or `above_installer_max`, 409 for a state condition
     /// (`m1-debug-console` D4): a console command that must not be sent.
     CommandRefused(Refusal),
+    /// 409: the controller refused the setting, does not have it, or gives another value after the
+    /// write, which the client must read again. Same code as [`Self::CommandRefused`], which is of
+    /// the console and gives a reason.
+    SettingRefused,
+    /// 422: a setting that needs a confirmation. Same code as [`Self::ConfirmationRequired`], which is
+    /// a 409 of the firmware upload.
+    SettingNotConfirmed,
+    /// 409: a restart that would hide a relay that may be stuck.
+    StuckRelay,
 }
 
 impl ApiError {
@@ -153,7 +163,7 @@ impl ApiError {
             Self::MethodNotAllowed => 405,
             Self::BodyTooLarge => 413,
             Self::UnsupportedMediaType => 415,
-            Self::InvalidField { .. } | Self::InvalidPhases => 422,
+            Self::InvalidField { .. } | Self::InvalidPhases | Self::SettingNotConfirmed => 422,
             Self::PinNotSet
             | Self::PinAlreadySet
             | Self::RecoveryRequired
@@ -180,7 +190,9 @@ impl ApiError {
             | Self::LinkNotReady
             | Self::ImportNotAllowed
             | Self::ControllerTotalChanged
-            | Self::SessionChanging => 409,
+            | Self::SessionChanging
+            | Self::SettingRefused
+            | Self::StuckRelay => 409,
             Self::CommandRefused(r) => r.status(),
             Self::TextsTooLong { .. }
             | Self::LimitOutOfRange { .. }
@@ -264,6 +276,9 @@ impl ApiError {
             EnergyLinkNotReady => "link_not_ready",
             SavePending => "save_pending",
             CommandRefused => "command_refused",
+            SettingRefused => "command_refused",
+            SettingNotConfirmed => "confirmation_required",
+            StuckRelay => "stuck_relay",
         })
     }
 

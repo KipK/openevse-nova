@@ -58,6 +58,14 @@ const WHO: &[(&str, &str, Who)] = &[
     ("POST", "/api/v1/installer/energy/reset", Some(&["energy"])),
     ("POST", "/api/v1/installer/firmware", Some(&["firmware"])),
     ("POST", "/api/v1/installer/restart", Some(&["network", "firmware"])),
+    ("GET", "/api/v1/installer/controller/calibration", Some(&["energy"])),
+    ("PUT", "/api/v1/installer/controller/calibration", Some(&["energy"])),
+    ("GET", "/api/v1/installer/controller/display", Some(&["firmware"])),
+    ("PUT", "/api/v1/installer/controller/display", Some(&["firmware"])),
+    ("POST", "/api/v1/installer/controller/restart", Some(&["firmware"])),
+    // Electrical installation and Safety.
+    ("GET", "/api/v1/installer/controller", Some(&[])),
+    ("PUT", "/api/v1/installer/controller", Some(&[])),
     // Electrical installation.
     ("GET", "/api/v1/installer/limits", Some(&[])),
     ("PUT", "/api/v1/installer/limits", Some(&[])),
@@ -298,7 +306,8 @@ fn only_reads(call: &Call<'_>) -> bool {
             | InstallerCall::GetMeasurements(_)
             | InstallerCall::GetVehicle(_)
             | InstallerCall::GetShedding(_)
-            | InstallerCall::GetSolar(_) => true,
+            | InstallerCall::GetSolar(_)
+            | InstallerCall::GetController(_) => true,
             InstallerCall::PutLimits(_)
             | InstallerCall::ImportEnergy(_)
             | InstallerCall::ResetEnergy(_)
@@ -309,7 +318,8 @@ fn only_reads(call: &Call<'_>) -> bool {
             | InstallerCall::PutShedding(_)
             | InstallerCall::PutSolar(_)
             | InstallerCall::PutApPassword(_)
-            | InstallerCall::WifiScan(_) => false,
+            | InstallerCall::WifiScan(_)
+            | InstallerCall::ChangeController(_) => false,
         },
         Call::PutSchedule(_)
         | Call::Command(_)

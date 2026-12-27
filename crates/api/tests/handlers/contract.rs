@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use api::console::Refusal;
+use api::controller::{ControllerView, Resource};
 use api::error::ApiError;
 use api::render::{
     self, EmptyDoc, InstallerLimitsDoc, InstallerSystemDoc, LoginResult, RestartRequired, ERROR_BUF,
@@ -173,6 +174,11 @@ fn every_error() -> Vec<(&'static str, ApiError)> {
             "command_refused",
             ApiError::CommandRefused(Refusal::TooSoon { retry_after_s: 20 }),
         ),
+        // Without a reason: a setting of the controller.
+        ("command_refused", ApiError::SettingRefused),
+        ("stuck_relay", ApiError::StuckRelay),
+        // One code under two statuses: 409 for a foreign image, 422 for a setting.
+        ("confirmation_required", ApiError::SettingNotConfirmed),
     ]
 }
 
@@ -586,6 +592,33 @@ fn scenario_response_matches_the_contract_for_every_route() {
         "route_put_solar",
         &solar,
     );
+    let controller = ControllerView::of(&h.ch);
+    for (path, resource, schema, case) in [
+        ("", Resource::Settings, "ControllerSettings", "settings"),
+        (
+            "/calibration",
+            Resource::Calibration,
+            "ControllerCalibration",
+            "calibration",
+        ),
+        (
+            "/display",
+            Resource::Display,
+            "ControllerDisplay",
+            "display",
+        ),
+        ("/restart", Resource::Restart, "Empty", "controller"),
+    ] {
+        let path = format!("/api/v1/installer/controller{path}");
+        let ex = exchange(|b| api::controller::render(resource, &controller, b));
+        let methods: &[&str] = match resource {
+            Resource::Restart => &["POST"],
+            _ => &["GET", "PUT"],
+        };
+        for method in methods {
+            done(method, &path, schema, &format!("route_{case}"), &ex);
+        }
+    }
     done(
         "GET",
         "/api/v1/installer/system",

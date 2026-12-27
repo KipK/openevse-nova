@@ -11,7 +11,8 @@
 //! `SHEDDING_RESULT`; the `config` task hands the stored settings to core 1), `GET`/`PUT
 //! /api/v1/installer/solar` (`m2-solar-divert`: the shedding flow, answered by `SOLAR_RESULT`),
 //! `POST /api/v1/installer/wifi-scan` (`m1-web-ui` task 3.2, answered by `scan.rs`: it holds no
-//! lock and never waits on the radio), and the `installer_submit` task.
+//! lock and never waits on the radio), the controller's own settings and its restart (answered by
+//! `controller_path`), and the `installer_submit` task.
 //!
 //! Access (`m3-settings-by-subject` D1, D2): [`answer`] checks the access that the route table gave
 //! the call, once, before anything else: an open page of the route, else 409 or a live session or
@@ -83,6 +84,7 @@ use crate::config_task::{
     AP_PASSWORD_RESULT, CONFIG_WAKE, INSTALLER_AUTH, SHEDDING_RESULT, SOLAR_RESULT, SYSTEM_RESULT,
     read_config, with_config,
 };
+use crate::controller_path;
 use crate::energy_path;
 use crate::mqtt;
 use crate::raw_lock::CriticalSectionRawMutex;
@@ -164,11 +166,12 @@ fn authorize(access: Access, authorization: Option<&[u8]>) -> Result<Authorized,
 }
 
 /// Answer one installer resource, `access` being that of its route. Access control comes before the
-/// body (api route precedence: 409, 401, then 400 and 422).
+/// body (api route precedence: 409, 401, then 400 and 422). `arrived_ms`: when the request arrived.
 pub async fn answer(
     call: InstallerCall<'_>,
     access: Access,
     authorization: Option<&[u8]>,
+    arrived_ms: u64,
     buf: &mut [u8],
 ) -> Result<Reply, ApiError> {
     let authorized = authorize(access, authorization)?;
@@ -317,6 +320,14 @@ pub async fn answer(
         InstallerCall::ResetEnergy(gated) => {
             gated.open(&authorized)?;
             return energy_path::reset(buf).await;
+        }
+        // The controller's own settings and its restart: `controller_path` renders them.
+        InstallerCall::GetController(gated) => {
+            return controller_path::show(gated.open(&authorized)?, buf);
+        }
+        InstallerCall::ChangeController(gated) => {
+            let command = gated.open(&authorized)?;
+            return controller_path::change(command, authorization, arrived_ms, buf).await;
         }
     };
     // `STATE_BUF` holds every installer document. A long one does not fit `ERROR_BUF`, the buffer

@@ -235,6 +235,33 @@ impl Link {
             .is_some_and(|p| matches!(p.stage, Stage::Restarting { .. }))
     }
 
+    /// The bounds in A of the maximum that `command` sets, whatever the value it asks for, or why it
+    /// cannot be set now. For the hardware maximum, this is also whether a page offers it.
+    pub fn installer_maximum_bounds(
+        &self,
+        command: InstallerCommand,
+    ) -> Result<(u8, u8), InstallerNotSent> {
+        use InstallerNotSent::*;
+        if !command.offered_by(&self.snapshot) {
+            return Err(NotOffered);
+        }
+        let (installer_max_a, installer_max_up_a) = self.installer_max_a();
+        if installer_max_a < MIN_CURRENT_A {
+            return Err(LimitsNotSet);
+        }
+        match command {
+            InstallerCommand::SetCurrentPersistent(_) => {
+                let range = self.snapshot.current_range.ok_or(StateUnknown)?.value;
+                Ok((MIN_CURRENT_A, installer_max_a.min(range.hw_max_a)))
+            }
+            // Set too low, it could never be put right (D11).
+            InstallerCommand::SetHardwareMax(_) if installer_max_up_a < HARDWARE_MAX_UNSET_A => {
+                Ok((installer_max_up_a, HARDWARE_MAX_UNSET_A - 1))
+            }
+            _ => Err(NotOffered),
+        }
+    }
+
     // ---- crate-internal hooks ---------------------------------------------------------
 
     /// The controller was told to restart, and no `$GS` sent since was answered. It keeps the frames
@@ -525,28 +552,11 @@ impl Link {
         if command.changes_current() && !self.boot.heartbeat_available {
             return Err(StateUnknown);
         }
-        let within = |a: u8, min_a: u8, max_a: u8| {
-            let inside = (min_a..=max_a).contains(&a);
-            inside.then_some(()).ok_or(OutOfRange { min_a, max_a })
-        };
-        let (installer_max_a, installer_max_up_a) = self.installer_max_a();
-        let limits_set = installer_max_a >= MIN_CURRENT_A;
         match command {
-            InstallerCommand::SetCurrentPersistent(_) | InstallerCommand::SetHardwareMax(_)
-                if !limits_set =>
-            {
-                Err(LimitsNotSet)
-            }
-            InstallerCommand::SetCurrentPersistent(a) => {
-                let range = self.snapshot.current_range.ok_or(StateUnknown)?.value;
-                within(a, MIN_CURRENT_A, installer_max_a.min(range.hw_max_a))
-            }
-            // Set too low, it could never be put right (D11).
-            InstallerCommand::SetHardwareMax(_) if installer_max_up_a >= HARDWARE_MAX_UNSET_A => {
-                Err(NotOffered)
-            }
-            InstallerCommand::SetHardwareMax(a) => {
-                within(a, installer_max_up_a, HARDWARE_MAX_UNSET_A - 1)
+            InstallerCommand::SetCurrentPersistent(a) | InstallerCommand::SetHardwareMax(a) => {
+                let (min_a, max_a) = self.installer_maximum_bounds(command)?;
+                let inside = (min_a..=max_a).contains(&a);
+                inside.then_some(()).ok_or(OutOfRange { min_a, max_a })
             }
             InstallerCommand::RestartController => {
                 let last_ms = self.installer.last_restart_ms;

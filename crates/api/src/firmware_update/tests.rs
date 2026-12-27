@@ -7,13 +7,15 @@ use std::vec::Vec;
 
 use evse_core::charger::{Charger, ChargerConfig, UserSettings};
 use proptest::prelude::*;
-use rapi::link::{Observed, Snapshot as LinkSnapshot};
+use rapi::link::{InstallerNotSent, Observed, Snapshot as LinkSnapshot};
+use rapi::InstallerCommand;
 
 use super::*;
 use crate::guard::HostPolicy;
 use crate::installer_auth::tests::{b64, pin_body, Rig};
 use crate::installer_auth::PinCheckStep;
 use crate::pin::STEP_ITERATIONS;
+use crate::queue::InstallerWait;
 use crate::state::{state_doc, FirmwareProgress, Snapshot, StateContext};
 
 const POLICY: HostPolicy = HostPolicy {
@@ -148,6 +150,17 @@ impl Session {
         number: u32,
     ) -> Result<Upload<'a>, ApiError> {
         let (check, held) = self.admit(req, unit)?;
+        self.checked(check, held, view, number)
+    }
+
+    /// The PIN check of an admitted upload, to its end.
+    fn checked<'a>(
+        &mut self,
+        check: UploadCheck,
+        held: Held<'a>,
+        view: Option<&ChargerView<'_>>,
+        number: u32,
+    ) -> Result<Upload<'a>, ApiError> {
         let mut check = match check {
             UploadCheck::Pin(check) => check,
             UploadCheck::Open(proof) => return held.matched(proof, view, number),
@@ -501,6 +514,77 @@ fn a_factory_reset_holding_its_latch_makes_an_upload_busy() {
     assert_eq!(s.refused(&c.request(935_312), &unit), ApiError::Busy);
     assert_nothing_held(&st);
     drop(hold);
+}
+
+/// A command for the controller, from the same session (`m3-controller-installer-tools` D11).
+fn ask<'a>(
+    s: &mut Session,
+    c: &Creds,
+    slots: &'a Slots,
+    command: InstallerCommand,
+) -> Result<InstallerWait<'a>, InstallerNotSent> {
+    let now_ms = s.rig.now_ms;
+    let granted = s.rig.auth.grant(command, Some(&c.token), now_ms).unwrap();
+    slots.installer_free(true, now_ms)?;
+    slots.ask_installer(granted, now_ms)
+}
+
+#[test]
+fn a_command_for_the_controller_that_has_not_ended_makes_an_upload_busy() {
+    let (mut s, c) = Session::new();
+    let st = Statics::new();
+    let unit = st.unit();
+    for command in [
+        InstallerCommand::RestartController,
+        InstallerCommand::SetCableDetection(true),
+    ] {
+        let wait = ask(&mut s, &c, &st.slots, command).unwrap();
+        assert_eq!(s.refused(&c.request(935_312), &unit), ApiError::Busy);
+        assert_nothing_held(&st);
+        drop(wait);
+        assert!(s.upload(&c.request(935_312), &unit).is_ok());
+    }
+}
+
+/// From the admission, which a foreign image too goes through, to the end of the upload; and after
+/// it once the unit has switched.
+#[test]
+fn an_upload_makes_a_command_for_the_controller_busy() {
+    let (mut s, c) = Session::new();
+    let st = Statics::new();
+    let unit = st.unit();
+    let on = InstallerCommand::SetCableDetection(true);
+    let busy = |s: &mut Session| {
+        let refused = ask(s, &c, &st.slots, on);
+        assert_eq!(refused.unwrap_err(), InstallerNotSent::Busy);
+    };
+    let (check, held) = s.admit(&c.request(935_312), &unit).unwrap();
+    assert_eq!(st.slots.update_hold(), 0, "the link is told nothing yet");
+    busy(&mut s);
+    let upload = s.checked(check, held, None, 1).unwrap();
+    busy(&mut s);
+    drop(upload);
+    drop(ask(&mut s, &c, &st.slots, on).unwrap());
+    // The hold alone, as the charger loop reads it.
+    let hold = st.slots.raise_hold(7);
+    busy(&mut s);
+    drop(hold);
+    // Abandoned before the end of the PIN check, too.
+    drop(s.admit(&c.request(935_312), &unit).unwrap());
+    drop(ask(&mut s, &c, &st.slots, on).unwrap());
+}
+
+#[test]
+fn a_command_for_the_controller_is_busy_from_the_switch_to_the_restart() {
+    let (mut s, c) = Session::new();
+    let st = Statics::new();
+    let unit = st.unit();
+    let upload = s.upload(&c.request(935_312), &unit).unwrap();
+    let restart = upload.switch(false, 0).unwrap().switched();
+    let on = InstallerCommand::SetCableDetection(true);
+    let refused = ask(&mut s, &c, &st.slots, on);
+    assert_eq!(refused.unwrap_err(), InstallerNotSent::Busy);
+    drop(restart);
 }
 
 #[test]

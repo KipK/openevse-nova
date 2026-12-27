@@ -112,6 +112,13 @@ const ROUTES: &[Row] = &[
     ("POST", "/api/v1/installer/factory-reset", "{}", None, "FactoryReset"),
     ("PUT", "/api/v1/installer/console", "{}", None, "PutConsole"),
     ("POST", "/api/v1/installer/console/rapi", "{}", None, "ConsoleRapi"),
+    ("GET", "/api/v1/installer/controller", "", None, "GetController"),
+    ("PUT", "/api/v1/installer/controller", "{}", None, "ChangeController"),
+    ("GET", "/api/v1/installer/controller/calibration", "", None, "GetController"),
+    ("PUT", "/api/v1/installer/controller/calibration", "{}", None, "ChangeController"),
+    ("GET", "/api/v1/installer/controller/display", "", None, "GetController"),
+    ("PUT", "/api/v1/installer/controller/display", "{}", None, "ChangeController"),
+    ("POST", "/api/v1/installer/controller/restart", "{}", None, "ChangeController"),
     // The upload streams its body and never comes through `dispatch`: only its 405 matters.
     ("POST", "/api/v1/installer/firmware", "{}", None, "404 not_found"),
 ];

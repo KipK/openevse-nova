@@ -28,7 +28,7 @@
 - **THEN** the first request is processed and the second gets 401
 
 ### Requirement: Nova does not restart while the controller restarts
-While a restart of the controller waits for its start, the restart of Nova, the factory reset and the upload of a firmware SHALL answer 503 "busy", and Nova SHALL NOT restart, erase or write anything for them.
+While a restart of the controller waits for its start, the restart of Nova, the factory reset and the upload of a firmware SHALL answer 503 "busy", and Nova SHALL NOT restart, erase or write anything for them. The upload SHALL answer the same while any other installer command can still be answered.
 
 #### Scenario: Both restarts
 - **WHEN** the restart of the controller was sent 3 s ago, its start is not reported yet, and the restart of Nova is asked

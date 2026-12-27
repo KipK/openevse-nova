@@ -113,7 +113,7 @@ impl Authorized {
 
 /// Who may send `command` (`m3-settings-by-subject` D8). Without a default arm: a new command does
 /// not compile until its pages are chosen.
-fn access_of(command: InstallerCommand) -> Access {
+pub(crate) fn access_of(command: InstallerCommand) -> Access {
     match command {
         InstallerCommand::SetCurrentPersistent(_)
         | InstallerCommand::SetHardwareMax(_)
@@ -154,6 +154,10 @@ impl GrantedCommand {
         // `InstallerGrant::new`).
         let grant = unsafe { InstallerGrant::new(now_ms.saturating_add(GRANT_TTL_MS)) };
         Ok(Self { command, grant })
+    }
+
+    pub(crate) fn command(&self) -> InstallerCommand {
+        self.command
     }
 
     /// Hands the command to the charger ([`Charger::submit_installer`]).

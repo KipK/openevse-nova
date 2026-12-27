@@ -16,6 +16,7 @@
 use core::sync::atomic::Ordering;
 
 use api::console::{effect_name, outcome_name};
+use api::controller::ControllerView;
 use api::energy::GuAnswer;
 use api::installer::apply_to_charger;
 use api::queue::{SLOTS as SLOT_COUNT, Ticket};
@@ -130,6 +131,10 @@ impl Turn {
     /// Then the console outcome this produced or an earlier input call left (`m1-debug-console`
     /// D5: every `handle_bytes` and `handle_tick` is followed by this).
     ///
+    /// The outcome of an installer command is taken after each frame written and after the last
+    /// `poll_transmit` ([`Self::installer_from_link`]): the link can end one there, or in the input
+    /// call that came before.
+    ///
     /// The hand-over note follows every `poll_transmit`, the last included, and comes before the
     /// frame it gave (`m2-pause-across-restart` D3): a change that ends Nova's pause has cleared
     /// the note before a frame or a snapshot leaves this loop, and before it wakes a handler that
@@ -148,8 +153,28 @@ impl Turn {
             #[cfg(feature = "test-hooks")]
             self.note_tx();
             write_frame(&mut self.tx, frame.as_bytes()).await;
+            self.installer_from_link();
         }
+        self.installer_from_link();
         self.console_outcome();
+    }
+
+    /// The installer command that core 0 asked, if any, to the link (`m3-cable-current-detection`
+    /// D9), before the first frame of the turn. The holds are read just before and nothing awaits
+    /// in between; `Slots` checks everything again in one step with the submission.
+    fn installer_to_link(&mut self) {
+        self.hold_local_resume();
+        #[cfg(feature = "test-hooks")]
+        let started = Instant::now();
+        SLOTS.installer_to_link(self.charger, now_ms());
+        #[cfg(feature = "test-hooks")]
+        note_us(&crate::shared::control_stats::WORST_SLOTS_RUN_US, started);
+    }
+
+    /// If the link has ended the installer command: the values read back are published, then the
+    /// waiting handler may take the outcome.
+    fn installer_from_link(&mut self) {
+        SLOTS.installer_from_link(self.charger, publish_controller);
     }
 
     /// For the frame `poll_transmit` just returned, right before its UART write (`m1-debug-console`
@@ -442,6 +467,7 @@ impl Turn {
                 .map(|v| &v.value),
             self.charger.controller_health(),
         );
+        publish_controller(self.charger);
         // Every command applied so far is in this snapshot (both on this core, in this order); the
         // restart waits until the count is published (`restart.rs`).
         let runs = SLOTS.runs();
@@ -462,6 +488,13 @@ impl Turn {
         SNAPSHOT_TO_CONFIG.signal(());
         self.next_publish_ms = now.saturating_add(PUBLISH_PERIOD_MS);
     }
+}
+
+/// The controller's own settings to core 0. A plain function, so that the view stays on the stack
+/// and never joins the `control_task` future.
+#[inline(never)]
+fn publish_controller(charger: &Charger) {
+    crate::controller_info::publish_view(ControllerView::of(charger));
 }
 
 /// Logs the outcome of a console command (`console: #<id> <outcome>`, design D7) and hands it to
@@ -590,6 +623,7 @@ pub async fn control_task(
         // and on a rev change), so the link's `$SV` value and the load shedding cap are never
         // older than this turn.
         turn.configured = observe_readings(turn.charger);
+        turn.installer_to_link();
         // 1-2. Inputs.
         if rx_len == 0 {
             rx_len = rx.try_read(&mut rx_buf).unwrap_or(0);

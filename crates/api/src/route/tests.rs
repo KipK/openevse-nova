@@ -1449,3 +1449,54 @@ fn ap_password_bounds() {
 fn a_call_stays_six_words() {
     assert!(core::mem::size_of::<Call<'_>>() <= 6 * core::mem::size_of::<usize>());
 }
+
+/// `m3-controller-installer-tools` 3.1: a page never opens a route whose command it cannot grant, nor
+/// the other way round. One body per setting.
+#[test]
+fn a_controller_route_is_open_for_the_pages_of_its_commands() {
+    const CONTROLLER: &str = "/api/v1/installer/controller";
+    let calibration = format!("{CONTROLLER}/calibration");
+    let display = format!("{CONTROLLER}/display");
+    let restart = format!("{CONTROLLER}/restart");
+    let bodies = [
+        (CONTROLLER, r#"{"cable_detection":true}"#),
+        (CONTROLLER, r#"{"max_current_ma":16000}"#),
+        (
+            CONTROLLER,
+            r#"{"hardware_max_current_ma":40000,"confirm":"hardware_max_current_ma"}"#,
+        ),
+        (CONTROLLER, r#"{"service_level":2}"#),
+        (CONTROLLER, r#"{"ground":true}"#),
+        (CONTROLLER, r#"{"boot_lock":false,"confirm":"boot_lock"}"#),
+        (
+            CONTROLLER,
+            r#"{"fault_counters":0,"confirm":"fault_counters"}"#,
+        ),
+        (
+            &calibration,
+            r#"{"current_calibration":{"scale":214,"offset_ma":0}}"#,
+        ),
+        (&display, r#"{"display_type":"colour"}"#),
+        (&restart, "{}"),
+    ];
+    let mut covered = Vec::new();
+    for (path, body) in bodies {
+        let method = if path == restart { "POST" } else { "PUT" };
+        let request = req(method.as_bytes(), path.as_bytes(), body.as_bytes());
+        let Ok(Call::Installer(InstallerCall::ChangeController(gated), access)) =
+            dispatch(&POLICY, &request)
+        else {
+            panic!("{path} changes no setting of the controller")
+        };
+        let command = gated.open(&Authorized::mint()).unwrap();
+        assert_eq!(crate::auth::access_of(command), access, "{path}: {body}");
+        covered.push(path);
+    }
+    for endpoint in ENDPOINTS.iter().filter(|e| e.method != b"GET") {
+        let path = core::str::from_utf8(endpoint.path).unwrap();
+        assert!(
+            !path.starts_with(CONTROLLER) || covered.contains(&path),
+            "{path} has no body here"
+        );
+    }
+}

@@ -88,7 +88,11 @@ Requirements of the safety review of group 2 (2026-12-27) for this glue:
 - core 0 checks for an upload by itself, since a foreign image may be written without an update hold;
 - the 3000 ms count from the HTTP request, on the clock of core 1. The grant is taken last, after the body, the confirmation and the holds;
 - nothing new waits between `poll_transmit` and the write of the frame. The outcome is taken after each send, matched by the id of the request, and only then is the slot free;
-- with the link not synced, 409 `controller_state_unknown` comes before the slot is looked at, so a controller that keeps restarting does not answer `busy`.
+- with the link not synced, a new request gets 503 `busy` while the one before can still be answered, 12 s at most (23 s for the restart of the other change): its own resync is the usual reason. After that it gets 409 `controller_state_unknown`, even if the slot is still taken, so a controller that keeps restarting does not answer `busy` for ever.
+
+`changeable` says that this controller has the setting, not that it can be written now: the state, the heartbeat and the installer maximum are judged when the request is made.
+
+A firmware upload is refused with 503 `busy` while an installer command can still be answered: an image that is not Nova's has no hold on the charger. After that time the command can no longer be written, so a controller that keeps restarting does not block updates.
 
 ## Failure modes
 

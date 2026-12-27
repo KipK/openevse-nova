@@ -9,9 +9,10 @@
 //! 5. 415; 6. access control: 401 (header bound, session), 409 (PIN state), 429 (lockout, a
 //!    verification or a PIN write running), all skipped while the Firmware page is open;
 //! 7. admission, cheap checks first, before the PIN is hashed: 409 `ota_unavailable`, 503 `busy`
-//!    (a factory reset holds its latch), 409 `update_in_progress`, 409 `image_not_confirmed`,
-//!    409 `charge_in_progress` (`m2-ota-not-while-charging` D3), 503 `too_many_clients`, 503
-//!    `busy` (heap, with the held reserve);
+//!    (a factory reset holds its latch, or an installer command is not answered yet), 409
+//!    `update_in_progress`, 409 `image_not_confirmed`, 409 `charge_in_progress`
+//!    (`m2-ota-not-while-charging` D3), 503 `too_many_clients`, 503 `busy` (heap, with the held
+//!    reserve);
 //! 8. the step-up PIN: 401 `pin_required` (not counted), then the hash: 401 `wrong_pin`
 //!    (counted). On an open page it is not asked for, and `Nova-Installer-Pin` is not read
 //!    (`m3-settings-by-subject` D7).
@@ -54,7 +55,7 @@ use crate::error::ApiError;
 use crate::guard::{self, HostPolicy};
 use crate::installer_auth::{InstallerAuth, PinCheck};
 use crate::lockout::PinMatched;
-use crate::queue::{HoldToken, Slots};
+use crate::queue::{HoldToken, Slots, Uploading};
 use crate::render::{self, BufferFull, Reply};
 use crate::reset::Restart;
 use crate::state::SNAPSHOT_MAX_AGE_MS;
@@ -319,6 +320,8 @@ pub struct Upload<'a> {
     // Declared first, so it drops first: the hold clears in the same drop as the latch, before
     // the latch can be taken again (design I3).
     hold: Option<HoldToken<'a>>,
+    /// Before the latch too: another upload may set it again as soon as the latch is free.
+    _uploading: Uploading<'a>,
     guard: UpdateGuard<'a>,
     _slot: Client<'a>,
     total_bytes: u32,
@@ -454,7 +457,7 @@ pub fn admit<'a>(
     check_octet_stream(req.content_type)?;
     let (check, admitted) =
         auth.begin_firmware_update(req.authorization, req.installer_pin, now_ms, || {
-            admission(unit, &ota, length, foreign_confirmed)
+            admission(unit, &ota, length, foreign_confirmed, now_ms)
         })?;
     Ok((check, Held(admitted)))
 }
@@ -466,15 +469,18 @@ fn admission<'a>(
     ota: &OtaState,
     length: u64,
     foreign_confirmed: bool,
+    now_ms: u64,
 ) -> Result<Upload<'a>, ApiError> {
     let target = match ota.usable_target() {
         Some(t) if !unit.storage_read_only => t,
         _ => return Err(ApiError::OtaUnavailable),
     };
-    if unit.slots.is_latched() {
+    if unit.slots.refuses_upload(now_ms) {
         return Err(ApiError::Busy);
     }
+    // The two that are refused for an upload are asked for on this executor: none comes in between.
     let guard = unit.latch.take()?;
+    let uploading = unit.slots.begin_upload();
     if !ota.confirmed {
         return Err(ApiError::ImageNotConfirmed);
     }
@@ -485,6 +491,7 @@ fn admission<'a>(
     }
     Ok(Upload {
         hold: None,
+        _uploading: uploading,
         guard,
         _slot: slot,
         // The length passed the 413 check against a `u32` size.

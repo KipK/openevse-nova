@@ -22,6 +22,7 @@ mod config_task;
 mod console_path;
 mod control;
 mod controller_info;
+mod controller_path;
 mod cores;
 mod energy_path;
 mod events;

@@ -18,6 +18,7 @@ use evse_core::shedding::Fallback;
 use evse_core::solar::{self, SolarStatus};
 use heapless::{String, Vec};
 use rapi::link::CheckState;
+use rapi::typed::FaultCounters;
 use serde::{Serialize, Serializer};
 
 use crate::render::{gate_name, GATE_COUNT};
@@ -935,14 +936,33 @@ struct HealthDoc {
     safety_checks: SafetyChecksDoc,
 }
 
-#[derive(Serialize)]
-struct FaultCountsDoc {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct FaultCountsDoc {
     gfci: u32,
     ground: u32,
     stuck_relay: u32,
 }
 
-/// `true` on, `false` off, `null` not reported. The names are those of the `warning` event.
+impl From<FaultCounters> for FaultCountsDoc {
+    fn from(c: FaultCounters) -> Self {
+        Self {
+            gfci: c.gfi_trips,
+            ground: c.no_ground_trips,
+            stuck_relay: c.stuck_relay_trips,
+        }
+    }
+}
+
+/// `true` on, `false` off, `null` not reported.
+pub(crate) fn check_value(state: CheckState) -> Option<bool> {
+    match state {
+        CheckState::On => Some(true),
+        CheckState::Off => Some(false),
+        CheckState::NotReported => None,
+    }
+}
+
+/// The names are those of the `warning` event.
 #[derive(Serialize)]
 struct SafetyChecksDoc {
     diode: Option<bool>,
@@ -958,17 +978,9 @@ struct SafetyChecksDoc {
 fn health_doc<S: Serializer>(health: &ControllerHealth, serializer: S) -> Result<S::Ok, S::Error> {
     // In `SafetyCheck::ALL` order, which `ControllerHealth::checks` keeps.
     let [diode, vent, ground, stuck_relay, gfi_self_test, temperature, over_current, boot_lock] =
-        health.checks.map(|(_, state)| match state {
-            CheckState::On => Some(true),
-            CheckState::Off => Some(false),
-            CheckState::NotReported => None,
-        });
+        health.checks.map(|(_, state)| check_value(state));
     HealthDoc {
-        fault_counts: health.fault_counters.map(|c| FaultCountsDoc {
-            gfci: c.gfi_trips,
-            ground: c.no_ground_trips,
-            stuck_relay: c.stuck_relay_trips,
-        }),
+        fault_counts: health.fault_counters.map(FaultCountsDoc::from),
         safety_checks: SafetyChecksDoc {
             diode,
             vent,

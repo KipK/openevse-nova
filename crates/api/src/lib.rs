@@ -14,6 +14,7 @@ pub mod auth;
 pub mod captive;
 pub mod command;
 pub mod console;
+pub mod controller;
 pub mod dto;
 pub mod energy;
 pub mod error;

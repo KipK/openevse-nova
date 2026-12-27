@@ -10,7 +10,7 @@ Base: after `m3-controller-health` (fault names) and `m3-restart-without-button`
 | 4 | S groups 1 to 4, with their reviews: the pages, the grant by command, the size limit | S |
 | 5 | T 1.4 and group 2, with its review of that diff only | T |
 | 6 | S group 5: the new pages | S |
-| 7 | group 3 here (3.1, 3.2, 3.4), then T 3.1 and 3.5 | one per change, one review |
+| 7 | group 3 here (3.1, 3.2, 3.4), then T 3.1 and 3.5 | one commit: the same slot, resource code and firmware path carry both |
 | 8 | 4.1 here, then T 3.2, 3.3 and 3.6 in the same component; guides of both | one per change, one review |
 | 9 | 3.3 here and T 3.4, then the ends of the three | `tools/check.sh` once on the final tree, and once before if S goes to `main` first |
 
@@ -37,8 +37,9 @@ Steps 4 and 5 touch different crates, except `auth.rs`, and can change places. *
 
 ## 3. API and firmware
 
-- [ ] 3.1 `api`: resource (D8), on a route without a page in the table of S, so always with a session, strict body, error codes, `api/openapi.yaml`. Check: contract tests, one per refusal [L1]
-- [ ] 3.2 Firmware: request and answer between the two cores, on the model of `ENERGY_READ` (D9), checked again by core 1, with the six requirements at the end of D9. Check: host tests of the late request and of each hold; release build, clippy; image size and main stack recorded [L1]
+- [x] 3.1 `api`: resource (D8), on a route without a page in the table of S, so always with a session, strict body, error codes, `api/openapi.yaml`. Check: contract tests, one per refusal [L1]
+- [x] 3.2 Firmware: request and answer between the two cores, on the model of `ENERGY_READ` (D9), checked again by core 1, with the six requirements at the end of D9. Check: host tests of the late request and of each hold; release build, clippy; image size and main stack recorded [L1]
+  Recorded 2026-12-27, with the resources and the restart of `m3-controller-installer-tools` (one build): `release esp32` 1,265,648 → 1,278,416 B (headroom 144,448), `test esp32s3` 1,331,712 → 1,343,824 B; main stack 35,648 → 35,472 B (esp32), 90,776 → 90,568 B (esp32s3); HTTP pools +8 B per connection; stack frame of `Api::answer` 3,200 → 3,280 B.
 - [x] 3.4 Random test of the charger with installer commands, in `api`, which alone can make a grant: pause of the user, stop at the charger, minimum off time and load limits hold across the resync. Check: passes at default size; a version that sets `in_cut` in the installer resync fails it [L1]
 - [ ] 3.3 Scenarios: on and off, 20 A cable, no rating, lost reply, vehicle connected, controller without the command, off after a short circuit at start (0x0F, then 0xFE after Nova's `$FS`). Check: pass in the emulated chain [L2]
 

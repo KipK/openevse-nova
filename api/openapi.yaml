@@ -119,11 +119,11 @@ info:
       | `network` | `installer/system`, `ap-password`, `wifi-scan`, `wifi-join`, `restart` |
       | `mqtt` | `installer/mqtt`; `GET installer/measurements` |
       | `measurements` | `installer/measurements`; `GET installer/solar`, `GET installer/shedding` |
-      | `energy` | `installer/energy`, `energy/import`, `energy/reset` |
-      | `firmware` | `installer/firmware`, `restart` |
+      | `energy` | `installer/energy`, `energy/import`, `energy/reset`, `controller/calibration` |
+      | `firmware` | `installer/firmware`, `restart`, `controller/display`, `controller/restart` |
 
       Always a session, whatever is open: `installer/limits`, `voltage`, `host-names`, `access`,
-      `factory-reset`, `console`, `console/rapi`, `auth/logout`, and `auth/pin` on a claimed unit.
+      `controller`, `factory-reset`, `console`, `console/rapi`, `auth/logout`, and `auth/pin` on a claimed unit.
     - An open page is open to anyone who reaches the charger, on the home network and through its
       access point. The Host, Origin and media type rules above still keep other web sites out.
     - While the unit is unclaimed, `POST /api/v1/auth/pin` sets the first PIN without a session,
@@ -4331,6 +4331,399 @@ paths:
                       code: busy
         "504":
           $ref: "#/components/responses/OutcomeUnknown"
+  /api/v1/installer/controller:
+    get:
+      tags: [installer]
+      operationId: getController
+      summary: Read the settings of the controller
+      description: |
+        The settings that the controller keeps in its own memory, as Nova last read them. `value` is
+        null while it was not read, or when the controller does not tell it. `changeable: true`: this
+        controller has the setting; it does not say that it can be written now. `changeable: false`:
+        a `PUT` of it answers 409 `command_refused`.
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: |
+            The settings, as last read.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ControllerSettings"
+              examples:
+                version_9:
+                  summary: "Version 9 controller"
+                  value: {cable_detection: {value: false, changeable: true}, max_current_ma: {value: 32000, changeable: true}, hardware_max_current_ma: {value: 80000, changeable: true}, service_level: {value: 2, detected: false, changeable: true}, diode: {value: true, changeable: true}, vent: {value: true, changeable: true}, ground: {value: true, changeable: true}, stuck_relay: {value: true, changeable: true}, gfi_self_test: {value: true, changeable: true}, temperature: {value: true, changeable: true}, over_current: {value: true, changeable: true}, boot_lock: {value: true, changeable: true}, fault_counters: {value: {gfci: 0, ground: 14, stuck_relay: 0}, changeable: true}}
+                version_8:
+                  summary: "Scenario: Version 8 controller that reads the cable"
+                  value: {cable_detection: {value: true, changeable: false}, max_current_ma: {value: 32000, changeable: true}, hardware_max_current_ma: {value: 80000, changeable: true}, service_level: {value: 2, detected: false, changeable: true}, diode: {value: true, changeable: true}, vent: {value: true, changeable: true}, ground: {value: true, changeable: true}, stuck_relay: {value: true, changeable: true}, gfi_self_test: {value: true, changeable: true}, temperature: {value: true, changeable: true}, over_current: {value: null, changeable: false}, boot_lock: {value: null, changeable: false}, fault_counters: {value: {gfci: 0, ground: 14, stuck_relay: 0}, changeable: false}}
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          $ref: "#/components/responses/PinUnavailable"
+    put:
+      tags: [installer]
+      operationId: putController
+      summary: Change one setting of the controller
+      description: |
+        One setting per request. Nova writes it to the controller, reads it back, and answers with the
+        whole resource as read. Nothing is written when the controller already has the value. Answered
+        within 12 s.
+
+        `confirm` repeats the name of the setting when the change takes a protection away or cannot be
+        undone: `cable_detection` or a safety check to `false`, `hardware_max_current_ma`, and
+        `fault_counters`. Without it: 422 `confirmation_required`.
+
+        No vehicle may be connected. `service_level` needs the charger in mode Off, and
+        `max_current_ma` and `service_level` a verified heartbeat.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ControllerSettingsUpdate"
+            examples:
+              cable_detection_on:
+                summary: "Turn the cable detection on"
+                value: {cable_detection: true}
+              ground_off:
+                summary: "Turn a safety check off"
+                value: {ground: false, confirm: ground}
+              fault_counters:
+                summary: "Reset the fault counters"
+                value: {fault_counters: 0, confirm: fault_counters}
+              two_settings:
+                summary: "Scenario: Two settings at once (422)"
+                value: {ground: true, vent: true}
+      responses:
+        "200":
+          description: |
+            The controller has the value. The whole resource, as read back.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ControllerSettings"
+              examples:
+                changed:
+                  summary: "Read back"
+                  value: {cable_detection: {value: false, changeable: true}, max_current_ma: {value: 32000, changeable: true}, hardware_max_current_ma: {value: 80000, changeable: true}, service_level: {value: 2, detected: false, changeable: true}, diode: {value: true, changeable: true}, vent: {value: true, changeable: true}, ground: {value: true, changeable: true}, stuck_relay: {value: true, changeable: true}, gfi_self_test: {value: true, changeable: true}, temperature: {value: true, changeable: true}, over_current: {value: true, changeable: true}, boot_lock: {value: true, changeable: true}, fault_counters: {value: {gfci: 0, ground: 14, stuck_relay: 0}, changeable: true}}
+        "400":
+          $ref: "#/components/responses/InvalidBody"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          description: |
+            The change is not done. `vehicle_connected`: unplug the vehicle first.
+            `controller_state_unknown`: the link is not synced, or the controller is not in a state
+            that allows the change: `service_level` without mode Off (choose Off first), the
+            controller's own delay timer set, its heartbeat not verified, a stuck relay seen, or
+            another fault. `command_refused`: this controller does not have the setting, it refused
+            the command, or the value read back is not the one asked: read the resource again.
+            `limits_not_set`: store the installer maximum first; for the two maximums only.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorPinNotSet"
+                  - $ref: "#/components/schemas/ErrorRecoveryRequired"
+                  - $ref: "#/components/schemas/ErrorVehicleConnected"
+                  - $ref: "#/components/schemas/ErrorControllerStateUnknown"
+                  - $ref: "#/components/schemas/ErrorSettingRefused"
+                  - $ref: "#/components/schemas/ErrorLimitsNotSet"
+              examples:
+                vehicle_connected:
+                  summary: "Scenario: Vehicle connected"
+                  value: {error: {code: vehicle_connected}}
+                controller_state_unknown:
+                  summary: "Service level asked in another mode than Off"
+                  value: {error: {code: controller_state_unknown}}
+                command_refused:
+                  summary: "Setting that this controller lacks"
+                  value: {error: {code: command_refused}}
+                limits_not_set:
+                  summary: "No installer maximum"
+                  value: {error: {code: limits_not_set}}
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "422":
+          description: |
+            Nothing sent. `invalid_field`: the value, or `setting` when the body has no setting or
+            several. `limit_out_of_range`: a maximum outside its bounds now.
+            `confirmation_required`: `confirm` is absent or names another setting.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorInvalidField"
+                  - $ref: "#/components/schemas/ErrorLimitOutOfRange"
+                  - $ref: "#/components/schemas/ErrorConfirmationRequired"
+              examples:
+                several_settings:
+                  summary: "Scenario: Two settings at once"
+                  value: {error: {code: invalid_field, field: setting}}
+                above_installer_maximum:
+                  summary: "Above the installer maximum"
+                  value: {error: {code: limit_out_of_range, min_ma: 6000, max_ma: 16000}}
+                confirmation_required:
+                  summary: "Confirmation absent"
+                  value: {error: {code: confirmation_required}}
+        "503":
+          $ref: "#/components/responses/InstallerCommandBusy"
+        "504":
+          $ref: "#/components/responses/InstallerCommandUnknown"
+  /api/v1/installer/controller/calibration:
+    get:
+      tags: [installer]
+      operationId: getControllerCalibration
+      summary: Read the calibration of the current sensor
+      description: |
+        The correction that the controller applies to its measured current.
+      security:
+        - {}
+        - bearerAuth: []
+      responses:
+        "200":
+          description: |
+            As last read.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ControllerCalibration"
+              examples:
+                read:
+                  summary: "Calibration of the current sensor"
+                  value: {current_calibration: {value: {scale: 220, offset_ma: 0}, changeable: true}}
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          $ref: "#/components/responses/PinUnavailable"
+    put:
+      tags: [installer]
+      operationId: putControllerCalibration
+      summary: Change the calibration of the current sensor
+      description: |
+        One setting per request. Nova writes it to the controller, reads it back, and answers with the
+        whole resource as read. Nothing is written when the controller already has the value. Answered
+        within 12 s.
+      security:
+        - {}
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ControllerCalibrationUpdate"
+            examples:
+              change:
+                summary: "Calibration of the current sensor"
+                value: {current_calibration: {scale: 214, offset_ma: 0}}
+      responses:
+        "200":
+          description: |
+            The controller has the value. The whole resource, as read back.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ControllerCalibration"
+              examples:
+                read:
+                  summary: "Calibration of the current sensor"
+                  value: {current_calibration: {value: {scale: 214, offset_ma: 0}, changeable: true}}
+        "400":
+          $ref: "#/components/responses/InvalidBody"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          $ref: "#/components/responses/SettingNotDone"
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "422":
+          description: |
+            Nothing sent.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorInvalidField"
+              examples:
+                scale:
+                  summary: "More than the controller stores"
+                  value: {error: {code: invalid_field, field: scale}}
+        "503":
+          $ref: "#/components/responses/InstallerCommandBusy"
+        "504":
+          $ref: "#/components/responses/InstallerCommandUnknown"
+  /api/v1/installer/controller/display:
+    get:
+      tags: [installer]
+      operationId: getControllerDisplay
+      summary: Read the display type
+      description: |
+        The type of the display on the controller.
+      security:
+        - {}
+        - bearerAuth: []
+      responses:
+        "200":
+          description: |
+            As last read.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ControllerDisplay"
+              examples:
+                read:
+                  summary: "Display type"
+                  value: {display_type: {value: colour, changeable: true}}
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          $ref: "#/components/responses/PinUnavailable"
+    put:
+      tags: [installer]
+      operationId: putControllerDisplay
+      summary: Change the display type
+      description: |
+        One setting per request. Nova writes it to the controller, reads it back, and answers with the
+        whole resource as read. Nothing is written when the controller already has the value. Answered
+        within 12 s.
+      security:
+        - {}
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ControllerDisplayUpdate"
+            examples:
+              change:
+                summary: "Display type"
+                value: {display_type: monochrome}
+      responses:
+        "200":
+          description: |
+            The controller has the value. The whole resource, as read back.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ControllerDisplay"
+              examples:
+                read:
+                  summary: "Display type"
+                  value: {display_type: {value: monochrome, changeable: true}}
+        "400":
+          $ref: "#/components/responses/InvalidBody"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          $ref: "#/components/responses/SettingNotDone"
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "422":
+          description: |
+            Nothing sent.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorInvalidField"
+              examples:
+                no_setting:
+                  summary: "Empty body"
+                  value: {error: {code: invalid_field, field: setting}}
+        "503":
+          $ref: "#/components/responses/InstallerCommandBusy"
+        "504":
+          $ref: "#/components/responses/InstallerCommandUnknown"
+  /api/v1/installer/controller/restart:
+    post:
+      tags: [installer]
+      operationId: restartController
+      summary: Restart the controller
+      description: |
+        Restarts the controller, not Nova. Answered when the controller has started, or 20 s after the
+        command left; within 23 s in all. Until then a restart of Nova, a firmware upload and a factory
+        reset answer 503 `busy`. Sent once, and at most once per 60 s.
+      security:
+        - {}
+        - bearerAuth: []
+      requestBody:
+        $ref: "#/components/requestBodies/Empty"
+      responses:
+        "200":
+          description: |
+            The controller has started. Its self-test may have failed: the state says so.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Empty"
+              examples:
+                restarted:
+                  summary: "Controller started"
+                  value: {}
+        "400":
+          $ref: "#/components/responses/InvalidBody"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          description: |
+            Nothing sent. `charge_in_progress`, `vehicle_connected`, `stuck_relay`: what the
+            controller reports now. `controller_state_unknown`: it did not answer.
+            `link_not_ready`: the link is not synced. `too_soon`: less than 60 s after the last
+            restart.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorPinNotSet"
+                  - $ref: "#/components/schemas/ErrorRecoveryRequired"
+                  - $ref: "#/components/schemas/ErrorChargeInProgress"
+                  - $ref: "#/components/schemas/ErrorVehicleConnected"
+                  - $ref: "#/components/schemas/ErrorStuckRelay"
+                  - $ref: "#/components/schemas/ErrorControllerStateUnknown"
+                  - $ref: "#/components/schemas/ErrorLinkNotReady"
+                  - $ref: "#/components/schemas/ErrorTooSoon"
+              examples:
+                charge_in_progress:
+                  summary: "Scenario: Restart during a charge"
+                  value: {error: {code: charge_in_progress}}
+                stuck_relay:
+                  summary: "A relay is stuck"
+                  value: {error: {code: stuck_relay}}
+                too_soon:
+                  summary: "A second restart soon after"
+                  value: {error: {code: too_soon, retry_after_s: 45}}
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "503":
+          $ref: "#/components/responses/InstallerCommandBusy"
+        "504":
+          $ref: "#/components/responses/InstallerCommandUnknown"
   /api/v1/installer/restart:
     post:
       tags: [installer]
@@ -4370,7 +4763,7 @@ paths:
         "503":
           description: |
             A factory reset is pausing the charger (at most about 11 s after its PIN check);
-            retry once it ends. Once its erase has started a restart is accepted: every step of
+            retry once it ends. Or the controller restarts, for at most 23 s. Once the erase has started a restart is accepted: every step of
             the erase is safe to interrupt.
           content:
             application/json:
@@ -4468,8 +4861,8 @@ paths:
         "503":
           description: |
             Nothing erased. `pause_not_confirmed`: the pause was not proven 10000 ms after mode
-            Off was applied (mode Off stays). `busy`: another factory reset is running, or the
-            charger command channel is full.
+            Off was applied (mode Off stays). `busy`: another factory reset is running, the
+            controller restarts (at most 23 s), or the charger command channel is full.
           content:
             application/json:
               schema:
@@ -4728,9 +5121,10 @@ paths:
         "503":
           description: |
             Nothing switched. `busy`: a factory reset holds its latch (also from the switch to the
-            restart), or the heap does not cover the update's work block. `too_many_clients`: the
-            long-lived connection slots are taken. `storage_error`: a flash error or a sector that
-            read back different; `otadata` is unchanged.
+            restart), a command to change the controller (at most 12 s) or to restart it (at most
+            23 s) can still be answered, or the heap does not cover the update's work block.
+            `too_many_clients`: the long-lived connection slots are taken. `storage_error`: a flash
+            error or a sector that read back different; `otadata` is unchanged.
           content:
             application/json:
               schema:
@@ -4927,6 +5321,56 @@ components:
               value:
                 error:
                   code: busy
+    SettingNotDone:
+      description: |
+        The change is not done. `vehicle_connected`: unplug the vehicle first.
+        `controller_state_unknown`: the link is not synced, or the controller is in a fault or not
+        known to be idle. `command_refused`: this controller does not have the setting, it refused
+        the command, or the value read back is not the one asked: read the resource again.
+      content:
+        application/json:
+          schema:
+            anyOf:
+              - $ref: "#/components/schemas/ErrorPinNotSet"
+              - $ref: "#/components/schemas/ErrorRecoveryRequired"
+              - $ref: "#/components/schemas/ErrorVehicleConnected"
+              - $ref: "#/components/schemas/ErrorControllerStateUnknown"
+              - $ref: "#/components/schemas/ErrorSettingRefused"
+          examples:
+            vehicle_connected:
+              summary: "Scenario: Vehicle connected"
+              value: {error: {code: vehicle_connected}}
+            controller_state_unknown:
+              summary: "Link not synced"
+              value: {error: {code: controller_state_unknown}}
+            command_refused:
+              summary: "Setting that this controller lacks"
+              value: {error: {code: command_refused}}
+    InstallerCommandBusy:
+      description: |
+        Nothing sent. Another command for the controller has not ended, the command could not
+        leave within 3000 ms, or a factory reset, a firmware upload or a restart is under way.
+        Retrying is safe.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorBusy"
+          examples:
+            busy:
+              summary: "Another command under way"
+              value: {error: {code: busy}}
+    InstallerCommandUnknown:
+      description: |
+        The command was sent, and Nova could not read what the controller did with it. It is
+        never sent again. Read the resource before retrying.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorOutcomeUnknown"
+          examples:
+            no_answer:
+              summary: "No answer from the controller"
+              value: {error: {code: outcome_unknown}}
     OutcomeUnknown:
       description: |
         The command was queued but no reply came within 1000 ms. The command was **not applied
@@ -8095,6 +8539,169 @@ components:
           minimum: -2147483
           maximum: 2147483
           description: As `grid_power_w`; the solar power that the car may use.
+    ControllerFlag:
+      description: "A setting that is on or off, as last read."
+      type: object
+      additionalProperties: false
+      required: [value, changeable]
+      properties:
+        value: {type: [boolean, "null"]}
+        changeable: {type: boolean}
+    ControllerMaximum:
+      description: "A maximum of the controller in mA, as last read."
+      type: object
+      additionalProperties: false
+      required: [value, changeable]
+      properties:
+        value: {type: [integer, "null"], minimum: 0, maximum: 255000}
+        changeable: {type: boolean}
+    ControllerSettings:
+      type: object
+      additionalProperties: false
+      required: [cable_detection, max_current_ma, hardware_max_current_ma, service_level, diode, vent, ground, stuck_relay, gfi_self_test, temperature, over_current, boot_lock, fault_counters]
+      properties:
+        cable_detection:
+          $ref: "#/components/schemas/ControllerFlag"
+        max_current_ma:
+          $ref: "#/components/schemas/ControllerMaximum"
+        hardware_max_current_ma:
+          $ref: "#/components/schemas/ControllerMaximum"
+        service_level:
+          type: object
+          additionalProperties: false
+          required: [value, detected, changeable]
+          properties:
+            value: {enum: [1, 2, null]}
+            detected:
+              type: [boolean, "null"]
+              description: The controller found the level by itself.
+            changeable: {type: boolean}
+        diode:
+          $ref: "#/components/schemas/ControllerFlag"
+        vent:
+          $ref: "#/components/schemas/ControllerFlag"
+        ground:
+          $ref: "#/components/schemas/ControllerFlag"
+        stuck_relay:
+          $ref: "#/components/schemas/ControllerFlag"
+        gfi_self_test:
+          $ref: "#/components/schemas/ControllerFlag"
+        temperature:
+          $ref: "#/components/schemas/ControllerFlag"
+        over_current:
+          $ref: "#/components/schemas/ControllerFlag"
+        boot_lock:
+          $ref: "#/components/schemas/ControllerFlag"
+        fault_counters:
+          type: object
+          additionalProperties: false
+          required: [value, changeable]
+          properties:
+            value:
+              oneOf:
+                - $ref: "#/components/schemas/FaultCounts"
+                - type: "null"
+            changeable: {type: boolean}
+    ControllerSettingsUpdate:
+      type: object
+      additionalProperties: false
+      description: |
+        Exactly one setting, and `confirm` where the operation asks for it. The schema states
+        type-level bounds only; a violation is 400. The other rules are in each `description`; a
+        value that breaks one is 422.
+      properties:
+        cable_detection: {type: boolean}
+        max_current_ma:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+          description: Whole amperes, from 6000 mA to the installer maximum, and at most what the controller takes.
+        hardware_max_current_ma:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+          description: Whole amperes, from the installer maximum to 79000 mA. The controller takes it once.
+        service_level:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+          description: 1 or 2. Only while the controller sleeps.
+        diode: {type: boolean}
+        vent: {type: boolean}
+        ground: {type: boolean}
+        stuck_relay: {type: boolean}
+        gfi_self_test: {type: boolean}
+        temperature: {type: boolean}
+        over_current: {type: boolean}
+        boot_lock: {type: boolean}
+        fault_counters:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+          description: Only 0.
+        confirm:
+          type: string
+          maxLength: 24
+          description: The name of the setting.
+    ControllerCalibration:
+      type: object
+      additionalProperties: false
+      required: [current_calibration]
+      properties:
+        current_calibration:
+          type: object
+          additionalProperties: false
+          required: [value, changeable]
+          properties:
+            value:
+              description: Null while the controller did not give it.
+              oneOf:
+                - type: object
+                  additionalProperties: false
+                  required: [scale, offset_ma]
+                  properties:
+                    scale: {type: integer, minimum: -32768, maximum: 32767}
+                    offset_ma: {type: integer, minimum: -32768, maximum: 32767}
+                - type: "null"
+            changeable: {type: boolean}
+    ControllerCalibrationUpdate:
+      type: object
+      additionalProperties: false
+      description: |
+        The whole calibration. The schema states type-level bounds only; a violation is 400. A
+        value outside -32768 to 32767, which the controller cannot store, is 422.
+      properties:
+        current_calibration:
+          type: object
+          additionalProperties: false
+          required: [scale, offset_ma]
+          properties:
+            scale: {type: integer, minimum: -2147483648, maximum: 2147483647}
+            offset_ma: {type: integer, minimum: -2147483648, maximum: 2147483647}
+    DisplayType:
+      type: string
+      enum: [colour, monochrome]
+    ControllerDisplay:
+      type: object
+      additionalProperties: false
+      required: [display_type]
+      properties:
+        display_type:
+          type: object
+          additionalProperties: false
+          required: [value, changeable]
+          properties:
+            value:
+              oneOf:
+                - $ref: "#/components/schemas/DisplayType"
+                - type: "null"
+            changeable: {type: boolean}
+    ControllerDisplayUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        display_type:
+          $ref: "#/components/schemas/DisplayType"
     InstallerSolar:
       type: object
       additionalProperties: false
@@ -9253,7 +9860,7 @@ components:
       description: |
         Every error body. `error.code` selects the variant. Error unions use `anyOf` only
         because linters cannot see a discriminator nested in `error`; the codes are distinct
-        constants, so exactly one variant matches.
+        constants, or told apart by `reason` (`command_refused`), so exactly one variant matches.
       anyOf:
         - $ref: "#/components/schemas/ErrorInvalidBody"
         - $ref: "#/components/schemas/ErrorNotFound"
@@ -9307,6 +9914,8 @@ components:
         - $ref: "#/components/schemas/ErrorConsoleDisabled"
         - $ref: "#/components/schemas/ErrorLinkNotReady"
         - $ref: "#/components/schemas/ErrorCommandRefused"
+        - $ref: "#/components/schemas/ErrorSettingRefused"
+        - $ref: "#/components/schemas/ErrorStuckRelay"
         - $ref: "#/components/schemas/ErrorImportNotAllowed"
         - $ref: "#/components/schemas/ErrorControllerTotalChanged"
         - $ref: "#/components/schemas/ErrorSessionChanging"
@@ -9382,7 +9991,7 @@ components:
     ErrorLinkNotReady:
       description: |
         The RAPI link is not synced. 409 on the console route (only the link's own probes are
-        written); 503 on an energy import (no link, or no `$GU` answer within 5000 ms).
+        written) and for a restart of the controller; 503 on an energy import (no link, or no `$GU` answer within 5000 ms).
       type: object
       additionalProperties: false
       required: [error]
@@ -9434,6 +10043,32 @@ components:
               type: string
               maxLength: 40
               description: Only with `forbidden`, for the persistent `$SC`.
+    ErrorSettingRefused:
+      description: "409. This controller does not have the setting, it refused the command, or the value read back is not the one asked: read the resource again."
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: command_refused
+    ErrorStuckRelay:
+      description: "409. The controller reports a stuck relay: it is not restarted."
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: stuck_relay
     ErrorInvalidBody:
       description: 400. Not JSON, unknown or missing field, wrong type, unconfirmed factory reset.
       type: object
@@ -9883,7 +10518,7 @@ components:
             code:
               const: controller_disabled
     ErrorTooSoon:
-      description: 409. Within 30000 ms of Nova's last pause.
+      description: 409. Within 30000 ms of Nova's last pause, or 60 s of the last restart of the controller.
       type: object
       additionalProperties: false
       required: [error]
@@ -9898,9 +10533,9 @@ components:
             retry_after_s:
               type: integer
               minimum: 1
-              maximum: 30
+              maximum: 60
     ErrorBusy:
-      description: 503. Nothing applied; retrying is safe (charger channel full, or a factory reset running).
+      description: 503. Nothing applied; retrying is safe (something else has the charger, or its channel is full).
       type: object
       additionalProperties: false
       required: [error]
@@ -10100,7 +10735,7 @@ components:
             code:
               const: limits_not_set
     ErrorChargeInProgress:
-      description: "409. The charger is charging; a firmware image is not accepted during a charge."
+      description: "409. The charger is charging: no firmware image is accepted, and the controller is not restarted."
       type: object
       additionalProperties: false
       required: [error]
@@ -10113,7 +10748,7 @@ components:
             code:
               const: charge_in_progress
     ErrorConfirmationRequired:
-      description: "409. The image is not Nova's and the request lacks `confirm=foreign-image`."
+      description: "409. The image is not Nova's and the request lacks `confirm=foreign-image`. 422. A change of a controller setting lacks its `confirm`."
       type: object
       additionalProperties: false
       required: [error]
@@ -10126,7 +10761,7 @@ components:
             code:
               const: confirmation_required
     ErrorVehicleConnected:
-      description: "409. A vehicle is connected; a foreign image is not installed."
+      description: "409. A vehicle is connected: no foreign image is installed, and the controller is neither set nor restarted."
       type: object
       additionalProperties: false
       required: [error]
@@ -10139,7 +10774,7 @@ components:
             code:
               const: vehicle_connected
     ErrorControllerStateUnknown:
-      description: "409. The controller state is not known well enough to install a foreign image."
+      description: "409. The controller state is not known well enough to install a foreign image, or to set or restart the controller."
       type: object
       additionalProperties: false
       required: [error]

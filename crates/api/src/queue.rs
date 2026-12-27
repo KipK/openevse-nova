@@ -42,6 +42,10 @@ use evse_core::charger::{Accepted, Command, Rejected};
 use crate::command::{is_stop, Outcome};
 use crate::error::ApiError;
 
+mod installer;
+pub use installer::InstallerWait;
+pub(crate) use installer::Uploading;
+
 /// How long a handler waits for the charger's reply once its command is queued.
 pub const REPLY_TIMEOUT_MS: u64 = 1000;
 
@@ -141,6 +145,14 @@ struct Table {
     runs: u32,
     /// [`Table::runs`] as of the last published snapshot ([`Slots::published`]).
     published: u32,
+    /// The one installer command, from its request until its handler has the outcome.
+    installer: Option<installer::Request>,
+    /// The number of the last one (wraps).
+    installer_id: u32,
+    /// An upload was admitted and has not ended, with an update hold or not.
+    uploading: bool,
+    /// A restart of Nova was asked. Never cleared: it always comes.
+    nova_restarts: bool,
 }
 
 #[derive(Debug)]
@@ -165,6 +177,10 @@ impl Slots {
                 handover_seq: 0,
                 runs: 0,
                 published: 0,
+                installer: None,
+                installer_id: 0,
+                uploading: false,
+                nova_restarts: false,
             })),
         }
     }
@@ -192,15 +208,15 @@ impl Slots {
     }
 
     /// The factory reset's command: latch and take a slot in one critical section. `None`, with
-    /// nothing latched, when already latched or no slot is free for it. The latch is held while
-    /// the returned [`Exclusive`] lives.
+    /// nothing latched, when already latched, no slot is free for it, or the controller restarts.
+    /// The latch is held while the returned [`Exclusive`] lives.
     pub fn submit_exclusive(
         &self,
         command: Command,
         now_ms: u64,
     ) -> Option<(Exclusive<'_>, Pending<'_>, QueuedCommand)> {
         let ticket = self.with_table(|t| {
-            if t.latch != Latch::Open || t.switched {
+            if t.latch != Latch::Open || t.switched || t.controller_restarting() {
                 return None;
             }
             let ticket = take(&mut t.slots, command, true)?;

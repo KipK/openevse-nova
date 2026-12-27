@@ -522,6 +522,9 @@ impl PathRouterService for Api {
             parts,
             body_connection,
         } = request;
+        // The arrival of the request, before its body is read, on the clock of core 1: an installer
+        // command has its time to leave from here (`controller_path`).
+        let arrived_ms = Instant::now().as_millis();
         // 1. Firmware upload (module doc), before any buffer of this handler is taken.
         let upload = parts.path().encoded().as_bytes() == api::firmware_update::PATH;
         let (mut body_connection, mut response_writer) = if upload {
@@ -649,7 +652,10 @@ impl PathRouterService for Api {
                     let debug_answer = None;
                     let answered = match debug_answer {
                         Some(answered) => answered,
-                        None => self.answer(routed, request.authorization, buf).await,
+                        None => {
+                            self.answer(routed, request.authorization, arrived_ms, buf)
+                                .await
+                        }
                     };
                     match answered {
                         Ok((reply, token)) => {
@@ -776,6 +782,7 @@ impl Api {
         &self,
         routed: Result<Call<'_>, ApiError>,
         authorization: Option<&[u8]>,
+        arrived_ms: u64,
         buf: &mut [u8],
     ) -> Result<(Reply, Held), ApiError> {
         let reply = match routed? {
@@ -793,7 +800,7 @@ impl Api {
             Call::SetPin(gated) => auth::set_pin(gated, authorization, buf).await,
             Call::SetAccess(gated) => auth::set_access(gated, authorization, buf).await,
             Call::Installer(call, access) => {
-                installer_path::answer(call, access, authorization, buf).await
+                installer_path::answer(call, access, authorization, arrived_ms, buf).await
             }
             // The interface: a join through the station gets a grace of 1 s (`m1-setup-network` 3.3).
             Call::WifiJoin(gated) => {

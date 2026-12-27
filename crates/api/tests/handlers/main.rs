@@ -11,6 +11,7 @@ mod console;
 mod console_stream;
 mod contract;
 mod contract_doc;
+mod controller;
 mod energy;
 mod health;
 mod installer;

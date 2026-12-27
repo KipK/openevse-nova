@@ -28,10 +28,11 @@ fn names<'a>(records: &[ScanRecord<'a>]) -> Vec<&'a str> {
 
 /// Characters of Unicode category Cf that an SSID must not carry: the zero-width and directional
 /// marks, the bidi embeddings, overrides and isolates, the invisible operators and the BOM.
-const FORMAT_CHARS: [char; 20] = [
-    '\u{00AD}', '\u{061C}', '\u{200B}', '\u{200C}', '\u{200D}', '\u{200E}', '\u{200F}', '\u{202A}',
-    '\u{202B}', '\u{202C}', '\u{202D}', '\u{202E}', '\u{2060}', '\u{2061}', '\u{2064}', '\u{2066}',
-    '\u{2067}', '\u{2068}', '\u{2069}', '\u{FEFF}',
+const FORMAT_CHARS: [char; 32] = [
+    '\u{00AD}', '\u{061C}', '\u{180E}', '\u{200B}', '\u{200C}', '\u{200D}', '\u{200E}', '\u{200F}',
+    '\u{202A}', '\u{202B}', '\u{202C}', '\u{202D}', '\u{202E}', '\u{2060}', '\u{2061}', '\u{2062}',
+    '\u{2063}', '\u{2064}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}', '\u{206A}', '\u{206B}',
+    '\u{206C}', '\u{206D}', '\u{206E}', '\u{206F}', '\u{FEFF}', '\u{FFF9}', '\u{FFFA}', '\u{FFFB}',
 ];
 
 fn has_format_char(s: &str) -> bool {
