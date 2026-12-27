@@ -11,7 +11,7 @@ Base: after `m3-cable-current-detection` and `m3-controller-health`.
 
 - [x] 1.1 `nova-rapi-relay`: the boot lock is set at a controller start only if it is enabled then. Today `reboot()` sets it always, so `$FF L 1` would lock at once, which no controller does (F12). Check: `$FF L 1` changes no vflag; after `reboot` the flag 0x4000 is shown until `$SB`; with the lock off it never is [L1]
 - [x] 1.2 `nova-rapi-relay`: a controller model with these commands and their effects (F1, F4, F6, F10): a kept maximum per service level, applied by `$SL` and shown in `$GC`, which is constant today; a hardware maximum that is unwritten (80, or 32 as on some 8.2 builds) or written; fault 0x09; a thermal reduction. Check: relay tests [L1]
-- [ ] 1.3 `nova-rapi-relay`, what the decisions of 2026-12-27 add: starts blocked by a ground (0x07) or stuck relay (0x08) fault, with the same loop as 0x09 (F14); a fault 0x0A without a vehicle; `$GA` and `$SA`, with and without the sign (F20); `$S0`; `$FC`, and a build that refuses it. Check: relay tests [L1]
+- [x] 1.3 `nova-rapi-relay`, what the decisions of 2026-12-27 add: starts blocked by a ground (0x07) or stuck relay (0x08) fault, with the same loop as 0x09 (F14); a fault 0x0A without a vehicle; `$GA` and `$SA`, with and without the sign (F20); `$S0`; `$FC`, and a build that refuses it. Check: relay tests [L1]
 
 ## 2. Link and core
 

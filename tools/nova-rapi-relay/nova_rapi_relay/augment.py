@@ -4,7 +4,9 @@ Pure state machine (no I/O, injectable clock). Implemented from the observable b
 controller firmware 8.2.x (rapi_proc.cpp, J1772EvseController.cpp): heartbeat supervision
 (`$SY`, `$GY`), voltage (`$SV`), boot lock (`$SB`), feature flags (`$FF`, `$GE`), fault counters (`$GF`) and the
 current lowered by a hot controller (`hot`). From 9.0: the maximum kept per service level (`$SC n`, `$SL`), the
-hardware maximum (`$SC n M`), the GFCI self-test at start and the PP cable detection (`$FF P`).
+hardware maximum (`$SC n M`), the checks that block a start (ground, stuck relay, GFCI self-test), an overheating, the
+PP cable detection (`$FF P`), the ammeter calibration (`$GA`, `$SA`), the display type (`$S0`) and the counter reset
+(`$FC`).
 """
 from __future__ import annotations
 
@@ -16,6 +18,10 @@ HS_MISSEDPULSE = 1  # semi-permanent record: a pulse was missed and acknowledged
 HS_MISSEDPULSE_NOACK = 2  # a pulse was missed and not acknowledged yet
 
 ECF_L2 = 0x0001
+ECF_GND_CHK_DISABLED = 0x0008
+ECF_STUCK_RELAY_CHK_DISABLED = 0x0010
+ECF_MONO_LCD = 0x0100
+ECF_TEMP_CHK_DISABLED = 0x0400
 ECF_AUTO_SVC_LEVEL_DISABLED = 0x0020
 ECF_PP_AUTO_AMPACITY = 0x0040
 ECF_GFI_TEST_DISABLED = 0x0200
@@ -38,18 +44,22 @@ FF_FLAGS: dict[str, tuple[int, bool]] = {
 FF_NO_FLAG = "E"  # command echo: accepted, no persistent flag bit
 
 AB_FW = b"8.2.3"  # firmware version announced by a simulated reboot (`$AB 00 <fw>`)
-INTERCEPTED = (b"$GY", b"$SY", b"$SV", b"$SB", b"$FF", b"$SL")
+INTERCEPTED = (b"$GY", b"$SY", b"$SV", b"$SB", b"$FF", b"$SL", b"$GA", b"$SA", b"$S0", b"$FC")
 VFLAG_BOOT_LOCK = 0x4000  # `$GS` / `$AT` vflags: locked at boot until `$SB`
 REWRITTEN = (b"$GG", b"$GE", b"$GS", b"$GU", b"$GC", b"$GF", b"$GP", b"$GV")
 # A hot controller, level -> (part of its maximum, ambient temperature in 0.1 degC): design F2 of m3-controller-health.
 HOT_LEVELS = {"half": (2, 660), "quarter": (4, 690)}
 MIN_AMPS = 6
+PANIC_TEMPERATURE = 750  # 0.1 degC, read by `$GP` while overheating
 L1_MAX_AMPS = 24
 L2_MAX_AMPS = 80
 L1_DEFAULT_AMPS = 12
 SIM_MAX_AMPS = 32  # the simulator clamps `$SC` there: the relay answers above it itself
 CABLE_RATINGS = (13, 20, 32, 63)
+STATE_NO_GROUND = 0x07
+STATE_STUCK_RELAY = 0x08
 STATE_GFI_TEST_FAILED = 0x09
+STATE_OVER_TEMPERATURE = 0x0A
 STATE_PP_SHORTED = 0x0F
 STATE_PP_MISSING = 0x10
 STATE_SLEEPING = 0xFE
@@ -77,7 +87,14 @@ class ControllerState:
         # GFCI self-test result and the version announced (None: the simulator's).
         self.pp_build = True
         self.cable: int | None = 32
-        self.selftest_fails = False
+        self.selftest_fails = self.ground_bad = self.relay_stuck = False
+        self.overheat = False  # a sensor reads too hot
+        self.sa_signed = self.fc_build = self.rgb_build = True
+        # EEPROM: the ammeter scale and offset. None for the counts: the simulator's, until set or reset.
+        self.ammeter = (220, 0)
+        self.faults: list[int] | None = None
+        self.wh_seen: int | None = None  # the simulator's last energy total, and what `$FC` took off it
+        self.wh_base: int | None = 0
         self.version: bytes | None = None
         self.modelled = False  # the current applied may differ from what the simulator reports
         self.sc_due = False  # the current was lowered at a plug-in: the simulator is to be told
@@ -113,10 +130,12 @@ class ControllerState:
         self.cable_amps: int | None = None  # the rating read at plug-in
         self.plug_fault: int | None = None  # a PP fault that unplugging ends
         # A start that never gets to its main loop: what the state reads, and why.
-        self.start_fault: int | None = None
-        if self.selftest_fails and not self.flags & ECF_GFI_TEST_DISABLED:
-            self.start_fault = STATE_GFI_TEST_FAILED
-        elif self.pp_enabled and self.cable == 0:
+        checks = ((self.ground_bad, ECF_GND_CHK_DISABLED, STATE_NO_GROUND),
+                  (self.relay_stuck, ECF_STUCK_RELAY_CHK_DISABLED, STATE_STUCK_RELAY),
+                  (self.selftest_fails, ECF_GFI_TEST_DISABLED, STATE_GFI_TEST_FAILED))
+        self.start_fault: int | None = next(
+            (code for failed, disabled, code in checks if failed and not self.flags & disabled), None)
+        if self.start_fault is None and self.pp_enabled and self.cable == 0:
             self.start_fault = STATE_PP_SHORTED
         self.loop_state = self.start_fault
 
@@ -143,6 +162,9 @@ class ControllerState:
         """The state reported: a fault modelled here, else the simulator's (`evse_state`)."""
         if self.loop_state is not None:
             return self.loop_state
+        # The main loop looks at the temperature: not while a boot lock holds the start.
+        if self.overheat and not self._vlocked and not self.flags & ECF_TEMP_CHK_DISABLED:
+            return STATE_OVER_TEMPERATURE
         return self.evse_state if self.plug_fault is None else self.plug_fault
 
     @property
@@ -221,6 +243,11 @@ class ControllerState:
         elif self.loop_state == STATE_SLEEPING:
             self.loop_state = 0
 
+    def set_rgb_build(self, rgb: bool) -> None:
+        self.rgb_build = rgb
+        if not rgb:
+            self.flags |= ECF_MONO_LCD
+
     def ab_body(self) -> bytes:
         return b"$AB 00 " + (self.version or AB_FW)
 
@@ -252,7 +279,10 @@ class ControllerState:
                 f"level={self.level} kept_l1={self.kept[1]} kept_l2={self.kept[2]} hw_max={self.hw_max} "
                 f"hw_written={int(self.hw_written)} "
                 f"cable={ {None: 'none', 0: 'short'}.get(self.cable, self.cable)} "
-                f"selftest={'fail' if self.selftest_fails else 'ok'}")
+                f"selftest={'fail' if self.selftest_fails else 'ok'} ground={'fail' if self.ground_bad else 'ok'} "
+                f"stuck_relay={'on' if self.relay_stuck else 'off'} overheat={'on' if self.overheat else 'off'} "
+                f"ammeter={self.ammeter[0]},{self.ammeter[1]} "
+                f"faults={'-' if self.faults is None else ','.join(map(str, self.faults))}")
 
     # ---- heartbeat expiry ----------------------------------------------
     def tick(self) -> tuple[bool, int | None]:
@@ -300,6 +330,20 @@ class ControllerState:
             return b"$OK 0", None
         if cmd == b"$FF":
             return self._ff(args), None
+        if cmd == b"$GA":
+            return b"$OK %d %d" % self.ammeter, None
+        if cmd == b"$SA":
+            return self._sa(args), None
+        if cmd == b"$S0":
+            if len(args) != 1 or not self.rgb_build:
+                return b"$NK", None
+            self.flags = self.flags & ~ECF_MONO_LCD | (ECF_MONO_LCD if args[0].startswith(b"0") else 0)
+            return b"$OK", None
+        if cmd == b"$FC":
+            if not self.fc_build:
+                return b"$NK", None
+            self.faults, self.wh_base = [0, 0, 0], self.wh_seen
+            return b"$OK", None
         if cmd == b"$SL":
             if len(args) != 1 or args[0] not in (b"1", b"2", b"A"):
                 return b"$NK", None
@@ -336,6 +380,21 @@ class ControllerState:
             rc = 1
         return (b"$OK " if rc == 0 else b"$NK ") + self.triple(), sc
 
+    def _sa(self, args: list[bytes]) -> bytes:
+        """Two 16-bit values, unchecked. A build older than the signed parser counts `-` as a digit (-3)."""
+        if len(args) != 2 or any(_int(a) is None for a in args):
+            return b"$NK"
+        values = []
+        for arg in args:
+            value = int(arg)
+            if not self.sa_signed:
+                value = 0
+                for char in arg:
+                    value = value * 10 + char - ord("0")
+            values.append((value + 0x8000) % 0x10000 - 0x8000)
+        self.ammeter = (values[0], values[1])
+        return b"$OK"
+
     def _ff(self, args: list[bytes]) -> bytes:
         if len(args) != 2 or len(args[0]) != 1 or len(args[1]) != 1 or args[1] not in (b"0", b"1"):
             return b"$NK"
@@ -361,7 +420,7 @@ class ControllerState:
         if parts[0] == b"$OK" and len(parts) >= 3:
             if self.voltage_mv is not None:
                 parts[2] = b"%d" % self.voltage_mv
-            if self.loop_state is not None or self.plug_fault is not None:
+            if self.loop_state is not None or self.plug_fault is not None or self.state == STATE_OVER_TEMPERATURE:
                 parts[1] = b"0"  # relay open
             return b" ".join(parts)
         return body
@@ -394,12 +453,21 @@ class ControllerState:
         """`$OK <Ws> <total Wh>` on a real controller (`rapi_proc.cpp` `$GU`); the simulator answers `$OK <Wh> <Ws>`
         (its session energy, then the same in watt-seconds), so Nova's session energy would read 0 Wh. A reply whose
         second field is exactly 3600 times its first is the simulator's: swap it to the controller's order (the
-        session's Wh stands in for the lifetime total, which the simulator does not have)."""
+        session's Wh stands in for the lifetime total, which the simulator does not have). After a `$FC` the total
+        counts from what it was then (from 0 again once the simulator starts a new session)."""
         parts = body.split(b" ")
         if len(parts) == 3 and parts[0] == b"$OK" and parts[1].isdigit() and parts[2].isdigit():
             wh, ws = int(parts[1]), int(parts[2])
             if wh > 0 and ws == wh * 3600:
-                return b"$OK %d %d" % (ws, wh)
+                parts = [b"$OK", b"%d" % ws, b"%d" % wh]
+            total = int(parts[2])
+            self.wh_seen = total
+            if self.wh_base is None:
+                self.wh_base = total
+            elif total < self.wh_base:
+                self.wh_base = 0
+            parts[2] = b"%d" % (total - self.wh_base)
+            return b" ".join(parts)
         return body
 
     def _with_lock_vflag(self, field: bytes) -> bytes:
@@ -470,8 +538,8 @@ class ControllerState:
     def rewrite_gp(self, body: bytes) -> bytes:
         """`$OK <ds3231> <mcp9808> <tmp007>`: while hot, the two ambient sensors read the hot temperature."""
         parts = body.split(b" ")
-        if self.hot and parts[0] == b"$OK" and len(parts) >= 3:
-            parts[1] = parts[2] = b"%d" % HOT_LEVELS[self.hot][1]
+        if (self.hot or self.overheat) and parts[0] == b"$OK" and len(parts) >= 3:
+            parts[1] = parts[2] = b"%d" % (PANIC_TEMPERATURE if self.overheat else HOT_LEVELS[self.hot][1])
             return b" ".join(parts)
         return body
 
@@ -480,5 +548,6 @@ class ControllerState:
         simulator prints decimal."""
         parts = body.split(b" ")
         if len(parts) == 4 and parts[0] == b"$OK" and all(p.isdigit() for p in parts[1:]):
-            return b"$OK " + b" ".join(b"%x" % int(p) for p in parts[1:])
+            counts = [int(p) for p in parts[1:]] if self.faults is None else self.faults
+            return b"$OK " + b" ".join(b"%x" % n for n in counts)
         return body

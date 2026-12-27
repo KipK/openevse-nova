@@ -24,16 +24,22 @@ Line-based TCP on the control port; each command gets one reply line, `ok` or `e
 | `drop <n>` | drop the next n `$OK`/`$NK` responses (logged as dropped) |
 | `delay <ms>` | delay every response by ms (`delay 0` to clear) |
 | `corrupt-next` | bad checksum on the next response |
-| `drop-write` | (`--augment`) the next installer write (`$FF`, `$SL`, `$SC n`, `$SC n M`; not `$SC n V`) is applied and its reply lost. `drop <n>` does not reach the replies the relay makes itself |
+| `drop-write` | (`--augment`) the next installer write (`$FF`, `$SL`, `$SA`, `$S0`, `$FC`, `$SC n`, `$SC n M`; not `$SC n V`) is applied and its reply lost. `drop <n>` does not reach the replies the relay makes itself |
 | `inject esp\|evse <line>` | send `<line>` (starting with `$`, no checksum) toward that side; relay appends `^XX` and CR |
 | `garbage esp\|evse <hex>` | send raw bytes toward that side |
 | `cut <seconds>` | no bytes pass in either direction for that long; traffic during the cut is lost |
 | `strict on\|off` | toggle strict framing |
 | `status` | connection state and pending faults |
-| `state` | (`--augment`) `ok hb_interval= hb_current= hb_trigger= hb_expired= locked= boot_lock= voltage_mv= flags= evse_state= hot= commanded= level= kept_l1= kept_l2= hw_max= hw_written= cable= selftest=` |
+| `state` | (`--augment`) `ok hb_interval= hb_current= hb_trigger= hb_expired= locked= boot_lock= voltage_mv= flags= evse_state= hot= commanded= level= kept_l1= kept_l2= hw_max= hw_written= cable= selftest= ground= stuck_relay= overheat= ammeter= faults=` |
 | `hot half\|quarter\|off` | (`--augment`) the controller's thermal throttling, see below |
 | `cable 13\|20\|32\|63\|none\|short` | (`--augment`) what the PP pin reads at the next plug-in or start (initial 32): a rating, no resistor, a short circuit |
 | `selftest fail\|ok` | (`--augment`) the GFCI self-test result at the next start (initial ok) |
+| `ground fail\|ok`, `stuck-relay on\|off` | (`--augment`) what the ground and stuck relay checks find at the next start (initial ok, off) |
+| `overheat on\|off` | (`--augment`) a sensor reads too hot: state 0x0A while the temperature check is on, without a vehicle too |
+| `ammeter <scale> <offset>` | (`--augment`) the calibration kept (initial 220 0) |
+| `faults <gfci> <ground> <relay>` | (`--augment`) the fault counts (0 to 255) in place of the simulator's |
+| `sa-build signed\|unsigned` | (`--augment`) `unsigned`: an older build, `$SA` reads `-135` as `-2865` |
+| `fc-build on\|off`, `rgb-build on\|off` | (`--augment`) `off`: `$FC` gets `$NK` (a 9.0 before 2026-02-03); `$S0` gets `$NK` (a monochrome display, flag 0x0100) |
 | `pp-build on\|off` | (`--augment`) `off`: a build without PP detection, `$FF P` gets `$NK` |
 | `version <firmware>\|off` | (`--augment`) the version in `$GV` and `$AB`, e.g. `version D9.0.0.legacy` then `reboot` (`off`: the simulator's 8.2.3) |
 | `level 1\|2` | (`--augment`) the service level, as set by `$SL` from another tool |
@@ -84,12 +90,17 @@ everything else is forwarded as before. Bad checksums still get `$NK^21`. Contro
 | `$SC <n> M` | writes the hardware maximum once (6 to 80), lowers the current above it, never raises; `$OK\|$NK <hardware maximum>` |
 | `$SL 1\|2` (`A`) | ends the automatic detection (flag 0x0020), puts 120 or 240 V back and applies the kept maximum of the level, even while hot (`A`: the detection back) |
 | `$FF F 0\|1` | flag 0x0200. With the test on and `selftest fail`, the next start shows state 0x09 until a start where one of the two changed |
+| `$GA`, `$SA <scale> <offset>` | answered here: two 16-bit values, unchecked |
+| `$S0 0\|1` | sets (`0`, monochrome) or clears flag 0x0100 |
+| `$FC` | the three counts to 0, and the total of `$GU` counts from 0 again (the session energy stays) |
+| `$FF G 0\|1`, `$FF R 0\|1` | flags 0x0008, 0x0010: as the self-test, with `ground fail` (state 0x07) or `stuck-relay on` (0x08) |
 | `$FF P 0\|1` | flag 0x0040, at once. Detection on, a plug-in reads `cable`: a rating lowers the current and the fourth field of `$GC`; `none` is state 0x10 and `short` 0x0F until the vehicle leaves or a `$FS`; the `$GG` current is 0 |
 
-A start that shows a fault (self-test failed, or `cable short` with the detection on) never reaches the main loop: after
+A start that shows a fault (ground, stuck relay or self-test failed, or `cable short` with the detection on) never reaches the main loop: after
 `$AB` comes an `$AT` with the fault, `$GS` has no vehicle flag, `$SB` is refused, `$FS` makes the state read 0xFE and
 then `$FE` 0x00. `$FF P 0` ends the short-circuit one (the relay then sends `$FE` to the simulator); only a `reboot`
-ends the self-test one.
+ends the three others. An overheating (`$FF T`, flag 0x0400) is looked at once the start is over (not while boot
+locked): 0x0A, `$SB` refused, `$GG` current 0, `$GP` 75.0 °C, an `$AT` at `overheat on|off`.
 
 **Hot controller** (`hot half`, `hot quarter`, `hot off`; change `m3-controller-health`, facts F2 to F5). Going hot lowers
 the current to a half or a quarter of the maximum (32 A: 16 or 8 A; 6 A at least), even when the ESP asked for less, and
@@ -99,7 +110,7 @@ is followed by an `$AT`); the `$GP` ambient sensors read 66.0 (half) or 69.0 °C
 `$AT` carry the current applied. It does not wait for a charge (the controller throttles only while charging), and a
 `reboot` or `$FR` ends it.
 
-Differences from the real controller: an installer write sends no `$AT` of its own; a self-test failing just before a charge is not emulated; the boot lock only changes the reported state (`state`: `locked`), the
+Differences from the real controller: an installer write sends no `$AT` of its own; a self-test failing just before a charge is not emulated, nor a ground or relay fault in the main loop, nor the slow (5 s) answers of an overheated controller; the boot lock only changes the reported state (`state`: `locked`), the
 simulator is not told to stop charging; `$SV` is rejected unless it is one integer.
 
 ## Frame log

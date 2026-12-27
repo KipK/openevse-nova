@@ -747,3 +747,127 @@ async def test_selftest_and_pp_build_commands():
         assert body_of(await ask(rig, "$FF P 1", "02")) == "$OK :02"
         for bad in ("selftest", "pp-build maybe", "level 3", "maximum x", "hwmax 99", "version"):
             assert (await rig.ctl(bad)).startswith("err"), bad
+
+
+# ---- m3-controller-installer-tools 1.3 ---------------------------------------------------------------------------
+@pytest.mark.parametrize("attr,letter,code", [("ground_bad", b"G", 0x07), ("relay_stuck", b"R", 0x08)])
+def test_failed_ground_or_relay_check_at_start_blocks_only_while_the_check_is_on(attr, letter, code):
+    c = ControllerState(FakeClock())
+    setattr(c, attr, True)
+    assert c.state is None  # only a start runs the checks
+    c.reboot()
+    assert c.rewrite_gs(b"$OK 02 0 02 0100") == b"$OK %02x 0 02 4000" % code
+    c.run_command(b"$FS")
+    assert c.state == 0xFE
+    c.run_command(b"$FE")
+    assert c.state == 0x00
+    assert c.handle(b"$FF " + letter + b" 0") == (b"$OK", None)
+    assert c.state == 0x00 and not c.loop_ended  # until a restart
+    c.reboot()
+    assert c.state is None
+    c.handle(b"$FF " + letter + b" 1")
+    c.reboot()
+    assert c.state == code
+
+
+def test_overheating_is_a_fault_without_a_vehicle():
+    c = ControllerState(FakeClock())
+    c.overheat = True
+    assert c.locked and c.rewrite_gs(b"$OK 01 0 01 0000") == b"$OK 01 0 01 4000"  # waiting for `$SB`: not looking
+    assert c.handle(b"$SB") == (b"$OK 0", None)
+    assert c.rewrite_gs(b"$OK 01 0 01 0000") == b"$OK 0a 0 01 0000"
+    assert c.handle(b"$SB") == (b"$OK 1", None)
+    assert c.rewrite_gs(b"$OK 02 0 02 0100") == b"$OK 0a 0 02 0100"  # the vehicle flag is a reading
+    assert c.rewrite_gg(b"$OK 16000 240000 3 0").split()[1] == b"0"
+    assert c.rewrite_gp(b"$OK 250 251 0 0") == b"$OK 750 750 0 0"
+    c.handle(b"$FF T 0")
+    assert c.rewrite_gs(b"$OK 01 0 01 0000") == b"$OK 01 0 01 0000"
+    c.handle(b"$FF T 1")
+    assert c.state == 0x0A
+    c.overheat = False
+    assert c.state == 0x01
+
+
+def test_ga_and_sa_with_and_without_the_sign():
+    c = ControllerState(FakeClock())
+    assert c.handle(b"$GA") == (b"$OK 220 0", None)
+    assert c.handle(b"$SA 214 -135") == (b"$OK", None)
+    assert c.handle(b"$GA") == (b"$OK 214 -135", None)
+    c.sa_signed = False
+    assert c.handle(b"$SA 214 -135") == (b"$OK", None)
+    assert c.handle(b"$GA") == (b"$OK 214 -2865", None)
+    assert c.handle(b"$SA 200 40") == (b"$OK", None) and c.handle(b"$GA") == (b"$OK 200 40", None)
+    c.reboot()
+    assert c.handle(b"$GA") == (b"$OK 200 40", None)  # EEPROM
+    for bad in (b"$SA", b"$SA 214", b"$SA x 0", b"$SA 1 2 3"):
+        assert c.handle(bad) == (b"$NK", None), bad
+
+
+def test_s0_sets_the_display_flag_and_a_mono_build_refuses_it():
+    c = ControllerState(FakeClock())
+    assert c.handle(b"$S0 0") == (b"$OK", None) and c.flags & 0x0100
+    assert c.handle(b"$S0 1") == (b"$OK", None) and not c.flags & 0x0100
+    assert c.handle(b"$S0")[0] == b"$NK"
+    c.set_rgb_build(False)
+    assert c.flags & 0x0100
+    assert c.handle(b"$S0 1") == (b"$NK", None) and c.flags & 0x0100
+
+
+def test_fc_zeroes_the_counters_and_the_energy_total():
+    c = ControllerState(FakeClock())
+    assert c.rewrite_gf(b"$OK 1 2 3") == b"$OK 1 2 3"
+    c.faults = [1, 14, 255]
+    assert c.rewrite_gf(b"$OK 0 0 0") == b"$OK 1 e ff"
+    assert c.rewrite_gu(b"$OK 5000 18000000") == b"$OK 18000000 5000"
+    assert c.handle(b"$FC") == (b"$OK", None)
+    assert c.rewrite_gf(b"$OK 7 7 7") == b"$OK 0 0 0"
+    assert c.rewrite_gu(b"$OK 5000 18000000") == b"$OK 18000000 0"  # the session energy stays
+    assert c.rewrite_gu(b"$OK 5100 18360000") == b"$OK 18360000 100"
+    assert c.rewrite_gu(b"$OK 20 72000") == b"$OK 72000 20"  # a new session in the simulator
+
+
+def test_fc_before_any_energy_read_and_a_build_that_refuses_it():
+    c = ControllerState(FakeClock())
+    c.handle(b"$FC")
+    assert c.rewrite_gu(b"$OK 5000 18000000") == b"$OK 18000000 0"
+    old = ControllerState(FakeClock())
+    old.fc_build, old.faults = False, [1, 0, 0]
+    assert old.handle(b"$FC") == (b"$NK", None) and old.faults == [1, 0, 0]
+
+
+@arun
+async def test_new_writes_and_controls_on_the_wire():
+    async with Rig(strict=True, augment=True) as rig:
+        await ask(rig, "$SB", "01")
+        assert await rig.ctl("ammeter 180 -135") == "ok"
+        assert body_of(await ask(rig, "$GA", "02")) == "$OK 180 -135 :02"
+        assert await rig.ctl("sa-build unsigned") == "ok"
+        assert await rig.ctl("drop-write") == "ok"
+        await rig.esp.send(Rig.frame("$SA 190 -135 :03"))
+        await asyncio.sleep(0.2)
+        assert b":03^" not in bytes(rig.esp.rx)
+        assert body_of(await ask(rig, "$GA", "04")) == "$OK 190 -2865 :04"
+        assert await rig.ctl("faults 1 2 3") == "ok"
+        assert " faults=1,2,3 " in await rig.ctl("state") + " "
+        assert await rig.ctl("fc-build off") == "ok"
+        assert body_of(await ask(rig, "$FC", "05")) == "$NK :05"
+        assert await rig.ctl("fc-build on") == "ok"
+        assert body_of(await ask(rig, "$FC", "06")) == "$OK :06"
+        assert await rig.ctl("rgb-build off") == "ok"
+        assert body_of(await ask(rig, "$S0 1", "07")) == "$NK :07"
+        assert rig.evse.rx == b""  # none of them reaches the simulator
+
+        assert await rig.ctl("overheat on") == "ok"
+        assert await rig.esp.wait_rx(Rig.frame("$AT 0a 01 32 0000"))
+        assert await rig.ctl("overheat off") == "ok"
+        assert await rig.esp.wait_rx(Rig.frame("$AT 01 01 32 0000"))
+        assert await rig.ctl("ground fail") == "ok"
+        assert await rig.ctl("reboot") == "ok"
+        assert await rig.esp.wait_rx(Rig.frame("$AT 07 01 32 4000"))
+        assert await rig.ctl("ground ok") == "ok"
+        assert await rig.ctl("stuck-relay on") == "ok"
+        assert await rig.ctl("reboot") == "ok"
+        assert await rig.esp.wait_rx(Rig.frame("$AT 08 01 32 4000"))
+        for bad in ("ammeter 1", "ammeter x 0", "faults 1 2", "faults 1 2 300", "ground", "stuck-relay maybe",
+                    "overheat", "sa-build no", "fc-build", "rgb-build 1"):
+            assert (await rig.ctl(bad)).startswith("err"), bad

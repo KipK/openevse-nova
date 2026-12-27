@@ -18,6 +18,9 @@ RECONNECT_S = 0.25
 # Seconds from a `$FR` to its `$AB` (--augment). The controller source puts the `$AB` about 4.5-9 s after a `$FR`
 # (m1-debug-console task 1.2); the simulator emits none, so the relay stands in. Unmeasured on a real controller (L3).
 FR_BOOT_DELAY_S = 5.0
+# Control commands that set the emulated controller up (--augment).
+SETUP_COMMANDS = ("cable", "selftest", "ground", "stuck-relay", "overheat", "pp-build", "sa-build", "fc-build",
+                  "rgb-build", "version", "level", "maximum", "hwmax", "ammeter", "faults")
 
 
 def checksum(data: bytes, marker: bytes = b"^") -> int:
@@ -301,7 +304,7 @@ class Relay:
         if result is None:
             return False
         reply, sc = result
-        await self._answer(reply, seq, with_chk, raw, name in (b"$FF", b"$SL"))
+        await self._answer(reply, seq, with_chk, raw, name in (b"$FF", b"$SL", b"$SA", b"$S0", b"$FC"))
         if sc is not None:
             await self._send_internal_sc(sc)
         if self.ctl.loop_ended:
@@ -464,13 +467,29 @@ class Relay:
         """The control commands that set the emulated controller up (augment)."""
         ctl, word = self.ctl, words[0] if words else ""
         amps = int(word) if word.isdigit() else 0
-        before = ctl.applied
+        before, state = ctl.applied, ctl.state
         if cmd == "cable" and len(words) == 1 and (word in ("none", "short") or amps in CABLE_RATINGS):
             ctl.cable = None if word == "none" else amps  # "short" has no digits: 0
         elif cmd == "selftest" and words in (["ok"], ["fail"]):
             ctl.selftest_fails = word == "fail"
+        elif cmd == "ground" and words in (["ok"], ["fail"]):
+            ctl.ground_bad = word == "fail"
+        elif cmd == "stuck-relay" and words in (["on"], ["off"]):
+            ctl.relay_stuck = word == "on"
+        elif cmd == "overheat" and words in (["on"], ["off"]):
+            ctl.overheat = word == "on"
         elif cmd == "pp-build" and words in (["on"], ["off"]):
             ctl.pp_build = word == "on"
+        elif cmd == "sa-build" and words in (["signed"], ["unsigned"]):
+            ctl.sa_signed = word == "signed"
+        elif cmd == "fc-build" and words in (["on"], ["off"]):
+            ctl.fc_build = word == "on"
+        elif cmd == "rgb-build" and words in (["on"], ["off"]):
+            ctl.set_rgb_build(word == "on")
+        elif cmd == "ammeter" and len(words) == 2 and all(w.removeprefix("-").isdigit() for w in words):
+            ctl.ammeter = (int(words[0]), int(words[1]))
+        elif cmd == "faults" and len(words) == 3 and all(w.isdigit() and int(w) <= 255 for w in words):
+            ctl.faults = [int(w) for w in words]
         elif cmd == "version" and len(words) == 1:
             ctl.version = None if word == "off" else word.encode()
         elif cmd == "level" and words in (["1"], ["2"]):
@@ -484,6 +503,8 @@ class Relay:
         self.log_event(f"controller set: {cmd} {' '.join(words)}")
         if ctl.applied != before:
             await self._send_internal_sc(ctl.applied)
+        if cmd == "overheat" and ctl.state != state:  # the main loop tells of it at once
+            await self._send_at()
         return "ok"
 
     async def command(self, text: str) -> str | None:
@@ -500,7 +521,7 @@ class Relay:
                 if not self.ctl:
                     return "err augment off"
                 self.drop_write = True
-            elif cmd in ("cable", "selftest", "pp-build", "version", "level", "maximum", "hwmax"):
+            elif cmd in SETUP_COMMANDS:
                 if not self.ctl:
                     return "err augment off"
                 return await self._set_controller(cmd, rest.split())
