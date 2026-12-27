@@ -52,9 +52,9 @@ HEARTBEAT_EXPIRED = re.compile(r"^\s*(\d+) .*EVENT heartbeat expired", re.M)
 LIMIT_MA = 12_000
 JSON = {"Content-Type": "application/json"}
 SCHEDULE = "/api/v1/schedule"
-NO_SCHEDULE = {"enabled": False, "slots": [], "sun_outside": False, "goal_wh": None, "time_zone": None}
+NO_SCHEDULE = {"enabled": False, "slots": [], "sun_outside": False, "goal_wh": None, "random_start_min": 0, "time_zone": None}
 NIGHTS = {"enabled": True, "slots": [{"days": 127, "start_minute": 1320, "end_minute": 360}], "sun_outside": False,
-          "goal_wh": None, "time_zone": {"name": "Asia/Kolkata", "offset_min": 330, "summer": None}}
+          "goal_wh": None, "random_start_min": 0, "time_zone": {"name": "Asia/Kolkata", "offset_min": 330, "summer": None}}
 LOADED = re.compile(r"Loaded app from partition at offset")
 
 

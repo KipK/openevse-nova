@@ -130,6 +130,7 @@ pub fn schedule_digest(schedule: &Schedule) -> u64 {
         sun_outside,
         goal_wh,
         zone,
+        random_start_min,
     } = *schedule;
     let mut d = Digest::new();
     d.write_bool(enabled);
@@ -142,6 +143,7 @@ pub fn schedule_digest(schedule: &Schedule) -> u64 {
     d.write_bool(sun_outside);
     d.write_bool(goal_wh.is_some());
     d.write_u32(goal_wh.unwrap_or(0));
+    d.write(&[random_start_min]);
     d.write_bool(zone.is_some());
     if let Some(Zone {
         name,

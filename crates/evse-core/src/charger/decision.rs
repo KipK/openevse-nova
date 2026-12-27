@@ -7,7 +7,7 @@ use core::num::NonZeroU64;
 
 use super::energy::Session;
 use super::types::{BoostView, Mode, Rejected, ScheduleStatus, BOOST_MAX_S, BOOST_MIN_S};
-use crate::schedule::{in_slot, local_time, next_change, Schedule};
+use crate::schedule::{in_force_and_next_change, local_time, Schedule};
 
 /// Who decides in a control turn. The caps and the other gates apply whoever it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,7 +26,7 @@ pub(super) enum Decision {
 pub(super) struct Scheduled {
     /// The schedule is on, with a slot and a zone.
     pub on: bool,
-    /// `false` while the time is unknown.
+    /// In force: `false` during the random delay of a start, and while the time is unknown.
     pub in_slot: bool,
     pub goal_reached: bool,
     /// The sun may decide outside the slots: the option, with solar charging enabled.
@@ -62,10 +62,13 @@ struct Minute {
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Slotted {
     schedule: Schedule,
-    /// Worked out once a minute, the edge ahead less often: [`next_change`] judges hundreds of
-    /// instants. Offsets and edges are whole minutes, so the answer holds for all of it. `None`:
-    /// schedule off, or no time.
+    /// Worked out once a minute, the change ahead less often: [`in_force_and_next_change`] judges
+    /// hundreds of instants. Offsets, edges and delays are whole minutes, so the answer holds for
+    /// all of it. `None`: schedule off, or no time.
     minute: Option<Minute>,
+    /// Times the change ahead was worked out.
+    #[cfg(test)]
+    walks: u32,
 }
 
 impl Slotted {
@@ -83,7 +86,7 @@ impl Slotted {
     }
 
     /// Reads the slots at `unix_s`, `None` while the time is unknown.
-    pub(super) fn follow(&mut self, unix_s: Option<u64>) {
+    pub(super) fn follow(&mut self, unix_s: Option<u64>, seed: u32) {
         let zone = self.schedule.zone.filter(|_| self.on());
         let (Some(unix_s), Some(zone)) = (unix_s, zone) else {
             self.minute = None;
@@ -93,19 +96,37 @@ impl Slotted {
         if self.minute.is_some_and(|m| m.unix_min == unix_min) {
             return;
         }
-        let (local, slots) = (local_time(unix_s, &zone), &self.schedule.slots);
-        let now_minute = local.week_minute();
-        // The next minute of the same week, without a clock change: the edge ahead is the same.
-        let same_edge = self
-            .minute
-            .filter(|m| m.unix_min.saturating_add(1) == unix_min && m.now_minute + 1 == now_minute)
-            .and_then(|m| m.next_minute)
-            .filter(|next| *next > u32::from(now_minute));
+        let now_minute = local_time(unix_s, &zone).week_minute();
+        // The next minute of the same week, without a clock change and with the change still
+        // ahead: it is the same one, and so is what is in force.
+        let kept = self.minute.filter(|m| {
+            m.unix_min.saturating_add(1) == unix_min
+                && m.now_minute + 1 == now_minute
+                && m.next_minute
+                    .is_some_and(|next| next > u32::from(now_minute))
+        });
+        let (in_slot, next_minute) = match kept {
+            Some(m) => (m.in_slot, m.next_minute),
+            None => {
+                #[cfg(test)]
+                {
+                    self.walks += 1;
+                }
+                // Once for both answers: at an edge, one search more than without a window.
+                in_force_and_next_change(
+                    unix_s,
+                    &zone,
+                    &self.schedule.slots,
+                    self.schedule.random_start_min,
+                    seed,
+                )
+            }
+        };
         self.minute = Some(Minute {
             unix_min,
-            in_slot: in_slot(local, slots),
+            in_slot,
             now_minute,
-            next_minute: same_edge.or_else(|| next_change(unix_s, &zone, slots)),
+            next_minute,
         });
     }
 
@@ -170,6 +191,8 @@ impl Boost {
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
+
     use super::*;
     use crate::schedule::{Change, Slot, Slots, Summer, Zone, ZoneName};
 
@@ -213,6 +236,7 @@ mod tests {
             slots: Slots::new(&[slot]).unwrap(),
             sun_outside: false,
             goal_wh: Some(10_000),
+            random_start_min: 0,
             zone: Some(Zone {
                 name: ZoneName::new("UTC").unwrap(),
                 offset_min: 0,
@@ -222,12 +246,26 @@ mod tests {
         slotted
     }
 
+    impl Slotted {
+        /// The minute of Monday at which the slot of 01:00 is in force.
+        fn opens_after(&self, monday: u64, seed: u32) -> u32 {
+            let mut anew = *self;
+            (60..120)
+                .find(|m| {
+                    anew.minute = None;
+                    anew.follow(Some(monday + u64::from(*m) * 60), seed);
+                    anew.minute.is_some_and(|m| m.in_slot)
+                })
+                .expect("in force")
+        }
+    }
+
     #[test]
     fn a_changed_schedule_forgets_the_minute() {
         // A Monday, 01:00:05.
         let monday = 1_798_419_605;
         let mut s = slotted();
-        s.follow(Some(monday));
+        s.follow(Some(monday), 0);
         let status = s.status(None);
         assert_eq!(
             (status.in_slot, status.now_minute, status.next_minute),
@@ -241,14 +279,14 @@ mod tests {
         }])
         .unwrap();
         s.set(later);
-        s.follow(Some(monday));
+        s.follow(Some(monday), 0);
         let status = s.status(None);
         assert_eq!(
             (status.in_slot, status.next_minute),
             (Some(false), Some(61))
         );
         // The time is lost: no answer is kept.
-        s.follow(None);
+        s.follow(None, 0);
         assert_eq!(s.status(None).in_slot, None);
     }
 
@@ -280,15 +318,41 @@ mod tests {
         let slots = [slot(0x40, 130, 170), slot(0x15, 1_320, 360)];
         s.schedule.slots = Slots::new(&slots).unwrap();
         // Monday 22 March and Monday 25 October 2027, UTC.
-        for monday in [1_805_673_600, 1_824_422_400] {
-            s.minute = None;
-            for minute in 0..15 * 1_440 {
-                let unix_s = monday + minute * 60;
-                let mut anew = Slotted { minute: None, ..s };
-                s.follow(Some(unix_s));
-                anew.follow(Some(unix_s));
-                assert_eq!(s.minute, anew.minute, "{unix_s}");
+        for (window, seed) in [(0, 0), (45, 7), (60, 0x12_3456)] {
+            s.schedule.random_start_min = window;
+            for monday in [1_805_673_600, 1_824_422_400] {
+                s.minute = None;
+                for minute in 0..15 * 1_440 {
+                    let unix_s = monday + minute * 60;
+                    let mut anew = Slotted { minute: None, ..s };
+                    s.follow(Some(unix_s), seed);
+                    anew.follow(Some(unix_s), seed);
+                    assert_eq!(s.minute, anew.minute, "{window} {unix_s}");
+                }
             }
+        }
+    }
+
+    /// Design D6: nothing is worked out while the change ahead is still ahead, delay or not.
+    #[test]
+    fn no_walk_while_the_next_change_is_ahead() {
+        for window in [0, 30] {
+            let mut s = slotted();
+            s.schedule.random_start_min = window;
+            // A Monday, 00:00:00; the slot is 01:00 to 02:00.
+            let monday = 1_798_416_000;
+            let mut walked_at = std::vec::Vec::new();
+            for second in 0..3 * 3_600 {
+                let walks = s.walks;
+                s.follow(Some(monday + second), 0);
+                if s.walks != walks {
+                    walked_at.push(second / 60);
+                }
+            }
+            // The first turn, the start with its delay (not the planned one) and the end.
+            let opens = u64::from(s.opens_after(monday, 0));
+            assert_eq!(walked_at, [0, opens, 120], "{window}");
+            assert_eq!(opens > 60, window > 0);
         }
     }
 
@@ -297,7 +361,7 @@ mod tests {
         let off = |change: fn(&mut Schedule)| {
             let mut s = slotted();
             change(&mut s.schedule);
-            s.follow(Some(1_798_419_605));
+            s.follow(Some(1_798_419_605), 0);
             let session = Some(Session {
                 energy_wh: 20_000,
                 charge_s: 0,

@@ -201,6 +201,7 @@ impl ScheduleFields {
             sun_outside: self.sun_outside,
             goal_wh: self.goal_wh,
             zone,
+            random_start_min: 0,
         })
     }
 }

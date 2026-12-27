@@ -10,7 +10,7 @@ use evse_core::charger::{
     TEMPORARY_MIN_S,
 };
 use evse_core::measurement::RangeUnit;
-use evse_core::schedule::{Schedule, Slot, MAX_GOAL_WH, MIN_GOAL_WH};
+use evse_core::schedule::{Schedule, Slot, MAX_GOAL_WH, MAX_RANDOM_START_MIN, MIN_GOAL_WH};
 use evse_core::shedding::{Fallback, Settings as Shedding};
 use evse_core::solar::{Battery, Reference, Settings as Solar};
 
@@ -314,6 +314,11 @@ pub fn validate_schedule(s: &Schedule) -> Result<(), FieldError> {
     if let Some(wh) = s.goal_wh {
         range_u32("goal_wh", wh, &(MIN_GOAL_WH..=MAX_GOAL_WH))?;
     }
+    range_u32(
+        "random_start_min",
+        u32::from(s.random_start_min),
+        &(0..=u32::from(MAX_RANDOM_START_MIN)),
+    )?;
     if s.zone.as_ref().is_some_and(|z| !z.is_valid()) {
         return Err(FieldError::format("time_zone", "a valid time zone rule"));
     }

@@ -78,6 +78,8 @@ fn parse(body: &[u8]) -> Result<Schedule, ApiError> {
         slots: Slots::new(&slots).ok_or(too_many)?,
         sun_outside: r.sun_outside,
         goal_wh: r.goal_wh,
+        // Not `narrow8`: its 0 is a valid window.
+        random_start_min: u8::try_from(r.random_start_min).unwrap_or(u8::MAX),
         zone: r.time_zone.map(zone).transpose()?,
     };
     validate_schedule(&schedule).map_err(invalid_field)?;
@@ -158,6 +160,7 @@ struct ScheduleDocument<'a> {
     slots: Vec<SlotDoc, MAX_SLOTS>,
     sun_outside: bool,
     goal_wh: Option<u32>,
+    random_start_min: u8,
     time_zone: Option<ZoneDoc<'a>>,
 }
 
@@ -177,6 +180,7 @@ pub fn render(schedule: &Schedule, buf: &mut [u8]) -> Result<Reply, BufferFull> 
         slots,
         sun_outside: schedule.sun_outside,
         goal_wh: schedule.goal_wh,
+        random_start_min: schedule.random_start_min,
         time_zone: schedule.zone.as_ref().map(|z| ZoneDoc {
             name: z.name.as_str(),
             offset_min: z.offset_min,

@@ -659,7 +659,11 @@ fn encode_user(u: &UserRecord) -> Result<RecordBytes, FieldError> {
     };
     let validated = validate_user_record(u);
     let readable = |bytes: &[u8]| decode_user_record(bytes).is_ok();
-    codec::encode_despite_entries(&stored, &UserEntries { vehicle_limit }, validated, readable)
+    let entries = UserEntries {
+        vehicle_limit,
+        random_start_min: u.schedule.random_start_min,
+    };
+    codec::encode_despite_entries(&stored, &entries, validated, readable)
 }
 
 /// Where a session limit is stored: in the fixed part, or in its entry when it is one of the car.
@@ -729,7 +733,11 @@ pub fn decode_user(bytes: &[u8]) -> Result<UserSettings, DecodeError> {
 /// the whole record unreadable.
 #[inline(never)]
 pub fn decode_user_record(bytes: &[u8]) -> Result<UserRecord, DecodeError> {
-    let (u, UserEntries { vehicle_limit }) = codec::decode::<schema::User>(bytes)?;
+    let (u, entries) = codec::decode::<schema::User>(bytes)?;
+    let UserEntries {
+        vehicle_limit,
+        random_start_min,
+    } = entries;
     let vehicle_limit = vehicle_limit.map(SessionLimit::from);
     if let Some(limit) = &vehicle_limit {
         // Also when the fixed part holds a limit, which is then the one that is read.
@@ -779,6 +787,7 @@ pub fn decode_user_record(bytes: &[u8]) -> Result<UserRecord, DecodeError> {
             sun_outside: u.schedule_sun_outside,
             goal_wh: u.schedule_goal_wh,
             zone,
+            random_start_min,
         },
     };
     validate_user_record(&record).map_err(DecodeError::Invalid)?;

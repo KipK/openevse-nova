@@ -64,6 +64,7 @@ fn on(one: Slot) -> Schedule {
         slots: Slots::new(&[one]).unwrap(),
         sun_outside: false,
         goal_wh: None,
+        random_start_min: 0,
         zone: Some(paris()),
     }
 }
@@ -75,8 +76,14 @@ fn night() -> Schedule {
 
 fn body(enabled: bool, slots: &str, goal: &str, zone: &str) -> String {
     format!(
-        r#"{{"enabled":{enabled},"slots":[{slots}],"sun_outside":false,"goal_wh":{goal},"time_zone":{zone}}}"#
+        r#"{{"enabled":{enabled},"slots":[{slots}],"sun_outside":false,"goal_wh":{goal},"random_start_min":0,"time_zone":{zone}}}"#
     )
+}
+
+/// [`body`] with this random start window in place of 0.
+fn with_window(body: &str, window: &str) -> String {
+    let member = format!(r#""random_start_min":{window},"#);
+    body.replace(r#""random_start_min":0,"#, &member)
 }
 
 const NIGHT: &str = r#"{"days":127,"start_minute":1320,"end_minute":360}"#;
@@ -318,6 +325,59 @@ fn scenario_turned_off_in_mode_scheduled() {
 }
 
 #[test]
+fn scenario_random_start_stored() {
+    let mut stored = night();
+    let mut observer = RevisionObserver::new();
+    let before = observer.observe(schedule_digest(&stored));
+    let document = with_window(&body(true, NIGHT, "null", PARIS), "30");
+    let ex = put(&mut stored, Mode::Normal, &document, "random_start");
+    assert_eq!((ex.status, ex.body.as_str()), (200, document.as_str()));
+    assert_eq!(get(&stored, "random_start_read").body, document);
+    assert!(observer.observe(schedule_digest(&stored)) > before);
+}
+
+#[test]
+fn scenario_random_start_too_long() {
+    // 256 would be off if it were truncated to a byte.
+    for window in ["61", "256", "4294967295"] {
+        let mut stored = night();
+        let document = with_window(&body(true, NIGHT, "null", PARIS), window);
+        let ex = put(
+            &mut stored,
+            Mode::Normal,
+            &document,
+            "random_start_too_long",
+        );
+        assert_eq!(
+            (ex.status, ex.body.as_str()),
+            (
+                422,
+                r#"{"error":{"code":"invalid_field","field":"random_start_min","min":0,"max":60}}"#
+            ),
+            "{window}"
+        );
+        assert_eq!(stored, night());
+    }
+}
+
+#[test]
+fn scenario_random_start_left_out() {
+    let mut stored = Schedule {
+        random_start_min: 30,
+        ..night()
+    };
+    let document = body(true, NIGHT, "null", PARIS).replace(r#""random_start_min":0,"#, "");
+    let ex = put(
+        &mut stored,
+        Mode::Normal,
+        &document,
+        "random_start_left_out",
+    );
+    assert_eq!(ex.status, 400, "{}", ex.body);
+    assert_eq!(stored.random_start_min, 30);
+}
+
+#[test]
 fn scenario_cleared() {
     let mut stored = night();
     let cleared = body(false, "", "null", "null");
@@ -332,7 +392,7 @@ fn scenario_largest_body() {
     let widest = r#"{"days":127,"start_minute":1439,"end_minute":1439}"#;
     // 40 characters, each of them two bytes on the wire.
     let zone = PARIS.replace("Europe/Paris", &r#"\""#.repeat(40));
-    let document = body(true, &[widest; 6].join(","), "200000", &zone);
+    let document = with_window(&body(true, &[widest; 6].join(","), "200000", &zone), "60");
     assert!(document.len() <= 1024, "{} B", document.len());
     let mut stored = Schedule::default();
     let ex = put(&mut stored, Mode::Normal, &document, "largest");
@@ -368,6 +428,10 @@ proptest! {
 fn every_member_of_the_document_moves_the_revision() {
     let base = night();
     let mut others = vec![
+        Schedule {
+            random_start_min: 1,
+            ..base
+        },
         Schedule {
             enabled: false,
             ..base

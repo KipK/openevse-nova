@@ -993,7 +993,7 @@ paths:
               examples:
                 never_set:
                   summary: "Never set, or cleared"
-                  value: {enabled: false, slots: [], sun_outside: false, goal_wh: null, time_zone: null}
+                  value: {enabled: false, slots: [], sun_outside: false, goal_wh: null, random_start_min: 0, time_zone: null}
                 two_slots:
                   summary: "Scenario: Two slots"
                   value:
@@ -1003,6 +1003,7 @@ paths:
                       - {days: 96, start_minute: 0, end_minute: 0}
                     sun_outside: true
                     goal_wh: 15000
+                    random_start_min: 30
                     time_zone:
                       name: Europe/Paris
                       offset_min: 60
@@ -1018,6 +1019,7 @@ paths:
                       - {days: 127, start_minute: 1320, end_minute: 360}
                     sun_outside: false
                     goal_wh: null
+                    random_start_min: 0
                     time_zone: {name: Asia/Kolkata, offset_min: 330, summer: null}
         "403":
           $ref: "#/components/responses/OriginRejected"
@@ -1052,6 +1054,7 @@ paths:
                     - {days: 96, start_minute: 0, end_minute: 0}
                   sun_outside: true
                   goal_wh: 15000
+                  random_start_min: 30
                   time_zone:
                     name: Europe/Paris
                     offset_min: 60
@@ -1061,7 +1064,7 @@ paths:
                       end: {month: 10, week: 5, weekday: 7, minute: 180}
               cleared:
                 summary: "Scenario: Cleared"
-                value: {enabled: false, slots: [], sun_outside: false, goal_wh: null, time_zone: null}
+                value: {enabled: false, slots: [], sun_outside: false, goal_wh: null, random_start_min: 0, time_zone: null}
               on_without_time_zone:
                 summary: "Scenario: On without a time zone (422)"
                 value:
@@ -1070,6 +1073,7 @@ paths:
                     - {days: 127, start_minute: 1320, end_minute: 360}
                   sun_outside: false
                   goal_wh: null
+                  random_start_min: 0
                   time_zone: null
               seventh_slot:
                 summary: "Scenario: Seventh slot (422)"
@@ -1085,10 +1089,11 @@ paths:
                     - {days: 1, start_minute: 720, end_minute: 780}
                   sun_outside: false
                   goal_wh: null
+                  random_start_min: 0
                   time_zone: null
               invalid_missing_goal:
                 summary: Missing field, null is written out (400)
-                value: {enabled: false, slots: [], sun_outside: false, time_zone: null}
+                value: {enabled: false, slots: [], sun_outside: false, random_start_min: 0, time_zone: null}
       responses:
         "200":
           description: Stored and applied.
@@ -1099,7 +1104,7 @@ paths:
               examples:
                 cleared:
                   summary: "Scenario: Cleared"
-                  value: {enabled: false, slots: [], sun_outside: false, goal_wh: null, time_zone: null}
+                  value: {enabled: false, slots: [], sun_outside: false, goal_wh: null, random_start_min: 0, time_zone: null}
         "400":
           $ref: "#/components/responses/InvalidBody"
         "401":
@@ -1135,7 +1140,8 @@ paths:
           description: |
             A value is outside its range or format, or the schedule is on without a slot or a zone.
             `field` is `slots` (more than 6, a slot without a day or with a minute above 1439, or
-            none while on), `goal_wh` or `time_zone` (missing while on, or an invalid rule or name).
+            none while on), `goal_wh`, `random_start_min` (above 60) or `time_zone` (missing while on,
+            or an invalid rule or name).
             Nothing changed.
           content:
             application/json:
@@ -1164,6 +1170,14 @@ paths:
                       field: goal_wh
                       min: 1000
                       max: 200000
+                random_start_too_long:
+                  summary: "Scenario: Random start too long"
+                  value:
+                    error:
+                      code: invalid_field
+                      field: random_start_min
+                      min: 0
+                      max: 60
         "503":
           $ref: "#/components/responses/Busy"
   /api/v1/events:
@@ -7181,8 +7195,9 @@ components:
         in_slot:
           type: [boolean, "null"]
           description: |
-            The present local time is in a slot, whatever the goal and the mode; null while the
-            schedule is off, or the time or the time zone is unknown.
+            The present local time is in a slot, whatever the goal and the mode; false during the
+            random delay of a start (`random_start_min`); null while the schedule is off, or the
+            time or the time zone is unknown.
         goal_reached:
           type: boolean
           description: |
@@ -7203,11 +7218,12 @@ components:
             The next existing local time at which `in_slot` changes; 10080 or more is in a later
             week. In the repeated hour it can be below `now_minute`. Null with `in_slot`, and when
             `in_slot` does not change (no slot, or slots that cover the whole week). It says when a
-            slot starts or ends, not that a charge will start then.
+            slot starts or ends, not that a charge will start then. Before a slot and during the
+            random delay of its start, it is the end of that delay.
     Schedule:
       type: object
       additionalProperties: false
-      required: [enabled, slots, sun_outside, goal_wh, time_zone]
+      required: [enabled, slots, sun_outside, goal_wh, random_start_min, time_zone]
       properties:
         enabled:
           type: boolean
@@ -7224,6 +7240,14 @@ components:
           minimum: 1000
           maximum: 200000
           description: Energy from plug-in after which the slots add nothing; null without a goal.
+        random_start_min:
+          type: integer
+          minimum: 0
+          maximum: 60
+          description: |
+            Each start of a slot is delayed by up to this many minutes, and by at most half the
+            time to the next moment outside every slot, by a time that differs from one charger to
+            the next; 0 is off. The end of a slot does not move.
         time_zone:
           oneOf:
             - $ref: "#/components/schemas/TimeZone"
@@ -7311,7 +7335,7 @@ components:
     ScheduleUpdate:
       type: object
       additionalProperties: false
-      required: [enabled, slots, sun_outside, goal_wh, time_zone]
+      required: [enabled, slots, sun_outside, goal_wh, random_start_min, time_zone]
       description: |
         The whole document. The schema states type-level bounds only; a violation is 400. Range
         rules are those of `Schedule`; a value that breaks one is 422 `invalid_field`.
@@ -7330,6 +7354,11 @@ components:
           minimum: 0
           maximum: 4294967295
           description: 1000 to 200000 Wh, or null.
+        random_start_min:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+          description: 0 to 60 minutes; 0 is off.
         time_zone:
           oneOf:
             - $ref: "#/components/schemas/TimeZoneUpdate"

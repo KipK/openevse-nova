@@ -606,9 +606,26 @@ fn schedule_details(s: &Schedule) -> String {
     if s.sun_outside {
         out.push_str(", sun outside");
     }
+    if s.random_start_min > 0 {
+        out.push_str(&format!(", random start {} min", s.random_start_min));
+    }
     match &s.zone {
         Some(z) => out.push_str(&format!(", zone {}", z.name.as_str())),
         None => out.push_str(", no zone"),
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_random_start_window_is_shown() {
+        let schedule = Schedule {
+            random_start_min: 30,
+            ..Schedule::default()
+        };
+        assert!(schedule_details(&schedule).contains(", random start 30 min"));
+    }
 }

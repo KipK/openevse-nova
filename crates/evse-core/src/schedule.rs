@@ -1,6 +1,10 @@
 //! Local time and the weekly slots of mode Scheduled (change `m2-schedule-boost`, design D2,
 //! D3). Pure: the UTC time comes in, nothing is read or kept here.
 //!
+//! A slot can start after a random delay (change `m3-schedule-random-start`, design D1 to D3): the
+//! delay is computed from the instant of the start and the charger's seed, never drawn nor kept.
+//! The slots are **in force** in a slot, once that delay has passed.
+//!
 //! Weekdays are 1 = Monday to 7 = Sunday; in a slot's `days`, Monday is the bit of value 1.
 //! Every function is total: a value out of its bounds gives a wrong answer, never a panic.
 
@@ -20,6 +24,8 @@ pub const MAX_GOAL_WH: u32 = 200_000;
 pub const DAY_MINUTES: u16 = 1_440;
 /// Minutes of a week.
 pub const WEEK_MINUTES: u16 = 7 * DAY_MINUTES;
+/// Largest random start window, min.
+pub const MAX_RANDOM_START_MIN: u8 = 60;
 
 /// The display name of a zone: 1 to 40 printable ASCII bytes. It has no effect on the time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -162,16 +168,19 @@ pub struct Schedule {
     /// [`MIN_GOAL_WH`] to [`MAX_GOAL_WH`], counted from plug-in.
     pub goal_wh: Option<u32>,
     pub zone: Option<Zone>,
+    /// A slot starts up to this much later, 0 (off) to [`MAX_RANDOM_START_MIN`].
+    pub random_start_min: u8,
 }
 
 impl Schedule {
-    /// Each slot, the goal and the zone valid; while on, at least one slot and a zone.
+    /// Each slot, the goal, the zone and the window valid; while on, at least one slot and a zone.
     pub fn is_valid(&self) -> bool {
         self.slots.as_slice().iter().all(Slot::is_valid)
             && self
                 .goal_wh
                 .is_none_or(|g| (MIN_GOAL_WH..=MAX_GOAL_WH).contains(&g))
             && self.zone.is_none_or(|z| z.is_valid())
+            && self.random_start_min <= MAX_RANDOM_START_MIN
             && (!self.enabled || (!self.slots.as_slice().is_empty() && self.zone.is_some()))
     }
 }
@@ -206,7 +215,7 @@ impl LocalTime {
 const DAY_S: i64 = 86_400;
 /// The end of year 9999: a later time is taken as this one, so that no sum overflows.
 const MAX_UNIX_S: u64 = 253_402_300_799;
-/// How far [`next_change`] looks.
+/// How far [`edge`] looks.
 const HORIZON_S: i64 = 15 * DAY_S;
 
 /// Days from 1970-01-01 to a date of the proleptic Gregorian calendar (H. Hinnant's method).
@@ -317,29 +326,25 @@ pub fn in_slot(at: LocalTime, slots: &Slots) -> bool {
     })
 }
 
-/// The first existing time after `unix_s`, within 15 days, at which [`in_slot`] changes
-/// (`next_minute` of the state): local minutes from Monday 00:00 of the week of `unix_s`,
-/// [`WEEK_MINUTES`] or more in a later week. `None` if it does not change.
+/// The first existing instant after `after_s`, within 15 days of it, at which [`in_slot`]
+/// changes. `None` if it does not change.
 ///
 /// The answer can only be an edge of a slot, read with either offset, or a clock change: with
 /// 6 slots that is at most 6 slots x 21 days x 2 edges x 2 offsets = 504 candidates and 8
 /// changes, each judged in a few dozen operations.
-pub fn next_change(unix_s: u64, zone: &Zone, slots: &Slots) -> Option<u32> {
-    let now_s = unix_s.min(MAX_UNIX_S) as i64;
-    let offsets = Offsets::around(zone, now_s);
-    let now = offsets.local(now_s);
+fn edge(offsets: &Offsets, slots: &Slots, after_s: i64) -> Option<i64> {
+    let now = offsets.local(after_s);
     let inside = in_slot(now, slots);
-    let last_s = now_s.div_euclid(60) * 60 + HORIZON_S;
+    let last_s = after_s.div_euclid(60) * 60 + HORIZON_S;
     let mut next_s: Option<i64> = None;
     let mut consider = |at_s: i64| {
-        if at_s > now_s
+        if at_s > after_s
             && at_s <= next_s.unwrap_or(last_s)
             && in_slot(offsets.local(at_s), slots) != inside
         {
             next_s = Some(at_s);
         }
     };
-
     for (at_s, _) in offsets.changes.iter().flatten() {
         consider(*at_s);
     }
@@ -360,8 +365,90 @@ pub fn next_change(unix_s: u64, zone: &Zone, slots: &Slots) -> Option<u32> {
         }
     }
 
+    next_s
+}
+
+/// The finaliser of splitmix64: chargers with neighbouring seeds get unrelated delays.
+fn mix(seed: u32, start_min: u64) -> u64 {
+    let mut z = (u64::from(seed) << 32) ^ start_min;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+/// When the delay of the start at `start_s`, a whole minute, ends: after at most the window and
+/// half the time to the next moment outside every slot.
+fn opens(offsets: &Offsets, slots: &Slots, start_s: i64, window_min: u8, seed: u32) -> i64 {
+    if window_min == 0 {
+        return start_s;
+    }
+    let window = i64::from(window_min);
+    let bound =
+        edge(offsets, slots, start_s).map_or(window, |end| window.min((end - start_s) / 120));
+    let delay_min = mix(seed, (start_s / 60) as u64) % (bound.max(0) as u64 + 1);
+    start_s + delay_min as i64 * 60
+}
+
+/// The end of the delay that holds back `now_s`, an instant in a slot; `None` if none does.
+fn delayed_until(
+    offsets: &Offsets,
+    slots: &Slots,
+    now_s: i64,
+    window_min: u8,
+    seed: u32,
+) -> Option<i64> {
+    if window_min == 0 {
+        return None;
+    }
+    let minute_s = now_s.div_euclid(60) * 60;
+    // An earlier start has its delay behind it.
+    let start_s = (0..=i64::from(window_min))
+        .map(|back| minute_s - back * 60)
+        .find(|s| !in_slot(offsets.local(s - 60), slots))?;
+    Some(opens(offsets, slots, start_s, window_min, seed)).filter(|end| *end > now_s)
+}
+
+/// Whether the slots are in force at `unix_s`: in a slot, and past the random delay of its start.
+/// For the tests: production reads this with the next change, from [`in_force_and_next_change`].
+pub fn in_force(unix_s: u64, zone: &Zone, slots: &Slots, window_min: u8, seed: u32) -> bool {
+    let now_s = unix_s.min(MAX_UNIX_S) as i64;
+    let offsets = Offsets::around(zone, now_s);
+    in_slot(offsets.local(now_s), slots)
+        && delayed_until(&offsets, slots, now_s, window_min, seed).is_none()
+}
+
+/// [`in_force`], and the first existing time after `unix_s` at which it changes (`next_minute` of
+/// the state): local minutes from Monday 00:00 of the week of `unix_s`, [`WEEK_MINUTES`] or more
+/// in a later week. `None` if it does not change.
+pub fn in_force_and_next_change(
+    unix_s: u64,
+    zone: &Zone,
+    slots: &Slots,
+    window_min: u8,
+    seed: u32,
+) -> (bool, Option<u32>) {
+    let now_s = unix_s.min(MAX_UNIX_S) as i64;
+    let offsets = Offsets::around(zone, now_s);
+    let now = offsets.local(now_s);
+    let inside = in_slot(now, slots);
+    let delayed = if inside {
+        delayed_until(&offsets, slots, now_s, window_min, seed)
+    } else {
+        None
+    };
+    // Outside, the next start and its delay; in force, the end of the slots.
+    let next_s = delayed.or_else(|| {
+        let edge_s = edge(&offsets, slots, now_s)?;
+        Some(if inside {
+            edge_s
+        } else {
+            opens(&offsets, slots, edge_s, window_min, seed)
+        })
+    });
+
+    let today = now.local_s.div_euclid(DAY_S);
     let monday_s = (today - i64::from(now.weekday() - 1)) * DAY_S;
-    next_s.map(|at_s| {
+    let next_minute = next_s.map(|at_s| {
         let minute = (offsets.local(at_s).local_s - monday_s).div_euclid(60);
         // Before this Monday only if the clock goes back over Monday 00:00: the same time of
         // the week is then given.
@@ -370,5 +457,6 @@ pub fn next_change(unix_s: u64, zone: &Zone, slots: &Slots) -> Option<u32> {
         } else {
             minute as u32
         }
-    })
+    });
+    (inside && delayed.is_none(), next_minute)
 }

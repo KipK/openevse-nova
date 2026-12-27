@@ -52,7 +52,7 @@ The bound of D1 is half the time from the start to the next moment outside every
 As every other field (F7): a missing `random_start_min` is 400. Reading it as 0 would turn the option off without a word.
 
 ### D6 No cost while nothing changes
-With a window of 0, the code path and its cost are those of today. Otherwise, while the next change kept by F3 is ahead, the state of the previous minute still holds: `follow` keeps both, and the walk of D1 runs only at an edge, after a restart, a clock correction or an edit.
+With a window of 0, the code path and its cost are those of today. Otherwise, while the next change kept by F3 is ahead, the state of the previous minute still holds: `follow` keeps both, and the walk of D1 runs only at an edge, after a restart, a clock correction or an edit. Slots that cover the whole week have no next change, so they are recomputed every minute as before, now with up to 61 more slot checks; the same holds for a few minutes in the repeated hour.
 
 ### D7 `in_slot` says what is in force
 During the delay `in_slot` is false and `next_minute` is its end. So the banners, the MQTT topics and the card are right as they are (F10), with no new topic, no new entity and no new text on the Charge screen.

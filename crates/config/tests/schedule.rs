@@ -554,6 +554,7 @@ fn scenario_schedule_stored() {
     let schedule = Schedule {
         sun_outside: true,
         goal_wh: Some(15_000),
+        random_start_min: 30,
         ..nights()
     };
     u.put(&schedule);
@@ -564,6 +565,71 @@ fn scenario_schedule_stored() {
     let m = u.power_cut();
     assert_eq!(m.schedule(), &schedule);
     assert_eq!(m.boot_settings(), user(Mode::Normal));
+}
+
+/// The record of [`ScheduleFields::nights`] with a window, as written.
+fn with_window(random_start_min: u8) -> UserRecord {
+    UserRecord {
+        settings: user(Mode::Normal),
+        limit: None,
+        schedule: Schedule {
+            random_start_min,
+            ..nights()
+        },
+    }
+}
+
+#[test]
+fn scenario_schedule_stored_by_an_earlier_image() {
+    let earlier = user_schedule_bytes(NORMAL, 16_000, None, &ScheduleFields::nights());
+    assert_eq!(decode_user_record(&earlier), Ok(with_window(0)));
+}
+
+/// An older image ignores the entry that it does not know: what is before it is the record of a
+/// schedule without a window.
+#[test]
+fn scenario_older_image_after_a_rollback() {
+    let written = |w| {
+        encode(&Record::User(with_window(w)))
+            .expect("valid")
+            .to_vec()
+    };
+    let without = written(0);
+    assert_eq!(
+        without,
+        user_schedule_bytes(NORMAL, 16_000, None, &ScheduleFields::nights())
+    );
+    let with = written(30);
+    assert_eq!(with, with_entries(&without, &entry(2, &[30])));
+    assert_eq!(decode_user_record(&with), Ok(with_window(30)));
+}
+
+#[test]
+fn a_stored_window_out_of_its_range_makes_the_record_unreadable() {
+    let known = user_schedule_bytes(NORMAL, 16_000, None, &ScheduleFields::nights());
+    let bytes = |w| with_entries(&known, &entry(2, &[w]));
+    assert_eq!(decode_user_record(&bytes(60)), Ok(with_window(60)));
+    assert!(matches!(
+        decode_user_record(&bytes(61)),
+        Err(DecodeError::Invalid(e)) if e.field == "random_start_min"
+    ));
+}
+
+/// The window is left out rather than keep the fixed part, which may carry an Off, from storage.
+#[test]
+fn a_window_out_of_its_range_never_blocks_the_record() {
+    let bytes = encode(&Record::User(with_window(61))).expect("stored without it");
+    assert_eq!(decode_user_record(&bytes), Ok(with_window(0)));
+    let off = UserRecord {
+        settings: user(Mode::Off),
+        ..with_window(61)
+    };
+    let bytes = encode(&Record::User(off)).expect("an Off is stored");
+    let read = decode_user_record(&bytes).expect("readable");
+    assert_eq!(read.settings.mode, Mode::Off);
+    let mut u = Unit::stored_in(Mode::Normal);
+    let refused = u.r.m.set_schedule(u.r.now, &with_window(61).schedule);
+    assert!(matches!(refused, Err(ScheduleError::Invalid(e)) if e.field == "random_start_min"));
 }
 
 #[test]

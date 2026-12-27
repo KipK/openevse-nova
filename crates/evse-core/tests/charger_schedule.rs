@@ -9,12 +9,13 @@ mod link_support;
 use charger_support::flash::METER_AGE_MS;
 use charger_support::house::{House, Sun};
 use charger_support::week::*;
-use charger_support::EXTERNAL;
+use charger_support::{config, EXTERNAL};
 use evse_core::charger::{
-    ButtonAction, Command, LimitValue, Mode, Rejected, ScheduleStatus, MIN_OFF_MS,
+    ButtonAction, ChargerConfig, Command, LimitValue, Mode, Rejected, ScheduleStatus, BOOST_MIN_S,
+    MIN_OFF_MS,
 };
 use evse_core::constraints::{Gate, Gates};
-use evse_core::schedule::Schedule;
+use evse_core::schedule::{in_force, Schedule};
 use link_support::{Cause, FakeController, FrontButton, Override};
 
 /// In the slot of [`night`], charging for minutes.
@@ -1200,4 +1201,220 @@ fn a_slot_starts_one_charge_with_one_answered_wake() {
         house.run(MIN_OFF_MS);
         assert_eq!(house.h.count(from, "FE"), frames, "since {paused}");
     }
+}
+
+// ---- A slot can start after a random delay (change `m3-schedule-random-start`, task 1.3) ---------
+
+/// [`night`] with a random start window.
+fn random(window_min: u8) -> Schedule {
+    Schedule {
+        random_start_min: window_min,
+        ..night()
+    }
+}
+
+/// A charger whose start of that day, 22:00, is delayed by `delay_min` in a window of 30 min.
+fn seed_for(day: u64, delay_min: u64) -> u32 {
+    let zone = night().zone.unwrap();
+    let slots = night().slots;
+    (0..10_000)
+        .find(|seed| {
+            let on = |unix_s| in_force(unix_s, &zone, &slots, 30, *seed);
+            let opens = at(day, 22, 0) + delay_min * 60;
+            on(opens) && !on(opens - 1)
+        })
+        .expect("a seed for this delay")
+}
+
+/// Mode Scheduled at 18:50 on Monday, with the delay of 17 min.
+fn delayed(schedule: Schedule, sun: Sun) -> House {
+    delayed_on(0, schedule, sun)
+}
+
+/// The same on another day.
+fn delayed_on(day: u64, schedule: Schedule, sun: Sun) -> House {
+    let cfg = ChargerConfig {
+        installer_phases: 3,
+        schedule_seed: seed_for(day, 17),
+        ..config()
+    };
+    let start = Some(at(day, 18, 50));
+    House::with_schedule_of(cfg, car(), Mode::Scheduled, schedule, sun, start)
+}
+
+/// The same, run to 22:05: in the slot, and held back.
+fn in_the_delay() -> House {
+    let mut house = delayed(random(30), NIGHT);
+    house.until(at(0, 22, 5));
+    assert_eq!(
+        (house.h.status(), house.closed()),
+        (WAITS, vec![Gate::Schedule])
+    );
+    assert_eq!(status(&house).in_slot, Some(false));
+    house
+}
+
+/// No start before 22:17:00, then one before 22:18:00.
+fn starts_at_the_end_of_the_delay(house: &mut House) {
+    house.until(at(0, 22, 16) + 59);
+    let from = house.h.sent.len();
+    assert!(!house.is_charging());
+    house.run(1_000);
+    house.starts_once(from, 60_000);
+}
+
+#[test]
+fn scenario_delayed_start() {
+    let mut house = delayed(random(30), NIGHT);
+    let from = house.h.sent.len();
+    house.until(at(0, 22, 16) + 59);
+    assert_eq!(house.wakes(from), 0);
+    starts_at_the_end_of_the_delay(&mut house);
+    house.skip_until(at(1, 5, 58));
+    let from = house.h.sent.len();
+    house.until(at(1, 6, 0) + 4);
+    assert_eq!(house.h.count(from, "FS"), 1);
+    assert_eq!(house.closed(), [Gate::Schedule]);
+}
+
+#[test]
+fn scenario_time_shown_before_the_slot() {
+    let mut house = delayed(random(30), NIGHT);
+    house.until(at(0, 21, 0));
+    let shown = status(&house);
+    assert_eq!(
+        (shown.in_slot, shown.next_minute),
+        (Some(false), Some(22 * 60 + 17))
+    );
+}
+
+/// `local-api` "Waiting for a delayed start" and "During the delay": Tuesday.
+#[test]
+fn scenario_waiting_for_a_delayed_start_and_during_it() {
+    let mut house = delayed_on(1, random(30), NIGHT);
+    let shown = |house: &House| {
+        let status = status(house);
+        (status.in_slot, status.next_minute)
+    };
+    house.until(at(1, 21, 0));
+    assert_eq!(shown(&house), (Some(false), Some(2777)));
+    house.until(at(1, 22, 5));
+    assert_eq!(shown(&house), (Some(false), Some(2777)));
+    house.until(at(1, 22, 17) + 1);
+    assert_eq!(shown(&house), (Some(true), Some(3240)));
+}
+
+#[test]
+fn scenario_boost_during_the_delay() {
+    let mut house = in_the_delay();
+    let from = house.h.sent.len();
+    house.command(Command::Boost { duration_s: None });
+    house.starts_once(from, 1_000);
+}
+
+#[test]
+fn scenario_sun_during_the_delay() {
+    let mut house = delayed(or_sun(random(30)), SOME);
+    house.until(at(0, 22, 16));
+    assert!(house.is_charging());
+    assert_eq!(house.h.ctl.capacity_a, 8);
+    house.until(at(0, 22, 18));
+    assert!(house.is_charging());
+    assert_eq!(house.h.ctl.capacity_a, 32);
+}
+
+#[test]
+fn a_resume_during_the_delay_waits_for_its_end() {
+    let mut house = delayed(random(30), NIGHT);
+    house.until(at(0, 21, 0));
+    house.command(Command::Pause);
+    house.until(at(0, 22, 5));
+    assert_eq!(house.h.status(), BY_USER);
+    house.command(Command::Resume);
+    house.run(1_000);
+    assert_eq!(
+        (house.h.status(), house.closed()),
+        (WAITS, vec![Gate::Schedule])
+    );
+    starts_at_the_end_of_the_delay(&mut house);
+}
+
+#[test]
+fn a_goal_waits_for_the_end_of_the_delay() {
+    let mut house = delayed(up_to(random(30), 2_000), NIGHT);
+    house.until(at(0, 22, 5));
+    starts_at_the_end_of_the_delay(&mut house);
+    house.until(at(0, 22, 30));
+    assert!(status(&house).goal_reached);
+    assert_eq!(house.closed(), [Gate::Schedule]);
+}
+
+#[test]
+fn a_clock_correction_and_a_new_plug_in_keep_the_end_of_the_delay() {
+    let mut house = in_the_delay();
+    let held = |house: &House| {
+        assert_eq!(house.closed(), [Gate::Schedule]);
+        assert_eq!(status(house).next_minute, Some(22 * 60 + 17));
+    };
+    for step_s in [120, -120] {
+        let now = house.h.unix_now_s().expect("the time");
+        house.h.set_wall_clock(now.saturating_add_signed(step_s));
+        house.run(1_000);
+        held(&house);
+    }
+    house.plug(false);
+    house.run(10_000);
+    house.plug(true);
+    house.run(10_000);
+    held(&house);
+    starts_at_the_end_of_the_delay(&mut house);
+}
+
+#[test]
+fn a_restart_during_the_delay_keeps_its_end() {
+    let mut house = in_the_delay();
+    house.power_cut_until(at(0, 22, 8), METER_AGE_MS);
+    house.run(10_000);
+    assert_eq!(status(&house).next_minute, Some(22 * 60 + 17));
+    starts_at_the_end_of_the_delay(&mut house);
+}
+
+#[test]
+fn a_window_added_during_a_charge_pauses_until_the_end_of_its_delay() {
+    let mut house = delayed(random(0), NIGHT);
+    house.until(at(0, 22, 5));
+    assert!(house.is_charging());
+    let from = house.h.sent.len();
+    house.h.set_schedule(random(30));
+    assert_eq!(house.h.control_frames_from(from).last(), Some(&"FS"));
+    assert_eq!(house.closed(), [Gate::Schedule]);
+    starts_at_the_end_of_the_delay(&mut house);
+}
+
+#[test]
+fn a_window_set_to_0_during_the_delay_starts_at_once() {
+    let mut house = in_the_delay();
+    let from = house.h.sent.len();
+    house.h.set_schedule(random(0));
+    house.run(1);
+    assert_eq!(house.closed(), [], "the slot applies at once");
+    // Then the resume of any pause by Nova, with its dwell.
+    house.starts_once(from, START_MS);
+}
+
+#[test]
+fn a_boost_that_ends_during_the_delay_leaves_the_charge_waiting() {
+    let mut house = delayed(random(30), NIGHT);
+    house.until(at(0, 22, 0));
+    house.command(Command::Boost {
+        duration_s: Some(BOOST_MIN_S),
+    });
+    house.until(at(0, 22, 0) + u64::from(BOOST_MIN_S) - 5);
+    assert!(house.is_charging());
+    house.until(at(0, 22, 0) + u64::from(BOOST_MIN_S) + 5);
+    assert_eq!(
+        (house.h.status(), house.closed()),
+        (WAITS, vec![Gate::Schedule])
+    );
+    starts_at_the_end_of_the_delay(&mut house);
 }

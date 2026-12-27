@@ -64,7 +64,7 @@ def chain():
                     "enabled": True, "reference": "grid", "accepted_grid_power_w": 0, "hold_s": 60, "battery": "none",
                     "refresh_delay_s": 30})
                 _store(unit, "/api/v1/schedule", {
-                    "enabled": True, "sun_outside": False, "goal_wh": None,
+                    "enabled": True, "sun_outside": False, "goal_wh": None, "random_start_min": 0,
                     "time_zone": {"name": "UTC", "offset_min": 0, "summer": None},
                     "slots": [{"days": 127, "start_minute": 1320, "end_minute": 360}]})
                 _wait_subscribed(unit)

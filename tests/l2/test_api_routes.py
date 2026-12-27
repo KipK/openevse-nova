@@ -64,7 +64,7 @@ READS = {
 
 ANY = object()  # a field that must be there, whatever its value
 
-SCHEDULE = {"enabled": False, "slots": [], "sun_outside": False, "goal_wh": 9000, "time_zone": None}
+SCHEDULE = {"enabled": False, "slots": [], "sun_outside": False, "goal_wh": 9000, "random_start_min": 0, "time_zone": None}
 SYSTEM = {"hostname": HOSTNAME, "sntp_server": ""}
 VOLTAGE = {"nominal_voltage_mv": 231_000}
 HOST_NAMES = {"extra_host_names": ["nova.lan"]}

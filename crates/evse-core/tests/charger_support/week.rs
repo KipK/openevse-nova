@@ -51,6 +51,7 @@ pub fn schedule(slots: &[Slot]) -> Schedule {
     Schedule {
         enabled: true,
         slots: Slots::new(slots).unwrap(),
+        random_start_min: 0,
         zone: Some(Zone {
             name: ZoneName::new("Europe/Paris").unwrap(),
             offset_min: 60,
@@ -125,6 +126,17 @@ impl House {
             installer_phases: phases,
             ..config()
         };
+        House::with_schedule_of(cfg, ctl, mode, schedule, sun, unix_s)
+    }
+
+    pub fn with_schedule_of(
+        cfg: ChargerConfig,
+        ctl: FakeController,
+        mode: Mode,
+        schedule: Schedule,
+        sun: Sun,
+        unix_s: Option<u64>,
+    ) -> House {
         let mut house = House::with(cfg, option_on(), mode, sun, ctl);
         house.h.schedule = schedule;
         house.h.stops = true;

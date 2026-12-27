@@ -2,12 +2,12 @@
 //! core's decision and compared with what the core publishes: a solar cap where the sun decides, the
 //! schedule gate where nothing does, neither where the rules of mode Normal do.
 //!
-//! It shares four things with the core, tested elsewhere: `in_slot` and `local_time` (`schedule`),
-//! the mode in force, the debounced presence of the vehicle, and the goal reached, which must be that
-//! of the harness's own counters to 1 Wh.
+//! It shares four things with the core, tested elsewhere: `in_force` (`schedule`), the mode in
+//! force, the debounced presence of the vehicle, and the goal reached, which must be that of the
+//! harness's own counters to 1 Wh.
 use evse_core::charger::{Charger, Mode, PLAUSIBLE_UNIX_S};
 use evse_core::constraints::{CapSource, Gate};
-use evse_core::schedule::{in_slot, local_time, Schedule};
+use evse_core::schedule::{in_force, in_slot, local_time, Schedule};
 
 /// What the clock decides must show within this time (spec `charge-schedule`).
 const EDGE_MS: u64 = 2_000;
@@ -30,6 +30,8 @@ pub struct Seen {
     pub to_sun: usize,
     pub to_nothing: usize,
     pub goal_reached: usize,
+    /// Turns in which the random delay of a start held mode Scheduled back.
+    pub held_by_a_delay: usize,
     /// Boosts ended by their time, by an unplug, by a pause.
     pub boost_timed_out: usize,
     pub boost_unplugged: usize,
@@ -63,6 +65,8 @@ pub struct Given<'a> {
     pub now_ms: u64,
     pub unix_s: Option<u64>,
     pub schedule: &'a Schedule,
+    /// The charger's `schedule_seed`.
+    pub seed: u32,
     pub solar_enabled: bool,
     /// Energy of the session, Wh.
     pub session_wh: Option<i128>,
@@ -188,7 +192,8 @@ impl Oracle {
                     return Decides::Nothing;
                 };
                 let unix_s = given.unix_s.filter(|s| *s >= PLAUSIBLE_UNIX_S);
-                let inside = unix_s.is_some_and(|t| in_slot(local_time(t, &zone), &s.slots));
+                let inside = unix_s
+                    .is_some_and(|t| in_force(t, &zone, &s.slots, s.random_start_min, given.seed));
                 if inside && !goal_reached {
                     Decides::Normal
                 } else if s.sun_outside && given.solar_enabled {
@@ -198,6 +203,20 @@ impl Oracle {
                 }
             }
         }
+    }
+
+    /// In a slot of mode Scheduled, held back by the random delay of its start.
+    fn delayed(&self, given: Given) -> bool {
+        let s = given.schedule;
+        let unix_s = given.unix_s.filter(|s| *s >= PLAUSIBLE_UNIX_S);
+        let (Some(t), Some(zone)) = (unix_s, s.zone) else {
+            return false;
+        };
+        self.mode == Mode::Scheduled
+            && self.boost.is_none()
+            && s.enabled
+            && in_slot(local_time(t, &zone), &s.slots)
+            && !in_force(t, &zone, &s.slots, s.random_start_min, given.seed)
     }
 
     /// The goal by the published status, which must be the one of the counters to 1 Wh.
@@ -240,6 +259,7 @@ impl Oracle {
         let boost = ch.boost().map(|b| b.until_ms.unwrap_or(u64::MAX));
         assert_eq!(boost.filter(|until| now < *until), self.boost, "at {now}");
         self.follow_goal(ch, given);
+        self.seen.held_by_a_delay += usize::from(self.delayed(given));
 
         let shown = shown(ch, now);
         let expected = self.expected(given, self.goal_reached);

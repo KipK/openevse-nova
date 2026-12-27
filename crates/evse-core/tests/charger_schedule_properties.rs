@@ -8,11 +8,12 @@ mod charger_support;
 #[path = "../../rapi/tests/link_support/mod.rs"]
 mod link_support;
 
+use charger_support::config;
 use charger_support::decision::Seen;
 use charger_support::house::{House, Sun};
 use charger_support::week::{at, car, schedule, shed, DAY, HEAVY, NIGHT, SOME};
 use evse_core::charger::{
-    Command, LimitValue, Mode, Rejected, BOOST_MAX_S, BOOST_MIN_S, MIN_OFF_MS,
+    ChargerConfig, Command, LimitValue, Mode, Rejected, BOOST_MAX_S, BOOST_MIN_S, MIN_OFF_MS,
 };
 use evse_core::constraints::CapSource;
 use evse_core::schedule::{Schedule, Slot, MAX_SLOTS};
@@ -74,14 +75,17 @@ fn slots() -> impl Strategy<Value = Vec<Slot>> {
 
 fn any_schedule() -> impl Strategy<Value = Schedule> {
     let goal = prop_oneof![2 => Just(None), 1 => (1_000u32..6_000).prop_map(Some)];
-    (slots(), any::<bool>(), goal, 0u8..20).prop_map(|(slots, sun_outside, goal_wh, off)| {
-        Schedule {
+    // A random start of half the charges, held by half their slot at most.
+    let window = prop_oneof![Just(0u8), 1u8..=10];
+    (slots(), any::<bool>(), goal, 0u8..20, window).prop_map(
+        |(slots, sun_outside, goal_wh, off, random_start_min)| Schedule {
             enabled: off != 0,
             sun_outside,
             goal_wh,
+            random_start_min,
             ..schedule(&slots)
-        }
-    })
+        },
+    )
 }
 
 fn mode() -> impl Strategy<Value = Mode> {
@@ -149,8 +153,15 @@ fn schedule_op() -> impl Strategy<Value = Op> {
     ]
 }
 
-fn house(mode: Mode, schedule: Schedule) -> House {
-    House::with_schedule(car(), mode, schedule, NIGHT, Some(at(0, 22, 0)))
+/// `seed` draws the delays of the starts.
+fn house(seed: u32, mode: Mode, schedule: Schedule) -> House {
+    let cfg = ChargerConfig {
+        installer_phases: 3,
+        schedule_seed: seed,
+        ..config()
+    };
+    let start = Some(at(0, 22, 0));
+    House::with_schedule_of(cfg, car(), mode, schedule, NIGHT, start)
 }
 
 /// The answer to the command, if `op` is one.
@@ -286,10 +297,11 @@ fn a_schedule_decides_nothing_in_another_mode() {
     ];
     let ops = proptest::collection::vec((op(), clock), 1..30);
     let (_, mut runner) = runner(256);
-    let result = runner.run(&(other_mode, any_schedule(), ops), |(mode, s, ops)| {
+    let cases = (any::<u32>(), other_mode, any_schedule(), ops);
+    let result = runner.run(&cases, |(seed, mode, s, ops)| {
         let mut without =
             House::with_schedule(car(), mode, Schedule::default(), NIGHT, Some(at(0, 22, 0)));
-        let mut with = house(mode, s);
+        let mut with = house(seed, mode, s);
         for (op, more) in ops {
             if matches!(op, Op::Cmd(Command::SetMode(Mode::Scheduled))) {
                 continue;
@@ -335,6 +347,7 @@ struct Met {
     to_sun: usize,
     to_nothing: usize,
     goal_reached: usize,
+    held_by_a_delay: usize,
     boost_timed_out: usize,
     boost_unplugged: usize,
     boost_paused: usize,
@@ -353,6 +366,7 @@ impl Met {
         self.to_sun += usize::from(seen.to_sun > 0);
         self.to_nothing += usize::from(seen.to_nothing > 0);
         self.goal_reached += usize::from(seen.goal_reached > 0);
+        self.held_by_a_delay += usize::from(seen.held_by_a_delay > 0);
         self.boost_timed_out += usize::from(seen.boost_timed_out > 0);
         self.boost_unplugged += usize::from(seen.boost_unplugged > 0);
         self.boost_paused += usize::from(seen.boost_paused > 0);
@@ -423,8 +437,9 @@ fn any_sequence() {
     let ops = proptest::collection::vec(prop_oneof![3 => op(), 2 => schedule_op()], 5..60);
     let (cases, mut runner) = runner(1_000);
     let met = RefCell::new(Met::default());
-    let result = runner.run(&(mode(), any_schedule(), ops), |(mode, s, ops)| {
-        let mut house = house(mode, s);
+    let drawn = (any::<u32>(), mode(), any_schedule(), ops);
+    let result = runner.run(&drawn, |(seed, mode, s, ops)| {
+        let mut house = house(seed, mode, s);
         let met = &mut *met.borrow_mut();
         for op in ops {
             step(&mut house, op, met)?;
@@ -446,6 +461,7 @@ fn any_sequence() {
         ("to the sun", met.to_sun, 0.05),
         ("to nothing", met.to_nothing, 0.1),
         ("goal reached", met.goal_reached, 0.02),
+        ("held by a delay", met.held_by_a_delay, 0.1),
         ("Boost timed out", met.boost_timed_out, 0.05),
         ("Boost unplugged", met.boost_unplugged, 0.02),
         ("Boost paused", met.boost_paused, 0.02),

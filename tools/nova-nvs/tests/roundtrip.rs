@@ -919,6 +919,7 @@ fn schedule_options_are_read_back() {
         slots: Slots::new(&[slot(127, 1_320, 360), slot(96, 720, 840)]).unwrap(),
         sun_outside: true,
         goal_wh: Some(15_000),
+        random_start_min: 0,
         zone: Some(paris),
     };
     assert_eq!(m.schedule(), &expected);

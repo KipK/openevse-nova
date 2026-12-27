@@ -34,8 +34,10 @@
 //!   another meaning, unit or type.
 //! - An entry never carries, lowers, or changes the meaning of: Off, the installer maximum, the phase
 //!   count, a load shedding limit, fallback or input (topic, unit, sign), a permission gate, or
-//!   access. Two may be entries: the list of open pages, whose loss closes every page but Schedule,
-//!   and a comfort limit on a session (time, energy, state of charge, range).
+//!   access. Three may be entries: the list of open pages, whose loss closes every page but
+//!   Schedule; a comfort limit on a session (time, energy, state of charge, range); and the random
+//!   start window of the schedule, which holds back the gate of the schedule and whose loss starts a
+//!   charge at the planned time.
 //! - The fixed part and the entries that exist never change: no new field, variant or accepted value,
 //!   no wider or narrower range. An older image would find the whole record unreadable.
 //! - The order of the variants of an enum is part of the format, as the order of the fields is: a
@@ -161,6 +163,8 @@ pub(crate) struct ClockChange {
 entries! { RecordKey::User, version FIRST_VERSION, User<'_>, UserEntries {
     /// The session limit is `session_limit` or this one, never both: with both, that one is read.
     1 => vehicle_limit: Option<VehicleLimit> = None, if dropped "the charge goes on without this limit";
+    /// The random start window of the schedule, min.
+    2 => random_start_min: u8 = 0, if dropped "each charge starts at the planned time of its slot";
 } }
 
 // ---- key 2: what the installer chose ----
@@ -375,7 +379,8 @@ mod tests {
         assert_eq!(ProvisioningEntries::NUMBERS, NONE);
         // The open pages, whose loss closes every page but Schedule.
         assert_eq!(CredentialsEntries::NUMBERS, [1]);
-        // A limit on a session, which only stops a charge.
-        assert_eq!(UserEntries::NUMBERS, [1]);
+        // A limit on a session, which only stops a charge, and the random start window, without
+        // which a charge starts at its planned time.
+        assert_eq!(UserEntries::NUMBERS, [1, 2]);
     }
 }

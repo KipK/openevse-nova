@@ -168,6 +168,7 @@ fn typical_schedule() -> Schedule {
         slots: Slots::new(&[slot(127, 1_320, 360), slot(96, 720, 840)]).expect("two"),
         sun_outside: false,
         goal_wh: None,
+        random_start_min: 0,
         zone: Some(Zone {
             name: ZoneName::new("Europe/Paris").expect("a name"),
             offset_min: 60,
@@ -192,6 +193,7 @@ fn largest_schedule() -> Schedule {
         slots: Slots::new(&[slot; MAX_SLOTS]).expect("the most slots"),
         sun_outside: true,
         goal_wh: Some(MAX_GOAL_WH),
+        random_start_min: 60,
         zone: Some(Zone {
             name: ZoneName::new(&"z".repeat(MAX_ZONE_NAME_BYTES)).expect("the longest name"),
             offset_min: MIN_OFFSET_MIN,
@@ -368,7 +370,7 @@ fn scenario_wear_of_user_writes_is_measured() {
 
 /// The unit with every record at its largest, and the largest vehicle record beside them
 /// (m3-vehicle-data D5): a garbage collection has one more to move. The figures of the other tests are
-/// those of a unit without it. Measured: 0.0120 erases per write against 0.0114, 0.0396 against 0.0389
+/// those of a unit without it. Measured: 0.0120 erases per write against 0.0114, 0.0408 against 0.0400
 /// with the largest schedule; the worst store 27 calls against 24, 61 reads against 59.
 #[test]
 fn wear_beside_the_largest_vehicle_record_is_measured() {

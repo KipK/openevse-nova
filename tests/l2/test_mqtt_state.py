@@ -366,7 +366,7 @@ def all_options(chain):
              "refresh_delay_s": 30}
     shedding = {"enabled": True, "power_limit_w": 500_000, "current_limit_ma": None, "refresh_delay_s": 30,
                 "fallback": "min", "rise_filter_s": 0}
-    schedule = {"enabled": True, "sun_outside": False, "goal_wh": None,
+    schedule = {"enabled": True, "sun_outside": False, "goal_wh": None, "random_start_min": 0,
                 "time_zone": {"name": "UTC", "offset_min": 0, "summer": None},
                 "slots": [{"days": 127, "start_minute": 1320, "end_minute": 360}]}
 

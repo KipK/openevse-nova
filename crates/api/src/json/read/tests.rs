@@ -62,7 +62,7 @@ bodies! {
     TemporaryLimitCommand r#"{"limit_ma":16000,"duration_s":60}"#
     SessionLimitCommand r#"{"duration_s":60,"energy_wh":4294967295,"soc_pct":80,"range_km":300,"range_mi":190}"#
     BoostCommand r#"{"duration_s":3600}"#
-    ScheduleUpdate r#"{"enabled":true,"slots":[{"days":31,"start_minute":0,"end_minute":360},{"days":1,"start_minute":5,"end_minute":6}],"sun_outside":false,"goal_wh":7000,"time_zone":{"name":"Europe/Paris","offset_min":60,"summer":{"offset_min":-120,"start":{"month":3,"week":5,"weekday":7,"minute":120},"end":{"month":10,"week":4,"weekday":1,"minute":180}}}}"#
+    ScheduleUpdate r#"{"enabled":true,"slots":[{"days":31,"start_minute":0,"end_minute":360},{"days":1,"start_minute":5,"end_minute":6}],"sun_outside":false,"goal_wh":7000,"random_start_min":0,"time_zone":{"name":"Europe/Paris","offset_min":60,"summer":{"offset_min":-120,"start":{"month":3,"week":5,"weekday":7,"minute":120},"end":{"month":10,"week":4,"weekday":1,"minute":180}}}}"#
     LoginRequest r#"{"pin":"482916~"}"#
     PinRequest r#"{"new_pin":"739105","current_pin":"\u0034\"\\"}"#
     InstallerLimitsUpdate r#"{"max_current_ma":32000,"phases":3}"#
@@ -185,7 +185,7 @@ fn each_rule_of_the_text_is_held() {
     }
 
     let schedule = |offset: &str| {
-        let schedule = r#"{"enabled":true,"slots":[],"sun_outside":false,"goal_wh":null,"time_zone":{"name":"UTC","offset_min":_,"summer":null}}"#;
+        let schedule = r#"{"enabled":true,"slots":[],"sun_outside":false,"goal_wh":null,"random_start_min":0,"time_zone":{"name":"UTC","offset_min":_,"summer":null}}"#;
         schedule.replace(":_", &format!(":{offset}"))
     };
     for offset in ["2147483648", "-2147483649", "- 1", "-", "-01", "00"] {

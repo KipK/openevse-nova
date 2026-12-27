@@ -101,10 +101,10 @@ arrives, when it is not a valid number, and 24 hours after its last message.
 | `shedding_current_ma` | mA | current that load shedding allows | load shedding | value | |
 | `shedding_power_limit_w` | W | power limit in force; `None`: none set | load shedding | value | |
 | `grid_power_w` | W | positive: import from the grid | solar charging or load shedding | value | |
-| `schedule_in_slot` | | `ON`, `OFF`; `None` while the time is unknown | schedule | value | |
+| `schedule_in_slot` | | `ON`, `OFF`; `OFF` during the random delay of a start; `None` while the time is unknown | schedule | value | |
 | `schedule_goal_reached` | | `ON`, `OFF` | schedule | value | |
 | `schedule_goal_wh` | Wh | energy goal; `0`: none | schedule | value | |
-| `schedule_next_change_s` | s | time until a slot starts or ends, to the minute, as wall-clock time: a change to or from daylight saving time in between is not counted; `None`: no change to come, or the time is unknown | schedule | remaining time | |
+| `schedule_next_change_s` | s | time until a slot starts or ends, to the minute (before a slot and during the random delay of its start: until the delay ends), as wall-clock time: a change to or from daylight saving time in between is not counted; `None`: no change to come, or the time is unknown | schedule | remaining time | |
 | `schedule_slots` | | schedule slots, see "Formats" | schedule | value | |
 | `vehicle_soc_pct` | % | state of charge of the vehicle | state of charge topic set | value | |
 | `vehicle_range` | km or mi | range of the vehicle | range topic set | value | |

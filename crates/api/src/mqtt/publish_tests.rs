@@ -708,6 +708,16 @@ fn scenario_next_slot() {
     assert_eq!(get(&out, Topic::ScheduleGoalWh), Some("0"));
 }
 
+/// 22:05 in a slot from 22:00 whose start is delayed to 22:17.
+#[test]
+fn scenario_random_delay_of_a_start() {
+    let mut rig = Rig::new();
+    scheduled(&mut rig, 22 * 60 + 5, 22 * 60 + 17);
+    let out = rig.drain(0);
+    assert_eq!(get(&out, Topic::ScheduleInSlot), Some("OFF"));
+    assert_eq!(get(&out, Topic::ScheduleNextChangeS), Some("720"));
+}
+
 /// Elapsing minute by minute is not a change; another end is.
 #[test]
 fn the_next_schedule_change_is_refreshed_not_followed() {

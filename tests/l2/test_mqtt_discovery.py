@@ -199,7 +199,7 @@ def test_scenario_schedule_turned_on(chain):
     """Spec "Schedule turned on": its five entities, with their values, within 30 s."""
     unit, mark = chain, chain["sub"].mark()
     _store(unit, "/api/v1/schedule", {
-        "enabled": True, "sun_outside": False, "goal_wh": None,
+        "enabled": True, "sun_outside": False, "goal_wh": None, "random_start_min": 0,
         "time_zone": {"name": "UTC", "offset_min": 0, "summer": None},
         "slots": [{"days": 127, "start_minute": 1320, "end_minute": 360}]})
     shown = _pass_with_values(unit, mark, {**WITH_COMMANDS, **SCHEDULE}, BOUND_S)

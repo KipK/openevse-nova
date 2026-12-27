@@ -104,7 +104,7 @@ def _wait_stored(unit, offset: int) -> None:
 
 def _put(unit, slots, zone: dict = UTC, goal_wh: int | None = None) -> None:
     """The schedule on, with `slots` (start and end as minutes of the local day) every day."""
-    body = {"enabled": True, "sun_outside": False, "goal_wh": goal_wh, "time_zone": zone,
+    body = {"enabled": True, "sun_outside": False, "goal_wh": goal_wh, "random_start_min": 0, "time_zone": zone,
             "slots": [{"days": EVERY_DAY, "start_minute": s, "end_minute": e} for s, e in slots]}
     status, doc = api(unit, "PUT", SCHEDULE, body)
     assert (status, doc) == (200, body), (status, doc)

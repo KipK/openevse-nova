@@ -523,3 +523,312 @@ proptest! {
         prop_assert_eq!(in_slot(there, &list), in_slot(here, &list));
     }
 }
+
+// Change `m3-schedule-random-start`, tasks 1.1 and 1.2: "A slot can start after a random delay" and
+// "The delay is fixed for a start and spread between chargers".
+
+/// The delay, min, of the seed 0x12_3456 for the start of 15 January 2027 at 22:00 UTC.
+const FIXED_DELAY_MIN: u64 = 14;
+
+/// The next change of the slots as they are, without a window.
+fn next_change(unix_s: u64, zone: &Zone, list: &Slots) -> Option<u32> {
+    in_force_and_next_change(unix_s, zone, list, 0, 0).1
+}
+
+fn force(unix_s: u64, zone: &Zone, list: &Slots, window: u8, seed: u32) -> bool {
+    in_force(unix_s, zone, list, window, seed)
+}
+
+/// The first minute from `from` at which the slots are in force.
+fn first_in_force(from: u64, zone: &Zone, list: &Slots, window: u8, seed: u32) -> u64 {
+    (0..2 * 1440)
+        .map(|m| from + m * 60)
+        .find(|t| force(*t, zone, list, window, seed))
+        .expect("in force within two days")
+}
+
+/// A seed whose delay, after a start at `start`, is `delay_min`.
+fn seed_for(delay_min: u64, start: u64, zone: &Zone, list: &Slots, window: u8) -> u32 {
+    (0..100_000)
+        .find(|seed| first_in_force(start, zone, list, window, *seed) == start + delay_min * 60)
+        .expect("a seed for this delay")
+}
+
+fn utc() -> Zone {
+    zone(0, None)
+}
+
+fn nightly() -> Slots {
+    slots(&[slot(EVERY_DAY, (22, 0), (6, 0))])
+}
+
+/// The delay of every seed of a range after a start at `start`, min.
+fn delays(start: u64, zone: &Zone, list: &Slots, window: u8) -> Vec<u64> {
+    (0..2_000)
+        .map(|seed| (first_in_force(start, zone, list, window, seed) - start) / 60)
+        .collect()
+}
+
+#[test]
+fn scenario_delayed_start() {
+    let (z, list, start) = (utc(), nightly(), at(JAN_15, 22, 0));
+    let seed = seed_for(17, start, &z, &list, 30);
+    let on = |t| force(t, &z, &list, 30, seed);
+    assert!(!on(start) && !on(at(JAN_15, 22, 16) + 59));
+    assert!(on(at(JAN_15, 22, 17)));
+    let next_day = JAN_15 + DAY;
+    assert!(on(at(next_day, 5, 59) + 59));
+    assert!(!on(at(next_day, 6, 0)));
+}
+
+#[test]
+fn scenario_slots_that_touch_with_a_window() {
+    let z = utc();
+    let list = slots(&[
+        slot(EVERY_DAY, (22, 0), (0, 0)),
+        slot(EVERY_DAY, (0, 0), (2, 0)),
+    ]);
+    for seed in 0..200 {
+        let opens = first_in_force(at(JAN_15, 22, 0), &z, &list, 30, seed);
+        assert!(opens <= at(JAN_15, 22, 30));
+        for t in (opens..at(JAN_15 + DAY, 2, 0)).step_by(60) {
+            assert!(force(t, &z, &list, 30, seed), "seed {seed}, {t}");
+        }
+    }
+}
+
+#[test]
+fn scenario_start_inside_another_slot() {
+    let z = utc();
+    let one = nightly();
+    let two = slots(&[
+        slot(EVERY_DAY, (22, 0), (6, 0)),
+        slot(EVERY_DAY, (23, 0), (1, 0)),
+    ]);
+    for seed in 0..100 {
+        for t in (at(JAN_15, 21, 0)..at(JAN_15 + DAY, 7, 0)).step_by(60) {
+            assert_eq!(
+                force(t, &z, &two, 60, seed),
+                force(t, &z, &one, 60, seed),
+                "seed {seed}, {t}"
+            );
+        }
+    }
+}
+
+#[test]
+fn scenario_short_slot() {
+    let list = slots(&[slot(EVERY_DAY, (22, 0), (22, 20))]);
+    let all = delays(at(JAN_15, 22, 0), &utc(), &list, 60);
+    assert_eq!(all.iter().max(), Some(&10));
+}
+
+#[test]
+fn scenario_slot_cut_short_by_summer_time() {
+    let list = slots(&[slot(EVERY_DAY, (1, 50), (3, 10))]);
+    let start = at(MAR_28, 0, 50);
+    assert_eq!(clock(start, &paris()), (7, 1, 50));
+    // At most 10 min, so the slot still charges until its end at 01:10 UTC.
+    let all = delays(start, &paris(), &list, 60);
+    assert_eq!(all.iter().max(), Some(&10));
+    assert!(force(at(MAR_28, 1, 9), &paris(), &list, 60, 7));
+}
+
+#[test]
+fn scenario_summer_time_begins_during_the_delay() {
+    let list = slots(&[slot(EVERY_DAY, (1, 50), (6, 0))]);
+    let start = at(MAR_28, 0, 50);
+    let seed = seed_for(30, start, &paris(), &list, 60);
+    let opens = first_in_force(start, &paris(), &list, 60, seed);
+    assert_eq!(clock(opens, &paris()), (7, 3, 20));
+}
+
+#[test]
+fn scenario_repeated_hour() {
+    let list = slots(&[slot(EVERY_DAY, (1, 50), (6, 0))]);
+    // 01:50 of summer time.
+    let start = at(OCT_31 - DAY, 23, 50);
+    assert_eq!(clock(start, &paris()), (7, 1, 50));
+    let seed = seed_for(20, start, &paris(), &list, 60);
+    let opens = first_in_force(start, &paris(), &list, 60, seed);
+    assert_eq!(clock(opens, &paris()), (7, 2, 10));
+    // Over the change at 01:00 UTC to the end at 06:00 of winter time.
+    for t in (opens..at(OCT_31, 5, 0)).step_by(60) {
+        assert!(force(t, &paris(), &list, 60, seed), "{t}");
+    }
+    assert!(!force(at(OCT_31, 5, 0), &paris(), &list, 60, seed));
+}
+
+#[test]
+fn scenario_always_in_a_slot() {
+    let always = slots(&[slot(EVERY_DAY, (8, 0), (8, 0))]);
+    for minute in 0..1440 {
+        let t = JAN_15 + minute * 60;
+        assert_eq!(
+            in_force_and_next_change(t, &utc(), &always, 60, 3),
+            (true, None)
+        );
+    }
+}
+
+#[test]
+fn scenario_window_set_to_0_during_the_delay() {
+    let (z, list, start) = (utc(), nightly(), at(JAN_15, 22, 0));
+    let seed = seed_for(17, start, &z, &list, 30);
+    let now = at(JAN_15, 22, 5);
+    assert!(!force(now, &z, &list, 30, seed));
+    assert!(force(now, &z, &list, 0, seed));
+}
+
+#[test]
+fn scenario_restart_during_the_delay() {
+    let (z, list, start) = (utc(), nightly(), at(JAN_15, 22, 0));
+    let seed = seed_for(17, start, &z, &list, 30);
+    // Nothing is kept: what was announced at 21:00 is what a start at 22:05 reads.
+    let week = |t: u64| {
+        let (on, next) = in_force_and_next_change(t, &z, &list, 30, seed);
+        (on, next.expect("a change"))
+    };
+    let opens = 4 * 1440 + 22 * 60 + 17;
+    assert_eq!(week(at(JAN_15, 21, 0)), (false, opens));
+    assert_eq!(week(at(JAN_15, 22, 5) + 42), (false, opens));
+    assert_eq!(week(at(JAN_15, 22, 17)), (true, 5 * 1440 + 6 * 60));
+}
+
+/// D2: the delay of one start and charger does not change from one version to the next.
+#[test]
+fn the_delay_of_a_start_is_fixed() {
+    let opens = first_in_force(at(JAN_15, 22, 0), &utc(), &nightly(), 30, 0x12_3456);
+    assert_eq!((opens - at(JAN_15, 22, 0)) / 60, FIXED_DELAY_MIN);
+}
+
+/// Every minute of a 30 min window used, none by more than twice its share.
+fn assert_spread(delays: impl Iterator<Item = u64>) {
+    let mut used = [0u32; 31];
+    for delay in delays {
+        used[delay as usize] += 1;
+    }
+    let total: u32 = used.iter().sum();
+    assert_eq!(total, 1_000);
+    assert!(
+        used.iter().all(|n| *n > 0 && *n * 31 <= 2 * total),
+        "{used:?}"
+    );
+}
+
+#[test]
+fn scenario_neighbouring_chargers() {
+    let (z, list, start) = (utc(), nightly(), at(JAN_15, 22, 0));
+    for step in [1, 4] {
+        let delays: Vec<u64> = (0..1000)
+            .map(|i| {
+                let seed = 0x12_3400 + i * step;
+                (first_in_force(start, &z, &list, 30, seed) - start) / 60
+            })
+            .collect();
+        assert_spread(delays.iter().copied());
+        // Neighbours are not given neighbouring delays: 1 min apart or less for about one pair
+        // in ten, as for two delays drawn apart.
+        let close = delays.windows(2).filter(|w| w[0].abs_diff(w[1]) <= 1);
+        let close = close.count();
+        assert!(close < 200, "step {step}: {close} of 999");
+    }
+}
+
+#[test]
+fn the_delay_is_spread_between_days() {
+    let (z, list) = (utc(), nightly());
+    assert_spread((0..1000).map(|day| {
+        let start = at(JAN_15 + day * DAY, 22, 0);
+        (first_in_force(start, &z, &list, 30, 0x12_3456) - start) / 60
+    }));
+}
+
+/// An instant around a change of the slots that follows `now`, where the delays are.
+fn near_an_edge(now: u64, zone: &Zone, list: &Slots, offset_min: i64) -> u64 {
+    let was = inside(now, zone, list);
+    (now / 60 + 1..now / 60 + 8 * 1440)
+        .map(|m| m * 60)
+        .find(|t| inside(*t, zone, list) != was)
+        .map_or(now, |edge| edge.saturating_add_signed(offset_min * 60))
+}
+
+proptest! {
+    /// Spec scenario "Never early" (`scenario_never_early`), for any window, slots, instant and
+    /// charger. I1, I3: from the planned start, held back for one delay of at most the window and half the
+    /// run, then the slots as they are. I2: every instant before the end of the delay announces it.
+    #[test]
+    fn inv_a_run_is_held_back_once_and_no_longer_than_its_bound(
+        (zone, now) in any_zone().prop_flat_map(|z| (Just(z), any_instant(z))),
+        list in any_slots(),
+        window in 0u8..=60,
+        seed in any::<u32>(),
+    ) {
+        let limit = now / 60 + 8 * 1440;
+        let raw = |m: u64| inside(m * 60, &zone, &list);
+        let Some(start) = (now / 60 + 1..limit).find(|m| raw(*m) && !raw(m - 1)) else {
+            return Ok(());
+        };
+        let end = (start..start + 15 * 1440).find(|m| !raw(*m));
+        let last = end.unwrap_or(start + 200);
+        let on = |m: u64| force(m * 60, &zone, &list, window, seed);
+        let opens = (start..=last).find(|m| on(*m));
+        let Some(opens) = opens else {
+            return Err(TestCaseError::fail("never in force"));
+        };
+        let delay = opens - start;
+        prop_assert!(delay <= u64::from(window));
+        if let Some(end) = end {
+            prop_assert!(delay <= (end - start) / 2, "{delay} of {}", end - start);
+            prop_assert!(opens < end);
+            prop_assert!(!on(end));
+        }
+        for m in opens..last {
+            prop_assert!(on(m), "{m}");
+        }
+        for m in [start - 1, start + delay / 2, opens - 1] {
+            if m >= opens {
+                continue;
+            }
+            let announced = in_force_and_next_change(m * 60 + 30, &zone, &list, window, seed);
+            prop_assert_eq!(
+                announced,
+                (false, Some(week_minute_at(m * 60, opens * 60, &zone)))
+            );
+        }
+    }
+
+    /// I1, and I4 against a walk of the minutes, clock changes included.
+    #[test]
+    fn inv_next_change_is_the_first_instant_at_which_the_answer_changes(
+        (zone, now) in any_zone().prop_flat_map(|z| (Just(z), any_instant(z))),
+        list in any_slots(),
+        window in 0u8..=60,
+        seed in any::<u32>(),
+        near in proptest::option::weighted(0.75, -5i64..70),
+    ) {
+        let now = near.map_or(now, |offset| near_an_edge(now, &zone, &list, offset));
+        let was = force(now, &zone, &list, window, seed);
+        prop_assert!(!was || inside(now, &zone, &list));
+        let walked = (now / 60 + 1..=now / 60 + 15 * 1440)
+            .map(|m| m * 60)
+            .find(|t| force(*t, &zone, &list, window, seed) != was)
+            .map(|t| week_minute_at(now, t, &zone));
+        let (on, next) = in_force_and_next_change(now, &zone, &list, window, seed);
+        prop_assert_eq!(on, was);
+        match walked {
+            Some(walked) => prop_assert_eq!(next, Some(walked)),
+            // Past the walk only by the delay after a planned start at its very end.
+            None => {
+                if let Some(next) = next {
+                    prop_assert!(window > 0 && !was);
+                    let raw = |m: u64| inside(m * 60, &zone, &list);
+                    let last = now / 60 + 15 * 1440;
+                    let planned = (now / 60 + 1..=last).find(|m| raw(*m) && !raw(m - 1));
+                    prop_assert!(planned.is_some(), "no start before the announced end");
+                    prop_assert!(next > week_minute_at(now, last * 60, &zone), "{next}");
+                }
+            }
+        }
+    }
+}

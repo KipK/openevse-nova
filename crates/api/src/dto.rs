@@ -279,6 +279,8 @@ body! {
         pub slots: Vec<ScheduleSlotUpdate, SLOT_DTO_ROOM>,
         pub sun_outside: bool,
         pub goal_wh: Option<u32>,
+        /// Wider than its range, so that any integer is a 422 and not a 400.
+        pub random_start_min: u32,
         pub time_zone: Option<TimeZoneUpdate>,
     }
 

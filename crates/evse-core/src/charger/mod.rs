@@ -1361,7 +1361,8 @@ impl Charger {
     /// Returns whether the clock, the goal or the end of a Boost hands the charge to the sun, not a
     /// mode that the user chose (D6).
     fn who_decides(&mut self) -> bool {
-        self.slotted.follow(self.user.known_unix_s(self.now_ms));
+        self.slotted
+            .follow(self.user.known_unix_s(self.now_ms), self.cfg.schedule_seed);
         if self.run.user_pause() || self.run.external_stop {
             self.start_sent_ms = None;
         }

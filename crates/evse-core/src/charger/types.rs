@@ -63,6 +63,8 @@ pub struct ChargerConfig {
     /// Every gate must have stayed open this long before Nova resumes a pause it made
     /// itself. Pauses never wait.
     pub resume_dwell_ms: u32,
+    /// Spreads the random start of the schedule between chargers (`m3-schedule-random-start` D2).
+    pub schedule_seed: u32,
 }
 
 impl ChargerConfig {
@@ -73,6 +75,7 @@ impl ChargerConfig {
             installer_phases: 1,
             link: LinkConfig::default(),
             resume_dwell_ms: DEFAULT_RESUME_DWELL_MS,
+            schedule_seed: 0,
         }
     }
 }
@@ -208,7 +211,7 @@ impl VehicleStatus {
 /// `None` while the schedule is off or the time is unknown.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ScheduleStatus {
-    /// Whatever the goal.
+    /// Whatever the goal. `false` during the random delay of a start.
     pub in_slot: Option<bool>,
     pub goal_reached: bool,
     /// Local minutes from Monday 00:00 of this week.

@@ -9,6 +9,7 @@ use config::{
     VehicleInput, MAX_RECORD_LEN,
 };
 use evse_core::charger::{LimitValue, Mode, SessionLimit, TemporarySetting, UserSettings};
+use evse_core::schedule::Schedule;
 
 fn user(mode: Mode, ma: u32) -> UserSettings {
     UserSettings {
@@ -940,7 +941,10 @@ fn scenario_off_always_fits_and_so_does_every_other_largest_record() {
             from: u32::MAX,
             reached: true,
         }),
-        schedule: schedule.value().expect("fits"),
+        schedule: Schedule {
+            random_start_min: 60,
+            ..schedule.value().expect("fits")
+        },
     };
     let user_with_a_car_limit = UserRecord {
         limit: Some(SessionLimit {

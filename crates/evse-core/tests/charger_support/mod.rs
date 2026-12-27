@@ -1231,6 +1231,7 @@ impl ChargerHarness {
             now_ms: self.now,
             unix_s: self.unix_now_s(),
             schedule: &self.schedule,
+            seed: self.ch.config().schedule_seed,
             solar_enabled: self.solar_enabled(),
             session_wh: self.limit.session_wh(&self.ch.state(self.now).energy),
         };
@@ -1242,6 +1243,7 @@ impl ChargerHarness {
             now_ms: self.now,
             unix_s: self.unix_now_s(),
             schedule: &self.schedule,
+            seed: self.ch.config().schedule_seed,
             solar_enabled: self.solar_enabled(),
             session_wh: None,
         })

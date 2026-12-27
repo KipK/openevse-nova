@@ -126,6 +126,7 @@ pub struct ScheduleUpdate {
     pub sun_outside: bool,
     #[serde(deserialize_with = "nullable")]
     pub goal_wh: Option<u32>,
+    pub random_start_min: u32,
     #[serde(deserialize_with = "nullable")]
     pub time_zone: Option<TimeZoneUpdate>,
 }

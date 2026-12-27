@@ -324,7 +324,7 @@ fn an_older_image_drops_the_vehicle_limit_only() {
     let after = decode_user_record(&user).expect("readable");
     assert_eq!(after, user_with(Mode::Off, None));
     // An entry that this image does not know shows the same rule here.
-    let unknown = [car_limit_entry((0, 80, true, true)), entry(2, &[1])].concat();
+    let unknown = [car_limit_entry((0, 80, true, true)), entry(3, &[1])].concat();
     let read = decode(RecordKey::User, &with_entries(&user, &unknown)).expect("readable");
     assert_eq!(encode(&read).expect("valid").as_slice(), bytes);
 }

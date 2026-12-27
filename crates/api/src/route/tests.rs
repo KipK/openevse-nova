@@ -1215,7 +1215,7 @@ const VALID: &[(&str, &str, &str)] = &[
     (
         "PUT",
         "/api/v1/schedule",
-        r#"{"enabled":false,"slots":[],"sun_outside":false,"goal_wh":null,"time_zone":null}"#,
+        r#"{"enabled":false,"slots":[],"sun_outside":false,"goal_wh":null,"random_start_min":0,"time_zone":null}"#,
     ),
     ("POST", "/api/v1/auth/login", r#"{"pin":"482916"}"#),
     ("POST", "/api/v1/auth/logout", "{}"),

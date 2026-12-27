@@ -244,7 +244,7 @@ fn events() -> Vec<EventKind> {
 }
 
 /// A schedule with everything it can hold.
-const SCHEDULE: &[u8] = br#"{"enabled":true,"slots":[{"days":31,"start_minute":0,"end_minute":360},{"days":1,"start_minute":5,"end_minute":6}],"sun_outside":false,"goal_wh":7000,"time_zone":{"name":"Europe/Paris","offset_min":60,"summer":{"offset_min":-120,"start":{"month":3,"week":5,"weekday":7,"minute":120},"end":{"month":10,"week":4,"weekday":1,"minute":180}}}}"#;
+const SCHEDULE: &[u8] = br#"{"enabled":true,"slots":[{"days":31,"start_minute":0,"end_minute":360},{"days":1,"start_minute":5,"end_minute":6}],"sun_outside":false,"goal_wh":7000,"random_start_min":0,"time_zone":{"name":"Europe/Paris","offset_min":60,"summer":{"offset_min":-120,"start":{"month":3,"week":5,"weekday":7,"minute":120},"end":{"month":10,"week":4,"weekday":1,"minute":180}}}}"#;
 
 fn frames() {
     for full in [false, true] {
@@ -301,7 +301,7 @@ fn answers() {
     }
     for body in [
         SCHEDULE,
-        br#"{"enabled":false,"slots":[],"sun_outside":true,"goal_wh":null,"time_zone":null}"#,
+        br#"{"enabled":false,"slots":[],"sun_outside":true,"goal_wh":null,"random_start_min":0,"time_zone":null}"#,
     ] {
         let schedule = schedule::put(body, Mode::Normal).unwrap();
         at_every_length(|buf| schedule::render(&schedule, buf));
