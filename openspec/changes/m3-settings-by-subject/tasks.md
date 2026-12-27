@@ -39,7 +39,7 @@ Base: the branch of `m3-cable-current-detection` (C1) and `m3-controller-install
   Check: `firmware/esp32/build.sh release esp32` and `test esp32s3`, clippy; image size, HTTP task size and main stack recorded [L1]
 
   Recorded 2026-12-27 against bf403591 (same toolchain): `release esp32` 1,250,368 → 1,258,352 B (headroom 164,512), `test esp32s3` 1,320,432 → 1,327,824 B; main stack 35,792 → 35,744 B (esp32), 90,920 → 90,872 B (esp32s3); HTTP pools unchanged, 27,328 B (station) and 11,712 B (access point); stack frame of `Api::answer` 2,944 → 3,200 B. The high-water mark of the stack is left to 3.3.
-- [ ] 3.3 L2: `test_api_routes.py` with the pages: every route of the table without a token, with the nine pages open (each route behind a session answers 401), then with each page open alone; no CORS header in any response; a second change of the pages right after the first is accepted; one page opened, used without a token, closed, and a restart in between; the same page used through the access point; an MQTT page opened, another broker without the password refused; the factory reset still asks. From review 3.4:
+- [x] 3.3 L2: `test_api_routes.py` with the pages: every route of the table without a token, with the nine pages open (each route behind a session answers 401), then with each page open alone; no CORS header in any response; a second change of the pages right after the first is accepted; one page opened, used without a token, closed, and a restart in between; the same page used through the access point; an MQTT page opened, another broker without the password refused; the factory reset still asks. From review 3.4:
   - a protected Schedule: PUT 401 without a token, stored with one, GET open;
   - a login right after a wrong password on `installer/access` is not held at 429;
   - `open_pages` and `phases` reach a stream client within 5 s, and are right after a restart;
@@ -50,7 +50,7 @@ Base: the branch of `m3-cable-current-detection` (C1) and `m3-controller-install
   - an unreadable system record: the warning survives a host name write and a restart.
 
   The tests that send the voltage or the extra names through `installer/system`, or change the broker without its password, are corrected. Check: pass in the emulated chain [L2]
-  Recorded 2026-12-27 (L2, test image esp32s3): `test_api_routes.py` 18 passed (75 s), `test_ota_open_page.py` 5 passed (211 s), the other changed files passed. Main stack at most 18,172 of 90,712 B, lowest free heap 51,512 B (access point). Left: `test_schedule.py`, on an image built with `NOVA_SNTP_PORT=12123`.
+  Recorded 2026-12-27 (L2, test image esp32s3): `test_api_routes.py` 18 passed (75 s), `test_ota_open_page.py` 5 passed (211 s), the other changed files passed. Main stack at most 18,172 of 90,712 B, lowest free heap 51,512 B (access point). `test_schedule.py` 7 passed (31 min 38 s) on an image built with `NOVA_SNTP_PORT=12123`.
 - [x] 3.4 Review of the diff by a read-only `rust-dev`, and the `safety-reviewer` for 3.1. Check: no open finding
 
 ## 4. Size limit
