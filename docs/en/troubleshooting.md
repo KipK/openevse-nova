@@ -6,6 +6,7 @@ On the **Charging** screen, tap a warning or open **Details** to see what’s ho
 
 - [The page won’t open or the charger shows a fault](#if-something-is-wrong)
 - [Charging slows down or pauses](#why-is-charging-limited-or-paused)
+- [The charger is hot](#the-charger-is-hot) or [a safety check is off](#the-charger-health)
 - [My car is waiting for sunshine](solar-charging.md#messages-on-the-charging-screen) or [a scheduled slot](scheduled-charging.md#time-and-time-zone)
 - [The charger is waiting for meter readings](load-shedding.md#when-something-looks-wrong)
 - [The next car won’t charge](#session-limits-and-power-cuts)
@@ -26,7 +27,7 @@ On the **Charging** screen, tap a warning or open **Details** to see what’s ho
 | **Charging controller not responding** | The two parts of the charger no longer talk | Switch off the charger's breaker for a minute, then on again. This cancels a pause. If it stays, call your installer |
 | **Charger fault** | The charger detected an electrical problem | See below |
 
-**Charger fault.** Note the code. Switch off the charger's breaker, then unplug the car. Do not touch a damaged cable. If nothing looks burnt, switch on once. If the fault returns, leave it off and call an electrician.
+**Charger fault.** Open **Details** and note the name and code of the fault. Switch off the charger's breaker, then unplug the car. Do not touch a damaged cable. If nothing looks burnt, switch on once. If the fault returns, leave it off and call an electrician.
 
 For anything else (another Wi-Fi network, a lost password, an update), see the [setup guide](installation.md).
 
@@ -42,6 +43,7 @@ The lowest limit always wins. The message on the Charging screen names it.
 | **Your limit sets the maximum.** | You chose this limit. Raise it if you wish |
 | **Installation limit** | The maximum set by the installer |
 | **The cable limits charging** | Your charging cable cannot carry more |
+| **Charger hot: current lowered to …** | [The charger protects itself from the heat](#the-charger-is-hot) |
 | **Controller limit** | The maximum of the charger itself |
 | **Controller communication limit** | A safety limit when Nova loses contact with the controller |
 | A message about the **sun** | Mode **Solar**: see [Solar charging](solar-charging.md#messages-on-the-charging-screen) |
@@ -50,6 +52,30 @@ The lowest limit always wins. The message on the Charging screen names it.
 | **Charger fault** | The charger has stopped for safety. See [the table above](#if-something-is-wrong) |
 
 A **warnings** badge at the top of the Charging screen means something needs your attention. Press it to read more.
+
+## The charger is hot
+
+Above about 65 °C inside, the charger lowers the current by itself, down to 6 A if needed. Charging goes on, more slowly. The normal current comes back once it has cooled to about 60 °C. If it gets hotter still, charging stops with a fault.
+
+- In full sun or in a closed box, give it shade and air.
+- Choosing a lower [current limit](user-guide.md#set-a-charging-limit) also reduces the heat.
+- If it happens in cool weather, or if you smell burning or see a mark on the cable or the plug, switch off the breaker and call an electrician. A loose wire heats up.
+
+## The charger health
+
+**Settings** > **Charger status** shows **Charger health**: how many faults the charger has counted since it was made, and which safety checks are on.
+
+| Counter | What it counts |
+|---|---|
+| **Current leaks detected** | Electricity escaped somewhere other than through the car, and the charger cut the power |
+| **Missing ground faults** | The charger did not find the earth connection of the house |
+| **Stuck relay faults** | The switch inside the charger did not open when it should have |
+
+These counters never go down by themselves, and stop at about 250. An old number is not a problem in itself: on some chargers, a simple power cut adds a missing ground. Watch whether a number **goes up**. If it does, call an electrician. For a stuck relay, switch off the breaker first.
+
+**A safety check is off.** One of the charger's protections was turned off in its settings. Ask your installer why, and have it turned back on. The GFCI self-test may be off without a warning: it is not needed when the circuit already has its own GFCI.
+
+**Not reported** means that the charger does not have this check, or that Nova cannot tell.
 
 ## Session limits and power cuts
 

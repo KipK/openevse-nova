@@ -6,6 +6,7 @@ Sur l’écran **Charge**, touchez une alerte ou ouvrez **Détails** pour voir c
 
 - [La page ne s’ouvre pas ou la borne affiche un défaut](#en-cas-de-problème)
 - [La charge ralentit ou reste en pause](#pourquoi-la-charge-est-elle-limitée-ou-en-pause-)
+- [La borne est chaude](#la-borne-est-chaude) ou [une protection est désactivée](#la-santé-de-la-borne)
 - [La voiture attend le soleil](solar-charging.md#les-messages-de-lécran-charge) ou [une plage horaire](scheduled-charging.md#lheure-et-le-fuseau-horaire)
 - [La borne attend le compteur](load-shedding.md#quand-quelque-chose-ne-va-pas)
 - [La voiture suivante ne charge pas](#limite-atteinte-ou-coupure-de-courant)
@@ -26,7 +27,7 @@ Sur l’écran **Charge**, touchez une alerte ou ouvrez **Détails** pour voir c
 | **Le contrôleur de charge ne répond pas** | Nova ne communique plus avec le contrôleur | Coupez son disjoncteur au tableau pendant une minute, puis remettez-le. Cela annule une pause. Si cela persiste, appelez votre installateur |
 | **Défaut de la borne** | La borne a détecté un problème électrique | Voyez ci-dessous |
 
-**Défaut de la borne.** Notez le code. Coupez le disjoncteur de la borne, puis débranchez la voiture. Ne touchez pas un câble abîmé. Si rien ne semble brûlé, remettez le courant une seule fois. Si le défaut revient, laissez coupé et appelez un électricien.
+**Défaut de la borne.** Ouvrez **Détails** et notez le nom et le code du défaut. Coupez le disjoncteur de la borne, puis débranchez la voiture. Ne touchez pas un câble abîmé. Si rien ne semble brûlé, remettez le courant une seule fois. Si le défaut revient, laissez coupé et appelez un électricien.
 
 Pour le reste (autre réseau Wi-Fi, mot de passe perdu, mise à jour), voyez le [guide de configuration](installation.md).
 
@@ -42,6 +43,7 @@ La limite la plus basse l’emporte toujours. Le message de l’écran Charge la
 | **Votre réglage fixe le maximum.** | Vous avez choisi cette limite. Relevez-la si vous voulez |
 | **Limite de l’installation** | Le maximum réglé par l’installateur |
 | **Le câble limite la charge** | Votre câble de recharge ne supporte pas plus |
+| **Borne chaude : courant abaissé à …** | [La borne se protège de la chaleur](#la-borne-est-chaude) |
 | **Limite du contrôleur** | Le maximum de la borne elle-même |
 | **Limite liée à la communication avec le contrôleur** | Une limite de sécurité quand Nova ne communique plus avec le contrôleur |
 | Un message sur le **soleil** | Mode **Solaire** : voyez [Charge solaire](solar-charging.md#les-messages-de-lécran-charge) |
@@ -50,6 +52,30 @@ La limite la plus basse l’emporte toujours. Le message de l’écran Charge la
 | **Défaut de la borne** | La borne s’est arrêtée par sécurité. Voyez [le tableau ci-dessus](#en-cas-de-problème) |
 
 Une étiquette d’**alerte** en haut de l’écran Charge signale quelque chose à vérifier. Appuyez dessus pour en savoir plus.
+
+## La borne est chaude
+
+Au-dessus d’environ 65 °C à l’intérieur, la borne baisse elle-même le courant, jusqu’à 6 A s’il le faut. La charge continue, plus lentement. Le courant normal revient quand la température est redescendue vers 60 °C. Si elle chauffe encore, la charge s’arrête avec un défaut.
+
+- En plein soleil ou dans un coffret fermé, donnez-lui de l’ombre et de l’air.
+- Choisir une [limite de courant](user-guide.md#régler-une-limite-de-charge) plus basse réduit aussi la chaleur.
+- Si cela arrive par temps frais, ou si vous sentez une odeur de brûlé ou voyez une trace sur le câble ou la prise, coupez le disjoncteur et appelez un électricien. Un fil mal serré chauffe.
+
+## La santé de la borne
+
+**Réglages** > **État de la borne** affiche la **Santé de la borne** : combien de défauts la borne a comptés depuis sa fabrication, et quels contrôles de sécurité sont actifs.
+
+| Compteur | Ce qu’il compte |
+|---|---|
+| **Fuites de courant détectées** | Du courant est passé ailleurs que par la voiture, et la borne a coupé |
+| **Défauts de terre** | La borne n’a pas trouvé la prise de terre de la maison |
+| **Défauts de relais collé** | L’interrupteur interne de la borne ne s’est pas ouvert quand il le fallait |
+
+Ces compteurs ne redescendent jamais seuls et s’arrêtent vers 250. Un ancien nombre n’est pas un problème en soi : sur certaines bornes, une simple coupure de courant ajoute un défaut de terre. Regardez plutôt si un nombre **augmente**. Dans ce cas, appelez un électricien. Pour un relais collé, coupez d’abord le disjoncteur.
+
+**Une protection est désactivée.** Une des protections de la borne a été désactivée dans ses réglages. Demandez à votre installateur pourquoi, et faites-la réactiver. Le test du différentiel peut être désactivé sans alerte : il est inutile quand le circuit a déjà son propre différentiel.
+
+**Non communiqué** signifie que la borne n’a pas ce contrôle, ou que Nova ne peut pas le savoir.
 
 ## Limite atteinte ou coupure de courant
 
