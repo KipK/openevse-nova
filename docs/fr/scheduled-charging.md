@@ -33,6 +33,6 @@ Le Boost respecte le courant maximal et le délestage. Il peut lever une pause e
 
 ## L’heure et le fuseau horaire
 
-Après une coupure, la programmation attend que la borne reçoive l’heure par Internet ou depuis le serveur local configuré dans **Installateur**. Le solaire et le Boost restent disponibles. Si l’heure affichée est fausse, corrigez le fuseau et enregistrez.
+Après une coupure, la programmation attend que la borne reçoive l’heure par Internet ou depuis le serveur local configuré dans **Réseau**. Le solaire et le Boost restent disponibles. Si l’heure affichée est fausse, corrigez le fuseau et enregistrez.
 
 [Après une coupure](troubleshooting.md#programmation-après-une-coupure) · [Revenir à une ancienne version](installation.md#revenir-à-un-firmware-plus-ancien)

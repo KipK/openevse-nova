@@ -7,18 +7,17 @@
   import type { ApiError } from './lib/api';
   import type { createConnection } from './lib/connection.svelte';
 
-  let { connection, now, apPasswordOnly = false, only, advance, restarted }: {
+  type Action = 'ap-password' | 'restart' | 'factory-reset';
+  // `advance`: the access point step of the setup, which can be skipped.
+  let { connection, now, actions, advance }: {
     connection: ReturnType<typeof createConnection>;
     now: number;
-    apPasswordOnly?: boolean;
-    only?: 'ap-password' | 'restart';
+    actions: Action[];
     advance?: () => void;
-    restarted?: () => void;
   } = $props();
-  const actions = ['ap-password', 'restart', 'factory-reset'] as const;
-  type Action = typeof actions[number];
   const phrase = 'factory-reset';
-  let action = $state<Action | undefined>(untrack(() => only ?? (apPasswordOnly ? 'ap-password' : undefined)));
+  // Alone, the password change asks no first click.
+  let action = $state<Action | undefined>(untrack(() => actions.length === 1 && actions[0] === 'ap-password' ? actions[0] : undefined));
   let error = $state<ApiError>();
   let notice = $state('');
   let busy = $state(false);
@@ -29,6 +28,7 @@
   let secret = $state<HTMLInputElement>();
   const remaining = $derived(Math.max(0, Math.ceil((blockedUntil - Math.max(now, Date.now())) / 1000)));
   const disabled = $derived(!connection.health.installerActions || busy || stopUntilReconnect === connection.streamGeneration);
+  const open = $derived(connection.info?.open_pages?.includes('firmware') ?? false);
   const resetBlocked = $derived(action === 'factory-reset' && (!!remaining || connection.installer.resetReadRequired || connection.installer.factoryResetBusy));
   let checkingReset = $state(false);
   const invalid = $derived(error?.code === 'invalid_field' && error.details.field === 'ap_psk');
@@ -66,7 +66,7 @@
     busy = true;
     error = undefined;
     try {
-      if (selected === 'factory-reset') await connection.installer.factoryReset(value);
+      if (selected === 'factory-reset') await factoryReset(value);
       else if (selected === 'ap-password') await connection.api.installer('PUT', '/api/v1/installer/ap-password', { ap_psk: value });
       else await connection.api.installer('POST', '/api/v1/installer/restart');
       choose();
@@ -77,7 +77,6 @@
       else {
         stopUntilReconnect = generation;
         notice = 'installer.restarting';
-        restarted?.();
       }
     } catch (reason) {
       error = installerError(reason);
@@ -90,10 +89,25 @@
     }
   }
 
+  async function factoryReset(password: string) {
+    const installer = connection.installer;
+    const created = !installer.unlocked;
+    // On an open Firmware page the one password field also logs in: the tab may keep a session that ended.
+    if (created || open) await installer.login(password);
+    try {
+      await installer.factoryReset(password);
+    } catch (error) {
+      // The password was typed to erase, not to unlock the tab.
+      if (created) await installer.lock();
+      throw error;
+    }
+  }
+
   function confirmInvalid() { return confirmation !== phrase; }
 
   function errorKey(error: ApiError) {
     if (invalid) return 'installer.invalid_ap_password';
+    if (error.code === 'wrong_pin') return 'auth.wrong';
     if (error.code === 'pause_not_confirmed') return 'installer.pause_not_confirmed';
     if (action === 'factory-reset' && error.status === 504) return 'installer.reset_stalled';
     return uncertain(error) && action !== 'ap-password' ? 'installer.action_unknown' : installerWriteError(error);
@@ -102,7 +116,7 @@
 
 <InstallerForm onsubmit={submit}>
   {#if !action}
-    {#each (only ? [only] : apPasswordOnly ? ['ap-password'] as const : actions) as item (item)}
+    {#each actions as item (item)}
       <button type="button" {disabled} onclick={() => choose(item)}>{t('installer.' + item)}</button>
     {/each}
   {:else}
@@ -129,11 +143,9 @@
     <div class="buttons">
       <button class="primary" type="submit" disabled={disabled || action !== 'restart' && !hasSecret ||
         action === 'factory-reset' && (resetBlocked || confirmInvalid())}>
-        {t(busy ? 'auth.busy' : only === 'restart' ? 'setup.restart_now' : 'installer.do_' + action)}
+        {t(busy ? 'auth.busy' : 'installer.do_' + action)}
       </button>
-      {#if only !== 'restart'}
-        <button type="button" disabled={busy} onclick={() => only ? advance?.() : choose()}>{t(only ? 'setup.skip' : 'installer.cancel')}</button>
-      {/if}
+      <button type="button" disabled={busy} onclick={() => advance ? advance() : choose()}>{t(advance ? 'setup.skip' : 'installer.cancel')}</button>
     </div>
   {/if}
   {#if notice}<p role="status">{t(notice)}</p>{/if}

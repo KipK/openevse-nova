@@ -22,7 +22,7 @@ Dans **Réglages**, utilisez le mot de passe installateur pour [connecter MQTT](
 1. Ouvrez **Réglages** > **MQTT** et cochez **Activer MQTT**.
 2. Saisissez l’**Hôte du broker (adresse IP ou nom DNS, pas .local)**, par exemple `192.168.1.10`, et le **Port du broker** (`1883` dans la plupart des cas). Avec le module complémentaire Mosquitto, l’hôte est l’adresse de Home Assistant.
 3. Remplissez **Utilisateur** et **Mot de passe** si le broker les demande.
-4. Laissez les autres champs tels quels et appuyez sur **Enregistrer**.
+4. Laissez les autres champs tels quels et appuyez sur **Enregistrer**. Plus tard, si vous changez l’adresse ou le port du broker, saisissez à nouveau le mot de passe (ou effacez-le) : Nova ne l’envoie pas de lui-même à une nouvelle adresse.
 
 **Connexion** doit afficher `Connecté`. Si **Dernière erreur** indique `La réponse du broker est illisible.`, choisissez **MQTT 3.1.1** dans **Protocole**. La connexion n’est pas chiffrée : gardez-la dans votre réseau domestique.
 
@@ -290,7 +290,7 @@ Pour une batterie à charger en premier, la ligne `battery` peut s’écrire ain
 
 ## Tension
 
-Facultative. Elle rend les chiffres d’énergie plus justes, et le délestage s’en sert pour convertir votre limite de puissance en ampères. Sans elle, Nova utilise la **Tension par phase** des **Réglages système** de l’installateur.
+Facultative. Elle rend les chiffres d’énergie plus justes, et le délestage s’en sert pour convertir votre limite de puissance en ampères. Sans elle, Nova utilise la **Tension par phase** de **Réglages** > **Installation électrique**.
 
 Envoyez la tension d’**une phase à la borne** : environ 230 V en Europe, 240 V aux États-Unis. Pas les 400 V entre deux phases, ni les 120 V d’une prise américaine.
 

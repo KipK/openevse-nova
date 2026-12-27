@@ -33,6 +33,6 @@ Boost respects the current limit and load shedding. It can lift a pause and clea
 
 ## Time and time zone
 
-After a power cut, scheduled charging waits for the clock to sync over the Internet or with the local time server set under **Installer**. Solar and Boost still work. If the displayed time is wrong, correct the time zone and save.
+After a power cut, scheduled charging waits for the clock to sync over the Internet or with the local time server set on the **Network** page. Solar and Boost still work. If the displayed time is wrong, correct the time zone and save.
 
 [After a power cut](troubleshooting.md#scheduling-after-a-power-cut) · [Going back to an older version](installation.md#go-back-to-an-older-firmware)

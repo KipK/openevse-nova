@@ -21,7 +21,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
   setLang('en');
-  history.replaceState(null, '', '#wifi');
+  history.replaceState(null, '', '#network');
   fake = installFakeApi();
 });
 
@@ -136,8 +136,7 @@ it('scenario_network_changed_through_the_station', async () => {
   fake.ws.last.sendInfo(joined('Cafe', 1));
   await advance(0);
   expect(screen.getByText('Connected to Cafe. Nova’s address is 192.168.1.9.')).toBeTruthy();
-  expect(screen.queryByText(/next restart/)).toBeNull();
-  expect(screen.queryByRole('button', { name: 'Restart now' })).toBeNull();
+  expect(screen.queryByText(/Saved.*next restart/)).toBeNull();
   expect(location.href).not.toContain(secret);
   expect(fake.http.requests.map(request => request.path).join()).not.toContain(secret);
   expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain(secret);

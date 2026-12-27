@@ -35,15 +35,15 @@ Nova uses HTTP. To provide an HTTPS address, run a **reverse proxy** on a server
 - A valid certificate for the name: the browser must show no warning.
 - A name used only for Nova: `https://nova.example.org/` works, `https://example.org/nova/` does not.
 
-**Think before you open it to the Internet.** Anyone who reaches Nova can start and stop a charge. A proxy open to the Internet must ask for its own login.
+**Think before you open it to the Internet.** Anyone who reaches Nova can start and stop a charge, and use every page that does [not ask for the password](installation.md#choose-which-pages-ask-for-the-password): with **Firmware** open, they can take over the charger. A proxy open to the Internet must ask for its own login.
 
 ### Set up Nova
 
 Do this from the usual `http://` address of your charger.
 
-1. Open **Settings** > **Installer** and unlock with the installer password.
-2. Open **System settings**. In **Extra host names**, type the name only, for example `nova.example.org`.
-3. Press **Save**, then restart Nova.
+1. Open **Settings** > **Access** and unlock with the installer password.
+2. In **Extra host names**, type the name only, for example `nova.example.org`.
+3. Press **Save**, then **Restart Nova**.
 
 Only add names you control.
 
@@ -52,6 +52,7 @@ Only add names you control.
 For whoever runs the proxy. It must:
 
 - keep the `Host` and `Origin` headers as the browser sent them: Nova uses them to refuse other websites;
+- add no CORS headers (`Access-Control-…`) and not answer `OPTIONS` requests itself: pass them to Nova. Otherwise another website could change an open page from your browser;
 - pass WebSocket connections on, for the live values;
 - accept requests of at least 2 MB, for firmware updates;
 - if it asks for a login, use a **login page**, not the browser's password window (HTTP Basic);

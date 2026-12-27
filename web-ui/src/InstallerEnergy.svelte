@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import InstallerForm from './InstallerForm.svelte';
+  import { pageAccess } from './lib/access';
   import { t, formatNumber } from './lib/i18n.svelte';
   import { installerError, installerWriteError } from './lib/system.svelte';
   import type { createConnection } from './lib/connection.svelte';
@@ -9,6 +10,7 @@
 
   let { connection }: { connection: ReturnType<typeof createConnection> } = $props();
   const path = '/api/v1/installer/energy';
+  const allowed = pageAccess(untrack(() => connection));
   let meter = $state.raw<Meter>();
   let reading = $state(false);
   let busy = $state(false);
@@ -74,7 +76,7 @@
   }
 
   $effect(() => {
-    if (untrack(() => meter) === undefined && connection.health.installerActions && connection.installer.unlocked) void read();
+    if (untrack(() => meter) === undefined && connection.health.installerActions && allowed()) void read();
   });
 </script>
 

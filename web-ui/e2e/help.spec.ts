@@ -4,7 +4,7 @@ import axe from 'axe-core';
 import { extractFixtures } from '../scripts/fixtures-lib.mjs';
 
 // The help window (change m2-online-help) under the firmware's own Content-Security-Policy: nothing here bypasses it.
-const { states } = extractFixtures(readFileSync(new URL('../../api/openapi.yaml', import.meta.url), 'utf8'));
+const { states, info } = extractFixtures(readFileSync(new URL('../../api/openapi.yaml', import.meta.url), 'utf8'));
 const help = 'https://raw.githubusercontent.com/KipK/openevse-nova/main/docs/help/';
 
 /** As long as a help file may be, with a word too long for a phone. */
@@ -29,7 +29,10 @@ async function serve(page: Page, texts: (path: string) => string | null = () => 
   const snapshot = states.sheddingFallback;
   await page.addInitScript({ content: axe.source });
   await page.route('/api/v1/state', route => route.fulfill({ json: snapshot }));
-  await page.routeWebSocket('/api/v1/events', ws => ws.send(JSON.stringify({ type: 'state', state: snapshot })));
+  await page.routeWebSocket('/api/v1/events', ws => {
+    ws.send(JSON.stringify({ type: 'state', state: snapshot }));
+    ws.send(JSON.stringify({ type: 'info', info: { ...info, phases: 3 } }));
+  });
   await page.route('/api/v1/auth/login', route => route.fulfill({
     json: { token: '0123456789abcdef0123456789abcdef', idle_timeout_s: 600, expires_in_s: 3600 },
   }));
@@ -102,7 +105,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
       const links = [...document.querySelectorAll('a')].filter(link => link.checkVisibility());
       return { count: links.length, strangers: links.filter(link => !palette.includes(getComputedStyle(link).color)).map(link => link.textContent) };
     });
-    for (const hash of ['charge', 'settings', 'status', 'installer', 'mqtt', 'measurements', 'shedding', 'developer']) {
+    for (const hash of ['charge', 'settings', 'status', 'electrical', 'mqtt', 'measurements', 'shedding', 'developer']) {
       await page.goto('/#' + hash);
       await expect(page.locator('h1')).toBeFocused();
       const found = await strangers();
@@ -119,7 +122,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
 test('nothing leaves for another host before a click on "?", and one click sends one request', async ({ page }) => {
   const away = await serve(page);
   await open(page, '#measurements');
-  for (const hash of ['charge', 'history', 'settings', 'status', 'installer', 'wifi', 'mqtt', 'measurements', 'shedding', 'update', 'solar', 'home']) {
+  for (const hash of ['charge', 'history', 'settings', 'status', 'electrical', 'network', 'mqtt', 'measurements', 'shedding', 'firmware', 'solar', 'home']) {
     await page.goto('/#' + hash);
     await expect(page.locator('h1')).toBeFocused();
     if (['mqtt', 'measurements', 'shedding'].includes(hash)) await expect(page.locator('button.help').first()).toBeVisible();

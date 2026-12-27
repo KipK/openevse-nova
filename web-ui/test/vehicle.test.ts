@@ -4,7 +4,7 @@ import { tick } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/App.svelte';
 import { setLang, t } from '../src/lib/i18n.svelte';
-import { apiError, installFakeApi, json, stateFixture, type FakeApi, type Json } from './fake';
+import { infoFixture, apiError, installFakeApi, json, stateFixture, type FakeApi, type Json } from './fake';
 
 const path = '/api/v1/installer/vehicle';
 const command = '/api/v1/commands/session-limit';
@@ -49,6 +49,7 @@ async function start(first: Json, hash = '') {
   render(App);
   await advance(0);
   fake.ws.last.accept();
+  fake.ws.last.sendInfo(infoFixture());
   await send(first);
 }
 

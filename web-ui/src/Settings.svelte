@@ -8,6 +8,7 @@
   import Console from './Console.svelte';
   import type { createConnection } from './lib/connection.svelte';
   import Icon from './Icon.svelte';
+  import { groups, icons } from './lib/pages';
   import { installWay, promptInstall } from './lib/install.svelte';
   import { t, getLang, setLang, formatNumber } from './lib/i18n.svelte';
   import type { Lang, ThemeChoice } from './lib/prefs';
@@ -72,15 +73,20 @@
           onclick={event => installPage(event.currentTarget)}>{t('install.button')}</button>
       {/if}
     </div>
-    <a class="installer" href="#schedule"><Icon name="schedule" />{t('nav.schedule')}<Icon name="next" /></a>
-    <a class="installer" href="#wifi"><Icon name="network" />{t('nav.wifi')}<Icon name="next" /></a>
-    <a class="installer" href="#installer"><Icon name="lock" />{t('nav.installer')}<Icon name="next" /></a>
-    <a class="installer" href="#mqtt"><Icon name="mqtt" />{t('nav.mqtt')}<Icon name="next" /></a>
-    <a class="installer" href="#measurements"><Icon name="measurements" />{t('nav.measurements')}<Icon name="next" /></a>
-    <a class="installer" href="#vehicle"><Icon name="vehicle" />{t('nav.vehicle')}<Icon name="next" /></a>
-    <a class="installer" href="#shedding"><Icon name="shedding" />{t('nav.shedding')}<Icon name="next" /></a>
-    <a class="installer" href="#solar"><Icon name="solar" />{t('nav.solar')}<Icon name="next" /></a>
   </section>
+  {#each Object.entries(groups) as [group, items] (group)}
+    <section>
+      <h2>{t('group.' + group)}</h2>
+      <div>
+        {#each items as item (item)}
+          <a href={'#' + item}><Icon name={icons[item]} />{t('nav.' + item)}
+            {#if !connection.installer.unlocked && !connection.info?.open_pages?.includes(item)}
+              <span role="img" aria-label={t('access.locked')}><Icon name="lock" /></span>
+            {/if}<Icon name="next" /></a>
+        {/each}
+      </div>
+    </section>
+  {/each}
   <section>
     <h2>{t('nav.later')}</h2>
     <div>
@@ -133,17 +139,18 @@
   strong { font-size: 1.2rem; }
   .groups { display: grid; gap: 20px; margin-top: 20px; }
   h2 { font-size: .79rem; letter-spacing: .08em; text-transform: uppercase; margin: 0 0 8px; color: var(--muted); }
-  .installer { margin-top: 16px; }
   details { margin-top: 20px; }
   summary { cursor: pointer; font-weight: 650; padding: 14px 16px; }
   dl { display: grid; grid-template-columns: fit-content(40%) minmax(0, 1fr); gap: 8px 16px; margin: 0; padding: 0 16px; }
   dt { color: var(--muted); }
   dd { margin: 0; overflow-wrap: anywhere; }
   dd span { display: inline-block; margin-inline-end: 10px; }
-  details, .installer, section div { border: 1px solid var(--line); background: var(--paper); border-radius: var(--radius); }
+  details, section div { border: 1px solid var(--line); background: var(--paper); border-radius: var(--radius); }
   a, label { display: flex; padding: 3px 16px; align-items: center; gap: 12px; min-height: 46px; font-weight: 650; }
   a { text-decoration: none; color: inherit; }
-  a :global(svg:last-child) { margin-left: auto; }
+  a > :global(svg:last-child), [role='img'] { margin-left: auto; }
+  [role='img'] { display: flex; color: var(--muted); }
+  [role='img'] + :global(svg:last-child) { margin-left: 0; }
   a + a, label + label { border-top: 1px solid var(--line); }
   a:hover { text-decoration: underline; text-underline-offset: .2em; }
   select { font: inherit; color: var(--ink); background: var(--paper); text-align: right; min-height: var(--target); margin-left: auto; border: 0; font-weight: 500; }

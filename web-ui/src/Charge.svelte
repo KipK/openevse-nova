@@ -464,7 +464,6 @@
   .wrap + .banner-count { min-width: 2.2em; text-align: end; }
   .banner strong.wrap:last-child { margin-inline-end: calc(2.2em + 9px); }
   .banner-count { margin-inline-start: auto; white-space: nowrap; }
-  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .facts {
     margin: 9px 0;
     display: grid;

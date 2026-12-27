@@ -3,7 +3,7 @@ import { expect, test, type BrowserContext, type Page, type WebSocketRoute } fro
 import axe from 'axe-core';
 import { extractFixtures } from '../scripts/fixtures-lib.mjs';
 
-const { states } = extractFixtures(readFileSync(new URL('../../api/openapi.yaml', import.meta.url), 'utf8'));
+const { states, info } = extractFixtures(readFileSync(new URL('../../api/openapi.yaml', import.meta.url), 'utf8'));
 const site = 'https://nova.example.org';
 const token = '0123456789abcdef0123456789abcdef';
 const pin = 'a~!3-secret';
@@ -44,6 +44,7 @@ async function openBehindLogin(context: BrowserContext, page: Page, baseURL: str
     if (!await loggedIn()) return ws.close();
     stream = ws;
     ws.send(JSON.stringify({ type: 'state', state: states.charging }));
+    ws.send(JSON.stringify({ type: 'info', info }));
   });
   await page.goto(site + '/' + path);
   await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
@@ -95,12 +96,11 @@ test('the installer token stays in its tab, out of cookies and addresses, and th
   const addresses: string[] = [];
   page.on('request', request => addresses.push(request.url()));
   await page.getByRole('link', { name: 'Settings' }).click();
-  await page.getByRole('link', { name: 'Installer' }).click();
+  await page.getByRole('link', { name: 'Network' }).click();
   const input = page.getByLabel('Installer password', { exact: true });
   await input.fill(pin);
   await input.press('Enter');
   await expect(page.getByRole('button', { name: 'Lock', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'System settings' }).click();
   await page.getByLabel('Time server').fill('time.example.org');
   const saved = page.waitForRequest(request => request.method() === 'PUT' && request.url() === site + '/api/v1/installer/system');
   await page.getByLabel('Time server').press('Enter');
@@ -118,11 +118,10 @@ test('the installer token stays in its tab, out of cookies and addresses, and th
   const logins = () => proxy.reached.filter(({ path }) => path === '/api/v1/auth/login').length;
   await page.reload();
   await expect(page.getByRole('button', { name: 'Lock', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'System settings' }).click();
   await expect(page.getByLabel('Time server')).toHaveValue('pool.ntp.org');
   expect(logins()).toBe(1);
   const other = await context.newPage();
-  await other.goto(site + '/#installer');
+  await other.goto(site + '/#access');
   await expect(other.getByRole('button', { name: 'Unlock' })).toBeVisible();
   await page.getByRole('button', { name: 'Lock', exact: true }).click();
   await page.reload();
@@ -301,7 +300,7 @@ test('Login expired while the stream stays open: the failed command offers to re
 });
 
 test('Login expired at the installer password: the failure offers to reload', async ({ context, page, baseURL }) => {
-  const proxy = await openBehindLogin(context, page, baseURL!, '#installer');
+  const proxy = await openBehindLogin(context, page, baseURL!, '#access');
   await proxy.expire(false);
   await page.getByLabel('Installer password', { exact: true }).fill(pin);
   await page.getByRole('button', { name: 'Unlock', exact: true }).click();

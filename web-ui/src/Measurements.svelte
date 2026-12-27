@@ -10,30 +10,30 @@
   import { placeRows, toTopics, unitKey, type MeasurementsDocument, type Quantity } from './lib/mqtt';
   import { neededInputs, type SheddingInput } from './lib/shedding';
   import { solarInputs } from './lib/solar';
-  import { createLimits, createShedding, createSolar, installerWriteError } from './lib/system.svelte';
+  import { createShedding, createSolar, installerWriteError } from './lib/system.svelte';
   import type { createConnection } from './lib/connection.svelte';
 
   let { connection, now }: { connection: ReturnType<typeof createConnection>; now: number } = $props();
   const editor = createEditor<MeasurementsDocument, ReturnType<typeof toTopics>>(untrack(() => connection),
     '/api/v1/installer/measurements', toTopics, form => form, () => connection.confirmSave('measurements'));
-  // The stored load shedding limits, solar settings and phase count place the rows.
+  // The stored load shedding limits, solar settings and phase count (from `info`) place the rows.
   const shedding = createShedding(untrack(() => connection));
   const solar = createSolar(untrack(() => connection));
-  const limits = createLimits(untrack(() => connection));
+  const phases = $derived(connection.info?.phases ?? 1);
   const doc = $derived(editor.view.doc);
   const form = $derived(editor.view.form);
   const disabled = $derived(editor.disabled);
   const saveError = $derived(editor.view.saveError);
   // Rows are not shown before all of them answered, so that none moves under the installer's finger.
-  const ready = $derived([shedding, solar, limits].every(read => !!read.stored || !!read.readError));
-  const singlePhase = $derived(limits.stored?.phases === 1);
+  const ready = $derived([shedding, solar].every(read => !!read.stored || !!read.readError));
+  const singlePhase = $derived(phases === 1);
   const needed: readonly Quantity[] = $derived(shedding.stored ? neededInputs(shedding.stored.enabled,
-    shedding.stored.power_limit_w !== null, shedding.stored.current_limit_ma !== null, limits.stored?.phases) : []);
+    shedding.stored.power_limit_w !== null, shedding.stored.current_limit_ma !== null, phases) : []);
   const sun = $derived(solarInputs(solar.stored));
   // Without the settings that place them, or after their loss, every row is shown. Rows unfolded for a failed read stay
   // so while the page is open: folding them after a later success could move a field being typed in.
   let readFailed = $state(false);
-  $effect(() => { if (ready && (!shedding.stored || !solar.stored || !limits.stored)) readFailed = true; });
+  $effect(() => { if (ready && (!shedding.stored || !solar.stored)) readFailed = true; });
   const rows = $derived(doc && placeRows(doc, [...needed, ...sun.shown], singlePhase, connection.lost.measurements || readFailed));
   const sheddingOn = $derived(!!connection.latest?.shedding && connection.latest.shedding.state !== 'off');
   const solarMode = $derived(!!connection.latest && sunDecides(connection.latest));

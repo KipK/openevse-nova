@@ -1,4 +1,5 @@
 import { untrack } from 'svelte';
+import { pageAccess } from './access';
 import type { ApiError } from './api';
 import type { createConnection } from './connection.svelte';
 import { installerError, uncertain } from './system.svelte';
@@ -21,6 +22,7 @@ export function createEditor<Document, Form>(
     doc: undefined as Document | undefined, docAtMs: null as number | null, form: undefined as Form | undefined,
     saving: false, saved: false, readError: false, saveError: undefined as ApiError | undefined,
   });
+  const allowed = pageAccess(connection);
   let filled = $state('');
   let visible = $state(document.visibilityState === 'visible');
   let reading = false;
@@ -57,18 +59,19 @@ export function createEditor<Document, Form>(
   }
 
   $effect(() => {
-    if (loaded || view.readError || !connection.installer.unlocked || !online) return;
-    untrack(() => { void read(); });
+    // Forget the refusal of a page that closed: the next login reads again.
+    if (!allowed()) view.readError = false;
+    else if (!loaded && !view.readError && online) untrack(() => { void read(); });
   });
   $effect(() => {
-    if (!loaded || !visible || !online) return;
+    if (!loaded || !visible || !online || !allowed()) return;
     const timer = setInterval(() => void read(), REFRESH_MS);
     return () => clearInterval(timer);
   });
   $effect(() => {
     const changed = () => {
       visible = document.visibilityState === 'visible';
-      if (visible && loaded) void read();
+      if (visible && loaded && allowed()) void read();
     };
     document.addEventListener('visibilitychange', changed);
     return () => document.removeEventListener('visibilitychange', changed);

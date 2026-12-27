@@ -14,7 +14,7 @@ Depuis votre téléphone ou votre ordinateur, suivez la charge de votre voiture 
 - [Ajouter Nova à mon téléphone](https-access.md)
 - **[Ma voiture ne charge pas ou je ne retrouve plus la borne](troubleshooting.md)**
 
-Toute personne connectée à votre Wi-Fi peut démarrer ou arrêter la charge et modifier les horaires. Les paramètres d’installation nécessitent un mot de passe.
+Toute personne connectée à votre Wi-Fi peut démarrer ou arrêter la charge et modifier les horaires. Les autres réglages demandent le mot de passe installateur, sauf si vous [ouvrez une page](installation.md#choisir-les-pages-qui-demandent-le-mot-de-passe).
 
 ## Configurer une borne déjà équipée de Nova
 

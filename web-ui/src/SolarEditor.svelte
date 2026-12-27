@@ -8,12 +8,11 @@
   import type { Quantity } from './lib/mqtt';
   import { createOptionForm } from './lib/option-form.svelte';
   import { solarInputs, type SolarForm } from './lib/solar';
-  import { createLimits, createMeter, createSolar } from './lib/system.svelte';
+  import { createMeter, createSolar } from './lib/system.svelte';
   import type { createConnection } from './lib/connection.svelte';
 
   let { connection }: { connection: ReturnType<typeof createConnection> } = $props();
   const settings = createSolar(untrack(() => connection));
-  const limits = createLimits(untrack(() => connection));
   const meterRead = createMeter(untrack(() => connection));
   const meter = $derived(meterRead.document);
 
@@ -35,7 +34,7 @@
   const grid = $derived(reference === 'grid');
   // Battery first keeps an export instead of accepting an import.
   const accepts = $derived(!grid || battery !== 'battery_first');
-  const phases = $derived(limits.stored?.phases);
+  const phases = $derived(connection.info?.phases ?? 1);
   const chargesWithoutSun = $derived(accepts
     && (settings.value('accepted_grid_power_w') ?? 0) >= MIN_PHASE_W * (phases ?? 1));
   // From the typed settings, so that a missing value is named before the save.
@@ -133,8 +132,8 @@
       {@render numeric('hold_s', 'solar_hold')}
       {@render numeric('refresh_delay_s', 'refresh_delay')}
     {/if}
-    {#if (enabled && limits.stored?.phases_defaulted) || settings.saveError?.code === 'limits_not_set'}
-      <p data-notice role="status">{t('shedding.limits_not_set')} <PageLink to="installer" dirty={false} /></p>
+    {#if (enabled && connection.info?.phases === null) || settings.saveError?.code === 'limits_not_set'}
+      <p data-notice role="status">{t('shedding.limits_not_set')} <PageLink to="electrical" dirty={false} /></p>
     {/if}
     {@render resourceEnd(settings, form.placed, disabled || settings.reading)}
   </InstallerForm>

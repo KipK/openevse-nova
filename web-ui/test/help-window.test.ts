@@ -24,8 +24,6 @@ const mqtt = {
   status: { state: 'connected', last_error: null, last_error_age_ms: null, connected_for_ms: 800, dropped: { retained: 0, unknown_topic: 0, oversized: 0 } },
 };
 const settings = { enabled: true, power_limit_w: 9000, current_limit_ma: null, refresh_delay_s: 60, fallback: 'stop', rise_filter_s: 60 };
-const system = { nominal_voltage_mv: 230000, hostname: 'nova-garage', extra_host_names: [], wifi_ssid: 'home', sntp_server: '' };
-const limits = { max_current_ma: 32000, phases: 3, phases_defaulted: false, saved: true, apply_pending: false };
 let fake: FakeApi;
 
 beforeEach(() => {
@@ -62,8 +60,7 @@ async function start(hash: string, { build = 'main', phases = 3, state = stateFi
     .on('GET', '/api/v1/installer/mqtt', json(200, mqtt))
     .on('GET', '/api/v1/installer/shedding', json(200, settings))
     .on('GET', '/api/v1/installer/solar', json(200, sun))
-    .on('GET', '/api/v1/installer/limits', json(200, { ...limits, phases }))
-    .on('GET', '/api/v1/installer/system', json(200, system))
+    .on('GET', '/api/v1/installer/host-names', json(200, { extra_host_names: [] }))
     .on('GET', '/api/v1/installer/vehicle', json(200, {
       soc_topic: '', range_topic: '', range_unit: 'km', charge_time_left_topic: '', charge_limit_topic: '',
       mqtt_state: 'connected', readings: { soc: null, range: null, charge_time_left: null, charge_limit: null }, refused: [],
@@ -72,7 +69,9 @@ async function start(hash: string, { build = 'main', phases = 3, state = stateFi
   await advance(0);
   fake.ws.last.accept();
   fake.ws.last.sendState(state);
-  if (build !== null) fake.ws.last.sendInfo({ ...infoFixture(), build });
+  if (build !== null) fake.ws.last.sendInfo({ ...infoFixture(), build, phases });
+  // An open page waits for `info`: a session kept by the tab needs none.
+  else expect(sessionStorage.getItem('nova.session')).toBeTruthy();
   await settle();
   const pin = document.querySelector<HTMLInputElement>('input[type=password]');
   if (pin) {
@@ -85,12 +84,6 @@ async function start(hash: string, { build = 'main', phases = 3, state = stateFi
 async function go(hash: string) {
   history.replaceState(null, '', hash);
   window.dispatchEvent(new HashChangeEvent('hashchange'));
-  await settle();
-}
-
-/** The system settings of the installer page are folded until asked for. */
-async function unfold() {
-  await fireEvent.click(screen.getByRole('button', { name: 'System settings' }));
   await settle();
 }
 
@@ -123,7 +116,7 @@ const pages: Record<string, [string, Topic][]> = {
     ['Help: Meter value is too old after (seconds)', 'refresh_delay'],
   ],
   '#vehicle': [['Help: Vehicle', 'vehicle']],
-  '#installer': [['Help: Extra host names', 'extra_host_names']],
+  '#access': [['Help: Extra host names', 'extra_host_names']],
   '#schedule': [['Help: Schedule charging', 'schedule'], ['Help: Stop at a goal', 'goal'], ['Help: Time zone', 'time_zone']],
   '#charge': [['Help: This charge', 'session_limit'], ['Help: Boost', 'boost']],
 };
@@ -140,7 +133,6 @@ describe('the "?" buttons', () => {
     await start('#measurements', { state: { ...stateFixture('sheddingActive'), mode: 'solar' } });
     for (const [hash, table] of Object.entries(pages)) {
       await go(hash);
-      if (hash === '#installer') await unfold();
       if (hash === '#charge') {
         await fireEvent.click(screen.getByRole('button', { name: 'This charge' }));
         await fireEvent.click(screen.getByRole('button', { name: 'Boost' }));
@@ -191,8 +183,7 @@ describe('the help window', () => {
 
   it('Help for a proxy: says what to type for an https address, links to the guide and keeps the unsaved edit', async () => {
     fake.http.on('GET', raw('extra_host_names', 'en'), text(200, written));
-    await start('#installer');
-    await unfold();
+    await start('#access');
     const names = screen.getByLabelText<HTMLTextAreaElement>('Extra host names');
     await fireEvent.input(names, { target: { value: 'typed.example.org' } });
     await open('Help: Extra host names');
@@ -238,6 +229,7 @@ describe('the help window', () => {
     ['Dirty tag', 'v0.1.0-dirty', 'main'], ['No info yet', null, 'main'],
   ])('%s', async (_, build, ref) => {
     fake.http.on('GET', raw('grid_power', 'en', ref), text(200, help('Body.')));
+    if (build === null) sessionStorage.setItem('nova.session', '0123456789abcdef0123456789abcdef');
     await start('#measurements', { build });
     await open();
     expect(foreign().map(r => r.path)).toEqual([raw('grid_power', 'en', ref)]);

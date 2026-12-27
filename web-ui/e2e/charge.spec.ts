@@ -12,7 +12,7 @@ declare global {
 }
 
 const contract = readFileSync(new URL('../../api/openapi.yaml', import.meta.url), 'utf8');
-const { states } = extractFixtures(contract);
+const { states, info } = extractFixtures(contract);
 const { schemas } = parse(contract).components;
 // Every warning of the contract, so a new one is covered here without an edit.
 const contractWarnings: string[] = schemas.StateWarning.enum;
@@ -83,11 +83,13 @@ async function fakeCharger(page: Page, initial = 'charging', allWarnings = false
   await page.goto('/');
   async function connect() {
     await page.waitForFunction(() => window.chargeTestSocket.sockets.length > 0);
-    await page.evaluate(state => {
+    // Nova sends `info` right after the first state: a settings page waits for it.
+    await page.evaluate(([state, info]) => {
       window.chargeTestSocket.mode = 'manual';
       window.chargeTestSocket.last.accept();
       window.chargeTestSocket.last.sendState(state);
-    }, latest);
+      window.chargeTestSocket.last.sendInfo(info);
+    }, [latest, info]);
   }
   await connect();
 
@@ -201,7 +203,7 @@ for (const [width, height] of screens) for (const locale of languages) for (cons
           const ap = page.getByRole('button', { name: /mot de passe du point d’accès par défaut/i });
           await ap.press('Enter');
           const detail = page.getByRole('dialog', { name: /mot de passe du point d’accès par défaut/i });
-          await expect(detail.getByRole('link', { name: /modifier le mot de passe/i })).toHaveAttribute('href', '#installer');
+          await expect(detail.getByRole('link', { name: /modifier le mot de passe/i })).toHaveAttribute('href', '#network');
           await page.keyboard.press('Escape');
           await expect(ap).toBeFocused();
           await ap.press('Escape');
@@ -760,7 +762,8 @@ test('installer credentials stay out of navigation, persistent storage and logs'
   await page.route('/api/v1/auth/login', route => route.fulfill({ json: { token, idle_timeout_s: 600, expires_in_s: 3600 } }));
   await page.route('/api/v1/auth/pin', route => route.fulfill({ json: {} }));
   await page.getByRole('link', { name: 'Settings' }).click();
-  await page.getByRole('link', { name: 'Installer' }).click();
+  await page.route('/api/v1/installer/host-names', route => route.fulfill({ json: { extra_host_names: [] } }));
+  await page.getByRole('link', { name: 'Access' }).click();
   await expect(page.getByText(new URL(page.url()).host, { exact: true })).toBeVisible();
   await page.evaluate(axe.source);
   await audit(page);

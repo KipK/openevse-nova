@@ -5,7 +5,7 @@ import App from '../src/App.svelte';
 import { setLang } from '../src/lib/i18n.svelte';
 import { scheduleBanner, type ScheduleDocument } from '../src/lib/schedule.svelte';
 import { sunDecides } from '../src/lib/solar';
-import { apiError, installFakeApi, json, outcomeUnknown, stateFixture, type FakeApi, type Json } from './fake';
+import { infoFixture, apiError, installFakeApi, json, outcomeUnknown, stateFixture, type FakeApi, type Json } from './fake';
 
 const STATE = '/api/v1/state';
 const SCHEDULE = '/api/v1/schedule';
@@ -53,6 +53,7 @@ async function start(state: Json, hash = '') {
   render(App);
   await advance(0);
   fake.ws.last.accept();
+  fake.ws.last.sendInfo(infoFixture());
   await send(state);
 }
 
@@ -165,7 +166,7 @@ describe('the Schedule page', () => {
   it('scenario_time_unknown', async () => {
     await page(on, state('scheduleTimeUnknown'));
     const text = screen.getByText(/does not know the time yet/).textContent!;
-    expect(text).toContain('time server set on the Installer page');
+    expect(text).toContain('time server set on the Network page');
     expect(text).toContain('without one, the slots do not start');
     expect(text).not.toContain('Internet');
   });

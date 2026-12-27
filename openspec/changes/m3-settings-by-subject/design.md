@@ -191,7 +191,7 @@ Rejected: decide from the body of the PUT. The body would be read before the acc
 - Old addresses: `#wifi` leads to `#network`, `#update` to `#firmware`, `#installer` to the list.
 - One table in the UI gives each page its group, its icon and whether it can be opened. A page asks for the password if it is not open and there is no session. A padlock marks these pages in the list. The login form is the one of today, on the page itself.
 - An unexpected 401 on an open page shows the login, as today: the choice changed meanwhile.
-- **Access** shows one switch per page, "Ask for the password", and names the three others in one line, without a switch. One password field and one button save them all.
+- **Access** shows one switch per page, grouped by subject under the sentence on the ticks (the first UI repeated "Ask for the password" on every line: too heavy to read), and names the three others in one line, without a switch. One password field and one button save them all.
 - **Warnings.** One sentence stands above the switches, always. Some pages add their own as soon as their switch is off, before the save. The guide explains the rest.
 - The links inside the UI go to the new pages: the warning on the access point password to `#network`, the locked console to `#access`, the missing phase count of Load shedding to `#electrical`.
 - **Factory reset** without a session has one password field: the page logs in with it, then sends the reset.
@@ -205,7 +205,7 @@ Rejected: decide from the body of the PUT. The body would be read before the acc
 | Network | The charger can then be connected to another network, which can receive the MQTT password. | La borne peut alors être connectée à un autre réseau, qui peut recevoir le mot de passe MQTT. |
 | Firmware | Any firmware can then be installed. It could change everything, electrical limits and safety checks included, read your Wi-Fi and MQTT passwords, and stay even if you protect the page again. | N'importe quel firmware peut alors être installé. Il pourrait tout modifier, limites électriques et contrôles de sécurité compris, lire vos mots de passe Wi-Fi et MQTT, et rester même si vous protégez à nouveau la page. |
 | Protected pages, one line | Access, Electrical installation and Safety always ask for the password. | Accès, Installation électrique et Sécurité demandent toujours le mot de passe. |
-| Each switch | Ask for the password | Demander le mot de passe |
+| Above the switches | The ticked pages ask for the installer password. | Les pages cochées demandent le mot de passe installateur. |
 | MQTT page, address edited (D11) | New address: type the MQTT password again, or clear it. | Nouvelle adresse : saisissez à nouveau le mot de passe MQTT, ou effacez-le. |
 
 Until C2 lists Safety, the line of the protected pages leaves it out.

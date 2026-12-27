@@ -15,7 +15,6 @@ const metersPath = '/api/v1/installer/measurements';
 const advance = vi.advanceTimersByTimeAsync;
 const stored = { enabled: true, reference: 'grid', accepted_grid_power_w: 0, hold_s: 300, battery: 'none', refresh_delay_s: 90 };
 const off = { enabled: false, power_limit_w: null, current_limit_ma: null, refresh_delay_s: 90, fallback: 'stop', rise_filter_s: 60 };
-const limits = { max_current_ma: 32000, phases: 1, phases_defaulted: false, saved: true, apply_pending: false };
 const meters = (over: Record<string, Json> = {}, readings: Record<string, Json> = {}) => ({
   ...Object.fromEntries(quantities.map(quantity => [`${quantity}_topic`, ''])),
   grid_power_topic: 'meter/power', use_retained: false, mqtt_state: 'connected', ...over,
@@ -60,14 +59,14 @@ function solarState(over: Record<string, Json> = {}, name = 'charging', mode = '
   return state;
 }
 
-async function open(hash: string, state: Json) {
+async function open(hash: string, state: Json, phases: 1 | 3 = 1) {
   history.replaceState(null, '', hash);
   fake.http.on('GET', '/api/v1/state', json(200, state));
   render(App);
   await advance(0);
   fake.ws.last.accept();
   fake.ws.last.sendState(state);
-  fake.ws.last.sendInfo(infoFixture());
+  fake.ws.last.sendInfo({ ...infoFixture(), phases });
   await settle();
 }
 
@@ -77,9 +76,8 @@ async function installer({ sun = stored, topics = meters(), phases = 1, state = 
     .on('GET', path, json(200, sun))
     .on('GET', metersPath, json(200, topics))
     .on('GET', '/api/v1/installer/mqtt', json(200, mqtt))
-    .on('GET', '/api/v1/installer/shedding', json(200, shed))
-    .on('GET', '/api/v1/installer/limits', json(200, { ...limits, phases }));
-  await open(hash, state);
+    .on('GET', '/api/v1/installer/shedding', json(200, shed));
+  await open(hash, state, phases);
   const pin = document.querySelector<HTMLInputElement>('input[type=password]')!;
   pin.value = 'nova123';
   await fireEvent.submit(pin.form!);

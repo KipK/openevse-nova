@@ -1,10 +1,8 @@
 <script lang="ts">
-  import Installer from './Installer.svelte';
-  import WifiEditor from './WifiEditor.svelte';
   import { t, formatNumber } from './lib/i18n.svelte';
   import type { createConnection } from './lib/connection.svelte';
 
-  let { connection, now }: { connection: ReturnType<typeof createConnection>; now: number } = $props();
+  let { connection }: { connection: ReturnType<typeof createConnection> } = $props();
   const info = $derived(connection.info);
   const station = $derived(info?.network?.station);
   const ap = $derived(info?.network?.access_point);
@@ -23,12 +21,6 @@
     <div><dt>{t('status.clients')}</dt><dd>{formatNumber(ap.clients)}</dd></div>
   {/if}
 </dl>
-
-{#if connection.installer.unlocked}
-  <WifiEditor {connection} {now} />
-{:else}
-  <Installer {connection} {now} />
-{/if}
 
 <style>
   dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); gap: 12px; margin: 0 0 14px; padding: 14px 16px; border: 1px solid var(--line); background: var(--paper); border-radius: var(--radius); }

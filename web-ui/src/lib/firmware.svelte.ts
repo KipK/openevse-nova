@@ -47,8 +47,8 @@ export function createFirmware({ api, beginUpload, endUpload, expireSession }: T
   let accepted: { version: string; previousBuild: string | undefined } | undefined;
   let job: AbortController | undefined;
 
-  async function upload(file: File, pin: string, isForeign: boolean, previousBuild: string | undefined) {
-    if (job || phase === 'restarting' || !api.hasToken || Date.now() < blockedUntil) return;
+  async function upload(file: File, pin: string | null, isForeign: boolean, previousBuild: string | undefined) {
+    if (job || phase === 'restarting' || (pin !== null && !api.hasToken) || Date.now() < blockedUntil) return;
     const controller = new AbortController();
     const { signal } = controller;
     job = controller;
@@ -58,9 +58,10 @@ export function createFirmware({ api, beginUpload, endUpload, expireSession }: T
     foreign = isForeign;
     let outcome: 'response' | 'network_error' | undefined;
     try {
+      // An open page needs no session: nothing is asked first.
       // A browser can lose the 401 of a refused upload (the connection closes under the image), and a reload keeps a
       // session that may have ended: ask first. Any other failure is for the upload itself to report.
-      await api.installer('GET', '/api/v1/installer/limits').catch((reason: ApiError) => { if (reason.unauthorized) throw reason; });
+      if (pin !== null) await api.installer('GET', '/api/v1/installer/limits').catch((reason: ApiError) => { if (reason.unauthorized) throw reason; });
       if (signal.aborted) return;
       await beginUpload();
       if (signal.aborted) return;

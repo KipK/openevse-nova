@@ -8,13 +8,13 @@
   import { t, formatNumber } from './lib/i18n.svelte';
   import { createOptionForm } from './lib/option-form.svelte';
   import { neededInputs, toForm, type SheddingForm } from './lib/shedding';
-  import { createLimits, createMeter, createShedding } from './lib/system.svelte';
+  import { createMeter, createShedding } from './lib/system.svelte';
   import type { createConnection } from './lib/connection.svelte';
 
   let { connection, now }: { connection: ReturnType<typeof createConnection>; now: number } = $props();
   const settings = createShedding(untrack(() => connection));
-  // Only the phase count and the configured meter values are read from the two other documents.
-  const limits = createLimits(untrack(() => connection));
+  // The phase count comes with `info`: only the configured meter values are read from another document.
+  const phases = $derived(connection.info?.phases ?? 1);
   const meterRead = createMeter(untrack(() => connection));
   const meter = $derived(meterRead.document);
 
@@ -24,14 +24,14 @@
     ['enabled', 'power_limit_w', 'current_limit_a', 'refresh_delay_s', 'fallback', 'rise_filter_s'],
     { power_limit_w: 'optional', current_limit_a: 'optional', refresh_delay_s: 'required', rise_filter_s: 'required' },
     { current_limit_ma: ['current_limit_a', 1000] });
-  const singlePhase = $derived(limits.stored?.phases === 1);
+  const singlePhase = $derived(phases === 1);
   const invalid = $derived(form.invalid);
   const enabled = $derived(settings.value('enabled') === true);
   const powerSet = $derived(settings.value('power_limit_w') != null);
   const currentSet = $derived(settings.value('current_limit_a') != null);
   // From the typed limits, so that a missing value is named before the save.
   const missing = $derived(meter
-    ? neededInputs(enabled, powerSet, currentSet, limits.stored?.phases).filter(name => !meter![`${name}_topic`])
+    ? neededInputs(enabled, powerSet, currentSet, phases).filter(name => !meter![`${name}_topic`])
     : []);
   const needsCurrent = $derived(missing.some(name => name !== 'grid_power'));
 
@@ -60,8 +60,8 @@
   {@render extra(field)}
 {/snippet}
 
-{#snippet notice(text: string, to: 'mqtt' | 'measurements' | 'installer', unsaved?: string)}
-  <p data-notice role="status">{t(text)} <PageLink {to} dirty={to !== 'installer' && settings.dirty} {unsaved} />{#if to !== 'installer' && settings.dirty}{' ' + t('shedding.until_values')}{/if}</p>
+{#snippet notice(text: string, to: 'mqtt' | 'measurements' | 'electrical', unsaved?: string)}
+  <p data-notice role="status">{t(text)} <PageLink {to} dirty={to !== 'electrical' && settings.dirty} {unsaved} />{#if to !== 'electrical' && settings.dirty}{' ' + t('shedding.until_values')}{/if}</p>
 {/snippet}
 
 <SheddingStatus {connection} {now} {singlePhase} />
@@ -86,8 +86,8 @@
       {@render extra('fallback')}
       {@render numeric('rise_filter_s', 'rise_filter')}
     {/if}
-    {#if (enabled && limits.stored?.phases_defaulted) || settings.saveError?.code === 'limits_not_set'}
-      {@render notice('shedding.limits_not_set', 'installer')}
+    {#if (enabled && connection.info?.phases === null) || settings.saveError?.code === 'limits_not_set'}
+      {@render notice('shedding.limits_not_set', 'electrical')}
     {/if}
     {@render resourceEnd(settings, form.placed, disabled || settings.reading)}
   </InstallerForm>

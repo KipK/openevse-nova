@@ -3,13 +3,18 @@
   import Charge from './Charge.svelte';
   import ChargeWarnings from './ChargeWarnings.svelte';
   import Settings, { planned } from './Settings.svelte';
-  import Installer from './Installer.svelte';
+  import Access from './Access.svelte';
+  import Electrical from './Electrical.svelte';
+  import Firmware from './Firmware.svelte';
+  import Gate from './Gate.svelte';
+  import InstallerEnergy from './InstallerEnergy.svelte';
+  import Network from './Network.svelte';
+  import NetworkStatus from './NetworkStatus.svelte';
   import Setup, { type SetupStep } from './Setup.svelte';
   import { AP_ADDRESS, clearPortalQuery, isPortal, onAccessPoint as isAccessPoint } from './lib/portal';
   import { createSystem } from './lib/system.svelte';
   import Status from './Status.svelte';
-  import FirmwareUpdate from './FirmwareUpdate.svelte';
-  import Wifi from './Wifi.svelte';
+  import FirmwareStatus from './FirmwareStatus.svelte';
   import MqttEditor from './MqttEditor.svelte';
   import Measurements from './Measurements.svelte';
   import VehicleEditor from './VehicleEditor.svelte';
@@ -23,14 +28,20 @@
   import { createCommandRunner } from './lib/commands.svelte';
   import { t, formatTime } from './lib/i18n.svelte';
   import { formatDuration } from './lib/charge';
+  import { settingsPages, type SettingsPage } from './lib/pages';
 
   const tabs = ['charge', 'history', 'settings'] as const;
-  const sections: readonly string[] = ['status', 'installer', 'wifi', 'mqtt', 'measurements', 'vehicle', 'shedding', 'solar', 'schedule', 'update', ...planned];
+  const sections: readonly string[] = ['status', ...settingsPages, ...planned];
   const pages = [...tabs, ...sections];
+  // Addresses of earlier versions.
+  const moved = new Map([['wifi', 'network'], ['update', 'firmware'], ['installer', 'settings']]);
 
   // Fragments allow Back and Forward without loading an asset or reopening the stream.
   function route() {
-    const id = location.hash.slice(1);
+    let id = location.hash.slice(1);
+    const to = moved.get(id);
+    // Replaced: Back does not return to the old address.
+    if (to) history.replaceState(history.state, '', '#' + (id = to));
     return pages.includes(id) ? id : 'charge';
   }
 
@@ -175,29 +186,39 @@
       <Charge {connection} {runner} {now} bind:this={charge} />
     {:else if page === 'settings'}
       <Settings {connection} />
-    {:else if page === 'installer'}
-      <Installer {connection} {now} />
-    {:else if page === 'update'}
-      <FirmwareUpdate {connection} {now} />
-    {:else if page === 'wifi'}
-      <Wifi {connection} {now} />
-    {:else if page === 'mqtt' || page === 'measurements' || page === 'vehicle' || page === 'shedding' || page === 'solar'}
-      <!-- Installer sections: the password page stands in for them without a session. -->
-      {#if !connection.installer.unlocked}
-        <Installer {connection} {now} />
-      {:else if page === 'mqtt'}
-        <MqttEditor {connection} {now} />
-      {:else if page === 'measurements'}
-        <Measurements {connection} {now} />
-      {:else if page === 'vehicle'}
-        <VehicleEditor {connection} {now} />
-      {:else if page === 'shedding'}
-        <SheddingEditor {connection} {now} />
-      {:else}
-        <SolarEditor {connection} />
+    {:else if (settingsPages as readonly string[]).includes(page)}
+      {#if page === 'network'}
+        <NetworkStatus {connection} />
+      {:else if page === 'firmware'}
+        <FirmwareStatus {connection} {now} />
       {/if}
-    {:else if page === 'schedule'}
-      <Schedule {connection} />
+      {#key page}
+        <Gate {connection} {now} page={page as SettingsPage}>
+          {#if page === 'schedule'}
+            <Schedule {connection} />
+          {:else if page === 'solar'}
+            <SolarEditor {connection} />
+          {:else if page === 'shedding'}
+            <SheddingEditor {connection} {now} />
+          {:else if page === 'vehicle'}
+            <VehicleEditor {connection} {now} />
+          {:else if page === 'network'}
+            <Network {connection} {now} />
+          {:else if page === 'mqtt'}
+            <MqttEditor {connection} {now} />
+          {:else if page === 'measurements'}
+            <Measurements {connection} {now} />
+          {:else if page === 'electrical'}
+            <Electrical {connection} {now} />
+          {:else if page === 'energy'}
+            <InstallerEnergy {connection} />
+          {:else if page === 'firmware'}
+            <Firmware {connection} {now} />
+          {:else}
+            <Access {connection} {now} />
+          {/if}
+        </Gate>
+      {/key}
     {:else if page === 'status'}
       <Status {connection} {now} />
     {:else}

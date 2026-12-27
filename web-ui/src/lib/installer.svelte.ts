@@ -40,6 +40,7 @@ export function createInstaller(api: ApiClient) {
   let resetReadRequired = $state(false);
   let resetRead: Promise<void> | undefined;
   let factoryResetBusy = $state(false);
+  let denials = $state(0);
 
   function checkResetState() {
     if (!resetReadRequired) return;
@@ -74,6 +75,15 @@ export function createInstaller(api: ApiClient) {
     unlocked = false;
     notice = code === 'wrong_pin' ? 'wrong_current' : 'ended';
     invalidField = '';
+  }
+
+  /** Nova refused a request with 401: the session ended, or a page that was open no longer is. */
+  function denied(code?: ApiCode) {
+    const had = unlocked;
+    expired(code);
+    if (!had) notice = '';
+    // A wrong password typed again refuses that action, not the page.
+    if (code !== 'wrong_pin') denials++;
   }
 
   function failed(action: Action, error: unknown, setup: boolean) {
@@ -154,7 +164,14 @@ export function createInstaller(api: ApiClient) {
   }
 
   return {
-    observe, reset, expired, checkResetState,
+    observe, reset, expired, denied, checkResetState,
+    get denials() { return denials; },
+    /** A login made by another form than the login one. */
+    async login(pin: string) {
+      await api.login(pin);
+      unlocked = true;
+      refused = undefined;
+    },
     get resetReadRequired() { return resetReadRequired; },
     get factoryResetBusy() { return factoryResetBusy; },
     async factoryReset(current_pin: string) {

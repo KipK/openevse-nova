@@ -116,7 +116,8 @@
       disabled={disabled || !system.stored} aria-invalid={invalid === 'wifi_psk' || askPassword}
       aria-describedby={invalid === 'wifi_psk' || askPassword ? 'wifi-password-hint wifi-join-error' : 'wifi-password-hint'} />
     <small id="wifi-password-hint">{t('wifi.keep_password')}</small>
-    {#if system.readError}
+    <!-- Beside another form over this document, that one says it. -->
+    {#if system.readError && advance}
       <p role="status">{t('system.read_failed')}</p>
     {/if}
     {#if viaStation && !join.working}

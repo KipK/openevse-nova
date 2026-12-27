@@ -16,7 +16,7 @@ A settings page SHALL show the login in its place when it is not open and there 
 - **THEN** the next save shows the login, and the page says that nothing was saved
 
 ### Requirement: The Access page chooses the protected pages
-Access SHALL hold the password change, the extra host names and one switch "Ask for the password" per page that can be open. It SHALL say in one line that Access, Electrical installation and Safety are always protected, without a control for them, naming Safety once it is listed. It SHALL send the choice only with the current password, and show it as saved once Nova confirmed it.
+Access SHALL hold the password change, the extra host names and one switch per page that can be open, grouped by subject, under one sentence that says that the ticked pages ask for the installer password. It SHALL say in one line that Access, Electrical installation and Safety are always protected, without a control for them, naming Safety once it is listed. It SHALL send the choice only with the current password, and show it as saved once Nova confirmed it.
 
 #### Scenario: First visit
 - **WHEN** the installer opens Access on a unit where nothing was chosen

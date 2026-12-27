@@ -22,7 +22,7 @@ In **Settings**, use the installer password to [connect MQTT](#connect-to-the-br
 1. Open **Settings** > **MQTT** and tick **Enable MQTT**.
 2. Type the **Broker host (IP address or DNS name, not .local)**, for example `192.168.1.10`, and the **Broker port** (`1883` in most homes). With the Mosquitto add-on, the host is the address of Home Assistant.
 3. Fill in **User** and **Password** if the broker asks for them.
-4. Leave the other fields as they are and press **Save**.
+4. Leave the other fields as they are and press **Save**. Later, if you change the broker address or port, type the password again (or clear it): Nova does not send it to a new address by itself.
 
 **Connection** should show `Connected`. If **Last error** says `The broker’s answer could not be read.`, choose **MQTT 3.1.1** under **Protocol**. The connection is not encrypted: keep it on your home network.
 
@@ -290,7 +290,7 @@ For a battery that should be charged first, the `battery` line can look like thi
 
 ## Voltage
 
-Optional. It makes the energy figures more accurate, and load shedding uses it to turn your power limit into amps. Without it, Nova uses **Voltage per phase** from the installer's **System settings**.
+Optional. It makes the energy figures more accurate, and load shedding uses it to turn your power limit into amps. Without it, Nova uses **Voltage per phase** from **Settings** > **Electrical installation**.
 
 Send the voltage of **one phase at the charger**: about 230 V in Europe, 240 V in the US. Not the 400 V between two phases, not the 120 V of a US wall socket.
 

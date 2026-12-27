@@ -1,20 +1,36 @@
+// The settings pages by subject, in the built page under the firmware's own policy.
 import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
+import axe from 'axe-core';
 import { extractFixtures } from '../scripts/fixtures-lib.mjs';
 
-const { states } = extractFixtures(readFileSync(new URL('../../api/openapi.yaml', import.meta.url), 'utf8'));
+const { states, info } = extractFixtures(readFileSync(new URL('../../api/openapi.yaml', import.meta.url), 'utf8'));
 const limit = { max_current_ma: 32000, phases: 1, phases_defaulted: false, saved: true, apply_pending: false };
+const vehicle = {
+  soc_topic: '', range_topic: '', range_unit: 'km', charge_time_left_topic: '', charge_limit_topic: '', mqtt_state: 'connected', refused: [],
+  readings: { soc: null, range: null, charge_time_left: null, charge_limit: null },
+};
 
-async function prepare(page: Page) {
+/** The fake unit: `open` changes the choice of the open pages, as from another device. */
+async function serve(page: Page, pages: string[] = ['schedule']) {
   let stored = limit;
-  let pushState: (revision: number) => void = () => {};
-  const snapshot = (revision: number) => ({
-    ...states.charging, installer: { ...states.charging.installer, limits_rev: revision },
+  let openPages = pages;
+  let revision = 0;
+  let socket: { send(message: string): void } | undefined;
+  const snapshot = () => ({ ...states.charging, installer: { ...states.charging.installer, limits_rev: revision } });
+  const publish = () => {
+    socket?.send(JSON.stringify({ type: 'state', state: snapshot() }));
+    socket?.send(JSON.stringify({ type: 'info', info: { ...info, open_pages: openPages } }));
+  };
+  const requests: string[] = [];
+  page.on('request', request => {
+    const { pathname } = new URL(request.url());
+    if (pathname.startsWith('/api/v1/installer/')) requests.push(`${request.method()} ${pathname.slice(18)}`);
   });
-  await page.route('/api/v1/state', route => route.fulfill({ json: snapshot(0) }));
+  await page.route('/api/v1/state', route => route.fulfill({ json: snapshot() }));
   await page.routeWebSocket('/api/v1/events', ws => {
-    pushState = revision => ws.send(JSON.stringify({ type: 'state', state: snapshot(revision) }));
-    pushState(0);
+    socket = ws;
+    publish();
   });
   await page.route('/api/v1/auth/login', route => route.fulfill({
     json: { token: '0123456789abcdef0123456789abcdef', idle_timeout_s: 600, expires_in_s: 3600 },
@@ -23,47 +39,156 @@ async function prepare(page: Page) {
     if (route.request().method() === 'PUT') stored = { ...limit, max_current_ma: 16000, saved: false };
     return route.fulfill({ json: stored });
   });
-  await page.goto('/#installer');
-  await page.getByLabel('Mot de passe installateur', { exact: true }).fill('novatest42');
-  await page.getByRole('button', { name: 'Déverrouiller', exact: true }).click();
-  return () => {
-    stored = { ...limit, max_current_ma: 24000 };
-    pushState(1);
+  await page.route('/api/v1/installer/voltage', route => route.fulfill({ json: { nominal_voltage_mv: 230000 } }));
+  await page.route('/api/v1/installer/host-names', route => route.fulfill({ json: { extra_host_names: [] } }));
+  await page.route('/api/v1/installer/solar', route => route.fulfill({
+    json: { enabled: true, reference: 'grid', accepted_grid_power_w: 0, hold_s: 300, battery: 'none', refresh_delay_s: 60 },
+  }));
+  const meters = ['grid_power', 'grid_voltage', 'grid_current_l1', 'grid_current_l2', 'grid_current_l3', 'grid_power_limit'];
+  await page.route('/api/v1/installer/measurements', route => route.fulfill({ json: {
+    ...Object.fromEntries(meters.map(name => [`${name}_topic`, ''])), grid_power_topic: 'meter/power', use_retained: false,
+    mqtt_state: 'connected', readings: Object.fromEntries(meters.map(name => [name, null])),
+  } }));
+  await page.route('/api/v1/installer/system', route => route.fulfill({
+    json: { hostname: 'nova-garage', wifi_ssid: 'Maison', wifi_psk_set: true, sntp_server: 'pool.ntp.org' },
+  }));
+  await page.route('/api/v1/installer/vehicle', route => route.fulfill({ json: vehicle }));
+  return {
+    requests,
+    open(next: string[]) {
+      openPages = next;
+      publish();
+    },
+    changeLimit() {
+      stored = { ...limit, max_current_ma: 24000 };
+      revision++;
+      publish();
+    },
   };
 }
 
-for (const [width, height] of [[390, 844], [1280, 720]] as const) {
-  for (const colorScheme of ['light', 'dark'] as const) {
-    test(`French installer resources, ${width}×${height}, ${colorScheme}`, async ({ browser, baseURL }) => {
-      const page = await browser.newPage({ baseURL, viewport: { width, height }, colorScheme, locale: 'fr-FR' });
-      const button = (name: string) => page.getByRole('button', { name, exact: true });
-      const capture = (name: string) => page.screenshot({
-        path: `test-results/screens/installer-${name}-fr-${width}x${height}-${colorScheme}.png`,
+async function unlock(page: Page, french: boolean) {
+  await page.getByLabel(french ? 'Mot de passe installateur' : 'Installer password', { exact: true }).fill('novatest42');
+  await page.getByRole('button', { name: french ? 'Déverrouiller' : 'Unlock', exact: true }).click();
+}
+
+/** No sideways scroll, no accessibility fault, and a picture. */
+async function check(page: Page, name: string, width: number) {
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  const violations = await page.evaluate(async source => {
+    // The page's CSP refuses an added script: evaluate axe in the test's own world.
+    if (!(window as never as { axe?: unknown }).axe) new Function(source)();
+    return (await (window as never as { axe: typeof axe }).axe.run()).violations.map(violation => violation.id);
+  }, axe.source);
+  expect(violations).toEqual([]);
+  await page.screenshot({ path: `test-results/screens/${name}.png`, fullPage: true });
+}
+
+for (const [width, height] of [[360, 640], [1280, 720]] as const) {
+  for (const locale of ['en-GB', 'fr-FR'] as const) {
+    for (const colorScheme of ['light', 'dark'] as const) {
+      const french = locale === 'fr-FR';
+      const name = `${locale.slice(0, 2)}-${width}x${height}-${colorScheme}`;
+      test(`settings by subject, ${name}`, async ({ browser, baseURL }) => {
+        const page = await browser.newPage({ baseURL, viewport: { width, height }, colorScheme, locale, bypassCSP: true });
+        try {
+          await serve(page);
+          await page.goto('/#settings');
+          await expect(page.getByRole('heading', { level: 2 })).toHaveText(french
+            ? ['Préférences', 'Charge', 'Connexions', 'Borne', 'À venir']
+            : ['Preferences', 'Charge', 'Connections', 'Charger', 'Coming later']);
+          await expect(page.getByRole('img', { name: french ? 'Mot de passe demandé' : 'Password required' })).toHaveCount(10);
+          await check(page, `settings-${name}`, width);
+
+          await page.goto('/#access');
+          await unlock(page, french);
+          await expect(page.getByRole('checkbox')).toHaveCount(9);
+          await page.getByRole('checkbox').nth(8).uncheck();
+          await expect(page.locator('[id="access.firmware"]')).toBeVisible();
+          await check(page, `access-${name}`, width);
+          await page.goto('/#electrical');
+          await expect(page.getByLabel(french ? 'Courant maximal (A)' : 'Maximum current (A)')).toHaveValue('32');
+          await check(page, `electrical-${name}`, width);
+          await page.goto('/#network');
+          await expect(page.locator('#wifi-ssid')).toHaveValue('Maison');
+          await check(page, `network-${name}`, width);
+          await page.goto('/#firmware');
+          await expect(page.locator('#update-file')).toBeVisible();
+          await check(page, `firmware-${name}`, width);
+        } finally {
+          await page.close();
+        }
       });
-      try {
-        const changeLimit = await prepare(page);
-        await button('Maximum installateur').click();
-        const current = page.getByLabel('Courant maximal (A)', { exact: true });
-        await expect(current).toHaveValue('32');
-        await current.fill('16');
-        await button('Enregistrer').click();
-        await expect(page.getByText('Appliqué, pas encore enregistré.')).toBeVisible();
-        await capture('unsaved');
-
-        await current.fill('20');
-        changeLimit();
-        await expect(page.getByText('Valeur modifiée sur la borne : 24')).toBeVisible();
-        await expect(current).toHaveValue('20');
-        await capture('changed-on-unit');
-
-        await button('Point d’accès et redémarrage').click();
-        await button('Réinitialiser la borne').click();
-        await expect(page.getByLabel('Saisissez factory-reset pour confirmer')).toBeVisible();
-        await expect(button('Effacer les réglages et redémarrer')).toBeDisabled();
-        await capture('factory-reset');
-      } finally {
-        await page.close();
-      }
-    });
+    }
   }
 }
+
+test('a page is opened, used without a password, then closed again', async ({ page }) => {
+  const unit = await serve(page, ['schedule', 'vehicle']);
+  await page.goto('/#vehicle');
+  const topic = page.locator('#vehicle-soc-topic');
+  await topic.fill('car/soc');
+  await expect(page.getByLabel('Installer password', { exact: true })).toHaveCount(0);
+  unit.open(['schedule']);
+  await expect(page.getByText('This page now asks for the password. Nothing was saved.')).toBeVisible();
+  await expect(topic).toBeHidden();
+  await unlock(page, false);
+  await expect(topic).toHaveValue('car/soc');
+});
+
+// A modal window of a hidden page would not be drawn, and the login behind it would take no click.
+for (const [hash, window, open] of [
+  ['firmware', 'update confirmation', async (page: Page) => {
+    const image = Buffer.alloc(300);
+    image.writeUInt32LE(0xabcd5432, 32);
+    image.write('2.0', 48);
+    image.write('nova-esp32', 80);
+    await page.locator('#update-file').setInputFiles({ name: 'image.bin', mimeType: 'application/octet-stream', buffer: image });
+    await page.getByRole('button', { name: 'Review installation' }).click();
+  }],
+  ['solar', 'help window', async (page: Page) => { await page.locator('button.help').first().click(); }],
+] as const) {
+  test(`a page that closes takes its ${window} with it, and the login works`, async ({ page }) => {
+    const unit = await serve(page, ['schedule', hash]);
+    await page.route('https://raw.githubusercontent.com/**', route => route.fulfill({
+      body: '# Help\n\nText.\n', contentType: 'text/plain', headers: { 'access-control-allow-origin': '*' },
+    }));
+    await page.goto('/#' + hash);
+    await open(page);
+    await expect(page.getByRole('dialog')).toBeVisible();
+    unit.open(['schedule']);
+    await expect(page.locator('dialog[open]')).toHaveCount(0);
+    // A click, which an inert page would not take.
+    await page.locator('#pin-pin').fill('novatest42');
+    await page.getByRole('button', { name: 'Unlock', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Lock', exact: true })).toBeVisible();
+  });
+}
+
+for (const [old, to, title] of [['wifi', 'network', 'Network'], ['update', 'firmware', 'Firmware'], ['installer', 'settings', 'Settings']] as const) {
+  test(`the old address #${old} opens ${title}, and Back does not return to it`, async ({ page }) => {
+    await serve(page);
+    await page.goto('/#charge');
+    await expect(page.locator('h1')).toBeVisible();
+    await page.evaluate(hash => { location.hash = hash; }, old);
+    await expect(page).toHaveURL(new RegExp(`#${to}$`));
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText(title);
+    await page.goBack();
+    await expect(page).toHaveURL(/#charge$/);
+  });
+}
+
+test('the installer maximum: saved, then changed on the unit', async ({ page }) => {
+  const unit = await serve(page);
+  await page.goto('/#electrical');
+  await unlock(page, false);
+  const current = page.getByLabel('Maximum current (A)');
+  await expect(current).toHaveValue('32');
+  await current.fill('16');
+  await current.press('Enter');
+  await expect(page.getByText('Applied, not saved yet.')).toBeVisible();
+  await current.fill('20');
+  unit.changeLimit();
+  await expect(page.getByText('Changed on the charger: 24')).toBeVisible();
+  await expect(current).toHaveValue('20');
+});

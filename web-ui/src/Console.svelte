@@ -225,7 +225,7 @@
       </form>
     {/if}
   {:else}
-    <p>{t('developer.locked')} <a href="#installer">{t('nav.installer')}</a></p>
+    <p>{t('developer.locked')} <a href="#access">{t('nav.access')}</a></p>
   {/if}
   {#if pending}<p role="status">{t('auth.busy')}</p>{/if}
   {#if failure}

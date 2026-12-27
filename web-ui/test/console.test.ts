@@ -49,7 +49,8 @@ function send() { return dialog().getByRole<HTMLButtonElement>('button', { name:
 function requests() { return fake.http.sent('POST', commandPath); }
 
 async function start({ installer = false, reload = false } = {}) {
-  history.replaceState(reload ? { novaConsole: true } : null, '', installer ? '#installer' : '#settings');
+  history.replaceState(reload ? { novaConsole: true } : null, '', installer ? '#access' : '#settings');
+  if (installer) fake.http.on('GET', '/api/v1/installer/host-names', json(200, { extra_host_names: [] }));
   render(App);
   await advance(0);
   fake.ws.last.accept();
@@ -113,7 +114,7 @@ it('scenario_replay_on_subscription serves a bounded read-only log without HTTP 
   expect(log().querySelector('b')).toBeNull();
   expect(dialog().queryByRole('switch')).toBeNull();
   expect(dialog().queryByRole('textbox')).toBeNull();
-  expect(dialog().getByRole('link', { name: 'Installer' }).getAttribute('href')).toBe('#installer');
+  expect(dialog().getByRole('link', { name: 'Access' }).getAttribute('href')).toBe('#access');
   for (let first = 0; first < 2050; first += 25) {
     const lines = Array.from({ length: 25 }, (_, offset) => `${first + offset} INFO  nova_esp32: line ${first + offset}\n`);
     await frame(lines.join(''));
@@ -241,7 +242,7 @@ it('scenario_option_cleared_with_the_last_session keeps the console readable aft
   expect(dialog().getByText('Session ended. Log in again.')).toBeTruthy();
   await frame('101 INFO  console: rapi_console off\n');
   expect(log().textContent).toContain('rapi_console off');
-  await navigate('installer');
+  await navigate('access');
   await login();
   await navigate('settings');
   await open();

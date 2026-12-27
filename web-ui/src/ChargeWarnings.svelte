@@ -13,6 +13,10 @@
   let open = $state(false);
   let detail: ReturnType<typeof ChargeDialog>;
   let selected = $state('');
+  /** The page that holds the setting of a warning. */
+  const fix: Record<string, string> = {
+    mqtt_config_unreadable: 'mqtt', system_config_unreadable: 'electrical', extra_host_names_dropped: 'access',
+  };
   const description = $derived(t('warning_detail.' + selected));
 
   function closeList(event: KeyboardEvent) {
@@ -59,14 +63,14 @@
   {/if}
   {#if selected === 'ap_password_default'}
     {#if connection.installer.unlocked}
-      <InstallerActions {connection} {now} apPasswordOnly />
+      <InstallerActions {connection} {now} actions={['ap-password']} />
     {:else}
-      <a href="#installer">{t('installer.ap-password')}</a>
+      <a href="#network">{t('installer.ap-password')}</a>
     {/if}
   {:else if selected === 'safety_check_disabled' || selected === 'temperature_limited'}
     <a href="#status">{t('status.health')}</a>
-  {:else if selected === 'mqtt_config_unreadable'}
-    <a href="#mqtt">{t('nav.mqtt')}</a>
+  {:else if fix[selected]}
+    <a href={'#' + fix[selected]}>{t('nav.' + fix[selected])}</a>
   {/if}
 </ChargeDialog>
 

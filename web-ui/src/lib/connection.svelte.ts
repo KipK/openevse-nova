@@ -75,6 +75,10 @@ export interface Info {
   hostname: string;
   firmware_version: string;
   device_id: string;
+  /** The settings pages that need no session now. */
+  open_pages: string[];
+  /** Null until the installer chose it. */
+  phases: 1 | 3 | null;
   controller: { firmware: string; rapi: string; health?: ControllerHealth } | null;
   network: {
     station: { ssid: string; ipv4: string; rssi_dbm: number } | null;
@@ -186,7 +190,7 @@ export function createConnection(options: ConnectionOptions = {}) {
 
   const doFetch = options.fetch ?? ((...args: Parameters<typeof fetch>) => fetch(...args));
   const api: ApiClient = new ApiClient({
-    onUnauthorized: code => installer.expired(code),
+    onUnauthorized: code => installer.denied(code),
     allows: (kind) => running && (admittingBoot && kind === 'read'
       || (!upload && allowsRequest(viewHealth(Date.now()), kind))),
     async fetch(input, init) {

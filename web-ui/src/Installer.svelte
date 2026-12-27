@@ -1,13 +1,13 @@
 <script lang="ts">
-  import InstallerResources from './InstallerResources.svelte';
   import Icon from './Icon.svelte';
   import Reload from './Reload.svelte';
   import { t } from './lib/i18n.svelte';
   import { formatDuration } from './lib/charge';
   import type { createConnection } from './lib/connection.svelte';
 
-  let { connection, now, setup = false, claim = false }: {
-    connection: ReturnType<typeof createConnection>; now: number; setup?: boolean; claim?: boolean;
+  // `title`: the card under its own name, where it is one of several.
+  let { connection, now, setup = false, claim = false, title }: {
+    connection: ReturnType<typeof createConnection>; now: number; setup?: boolean; claim?: boolean; title?: string;
   } = $props();
   const access = $derived(connection.installer);
   const remaining = $derived(access.remaining(now));
@@ -58,13 +58,9 @@
 {#if !claim && access.status !== 'claimed'}
   <p role="status">{t(access.status ? 'auth.' + access.status : 'app.loading')}</p>
 {:else}
-  {#if access.unlocked && !setup}
-    <InstallerResources {connection} {now} />
-    <a class="update" href="#update">{t('nav.update')} <Icon name="next" /></a>
-  {/if}
   <section class="credentials">
     <div class="intro">
-      <h2><span><Icon name={access.unlocked ? 'unlocked' : 'lock'} /></span>{t(claim ? 'setup.create_password' : access.unlocked ? 'auth.open' : 'auth.locked')}</h2>
+      <h2><span><Icon name={access.unlocked ? 'unlocked' : 'lock'} /></span>{title ?? t(claim ? 'setup.create_password' : access.unlocked ? 'auth.open' : 'auth.locked')}</h2>
       <p>{t(claim ? 'setup.password_intro' : access.unlocked ? 'auth.hint' : 'auth.intro')}</p>
       {#if !access.unlocked && showHost}
         <p class="host">{t('auth.host')}<strong>{location.host}</strong></p>
@@ -102,7 +98,6 @@
 {/if}
 
 <style>
-  .update { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: var(--target); margin-block: 14px; padding-inline: 16px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); color: var(--ink); font-weight: 700; }
   section { display: grid; gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
   .intro, form { min-width: 0; padding: clamp(16px, 3vw, 32px); background: var(--paper); }
   h2 { display: flex; align-items: center; gap: 12px; font-size: 1.28rem; letter-spacing: -.04em; margin: 0; }

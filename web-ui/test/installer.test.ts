@@ -21,7 +21,7 @@ beforeEach(() => {
   vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
   setLang('en');
-  history.replaceState(null, '', '#installer');
+  history.replaceState(null, '', '#access');
   fake = installFakeApi();
 });
 
@@ -37,7 +37,8 @@ afterEach(async () => {
 });
 
 async function start(fixture = 'charging') {
-  fake.http.on('GET', '/api/v1/state', json(200, stateFixture(fixture)));
+  fake.http.on('GET', '/api/v1/state', json(200, stateFixture(fixture)))
+    .on('GET', '/api/v1/installer/host-names', json(200, { extra_host_names: [] }));
   render(App);
   await advance(0);
   fake.ws.last.accept();
@@ -51,7 +52,8 @@ async function go(hash: string) {
   await tick();
 }
 
-function fields() { return Array.from(document.querySelectorAll('input')); }
+// The login and password forms: the Access page holds other fields.
+function fields() { return Array.from(document.querySelectorAll<HTMLInputElement>('.credentials input')); }
 function button(name: string) { return screen.getByRole<HTMLButtonElement>('button', { name }); }
 function posts(path: string) { return fake.http.sent('POST', path); }
 
@@ -85,7 +87,7 @@ it('scenario_lockout', async () => {
     await advance(9000);
     fake.ws.last.sendState(stateFixture('charging'));
   }
-  await go('installer');
+  await go('access');
   expect(screen.getByRole('timer').textContent).toContain('0:03');
   await advance(3000);
   expect(screen.queryByRole('timer')).toBeNull();
@@ -124,7 +126,7 @@ it('scenario_token_never_persisted: nothing is left after Lock', async () => {
   await start();
   await unlock();
   await go('settings');
-  await go('installer');
+  await go('access');
   expect(posts(login)[0]!.body).toBe(JSON.stringify({ pin: current }));
   button('Lock').click();
   await advance(0);
@@ -199,7 +201,7 @@ it('lost PIN change answer requires manual login with either PIN and warns about
   expect(screen.getByText(/which password is active.*old or the new password.*lockout/)).toBeTruthy();
   expect(fields().map(field => field.value)).toEqual(['']);
   await go('charge');
-  await go('installer');
+  await go('access');
   expect(button('Unlock')).toBeTruthy();
   expect(posts(login)).toHaveLength(1);
   expect(posts(change)).toHaveLength(1);
@@ -273,7 +275,7 @@ it('uses the owner’s password wording in French for login, change and validati
   expect(button('Modifier le mot de passe')).toBeTruthy();
   submit(current, 'abcdefé', 'abcdefé');
   await tick();
-  expect(screen.getByRole('status').textContent).toContain('6 à 32 caractères ASCII imprimables');
+  expect(document.querySelector('.credentials [role=status]')!.textContent).toContain('6 à 32 caractères ASCII imprimables');
   expect(document.body.textContent).not.toMatch(/\bPIN\b/i);
 });
 
@@ -292,9 +294,9 @@ it('scenario_reload_keeps_the_session', async () => {
 
 it('scenario_reload_after_the_session_ended', async () => {
   sessionStorage.setItem('nova.session', token);
-  fake.http.on('GET', '/api/v1/installer/system', apiError(401, 'unauthorized'));
+  fake.http.on('GET', '/api/v1/installer/limits', apiError(401, 'unauthorized'));
   await start();
-  button('System settings').click();
+  await go('electrical');
   await advance(0);
   expect(screen.getByText('Session ended. Log in again.')).toBeTruthy();
   expect(button('Unlock')).toBeTruthy();
@@ -311,9 +313,10 @@ it.each(['unclaimed', 'recovery_required'])('scenario_reload_on_a_unit_that_was_
 it('scenario_lock_from_any_page', async () => {
   sessionStorage.setItem('nova.session', token);
   fake.http.on('POST', logout, json(200, {}));
-  for (const name of ['system', 'limits', 'measurements', 'shedding', 'solar']) fake.http.on('GET', '/api/v1/installer/' + name, apiError(503, 'busy'));
+  for (const name of ['system', 'measurements', 'shedding', 'solar']) fake.http.on('GET', '/api/v1/installer/' + name, apiError(503, 'busy'));
   await start();
-  for (const page of ['charge', 'history', 'settings', 'status', 'wifi', 'measurements']) {
+  fake.ws.last.sendInfo(infoFixture());
+  for (const page of ['charge', 'history', 'settings', 'status', 'network', 'measurements']) {
     await go(page);
     await advance(0);
     expect(button('Lock').title, page).toBe('Lock');

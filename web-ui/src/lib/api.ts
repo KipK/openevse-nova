@@ -59,6 +59,8 @@ export interface Req {
   onSend?: () => void;
   /** Send the installer token as a bearer header. */
   bearer?: boolean;
+  /** The body carries the password again: its `wrong_pin` ends no session. */
+  stepUp?: boolean;
   /** Step-up installer PIN: sent as `Nova-Installer-Pin`, base64 of its bytes (firmware upload). */
   pin?: string;
   /** Overrides the kind's bound (`TIMEOUT_MS`) for a request that Nova answers late by design. */
@@ -274,9 +276,12 @@ export class ApiClient {
     }
   }
 
-  /** Exclusive transport: call only after beginUpload() closes the stream and drains the HTTP queue. */
-  async uploadFirmware(file: File, pin: string, foreign: boolean, signal: AbortSignal, progress: (fraction: number) => void) {
-    if (!this.token) throw new ApiError('unauthorized', 401);
+  /**
+   * Exclusive transport: call only after beginUpload() closes the stream and drains the HTTP queue.
+   * A null `pin`: the Firmware page is open, and neither the session nor the password is sent.
+   */
+  async uploadFirmware(file: File, pin: string | null, foreign: boolean, signal: AbortSignal, progress: (fraction: number) => void) {
+    if (pin !== null && !this.token) throw new ApiError('unauthorized', 401);
     const stopWatching = watchUpload(progress);
     const response = await new Promise<Response>((resolve, reject) => {
       const xhr = new XMLHttpRequest();
@@ -296,8 +301,10 @@ export class ApiClient {
       xhr.open('POST', '/api/v1/installer/firmware' + (foreign ? '?confirm=foreign-image' : ''));
       xhr.timeout = 305_000;
       xhr.setRequestHeader('Content-Type', 'application/octet-stream');
-      xhr.setRequestHeader('Authorization', 'Bearer ' + this.token);
-      xhr.setRequestHeader('Nova-Installer-Pin', base64(pin));
+      if (pin !== null) {
+        xhr.setRequestHeader('Authorization', 'Bearer ' + this.token);
+        xhr.setRequestHeader('Nova-Installer-Pin', base64(pin));
+      }
       signal.addEventListener('abort', abort, { once: true });
       try {
         xhr.send(file);
@@ -311,11 +318,11 @@ export class ApiClient {
     return body.version;
   }
 
-  private async decodeResponse(response: Response, bearer: boolean) {
+  private async decodeResponse(response: Response, bearer: boolean, stepUp?: boolean) {
     try {
       return await decode(response);
     } catch (error) {
-      if (bearer && error instanceof ApiError && error.unauthorized) {
+      if (bearer && error instanceof ApiError && error.unauthorized && !(stepUp && error.code === 'wrong_pin')) {
         this.forgetSession();
         this.onUnauthorized?.(error.code);
       }
@@ -344,7 +351,7 @@ export class ApiClient {
         // Nova uses no cookie: they are for a proxy in front of it that asks for a login.
         credentials: 'same-origin',
       });
-      return await this.decodeResponse(res, !!req.bearer);
+      return await this.decodeResponse(res, !!req.bearer, req.stepUp);
     } catch (e) {
       throw e instanceof ApiError ? e : new ApiError('network_error', 0);
     } finally {

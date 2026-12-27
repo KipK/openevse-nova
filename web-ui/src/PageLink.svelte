@@ -3,7 +3,7 @@
 
   // Leaving a page drops its form, so an unsaved edit replaces the link.
   let { to, dirty, unsaved = 'link.save_first' }: {
-    to: 'mqtt' | 'measurements' | 'installer'; dirty: boolean; unsaved?: string;
+    to: 'mqtt' | 'measurements' | 'electrical'; dirty: boolean; unsaved?: string;
   } = $props();
   const page = $derived(t('nav.' + to));
 </script>

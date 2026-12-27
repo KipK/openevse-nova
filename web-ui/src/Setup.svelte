@@ -68,7 +68,7 @@
     {/if}
     <Installer {connection} {now} setup claim={step === 'claim'} />
   {:else if step === 'ap'}
-    <section><InstallerActions {connection} {now} only="ap-password" advance={apDone} /></section>
+    <section><InstallerActions {connection} {now} actions={['ap-password']} advance={apDone} /></section>
   {:else if step === 'limits'}
     <section><InstallerLimits {connection} advance={limitsDone} /></section>
   {:else if step === 'check'}

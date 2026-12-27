@@ -118,7 +118,7 @@ export function createSchedule(connection: ReturnType<typeof createConnection>, 
       saved = false;
       saveError = undefined;
       try {
-        stored = await connection.api.request<ScheduleDocument>({ method: 'PUT', path: PATH, kind: 'installer', body: document });
+        stored = await connection.api.request<ScheduleDocument>({ method: 'PUT', path: PATH, kind: 'installer', body: document, bearer: true });
         saved = true;
       } catch (error) {
         saveError = failure(error);

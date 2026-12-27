@@ -3,7 +3,7 @@ import { expect, test, type Page } from '@playwright/test';
 import axe from 'axe-core';
 import { extractFixtures } from '../scripts/fixtures-lib.mjs';
 
-const { states } = extractFixtures(readFileSync(new URL('../../api/openapi.yaml', import.meta.url), 'utf8'));
+const { states, info } = extractFixtures(readFileSync(new URL('../../api/openapi.yaml', import.meta.url), 'utf8'));
 
 // The longest page: every warning at once, long topics, a value in each row.
 const topic = 'maison/energie/compteur/linky/puissance_instantanee';
@@ -25,7 +25,10 @@ const mqtt = {
 async function open(page: Page, hash: string, lost: boolean) {
   const snapshot = { ...states.sheddingFallback, warnings: lost ? ['mqtt_config_unreadable'] : [] };
   await page.route('/api/v1/state', route => route.fulfill({ json: snapshot }));
-  await page.routeWebSocket('/api/v1/events', ws => ws.send(JSON.stringify({ type: 'state', state: snapshot })));
+  await page.routeWebSocket('/api/v1/events', ws => {
+    ws.send(JSON.stringify({ type: 'state', state: snapshot }));
+    ws.send(JSON.stringify({ type: 'info', info: { ...info, phases: 3 } }));
+  });
   await page.route('/api/v1/auth/login', route => route.fulfill({
     json: { token: '0123456789abcdef0123456789abcdef', idle_timeout_s: 600, expires_in_s: 3600 },
   }));

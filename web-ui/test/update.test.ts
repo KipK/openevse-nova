@@ -488,3 +488,108 @@ it('scenario_update_after_the_session_ended', async () => {
   expect(button('Unlock')).toBeTruthy();
   expect(sessionStorage.length).toBe(0);
 });
+
+// The Firmware page while the installer left it open, in a browser without a token.
+const openInfo = () => ({ ...oldInfo(), open_pages: ['schedule', 'firmware'] });
+const reset = '/api/v1/installer/factory-reset';
+
+async function installOpen(file: File) {
+  await start('charging', false, openInfo());
+  expect(screen.queryByLabelText('Installer password', { exact: true })).toBeNull();
+  await select(file);
+  await fireEvent.click(button('Review installation'));
+  expect(uploads).toHaveLength(0);
+  return within(screen.getByRole('dialog'));
+}
+
+it.each([
+  ['a Nova image', 'nova-esp32', 'Confirm Nova firmware update', '/api/v1/installer/firmware'],
+  ['another firmware', 'upstream', 'Confirm firmware from another project', '/api/v1/installer/firmware?confirm=foreign-image'],
+])('installs %s from an open page without any password', async (_, project, title, path) => {
+  const dialog = await installOpen(image(project));
+  expect(dialog.getByText(title)).toBeTruthy();
+  await install();
+  const request = uploads[0]!;
+  expect(request.path).toBe(path);
+  expect(request.headers.get('Authorization')).toBeNull();
+  expect(request.headers.get('Nova-Installer-Pin')).toBeNull();
+  expect(fake.http.sent('GET', '/api/v1/installer/limits')).toHaveLength(0);
+});
+
+it('asks for the password before anything on a protected page without a token', async () => {
+  await start('charging', false);
+  expect(screen.queryByLabelText('Firmware image')).toBeNull();
+  expect(button('Unlock')).toBeTruthy();
+  expect(screen.getByText('Running version: 1.0 · old')).toBeTruthy();
+  expect(fake.http.requests.map(request => request.path)).toEqual(['/api/v1/state']);
+});
+
+it('factory reset on an open page takes one password, and erases nothing with a wrong one', async () => {
+  fake.http.on('POST', '/api/v1/auth/login', json(401, { error: { code: 'wrong_pin' } }));
+  await start('charging', false, openInfo());
+  await fireEvent.click(button('Factory reset'));
+  expect(document.querySelectorAll('input[type=password]')).toHaveLength(1);
+  const fill = async (value: string) => {
+    await fireEvent.input(screen.getByLabelText(/Type factory-reset/), { target: { value: 'factory-reset' } });
+    await fireEvent.input(password(), { target: { value } });
+    await fireEvent.click(button('Erase settings and restart'));
+    await advance(0);
+  };
+  await fill('wrong12');
+  expect(screen.getByText('Incorrect password.')).toBeTruthy();
+  expect(fake.http.sent('POST', reset)).toHaveLength(0);
+});
+
+it('factory reset on an open page logs in with that password, then resets', async () => {
+  fake.http.on('POST', reset, json(202, {}));
+  await start('charging', false, openInfo());
+  await fireEvent.click(button('Factory reset'));
+  await fireEvent.input(screen.getByLabelText(/Type factory-reset/), { target: { value: 'factory-reset' } });
+  await fireEvent.input(password(), { target: { value: 'ResetPass42' } });
+  await fireEvent.click(button('Erase settings and restart'));
+  await advance(0);
+  expect(JSON.parse(fake.http.sent('POST', '/api/v1/auth/login')[0]!.body!)).toEqual({ pin: 'ResetPass42' });
+  expect(fake.http.sent('POST', reset)[0]!.headers.authorization).toBe('Bearer 0123456789abcdef0123456789abcdef');
+  expect(screen.getByText('Restarting…')).toBeTruthy();
+});
+
+async function factoryReset(value: string) {
+  await fireEvent.click(button('Factory reset'));
+  await fireEvent.input(screen.getByLabelText(/Type factory-reset/), { target: { value: 'factory-reset' } });
+  await fireEvent.input(document.getElementById('action-secret')!, { target: { value } });
+  await fireEvent.click(button('Erase settings and restart'));
+  await advance(0);
+}
+const fresh = 'Bearer fedcba9876543210fedcba9876543210';
+
+it('factory reset on an open page replaces a session that ended, and the page stays open', async () => {
+  sessionStorage.setItem('nova.session', '0123456789abcdef0123456789abcdef');
+  fake.http.on('POST', '/api/v1/auth/login', json(200, { token: 'fedcba9876543210fedcba9876543210' }))
+    .on('POST', reset, json(202, {}));
+  await start('charging', false, openInfo());
+  await factoryReset('ResetPass42');
+  expect(fake.http.sent('POST', reset)[0]!.headers.authorization).toBe(fresh);
+  expect(screen.queryByText(/now asks for the password/)).toBeNull();
+  expect(screen.getByText('Restarting…')).toBeTruthy();
+});
+
+it('logs out after a factory reset that fails, when its password opened the session', async () => {
+  fake.http.on('POST', '/api/v1/auth/login', json(200, { token: 'fedcba9876543210fedcba9876543210' }))
+    .on('POST', reset, json(503, { error: { code: 'storage_error' } }))
+    .on('POST', '/api/v1/auth/logout', json(200, {}));
+  await start('charging', false, openInfo());
+  await factoryReset('ResetPass42');
+  expect(fake.http.sent('POST', '/api/v1/auth/logout')[0]!.headers.authorization).toBe(fresh);
+  expect(sessionStorage.length).toBe(0);
+  expect(screen.queryByRole('button', { name: 'Lock' })).toBeNull();
+  expect(screen.getByLabelText('Firmware image')).toBeTruthy();
+  expect(document.getElementById('action-error')).not.toBeNull();
+});
+
+it('keeps the session of the tab after a factory reset that fails', async () => {
+  fake.http.on('POST', reset, json(503, { error: { code: 'storage_error' } }));
+  await start('charging', true);
+  await factoryReset('ResetPass42');
+  expect(button('Lock')).toBeTruthy();
+  expect(fake.http.sent('POST', '/api/v1/auth/logout')).toHaveLength(0);
+});

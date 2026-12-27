@@ -82,6 +82,7 @@ it('asks for the installer password without a session', async () => {
   await advance(0);
   fake.ws.last.accept();
   fake.ws.last.sendState(stateFixture('charging'));
+  fake.ws.last.sendInfo(infoFixture());
   await advance(0);
   expect(screen.getByLabelText('Installer password')).toBeTruthy();
   expect(screen.queryByLabelText('Broker port')).toBeNull();

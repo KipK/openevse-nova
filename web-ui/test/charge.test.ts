@@ -968,15 +968,15 @@ describe('7.8 Charge warnings', () => {
     const ap = '/api/v1/installer/ap-password';
     fake.http.on('POST', '/api/v1/auth/login', json(200, {
       token: '0123456789abcdef0123456789abcdef', idle_timeout_s: 600, expires_in_s: 3600,
-    })).on('PUT', ap, json(200, {}));
+    })).on('PUT', ap, json(200, {})).on('GET', '/api/v1/installer/host-names', json(200, { extra_host_names: [] }));
     await start('warning_ap_password_default');
     await fireEvent.click((await openWarnings('1 warning')).getByRole('button', { name: title }));
     let detail = within(screen.getByRole('dialog', { name: title }));
     const login = detail.getByRole('link', { name: action });
-    expect(login.getAttribute('href')).toBe('#installer');
+    expect(login.getAttribute('href')).toBe('#network');
     expect(detail.queryByLabelText('New access-point password')).toBeNull();
 
-    history.replaceState(null, '', '#installer');
+    history.replaceState(null, '', '#access');
     await fireEvent(window, new HashChangeEvent('hashchange'));
     const pin = screen.getByLabelText<HTMLInputElement>('Installer password', { exact: true });
     await fireEvent.input(pin, { target: { value: 'testlogin' } });

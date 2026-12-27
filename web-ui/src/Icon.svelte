@@ -23,6 +23,9 @@
     back: 'm15 6-6 6 6 6',
     network: 'M2 8q10-9 20 0M5 12q7-6 14 0m-11 4q4-3 8 0m-4 4h.1',
     device: 'M6 4h12v16H6zM9 8h6v5H9zM9 17h1m4 0h1',
+    panel: 'M5 3h14v18H5zM9 7v4m6-4v4M9 15h6',
+    counter: 'M3 6h18v12H3zM7 10v4m5-4v4m5-4v4',
+    key: 'M3 16a4 4 0 1 0 8 0 4 4 0 1 0-8 0m7-3L20 3m-4 4 3 3',
     temperature: 'M9 13V5a3 3 0 0 1 6 0v8a5 5 0 1 1-6 0M12 9v8m5-9h3m-3-4h3',
   };
 </script>

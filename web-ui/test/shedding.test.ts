@@ -10,7 +10,6 @@ import { apiError, infoFixture, installFakeApi, json, stateFixture, type FakeApi
 const login = '/api/v1/auth/login';
 const path = '/api/v1/installer/shedding';
 const metersPath = '/api/v1/installer/measurements';
-const limitsPath = '/api/v1/installer/limits';
 const advance = vi.advanceTimersByTimeAsync;
 const stored = { enabled: true, power_limit_w: 9000, current_limit_ma: null, refresh_delay_s: 60, fallback: 'stop', rise_filter_s: 60 };
 const meters = {
@@ -41,14 +40,14 @@ afterEach(async () => {
   sessionStorage.clear();
 });
 
-async function open(hash: string, snapshot: Json) {
+async function open(hash: string, snapshot: Json, phases: 1 | 3 | null = 1) {
   history.replaceState(null, '', hash);
   fake.http.on('GET', '/api/v1/state', json(200, snapshot));
   render(App);
   await advance(0);
   fake.ws.last.accept();
   fake.ws.last.sendState(snapshot);
-  fake.ws.last.sendInfo(infoFixture());
+  fake.ws.last.sendInfo({ ...infoFixture(), phases });
   await advance(0);
 }
 
@@ -60,12 +59,11 @@ async function unlock() {
   await advance(0);
 }
 
-async function section(settings: Json = stored, snapshot: Json = stateFixture('sheddingActive'), topics: Json = {}) {
+async function section(settings: Json = stored, snapshot: Json = stateFixture('sheddingActive'), topics: Json = {}, phases: 1 | 3 | null = 1) {
   fake.http.on('POST', login, json(200, { token: '0123456789abcdef0123456789abcdef' }))
     .on('GET', path, json(200, settings))
-    .on('GET', metersPath, json(200, { ...meters, ...topics }))
-    .on('GET', limitsPath, json(200, limits));
-  await open('#shedding', snapshot);
+    .on('GET', metersPath, json(200, { ...meters, ...topics }));
+  await open('#shedding', snapshot, phases);
   await unlock();
 }
 
@@ -158,8 +156,7 @@ describe('Load shedding section', () => {
 
   it.each([[1, /^If your meter gives only amps\. 45 A main breaker: 45\.$/], [3, /^Car included\. 3 × 25 A main breaker: 25\.$/]] as const)(
     'scenario_current_limit_on_one_phase (%i)', async (phases, text) => {
-      fake.http.on('GET', limitsPath, json(200, { ...limits, phases }));
-      await section();
+      await section(stored, stateFixture('sheddingActive'), {}, phases);
       expect(document.getElementById(field('Current limit per phase (A)').getAttribute('aria-describedby')!)!.textContent).toMatch(text);
     });
 
@@ -173,8 +170,7 @@ describe('Load shedding section', () => {
   });
 
   it('names all three currents on a three-phase unit, and says when MQTT is off', async () => {
-    fake.http.on('GET', limitsPath, json(200, { ...limits, phases: 3 }));
-    await section({ ...stored, current_limit_ma: 45000 }, stateFixture('sheddingActive'), { mqtt_state: 'disabled', grid_current_l1_topic: 'm/l1' });
+    await section({ ...stored, current_limit_ma: 45000 }, stateFixture('sheddingActive'), { mqtt_state: 'disabled', grid_current_l1_topic: 'm/l1' }, 3);
     expect(screen.getByText(/needs the L1, L2 and L3 currents in Measurements/)).toBeTruthy();
     expect(screen.getByText(/MQTT is off, so Nova receives no meter values\./)).toBeTruthy();
   });
@@ -273,7 +269,7 @@ describe('Load shedding section', () => {
     await fireEvent.submit(field('Power limit (W or VA)').form!);
     await advance(0);
     expect(screen.getByText(/Save the charger’s maximum current and number of phases first\./)).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'Open Installer' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Open Electrical installation' })).toBeTruthy();
   });
 
   it('scenario_meter_data_too_old', async () => {
@@ -303,10 +299,9 @@ describe('Load shedding section', () => {
   });
 
   it('asks for the limits at once when Nova cannot read them', async () => {
-    fake.http.on('GET', limitsPath, json(200, { ...limits, max_current_ma: null, phases_defaulted: true }));
-    await section();
+    await section(stored, stateFixture('sheddingActive'), {}, null);
     expect(screen.getByText(/Save the charger’s maximum current and number of phases first\./)).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'Open Installer' }).getAttribute('href')).toBe('#installer');
+    expect(screen.getByRole('link', { name: 'Open Electrical installation' }).getAttribute('href')).toBe('#electrical');
     expect(fake.http.sent('PUT', path)).toHaveLength(0);
   });
 
@@ -380,7 +375,7 @@ describe('Charge screen', () => {
 
   it('does not promise a resume when an installer must act, or the user paused', async () => {
     await open('#charge', paused(0, { reason: 'settings_unreadable' }));
-    expect(banner()).toContain('the load shedding settings were lost. An installer must fix it: open Settings, Load shedding with the installer password.');
+    expect(banner()).toContain('the load shedding settings were lost. An installer must fix it: open Settings, Load shedding.');
     const held = paused(0, {});
     held.status.paused_by = 'user_pause';
     fake.ws.last.sendState(held);

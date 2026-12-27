@@ -1,4 +1,5 @@
 import { untrack } from 'svelte';
+import { pageAccess } from './access';
 import { ApiError } from './api';
 import type { createConnection } from './connection.svelte';
 import type { MeasurementsDocument } from './mqtt';
@@ -6,6 +7,8 @@ import { toForm, toUpdate, type SheddingForm, type SheddingSettings } from './sh
 import { toSolarUpdate, type SolarForm, type SolarSettings } from './solar';
 
 type Connection = ReturnType<typeof createConnection>;
+/** The three documents of the system record: each page writes its own. */
+export type SystemPart = 'system' | 'voltage' | 'host-names';
 type SystemFields = {
   nominal_voltage_mv: number;
   hostname: string;
@@ -42,12 +45,14 @@ export function installerWriteError(error: ApiError) {
 /** Keep served values separate from drafts. The revision is sampled when the queued GET is dispatched. */
 function createResource<Document extends object, Draft extends object>(
   connection: Connection,
-  resource: 'system' | 'limits' | 'shedding' | 'solar',
+  resource: SystemPart | 'limits' | 'shedding' | 'solar',
   storedFields: (document: Document) => Draft,
   enabled?: () => boolean,
 ) {
   const path = '/api/v1/installer/' + resource;
-  const revisionField = `${resource}_rev` as const;
+  const revisionField = resource === 'limits' || resource === 'shedding' || resource === 'solar'
+    ? `${resource}_rev` as const : 'system_rev';
+  const allowed = pageAccess(connection);
   let stored = $state.raw<Document>();
   let draft = $state.raw<Partial<Draft>>({});
   let original = $state.raw<Partial<Draft>>({});
@@ -74,8 +79,14 @@ function createResource<Document extends object, Draft extends object>(
       return;
     }
     if (enabled && !enabled()) return;
+    if (!allowed()) {
+      // Read again, and forget the refusal, once the page may.
+      seen = undefined;
+      readError = undefined;
+      return;
+    }
     const current = revision();
-    if (!connection.health.installerActions || !connection.installer.unlocked || reading || saving) return;
+    if (!connection.health.installerActions || reading || saving) return;
     if (seen?.stream === current.stream && seen.revision === current.revision) return;
     reading = true;
     void connection.api.installer<Document>('GET', path, undefined, true, () => { seen = revision(); })
@@ -148,8 +159,8 @@ function createResource<Document extends object, Draft extends object>(
   };
 }
 
-export function createSystem(connection: Connection, enabled?: () => boolean) {
-  const system = createResource<SystemDocument, SystemFields>(connection, 'system', document => document, enabled);
+export function createSystem(connection: Connection, enabled?: () => boolean, part: SystemPart = 'system') {
+  const system = createResource<SystemDocument, SystemFields>(connection, part, document => document, enabled);
   return Object.assign(system, {
     save() {
       return system.write(async ({ wifi_ssid, wifi_psk_set, ...fields }, edits) => {
@@ -197,8 +208,9 @@ export function createSolar(connection: Connection) {
 export function createMeter(connection: Connection) {
   let document = $state.raw<MeasurementsDocument>();
   let asked = false;
+  const allowed = pageAccess(connection);
   $effect(() => {
-    if (asked || !connection.health.installerActions || !connection.installer.unlocked) return;
+    if (asked || !connection.health.installerActions || !allowed()) return;
     asked = true;
     untrack(() => connection.api.installer<MeasurementsDocument>('GET', '/api/v1/installer/measurements'))
       .then(answer => { document = answer; })

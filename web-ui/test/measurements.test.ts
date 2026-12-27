@@ -21,7 +21,6 @@ const mqttDoc = (over: Record<string, Json> = {}): Json => ({
   ...over,
 });
 const off = { enabled: false, power_limit_w: null, current_limit_ma: null, refresh_delay_s: 60, fallback: 'stop', rise_filter_s: 60 };
-const limits = { max_current_ma: 32000, phases: 3, phases_defaulted: false, saved: true, apply_pending: false };
 let fake: FakeApi;
 
 beforeEach(() => {
@@ -55,13 +54,12 @@ async function start({ reads = [json(200, doc())], mqtt = mqttDoc(), shed = off,
     .on('GET', path, ...reads)
     .on('GET', mqttPath, json(200, mqtt))
     .on('GET', '/api/v1/installer/shedding', json(200, shed))
-    .on('GET', '/api/v1/installer/solar', json(200, sun))
-    .on('GET', '/api/v1/installer/limits', json(200, { ...limits, phases }));
+    .on('GET', '/api/v1/installer/solar', json(200, sun));
   render(App);
   await advance(0);
   fake.ws.last.accept();
   fake.ws.last.sendState(state);
-  fake.ws.last.sendInfo(infoFixture());
+  fake.ws.last.sendInfo({ ...infoFixture(), phases });
   await advance(0);
   const pin = document.querySelector<HTMLInputElement>('input[type=password]')!;
   pin.value = 'nova123';
@@ -582,9 +580,8 @@ describe('what the first review found unproven', () => {
       expect(notice().textContent).toContain(t('link.save_first', { page: t('nav.' + other.slice(1)) }));
     });
 
-  it.each(['shedding', 'limits'])('shows no row before the %s settings answered', async slow => {
-    const answer = slow === 'shedding' ? shedding({ current_limit_ma: 25000 }) : limits;
-    fake.http.on('GET', `/api/v1/installer/${slow}`, json(200, answer, 3000));
+  it('shows no row before the shedding settings answered', async () => {
+    fake.http.on('GET', '/api/v1/installer/shedding', json(200, shedding({ current_limit_ma: 25000 }), 3000));
     await start({ shed: shedding({ current_limit_ma: 25000 }) });
     expect(input('grid_power')).toBeNull();
     await advance(3000);
@@ -592,8 +589,9 @@ describe('what the first review found unproven', () => {
     expect(folded('grid_current_l1')).toBe(false);
   });
 
-  it.each(['shedding', 'limits'])('keeps every row unfolded after a failed read of the %s settings, also once it succeeds', async failing => {
-    fake.http.on('GET', `/api/v1/installer/${failing}`, apiError(503, 'busy'), json(200, failing === 'shedding' ? off : limits));
+  it('keeps every row unfolded after a failed read of the shedding settings, also once it succeeds', async () => {
+    const failing = 'shedding';
+    fake.http.on('GET', `/api/v1/installer/${failing}`, apiError(503, 'busy'), json(200, off));
     await start();
     expect(document.querySelector('details')).toBeNull();
     const state = stateFixture('charging');

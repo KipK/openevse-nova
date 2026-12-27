@@ -5,6 +5,7 @@
   import InstallerForm, { saveButton } from './InstallerForm.svelte';
   import MqttStatus from './MqttStatus.svelte';
   import PageLink from './PageLink.svelte';
+  import { pageAccess } from './lib/access';
   import { createEditor } from './lib/editor.svelte';
   import { t } from './lib/i18n.svelte';
   import { hasNoTopic, toForm, toUpdate, type MeasurementsDocument, type MqttDocument } from './lib/mqtt';
@@ -14,6 +15,7 @@
   let { connection, now }: { connection: ReturnType<typeof createConnection>; now: number } = $props();
   const editor = createEditor<MqttDocument, ReturnType<typeof toForm>>(untrack(() => connection), '/api/v1/installer/mqtt',
     toForm, toUpdate, () => connection.confirmSave('connection'));
+  const allowed = pageAccess(untrack(() => connection));
   const doc = $derived(editor.view.doc);
   const form = $derived(editor.view.form);
   const disabled = $derived(editor.disabled);
@@ -30,7 +32,7 @@
   let noTopic = $state(false);
   let asked = false;
   $effect(() => {
-    if (asked || !editor.online || !connection.installer.unlocked) return;
+    if (asked || !editor.online || !allowed()) return;
     asked = true;
     untrack(() => connection.api.installer<MeasurementsDocument>('GET', '/api/v1/installer/measurements'))
       .then(document => { noTopic = hasNoTopic(document); })
@@ -42,9 +44,12 @@
     void editor.submit();
   }
 
+  // Nova sends a stored password to no other address: it has to be typed again.
+  const moved = $derived(!!doc?.password_set && !!form?.user && (form.host !== doc.host || form.port !== doc.port));
+
   function reason(field: string) {
     if (field === 'host') return 'mqtt.invalid_host';
-    if (field === 'password') return 'mqtt.invalid_password';
+    if (field === 'password') return moved && !form?.password ? 'mqtt.new_address' : 'mqtt.invalid_password';
     return field === 'base_topic' ? 'mqtt.invalid_base_topic' : 'mqtt.invalid_field';
   }
 </script>
@@ -88,11 +93,12 @@
     <label for="mqtt-password">{t('mqtt.password')}</label>
     <input id="mqtt-password" type="password" bind:value={form.password} disabled={disabled || !form.user} autocomplete="new-password"
       autocapitalize="none" spellcheck="false" aria-invalid={invalid === 'password'}
-      aria-describedby={['mqtt-password-state', invalid === 'password' ? 'mqtt-password-error' : ''].filter(Boolean).join(' ')} />
+      aria-describedby={['mqtt-password-state', moved && 'mqtt-password-moved', invalid === 'password' && 'mqtt-password-error'].filter(Boolean).join(' ')} />
     <small id="mqtt-password-state">{t(!form.user ? 'mqtt.password_needs_user' : doc.password_set ? 'mqtt.password_set' : 'mqtt.password_unset')}</small>
     {#if doc.password_set && form.user}
       <label class="check"><input type="checkbox" bind:checked={form.clear_password} disabled={disabled || !!form.password} />{t('mqtt.password_clear')}</label>
     {/if}
+    {#if moved && invalid !== 'password'}<p id="mqtt-password-moved" data-notice role="status">{t('mqtt.new_address')}</p>{/if}
     {@render fault('password')}
     {@render text('base_topic', 'mqtt.base_topic_hint')}
     <div class="with-help">

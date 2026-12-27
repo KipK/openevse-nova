@@ -35,15 +35,15 @@ Nova utilise HTTP. Pour fournir une adresse HTTPS, un serveur ou une box doit re
 - Un certificat valable pour ce nom : le navigateur ne doit afficher aucun avertissement.
 - Un nom réservé à Nova : `https://nova.example.org/` fonctionne, `https://example.org/nova/` non.
 
-**Réfléchissez avant de l’ouvrir sur Internet.** Toute personne qui atteint Nova peut lancer et arrêter une charge. Un proxy ouvert sur Internet doit demander sa propre connexion.
+**Réfléchissez avant de l’ouvrir sur Internet.** Toute personne qui atteint Nova peut lancer et arrêter une charge, et utiliser toutes les pages qui [ne demandent pas le mot de passe](installation.md#choisir-les-pages-qui-demandent-le-mot-de-passe) : avec **Firmware** ouverte, elle peut prendre le contrôle de la borne. Un proxy ouvert sur Internet doit demander sa propre connexion.
 
 ### Régler Nova
 
 Faites-le depuis l’adresse habituelle en `http://` de la borne.
 
-1. Ouvrez **Réglages** > **Installateur** et déverrouillez avec le mot de passe installateur.
-2. Ouvrez **Réglages système**. Dans **Noms d’hôte supplémentaires**, saisissez le nom seul, par exemple `nova.example.org`.
-3. Appuyez sur **Enregistrer**, puis redémarrez Nova.
+1. Ouvrez **Réglages** > **Accès** et déverrouillez avec le mot de passe installateur.
+2. Dans **Noms d’hôte supplémentaires**, saisissez le nom seul, par exemple `nova.example.org`.
+3. Appuyez sur **Enregistrer**, puis sur **Redémarrer Nova**.
 
 N’ajoutez que des noms que vous contrôlez.
 
@@ -52,6 +52,7 @@ N’ajoutez que des noms que vous contrôlez.
 Pour la personne qui gère le proxy. Il doit :
 
 - garder les en-têtes `Host` et `Origin` tels que le navigateur les envoie : Nova s’en sert pour refuser les autres sites ;
+- n’ajouter aucun en-tête CORS (`Access-Control-…`) et ne pas répondre lui-même aux demandes `OPTIONS` : il les transmet à Nova. Sinon un autre site pourrait modifier une page ouverte depuis votre navigateur ;
 - transmettre les connexions WebSocket, pour les valeurs en direct ;
 - accepter des demandes d’au moins 2 Mo, pour les mises à jour du firmware ;
 - s’il demande une connexion, utiliser une **page de connexion**, pas la fenêtre de mot de passe du navigateur (HTTP Basic) ;

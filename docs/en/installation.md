@@ -29,23 +29,29 @@ You need the charger powered on, a phone or computer, and the name and password 
 
 It protects the settings. Type it and press **Unlock**. Reloading the page keeps you unlocked; a new tab asks for it again. The pages lock by themselves after 10 minutes without use, and after one hour in any case. Tap the padlock at the top of the page (**Lock**) when you have finished, especially on a shared device. After 5 wrong passwords, you must wait, longer each time.
 
-## The Installer page
+## Choose which pages ask for the password
 
-Open **Settings** > **Installer**:
+At first every settings page asks for the password, except **Schedule**. To change this, open **Settings** > **Access**, untick the page under **Protected pages**, type the installer password and press **Save**. **Access** and **Electrical installation** always ask.
 
-- **Installer maximum**: maximum current and number of phases.
-- **System settings**: the **Voltage per phase** (230 V in Europe, 240 V in the US), the charger's name (**Host name**), **Extra host names** and the **Time server**. They apply after a restart.
-- **Energy meter**: **Import the controller total** takes over the total the charger had counted before. **Reset the meter** sets it to zero, for good.
-- **Access point and restart**: change the access-point password, **Restart Nova**, or **Factory reset**.
-- **Firmware update** and **Change password**.
+For example, leave **Solar** open so that everyone at home can turn solar charging on or off.
+
+**Anyone can use an open page**: every device on your home Wi-Fi or on the charger's own Wi-Fi, and anyone on the Internet if you made Nova reachable from there. Before you open a page:
+
+- **Load shedding**, **Solar**, **Measurements**, **MQTT**: wrong values can stop load shedding from protecting your main breaker.
+- **Energy counter**: anyone can set the total to zero, for good.
+- **Network**: someone can connect the charger to another network. A machine there that has the address of your MQTT broker then receives its password.
+- **Firmware**: any firmware can be installed. It can change everything, the electrical limits and safety checks included, read your Wi-Fi and MQTT passwords, and stay even if you protect the page again.
+- **The charger's own Wi-Fi counts too.** It starts by itself when the home Wi-Fi is lost, and everyone can find its factory password, `openevse`. Change it first, on **Network**.
+
+A factory reset always asks for the password.
 
 ## Update the firmware
 
 The firmware is Nova itself. You need the new firmware file, ending in `.bin`, made for your charger. **Install Nova files only.** Other firmware may ignore your maximum current.
 
 1. If the car is charging, press **Pause**.
-2. Open **Settings** > **Installer**, unlock, then press **Firmware update**.
-3. Choose the file under **Firmware image**, and type the installer password.
+2. Open **Settings** > **Firmware** and unlock.
+3. Choose the file under **Firmware image**, and type the installer password. An open page asks for neither.
 4. Press **Review installation**, then **Install firmware**.
 5. Wait for Nova to restart. Do not cut the power.
 
@@ -74,18 +80,18 @@ If you skip step 4, the older version loses all your MQTT settings and topics, t
 
 ## Start over
 
-If you know the password, **Factory reset** erases every setting, password and energy total. You are asked for the password and to type `factory-reset`. Then do [the first setup](#first-setup) again.
+If you know the password, **Factory reset**, on the **Firmware** page, erases every setting, password and energy total. You are asked for the password and to type `factory-reset`. Then do [the first setup](#first-setup) again.
 
 ## You lost the installer password
 
-There is no way to read it or reset it from the page. The charger's Wi-Fi module must be connected to a computer by USB, erased, and Nova installed again. All settings are lost. This is also the case if Nova says the installer credentials are unreadable.
+There is no way to read it or reset it from the page. The charger's Wi-Fi module must be connected to a computer by USB, erased, and Nova installed again. All settings are lost. Open pages do not help: **Access** still asks for the password. This is also the case if Nova says the installer credentials are unreadable.
 
 ## If something is wrong
 
 | What you see | Likely cause | What to do |
 |---|---|---|
-| The `nova-` Wi-Fi network is back | The charger cannot reach the home Wi-Fi for more than a minute | Check the router. To change network, join `nova-`, open `http://192.168.4.1`, then **Settings** > **Wi-Fi** |
-| Only an error with `origin_rejected` | You use a name Nova does not know | Open Nova with its IP address, then add the name in **Extra host names** and restart |
+| The `nova-` Wi-Fi network is back | The charger cannot reach the home Wi-Fi for more than a minute | Check the router. To change network, join `nova-`, open `http://192.168.4.1`, then **Settings** > **Network** |
+| Only an error with `origin_rejected` | You use a name Nova does not know | Open Nova with its IP address, then add the name under **Settings** > **Access** > **Extra host names** and restart |
 | **Installer settings unreadable** | Stored settings are damaged | Set the installer maximum again |
 
 For daily problems, see the [troubleshooting guide](troubleshooting.md).
@@ -94,15 +100,21 @@ For daily problems, see the [troubleshooting guide](troubleshooting.md).
 
 ![The Settings screen](../images/en/settings.png)
 
-| On the Settings screen | What you find there | Password |
+| On the Settings screen | What you find there | Asks for the password |
 |---|---|---|
 | **Charger status** | total energy, temperature, [charger health](troubleshooting.md#the-charger-health), network, versions, warnings | no |
 | **Preferences** (on the screen itself) | **Language** and **Theme**: **Automatic**, **Light** or **Dark** | no |
-| **Schedule** | [charge at the hours you choose](scheduled-charging.md) | no |
-| **Wi-Fi** | the network in use; changing it | to change |
-| **Installer** | [the charger's main settings and updates](installation.md#the-installer-page) | yes |
-| **MQTT** and **Measurements** | [your home's meter](home-meter.md) | yes |
-| **Load shedding** | [protect your main breaker](load-shedding.md) | yes |
-| **Solar** | [charge with your solar surplus](solar-charging.md) | yes |
+| **Charge** > **Schedule** | [charge at the hours you choose](scheduled-charging.md) | no, at first |
+| **Charge** > **Solar** | [charge with your solar surplus](solar-charging.md) | yes, at first |
+| **Charge** > **Load shedding** | [protect your main breaker](load-shedding.md) | yes, at first |
+| **Charge** > **Vehicle** | [your car's battery and range](vehicle.md) | yes, at first |
+| **Connections** > **Network** | home Wi-Fi, access-point password, charger name (**Host name**), **Time server** | yes, at first |
+| **Connections** > **MQTT** and **Measurements** | [your home's meter](home-meter.md) | yes, at first |
+| **Charger** > **Electrical installation** | **Installer maximum** (current and phases), **Voltage per phase** (230 V in Europe, 240 V in the US) | always |
+| **Charger** > **Energy counter** | total energy; **Import the controller total** takes over what the charger had counted before; **Reset the meter** sets it to zero, for good | yes, at first |
+| **Charger** > **Firmware** | versions, [update](#update-the-firmware), **Restart Nova**, **Factory reset** | yes, at first |
+| **Charger** > **Access** | installer password, [which pages ask for it](#choose-which-pages-ask-for-the-password), **Extra host names** | always |
 
-**Developer** is not needed to use the charger. The password is the [installer password](installation.md#the-installer-password).
+The voltage, the names and the time server apply after a restart: **Restart Nova** is on the same page.
+
+**Developer** is not needed to use the charger. The password is the [installer password](#the-installer-password).
