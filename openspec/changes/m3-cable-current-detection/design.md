@@ -82,6 +82,14 @@ The request crosses the cores as the energy read does (`ENERGY_READ`, `energy_pa
 
 The API checks all this first, but some time passes before core 1 takes the request. So core 1 checks again, when it takes it, that the 3000 ms are not over and that no factory reset, update or restart holds the charger.
 
+Requirements of the safety review of group 2 (2026-12-27) for this glue:
+- the slot carries the command, its grant and its deadline in one type defined in `api` or `evse-core`. The firmware never names `InstallerGrant`: `unsafe_policy.rs` refuses it, and that test is not relaxed;
+- core 1 calls `hold_local_resume()` right before `submit_installer`, which `ENERGY_READ` does not do. It also refuses while a restart is requested or the update hold is set: the link's own hold ends after 400 s even if the upload goes on;
+- core 0 checks for an upload by itself, since a foreign image may be written without an update hold;
+- the 3000 ms count from the HTTP request, on the clock of core 1. The grant is taken last, after the body, the confirmation and the holds;
+- nothing new waits between `poll_transmit` and the write of the frame. The outcome is taken after each send, matched by the id of the request, and only then is the slot free;
+- with the link not synced, 409 `controller_state_unknown` comes before the slot is looked at, so a controller that keeps restarting does not answer `busy`.
+
 ## Failure modes
 
 | Failure | Result |

@@ -26,6 +26,10 @@ The link SHALL hold at most one installer command, submitted with an unexpired i
 ### Requirement: An installer command leaves right after a new state reading
 The link SHALL send a `$GS` for the installer command, and the command SHALL be the frame right after its answer. If another frame goes first, `$GS` SHALL be sent again. The command SHALL leave only if this answer, and any `$AT` since, shows state 0x01 or 0xFE without the vehicle flag and with the boot lock released, or a case where the setting itself can block the controller.
 
+#### Scenario: Controller start before the write
+- **WHEN** `$FF P 0` waits, the last reading allows it, and an `$AT` with state 0x00 arrives
+- **THEN** it is a controller start: the command is dropped and nothing is written
+
 #### Scenario: Safety command in between
 - **WHEN** a lower current must be sent after the answer to the `$GS` and before `$FF P 1`
 - **THEN** the current is sent, then a new `$GS`, then `$FF P 1`

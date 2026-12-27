@@ -22,19 +22,20 @@ Base: after `m3-controller-health` (fault names) and `m3-restart-without-button`
 
 ## 2. Link and core
 
-- [ ] 2.1 `rapi`: `SetCableDetection` and its encoding with a grant. Check: golden frames `$FF P 0` and `$FF P 1`, expired grant refused; the normal interface no longer encodes `$FF P` [L1]
-- [ ] 2.2 `rapi`: the presence rule on `Snapshot`, used by `evse-core` from there (D2), not changed. Check: the existing presence tests pass unchanged [L1]
-- [ ] 2.3 `rapi`: `Link::submit_installer`, checks at send time on the answer to a new `$GS`, boot lock included, write right after it, single send, 3000 ms window (D2). Tests first, from the scenarios. Check: `cargo test -p rapi`; each of these versions fails a test: one that retries, one that checks only at submission, one that accepts an older reading, one that writes after another frame without a new `$GS`, one that ignores the boot lock [L1]
-- [ ] 2.4 `rapi`: the resync entry of D3. Check: no poll between the write and `$GV`; a boot lock shown again is a reboot; the heartbeat stays available until `$GY`; an energy and a console request in progress end as on a link down. With `evse-core`: a plug-in while asleep during the resync leaves no stop at the charger; a resume decided just before is not lost; a wake first read after the resync does not end a pause of the user; an unseen reboot with the boot lock off gets the current and the run state again [L1]
-- [ ] 2.5 `rapi`: the fault exception (D7). Check: one test per state 0x0F, 0x00, and 0xFE with the boot lock shown, with the flag clear and set, on and off; every other fault state refused, 0x10 included [L1]
-- [ ] 2.6 `link_invariants`: installer commands join the random operations. Check: random tests pass at default size [L1]
-- [ ] 2.7 `evse-core`: pass-through and outcome. Check: `cargo test -p evse-core` [L1]
+- [x] 2.1 `rapi`: `SetCableDetection` and its encoding with a grant. Check: golden frames `$FF P 0` and `$FF P 1`, expired grant refused; the normal interface no longer encodes `$FF P` [L1]
+- [x] 2.2 `rapi`: the presence rule on `Snapshot`, used by `evse-core` from there (D2), not changed. Check: the existing presence tests pass unchanged [L1]
+- [x] 2.3 `rapi`: `Link::submit_installer`, checks at send time on the answer to a new `$GS`, boot lock included, write right after it, single send, 3000 ms window (D2). Tests first, from the scenarios. Check: `cargo test -p rapi`; each of these versions fails a test: one that retries, one that checks only at submission, one that accepts an older reading, one that writes after another frame without a new `$GS`, one that ignores the boot lock [L1]
+- [x] 2.4 `rapi`: the resync entry of D3. Check: no poll between the write and `$GV`; a boot lock shown again is a reboot; the heartbeat stays available until `$GY`; an energy and a console request in progress end as on a link down. With `evse-core`: a plug-in while asleep during the resync leaves no stop at the charger; a resume decided just before is not lost; a wake first read after the resync does not end a pause of the user; an unseen reboot with the boot lock off gets the current and the run state again [L1]
+- [x] 2.5 `rapi`: the fault exception (D7). Check: one test per state 0x0F, 0x00, and 0xFE with the boot lock shown, with the flag clear and set, on and off; every other fault state refused, 0x10 included [L1]
+- [x] 2.6 `link_invariants`: installer commands join the random operations. Check: random tests pass at default size [L1]
+- [x] 2.7 `evse-core`: pass-through and outcome. Check: `cargo test -p evse-core` [L1]
 - [ ] 2.8 Review of group 2 by a read-only `senior-dev` and the `safety-reviewer`. Check: no open finding
 
 ## 3. API and firmware
 
 - [ ] 3.1 `api`: resource (D8), strict body, error codes, `api/openapi.yaml`. Check: contract tests, one per refusal [L1]
-- [ ] 3.2 Firmware: request and answer between the two cores, on the model of `ENERGY_READ` (D9), checked again by core 1. Check: host tests of the late request and of each hold; release build, clippy; image size and main stack recorded [L1]
+- [ ] 3.2 Firmware: request and answer between the two cores, on the model of `ENERGY_READ` (D9), checked again by core 1, with the six requirements at the end of D9. Check: host tests of the late request and of each hold; release build, clippy; image size and main stack recorded [L1]
+- [ ] 3.4 Random test of the charger with installer commands, in `api`, which alone can make a grant: pause of the user, stop at the charger, minimum off time and load limits hold across the resync. Check: passes at default size; a version that sets `in_cut` in the installer resync fails it [L1]
 - [ ] 3.3 Scenarios: on and off, 20 A cable, no rating, lost reply, vehicle connected, controller without the command, off after a short circuit at start (0x0F, then 0xFE after Nova's `$FS`). Check: pass in the emulated chain [L2]
 
 ## 4. Web UI and documentation
