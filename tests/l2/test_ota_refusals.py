@@ -20,7 +20,8 @@ import time
 import pytest
 
 from ota_chain import (ARTIFACTS, REPO, ChainEmu, HOLD_PROVEN, NOTE_BOOT, NOTE_CHANGE, NOTE_WORDS, banners, chain_ota_unit,
-                       control_frames, last_note, login_token, optional_image, ota_images, park_vehicle, post_json, relay_state,
+                       control_frames, last_note, login_token, optional_image, ota_images, otadata_now, park_vehicle, post_json,
+                       relay_state,
                        run_upload, sim_state, start_charge, state_doc, wait_charging, wait_confirmed_boot, wake_controller,
                        build_suffix, _log)
 from test_http import http_request, wait_until
@@ -55,7 +56,7 @@ def unit(images):
 
 
 def _snapshot(emu: ChainEmu) -> tuple[bytes, dict, int]:
-    return _otadata(emu, WORKDIR), _erases(emu), banners(emu)
+    return otadata_now(emu), _erases(emu), banners(emu)
 
 
 def _refused(emu: ChainEmu, before: tuple[bytes, dict, int], r: dict, status: int, code: str, *,
@@ -63,7 +64,7 @@ def _refused(emu: ChainEmu, before: tuple[bytes, dict, int], r: dict, status: in
     """The refusal's answer, `otadata` byte-identical, no restart; and no flash erase when `erased` is False."""
     assert (r["status"], r["code"]) == (status, code), r
     otadata, erases, count = before
-    assert _otadata(emu, WORKDIR) == otadata, "otadata changed by a refused upload"
+    assert otadata_now(emu) == otadata, "otadata changed by a refused upload"
     assert banners(emu) == count, "the unit restarted"
     if not erased:
         assert _erases(emu) == erases, f"a refusal that must come first erased flash: {erases} -> {_erases(emu)}"

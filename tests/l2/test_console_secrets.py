@@ -4,8 +4,8 @@ secrets", scenarios "Secrets entered while the console is read" and "Text typed 
 Chain: the unit of `test_console.py` without a credentials record (an unclaimed unit, not commissioned), the simulator
 behind nova-rapi-relay, esp-emu. A stream client without a token (`ConsoleReader`) is subscribed from before the first
 request to the end and keeps every line. While it reads: the first claim, a wrong-PIN login, a login, the console
-toggle and commands, a refused command `123456 hello`, a PIN change, a second login, a system PUT with a Wi-Fi
-passphrase and an AP-password PUT. Then every PIN, the wrong PIN, both session tokens (whole, and their first and last
+toggle and commands, a refused command `123456 hello`, a PIN change, a second login, a Wi-Fi join with a
+passphrase, a system PUT and an AP-password PUT. Then every PIN, the wrong PIN, both session tokens (whole, and their first and last
 eight characters), both passphrases, `123456` and the word typed after it are searched in: every console line the
 reader received, every answer of the console routes, `GET /debug/log` (the ring, all its pages) and the esp-emu console
 output (`emu.log`), each with the time fields removed so that a millisecond count cannot match a short secret.
@@ -89,7 +89,7 @@ def _pieces(token: str) -> list[str]:
 
 
 def test_scenario_secrets_entered_while_the_console_is_read(fresh):
-    """Claim, login, PIN change, system PUT with a PSK, AP-password PUT and a refused `123456 hello`, while a
+    """Claim, login, PIN change, Wi-Fi join with a PSK, system PUT, AP-password PUT and a refused `123456 hello`, while a
     subscriber without a token receives console messages: none of the secrets is in any console message, any
     command answer, the ring or the esp-emu console, and the refusal shows no typed text."""
     unit = fresh
@@ -124,7 +124,7 @@ def test_scenario_secrets_entered_while_the_console_is_read(fresh):
         answers.append(json.dumps(doc))
         wait_until(lambda: _join_outcome(unit, doc["join"]), timeout_s=90, what="the join's outcome", step_s=1.0)
         status, doc = api(unit, "PUT", "/api/v1/installer/system",
-                          {k: system[k] for k in ("hostname", "sntp_server", "extra_host_names", "nominal_voltage_mv")},
+                          {k: system[k] for k in ("hostname", "sntp_server")},
                           session=True)
         assert (status, doc) == (200, {"restart_required": True}), (status, doc)
         status, doc = api(unit, "PUT", "/api/v1/installer/ap-password", {"ap_psk": AP_PSK}, session=True)

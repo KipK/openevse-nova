@@ -41,6 +41,7 @@ pytestmark = [
 JSON = {"Content-Type": "application/json"}
 LIMITS = "/api/v1/installer/limits"
 SYSTEM = "/api/v1/installer/system"
+VOLTAGE = "/api/v1/installer/voltage"
 # One control cycle: the longest a control turn waits with nothing to do (`control::PUBLISH_PERIOD_MS`, design D4).
 CONTROL_CYCLE_MS = 500
 # Device log lines: `<ms> INFO  <target>: <message>`.
@@ -281,29 +282,30 @@ def test_concurrent_puts_one_is_refused_busy(unit):
 
 def test_scenario_system_settings_with_a_session(unit):
     """`GET installer/system` with the session shows the provisioned settings, the Wi-Fi password only as set or
-    not; a `PUT` of the same settings with another nominal voltage is 200 `restart_required` once the `config` task
-    stored it, and the next `GET` shows the new voltage (applied at the next boot: nothing restarts here)."""
+    not; a `PUT installer/voltage` with another nominal voltage is 200 `restart_required` once the `config` task
+    stored it, the next `GET` shows it (applied at the next boot: nothing restarts here) and the other system
+    settings are unchanged (change m3-settings-by-subject, design D9)."""
     before = _get(unit, SYSTEM)
     assert before["hostname"] == "nova-l2" and "wifi_psk" not in before, before
-    voltage = 240_000 if before["nominal_voltage_mv"] != 240_000 else 230_000
-    # The document carries no Wi-Fi field (m1-setup-network 4.5): the network is set only by `wifi-join`.
-    update = {k: before[k] for k in ("hostname", "sntp_server", "extra_host_names")}
-    body = json.dumps({**update, "nominal_voltage_mv": voltage}).encode()
-    status, _, doc = http_request(unit["port"], "PUT", SYSTEM, headers={**JSON, **unit["auth"]}, body=body)
+    voltage = 240_000 if _get(unit, VOLTAGE)["nominal_voltage_mv"] != 240_000 else 230_000
+    body = json.dumps({"nominal_voltage_mv": voltage}).encode()
+    status, _, doc = http_request(unit["port"], "PUT", VOLTAGE, headers={**JSON, **unit["auth"]}, body=body)
     assert (status, doc) == (200, {"restart_required": True}), (status, doc)
-    assert _get(unit, SYSTEM) == {**before, "nominal_voltage_mv": voltage}
+    assert _get(unit, VOLTAGE) == {"nominal_voltage_mv": voltage}
+    assert _get(unit, SYSTEM) == before
 
 
 def test_scenario_wi_fi_fields_refused(unit):
     """Spec `local-api` "Wi-Fi fields refused" (m1-setup-network 4.5, I15): a system PUT that carries `wifi_ssid`, `wifi_psk`
-    or both is 400 `invalid_body`, the answer holds no password, and nothing is stored: `GET installer/system` is
+    or both, or the voltage or the extra host names (their own routes now), is 400 `invalid_body`, the answer holds no password, and nothing is stored: `GET installer/system` is
     unchanged and the system revision counter of the state did not move."""
     port, auth = unit["port"], {**JSON, **unit["auth"]}
     before = _get(unit, SYSTEM)
     rev = _state(port)["installer"]["system_rev"]
-    base = {k: before[k] for k in ("hostname", "sntp_server", "extra_host_names", "nominal_voltage_mv")}
+    base = {k: before[k] for k in ("hostname", "sntp_server")}
     secret = "refused-psk-4821"
-    for extra in ({"wifi_ssid": "other-network"}, {"wifi_psk": secret}, {"wifi_ssid": "other-network", "wifi_psk": secret}):
+    for extra in ({"wifi_ssid": "other-network"}, {"wifi_psk": secret}, {"wifi_ssid": "other-network", "wifi_psk": secret},
+                  {"nominal_voltage_mv": 230_000}, {"extra_host_names": []}):
         body = json.dumps({**base, **extra}).encode()
         status, _, doc = http_request(port, "PUT", SYSTEM, headers=auth, body=body)
         assert (status, doc["error"]["code"]) == (400, "invalid_body"), (extra, status, doc)

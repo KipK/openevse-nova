@@ -127,7 +127,7 @@ Flash churn and wear (task 7.2): `test_flash_churn.py` (esp32s3 only; logs and `
 
 `test_events.py` (task 5.8, `NOVA_L2_HTTP=1`, esp32s3 only, own unit and logs in `artifacts/events/`) opens `/api/v1/events` with a small standard-library WebSocket client (`ws_client.py`): the first message is a state, 426 without an upgrade and 403 for a foreign Host or Origin, a fifth client gets 503 `too_many_clients` while the four others still answer pings (and the free heap with 0, 1 and 4 clients goes to `heap.json`), a 126 B client frame closes with 1009, on an access-point-only unit (its own esp-emu run, as in `test_http.py`) a second upgrade through the access point gets 503 while a pause through it is answered (`heap-ap.json`), and the 2 s write deadline cuts a client that never reads and one that drips its window open while it keeps sending frames. esp-emu's `hostfwd` buffers megabytes a host client has not read, so those two make Nova write fast (pings back to back) and read the miss and the message start from the guest log. `test_events_chain.py` (same task, also `NOVA_L2_STA_JOIN`, docker and the relay) reuses the `chain` fixture of `test_smoke_chain.py` with its own `artifacts/events-chain/`: with the link up, a stall of the control turn shows over the stream as a state with status `unknown` and stale measurements, rendered on a snapshot at most 2500 ms old (guest log, test images only).
 
-`test_auth.py` (task 5.6, `NOVA_L2_HTTP=1`, esp32s3 only) claims an unclaimed `test` image, logs in, changes the PIN, logs out and locks the login with 5 wrong PINs (429 with `Retry-After`), and checks the console log holds no PIN or token; on `NOVA_L2_GATED_IMAGE` (`build.sh test esp32s3 -- --features force-hook-gate`, set aside by `ci-run.sh nova build`) every `/debug/*` route answers 409 before the claim, 401 without a session and is served with one. `test_smoke_chain.py::test_scenario_login_keeps_the_rapi_link_on_time` reads the worst RAPI gap over a claim and five logins.
+`test_auth.py` (task 5.6, `NOVA_L2_HTTP=1`, esp32s3 only) claims an unclaimed `test` image, logs in, changes the PIN, logs out and locks the login with 5 wrong PINs (429 with `Retry-After`), and checks the console log holds no PIN or token; on `NOVA_L2_GATED_IMAGE` (`build.sh test esp32s3 -- --features force-hook-gate`, set aside by `ci-run.sh nova build`) every `/debug/*` route answers 409 before the claim, 401 without a session and is served with one, and stays behind it with the nine settings pages open. `test_smoke_chain.py::test_scenario_login_keeps_the_rapi_link_on_time` reads the worst RAPI gap over a claim and five logins.
 
 `test_ap_password.py` (task 5.11, `NOVA_L2_HTTP=1`, esp32s3 only, logs in `artifacts/ap-password/`) runs spec "Custom AP password" through the route: on a claimed unit with no stored network, over its access point (esp-emu's station joined with `openevse`), 401 without a session, 422 for 7 characters, then `PUT /api/v1/installer/ap-password` 200 with the `provisioning` record already in flash (`read-region`, compared by `nova-nvs inspect --secrets -` without printing it), the warning `ap_password_default` until the restart; after `POST /api/v1/installer/restart` the station that knows only the default no longer joins, and the dumped `nvs` booted with a station that knows the new password joins and reports no warning.
 
@@ -151,7 +151,7 @@ Files of the suite that the paragraphs above do not describe (each has a docstri
 
 | File | What it checks |
 |---|---|
-| `test_api_routes.py` | http-route-table 1.1, one unit without a controller, about 10 s: each installer route without a session (401, also with a malformed body), then every read and every write with one, told apart by their answers so that two handlers exchanged in the firmware are seen; the tables must name the routes of `crates/api/tests/http_routes.rs`, which has the order of the refusals |
+| `test_api_routes.py` | http-route-table 1.1 and m3-settings-by-subject 3.3, a unit without a controller, then an unclaimed one on its access point, about 1 min 20 s: each route behind a session without one (401, also with a malformed body), then every read and every write with one, told apart by their answers so that two handlers exchanged in the firmware are seen; the tables must name the routes of `crates/api/tests/http_routes.rs`, which has the order of the refusals. Then the open pages: every route with no page, the nine and each alone (the pages of each route read from `crates/api/src/route/access_tests.rs`), no CORS header, the factory reset, the MQTT password and the broker's address, the three system routes, `info` on the stream and after a restart, and the access point with an unreadable system record. Prints the main stack and the heap |
 | `test_commands.py` | the user command path: prompt reply, a stalled control loop (504, nothing applied after the stall), cancelled requests, the 1000-command wake latency, commands on corrupted storage |
 | `test_installer.py` | the installer limits and system resources through a login: commissioning, a decrease applied within a control cycle, `GET` agreeing with the applied current, the busy case |
 | `test_reset.py` | factory reset and restart, one unit per test: reset during a charge (`$FS`, erase, no `$FE`), a client that goes away during the 202, a restart accepted mid-reset |
@@ -338,9 +338,9 @@ What it does not prove: a phone, the AP, a real controller or any timing on sili
 
 ## OTA tests (change m1-ota, tasks 3.1 to 3.6)
 
-`test_ota.py` (route and Nova-to-Nova update, no controller), `test_ota_timing.py` (task 3.3), `test_ota_refusals.py` (3.4), `test_ota_hooks.py`
+`test_ota.py` (route and Nova-to-Nova update, no controller), `test_ota_timing.py` (task 3.3), `test_ota_refusals.py` (3.4), `test_ota_open_page.py` (m3-settings-by-subject 3.3: the Firmware page open), `test_ota_hooks.py`
 (3.5) and `test_ota_rollback.py` (3.6, scenario 13) are manual local runs, switched on by `NOVA_L2_HTTP=1`; `test_ota_timing.py`,
-`test_ota_refusals.py` and `test_ota_rollback.py` also need the chain (`NOVA_L2_CONTROL=1`, `NOVA_L2_AUGMENT=1`, docker and `nova-rapi-relay`) and skip
+`test_ota_refusals.py`, `test_ota_open_page.py` and `test_ota_rollback.py` also need the chain (`NOVA_L2_CONTROL=1`, `NOVA_L2_AUGMENT=1`, docker and `nova-rapi-relay`) and skip
 without it (`test_ota.py` and `test_ota_hooks.py` need neither); `ota_chain.py` holds their shared helpers. `ci-run.sh nova all` and `smoke` collect them too (every `test_*.py`, flags set), and **`ci-run.sh nova build` builds their images** on esp32s3 `test`
 (on 2026-12-14 it did not: with `NOVA_L2_STRICT=1`, which `ci-run.sh` sets, the 43 tests of these files failed at setup). The images, each
 a `firmware/esp32/build.sh test esp32s3` call: A (`--version-suffix a`, merged), B (`--version-suffix b`), `--fail-boot 10 --version-suffix f`,
@@ -378,7 +378,7 @@ the simulator's REST status (`state` 254 = asleep).
 no time stamp: search from the reset, not from the banner; `ota_chain.NOTE_WORDS`), `boot: hand-over note
 <valid|none|stale>` (`NOTE_BOOT`) and each change while an image runs, `control: hand-over note set (entry N)|clear` and
 `network: hand-over note clear` (`NOTE_CHANGE`, `last_note`). The relay's controller starts with its boot lock shown until
-Nova's first `$SB`, and there is no note before it: every test that expects one waits for that (`wait_lock_released`).
+Nova's first `$SB`, and there is no note before it: every test that expects one waits for that (`wait_lock_released`; `test_ota_open_page.py` once, before its first hold, which would otherwise pause the charge before the `$SB`).
 
 | File | Tests (task) |
 |---|---|

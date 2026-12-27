@@ -9,21 +9,32 @@ image booted in esp-emu alone: no controller, so the commands and the console an
   answers differ from each other, so that two handlers exchanged in the firmware are seen: a read has a field that no other
   document has, a write is told by its answer or by what it changed. Which user command each command route stands for is L1
   (`crates/api/tests/handlers/commands.rs`): pause, stop-boost and clear-temporary-limit answer the same here.
-- `test_an_upgrade_is_taken_on_the_event_stream_only`, then a logout and a restart, which end the session and the unit.
+- `test_an_upgrade_is_taken_on_the_event_stream_only`, then a logout.
+- The pages that may be open (change `m3-settings-by-subject`, task 3.3): the `test_scenario_*` tests. Which pages open
+  a route is read from `crates/api/src/route/access_tests.rs`.
+- `test_restart_is_accepted_then_done`, the last on the station unit.
+- `test_scenario_open_page_through_the_access_point_and_a_lost_system_record`: a second unit, unclaimed, whose system
+  record is damaged: no network is stored, so it is reached over its access point.
 
-The tests share one unit and run in file order, about 15 s in all. Logs in `artifacts/api-routes/`. Switched on by
+The tests share one station unit and run in file order. The stack and heap after the paths of the pages are printed
+(`-rA`). Logs in `artifacts/api-routes/`. Switched on by
 NOVA_L2_HTTP=1, esp32s3 only (as `test_http.py`). The emulated chain only, never hardware.
 """
 import json
 import os
 import re
 import shutil
+import threading
+import time
 from pathlib import Path
 
 import pytest
 
-from nvs_support import REPO, TEST_PIN, copy_with_nvs, nova_nvs_image
-from test_http import HOSTNAME, STATION, Emu, _info_ok, chip, http_request, image, wait_until  # noqa: F401 (fixtures)
+from mqtt_support import STACK_BOUND
+from nvs_support import REPO, TEST_PIN, copy_with_nvs, damage_last_item, nova_nvs_image
+from test_http import (AP_ADDRESS, DEFAULT_AP_PSK, HOSTNAME, STATION, Emu, _info_ok, chip, http_request,  # noqa: F401
+                       http_request_retry, image, wait_until)
+from ws_client import WsClient
 
 pytestmark = pytest.mark.skipif(os.environ.get("NOVA_L2_HTTP") != "1", reason="NOVA_L2_HTTP not set")
 
@@ -31,15 +42,19 @@ API = "/api/v1/"
 WRONG_PIN = "000000"
 FIRMWARE = "installer/firmware"
 NO_SESSION = (401, "unauthorized")
+# The pages that can be open, in the order `info` names them (design D1).
+PAGES = ("schedule", "solar", "shedding", "vehicle", "network", "mqtt", "measurements", "energy", "firmware")
 
 # Every GET: a field that only its document has.
 READS = {
     "state": "closed_gates",
     "info": "api_version",
     "schedule": "slots",
-    "installer/limits": "phases",
+    "installer/limits": "phases_defaulted",
     "installer/energy": "import_allowed",
-    "installer/system": "nominal_voltage_mv",
+    "installer/system": "wifi_psk_set",
+    "installer/voltage": "nominal_voltage_mv",
+    "installer/host-names": "extra_host_names",
     "installer/mqtt": "base_topic",
     "installer/measurements": "grid_power_topic",
     "installer/vehicle": "soc_topic",
@@ -50,7 +65,9 @@ READS = {
 ANY = object()  # a field that must be there, whatever its value
 
 SCHEDULE = {"enabled": False, "slots": [], "sun_outside": False, "goal_wh": 9000, "time_zone": None}
-SYSTEM = {"nominal_voltage_mv": 231_000, "hostname": HOSTNAME, "sntp_server": ""}
+SYSTEM = {"hostname": HOSTNAME, "sntp_server": ""}
+VOLTAGE = {"nominal_voltage_mv": 231_000}
+HOST_NAMES = {"extra_host_names": ["nova.lan"]}
 MQTT = {"enabled": False, "host": "", "port": 1884, "protocol": "5", "client_id": "", "user": "", "base_topic": "nova/x"}
 MEASUREMENTS = {"grid_power_topic": "meter/power", "grid_current_l1_topic": "", "grid_current_l2_topic": "",
                 "grid_current_l3_topic": "", "grid_voltage_topic": ""}
@@ -80,6 +97,11 @@ WRITES = [
     # Installer resources: each answers with the value it took.
     ("PUT", "installer/limits", {"max_current_ma": 16_000, "phases": 3}, 200, {"max_current_ma": 16_000, "phases": 3}),
     ("PUT", "installer/system", SYSTEM, 200, {"restart_required": True}),
+    ("PUT", "installer/voltage", VOLTAGE, 200, {"restart_required": True}),
+    ("PUT", "installer/host-names", HOST_NAMES, 200, {"restart_required": True}),
+    # A page that is always protected cannot be named; the password of the request is not looked at.
+    ("PUT", "installer/access", {"open_pages": ["electrical"], "current_pin": TEST_PIN}, 422,
+     {"code": "invalid_field", "field": "open_pages"}),
     ("PUT", "installer/mqtt", MQTT, 200, {"port": 1884, "base_topic": "nova/x"}),
     ("PUT", "installer/measurements", MEASUREMENTS, 200, MEASUREMENTS),
     ("PUT", "installer/vehicle", VEHICLE, 200, VEHICLE),
@@ -112,7 +134,7 @@ def unit(image, chip):  # noqa: F811
     shutil.rmtree(workdir, ignore_errors=True)
     workdir.mkdir(parents=True)
     nvs = nova_nvs_image(workdir, "claimed", ["--fixture", "l2", "--hostname", HOSTNAME, "--sntp-server", ""])
-    emu = Emu(chip, copy_with_nvs(image, workdir, "claimed", nvs), workdir / "claimed.log")
+    emu = Emu(chip, copy_with_nvs(image, workdir, "claimed", nvs), workdir / "claimed.log", timeout_s=900)
     try:
         wait_until(lambda: _info_ok(emu.port, STATION), timeout_s=90, what="HTTP on the station address")
         yield emu
@@ -120,16 +142,21 @@ def unit(image, chip):  # noqa: F811
         emu.stop()
 
 
-def send(unit, method: str, path: str, body=None, token: str | None = None, **headers):
-    """(status, document) of one request; a `body` that is not bytes is sent as JSON. The upload gets 100 bytes."""
-    if path == FIRMWARE:
+def send(unit, method: str, path: str, body=None, token: str | None = None, *, host: str = STATION, **headers):
+    """(status, document) of one request; a `body` that is not bytes is sent as JSON. The upload gets 100 bytes. No
+    answer may carry a CORS header (design D4)."""
+    if method == "POST" and path == FIRMWARE:
         body, headers = b"x" * 100, {"Content-Type": "application/octet-stream", **headers}
     elif method != "GET":
         headers = {"Content-Type": "application/json", **headers}
     if token:
         headers["Authorization"] = f"Bearer {token}"
     raw = body if isinstance(body, bytes) else b"" if body is None else json.dumps(body).encode()
-    status, _, doc = http_request(unit.port, method, API + path, headers=headers, body=raw, timeout=20)
+    # The access point may reset a connection while its two tasks close the one before.
+    request = http_request_retry if host == AP_ADDRESS else http_request
+    status, answered, doc = request(unit.port, method, API + path, host=host, headers=headers, body=raw, timeout=20)
+    cors = [name for name in answered if name.lower().startswith("access-control-")]
+    assert not cors, (method, path, status, cors)
     return status, doc
 
 
@@ -145,11 +172,64 @@ def token(unit) -> str:
     return doc["token"]
 
 
+def gated_routes() -> list[tuple[str, str, tuple[str, ...]]]:
+    """(method, path, pages) of every route behind a session, from the table that the API's host test checks: open
+    while one of the pages is, never with no page."""
+    source = (REPO / "crates" / "api" / "src" / "route" / "access_tests.rs").read_text()
+    rows = re.findall(r'^    \("([A-Z]+)", "/api/v1/([^"]+)", Some\(&\[([^\]]*)\]\)\),', source, re.M)
+    return [(method, path, tuple(re.findall(r'"([a-z]+)"', pages))) for method, path, pages in rows]
+
+
+def login(unit, host: str = STATION) -> str:
+    status, doc = send(unit, "POST", "auth/login", {"pin": TEST_PIN}, host=host)
+    assert status == 200, (status, doc)
+    return doc["token"]
+
+
+def info(unit, host: str = STATION) -> dict:
+    status, doc = send(unit, "GET", "info", host=host)
+    assert status == 200, (status, doc)
+    return doc
+
+
+def set_pages(unit, token: str, pages, host: str = STATION) -> None:
+    """Leave exactly `pages` open, and check that `info` says so."""
+    body = {"open_pages": list(pages), "current_pin": TEST_PIN}
+    answer = send(unit, "PUT", "installer/access", body, token, host=host)
+    assert answer == (200, {}), (pages, answer)
+    assert info(unit, host)["open_pages"] == [p for p in PAGES if p in pages]
+
+
+def record(unit, what: str, host: str = STATION) -> None:
+    """The stack and the heap after the paths of `what`, in the guest's own figures."""
+    request = http_request_retry if host == AP_ADDRESS else http_request
+    status, _, doc = request(unit.port, "GET", "/debug/stats", host=host, timeout=20)
+    assert status == 200, (status, doc)
+    stack, heap = doc["stack"], doc["heap"]
+    print(f"{what}: main stack {stack['main_used']} of {stack['main_total']} B, "
+          f"heap free {heap['free']} B, lowest {heap['min_free']} B")
+    assert stack["main_used"] <= STACK_BOUND, stack
+
+
+def boots(unit) -> int:
+    return unit.log.read_text(errors="replace").count("config: System ")
+
+
+def restart(unit, token: str | None, host: str = STATION) -> None:
+    """A restart over the API, then the next boot answering."""
+    before = boots(unit)
+    assert send(unit, "POST", "installer/restart", {}, token, host=host) == (202, {})
+    wait_until(lambda: boots(unit) > before and _info_ok(unit.port, host), timeout_s=120, what="the unit back")
+
+
 def test_the_tables_name_every_route(chip):  # noqa: F811 (skipped with the others on the classic chip)
     source = (REPO / "crates" / "api" / "tests" / "http_routes.rs").read_text()
     routes = set(re.findall(r'^    \("([A-Z]+)", "/api/v1/([^"]+)",', source, re.M))
     ours = {("GET", path) for path in READS} | {(m, p) for m, p, *_ in WRITES + LAST} | {("GET", "events")}
     assert ours == routes
+    # The page matrix is read from another file: it names every route behind a session, and the schedule write.
+    assert {(m, p) for m, p, _ in gated_routes()} == {
+        (m, p) for m, p in routes if _needs_session(p) or (m, p) == ("PUT", "schedule")}
 
 
 def test_no_session_no_installer_route(unit):
@@ -204,7 +284,8 @@ def test_every_write_reaches_its_handler(unit, token):
 
     wait_until(state, timeout_s=5, what="mode Off and the session limit in the state", step_s=0.2)
     assert send(unit, "GET", "schedule")[1]["goal_wh"] == 9000
-    assert send(unit, "GET", "installer/system", token=token)[1]["nominal_voltage_mv"] == 231_000
+    assert send(unit, "GET", "installer/voltage", token=token)[1] == VOLTAGE
+    assert send(unit, "GET", "installer/host-names", token=token)[1] == HOST_NAMES
     assert unit.log.read_text(errors="replace").count("reset: PIN check started") == 1
 
 
@@ -226,8 +307,274 @@ def test_logout_ends_the_session(unit, token):
     assert code(send(unit, "GET", "installer/limits", token=token)) == NO_SESSION
 
 
+def test_scenario_each_page_opens_its_routes_and_no_other(unit):
+    """Scenarios of "pages open one by one": without a token, with no page open, with the nine, then with each alone,
+    every route behind a session answers as its pages say. An open read is 200, an open write gets as far as its body
+    (400), an open upload as far as the image (422); all else is 401. Each change of the pages follows the one before
+    at once, and is accepted."""
+    token = login(unit)
+    routes = gated_routes()
+    wrong = []
+    for opened in [(), PAGES, *((page,) for page in PAGES)]:
+        set_pages(unit, token, opened)
+        for method, path, pages in routes:
+            sent, served = None, 200
+            expected_code = None
+            if path == FIRMWARE:
+                served, expected_code = 422, "invalid_image"
+            elif method != "GET":
+                sent, served, expected_code = b"garbage", 400, "invalid_body"
+            expected = (served, expected_code) if set(pages) & set(opened) else NO_SESSION
+            answer = send(unit, method, path, sent)
+            if code(answer) != expected:
+                wrong.append((opened, method, path, answer))
+    assert not wrong
+    record(unit, "every route with every choice of pages")
+
+
+def test_scenario_no_route_answers_a_preflight(unit):
+    """Design D4: an OPTIONS request as a browser sends one before a cross-site write is 405, without a CORS header
+    (`send` checks the header on this and on every other answer), with the nine pages open."""
+    set_pages(unit, login(unit), PAGES)
+    wrong = []
+    preflight = {"Origin": f"http://{STATION}", "Access-Control-Request-Method": "PUT",
+                 "Access-Control-Request-Headers": "content-type"}
+    for path in sorted({p for p in READS} | {p for _, p, *_ in WRITES + LAST} | {"events"}):
+        answer = send(unit, "OPTIONS", path, **preflight)
+        if code(answer) != (405, "method_not_allowed"):
+            wrong.append((path, answer))
+    assert not wrong
+
+
+def test_scenario_factory_reset_still_asks_with_every_page_open(unit):
+    """"The factory reset is never open": the whole confirmed request without a token, or with one that is no session,
+    is 401; no password is checked and the unit stays claimed."""
+    set_pages(unit, login(unit), PAGES)
+    checks = unit.log.read_text(errors="replace").count("reset: PIN check started")
+    body = {"confirm": "factory-reset", "current_pin": TEST_PIN}
+    for bearer in (None, "0" * 32):
+        assert code(send(unit, "POST", "installer/factory-reset", body, bearer)) == NO_SESSION
+    assert unit.log.read_text(errors="replace").count("reset: PIN check started") == checks
+    assert send(unit, "GET", "state")[1]["installer"]["pin_status"] == "claimed"
+
+
+def test_scenario_protected_schedule(unit):
+    """"Protected Schedule": the write is 401 without a token and stored with one; the read stays open."""
+    token = login(unit)
+    set_pages(unit, token, ())
+    stored = send(unit, "GET", "schedule")[1]["goal_wh"]
+    changed = {**SCHEDULE, "goal_wh": 8000}
+    assert stored != 8000
+    assert code(send(unit, "PUT", "schedule", changed)) == NO_SESSION
+    assert send(unit, "GET", "schedule")[1]["goal_wh"] == stored
+    assert send(unit, "PUT", "schedule", changed, token)[0] == 200
+    assert send(unit, "GET", "schedule")[1]["goal_wh"] == 8000
+
+
+def test_scenario_wrong_password_on_access_does_not_hold_the_login(unit):
+    """Review 3.4: a wrong password on `installer/access` is counted, and the login right after it is not held at
+    429; the choice does not change."""
+    token = login(unit)
+    before = info(unit)["open_pages"]
+    wrong = {"open_pages": list(PAGES), "current_pin": WRONG_PIN}
+    assert code(send(unit, "PUT", "installer/access", wrong, token)) == (401, "wrong_pin")
+    assert send(unit, "POST", "auth/login", {"pin": TEST_PIN})[0] == 200
+    assert info(unit)["open_pages"] == before
+
+
+def test_scenario_open_mqtt_page_keeps_the_password_at_its_broker(unit):
+    """"A stored password never follows a new address" (design D11): on an open MQTT page, another host or port
+    without the password is 422 `password`, with or without a session, and nothing changes; with the password, or
+    with `""` which clears it, the address changes."""
+    token = login(unit)
+    set_pages(unit, token, ("mqtt",))
+    stored = {**MQTT, "host": "broker.lan", "port": 1883, "user": "nova", "password": "l2-broker-Pw4"}
+    assert send(unit, "PUT", "installer/mqtt", stored)[0] == 200
+    same = {k: v for k, v in stored.items() if k != "password"}
+    wrong = []
+    for change in ({"host": "other.lan"}, {"port": 1884}, {"host": "other.lan", "port": 8883}):
+        for bearer in (None, token):
+            status, doc = send(unit, "PUT", "installer/mqtt", {**same, **change}, bearer)
+            if status != 422 or (doc["error"]["code"], doc["error"]["field"]) != ("invalid_field", "password"):
+                wrong.append((change, bearer, status, doc))
+    assert not wrong
+    status, doc = send(unit, "GET", "installer/mqtt")
+    assert (doc["host"], doc["port"], doc["password_set"]) == ("broker.lan", 1883, True), doc
+    assert send(unit, "PUT", "installer/mqtt", same)[0] == 200
+    assert send(unit, "PUT", "installer/mqtt", {**stored, "host": "other.lan"})[0] == 200
+    assert send(unit, "PUT", "installer/mqtt", {**stored, "host": "third.lan", "password": ""})[0] == 200
+    status, doc = send(unit, "GET", "installer/mqtt")
+    assert (doc["host"], doc["password_set"]) == ("third.lan", False), doc
+
+
+def test_scenario_the_three_system_routes_lose_nothing(unit):
+    """"One record, three routes" (design D9): `installer/system` (open Network page), `installer/voltage` and
+    `installer/host-names` one after the other, in two orders, keep what the others stored; two at once are one 200
+    and one 503 `busy`. The open page changes neither the voltage nor the names."""
+    token = login(unit)
+    set_pages(unit, token, ("network",))
+
+    def stored() -> tuple:
+        system = send(unit, "GET", "installer/system")[1]
+        return (system["hostname"], system["sntp_server"],
+                send(unit, "GET", "installer/voltage", token=token)[1]["nominal_voltage_mv"],
+                send(unit, "GET", "installer/host-names", token=token)[1]["extra_host_names"])
+
+    def system(sntp: str):
+        return send(unit, "PUT", "installer/system", {**SYSTEM, "sntp_server": sntp})
+
+    def voltage(mv: int):
+        return send(unit, "PUT", "installer/voltage", {"nominal_voltage_mv": mv}, token)
+
+    def names(*hosts: str):
+        return send(unit, "PUT", "installer/host-names", {"extra_host_names": list(hosts)}, token)
+
+    assert system("ntp.lan")[0] == 200
+    assert voltage(232_000)[0] == 200
+    assert names("nova.lan", "charger.lan")[0] == 200
+    assert stored() == (HOSTNAME, "ntp.lan", 232_000, ["nova.lan", "charger.lan"])
+    assert names("nova.lan")[0] == 200
+    assert voltage(231_000)[0] == 200
+    assert system("")[0] == 200
+    assert stored() == (HOSTNAME, "", 231_000, ["nova.lan"])
+
+    for extra in (HOST_NAMES, VOLTAGE):
+        assert code(send(unit, "PUT", "installer/system", {**SYSTEM, **extra})) == (400, "invalid_body"), extra
+
+    def delay(ms: int) -> None:
+        status, _, doc = http_request(unit.port, "POST", "/debug/config-delay",
+                                      headers={"Content-Type": "application/json"}, body=b'{"ms":%d}' % ms)
+        assert status == 200, (status, doc)
+
+    first: list = []
+    delay(2000)
+    try:
+        time.sleep(0.6)  # the delay applies from the config task's next observation
+        running = threading.Thread(target=lambda: first.append(voltage(233_000)))
+        running.start()
+        time.sleep(0.3)  # the first PUT has staged and holds the lock until its verdict
+        second = names("other.lan")
+        assert running.is_alive(), "the first PUT ended before the second was answered: no contention tested"
+        running.join(timeout=30)
+    finally:
+        delay(0)
+    assert code(second) == (503, "busy"), second
+    assert first and first[0][0] == 200, first
+    assert stored() == (HOSTNAME, "", 233_000, ["nova.lan"])
+    record(unit, "the MQTT and system writes")
+
+
+def next_info(client: WsClient, check, timeout_s: float) -> tuple[dict, float]:
+    """The first `info` of the stream that satisfies `check`, and how long it took to come."""
+    started = time.monotonic()
+    while True:
+        message = client.recv_json(timeout=max(0.1, started + timeout_s - time.monotonic()))
+        if message["type"] == "info" and check(message["info"]):
+            return message["info"], time.monotonic() - started
+        assert time.monotonic() - started < timeout_s, ("no such info message", message)
+
+
+def test_scenario_pages_and_phases_reach_a_stream_client(unit):
+    """Review 3.4: a change of the open pages, then of the phases, reaches a connected client within 5 s (8 s on the
+    host's clock: the firmware sends `info` at most every 5 s of its own)."""
+    token = login(unit)
+    set_pages(unit, token, ("schedule",))
+    client = WsClient.connect(unit.port, host=STATION)
+    try:
+        next_info(client, lambda d: (d["open_pages"], d["phases"]) == (["schedule"], 3), 10)
+        set_pages(unit, token, ("schedule", "vehicle"))
+        _, pages_s = next_info(client, lambda d: d["open_pages"] == ["schedule", "vehicle"], 8)
+        limits = {"max_current_ma": 16_000, "phases": 1}
+        assert send(unit, "PUT", "installer/limits", limits, token)[0] == 200
+        _, phases_s = next_info(client, lambda d: d["phases"] == 1, 8)
+        print(f"info after a change: pages {pages_s:.1f} s, phases {phases_s:.1f} s")
+    finally:
+        client.close()
+
+
+def test_scenario_open_page_used_then_closed_across_a_restart(unit):
+    """"One page opened": used without a token, the unit restarted from the open Network page without one, `info` and
+    the stream right after the boot, the page still open, then closed and 401."""
+    set_pages(unit, login(unit), ("vehicle", "network"))
+    assert send(unit, "PUT", "installer/vehicle", {**VEHICLE, "soc_topic": "car/soc2"})[0] == 200
+    restart(unit, None)
+    after = info(unit)
+    assert (after["open_pages"], after["phases"]) == (["vehicle", "network"], 1), after
+    client = WsClient.connect(unit.port, host=STATION)
+    try:
+        doc, _ = next_info(client, lambda d: True, 10)
+        assert (doc["open_pages"], doc["phases"]) == (["vehicle", "network"], 1), doc
+    finally:
+        client.close()
+    status, doc = send(unit, "GET", "installer/vehicle")
+    assert status == 200 and doc["soc_topic"] == "car/soc2", (status, doc)
+    assert send(unit, "PUT", "installer/vehicle", VEHICLE)[0] == 200
+    # The name stored before the restart is an allowed Host now.
+    assert send(unit, "GET", "info", host="nova.lan")[0] == 200
+    set_pages(unit, login(unit), ())
+    assert code(send(unit, "GET", "installer/vehicle")) == NO_SESSION
+    assert code(send(unit, "PUT", "installer/vehicle", VEHICLE)) == NO_SESSION
+
+
 def test_restart_is_accepted_then_done(unit):
-    _, doc = send(unit, "POST", "auth/login", {"pin": TEST_PIN})
-    assert send(unit, "POST", "installer/restart", {}, doc["token"]) == (202, {})
-    wait_until(lambda: "restart: answer written or abandoned, restart requested" in unit.log.read_text(errors="replace"),
-               timeout_s=10, what="the restart", step_s=0.2)
+    restart(unit, login(unit))
+    record(unit, "after a restart")
+
+
+@pytest.fixture(scope="module")
+def ap_unit(unit, image, chip):  # noqa: F811
+    """An unclaimed unit whose system record does not read, so with no network: its access point runs. The station
+    unit is stopped first."""
+    unit.stop()
+    workdir = unit.log.parent
+    nvs = nova_nvs_image(workdir, "lost", ["--fixture", "l2", "--hostname", HOSTNAME], pin=False)
+    flash = copy_with_nvs(image, workdir, "lost", damage_last_item(nvs.read_bytes()))
+    emu = Emu(chip, flash, workdir / "lost.log", ap_password=DEFAULT_AP_PSK, timeout_s=600)
+    try:
+        wait_until(lambda: _info_ok(emu.port, AP_ADDRESS), timeout_s=120, what="HTTP over the access point")
+        yield emu
+    finally:
+        emu.stop()
+
+
+def test_scenario_open_page_through_the_access_point_and_a_lost_system_record(ap_unit):
+    """The open page through the charger's own Wi-Fi: used without a token, a foreign Host or Origin refused, the
+    rest protected. The unit's system record is unreadable: the warning stays after a host name write from the open
+    Network page and after a restart, until the voltage itself is stored (design D9)."""
+    unit = ap_unit
+    assert "config: System Unreadable" in unit.log.read_text(errors="replace")
+
+    def warned() -> bool:
+        return "system_config_unreadable" in send(unit, "GET", "state", host=AP_ADDRESS)[1]["warnings"]
+
+    wait_until(lambda: send(unit, "GET", "state", host=AP_ADDRESS)[0] == 200, timeout_s=30, what="the first state")
+    assert warned()
+    assert send(unit, "POST", "auth/pin", {"new_pin": TEST_PIN}, host=AP_ADDRESS)[0] == 200
+    set_pages(unit, login(unit, AP_ADDRESS), ("vehicle", "network"), host=AP_ADDRESS)
+
+    assert send(unit, "PUT", "installer/vehicle", VEHICLE, host=AP_ADDRESS)[0] == 200
+    changed = {**VEHICLE, "soc_topic": "evil/soc"}
+    refused = []
+    for host, headers in (("evil.example", {}), (STATION, {}), (AP_ADDRESS, {"Origin": "http://evil.example"}),
+                          (AP_ADDRESS, {"Origin": "null"})):
+        for method, body in (("GET", None), ("PUT", changed)):
+            answer = send(unit, method, "installer/vehicle", body, host=host, **headers)
+            if code(answer) != (403, "origin_rejected"):
+                refused.append((host, headers, method, answer))
+    assert not refused
+    status, doc = send(unit, "GET", "installer/vehicle", host=AP_ADDRESS)
+    assert status == 200 and doc["soc_topic"] == "car/soc", (status, doc)
+    assert code(send(unit, "GET", "installer/limits", host=AP_ADDRESS)) == NO_SESSION
+
+    assert send(unit, "PUT", "installer/system", SYSTEM, host=AP_ADDRESS)[0] == 200
+    assert warned()
+    restart(unit, None, AP_ADDRESS)
+    wait_until(lambda: send(unit, "GET", "state", host=AP_ADDRESS)[0] == 200, timeout_s=30, what="the first state")
+    assert warned(), "the host name write and the restart must keep the warning"
+    assert send(unit, "GET", "installer/system", host=AP_ADDRESS)[1]["hostname"] == HOSTNAME
+    token = login(unit, AP_ADDRESS)
+    status, doc = send(unit, "GET", "installer/voltage", token=token, host=AP_ADDRESS)
+    assert doc == {"nominal_voltage_mv": 230_000}, (status, doc)
+    assert send(unit, "PUT", "installer/voltage", doc, token, host=AP_ADDRESS)[0] == 200
+    wait_until(lambda: not warned(), timeout_s=10, what="the warning gone", step_s=0.2)
+    record(unit, "the access point unit", AP_ADDRESS)

@@ -275,7 +275,7 @@ def test_scenario_no_answer_then_no_server_waits_then_boost():
 
         status, system = api(unit, "GET", SYSTEM, session=True)
         assert status == 200, (status, system)
-        system = {k: system[k] for k in ("hostname", "extra_host_names", "nominal_voltage_mv")} | {"sntp_server": ""}
+        system = {"hostname": system["hostname"], "sntp_server": ""}
         status, doc = api(unit, "PUT", SYSTEM, system, session=True)
         assert (status, doc) == (200, {"restart_required": True}), (status, doc)
         offset = _restart(unit)

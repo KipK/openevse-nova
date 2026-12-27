@@ -32,7 +32,7 @@ from pathlib import Path
 import pytest
 
 import nvs_support as nv
-from nvs_support import SECTOR, boot, copy_with_nvs, nova_nvs_image
+from nvs_support import SECTOR, boot, copy_with_nvs, damage_last_item, nova_nvs_image
 from test_http import AP_ADDRESS, DEFAULT_AP_PSK, Emu, _info_ok, http_request_retry, wait_until
 from test_reset import BANNER, RESTART, _log, _post, _wait_reboot, chain_unit
 from test_smoke_chain import _control
@@ -243,20 +243,11 @@ def test_scenario_image_that_cannot_read_its_configuration(image, chip, workdir)
     assert read_entries(flash.read_bytes())[0][1] == STATE_PENDING
 
 
-def _damage_last_item(nvs: bytes) -> bytes:
-    """Flip one bit inside the data of the newest item of the partially open page: its data CRC fails, the
-    record it holds reads unreadable and the map stays writable (nvs-map: only that record is lost)."""
-    page = bytearray(nvs)
-    last = max(i for i in range(SECTOR) if page[i] != 0xFF)
-    page[last - 8] ^= 0x01
-    return bytes(page)
-
-
 def test_scenario_image_with_an_unreadable_record(image, chip, workdir):
     """A record whose newest item is damaged on an otherwise healthy map: the map is writable, one record
     is unreadable, and the image is not marked valid."""
     good = nova_nvs_image(workdir, "unreadable", ["--installer-max-ma", "16000", "--phases", "1", "--user-off"]).read_bytes()
-    flash = copy_with_nvs(image, workdir, "unreadable", _damage_last_item(good))
+    flash = copy_with_nvs(image, workdir, "unreadable", damage_last_item(good))
     seed_otadata(flash, STATE_PENDING)
     text, before = _run(chip, flash, workdir / "unreadable.log", "--timeout", "45s")
     assert re.search(r"config: \w+ Unreadable", text), "the damaged record must read as unreadable"

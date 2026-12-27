@@ -50,6 +50,7 @@ Base: the branch of `m3-cable-current-detection` (C1) and `m3-controller-install
   - an unreadable system record: the warning survives a host name write and a restart.
 
   The tests that send the voltage or the extra names through `installer/system`, or change the broker without its password, are corrected. Check: pass in the emulated chain [L2]
+  Recorded 2026-12-27 (L2, test image esp32s3): `test_api_routes.py` 18 passed (75 s), `test_ota_open_page.py` 5 passed (211 s), the other changed files passed. Main stack at most 18,172 of 90,712 B, lowest free heap 51,512 B (access point). Left: `test_schedule.py`, on an image built with `NOVA_SNTP_PORT=12123`.
 - [x] 3.4 Review of the diff by a read-only `rust-dev`, and the `safety-reviewer` for 3.1. Check: no open finding
 
 ## 4. Size limit

@@ -172,3 +172,12 @@ def has_upstream_header(sector: bytes) -> bool:
 
 def sectors(data: bytes) -> list[bytes]:
     return [data[i:i + SECTOR] for i in range(0, len(data), SECTOR)]
+
+
+def damage_last_item(nvs: bytes) -> bytes:
+    """`nvs` with one bit flipped in the newest item of its first page: that record reads unreadable, and the map
+    stays writable."""
+    page = bytearray(nvs)
+    last = max(i for i in range(SECTOR) if page[i] != 0xFF)
+    page[last - 8] ^= 0x01
+    return bytes(page)
