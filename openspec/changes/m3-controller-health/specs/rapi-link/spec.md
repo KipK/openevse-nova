@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Polling schedule
-While synced, Nova SHALL poll `$GG` every 1000 ms, `$GS` every 5000 ms, `$GP` every 30000 ms, and `$GC` every 5000 ms in states 0x02/0x03 and every 30000 ms otherwise, plus on every state change between unplugged and plugged. It SHALL poll `$GF` after every resync, on every entry into a fault state and every 300000 ms, and `$GP` at once when `$GC` first reads a current below the target. Polls SHALL yield to every other command.
+While synced, Nova SHALL poll `$GG` every 1000 ms, `$GS` every 5000 ms, `$GP` every 30000 ms, and `$GC` every 5000 ms in states 0x02/0x03 and every 30000 ms otherwise, plus on every state change between unplugged and plugged. It SHALL poll `$GF` after every resync, 5000 ms after every entry into a fault state and every 300000 ms. Polls SHALL yield to every other command.
 
 #### Scenario: Vehicle plugged in
 - **WHEN** an `$AT` reports a change from state 0x01 to 0x02
@@ -9,7 +9,7 @@ While synced, Nova SHALL poll `$GG` every 1000 ms, `$GS` every 5000 ms, `$GP` ev
 
 #### Scenario: Fault counted
 - **WHEN** the controller enters fault state 0x07
-- **THEN** `$GF` is sent before its next 300000 ms poll
+- **THEN** `$GF` is sent 5000 ms later, without waiting for its 300000 ms poll
 
 #### Scenario: Fault counters refused
 - **WHEN** `$GF` is answered `$NK`

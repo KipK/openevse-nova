@@ -42,24 +42,43 @@ Nova SHALL report the counts of GFCI trips, missing grounds and stuck relays tha
 - **THEN** no count is reported and charging goes on as before
 
 ### Requirement: A current lowered by temperature is reported
-Nova SHALL report the charge as reduced by temperature, with the current applied, while all of this holds: the link is synced, a vehicle is connected and the controller is not paused, the current read from the controller is below the current Nova asked for, the controller maximum and the cable rating, and a temperature read at most 60000 ms ago is above 60.0 °C. It SHALL raise the warning `temperature_limited`. It SHALL change neither the permitted current nor any command.
+Nova SHALL report the charge as reduced by temperature, with the current applied and the warning `temperature_limited`, while a hot controller, in state 0x02 or 0x03 and not paused, applies less than both the last current it answered to in this boot (`$SC`) and its maximum of `$GC`, cable rating included. The report SHALL change neither the permitted current nor any command.
 
 #### Scenario: Controller throttles
-- **WHEN** Nova asked for 20 A, the controller maximum is 24 A, `$GC` reads 12 A and the controller is at 66.0 °C
+- **WHEN** Nova asked for 20 A, the controller maximum is 24 A, the current applied falls to 12 A and the controller is at 66.0 °C
 - **THEN** the charge is reported as reduced to 12000 mA by temperature and the permitted current stays 20000 mA
 
-#### Scenario: Cooled down
-- **WHEN** the controller is back at the current Nova asked for
-- **THEN** the report and the warning end at that reading
+#### Scenario: Request refused while hot
+- **WHEN** the controller applies 10 A at 66.0 °C, the target goes from 10 to 16 A and `$SC` is answered `$NK 10`
+- **THEN** the charge is reported as reduced to 10000 mA from that answer on
 
 #### Scenario: Target already low
 - **WHEN** Nova asks for 6 A for the sun and the controller is at 66.0 °C and applies 6 A
 - **THEN** nothing is reported as reduced
 
-#### Scenario: Cold controller at a lower current
-- **WHEN** `$GC` reads less than Nova asked for and the controller is at 30.0 °C
+#### Scenario: Current restored
+- **WHEN** the controller is back at the current Nova asked for
+- **THEN** the report and the warning end at that reading
+
+#### Scenario: Cable below the target
+- **WHEN** a 13 A cable limits the controller maximum to 13 A, 13 A are applied and the controller is at 66.0 °C
 - **THEN** the charge is not reported as reduced by temperature
 
-#### Scenario: No recent temperature
-- **WHEN** the last temperature was read more than 60000 ms ago
+### Requirement: Only a recent temperature makes the controller hot
+The controller SHALL count as hot while a temperature that is not stale is above the value at which it restores its current: 62.0 °C, or 60.0 °C for the infrared sensor. It SHALL NOT count as hot while its temperature check is off, or while the link is not synced or its data is outdated.
+
+#### Scenario: Cooling
+- **WHEN** the charge is reduced and the ambient sensor goes from 66.0 to 63.0 °C, the current applied being still 12 A
+- **THEN** the charge is still reported as reduced
+
+#### Scenario: Cold controller at a lower current
+- **WHEN** the current applied is below what Nova asked for and the controller is at 30.0 °C
+- **THEN** the charge is not reported as reduced by temperature
+
+#### Scenario: Old temperature
+- **WHEN** the last temperature reading is stale
+- **THEN** the charge is not reported as reduced by temperature
+
+#### Scenario: Temperature check off
+- **WHEN** the temperature check of the controller is off and a sensor reads 66.0 °C
 - **THEN** the charge is not reported as reduced by temperature

@@ -4,20 +4,20 @@
 
 ## 1. Core
 
-- [ ] 1.1 `rapi`: `$GF` poll, counts in the snapshot, early `$GP`, GFI self-test out of the warnings. Tests first, from the scenarios of the delta. Check: `cargo test -p rapi` [L1]
-- [ ] 1.2 `evse-core`: thermal rule (D2) as a pure function, and the lasting `safety_check_disabled`. Tests: 24/12/6 A steps, hysteresis from 65.0 to 62.0 °C, low target, cable cap, `$SC` in flight, stale temperature. Check: `cargo test -p evse-core` [L1]
-- [ ] 1.3 `api`: `info`, state, warnings, `api/openapi.yaml`, size of the state buffer. Check: contract tests pass [L1]
-- [ ] 1.4 Firmware glue. Check: release build and clippy pass; image size recorded [L1]
+- [ ] 1.1 `rapi`: `$GF` poll (resync, 5 s after a fault, 300 s), counts and `current_applied_for` in the snapshot, GFI self-test out of the warnings. Tests first, from the scenarios of the delta. Check: `cargo test -p rapi` [L1]
+- [ ] 1.2 `evse-core`: thermal rule (D2) as a pure function, and the lasting `safety_check_disabled`. Tests: 24/12/6 A steps, hysteresis from 65.0 to 62.0 °C, infrared sensor, low target, cable cap, target change while hot, check off, stale temperature. Check: `cargo test -p evse-core` [L1]
+- [ ] 1.3 `api`: `info`, state (null when outdated), the two warnings with `temperature_limited` early in the list, `api/openapi.yaml`, `STATE_BUF` and the sizes derived from it (D3). Check: contract and widest-state tests pass [L1]
+- [ ] 1.4 Firmware glue and its heap figures. Check: release build and clippy pass; image size recorded [L1]
 
 ## 2. Relay and web UI
 
-- [ ] 2.1 `nova-rapi-relay`: `$GF` counts and a "hot" option that applies F2 and F4. Check: relay tests [L1]
+- [ ] 2.1 `nova-rapi-relay`: `$GF` counts in hexadecimal (the simulator prints decimal) and a "hot" option that applies F2 and F4, rewrites `$GP` and sends `$AT`. Check: relay tests [L1]
 - [ ] 2.2 Web UI: health panel, reason on the Charge screen, fault names, both languages. Check: `npm run check`, `npm test`, `tools/ui-size.sh origin/main` reported [L1]
-- [ ] 2.3 Scenario: a hot controller lowers the current, the state and the warning follow, then end. Check: passes in the emulated chain [L2]
+- [ ] 2.3 Scenario: a hot controller lowers the current, the state and the warning follow, then end. Check: passes in the emulated chain, with `test_stream_heap.py` [L2]
 
 ## 3. Documentation and end
 
-- [ ] 3.1 Guides in English and French: what each count means, what to do when the charger is hot. Check: read by the owner
+- [ ] 3.1 Guides in English and French: what each count means (253 or more: the counter is full), what to do when the charger is hot, what a check that is off means. Check: read by the owner
 - [ ] 3.2 One code review. `tools/check.sh` on the final tree. Check: no open finding, every job passes [L1, L2]
 
 ## 4. Hardware

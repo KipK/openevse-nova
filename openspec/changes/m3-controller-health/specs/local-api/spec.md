@@ -1,14 +1,14 @@
 ## ADDED Requirements
 
 ### Requirement: Info reports the controller health
-`GET /api/v1/info` and the `info` message SHALL include `controller.health` with `fault_counts` (`gfci`, `ground`, `stuck_relay`, or null until read) and `safety_checks` (one member per check: true, false or null when not reported). A change SHALL send a new `info` message.
+`GET /api/v1/info` and the `info` message SHALL include `controller.health` with `fault_counts` (`gfci`, `ground`, `stuck_relay`, or null until read) and `safety_checks` (one member per check: true, false or null when not reported). `controller` itself stays null until the version is read. A change SHALL send a new `info` message.
 
 #### Scenario: Counter rises
 - **WHEN** a missing ground is counted while a client is connected to the stream
 - **THEN** an `info` message with the new count is sent
 
 #### Scenario: Controller not read yet
-- **WHEN** Nova has just started and the controller has not answered
+- **WHEN** Nova has read the version of the controller but neither its counters nor its settings
 - **THEN** `fault_counts` is null and every safety check is null
 
 ### Requirement: State reports the thermal reduction
@@ -21,3 +21,11 @@ The state SHALL include `limits.temperature_ma`: the current applied by the cont
 #### Scenario: Link lost while reduced
 - **WHEN** the link goes down during a thermal reduction
 - **THEN** `limits.temperature_ma` is null
+
+#### Scenario: Core stalled while reduced
+- **WHEN** the state is outdated because the core stopped publishing during a thermal reduction
+- **THEN** `limits.temperature_ma` is null and `temperature_limited` is not in `warnings`
+
+#### Scenario: Widest state
+- **WHEN** every warning is active and every member has its widest value
+- **THEN** the state is still sent whole

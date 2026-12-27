@@ -16,11 +16,15 @@ Status SHALL show the fault counters and the state of each safety check, with no
 - **THEN** a warning badge opens a detail that leads to the health panel, where the check is emphasised
 
 ### Requirement: The Charge screen explains a thermal reduction
-While `limits.temperature_ma` is not null, the Charge screen SHALL give the temperature as what limits the current, with the current applied, in place of the binding limit. The layout rules of the Charge screen SHALL hold.
+While `limits.temperature_ma` is not null, the Charge screen SHALL give the temperature as what limits the current, with the current applied, in place of the binding limit. A fault and a reached limit SHALL come before it; the schedule, load shedding and the sun after it. The reduction SHALL count as something that hinders the charge, so the status block has the warning colour, and SHALL NOT be counted a second time among the other notices. The layout rules of the Charge screen SHALL hold.
 
 #### Scenario: Charging hot
 - **WHEN** the charger charges with `limits.temperature_ma` 12000 and `permitted_ma` 20000
-- **THEN** the screen says that the current is lowered to 12 A because the charger is hot
+- **THEN** the screen says that the current is lowered to 12 A because the charger is hot, in the warning colour, and announces no other notice
+
+#### Scenario: Hot during load shedding
+- **WHEN** load shedding sets the permitted current to 10 A and the controller applies 6 A because of its temperature
+- **THEN** the temperature is the reason shown, with 6 A
 
 #### Scenario: Smallest phone
 - **WHEN** this is shown at 360×640 in French with every warning
