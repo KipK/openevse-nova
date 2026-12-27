@@ -12,7 +12,7 @@ use evse_core::charger::{
     UserSettings, DEFAULT_RESUME_DWELL_MS, MIN_OFF_MS,
 };
 use evse_core::constraints::{Gate, Gates};
-use link_support::{Cause, FakeController, Override};
+use link_support::{Cause, FakeController, FrontButton, Override};
 use rapi::link::{Health, RunOp, RunOutcome};
 
 /// The dwell ends this long after the `$FS` of `gate_pause_then_reopen`: the gate reopens 5 s later.
@@ -30,11 +30,11 @@ fn charging() -> ChargerHarness {
     h
 }
 
-/// Same with the button left local (`$FF B` not compiled in): presses act on the
+/// Same with the button left local (the controller keeps it): presses act on the
 /// controller.
 fn charging_local_button() -> ChargerHarness {
     let mut ctl = at_events(FakeController::charging_v9());
-    ctl.btn_menu = false;
+    ctl.button = FrontButton::Kept;
     let mut h = ChargerHarness::started(ctl, 16_000);
     h.advance(60_000);
     h

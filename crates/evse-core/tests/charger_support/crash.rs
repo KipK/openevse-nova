@@ -9,7 +9,7 @@
 use std::collections::BTreeSet;
 
 use super::{ChargerHarness, RunFrame};
-use crate::link_support::Cause;
+use crate::link_support::{Cause, FrontButton};
 use evse_core::charger::{Mode, MIN_OFF_MS};
 use rapi::link::Health;
 
@@ -45,9 +45,9 @@ pub const WAKE_SENT_AGAIN: &str = "excluded: $FE sent again after an unreported 
 #[derive(Clone, Copy, Debug)]
 pub enum Blind {
     Nothing,
-    /// The delay timer, or a press while the button is not Nova's.
+    /// The delay timer, or a press where it acts on the controller.
     Wake,
-    /// Two presses, only while the button is not Nova's (design A20).
+    /// Two presses, only where they act on the controller (design A20).
     WakeAndStop,
     /// With the boot lock; `timer`: the delay timer is on, so the controller sleeps, and
     /// whether it is valid.
@@ -177,7 +177,7 @@ impl ChargerHarness {
     }
 
     fn blind_event(&mut self, event: Blind) {
-        let button_local = !self.button_is_novas();
+        let button_local = self.button_is_local();
         match event {
             Blind::Nothing => {}
             Blind::Wake => {
@@ -205,6 +205,11 @@ impl ChargerHarness {
 
     pub fn button_is_novas(&self) -> bool {
         self.ctl.ge_flags & super::GE_BUTTON_DISABLED != 0
+    }
+
+    /// A press acts on the controller.
+    pub fn button_is_local(&self) -> bool {
+        self.ctl.button != FrontButton::Absent && !self.button_is_novas()
     }
 
     /// Ground truth: mode Off, a user pause or an external stop is in force, one from before the

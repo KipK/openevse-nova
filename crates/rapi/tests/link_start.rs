@@ -5,7 +5,9 @@
 //! by `link_support::Harness::check_invariants`.
 mod link_support;
 
-use link_support::{line, without_boot_notice, Cause, FakeController, Harness, Override};
+use link_support::{
+    line, without_boot_notice, Cause, FakeController, FrontButton, Harness, Override,
+};
 use rapi::link::{
     CommandKind, FeatureOutcome, Health, LinkConfig, LinkEvent, RunCommand, RunOp, RunOutcome,
     Start, TargetKind,
@@ -718,27 +720,47 @@ fn fake_reboot_during_the_wake_delay_cancels_the_wake() {
     assert_eq!(ctl.next_event_ms(), None);
 }
 
-#[test]
-fn fake_without_btn_menu_refuses_the_button_feature() {
+/// A charging controller with this button, after `$FF B 0`, and the outcome of that request.
+fn after_the_takeover(button: FrontButton) -> (Harness, FeatureOutcome) {
     let mut ctl = FakeController::charging_v9();
-    ctl.btn_menu = false;
+    ctl.button = button;
     let mut h = Harness::started(ctl, Some(unlock(16)));
     h.advance(2000);
     let from = h.sent.len();
     h.request_feature(Feature::ButtonEnable, false).unwrap();
     h.advance(2000);
-    assert_eq!(count(&h, from, "FF B 0"), 1);
-    assert!(h.events.iter().any(|e| matches!(
-        e.event,
-        LinkEvent::FeatureDone {
-            outcome: FeatureOutcome::RejectedByController,
-            ..
-        }
-    )));
-    // Still enabled: a press toggles sleep locally.
-    let at = h.ctl.press_button(h.now, false);
-    h.inject(&at);
-    assert_eq!(h.ctl.sleep_cause(), Some(Cause::Button));
+    let writes = if button == FrontButton::Kept { 3 } else { 1 };
+    assert_eq!(count(&h, from, "FF B 0"), writes, "{button:?}");
+    let outcome = h.events.iter().find_map(|e| match e.event {
+        LinkEvent::FeatureDone { outcome, .. } => Some(outcome),
+        _ => None,
+    });
+    let outcome = outcome.expect("one outcome");
+    (h, outcome)
+}
+
+#[test]
+fn fake_without_a_button_refuses_the_button_feature_and_ignores_presses() {
+    let (mut h, outcome) = after_the_takeover(FrontButton::Absent);
+    assert_eq!(outcome, FeatureOutcome::RejectedByController);
+    for long_press in [false, true] {
+        assert!(h.ctl.press_button(h.now, long_press).is_empty());
+        assert_eq!(h.ctl.state, 0x03);
+    }
+}
+
+#[test]
+fn fake_with_a_local_button_sleeps_on_a_press() {
+    for (button, expected) in [
+        (FrontButton::Old, FeatureOutcome::RejectedByController),
+        (FrontButton::Kept, FeatureOutcome::NotFollowed),
+    ] {
+        let (mut h, outcome) = after_the_takeover(button);
+        assert_eq!(outcome, expected, "{button:?}");
+        let at = h.ctl.press_button(h.now, false);
+        h.inject(&at);
+        assert_eq!(h.ctl.sleep_cause(), Some(Cause::Button), "{button:?}");
+    }
 }
 
 #[test]

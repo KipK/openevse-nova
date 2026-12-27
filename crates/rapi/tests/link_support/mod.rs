@@ -9,10 +9,10 @@
 //! Change `m1-charge-control` (task 2.3) adds, all opt-in so earlier scenarios keep their
 //! exchanges: the real `$AT` order (after the reply, v9 `processCmd` l.943–952), a trailing
 //! `$AT` that reaches Nova after its next command, `$AT` before the reply in a separate rx
-//! chunk, the real boot order (`$AT 00`, `$AT FE` under the delay timer, `$AB`), a build
-//! without `BTN_MENU` (`$FF B` refused), autonomous sleep and wake, the front button (local
-//! toggle, or `$AN 0`/`$AN 1` when disabled by flag 0x8000), fault entry and recovery, and
-//! a ground-truth record of who caused each change into or out of sleeping.
+//! chunk, the real boot order (`$AT 00`, `$AT FE` under the delay timer, `$AB`), autonomous
+//! sleep and wake, the front button ([`FrontButton`]: local toggle, or `$AN 0`/`$AN 1` when
+//! disabled by flag 0x8000), fault entry and recovery, and a ground-truth record of who caused
+//! each change into or out of sleeping.
 //!
 //! The harness checks the spec "Link output invariants" on every emitted frame (see
 //! [`Harness::check_invariants`]). The `evse-core` end-to-end tests include this module by
@@ -69,6 +69,26 @@ pub enum Cause {
     Boot,
     /// A debug-console command (change `m1-debug-console`).
     Console,
+}
+
+/// What the controller does with `$FF B` and with a press (change `m3-restart-without-button`,
+/// D6): both are compiled by `BTN_MENU` (v9 `rapi_proc.cpp`, `main.cpp`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrontButton {
+    /// `$FF B 0` disables it: presses then arrive as `$AN`.
+    Obeys,
+    /// Built without `BTN_MENU`: `$FF B` is answered `$NK`, and a press does nothing.
+    Absent,
+    /// `$FF B` answers `$OK` but bit 0x8000 never changes (a misread or odd build): presses act
+    /// locally.
+    Kept,
+    /// Older than `$FF B` (before 6.1.x): `$NK`, and presses act locally. Goes with an old
+    /// [`FakeController::version`].
+    Old,
+}
+
+impl FrontButton {
+    pub const ALL: [FrontButton; 4] = [Self::Obeys, Self::Absent, Self::Kept, Self::Old];
 }
 
 /// One state change of the fake controller.
@@ -162,10 +182,7 @@ pub struct FakeController {
     /// Robustness case (not the controller's order): the trailing `$AT` comes before the
     /// reply, in a separate chunk.
     pub at_before_reply: bool,
-    /// `$FF B` compiled in (`BTN_MENU`); without it `$FF B x` is answered `$NK`.
-    pub btn_menu: bool,
-    /// `$FF B` answers `$OK` but bit 0x8000 never changes (a misread or odd build).
-    pub ff_b_ignored: bool,
+    pub button: FrontButton,
     /// Number of `$FF` frames the controller received (EEPROM write proxy).
     pub ff_received: u32,
     /// Go silent (`mute`) right after receiving an `$FF B`, before its verifying `$GE`.
@@ -277,8 +294,7 @@ impl FakeController {
             at_events: false,
             late_at: false,
             at_before_reply: false,
-            btn_menu: true,
-            ff_b_ignored: false,
+            button: FrontButton::Obeys,
             ff_received: 0,
             mute_after_ff_b: false,
             at_sent: None,
@@ -711,7 +727,7 @@ impl FakeController {
         true
     }
 
-    /// Front button press. Disabled (`$GE` flag 0x8000, `$FF B 0`): the press is only sent
+    /// Front button press; nothing without a button. Disabled (`$GE` flag 0x8000, `$FF B 0`): the press is only sent
     /// as `$AN 0` (short) or `$AN 1` (long). Enabled: a short press toggles sleep locally
     /// and is reported by `$AT`; a long press opens the menu (not modelled, nothing sent).
     /// Boot-locked, `setup()` only loops on `ProcessInputs()` (v9 `main.cpp` l.2507) and
@@ -721,6 +737,9 @@ impl FakeController {
     /// `Sleep()` (l.748) sends its `$AT` only if it differs from the last one sent
     /// (`RapiSendEvseState()` not forced, `rapi_proc.cpp` l.1192).
     pub fn press_button(&mut self, now_ms: u64, long_press: bool) -> Vec<u8> {
+        if self.button == FrontButton::Absent {
+            return Vec::new();
+        }
         if self.ge_flags & 0x8000 != 0 {
             return line(if long_press { "AN 1" } else { "AN 0" });
         }
@@ -967,8 +986,10 @@ impl FakeController {
                 }
                 (true, String::new())
             }
-            ["FF", "B", _] if !self.btn_menu => (false, String::new()),
-            ["FF", "B", _] if self.ff_b_ignored => {
+            ["FF", "B", _] if matches!(self.button, FrontButton::Absent | FrontButton::Old) => {
+                (false, String::new())
+            }
+            ["FF", "B", _] if self.button == FrontButton::Kept => {
                 self.ff_received += 1;
                 self.mute |= self.mute_after_ff_b;
                 (true, String::new())

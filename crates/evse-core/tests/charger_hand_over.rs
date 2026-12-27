@@ -8,7 +8,7 @@ mod link_support;
 
 use charger_support::{by_nova, config, normal, ChargerHarness, EXTERNAL};
 use evse_core::charger::{ChargeStatus, Command, LinkStatus, Mode, PauseCause, MIN_OFF_MS};
-use link_support::{Cause, FakeController, Override};
+use link_support::{Cause, FakeController, FrontButton, Override};
 use rapi::link::Health;
 
 const VFLAG_BOOT_LOCK: u16 = 0x4000;
@@ -126,7 +126,7 @@ fn pending_resume() -> ChargerHarness {
 /// The controller cannot give its button to Nova.
 fn button_not_owned() -> ChargerHarness {
     let mut ctl = vehicle_in_b();
-    ctl.btn_menu = false;
+    ctl.button = FrontButton::Kept;
     paused_by_a_gate(ctl)
 }
 

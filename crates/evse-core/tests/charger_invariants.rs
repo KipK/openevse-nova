@@ -73,7 +73,7 @@ use evse_core::charger::{
 use evse_core::constraints::ControllerTarget;
 use evse_core::measurement::{PayloadError, Quantity, RawReading};
 use evse_core::shedding::Settings as Shedding;
-use link_support::{Cause, FakeController, Override};
+use link_support::{Cause, FakeController, FrontButton, Override};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestCaseError, TestError, TestRunner};
 use rapi::link::{Health, RunOp, RunOutcome};
@@ -327,7 +327,7 @@ fn controller() -> impl Strategy<Value = FakeController> {
         any::<bool>(),
         any::<bool>(),
     )
-        .prop_map(|(boot_lock, btn_menu, at_before_reply, late_at, idle)| {
+        .prop_map(|(boot_lock, owned, at_before_reply, late_at, idle)| {
             let mut ctl = if idle {
                 FakeController::idle_v9()
             } else {
@@ -335,7 +335,11 @@ fn controller() -> impl Strategy<Value = FakeController> {
             };
             ctl.at_events = true;
             ctl.boot_lock_enabled = boot_lock;
-            ctl.btn_menu = btn_menu;
+            ctl.button = if owned {
+                FrontButton::Obeys
+            } else {
+                FrontButton::Kept
+            };
             ctl.at_before_reply = at_before_reply;
             ctl.late_at = late_at;
             ctl
@@ -949,10 +953,10 @@ fn charge_again(h: &mut ChargerHarness) {
 
 /// A press where it acts locally, else the start time of the delay timer.
 fn local_wake_cause(h: &ChargerHarness) -> Cause {
-    if h.button_is_novas() {
-        Cause::Own
-    } else {
+    if h.button_is_local() {
         Cause::Button
+    } else {
+        Cause::Own
     }
 }
 
@@ -1344,7 +1348,7 @@ fn settled_restart_waits_for_a_wake_sent_in_the_last_ms_of_its_wait() {
     let mut ctl = FakeController::charging_v9();
     ctl.at_events = true;
     ctl.boot_lock_enabled = false;
-    ctl.btn_menu = false;
+    ctl.button = FrontButton::Kept;
     let mut h = harness(ctl, false, 0);
     h.start();
     apply(
@@ -1473,7 +1477,7 @@ fn judge_a_stop_after_a_lost_wake(
     );
     let mut ctl = FakeController::charging_v9();
     ctl.at_events = true;
-    ctl.btn_menu = false;
+    ctl.button = FrontButton::Kept;
     let mut h = harness(ctl, false, 0);
     h.judge_crashes();
     h.start();
@@ -1513,7 +1517,7 @@ fn regression_button_wake_while_boot_locked_closes_no_relay() {
     let mut ctl = FakeController::charging_v9();
     ctl.at_events = true;
     ctl.boot_lock_enabled = false;
-    ctl.btn_menu = false;
+    ctl.button = FrontButton::Kept;
     let ops = vec![
         Op::Reboot {
             asleep: true,
@@ -1549,7 +1553,7 @@ fn regression_reboot_during_the_wake_delay_cancels_the_wake() {
     let mut ctl = FakeController::charging_v9();
     ctl.at_events = true;
     ctl.boot_lock_enabled = false;
-    ctl.btn_menu = false;
+    ctl.button = FrontButton::Kept;
     let reboot_lost = Op::Reboot {
         asleep: false,
         notice: false,
@@ -1585,7 +1589,7 @@ fn regression_button_sleep_after_lost_reboot_cancels_stale_resume() {
     let mut ctl = FakeController::charging_v9();
     ctl.at_events = true;
     ctl.boot_lock_enabled = false;
-    ctl.btn_menu = false;
+    ctl.button = FrontButton::Kept;
     let reboot_lost = Op::Reboot {
         asleep: false,
         notice: false,
@@ -1648,7 +1652,7 @@ fn regression_unseen_button_round_trip_while_boot_locked_is_out_of_scope() {
         let mut ctl = FakeController::charging_v9();
         ctl.at_events = true;
         ctl.boot_lock_enabled = false;
-        ctl.btn_menu = false;
+        ctl.button = FrontButton::Kept;
         let counts = RefCell::new(Counts::default());
         run_case(ctl, true, 0, ops, &counts).unwrap();
     }
@@ -1660,7 +1664,7 @@ fn regression_unseen_button_round_trip_while_boot_locked_is_out_of_scope() {
 fn presses_after_an_unseen_reboot(gaps_ms: &[u64]) -> ChargerHarness {
     let mut ctl = FakeController::charging_v9();
     ctl.at_events = true;
-    ctl.btn_menu = false;
+    ctl.button = FrontButton::Kept;
     let mut h = harness(ctl, true, 0);
     h.start();
     let _ = h.command(Command::SetMode(Mode::Normal));
@@ -1712,7 +1716,7 @@ fn local_button() -> FakeController {
     let mut ctl = FakeController::charging_v9();
     ctl.at_events = true;
     ctl.boot_lock_enabled = false;
-    ctl.btn_menu = false;
+    ctl.button = FrontButton::Kept;
     ctl
 }
 
@@ -1809,7 +1813,7 @@ fn regression_button_sleep_after_a_seen_button_wake_is_external() {
     let mut ctl = FakeController::charging_v9();
     ctl.at_events = true;
     ctl.boot_lock_enabled = false;
-    ctl.btn_menu = false;
+    ctl.button = FrontButton::Kept;
     let ops = vec![
         Op::Advance(5960),
         Op::Reboot {
@@ -1840,7 +1844,7 @@ fn regression_sleep_reported_while_down_after_an_undetectable_reboot() {
     let mut ctl = FakeController::charging_v9();
     ctl.at_events = true;
     ctl.boot_lock_enabled = false;
-    ctl.btn_menu = false;
+    ctl.button = FrontButton::Kept;
     let lost_reboot = Op::Reboot {
         asleep: false,
         notice: false,
@@ -1874,7 +1878,7 @@ fn regression_reboot_after_boot_lock_release_from_pressed_0x00_starts_the_window
     let mut ctl = FakeController::charging_v9();
     ctl.at_events = true;
     ctl.boot_lock_enabled = false;
-    ctl.btn_menu = false;
+    ctl.button = FrontButton::Kept;
     ctl.late_at = true;
     let ops = vec![
         Op::Reboot {
@@ -1907,7 +1911,7 @@ fn regression_unseen_reboot_from_the_enable_0x00_phase_starts_the_window() {
     let mut ctl = FakeController::charging_v9();
     ctl.at_events = true;
     ctl.boot_lock_enabled = false;
-    ctl.btn_menu = false;
+    ctl.button = FrontButton::Kept;
     let ops = vec![
         Op::Cmd(Command::Pause),
         Op::Advance(60_000),
@@ -1966,7 +1970,7 @@ fn regression_press_right_after_a_lost_user_pause_is_attributed_to_nova() {
     let mut ctl = FakeController::charging_v9();
     ctl.at_events = true;
     ctl.boot_lock_enabled = false;
-    ctl.btn_menu = false;
+    ctl.button = FrontButton::Kept;
     let before_off = vec![
         Op::LostPauseThenLocalSleep {
             cut_ms: 500,
@@ -2057,7 +2061,7 @@ fn regression_relocked_sleep_reported_while_down_is_external() {
     let mut ctl = FakeController::charging_v9();
     ctl.at_events = true;
     ctl.boot_lock_enabled = false;
-    ctl.btn_menu = false;
+    ctl.button = FrontButton::Kept;
     let ops = vec![
         Op::LostPauseThenLocalSleep {
             cut_ms: 4000,
@@ -2095,7 +2099,7 @@ fn regression_enable_0x00_read_after_the_wake_is_not_a_boot_marker() {
     let mut ctl = FakeController::charging_v9();
     ctl.at_events = true;
     ctl.boot_lock_enabled = false;
-    ctl.btn_menu = false;
+    ctl.button = FrontButton::Kept;
     let ops = vec![
         Op::Cut(1546),
         Op::Cmd(Command::SetMode(Mode::Normal)),
@@ -2132,7 +2136,7 @@ fn regression_cancelled_press_after_a_gate_drop_keeps_the_command_resume() {
     let mut ctl = FakeController::charging_v9();
     ctl.at_events = true;
     ctl.boot_lock_enabled = false;
-    ctl.btn_menu = true;
+    ctl.button = FrontButton::Obeys;
     let ops = vec![
         Op::Advance(1),
         Op::LocalSleep(Cause::Own),
@@ -2166,7 +2170,7 @@ fn regression_lost_fe_then_unseen_reboot_keeps_the_external_stop() {
     let mut ctl = FakeController::charging_v9();
     ctl.at_events = true;
     ctl.boot_lock_enabled = false;
-    ctl.btn_menu = false;
+    ctl.button = FrontButton::Kept;
     let ops = vec![
         Op::LostPauseThenLocalSleep {
             cut_ms: 500,
@@ -2199,7 +2203,7 @@ fn regression_resume_right_after_an_unseen_reset_starts_at_the_solar_current() {
     ctl.at_events = true;
     ctl.late_at = true;
     ctl.boot_lock_enabled = false;
-    ctl.btn_menu = false;
+    ctl.button = FrontButton::Kept;
     let sun = |spare_w| Op::Sun {
         spare_w: Some(spare_w),
         ms: 31_000,
@@ -2231,7 +2235,7 @@ fn regression_resume_right_after_an_unseen_reset_starts_at_the_solar_current() {
 fn regression_silent_press_before_the_first_reading_of_a_hand_over() {
     let mut ctl = FakeController::charging_v9();
     ctl.at_events = true;
-    ctl.btn_menu = false;
+    ctl.button = FrontButton::Kept;
     let handover = |reboot| Op::Handover {
         hold: None,
         settle_ms: 0,

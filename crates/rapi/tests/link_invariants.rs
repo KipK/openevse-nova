@@ -37,8 +37,8 @@
 mod link_support;
 
 use link_support::{
-    hold_gg_then, is_essential_read, line, without_boot_notice, Cause, FakeController, Harness,
-    Override,
+    hold_gg_then, is_essential_read, line, without_boot_notice, Cause, FakeController, FrontButton,
+    Harness, Override,
 };
 use proptest::prelude::*;
 use proptest::test_runner::{TestError, TestRunner};
@@ -97,7 +97,7 @@ enum Step {
         at_events: bool,
         late_at: bool,
         at_before_reply: bool,
-        btn_menu: bool,
+        button: FrontButton,
     },
     Boot {
         asleep: bool,
@@ -300,12 +300,12 @@ fn step() -> impl Strategy<Value = Step> {
         2 => (feature(), any::<bool>()).prop_map(|(f, e)| Step::Feature(f, e)),
         1 => any::<u16>().prop_map(Step::GeFlags),
         3 => stream_step(),
-        1 => (any::<bool>(), any::<bool>(), any::<bool>(), any::<bool>()).prop_map(
-            |(at_events, late_at, at_before_reply, btn_menu)| Step::FakeMode {
+        1 => (any::<bool>(), any::<bool>(), any::<bool>(), prop::sample::select(FrontButton::ALL.to_vec())).prop_map(
+            |(at_events, late_at, at_before_reply, button)| Step::FakeMode {
                 at_events,
                 late_at,
                 at_before_reply,
-                btn_menu,
+                button,
             }
         ),
         1 => (any::<bool>(), any::<bool>())
@@ -384,12 +384,12 @@ fn apply(h: &mut Harness, step: Step) {
             at_events,
             late_at,
             at_before_reply,
-            btn_menu,
+            button,
         } => {
             h.ctl.at_events = at_events;
             h.ctl.late_at = late_at;
             h.ctl.at_before_reply = at_before_reply;
-            h.ctl.btn_menu = btn_menu;
+            h.ctl.button = button;
         }
         Step::Boot { asleep, notified } => {
             let bytes = h.ctl.boot(h.now, asleep);

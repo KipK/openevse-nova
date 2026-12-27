@@ -3,16 +3,16 @@
 use evse_core::charger::{Command, Mode, DEFAULT_RESUME_DWELL_MS};
 
 use crate::charger_support::ChargerHarness;
-use crate::link_support::{FakeController, Override};
+use crate::link_support::{FakeController, FrontButton, Override};
 use crate::samples::Exchange;
 use crate::state::{context, get_state};
 use api::render;
 use api::state::{state_doc, Snapshot, SNAPSHOT_MAX_AGE_MS};
 
-fn charging(button_owned: bool) -> ChargerHarness {
+fn charging(button: FrontButton) -> ChargerHarness {
     let mut ctl = FakeController::charging_v9();
     ctl.at_events = true;
-    ctl.btn_menu = button_owned;
+    ctl.button = button;
     let mut h = ChargerHarness::started(ctl, 16_000);
     h.advance(60_000);
     h
@@ -28,7 +28,7 @@ fn assert_paused(ex: &Exchange, by: &str, resume_in_ms: &str) {
 
 #[test]
 fn paused_by_external_after_a_local_stop() {
-    let mut h = charging(false);
+    let mut h = charging(FrontButton::Kept);
     let at = h.ctl.press_button(h.now, false);
     h.inject(&at);
     let ex = get_state(&h, h.now, &context(), "paused_external");
@@ -37,7 +37,7 @@ fn paused_by_external_after_a_local_stop() {
 
 #[test]
 fn paused_by_user_pause() {
-    let mut h = charging(true);
+    let mut h = charging(FrontButton::Obeys);
     h.command(Command::Pause).unwrap();
     h.advance(2000);
     let ex = get_state(&h, h.now, &context(), "paused_user_pause");
@@ -46,7 +46,7 @@ fn paused_by_user_pause() {
 
 #[test]
 fn paused_by_a_closed_gate_then_the_dwell_after_it_reopens() {
-    let mut h = charging(true);
+    let mut h = charging(FrontButton::Obeys);
     let from = h.sent.len();
     h.set_installer_max(0);
     let t0 = h.sent[h.index_of(from, "FS").expect("`$FS`")].at_ms;
@@ -75,7 +75,7 @@ fn paused_by_a_closed_gate_then_the_dwell_after_it_reopens() {
 
 #[test]
 fn paused_by_the_minimum_off_time() {
-    let mut h = charging(true);
+    let mut h = charging(FrontButton::Obeys);
     let from = h.sent.len();
     h.command(Command::SetMode(Mode::Off)).unwrap();
     let t0 = h.sent[h.index_of(from, "FS").expect("`$FS`")].at_ms;
@@ -87,7 +87,7 @@ fn paused_by_the_minimum_off_time() {
 
 #[test]
 fn paused_resuming_until_the_controller_answers() {
-    let mut h = charging(true);
+    let mut h = charging(FrontButton::Obeys);
     h.ctl.override_next("FE", Override::Ok(""));
     let from = h.sent.len();
     h.set_installer_max(0);
@@ -115,7 +115,7 @@ fn paused_resuming_until_the_controller_answers() {
 
 #[test]
 fn fault_state_shows_the_controller_code() {
-    let mut h = charging(true);
+    let mut h = charging(FrontButton::Obeys);
     let fault = h.ctl.enter_fault(h.now, 0x06);
     h.inject(&fault);
     let ex = get_state(&h, h.now, &context(), "fault");
@@ -160,7 +160,7 @@ fn served(h: &ChargerHarness, read_at: u64, served_at: u64, case: &str) -> Excha
 
 #[test]
 fn a_snapshot_served_shortly_after_its_reading_is_aged_to_the_serve_time() {
-    let h = charging(true);
+    let h = charging(FrontButton::Obeys);
     let read_at = h.now;
     let ex = served(&h, read_at, read_at + 900, "snapshot_served_late");
     assert!(ex.body.contains(r#""kind":"charging""#), "{}", ex.body);
@@ -175,7 +175,7 @@ fn a_snapshot_served_shortly_after_its_reading_is_aged_to_the_serve_time() {
 
 #[test]
 fn a_snapshot_core_1_stopped_refreshing_is_not_shown_as_current() {
-    let h = charging(true);
+    let h = charging(FrontButton::Obeys);
     let read_at = h.now;
     let ex = served(&h, read_at, read_at + 10_000, "snapshot_stalled");
     assert!(

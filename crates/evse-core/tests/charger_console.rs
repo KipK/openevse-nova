@@ -11,7 +11,7 @@ mod link_support;
 use charger_support::{by_nova, ChargerHarness, EXTERNAL};
 use evse_core::charger::{ChargeStatus, Command, PauseCause, MIN_OFF_MS};
 use evse_core::constraints::{CapSource, ControllerTarget};
-use link_support::{Cause, FakeController, Override};
+use link_support::{Cause, FakeController, FrontButton, Override};
 use proptest::prelude::*;
 use rapi::link::{
     ConsoleEffect, ConsoleRefused, ConsoleRequest, ConsoleResult, Health, Start, TargetKind,
@@ -411,7 +411,7 @@ fn console_fe_against_a_user_pause(b: Bench) -> (ChargerHarness, usize, u32, Opt
         // enabled and the takeover does not follow (`$FF B 0` answered, bit unchanged).
         ctl.version = "8.2.3.EU";
         ctl.ge_flags = 0x0021;
-        ctl.ff_b_ignored = true;
+        ctl.button = FrontButton::Kept;
     }
     let mut h = ChargerHarness::started(ctl, 12_000);
     h.gs_latency_ms = b.gs_latency_ms;
@@ -625,7 +625,7 @@ fn scenario_resume_against_a_pause_immediate_wake_reply_lost() {
 fn local_resume_after_an_unsent_console_fe_ends_a_user_pause() {
     let mut ctl = FakeController::charging_v9();
     ctl.at_events = true;
-    ctl.btn_menu = false;
+    ctl.button = FrontButton::Kept;
     let mut h = ChargerHarness::started(ctl, 16_000);
     h.command(Command::Pause).unwrap();
     assert_eq!(h.ctl.state, 0xFE);
@@ -676,7 +676,7 @@ fn local_resume_after_an_unsent_console_fe_ends_a_user_pause() {
 fn local_resume_after_a_refused_console_fe_ends_a_user_pause() {
     let mut ctl = FakeController::charging_v9();
     ctl.at_events = true;
-    ctl.btn_menu = false;
+    ctl.button = FrontButton::Kept;
     let mut h = ChargerHarness::started(ctl, 16_000);
     h.command(Command::Pause).unwrap();
     assert_eq!(h.ctl.state, 0xFE);

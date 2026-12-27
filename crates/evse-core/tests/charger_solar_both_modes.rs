@@ -17,7 +17,7 @@ use evse_core::charger::{
     ButtonAction, ChargeStatus, Command, EventKind, Mode, PauseCause, Rejected, Warning, MIN_OFF_MS,
 };
 use evse_core::constraints::{Gate, Gates};
-use link_support::{Cause, FakeController, Override};
+use link_support::{Cause, FakeController, FrontButton, Override};
 
 const SUNNY: Sun = Sun::Spare(4_000);
 const DWELL_MS: u64 = 30_000;
@@ -85,7 +85,7 @@ fn charging(mode: Case) -> House {
 /// The button stays the controller's.
 fn local_button(mode: Case) -> House {
     let mut ctl = controller();
-    ctl.btn_menu = false;
+    ctl.button = FrontButton::Kept;
     with(mode, ctl)
 }
 

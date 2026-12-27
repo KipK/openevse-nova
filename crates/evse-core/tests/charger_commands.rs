@@ -11,7 +11,7 @@ use evse_core::charger::{
     TemporarySetting, UserSettings, Warning, MIN_OFF_MS, PLAUSIBLE_UNIX_S,
 };
 use evse_core::constraints::{CapSource, Gate, Gates};
-use link_support::{line, Cause, FakeController, Override};
+use link_support::{line, Cause, FakeController, FrontButton, Override};
 use rapi::link::{Health, TargetKind};
 
 const OUT_OF_RANGE: Rejected = Rejected::LimitOutOfRange {
@@ -216,7 +216,7 @@ fn scenario_off_while_the_link_is_down() {
 #[test]
 fn scenario_local_resume_while_off() {
     let mut ctl = FakeController::charging_v9();
-    ctl.btn_menu = false; // the button stays local
+    ctl.button = FrontButton::Kept; // the button stays local
     ctl.at_events = true;
     let mut h = ChargerHarness::started(ctl, 16_000);
     h.command(Command::SetMode(Mode::Off)).unwrap();
@@ -679,7 +679,7 @@ fn scenario_long_press() {
 #[test]
 fn scenario_button_cannot_be_disabled() {
     let mut ctl = FakeController::charging_v9();
-    ctl.btn_menu = false;
+    ctl.button = FrontButton::Kept;
     let mut h = ChargerHarness::started(ctl, 16_000);
     assert!(h.has_event(EventKind::Warning(Warning::ButtonNotOwned)));
     assert!(!h.ch.state(h.now).button_owned);
@@ -694,7 +694,7 @@ fn scenario_button_cannot_be_disabled() {
 #[test]
 fn scenario_local_resume_ends_a_user_pause() {
     let mut ctl = at_events(FakeController::charging_v9());
-    ctl.btn_menu = false;
+    ctl.button = FrontButton::Kept;
     let mut h = ChargerHarness::started(ctl, 16_000);
     h.command(Command::Pause).unwrap();
     assert_eq!(h.ctl.state, 0xFE);
@@ -713,7 +713,7 @@ fn scenario_local_resume_ends_a_user_pause() {
 /// Charging at 16 A on a controller that keeps its button.
 fn charging_with_a_local_button() -> ChargerHarness {
     let mut ctl = at_events(FakeController::charging_v9());
-    ctl.btn_menu = false;
+    ctl.button = FrontButton::Kept;
     let mut h = ChargerHarness::started(ctl, 16_000);
     h.advance(60_000);
     assert!(!h.ch.state(h.now).button_owned);
@@ -962,7 +962,7 @@ fn refused_command_emits_no_event() {
 #[test]
 fn button_warning_is_not_repeated_at_every_resync() {
     let mut ctl = at_events(FakeController::charging_v9());
-    ctl.btn_menu = false;
+    ctl.button = FrontButton::Kept;
     let mut h = ChargerHarness::started(ctl, 16_000);
     for _ in 0..2 {
         let generation = h.ch.link().snapshot().sync_generation;
@@ -999,7 +999,7 @@ fn scenario_button_ownership_on_an_untested_controller() {
 #[test]
 fn button_takeover_is_not_retried_while_the_bit_never_follows() {
     let mut ctl = at_events(FakeController::charging_v9());
-    ctl.ff_b_ignored = true;
+    ctl.button = FrontButton::Kept;
     let mut h = ChargerHarness::started(ctl, 16_000);
     h.advance(20_000);
     assert!(h.has_event(EventKind::Warning(Warning::ButtonNotOwned)));
@@ -1034,7 +1034,7 @@ fn button_takeover_is_not_retried_while_the_bit_never_follows() {
 #[test]
 fn button_takeover_cancelled_by_a_reboot_is_retried_at_the_next_sync() {
     let mut ctl = at_events(FakeController::charging_v9());
-    ctl.ff_b_ignored = true;
+    ctl.button = FrontButton::Kept;
     ctl.mute_after_ff_b = true;
     let mut h = ChargerHarness::new(config(), normal(16_000), ctl);
     h.start();

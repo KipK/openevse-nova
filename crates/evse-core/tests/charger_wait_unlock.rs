@@ -14,7 +14,7 @@ use evse_core::charger::{
 use evse_core::constraints::Gate;
 use evse_core::shedding::Settings as Shedding;
 use evse_core::solar::State;
-use link_support::{without_boot_notice, Cause, Override, Transition};
+use link_support::{without_boot_notice, Cause, FrontButton, Override, Transition};
 use rapi::link::{Health, TargetKind};
 
 const NIGHT: Sun = Sun::Spare(-300);
@@ -310,7 +310,7 @@ fn a_pause_right_before_the_release_keeps_the_lock() {
 #[test]
 fn a_button_that_nova_does_not_own_keeps_the_lock() {
     let mut ctl = controller();
-    ctl.btn_menu = false;
+    ctl.button = FrontButton::Kept;
     let mut house = House::with(config(), option_on(), Mode::Solar, NIGHT, ctl);
     house.start();
     house.run(120_000);
