@@ -271,6 +271,7 @@ pub fn full_state() -> ChargerState {
         requested: ControllerTarget::Run { current_a: 255 },
         controller_capacity_ma: Some(value(u32::MAX, 0)),
         controller_max_ma: Some(value(u32::MAX, 0)),
+        temperature_limited_a: Some(u8::MAX),
         measured_current_ma: Some(value(i32::MIN, 0)),
         voltage: EffectiveVoltage {
             value_mv: u32::MAX,

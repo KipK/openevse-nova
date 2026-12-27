@@ -409,6 +409,10 @@ pub struct ChargerState {
     /// The controller's stored maximum from `$GC` (`controller_max_a`), `None` until read. Shown
     /// next to the installer maximum in the foreign-image confirmation (`m1-ota` D2).
     pub controller_max_ma: Option<Value<u32>>,
+    /// The current applied, in A, while the controller lowers it because it is hot (warning
+    /// `temperature_limited`; change `m3-controller-health`). A display, never a cap: it is not
+    /// Nova's decision, so `caps` does not have it.
+    pub temperature_limited_a: Option<u8>,
     pub measured_current_ma: Option<Value<i32>>,
     /// The grid voltage the meter and the controller use, and where it comes from
     /// (`m2-grid-voltage` D4). Always present: the nominal voltage exists from boot.

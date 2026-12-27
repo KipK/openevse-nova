@@ -16,6 +16,7 @@
 mod decision;
 mod energy;
 mod events;
+mod health;
 mod inputs;
 mod run_state;
 mod session_limit;
@@ -26,6 +27,7 @@ mod vehicle;
 pub use energy::EnergyCounters;
 /// Bounds of the counters, for core 0's meter (`crate::energy`).
 pub(crate) use energy::{MAX_CURRENT_MA, MAX_STEP_MS};
+pub use health::ControllerHealth;
 #[doc(hidden)]
 pub use inputs::{resolver_inputs, MaxAges, READING_POLL_PERIODS};
 pub use types::{
@@ -41,9 +43,9 @@ pub use types::{
 };
 
 use rapi::link::{
-    is_fault_state, variant, ConsoleLimits, ConsoleOutcome, ConsoleRequest, EnergyReadError, Fault,
-    FeatureOutcome, Health, Link, LinkEvent, Observed, RequestId, RunCommand, RunOp, RunOutcome,
-    Snapshot, Start, Target, TargetKind,
+    is_fault_state, variant, CheckState, ConsoleLimits, ConsoleOutcome, ConsoleRequest,
+    EnergyReadError, Fault, FeatureOutcome, Health, Link, LinkEvent, Observed, RequestId,
+    RunCommand, RunOp, RunOutcome, SafetyCheck, Snapshot, Start, Target, TargetKind,
 };
 use rapi::typed::Variant;
 use rapi::{Feature, Frame};
@@ -61,6 +63,7 @@ use crate::solar::{self, Charge, Solar};
 use decision::{decide, Boost, Decision, Scheduled, Slotted};
 use energy::{power_w, Departure, EnergyTracker, Turn};
 use events::EventQueue;
+use health::{reduced_by_temperature, Currents};
 use run_state::{RunLatches, STATE_BOOT, STATE_DISABLED, STATE_SLEEPING};
 
 /// `t + ms`, saturating (times near `u64::MAX` never panic).
@@ -957,17 +960,18 @@ impl Charger {
         let snap = self.link.snapshot();
         let polls = &self.link.config().polls;
         let up = self.link.health() == Health::Up;
-        let value = |at: u64, period_ms: u32| {
+        let stale = |at: u64, period_ms: u32| {
             let max_age = u64::from(period_ms.saturating_mul(READING_POLL_PERIODS));
             !up || now_ms.checked_sub(at).is_none_or(|age| age > max_age)
         };
         let r = &self.resolution;
+        let status = self.status(now_ms);
         let vehicle = self.vehicle_connected(now_ms);
         let voltage = self.effective_voltage();
         ChargerState {
             seq: self.events.seq(),
             link: self.link_status(),
-            status: self.status(now_ms),
+            status,
             settings: self.user.settings,
             settings_rev: self.user.rev,
             shedding: self.shedder.status(),
@@ -980,17 +984,18 @@ impl Charger {
             controller_capacity_ma: snap.capacity_a.map(|o| Value {
                 value: u32::from(o.value) * 1000,
                 observed_at_ms: o.observed_at_ms,
-                stale: value(o.observed_at_ms, polls.status_ms),
+                stale: stale(o.observed_at_ms, polls.status_ms),
             }),
             controller_max_ma: snap.controller_max_a.map(|o| Value {
                 value: u32::from(o.value) * 1000,
                 observed_at_ms: o.observed_at_ms,
-                stale: value(o.observed_at_ms, polls.current_range_idle_ms),
+                stale: stale(o.observed_at_ms, polls.current_range_idle_ms),
             }),
+            temperature_limited_a: self.temperature_limited_a(status, stale),
             measured_current_ma: snap.meter.map(|o| Value {
                 value: o.value.current_ma,
                 observed_at_ms: o.observed_at_ms,
-                stale: value(o.observed_at_ms, polls.meter_ms),
+                stale: stale(o.observed_at_ms, polls.meter_ms),
             }),
             voltage,
             voltage_check_disabled: snap.voltage_check_disabled,
@@ -1002,7 +1007,7 @@ impl Charger {
                         self.cfg.installer_phases,
                     )?,
                     observed_at_ms: o.observed_at_ms,
-                    stale: value(o.observed_at_ms, polls.meter_ms),
+                    stale: stale(o.observed_at_ms, polls.meter_ms),
                 })
             }),
             energy: self.energy.counters(),
@@ -1018,7 +1023,7 @@ impl Charger {
                 Some(Value {
                     value: hottest,
                     observed_at_ms: o.observed_at_ms,
-                    stale: value(o.observed_at_ms, polls.temperatures_ms),
+                    stale: stale(o.observed_at_ms, polls.temperatures_ms),
                 })
             }),
             resume_at_ms: self.resume_at_ms(now_ms),
@@ -1033,6 +1038,40 @@ impl Charger {
                     since_ms: seen.first_seen_ms,
                 }),
         }
+    }
+
+    /// [`reduced_by_temperature`] on readings that still count: link synced, vehicle plugged in, not
+    /// paused, capacity and temperature not `stale` (observed at, poll period).
+    fn temperature_limited_a(
+        &self,
+        status: ChargeStatus,
+        stale: impl Fn(u64, u32) -> bool,
+    ) -> Option<u8> {
+        let snap = self.link.snapshot();
+        let polls = &self.link.config().polls;
+        let running = matches!(status, ChargeStatus::Connected | ChargeStatus::Charging)
+            && matches!(self.requested, ControllerTarget::Run { .. });
+        // Without its temperature check the controller never lowers the current.
+        if !running || snap.check_state(SafetyCheck::Temperature) == CheckState::Off {
+            return None;
+        }
+        let applied = snap
+            .capacity_a
+            .filter(|o| !stale(o.observed_at_ms, polls.status_ms))?;
+        let temperatures = snap
+            .temperatures
+            .filter(|o| !stale(o.observed_at_ms, polls.temperatures_ms))?;
+        let currents = Currents {
+            applied_a: applied.value,
+            asked_a: self.link.current_applied_for()?,
+            max_a: snap.current_range?.value.max_a,
+        };
+        reduced_by_temperature(currents, &temperatures.value)
+    }
+
+    /// The controller's safety checks and fault counts, as last read: kept while the link is down.
+    pub fn controller_health(&self) -> ControllerHealth {
+        ControllerHealth::of(self.link.snapshot())
     }
 
     fn vehicle_connected(&self, now_ms: u64) -> Option<bool> {
