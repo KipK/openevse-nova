@@ -31,6 +31,10 @@ The web UI SHALL show an installer the settings of the controller, each saved by
 - **WHEN** the installer changes the calibration
 - **THEN** the UI says that the energy, load shedding and the over-current check use this value and to check it against a clamp meter, and shows the values read back
 
+#### Scenario: Calibration fields
+- **WHEN** the page opens and the controller reads a scale of 220 and an offset of 0 mA
+- **THEN** the two fields are filled with 220 and 0
+
 #### Scenario: Calibration unknown
 - **WHEN** the calibration is null
 - **THEN** the UI says that this controller does not give it, with no control

@@ -44,7 +44,7 @@ None.
 - Turning the boot lock off ends the wait at start at once, so it is accepted at start only while the controller sleeps. After that the charger can charge by itself after a restart, even in Off. The page says so before.
 - With the boot lock on, a charger whose Nova is stopped does not charge after a restart. The page says so before.
 - The hardware maximum can never be corrected: never below the installer maximum, and a confirmation.
-- A wrong calibration falsifies the energy, load shedding and the controller's over-current check: each write is bounded, several in a row are not (design D6).
+- A wrong calibration falsifies the energy, load shedding and the controller's over-current check: no bound is set, as upstream; the page warns and shows the value read back (design D6).
 - `safety-reviewer` pass required before implementation (done 2026-12-27, twice) and before archiving.
 
 ## Impact

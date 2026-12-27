@@ -107,18 +107,15 @@ After `$SA` or `$FC`, the first `$GA` or `$GF` answered after the resync decides
 - `PUT {"current_calibration": {"scale": 214, "offset_ma": 0}}`.
 - `PUT {"fault_counters": 0, "confirm": "fault_counters"}`: 0 is the only value accepted. Done means 0, 0 and 0. Counters already at 0: 200, nothing sent, and the controller's energy total stays.
 
-**Bounds of the calibration.** The scale stays between half and twice the one in force, which stops typing errors, and from 1 to 32767, which the controller can store. The offset is 0 to 2000 mA; down to -2000 mA only if the one in force is negative. By F20 a negative one would be stored wrong, by tens of amperes, on a build that Nova cannot tell from the others; a controller that already shows one is probably a board made for it. If it was a wrong write, an offset of 0 repairs it.
+**No bounds on the calibration, as upstream** (owner, 2026-12-27; it replaces "half to twice the scale in force" and the refusal of a negative offset). Neither the controller nor the upstream UI checks these values (F9). Nova refuses only what the controller cannot store: both are signed 16-bit numbers, and it would cut a larger one without a word. The page fills the two fields with the values read from the controller, which are its own defaults until somebody changes them.
 
-**No overall bound for the scale.** Repeated changes can go past half or twice the first value, on purpose:
-- the default depends on the board (37 to 220 in the source) and no command gives it. A fixed range wide enough for all of them would let a board of 220 go down to 37: no protection;
-- a first value remembered by Nova would be wrong after a change of controller, and would break the rule that Nova stores nothing;
-- the value is meant to be set against a real measurement, which Nova cannot check.
+By F20 an older build stores a negative offset wrong, by up to tens of amperes. Nova cannot tell such a build from the others, so the value read back decides: it differs from the one asked, the request is not reported as done, and the page shows what the controller holds. An offset of 0 repairs it. A scale of 0 or less makes the controller measure 0 A.
 
 This is a risk that is accepted, not an absence of risk. The same reading (`$GG`) feeds the energy, the over-current check (F9) and load shedding, which subtracts it from the meter of the house to find what the house uses (`load-shedding`). Each direction has its danger:
-- too low, the over-current check stops the vehicle too late; load shedding is only too careful;
-- too high, load shedding takes the house for smaller than it is and allows too much. At twice the true value, which one write allows, it no longer holds the subscription's limit. The installer maximum, the controller maximum and the breaker still do their part.
+- too low, the over-current check stops the vehicle too late, or never at 0; load shedding is only too careful;
+- too high, load shedding takes the house for smaller than it is and allows too much, so it no longer holds the subscription's limit. The installer maximum, the controller maximum and the breaker still do their part.
 
-What remains: an installer session, a vehicle unplugged, one step at a time, the value read back, and this text: "The energy, load shedding and the over-current check use this value. Check it against a clamp meter."
+What remains: a vehicle unplugged, the value read back, and this text: "The energy, load shedding and the over-current check use this value. Check it against a clamp meter."
 
 ### D7 Thermal thresholds are not offered
 `$FO` is not in the installer path (owner).

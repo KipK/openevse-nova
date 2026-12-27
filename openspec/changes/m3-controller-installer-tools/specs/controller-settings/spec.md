@@ -116,23 +116,23 @@ In every state of the controller, a request that turns a safety check or the boo
 - **THEN** the response is 422 `confirmation_required` and nothing is sent
 
 ### Requirement: Current sensor calibration
-The resource SHALL report the scale and the offset (mA) of the current sensor. An installer SHALL be able to set both together: the scale between half and twice the one in force and from 1 to 32767, the offset from 0 to 2000 mA, or from -2000 mA if the one in force is negative. Outside, the request SHALL be refused with 422 `invalid_field`. While the calibration is not read, it SHALL be null and not changeable.
+The resource SHALL report the scale and the offset (mA) read from the controller. An installer SHALL be able to set both together, to any value that the controller can store: -32768 to 32767. Outside, the request SHALL be refused with 422 `invalid_field`. No other bound SHALL apply. While the calibration is not read, it SHALL be null and not changeable.
 
-#### Scenario: Small correction
+#### Scenario: Correction
 - **WHEN** the scale is 220 and the installer sets 214 with an offset of 0 mA
 - **THEN** the controller reads 214 and 0
 
-#### Scenario: Typing error
-- **WHEN** the scale is 220 and a request asks for 2140
+#### Scenario: Large change
+- **WHEN** the scale is 220 and the installer sets 37 with an offset of -135 mA
+- **THEN** the controller reads 37 and -135
+
+#### Scenario: Value that the controller cannot store
+- **WHEN** a request asks for a scale of 40000
 - **THEN** the response is 422 and nothing is sent
 
-#### Scenario: Negative offset
-- **WHEN** the offset in force is 0 mA and a request asks for -135 mA
-- **THEN** the response is 422 and nothing is sent
-
-#### Scenario: Board with a negative offset
-- **WHEN** the scale is 37 and the offset -135 mA, and the installer sets 38 and -120 mA
-- **THEN** the controller reads 38 and -120
+#### Scenario: Older controller and a negative offset
+- **WHEN** the installer sets an offset of -135 mA and the controller then reads -2865 mA
+- **THEN** the request is not reported as done and the resource shows -2865 mA
 
 ### Requirement: Display backlight type
 An installer SHALL be able to choose a colour or a monochrome backlight for the controller's display, without a confirmation. The controller's settings read in the resync SHALL decide the outcome.
