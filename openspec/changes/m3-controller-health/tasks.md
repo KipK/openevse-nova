@@ -15,12 +15,12 @@
 - [x] 2.1 `nova-rapi-relay`: `$GF` counts in hexadecimal (the simulator prints decimal) and a "hot" option that applies F2 and F4, rewrites `$GP` and sends `$AT`. Check: relay tests [L1]
 - [x] 2.2 Web UI: health panel, reason on the Charge screen, fault names, both languages. Check: `npm run check`, `npm test`, `tools/ui-size.sh origin/main` reported [L1]
   Done 2026-12-27: UI +1,303 B gzip over `origin/main` (116,681 B, 2,103 B left of 118,784); check, 1,014 unit tests and 140 Chromium e2e pass.
-- [x] 2.3 Scenario: a hot controller lowers the current, the state and the warning follow, then end. Check: passes in the emulated chain, with `test_stream_heap.py` [L2]
+- [x] 2.3 Scenario: a hot controller lowers the current, the state and the warning follow, then end. Check: passes in the emulated chain, with `test_stream_heap.py` [L2]. Result (2026-12-27): both pass; lowest free heap 48,288 B, with four long-lived requests
 
 ## 3. Documentation and end
 
 - [ ] 3.1 Guides in English and French: what each count means (253 or more: the counter is full), what to do when the charger is hot, what a check that is off means. Check: read by the owner
-- [ ] 3.2 One code review. `tools/check.sh` on the final tree. Check: no open finding, every job passes [L1, L2]
+- [x] 3.2 One code review. `tools/check.sh` on the final tree. Check: no open finding, every job passes [L1, L2]. Result (2026-12-27): no high or medium finding, the low ones applied; the precedence of the heat over the shedding and solar messages is kept, as in the spec. Every job passes (1,139 s), `release esp32` 1,247,040 B
 
 ## 4. Hardware
 
