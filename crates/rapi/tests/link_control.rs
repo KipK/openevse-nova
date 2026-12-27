@@ -4,7 +4,7 @@
 //! safety invariants by the harness (`link_support::Harness::check_invariants`).
 mod link_support;
 
-use link_support::{line, FakeController, Harness, Override};
+use link_support::{line, FakeController, FrontButton, Harness, Override};
 use rapi::link::variant::{auto_start_disabled, pp_auto_ampacity_active};
 use rapi::link::{
     Family, Fault, FeatureOutcome, Health, LinkConfig, LinkEvent, Rejected, SafetyCheck, Snapshot,
@@ -724,6 +724,82 @@ fn feature_letter_not_compiled_in() {
     h.request_feature(Feature::ZeroCrossingRelay, true).unwrap();
     h.advance(5000);
     assert_eq!(count(&h, from, "FF Z 1"), 1, "final, never retried");
-    assert_eq!(feature_done(&h), [FeatureOutcome::RejectedByController]);
+    assert_eq!(feature_done(&h), [FeatureOutcome::WriteRefused]);
     assert_eq!(h.link.health(), Health::Up);
+}
+
+// ---- how a refused, a lost and an unfollowed write end (change `m3-restart-without-button`)
+
+/// `$FF B 0` on a controller that answers its `$FF` with `answers` first, then as `button` does.
+/// Returns the outcomes and the number of `$FF` sent.
+fn take_the_button(button: FrontButton, answers: &[Override]) -> (Vec<FeatureOutcome>, usize) {
+    let mut ctl = FakeController::charging_v9();
+    ctl.button = button;
+    let mut h = Harness::started(ctl, Some(RUN_16));
+    h.advance(2000);
+    for answer in answers {
+        h.ctl.override_next("FF", answer.clone());
+    }
+    let from = h.sent.len();
+    h.request_feature(Feature::ButtonEnable, false).unwrap();
+    h.advance(20_000);
+    assert_eq!(h.link.health(), Health::Up);
+    (feature_done(&h), count(&h, from, "FF B 0"))
+}
+
+#[test]
+fn scenario_write_refused() {
+    let refused = (vec![FeatureOutcome::WriteRefused], 1);
+    assert_eq!(take_the_button(FrontButton::Absent, &[]), refused);
+}
+
+#[test]
+fn scenario_reading_refused() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.button = FrontButton::Absent;
+    let mut h = Harness::started(ctl, Some(RUN_16));
+    h.advance(2000);
+    let from = h.sent.len();
+    h.ctl.override_next("GE", Override::Nk(""));
+    h.request_feature(Feature::ButtonEnable, false).unwrap();
+    h.advance(20_000);
+    assert_eq!(feature_done(&h), [FeatureOutcome::RejectedByController]);
+    assert_eq!(count(&h, from, "FF B 0"), 0);
+}
+
+/// Neither silence nor an answer without its sequence id tells what the controller does.
+#[test]
+fn scenario_no_answer_to_any_write() {
+    let failed = (vec![FeatureOutcome::Failed], 3);
+    for lost in [Override::Mute, Override::BareNak, Override::Corrupt] {
+        let answers = [lost.clone(), lost.clone(), lost];
+        for button in [FrontButton::Kept, FrontButton::Absent] {
+            assert_eq!(take_the_button(button, &answers), failed, "{answers:?}");
+        }
+    }
+}
+
+#[test]
+fn scenario_second_write_refused() {
+    for lost in [Override::Mute, Override::BareNak] {
+        assert_eq!(
+            take_the_button(FrontButton::Absent, std::slice::from_ref(&lost)),
+            (vec![FeatureOutcome::WriteRefused], 2),
+            "{lost:?}"
+        );
+    }
+}
+
+/// One `$OK` among the three is enough: the controller took the write and does not follow.
+#[test]
+fn one_acknowledged_write_that_is_not_followed_is_a_verdict() {
+    for acknowledged in 0..3 {
+        let mut answers = [Override::Mute, Override::Mute, Override::Mute];
+        answers[acknowledged] = Override::Ok("");
+        assert_eq!(
+            take_the_button(FrontButton::Kept, &answers),
+            (vec![FeatureOutcome::NotFollowed], 3),
+            "{answers:?}"
+        );
+    }
 }

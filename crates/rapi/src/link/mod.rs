@@ -542,7 +542,7 @@ impl Link {
     /// from the failed frame.
     fn attempt_failed(&mut self, f: InFlight, reason: FailReason) {
         match f.op {
-            Op::FeatureWrite(..) => self.feature_written(),
+            Op::FeatureWrite(..) => self.feature_written(false),
             Op::Sleep | Op::RebootResend(TargetKind::Pause | TargetKind::PauseUnlock) => {
                 self.run_command_outcome(RunOutcome::Unconfirmed);
             }

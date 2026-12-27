@@ -152,16 +152,19 @@ pub enum FeatureOutcome {
     AlreadySet,
     /// A `$GE` read after `$FF` showed the requested state.
     Applied,
-    /// `$FF` (or its `$GE` read) answered `$NK` with sequence id: the letter is not
-    /// compiled in this build. Final, not retried.
+    /// `$FF` answered `$NK` with its sequence id: the letter is not compiled in this build.
+    /// Final, not retried.
+    WriteRefused,
+    /// The `$GE` read of the request answered `$NK` with its sequence id. Final, not retried.
     RejectedByController,
-    /// The attempts are used up (3 `$FF`) and `$GE` still shows the old state, or the
-    /// table cannot show the flag. The controller does not follow: do not ask again blindly
+    /// The attempts are used up (3 `$FF`), one of them at least answered `$OK`, and `$GE`
+    /// still shows the old state. The controller does not follow: do not ask again blindly
     /// (each `$FF` is an EEPROM write).
     NotFollowed,
-    /// Cancelled before it could be verified: the link went down, the controller rebooted,
-    /// the sync generation changed or the controller was found unsupported. The flag may or
-    /// may not have changed; a later request is fine.
+    /// No verdict: no `$FF` got a usable answer, or the request was cancelled before it could
+    /// be verified (the link went down, the controller rebooted, the sync generation changed
+    /// or the controller was found unsupported). The flag may or may not have changed; a later
+    /// request is fine.
     Failed,
 }
 

@@ -25,6 +25,8 @@ pub(crate) struct FeatureRequest {
     generation: u32,
     /// `$FF` frames sent (answered or not).
     writes: u8,
+    /// One of them was answered `$OK`: only then does an unchanged flag mean "not followed".
+    acknowledged: bool,
     /// Set only by a `$GE` read of this request showing the other state; cleared by every
     /// `$FF` attempt, so each `$FF` follows its own `$GE`.
     write_due: bool,
@@ -72,6 +74,7 @@ impl Link {
             enabled,
             generation: self.generation,
             writes: 0,
+            acknowledged: false,
             write_due: false,
         });
         Ok(id)
@@ -109,15 +112,17 @@ impl Link {
                 r.write_due = true;
                 self.feature = Some(r);
             }
-            _ => self.finish_feature(FeatureOutcome::NotFollowed),
+            _ if r.acknowledged => self.finish_feature(FeatureOutcome::NotFollowed),
+            _ => self.finish_feature(FeatureOutcome::Failed),
         }
     }
 
-    /// `$FF` got `$OK`, timed out or got a bare `$NK`: verify with `$GE` before anything
-    /// else (no blind retry).
-    pub(super) fn feature_written(&mut self) {
+    /// `$FF` got `$OK` (`acknowledged`), timed out or got a bare `$NK`: verify with `$GE`
+    /// before anything else (no blind retry).
+    pub(super) fn feature_written(&mut self, acknowledged: bool) {
         if let Some(r) = self.feature.as_mut() {
             r.writes = r.writes.saturating_add(1);
+            r.acknowledged |= acknowledged;
             r.write_due = false;
         }
     }

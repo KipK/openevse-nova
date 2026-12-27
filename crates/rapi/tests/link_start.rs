@@ -742,7 +742,7 @@ fn after_the_takeover(button: FrontButton) -> (Harness, FeatureOutcome) {
 #[test]
 fn fake_without_a_button_refuses_the_button_feature_and_ignores_presses() {
     let (mut h, outcome) = after_the_takeover(FrontButton::Absent);
-    assert_eq!(outcome, FeatureOutcome::RejectedByController);
+    assert_eq!(outcome, FeatureOutcome::WriteRefused);
     for long_press in [false, true] {
         assert!(h.ctl.press_button(h.now, long_press).is_empty());
         assert_eq!(h.ctl.state, 0x03);
@@ -752,7 +752,7 @@ fn fake_without_a_button_refuses_the_button_feature_and_ignores_presses() {
 #[test]
 fn fake_with_a_local_button_sleeps_on_a_press() {
     for (button, expected) in [
-        (FrontButton::Old, FeatureOutcome::RejectedByController),
+        (FrontButton::Old, FeatureOutcome::WriteRefused),
         (FrontButton::Kept, FeatureOutcome::NotFollowed),
     ] {
         let (mut h, outcome) = after_the_takeover(button);
