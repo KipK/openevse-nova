@@ -9,7 +9,7 @@ Persistent controller current, hardware maximum, heartbeat-acknowledge and cable
 
 #### Scenario: Normal commands
 - **WHEN** the normal command type is inspected in any build configuration
-- **THEN** it has no persistent current, hardware maximum or heartbeat-acknowledge variant, and cannot turn the cable detection off
+- **THEN** it has no persistent current, hardware maximum or heartbeat-acknowledge variant, and cannot turn the cable detection on or off
 
 #### Scenario: Grant outside a session
 - **WHEN** a grant is requested with an expired or unknown token

@@ -7,9 +7,9 @@ Some settings live in the controller and Nova cannot reach them. The missing one
 The Installer section gets a "Controller" page, on the path built by `m3-cable-current-detection`:
 
 - **Maximum current** of the controller, never above Nova's installer maximum.
-- **Hardware maximum**, which the controller accepts once in its life.
-- **Service level** 1 or 2. Automatic detection is shown but not offered.
-- **GFCI self-test** on or off, for a circuit that already has its own GFCI. No warning when off.
+- **Hardware maximum**, which the controller accepts once in its life: offered only when it was never set.
+- **Service level** 1 or 2, changed in Off. Automatic detection is shown but not offered.
+- **GFCI self-test** on or off, for a circuit that already has its own GFCI. No warning when off; a confirmation if the test has just failed.
 - **Other safety checks**, boot lock included: a check found off can be turned back **on**. Nova never turns one off (owner decision, 2026-12-26).
 - **Current sensor calibration**: scale and offset.
 - **Display backlight type**: colour or monochrome.
@@ -39,9 +39,12 @@ None.
 
 - Writes the controller's EEPROM. Same rules as the cable detection: installer session, no vehicle, one write, read back.
 - Raising the controller's maximum raises the current it uses alone after a restart, before Nova speaks. Hence the bound by Nova's installer maximum.
-- The hardware maximum can never be corrected: confirmation required.
+- Writing the maximum or the service level also changes the current in force at once: Nova puts it back in the very next frame, and needs a verified heartbeat before. The current that a service level brings is not known, so the level is changed only while the controller sleeps, in Off.
+- The GFCI self-test can be turned off while its own failure blocks the controller, without a vehicle. Without that, a failed test would leave no way back from Nova. The protection itself may be dead then: the page says so and asks for a confirmation.
+- With the boot lock on, a charger whose Nova is stopped does not charge after a restart. The page says so before.
+- The hardware maximum can never be corrected: never below the installer maximum, and a confirmation.
 - A wrong calibration falsifies the energy and the controller's over-current check: each write is bounded.
-- `safety-reviewer` pass required before implementation and before archiving.
+- `safety-reviewer` pass required before implementation (done 2026-12-27) and before archiving.
 
 ## Impact
 

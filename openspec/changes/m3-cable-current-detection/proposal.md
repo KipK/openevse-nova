@@ -8,6 +8,7 @@ On a charger with a socket, the cable may carry less than the charger can give. 
 - It is meant for a **socket with a removable cable**. With an attached cable that has no rating resistor, the controller refuses every charge. The page says so before turning it on.
 - Turning it off removes a protection: it needs a confirmation.
 - Nova writes it only while no vehicle is connected, then reads the controller again to confirm.
+- If the option itself blocks the controller at its start, the installer can still turn it off.
 - This brings the first path for settings stored in the controller, which `m3-controller-installer-tools` will reuse.
 
 The rating itself already works: once read, it is a cap like the others and shows as "cable".
@@ -26,7 +27,7 @@ The rating itself already works: once read, it is a cap like the others and show
 
 ### Modified Capabilities
 
-- `rapi-link`: one installer path, with its bounds.
+- `rapi-link`: one installer path, with its bounds; the retries of `$FF` stay for the link's own requests only.
 - `api-auth`: the cable detection joins the commands that need an installer grant.
 - `web-ui`: the option.
 
@@ -35,7 +36,8 @@ The rating itself already works: once read, it is a cap like the others and show
 - Writes to the controller's EEPROM, under an installer session and a grant of 10 s at most, once per request, never from an automatic decision, MQTT or the open API.
 - Turning it on can only lower a current or refuse a charge.
 - Turning it off removes the cable cap: only by an installer, confirmed, without a vehicle.
-- A `safety-reviewer` pass is required before implementation and before archiving.
+- One exception to "state read as no vehicle": turning it off when a shorted cable input blocks the controller at its start, with the relay open. The controller does not read the vehicle then, so the page asks to unplug first.
+- A `safety-reviewer` pass is required before implementation (done 2026-12-27) and before archiving.
 
 ## Impact
 
