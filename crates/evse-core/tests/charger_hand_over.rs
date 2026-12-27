@@ -488,7 +488,7 @@ fn scenario_wifi_build_of_9_x() {
         assert!(offered(&h), "{version}");
         assert!(!h.ch.state(h.now).button_owned, "{version}");
         assert!(!warned(&h), "{version}");
-        assert_eq!(takeovers(&h), 1, "{version}");
+        assert_eq!(takeovers(&h), 2, "{version}");
     }
 }
 
@@ -530,6 +530,25 @@ fn scenario_button_that_stays_with_the_controller() {
     assert_eq!(takeovers(&h), 3);
 }
 
+/// One false refusal, of a damaged `$FF B 0` that passed the XOR, does not hide a button that acts
+/// on the controller: two presses while Nova is down, a wake and a stop, stay a stop.
+#[test]
+fn scenario_one_false_refusal() {
+    let mut ctl = with_button(FrontButton::Kept);
+    ctl.override_next("FF", Override::Nk(""));
+    let mut h = paused_by_a_gate(ctl);
+    assert_eq!(conditions(&h), NOT_OWNED);
+    assert!(!offered(&h));
+    assert!(warned(&h));
+    for _ in 0..2 {
+        let _ = h.ctl.press_button(h.now, false);
+    }
+    assert_eq!(h.ctl.state, 0xFE);
+    assert!(!h.crash_nova());
+    h.set_installer_max(32_000);
+    stays_stopped_until_a_resume(&mut h);
+}
+
 #[test]
 fn scenario_old_or_unknown_version() {
     for version in ["5.1.2", "7.1.3", "D8.5.0", "X9.0.0", "banana"] {
@@ -540,7 +559,7 @@ fn scenario_old_or_unknown_version() {
             assert_eq!(conditions(&h), NOT_OWNED, "{version} {button:?}");
             assert!(!offered(&h), "{version} {button:?}");
             assert!(warned(&h), "{version} {button:?}");
-            assert_eq!(takeovers(&h), 1, "{version} {button:?}");
+            assert_eq!(takeovers(&h), 2, "{version} {button:?}");
             assert!(!h.crash_nova());
             assert_eq!(h.status(), EXTERNAL);
         }
@@ -583,7 +602,7 @@ fn scenario_link_cut_and_back() {
     let mut h = paused_by_a_gate(with_button(FrontButton::Absent));
     flap(&mut h);
     h.advance(6_000);
-    assert_eq!(takeovers(&h), 2, "refused again");
+    assert_eq!(takeovers(&h), 4, "refused again, twice");
     assert!(offered(&h));
     assert!(!warned(&h));
 }
@@ -596,16 +615,15 @@ fn scenario_every_reply_lost_then_a_new_sync() {
     assert_eq!((takeovers(&h), offered(&h)), (3, false));
     flap(&mut h);
     h.advance(6_000);
-    assert_eq!((takeovers(&h), offered(&h)), (4, true));
+    assert_eq!((takeovers(&h), offered(&h)), (5, true));
 }
 
-/// The first two answers of a sync are lost, and an `$AT` confirms the pause meanwhile: no offer
-/// until the third answer comes, and a restart before it finds an external stop.
+/// The first answer of a sync is lost, and an `$AT` confirms the pause meanwhile: no offer until
+/// two refusals came, and a restart before it finds an external stop.
 #[test]
 fn scenario_restart_before_the_button_is_known() {
     let unknown = || {
         let mut h = paused_by_a_gate(with_button(FrontButton::Absent));
-        h.ctl.override_next("FF", Override::Mute);
         h.ctl.override_next("FF", Override::Mute);
         flap(&mut h);
         h.advance(1_000);
@@ -619,8 +637,8 @@ fn scenario_restart_before_the_button_is_known() {
     h.advance_until(4_000, offered);
     assert_eq!(
         takeovers(&h),
-        4,
-        "one refused, then two lost and one refused"
+        5,
+        "two refused, then one lost and two refused"
     );
 
     let mut h = unknown();

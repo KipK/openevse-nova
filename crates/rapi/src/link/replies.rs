@@ -196,7 +196,7 @@ impl Link {
                 if ok {
                     self.feature_written(true);
                 } else {
-                    self.finish_feature(FeatureOutcome::WriteRefused);
+                    self.feature_refused();
                 }
             }
             Op::HeartbeatClear => {

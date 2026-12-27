@@ -27,6 +27,8 @@ pub(crate) struct FeatureRequest {
     writes: u8,
     /// One of them was answered `$OK`: only then does an unchanged flag mean "not followed".
     acknowledged: bool,
+    /// One of them was answered `$NK` with its sequence id.
+    refused: bool,
     /// Set only by a `$GE` read of this request showing the other state; cleared by every
     /// `$FF` attempt, so each `$FF` follows its own `$GE`.
     write_due: bool,
@@ -75,6 +77,7 @@ impl Link {
             generation: self.generation,
             writes: 0,
             acknowledged: false,
+            refused: false,
             write_due: false,
         });
         Ok(id)
@@ -124,6 +127,20 @@ impl Link {
             r.writes = r.writes.saturating_add(1);
             r.acknowledged |= acknowledged;
             r.write_due = false;
+        }
+    }
+
+    /// `$FF` got `$NK` with its sequence id. Only the second one tells that the letter is not
+    /// compiled in: a frame damaged on its way can pass the XOR and be refused as another
+    /// command. After an `$OK`, which proves the letter, no refusal does.
+    pub(super) fn feature_refused(&mut self) {
+        if self.feature.is_some_and(|r| r.refused && !r.acknowledged) {
+            self.finish_feature(FeatureOutcome::WriteRefused);
+            return;
+        }
+        self.feature_written(false);
+        if let Some(r) = self.feature.as_mut() {
+            r.refused = true;
         }
     }
 }

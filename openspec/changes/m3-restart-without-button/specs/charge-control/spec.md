@@ -1,10 +1,10 @@
 ## ADDED Requirements
 
 ### Requirement: A controller without a front button is recognised
-Nova SHALL take the front button as absent only when, in the current sync generation, a controller of generation 8 or later answered `$FF B 0` with a `$NK` carrying the matching sequence id. It SHALL NOT take it as absent after a timeout, a `$NK` without a sequence id, a refused `$GE`, a flag that does not follow, or with an unknown version. An absent button SHALL be reported as not owned and SHALL NOT give the "controller button not under Nova control" warning.
+Nova SHALL take the front button as absent only when, in the current sync generation, a controller of generation 8 or later answered `$FF B 0` twice with a `$NK` carrying the matching sequence id, and never with `$OK`. Anything else, silence and an unknown version included, SHALL NOT make it absent. An absent button SHALL be reported as not owned and SHALL NOT give the "controller button not under Nova control" warning.
 
 #### Scenario: Wi-Fi build of 9.x
-- **WHEN** a controller `9.0.0.legacy` answers `$FF B 0` with `$NK` and the matching sequence id
+- **WHEN** a controller `9.0.0.legacy` answers `$FF B 0` twice with `$NK` and the matching sequence id
 - **THEN** the button is absent, `button_owned` is false and no warning is emitted
 
 #### Scenario: Reply lost
@@ -14,6 +14,10 @@ Nova SHALL take the front button as absent only when, in the current sync genera
 #### Scenario: Button that stays with the controller
 - **WHEN** `$FF B 0` is answered `$OK` three times and `$GE` still shows the button enabled
 - **THEN** the button is not absent and the warning is emitted
+
+#### Scenario: One false refusal
+- **WHEN** a controller whose button stays its own refuses one `$FF B 0` by mistake, a gate pauses the charge, Nova restarts, and meanwhile a person wakes then stops the controller with the button
+- **THEN** the pause was not offered, Nova reports "paused externally" and sends no `$FE` before a resume
 
 #### Scenario: Old or unknown version
 - **WHEN** a controller `7.1.3`, or one with a version that Nova cannot read, refuses `$FF B 0`
@@ -29,7 +33,7 @@ Nova SHALL take the front button as absent only when, in the current sync genera
 
 #### Scenario: Every reply lost, then a new sync
 - **WHEN** none of the attempts of `$FF B 0` gets an answer, and the link later syncs again
-- **THEN** `$FF B 0` is sent again in the new sync generation, and a matching `$NK` makes the button absent
+- **THEN** `$FF B 0` is sent again in the new sync generation, and two matching `$NK` make the button absent
 
 ### Requirement: No local wake without a button
 While the button is absent, a controller that reports an active state on its own during a user pause SHALL NOT end that pause: `$FS` SHALL be sent again within 1000 ms, as with a button that Nova owns.

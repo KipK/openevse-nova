@@ -152,8 +152,8 @@ pub enum FeatureOutcome {
     AlreadySet,
     /// A `$GE` read after `$FF` showed the requested state.
     Applied,
-    /// `$FF` answered `$NK` with its sequence id: the letter is not compiled in this build.
-    /// Final, not retried.
+    /// Two `$FF` answered `$NK` with their sequence id and none `$OK`: the letter is not
+    /// compiled in this build. Final, not retried.
     WriteRefused,
     /// The `$GE` read of the request answered `$NK` with its sequence id. Final, not retried.
     RejectedByController,

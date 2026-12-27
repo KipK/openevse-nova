@@ -77,11 +77,11 @@ def _resumed_alone(unit, mark: float) -> None:
              "the controller awake", 30)
 
 
-def test_scenario_the_button_is_refused_once_and_without_a_warning(unit):
-    """`$FF B 0` is sent once per sync and refused; the button is not owned, and no warning says so."""
+def test_scenario_the_button_is_refused_twice_and_without_a_warning(unit):
+    """`$FF B 0` is sent twice per sync and refused; the button is not owned, and no warning says so."""
     wait_for(unit, lambda s: s["status"]["kind"] == "charging", "the charge", 120)
     asked = [b for _, b in unit["relay"].commands() if b.startswith("FF")]
-    assert asked == ["FF B 0"], asked
+    assert asked == ["FF B 0"] * 2, asked
     assert state_doc(ChainEmu(unit))["button_owned"] is False
     assert "ButtonNotOwned" not in emu_log(unit)
 

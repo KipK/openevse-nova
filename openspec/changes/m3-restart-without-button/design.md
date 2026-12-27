@@ -26,13 +26,13 @@ F1 to F5 come from reading the source; F9 confirms F3 on the test charger.
 ## Decisions
 
 ### D1 The refusal of the write is the proof
-Three states instead of two: owned, absent, not owned. Absent needs the `$NK` to `$FF B 0` itself (F1, F3). The version alone would be wrong for someone who builds 9.x with `BTN_MENU`: that controller accepts the command and the button becomes Nova's, as on 8.2.
+Three states instead of two: owned, absent, not owned. Absent needs the `$NK` to `$FF B 0` itself (F1, F3), twice and with no `$OK` (D9). The version alone would be wrong for someone who builds 9.x with `BTN_MENU`: that controller accepts the command and the button becomes Nova's, as on 8.2.
 
 ### D2 Generation 8 at least
 F2 excludes the oldest controllers. 7.x would qualify, but Nova does not test it. A version that Nova cannot read is not absent either. This is why `D9.0.0.legacy` must be read as 9 first (D7).
 
 ### D3 Valid for one sync generation
-Nova asks once per sync, as today. The refusal writes no EEPROM, so asking again costs one frame. The refusal is stored as the sync generation in which it came, and compared; no event has to clear it. Between a sync and the answer, the button is "not owned": no offer. A note set before a link cut follows the existing rule: link down ends the offer.
+Nova asks once per sync, as today. The refusal writes no EEPROM, so asking again costs two frames. The refusal is stored as the sync generation in which it came, and compared; no event has to clear it. Between a sync and the answer, the button is "not owned": no offer. A note set before a link cut follows the existing rule: link down ends the offer.
 
 ### D4 One predicate for the three rules
 `no_local_press()`: owned or absent. The state keeps `button_owned`, whose meaning does not change. For the user pause, absent goes to the safer side: the pause holds.
@@ -49,12 +49,16 @@ Only `D` is known, from the build files of the controller. The text shown stays 
 ### D8 Silence is not "not followed"
 Three lost answers used to end as "not followed", after which Nova does not ask again until it restarts. A request without any `$OK` now ends as failed, and the next sync asks again.
 
+### D9 Two refusals, not one
+The checksum is a plain XOR: a `$FF B 0` that loses two equal bytes (both `F`, or two spaces) still passes it, and a controller that has a button refuses it as an unknown command, with the right sequence id. Believed at once, that refusal would let Nova undo a stop: a gate pause is offered, and two presses while Nova is down (wake, stop) look like that pause. So the first refusal is a failed attempt like any other: `$GE`, then `$FF` again, within the 3 attempts. An `$OK` in the same request proves that the letter exists, and then no refusal counts. The link already asks twice before it believes a refusal during a resync.
+
 ## Failure modes
 
 | Failure | Result |
 |---|---|
 | `$NK` damaged or without sequence id | not the proof: read `$GE` again, as today |
-| A good controller refuses once by mistake | the frame has a checksum and a sequence id; the next sync asks again. Until then a press would be taken as Nova's pause only if a gate pause is also confirmed: a press during a sleep wakes, it does not stop |
+| A good controller refuses once by mistake (damaged frame that passes the XOR) | not the proof (D9): asked again after a `$GE`. Residual: the same damage on two frames in a row, then a restart during a gate pause and two presses while Nova is down |
+| Power cut during a wait, no button | new: Nova pauses, then releases the boot lock with `$SB` after the minimum off time, as with an owned button. `$SB` only clears the lock; the controller stays asleep |
 | Delay timer puts the controller to sleep | unchanged: with a button owned the same case exists (residual R7 of `m2-pause-across-restart`) |
 | Nova crashes before the button is known | external stop, as today |
 | Controller restarts while Nova is down | awake, or its boot lock shows: no takeover, as today |

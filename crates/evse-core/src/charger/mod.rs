@@ -225,8 +225,8 @@ pub struct Charger {
     /// [`Self::button_absent`].
     button_refused_gen: u32,
     /// `$GV` firmware string on which a button takeover ended `NotFollowed`. No new request
-    /// until it changes or Nova restarts: each `$FF` is an EEPROM write on the controller,
-    /// so a controller that never shows the bit must not cost 3 writes per resync.
+    /// until it changes or Nova restarts: each `$FF` answered `$OK` is an EEPROM write on the
+    /// controller, so one that never shows the bit must not cost 3 writes per resync.
     button_failed_on: Option<heapless::String<24>>,
     /// `Warning(ButtonNotOwned)` was emitted and the button has been neither owned nor absent
     /// since: it is not repeated at every resync (warn on change only).

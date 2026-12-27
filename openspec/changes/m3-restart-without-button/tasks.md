@@ -14,9 +14,9 @@
 
 ## 2. End
 
-- [ ] 2.1 One code review by a read-only `senior-dev` and the `safety-reviewer` on the diff. Check: no open finding
+- [ ] 2.1 One code review by a read-only `senior-dev` and the `safety-reviewer` on the diff. Check: no open finding. Round of 2026-12-27: no high finding. Applied: a single refusal, or one next to an `$OK`, no longer counts (D9); the oracle of a held user pause keeps what Nova knew at each wake; step 3.1 (d)
 - [ ] 2.2 `tools/check.sh` on the final tree. The sentence on updates and restarts in the guides, if any, is still right. Check: every job passes [L1, L2]
 
 ## 3. Hardware
 
-- [ ] 3.1 Test charger on 9.x, no vehicle, as in task 8.1 of `m2-pause-across-restart`: (a) load shedding stop, installer restart, limit raised: "paused by Nova" at the first reading, one `$FE`, no Resume; (b) the same with a user pause: "paused externally", no `$FE` for 5 min, then a Resume works; (c) an update during a stop, from an image that already contains this change [L3]
+- [ ] 3.1 Test charger on 9.x, no vehicle, as in task 8.1 of `m2-pause-across-restart`: (a) load shedding stop, installer restart, limit raised: "paused by Nova" at the first reading, one `$FE`, no Resume; (b) the same with a user pause: "paused externally", no `$FE` for 5 min, then a Resume works; (c) an update during a stop, from an image that already contains this change; (d) a restart of the controller during a wait for a schedule slot: `$FS`, then `$SB` after the minimum off time, the controller still asleep, no `$FE` before the slot [L3]

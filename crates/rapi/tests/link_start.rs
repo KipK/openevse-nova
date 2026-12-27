@@ -729,7 +729,7 @@ fn after_the_takeover(button: FrontButton) -> (Harness, FeatureOutcome) {
     let from = h.sent.len();
     h.request_feature(Feature::ButtonEnable, false).unwrap();
     h.advance(2000);
-    let writes = if button == FrontButton::Kept { 3 } else { 1 };
+    let writes = if button == FrontButton::Kept { 3 } else { 2 };
     assert_eq!(count(&h, from, "FF B 0"), writes, "{button:?}");
     let outcome = h.events.iter().find_map(|e| match e.event {
         LinkEvent::FeatureDone { outcome, .. } => Some(outcome),

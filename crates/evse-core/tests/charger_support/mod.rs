@@ -361,9 +361,11 @@ pub struct ChargerHarness {
     /// The link went down and, since then, was not synced and got no news of a controller reboot
     /// (change `m2-stop-while-resyncing`), from the health and the lines delivered.
     in_cut: bool,
-    /// Sync generation of the latest `$FF B` refused by a controller without a button, and its
-    /// transitions before that answer (change `m3-restart-without-button`).
-    button_refused: Option<(u32, usize)>,
+    /// Each `$FF B` of this run refused by a controller without a button: the sync generation, and
+    /// its transitions before that answer (change `m3-restart-without-button`).
+    button_refusals: Vec<(u32, usize)>,
+    /// For each transition of the controller: Nova knew then that there is no button.
+    known_absent: Vec<bool>,
     /// `settings_rev` when the events were last drained.
     last_rev: u32,
 }
@@ -452,7 +454,8 @@ impl ChargerHarness {
             unread_boot_until_ms: 0,
             crossed_a_reset: false,
             in_cut: false,
-            button_refused: None,
+            button_refusals: Vec::new(),
+            known_absent: Vec::new(),
             last_rev: 0,
         }
     }
@@ -531,7 +534,7 @@ impl ChargerHarness {
         self.last_dropped = 0;
         self.last_rev = 0;
         self.in_cut = false;
-        self.button_refused = None;
+        self.button_refusals.clear();
         self.start();
     }
 
@@ -966,7 +969,8 @@ impl ChargerHarness {
         let refused = chunks.iter().any(|c| c.starts_with(b"$NK "));
         if is_ff_b && refused && self.ctl.button == FrontButton::Absent {
             let generation = self.ch.link().snapshot().sync_generation;
-            self.button_refused = Some((generation, self.ctl.transitions.len()));
+            self.button_refusals
+                .push((generation, self.ctl.transitions.len()));
         }
         if is_fe {
             // A `$FE` that got a final answer (`$OK`/`$NK` with its id, not a bare `$NK`) or
@@ -1112,6 +1116,9 @@ impl ChargerHarness {
             Health::Down => self.in_cut = true,
             Health::Up => self.in_cut = false,
             Health::Syncing | Health::Unsupported => {}
+        }
+        for i in self.known_absent.len()..self.ctl.transitions.len() {
+            self.known_absent.push(self.knows_no_button_at(i));
         }
         while let Some(outcome) = self.ch.take_console_outcome() {
             self.console_outcomes.push((self.now, outcome));
@@ -1550,7 +1557,6 @@ impl ChargerHarness {
     pub fn user_pause_truth(&self) -> Option<u64> {
         let p = *self.pauses.last()?;
         let owned = self.button_is_novas();
-        let absent_since = self.no_button_since();
         let transitions = &self.ctl.transitions;
         let ended = self.resumes.iter().any(|r| *r >= p)
             || transitions.iter().enumerate().any(|(i, t)| {
@@ -1565,18 +1571,29 @@ impl ChargerHarness {
                     && (t.cause == Cause::Button
                         || (t.cause == Cause::Own
                             && !owned
-                            && absent_since.is_none_or(|known| i < known)))
+                            && !self
+                                .known_absent
+                                .get(i)
+                                .copied()
+                                .unwrap_or_else(|| self.knows_no_button_at(i))))
             });
         (!ended).then_some(p)
     }
 
-    /// The controller has no button and told Nova so in this sync generation: its transitions
-    /// before that. From then on no press explains a wake or a sleep.
-    pub fn no_button_since(&self) -> Option<usize> {
+    /// The controller has no button and told Nova so, twice, in this sync generation: its
+    /// transitions before that. From then on no press explains a wake or a sleep.
+    fn no_button_since(&self) -> Option<usize> {
         let generation = self.ch.link().snapshot().sync_generation;
-        self.button_refused
+        self.button_refusals
+            .iter()
             .filter(|(refused_in, _)| *refused_in == generation)
-            .map(|(_, transitions)| transitions)
+            .nth(1)
+            .map(|(_, transitions)| *transitions)
+    }
+
+    fn knows_no_button_at(&self, transition: usize) -> bool {
+        self.no_button_since()
+            .is_some_and(|known| transition >= known)
     }
 
     /// Nova may know that no press acts on the controller: the button is its own, or absent.

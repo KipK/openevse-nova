@@ -723,7 +723,8 @@ fn feature_letter_not_compiled_in() {
     let from = h.sent.len();
     h.request_feature(Feature::ZeroCrossingRelay, true).unwrap();
     h.advance(5000);
-    assert_eq!(count(&h, from, "FF Z 1"), 1, "final, never retried");
+    assert_eq!(count(&h, from, "FF Z 1"), 2, "final at the second refusal");
+    assert_eq!(count(&h, from, "GE"), 2, "a GE before each FF");
     assert_eq!(feature_done(&h), [FeatureOutcome::WriteRefused]);
     assert_eq!(h.link.health(), Health::Up);
 }
@@ -749,7 +750,7 @@ fn take_the_button(button: FrontButton, answers: &[Override]) -> (Vec<FeatureOut
 
 #[test]
 fn scenario_write_refused() {
-    let refused = (vec![FeatureOutcome::WriteRefused], 1);
+    let refused = (vec![FeatureOutcome::WriteRefused], 2);
     assert_eq!(take_the_button(FrontButton::Absent, &[]), refused);
 }
 
@@ -780,12 +781,44 @@ fn scenario_no_answer_to_any_write() {
 }
 
 #[test]
-fn scenario_second_write_refused() {
+fn scenario_refused_after_a_lost_answer() {
     for lost in [Override::Mute, Override::BareNak] {
         assert_eq!(
             take_the_button(FrontButton::Absent, std::slice::from_ref(&lost)),
-            (vec![FeatureOutcome::WriteRefused], 2),
+            (vec![FeatureOutcome::WriteRefused], 3),
             "{lost:?}"
+        );
+    }
+}
+
+/// A damaged `$FF B 0` that passes the XOR, refused by a controller that has the button.
+#[test]
+fn scenario_one_false_refusal() {
+    assert_eq!(
+        take_the_button(FrontButton::Obeys, &[Override::Nk("")]),
+        (vec![FeatureOutcome::Applied], 2)
+    );
+    assert_eq!(
+        take_the_button(FrontButton::Kept, &[Override::Nk("")]),
+        (vec![FeatureOutcome::NotFollowed], 3)
+    );
+    let mute = Override::Mute;
+    assert_eq!(
+        take_the_button(FrontButton::Kept, &[Override::Nk(""), mute.clone(), mute]),
+        (vec![FeatureOutcome::Failed], 3)
+    );
+}
+
+/// An `$OK` proves that the letter is compiled in, before or after a refusal.
+#[test]
+fn scenario_refused_and_acknowledged() {
+    for acknowledged in 0..2 {
+        let mut answers = [Override::Nk(""), Override::Nk(""), Override::Nk("")];
+        answers[acknowledged] = Override::Ok("");
+        assert_eq!(
+            take_the_button(FrontButton::Kept, &answers),
+            (vec![FeatureOutcome::NotFollowed], 3),
+            "{answers:?}"
         );
     }
 }
