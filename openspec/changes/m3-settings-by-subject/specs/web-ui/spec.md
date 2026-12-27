@@ -16,7 +16,7 @@ A settings page SHALL show the login in its place when it is not open and there 
 - **THEN** the next save shows the login, and the page says that nothing was saved
 
 ### Requirement: The Access page chooses the protected pages
-Access SHALL hold the password change, the extra host names and one switch per page that can be open, grouped by subject, under one sentence that says that the ticked pages ask for the installer password. It SHALL say in one line that Access, Electrical installation and Safety are always protected, without a control for them, naming Safety once it is listed. It SHALL send the choice only with the current password, and show it as saved once Nova confirmed it.
+Access SHALL hold the password change and one switch per page that can be open, grouped by subject, under one sentence that says that the ticked pages ask for the installer password. It SHALL say in one line that Access, Electrical installation and Safety are always protected, without a control for them, naming Safety once it is listed. It SHALL send the choice only with the current password, and show it as saved once Nova confirmed it.
 
 #### Scenario: First visit
 - **WHEN** the installer opens Access on a unit where nothing was chosen
@@ -79,7 +79,7 @@ Firmware SHALL show the versions of Nova and of the controller and offer the upd
 - **THEN** one password field and the typed confirmation are asked, and nothing is erased with a wrong password
 
 ### Requirement: Links inside the UI lead to the page of the setting
-A link of the UI to a setting SHALL open the page that holds it: the warning on the access point password, Network; the console that needs the installer, Access; the phase count that Load shedding misses, Electrical installation. Network, Electrical installation and Access SHALL offer the restart of Nova that their settings need.
+A link of the UI to a setting SHALL open the page that holds it: the warning on the access point password, Network; the console that needs the installer, Access; the phase count that Load shedding misses, Electrical installation. Network and Electrical installation SHALL offer the restart of Nova that their settings need.
 
 #### Scenario: Default access point password
 - **WHEN** a user without a session follows the link of the warning on the access point password
@@ -88,6 +88,17 @@ A link of the UI to a setting SHALL open the page that holds it: the warning on 
 #### Scenario: Restart on an open Network page
 - **WHEN** Network is open and a user without a session saves another host name, then confirms the restart
 - **THEN** Nova restarts and no password is asked
+
+### Requirement: The extra host names always ask for the password
+Network SHALL hold the extra host names. While Network is open and there is no session, it SHALL show a login under their name in their place, SHALL NOT request them, and the rest of the page SHALL stay usable.
+
+#### Scenario: Open Network page
+- **WHEN** Network is open and a user without a session opens it, then logs in under Extra host names
+- **THEN** the names are requested and shown only after the login, and what was typed elsewhere on the page is kept
+
+#### Scenario: Closed from another device
+- **WHEN** Network is closed from another device while a user without a session has it open
+- **THEN** the page shows one login, its own
 
 ### Requirement: A new broker address asks for its password
 While an MQTT password is stored, the page SHALL say, as soon as the host or the port is edited, that the password must be typed again or cleared, because Nova does not send it to another address.
@@ -302,7 +313,7 @@ The charge details SHALL show the voltage from `measurements.voltage_mv` with a 
 - **THEN** the page shows the measured 236 V next to the nominal voltage field and says the field applies only without a measured voltage, and that a measured voltage is the voltage of one phase
 
 ### Requirement: Help opens in a small window on request
-The Measurements, MQTT, Load shedding and Solar sections, and the extra host names of the Access section, SHALL offer a "?" button beside the settings that have a help text. Its accessible name SHALL name that setting. It SHALL open a window over the page with the help text; closing it SHALL return the focus to the button and leave the page and its unsaved edits as they were. The setup steps SHALL offer no "?" button. While a window of the UI is open, the page behind it SHALL NOT scroll.
+The Measurements, MQTT, Load shedding and Solar sections, and the extra host names of the Network section, SHALL offer a "?" button beside the settings that have a help text. Its accessible name SHALL name that setting. It SHALL open a window over the page with the help text; closing it SHALL return the focus to the button and leave the page and its unsaved edits as they were. The setup steps SHALL offer no "?" button. While a window of the UI is open, the page behind it SHALL NOT scroll.
 
 #### Scenario: Help of a setting
 - **WHEN** the user presses "?" beside Grid power with the UI in French

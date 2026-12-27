@@ -41,7 +41,7 @@ Nova uses HTTP. To provide an HTTPS address, run a **reverse proxy** on a server
 
 Do this from the usual `http://` address of your charger.
 
-1. Open **Settings** > **Access** and unlock with the installer password.
+1. Open **Settings** > **Network** and unlock with the installer password.
 2. In **Extra host names**, type the name only, for example `nova.example.org`.
 3. Press **Save**, then **Restart Nova**.
 

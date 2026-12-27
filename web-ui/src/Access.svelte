@@ -1,18 +1,14 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
   import Installer from './Installer.svelte';
-  import InstallerActions from './InstallerActions.svelte';
   import InstallerForm, { saveButton } from './InstallerForm.svelte';
-  import SystemForm from './SystemForm.svelte';
   import { ApiError, sendCredential } from './lib/api';
   import { formatDuration } from './lib/charge';
   import { t } from './lib/i18n.svelte';
   import { groups, openable, type SettingsPage } from './lib/pages';
-  import { createSystem, installerError, installerWriteError } from './lib/system.svelte';
+  import { installerError, installerWriteError } from './lib/system.svelte';
   import type { createConnection } from './lib/connection.svelte';
 
   let { connection, now }: { connection: ReturnType<typeof createConnection>; now: number } = $props();
-  const names = createSystem(untrack(() => connection), undefined, 'host-names');
   /** What pages without the password can do, for those that can do more than the rest. */
   const risks: [string, SettingsPage[]][] = [
     ['access.grid', ['solar', 'shedding', 'mqtt', 'measurements']],
@@ -114,10 +110,6 @@
   </InstallerForm>
 </section>
 <Installer {connection} {now} title={t('auth.pin')} />
-<section class="card">
-  <SystemForm {connection} system={names} fields={['extra_host_names']} />
-  <InstallerActions {connection} {now} actions={['restart']} />
-</section>
 
 <style>
   fieldset { display: grid; margin: 0; padding: 0; border: 0; min-width: 0; }

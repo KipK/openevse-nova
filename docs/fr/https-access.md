@@ -41,7 +41,7 @@ Nova utilise HTTP. Pour fournir une adresse HTTPS, un serveur ou une box doit re
 
 Faites-le depuis l’adresse habituelle en `http://` de la borne.
 
-1. Ouvrez **Réglages** > **Accès** et déverrouillez avec le mot de passe installateur.
+1. Ouvrez **Réglages** > **Réseau** et déverrouillez avec le mot de passe installateur.
 2. Dans **Noms d’hôte supplémentaires**, saisissez le nom seul, par exemple `nova.example.org`.
 3. Appuyez sur **Enregistrer**, puis sur **Redémarrer Nova**.
 

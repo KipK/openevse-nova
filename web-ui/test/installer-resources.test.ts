@@ -47,7 +47,7 @@ async function go(page: string) {
 }
 function secretField() { return document.getElementById('action-secret') as HTMLInputElement; }
 async function save(field: HTMLElement) {
-  await fireEvent.click(within(field.closest('form')!).getByRole('button', { name: 'Save' }));
+  await fireEvent.click(within(field.closest('form')!).getByRole('button', { name: /^Save/ }));
   await advance(0);
 }
 function maximum() { return screen.getByLabelText<HTMLInputElement>('Maximum current of the circuit (A)'); }
@@ -68,7 +68,8 @@ async function start({ page = 'electrical', name = 'charging', reads = [json(200
     .on('GET', root + 'controller/display', json(200, answerFixture(root + 'controller/display')))
     .on('GET', root + 'controller/calibration', json(200, answerFixture(root + 'controller/calibration')))
     .on('GET', voltage, json(200, { nominal_voltage_mv: 230000 }))
-    .on('GET', system, json(200, { ...settings, wifi_psk_set: true }));
+    .on('GET', system, json(200, { ...settings, wifi_psk_set: true }))
+    .on('GET', hostNames, json(200, { extra_host_names: ['evse.example.org'] }));
   history.replaceState(null, '', '#' + page);
   render(App);
   await advance(0);
@@ -249,9 +250,8 @@ it('shows the 422 invalid_field on the maximum current field', async () => {
 });
 
 it('validates D9 extra names and writes them alone on their own route', async () => {
-  fake.http.on('GET', hostNames, json(200, { extra_host_names: ['evse.example.org'] }))
-    .on('PUT', hostNames, apiError(422, 'invalid_field', { field: 'extra_host_names' }), json(200, { restart_required: true }));
-  await start({ page: 'access' });
+  fake.http.on('PUT', hostNames, apiError(422, 'invalid_field', { field: 'extra_host_names' }), json(200, { restart_required: true }));
+  await start({ page: 'network' });
   const names = screen.getByLabelText<HTMLTextAreaElement>('Extra host names');
   expect(names.value).toBe('evse.example.org');
   expect(screen.getByText(/Only add names you control/)).toBeTruthy();

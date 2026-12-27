@@ -192,7 +192,8 @@ it.each([
 ])('shows %s open alone without a password, and asks for nothing else', async (page, reads, title) => {
   await start({ hash: '#' + page, open: [page], reads });
   expect(heading()).toBe(title);
-  expect(login()).toBeNull();
+  // The extra host names of Network have a login of their own.
+  if (page !== 'network') expect(login()).toBeNull();
   expect(text('Could not read')).toBe(false);
   expect(document.querySelectorAll('main input, main button, main select').length).toBeGreaterThan(0);
   // `uninstall` fails on any request outside this list.
@@ -222,7 +223,7 @@ const restart = async () => {
   await fireEvent.click(screen.getByRole('button', { name: 'Confirm restart' }));
   await settle();
   expect(fake.http.sent('POST', root + 'restart')[0]!.headers.authorization).toBeUndefined();
-  expect(login()).toBeNull();
+  expect(hasSession()).toBe(false);
 };
 
 it('saves an open Solar page without a password', async () => {
@@ -288,7 +289,7 @@ it('shows the login when a save is refused before info, and keeps what was typed
 it.each([
   ['ap_password_default', 'network', 'Change access-point password'],
   ['system_config_unreadable', 'electrical', 'Electrical installation'],
-  ['extra_host_names_dropped', 'access', 'Access'],
+  ['extra_host_names_dropped', 'network', 'Network'],
   ['mqtt_config_unreadable', 'mqtt', 'MQTT'],
 ])('links the warning %s to #%s', async (code, page, name) => {
   await start({ hash: '#charge', warnings: [code], reads: [] });
@@ -352,7 +353,7 @@ const switches = () => Object.fromEntries(openablePages.map(page =>
   [page, screen.getAllByRole<HTMLInputElement>('checkbox')[openablePages.indexOf(page)]!]));
 const notices = () => [...document.querySelectorAll('main [data-notice]')].map(note => note.textContent!.trim());
 const toggle = async (page: string) => { await fireEvent.click(switches()[page]!); };
-const access = (extra: Partial<Start> = {}) => start({ hash: '#access', session: true, reads: [root + 'host-names'], ...extra });
+const access = (extra: Partial<Start> = {}) => start({ hash: '#access', session: true, reads: [], ...extra });
 
 it('shows every switch on but Schedule on a first visit, and no switch for the protected pages', async () => {
   await access();
@@ -449,11 +450,31 @@ it('keeps the unsaved choice and the session after a wrong password, then saves 
   expect(switches().solar!.checked).toBe(false);
 });
 
-it('holds the password change, the extra host names and the restart', async () => {
+it('holds the password change', async () => {
   await access();
   expect(screen.getByLabelText('New password')).toBeTruthy();
-  expect(screen.getByLabelText('Extra host names')).toBeTruthy();
-  expect(screen.getByRole('button', { name: 'Restart Nova' })).toBeTruthy();
+});
+
+// Network: the extra host names always need the password.
+
+it('asks for the password for the extra host names alone on an open Network page', async () => {
+  await start({ hash: '#network', open: ['network'], reads: [root + 'system', root + 'host-names'] });
+  expect(screen.getByRole('heading', { name: 'Extra host names' })).toBeTruthy();
+  expect(screen.queryByLabelText('Extra host names')).toBeNull();
+  expect(fake.http.sent('GET', root + 'host-names')).toHaveLength(0);
+  const hostname = screen.getByLabelText<HTMLInputElement>('Host name');
+  await fireEvent.input(hostname, { target: { value: 'typed' } });
+  await enterPassword();
+  expect(screen.getByLabelText<HTMLTextAreaElement>('Extra host names').disabled).toBe(false);
+  expect(fake.http.sent('GET', root + 'host-names')[0]!.headers.authorization).toBe('Bearer ' + token);
+  expect(hostname.isConnected && hostname.value).toBe('typed');
+});
+
+it('shows one login, and no extra host name, once an open Network page is closed elsewhere', async () => {
+  const { announce } = await start({ hash: '#network', open: ['network'], reads: [root + 'system'] });
+  await announce(['schedule']);
+  expect(document.querySelectorAll('#pin-pin')).toHaveLength(1);
+  expect(screen.queryByRole('heading', { name: 'Extra host names' })).toBeNull();
 });
 
 it('shows its login when the session ends', async () => {

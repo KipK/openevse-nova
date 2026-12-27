@@ -111,7 +111,7 @@ Two independent checks stand before each write, and none is new. What is new is 
 
 No GET stores anything or sends a command that changes something. This becomes a tested rule (`GET installer/energy` does send one, `$GU`, which only reads).
 
-**The names stay behind the password.** The Host check is what stops DNS rebinding. By F15b, whoever can add an extra host name can add the name of a web site, and that site can then use the open pages from the user's browser. So the extra host names are on Access, on a route of their own that always needs a session (D9). The host name can stay on Network.
+**The names stay behind the password.** The Host check is what stops DNS rebinding. By F15b, whoever can add an extra host name can add the name of a web site, and that site can then use the open pages from the user's browser. So the extra host names have a route of their own that always needs a session (D9). They were on Access first; the owner looked for them on Network (2026-12-28), so they stand there, and an open Network page shows a login in their place.
 
 **Behind a proxy.** A proxy that answers `OPTIONS` itself, with its own CORS headers, takes away the fourth row of the table: Nova accepts an allowed name on any port. The guide says that the proxy must not add them.
 
@@ -180,12 +180,12 @@ Rejected: decide from the body of the PUT. The body would be read before the acc
 | Address | Title | Holds |
 |---|---|---|
 | `#schedule`, `#solar`, `#shedding`, `#vehicle`, `#mqtt`, `#measurements` | as today | as today |
-| `#network` | Network | Wi-Fi, access point password, host name, time server, restart Nova |
+| `#network` | Network | Wi-Fi, access point password, host name, time server, extra host names (always with the password), restart Nova |
 | `#electrical` | Electrical installation | installer maximum, phases, voltage, restart Nova; with C1 and C2, the cable detection, the two maximums of the controller and the service level |
 | `#safety` | Safety | with C2: the eight checks and the fault counters |
 | `#energy` | Energy counter | total, import, reset; with C2, the calibration |
 | `#firmware` | Firmware | versions of Nova and of the controller, update, restart Nova, factory reset; with C2, the restart of the controller and the display type |
-| `#access` | Access | installer password, protected pages, extra host names, restart Nova |
+| `#access` | Access | installer password, protected pages |
 
 - Safety is listed by the change that brings its first setting. An empty page helps nobody; the health of the charger stays on Charger status.
 - Old addresses: `#wifi` leads to `#network`, `#update` to `#firmware`, `#installer` to the list.

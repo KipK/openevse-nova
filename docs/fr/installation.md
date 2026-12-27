@@ -91,7 +91,7 @@ La page ne permet ni de le relire ni de le réinitialiser. Il faut brancher la p
 | Ce que vous voyez | Cause probable | Que faire |
 |---|---|---|
 | Le réseau Wi-Fi `nova-` est revenu | La borne ne joint plus le Wi-Fi de la maison depuis plus d’une minute | Vérifiez la box. Pour changer de réseau, rejoignez `nova-`, ouvrez `http://192.168.4.1`, puis **Réglages** > **Réseau** |
-| Seulement une erreur `origin_rejected` | Vous utilisez un nom que Nova ne connaît pas | Ouvrez Nova avec son adresse IP, ajoutez le nom dans **Réglages** > **Accès** > **Noms d’hôte supplémentaires**, puis redémarrez |
+| Seulement une erreur `origin_rejected` | Vous utilisez un nom que Nova ne connaît pas | Ouvrez Nova avec son adresse IP, ajoutez le nom dans **Réglages** > **Réseau** > **Noms d’hôte supplémentaires**, puis redémarrez |
 | **Réglages installateur illisibles** | Les réglages enregistrés sont abîmés | Réglez de nouveau le courant maximal du circuit |
 
 Pour les problèmes du quotidien, voyez le [guide de dépannage](troubleshooting.md).
@@ -108,13 +108,13 @@ Pour les problèmes du quotidien, voyez le [guide de dépannage](troubleshooting
 | **Charge** > **Solaire** | [charger avec le surplus solaire](solar-charging.md) | oui, au départ |
 | **Charge** > **Délestage** | [protéger le disjoncteur général](load-shedding.md) | oui, au départ |
 | **Charge** > **Véhicule** | [la batterie et l’autonomie de la voiture](vehicle.md) | oui, au départ |
-| **Connexions** > **Réseau** | Wi-Fi de la maison, mot de passe du point d’accès, nom de la borne (**Nom d’hôte**), **Serveur de temps** | oui, au départ |
+| **Connexions** > **Réseau** | Wi-Fi de la maison, mot de passe du point d’accès, nom de la borne (**Nom d’hôte**), **Serveur de temps** ; **Noms d’hôte supplémentaires** | oui, au départ ; toujours pour les noms supplémentaires |
 | **Connexions** > **MQTT** et **Mesures** | [le compteur de la maison](home-meter.md) | oui, au départ |
 | **Borne** > **Installation électrique** | [les trois courants maximaux, niveau de tension, détection du câble](charger-settings.md), **Nombre de phases**, **Tension par phase** (230 V en Europe, 240 V aux États-Unis) | toujours |
 | **Borne** > **Sécurité** | [les contrôles de sécurité de la borne et les compteurs de défauts](charger-settings.md#sécurité) | toujours |
 | **Borne** > **Compteur d’énergie** | énergie totale ; **Importer le total du contrôleur** reprend ce que la borne avait compté avant ; **Remettre le compteur à zéro** l’efface pour de bon ; [calibrage du courant](charger-settings.md#calibrage-du-courant) | oui, au départ |
 | **Borne** > **Firmware** | versions, [mise à jour](#mettre-à-jour-le-firmware), **Écran de la borne**, [redémarrer le contrôleur](charger-settings.md#redémarrer-le-contrôleur), **Redémarrer Nova**, **Réinitialiser la borne** | oui, au départ |
-| **Borne** > **Accès** | mot de passe installateur, [les pages qui le demandent](#choisir-les-pages-qui-demandent-le-mot-de-passe), **Noms d’hôte supplémentaires** | toujours |
+| **Borne** > **Accès** | mot de passe installateur, [les pages qui le demandent](#choisir-les-pages-qui-demandent-le-mot-de-passe) | toujours |
 
 La tension, les noms et le serveur de temps prennent effet après un redémarrage : **Redémarrer Nova** est sur la même page.
 

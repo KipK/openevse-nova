@@ -91,7 +91,7 @@ There is no way to read it or reset it from the page. The charger's Wi-Fi module
 | What you see | Likely cause | What to do |
 |---|---|---|
 | The `nova-` Wi-Fi network is back | The charger cannot reach the home Wi-Fi for more than a minute | Check the router. To change network, join `nova-`, open `http://192.168.4.1`, then **Settings** > **Network** |
-| Only an error with `origin_rejected` | You use a name Nova does not know | Open Nova with its IP address, then add the name under **Settings** > **Access** > **Extra host names** and restart |
+| Only an error with `origin_rejected` | You use a name Nova does not know | Open Nova with its IP address, then add the name under **Settings** > **Network** > **Extra host names** and restart |
 | **Installer settings unreadable** | Stored settings are damaged | Set the maximum current of the circuit again |
 
 For daily problems, see the [troubleshooting guide](troubleshooting.md).
@@ -108,13 +108,13 @@ For daily problems, see the [troubleshooting guide](troubleshooting.md).
 | **Charge** > **Solar** | [charge with your solar surplus](solar-charging.md) | yes, at first |
 | **Charge** > **Load shedding** | [protect your main breaker](load-shedding.md) | yes, at first |
 | **Charge** > **Vehicle** | [your car's battery and range](vehicle.md) | yes, at first |
-| **Connections** > **Network** | home Wi-Fi, access-point password, charger name (**Host name**), **Time server** | yes, at first |
+| **Connections** > **Network** | home Wi-Fi, access-point password, charger name (**Host name**), **Time server**; **Extra host names** | yes, at first; always for the extra names |
 | **Connections** > **MQTT** and **Measurements** | [your home's meter](home-meter.md) | yes, at first |
 | **Charger** > **Electrical installation** | [the three maximum currents, voltage level, cable detection](charger-settings.md), **Phase count**, **Voltage per phase** (230 V in Europe, 240 V in the US) | always |
 | **Charger** > **Safety** | [the charger's safety checks and fault counters](charger-settings.md#safety) | always |
 | **Charger** > **Energy counter** | total energy; **Import the controller total** takes over what the charger had counted before; **Reset the meter** sets it to zero, for good; [current calibration](charger-settings.md#current-calibration) | yes, at first |
 | **Charger** > **Firmware** | versions, [update](#update-the-firmware), **Charger screen**, [restart the controller](charger-settings.md#restart-the-controller), **Restart Nova**, **Factory reset** | yes, at first |
-| **Charger** > **Access** | installer password, [which pages ask for it](#choose-which-pages-ask-for-the-password), **Extra host names** | always |
+| **Charger** > **Access** | installer password, [which pages ask for it](#choose-which-pages-ask-for-the-password) | always |
 
 The voltage, the names and the time server apply after a restart: **Restart Nova** is on the same page.
 

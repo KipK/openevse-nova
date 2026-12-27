@@ -6,12 +6,12 @@ The "Installer" entry of Settings confuses: most other entries ask for the insta
 
 - Settings are grouped by subject. There is no "Installer" page any more:
   - **Charge**: Schedule, Solar, Load shedding, Vehicle.
-  - **Connections**: Network (Wi-Fi, access point password, host name, time server), MQTT, Measurements.
+  - **Connections**: Network (Wi-Fi, access point password, host names, time server), MQTT, Measurements.
   - **Charger**: Electrical installation, Safety, Energy counter, Firmware, Access.
 - The user chooses, page by page, whether the installer password is asked. By default it is asked everywhere except on Schedule. Reading the schedule stays free, as today.
 - Three pages always ask for it: **Access**, **Electrical installation** and **Safety**.
 - Nova enforces the choice, not only the web page.
-- **Extra host names** are on Access, not on Network: they say which web sites Nova trusts.
+- **Extra host names** are on Network, but always ask for the password, also while Network is open: they say which web sites Nova trusts.
 - A new address for the MQTT broker asks for the broker's password again. Today Nova sends the stored one to any new address.
 - The size limit of the web UI goes from 118,784 to 126,976 B, for this change and the two controller changes that follow.
 

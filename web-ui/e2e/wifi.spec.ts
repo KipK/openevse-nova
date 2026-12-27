@@ -22,6 +22,7 @@ async function prepare(page: Page, locale: 'fr' | 'en', outcome: 'list' | 'busy'
     nominal_voltage_mv: 230000, hostname: 'nova-garage', extra_host_names: [], wifi_ssid: 'Maison',
     wifi_psk_set: true, sntp_server: 'pool.ntp.org',
   } }));
+  await page.route('/api/v1/installer/host-names', route => route.fulfill({ json: { extra_host_names: [] } }));
   await page.route('/api/v1/installer/wifi-scan', route => {
     if (outcome === 'busy' || outcome === 'scan_failed') {
       return route.fulfill({ status: 503, json: { error: { code: outcome } } });

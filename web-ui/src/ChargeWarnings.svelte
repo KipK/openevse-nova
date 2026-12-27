@@ -15,7 +15,7 @@
   let selected = $state('');
   /** The page that holds the setting of a warning. */
   const fix: Record<string, string> = {
-    mqtt_config_unreadable: 'mqtt', system_config_unreadable: 'electrical', extra_host_names_dropped: 'access',
+    mqtt_config_unreadable: 'mqtt', system_config_unreadable: 'electrical', extra_host_names_dropped: 'network',
   };
   const description = $derived(t('warning_detail.' + selected));
 

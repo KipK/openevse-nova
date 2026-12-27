@@ -61,7 +61,8 @@ async function start({ link = 'charging', reads = [json(200, stored)] }: { link?
   const snapshot = state(0, link);
   fake.http.on('GET', '/api/v1/state', json(200, snapshot))
     .on('POST', login, json(200, { token: '0123456789abcdef0123456789abcdef' }))
-    .on('GET', system, ...reads);
+    .on('GET', system, ...reads)
+    .on('GET', '/api/v1/installer/host-names', json(200, { extra_host_names: [] }));
   render(App);
   await advance(0);
   fake.ws.last.accept();
