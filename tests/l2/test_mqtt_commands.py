@@ -116,8 +116,10 @@ def test_scenario_current_limit(chain):
     nothing is published on `command_refused`."""
     unit, sub = chain, chain["sub"]
     for limit in ("10000", "16000"):
-        mark, sent = sub.mark(), time.monotonic()
+        mark = sub.mark()
         _set(unit, "current_limit_ma", limit)
+        # From its arrival at the broker: starting `docker exec` takes up to a second on a loaded host.
+        sent = sub.wait(f"{SET}/current_limit_ma", limit, mark=mark, timeout_s=10).at
         got = sub.wait(f"{BASE}/current_limit_ma", limit, mark=mark, timeout_s=10)
         assert got.at - sent <= 2, f"published {got.at - sent:.1f} s after the command"
         assert state(unit)["limits"]["permanent_ma"] == int(limit)

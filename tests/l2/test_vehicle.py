@@ -17,9 +17,9 @@ from pathlib import Path
 
 import pytest
 
-from console_support import api, emu_log, pytest_missing, state, try_state, wait_kind
+from console_support import api, emu_log, pytest_missing, state, stats, try_state, wait_kind
 from mqtt_support import BASE, Broker, StubBroker, nvs_args, put, put_resource, settings, status_of, wait_state
-from shedding_support import POWER, Plant, Pub, cap_of, samples, sim_post
+from shedding_support import POWER, Plant, Pub, cap_of, samples, sim_post, wait_uptime
 from test_energy_meter import _first_state_after_boot
 from test_http import wait_until
 from test_mqtt_commands import FILTER, HOME_ASSISTANT, OPTIONS, REFUSED, SET, SUBSCRIBE_WAIT_S, _refused, _use
@@ -114,7 +114,9 @@ def _refusals(unit, mark: int) -> list[dict]:
 
 def _ask_soc_limit(unit, percent: int) -> int:
     """Asks a limit over MQTT, then a permanent limit whose effect shows that the command before it was handled. Returns
-    the observer's mark before both."""
+    the observer's mark before both. Nova takes at most 4 commands in any second of its clock, and this sends 3: the
+    second before them is left free."""
+    wait_uptime(unit, stats(unit)["uptime_ms"] + 1000)
     mark = unit["sub"].mark()
     unit["broker"].publish(SET_SOC, str(percent))
     for limit in (EV_A * 1000 - 1000, EV_A * 1000):

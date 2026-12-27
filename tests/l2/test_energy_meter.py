@@ -314,6 +314,25 @@ def _gu_frames(unit, offset: int) -> int:
     return relay_text(unit, offset).count(" $GU")
 
 
+def _read_while_another_is_pending(unit, controller: int) -> dict:
+    """A read with every answer of the controller delayed; a second read and an import find it `busy`. Returns its answer.
+    The delay stays under the second between two `$GG`: above it a `$GG` is always due, and `$GU` goes after every poll."""
+    assert _control(unit["relay_ctl"], "delay 900") == "ok"
+    try:
+        pending = {}
+        reader = threading.Thread(target=lambda: pending.update(_read(unit)))
+        reader.start()
+        time.sleep(0.2)
+        second = _read(unit)
+        assert second["controller_total_wh"] is None and second["import_wh"] is None, second
+        status, doc = api(unit, "POST", IMPORT, {"controller_total_wh": controller}, session=True, timeout=30)
+        assert (status, _code(doc)) == (503, "busy"), (status, doc)
+        reader.join(timeout=30)
+        return pending
+    finally:
+        assert _control(unit["relay_ctl"], "delay 0") == "ok"
+
+
 def test_scenario_energy_import_and_reset(three_phase):
     """Spec `energy-meter` "One import of the controller total", "An import is refused unless its inputs hold",
     "Installer meter reset" and `local-api` "Installer energy meter", with the relay's `--augment` answering `$GU` as the
@@ -372,21 +391,13 @@ def test_scenario_energy_import_and_reset(three_phase):
     assert (status, _code(doc)) == (409, "controller_total_changed"), (status, doc)
     assert _state(unit)["energy"]["total_wh"] == 0 and _read(unit)["import_allowed"] is True
 
-    # busy: the relay delays every answer, a read is pending, a second one finds the slot taken.
-    assert _control(unit["relay_ctl"], "delay 1500") == "ok"
-    try:
-        pending = {}
-        reader = threading.Thread(target=lambda: pending.update(doc=_read(unit)))
-        reader.start()
-        time.sleep(0.4)
-        second = _read(unit)
-        assert second["controller_total_wh"] is None and second["import_wh"] is None, second
-        status, doc = api(unit, "POST", IMPORT, {"controller_total_wh": controller}, session=True, timeout=30)
-        assert (status, _code(doc)) == (503, "busy"), (status, doc)
-        reader.join(timeout=30)
-        assert pending["doc"]["controller_total_wh"] == controller, pending
-    finally:
-        assert _control(unit["relay_ctl"], "delay 0") == "ok"
+    # busy: the relay delays every answer, a read is pending, a second one finds the slot taken. The pending one has its
+    # answer unless several of Nova's own frames, delayed too, come first and use up its 5 s: then once more.
+    for _ in range(3):
+        pending = _read_while_another_is_pending(unit, controller)
+        if pending["controller_total_wh"] is not None:
+            break
+    assert pending["controller_total_wh"] == controller, pending
     assert _state(unit)["energy"]["total_wh"] == 0, "the refused import changed the meter"
 
     # The import allowed again by the reset.
