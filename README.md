@@ -304,6 +304,7 @@ An item is ticked once it is done and verified at least on host tests (L1). Deta
 - [x] A click or a tap outside a window (Boost, charge limit, help and the like) closes it
 - [x] The progress bar of a firmware update shows what the charger has received
 - [x] Charger health: the controller's fault counters and safety checks, the name of each fault, and a message when a hot charger lowers its current ([guide](docs/en/troubleshooting.md#the-charger-health)); checked on a test charger, the heat only in the emulator
+- [x] The status block of the Charge screen is a gauge: it fills with the car's battery or the progress of the limit, with the icon and the colour of the state; checked in browsers, not yet with a real vehicle
 - [ ] Installer area and session history
 
 **M5: hardening**
