@@ -6,7 +6,7 @@ import re
 import time
 from collections.abc import Callable
 
-from .augment import AB_FW, INTERCEPTED, REWRITTEN, ControllerState
+from .augment import AB_FW, HOT_LEVELS, INTERCEPTED, REWRITTEN, ControllerState
 
 ESP_TO_EVSE = "ESP→EVSE"
 EVSE_TO_ESP = "EVSE→ESP"
@@ -119,6 +119,7 @@ class Relay:
         self.fr_boot_delay_s = fr_boot_delay_s
         # FIFO of in-flight commands toward the simulator: command name (from the ESP) or b'int' (ours)
         self.inflight: list[bytes] = []
+        self.at_due = False  # a hot controller's current changed by a `$SC`: `$AT` after its reply
         self.drop_n = 0
         self.delay_ms = 0
         self.corrupt_next = False
@@ -229,6 +230,11 @@ class Relay:
             self.log_event(f"heartbeat expired: fallback={self.ctl.hb_current} A, trigger=2")
         if amps is not None:
             await self._send_internal_sc(amps)
+            if self.ctl.hot:
+                await self._send_at()
+
+    async def _send_at(self) -> None:
+        await self._send(self.esp, EVSE_TO_ESP, with_checksum(self.ctl.at_body()) + b"\r", "injected")
 
     async def _send_internal_sc(self, amps: int) -> None:
         """Our own `$SC n V` to the simulator; works during a link cut (the cut is on the UART)."""
@@ -257,17 +263,18 @@ class Relay:
         await self._send(self.esp, EVSE_TO_ESP, with_checksum(b"$AB 00 " + AB_FW) + b"\r", "injected")
 
     async def _augment_esp(self, body: bytes, seq: bytes | None, with_chk: bool, raw: bytes) -> bool:
-        """Answer an augmented command. True when handled (not forwarded); the command is logged
-        `answered` before its reply, so the frame log keeps the ESP's commands in wire order."""
+        """Answer an augmented command. True when handled (not forwarded)."""
         name = body.split(b" ", 1)[0].upper()
         if name == b"$FR" and self.fr_boot_delay_s is not None:
             # The simulator answers `$OK` and never reboots (no `$AB`): the real controller does, and the link's
             # reboot handling is what a console `$FR` is for. The `$FR` itself is still forwarded.
             self._tasks.append(asyncio.create_task(self._fr_boot(self.fr_boot_delay_s)))
         if name == b"$SC":
-            tokens = body.split()
-            if len(tokens) >= 2 and tokens[1].isdigit() and (len(tokens) == 2 or tokens[2].upper() == b"V"):
-                self.ctl.note_sc(int(tokens[1]))
+            refusal = self._observe_sc(body)
+            if refusal is None:
+                return False
+            await self._answer(refusal, seq, with_chk, raw)
+            return True
         if name not in INTERCEPTED:
             return False
         if name == b"$SY" and body.split()[1:] == [b"165"]:
@@ -276,15 +283,30 @@ class Relay:
         if result is None:
             return False
         reply, sc = result
+        await self._answer(reply, seq, with_chk, raw)
+        if sc is not None:
+            await self._send_internal_sc(sc)
+        return True
+
+    def _observe_sc(self, body: bytes) -> bytes | None:
+        """Note the current of a `$SC n [V]`. Returns the refusal of a hot controller, None to forward it."""
+        tokens = body.split()
+        if len(tokens) < 2 or not tokens[1].isdigit() or not (len(tokens) == 2 or tokens[2].upper() == b"V"):
+            return None
+        before = self.ctl.applied
+        refusal = self.ctl.sc(int(tokens[1]))
+        self.at_due = bool(self.ctl.hot) and self.ctl.applied != before
+        return refusal
+
+    async def _answer(self, reply: bytes, seq: bytes | None, with_chk: bool, raw: bytes) -> None:
+        """The relay's own reply to an ESP command: the command is logged `answered` before it, so the frame log
+        keeps the ESP's commands in wire order."""
         self.log_frame(ESP_TO_EVSE, "answered", raw)
         if seq:
             reply += b" " + seq
         if with_chk or seq:
             reply = with_checksum(reply)
         await self._send(self.esp, EVSE_TO_ESP, reply + b"\r", "injected")
-        if sc is not None:
-            await self._send_internal_sc(sc)
-        return True
 
     # ---- ESP -> EVSE ---------------------------------------------------
     async def _on_esp_line(self, line: bytes, term: bytes) -> None:
@@ -371,11 +393,15 @@ class Relay:
         if is_response and self.delay_ms:
             await asyncio.sleep(self.delay_ms / 1000)
         await self._send(self.esp, EVSE_TO_ESP, out + add_term, "forwarded")
+        if kind == b"$SC" and self.at_due:
+            self.at_due = False
+            await self._send_at()
 
     def _rewrite(self, kind: bytes, line: bytes) -> bytes:
         body, _, chk = split_checksum(line)
         rewrite = {b"$GG": self.ctl.rewrite_gg, b"$GE": self.ctl.rewrite_ge, b"$GS": self.ctl.rewrite_gs,
-                   b"$GU": self.ctl.rewrite_gu, b"$GC": self.ctl.rewrite_gc, b"$AT": self.ctl.rewrite_at}[kind]
+                   b"$GU": self.ctl.rewrite_gu, b"$GC": self.ctl.rewrite_gc, b"$AT": self.ctl.rewrite_at,
+                   b"$GF": self.ctl.rewrite_gf, b"$GP": self.ctl.rewrite_gp}[kind]
         body = rewrite(body)
         return body if chk is None else with_checksum(body)
 
@@ -448,6 +474,16 @@ class Relay:
                 if not self.ctl:
                     return "err augment off"
                 return "ok " + self.ctl.state_text()
+            elif cmd == "hot":
+                if not self.ctl:
+                    return "err augment off"
+                if rest != "off" and rest not in HOT_LEVELS:
+                    return "err usage: hot half|quarter|off"
+                amps = self.ctl.set_hot(rest)
+                self.log_event(f"controller hot: {rest}")
+                if amps is not None:
+                    await self._send_internal_sc(amps)
+                    await self._send_at()
             elif cmd == "reboot":
                 if not self.ctl:
                     return "err augment off"

@@ -399,3 +399,90 @@ async def test_integration_fake_simulator_session():
         st = await rig.ctl("state")
         assert "hb_expired=1" in st and "commanded=6" in st
         assert await rig.evse.wait_rx(with_chk(b"$SC 6 V") + b"\r")
+
+
+# ---- m3-controller-health: `$GF` in hexadecimal and the "hot" controller ----------------------------------------
+def test_gf_counts_in_hexadecimal():
+    c = ControllerState(FakeClock())
+    assert c.rewrite_gf(b"$OK 0 14 0") == b"$OK 0 e 0"
+    assert c.rewrite_gf(b"$OK 254 255 16") == b"$OK fe ff 10"
+    assert c.rewrite_gf(b"$NK") == b"$NK"
+
+
+@pytest.mark.parametrize("max_amps,level,applied", [(32, "half", 16), (32, "quarter", 8), (24, "half", 12),
+                                                   (24, "quarter", 6), (16, "quarter", 6)])
+def test_hot_lowers_to_a_part_of_the_maximum(max_amps, level, applied):
+    c = ControllerState(FakeClock(), max_amps=max_amps)
+    assert c.set_hot(level) == applied and c.applied == applied
+    assert c.set_hot(level) is None  # no change of current
+    assert c.set_hot("off") == max_amps and c.applied == max_amps
+
+
+def test_hot_raises_a_low_current_and_cooling_restores_the_maximum():
+    c = ControllerState(FakeClock(), max_amps=24)
+    assert c.sc(6) is None
+    assert c.set_hot("half") == 12
+    assert c.sc(8) is None and c.set_hot("off") == 24
+
+
+def test_hot_refuses_a_raise_and_accepts_a_decrease():
+    c = ControllerState(FakeClock())
+    c.set_hot("half")
+    assert c.sc(20) == b"$NK 16" and c.applied == 16
+    assert c.sc(16) is None
+    assert c.sc(10) is None and c.applied == 10
+    assert c.sc(12) == b"$NK 10"
+    c.set_hot("off")
+    assert c.sc(20) is None and c.applied == 20
+
+
+def test_hot_rewrites_gp_gc_ge_and_at():
+    c = ControllerState(FakeClock())
+    assert c.rewrite_gp(b"$OK 250 251 0 0") == b"$OK 250 251 0 0"  # cold: the simulator's
+    c.set_hot("quarter")
+    assert c.rewrite_gp(b"$OK 250 251 0 0") == b"$OK 690 690 0 0"
+    assert c.rewrite_gc(b"$OK 6 80 32 32") == b"$OK 6 80 8 32"
+    assert c.rewrite_ge(b"$OK 32 0") == b"$OK 8 0001"
+    assert c.rewrite_at(b"$AT 03 03 32 0000").split()[3] == b"8"
+    c.set_hot("half")
+    assert c.rewrite_gp(b"$OK 250 251 0 0") == b"$OK 660 660 0 0"
+    c.reboot()
+    assert c.hot is None and c.rewrite_gp(b"$OK 250 251 0 0") == b"$OK 250 251 0 0"
+
+
+@arun
+async def test_hot_on_the_wire():
+    """`hot` sends the simulator its current and the ESP an `$AT`; a raise is `$NK <applied>` with the sequence id and
+    stays off the simulator; an accepted decrease is followed by an `$AT`; `hot off` restores the maximum."""
+    async with Rig(strict=True, augment=True, clock=FakeClock()) as rig:
+        await rig.esp.send(Rig.frame("$GS :01"))
+        assert await rig.evse.wait_rx(b"$GS^")
+        await rig.evse.send(b"$OK 03 10 03 0140\r")
+        assert await rig.esp.wait_rx(b"$OK 03 10 03 4140 :01^")
+
+        assert await rig.ctl("hot quarter") == "ok"
+        assert await rig.evse.wait_rx(Rig.frame("$SC 8 V"))
+        assert await rig.esp.wait_rx(Rig.frame("$AT 03 03 8 4140"))
+        await rig.evse.send(b"$OK 8\r")  # the reply to the relay's own `$SC`
+
+        assert body_of(await ask(rig, "$SC 16 V", "02")) == "$NK 8 :02"
+        assert b"$SC 16" not in rig.evse.rx
+
+        await rig.esp.send(Rig.frame("$SC 6 V :03"))
+        assert await rig.evse.wait_rx(Rig.frame("$SC 6 V"))
+        await rig.evse.send(b"$OK 6\r")
+        assert await rig.esp.wait_rx(Rig.frame("$OK 6 :03") + Rig.frame("$AT 03 03 6 4140"))
+        assert " hot=quarter " in await rig.ctl("state")
+
+        assert await rig.ctl("hot off") == "ok"
+        assert await rig.evse.wait_rx(Rig.frame("$SC 32 V"))
+        assert await rig.esp.wait_rx(Rig.frame("$AT 03 03 32 4140"))
+
+
+@arun
+async def test_hot_needs_augment_and_a_known_level():
+    async with Rig(strict=True, augment=True, clock=FakeClock()) as rig:
+        assert (await rig.ctl("hot")).startswith("err usage")
+        assert (await rig.ctl("hot very")).startswith("err usage")
+    async with Rig(strict=True) as rig:
+        assert await rig.ctl("hot half") == "err augment off"

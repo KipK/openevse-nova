@@ -29,7 +29,8 @@ Line-based TCP on the control port; each command gets one reply line, `ok` or `e
 | `cut <seconds>` | no bytes pass in either direction for that long; traffic during the cut is lost |
 | `strict on\|off` | toggle strict framing |
 | `status` | connection state and pending faults |
-| `state` | (`--augment`) `ok hb_interval= hb_current= hb_trigger= hb_expired= locked= boot_lock= voltage_mv= flags= commanded=` |
+| `state` | (`--augment`) `ok hb_interval= hb_current= hb_trigger= hb_expired= locked= boot_lock= voltage_mv= flags= evse_state= hot= commanded=` |
+| `hot half\|quarter\|off` | (`--augment`) the controller's thermal throttling, see below |
 | `reboot [lock\|nolock] [volatile-hb] [no-ab]` | (`--augment`) simulated controller reboot: sends `$AB 00 8.2.3` to the ESP; keeps the heartbeat interval/current (EEPROM), clears the trigger and restarts the timer, resets voltage and re-locks (`volatile-hb` also clears the heartbeat); `nolock` also disables the boot lock (flag 0x2000), `lock` re-enables it; `no-ab` is a lost reboot notice: everything above happens (the `$SV` voltage is forgotten, the lock flag is applied as asked) but no `$AB` is sent, so only the link's own checks (the `$GG` voltage, the boot-lock flag in `$GS`) can notice the reboot, e.g. `reboot nolock no-ab` |
 
 Example: `printf 'inject esp $AB 00 9.0.0.core\n' | nc -q1 127.0.0.1 5558`
@@ -64,6 +65,16 @@ everything else is forwarded as before. Bad checksums still get `$NK^21`. Contro
 | `$SB` | `$OK 0`, clears the boot lock; `$OK 1` (refused) if the last state seen from the simulator (`$GS`/`$AT`) is a fault state 0x04-0x11. While locked (after start and after `reboot`) the vflags of the simulator's `$GS` reply and of async `$AT` carry 0x4000, which is what makes a link send `$SB` |
 | `$FR` | forwarded to the simulator (its `$OK`, no reboot, no `$AB`), then the controller's reboot after `--fr-boot-delay` seconds: `$AT 00 00 16 4000` (the boot state `Init()` forces, boot lock flag) and `$AB 00 8.2.3` (default 5; the controller source puts it at about 4.5 to 9 s, unmeasured), the boot lock back (`state`: `locked`) |
 | `$FF <letter> <0\|1>` | `$OK`, updates the flags word (letters B D F G L O P R T V Z, E accepted without a flag); anything else `$NK`. With `--no-button` (a controller built without `BTN_MENU`, as the 9.x Wi-Fi builds) `$FF B` gets `$NK` too, with the sequence id, and changes nothing. `$GE` flags field (`%04x`) is replaced by this word (initial 0001) |
+
+| `$GF` reply | the simulator's three fault counts, printed in decimal, are re-printed in hexadecimal as the controller does (`%x %x %x`) |
+
+**Hot controller** (`hot half`, `hot quarter`, `hot off`; change `m3-controller-health`, facts F2 to F5). Going hot lowers
+the current to a half or a quarter of the maximum (32 A: 16 or 8 A; 6 A at least), even when the ESP asked for less, and
+`hot off` puts it back to the maximum. Each change sends `$SC <n> V` to the simulator and `$AT` to the ESP. While hot, a
+`$SC` above the current applied is answered `$NK <applied>` and not forwarded; one at or below it is forwarded (a lower one
+is followed by an `$AT`); the `$GP` ambient sensors read 66.0 (half) or 69.0 °C (quarter); `$GC` field 3, `$GE` field 1 and
+`$AT` carry the current applied. It does not wait for a charge (the controller throttles only while charging), and a
+`reboot` or `$FR` ends it.
 
 Differences from the real controller: the boot lock only changes the reported state (`state`: `locked`), the
 simulator is not told to stop charging; `$SV` is rejected unless it is one integer.

@@ -2,7 +2,8 @@
 
 Pure state machine (no I/O, injectable clock). Implemented from the observable behaviour of the
 controller firmware 8.2.x (rapi_proc.cpp, J1772EvseController.cpp): heartbeat supervision
-(`$SY`, `$GY`), voltage (`$SV`), boot lock (`$SB`), feature flags (`$FF`, `$GE`).
+(`$SY`, `$GY`), voltage (`$SV`), boot lock (`$SB`), feature flags (`$FF`, `$GE`), fault counters (`$GF`) and the
+current lowered by a hot controller (`hot`).
 """
 from __future__ import annotations
 
@@ -35,7 +36,10 @@ FF_NO_FLAG = "E"  # command echo: accepted, no persistent flag bit
 AB_FW = b"8.2.3"  # firmware version announced by a simulated reboot (`$AB 00 <fw>`)
 INTERCEPTED = (b"$GY", b"$SY", b"$SV", b"$SB", b"$FF")
 VFLAG_BOOT_LOCK = 0x4000  # `$GS` / `$AT` vflags: locked at boot until `$SB`
-REWRITTEN = (b"$GG", b"$GE", b"$GS", b"$GU", b"$GC")
+REWRITTEN = (b"$GG", b"$GE", b"$GS", b"$GU", b"$GC", b"$GF", b"$GP")
+# A hot controller, level -> (part of its maximum, ambient temperature in 0.1 degC): design F2 of m3-controller-health.
+HOT_LEVELS = {"half": (2, 660), "quarter": (4, 690)}
+MIN_AMPS = 6
 
 
 def _int(token: bytes) -> int | None:
@@ -74,7 +78,9 @@ class ControllerState:
         if volatile_hb:
             self.hb_interval = self.hb_current = 0
         self.hb_trigger = 0
+        self.hot: str | None = None  # a `HOT_LEVELS` key
         self.evse_state: int | None = None  # last state seen from the simulator ($GS / $AT)
+        self.pilot_state, self.vflags = b"01", b"0000"  # likewise, for the relay's own `$AT`
         self.last_pulse = self.clock()
         self.voltage_mv: int | None = None
         self._vlocked = True
@@ -101,6 +107,33 @@ class ControllerState:
     def note_sc(self, amps: int) -> None:
         self.commanded = amps
 
+    @property
+    def applied(self) -> int:
+        """The current in force: the last one commanded, the maximum before any."""
+        return self.max_amps if self.commanded is None else self.commanded
+
+    def sc(self, amps: int) -> bytes | None:
+        """A `$SC` from the ESP: the refusal of a hot controller to raise the current, else None (noted)."""
+        if self.hot and amps > self.applied:
+            return b"$NK %d" % self.applied
+        self.note_sc(amps)
+        return None
+
+    def set_hot(self, level: str) -> int | None:
+        """Go hot (`half`, `quarter`) or cool down (`off`), whatever was commanded before. Returns the current to
+        force, None when it does not change."""
+        before, was = self.applied, self.hot
+        self.hot = None if level == "off" else level
+        if self.hot == was:
+            return None
+        self.commanded = max(MIN_AMPS, self.max_amps // HOT_LEVELS[level][0]) if self.hot else self.max_amps
+        return None if self.commanded == before else self.commanded
+
+    def at_body(self) -> bytes:
+        """`$AT <state> <pilot> <amps> <vflags>` for a change of current."""
+        state = 1 if self.evse_state is None else self.evse_state
+        return b"$AT %02x %s %d %s" % (state, self.pilot_state, self.applied, self._with_lock_vflag(self.vflags))
+
     def triple(self) -> bytes:
         return b"%d %d %d" % (self.hb_interval, self.hb_current, self.hb_trigger)
 
@@ -110,7 +143,7 @@ class ControllerState:
                 f"boot_lock={int(self.boot_lock_enabled)} "
                 f"voltage_mv={'-' if self.voltage_mv is None else self.voltage_mv} flags={self.flags:04x} "
                 f"evse_state={'-' if self.evse_state is None else format(self.evse_state, '02x')} "
-                f"commanded={'-' if self.commanded is None else self.commanded}")
+                f"hot={self.hot or 'off'} commanded={'-' if self.commanded is None else self.commanded}")
 
     # ---- heartbeat expiry ----------------------------------------------
     def tick(self) -> tuple[bool, int | None]:
@@ -214,9 +247,12 @@ class ControllerState:
         """`$OK <min> <hw max> <pilot> <max>`: the fourth field is the controller's configured maximum (EEPROM,
         changed only by `$SC n M`, `rapi_proc.cpp` `$GC`). The simulator reports its last `$SC` instead (volatile
         or not, and the relay's own heartbeat fallback), so Nova would read each decrease as a lower controller
-        maximum and never raise the current again. Report `max_amps` (32), the controller default."""
+        maximum and never raise the current again. Report `max_amps` (32), the controller default. While hot, the
+        third field is the lowered current."""
         parts = body.split(b" ")
         if len(parts) == 5 and parts[0] == b"$OK":
+            if self.hot:
+                parts[3] = b"%d" % self.applied
             parts[4] = b"%d" % self.max_amps
             return b" ".join(parts)
         return body
@@ -251,15 +287,19 @@ class ControllerState:
         parts = body.split(b" ")
         if parts[0] == b"$OK" and len(parts) == 5:
             self._observe(parts[1])
+            self.pilot_state, self.vflags = parts[3], parts[4]
             parts[4] = self._with_lock_vflag(parts[4])
             return b" ".join(parts)
         return body
 
     def rewrite_at(self, body: bytes) -> bytes:
-        """`$AT <state> <pilot> <amps> <vflags>` (async): same."""
+        """`$AT <state> <pilot> <amps> <vflags>` (async): same; while hot, the amps are the lowered current."""
         parts = body.split(b" ")
         if parts[0] == b"$AT" and len(parts) == 5:
             self._observe(parts[1])
+            self.pilot_state, self.vflags = parts[2], parts[4]
+            if self.hot:
+                parts[3] = b"%d" % self.applied
             parts[4] = self._with_lock_vflag(parts[4])
             return b" ".join(parts)
         return body
@@ -268,5 +308,22 @@ class ControllerState:
         """`$OK <amps> <flags>`: the flags word is the relay's (the simulator reports error flags there)."""
         parts = body.split(b" ")
         if parts[0] == b"$OK" and len(parts) >= 2:
-            return b"$OK " + parts[1] + b" %04x" % self.flags
+            amps = b"%d" % self.applied if self.hot else parts[1]
+            return b"$OK " + amps + b" %04x" % self.flags
+        return body
+
+    def rewrite_gp(self, body: bytes) -> bytes:
+        """`$OK <ds3231> <mcp9808> <tmp007>`: while hot, the two ambient sensors read the hot temperature."""
+        parts = body.split(b" ")
+        if self.hot and parts[0] == b"$OK" and len(parts) >= 3:
+            parts[1] = parts[2] = b"%d" % HOT_LEVELS[self.hot][1]
+            return b" ".join(parts)
+        return body
+
+    def rewrite_gf(self, body: bytes) -> bytes:
+        """The controller prints its three fault counts in hexadecimal (`rapi_proc.cpp` `$GF`, `%x %x %x`); the
+        simulator prints decimal."""
+        parts = body.split(b" ")
+        if len(parts) == 4 and parts[0] == b"$OK" and all(p.isdigit() for p in parts[1:]):
+            return b"$OK " + b" ".join(b"%x" % int(p) for p in parts[1:])
         return body
