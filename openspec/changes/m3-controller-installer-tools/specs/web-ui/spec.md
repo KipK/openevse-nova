@@ -60,7 +60,11 @@ The web UI SHALL offer an installer a switch for each safety check and the boot 
 
 #### Scenario: Temperature or over-current check off
 - **WHEN** the installer turns the temperature check or the over-current check off
-- **THEN** the UI says that, on some controllers, the other one goes off too, and sends nothing before the confirmation
+- **THEN** the UI says that, on some controllers, the other one goes off and on with it, and sends nothing before the confirmation
+
+#### Scenario: Over-current check on while the temperature check is off
+- **WHEN** both read off and turning the over-current check on is answered 409 `command_refused`
+- **THEN** the UI says to turn the temperature check on first
 
 #### Scenario: Self-test off
 - **WHEN** the installer turns the GFCI self-test off

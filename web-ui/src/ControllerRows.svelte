@@ -80,7 +80,11 @@
       if (off && error.code === 'controller_state_unknown' && (lockOff || name === 'service_level')) return t('ctl.err_timer');
       return t(off && name === 'cable_detection' ? 'ctl.err_leave_off' : 'ctl.err_not_ready');
     }
-    if (error.code === 'command_refused') return t('ctl.err_refused');
+    if (error.code === 'command_refused') {
+      // Either flag makes it read off: with the temperature check off, nothing shows that it is on.
+      const hidden = name === 'over_current' && value === true && controller.stored?.temperature?.value === false;
+      return t(hidden ? 'ctl.err_temperature' : 'ctl.err_refused');
+    }
     if (error.code === 'vehicle_connected') return t(unplug);
     if (error.code === 'limits_not_set') return t('ctl.err_limits');
     if (error.code === 'limit_out_of_range') {

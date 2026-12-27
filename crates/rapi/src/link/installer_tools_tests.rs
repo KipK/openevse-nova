@@ -190,6 +190,22 @@ fn scenario_two_checks_on_one_flag() {
     }
 }
 
+/// With two flags, both set: the over-current check is not shown on before the other one is.
+#[test]
+fn over_current_check_is_seen_on_only_with_the_temperature_check() {
+    let mut h = ready(|c| c.ge_flags = LEVEL_2_SET | 0x4400);
+    submit(&mut h, SetSafetyCheck(OverCurrent, true)).unwrap();
+    assert_eq!(outcome(&h), Some(Refused));
+    let shown = |h: &Harness| h.link.snapshot().check_state(OverCurrent);
+    assert_eq!(
+        (h.ctl.ge_flags, shown(&h)),
+        (LEVEL_2_SET | 0x0400, CheckState::Off)
+    );
+    h.advance(3500);
+    submit(&mut h, SetSafetyCheck(Temperature, true)).unwrap();
+    assert_eq!((outcome(&h), shown(&h)), (Some(Applied), CheckState::On));
+}
+
 /// "Current out of range": also with a grant that is over, and a charger that is held.
 #[test]
 fn scenario_a_command_that_cannot_be_encoded_is_invalid() {

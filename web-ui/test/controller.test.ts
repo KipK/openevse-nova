@@ -216,10 +216,10 @@ const sentences: [string, string, string, string, string][] = [
   ['stuck_relay', 'Stuck relay check', '',
     'If the relay is stuck, the plug can be live now, even without a vehicle, and nothing in the charger can cut it. Switch the circuit off at the breaker and have the relay checked.',
     'Si le relais est collé, la prise peut être sous tension en ce moment, même sans véhicule, et rien dans la borne ne peut la couper. Coupez le circuit au disjoncteur et faites vérifier le relais.'],
-  ['temperature', 'Temperature check', '', 'The charger no longer reduces or stops the charge when it is too hot. On some controllers, the overcurrent check goes off too.',
-    'La borne ne réduit plus et n’arrête plus la charge quand elle est trop chaude. Sur certains contrôleurs, le contrôle de surintensité se désactive aussi.'],
-  ['over_current', 'Overcurrent check', '', 'The charger no longer stops a vehicle that draws more than allowed. On some controllers, the temperature check goes off too.',
-    'La borne n’arrête plus un véhicule qui tire plus que le courant autorisé. Sur certains contrôleurs, le contrôle de température se désactive aussi.'],
+  ['temperature', 'Temperature check', '', 'The charger no longer reduces or stops the charge when it is too hot. On some controllers, the overcurrent check goes off and on with it.',
+    'La borne ne réduit plus et n’arrête plus la charge quand elle est trop chaude. Sur certains contrôleurs, le contrôle de surintensité s’arrête et se réactive avec lui.'],
+  ['over_current', 'Overcurrent check', '', 'The charger no longer stops a vehicle that draws more than allowed. On some controllers, the temperature check goes off and on with it.',
+    'La borne n’arrête plus un véhicule qui tire plus que le courant autorisé. Sur certains contrôleurs, le contrôle de température s’arrête et se réactive avec lui.'],
   ['boot_lock', 'Start-up lock', '',
     'After a restart, the charger may start a charge by itself, even in Off or paused, at its own maximum, until Nova takes over.',
     'Après un redémarrage, la borne peut lancer seule une charge, même en mode Arrêt ou en pause, à son propre maximum, jusqu’à ce que Nova reprenne la main.'],
@@ -262,6 +262,14 @@ async function turnOff(label: string) {
   await click(box(label));
   await click(button('Turn off'));
 }
+
+it('asks for the temperature check first when the overcurrent check cannot be seen on', async () => {
+  const both = settings({ temperature: { value: false }, over_current: { value: false } });
+  await start({ page: 'safety', doc: both, script: answer(controller, apiError(409, 'command_refused')) });
+  await click(box('Overcurrent check'));
+  expect(puts()).toEqual([{ over_current: true }]);
+  expect(has('Turn the temperature check on first.')).toBe(true);
+});
 
 it.each([['en', 'Restart the controller before the next charge.'], ['fr', 'Redémarrez le contrôleur avant la prochaine charge.']])(
   'asks in %s for a restart after the self-test is turned off', async (lang, sentence) => {
