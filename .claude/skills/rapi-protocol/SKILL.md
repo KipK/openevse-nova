@@ -52,6 +52,7 @@ Full evidence is in `.local/docs/audit-m0-existing-firmware.md` §3. Source of t
 - v8.2 also PP-clamps a persisted `$SC n` (and writes the clamped value); v9 clamps only `$SC n V`. `$GE` bit 0x0040 is AUTO_START_DISABLED on v8.2 but PP_AUTO_AMPACITY on v9.
 - v9 prints a `0\r\n` junk line after `$AB`; v8.2 does not.
 - Front button `$AN`: present on v8.2 (`BTN_MENU`). In 9.0.0 it is only in `noWiFi` builds.
+- `$FF B` and the button code are compiled together (`BTN_MENU`, v8.2.3 and 9.0.0), so Nova takes `$FF B 0` refused with the sequence id as "no button", from generation 8 on (`m3-restart-without-button` D1, D2; a silent or bare `$NK` proves nothing). At each new controller generation, check in `rapi_proc.cpp` and `main.cpp` that both are still under the same switch: a build that refuses the letter but keeps the button would let Nova undo a press.
 - v9 has PP auto-ampacity compiled in but off at runtime (`$FF P 1`), and no EU/EmonEVSE environment.
 
 ## Testing
