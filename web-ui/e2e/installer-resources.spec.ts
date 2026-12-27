@@ -2,9 +2,12 @@
 import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 import axe from 'axe-core';
+import { parse } from 'yaml';
 import { extractFixtures } from '../scripts/fixtures-lib.mjs';
 
-const { states, info } = extractFixtures(readFileSync(new URL('../../api/openapi.yaml', import.meta.url), 'utf8'));
+const openapi = readFileSync(new URL('../../api/openapi.yaml', import.meta.url), 'utf8');
+const { states, info } = extractFixtures(openapi);
+const paths = parse(openapi).paths;
 const limit = { max_current_ma: 32000, phases: 1, phases_defaulted: false, saved: true, apply_pending: false };
 const vehicle = {
   soc_topic: '', range_topic: '', range_unit: 'km', charge_time_left_topic: '', charge_limit_topic: '', mqtt_state: 'connected', refused: [],
@@ -53,6 +56,11 @@ async function serve(page: Page, pages: string[] = ['schedule']) {
     json: { hostname: 'nova-garage', wifi_ssid: 'Maison', wifi_psk_set: true, sntp_server: 'pool.ntp.org' },
   }));
   await page.route('/api/v1/installer/vehicle', route => route.fulfill({ json: vehicle }));
+  for (const name of ['controller', 'controller/calibration', 'controller/display']) {
+    const path = '/api/v1/installer/' + name;
+    const [answer] = Object.values(paths[path].get.responses['200'].content['application/json'].examples) as { value: object }[];
+    await page.route(path, route => route.fulfill({ json: answer.value }));
+  }
   return {
     requests,
     open(next: string[]) {
@@ -97,7 +105,7 @@ for (const [width, height] of [[360, 640], [1280, 720]] as const) {
           await expect(page.getByRole('heading', { level: 2 })).toHaveText(french
             ? ['Préférences', 'Charge', 'Connexions', 'Borne', 'À venir']
             : ['Preferences', 'Charge', 'Connections', 'Charger', 'Coming later']);
-          await expect(page.getByRole('img', { name: french ? 'Mot de passe demandé' : 'Password required' })).toHaveCount(10);
+          await expect(page.getByRole('img', { name: french ? 'Mot de passe demandé' : 'Password required' })).toHaveCount(11);
           await check(page, `settings-${name}`, width);
 
           await page.goto('/#access');
@@ -107,8 +115,14 @@ for (const [width, height] of [[360, 640], [1280, 720]] as const) {
           await expect(page.locator('[id="access.firmware"]')).toBeVisible();
           await check(page, `access-${name}`, width);
           await page.goto('/#electrical');
-          await expect(page.getByLabel(french ? 'Courant maximal (A)' : 'Maximum current (A)')).toHaveValue('32');
+          await expect(page.getByLabel(french ? 'Courant maximal du circuit (A)' : 'Maximum current of the circuit (A)')).toHaveValue('32');
           await check(page, `electrical-${name}`, width);
+          await page.goto('/#safety');
+          await expect(page.getByRole('checkbox')).toHaveCount(8);
+          await check(page, `safety-${name}`, width);
+          await page.goto('/#energy');
+          await expect(page.locator('#ctl-scale')).toHaveValue('220');
+          await check(page, `energy-${name}`, width);
           await page.goto('/#network');
           await expect(page.locator('#wifi-ssid')).toHaveValue('Maison');
           await check(page, `network-${name}`, width);
@@ -182,7 +196,7 @@ test('the installer maximum: saved, then changed on the unit', async ({ page }) 
   const unit = await serve(page);
   await page.goto('/#electrical');
   await unlock(page, false);
-  const current = page.getByLabel('Maximum current (A)');
+  const current = page.getByLabel('Maximum current of the circuit (A)');
   await expect(current).toHaveValue('32');
   await current.fill('16');
   await current.press('Enter');

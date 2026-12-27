@@ -1,4 +1,5 @@
 // The contract's examples and their derived variants (scripts/fixtures-lib.mjs), parsed from api/openapi.yaml at test time.
+import { parse } from 'yaml';
 import openapi from '../../../api/openapi.yaml?raw';
 import { extractFixtures } from '../../scripts/fixtures-lib.mjs';
 
@@ -47,4 +48,10 @@ export function stubHostname(host: string, vi: { stubGlobal(name: string, value:
     },
     set(target, prop, value) { return Reflect.set(target, prop, value, target); },
   }));
+}
+
+/** The first example of what `GET path` answers. */
+export function answerFixture(path: string): Json {
+  const answer = parse(openapi).paths[path].get.responses['200'].content['application/json'];
+  return structuredClone((Object.values(answer.examples)[0] as { value: Json }).value);
 }

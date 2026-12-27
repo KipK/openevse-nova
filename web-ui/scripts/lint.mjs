@@ -21,7 +21,7 @@ const STORAGE_METHODS = new Set(['getItem', 'setItem', 'removeItem']);
 const TEXT_ATTRIBUTES = new Set(['title', 'aria-label', 'aria-description', 'aria-valuetext', 'aria-placeholder', 'aria-roledescription', 'placeholder', 'alt']);
 /** Component props that carry a code or an identifier, never text. Extend it when a component adds such a prop. */
 const COMPONENT_NON_TEXT = new Set([
-  'class', 'id', 'type', 'name', 'href', 'src', 'for', 'role', 'lang', 'dir', 'key', 'style', 'rel', 'target', 'method', 'action',
+  'class', 'id', 'part', 'type', 'name', 'href', 'src', 'for', 'role', 'lang', 'dir', 'key', 'style', 'rel', 'target', 'method', 'action',
   'autocomplete', 'inputmode', 'pattern', 'min', 'max', 'step', 'tabindex', 'variant', 'tone', 'level', 'kind', 'size', 'align',
   'color', 'icon', 'orientation', 'to', 'unsaved', 'topic',
 ]);

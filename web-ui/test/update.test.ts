@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/sve
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App from '../src/App.svelte';
 import { setLang } from '../src/lib/i18n.svelte';
-import { apiError, infoFixture, installFakeApi, json, networkError, silence, stateFixture, text, type FakeApi, type Reply } from './fake';
+import { answerFixture, apiError, infoFixture, installFakeApi, json, networkError, silence, stateFixture, text, type FakeApi, type Reply } from './fake';
 import { FakeUpload } from './fake/xhr';
 
 const advance = vi.advanceTimersByTimeAsync;
@@ -77,6 +77,7 @@ async function start(name = 'charging', login = true, info = oldInfo(), limits =
   // The first reply answers the boot read, the others the reads during an upload.
   fake.http.on('GET', '/api/v1/state', json(200, snapshot), ...reads)
     .on('GET', '/api/v1/installer/limits', limits)
+    .on('GET', '/api/v1/installer/controller/display', json(200, answerFixture('/api/v1/installer/controller/display')))
     .on('POST', '/api/v1/auth/login', json(200, { token: '0123456789abcdef0123456789abcdef' }));
   render(App);
   await advance(0);

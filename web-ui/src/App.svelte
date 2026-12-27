@@ -4,6 +4,7 @@
   import ChargeWarnings from './ChargeWarnings.svelte';
   import Settings, { planned } from './Settings.svelte';
   import Access from './Access.svelte';
+  import ControllerRows from './ControllerRows.svelte';
   import Electrical from './Electrical.svelte';
   import Firmware from './Firmware.svelte';
   import Gate from './Gate.svelte';
@@ -210,8 +211,12 @@
             <Measurements {connection} {now} />
           {:else if page === 'electrical'}
             <Electrical {connection} {now} />
+          {:else if page === 'safety'}
+            <ControllerRows {connection} rows={['gfi_self_test', 'diode', 'vent', 'ground', 'stuck_relay', 'temperature',
+              'over_current', 'boot_lock', 'fault_counters']} />
           {:else if page === 'energy'}
             <InstallerEnergy {connection} />
+            <ControllerRows {connection} part="/calibration" rows={['current_calibration']} />
           {:else if page === 'firmware'}
             <Firmware {connection} {now} />
           {:else}

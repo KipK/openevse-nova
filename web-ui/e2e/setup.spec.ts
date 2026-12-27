@@ -125,7 +125,7 @@ test('scenario_setup_without_internet', async ({ page }) => {
   await page.getByLabel('Confirm new password', { exact: true }).fill(password);
   await page.getByRole('button', { name: 'Create installer password' }).click();
   await page.getByRole('button', { name: 'Skip this step' }).click();
-  await page.getByLabel('Maximum current (A)').fill('16');
+  await page.getByLabel('Maximum current of the circuit (A)').fill('16');
   await page.getByRole('checkbox').check();
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await page.getByRole('button', { name: 'Scan', exact: true }).click();
@@ -167,7 +167,7 @@ for (const [width, height] of [[390, 844], [1280, 720]] as const) {
         await expect(heading('Mot de passe du point d’accès')).toBeVisible();
         await capture(page, 'ap-password');
         await button('Passer cette étape').click();
-        await page.getByLabel('Courant maximal (A)').fill('16');
+        await page.getByLabel('Courant maximal du circuit (A)').fill('16');
         await capture(page, 'limits');
         await page.getByRole('checkbox').check();
         await button('Enregistrer').click();
@@ -214,7 +214,7 @@ for (const [width, height] of [[390, 844], [1280, 720]] as const) {
           await commissioning.getByLabel('Mot de passe installateur', { exact: true }).fill(password);
           await commissioning.getByRole('button', { name: 'Déverrouiller' }).click();
           await expect(commissioning.getByText(warning, { exact: false })).toBeVisible();
-          await commissioning.getByLabel('Courant maximal (A)').fill('16');
+          await commissioning.getByLabel('Courant maximal du circuit (A)').fill('16');
           await capture(commissioning, step);
         } finally {
           await commissioning.close();

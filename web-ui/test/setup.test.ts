@@ -110,13 +110,13 @@ it('scenario_fresh_unit', async () => {
   expect(sent('PUT', apPassword)[0]?.headers.authorization).toBe(`Bearer ${token}`);
   expect(heading('Installer maximum')).toBeTruthy();
   expect(screen.getByText(/Hardware maximum.* A/)).toBeTruthy();
-  await fireEvent.input(field('Maximum current (A)'), { target: { value: '16' } });
+  await fireEvent.input(field('Maximum current of the circuit (A)'), { target: { value: '16' } });
   // scenario_commissioning_step: single-phase is preselected and three-phase can be chosen.
   expect(screen.getByRole<HTMLInputElement>('radio', { name: 'Single-phase' }).checked).toBe(true);
   expect(screen.getByRole<HTMLInputElement>('radio', { name: 'Three-phase' }).checked).toBe(false);
   expect(screen.getByText(/every phase of the charger with a balanced load.*per phase/)).toBeTruthy();
   expect(button('Save').disabled).toBe(true);
-  await fireEvent.submit(field('Maximum current (A)').form!);
+  await fireEvent.submit(field('Maximum current of the circuit (A)').form!);
   expect(sent('PUT', limits)).toHaveLength(0);
   await fireEvent.click(screen.getByRole('checkbox', { name: 'I confirm commissioning.' }));
   await click('Save');
@@ -155,7 +155,7 @@ it('scenario_reload_mid_setup', async () => {
   expect(heading('Continue setup')).toBeTruthy();
   await logIn();
   expect(heading('Installer maximum')).toBeTruthy();
-  await fireEvent.input(field('Maximum current (A)'), { target: { value: '16' } });
+  await fireEvent.input(field('Maximum current of the circuit (A)'), { target: { value: '16' } });
   await fireEvent.click(screen.getByRole('checkbox'));
   await click('Save');
   expect(heading('Connect to Wi-Fi')).toBeTruthy();
@@ -352,7 +352,7 @@ async function openCommissioning(name: string, result: Reply, ...rereads: Reply[
   await start(name);
   await logIn();
   expect(heading('Installer maximum')).toBeTruthy();
-  const maximum = field('Maximum current (A)');
+  const maximum = field('Maximum current of the circuit (A)');
   await fireEvent.input(maximum, { target: { value: '16' } });
   return maximum;
 }

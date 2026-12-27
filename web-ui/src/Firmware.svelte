@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ControllerRows from './ControllerRows.svelte';
   import FirmwareUpdate from './FirmwareUpdate.svelte';
   import InstallerActions from './InstallerActions.svelte';
   import type { createConnection } from './lib/connection.svelte';
@@ -8,5 +9,6 @@
 
 <FirmwareUpdate {connection} {now} />
 {#if !connection.firmware.active}
-  <InstallerActions {connection} {now} actions={['restart', 'factory-reset']} />
+  <ControllerRows {connection} part="/display" rows={['display_type']} />
+  <InstallerActions {connection} {now} actions={['controller-restart', 'restart', 'factory-reset']} />
 {/if}

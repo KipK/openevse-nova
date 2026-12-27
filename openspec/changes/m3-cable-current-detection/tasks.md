@@ -45,7 +45,8 @@ Steps 4 and 5 touch different crates, except `auth.rs`, and can change places. *
 
 ## 4. Web UI and documentation
 
-- [ ] 4.1 After group 5 of S: the cable detection on Electrical installation, texts in both languages. One table of rows and one confirmation block, which the other change extends. Check: `npm run check`, `npm test`, `tools/ui-size.sh origin/main` reported for this row alone [L1]
+- [x] 4.1 After group 5 of S: the cable detection on Electrical installation, texts in both languages. One table of rows and one confirmation block, which the other change extends. Check: `npm run check`, `npm test`, `tools/ui-size.sh origin/main` reported for this row alone [L1]
+  Recorded 2026-12-27: +2,010 B for this row, the table, the confirmation and the reading and writing included.
 - [ ] 4.2 Guides in English and French: when to turn it on, what "cable" means as a limit. Check: read by the owner
 
 ## 5. End

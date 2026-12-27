@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/sve
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App from '../src/App.svelte';
 import { setLang } from '../src/lib/i18n.svelte';
-import { apiError, infoFixture, installFakeApi, json, stateFixture, type FakeApi, type Json, type Reply } from './fake';
+import { answerFixture, apiError, infoFixture, installFakeApi, json, stateFixture, type FakeApi, type Json, type Reply } from './fake';
 
 const api = '/api/v1/';
 const root = api + 'installer/';
@@ -70,6 +70,8 @@ const documents: Record<string, Json> = {
   [root + 'limits']: { max_current_ma: 32000, phases: 1, phases_defaulted: false, saved: true, apply_pending: false },
   [root + 'voltage']: { nominal_voltage_mv: 230000 },
   [root + 'host-names']: { extra_host_names: [] },
+  ...Object.fromEntries(['controller', 'controller/calibration', 'controller/display'].map(name =>
+    [root + name, answerFixture(root + name)])),
 };
 
 interface Start {
@@ -153,9 +155,9 @@ it('lists the pages by subject, with a named padlock on those that ask for the p
   expect(listed().slice(1, 4)).toEqual([
     ['Charge', 'Schedule', 'Solar', 'Load shedding', 'Vehicle'],
     ['Connections', 'Network', 'MQTT', 'Measurements'],
-    ['Charger', 'Electrical installation', 'Energy counter', 'Firmware', 'Access'],
+    ['Charger', 'Electrical installation', 'Safety', 'Energy counter', 'Firmware', 'Access'],
   ]);
-  expect(locked()).toEqual(['solar', 'shedding', 'vehicle', 'network', 'mqtt', 'measurements', 'electrical', 'energy', 'firmware', 'access']);
+  expect(locked()).toEqual(['solar', 'shedding', 'vehicle', 'network', 'mqtt', 'measurements', 'electrical', 'safety', 'energy', 'firmware', 'access']);
   // Each entry is one link, reached with Tab, and the padlock is part of its name.
   expect(screen.getByRole('link', { name: /Network.*Password required|Password required.*Network/ })).toBeTruthy();
   const link = screen.getByRole<HTMLAnchorElement>('link', { name: 'Schedule' });
@@ -185,8 +187,8 @@ it.each([
   ['network', [root + 'system'], 'Network'],
   ['mqtt', [root + 'mqtt', root + 'measurements'], 'MQTT'],
   ['measurements', [root + 'measurements', root + 'shedding', root + 'solar'], 'Measurements'],
-  ['energy', [root + 'energy'], 'Energy counter'],
-  ['firmware', [], 'Firmware'],
+  ['energy', [root + 'energy', root + 'controller/calibration'], 'Energy counter'],
+  ['firmware', [root + 'controller/display'], 'Firmware'],
 ])('shows %s open alone without a password, and asks for nothing else', async (page, reads, title) => {
   await start({ hash: '#' + page, open: [page], reads });
   expect(heading()).toBe(title);
@@ -197,7 +199,7 @@ it.each([
   expect(fake.http.requests.map(request => request.path)).toEqual(expect.arrayContaining(reads));
 });
 
-it.each(['electrical', 'access'])('asks for the password on %s with every other page open', async page => {
+it.each(['electrical', 'safety', 'access'])('asks for the password on %s with every other page open', async page => {
   await start({ hash: '#' + page, open: openablePages, reads: [] });
   expect(login()).not.toBeNull();
 });
@@ -248,7 +250,7 @@ it('saves another host name on an open Network page, then restarts Nova, without
 
 it('restarts Nova from an open Firmware page without a password', async () => {
   fake.http.on('POST', root + 'restart', json(202, {}));
-  await start({ hash: '#firmware', open: ['firmware'], reads: [] });
+  await start({ hash: '#firmware', open: ['firmware'], reads: [root + 'controller/display'] });
   await restart();
 });
 
@@ -328,7 +330,8 @@ const words = {
     grid: 'Wrong values can stop load shedding from protecting your main breaker.',
     network: 'The charger can then be connected to another network, which can receive the MQTT password.',
     firmware: 'Any firmware can then be installed. It could change everything, electrical limits and safety checks included, read your Wi-Fi and MQTT passwords, and stay even if you protect the page again.',
-    always: 'Access and Electrical installation always ask for the password.',
+    energy: 'The current calibration can then be changed too. Wrong values can stop load shedding and the overcurrent check from protecting your installation.',
+    always: 'Access, Electrical installation and Safety always ask for the password.',
     ask: 'Ask for the password',
   },
   fr: {
@@ -337,7 +340,8 @@ const words = {
     grid: 'De mauvaises valeurs peuvent empêcher le délestage de protéger votre disjoncteur général.',
     network: 'La borne peut alors être connectée à un autre réseau, qui peut recevoir le mot de passe MQTT.',
     firmware: 'N’importe quel firmware peut alors être installé. Il pourrait tout modifier, limites électriques et contrôles de sécurité compris, lire vos mots de passe Wi-Fi et MQTT, et rester même si vous protégez à nouveau la page.',
-    always: 'Accès et Installation électrique demandent toujours le mot de passe.',
+    energy: 'Le calibrage du courant peut alors être modifié aussi. De mauvaises valeurs peuvent empêcher le délestage et le contrôle de surintensité de protéger votre installation.',
+    always: 'Accès, Installation électrique et Sécurité demandent toujours le mot de passe.',
     ask: 'Demander le mot de passe',
   },
 } as const;
@@ -371,7 +375,7 @@ it.each(['en', 'fr'] as const)('says in %s what each open page allows, before an
   expect([...regions].map(region => region.textContent!.trim())).toEqual(['', '']);
   for (const [page, sentence] of [
     ['solar', t.grid], ['shedding', t.grid], ['measurements', t.grid], ['mqtt', t.grid],
-    ['network', t.network], ['firmware', t.firmware],
+    ['network', t.network], ['energy', t.energy], ['firmware', t.firmware],
   ] as const) {
     await toggle(page);
     const name = switches()[page]!.parentElement!.textContent!.trim();
@@ -381,7 +385,7 @@ it.each(['en', 'fr'] as const)('says in %s what each open page allows, before an
     await toggle(page);
     expect(notices()).toEqual([]);
   }
-  for (const page of ['vehicle', 'energy']) {
+  for (const page of ['vehicle']) {
     await toggle(page);
     expect(notices()).toEqual([]);
   }

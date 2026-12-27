@@ -14,8 +14,8 @@
   } = $props();
 </script>
 
-{#snippet saveButton(disabled: boolean, saving: boolean, description?: string)}
-  <button class="primary" type="submit" {disabled} aria-describedby={description}>{t(saving ? 'auth.busy' : 'system.save')}</button>
+{#snippet saveButton(disabled: boolean, saving: boolean, description?: string, name?: string)}
+  <button class="primary" type="submit" {disabled} aria-describedby={description} aria-label={name}>{t(saving ? 'auth.busy' : 'system.save')}</button>
 {/snippet}
 
 <!-- The rows of a settings form: a label with its "?", the control, one short line. -->
@@ -96,6 +96,7 @@
 
 <style>
   form { display: grid; gap: 10px; align-items: start; }
+  form :global(.buttons) { display: flex; flex-wrap: wrap; gap: 8px; }
   form :global(p), form :global(small) { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
   form :global(p[data-warning]) { color: var(--ink); font-weight: 720; }
   form :global(p[data-warning="vehicle"]), form :global(p[data-notice]) { padding: 10px 12px; border-radius: var(--radius); background: var(--amber); color: var(--amberink); }

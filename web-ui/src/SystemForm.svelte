@@ -121,7 +121,9 @@
     <p role="status">{t(installerWriteError(system.saveError))}</p>
   {/if}
   <p role="status">{t(system.saved ? 'system.saved_restart' : 'system.applies_restart')}</p>
-  {@render saveButton(disabled || system.reading, system.saving)}
+  <!-- Electrical installation has several Save buttons: each has its own name. -->
+  {@render saveButton(disabled || system.reading, system.saving, undefined,
+    fields[0] === 'nominal_voltage_mv' ? t('system.save') + ' – ' + t('installer.nominal_voltage_mv') : undefined)}
 </InstallerForm>
 
 <style>

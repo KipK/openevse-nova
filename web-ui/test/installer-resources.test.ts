@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/sve
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App from '../src/App.svelte';
 import { setLang } from '../src/lib/i18n.svelte';
-import { apiError, infoFixture, installFakeApi, json, stateFixture, type FakeApi, type Reply } from './fake';
+import { answerFixture, apiError, infoFixture, installFakeApi, json, stateFixture, type FakeApi, type Reply } from './fake';
 
 const root = '/api/v1/installer/';
 const limits = root + 'limits';
@@ -50,7 +50,7 @@ async function save(field: HTMLElement) {
   await fireEvent.click(within(field.closest('form')!).getByRole('button', { name: 'Save' }));
   await advance(0);
 }
-function maximum() { return screen.getByLabelText<HTMLInputElement>('Maximum current (A)'); }
+function maximum() { return screen.getByLabelText<HTMLInputElement>('Maximum current of the circuit (A)'); }
 function snapshot(revision = 0, name = 'charging') {
   const state = stateFixture(name);
   return { ...state, installer: { ...state.installer, limits_rev: revision, system_rev: revision } };
@@ -64,6 +64,9 @@ async function start({ page = 'electrical', name = 'charging', reads = [json(200
   fake.http.on('GET', '/api/v1/state', json(200, state), ...stateReads)
     .on('POST', '/api/v1/auth/login', json(200, { token: '0123456789abcdef0123456789abcdef' }))
     .on('GET', limits, ...reads)
+    .on('GET', root + 'controller', json(200, answerFixture(root + 'controller')))
+    .on('GET', root + 'controller/display', json(200, answerFixture(root + 'controller/display')))
+    .on('GET', root + 'controller/calibration', json(200, answerFixture(root + 'controller/calibration')))
     .on('GET', voltage, json(200, { nominal_voltage_mv: 230000 }))
     .on('GET', system, json(200, { ...settings, wifi_psk_set: true }));
   history.replaceState(null, '', '#' + page);
@@ -585,7 +588,7 @@ it('scenario_installer_system_page_with_a_measured_voltage shows the measured va
   expect(screen.getByText('Measured voltage in use: 236 V')).toBeTruthy();
   const hint = screen.getByText(/Used only while no measured voltage arrives/);
   expect(hint.textContent).toContain('voltage of one phase at the charger');
-  expect(screen.getByLabelText<HTMLInputElement>(/Voltage per phase/).getAttribute('aria-describedby')).toContain('voltage-help');
+  expect(screen.getByLabelText<HTMLInputElement>(/Voltage per phase/, { selector: 'input' }).getAttribute('aria-describedby')).toContain('voltage-help');
 });
 
 it('shows no measured voltage on the system page when the voltage is the configured one', async () => {

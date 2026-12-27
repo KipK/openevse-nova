@@ -17,7 +17,7 @@
   const risks: [string, SettingsPage[]][] = [
     ['access.grid', ['solar', 'shedding', 'mqtt', 'measurements']],
     ['access.network', ['network']],
-    ['access.firmware', ['firmware']],
+    ['access.energy', ['energy']], ['access.firmware', ['firmware']],
   ];
   let draft = $state.raw<readonly string[]>();
   // What Nova confirmed, until its next `info`.
