@@ -12,12 +12,20 @@ use api::guard::HostPolicy;
 use api::installer_auth::{InstallerAuth, LoginStep, PinPoll};
 use api::pin::STEP_ITERATIONS;
 use api::route::{dispatch, Call, Request};
-use charger_support::{by_nova, ChargerHarness, EXTERNAL, INSTALLER_MAX_MA};
+use charger_support::{by_nova, ChargerHarness, Grid, EXTERNAL, INSTALLER_MAX_MA};
 use config::{ConfigManager, Step};
-use evse_core::charger::{ChargeStatus, Command, EventKind, Mode, PauseCause, MIN_OFF_MS};
-use link_support::{Cause, FakeController, FrontButton, Override};
+use evse_core::charger::{
+    ChargeStatus, Command, EventKind, Mode, PauseCause, MIN_LIMIT_MA, MIN_OFF_MS,
+};
+use evse_core::measurement::{Quantity, RawReading};
+use evse_core::shedding::Settings;
+use link_support::{is_installer_body, Cause, FakeController, FrontButton, Override};
+use proptest::prelude::*;
+use proptest::test_runner::TestRunner;
+use rapi::link::SafetyCheck;
 use rapi::link::{Health, InstallerNotSent, InstallerOutcome, INSTALLER_SEND_WINDOW_MS};
-use rapi::InstallerCommand;
+use rapi::{InstallerCommand, ServiceLevel};
+use std::cell::RefCell;
 
 const PIN: &str = "482916";
 const POLICY: HostPolicy = HostPolicy {
@@ -486,4 +494,311 @@ fn scenario_start_not_heard() {
         assert_eq!(h.status(), paused, "{wake_after_ms}");
         assert_eq!(h.ctl.sleep_cause(), Some(Cause::Nova));
     }
+}
+
+// ---- random operations -----------------------------------------------------------------------
+
+/// What happens around the commands.
+#[derive(Clone, Copy, Debug)]
+enum Around {
+    Nothing,
+    Pause,
+    Resume,
+    Mode(bool),
+    Limit(u32),
+    Gate(bool),
+    /// The power of the house, against a load limit of 9 kW, if the load shedding is on.
+    House(i32),
+    /// At the charger's button, which this controller kept.
+    Press,
+    /// The vehicle comes, or leaves.
+    Plug(bool),
+}
+
+#[derive(Clone, Debug)]
+enum Op {
+    Advance(u64),
+    Around(Around),
+    /// The command, `during` after `frames` more frames than its own (the resync), then the rest.
+    Command {
+        command: InstallerCommand,
+        reply_lost: bool,
+        frames: u8,
+        during: Around,
+    },
+    /// The controller starts `start_ms` after the frame, `during` meanwhile.
+    Restart {
+        start_ms: u64,
+        during: Around,
+    },
+    Cut(u64),
+}
+
+fn around() -> impl Strategy<Value = Around> {
+    prop_oneof![
+        1 => Just(Around::Nothing),
+        2 => Just(Around::Pause),
+        3 => Just(Around::Resume),
+        2 => any::<bool>().prop_map(Around::Mode),
+        2 => (6_000u32..=32_000).prop_map(Around::Limit),
+        2 => any::<bool>().prop_map(Around::Gate),
+        5 => prop::sample::select(Vec::from([1_000, 12_000])).prop_map(Around::House),
+        2 => Just(Around::Press),
+        4 => any::<bool>().prop_map(Around::Plug),
+    ]
+}
+
+fn op() -> impl Strategy<Value = Op> {
+    let mut commands = Vec::from([
+        // The highest, as for the other service level: Nova puts its current back before it reads a
+        // lower maximum, which the harness counts at once.
+        InstallerCommand::SetCurrentPersistent(32),
+        InstallerCommand::SetServiceLevel(ServiceLevel::L1),
+        InstallerCommand::SetServiceLevel(ServiceLevel::L2),
+        InstallerCommand::ResetFaultCounters,
+    ]);
+    for on in [false, true] {
+        commands.push(InstallerCommand::SetCableDetection(on));
+        commands.push(InstallerCommand::SetSafetyCheck(SafetyCheck::Ground, on));
+        commands.push(InstallerCommand::SetSafetyCheck(SafetyCheck::BootLock, on));
+    }
+    let command = prop::sample::select(commands);
+    prop_oneof![
+        3 => (0u64..20_000).prop_map(Op::Advance),
+        2 => (60_000u64..100_000).prop_map(Op::Advance),
+        6 => around().prop_map(Op::Around),
+        15 => (command, prop::bool::weighted(0.2), 0u8..8, around()).prop_map(
+            |(command, reply_lost, frames, during)| Op::Command {
+                command,
+                reply_lost,
+                frames,
+                during,
+            }
+        ),
+        2 => (1_000u64..19_000, around())
+            .prop_map(|(start_ms, during)| Op::Restart { start_ms, during }),
+        1 => (0u64..20_000).prop_map(Op::Cut),
+    ]
+}
+
+/// The next control turn reads `power_w` from the grid meter.
+fn read_house(h: &mut ChargerHarness, power_w: i32) {
+    let reading = RawReading::live(Ok(power_w * 1_000), h.now);
+    if let Some(grid) = &mut h.grid {
+        grid.readings[Quantity::GridPower.index()] = Some(reading);
+    }
+}
+
+/// At its own time: the harness orders a stop and a resume by their millisecond.
+fn happen(h: &mut ChargerHarness, what: Around) {
+    h.now += 1;
+    match what {
+        Around::Nothing => {}
+        Around::Pause => _ = h.command(Command::Pause),
+        Around::Resume => _ = h.command(Command::Resume),
+        Around::Mode(off) => {
+            let mode = if off { Mode::Off } else { Mode::Normal };
+            _ = h.command(Command::SetMode(mode));
+        }
+        Around::Limit(limit_ma) => _ = h.command(Command::SetPermanentLimit { limit_ma }),
+        Around::Gate(open) => h.set_installer_max(if open { INSTALLER_MAX_MA } else { 0 }),
+        Around::House(power_w) => read_house(h, power_w),
+        // Its boot loop, or its POST, does neither.
+        _ if h.ctl.boot_locked || h.ctl.in_post() => {}
+        Around::Press => {
+            let at = h.ctl.press_button(h.now, false);
+            h.inject(&at);
+        }
+        Around::Plug(plugged) => {
+            h.ctl.awake_state = if plugged { 0x03 } else { 0x01 };
+            if matches!(h.ctl.state, 0x01..=0x03) {
+                h.ctl.state = h.ctl.awake_state;
+            }
+            let at = h.ctl.at_line();
+            h.inject(&at);
+        }
+    }
+}
+
+#[derive(Default)]
+struct Reached {
+    plug_while_asleep: bool,
+    press: bool,
+    pause: bool,
+    shed: bool,
+    start: bool,
+}
+
+fn apply(h: &mut ChargerHarness, op: Op, reached: &mut Reached) {
+    match op {
+        Op::Advance(ms) => h.advance(ms),
+        Op::Around(what) => happen(h, what),
+        Op::Command {
+            command,
+            reply_lost,
+            frames,
+            during,
+        } => {
+            let from = h.sent.len();
+            if submit_command(h, command).is_ok() {
+                // Up to its frame, if it leaves.
+                while h.sent[from..].iter().all(|s| !is_installer_body(&s.body)) {
+                    if reply_lost && h.sent[from..].iter().any(|s| s.body == "GS") {
+                        for name in ["FF", "SL", "FC"] {
+                            h.ctl.override_next(name, Override::ReplyLost);
+                        }
+                    }
+                    if !h.step() {
+                        break;
+                    }
+                }
+                h.ctl.clear_overrides();
+                for _ in 0..frames {
+                    h.step();
+                }
+            }
+            if h.health() == Health::Syncing {
+                reached.plug_while_asleep |=
+                    matches!(during, Around::Plug(_)) && h.ctl.state == 0xFE;
+                reached.press |= matches!(during, Around::Press);
+                reached.pause |= matches!(during, Around::Pause);
+                reached.shed |= h.grid.is_some() && matches!(during, Around::House(12_000));
+            }
+            happen(h, during);
+            h.pump();
+        }
+        Op::Restart { start_ms, during } => {
+            let from = h.sent.len();
+            if submit_command(h, InstallerCommand::RestartController).is_err() {
+                return;
+            }
+            h.pump();
+            if h.count(from, "FR") == 0 {
+                return;
+            }
+            h.advance(1_000);
+            reached.start = true;
+            h.ctl.power_on(h.now);
+            happen(h, during);
+            h.advance(start_ms - 1_000);
+            let start = h.ctl.finish_boot(h.now, false);
+            h.inject(&start);
+        }
+        Op::Cut(ms) => {
+            h.ctl.mute = true;
+            h.advance(ms);
+            h.ctl.mute = false;
+            // Nothing happens at the charger before the line is back: an `$AT` of a sleeping
+            // controller is then taken for a stop, by design.
+            h.advance(10_000);
+        }
+    }
+}
+
+/// A press put the controller to sleep, and it was not active since.
+fn pressed_asleep(h: &ChargerHarness) -> bool {
+    let changes = h.ctl.transitions.iter().rev();
+    changes
+        .take_while(|t| !matches!(t.to, 0x01..=0x03))
+        .any(|t| t.to == 0xFE && t.cause == Cause::Button)
+}
+
+/// Cases where something came in the resync of an installer command, or in the start it asked for.
+#[derive(Debug, Default)]
+struct Seen {
+    cases: u32,
+    plug_while_asleep: u32,
+    press: u32,
+    pause: u32,
+    shed: u32,
+    start: u32,
+}
+
+fn run(boot_lock: bool, shed: bool, ops: Vec<Op>, seen: &mut Seen) -> Result<(), TestCaseError> {
+    let mut h = idle(boot_lock);
+    if shed {
+        h.grid = Some(Grid::new(Settings {
+            enabled: true,
+            power_limit_w: 9_000,
+            rise_filter_s: 0,
+            ..Settings::DISABLED
+        }));
+        read_house(&mut h, 1_000);
+    }
+    h.ctl.ev_flag = true;
+    h.ctl.other_level_max_a = 32;
+    let mut reached = Reached::default();
+    for op in ops {
+        let context = format!("{op:?}");
+        // The meter goes on: too old, its reading would stop the charge.
+        if let Some(grid) = &mut h.grid {
+            let reading = &mut grid.readings[Quantity::GridPower.index()];
+            *reading = reading
+                .and_then(|r| r.value_milli().ok())
+                .map(|v| RawReading::live(Ok(v), h.now));
+        }
+        apply(&mut h, op, &mut reached);
+        // Nova reads the state it caused. A wake taken back before that would count as a stop at the
+        // charger: the careful side.
+        h.advance(6_000);
+        h.advance_until(6_000, |h| h.status() != by_nova(PauseCause::Resuming));
+        prop_assert!(
+            h.status() != EXTERNAL || pressed_asleep(&h),
+            "a stop at the charger that nobody made, after {}",
+            context
+        );
+    }
+    h.advance(30_000);
+    prop_assert_eq!(h.health(), Health::Up);
+    let shedding_ma = h.shedding_cap_ma().unwrap_or(u32::MAX);
+    let bound_ma = h.current_bound_ma().min(shedding_ma);
+    let must_stop = h.mode_off
+        || bound_ma < MIN_LIMIT_MA
+        || h.user_pause_truth().is_some()
+        || h.external_stop_held();
+    let state = h.ctl.state;
+    prop_assert!(
+        !(must_stop && matches!(state, 0x02 | 0x03)),
+        "{:?}",
+        h.status()
+    );
+    prop_assert!(state != 0x03 || u32::from(h.ctl.capacity_a) * 1000 <= bound_ma);
+    seen.cases += 1;
+    seen.plug_while_asleep += u32::from(reached.plug_while_asleep);
+    seen.press += u32::from(reached.press);
+    seen.pause += u32::from(reached.pause);
+    seen.shed += u32::from(reached.shed);
+    seen.start += u32::from(reached.start);
+    Ok(())
+}
+
+/// Commands of the installer among everything else: a pause of the user, a stop at the charger, the
+/// minimum off time and the limits hold across the resync. The harness judges each frame on what
+/// the fake controller did; [`run`] adds the stop that Nova shows, and the end.
+#[test]
+fn scenario_installer_commands_among_random_operations() {
+    let seen = RefCell::new(Seen::default());
+    let mut runner = TestRunner::new(ProptestConfig {
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    });
+    let ops = prop::collection::vec(op(), 1..40);
+    let result = runner.run(
+        &(any::<bool>(), any::<bool>(), ops),
+        |(boot_lock, shed, ops)| run(boot_lock, shed, ops, &mut seen.borrow_mut()),
+    );
+    if let Err(e) = result {
+        panic!("{e}");
+    }
+    // Well under the shares over 5 000 cases: 20.7, 13.4, 13.4, 8.5 and 64.6 %.
+    let s = seen.into_inner();
+    let reached = |n: u32, min_percent: u32| n * 100 >= s.cases * min_percent;
+    assert!(
+        reached(s.plug_while_asleep, 5)
+            && reached(s.press, 3)
+            && reached(s.pause, 3)
+            && reached(s.shed, 1)
+            && reached(s.start, 30),
+        "{s:?}"
+    );
 }

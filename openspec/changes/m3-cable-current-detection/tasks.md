@@ -39,7 +39,7 @@ Steps 4 and 5 touch different crates, except `auth.rs`, and can change places. *
 
 - [ ] 3.1 `api`: resource (D8), on a route without a page in the table of S, so always with a session, strict body, error codes, `api/openapi.yaml`. Check: contract tests, one per refusal [L1]
 - [ ] 3.2 Firmware: request and answer between the two cores, on the model of `ENERGY_READ` (D9), checked again by core 1, with the six requirements at the end of D9. Check: host tests of the late request and of each hold; release build, clippy; image size and main stack recorded [L1]
-- [ ] 3.4 Random test of the charger with installer commands, in `api`, which alone can make a grant: pause of the user, stop at the charger, minimum off time and load limits hold across the resync. Check: passes at default size; a version that sets `in_cut` in the installer resync fails it [L1]
+- [x] 3.4 Random test of the charger with installer commands, in `api`, which alone can make a grant: pause of the user, stop at the charger, minimum off time and load limits hold across the resync. Check: passes at default size; a version that sets `in_cut` in the installer resync fails it [L1]
 - [ ] 3.3 Scenarios: on and off, 20 A cable, no rating, lost reply, vehicle connected, controller without the command, off after a short circuit at start (0x0F, then 0xFE after Nova's `$FS`). Check: pass in the emulated chain [L2]
 
 ## 4. Web UI and documentation
