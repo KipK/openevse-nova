@@ -29,7 +29,7 @@ The web UI SHALL show an installer the settings of the controller, each saved by
 
 #### Scenario: Calibration
 - **WHEN** the installer changes the calibration
-- **THEN** the UI says that the energy and the over-current check of the charger use it, and shows the values read back
+- **THEN** the UI says that the energy, load shedding and the over-current check use this value and to check it against a clamp meter, and shows the values read back
 
 #### Scenario: Calibration unknown
 - **WHEN** the calibration is null
@@ -40,7 +40,7 @@ The web UI SHALL show an installer the settings of the controller, each saved by
 - **THEN** the UI says that the controller's own energy total is erased too, and that Nova's total is kept, before asking for the confirmation
 
 ### Requirement: Safety checks in the web UI
-The web UI SHALL offer an installer a switch for each safety check and the boot lock. Before turning one off, it SHALL ask to unplug the vehicle, say in one sentence what is no longer protected, and ask for a confirmation. For the GFCI self-test, this sentence SHALL be to turn it off only if the circuit has its own GFCI, whether the test has failed or not. Before turning the boot lock on, it SHALL say that after a restart the charger waits for Nova before it charges.
+The web UI SHALL offer an installer a switch for each safety check and the boot lock. Before turning one off, it SHALL ask to unplug the vehicle, say what is no longer protected, and ask for a confirmation. The text SHALL hold whether the check has failed or not. Before turning the boot lock on, it SHALL say that after a restart the charger waits for Nova before it charges.
 
 #### Scenario: Ground check off
 - **WHEN** the installer turns the ground check off
@@ -48,16 +48,35 @@ The web UI SHALL offer an installer a switch for each safety check and the boot 
 
 #### Scenario: Stuck relay check off
 - **WHEN** the installer turns the stuck relay check off
-- **THEN** the UI says that the plug may stay live after a charge with nothing to report it, and sends nothing before the confirmation
+- **THEN** the UI says that, if the relay is stuck, the plug can be live now, even without a vehicle, and that nothing in the charger can cut it; it says to switch the circuit off at the breaker and have the relay checked, and sends nothing before the confirmation
 
-#### Scenario: Self-test off after a failure
-- **WHEN** the self-test failed at start, the controller reads 0xFE, and the installer turns the test off
-- **THEN** the UI says to turn it off only if the circuit has its own GFCI, and sends nothing before the confirmation
+#### Scenario: Self-test off
+- **WHEN** the installer turns the GFCI self-test off
+- **THEN** the UI says to do it only if the circuit has its own GFCI and to restart the controller before the next charge, and sends nothing before the confirmation
 
-#### Scenario: Controller still blocked
-- **WHEN** a check was turned off and the controller still reports a fault or a start that has not ended
-- **THEN** the UI says to restart the controller
+#### Scenario: Boot lock off
+- **WHEN** the installer turns the boot lock off
+- **THEN** the UI says that, after a restart, the charger may start a charge by itself, even in Off or paused, at its own maximum, until Nova takes over, and sends nothing before the confirmation
+
+#### Scenario: Boot lock off refused at start
+- **WHEN** the mode is not Off and turning the boot lock off is answered 409 `controller_state_unknown`
+- **THEN** the UI says to choose Off first
 
 #### Scenario: Check turned on
 - **WHEN** the installer turns a check on
 - **THEN** no confirmation is asked and the check shows on only after it was read back
+
+### Requirement: The web UI asks for a restart of the controller
+After the GFCI self-test was turned off, the web UI SHALL always ask to restart the controller before the next charge. After another check was turned off, it SHALL ask for it while the controller still reports a fault or a start that has not ended. The text SHALL come with a "Restart the controller" button where Nova offers that command outside the debug console, and otherwise SHALL say to switch the charger off and on at the breaker.
+
+#### Scenario: Self-test turned off without a fault
+- **WHEN** the self-test was turned off and reads off, and the controller reports state 0x01
+- **THEN** the UI asks to restart the controller before the next charge
+
+#### Scenario: Controller still blocked
+- **WHEN** the ground check was turned off and the controller still reports state 0x07
+- **THEN** the UI asks to restart the controller
+
+#### Scenario: No restart command
+- **WHEN** Nova offers no restart of the controller outside the debug console
+- **THEN** the UI says to switch the charger off and on at the breaker, without a button

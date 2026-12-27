@@ -116,7 +116,7 @@ In every state of the controller, a request that turns a safety check or the boo
 - **THEN** the response is 422 `confirmation_required` and nothing is sent
 
 ### Requirement: Current sensor calibration
-The resource SHALL report the scale and the offset (mA) of the current sensor. An installer SHALL be able to set both together: the scale between half and twice the one in force, the offset from 0 to 2000 mA, or from -2000 mA if the one in force is negative. Outside, the request SHALL be refused with 422 `invalid_field`. While the calibration is not read, it SHALL be null and not changeable.
+The resource SHALL report the scale and the offset (mA) of the current sensor. An installer SHALL be able to set both together: the scale between half and twice the one in force and from 1 to 32767, the offset from 0 to 2000 mA, or from -2000 mA if the one in force is negative. Outside, the request SHALL be refused with 422 `invalid_field`. While the calibration is not read, it SHALL be null and not changeable.
 
 #### Scenario: Small correction
 - **WHEN** the scale is 220 and the installer sets 214 with an offset of 0 mA
@@ -178,7 +178,7 @@ After a write of the calibration or a reset of the counters, the first reading o
 ## MODIFIED Requirements
 
 ### Requirement: A setting can be turned off in the fault that it causes
-On a state read for the request without the vehicle flag, Nova SHALL also accept to turn off: the cable detection in 0x0F, the GFCI self-test in 0x09, the stuck relay check in 0x08, the ground check in 0x07, the temperature check in 0x0A; and any of these or the boot lock in 0x00, or in 0xFE with the boot lock shown. Every other write in these states, and every write in another fault state, SHALL be refused with 409 `controller_state_unknown`.
+On a state read for the request without the vehicle flag, Nova SHALL also accept to turn off: the cable detection in 0x0F, the GFCI self-test in 0x09, the ground check in 0x07, the temperature check in 0x0A, each of these four also in 0x00 or in 0xFE with the boot lock shown; the stuck relay check in 0x08 only; the boot lock in 0xFE with the lock shown. Every other write in a fault state, in 0x00 or with the lock shown SHALL be refused with 409 `controller_state_unknown`.
 
 #### Scenario: Cable input shorted at start
 - **WHEN** the detection is on, the controller reports state 0x0F without a vehicle, and the installer turns the detection off with its confirmation
@@ -205,8 +205,16 @@ On a state read for the request without the vehicle flag, Nova SHALL also accept
 - **THEN** the write is sent once and the check reads off
 
 #### Scenario: Boot lock that Nova cannot release
-- **WHEN** the controller is in state 0x00 with its boot lock shown and refuses `$SB`, and the installer turns the boot lock off with its confirmation
-- **THEN** the write is sent once and the boot lock reads off
+- **WHEN** the controller is in state 0xFE with its boot lock shown and without a vehicle, and the installer turns the boot lock off with its confirmation
+- **THEN** the write is sent once, the boot lock reads off and the controller stays asleep
+
+#### Scenario: Boot lock off while the controller waits awake
+- **WHEN** the controller is in state 0x00 with its boot lock shown and a request turns the boot lock off with its confirmation
+- **THEN** the response is 409 `controller_state_unknown` and nothing is written
+
+#### Scenario: Stuck relay check in a start state
+- **WHEN** the controller is in state 0x00, or in 0xFE with its boot lock shown, and a request turns the stuck relay check off with its confirmation
+- **THEN** the response is 409 `controller_state_unknown` and nothing is written
 
 #### Scenario: Check of another fault
 - **WHEN** the controller reports state 0x09 and a request turns the ground check off with its confirmation

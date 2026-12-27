@@ -65,6 +65,8 @@ Each setting is one EEPROM write with its own outcome. A request with several co
 ### D7 A setting can be turned off in the fault that it causes
 By F7 and F8 the option could block a charger with no way back from Nova. So each command names the states in which its own fault can show. Here: 0x0F, 0x00, and 0xFE while the boot lock is shown. In these, turning the detection off, and nothing else, is accepted if flag 0x0100 is clear. The relay is open in them.
 
+The boot lock shown holds the relay only while its setting is on in `$GE`: `IsBootLocked` looks at both. This changes nothing here, since the detection is not the boot lock and the loop of F7 comes before the wait.
+
 0x00 is accepted with or without the boot lock: with the lock off, F7 leaves the controller in 0x00 for good once Nova has sent `$FE`. 0x10 is not in the list: unplugging ends it (F12).
 
 The flag is not a reading there (F7), and the end of the loop can start a charge, without the cable limit, until the resync ends. So the page asks to unplug before it asks for the confirmation. The next change adds the GFCI self-test and its own state to the same rule.

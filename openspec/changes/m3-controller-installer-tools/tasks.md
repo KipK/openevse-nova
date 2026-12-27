@@ -5,7 +5,7 @@ Base: after `m3-cable-current-detection` and `m3-controller-health`.
 ## 0. Gate
 
 - [x] 0.1 On the test charger console, read `$GE` and `$GC`: they tell why its maximum is 24 A. Check: result noted in the design (F11) [L3]
-- [ ] 0.2 Fresh design review by an `architect` (done 2026-12-27, findings applied), then the `safety-reviewer` (done 2026-12-27, findings applied). The owner's decisions of 2026-12-27 came after it. Left before the tick: a safety review of what they changed (D4, D5, D6, D8, D9 and their requirements). Check: no open high or medium finding
+- [x] 0.2 Fresh design review by an `architect` (done 2026-12-27, findings applied), then the `safety-reviewer` (done 2026-12-27, findings applied). Second safety review after the owner's decisions of 2026-12-27 (D4, D5, D6, D8, D9), findings applied the same day. Check: no open high or medium finding
 
 ## 1. Relay
 
@@ -18,7 +18,7 @@ Base: after `m3-cable-current-detection` and `m3-controller-health`.
 - [ ] 2.1 `rapi`: commands and frames (D4), `$GA`. Check: golden frames, eight checks in both directions; a test shows that no forbidden body can be produced; normal code no longer encodes `$FF` for a check [L1]
 - [ ] 2.2 Controller maximum (D1, D2), with a vehicle plugged in at every step of the resync, and hardware maximum (D11). Check: `cargo test -p rapi -p evse-core`; each of these versions fails a test: one that sends the current only after the resync (reply lost included), one that sends `$FS` in a pause, one that raises a current reduced by heat, one that ends the step on an answer without a current; nothing sent without a verified heartbeat; bounds checked again by core 1 after the installer maximum was lowered [L1]
 - [ ] 2.3 Service level (D2, D3): sent only on 0xFE with the boot lock clear and no vehicle flag, the current first, no `$GG` before `$SV`, no false reboot, a real `$AB` still seen. Check: tests of each [L1]
-- [ ] 2.4 Checks, boot lock and display type (D4, D8), and the table of D9 in one place, the cable detection included. Check: for each setting, one test per state of the table, with the vehicle flag clear and set, on and off; the diode, ventilation and over-current checks refused in every one of these states; `$FS` then `$FE` after a failed start does not close the way out; no reboot reported when the boot lock changes; after the next `$AB` with the lock on, one `$SB`, last [L1]
+- [ ] 2.4 Checks, boot lock and display type (D4, D8), and the table of D9 in one place, the cable detection included. Check: for each setting, one test per state of the table, with the vehicle flag clear and set, on and off; the diode, ventilation and over-current checks refused in every one of these states; `$FS` then `$FE` after a failed start does not close the way out, except for the stuck relay check, accepted in 0x08 only; the boot lock turned off in 0xFE and refused in 0x00 while it is shown; no reboot reported when the boot lock changes; after the next `$AB` with the lock on, one `$SB`, last [L1]
 - [ ] 2.5 Calibration and counters (D6): `$GA` as a poll beside `$GF`, outcome on the first reading after the write. Check: a version that judges on the reading made before the write fails a test; `$GA` refused, then never answered: same sync, same frames of control, link up; bounds, with a negative offset [L1]
 - [ ] 2.6 `link_invariants` with every installer command. Check: random tests pass at default size [L1]
 - [ ] 2.7 Review of group 2, this change's diff only, by a read-only `senior-dev` and the `safety-reviewer`. Check: no open finding
@@ -27,8 +27,8 @@ Base: after `m3-cable-current-detection` and `m3-controller-health`.
 
 - [ ] 3.1 `api` and firmware: members of the resource, bounds, confirmations, `api/openapi.yaml`, on the slot of the other change. Check: contract tests, release build, image size and main stack recorded [L1]
 - [ ] 3.2 Web UI, after its reorganisation (D10): maximums and service level, with "choose Off first" and the warning before Off is left. Check: `npm run check`, `npm test` [L1]
-- [ ] 3.3 Web UI: checks with the sentences of D5, calibration, display, counters, with the rows and the confirmation of 3.2. Check: a test per sentence; same, `tools/ui-size.sh origin/main` reported [L1]
-- [ ] 3.4 Scenarios: 24 to 32 A, level 1 to 2 refused in Normal then done in Off, hardware maximum once then no longer offered, GFCI self-test and stuck relay check on, their failure at start, turned off from 0x09 or 0x08 and from 0xFE and 0x00, boot lock on then a controller restart, ground check off with its warning, calibration, counters. Check: pass in the emulated chain, after 1.1 to 1.3 [L2]
+- [ ] 3.3 Web UI: checks with the sentences of D5, calibration, display, counters, with the rows and the confirmation of 3.2. Check: a test per sentence, the restart asked after the self-test included; same, `tools/ui-size.sh origin/main` reported [L1]
+- [ ] 3.4 Scenarios: 24 to 32 A, level 1 to 2 refused in Normal then done in Off, hardware maximum once then no longer offered, GFCI self-test and stuck relay check on, their failure at start, the self-test turned off from 0x09, 0xFE and 0x00, the stuck relay check from 0x08 only, boot lock on then a controller restart, boot lock off at start refused in 0x00 then done in Off, ground check off with its warning, calibration, counters. Check: pass in the emulated chain, after 1.1 to 1.3 [L2]
 
 ## 4. Documentation and end
 

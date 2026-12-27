@@ -41,10 +41,11 @@ None.
 - Writing the maximum or the service level also changes the current in force at once: Nova puts it back in the very next frame, and needs a verified heartbeat before. The current that a service level brings is not known, so the level is changed only while the controller sleeps, in Off.
 - An installer can turn off a check that protects people. Never from MQTT, the open API, the console or an automatic decision; one at a time, confirmed, with a sentence on what is no longer protected.
 - A check whose failure blocks the controller can be turned off in that state, without a vehicle flag. Without that, it would leave no way back from Nova. The state does not always tell which fault it is: design D9 lists what this lets through.
+- Turning the boot lock off ends the wait at start at once, so it is accepted at start only while the controller sleeps. After that the charger can charge by itself after a restart, even in Off. The page says so before.
 - With the boot lock on, a charger whose Nova is stopped does not charge after a restart. The page says so before.
 - The hardware maximum can never be corrected: never below the installer maximum, and a confirmation.
-- A wrong calibration falsifies the energy and the controller's over-current check: each write is bounded, several in a row are not (design D6).
-- `safety-reviewer` pass required before implementation (done 2026-12-27) and before archiving.
+- A wrong calibration falsifies the energy, load shedding and the controller's over-current check: each write is bounded, several in a row are not (design D6).
+- `safety-reviewer` pass required before implementation (done 2026-12-27, twice) and before archiving.
 
 ## Impact
 

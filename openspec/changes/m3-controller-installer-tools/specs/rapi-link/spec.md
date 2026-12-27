@@ -87,12 +87,16 @@ After `$FF L 1`, the link SHALL report no controller reboot and send no `$SB` un
 - **WHEN** the controller then restarts with its lock shown, and the target is a run that may start
 - **THEN** `$SB` is sent once, after the current and the voltage
 
-### Requirement: Turning the boot lock off changes nothing until a restart
-After `$FF L 0`, a boot lock that is shown SHALL still be released only by the rules of the boot lock release. The link SHALL NOT take the change for a controller reboot.
+### Requirement: Turning the boot lock off is not a reboot
+While the boot lock is shown, `$FF L 0` SHALL be sent only if the state read for it is 0xFE without the vehicle flag. The link SHALL NOT take the change, or the lock still shown after it, for a controller reboot, and SHALL send `$SB` and `$FE` only by their usual rules.
 
-#### Scenario: Turned off while locked
-- **WHEN** `$FF L 0` is answered in state 0xFE with the boot lock shown
-- **THEN** the lock is still shown and no `$SB` is sent while Nova is in Off
+#### Scenario: Turned off while asleep
+- **WHEN** Nova is in Off and `$FF L 0` is answered in state 0xFE with the boot lock shown
+- **THEN** no reboot is reported, and neither `$SB` nor `$FE` is sent
+
+#### Scenario: Waiting awake
+- **WHEN** `$FF L 0` is submitted with a live grant and the state read is 0x00 with the boot lock shown
+- **THEN** `$FF L 0` is never sent
 
 ### Requirement: Calibration is read outside the resync
 Nova SHALL read the current sensor calibration with `$GA` once after each sync and then every 300 s, as it reads the fault counters, never as a step of the resync. A refused or unanswered `$GA` SHALL NOT be sent again before the next period, and SHALL affect neither the sync nor the charge.
