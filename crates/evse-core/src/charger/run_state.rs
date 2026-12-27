@@ -461,6 +461,15 @@ impl RunLatches {
         self.asleep_closed_since_ms = None;
     }
 
+    /// The link resyncs after an installer command (change `m3-cable-current-detection`, D3). As
+    /// after a cut, a wake first read then may be a reboot that nobody saw. Unlike a cut
+    /// (`in_cut`), the line never dropped: a 0xFE reported meanwhile, e.g. for a vehicle
+    /// plugged in, is no stop at the charger.
+    pub(crate) fn installer_resync(&mut self) {
+        self.after_cut = true;
+        self.asleep_closed_since_ms = None;
+    }
+
     /// Nova's `$FE`, or the `$SB` that releases the boot lock, was taken by the runtime.
     /// A reboot notice after it is not that of the last 0x00 reading (which may also be a
     /// press waking a boot-locked controller): the wake may have closed the relay since, so
@@ -663,6 +672,21 @@ mod tests {
         let mut r = RunLatches::new(0);
         r.on_state(10, STATE_SLEEPING, fs(RunOutcome::Accepted, false), true);
         assert!(r.external_stop && !r.nova_paused);
+    }
+
+    /// Change `m3-cable-current-detection`, D3: read again, but not cut.
+    #[test]
+    fn installer_resync_judges_the_next_reading_as_after_a_cut_and_opens_none() {
+        let mut r = charging();
+        r.asleep_with_the_relay(20, true);
+        assert!(r.asleep_closed_since_ms.is_some());
+        r.installer_resync();
+        assert!(r.after_cut && !r.in_cut);
+        assert_eq!(r.asleep_closed_since_ms, None);
+        // One that goes on from a real cut stays one.
+        r.link_cut();
+        r.installer_resync();
+        assert!(r.in_cut);
     }
 
     #[test]

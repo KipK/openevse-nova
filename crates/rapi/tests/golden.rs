@@ -202,7 +202,6 @@ fn command_from_tokens(t: &[&str]) -> Option<Command> {
             let feature = match *letter {
                 "B" => Feature::ButtonEnable,
                 "L" => Feature::BootLock,
-                "P" => Feature::PpAutoAmpacity,
                 "D" => Feature::DiodeCheck,
                 "F" => Feature::GfiSelfTest,
                 "G" => Feature::GroundCheck,

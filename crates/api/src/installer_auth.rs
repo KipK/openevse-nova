@@ -75,7 +75,7 @@
 use core::fmt;
 
 use config::{Completion, ConfigManager, Credentials, PinRecord, PinStatus, StageError};
-use rapi::ConsoleCommand;
+use rapi::{ConsoleCommand, InstallerGrant};
 
 use crate::auth::{Authorized, LoginGate, PinGate};
 use crate::console::{ConsoleCause, RapiConsole};
@@ -345,6 +345,20 @@ impl InstallerAuth {
             PinStatus::Unclaimed => Err(ApiError::PinNotSet),
             PinStatus::RecoveryRequired => Err(ApiError::RecoveryRequired),
             PinStatus::Claimed => self.sessions.authorize(authorization, now_ms),
+        }
+    }
+
+    /// The grant of one installer command (`Sessions::grant`), refused in the same cases as
+    /// [`Self::authorize`]. The idle timer is not refreshed.
+    pub fn grant(
+        &mut self,
+        authorization: Option<&[u8]>,
+        now_ms: u64,
+    ) -> Result<InstallerGrant, ApiError> {
+        match self.pin_status() {
+            PinStatus::Unclaimed => Err(ApiError::PinNotSet),
+            PinStatus::RecoveryRequired => Err(ApiError::RecoveryRequired),
+            PinStatus::Claimed => self.sessions.grant(authorization, now_ms),
         }
     }
 

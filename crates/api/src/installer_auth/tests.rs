@@ -419,6 +419,39 @@ fn installer_routes_answer_pin_not_set_until_claimed() {
     );
 }
 
+/// Change `m3-cable-current-detection`: a grant only for a live session, refused like the
+/// resources in every other case.
+#[test]
+fn a_grant_needs_what_the_installer_routes_need() {
+    use crate::auth::GRANT_TTL_MS;
+    use crate::session::IDLE_TIMEOUT_S;
+
+    let refused = |rig: &mut Rig, header: Option<&[u8]>, now_ms: u64| {
+        let e = rig.auth.grant(header, now_ms).unwrap_err();
+        assert_eq!(rig.auth.authorize(header, now_ms).unwrap_err(), e);
+        e
+    };
+    let mut rig = Rig::fresh();
+    assert_eq!(refused(&mut rig, None, 0), ApiError::PinNotSet);
+    let mut rig = Rig::lost_credentials();
+    assert_eq!(refused(&mut rig, None, 0), ApiError::RecoveryRequired);
+
+    let mut rig = Rig::claimed("482916");
+    let t = rig.login("482916").unwrap();
+    let now = rig.now_ms;
+    let unknown = b"Bearer 00000000000000000000000000000000";
+    assert_eq!(refused(&mut rig, None, now), ApiError::Unauthorized);
+    let e = refused(&mut rig, Some(unknown), now);
+    assert_eq!(e, ApiError::Unauthorized);
+
+    // A grant does not keep the session alive: it ends at its idle time all the same.
+    let end = now + u64::from(IDLE_TIMEOUT_S) * 1000;
+    let grant = rig.auth.grant(Some(&t), end).unwrap();
+    assert_eq!(grant.expires_ms(), end + GRANT_TTL_MS);
+    let e = refused(&mut rig, Some(&t), end + 1);
+    assert_eq!(e, ApiError::Unauthorized);
+}
+
 #[test]
 fn a_change_while_another_runs_or_while_locked_is_429_without_hashing() {
     let mut rig = Rig::claimed("482916");

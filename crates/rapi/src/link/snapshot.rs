@@ -1,6 +1,14 @@
-use super::types::RunCommand;
+use super::types::{Health, RunCommand};
 use super::variant::{self, CheckState, Family, SafetyCheck};
+use super::STATE_SLEEPING;
 use crate::typed::{CurrentRange, FaultCounters, Meter, Settings, Temperatures, Variant, Version};
+
+/// `ECVF_EV_CONNECTED`, vflags bit 0x0100: valid with the pilot not at N12, which state A and
+/// the sleeping state keep.
+pub(super) const VFLAG_EV_CONNECTED: u16 = 0x0100;
+const STATE_A: u8 = 0x01;
+const STATE_B: u8 = 0x02;
+const STATE_C: u8 = 0x03;
 
 /// A value with the monotonic time of its last observation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,10 +88,51 @@ impl Snapshot {
         }
     }
 
+    /// Whether the controller reads the rating of the cable, by the last `$GE` and the build it was
+    /// read from; `None` until read, or on a version that does not parse. A build of generation 8
+    /// always reads it or never does (change `m3-cable-current-detection`, F5).
+    pub fn cable_detection(&self) -> Option<bool> {
+        let (settings, build) = (self.settings.as_ref()?, self.settings_variant.as_ref()?);
+        (*build != Variant::Unknown)
+            .then(|| variant::pp_auto_ampacity_active(build, settings.value.flags))
+    }
+
     /// Whether PP auto-ampacity clamps the controller maximum (D10 "PP active").
     pub fn pp_auto_ampacity_active(&self) -> bool {
         let flags = self.settings.as_ref().map_or(0, |s| s.value.flags);
         variant::pp_auto_ampacity_active(&self.variant(), flags)
+    }
+}
+
+/// F14, the one vehicle-presence rule (state API `vehicle_connected`, the foreign-image check
+/// of `m1-ota` D5, and the installer commands, which add the boot lock to it): `Some(true)` for
+/// state B or C, or the EV-connected flag in state A or sleeping; `Some(false)` for state A or
+/// sleeping without it; `None` (unknown) when the link is not up, either reading is missing or
+/// older than `max_age_ms`, or the state is anything else (0x00, 0xFF, a fault). Both the state and
+/// the vflags must be fresh.
+pub fn vehicle_presence(
+    snapshot: &Snapshot,
+    health: Health,
+    now_ms: u64,
+    max_age_ms: u64,
+) -> Option<bool> {
+    if health != Health::Up {
+        return None;
+    }
+    let (state, vflags) = (snapshot.state?, snapshot.vflags?);
+    let fresh = |at_ms: u64| {
+        now_ms
+            .checked_sub(at_ms)
+            .is_some_and(|age| age <= max_age_ms)
+    };
+    if !fresh(state.observed_at_ms) || !fresh(vflags.observed_at_ms) {
+        return None;
+    }
+    let flag = vflags.value & VFLAG_EV_CONNECTED != 0;
+    match state.value {
+        STATE_B | STATE_C => Some(true),
+        STATE_A | STATE_SLEEPING => Some(flag),
+        _ => None,
     }
 }
 

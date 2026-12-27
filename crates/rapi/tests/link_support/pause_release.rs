@@ -1,6 +1,8 @@
 //! The boot lock release under a pause, as the delivered bytes allow it (change
 //! `m2-session-limits`, design D4b): what the controller said, never what the link concluded.
 use rapi::{typed, ReplyKind};
+// For the unit tests of `rapi`, a `no_std` crate.
+use std::vec::Vec;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PauseRelease {

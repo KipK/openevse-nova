@@ -88,6 +88,7 @@ impl Link {
                 }
                 self.observe_state(at.state);
                 self.observe_vflags(at.vflags);
+                self.installer_event(at.state);
                 self.boot.asleep_locked_read &= sleeps_until_released(at.state, at.vflags);
                 self.observe_capacity(at.current_a);
                 if at.state != STATE_CHARGING {
@@ -220,6 +221,7 @@ impl Link {
             }
             Op::ClearBootLock => self.boot_lock_reply(reply),
             Op::Console => self.console_replied(reply),
+            Op::Installer => self.installer_write_ended(true),
             Op::EnergyRead => return self.energy_replied(reply),
             Op::Poll(poll) => {
                 self.poll_due_ms[poll.index()] = after(self.now_ms, self.poll_period_ms(poll));
@@ -329,6 +331,10 @@ impl Link {
                         self.set_heartbeat_available(true);
                         Step::Sv
                     } else {
+                        // Still set after an installer command (`resync_after_installer`). `$SY`
+                        // tells the rest.
+                        self.boot.heartbeat_available = false;
+                        self.snapshot.heartbeat_available = false;
                         Step::Sy
                     }
                 }
@@ -388,9 +394,8 @@ impl Link {
 
     pub(super) fn unsupported(&mut self) {
         self.phase = Phase::Unsupported;
-        self.finish_feature(FeatureOutcome::Failed);
-        self.console_link_lost();
-        self.energy_link_lost();
+        self.end_requests();
+        self.installer_link_lost();
         self.emit(LinkEvent::Unsupported);
     }
 
@@ -523,6 +528,8 @@ impl Link {
                 if !is_fault_state(status.state) {
                     self.boot.lock_release_refused = false;
                 }
+                self.boot.just_done = Some((JustDone::StateRead, now));
+                self.installer_reading();
             }
             Poll::Temperatures => {
                 self.snapshot.temperatures = observed(typed::temperatures(data)?, now);

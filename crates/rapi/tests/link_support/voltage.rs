@@ -174,7 +174,8 @@ impl Model {
                 assert_eq!(disabled, self.tripped, "loop breaker state");
                 self.reset();
             }
-            LinkEvent::Down => self.reset(),
+            // The resync that follows sets the voltage again.
+            LinkEvent::Down | LinkEvent::InstallerResync => self.reset(),
             _ => {}
         }
     }

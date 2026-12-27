@@ -4,14 +4,15 @@ use core::fmt::Write;
 /// Safety features togglable with `$FF <letter> <0|1>`.
 ///
 /// Disabling the checks D, F, G, R, T, V, O, Z is persistent on the controller (EEPROM),
-/// and so is disabling `P` (PP cable ampacity cap, v9) and `L` (boot lock). Therefore
+/// and so is disabling `L` (boot lock). Therefore
 /// [`Command::SetFeature`] with `enabled: false` for any of those is refused with
-/// [`EncodeError::Forbidden`]. Only the front button (`B`) may be switched off. Echo (`E`) is not representable at all (controller echo bug).
+/// [`EncodeError::Forbidden`]. Only the front button (`B`) may be switched off. Not representable
+/// at all: echo (`E`, controller echo bug), and the cable detection (`P`), which is
+/// [`crate::InstallerCommand::SetCableDetection`] in both directions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Feature {
     ButtonEnable,
     BootLock,
-    PpAutoAmpacity,
     DiodeCheck,
     GfiSelfTest,
     GroundCheck,
@@ -27,7 +28,6 @@ impl Feature {
         match self {
             Feature::ButtonEnable => 'B',
             Feature::BootLock => 'L',
-            Feature::PpAutoAmpacity => 'P',
             Feature::DiodeCheck => 'D',
             Feature::GfiSelfTest => 'F',
             Feature::GroundCheck => 'G',
@@ -44,7 +44,6 @@ impl Feature {
         matches!(
             self,
             Feature::BootLock
-                | Feature::PpAutoAmpacity
                 | Feature::DiodeCheck
                 | Feature::GfiSelfTest
                 | Feature::GroundCheck
@@ -61,7 +60,7 @@ impl Feature {
 /// commands (`$SC n M`, `$FF <safety> 0`, `$Z0`, `$FF E`, `$SK` without argument, `$FC`)
 /// have no representation here, except `SetFeature` which is checked at encode time.
 /// Commands that must not run unauthenticated (persistent current, hardware maximum,
-/// `$SY 165`) are [`crate::InstallerCommand`]s, encodable only with an
+/// `$SY 165`, cable detection) are [`crate::InstallerCommand`]s, encodable only with an
 /// [`crate::InstallerGrant`] (change `m1-api-v1`, design D13).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {

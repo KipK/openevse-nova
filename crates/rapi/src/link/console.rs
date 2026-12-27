@@ -259,6 +259,11 @@ impl Link {
         self.console.limits_set = true;
     }
 
+    /// A factory reset or a firmware update holds the charger: no installer command leaves.
+    pub(super) fn installer_held(&self) -> bool {
+        self.console.limits.reset_latch || self.console.limits.update_hold
+    }
+
     /// The charger's effective cap in force, whole amps rounded down, once handed in. The
     /// link also applies it under a pause (`m1-rapi-link-and-constraints` D3).
     pub(super) fn effective_cap_a(&self) -> Option<u8> {

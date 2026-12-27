@@ -23,11 +23,18 @@ mod pause_release;
 pub mod voltage;
 
 use rapi::link::{
-    ConsoleLimits, ConsoleOutcome, ConsoleRequest, Health, Link, LinkConfig, LinkEvent, Rejected,
-    RequestId, Start, Target, TargetKind, CONSOLE_SEND_WINDOW_MS, MAX_VOLTAGE_MV, MIN_VOLTAGE_MV,
+    ConsoleLimits, ConsoleOutcome, ConsoleRequest, Health, InstallerOutcome, Link, LinkConfig,
+    LinkEvent, Rejected, RequestId, Start, Target, TargetKind, CONSOLE_SEND_WINDOW_MS,
+    INSTALLER_SEND_WINDOW_MS, MAX_VOLTAGE_MV, MIN_VOLTAGE_MV,
 };
 use rapi::{checksum, decode, Event, Inbound, LineReader, ReplyKind};
-use rapi::{ConsoleCommand, Feature};
+use rapi::{ConsoleCommand, Feature, InstallerCommand, InstallerGrant};
+// For the unit tests of `rapi`, a `no_std` crate.
+use std::{
+    boxed::Box,
+    string::{String, ToString},
+    vec::Vec,
+};
 
 use pause_release::PauseRelease;
 
@@ -1265,6 +1272,41 @@ pub struct Harness {
     /// The independent voltage-check model, for tests where `$GG` is the only lost-reboot
     /// detector (see [`voltage::Model`]).
     pub voltage_model: Option<voltage::Model>,
+    /// Outcomes of the accepted installer commands, with their time (change
+    /// `m3-cable-current-detection`).
+    pub installer_outcomes: Vec<(u64, InstallerOutcome)>,
+    /// The installer command accepted last, until its outcome.
+    installer: Option<InstallerWrite>,
+    /// The flags of the last `$GE` answer delivered to the link, resyncs included.
+    flags_read: Option<u16>,
+}
+
+/// An installer command as the harness knows it: what may be written, and when.
+#[derive(Clone, Debug)]
+pub struct InstallerWrite {
+    /// The one frame body it may give.
+    body: String,
+    submitted_at_ms: u64,
+    grant_expires_ms: u64,
+    written: bool,
+    /// The last frame is a `$GS` sent since the submission.
+    asked: bool,
+    /// Its answer, and every `$AT` since, allow the write.
+    allowed: bool,
+}
+
+/// Independent copy of the rule for a write (change `m3-cable-current-detection`, D2, D7): no
+/// vehicle and the boot lock released in A or asleep, or, to turn the detection off, one of the
+/// three faces of a shorted cable input without the vehicle flag.
+fn installer_may_write(body: &str, state: u8, vflags: u16) -> bool {
+    let (vehicle, locked) = (vflags & 0x0100 != 0, vflags & 0x4000 != 0);
+    !vehicle
+        && match state {
+            0x01 => !locked,
+            0xFE => !locked || body == "FF P 0",
+            0x00 | 0x0F => body == "FF P 0",
+            _ => false,
+        }
 }
 
 /// A console frame as sent.
@@ -1336,6 +1378,9 @@ impl Harness {
             sv_quiet_answer_ms: None,
             before_frame: None,
             voltage_model: None,
+            installer_outcomes: Vec::new(),
+            installer: None,
+            flags_read: None,
         }
     }
 
@@ -1373,6 +1418,7 @@ impl Harness {
         self.pause_release = PauseRelease::default();
         self.last_frame = None;
         self.flood_pending = None;
+        self.installer = None;
         self.console_floor = self.console_sent.len();
         // RAM only: the new link starts from the configured voltage.
         self.voltage_input_mv = cfg.voltage_mv;
@@ -1408,6 +1454,65 @@ impl Harness {
         let r = self.link.request_feature(self.now, feature, enabled);
         self.pump();
         r
+    }
+
+    /// Submit an installer command, then exchange frames.
+    pub fn installer(
+        &mut self,
+        command: InstallerCommand,
+        grant: InstallerGrant,
+    ) -> Result<(), InstallerOutcome> {
+        let r = self.installer_only(command, grant);
+        self.pump();
+        r
+    }
+
+    /// Submit without taking any frame.
+    pub fn installer_only(
+        &mut self,
+        command: InstallerCommand,
+        grant: InstallerGrant,
+    ) -> Result<(), InstallerOutcome> {
+        let grant_expires_ms = grant.expires_ms();
+        let send_by_ms = self.now + INSTALLER_SEND_WINDOW_MS;
+        let r = self
+            .link
+            .submit_installer(self.now, command, grant, send_by_ms);
+        if r.is_ok() {
+            let body = match command {
+                InstallerCommand::SetCableDetection(on) => format!("FF P {}", u8::from(on)),
+                other => panic!("{other:?} accepted"),
+            };
+            self.installer = Some(InstallerWrite {
+                body,
+                submitted_at_ms: self.now,
+                grant_expires_ms,
+                written: false,
+                asked: false,
+                allowed: false,
+            });
+        }
+        r
+    }
+
+    fn drain_installer_outcome(&mut self) {
+        if let Some(outcome) = self.link.take_installer_outcome() {
+            let w = self.installer.take().expect("an accepted command");
+            let not_written = matches!(
+                outcome,
+                InstallerOutcome::NotSent(_) | InstallerOutcome::AlreadySet
+            );
+            assert_eq!(w.written, !not_written, "{outcome:?} for {w:?}");
+            if outcome == InstallerOutcome::Applied {
+                let shown = self.flags_read.map(|flags| flags & 0x0040 != 0);
+                assert_eq!(
+                    shown,
+                    Some(w.body == "FF P 1"),
+                    "not what was read back: {w:?}"
+                );
+            }
+            self.installer_outcomes.push((self.now, outcome));
+        }
     }
 
     /// Hand the console guard inputs to the link (the charger does it on every turn).
@@ -1579,6 +1684,10 @@ impl Harness {
                     self.boot_reported |= at.state == 0x00 && self.lock_shown;
                     self.pause_release
                         .state_event(at.state, at.vflags, at.current_a);
+                    if let Some(w) = self.installer.as_mut() {
+                        w.allowed &=
+                            at.state != 0x00 && installer_may_write(&w.body, at.state, at.vflags);
+                    }
                     continue;
                 }
                 Some(Ok(Inbound::Event(Event::Boot(boot)))) => {
@@ -1618,6 +1727,15 @@ impl Harness {
                             self.seen_state = Some((status.state, self.now));
                             self.lock_shown = status.vflags & 0x4000 != 0;
                             self.sb_unanswered = false;
+                            if let Some(w) = self.installer.as_mut() {
+                                w.allowed = w.asked
+                                    && installer_may_write(&w.body, status.state, status.vflags);
+                            }
+                        }
+                    }
+                    Some("GE") => {
+                        if let Ok(settings) = rapi::typed::settings(&reply.data) {
+                            self.flags_read = Some(settings.flags);
                         }
                     }
                     Some("SB") if reply.data == "0" => self.lock_shown = false,
@@ -1701,6 +1819,7 @@ impl Harness {
             if !self.step() {
                 // Inputs after this exchange may make a control frame due (L8 oracle).
                 self.sv_quiet_answer_ms = None;
+                self.drain_installer_outcome();
                 // A console command ended by its guard at the pick sends nothing.
                 while let Some(outcome) = self.link.take_console_outcome() {
                     self.console_outcomes.push((self.now, outcome));
@@ -1747,6 +1866,11 @@ impl Harness {
             };
             self.pause_release
                 .frame_sent(&sent.body, self.now, console.is_some());
+            if let Some(w) = self.installer.as_mut() {
+                w.written |= sent.body == w.body;
+                w.asked = sent.body == "GS" && console.is_none();
+                w.allowed = false;
+            }
             self.last_frame = Some((sent, console.is_some()));
             if let Some(c) = console {
                 assert_eq!(c.seq.get(), seq, "console_sending names the frame sent");
@@ -1822,10 +1946,11 @@ impl Harness {
     }
 
     /// Returns true if a `Synced` event was drained.
-    fn drain_events(&mut self) -> bool {
+    pub fn drain_events(&mut self) -> bool {
         while let Some(outcome) = self.link.take_console_outcome() {
             self.console_outcomes.push((self.now, outcome));
         }
+        self.drain_installer_outcome();
         let mut synced = false;
         // `vouched_at_delivery` is judged once per chunk. An event that ends the sync
         // (a reboot, `Down`, `Unsupported`) holds for the rest of the chunk, as no frame
@@ -1969,6 +2094,7 @@ impl Harness {
     /// guards, judged here from the harness's own mirrors where it has them.
     fn check_console_frame(&self, body: &str) {
         self.check_in_flight(body);
+        self.check_after_installer_frame(body);
         let link = &self.link;
         let tokens: Vec<&str> = body.split(' ').collect();
         assert_eq!(link.health(), Health::Up, "console {body} while not synced");
@@ -2183,7 +2309,48 @@ impl Harness {
         );
     }
 
+    /// Change `m3-cable-current-detection`: an installer frame leaves for the command in the slot,
+    /// once, in time, right after the answer to a `$GS` sent for it that allows it.
+    fn check_installer_frame(&self, body: &str) {
+        let w = self.installer.as_ref();
+        let w = w.unwrap_or_else(|| panic!("{body} without an installer command"));
+        assert_eq!(self.link.health(), Health::Up, "{body} while not synced");
+        assert_eq!(body, w.body, "not the command submitted");
+        assert!(!w.written, "{body} written twice");
+        assert!(
+            self.now < w.submitted_at_ms + INSTALLER_SEND_WINDOW_MS
+                && self.now < w.grant_expires_ms,
+            "{body} at {} for {w:?}",
+            self.now
+        );
+        let limits = self.console_limits;
+        assert!(
+            !limits.reset_latch && !limits.update_hold,
+            "{body} while the charger is held"
+        );
+        let answered = self.last_answer.as_ref().map(|(at, _, _)| *at);
+        assert!(
+            w.allowed && answered.is_some_and(|at| self.now <= at + SV_WINDOW_MS),
+            "{body} at {} not on a reading that allows it: {w:?}, answered {answered:?}",
+            self.now
+        );
+    }
+
+    /// The resync starts right after an installer frame: nothing goes between, except the re-send of
+    /// a controller seen rebooting.
+    fn check_after_installer_frame(&self, body: &str) {
+        let after = self
+            .last_frame
+            .as_ref()
+            .is_some_and(|(s, console)| !console && s.body.starts_with("FF P "));
+        assert!(
+            !after || body == "GV" || self.resend_window,
+            "{body} right after an installer frame"
+        );
+    }
+
     fn check_invariants(&self, body: &str) {
+        self.check_after_installer_frame(body);
         let tokens: Vec<&str> = body.split(' ').collect();
         let link = &self.link;
         self.check_in_flight(body);
@@ -2235,6 +2402,9 @@ impl Harness {
             "SV" => self.check_voltage_frame(body, up),
             "FF" => {
                 assert_eq!(tokens.len(), 3, "FF form: {body}");
+                if tokens[1] == "P" {
+                    return self.check_installer_frame(body);
+                }
                 let (bit, inverted, safety) = ff_letter(tokens[1]).expect("FF letter");
                 let enabled = match tokens[2] {
                     "1" => true,

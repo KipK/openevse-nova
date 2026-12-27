@@ -426,14 +426,12 @@ fn scenario_boot_lock_release_refused() {
 }
 
 #[test]
-fn scenario_pp_auto_ampacity_disable_is_blocked() {
-    for feature in [Feature::BootLock, Feature::PpAutoAmpacity] {
-        let off = Command::SetFeature {
-            feature,
-            enabled: false,
-        };
-        assert_eq!(encode(&off, SeqId::FIRST), Err(EncodeError::Forbidden));
-    }
+fn scenario_boot_lock_disable_is_blocked() {
+    let off = Command::SetFeature {
+        feature: Feature::BootLock,
+        enabled: false,
+    };
+    assert_eq!(encode(&off, SeqId::FIRST), Err(EncodeError::Forbidden));
     let off = Command::SetFeature {
         feature: Feature::ButtonEnable,
         enabled: false,

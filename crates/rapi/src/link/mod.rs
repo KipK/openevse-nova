@@ -14,7 +14,9 @@
 //!
 //! Safety rules enforced here (design D7, D8, spec `rapi-link`):
 //! - never `$SY 165`, `$SY 0 x`, `$FD`, persistent `$SC n`, `$SC n M` or `$FF <safety> 0`;
-//!   `$FF` only for a core request, after a `$GE` read in the same generation;
+//!   `$FF` only for a core request, after a `$GE` read in the same generation, and `$FF P 0|1` only
+//!   for an installer command, with its grant: once, right after a `$GS` that shows no vehicle
+//!   (change `m3-cable-current-detection`, see `installer`);
 //! - no control frame or pulse from a target of another sync generation, except the
 //!   immediate re-send after `$AB` of the target in force, within the permitted current of that
 //!   moment (`$SC 6 V` if there is none);
@@ -40,6 +42,9 @@ mod console;
 mod energy;
 mod events;
 mod feature;
+mod installer;
+#[cfg(test)]
+mod installer_tests;
 mod ops;
 mod reconcile;
 mod replies;
@@ -58,8 +63,9 @@ pub use console::{
 };
 pub use energy::EnergyReadError;
 pub use events::EVENT_QUEUE_CAP;
+pub use installer::{InstallerNotSent, InstallerOutcome, INSTALLER_SEND_WINDOW_MS};
 pub use reconcile::is_fault_state;
-pub use snapshot::{Observed, Snapshot};
+pub use snapshot::{vehicle_presence, Observed, Snapshot};
 pub use types::{
     BootLockRefusal, CommandKind, Counters, FailReason, Fault, FeatureOutcome, Health, LinkEvent,
     Rejected, RequestId, RunCommand, RunOp, RunOutcome, Start, Target, TargetKind,
@@ -241,6 +247,9 @@ enum JustDone {
     /// A `$SC` applied, or the `$SB` accepted right after it: `$SB` or `$FE` may follow (change
     /// `m2-session-limits`, design D4c).
     CurrentSet,
+    /// A polled `$GS`: the installer command that asked for it may follow (change
+    /// `m3-cable-current-detection`, D2).
+    StateRead,
 }
 
 /// The RAPI link. See the module documentation.
@@ -300,6 +309,8 @@ pub struct Link {
     console: console::ConsoleState,
     /// The on-request `$GU` read (change `m2-phases-energy-meter`).
     energy_read: energy::EnergyReadState,
+    /// The installer command (change `m3-cable-current-detection`).
+    installer: installer::InstallerState,
     /// The effective grid voltage ([`Link::set_voltage`]), in range.
     voltage_mv: u32,
     /// The voltage check loop breaker; survives every controller boot (design D3).
@@ -345,6 +356,7 @@ impl Link {
             wake_rearmed: false,
             console: console::ConsoleState::default(),
             energy_read: energy::EnergyReadState::default(),
+            installer: installer::InstallerState::default(),
             voltage_mv: cfg.voltage_mv,
             voltage_breaker: voltage::Breaker::default(),
         }
@@ -450,6 +462,9 @@ impl Link {
             consider(after(self.target_ref_ms, self.cfg.target_ttl_ms));
         }
         self.console_deadlines(&mut consider);
+        self.installer_deadline()
+            .into_iter()
+            .for_each(&mut consider);
         if let Some(f) = self.in_flight {
             consider(after(f.sent_at_ms, self.cfg.reply_timeout_ms));
             return deadline;
@@ -548,6 +563,7 @@ impl Link {
             }
         }
         self.console_timers();
+        self.installer_timers();
         if self.phase == Phase::Synced && !self.target_stale_reported && !self.target_fresh() {
             self.target_stale_reported = true;
             self.emit(LinkEvent::TargetStale);
@@ -592,6 +608,7 @@ impl Link {
             }
             Op::SetVoltage { mv, resync: false } => self.voltage_unanswered(mv),
             Op::EnergyRead => self.energy_attempt_failed(),
+            Op::Installer => self.installer_write_ended(false),
             Op::Console => {
                 // An `$FR` past its reply timeout waits for `$AB` and is not a failure.
                 if self.console_attempt_failed(reason == FailReason::Timeout) {
@@ -631,11 +648,18 @@ impl Link {
         // While down only the probe may be sent (spec "Link down after consecutive
         // failures"); the resync re-applies the target once a new one arrives.
         self.reboot_resend = None;
-        // The controller may reboot unseen during the cut. One fact survives: a boot lock
-        // seen released before the cut and shown again by the resync `$GS` is a reboot
-        // (change `m1-charge-control`, spec "Reboot during a link cut").
-        // So does a boot report not followed by its `$AB`: the resync `$GS` then shows
-        // the reboot (`boot_reported`).
+        self.reset_boot_unless_seen();
+        self.end_requests();
+        self.installer_link_lost();
+        self.emit(LinkEvent::Down);
+    }
+
+    /// Forgets the boot when the controller may have rebooted unseen (a link cut, an installer
+    /// command). One fact survives: a boot lock seen released before, and shown again by the resync
+    /// `$GS`, is a reboot (change `m1-charge-control`, spec "Reboot during a link cut"). So does a
+    /// boot report not followed by its `$AB`: the resync `$GS` then shows the reboot
+    /// (`boot_reported`).
+    fn reset_boot_unless_seen(&mut self) {
         let BootState {
             lock_released_seen,
             boot_reported,
@@ -644,10 +668,27 @@ impl Link {
         self.reset_boot();
         self.boot.lock_released_seen = lock_released_seen;
         self.boot.boot_reported = boot_reported;
+    }
+
+    /// The core's feature request, the console command and the energy read end with the sync.
+    fn end_requests(&mut self) {
         self.finish_feature(FeatureOutcome::Failed);
         self.console_link_lost();
         self.energy_link_lost();
-        self.emit(LinkEvent::Down);
+    }
+
+    /// The third way into a resync, after an installer command (change
+    /// `m3-cable-current-detection`, D3): at once, so that no poll goes between the write and `$GV`.
+    /// The heartbeat stays as verified until `$GY` is answered: a gate of the charger that closes
+    /// would cancel a resume in progress. No pulse leaves before the sync all the same.
+    fn resync_after_installer(&mut self) {
+        let heartbeat_available = self.boot.heartbeat_available;
+        self.reset_boot_unless_seen();
+        self.boot.heartbeat_available = heartbeat_available;
+        self.snapshot.heartbeat_available = heartbeat_available;
+        self.end_requests();
+        self.phase = Phase::Resync(Step::Gv);
+        self.emit(LinkEvent::InstallerResync);
     }
 
     /// `$AB`, or a reboot inferred while synced (design D8). `post_failed`: the `$AB`
@@ -661,6 +702,7 @@ impl Link {
         }
         self.console_rebooted(lost_notice);
         self.energy_link_lost();
+        self.installer_rebooted();
         self.emit(LinkEvent::ControllerRebooted { lost_notice });
         // Re-send the target in force at once (D8). Unless it is a fresh target of the
         // current generation while synced, Nova cannot vouch for it (link down or
@@ -720,6 +762,7 @@ impl Link {
         self.state_read_refusals = 0;
         // Requests belong to one generation; resyncs are preceded by a cancel anyway.
         self.finish_feature(FeatureOutcome::Failed);
+        self.installer_read_back();
         for poll in Poll::ALL {
             let due = match poll {
                 // Just read by the resync.
@@ -812,6 +855,11 @@ impl Link {
                     Ok(frame)
                 }
                 // Ended without a frame: the next operation, if any, takes the slot.
+                None => return self.schedule(),
+            },
+            // So are those of an installer command.
+            Op::Installer => match self.installer_take(seq) {
+                Some(frame) => Ok(frame),
                 None => return self.schedule(),
             },
             _ => op
@@ -934,6 +982,9 @@ impl Link {
         if let Some(op) = self.feature_op() {
             return Some(op);
         }
+        if let Some(op) = self.installer_pick() {
+            return Some(op);
+        }
         // After every control frame and the feature commands, before the polls (design D3).
         if let Some(mv) = self.voltage_resend() {
             return Some(Op::SetVoltage { mv, resync: false });
@@ -1041,6 +1092,7 @@ impl Link {
     /// A `$GS` poll timed out, got a bare `$NK` or an unreadable payload.
     fn state_read_failed(&mut self) {
         self.state_read_retry_at_ms = after(self.now_ms, STATE_READ_RETRY_MS);
+        self.installer_reading_failed();
     }
 
     /// A `$GS` poll answered `$NK` with sequence id. Without this limit a controller that

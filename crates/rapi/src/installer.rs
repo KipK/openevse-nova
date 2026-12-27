@@ -5,10 +5,13 @@
 //! module can create (the compiler enforces it: see the grant's docs).
 //!
 //! Only rapi encodes them. An encoded [`Frame`] is `Clone` and would outlive its grant, so
-//! the future `Link::submit_installer` takes the command and the grant and encodes at send
-//! time (design D13).
+//! [`Link::submit_installer`](crate::link::Link::submit_installer) takes the command and the grant
+//! and encodes at send time (design D13). It carries only some of them, and what it needs to know of
+//! each one is here: the value it asks for, where it can be sent, and the fault it can end.
 
 use crate::frame::{frame_with, EncodeError, Frame, SeqId};
+use crate::link::Snapshot;
+use crate::typed::Variant;
 use core::fmt::Write;
 
 /// Commands that need a live installer session. [`crate::Command`] has none of them, in
@@ -23,6 +26,9 @@ pub enum InstallerCommand {
     /// current until the next `$SC`, which breaks min-combined caps, so the link never needs
     /// it (change `m1-rapi-link-and-constraints`, design D7).
     HeartbeatAck,
+    /// `$FF P 0|1`: the controller reads the rating of the cable (PP) and keeps its current under
+    /// it. Kept in EEPROM, applied at once (change `m3-cable-current-detection`, D1).
+    SetCableDetection(bool),
 }
 
 /// Permission to encode one [`InstallerCommand`] until `expires_ms` (monotonic ms).
@@ -73,14 +79,60 @@ impl InstallerGrant {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "first caller is Link::submit_installer (design D13)"
-    )
-)]
 impl InstallerCommand {
+    /// Whether `snapshot` shows the value that this command asks for; `None` when it does not tell
+    /// (not read yet, or a command that sets nothing readable). It says "already set" before the
+    /// write, and what became of it after (change `m3-cable-current-detection`, D8).
+    pub fn shown_by(self, snapshot: &Snapshot) -> Option<bool> {
+        match self {
+            InstallerCommand::SetCableDetection(on) => {
+                snapshot.cable_detection().map(|shown| shown == on)
+            }
+            InstallerCommand::SetCurrentPersistent(_)
+            | InstallerCommand::SetHardwareMax(_)
+            | InstallerCommand::HeartbeatAck => None,
+        }
+    }
+
+    /// Whether a controller of this version can take the command. The link carries no command that
+    /// is offered nowhere.
+    pub fn offered_on(self, variant: &Variant) -> bool {
+        match self {
+            // `P` exists on 9.0 only; bit 0x0040 is another setting on 8.2.
+            InstallerCommand::SetCableDetection(_) => {
+                matches!(variant, Variant::Known { generation: 9, .. })
+            }
+            InstallerCommand::SetCurrentPersistent(_)
+            | InstallerCommand::SetHardwareMax(_)
+            | InstallerCommand::HeartbeatAck => false,
+        }
+    }
+
+    /// Whether the link carries this command at all.
+    pub(crate) fn carried(self) -> bool {
+        matches!(self, InstallerCommand::SetCableDetection(_))
+    }
+
+    /// Whether `state`, with the boot lock shown or not, can be the fault of the setting that this
+    /// command turns off: the command is then the way out of it, and is accepted although the state
+    /// does not tell if a vehicle is there (change `m3-cable-current-detection`, D7). The relay is
+    /// open in every state listed here.
+    pub(crate) fn ends_own_fault(self, state: u8, boot_locked: bool) -> bool {
+        match self {
+            // A cable input shorted at start: 0x0F, then what Nova writes over it, 0xFE by `$FS`
+            // and 0x00 by `$FE`. Not 0x10 (no rating), which unplugging ends.
+            InstallerCommand::SetCableDetection(false) => match state {
+                0x0F | 0x00 => true,
+                0xFE => boot_locked,
+                _ => false,
+            },
+            InstallerCommand::SetCableDetection(true)
+            | InstallerCommand::SetCurrentPersistent(_)
+            | InstallerCommand::SetHardwareMax(_)
+            | InstallerCommand::HeartbeatAck => false,
+        }
+    }
+
     /// Encodes `$<cmd> <args> :SS^XK\r`, consuming `grant`. An expired grant gives
     /// [`EncodeError::GrantExpired`] and no frame. Crate-private: encode at send time only.
     pub(crate) fn encode(
@@ -105,6 +157,7 @@ impl InstallerCommand {
             InstallerCommand::SetCurrentPersistent(a) => write!(out, "SC {a}"),
             InstallerCommand::SetHardwareMax(a) => write!(out, "SC {a} M"),
             InstallerCommand::HeartbeatAck => out.write_str("SY 165"),
+            InstallerCommand::SetCableDetection(on) => write!(out, "FF P {}", u8::from(on)),
         };
         r.map_err(|_| EncodeError::FrameTooLong)
     }
@@ -148,6 +201,15 @@ mod tests {
         assert!(f.as_bytes().starts_with(b"$SY 165 :01^"));
     }
 
+    /// `$FF P 1 :44^5F` is in `tests/golden/source/v8.2/errors.rapi`.
+    #[test]
+    fn cable_detection_matches_the_golden_frame() {
+        let f = encode(InstallerCommand::SetCableDetection(true), 0x44).unwrap();
+        assert_eq!(f.as_bytes(), b"$FF P 1 :44^5F\r");
+        let f = encode(InstallerCommand::SetCableDetection(false), 0x44).unwrap();
+        assert_eq!(f.as_bytes(), b"$FF P 0 :44^5E\r");
+    }
+
     #[test]
     fn currents_below_6_a_are_invalid() {
         for a in 0..6 {
@@ -166,6 +228,12 @@ mod tests {
         for now_ms in [1_000, 1_001, u64::MAX] {
             assert_eq!(
                 InstallerCommand::SetHardwareMax(32).encode(seq(1), test_grant(1_000), now_ms),
+                Err(EncodeError::GrantExpired)
+            );
+        }
+        for on in [false, true] {
+            assert_eq!(
+                InstallerCommand::SetCableDetection(on).encode(seq(1), test_grant(1_000), 1_000),
                 Err(EncodeError::GrantExpired)
             );
         }

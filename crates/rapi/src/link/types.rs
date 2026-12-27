@@ -118,6 +118,8 @@ pub enum CommandKind {
     SetFeature,
     /// A debug-console command (change `m1-debug-console`), not the link's own.
     Console,
+    /// An installer command (change `m3-cable-current-detection`).
+    Installer,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -187,6 +189,10 @@ pub enum LinkEvent {
         generation: u32,
     },
     Down,
+    /// An installer command ended, answered or not, and the link resyncs for it: neither a link cut
+    /// nor a reported reboot, though the controller may have rebooted meanwhile (change
+    /// `m3-cable-current-detection`, D3).
+    InstallerResync,
     /// `$AB` received (`lost_notice: false`) or a reboot inferred while synced.
     ControllerRebooted {
         lost_notice: bool,

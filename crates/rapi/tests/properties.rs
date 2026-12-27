@@ -5,7 +5,6 @@ fn all_commands() -> impl Strategy<Value = Command> {
     let features = prop::sample::select(vec![
         Feature::ButtonEnable,
         Feature::BootLock,
-        Feature::PpAutoAmpacity,
         Feature::DiodeCheck,
         Feature::GfiSelfTest,
         Feature::GroundCheck,
@@ -67,10 +66,10 @@ proptest! {
         // SC <n> M, SC without V (persistent), SY 165: installer commands only.
         prop_assert!(!(t[0] == "SY" && t.get(1) == Some(&"165")), "{t:?}");
         prop_assert!(!(t[0] == "SC" && t.get(2) != Some(&"V")), "{t:?}");
-        // FF <D F G R T V O Z P L> 0 and FF E.
+        // FF <D F G R T V O Z L> 0, and FF E and FF P whatever the value.
         if t[0] == "FF" {
-            prop_assert!(t[1] != "E");
-            if "DFGRTVOZPL".contains(t[1]) {
+            prop_assert!(!"EP".contains(t[1]), "{t:?}");
+            if "DFGRTVOZL".contains(t[1]) {
                 prop_assert_eq!(t[2], "1");
             }
         }

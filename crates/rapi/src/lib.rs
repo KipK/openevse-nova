@@ -14,6 +14,14 @@
 #![doc(test(attr(deny(unsafe_code))))]
 #![no_std]
 
+// The unit tests of the installer path include the integration tests' harness, written for a
+// std crate that names this one `rapi`.
+#[cfg(test)]
+extern crate self as rapi;
+#[cfg(test)]
+#[macro_use]
+extern crate std;
+
 mod command;
 mod console;
 mod decode;

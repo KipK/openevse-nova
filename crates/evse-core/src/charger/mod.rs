@@ -30,6 +30,8 @@ pub(crate) use energy::{MAX_CURRENT_MA, MAX_STEP_MS};
 pub use health::ControllerHealth;
 #[doc(hidden)]
 pub use inputs::{resolver_inputs, MaxAges, READING_POLL_PERIODS};
+/// The one vehicle-presence rule, which the link needs too.
+pub use rapi::link::vehicle_presence;
 pub use types::{
     Accepted, BoostView, ButtonAction, ChargeStatus, ChargerConfig, ChargerState, Command,
     ControllerFault, Event, EventKind, LimitValue, LinkStatus, Mode, PauseCause, PausedBy,
@@ -44,11 +46,11 @@ pub use types::{
 
 use rapi::link::{
     is_fault_state, variant, CheckState, ConsoleLimits, ConsoleOutcome, ConsoleRequest,
-    EnergyReadError, Fault, FeatureOutcome, Health, Link, LinkEvent, Observed, RequestId,
-    RunCommand, RunOp, RunOutcome, SafetyCheck, Snapshot, Start, Target, TargetKind,
+    EnergyReadError, Fault, FeatureOutcome, Health, InstallerOutcome, Link, LinkEvent, Observed,
+    RequestId, RunCommand, RunOp, RunOutcome, SafetyCheck, Snapshot, Start, Target, TargetKind,
 };
 use rapi::typed::Variant;
-use rapi::{Feature, Frame};
+use rapi::{Feature, Frame, InstallerCommand, InstallerGrant};
 
 use crate::constraints::{
     resolve, CapSource, CapState, ControllerTarget, Gate, Gates, Resolution, MIN_CHARGE_MA,
@@ -73,48 +75,12 @@ fn after(t: u64, ms: impl Into<u64>) -> u64 {
 use user::UserState;
 use vehicle::Vehicle;
 
-/// `ECVF_EV_CONNECTED`, vflags bit 0x0100: valid with the pilot not at N12, which state A and
-/// the sleeping state keep.
-const VFLAG_EV_CONNECTED: u16 = 0x0100;
 /// `ECVF_CHARGING_ON`, vflags bit 0x0040: the controller holds its relay closed.
 const VFLAG_RELAY_CLOSED: u16 = 0x0040;
 /// The controller's boot lock: set at every boot of a build that has it, before any sleep of
 /// its delay timer, and cleared only by `$SB`.
 const VFLAG_BOOT_LOCK: u16 = 0x4000;
-const STATE_A: u8 = 0x01;
-const STATE_B: u8 = 0x02;
 const STATE_C: u8 = 0x03;
-
-/// F14, the one vehicle-presence rule (state API `vehicle_connected` and the foreign-image check
-/// of `m1-ota` D5): `Some(true)` for state B or C, or the EV-connected flag in state A or
-/// sleeping; `Some(false)` for state A or sleeping without it; `None` (unknown) when the link is
-/// not up, either reading is missing or older than `max_age_ms`, or the state is anything else
-/// (0x00, 0xFF, a fault). Both the state and the vflags must be fresh.
-pub fn vehicle_presence(
-    snapshot: &Snapshot,
-    health: Health,
-    now_ms: u64,
-    max_age_ms: u64,
-) -> Option<bool> {
-    if health != Health::Up {
-        return None;
-    }
-    let (state, vflags) = (snapshot.state?, snapshot.vflags?);
-    let fresh = |at_ms: u64| {
-        now_ms
-            .checked_sub(at_ms)
-            .is_some_and(|age| age <= max_age_ms)
-    };
-    if !fresh(state.observed_at_ms) || !fresh(vflags.observed_at_ms) {
-        return None;
-    }
-    let flag = vflags.value & VFLAG_EV_CONNECTED != 0;
-    match state.value {
-        STATE_B | STATE_C => Some(true),
-        STATE_A | STATE_SLEEPING => Some(flag),
-        _ => None,
-    }
-}
 
 /// The latest vflags are known and show the boot lock released: a controller with a boot lock
 /// has not rebooted since a `$SB` (change `m2-pause-across-restart`, design D2).
@@ -818,6 +784,35 @@ impl Charger {
         self.link.take_console_outcome()
     }
 
+    // ---- installer commands (change `m3-cable-current-detection`) ----------------------
+
+    /// Hand the link one installer command and the grant that allows it
+    /// (`Link::submit_installer`), with the holds and limits as of this call. `Err` carries
+    /// the outcome of a command ended at once; after `Ok` it comes from
+    /// [`Charger::take_installer_outcome`].
+    pub fn submit_installer(
+        &mut self,
+        now_ms: u64,
+        command: InstallerCommand,
+        grant: InstallerGrant,
+        send_by_ms: u64,
+    ) -> Result<(), InstallerOutcome> {
+        self.begin(now_ms);
+        self.observe();
+        self.update();
+        let submitted = self
+            .link
+            .submit_installer(self.now_ms, command, grant, send_by_ms);
+        self.observe();
+        self.emit_changes();
+        submitted
+    }
+
+    /// The outcome of the last accepted installer command, once.
+    pub fn take_installer_outcome(&mut self) -> Option<InstallerOutcome> {
+        self.link.take_installer_outcome()
+    }
+
     /// `send_by_ms` of the frame just returned by [`Charger::poll_transmit`] if it is a
     /// console frame: the runtime writes it only before that time, else calls
     /// [`Charger::console_not_sent`].
@@ -1125,6 +1120,12 @@ impl Charger {
         }
         if link_events
             .iter()
+            .any(|e| matches!(e, LinkEvent::InstallerResync))
+        {
+            self.run.installer_resync();
+        }
+        if link_events
+            .iter()
             .any(|e| matches!(e, LinkEvent::ControllerRebooted { .. }))
         {
             self.run.controller_rebooted(now);
@@ -1271,6 +1272,7 @@ impl Charger {
             LinkEvent::Synced { .. }
             | LinkEvent::Down
             | LinkEvent::Unsupported
+            | LinkEvent::InstallerResync
             | LinkEvent::HeartbeatUnavailable
             | LinkEvent::CurrentApplied { .. }
             | LinkEvent::CommandFailed { .. }
@@ -1994,6 +1996,7 @@ mod tests {
                 ..Snapshot::default()
             })
         };
+        const VFLAG_EV_CONNECTED: u16 = 0x0100;
         assert!(!released(None));
         assert!(!released(Some(VFLAG_BOOT_LOCK | VFLAG_EV_CONNECTED)));
         assert!(released(Some(VFLAG_EV_CONNECTED)));

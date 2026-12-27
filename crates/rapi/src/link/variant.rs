@@ -47,7 +47,8 @@ pub fn auto_start_disabled(family: Family, flags: u16) -> Option<bool> {
 /// - v8.2: compiled in only for the `.T2` build (`platformio.ini` `[env:emonevse]`
 ///   l.101-106), without a runtime flag (`J1772EvseController.cpp` l.614-621).
 /// - v9: compiled in, runtime flag 0x0040 (`J1772EvseController.cpp` l.808-815,
-///   `EnablePPAutoAmpacity` h l.381-388).
+///   `EnablePPAutoAmpacity` h l.381-388), written by `$FF P 0|1` (`rapi_proc.cpp` l.351), which
+///   only [`crate::InstallerCommand::SetCableDetection`] encodes.
 /// - Unparseable version: assumed not active (D10); a wrong guess only changes a label (D11).
 pub fn pp_auto_ampacity_active(variant: &Variant, flags: u16) -> bool {
     match (variant, Family::of(variant)) {
@@ -138,7 +139,7 @@ const fn row(
 
 /// `$FF` letter → `$GE` bit, per generation. Citations: v9 h line / v9 `rapi_proc.cpp`
 /// line; v8.2 h line / v8.2 `rapi_proc.cpp` line.
-const FEATURES: [FeatureRow; 11] = [
+const FEATURES: [FeatureRow; 10] = [
     // B: ECF_BUTTON_DISABLED 0x8000 (v9 h l.91 / rapi l.319, `#ifdef BTN_MENU`;
     // v8.2 h l.87 / rapi l.308).
     row(Feature::ButtonEnable, 0x8000, true, true, None),
@@ -194,9 +195,6 @@ const FEATURES: [FeatureRow; 11] = [
         true,
         Some(SafetyCheck::Temperature),
     ),
-    // P: ECF_PP_AUTO_AMPACITY 0x0040, set = enabled (v9 h l.83 / rapi l.351
-    // `PP_AUTO_AMPACITY`). On v8.2 the bit is auto-start disabled and there is no `P`.
-    row(Feature::PpAutoAmpacity, 0x0040, false, false, None),
     // Z: ECF_RELAY_ZC_DISABLED 0x0800 (v9 h l.92 / rapi l.364 `RELAY_ZC_SWITCH`). Absent
     // on v8.2.
     row(Feature::ZeroCrossingRelay, 0x0800, true, false, None),
@@ -282,7 +280,6 @@ mod tests {
         for f in [
             Feature::ButtonEnable,
             Feature::BootLock,
-            Feature::PpAutoAmpacity,
             Feature::DiodeCheck,
             Feature::GfiSelfTest,
             Feature::GroundCheck,
@@ -301,7 +298,6 @@ mod tests {
         for f in [
             Feature::BootLock,
             Feature::OverCurrentCheck,
-            Feature::PpAutoAmpacity,
             Feature::ZeroCrossingRelay,
         ] {
             assert!(!supports(Family::V8, f), "{f:?}");

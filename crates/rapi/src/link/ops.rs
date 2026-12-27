@@ -70,11 +70,15 @@ pub(crate) enum Op {
     /// The pending console command (change `m1-debug-console`, design D5). Its
     /// `ConsoleCommand` lives in the link's console state; it has no `Command`.
     Console,
+    /// The pending installer command (change `m3-cable-current-detection`, D2). It lives in the
+    /// link's installer slot, which encodes it with its grant.
+    Installer,
 }
 
 impl Op {
-    /// The codec command of a link operation; `None` for [`Op::Console`], which the link
-    /// encodes from its `ConsoleCommand`, and for `Op::Resync(Step::Sv)`, never taken.
+    /// The codec command of a link operation; `None` for [`Op::Console`] and
+    /// [`Op::Installer`], which the link encodes from their slots, and for `Op::Resync(Step::Sv)`,
+    /// never taken.
     pub(crate) fn command(self, cfg: &LinkConfig) -> Option<Command> {
         let heartbeat = Command::Heartbeat {
             interval_s: cfg.heartbeat_interval_s,
@@ -103,7 +107,7 @@ impl Op {
             Op::EnergyRead => Command::GetEnergy,
             Op::Poll(Poll::Temperatures) => Command::GetTemperatures,
             Op::Poll(Poll::FaultCounters) => Command::GetFaultCounters,
-            Op::Console => return None,
+            Op::Console | Op::Installer => return None,
         })
     }
 
@@ -131,6 +135,7 @@ impl Op {
             Op::Poll(Poll::Temperatures) => CommandKind::GetTemperatures,
             Op::Poll(Poll::FaultCounters) => CommandKind::GetFaultCounters,
             Op::Console => CommandKind::Console,
+            Op::Installer => CommandKind::Installer,
         }
     }
 }
