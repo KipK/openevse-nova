@@ -6,7 +6,8 @@ import re
 import time
 from collections.abc import Callable
 
-from .augment import AB_FW, HOT_LEVELS, INTERCEPTED, REWRITTEN, ControllerState
+from .augment import (CABLE_RATINGS, HOT_LEVELS, INTERCEPTED, L2_MAX_AMPS, MIN_AMPS, REWRITTEN, SIM_MAX_AMPS,
+                      ControllerState)
 
 ESP_TO_EVSE = "ESP→EVSE"
 EVSE_TO_ESP = "EVSE→ESP"
@@ -121,6 +122,7 @@ class Relay:
         self.inflight: list[bytes] = []
         self.at_due = False  # a hot controller's current changed by a `$SC`: `$AT` after its reply
         self.drop_n = 0
+        self.drop_write = False  # lose the reply of the next installer write (augment)
         self.delay_ms = 0
         self.corrupt_next = False
         self.cut_until = 0.0
@@ -237,9 +239,12 @@ class Relay:
         await self._send(self.esp, EVSE_TO_ESP, with_checksum(self.ctl.at_body()) + b"\r", "injected")
 
     async def _send_internal_sc(self, amps: int) -> None:
-        """Our own `$SC n V` to the simulator; works during a link cut (the cut is on the UART)."""
+        await self._send_internal(b"$SC %d V" % min(amps, SIM_MAX_AMPS))
+
+    async def _send_internal(self, body: bytes) -> None:
+        """Our own command to the simulator; works during a link cut (the cut is on the UART)."""
         w = self.evse.writer
-        data = with_checksum(b"$SC %d V" % amps) + b"\r"
+        data = with_checksum(body) + b"\r"
         if w is None:
             self.log_frame(ESP_TO_EVSE, "dropped", data)
             return
@@ -253,14 +258,21 @@ class Relay:
             return
         self.log_frame(ESP_TO_EVSE, "injected", data)
 
+    async def _send_boot(self) -> None:
+        """The `$AB` of a start, then the `$AT` of a start that shows a fault."""
+        await self._send(self.esp, EVSE_TO_ESP, with_checksum(self.ctl.ab_body()) + b"\r", "injected")
+        if self.ctl.loop_state is not None:
+            await self._send_at()
+
     async def _fr_boot(self, delay_s: float) -> None:
         """The controller's reboot after a `$FR`: volatile state lost, then `Init()`'s forced `$AT 00` (boot state,
         boot lock flag) and the `$AB` boot line, in the order of the controller source."""
         await asyncio.sleep(delay_s)
         self.ctl.reboot(lock=None)
         self.log_event(f"simulated controller reboot after $FR ({delay_s:g}s)")
-        await self._send(self.esp, EVSE_TO_ESP, with_checksum(b"$AT 00 00 16 4000") + b"\r", "injected")
-        await self._send(self.esp, EVSE_TO_ESP, with_checksum(b"$AB 00 " + AB_FW) + b"\r", "injected")
+        at = b"$AT 00 00 16 %s" % (b"4000" if self.ctl.locked else b"0000")
+        await self._send(self.esp, EVSE_TO_ESP, with_checksum(at) + b"\r", "injected")
+        await self._send_boot()
 
     async def _augment_esp(self, body: bytes, seq: bytes | None, with_chk: bool, raw: bytes) -> bool:
         """Answer an augmented command. True when handled (not forwarded)."""
@@ -269,11 +281,17 @@ class Relay:
             # The simulator answers `$OK` and never reboots (no `$AB`): the real controller does, and the link's
             # reboot handling is what a console `$FR` is for. The `$FR` itself is still forwarded.
             self._tasks.append(asyncio.create_task(self._fr_boot(self.fr_boot_delay_s)))
+        if name in (b"$FS", b"$FE"):
+            self.ctl.run_command(name)
+            return False
         if name == b"$SC":
-            refusal = self._observe_sc(body)
-            if refusal is None:
+            before = self.ctl.applied
+            reply, write = self._observe_sc(body)
+            if reply is None:
                 return False
-            await self._answer(refusal, seq, with_chk, raw)
+            await self._answer(reply, seq, with_chk, raw, write)
+            if self.ctl.applied != before:
+                await self._send_internal_sc(self.ctl.applied)
             return True
         if name not in INTERCEPTED:
             return False
@@ -283,22 +301,27 @@ class Relay:
         if result is None:
             return False
         reply, sc = result
-        await self._answer(reply, seq, with_chk, raw)
+        await self._answer(reply, seq, with_chk, raw, name in (b"$FF", b"$SL"))
         if sc is not None:
             await self._send_internal_sc(sc)
+        if self.ctl.loop_ended:
+            self.ctl.loop_ended = False
+            await self._send_internal(b"$FE")
         return True
 
-    def _observe_sc(self, body: bytes) -> bytes | None:
-        """Note the current of a `$SC n [V]`. Returns the refusal of a hot controller, None to forward it."""
+    def _observe_sc(self, body: bytes) -> tuple[bytes | None, bool]:
+        """Note the current of a `$SC n [V|M]`. Returns the relay's reply (None to forward it) and whether it is an
+        installer write (no `V`)."""
         tokens = body.split()
-        if len(tokens) < 2 or not tokens[1].isdigit() or not (len(tokens) == 2 or tokens[2].upper() == b"V"):
-            return None
+        mode = tokens[2].upper() if len(tokens) == 3 else None
+        if len(tokens) not in (2, 3) or not tokens[1].isdigit() or mode not in (None, b"V", b"M"):
+            return None, False
         before = self.ctl.applied
-        refusal = self.ctl.sc(int(tokens[1]))
-        self.at_due = bool(self.ctl.hot) and self.ctl.applied != before
-        return refusal
+        reply = self.ctl.sc(int(tokens[1]), mode)
+        self.at_due = reply is None and bool(self.ctl.hot) and self.ctl.applied != before
+        return reply, mode != b"V"
 
-    async def _answer(self, reply: bytes, seq: bytes | None, with_chk: bool, raw: bytes) -> None:
+    async def _answer(self, reply: bytes, seq: bytes | None, with_chk: bool, raw: bytes, write: bool = False) -> None:
         """The relay's own reply to an ESP command: the command is logged `answered` before it, so the frame log
         keeps the ESP's commands in wire order."""
         self.log_frame(ESP_TO_EVSE, "answered", raw)
@@ -306,6 +329,10 @@ class Relay:
             reply += b" " + seq
         if with_chk or seq:
             reply = with_checksum(reply)
+        if write and self.drop_write:
+            self.drop_write = False
+            self.log_frame(EVSE_TO_ESP, "dropped", reply + b"\r")
+            return
         await self._send(self.esp, EVSE_TO_ESP, reply + b"\r", "injected")
 
     # ---- ESP -> EVSE ---------------------------------------------------
@@ -396,12 +423,16 @@ class Relay:
         if kind == b"$SC" and self.at_due:
             self.at_due = False
             await self._send_at()
+        if self.ctl and self.ctl.sc_due:
+            self.ctl.sc_due = False
+            await self._send_internal_sc(self.ctl.applied)
 
     def _rewrite(self, kind: bytes, line: bytes) -> bytes:
         body, _, chk = split_checksum(line)
         rewrite = {b"$GG": self.ctl.rewrite_gg, b"$GE": self.ctl.rewrite_ge, b"$GS": self.ctl.rewrite_gs,
                    b"$GU": self.ctl.rewrite_gu, b"$GC": self.ctl.rewrite_gc, b"$AT": self.ctl.rewrite_at,
-                   b"$GF": self.ctl.rewrite_gf, b"$GP": self.ctl.rewrite_gp}[kind]
+                   b"$GF": self.ctl.rewrite_gf, b"$GP": self.ctl.rewrite_gp,
+                   b"$GV": self.ctl.rewrite_gv}[kind]
         body = rewrite(body)
         return body if chk is None else with_checksum(body)
 
@@ -429,6 +460,32 @@ class Relay:
             return self.evse, ESP_TO_EVSE
         raise ValueError("side must be esp or evse")
 
+    async def _set_controller(self, cmd: str, words: list[str]) -> str:
+        """The control commands that set the emulated controller up (augment)."""
+        ctl, word = self.ctl, words[0] if words else ""
+        amps = int(word) if word.isdigit() else 0
+        before = ctl.applied
+        if cmd == "cable" and len(words) == 1 and (word in ("none", "short") or amps in CABLE_RATINGS):
+            ctl.cable = None if word == "none" else amps  # "short" has no digits: 0
+        elif cmd == "selftest" and words in (["ok"], ["fail"]):
+            ctl.selftest_fails = word == "fail"
+        elif cmd == "pp-build" and words in (["on"], ["off"]):
+            ctl.pp_build = word == "on"
+        elif cmd == "version" and len(words) == 1:
+            ctl.version = None if word == "off" else word.encode()
+        elif cmd == "level" and words in (["1"], ["2"]):
+            ctl.set_level(amps)
+        elif cmd == "maximum" and len(words) == 1 and MIN_AMPS <= amps <= L2_MAX_AMPS:
+            ctl.sc(amps, None)
+        elif cmd == "hwmax" and words[1:] in ([], ["written"]) and MIN_AMPS <= amps <= L2_MAX_AMPS:
+            ctl.set_hw_max(amps, written=len(words) == 2)
+        else:
+            return f"err usage: see the relay README for {cmd}"
+        self.log_event(f"controller set: {cmd} {' '.join(words)}")
+        if ctl.applied != before:
+            await self._send_internal_sc(ctl.applied)
+        return "ok"
+
     async def command(self, text: str) -> str | None:
         if not text:
             return "err empty command"
@@ -439,6 +496,14 @@ class Relay:
                 self.drop_n = int(rest)
             elif cmd == "delay":
                 self.delay_ms = max(0, int(rest))
+            elif cmd == "drop-write":
+                if not self.ctl:
+                    return "err augment off"
+                self.drop_write = True
+            elif cmd in ("cable", "selftest", "pp-build", "version", "level", "maximum", "hwmax"):
+                if not self.ctl:
+                    return "err augment off"
+                return await self._set_controller(cmd, rest.split())
             elif cmd == "corrupt-next":
                 self.corrupt_next = True
             elif cmd == "inject":
@@ -468,7 +533,8 @@ class Relay:
                 return (f"ok esp={'up' if self.esp.connected else 'down'} "
                         f"evse={'up' if self.evse.connected else 'down'} "
                         f"strict={'on' if self.strict else 'off'} drop={self.drop_n} "
-                        f"delay={self.delay_ms} corrupt={int(self.corrupt_next)} cut={cut:.1f} "
+                        f"delay={self.delay_ms} drop_write={int(self.drop_write)} "
+                        f"corrupt={int(self.corrupt_next)} cut={cut:.1f} "
                         f"augment={'on' if self.ctl else 'off'}")
             elif cmd == "state":
                 if not self.ctl:
@@ -495,7 +561,7 @@ class Relay:
                 self.ctl.reboot(next((lock[w] for w in words if w in lock), None), "volatile-hb" in words)
                 self.log_event(f"simulated controller reboot ({rest or 'boot lock unchanged'})")
                 if "no-ab" not in words:  # `no-ab`: a lost reboot notice, the state is lost but the link is not told
-                    await self._send(self.esp, EVSE_TO_ESP, with_checksum(b"$AB 00 " + AB_FW) + b"\r", "injected")
+                    await self._send_boot()
             elif cmd == "quit":
                 return None
             else:

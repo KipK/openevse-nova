@@ -3,7 +3,8 @@
 Pure state machine (no I/O, injectable clock). Implemented from the observable behaviour of the
 controller firmware 8.2.x (rapi_proc.cpp, J1772EvseController.cpp): heartbeat supervision
 (`$SY`, `$GY`), voltage (`$SV`), boot lock (`$SB`), feature flags (`$FF`, `$GE`), fault counters (`$GF`) and the
-current lowered by a hot controller (`hot`).
+current lowered by a hot controller (`hot`). From 9.0: the maximum kept per service level (`$SC n`, `$SL`), the
+hardware maximum (`$SC n M`), the GFCI self-test at start and the PP cable detection (`$FF P`).
 """
 from __future__ import annotations
 
@@ -15,6 +16,9 @@ HS_MISSEDPULSE = 1  # semi-permanent record: a pulse was missed and acknowledged
 HS_MISSEDPULSE_NOACK = 2  # a pulse was missed and not acknowledged yet
 
 ECF_L2 = 0x0001
+ECF_AUTO_SVC_LEVEL_DISABLED = 0x0020
+ECF_PP_AUTO_AMPACITY = 0x0040
+ECF_GFI_TEST_DISABLED = 0x0200
 FLAG_BOOT_LOCK_DISABLED = 0x2000
 # `$FF <letter> <0|1>`: letter -> (flag bit, True when the bit means "disabled").
 # Mapping of controller 8.2.x (J1772EvseController.h ECF_*). P is the one positive flag.
@@ -34,12 +38,22 @@ FF_FLAGS: dict[str, tuple[int, bool]] = {
 FF_NO_FLAG = "E"  # command echo: accepted, no persistent flag bit
 
 AB_FW = b"8.2.3"  # firmware version announced by a simulated reboot (`$AB 00 <fw>`)
-INTERCEPTED = (b"$GY", b"$SY", b"$SV", b"$SB", b"$FF")
+INTERCEPTED = (b"$GY", b"$SY", b"$SV", b"$SB", b"$FF", b"$SL")
 VFLAG_BOOT_LOCK = 0x4000  # `$GS` / `$AT` vflags: locked at boot until `$SB`
-REWRITTEN = (b"$GG", b"$GE", b"$GS", b"$GU", b"$GC", b"$GF", b"$GP")
+REWRITTEN = (b"$GG", b"$GE", b"$GS", b"$GU", b"$GC", b"$GF", b"$GP", b"$GV")
 # A hot controller, level -> (part of its maximum, ambient temperature in 0.1 degC): design F2 of m3-controller-health.
 HOT_LEVELS = {"half": (2, 660), "quarter": (4, 690)}
 MIN_AMPS = 6
+L1_MAX_AMPS = 24
+L2_MAX_AMPS = 80
+L1_DEFAULT_AMPS = 12
+SIM_MAX_AMPS = 32  # the simulator clamps `$SC` there: the relay answers above it itself
+CABLE_RATINGS = (13, 20, 32, 63)
+STATE_GFI_TEST_FAILED = 0x09
+STATE_PP_SHORTED = 0x0F
+STATE_PP_MISSING = 0x10
+STATE_SLEEPING = 0xFE
+VFLAG_EV_CONNECTED = 0x0100
 
 
 def _int(token: bytes) -> int | None:
@@ -55,8 +69,19 @@ class ControllerState:
         self.clock = clock
         # False: built without `BTN_MENU`, as the 9.x Wi-Fi builds: no front button, `$FF B` is refused.
         self.button = button
-        self.max_amps = max_amps
         self.flags = flags & 0xFFFF
+        # EEPROM: the maximum kept per service level, and the hardware maximum (unwritten: the build's).
+        self.kept = {1: L1_DEFAULT_AMPS, 2: max_amps}
+        self.hw_max, self.hw_written = L2_MAX_AMPS, False
+        # What the tests set: a build with PP detection, the PP pin (rating, None no resistor, 0 shorted), the
+        # GFCI self-test result and the version announced (None: the simulator's).
+        self.pp_build = True
+        self.cable: int | None = 32
+        self.selftest_fails = False
+        self.version: bytes | None = None
+        self.modelled = False  # the current applied may differ from what the simulator reports
+        self.sc_due = False  # the current was lowered at a plug-in: the simulator is to be told
+        self.loop_ended = False  # a start loop just ended: the simulator is to be woken
         self.commanded: int | None = None  # last `$SC n` seen, to avoid raising on expiry
         self.hb_interval = self.hb_current = 0
         self.reboot(lock=None, volatile_hb=True)
@@ -83,8 +108,17 @@ class ControllerState:
         self.pilot_state, self.vflags = b"01", b"0000"  # likewise, for the relay's own `$AT`
         self.last_pulse = self.clock()
         self.voltage_mv: int | None = None
-        self._vlocked = True
+        self._vlocked = self.boot_lock_enabled  # set at a start only, cleared by `$SB` only
         self.commanded = None
+        self.cable_amps: int | None = None  # the rating read at plug-in
+        self.plug_fault: int | None = None  # a PP fault that unplugging ends
+        # A start that never gets to its main loop: what the state reads, and why.
+        self.start_fault: int | None = None
+        if self.selftest_fails and not self.flags & ECF_GFI_TEST_DISABLED:
+            self.start_fault = STATE_GFI_TEST_FAILED
+        elif self.pp_enabled and self.cable == 0:
+            self.start_fault = STATE_PP_SHORTED
+        self.loop_state = self.start_fault
 
     @property
     def boot_lock_enabled(self) -> bool:
@@ -92,7 +126,7 @@ class ControllerState:
 
     @property
     def locked(self) -> bool:
-        return self._vlocked and self.boot_lock_enabled
+        return self._vlocked
 
     @property
     def expired(self) -> bool:
@@ -102,7 +136,36 @@ class ControllerState:
     @property
     def in_fault(self) -> bool:
         """EVSE_FAULT_STATE_BEGIN..END: states 0x04 (D) to 0x11 (EEPROM failure)."""
-        return self.evse_state is not None and 0x04 <= self.evse_state <= 0x11
+        return self.state is not None and 0x04 <= self.state <= 0x11
+
+    @property
+    def state(self) -> int | None:
+        """The state reported: a fault modelled here, else the simulator's (`evse_state`)."""
+        if self.loop_state is not None:
+            return self.loop_state
+        return self.evse_state if self.plug_fault is None else self.plug_fault
+
+    @property
+    def level(self) -> int:
+        return 2 if self.flags & ECF_L2 else 1
+
+    @property
+    def pp_enabled(self) -> bool:
+        return self.pp_build and bool(self.flags & ECF_PP_AUTO_AMPACITY)
+
+    @property
+    def level_cap(self) -> int:
+        """The hardware bound of the level, which `$GC` gives second."""
+        return L1_MAX_AMPS if self.level == 1 else self.hw_max
+
+    @property
+    def max_amps(self) -> int:
+        """The maximum in force (`GetMaxCurrentCapacity`): the level's kept one, under the cable while a vehicle
+        is connected, and the hardware bound."""
+        amps = self.kept[self.level]
+        if self.pp_enabled and self.cable_amps and self.evse_state in (2, 3):
+            amps = min(amps, self.cable_amps)
+        return max(MIN_AMPS, min(amps, self.level_cap))
 
     def note_sc(self, amps: int) -> None:
         self.commanded = amps
@@ -112,12 +175,54 @@ class ControllerState:
         """The current in force: the last one commanded, the maximum before any."""
         return self.max_amps if self.commanded is None else self.commanded
 
-    def sc(self, amps: int) -> bytes | None:
-        """A `$SC` from the ESP: the refusal of a hot controller to raise the current, else None (noted)."""
+    def sc(self, amps: int, mode: bytes | None = b"V") -> bytes | None:
+        """A `$SC` from the ESP (mode None: kept in EEPROM, `V`: volatile, `M`: hardware maximum). Returns the
+        reply when the relay answers it, None to forward it to the simulator (noted)."""
+        if mode == b"M":
+            if self.hw_written or not MIN_AMPS <= amps <= L2_MAX_AMPS:
+                return b"$NK %d" % self.hw_max
+            applied = self.applied
+            self.set_hw_max(amps, written=True)
+            if applied > amps:  # lowers, never raises
+                self.commanded = min(amps, self.max_amps)
+            return b"$OK %d" % self.hw_max
         if self.hot and amps > self.applied:
             return b"$NK %d" % self.applied
-        self.note_sc(amps)
-        return None
+        cap = self.level_cap if mode is None else self.max_amps
+        clamped = max(MIN_AMPS, min(amps, cap))
+        if mode is None:
+            self.kept[self.level] = self.commanded = clamped
+            self.modelled = True
+        elif amps > cap:
+            self.commanded, self.modelled = cap, True
+        else:
+            self.note_sc(amps)
+            if amps <= SIM_MAX_AMPS:
+                return None
+            self.modelled = True
+        return (b"$OK " if clamped == amps else b"$NK ") + b"%d" % clamped
+
+    def set_hw_max(self, amps: int, written: bool = False) -> None:
+        self.hw_max, self.hw_written, self.modelled = amps, written, True
+
+    def set_level(self, level: int) -> None:
+        """`$SL 1|2`: ends the automatic detection, puts the default voltage back and applies the maximum kept for
+        the level, whole even when hot."""
+        self.flags = self.flags & ~ECF_L2 | (ECF_L2 if level == 2 else 0) | ECF_AUTO_SVC_LEVEL_DISABLED
+        self.voltage_mv = 240_000 if level == 2 else 120_000
+        self.commanded, self.modelled = self.max_amps, True
+
+    def run_command(self, name: bytes) -> None:
+        """`$FS` / `$FE`: in a start loop they write over the state shown; `$FS` also ends a plug-in PP fault."""
+        if name == b"$FS":
+            self.plug_fault = None
+            if self.loop_state is not None:
+                self.loop_state = STATE_SLEEPING
+        elif self.loop_state == STATE_SLEEPING:
+            self.loop_state = 0
+
+    def ab_body(self) -> bytes:
+        return b"$AB 00 " + (self.version or AB_FW)
 
     def set_hot(self, level: str) -> int | None:
         """Go hot (`half`, `quarter`) or cool down (`off`), whatever was commanded before. Returns the current to
@@ -131,8 +236,8 @@ class ControllerState:
 
     def at_body(self) -> bytes:
         """`$AT <state> <pilot> <amps> <vflags>` for a change of current."""
-        state = 1 if self.evse_state is None else self.evse_state
-        return b"$AT %02x %s %d %s" % (state, self.pilot_state, self.applied, self._with_lock_vflag(self.vflags))
+        state = 1 if self.state is None else self.state
+        return b"$AT %02x %s %d %s" % (state, self.pilot_state, self.applied, self._shown_vflags(self.vflags))
 
     def triple(self) -> bytes:
         return b"%d %d %d" % (self.hb_interval, self.hb_current, self.hb_trigger)
@@ -142,8 +247,12 @@ class ControllerState:
                 f"hb_expired={int(self.expired)} locked={int(self.locked)} "
                 f"boot_lock={int(self.boot_lock_enabled)} "
                 f"voltage_mv={'-' if self.voltage_mv is None else self.voltage_mv} flags={self.flags:04x} "
-                f"evse_state={'-' if self.evse_state is None else format(self.evse_state, '02x')} "
-                f"hot={self.hot or 'off'} commanded={'-' if self.commanded is None else self.commanded}")
+                f"evse_state={'-' if self.state is None else format(self.state, '02x')} "
+                f"hot={self.hot or 'off'} commanded={'-' if self.commanded is None else self.commanded} "
+                f"level={self.level} kept_l1={self.kept[1]} kept_l2={self.kept[2]} hw_max={self.hw_max} "
+                f"hw_written={int(self.hw_written)} "
+                f"cable={ {None: 'none', 0: 'short'}.get(self.cable, self.cable)} "
+                f"selftest={'fail' if self.selftest_fails else 'ok'}")
 
     # ---- heartbeat expiry ----------------------------------------------
     def tick(self) -> tuple[bool, int | None]:
@@ -191,6 +300,14 @@ class ControllerState:
             return b"$OK 0", None
         if cmd == b"$FF":
             return self._ff(args), None
+        if cmd == b"$SL":
+            if len(args) != 1 or args[0] not in (b"1", b"2", b"A"):
+                return b"$NK", None
+            if args[0] == b"A":
+                self.flags &= ~ECF_AUTO_SVC_LEVEL_DISABLED
+                return b"$OK", None
+            self.set_level(int(args[0]))
+            return b"$OK", self.applied
         return None
 
     def _sy(self, args: list[bytes]) -> tuple[bytes, int | None]:
@@ -225,21 +342,35 @@ class ControllerState:
         letter, on = args[0].decode("ascii", "replace").upper(), args[1] == b"1"
         if letter == FF_NO_FLAG:
             return b"$OK"
-        if letter not in FF_FLAGS or (letter == "B" and not self.button):
+        if letter not in FF_FLAGS or (letter == "B" and not self.button) or (letter == "P" and not self.pp_build):
             return b"$NK"
         bit, disabled_bit = FF_FLAGS[letter]
         if disabled_bit == on:  # bit set means disabled: clear it when enabling
             self.flags &= ~bit
         else:
             self.flags |= bit
+        if letter == "P" and not on and self.start_fault == STATE_PP_SHORTED and self.loop_state is not None:
+            self.loop_state = self.start_fault = None  # the detection off ends the loop, at once
+            self.loop_ended = True
         return b"$OK"
 
     # ---- rewriting the simulator's replies -------------------------------
     def rewrite_gg(self, body: bytes) -> bytes:
         """`$OK <mA> <mV> ...`: report the voltage given with `$SV`."""
         parts = body.split(b" ")
-        if self.voltage_mv is not None and parts[0] == b"$OK" and len(parts) >= 3:
-            parts[2] = b"%d" % self.voltage_mv
+        if parts[0] == b"$OK" and len(parts) >= 3:
+            if self.voltage_mv is not None:
+                parts[2] = b"%d" % self.voltage_mv
+            if self.loop_state is not None or self.plug_fault is not None:
+                parts[1] = b"0"  # relay open
+            return b" ".join(parts)
+        return body
+
+    def rewrite_gv(self, body: bytes) -> bytes:
+        """`$OK <firmware> <rapi>`: the firmware version given to the relay, if any."""
+        parts = body.split(b" ")
+        if self.version and parts[0] == b"$OK" and len(parts) >= 3:
+            parts[1] = self.version
             return b" ".join(parts)
         return body
 
@@ -247,11 +378,13 @@ class ControllerState:
         """`$OK <min> <hw max> <pilot> <max>`: the fourth field is the controller's configured maximum (EEPROM,
         changed only by `$SC n M`, `rapi_proc.cpp` `$GC`). The simulator reports its last `$SC` instead (volatile
         or not, and the relay's own heartbeat fallback), so Nova would read each decrease as a lower controller
-        maximum and never raise the current again. Report `max_amps` (32), the controller default. While hot, the
-        third field is the lowered current."""
+        maximum and never raise the current again. Report `max_amps` (32 unless changed). The second field is the
+        hardware maximum (24 at level 1). While hot, or once the relay models the current, the third field is its
+        current applied."""
         parts = body.split(b" ")
         if len(parts) == 5 and parts[0] == b"$OK":
-            if self.hot:
+            parts[2] = b"%d" % self.level_cap
+            if self.hot or self.modelled:
                 parts[3] = b"%d" % self.applied
             parts[4] = b"%d" % self.max_amps
             return b" ".join(parts)
@@ -276,19 +409,41 @@ class ControllerState:
             return field
         return b"%04x" % (v | VFLAG_BOOT_LOCK if self.locked else v)
 
-    def _observe(self, field: bytes) -> None:
+    def _shown_vflags(self, field: bytes) -> bytes:
+        if self.loop_state is not None:  # the pilot is not read
+            try:
+                field = b"%04x" % (int(field, 16) & ~VFLAG_EV_CONNECTED)
+            except ValueError:
+                pass
+        return self._with_lock_vflag(field)
+
+    def _observe(self, field: bytes) -> bytes:
+        """Note the simulator's state, reading the PP pin when a vehicle gets connected. Returns the state field to
+        report."""
         try:
-            self.evse_state = int(field, 16)
+            new = int(field, 16)
         except ValueError:
-            pass
+            return field
+        plug_in = new in (2, 3) and self.evse_state not in (2, 3)
+        self.evse_state = new
+        if new == 1:
+            self.plug_fault = self.cable_amps = None
+        elif plug_in and self.pp_enabled and self.loop_state is None:
+            before = self.applied
+            self.plug_fault = {0: STATE_PP_SHORTED, None: STATE_PP_MISSING}.get(self.cable)
+            self.cable_amps = self.cable or None
+            if self.cable_amps and self.cable_amps < before:
+                self.commanded = max(MIN_AMPS, self.cable_amps)
+                self.modelled = self.sc_due = True
+        return field if self.state == new else b"%02x" % self.state
 
     def rewrite_gs(self, body: bytes) -> bytes:
         """`$OK <state> <elapsed> <pilot> <vflags>`: report the boot lock in the vflags (0x4000)."""
         parts = body.split(b" ")
         if parts[0] == b"$OK" and len(parts) == 5:
-            self._observe(parts[1])
+            parts[1] = self._observe(parts[1])
             self.pilot_state, self.vflags = parts[3], parts[4]
-            parts[4] = self._with_lock_vflag(parts[4])
+            parts[4] = self._shown_vflags(parts[4])
             return b" ".join(parts)
         return body
 
@@ -296,11 +451,11 @@ class ControllerState:
         """`$AT <state> <pilot> <amps> <vflags>` (async): same; while hot, the amps are the lowered current."""
         parts = body.split(b" ")
         if parts[0] == b"$AT" and len(parts) == 5:
-            self._observe(parts[1])
+            parts[1] = self._observe(parts[1])
             self.pilot_state, self.vflags = parts[2], parts[4]
-            if self.hot:
+            if self.hot or self.modelled:
                 parts[3] = b"%d" % self.applied
-            parts[4] = self._with_lock_vflag(parts[4])
+            parts[4] = self._shown_vflags(parts[4])
             return b" ".join(parts)
         return body
 
@@ -308,7 +463,7 @@ class ControllerState:
         """`$OK <amps> <flags>`: the flags word is the relay's (the simulator reports error flags there)."""
         parts = body.split(b" ")
         if parts[0] == b"$OK" and len(parts) >= 2:
-            amps = b"%d" % self.applied if self.hot else parts[1]
+            amps = b"%d" % self.applied if self.hot or self.modelled else parts[1]
             return b"$OK " + amps + b" %04x" % self.flags
         return body
 

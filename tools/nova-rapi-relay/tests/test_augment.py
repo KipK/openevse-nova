@@ -486,3 +486,264 @@ async def test_hot_needs_augment_and_a_known_level():
         assert (await rig.ctl("hot very")).startswith("err usage")
     async with Rig(strict=True) as rig:
         assert await rig.ctl("hot half") == "err augment off"
+
+
+# ---- m3-controller-installer-tools 1.1: the boot lock is set at a controller start -------------------------------
+def test_enabling_the_boot_lock_locks_only_at_the_next_start():
+    c = ControllerState(FakeClock(), flags=0x2001)
+    assert not c.locked
+    assert c.handle(b"$FF L 1") == (b"$OK", None) and c.boot_lock_enabled
+    assert not c.locked and c.rewrite_gs(b"$OK 01 0 01 0000") == b"$OK 01 0 01 0000"
+    c.reboot(lock=None)
+    assert c.locked and c.rewrite_gs(b"$OK 01 0 01 0000") == b"$OK 01 0 01 4000"
+    assert c.handle(b"$FF L 0") == (b"$OK", None) and c.locked  # the vflag stays until `$SB`
+    assert c.handle(b"$SB") == (b"$OK 0", None) and not c.locked
+    c.reboot(lock=None)
+    assert not c.locked and c.rewrite_at(b"$AT 01 01 16 0000") == b"$AT 01 01 16 0000"
+
+
+@arun
+async def test_fr_boot_with_the_lock_off_shows_no_lock():
+    async with Rig(strict=True, augment=True, fr_boot_delay_s=0.1) as rig:
+        await ask(rig, "$FF L 0", "01")
+        await rig.esp.send(Rig.frame("$FR :02"))
+        assert await rig.esp.wait_rx(Rig.frame("$AB 00 8.2.3")[:-1])
+        assert Rig.frame("$AT 00 00 16 0000") in bytes(rig.esp.rx)
+
+
+# ---- m3-controller-installer-tools 1.2: maximums, service level, GFCI self-test ----------------------------------
+def gc(c: ControllerState) -> bytes:
+    return c.rewrite_gc(b"$OK 6 80 32 32")
+
+
+def test_sc_keeps_a_maximum_per_service_level_and_sl_applies_it():
+    c = ControllerState(FakeClock(), max_amps=24)
+    assert gc(c) == b"$OK 6 80 32 24"
+    assert c.sc(32, None) == b"$OK 32"
+    assert c.kept == {1: 12, 2: 32} and gc(c) == b"$OK 6 80 32 32"
+    assert c.sc(16, b"V") is None and c.kept[2] == 32  # volatile: not kept
+    assert c.handle(b"$SL 1") == (b"$OK", 12)
+    assert c.flags & 0x0021 == 0x0020 and c.voltage_mv == 120000
+    assert gc(c) == b"$OK 6 24 12 12"  # level 1: 24 A in place of the hardware maximum
+    assert c.sc(30, None) == b"$NK 24" and c.kept == {1: 24, 2: 32}
+    assert c.sc(5, None) == b"$NK 6" and c.kept[1] == 6
+    assert c.handle(b"$SL 2") == (b"$OK", 32)
+    assert c.voltage_mv == 240000 and c.applied == 32 and gc(c) == b"$OK 6 80 32 32"
+    assert c.handle(b"$SL A") == (b"$OK", None) and not c.flags & 0x0020
+    assert c.handle(b"$SL 3")[0] == b"$NK" and c.handle(b"$SL")[0] == b"$NK"
+
+
+def test_volatile_sc_above_the_kept_maximum_is_clamped():
+    c = ControllerState(FakeClock(), max_amps=24)
+    assert c.sc(32) == b"$NK 24" and c.applied == 24
+    c.sc(40, None)
+    assert c.sc(40) == b"$OK 40" and c.applied == 40  # above what the simulator takes: answered here
+    assert c.sc(32) is None and c.applied == 32
+
+
+@pytest.mark.parametrize("build", [80, 32])
+def test_hardware_maximum_is_written_once(build):
+    c = ControllerState(FakeClock(), max_amps=24)
+    c.set_hw_max(build)
+    assert gc(c).split()[2] == b"%d" % build
+    assert c.sc(3, b"M") == b"$NK %d" % build  # out of range: nothing written
+    assert c.sc(20, b"M") == b"$OK 20" and c.applied == 20  # lowers the current applied
+    assert gc(c) == b"$OK 6 20 20 20" and c.kept[2] == 24
+    assert c.sc(30, b"M") == b"$NK 20" and c.sc(16, b"M") == b"$NK 20"
+    c.reboot()
+    assert gc(c).split()[2] == b"20"
+
+
+def test_hardware_maximum_never_raises_the_current():
+    c = ControllerState(FakeClock(), max_amps=24)
+    c.sc(10)
+    assert c.sc(20, b"M") == b"$OK 20" and c.applied == 10
+
+
+def test_hot_refuses_sc_raise_but_not_sl():
+    c = ControllerState(FakeClock(), max_amps=24)
+    c.set_hot("half")
+    assert c.sc(20, None) == b"$NK 12" and c.kept[2] == 24
+    assert c.sc(10, None) == b"$OK 10" and c.kept[2] == 10
+    assert c.sc(20, b"M") == b"$OK 20"  # no thermal check on the hardware maximum
+    c.kept[1] = 24
+    assert c.handle(b"$SL 1") == (b"$OK", 24) and c.applied == 24 and c.hot == "half"
+    assert c.set_hot("off") is None
+
+
+def test_failed_gfci_self_test_at_start_is_fault_09():
+    c = ControllerState(FakeClock())
+    c.selftest_fails = True
+    assert c.rewrite_gs(b"$OK 01 0 01 0000") == b"$OK 01 0 01 4000"  # only a start runs the test
+    c.reboot()
+    assert c.rewrite_gs(b"$OK 02 0 02 0100") == b"$OK 09 0 02 4000"  # pilot not read: no vehicle flag
+    assert c.handle(b"$SB") == (b"$OK 1", None)
+    assert c.handle(b"$FF F 0") == (b"$OK", None) and c.flags & 0x0200
+    assert c.state == 0x09  # until a restart
+    c.reboot()
+    assert c.state is None
+    c.handle(b"$FF F 1")
+    assert c.state is None
+    c.reboot()
+    assert c.state == 0x09
+
+
+# ---- m3-cable-current-detection 1.1: PP detection -----------------------------------------------------------------
+def test_ff_p_is_refused_by_a_build_without_detection():
+    c = ControllerState(FakeClock())
+    c.pp_build = False
+    assert c.handle(b"$FF P 1") == (b"$NK", None) and not c.flags & 0x0040
+    assert c.handle(b"$FF P 0") == (b"$NK", None)
+
+
+def test_gv_and_version():
+    c = ControllerState(FakeClock())
+    assert c.rewrite_gv(b"$OK 8.2.3 5.0.1") == b"$OK 8.2.3 5.0.1"
+    c.version = b"D9.0.0.legacy"
+    assert c.rewrite_gv(b"$OK 8.2.3 5.0.1") == b"$OK D9.0.0.legacy 5.0.1"
+    assert c.ab_body() == b"$AB 00 D9.0.0.legacy"
+
+
+@pytest.mark.parametrize("rating", [13, 20, 32, 63])
+def test_cable_rating_in_gc_after_a_plug_in(rating):
+    c = ControllerState(FakeClock(), max_amps=40)
+    c.cable = rating
+    c.handle(b"$FF P 1")
+    assert gc(c).split()[4] == b"40"  # no vehicle
+    c.rewrite_at(b"$AT 02 02 32 0100")
+    assert gc(c).split()[4] == b"%d" % min(rating, 40)
+    assert c.applied == min(rating, 40) and c.sc_due == (rating < 40)
+    c.rewrite_at(b"$AT 01 01 32 0000")
+    assert gc(c).split()[4] == b"40"
+
+
+def test_cable_ignored_with_detection_off():
+    c = ControllerState(FakeClock())
+    c.cable = 13
+    c.rewrite_at(b"$AT 02 02 32 0100")
+    assert gc(c).split()[4] == b"32" and not c.sc_due
+
+
+@pytest.mark.parametrize("cable,fault", [(None, b"10"), (0, b"0f")])
+def test_plug_in_without_resistor_or_shorted_is_a_fault_until_unplugged(cable, fault):
+    c = ControllerState(FakeClock())
+    c.handle(b"$SB")
+    c.cable = cable
+    c.handle(b"$FF P 1")
+    c.rewrite_gs(b"$OK 01 0 01 0000")
+    assert c.rewrite_gs(b"$OK 02 0 02 0100") == b"$OK %s 0 02 0100" % fault
+    assert c.rewrite_gs(b"$OK 03 0 03 0140") == b"$OK %s 0 03 0140" % fault
+    assert c.rewrite_gg(b"$OK 16000 240000 3 0").split()[1] == b"0"
+    assert c.rewrite_gs(b"$OK 01 0 01 0000") == b"$OK 01 0 01 0000"
+
+
+def test_short_circuit_at_start_shows_what_the_commands_write():
+    c = ControllerState(FakeClock())
+    c.cable = 0
+    c.handle(b"$FF P 1")
+    c.reboot()
+    gs = b"$OK 02 0 02 0100"
+    assert c.rewrite_gs(gs) == b"$OK 0f 0 02 4000"
+    c.run_command(b"$FE")  # not sleeping: nothing
+    assert c.state == 0x0F
+    c.run_command(b"$FS")
+    assert c.rewrite_gs(gs) == b"$OK fe 0 02 4000"
+    c.run_command(b"$FE")
+    assert c.rewrite_gs(gs) == b"$OK 00 0 02 4000"
+    assert c.handle(b"$FF P 0") == (b"$OK", None) and c.loop_ended
+    assert c.rewrite_gs(gs) == b"$OK 02 0 02 4100"  # the boot lock is still to be released
+
+
+def test_no_resistor_at_start_is_no_fault():
+    c = ControllerState(FakeClock())
+    c.cable = None
+    c.handle(b"$FF P 1")
+    c.reboot()
+    assert c.state is None
+
+
+# ---- the control commands on the wire ----------------------------------------------------------------------------
+@arun
+async def test_installer_writes_on_the_wire():
+    async with Rig(strict=True, augment=True) as rig:
+        assert await rig.ctl("maximum 24") == "ok"
+        assert await rig.evse.wait_rx(Rig.frame("$SC 24 V"))
+        await rig.evse.send(b"$OK 24\r")
+        assert body_of(await ask(rig, "$SC 32", "01")) == "$OK 32 :01"
+        assert await rig.evse.wait_rx(Rig.frame("$SC 32 V"))
+        await rig.evse.send(b"$OK 32\r")
+        assert body_of(await ask(rig, "$SC 20 M", "02")) == "$OK 20 :02"
+        assert await rig.evse.wait_rx(Rig.frame("$SC 20 V"))
+        await rig.evse.send(b"$OK 20\r")
+        await rig.esp.send(Rig.frame("$GC :03"))
+        assert await rig.evse.wait_rx(Rig.frame("$GC"))
+        await rig.evse.send(b"$OK 6 80 32 32\r")
+        assert await rig.esp.wait_rx(Rig.frame("$OK 6 20 20 20 :03"))
+        assert body_of(await ask(rig, "$SL 1", "04")) == "$OK :04"
+        assert await rig.evse.wait_rx(Rig.frame("$SC 12 V"))
+        assert " level=1 " in await rig.ctl("state")
+        assert b"$SL" not in rig.evse.rx and b" M^" not in rig.evse.rx
+        assert await rig.ctl("level 2") == "ok"
+        assert await rig.ctl("hwmax 32") == "ok"
+        assert " level=2 kept_l1=12 kept_l2=32 hw_max=32 hw_written=0 " in await rig.ctl("state")
+        assert await rig.ctl("hwmax 40 written") == "ok"
+        assert body_of(await ask(rig, "$SC 30 M", "05")) == "$NK 40 :05"
+
+
+@arun
+async def test_drop_write_loses_only_the_reply_of_the_next_write():
+    async with Rig(strict=True, augment=True) as rig:
+        assert await rig.ctl("drop-write") == "ok"
+        assert " drop_write=1 " in await rig.ctl("status") + " "
+        assert body_of(await ask(rig, "$GY", "01")) == "$OK 0 0 0 :01"  # a read is answered
+        await rig.esp.send(Rig.frame("$SC 16 V :02"))  # nor is the link's own current a write
+        assert await rig.evse.wait_rx(Rig.frame("$SC 16 V"))
+        await rig.evse.send(b"$OK 16\r")
+        assert await rig.esp.wait_rx(Rig.frame("$OK 16 :02"))
+        await rig.esp.send(Rig.frame("$FF P 1 :03"))
+        await asyncio.sleep(0.2)
+        assert b":03^" not in bytes(rig.esp.rx) and "flags=0041" in await rig.ctl("state")  # applied all the same
+        assert body_of(await ask(rig, "$FF P 0", "04")) == "$OK :04"
+
+
+@arun
+async def test_cable_version_and_short_circuit_on_the_wire():
+    async with Rig(strict=True, augment=True) as rig:
+        assert await rig.ctl("version D9.0.0.legacy") == "ok"
+        await rig.esp.send(Rig.frame("$GV :01"))
+        assert await rig.evse.wait_rx(Rig.frame("$GV"))
+        await rig.evse.send(b"$OK 8.2.3 5.0.1\r")
+        assert await rig.esp.wait_rx(Rig.frame("$OK D9.0.0.legacy 5.0.1 :01"))
+
+        await ask(rig, "$FF P 1", "02")
+        assert await rig.ctl("cable 20") == "ok"
+        await rig.evse.send(Rig.frame("$AT 02 02 32 0100"))
+        assert await rig.evse.wait_rx(Rig.frame("$SC 20 V"))
+        assert await rig.esp.wait_rx(Rig.frame("$AT 02 02 20 4100"))
+        await rig.evse.send(b"$OK 20\r")
+
+        assert await rig.ctl("cable short") == "ok"
+        assert await rig.ctl("reboot") == "ok"
+        assert await rig.esp.wait_rx(Rig.frame("$AB 00 D9.0.0.legacy") + Rig.frame("$AT 0f 01 32 4000"))
+        await rig.esp.send(Rig.frame("$FS :03"))
+        assert await rig.evse.wait_rx(Rig.frame("$FS"))  # still forwarded
+        await rig.evse.send(b"$OK\r")
+        assert "evse_state=fe " in await rig.ctl("state")
+        assert body_of(await ask(rig, "$FF P 0", "04")) == "$OK :04"
+        assert await rig.evse.wait_rx(Rig.frame("$FE"))  # the loop over, the controller is awake
+        assert (await rig.ctl("cable 25")).startswith("err")
+
+
+@arun
+async def test_selftest_and_pp_build_commands():
+    async with Rig(strict=True, augment=True) as rig:
+        assert await rig.ctl("selftest fail") == "ok"
+        assert await rig.ctl("reboot") == "ok"
+        assert await rig.esp.wait_rx(Rig.frame("$AB 00 8.2.3") + Rig.frame("$AT 09 01 32 4000"))
+        assert await rig.ctl("selftest ok") == "ok"
+        assert await rig.ctl("pp-build off") == "ok"
+        assert body_of(await ask(rig, "$FF P 1", "01")) == "$NK :01"
+        assert await rig.ctl("pp-build on") == "ok"
+        assert body_of(await ask(rig, "$FF P 1", "02")) == "$OK :02"
+        for bad in ("selftest", "pp-build maybe", "level 3", "maximum x", "hwmax 99", "version"):
+            assert (await rig.ctl(bad)).startswith("err"), bad

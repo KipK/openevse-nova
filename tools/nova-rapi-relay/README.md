@@ -24,14 +24,22 @@ Line-based TCP on the control port; each command gets one reply line, `ok` or `e
 | `drop <n>` | drop the next n `$OK`/`$NK` responses (logged as dropped) |
 | `delay <ms>` | delay every response by ms (`delay 0` to clear) |
 | `corrupt-next` | bad checksum on the next response |
+| `drop-write` | (`--augment`) the next installer write (`$FF`, `$SL`, `$SC n`, `$SC n M`; not `$SC n V`) is applied and its reply lost. `drop <n>` does not reach the replies the relay makes itself |
 | `inject esp\|evse <line>` | send `<line>` (starting with `$`, no checksum) toward that side; relay appends `^XX` and CR |
 | `garbage esp\|evse <hex>` | send raw bytes toward that side |
 | `cut <seconds>` | no bytes pass in either direction for that long; traffic during the cut is lost |
 | `strict on\|off` | toggle strict framing |
 | `status` | connection state and pending faults |
-| `state` | (`--augment`) `ok hb_interval= hb_current= hb_trigger= hb_expired= locked= boot_lock= voltage_mv= flags= evse_state= hot= commanded=` |
+| `state` | (`--augment`) `ok hb_interval= hb_current= hb_trigger= hb_expired= locked= boot_lock= voltage_mv= flags= evse_state= hot= commanded= level= kept_l1= kept_l2= hw_max= hw_written= cable= selftest=` |
 | `hot half\|quarter\|off` | (`--augment`) the controller's thermal throttling, see below |
-| `reboot [lock\|nolock] [volatile-hb] [no-ab]` | (`--augment`) simulated controller reboot: sends `$AB 00 8.2.3` to the ESP; keeps the heartbeat interval/current (EEPROM), clears the trigger and restarts the timer, resets voltage and re-locks (`volatile-hb` also clears the heartbeat); `nolock` also disables the boot lock (flag 0x2000), `lock` re-enables it; `no-ab` is a lost reboot notice: everything above happens (the `$SV` voltage is forgotten, the lock flag is applied as asked) but no `$AB` is sent, so only the link's own checks (the `$GG` voltage, the boot-lock flag in `$GS`) can notice the reboot, e.g. `reboot nolock no-ab` |
+| `cable 13\|20\|32\|63\|none\|short` | (`--augment`) what the PP pin reads at the next plug-in or start (initial 32): a rating, no resistor, a short circuit |
+| `selftest fail\|ok` | (`--augment`) the GFCI self-test result at the next start (initial ok) |
+| `pp-build on\|off` | (`--augment`) `off`: a build without PP detection, `$FF P` gets `$NK` |
+| `version <firmware>\|off` | (`--augment`) the version in `$GV` and `$AB`, e.g. `version D9.0.0.legacy` then `reboot` (`off`: the simulator's 8.2.3) |
+| `level 1\|2` | (`--augment`) the service level, as set by `$SL` from another tool |
+| `maximum <A>` | (`--augment`) the maximum kept for the current level, as set by `$SC <A>` (refused silently while hot) |
+| `hwmax <A> [written]` | (`--augment`) the hardware maximum: unwritten, as the build's (80, 32 on some 8.2 builds), or already written |
+| `reboot [lock\|nolock] [volatile-hb] [no-ab]` | (`--augment`) simulated controller reboot: sends `$AB 00 8.2.3` to the ESP; keeps the heartbeat interval/current (EEPROM), clears the trigger and restarts the timer, resets voltage and re-locks if the boot lock is enabled (`volatile-hb` also clears the heartbeat); `nolock` also disables the boot lock (flag 0x2000), `lock` re-enables it; `no-ab` is a lost reboot notice: everything above happens (the `$SV` voltage is forgotten, the lock flag is applied as asked) but no `$AB` is sent, so only the link's own checks (the `$GG` voltage, the boot-lock flag in `$GS`) can notice the reboot, e.g. `reboot nolock no-ab` |
 
 Example: `printf 'inject esp $AB 00 9.0.0.core\n' | nc -q1 127.0.0.1 5558`
 
@@ -58,14 +66,30 @@ everything else is forwarded as before. Bad checksums still get `$NK^21`. Contro
 | `$SY` | pulse: `$OK <i> <a> <t>`, or `$NK <i> <a> 2` if a miss is unacknowledged (the timer is reset either way) |
 | `$GY` | `$OK <i> <a> <trigger>` (trigger 0 never, 2 missed and unacknowledged, 1 missed and acknowledged) |
 | expiry | no pulse for more than `i` s: trigger = 2, and if the commanded current (last `$SC n` seen) is above `a`, `$SC <a> V` is sent to the simulator (its reply is swallowed); logged as `EVENT heartbeat expired`. Works during a `cut` |
-| `$SY 165` | acknowledge: trigger 2 -> 1 and `$SC <max> V` (max 32) to the simulator; logged as a WARNING, the Nova link must never send it. Wrong cookie: `$NK` |
+| `$SY 165` | acknowledge: trigger 2 -> 1 and `$SC <max> V` (the kept maximum) to the simulator; logged as a WARNING, the Nova link must never send it. Wrong cookie: `$NK` |
 | `$SV <mV>` | `$OK`, remembered; the simulator's `$GG` voltage field is rewritten to it |
-| `$GC` reply | the simulator's fourth field (its last `$SC`, the relay's heartbeat fallback included) is replaced by the controller's configured maximum (32), which only `$SC n M` changes: Nova would otherwise read each decrease as a lower controller maximum |
+| `$GC` reply | the simulator's fourth field (its last `$SC`, the relay's heartbeat fallback included) is replaced by the controller's configured maximum (32 unless changed, see below; the second field is 24 at level 1), Nova would otherwise read each decrease as a lower controller maximum |
 | `$GU` reply | the simulator's `$OK <Wh> <Ws>` (second field exactly 3600 times the first) is swapped to the controller's `$OK <Ws> <Wh>` order, so Nova's session energy is not 0 |
-| `$SB` | `$OK 0`, clears the boot lock; `$OK 1` (refused) if the last state seen from the simulator (`$GS`/`$AT`) is a fault state 0x04-0x11. While locked (after start and after `reboot`) the vflags of the simulator's `$GS` reply and of async `$AT` carry 0x4000, which is what makes a link send `$SB` |
-| `$FR` | forwarded to the simulator (its `$OK`, no reboot, no `$AB`), then the controller's reboot after `--fr-boot-delay` seconds: `$AT 00 00 16 4000` (the boot state `Init()` forces, boot lock flag) and `$AB 00 8.2.3` (default 5; the controller source puts it at about 4.5 to 9 s, unmeasured), the boot lock back (`state`: `locked`) |
+| `$SB` | `$OK 0`, clears the boot lock (set only at a start, if enabled then: `$FF L` changes nothing before the next one); `$OK 1` (refused) if the last state seen from the simulator (`$GS`/`$AT`) is a fault state 0x04-0x11. While locked (after start and after `reboot`) the vflags of the simulator's `$GS` reply and of async `$AT` carry 0x4000, which is what makes a link send `$SB` |
+| `$FR` | forwarded to the simulator (its `$OK`, no reboot, no `$AB`), then the controller's reboot after `--fr-boot-delay` seconds: `$AT 00 00 16 4000` (the boot state `Init()` forces, boot lock flag) and `$AB 00 8.2.3` (default 5; the controller source puts it at about 4.5 to 9 s, unmeasured), the boot lock back if enabled (`state`: `locked`; the `$AT` vflags are `0000` otherwise) |
 | `$FF <letter> <0\|1>` | `$OK`, updates the flags word (letters B D F G L O P R T V Z, E accepted without a flag); anything else `$NK`. With `--no-button` (a controller built without `BTN_MENU`, as the 9.x Wi-Fi builds) `$FF B` gets `$NK` too, with the sequence id, and changes nothing. `$GE` flags field (`%04x`) is replaced by this word (initial 0001) |
 | `$GF` reply | the simulator's three fault counts, printed in decimal, are re-printed in hexadecimal as the controller does (`%x %x %x`) |
+
+**Maximums, service level, self-test, cable** (changes `m3-controller-installer-tools`, `m3-cable-current-detection`):
+
+| Command | Reply / effect |
+|---|---|
+| `$SC <n>` | kept for the current level (1: 12 A initially, 2: 32 A) and applied, between 6 A and 24 A (level 1) or the hardware maximum; `$NK <applied>` when clamped or, while hot, a raise |
+| `$SC <n> V` | above the kept maximum (or the cable rating while connected): clamped, `$NK <applied>`; else forwarded as before (above 32 A answered by the relay, the simulator stops there) |
+| `$SC <n> M` | writes the hardware maximum once (6 to 80), lowers the current above it, never raises; `$OK\|$NK <hardware maximum>` |
+| `$SL 1\|2` (`A`) | ends the automatic detection (flag 0x0020), puts 120 or 240 V back and applies the kept maximum of the level, even while hot (`A`: the detection back) |
+| `$FF F 0\|1` | flag 0x0200. With the test on and `selftest fail`, the next start shows state 0x09 until a start where one of the two changed |
+| `$FF P 0\|1` | flag 0x0040, at once. Detection on, a plug-in reads `cable`: a rating lowers the current and the fourth field of `$GC`; `none` is state 0x10 and `short` 0x0F until the vehicle leaves or a `$FS`; the `$GG` current is 0 |
+
+A start that shows a fault (self-test failed, or `cable short` with the detection on) never reaches the main loop: after
+`$AB` comes an `$AT` with the fault, `$GS` has no vehicle flag, `$SB` is refused, `$FS` makes the state read 0xFE and
+then `$FE` 0x00. `$FF P 0` ends the short-circuit one (the relay then sends `$FE` to the simulator); only a `reboot`
+ends the self-test one.
 
 **Hot controller** (`hot half`, `hot quarter`, `hot off`; change `m3-controller-health`, facts F2 to F5). Going hot lowers
 the current to a half or a quarter of the maximum (32 A: 16 or 8 A; 6 A at least), even when the ESP asked for less, and
@@ -75,7 +99,7 @@ is followed by an `$AT`); the `$GP` ambient sensors read 66.0 (half) or 69.0 °C
 `$AT` carry the current applied. It does not wait for a charge (the controller throttles only while charging), and a
 `reboot` or `$FR` ends it.
 
-Differences from the real controller: the boot lock only changes the reported state (`state`: `locked`), the
+Differences from the real controller: an installer write sends no `$AT` of its own; a self-test failing just before a charge is not emulated; the boot lock only changes the reported state (`state`: `locked`), the
 simulator is not told to stop charging; `$SV` is rejected unless it is one integer.
 
 ## Frame log
