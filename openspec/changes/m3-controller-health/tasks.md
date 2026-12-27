@@ -6,7 +6,7 @@
 
 - [x] 1.1 `rapi`: `$GF` poll (resync, 5 s after a fault, 300 s; D5), state of each check (D6), counts and `current_applied_for` in the snapshot, GFI self-test out of the warnings. Tests first, from the scenarios of the delta. Check: `cargo test -p rapi` [L1]
 - [x] 1.2 `evse-core`: thermal rule (D2) as a pure function, and the lasting `safety_check_disabled`. Tests: 24/12/6 A steps, hysteresis from 65.0 to 62.0 °C, infrared sensor, low target, cable cap, target change while hot, check off, stale temperature, same frames hot or cold (D7). Check: `cargo test -p evse-core` [L1]
-- [ ] 1.3 `api`: `info`, state (null when outdated), the two warnings with `temperature_limited` early in the list, `api/openapi.yaml`, `STATE_BUF` and the sizes derived from it (D3). Check: contract and widest-state tests pass [L1]
+- [x] 1.3 `api`: `info`, state (null when outdated), the two warnings with `temperature_limited` early in the list, `api/openapi.yaml`, `STATE_BUF` and the sizes derived from it (D3). Check: contract and widest-state tests pass [L1]
 - [ ] 1.4 Firmware glue and its heap figures. Check: release build and clippy pass; image size recorded [L1]
 
 ## 2. Relay and web UI

@@ -48,6 +48,7 @@ impl Rig {
                 warnings: Warnings::default(),
                 firmware_update: None,
                 last_update_failed: false,
+                safety_check_disabled: false,
                 limits_rev: 0,
                 system_rev: 0,
                 shedding_rev: 0,

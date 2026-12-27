@@ -5,9 +5,9 @@ use std::{any::type_name, cell::RefCell, collections::BTreeSet, string::String, 
 use config::clock::ClockStatus;
 use config::{MqttSettings, PinStatus, SystemConfig, VehicleSettings, Warnings};
 use evse_core::charger::{
-    BoostView, ButtonAction, Charger, ChargerConfig, ControllerFault, Event, EventKind, LimitValue,
-    LinkStatus, SessionLimit, SessionLimitView, TemporarySetting, UserSettings, Value,
-    VehicleStatus, VehicleValue, Warning,
+    BoostView, ButtonAction, Charger, ChargerConfig, ControllerFault, ControllerHealth, Event,
+    EventKind, LimitValue, LinkStatus, SessionLimit, SessionLimitView, TemporarySetting,
+    UserSettings, Value, VehicleStatus, VehicleValue, Warning,
 };
 use evse_core::constraints::{CapSource, Gate, Gates};
 use evse_core::energy::Meter;
@@ -17,7 +17,8 @@ use evse_core::shedding::shedder::InputView;
 use evse_core::shedding::Settings as Shedding;
 use evse_core::solar::Settings as Solar;
 use proptest::prelude::*;
-use rapi::link::{ConsoleEffect, ConsoleOutcome, ConsoleResult, SafetyCheck};
+use rapi::link::{CheckState, ConsoleEffect, ConsoleOutcome, ConsoleResult, SafetyCheck};
+use rapi::typed::FaultCounters;
 use serde::Serialize;
 
 use super::to_slice;
@@ -72,6 +73,7 @@ fn state(full: bool) -> (Snapshot, StateContext) {
         clock_jumped: false,
         storage_read_only: false,
         last_update_failed: false,
+        safety_check_disabled: false,
         pin_status: PinStatus::Claimed,
         commissioned: true,
         warnings: Warnings::default(),
@@ -102,6 +104,8 @@ fn state(full: bool) -> (Snapshot, StateContext) {
         s.vehicle_connected = Some(true);
         s.vehicle_fresh_until_ms = Some(u64::MAX);
         s.resume_at_ms = Some(u64::MAX);
+        s.temperature_limited_a = Some(u8::MAX);
+        ctx.safety_check_disabled = true;
         ctx.last_update_failed = true;
         ctx.storage_read_only = true;
         ctx.firmware_update = Some(FirmwareProgress {
@@ -187,6 +191,14 @@ fn info(full: bool) -> InfoDoc<'static> {
     let controller = ControllerVersion {
         firmware: "8.2.3\t",
         rapi: "5.2.1",
+        health: ControllerHealth {
+            checks: SafetyCheck::ALL.map(|check| (check, CheckState::Off)),
+            fault_counters: Some(FaultCounters {
+                gfi_trips: u32::MAX,
+                no_ground_trips: u32::MAX,
+                stuck_relay_trips: u32::MAX,
+            }),
+        },
     };
     info_doc(
         "0.1.0",

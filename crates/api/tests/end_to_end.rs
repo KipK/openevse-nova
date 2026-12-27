@@ -749,6 +749,7 @@ impl Unit {
 
     fn context(&self) -> StateContext {
         StateContext {
+            safety_check_disabled: false,
             clock: match self.h.wall_clock {
                 Some(_) => ClockStatus::Synced { last_sync_age_s: 0 },
                 None => ClockStatus::Unset,

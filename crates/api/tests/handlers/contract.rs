@@ -357,6 +357,7 @@ fn scenario_response_matches_the_contract_for_every_route() {
         clock_jumped: false,
         storage_read_only: false,
         last_update_failed: false,
+        safety_check_disabled: false,
         pin_status: PinStatus::Claimed,
         commissioned: true,
         firmware_update: None,
@@ -395,6 +396,7 @@ fn scenario_response_matches_the_contract_for_every_route() {
                 Some(ControllerVersion {
                     firmware: "8.2.1",
                     rapi: "5.1.0",
+                    health: h.ch.controller_health(),
                 }),
                 NetworkView {
                     join: None,

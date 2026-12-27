@@ -38,7 +38,9 @@ pub const GATE_COUNT: usize = Gate::ALL.len();
 /// 2,944 B since `m2-session-limits`: 2,932 B with `session_limit` and its gate.
 /// 3,120 B since `m2-schedule-boost` (D11): `boost`, `schedule` and the gate `schedule`.
 /// 3,264 B since `m3-vehicle-data` (D6): 3,258 B with `vehicle`.
-pub const STATE_BUF: usize = 3264;
+/// 3,344 B since `m3-controller-health` (D3): 3,328 B with `limits.temperature_ma` and the warnings
+/// `temperature_limited` and `safety_check_disabled`.
+pub const STATE_BUF: usize = 3344;
 /// Enough for every error envelope (a test renders them all into it); 208 B before the ninth gate.
 pub const ERROR_BUF: usize = 224;
 

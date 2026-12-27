@@ -1150,6 +1150,7 @@ fn a_value_due_goes_between_two_refusals() {
 /// What core 0 knows besides the snapshot.
 fn context(ch: &Charger) -> StateContext {
     StateContext {
+        safety_check_disabled: false,
         clock: ClockStatus::Unset,
         clock_jumped: false,
         storage_read_only: false,

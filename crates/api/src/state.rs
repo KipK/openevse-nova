@@ -5,8 +5,8 @@
 use config::clock::ClockStatus;
 use config::{PinStatus, Warnings};
 use evse_core::charger::{
-    BoostView, ChargeStatus, Charger, ChargerState, LimitValue, LinkStatus, Mode, PauseCause,
-    PausedBy, ScheduleStatus, SessionLimitView, Value, VehicleStatus, VehicleValue,
+    BoostView, ChargeStatus, Charger, ChargerState, ControllerHealth, LimitValue, LinkStatus, Mode,
+    PauseCause, PausedBy, ScheduleStatus, SessionLimitView, Value, VehicleStatus, VehicleValue,
 };
 use evse_core::constraints::{CapSource, CapStatus, ControllerTarget};
 use evse_core::energy::Meter;
@@ -17,7 +17,8 @@ use evse_core::shedding::shedder::{InputView, Reason, SheddingState, SheddingSta
 use evse_core::shedding::Fallback;
 use evse_core::solar::{self, SolarStatus};
 use heapless::{String, Vec};
-use serde::Serialize;
+use rapi::link::CheckState;
+use serde::{Serialize, Serializer};
 
 use crate::render::{gate_name, GATE_COUNT};
 
@@ -37,6 +38,9 @@ pub struct StateContext {
     /// The previous firmware update failed and this image is the one it fell back to
     /// (`m1-ota` D7, `nvs_map::Standing::last_update_failed`): sticky until the next switch.
     pub last_update_failed: bool,
+    /// `Charger::controller_health().safety_check_disabled()` as core 1 last published it: lasting,
+    /// so kept while the snapshot is outdated.
+    pub safety_check_disabled: bool,
     pub pin_status: PinStatus,
     /// An installer record is present.
     pub commissioned: bool,
@@ -249,6 +253,8 @@ pub(crate) struct LimitsDoc {
     pub(crate) permitted_ma: u32,
     pub(crate) binding: &'static str,
     pub(crate) caps: CapsDoc,
+    /// Not a cap: the controller decides it (`m3-controller-health` D4).
+    temperature_ma: Option<u32>,
 }
 
 /// `limits.caps`: the value that entered the minimum, `null` when the cap is absent.
@@ -703,11 +709,12 @@ pub(crate) fn cap_name(c: CapSource) -> &'static str {
     })
 }
 
-const WARNING_COUNT: usize = 14;
+const WARNING_COUNT: usize = 16;
 
+/// The first ones survive the 255 bytes that MQTT keeps of the list.
 fn warning_names(
-    w: &Warnings,
     ctx: &StateContext,
+    temperature_limited: bool,
     voltage_check_disabled: bool,
 ) -> Vec<&'static str, WARNING_COUNT> {
     let mut out = Vec::new();
@@ -724,8 +731,10 @@ fn warning_names(
         ap_password_default,
         energy_meter_unreadable,
         mqtt_config_unreadable,
-    } = *w;
+    } = ctx.warnings;
     let flags: [(bool, &str); WARNING_COUNT] = [
+        (temperature_limited, "temperature_limited"),
+        (ctx.safety_check_disabled, "safety_check_disabled"),
         (installer_unreadable, "installer_config_unreadable"),
         (installer_not_saved, "installer_config_not_saved"),
         (user_settings_lost, "user_settings_lost"),
@@ -807,6 +816,7 @@ pub fn state_doc(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> StateD
         // (F45): unknown, like the status.
         s.vehicle_connected = None;
         s.controller_capacity_ma = outdated(s.controller_capacity_ma);
+        s.temperature_limited_a = None;
     }
     // The same rule at serve time: the reading behind the flag may age out between the snapshot
     // and now, within the snapshot's own age bound. A flag without a bound is not shown.
@@ -843,6 +853,7 @@ pub fn state_doc(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> StateD
             permitted_ma: s.permitted_ma,
             binding: cap_name(s.binding),
             caps: CapsDoc::of(&s.caps),
+            temperature_ma: s.temperature_limited_a.map(|a| u32::from(a) * 1000),
         },
         settings_rev: s.settings_rev,
         session_limit: ctx.session_limit.map(SessionLimitDoc::of),
@@ -888,7 +899,11 @@ pub fn state_doc(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> StateD
         },
         shedding: shedding_doc(s.shedding, &ctx.shedding, now_ms),
         solar: solar_doc(&ctx.solar, now_ms, snapshot_old),
-        warnings: warning_names(&ctx.warnings, ctx, s.voltage_check_disabled),
+        warnings: warning_names(
+            ctx,
+            s.temperature_limited_a.is_some(),
+            s.voltage_check_disabled,
+        ),
         firmware_update: ctx.firmware_update,
     }
 }
@@ -904,11 +919,68 @@ pub struct FlashErases {
     pub other: u32,
 }
 
-/// The controller's version strings from its last `$GV` reading (`m1-web-ui` A5).
+/// `info.controller`: the version strings of the last `$GV` reading (`m1-web-ui` A5) and the health
+/// of the same publish (`m3-controller-health` D3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct ControllerVersion<'a> {
     pub firmware: &'a str,
     pub rapi: &'a str,
+    #[serde(serialize_with = "health_doc")]
+    pub health: ControllerHealth,
+}
+
+#[derive(Serialize)]
+struct HealthDoc {
+    fault_counts: Option<FaultCountsDoc>,
+    safety_checks: SafetyChecksDoc,
+}
+
+#[derive(Serialize)]
+struct FaultCountsDoc {
+    gfci: u32,
+    ground: u32,
+    stuck_relay: u32,
+}
+
+/// `true` on, `false` off, `null` not reported. The names are those of the `warning` event.
+#[derive(Serialize)]
+struct SafetyChecksDoc {
+    diode: Option<bool>,
+    vent: Option<bool>,
+    ground: Option<bool>,
+    stuck_relay: Option<bool>,
+    gfi_self_test: Option<bool>,
+    temperature: Option<bool>,
+    over_current: Option<bool>,
+    boot_lock: Option<bool>,
+}
+
+fn health_doc<S: Serializer>(health: &ControllerHealth, serializer: S) -> Result<S::Ok, S::Error> {
+    // In `SafetyCheck::ALL` order, which `ControllerHealth::checks` keeps.
+    let [diode, vent, ground, stuck_relay, gfi_self_test, temperature, over_current, boot_lock] =
+        health.checks.map(|(_, state)| match state {
+            CheckState::On => Some(true),
+            CheckState::Off => Some(false),
+            CheckState::NotReported => None,
+        });
+    HealthDoc {
+        fault_counts: health.fault_counters.map(|c| FaultCountsDoc {
+            gfci: c.gfi_trips,
+            ground: c.no_ground_trips,
+            stuck_relay: c.stuck_relay_trips,
+        }),
+        safety_checks: SafetyChecksDoc {
+            diode,
+            vent,
+            ground,
+            stuck_relay,
+            gfi_self_test,
+            temperature,
+            over_current,
+            boot_lock,
+        },
+    }
+    .serialize(serializer)
 }
 
 /// The station link as the `wifi` task last published it (`m1-web-ui` A6). `ssid` is what the

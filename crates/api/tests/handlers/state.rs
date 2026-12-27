@@ -11,7 +11,7 @@ use evse_core::charger::{
     BoostView, ChargeStatus, ChargerState, Command, EnergyCounters, LinkStatus, Mode, PauseCause,
     PausedBy, UserSettings, Value, VehicleStatus, VehicleValue, MIN_OFF_MS,
 };
-use evse_core::charger::{ChargerConfig, TemporarySetting, UpdateHold};
+use evse_core::charger::{ChargerConfig, ControllerHealth, TemporarySetting, UpdateHold};
 use evse_core::charger::{LimitValue, ScheduleStatus, SessionLimit, SessionLimitView};
 use evse_core::constraints::{CapSource, CapState, CapStatus, ControllerTarget, Gate, Gates};
 use evse_core::energy::{Meter, Saved};
@@ -21,6 +21,7 @@ use evse_core::shedding::inputs::InputStatus;
 use evse_core::shedding::shedder::{InputView, Reason, SheddingState, SheddingStatus, INPUTS};
 use evse_core::shedding::{Fallback, Settings};
 use evse_core::solar::{self, SolarStatus};
+use rapi::link::{CheckState, SafetyCheck};
 
 use crate::charger_support::house::{option_on, House, Sun};
 use crate::charger_support::{config, normal, ChargerHarness, Grid};
@@ -41,6 +42,14 @@ pub fn info() -> InfoDoc<'static> {
     )
 }
 
+/// The health before anything was read.
+pub fn unread_health() -> ControllerHealth {
+    ControllerHealth {
+        checks: SafetyCheck::ALL.map(|check| (check, CheckState::NotReported)),
+        fault_counters: None,
+    }
+}
+
 pub fn context() -> StateContext {
     StateContext {
         clock: ClockStatus::Synced {
@@ -49,6 +58,7 @@ pub fn context() -> StateContext {
         clock_jumped: false,
         storage_read_only: false,
         last_update_failed: false,
+        safety_check_disabled: false,
         pin_status: PinStatus::Claimed,
         commissioned: true,
         firmware_update: None,
@@ -122,7 +132,7 @@ fn scenario_requested_effective_and_measured_current() {
 
     let ex = get_state(&h, h.now, &context(), "charging_user_limit");
     assert_eq!(ex.status, 200);
-    let limits = r#""limits":{"permanent_ma":16000,"temporary":null,"user_limit_ma":16000,"installer_max_ma":32000,"controller_max_ma":32000,"permitted_ma":16000,"binding":"user","caps":{"comms_loss":null,"cable":20000,"controller_max":32000,"installer":32000,"user":16000,"load_shedding":null,"solar":null}}"#;
+    let limits = r#""limits":{"permanent_ma":16000,"temporary":null,"user_limit_ma":16000,"installer_max_ma":32000,"controller_max_ma":32000,"permitted_ma":16000,"binding":"user","caps":{"comms_loss":null,"cable":20000,"controller_max":32000,"installer":32000,"user":16000,"load_shedding":null,"solar":null},"temperature_ma":null}"#;
     assert!(ex.body.contains(limits), "{}", ex.body);
     assert!(
         ex.body
@@ -173,6 +183,7 @@ fn scenario_version_reported() {
         Some(ControllerVersion {
             firmware: "8.2.1",
             rapi: "5.1.0",
+            health: unread_health(),
         }),
         NetworkView {
             join: None,
@@ -190,7 +201,7 @@ fn scenario_version_reported() {
     write("Info", "version_reported", &ex);
     assert_eq!(
         ex.body,
-        r#"{"api_version":"1.1","firmware_version":"0.1.0","build":"2026-12-08.g1a2b3c4","device_id":"24a1b2a1b2c3","hostname":"nova-a1b2c3","flash_erases":{"nvs":12,"otadata":1,"app":0,"other":0},"controller":{"firmware":"8.2.1","rapi":"5.1.0"},"network":{"station":{"ssid":"home","ipv4":"192.168.1.42","rssi_dbm":-61},"access_point":null,"join":null}}"#
+        r#"{"api_version":"1.1","firmware_version":"0.1.0","build":"2026-12-08.g1a2b3c4","device_id":"24a1b2a1b2c3","hostname":"nova-a1b2c3","flash_erases":{"nvs":12,"otadata":1,"app":0,"other":0},"controller":{"firmware":"8.2.1","rapi":"5.1.0","health":{"fault_counts":null,"safety_checks":{"diode":null,"vent":null,"ground":null,"stuck_relay":null,"gfi_self_test":null,"temperature":null,"over_current":null,"boot_lock":null}}},"network":{"station":{"ssid":"home","ipv4":"192.168.1.42","rssi_dbm":-61},"access_point":null,"join":null}}"#
     );
     assert!(api::state::API_VERSION.starts_with("1."));
 }
@@ -372,6 +383,7 @@ fn the_worst_case_state_serialises_within_the_state_buffer() {
     // countdown 19 or 20 digits wide.
     let now_ms = 10_000_000_000_000_000_000;
     let ctx = StateContext {
+        safety_check_disabled: true,
         clock: ClockStatus::Synced {
             last_sync_age_s: u32::MAX,
         },
@@ -441,10 +453,13 @@ fn the_worst_case_state_serialises_within_the_state_buffer() {
     )
     .expect("fits");
     assert!(reply.len <= STATE_BUF, "{} bytes", reply.len);
-    // The fixture is the true worst case (3,258 B with the values of the car): a shrinking one would
+    // The fixture is the true worst case (3,328 B with the controller health): a shrinking one would
     // hide growth.
-    assert!(reply.len >= 3258, "{} bytes", reply.len);
+    assert!(reply.len >= 3328, "{} bytes", reply.len);
     let body = std::str::from_utf8(&buf[..reply.len]).unwrap();
+    assert!(body.contains(r#""temperature_ma":255000"#), "{body}");
+    // First in the list: MQTT keeps only its first 255 bytes.
+    assert!(body.contains(r#""warnings":["temperature_limited","safety_check_disabled","#));
     assert!(body.contains(
         r#""session_limit":{"target_wh":4294967295,"used_wh":4294967295,"reached":false}"#
     ));
@@ -496,6 +511,7 @@ fn clock_pin_and_warnings_follow_the_config_layer() {
         clock_jumped: false,
         storage_read_only: false,
         last_update_failed: false,
+        safety_check_disabled: false,
         pin_status: PinStatus::Unclaimed,
         commissioned: false,
         firmware_update: None,
@@ -537,6 +553,7 @@ fn clock_pin_and_warnings_follow_the_config_layer() {
         clock_jumped: true,
         storage_read_only: false,
         last_update_failed: false,
+        safety_check_disabled: false,
         ..ctx
     };
     let ex = get_state(&h, 0, &unsaved, "unsaved_decrease");
@@ -552,6 +569,7 @@ fn clock_pin_and_warnings_follow_the_config_layer() {
     let latched = StateContext {
         storage_read_only: true,
         last_update_failed: false,
+        safety_check_disabled: false,
         ..ctx
     };
     let ex = get_state(&h, 0, &latched, "storage_read_only");

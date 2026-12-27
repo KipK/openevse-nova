@@ -27,16 +27,17 @@ use evse_core::charger::{
     BoostView, ButtonAction, ChargeStatus, ControllerFault, Event, EventKind, LinkStatus, Mode,
     PauseCause, PausedBy, UserSettings, Value, Warning,
 };
-use evse_core::charger::{ChargerState, TemporarySetting};
+use evse_core::charger::{ChargerState, ControllerHealth, TemporarySetting};
 use evse_core::charger::{LimitValue, SessionLimit, SessionLimitView, VehicleValue};
 use evse_core::constraints::{CapSource, ControllerTarget, Gate, Gates};
 use evse_core::grid::{EffectiveVoltage, VoltageSource};
 use evse_core::measurement::{Quantity, RangeUnit};
 use proptest::prelude::*;
-use rapi::link::SafetyCheck;
+use rapi::link::{CheckState, SafetyCheck};
+use rapi::typed::FaultCounters;
 
 use crate::samples::{error_exchange, write, Exchange};
-use crate::state::{context, full_state, info};
+use crate::state::{context, full_state, info, unread_health};
 
 pub(crate) fn snapshot(seq: u32, permitted_ma: u32, now_ms: u64) -> Snapshot {
     // A plausible charging state: the contract samples written from these frames are validated.
@@ -531,6 +532,7 @@ fn the_worst_case_state_frame_fits_the_frame_buffer() {
         clock_jumped: true,
         storage_read_only: true,
         last_update_failed: false,
+        safety_check_disabled: false,
         pin_status: PinStatus::RecoveryRequired,
         commissioned: true,
         // An update under way, every field at its widest (`m1-ota` D2).
@@ -575,8 +577,8 @@ fn the_worst_case_state_frame_fits_the_frame_buffer() {
         .expect("fits")
         .expect("a state");
     assert!(len <= FRAME_BUF);
-    // `m3-vehicle-data` D6: 3,264 B of state and its envelope.
-    assert_eq!((render::STATE_BUF, FRAME_BUF), (3264, 3344));
+    // `m3-controller-health` D3: 3,344 B of state and its envelope.
+    assert_eq!((render::STATE_BUF, FRAME_BUF), (3344, 3424));
 }
 
 fn all_event_kinds() -> Vec<(&'static str, EventKind)> {
@@ -1088,6 +1090,18 @@ fn scenario_installer_data_stays_off_the_stream() {
     }
 }
 
+/// Every count at its widest and every check `false`.
+fn widest_health() -> ControllerHealth {
+    ControllerHealth {
+        checks: SafetyCheck::ALL.map(|check| (check, CheckState::Off)),
+        fault_counters: Some(FaultCounters {
+            gfi_trips: u32::MAX,
+            no_ground_trips: u32::MAX,
+            stuck_relay_trips: u32::MAX,
+        }),
+    }
+}
+
 fn info_with(rssi_dbm: i8) -> InfoDoc<'static> {
     info_doc(
         "0.1.0",
@@ -1290,6 +1304,7 @@ fn the_worst_case_info_frame_fits_the_frame_buffer() {
             Some(ControllerVersion {
                 firmware: &ctrl,
                 rapi: &ctrl[..16],
+                health: widest_health(),
             }),
             NetworkView {
                 join: Some(JoinView::Failed {
@@ -1319,8 +1334,9 @@ fn the_worst_case_info_frame_fits_the_frame_buffer() {
         .expect("an info");
     // Control characters are `\u0001` (6 B) in the controller strings: still within the design's
     // 700 B per message, and far inside the buffer. The worst join outcome (number 4294967295,
-    // `wrong_password`) adds 70 B: 844 B before `m1-setup-network` 1.6, 914 B with it.
-    assert!(len <= 1000, "{len} bytes");
+    // `wrong_password`) adds 70 B: 844 B before `m1-setup-network` 1.6, 914 B with it, 1,166 B with
+    // the controller health (`m3-controller-health`).
+    assert!(len <= 1200, "{len} bytes");
     assert!(len <= FRAME_BUF);
     println!("worst info frame: {len} bytes");
 }
@@ -1360,6 +1376,7 @@ fn no_info_document_holds_a_stored_password() {
         Some(ControllerVersion {
             firmware: "8.2.1",
             rapi: "5.1.0",
+            health: unread_health(),
         }),
         NetworkView {
             join: None,

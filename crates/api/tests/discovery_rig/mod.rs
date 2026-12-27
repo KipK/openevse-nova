@@ -83,6 +83,7 @@ impl Unit {
         Unit {
             snapshot,
             ctx: StateContext {
+                safety_check_disabled: false,
                 clock: ClockStatus::Unset,
                 clock_jumped: false,
                 storage_read_only: false,

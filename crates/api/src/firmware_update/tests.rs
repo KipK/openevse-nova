@@ -791,6 +791,7 @@ fn context(firmware_update: Option<FirmwareProgress>) -> StateContext {
         clock_jumped: false,
         storage_read_only: false,
         last_update_failed: false,
+        safety_check_disabled: false,
         pin_status: config::PinStatus::Claimed,
         commissioned: true,
         warnings: config::Warnings::default(),

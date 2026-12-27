@@ -272,6 +272,9 @@ paths:
                     controller:
                       firmware: 8.2.1
                       rapi: 5.1.0
+                      health:
+                        fault_counts: {gfci: 0, ground: 0, stuck_relay: 0}
+                        safety_checks: {diode: true, vent: true, ground: true, stuck_relay: true, gfi_self_test: true, temperature: true, over_current: null, boot_lock: null}
                     network:
                       station:
                         ssid: home
@@ -4603,6 +4606,7 @@ components:
             user: 16000
             load_shedding: null
             solar: null
+          temperature_ma: null
         settings_rev: 7
         session_limit: null
         vehicle: null
@@ -4683,6 +4687,7 @@ components:
             user: 16000
             load_shedding: null
             solar: null
+          temperature_ma: null
         settings_rev: 7
         session_limit: {target_soc_pct: 80, reached: false}
         vehicle: {soc_pct: 62, range_km: 312, charge_time_left_s: 5400, charge_limit_pct: 90, soc_age_s: 30, range_age_s: null}
@@ -4763,6 +4768,7 @@ components:
             user: 16000
             load_shedding: null
             solar: null
+          temperature_ma: null
         settings_rev: 7
         session_limit: null
         vehicle: null
@@ -4843,6 +4849,7 @@ components:
             user: 6000
             load_shedding: null
             solar: null
+          temperature_ma: null
         settings_rev: 0
         session_limit: null
         vehicle: null
@@ -4917,6 +4924,7 @@ components:
             user: 16000
             load_shedding: null
             solar: null
+          temperature_ma: null
         settings_rev: 9
         session_limit: null
         vehicle: null
@@ -4997,6 +5005,7 @@ components:
             user: 6000
             load_shedding: null
             solar: null
+          temperature_ma: null
         settings_rev: 0
         session_limit: null
         vehicle: null
@@ -5076,6 +5085,7 @@ components:
             user: 10000
             load_shedding: null
             solar: null
+          temperature_ma: null
         settings_rev: 12
         session_limit: null
         vehicle: null
@@ -5146,6 +5156,7 @@ components:
           permitted_ma: 25000
           binding: load_shedding
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 32000, load_shedding: 25000, solar: null}
+          temperature_ma: null
         settings_rev: 7
         session_limit: null
         vehicle: null
@@ -5187,6 +5198,7 @@ components:
           permitted_ma: 11000
           binding: load_shedding
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 32000, load_shedding: 11000, solar: null}
+          temperature_ma: null
         settings_rev: 7
         session_limit: null
         vehicle: null
@@ -5228,6 +5240,7 @@ components:
           permitted_ma: 6000
           binding: solar
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 32000, load_shedding: null, solar: 6000}
+          temperature_ma: null
         settings_rev: 7
         session_limit: null
         vehicle: null
@@ -5269,6 +5282,7 @@ components:
           permitted_ma: 6000
           binding: solar
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 32000, load_shedding: null, solar: 6000}
+          temperature_ma: null
         settings_rev: 7
         session_limit: null
         vehicle: null
@@ -5310,6 +5324,7 @@ components:
           permitted_ma: 0
           binding: solar
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 32000, load_shedding: null, solar: 0}
+          temperature_ma: null
         settings_rev: 7
         session_limit: null
         vehicle: null
@@ -5351,6 +5366,7 @@ components:
           permitted_ma: 0
           binding: load_shedding
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 32000, load_shedding: 0, solar: null}
+          temperature_ma: null
         settings_rev: 7
         session_limit: null
         vehicle: null
@@ -5392,6 +5408,7 @@ components:
           permitted_ma: 32000
           binding: cable
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 32000, load_shedding: null, solar: null}
+          temperature_ma: null
         settings_rev: 7
         session_limit: null
         vehicle: null
@@ -5433,6 +5450,7 @@ components:
           permitted_ma: 25000
           binding: load_shedding
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 32000, load_shedding: 25000, solar: null}
+          temperature_ma: null
         settings_rev: 7
         session_limit: null
         vehicle: null
@@ -5474,6 +5492,7 @@ components:
           permitted_ma: 16000
           binding: user
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 16000, load_shedding: null, solar: null}
+          temperature_ma: null
         settings_rev: 7
         session_limit: null
         vehicle: null
@@ -5515,6 +5534,7 @@ components:
           permitted_ma: 16000
           binding: user
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 16000, load_shedding: null, solar: null}
+          temperature_ma: null
         settings_rev: 7
         session_limit: null
         vehicle: null
@@ -5556,6 +5576,7 @@ components:
           permitted_ma: 16000
           binding: user
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 16000, load_shedding: null, solar: null}
+          temperature_ma: null
         settings_rev: 7
         session_limit: null
         vehicle: null
@@ -5597,6 +5618,7 @@ components:
           permitted_ma: 16000
           binding: user
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 16000, load_shedding: null, solar: null}
+          temperature_ma: null
         settings_rev: 7
         session_limit: null
         vehicle: null
@@ -5638,6 +5660,7 @@ components:
           permitted_ma: 16000
           binding: user
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 16000, load_shedding: null, solar: null}
+          temperature_ma: null
         settings_rev: 7
         session_limit: null
         vehicle: null
@@ -5679,6 +5702,7 @@ components:
           permitted_ma: 8000
           binding: solar
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 16000, load_shedding: null, solar: 8000}
+          temperature_ma: null
         settings_rev: 7
         session_limit: null
         vehicle: null
@@ -5720,6 +5744,7 @@ components:
           permitted_ma: 0
           binding: solar
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 16000, load_shedding: null, solar: 0}
+          temperature_ma: null
         settings_rev: 7
         session_limit: null
         vehicle: null
@@ -5761,6 +5786,7 @@ components:
           permitted_ma: 16000
           binding: user
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 16000, load_shedding: null, solar: null}
+          temperature_ma: null
         settings_rev: 7
         session_limit: null
         vehicle: null
@@ -5802,6 +5828,7 @@ components:
           permitted_ma: 16000
           binding: user
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 16000, load_shedding: null, solar: null}
+          temperature_ma: null
         settings_rev: 7
         session_limit: null
         vehicle: null
@@ -5843,6 +5870,7 @@ components:
           permitted_ma: 8000
           binding: solar
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 16000, load_shedding: null, solar: 8000}
+          temperature_ma: null
         settings_rev: 7
         session_limit: null
         vehicle: null
@@ -5884,6 +5912,7 @@ components:
           permitted_ma: 0
           binding: solar
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 16000, load_shedding: null, solar: 0}
+          temperature_ma: null
         settings_rev: 7
         session_limit: null
         vehicle: null
@@ -5925,6 +5954,7 @@ components:
           permitted_ma: 16000
           binding: user
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 16000, load_shedding: null, solar: null}
+          temperature_ma: null
         settings_rev: 7
         session_limit: null
         vehicle: null
@@ -5966,6 +5996,7 @@ components:
           permitted_ma: 16000
           binding: user
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 16000, load_shedding: null, solar: null}
+          temperature_ma: null
         settings_rev: 7
         session_limit: null
         vehicle: null
@@ -6007,6 +6038,7 @@ components:
           permitted_ma: 16000
           binding: user
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 16000, load_shedding: null, solar: null}
+          temperature_ma: null
         settings_rev: 7
         session_limit: null
         vehicle: null
@@ -6048,6 +6080,7 @@ components:
           permitted_ma: 16000
           binding: user
           caps: {comms_loss: null, cable: 32000, controller_max: 32000, installer: 32000, user: 16000, load_shedding: null, solar: null}
+          temperature_ma: null
         settings_rev: 7
         session_limit: {target_wh: 10000, used_wh: 10000, reached: true}
         vehicle: null
@@ -6108,7 +6141,7 @@ components:
       enum: [unclaimed, claimed, recovery_required]
     StateWarning:
       type: string
-      enum: [installer_config_unreadable, installer_config_not_saved, user_settings_lost, settings_not_saved, system_config_unreadable, extra_host_names_dropped, clock_jump, reset_stalled, ap_password_default, storage_read_only, last_update_failed, energy_meter_unreadable, mqtt_config_unreadable, voltage_check_disabled]
+      enum: [installer_config_unreadable, installer_config_not_saved, user_settings_lost, settings_not_saved, system_config_unreadable, extra_host_names_dropped, clock_jump, reset_stalled, ap_password_default, storage_read_only, last_update_failed, energy_meter_unreadable, mqtt_config_unreadable, voltage_check_disabled, temperature_limited, safety_check_disabled]
       description: |
         Active warning, present while its condition holds.
         - `installer_config_unreadable`: the installer record is unreadable; the
@@ -6143,6 +6176,11 @@ components:
           Nova stopped re-sending it until the next restart. The state, the energy meter and
           Nova's own figures keep the effective voltage; the controller's own display and its
           energy total may differ from them.
+        - `temperature_limited`: the hot controller lowers the charging current;
+          `limits.temperature_ma` is the current it applies. First in the list while active.
+        - `safety_check_disabled`: a safety check of the controller other than its GFCI self-test
+          is off (`info.controller.health.safety_checks`). Listed right after
+          `temperature_limited`.
     TemporaryLimit:
       type: object
       additionalProperties: false
@@ -6656,7 +6694,7 @@ components:
       type: object
       additionalProperties: false
       description: |
-        Canonical charger state (design D6). Serialised size ≤ 3264 bytes (`m3-vehicle-data` adds `vehicle` and the vehicle limits; `m2-schedule-boost` adds `boost` and `schedule`; `m2-session-limits` adds `session_limit`; `m2-solar-divert` D11; `m2-load-shedding` D10; `m1-web-ui` D9: 1.1 adds
+        Canonical charger state (design D6). Serialised size ≤ 3344 bytes (`m3-controller-health` adds `limits.temperature_ma` and two warnings; `m3-vehicle-data` adds `vehicle` and the vehicle limits; `m2-schedule-boost` adds `boost` and `schedule`; `m2-session-limits` adds `session_limit`; `m2-solar-divert` D11; `m2-load-shedding` D10; `m1-web-ui` D9: 1.1 adds
         `vehicle_connected`, `limits.caps` and `installer.limits_rev` / `installer.system_rev`;
         `m2-phases-energy-meter` adds `measurements.power_w` and `energy`, and drops the
         controller-sourced `charge_time_s`, `session_energy_wh` and `lifetime_energy_wh`).
@@ -6676,7 +6714,7 @@ components:
         limits:
           type: object
           additionalProperties: false
-          required: [permanent_ma, temporary, user_limit_ma, installer_max_ma, controller_max_ma, permitted_ma, binding, caps]
+          required: [permanent_ma, temporary, user_limit_ma, installer_max_ma, controller_max_ma, permitted_ma, binding, caps, temperature_ma]
           properties:
             permanent_ma:
               type: integer
@@ -6715,6 +6753,14 @@ components:
               $ref: "#/components/schemas/CapSource"
             caps:
               $ref: "#/components/schemas/Caps"
+            temperature_ma:
+              type: [integer, "null"]
+              minimum: 0
+              maximum: 255000
+              description: |
+                The current the controller applies while it lowers the charge because it is hot
+                (warning `temperature_limited`), else `null`. Not a cap: it is not Nova's decision
+                and `permitted_ma` does not move. `null` when the state is outdated.
         settings_rev:
           type: integer
           minimum: 0
@@ -7052,7 +7098,7 @@ components:
     ControllerInfo:
       type: object
       additionalProperties: false
-      required: [firmware, rapi]
+      required: [firmware, rapi, health]
       properties:
         firmware:
           type: string
@@ -7060,6 +7106,61 @@ components:
         rapi:
           type: string
           maxLength: 16
+        health:
+          $ref: "#/components/schemas/ControllerHealth"
+    ControllerHealth:
+      type: object
+      additionalProperties: false
+      required: [fault_counts, safety_checks]
+      description: |
+        What the controller says of its own protections. The values are the last ones read: they
+        stay while the link is down.
+      properties:
+        fault_counts:
+          description: The counts the controller keeps (`$GF`), `null` until read.
+          oneOf:
+            - $ref: "#/components/schemas/FaultCounts"
+            - type: "null"
+        safety_checks:
+          $ref: "#/components/schemas/SafetyChecks"
+    FaultCounts:
+      type: object
+      additionalProperties: false
+      required: [gfci, ground, stuck_relay]
+      description: A controller's counter saturates at 253 or 254, by version.
+      properties:
+        gfci:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+          description: GFCI trips.
+        ground:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+          description: Missing grounds.
+        stuck_relay:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+          description: Stuck relays.
+    SafetyChecks:
+      type: object
+      additionalProperties: false
+      required: [diode, vent, ground, stuck_relay, gfi_self_test, temperature, over_current, boot_lock]
+      description: >-
+        One member per safety check of the controller, named as in the `warning` event: `true` on,
+        `false` off, `null` not reported (not read yet, absent from this build, or not shown
+        disabled by a version that Nova has not tested).
+      properties:
+        diode: {type: [boolean, "null"]}
+        vent: {type: [boolean, "null"]}
+        ground: {type: [boolean, "null"]}
+        stuck_relay: {type: [boolean, "null"]}
+        gfi_self_test: {type: [boolean, "null"]}
+        temperature: {type: [boolean, "null"]}
+        over_current: {type: [boolean, "null"]}
+        boot_lock: {type: [boolean, "null"]}
     NetworkInfo:
       type: object
       additionalProperties: false
@@ -8235,6 +8336,7 @@ components:
                 user: 32000
                 load_shedding: null
                 solar: null
+              temperature_ma: null
             settings_rev: 0
             session_limit: null
             vehicle: null
@@ -8304,6 +8406,7 @@ components:
                 user: 32000
                 load_shedding: null
                 solar: null
+              temperature_ma: null
             settings_rev: 0
             session_limit: null
             vehicle: null
@@ -8391,6 +8494,7 @@ components:
                 user: 32000
                 load_shedding: null
                 solar: null
+              temperature_ma: null
             settings_rev: 0
             session_limit: null
             vehicle: null
@@ -8458,7 +8562,7 @@ components:
       description: |
         The `GET /api/v1/info` document. Sent right after the first state of every connection,
         then when the document changed, at most once per 5000 ms per client (Nova renders it
-        at most every 5000 ms and compares; nothing signals a change). Serialised size ≤ 900 bytes.
+        at most every 5000 ms and compares; nothing signals a change). Serialised size ≤ 1200 bytes.
       properties:
         type:
           const: info
@@ -8480,6 +8584,9 @@ components:
             controller:
               firmware: 8.2.1
               rapi: 5.1.0
+              health:
+                fault_counts: {gfci: 0, ground: 0, stuck_relay: 0}
+                safety_checks: {diode: true, vent: true, ground: true, stuck_relay: true, gfi_self_test: true, temperature: true, over_current: null, boot_lock: null}
             network:
               station:
                 ssid: home

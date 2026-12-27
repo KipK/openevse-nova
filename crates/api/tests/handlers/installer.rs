@@ -644,6 +644,7 @@ fn warnings_of(rig: &Rig) -> String {
         clock_jumped: false,
         storage_read_only: false,
         last_update_failed: false,
+        safety_check_disabled: false,
         pin_status: rig.config.pin_status(),
         commissioned: rig.config.is_commissioned(),
         firmware_update: None,
