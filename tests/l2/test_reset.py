@@ -73,7 +73,7 @@ def _sim(port: int, method: str, path: str) -> str:
 @contextlib.contextmanager
 def chain_unit(image: Path, workdir: Path, emu_timeout: str = "600s", nvs_args: tuple[str, ...] = (),
                limit_ma: int = 16_000, prepare=None, access_point: bool = False, phases: int = 1,
-               secrets: dict[str, str] | None = None):
+               secrets: dict[str, str] | None = None, relay_args: tuple[str, ...] = ()):
     """A commissioned, claimed, mode Normal unit on the full chain with a vehicle plugged in and asking for charge,
     and one installer session (`auth`). Also used by test_supervision.py (task 6.1), test_isolation.py (task 7.3) and
     test_flash_churn.py (task 7.2); the last two lengthen `emu_timeout`: esp-emu exits when it runs out.
@@ -83,7 +83,7 @@ def chain_unit(image: Path, workdir: Path, emu_timeout: str = "600s", nvs_args: 
     user limit of the unit (task 8.4 starts at 32000 mA). `prepare` is called with the flash copy before the boot
     (test_image_validity.py seeds `otadata` with it, task 10.1). `access_point` boots the unit with no stored network
     instead (no network, so no hostname or SNTP setting either: `nova-nvs` needs an SSID for those): its access point runs, esp-emu's station joins it and the requests go through it (Host 192.168.4.1,
-    `unit["host"]`; test_setup_restart.py, m1-setup-network 4.4)."""
+    `unit["host"]`; test_setup_restart.py, m1-setup-network 4.4). `relay_args` are extra relay options."""
     # The chip first: on esp32 the chain cannot run at all, and the forced-single image is built for esp32s3 only,
     # so a strict esp32 run must skip here rather than fail on that missing image.
     chip = os.environ.get("NOVA_L2_CHIP") or ("esp32s3" if "esp32s3" in image.name else "esp32")
@@ -127,7 +127,7 @@ def chain_unit(image: Path, workdir: Path, emu_timeout: str = "600s", nvs_args: 
                      emu_log, env={**os.environ, "ESP_EMU_DISABLE_AUTOUPDATES": "1"})
         procs.append(emu)
         assert _control(emu_ctl, "en low") == "ok", "esp-emu refused `en low`"
-        procs.append(_spawn([sys.executable, "-m", "nova_rapi_relay", "--strict", "--augment",
+        procs.append(_spawn([sys.executable, "-m", "nova_rapi_relay", "--strict", "--augment", *relay_args,
                              "--esp", f"127.0.0.1:{uart_port}", "--evse", f"127.0.0.1:{sim_port}",
                              "--control", f"127.0.0.1:{relay_ctl}", "--log", str(relay_log)],
                             workdir / "relay.out", cwd=RELAY_DIR))

@@ -9,7 +9,7 @@ Python >= 3.11, stdlib only. Tests need pytest.
 
 ```sh
 python -m nova_rapi_relay --esp 127.0.0.1:5556 --evse 127.0.0.1:8023 \
-    --control 127.0.0.1:5558 --log relay.log [--strict] [--augment]
+    --control 127.0.0.1:5558 --log relay.log [--strict] [--augment [--no-button]]
 ```
 
 `--control` is refused unless it binds 127.0.0.1 (the control port is unauthenticated).
@@ -63,7 +63,7 @@ everything else is forwarded as before. Bad checksums still get `$NK^21`. Contro
 | `$GU` reply | the simulator's `$OK <Wh> <Ws>` (second field exactly 3600 times the first) is swapped to the controller's `$OK <Ws> <Wh>` order, so Nova's session energy is not 0 |
 | `$SB` | `$OK 0`, clears the boot lock; `$OK 1` (refused) if the last state seen from the simulator (`$GS`/`$AT`) is a fault state 0x04-0x11. While locked (after start and after `reboot`) the vflags of the simulator's `$GS` reply and of async `$AT` carry 0x4000, which is what makes a link send `$SB` |
 | `$FR` | forwarded to the simulator (its `$OK`, no reboot, no `$AB`), then the controller's reboot after `--fr-boot-delay` seconds: `$AT 00 00 16 4000` (the boot state `Init()` forces, boot lock flag) and `$AB 00 8.2.3` (default 5; the controller source puts it at about 4.5 to 9 s, unmeasured), the boot lock back (`state`: `locked`) |
-| `$FF <letter> <0\|1>` | `$OK`, updates the flags word (letters B D F G L O P R T V Z, E accepted without a flag); anything else `$NK`. `$GE` flags field (`%04x`) is replaced by this word (initial 0001) |
+| `$FF <letter> <0\|1>` | `$OK`, updates the flags word (letters B D F G L O P R T V Z, E accepted without a flag); anything else `$NK`. With `--no-button` (a controller built without `BTN_MENU`, as the 9.x Wi-Fi builds) `$FF B` gets `$NK` too, with the sequence id, and changes nothing. `$GE` flags field (`%04x`) is replaced by this word (initial 0001) |
 
 Differences from the real controller: the boot lock only changes the reported state (`state`: `locked`), the
 simulator is not told to stop charging; `$SV` is rejected unless it is one integer.

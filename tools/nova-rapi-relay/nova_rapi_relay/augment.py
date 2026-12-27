@@ -47,8 +47,10 @@ def _int(token: bytes) -> int | None:
 
 class ControllerState:
     def __init__(self, clock: Callable[[], float] = time.monotonic, max_amps: int = 32,
-                 flags: int = ECF_L2) -> None:
+                 flags: int = ECF_L2, button: bool = True) -> None:
         self.clock = clock
+        # False: built without `BTN_MENU`, as the 9.x Wi-Fi builds: no front button, `$FF B` is refused.
+        self.button = button
         self.max_amps = max_amps
         self.flags = flags & 0xFFFF
         self.commanded: int | None = None  # last `$SC n` seen, to avoid raising on expiry
@@ -190,7 +192,7 @@ class ControllerState:
         letter, on = args[0].decode("ascii", "replace").upper(), args[1] == b"1"
         if letter == FF_NO_FLAG:
             return b"$OK"
-        if letter not in FF_FLAGS:
+        if letter not in FF_FLAGS or (letter == "B" and not self.button):
             return b"$NK"
         bit, disabled_bit = FF_FLAGS[letter]
         if disabled_bit == on:  # bit set means disabled: clear it when enabling

@@ -202,6 +202,16 @@ async def test_augmented_commands_answered_with_framing():
 
 
 @arun
+async def test_no_button_refuses_only_the_button_letter():
+    """A controller without a front button: `$NK` with the sequence id, no flag moved, whichever way it is asked."""
+    async with Rig(strict=True, augment=True, button=False) as rig:
+        assert await ask(rig, "$FF B 0", "0A") == Rig.frame("$NK :0A")[:-1]
+        assert await ask(rig, "$FF B 1", "0B") == Rig.frame("$NK :0B")[:-1]
+        assert "flags=0001" in await rig.ctl("state")
+        assert body_of(await ask(rig, "$FF D 0", "0C")) == "$OK :0C"
+
+
+@arun
 async def test_augmented_command_logged_before_its_answer():
     async with Rig(strict=True, augment=True) as rig:
         await ask(rig, "$SB", "0D")
@@ -368,6 +378,8 @@ async def test_augment_off_by_default_and_requires_strict():
         assert await rig.evse.wait_rx(Rig.frame("$GY"))  # forwarded as before
     with pytest.raises(ValueError):
         Relay(("127.0.0.1", 1), ("127.0.0.1", 2), augment=True)
+    with pytest.raises(ValueError):
+        Relay(("127.0.0.1", 1), ("127.0.0.1", 2), strict=True, button=False)
 
 
 @arun

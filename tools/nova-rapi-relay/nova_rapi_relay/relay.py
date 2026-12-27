@@ -101,9 +101,11 @@ class Relay:
                  control: tuple[str, int] = ("127.0.0.1", 0),
                  log_path: str | None = None, strict: bool = False, augment: bool = False,
                  clock: Callable[[], float] = time.monotonic, tick_s: float = 0.05,
-                 fr_boot_delay_s: float | None = FR_BOOT_DELAY_S) -> None:
+                 fr_boot_delay_s: float | None = FR_BOOT_DELAY_S, button: bool = True) -> None:
         if augment and not strict:
             raise ValueError("augment needs strict framing")
+        if not button and not augment:
+            raise ValueError("a controller without a button needs augment")
         if control[0] not in ("127.0.0.1", "localhost"):
             raise ValueError("control interface may only bind 127.0.0.1")
         self.control_host = "127.0.0.1"
@@ -111,7 +113,7 @@ class Relay:
         self.esp = Side("esp", *esp)
         self.evse = Side("evse", *evse)
         self.strict = strict
-        self.ctl = ControllerState(clock) if augment else None
+        self.ctl = ControllerState(clock, button=button) if augment else None
         self.tick_s = tick_s
         # Augment only: seconds from a `$FR` to the `$AB` of the reboot it causes (None: the simulator's silence).
         self.fr_boot_delay_s = fr_boot_delay_s

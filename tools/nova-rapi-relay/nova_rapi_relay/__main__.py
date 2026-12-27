@@ -28,15 +28,20 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--fr-boot-delay", type=float, default=FR_BOOT_DELAY_S, metavar="S",
                    help="--augment: seconds from a `$FR` to the simulated reboot's `$AB` (default %(default)s; the "
                         "simulator emits none); a negative value turns it off")
+    p.add_argument("--no-button", action="store_true",
+                   help="--augment: a controller without a front button, as the 9.x Wi-Fi builds: `$FF B` gets `$NK`")
     args = p.parse_args(argv)
     if args.augment and not args.strict:
         p.error("--augment needs --strict")
+    if args.no_button and not args.augment:
+        p.error("--no-button needs --augment")
     if args.control[0] not in ("127.0.0.1", "localhost"):
         p.error("--control must bind 127.0.0.1 (no authentication on the control port)")
 
     async def run() -> None:
         relay = Relay(args.esp, args.evse, args.control, args.log, args.strict, args.augment,
-                      fr_boot_delay_s=None if args.fr_boot_delay < 0 else args.fr_boot_delay)
+                      fr_boot_delay_s=None if args.fr_boot_delay < 0 else args.fr_boot_delay,
+                      button=not args.no_button)
         await relay.start()
         print(f"nova-rapi-relay: control on 127.0.0.1:{relay.control_port}, strict={'on' if args.strict else 'off'} augment={'on' if args.augment else 'off'}",
               flush=True)
