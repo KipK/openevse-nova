@@ -63,7 +63,7 @@ The hardware maximum SHALL be changeable only when the controller, at level 2, r
 - **THEN** the response is 409 `command_refused` and the value is unchanged
 
 ### Requirement: Service level
-The resource SHALL report the service level, 1 or 2, and whether the controller detects it by itself. An installer SHALL be able to set 1 or 2, which ends the detection, only while the controller sleeps, as in Off, with its boot lock released and the heartbeat verified; otherwise 409 `controller_state_unknown`. Nova SHALL NOT turn the detection on. After the write, it SHALL send the grid voltage again and SHALL NOT take the change for a restart.
+The resource SHALL report the service level, 1 or 2, and whether the controller detects it by itself. An installer SHALL be able to set 1 or 2, which ends the detection, only while the controller sleeps, as in Off, with its boot lock released, its own delay timer not set and the heartbeat verified; otherwise 409 `controller_state_unknown`. Nova SHALL NOT turn the detection on. After the write, it SHALL send the grid voltage again and SHALL NOT take the change for a restart.
 
 #### Scenario: Wrong detection corrected
 - **WHEN** the charger is in Off, the controller detected level 1 and the installer sets level 2
@@ -72,6 +72,10 @@ The resource SHALL report the service level, 1 or 2, and whether the controller 
 #### Scenario: Right level, found by detection
 - **WHEN** the charger is in Off, the controller detected level 2 by itself and the installer sets level 2
 - **THEN** the write is sent and the controller reads level 2 without automatic detection
+
+#### Scenario: Delay timer of the controller
+- **WHEN** the charger is in Off, the controller's own delay timer is set and the installer sets level 2 or turns the boot lock off
+- **THEN** the response is 409 `controller_state_unknown` and nothing is written
 
 #### Scenario: Not in Off
 - **WHEN** the controller is in state 0x01 and the installer sets level 2
@@ -223,7 +227,7 @@ Nova SHALL answer that a setting already has the value asked for only on a readi
 - **THEN** the response is 400 `invalid_body` and nothing is sent to the controller
 
 ### Requirement: A setting can be turned off in the fault that it causes
-On a state read for the request without the vehicle flag, Nova SHALL also accept to turn off: the cable detection in 0x0F, the GFCI self-test in 0x09, the ground check in 0x07, the temperature check in 0x0A, each of these four also in 0x00 or in 0xFE with the boot lock shown; the stuck relay check in 0x08 only; the boot lock in 0xFE with the lock shown. Every other write in a fault state, in 0x00 or with the lock shown SHALL be refused with 409 `controller_state_unknown`.
+On a state read for the request without the vehicle flag, Nova SHALL also accept to turn off: the cable detection in 0x0F, the GFCI self-test in 0x09, the ground check in 0x07, the temperature check in 0x0A, each of these four also in 0x00 or in 0xFE with the boot lock shown; the stuck relay check in 0x08 only; the boot lock in 0xFE with the lock shown and the controller's own delay timer not set. In any state other than 0x08, a request that turns the stuck relay check off SHALL be refused with 409 `controller_state_unknown` while a stuck relay was seen or the controller reports the flag 0x0002. Every other write in a fault state, in 0x00 or with the lock shown SHALL be refused with 409 `controller_state_unknown`.
 
 #### Scenario: Cable input shorted at start
 - **WHEN** the detection is on, the controller reports state 0x0F without a vehicle, and the installer turns the detection off with its confirmation
@@ -259,6 +263,10 @@ On a state read for the request without the vehicle flag, Nova SHALL also accept
 
 #### Scenario: Stuck relay check in a start state
 - **WHEN** the controller is in state 0x00, or in 0xFE with its boot lock shown, and a request turns the stuck relay check off with its confirmation
+- **THEN** the response is 409 `controller_state_unknown` and nothing is written
+
+#### Scenario: Stuck relay seen, then hidden by a pause
+- **WHEN** the controller reported 0x08, now reads 0xFE with its boot lock released, and a request turns the stuck relay check off with its confirmation
 - **THEN** the response is 409 `controller_state_unknown` and nothing is written
 
 #### Scenario: Check of another fault

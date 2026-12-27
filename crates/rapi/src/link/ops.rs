@@ -22,20 +22,30 @@ pub(crate) enum Poll {
     Temperatures,
     CurrentRange,
     FaultCounters,
+    Calibration,
 }
 
 impl Poll {
-    pub(crate) const ALL: [Poll; 5] = [
+    pub(crate) const ALL: [Poll; 6] = [
         Poll::Meter,
         Poll::Status,
         Poll::Temperatures,
         Poll::CurrentRange,
         Poll::FaultCounters,
+        Poll::Calibration,
     ];
 
     pub(crate) fn index(self) -> usize {
         self as usize
     }
+}
+
+/// What the link reads for an installer command (change `m3-controller-installer-tools`, D6, D12,
+/// D13): `$GE`, or a value that is also polled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ValueReading {
+    Settings,
+    Polled(Poll),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,6 +83,11 @@ pub(crate) enum Op {
     /// The pending installer command (change `m3-cable-current-detection`, D2). It lives in the
     /// link's installer slot, which encodes it with its grant.
     Installer,
+    /// A reading that decides for the installer command, sent for it.
+    InstallerRead(ValueReading),
+    /// `$SC n V`, the frame right after an installer write that changes the current (change
+    /// `m3-controller-installer-tools`, D2), again until an answer gives the current in force.
+    PutBack(u8),
 }
 
 impl Op {
@@ -84,9 +99,9 @@ impl Op {
             interval_s: cfg.heartbeat_interval_s,
         };
         Some(match self {
-            Op::RebootResend(TargetKind::Run { current_a, .. }) | Op::SetCurrent(current_a) => {
-                Command::SetCurrentVolatile(current_a)
-            }
+            Op::RebootResend(TargetKind::Run { current_a, .. })
+            | Op::SetCurrent(current_a)
+            | Op::PutBack(current_a) => Command::SetCurrentVolatile(current_a),
             Op::RebootResend(TargetKind::Pause | TargetKind::PauseUnlock) | Op::Sleep => {
                 Command::Sleep
             }
@@ -96,7 +111,9 @@ impl Op {
             // Unreachable: taken as `Op::SetVoltage`.
             Op::Resync(Step::Sv) => return None,
             Op::SetVoltage { mv, .. } => Command::SetVoltage(mv),
-            Op::Resync(Step::Ge) | Op::FeatureRead => Command::GetSettings,
+            Op::Resync(Step::Ge) | Op::FeatureRead | Op::InstallerRead(ValueReading::Settings) => {
+                Command::GetSettings
+            }
             Op::FeatureWrite(feature, enabled) => Command::SetFeature { feature, enabled },
             Op::Resync(Step::Gc) | Op::Poll(Poll::CurrentRange) => Command::GetCurrentRange,
             Op::Resync(Step::Gs) | Op::Poll(Poll::Status) => Command::GetState,
@@ -107,15 +124,17 @@ impl Op {
             Op::EnergyRead => Command::GetEnergy,
             Op::Poll(Poll::Temperatures) => Command::GetTemperatures,
             Op::Poll(Poll::FaultCounters) => Command::GetFaultCounters,
+            Op::Poll(Poll::Calibration) => Command::GetCalibration,
+            Op::InstallerRead(ValueReading::Polled(poll)) => return Op::Poll(poll).command(cfg),
             Op::Console | Op::Installer => return None,
         })
     }
 
     pub(crate) fn kind(self) -> CommandKind {
         match self {
-            Op::RebootResend(TargetKind::Run { current_a, .. }) | Op::SetCurrent(current_a) => {
-                CommandKind::SetCurrent { current_a }
-            }
+            Op::RebootResend(TargetKind::Run { current_a, .. })
+            | Op::SetCurrent(current_a)
+            | Op::PutBack(current_a) => CommandKind::SetCurrent { current_a },
             Op::RebootResend(TargetKind::Pause | TargetKind::PauseUnlock) | Op::Sleep => {
                 CommandKind::Sleep
             }
@@ -123,7 +142,9 @@ impl Op {
             Op::Resync(Step::Gy) => CommandKind::GetHeartbeat,
             Op::Resync(Step::Sy) | Op::HeartbeatClear => CommandKind::SetHeartbeat,
             Op::Resync(Step::Sv) | Op::SetVoltage { .. } => CommandKind::SetVoltage,
-            Op::Resync(Step::Ge) | Op::FeatureRead => CommandKind::GetSettings,
+            Op::Resync(Step::Ge) | Op::FeatureRead | Op::InstallerRead(ValueReading::Settings) => {
+                CommandKind::GetSettings
+            }
             Op::FeatureWrite(..) => CommandKind::SetFeature,
             Op::Resync(Step::Gc) | Op::Poll(Poll::CurrentRange) => CommandKind::GetCurrentRange,
             Op::Resync(Step::Gs) | Op::Poll(Poll::Status) => CommandKind::GetState,
@@ -134,6 +155,8 @@ impl Op {
             Op::EnergyRead => CommandKind::GetEnergy,
             Op::Poll(Poll::Temperatures) => CommandKind::GetTemperatures,
             Op::Poll(Poll::FaultCounters) => CommandKind::GetFaultCounters,
+            Op::Poll(Poll::Calibration) => CommandKind::GetCalibration,
+            Op::InstallerRead(ValueReading::Polled(poll)) => Op::Poll(poll).kind(),
             Op::Console => CommandKind::Console,
             Op::Installer => CommandKind::Installer,
         }

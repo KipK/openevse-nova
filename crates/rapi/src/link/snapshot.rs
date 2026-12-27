@@ -1,7 +1,9 @@
 use super::types::{Health, RunCommand};
 use super::variant::{self, CheckState, Family, SafetyCheck};
 use super::STATE_SLEEPING;
-use crate::typed::{CurrentRange, FaultCounters, Meter, Settings, Temperatures, Variant, Version};
+use crate::typed::{
+    Calibration, CurrentRange, FaultCounters, Meter, Settings, Temperatures, Variant, Version,
+};
 
 /// `ECVF_EV_CONNECTED`, vflags bit 0x0100: valid with the pilot not at N12, which state A and
 /// the sleeping state keep.
@@ -57,6 +59,8 @@ pub struct Snapshot {
     pub temperatures: Option<Observed<Temperatures>>,
     /// The last `$GF` answered; a refused or failed one leaves it.
     pub fault_counters: Option<Observed<FaultCounters>>,
+    /// The last `$GA` answered; a refused or failed one leaves it.
+    pub calibration: Option<Observed<Calibration>>,
     /// Latest `$FS`/`$FE` of the current controller boot, including the re-send after
     /// `$AB`. Cleared by an `$AT` reporting state 0x00 (sent at every controller boot,
     /// before `$AB`), by `$AB` and by a detected lost reboot; kept while the link is down.
@@ -95,6 +99,13 @@ impl Snapshot {
         let (settings, build) = (self.settings.as_ref()?, self.settings_variant.as_ref()?);
         (*build != Variant::Unknown)
             .then(|| variant::pp_auto_ampacity_active(build, settings.value.flags))
+    }
+
+    /// The hardware maximum of the controller; `None` until read, and at service level 1, where `$GC`
+    /// gives a fixed 24 A in its place (change `m3-controller-installer-tools`, F5).
+    pub fn hardware_max_a(&self) -> Option<u8> {
+        let (settings, range) = (self.settings?, self.current_range?);
+        (variant::service_level(settings.value.flags) == 2).then_some(range.value.hw_max_a)
     }
 
     /// Whether PP auto-ampacity clamps the controller maximum (D10 "PP active").

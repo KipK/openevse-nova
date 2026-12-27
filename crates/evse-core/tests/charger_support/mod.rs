@@ -84,7 +84,7 @@ pub mod unlock;
 pub mod vehicle;
 pub mod week;
 
-use crate::link_support::{parse_frame, Cause, FakeController, FrontButton};
+use crate::link_support::{is_installer_body, parse_frame, Cause, FakeController, FrontButton};
 use evse_core::charger::{
     ButtonAction, ChargeStatus, Charger, ChargerConfig, Command, Event, EventKind, Mode,
     PauseCause, PausedBy, Rejected, StartHint, UserSettings, HANDOVER_MAX_MS, HOLD_MAX_MS,
@@ -236,6 +236,9 @@ pub struct ChargerHarness {
     pub events: Vec<Event>,
     /// Oracle mirror of the persisted mode, from accepted commands.
     pub mode_off: bool,
+    /// A test submitted an installer command, with a grant: its frame may go (the tests of `rapi`
+    /// judge it).
+    pub installer_writes: bool,
     /// Times of resume decisions: accepted `Resume`, accepted Off → Normal, button
     /// `Resumed`.
     pub resumes: Vec<u64>,
@@ -401,6 +404,7 @@ impl ChargerHarness {
             sent: Vec::new(),
             events: Vec::new(),
             mode_off: settings.mode == Mode::Off,
+            installer_writes: false,
             resumes: Vec::new(),
             stop_resumes: Vec::new(),
             pending_stop_resumes: 0,
@@ -1815,8 +1819,16 @@ impl ChargerHarness {
             }
             _ => {}
         }
+        let persistent = is_installer_body(body);
         assert!(
-            !matches!(name, "FD" | "FC" | "Z0" | "SK"),
+            !persistent || self.installer_writes,
+            "{body} without a grant"
+        );
+        if persistent {
+            return;
+        }
+        assert!(
+            !matches!(name, "FD" | "Z0" | "SK"),
             "forbidden frame {body}"
         );
         if name == "SC" {

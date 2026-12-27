@@ -39,7 +39,7 @@ fn console_result(h: &mut ChargerHarness, text: &str) -> ConsoleResult {
 /// when its reply shows a controller that changed behind Nova's back.
 #[test]
 fn console_read_during_a_charge_changes_no_event_snapshot_or_target() {
-    for (text, shows) in [("$GS", "fe"), ("$GC", "6 80 20 10"), ("$GE", "20 ")] {
+    for (text, shows) in [("$GS", "fe"), ("$GC", "6 24 20 10"), ("$GE", "20 ")] {
         let mut h = charging();
         h.advance(2000);
         let state = h.ch.state(h.now);

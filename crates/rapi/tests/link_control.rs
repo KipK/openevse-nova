@@ -526,8 +526,8 @@ fn untested_controller_keeps_current_control() {
     assert!(h.has_event(LinkEvent::UntestedController));
     assert_eq!(h.link.health(), Health::Up);
     assert_eq!(h.ctl.capacity_a, 16);
-    // D10: an old generation reads with the v8 table; GFI self test is a v8 letter.
-    assert!(h.request_feature(Feature::GfiSelfTest, true).is_ok());
+    // D10: an old generation reads with the v8 table, which has the button.
+    assert!(h.request_feature(Feature::ButtonEnable, true).is_ok());
 }
 
 #[test]
@@ -542,11 +542,13 @@ fn scenario_untested_generation_accepts_feature_change() {
     h.advance(5000);
     assert_eq!(feature_done(&h), vec![FeatureOutcome::Applied]);
     let _ = id;
-    // Disabling a safety check stays installer-only whatever the version.
-    assert_eq!(
-        h.request_feature(Feature::GroundCheck, false),
-        Err(Rejected::Forbidden)
-    );
+    // A safety check stays installer-only whatever the version.
+    for on in [false, true] {
+        assert_eq!(
+            h.request_feature(Feature::GroundCheck, on),
+            Err(Rejected::Forbidden)
+        );
+    }
 }
 
 #[test]
@@ -600,7 +602,7 @@ fn scenario_feature_already_in_the_requested_state() {
     let mut h = Harness::started(FakeController::charging_v9(), Some(RUN_16));
     h.advance(2000);
     let from = h.sent.len();
-    let id = h.request_feature(Feature::GfiSelfTest, true).unwrap();
+    let id = h.request_feature(Feature::ButtonEnable, true).unwrap();
     assert_eq!(h.bodies_from(from)[0], "GE");
     assert!(h.bodies_from(from).iter().all(|b| !b.starts_with("FF")));
     assert!(h.has_event(LinkEvent::FeatureDone {
@@ -612,16 +614,16 @@ fn scenario_feature_already_in_the_requested_state() {
 #[test]
 fn scenario_feature_write_timed_out_but_was_applied() {
     let mut ctl = FakeController::charging_v9();
-    ctl.ge_flags = 0x0200; // GFI self-test disabled
+    ctl.ge_flags = 0x8000; // button disabled
     let mut h = Harness::started(ctl, Some(RUN_16));
     h.advance(2000);
     h.ctl.override_next("FF", Override::ReplyLost);
     let from = h.sent.len();
-    let id = h.request_feature(Feature::GfiSelfTest, true).unwrap();
-    assert_eq!(h.bodies_from(from)[..2], ["GE", "FF F 1"]);
+    let id = h.request_feature(Feature::ButtonEnable, true).unwrap();
+    assert_eq!(h.bodies_from(from)[..2], ["GE", "FF B 1"]);
     h.advance(3000);
-    assert_eq!(count(&h, from, "FF F 1"), 1, "not re-sent");
-    let ff = index_of(&h, from, "FF F 1").unwrap();
+    assert_eq!(count(&h, from, "FF B 1"), 1, "not re-sent");
+    let ff = index_of(&h, from, "FF B 1").unwrap();
     assert!(
         index_of(&h, ff, "GE").is_some(),
         "re-read after the timeout"
@@ -642,22 +644,8 @@ fn scenario_link_down_rejects_a_feature_request() {
     h.advance_until(10_000, |h| h.link.health() == Health::Down);
     let sent = h.sent.len();
     assert_eq!(
-        h.request_feature(Feature::GfiSelfTest, true),
+        h.request_feature(Feature::ButtonEnable, true),
         Err(Rejected::LinkDown)
-    );
-    assert_eq!(h.sent.len(), sent, "no frame");
-}
-
-#[test]
-fn scenario_boot_lock_feature_on_v8_2() {
-    let mut ctl = FakeController::charging_v9();
-    ctl.version = "8.2.3.T2";
-    let mut h = Harness::started(ctl, Some(RUN_16));
-    h.advance(2000);
-    let sent = h.sent.len();
-    assert_eq!(
-        h.request_feature(Feature::BootLock, true),
-        Err(Rejected::UnsupportedByController)
     );
     assert_eq!(h.sent.len(), sent, "no frame");
 }
@@ -667,17 +655,28 @@ fn feature_request_refusals() {
     let mut h = Harness::started(FakeController::charging_v9(), Some(RUN_16));
     h.advance(2000);
     let sent = h.sent.len();
-    // Persistently disabling a safety check is installer-only (design D9).
-    assert_eq!(
-        h.request_feature(Feature::GroundCheck, false),
-        Err(Rejected::Forbidden)
-    );
+    // "Safety check without an installer command": neither off nor on, nor the boot lock.
+    for feature in [
+        Feature::BootLock,
+        Feature::DiodeCheck,
+        Feature::GfiSelfTest,
+        Feature::GroundCheck,
+        Feature::StuckRelayCheck,
+        Feature::TempCheck,
+        Feature::VentRequired,
+        Feature::OverCurrentCheck,
+        Feature::ZeroCrossingRelay,
+    ] {
+        for on in [false, true] {
+            assert_eq!(h.request_feature(feature, on), Err(Rejected::Forbidden));
+        }
+    }
     assert_eq!(h.sent.len(), sent);
     // One request at a time.
     h.ctl.override_next("GE", Override::Mute);
-    h.request_feature(Feature::GroundCheck, true).unwrap();
+    h.request_feature(Feature::ButtonEnable, false).unwrap();
     assert_eq!(
-        h.request_feature(Feature::TempCheck, true),
+        h.request_feature(Feature::ButtonEnable, true),
         Err(Rejected::Busy)
     );
     // While syncing.
@@ -690,7 +689,7 @@ fn feature_request_refusals() {
         "cancelled by $AB"
     );
     assert_eq!(
-        h.request_feature(Feature::TempCheck, true),
+        h.request_feature(Feature::ButtonEnable, true),
         Err(Rejected::NotSynced)
     );
 }
@@ -698,15 +697,15 @@ fn feature_request_refusals() {
 #[test]
 fn feature_write_gives_up_after_three_attempts() {
     let mut ctl = FakeController::charging_v9();
-    ctl.ge_flags = 0x0400; // temperature check disabled
+    ctl.ge_flags = 0x8000; // button disabled
     for _ in 0..3 {
         ctl.override_next("FF", Override::Ok("")); // acknowledged, never applied
     }
     let mut h = Harness::started(ctl, Some(RUN_16));
     h.advance(2000);
     let from = h.sent.len();
-    h.request_feature(Feature::TempCheck, true).unwrap();
-    assert_eq!(count(&h, from, "FF T 1"), 3);
+    h.request_feature(Feature::ButtonEnable, true).unwrap();
+    assert_eq!(count(&h, from, "FF B 1"), 3);
     assert_eq!(count(&h, from, "GE"), 4, "a GE before and after each FF");
     assert_eq!(feature_done(&h), [FeatureOutcome::NotFollowed]);
 }
@@ -714,14 +713,14 @@ fn feature_write_gives_up_after_three_attempts() {
 #[test]
 fn feature_letter_not_compiled_in() {
     let mut ctl = FakeController::charging_v9();
-    ctl.ge_flags = 0x0800; // zero-crossing switching disabled
+    ctl.ge_flags = 0x8000; // button disabled
     ctl.absent = vec!["FF"];
     let mut h = Harness::started(ctl, Some(RUN_16));
     h.advance(2000);
     let from = h.sent.len();
-    h.request_feature(Feature::ZeroCrossingRelay, true).unwrap();
+    h.request_feature(Feature::ButtonEnable, true).unwrap();
     h.advance(5000);
-    assert_eq!(count(&h, from, "FF Z 1"), 2, "final at the second refusal");
+    assert_eq!(count(&h, from, "FF B 1"), 2, "final at the second refusal");
     assert_eq!(count(&h, from, "GE"), 2, "a GE before each FF");
     assert_eq!(feature_done(&h), [FeatureOutcome::WriteRefused]);
     assert_eq!(h.link.health(), Health::Up);

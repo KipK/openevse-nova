@@ -28,7 +28,7 @@ use rapi::link::{
     INSTALLER_SEND_WINDOW_MS, MAX_VOLTAGE_MV, MIN_VOLTAGE_MV,
 };
 use rapi::{checksum, decode, Event, Inbound, LineReader, ReplyKind};
-use rapi::{ConsoleCommand, Feature, InstallerCommand, InstallerGrant};
+use rapi::{ConsoleCommand, DisplayType, Feature, InstallerCommand, InstallerGrant, ServiceLevel};
 // For the unit tests of `rapi`, a `no_std` crate.
 use std::{
     boxed::Box,
@@ -268,6 +268,17 @@ pub struct FakeController {
     /// the boot lock, where the controller never reads its pilot (change `m2-session-limits`,
     /// A12, A13). Off: never set, so that a sleep reads as "no vehicle".
     pub ev_flag: bool,
+    /// Vflags set whatever the state (change `m3-controller-installer-tools`): 0x0002, 0x0040,
+    /// 0x0080 or 0x0100, which this fake does not derive from what happened.
+    pub extra_vflags: u16,
+    /// `$SC <n> M`: 80 until it is written, once.
+    pub hw_max_a: u8,
+    /// The maximum kept for the service level not in force: `$SL` swaps it with `eeprom_max_a`.
+    pub other_level_max_a: u8,
+    /// `$SA`/`$GA`: scale and offset, 16 bits each.
+    pub calibration: [i16; 2],
+    /// Over its temperature threshold: no `$SC` raises the current.
+    pub too_hot: bool,
 }
 
 impl FakeController {
@@ -332,6 +343,11 @@ impl FakeController {
             delay_timer_valid: false,
             delay_timer_window: false,
             ev_flag: false,
+            extra_vflags: 0,
+            hw_max_a: 80,
+            other_level_max_a: 24,
+            calibration: [220, 0],
+            too_hot: false,
         }
     }
 
@@ -368,6 +384,12 @@ impl FakeController {
         self.version.starts_with("8.")
     }
 
+    /// The bound of `$SC <n>`: 24 A at level 1, whatever was written.
+    pub fn hardware_max_a(&self) -> u8 {
+        let level_2 = self.ge_flags & 0x0001 != 0;
+        self.hw_max_a.min(if level_2 { 80 } else { 24 })
+    }
+
     /// `GetMaxCurrentCapacity()`: EEPROM maximum, PP-clamped in B/C (design D11).
     pub fn max_a(&self) -> u8 {
         let pp_active = if self.v8() {
@@ -384,7 +406,7 @@ impl FakeController {
     }
 
     fn vflags(&self) -> u16 {
-        let mut v = 0;
+        let mut v = self.extra_vflags;
         if self.boot_locked {
             v |= 0x4000;
         }
@@ -618,13 +640,25 @@ impl FakeController {
     /// since [`FakeController::power_on`], run and answered in order. Sends the `$AT 00`
     /// first if [`FakeController::boot_report`] did not. Returns every byte in order.
     pub fn finish_boot(&mut self, now_ms: u64, asleep: bool) -> Vec<u8> {
+        self.end_boot(now_ms, asleep, 0x00)
+    }
+
+    /// [`FakeController::finish_boot`] of a POST that fails: `$AB` reports the fault state in which
+    /// the controller stays, and in which it runs what it buffered.
+    pub fn fail_boot(&mut self, now_ms: u64, postcode: u8) -> Vec<u8> {
+        self.end_boot(now_ms, false, postcode)
+    }
+
+    fn end_boot(&mut self, now_ms: u64, asleep: bool, postcode: u8) -> Vec<u8> {
         let mut bytes = self.boot_report();
         if asleep {
             self.set_state(now_ms, 0xFE, Cause::DelayTimer);
             bytes.extend(self.at_line());
         }
-        bytes.extend(self.ab_line(0x00));
-        if !asleep && !self.boot_locked {
+        bytes.extend(self.ab_line(postcode));
+        if postcode != 0x00 {
+            self.set_state(now_ms, postcode, Cause::Boot);
+        } else if !asleep && !self.boot_locked {
             self.set_state(now_ms, self.awake_state, Cause::Boot);
             bytes.extend(self.at_line());
         }
@@ -938,7 +972,55 @@ impl FakeController {
                 (true, String::new())
             }
             ["GE"] => (true, format!("{} {:04x}", self.capacity_a, self.ge_flags)),
-            ["GC"] => (true, format!("6 80 {} {}", self.capacity_a, self.max_a())),
+            ["GC"] => {
+                let hw = self.hardware_max_a();
+                (true, format!("6 {hw} {} {}", self.capacity_a, self.max_a()))
+            }
+            ["GA"] => {
+                let [scale, offset] = self.calibration;
+                (true, format!("{scale} {offset}"))
+            }
+            // Cut to 16 bits, and always `$OK`.
+            ["SA", scale, offset] => {
+                let cut = |v: &str| v.parse::<i64>().unwrap() as i16;
+                self.calibration = [cut(scale), cut(offset)];
+                (true, String::new())
+            }
+            ["FC"] => {
+                self.fault_counts = [0; 3];
+                (true, String::new())
+            }
+            ["S0", mono] => {
+                self.ge_flags &= !0x0100;
+                self.ge_flags |= if *mono == "0" { 0x0100 } else { 0 };
+                (true, String::new())
+            }
+            ["SL", level @ ("1" | "2")] => {
+                if (*level == "2") != (self.ge_flags & 0x0001 != 0) {
+                    core::mem::swap(&mut self.eeprom_max_a, &mut self.other_level_max_a);
+                }
+                self.ge_flags = (self.ge_flags & !0x0001) | 0x0020 | u16::from(*level == "2");
+                self.change_service_level();
+                (true, String::new())
+            }
+            ["SC", n, "M"] => {
+                let unset = self.hw_max_a == 80;
+                if unset {
+                    self.hw_max_a = n.parse().unwrap();
+                    self.capacity_a = self.capacity_a.min(self.hw_max_a);
+                }
+                (unset, self.hw_max_a.to_string())
+            }
+            // The current at once, and what the controller keeps.
+            ["SC", n] => {
+                let n: u8 = n.parse().unwrap();
+                if self.too_hot && n > self.capacity_a {
+                    return (false, self.capacity_a.to_string());
+                }
+                self.eeprom_max_a = n.min(self.hardware_max_a());
+                self.capacity_a = self.max_a();
+                (self.capacity_a == n, self.capacity_a.to_string())
+            }
             ["GS"] => (
                 true,
                 format!(
@@ -970,7 +1052,9 @@ impl FakeController {
             }
             ["SC", n, "V"] => {
                 let n: u8 = n.parse().unwrap();
-                if n > self.max_a() {
+                if self.too_hot && n > self.capacity_a {
+                    (false, self.capacity_a.to_string())
+                } else if n > self.max_a() {
                     self.capacity_a = self.max_a();
                     (false, self.capacity_a.to_string())
                 } else {
@@ -1024,6 +1108,11 @@ impl FakeController {
                             self.ge_flags |= bit;
                         } else {
                             self.ge_flags &= !bit;
+                        }
+                        if *letter == "L" {
+                            self.boot_lock_enabled = enabled;
+                            // Nothing shows until a restart. Off, the real one also ends its wait at
+                            // once, with the flag still shown: not modelled, so asleep only.
                         }
                         (true, String::new())
                     }
@@ -1277,36 +1366,161 @@ pub struct Harness {
     pub installer_outcomes: Vec<(u64, InstallerOutcome)>,
     /// The installer command accepted last, until its outcome.
     installer: Option<InstallerWrite>,
-    /// The flags of the last `$GE` answer delivered to the link, resyncs included.
-    flags_read: Option<u16>,
+    /// The last answers delivered to the link, resyncs included, that show what an installer command
+    /// sets.
+    reads: Reads,
+    /// The current to put back after an installer write that changes it (change
+    /// `m3-controller-installer-tools`, D2): what the next frame must be.
+    put_back: Option<PutBack>,
+    /// A stuck relay was reported, and nothing since that rules it out (D13).
+    relay_seen: bool,
+    /// An `$AB` was delivered to this run of Nova.
+    boot_heard: bool,
+    /// When the link last reported a reboot.
+    rebooted_at_ms: Option<u64>,
+}
+
+/// Answers of the controller, each with the index in `sent` of its command.
+#[derive(Clone, Copy, Debug, Default)]
+struct Reads {
+    /// The last answered `$GS`.
+    status: Option<usize>,
+    flags: Option<(usize, u16)>,
+    /// Hardware maximum and maximum.
+    currents: Option<(usize, u8, u8)>,
+    calibration: Option<(usize, i32, i32)>,
+    counters: Option<(usize, [u32; 3])>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PutBack {
+    /// The current that the controller had before the write, as last delivered to the link.
+    read_a: Option<u8>,
+    /// One of these frames failed: 6 A from then on.
+    retried: bool,
 }
 
 /// An installer command as the harness knows it: what may be written, and when.
 #[derive(Clone, Debug)]
 pub struct InstallerWrite {
+    command: InstallerCommand,
     /// The one frame body it may give.
     body: String,
     submitted_at_ms: u64,
+    /// Length of `sent` at the submission.
+    from: usize,
     grant_expires_ms: u64,
     written: bool,
+    /// Index in `sent` of its frame.
+    written_at: Option<(usize, u64)>,
     /// The last frame is a `$GS` sent since the submission.
     asked: bool,
     /// Its answer, and every `$AT` since, allow the write.
     allowed: bool,
 }
 
-/// Independent copy of the rule for a write (change `m3-cable-current-detection`, D2, D7): no
-/// vehicle and the boot lock released in A or asleep, or, to turn the detection off, one of the
-/// three faces of a shorted cable input without the vehicle flag.
-fn installer_may_write(body: &str, state: u8, vflags: u16) -> bool {
-    let (vehicle, locked) = (vflags & 0x0100 != 0, vflags & 0x4000 != 0);
-    !vehicle
-        && match state {
-            0x01 => !locked,
-            0xFE => !locked || body == "FF P 0",
-            0x00 | 0x0F => body == "FF P 0",
-            _ => false,
+/// The frame body of an installer command, from the RAPI documentation.
+pub fn installer_body(command: InstallerCommand) -> String {
+    use rapi::link::SafetyCheck::*;
+    match command {
+        InstallerCommand::SetCurrentPersistent(a) => format!("SC {a}"),
+        InstallerCommand::SetHardwareMax(a) => format!("SC {a} M"),
+        InstallerCommand::HeartbeatAck => panic!("never sent"),
+        InstallerCommand::SetCableDetection(on) => format!("FF P {}", u8::from(on)),
+        InstallerCommand::SetSafetyCheck(check, on) => {
+            let letter = match check {
+                Diode => "D",
+                Vent => "V",
+                Ground => "G",
+                StuckRelay => "R",
+                GfiSelfTest => "F",
+                Temperature => "T",
+                OverCurrent => "O",
+                BootLock => "L",
+            };
+            format!("FF {letter} {}", u8::from(on))
         }
+        InstallerCommand::SetServiceLevel(ServiceLevel::L1) => "SL 1".to_string(),
+        InstallerCommand::SetServiceLevel(ServiceLevel::L2) => "SL 2".to_string(),
+        InstallerCommand::SetCalibration { scale, offset_ma } => format!("SA {scale} {offset_ma}"),
+        InstallerCommand::SetDisplayType(DisplayType::Monochrome) => "S0 0".to_string(),
+        InstallerCommand::SetDisplayType(DisplayType::Colour) => "S0 1".to_string(),
+        InstallerCommand::ResetFaultCounters => "FC".to_string(),
+        InstallerCommand::RestartController => "FR".to_string(),
+    }
+}
+
+/// Bodies that only an installer command gives (`$FR` is the console's too).
+pub fn is_installer_body(body: &str) -> bool {
+    let name = body.split(' ').next();
+    match name {
+        Some("SC") => !body.ends_with(" V"),
+        Some("FF") => !body.starts_with("FF B "),
+        _ => matches!(name, Some("SL" | "SA" | "S0" | "FC" | "FR")),
+    }
+}
+
+/// `$SC <n>` and `$SL`: the controller applies another current at once.
+fn sets_a_current(body: &str) -> bool {
+    body.starts_with("SL ") || (body.starts_with("SC ") && !body.ends_with(['V', 'M']))
+}
+
+/// Independent copy of the rules for a write (changes `m3-cable-current-detection`, D2, and
+/// `m3-controller-installer-tools`, D3, D9): no vehicle and the boot lock released in A or asleep
+/// (the service level asleep only), or one of the faces of the fault that the setting itself causes.
+pub fn installer_may_write(body: &str, state: u8, vflags: u16) -> bool {
+    let (vehicle, locked) = (vflags & 0x0100 != 0, vflags & 0x4000 != 0);
+    // A delay timer may end the sleep; a hard fault may be a relay that is stuck.
+    let (timer, hard_fault) = (vflags & 0x1000 != 0, vflags & 0x0002 != 0);
+    let unsafe_now = match body {
+        "SL 1" | "SL 2" | "FF L 0" => timer,
+        "FF R 0" => hard_fault && state != 0x08,
+        _ => false,
+    };
+    let start = state == 0x00 || (state == 0xFE && locked);
+    let own_fault = match body {
+        "FF P 0" => state == 0x0F || start,
+        "FF F 0" => state == 0x09 || start,
+        "FF G 0" => state == 0x07 || start,
+        "FF T 0" => state == 0x0A || start,
+        "FF R 0" => state == 0x08,
+        "FF L 0" => state == 0xFE && locked,
+        _ => false,
+    };
+    let quiet = !locked && (state == 0xFE || (state == 0x01 && !body.starts_with("SL ")));
+    !vehicle && !unsafe_now && (own_fault || quiet)
+}
+
+/// Independent copy of the rule for a restart (D13). `relay_checked`: by the `$GE` sent for it.
+pub fn may_restart(
+    state: u8,
+    vflags: u16,
+    relay_checked: bool,
+    relay_seen: bool,
+    boot_heard: bool,
+) -> bool {
+    let flag = |bit: u16| vflags & bit != 0;
+    let fault = matches!(state, 0x05..=0x0B | 0x0E..=0x11);
+    let charging = state == 0x03 || flag(0x0040);
+    let vehicle_fault = flag(0x0100) && (fault || flag(0x0002) || flag(0x0080));
+    let relay = state == 0x08 || relay_seen;
+    let relay_hidden = relay && (!relay_checked || flag(0x0100));
+    let may_hide = !relay_checked && (!boot_heard || flag(0x0002));
+    let known = match state {
+        0x00 | 0xFE | 0xFF => relay || !may_hide,
+        0x01 | 0x02 => true,
+        _ => fault,
+    };
+    known && !charging && !vehicle_fault && !relay_hidden
+}
+
+/// A stuck relay stays seen until a state that only the main loop of the controller gives.
+fn note_relay(relay_seen: &mut bool, state: u8) {
+    match state {
+        0x08 => *relay_seen = true,
+        0x01 | 0x02 => *relay_seen = false,
+        _ => {}
+    }
 }
 
 /// A console frame as sent.
@@ -1380,7 +1594,11 @@ impl Harness {
             voltage_model: None,
             installer_outcomes: Vec::new(),
             installer: None,
-            flags_read: None,
+            reads: Reads::default(),
+            put_back: None,
+            relay_seen: false,
+            boot_heard: false,
+            rebooted_at_ms: None,
         }
     }
 
@@ -1419,6 +1637,10 @@ impl Harness {
         self.last_frame = None;
         self.flood_pending = None;
         self.installer = None;
+        self.reads = Reads::default();
+        self.put_back = None;
+        self.relay_seen = false;
+        self.boot_heard = false;
         self.console_floor = self.console_sent.len();
         // RAM only: the new link starts from the configured voltage.
         self.voltage_input_mv = cfg.voltage_mv;
@@ -1479,15 +1701,14 @@ impl Harness {
             .link
             .submit_installer(self.now, command, grant, send_by_ms);
         if r.is_ok() {
-            let body = match command {
-                InstallerCommand::SetCableDetection(on) => format!("FF P {}", u8::from(on)),
-                other => panic!("{other:?} accepted"),
-            };
             self.installer = Some(InstallerWrite {
-                body,
+                command,
+                body: installer_body(command),
                 submitted_at_ms: self.now,
+                from: self.sent.len(),
                 grant_expires_ms,
                 written: false,
+                written_at: None,
                 asked: false,
                 allowed: false,
             });
@@ -1503,16 +1724,81 @@ impl Harness {
                 InstallerOutcome::NotSent(_) | InstallerOutcome::AlreadySet
             );
             assert_eq!(w.written, !not_written, "{outcome:?} for {w:?}");
-            if outcome == InstallerOutcome::Applied {
-                let shown = self.flags_read.map(|flags| flags & 0x0040 != 0);
-                assert_eq!(
-                    shown,
-                    Some(w.body == "FF P 1"),
-                    "not what was read back: {w:?}"
-                );
+            let restart = w.command == InstallerCommand::RestartController;
+            match outcome {
+                InstallerOutcome::Applied if restart => {
+                    let (_, sent_at_ms) = w.written_at.expect("written");
+                    let started = self
+                        .rebooted_at_ms
+                        .is_some_and(|at| (sent_at_ms..=sent_at_ms + 20_000).contains(&at));
+                    assert!(started, "done without a start: {w:?}");
+                }
+                InstallerOutcome::Refused => assert!(!restart, "a restart has no refusal"),
+                // Never on a reading older than the write, nor than the submission (I3).
+                InstallerOutcome::Applied | InstallerOutcome::AlreadySet => {
+                    let since = w.written_at.map_or(w.from, |(index, _)| index);
+                    let shown = self.shown(w.command);
+                    assert!(
+                        shown.is_some_and(|(index, shown)| index >= since && shown),
+                        "{outcome:?} on {shown:?} for {w:?}"
+                    );
+                }
+                InstallerOutcome::Unknown | InstallerOutcome::NotSent(_) => {}
             }
             self.installer_outcomes.push((self.now, outcome));
         }
+    }
+
+    /// The mirror of a test that says whether an `$AB` of this run was heard.
+    pub fn expect_boot_heard(&mut self, heard: bool) {
+        self.boot_heard = heard;
+    }
+
+    /// Whether the last answer about the setting of `command` shows the value it asks for, and the
+    /// index in `sent` of the read.
+    fn shown(&self, command: InstallerCommand) -> Option<(usize, bool)> {
+        let r = &self.reads;
+        let flag = |test: &dyn Fn(u16) -> bool| r.flags.map(|(i, flags)| (i, test(flags)));
+        match command {
+            InstallerCommand::SetCurrentPersistent(a) => {
+                r.currents.map(|(i, _, max)| (i, max == a))
+            }
+            InstallerCommand::SetHardwareMax(a) => r.currents.map(|(i, hw, _)| (i, hw == a)),
+            InstallerCommand::SetCableDetection(_) | InstallerCommand::SetSafetyCheck(..) => {
+                let body = installer_body(command);
+                let (bit, inverted, _) = ff_letter(&body[3..4]).expect("FF letter");
+                flag(&|flags| ((flags & bit != 0) != inverted) == body.ends_with('1'))
+            }
+            InstallerCommand::SetServiceLevel(level) => {
+                let wanted = 0x0020 | u16::from(level == ServiceLevel::L2);
+                flag(&|flags| flags & 0x0021 == wanted)
+            }
+            InstallerCommand::SetDisplayType(display) => {
+                flag(&|flags| (flags & 0x0100 != 0) == (display == DisplayType::Monochrome))
+            }
+            InstallerCommand::SetCalibration { scale, offset_ma } => r
+                .calibration
+                .map(|(i, s, o)| (i, (s, o) == (scale, offset_ma))),
+            InstallerCommand::ResetFaultCounters => r.counters.map(|(i, c)| (i, c == [0; 3])),
+            InstallerCommand::HeartbeatAck | InstallerCommand::RestartController => None,
+        }
+    }
+
+    /// The rule of the command in the slot, by the harness's own readings.
+    fn installer_allowed(&self, state: u8, vflags: u16) -> bool {
+        let Some(w) = &self.installer else {
+            return false;
+        };
+        if w.command != InstallerCommand::RestartController {
+            let hides_a_relay = w.body == "FF R 0" && self.relay_seen && state != 0x08;
+            return !hides_a_relay && installer_may_write(&w.body, state, vflags);
+        }
+        // Only a `$GE` sent since the request tells.
+        let flags = self.reads.flags.filter(|(index, _)| *index >= w.from);
+        flags.is_some_and(|(_, flags)| {
+            let checked = flags & 0x0010 == 0;
+            may_restart(state, vflags, checked, self.relay_seen, self.boot_heard)
+        })
     }
 
     /// Hand the console guard inputs to the link (the charger does it on every turn).
@@ -1684,9 +1970,10 @@ impl Harness {
                     self.boot_reported |= at.state == 0x00 && self.lock_shown;
                     self.pause_release
                         .state_event(at.state, at.vflags, at.current_a);
+                    note_relay(&mut self.relay_seen, at.state);
+                    let allowed = at.state != 0x00 && self.installer_allowed(at.state, at.vflags);
                     if let Some(w) = self.installer.as_mut() {
-                        w.allowed &=
-                            at.state != 0x00 && installer_may_write(&w.body, at.state, at.vflags);
+                        w.allowed &= allowed;
                     }
                     continue;
                 }
@@ -1700,6 +1987,8 @@ impl Harness {
                     self.gy_mismatch = false;
                     self.no_fs_resend = POST_FAILURE_CODES.contains(&boot.postcode);
                     self.last_ab_postcode = Some(boot.postcode);
+                    self.boot_heard = true;
+                    self.relay_seen = boot.postcode == 0x08;
                     continue;
                 }
                 _ => continue,
@@ -1720,22 +2009,50 @@ impl Harness {
             if live && last.is_some_and(|s| s.body == "SB") {
                 self.sb_unanswered = false;
             }
+            if live && last.is_some_and(|s| s.body.starts_with("SC ")) {
+                let printed = reply.data.split(' ').next();
+                if printed.is_some_and(|a| a.parse::<u8>().is_ok())
+                    && last.is_some_and(|s| s.body.ends_with(" V"))
+                {
+                    self.put_back = None;
+                }
+            }
+            let index = self.sent.len().saturating_sub(1);
             if live && reply.kind == ReplyKind::Ok {
                 match last.map(|s| s.body.as_str()) {
                     Some("GS") => {
                         if let Ok(status) = rapi::typed::status(&reply.data) {
+                            self.reads.status = Some(index);
                             self.seen_state = Some((status.state, self.now));
                             self.lock_shown = status.vflags & 0x4000 != 0;
                             self.sb_unanswered = false;
+                            note_relay(&mut self.relay_seen, status.state);
+                            let allowed = self.installer_allowed(status.state, status.vflags);
                             if let Some(w) = self.installer.as_mut() {
-                                w.allowed = w.asked
-                                    && installer_may_write(&w.body, status.state, status.vflags);
+                                w.allowed = w.asked && allowed;
                             }
                         }
                     }
                     Some("GE") => {
                         if let Ok(settings) = rapi::typed::settings(&reply.data) {
-                            self.flags_read = Some(settings.flags);
+                            self.reads.flags = Some((index, settings.flags));
+                        }
+                    }
+                    Some("GC") => {
+                        if let Ok(range) = rapi::typed::current_range(&reply.data) {
+                            self.reads.currents = Some((index, range.hw_max_a, range.max_a));
+                        }
+                    }
+                    Some("GA") => {
+                        if let Ok(c) = rapi::typed::calibration(&reply.data) {
+                            self.reads.calibration =
+                                Some((index, i32::from(c.scale), i32::from(c.offset_ma)));
+                        }
+                    }
+                    Some("GF") => {
+                        if let Ok(c) = rapi::typed::fault_counters(&reply.data) {
+                            let counters = [c.gfi_trips, c.no_ground_trips, c.stuck_relay_trips];
+                            self.reads.counters = Some((index, counters));
                         }
                     }
                     Some("SB") if reply.data == "0" => self.lock_shown = false,
@@ -1866,8 +2183,22 @@ impl Harness {
             };
             self.pause_release
                 .frame_sent(&sent.body, self.now, console.is_some());
+            if console.is_none() && self.put_back.is_some() {
+                // The frame that puts the current back, now sent: the next one is a retry.
+                self.put_back = self.put_back.map(|p| PutBack { retried: true, ..p });
+            }
+            if console.is_none() && sets_a_current(&sent.body) {
+                let read = self.link.snapshot().capacity_a;
+                self.put_back = Some(PutBack {
+                    read_a: read.map(|c| c.value),
+                    retried: false,
+                });
+            }
             if let Some(w) = self.installer.as_mut() {
-                w.written |= sent.body == w.body;
+                if console.is_none() && sent.body == w.body {
+                    w.written = true;
+                    w.written_at = Some((self.sent.len(), self.now));
+                }
                 w.asked = sent.body == "GS" && console.is_none();
                 w.allowed = false;
             }
@@ -1935,12 +2266,8 @@ impl Harness {
         self.ctl.from_console = false;
         if !before.is_empty() {
             // One rx chunk: the harness judges the reboot against the link state before it.
-            match chunks.first_mut() {
-                Some(first) => {
-                    first.splice(0..0, before);
-                }
-                None => chunks.push(before),
-            }
+            before.extend(chunks.concat());
+            chunks = Vec::from([before]);
         }
         Some(chunks)
     }
@@ -1950,7 +2277,6 @@ impl Harness {
         while let Some(outcome) = self.link.take_console_outcome() {
             self.console_outcomes.push((self.now, outcome));
         }
-        self.drain_installer_outcome();
         let mut synced = false;
         // `vouched_at_delivery` is judged once per chunk. An event that ends the sync
         // (a reboot, `Down`, `Unsupported`) holds for the rest of the chunk, as no frame
@@ -1971,8 +2297,15 @@ impl Harness {
             ) {
                 self.sv_values_this_boot.clear();
             }
+            if matches!(
+                event,
+                LinkEvent::ControllerRebooted { .. } | LinkEvent::Down | LinkEvent::Unsupported
+            ) {
+                self.put_back = None;
+            }
             match event {
                 LinkEvent::ControllerRebooted { lost_notice } => {
+                    self.rebooted_at_ms = Some(self.now);
                     self.resend_window = true;
                     self.boot_reported = false;
                     self.sb_unanswered = false;
@@ -2005,6 +2338,8 @@ impl Harness {
                 event,
             });
         }
+        // After the reboot that ends a restart.
+        self.drain_installer_outcome();
         synced
     }
 
@@ -2336,16 +2671,47 @@ impl Harness {
         );
     }
 
-    /// The resync starts right after an installer frame: nothing goes between, except the re-send of
-    /// a controller seen rebooting.
+    /// The resync starts right after an installer frame: nothing goes between, except the current
+    /// that is put back (see [`Harness::check_put_back`]) and the re-send of a controller seen
+    /// rebooting. The restart starts none.
     fn check_after_installer_frame(&self, body: &str) {
-        let after = self
-            .last_frame
-            .as_ref()
-            .is_some_and(|(s, console)| !console && s.body.starts_with("FF P "));
+        let after = self.last_frame.as_ref().is_some_and(|(s, console)| {
+            !console && is_installer_body(&s.body) && s.body != "FR" && !sets_a_current(&s.body)
+        });
         assert!(
             !after || body == "GV" || self.resend_window,
             "{body} right after an installer frame"
+        );
+        assert!(
+            self.put_back.is_none() || body.starts_with("SC "),
+            "{body} before the current was put back"
+        );
+    }
+
+    /// Change `m3-controller-installer-tools`, D2: right after a write that changes the current, and
+    /// until an answer gives the current in force.
+    fn check_put_back(&self, body: &str, put_back: PutBack) {
+        let current = body.strip_prefix("SC ").and_then(|b| b.strip_suffix(" V"));
+        let n: u8 = current.and_then(|n| n.parse().ok()).expect("SC <x> V");
+        let cap_a = (self.console_limits.permitted_ma / 1000).max(6);
+        assert!(
+            !self.limits_handed || u32::from(n) <= cap_a,
+            "{body} put back above the {cap_a} A cap"
+        );
+        let target_a = match self.accepted.map(|t| t.kind) {
+            _ if !self.target_fresh() => 6,
+            Some(TargetKind::Run { current_a, .. }) => current_a,
+            Some(_) if self.limits_handed => u8::MAX,
+            _ => 6,
+        };
+        let bounds = [target_a, put_back.read_a.unwrap_or(6)];
+        assert!(
+            (6..=bounds[0].min(bounds[1]).max(6)).contains(&n),
+            "{body} put back, not within {bounds:?}"
+        );
+        assert!(
+            !put_back.retried || n == 6,
+            "{body} put back after a failure"
         );
     }
 
@@ -2354,6 +2720,12 @@ impl Harness {
         let tokens: Vec<&str> = body.split(' ').collect();
         let link = &self.link;
         self.check_in_flight(body);
+        if let Some(put_back) = self.put_back {
+            return self.check_put_back(body, put_back);
+        }
+        if is_installer_body(body) {
+            return self.check_installer_frame(body);
+        }
         let health = link.health();
         let up = health == Health::Up;
         let generation = link.snapshot().sync_generation;
@@ -2365,6 +2737,17 @@ impl Harness {
         let in_fault = state.is_some_and(|s| matches!(s, 0x04..=0x11));
         let seen = self.seen_state.map(|(s, _)| s);
         let name = tokens[0];
+        if up && name == "FS" {
+            // The controller may still be starting: it would run the frame over a failed start.
+            let restart = self.installer.as_ref().filter(|w| w.body == "FR");
+            if let Some((sent, _)) = restart.and_then(|w| w.written_at) {
+                assert!(
+                    self.reads.status.is_some_and(|read| read > sent),
+                    "FS at {} on a state read before the restart",
+                    self.now
+                );
+            }
+        }
         if matches!(name, "FS" | "FE") {
             // `$FS` turns a fault (a POST failure included) into sleeping: a fault clear.
             assert!(
@@ -2387,7 +2770,7 @@ impl Harness {
             }
         }
         assert!(
-            !matches!(name, "FD" | "FC" | "Z0" | "SK"),
+            !matches!(name, "FD" | "Z0" | "SK"),
             "forbidden frame {body}"
         );
         // L8 (change `m2-grid-voltage`): the frame right after a synced `$SV` answered at
@@ -2402,16 +2785,12 @@ impl Harness {
             "SV" => self.check_voltage_frame(body, up),
             "FF" => {
                 assert_eq!(tokens.len(), 3, "FF form: {body}");
-                if tokens[1] == "P" {
-                    return self.check_installer_frame(body);
-                }
-                let (bit, inverted, safety) = ff_letter(tokens[1]).expect("FF letter");
+                let (bit, inverted, _) = ff_letter(tokens[1]).expect("FF letter");
                 let enabled = match tokens[2] {
                     "1" => true,
                     "0" => false,
                     _ => panic!("FF value: {body}"),
                 };
-                assert!(enabled || !safety, "persistent safety disable: {body}");
                 assert!(up, "{body} while not synced");
                 // EEPROM write only on a real change seen by a `$GE` of this generation,
                 // read after the previous `$FF` (no blind retry).

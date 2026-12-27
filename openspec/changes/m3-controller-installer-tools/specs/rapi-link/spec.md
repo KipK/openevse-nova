@@ -47,7 +47,7 @@ Only an answer that gives the current in force SHALL end this step. Any other an
 - **THEN** the next frame is `$SC 6 V`
 
 ### Requirement: Conditions of the writes that change the current
-`$SC <n>`, `$SL 1` and `$SL 2` SHALL be sent only while the heartbeat is verified. `$SL 1` and `$SL 2` SHALL be sent only if the state read for the command is 0xFE, without the vehicle flag and with the boot lock released. Otherwise the command SHALL end as refused and nothing SHALL be written.
+`$SC <n>`, `$SL 1` and `$SL 2` SHALL be sent only while the heartbeat is verified. `$SL 1` and `$SL 2` SHALL be sent only if the state read for the command is 0xFE, without the vehicle flag, with the boot lock released and without the delay timer flag 0x1000. Otherwise the command SHALL end as refused and nothing SHALL be written.
 
 #### Scenario: Service level while ready
 - **WHEN** `$SL 2` is submitted with a live grant and the state read is 0x01
@@ -55,6 +55,10 @@ Only an answer that gives the current in force SHALL end this step. Any other an
 
 #### Scenario: Asleep with the boot lock
 - **WHEN** `$SL 2` is submitted with a live grant and the state read is 0xFE with the boot lock shown
+- **THEN** `$SL 2` is never sent
+
+#### Scenario: Delay timer set
+- **WHEN** `$SL 2` is submitted with a live grant and the state read is 0xFE with the flag 0x1000
 - **THEN** `$SL 2` is never sent
 
 #### Scenario: Heartbeat not verified
@@ -88,7 +92,7 @@ After `$FF L 1`, the link SHALL report no controller reboot and send no `$SB` un
 - **THEN** `$SB` is sent once, after the current and the voltage
 
 ### Requirement: Turning the boot lock off is not a reboot
-While the boot lock is shown, `$FF L 0` SHALL be sent only if the state read for it is 0xFE without the vehicle flag. The link SHALL NOT take the change, or the lock still shown after it, for a controller reboot, and SHALL send `$SB` and `$FE` only by their usual rules.
+While the boot lock is shown, `$FF L 0` SHALL be sent only if the state read for it is 0xFE without the vehicle flag. With the delay timer flag 0x1000, it SHALL NOT be sent. The link SHALL NOT take the change, or the lock still shown after it, for a controller reboot, and SHALL send `$SB` and `$FE` only by their usual rules.
 
 #### Scenario: Turned off while asleep
 - **WHEN** Nova is in Off and `$FF L 0` is answered in state 0xFE with the boot lock shown
@@ -96,6 +100,10 @@ While the boot lock is shown, `$FF L 0` SHALL be sent only if the state read for
 
 #### Scenario: Waiting awake
 - **WHEN** `$FF L 0` is submitted with a live grant and the state read is 0x00 with the boot lock shown
+- **THEN** `$FF L 0` is never sent
+
+#### Scenario: Woken by the delay timer
+- **WHEN** `$FF L 0` is submitted with a live grant and the state read is 0xFE with the boot lock and the flag 0x1000
 - **THEN** `$FF L 0` is never sent
 
 ### Requirement: Calibration is read outside the resync
@@ -191,7 +199,7 @@ A stuck relay SHALL count as seen from any `$AB`, `$GS` or `$AT` that reports 0x
 - **THEN** `$FR` is not sent
 
 ### Requirement: The restart ends with the start of the controller
-The restart SHALL be done when `$AB` arrives, or a reboot is detected, within 20 s of the frame, also when the start reports a failure. Otherwise its outcome SHALL be unknown. The missing reply to `$FR`, or a link that goes down meanwhile, SHALL NOT end the wait. The reboot SHALL be handled as any other. During the wait, a wake of the controller SHALL be taken for its start, never for the button.
+The restart SHALL be done when `$AB` arrives, or a reboot is detected, within 20 s of the frame, also when the start reports a failure. Otherwise its outcome SHALL be unknown. The missing reply to `$FR`, or a link that goes down meanwhile, SHALL NOT end the wait. The reboot SHALL be handled as any other. During the wait, a wake of the controller SHALL be taken for its start, never for the button, and `$FS`, or the `$FD` of the console, SHALL be sent only on a state whose `$GS` was sent after `$FR` and answered.
 
 #### Scenario: Slow start
 - **WHEN** `$AB` arrives 14 s after `$FR`, after the link went down
@@ -204,6 +212,14 @@ The restart SHALL be done when `$AB` arrives, or a reboot is detected, within 20
 #### Scenario: Start not heard
 - **WHEN** `$AB` is lost, the boot lock is off, Nova pauses a connected vehicle, and the controller is read awake within 20 s of `$FR`
 - **THEN** the pause holds and `$FS` is sent
+
+#### Scenario: Pause asked during a start that fails
+- **WHEN** a pause is asked 2.5 s after `$FR`, the controller keeps the frames that it receives while it starts, and its start reports 0x08 or 0x09
+- **THEN** no `$FS` writes over the fault, and Nova shows it
+
+#### Scenario: Console during a start that fails
+- **WHEN** `$FS` is typed on the console 1.5 s after `$FR`, its `$GS` is not answered, the start reports state 0x00, then 0x08
+- **THEN** no `$FS` writes over the fault
 
 #### Scenario: Frame lost
 - **WHEN** `$FR` is lost and no start is seen for 20 s

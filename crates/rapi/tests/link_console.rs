@@ -24,6 +24,7 @@ const LIMITS: ConsoleLimits = ConsoleLimits {
     reset_latch: false,
     enable_not_before_ms: 0,
     update_hold: false,
+    installer_max_ma: 32_000,
 };
 
 fn cmd(text: &str) -> ConsoleCommand {

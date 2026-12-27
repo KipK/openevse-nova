@@ -13,6 +13,8 @@ use crate::guard::HostPolicy;
 use crate::lockout::LEASE_MS;
 use crate::pin::STEP_ITERATIONS;
 use crate::route::{dispatch, Call, Request};
+use rapi::link::SafetyCheck;
+use rapi::{DisplayType, ServiceLevel};
 
 const POLICY: HostPolicy = HostPolicy {
     hostname: "nova-a1b2c3",
@@ -2308,16 +2310,32 @@ fn pages_of(command: InstallerCommand) -> &'static [&'static str] {
         InstallerCommand::SetCurrentPersistent(_)
         | InstallerCommand::SetHardwareMax(_)
         | InstallerCommand::HeartbeatAck
-        | InstallerCommand::SetCableDetection(_) => &[],
+        | InstallerCommand::SetCableDetection(_)
+        | InstallerCommand::SetSafetyCheck(..)
+        | InstallerCommand::SetServiceLevel(_)
+        | InstallerCommand::ResetFaultCounters => &[],
+        InstallerCommand::SetCalibration { .. } => &["energy"],
+        InstallerCommand::SetDisplayType(_) | InstallerCommand::RestartController => &["firmware"],
     }
 }
 
-const COMMANDS: [InstallerCommand; 5] = [
+const COMMANDS: [InstallerCommand; 13] = [
     InstallerCommand::SetCurrentPersistent(16),
     InstallerCommand::SetHardwareMax(32),
     InstallerCommand::HeartbeatAck,
     InstallerCommand::SetCableDetection(false),
     InstallerCommand::SetCableDetection(true),
+    InstallerCommand::SetSafetyCheck(SafetyCheck::Ground, false),
+    InstallerCommand::SetSafetyCheck(SafetyCheck::Ground, true),
+    InstallerCommand::SetSafetyCheck(SafetyCheck::BootLock, false),
+    InstallerCommand::SetServiceLevel(ServiceLevel::L2),
+    InstallerCommand::SetCalibration {
+        scale: 220,
+        offset_ma: 0,
+    },
+    InstallerCommand::SetDisplayType(DisplayType::Monochrome),
+    InstallerCommand::ResetFaultCounters,
+    InstallerCommand::RestartController,
 ];
 
 /// I4: whatever is open, a command without a page needs the session.

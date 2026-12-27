@@ -20,6 +20,7 @@ fn all_commands() -> impl Strategy<Value = Command> {
         Just(Command::GetCurrentRange),
         Just(Command::GetSettings),
         Just(Command::GetFaultCounters),
+        Just(Command::GetCalibration),
         Just(Command::GetMeter),
         Just(Command::GetEnergy),
         Just(Command::GetTemperatures),
@@ -66,13 +67,8 @@ proptest! {
         // SC <n> M, SC without V (persistent), SY 165: installer commands only.
         prop_assert!(!(t[0] == "SY" && t.get(1) == Some(&"165")), "{t:?}");
         prop_assert!(!(t[0] == "SC" && t.get(2) != Some(&"V")), "{t:?}");
-        // FF <D F G R T V O Z L> 0, and FF E and FF P whatever the value.
-        if t[0] == "FF" {
-            prop_assert!(!"EP".contains(t[1]), "{t:?}");
-            if "DFGRTVOZL".contains(t[1]) {
-                prop_assert_eq!(t[2], "1");
-            }
-        }
+        // Of the $FF letters, the front button only.
+        prop_assert!(t[0] != "FF" || t[1] == "B", "{t:?}");
         // Heartbeat fallback is always 6 A.
         if t[0] == "SY" && t.len() == 3 && t[1] != "165" {
             prop_assert_eq!(t[2], "6");
@@ -107,6 +103,7 @@ proptest! {
             let _ = rapi::typed::current_range(&r.data);
             let _ = rapi::typed::settings(&r.data);
             let _ = rapi::typed::fault_counters(&r.data);
+            let _ = rapi::typed::calibration(&r.data);
             let _ = rapi::typed::temperatures(&r.data);
             let _ = rapi::typed::heartbeat(&r.data);
             let _ = rapi::typed::version(&r.data);

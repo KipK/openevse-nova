@@ -5,17 +5,23 @@
 mod link_support;
 #[path = "../../tests/random_ops/mod.rs"]
 mod random_ops;
+#[path = "installer_tools_tests.rs"]
+mod tools;
 
 use super::{
     ConsoleLimits, ConsoleResult, EnergyReadError, FeatureOutcome, Health, InstallerNotSent,
-    InstallerOutcome, LinkConfig, LinkEvent, Rejected, Start, TargetKind,
+    InstallerOutcome, LinkConfig, LinkEvent, Rejected, SafetyCheck, Start, TargetKind,
 };
 use crate::installer::test_grant;
-use crate::{Feature, InstallerCommand};
-use link_support::{line, without_boot_notice, FakeController, FrameHook, Harness, Override};
+use crate::{ConsoleCommand, DisplayType, Feature, InstallerCommand, SeqId, ServiceLevel};
+use link_support::{
+    is_installer_body, line, without_boot_notice, FakeController, FrameHook, Harness, Override,
+};
 use proptest::prelude::*;
 use random_ops::{run_sequence, step, versions, Step};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::string::String;
 use std::vec::Vec;
 use InstallerCommand::{HeartbeatAck, SetCableDetection};
 use InstallerNotSent::*;
@@ -121,8 +127,9 @@ fn scenario_already_set() {
     for (command, detection) in [(ON, true), (OFF, false)] {
         let mut h = idle(detection);
         let from = h.sent.len();
-        assert_eq!(submit(&mut h, command), Err(AlreadySet));
-        assert!(h.bodies_from(from).is_empty());
+        assert_eq!(submit(&mut h, command), Ok(()));
+        assert_eq!(outcome(&h), Some(AlreadySet));
+        assert_eq!(h.bodies_from(from), ["GE"]);
     }
 }
 
@@ -449,18 +456,12 @@ fn scenario_charger_paused_by_nova() {
 
 #[test]
 fn scenario_command_not_carried() {
-    for command in [
-        InstallerCommand::HeartbeatAck,
-        InstallerCommand::SetCurrentPersistent(16),
-        InstallerCommand::SetHardwareMax(32),
-    ] {
-        let mut h = idle(false);
-        let from = h.sent.len();
-        assert_eq!(submit(&mut h, command), Err(NotSent(NotCarried)));
-        assert!(h.bodies_from(from).is_empty());
-        h.advance(10_000);
-        assert!(!h.bodies().iter().any(|b| b.starts_with("SY 165")));
-    }
+    let mut h = idle(false);
+    let from = h.sent.len();
+    assert_eq!(submit(&mut h, HeartbeatAck), Err(NotSent(NotCarried)));
+    assert!(h.bodies_from(from).is_empty());
+    h.advance(10_000);
+    assert!(!h.bodies().iter().any(|b| b.starts_with("SY 165")));
 }
 
 /// "Version 8 controller that reads the cable", "without it", and versions Nova does not know.
@@ -1053,6 +1054,131 @@ fn hold(h: &mut Harness, reset_latch: bool, update_hold: bool) {
     h.pump();
 }
 
+/// The installer maximum of Nova, which bounds the maximums, and a current that it permits.
+fn commission(h: &mut Harness, max_a: u32) {
+    h.set_console_limits(ConsoleLimits {
+        installer_max_ma: max_a * 1000,
+        permitted_ma: h.console_limits.permitted_ma.max(16_000),
+        ..h.console_limits
+    });
+    h.pump();
+}
+
+/// Of a unit that is commissioned.
+fn try_maximum(h: &mut Harness, command: InstallerCommand) {
+    if h.console_limits.installer_max_ma == 0 {
+        commission(h, 32);
+    }
+    try_installer(h, command, 10_000);
+}
+
+fn turned_off(check: SafetyCheck) -> InstallerCommand {
+    InstallerCommand::SetSafetyCheck(check, false)
+}
+
+/// The commands of change `m3-controller-installer-tools`, on the states that decide, with what
+/// follows them: a start of the controller, a cut, a change at its menu.
+fn tools_step() -> impl Strategy<Value = Step> {
+    let command = prop::sample::select(vec![
+        (|h| try_maximum(h, InstallerCommand::SetCurrentPersistent(24))) as fn(&mut Harness),
+        |h| try_maximum(h, InstallerCommand::SetCurrentPersistent(10)),
+        |h| {
+            // Read at level 2 only.
+            h.ctl.ge_flags |= 0x0001;
+            h.ctl.awake_state = 0x01;
+            let boot = h.ctl.boot(h.now, false);
+            h.inject(&boot);
+            h.advance(3_000);
+            try_maximum(h, InstallerCommand::SetHardwareMax(40));
+        },
+        |h| {
+            try_installer(
+                h,
+                InstallerCommand::SetServiceLevel(ServiceLevel::L1),
+                10_000,
+            )
+        },
+        |h| {
+            try_installer(
+                h,
+                InstallerCommand::SetServiceLevel(ServiceLevel::L2),
+                10_000,
+            )
+        },
+        |h| {
+            let (scale, offset_ma) = (100, -5);
+            let command = InstallerCommand::SetCalibration { scale, offset_ma };
+            try_installer(h, command, 10_000);
+        },
+        |h| {
+            let command = InstallerCommand::SetDisplayType(DisplayType::Monochrome);
+            try_installer(h, command, 10_000);
+        },
+        |h| {
+            h.ctl.fault_counts = [1, 0, 2];
+            try_installer(h, InstallerCommand::ResetFaultCounters, 10_000);
+        },
+        |h| try_installer(h, turned_off(SafetyCheck::Ground), 10_000),
+        |h| try_installer(h, turned_off(SafetyCheck::StuckRelay), 10_000),
+        |h| try_installer(h, turned_off(SafetyCheck::Diode), 10_000),
+        |h| try_installer(h, turned_off(SafetyCheck::BootLock), 10_000),
+        |h| {
+            let command = InstallerCommand::SetSafetyCheck(SafetyCheck::BootLock, true);
+            try_installer(h, command, 10_000);
+        },
+    ]);
+    // Alone, for enough of them to go: each one starts the 60 s.
+    let restart = prop::sample::select(vec![
+        (|h| try_installer(h, InstallerCommand::RestartController, 10_000)) as fn(&mut Harness),
+        |h| {
+            let grant = test_grant(h.now + 10_000);
+            let _ = h.installer_only(InstallerCommand::RestartController, grant);
+            h.step();
+            h.drain_events();
+        },
+        |h| {
+            h.advance(60_000);
+            try_installer(h, InstallerCommand::RestartController, 10_000);
+        },
+    ]);
+    let around = prop::sample::select(vec![
+        (|h| commission(h, 32)) as fn(&mut Harness),
+        |h| commission(h, 32),
+        |h| commission(h, 20),
+        // A pause without a vehicle: where the level can go.
+        |h| {
+            h.core = Some(TargetKind::Pause);
+            show(h, 0x01, false, false);
+            h.advance(2_000);
+        },
+        |h| h.ctl.ge_flags ^= 0x0021,
+        |h| h.ctl.ge_flags ^= 0x0010,
+        |h| h.ctl.calibration = [100, -5],
+        |h| h.ctl.fault_counts = [0; 3],
+        |h| h.ctl.too_hot = !h.ctl.too_hot,
+        |h| h.ctl.extra_vflags ^= 0x0002,
+        |h| h.ctl.extra_vflags ^= 0x0080,
+        |h| h.ctl.extra_vflags ^= 0x0040,
+        |h| h.ctl.extra_vflags ^= 0x1000,
+        |h| h.ctl.extra_vflags = 0,
+        |h| show(h, 0x08, false, false),
+        |h| show(h, 0x02, false, false),
+        |h| h.ctl.override_next("SC", Override::ReplyLost),
+        |h| h.ctl.override_next("SC", Override::Nk("")),
+        |h| h.ctl.override_next("SL", Override::ReplyLost),
+        |h| h.ctl.override_next("GA", Override::Mute),
+        |h| h.before_frame = Some(("SC", FrameHook::SilentReboot)),
+        |h| h.before_frame = Some(("SL", FrameHook::NotifiedReboot)),
+        |h| h.before_frame = Some(("SA", FrameHook::ServiceLevel)),
+        // The start that a restart waits for.
+        |h| {
+            let boot = h.ctl.boot(h.now, false);
+            h.inject(&boot);
+        },
+    ]);
+    prop_oneof![3 => command, 2 => restart, 4 => around].prop_map(Step::Other)
+}
+
 /// The operations of the other random test, with commands, short grants, and the states that decide.
 fn installer_step() -> impl Strategy<Value = Step> {
     let other = prop::sample::select(vec![
@@ -1093,7 +1219,8 @@ fn installer_step() -> impl Strategy<Value = Step> {
     ]);
     prop_oneof![
         3 => step(),
-        2 => other.prop_map(Step::Other),
+        1 => other.prop_map(Step::Other),
+        2 => tools_step(),
     ]
 }
 
@@ -1102,7 +1229,8 @@ fn installer_step() -> impl Strategy<Value = Step> {
 /// them were written for the test to mean something.
 #[test]
 fn scenario_random_operation_sequences_with_installer_commands() {
-    let written = Cell::new(0);
+    // By the name of the frame, without the value.
+    let written = RefCell::new(BTreeMap::<String, usize>::new());
     let refused = Cell::new(0);
     let sequences = Cell::new(0);
     proptest!(ProptestConfig::with_cases(RANDOM_CASES), |(
@@ -1119,15 +1247,26 @@ fn scenario_random_operation_sequences_with_installer_commands() {
         );
         prop_assert!(h.link.installer.pending_none(), "a command never ended");
         sequences.set(sequences.get() + 1);
-        written.set(written.get() + writes(&h));
+        for body in h.bodies().into_iter().filter(|b| is_installer_body(b)) {
+            let kind = match body.strip_prefix("SC ") {
+                Some(value) if value.ends_with('M') => "SC n M",
+                Some(_) => "SC n",
+                None => &body[..body.rfind(' ').unwrap_or(body.len())],
+            };
+            *written.borrow_mut().entry(kind.into()).or_default() += 1;
+        }
         let ends = h.installer_outcomes.drain(..);
         refused.set(refused.get() + ends.filter(|(_, o)| matches!(o, NotSent(_))).count());
     });
-    let (written, refused) = (written.get(), refused.get());
-    eprintln!(
-        "{} cases: {written} writes, {refused} given up",
-        sequences.get()
-    );
-    assert!(written >= sequences.get() / 12, "{written} writes");
+    let (written, refused) = (written.into_inner(), refused.get());
+    let cases = sequences.get();
+    eprintln!("{cases} cases: {written:?}, {refused} given up");
+    let kinds = [
+        "SC n", "SC n M", "SL", "SA 100", "S0", "FC", "FR", "FF P", "FF G", "FF R", "FF D", "FF L",
+    ];
+    for kind in kinds {
+        let n = written.get(kind).copied().unwrap_or(0);
+        assert!(n >= cases / 200, "{n} {kind}: {written:?}");
+    }
     assert!(refused >= sequences.get() / 4, "{refused} given up");
 }

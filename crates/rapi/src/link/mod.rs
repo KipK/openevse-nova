@@ -13,10 +13,13 @@
 //! once per second, tagged with the snapshot's sync generation.
 //!
 //! Safety rules enforced here (design D7, D8, spec `rapi-link`):
-//! - never `$SY 165`, `$SY 0 x`, `$FD`, persistent `$SC n`, `$SC n M` or `$FF <safety> 0`;
-//!   `$FF` only for a core request, after a `$GE` read in the same generation, and `$FF P 0|1` only
-//!   for an installer command, with its grant: once, right after a `$GS` that shows no vehicle
-//!   (change `m3-cable-current-detection`, see `installer`);
+//! - never `$SY 165`, `$SY 0 x` or `$FD`; `$FF B` only for a core request, after a `$GE` read in
+//!   the same generation; what else the controller keeps in its EEPROM (`$SC n`, `$SC n M`, `$SL`,
+//!   `$SA`, `$S0`, `$FC`, every other `$FF`) and `$FR` only for an installer command, with its
+//!   grant: once, right after a `$GS` that allows it (changes `m3-cable-current-detection` and
+//!   `m3-controller-installer-tools`, see `installer`). `$FR` is also a console command;
+//! - right after an installer write that changes the current, Nova's own current, before any other
+//!   frame and until an answer confirms it;
 //! - no control frame or pulse from a target of another sync generation, except the
 //!   immediate re-send after `$AB` of the target in force, within the permitted current of that
 //!   moment (`$SC 6 V` if there is none);
@@ -63,8 +66,12 @@ pub use console::{
 };
 pub use energy::EnergyReadError;
 pub use events::EVENT_QUEUE_CAP;
-pub use installer::{InstallerNotSent, InstallerOutcome, INSTALLER_SEND_WINDOW_MS};
+pub use installer::{
+    InstallerNotSent, InstallerOutcome, INSTALLER_RESTART_SPACING_MS, INSTALLER_RESTART_WAIT_MS,
+    INSTALLER_SEND_WINDOW_MS,
+};
 pub use reconcile::is_fault_state;
+pub(crate) use replies::is_plugged;
 pub use snapshot::{vehicle_presence, Observed, Snapshot};
 pub use types::{
     BootLockRefusal, CommandKind, Counters, FailReason, Fault, FeatureOutcome, Health, LinkEvent,
@@ -76,15 +83,20 @@ use crate::frame::{encode, EncodeError, Frame, SeqId};
 use crate::reader::LineReader;
 use events::EventQueue;
 use feature::FeatureRequest;
-use ops::{Op, Poll, Step};
+use ops::{Op, Step};
+pub(crate) use ops::{Poll, ValueReading};
 use reconcile::Action;
 
 /// `$GS`/`$AT` vflag: controller locked at boot until `$SB`.
 const VFLAG_BOOT_LOCK: u16 = 0x4000;
 /// `ECVF_TIMER_ON`: the delay timer is enabled, inside its window or not.
 const VFLAG_DELAY_TIMER: u16 = 0x1000;
+/// `$GS`/`$AT` vflag `ECVF_CHARGING_ON`: relay closed (v9 `J1772EvseController.h` l.108).
+const VFLAG_RELAY_CLOSED: u16 = 0x0040;
 /// J1772 state: charging.
 const STATE_CHARGING: u8 = 0x03;
+/// J1772 state D, vent required (a fault state too).
+const STATE_VENT_REQUIRED: u8 = 0x04;
 /// J1772 state: sleeping (`$FS`).
 const STATE_SLEEPING: u8 = 0xFE;
 /// State reported by `$AT` at every controller boot (forced by `Init()`), before `$AB`.
@@ -582,7 +594,7 @@ impl Link {
                 self.boot.start_failures = self.boot.start_failures.saturating_add(1);
                 self.run_command_outcome(RunOutcome::Unconfirmed);
             }
-            Op::SetCurrent(_) | Op::RebootResend(TargetKind::Run { .. }) => {
+            Op::SetCurrent(_) | Op::PutBack(_) | Op::RebootResend(TargetKind::Run { .. }) => {
                 // The controller may have run it (only the reply was lost): the current it
                 // holds is unknown, so no target, even the value applied before, matches
                 // it until a `$SC` is answered, and `reconcile_current` sends that one as a
@@ -595,19 +607,22 @@ impl Link {
                 if let Some(TargetKind::Run { current_a, .. }) = &mut self.reboot_resend {
                     *current_a = (*current_a).min(HEARTBEAT_FALLBACK_A);
                 }
+                if matches!(f.op, Op::PutBack(_)) {
+                    self.installer_put_back_failed();
+                }
             }
             Op::Poll(Poll::Status) => self.state_read_failed(),
-            // Not due again at once: other answers come before the next one, so that a controller
-            // that never answers it does not take the link down (design D5). The reading after a
-            // fault too: one meter period later, a `$GG` is always due before it, even one that is
-            // lost and sent again.
-            Op::Poll(poll @ Poll::FaultCounters) => {
-                self.poll_due_ms[poll.index()] = after(self.now_ms, self.poll_period_ms(poll));
-                let after_meter = after(self.now_ms, self.poll_period_ms(Poll::Meter));
-                self.fault_read_at_ms = self.fault_read_at_ms.map(|at| at.max(after_meter));
+            Op::Poll(poll) => self.put_off(poll),
+            Op::InstallerRead(reading) => {
+                if let ValueReading::Polled(poll) = reading {
+                    self.put_off(poll);
+                }
+                self.installer_read_ended(false);
             }
             Op::SetVoltage { mv, resync: false } => self.voltage_unanswered(mv),
             Op::EnergyRead => self.energy_attempt_failed(),
+            // `$FR` has no reply: not a failure, and the wait for the start goes on.
+            Op::Installer if self.controller_restarting() => return,
             Op::Installer => self.installer_write_ended(false),
             Op::Console => {
                 // An `$FR` past its reply timeout waits for `$AB` and is not a failure.
@@ -638,6 +653,21 @@ impl Link {
                 reason,
             });
             self.go_down();
+        }
+    }
+
+    /// A `$GF` or `$GA` without an answer is not due again at once: other answers come before the
+    /// next one, so that a controller that never answers it does not take the link down (change
+    /// `m3-controller-health`, design D5). The reading after a fault too: one meter period later, a
+    /// `$GG` is always due before it, even one that is lost and sent again.
+    fn put_off(&mut self, poll: Poll) {
+        if !matches!(poll, Poll::FaultCounters | Poll::Calibration) {
+            return;
+        }
+        self.poll_due_ms[poll.index()] = after(self.now_ms, self.poll_period_ms(poll));
+        if poll == Poll::FaultCounters {
+            let after_meter = after(self.now_ms, self.poll_period_ms(Poll::Meter));
+            self.fault_read_at_ms = self.fault_read_at_ms.map(|at| at.max(after_meter));
         }
     }
 
@@ -767,7 +797,9 @@ impl Link {
             let due = match poll {
                 // Just read by the resync.
                 Poll::Status | Poll::CurrentRange => after(self.now_ms, self.poll_period_ms(poll)),
-                Poll::Meter | Poll::Temperatures | Poll::FaultCounters => self.now_ms,
+                Poll::Meter | Poll::Temperatures | Poll::FaultCounters | Poll::Calibration => {
+                    self.now_ms
+                }
             };
             self.poll_due_ms[poll.index()] = due;
         }
@@ -782,7 +814,7 @@ impl Link {
             Poll::Meter => p.meter_ms,
             Poll::Status => p.status_ms,
             Poll::Temperatures => p.temperatures_ms,
-            Poll::FaultCounters => p.fault_counters_ms,
+            Poll::FaultCounters | Poll::Calibration => p.fault_counters_ms,
             Poll::CurrentRange => {
                 let state = self.snapshot.state.map(|s| s.value);
                 if matches!(state, Some(0x02 | 0x03)) {
@@ -859,7 +891,11 @@ impl Link {
             },
             // So are those of an installer command.
             Op::Installer => match self.installer_take(seq) {
-                Some(frame) => Ok(frame),
+                Some(frame) => {
+                    // As a console `$FR`, one of the installer wakes the controller.
+                    self.boot.asleep_locked_read = false;
+                    Ok(frame)
+                }
                 None => return self.schedule(),
             },
             _ => op
@@ -908,6 +944,10 @@ impl Link {
 
     /// Design D4 priority order. Re-evaluated after every completion or failed attempt.
     fn pick(&self) -> Option<Op> {
+        // Never with a `reboot_resend`: a reboot ends it.
+        if let Some(op) = self.installer_put_back() {
+            return Some(op);
+        }
         if let Some(kind) = self.reboot_resend {
             // No `$FS` into a fault, whether observed before the reboot (lost-reboot `$GS`)
             // or reported while the re-send is retried: v9 `Sleep()` turns any state, a
@@ -918,9 +958,7 @@ impl Link {
                 // The target is the one of the turn before the reboot was seen: the permitted
                 // current may have fallen since. 6 A at least: a pause follows in the resync.
                 TargetKind::Run { current_a, start } => TargetKind::Run {
-                    current_a: self.effective_cap_a().map_or(current_a, |cap_a| {
-                        current_a.min(cap_a.max(HEARTBEAT_FALLBACK_A))
-                    }),
+                    current_a: self.within_permitted(current_a),
                     start,
                 },
                 kind => kind,
@@ -938,6 +976,13 @@ impl Link {
             Phase::Resync(step) => Some(Op::Resync(step)),
             Phase::Synced => self.pick_synced(),
         }
+    }
+
+    /// `current_a`, or the permitted current if it is lower, 6 A at least.
+    fn within_permitted(&self, current_a: u8) -> u8 {
+        self.effective_cap_a().map_or(current_a, |cap_a| {
+            current_a.min(cap_a.max(HEARTBEAT_FALLBACK_A))
+        })
     }
 
     /// When the resync command refused once leaves again, while that is still to come.

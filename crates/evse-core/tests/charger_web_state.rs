@@ -167,7 +167,7 @@ fn state_additions_queue_no_rapi_command() {
     names.dedup();
     // Every command the link polls or sends by itself; reading the new fields adds none.
     let known = [
-        "FF", "GC", "GE", "GF", "GG", "GP", "GS", "GU", "GV", "GY", "SC", "SV", "SY",
+        "FF", "GA", "GC", "GE", "GF", "GG", "GP", "GS", "GU", "GV", "GY", "SC", "SV", "SY",
     ];
     for name in &names {
         assert!(known.contains(name), "unexpected command {name}: {names:?}");

@@ -272,7 +272,8 @@ impl Link {
         (shown && !self.boot.lock_release_done) || self.boot.relock_seen
     }
 
-    /// The last state reading (`$GS` or `$AT`) is too old to send `$FS` on (design D3).
+    /// The last state reading (`$GS` or `$AT`) is too old to send `$FS` on (design D3), or from
+    /// before a restart that the installer asked for.
     fn state_reading_stale(&self) -> bool {
         let max_age_ms = after(
             u64::from(self.cfg.polls.status_ms),
@@ -281,6 +282,7 @@ impl Link {
         self.snapshot
             .state
             .is_none_or(|s| self.now_ms.saturating_sub(s.observed_at_ms) >= max_age_ms)
+            || self.state_unread_since_restart()
     }
 
     /// The latest run command of this controller boot is a `$FE` with a final answer
@@ -337,7 +339,9 @@ impl Link {
     /// Remember when control commands left, for the rate limits above.
     pub(super) fn control_sent(&mut self, op: Op) {
         match op {
-            Op::SetCurrent(a) | Op::RebootResend(TargetKind::Run { current_a: a, .. }) => {
+            Op::SetCurrent(a)
+            | Op::PutBack(a)
+            | Op::RebootResend(TargetKind::Run { current_a: a, .. }) => {
                 self.last_current_cmd = Some((a, self.now_ms));
             }
             Op::Sleep | Op::RebootResend(TargetKind::Pause | TargetKind::PauseUnlock) => {
@@ -350,6 +354,7 @@ impl Link {
                 self.run_command_sent(RunOp::Enable);
             }
             Op::SetVoltage { .. } => self.voltage_sent(),
+            Op::InstallerRead(_) => self.installer_read_sent(),
             Op::Poll(Poll::Status) | Op::Resync(super::ops::Step::Gs) => {
                 self.status_now = false;
                 self.status_soon = None;

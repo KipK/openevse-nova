@@ -208,6 +208,7 @@ fn run_restore(at_events: bool, steps: Vec<(u64, Action)>) -> Result<(bool, bool
         reset_latch: false,
         enable_not_before_ms: 0,
         update_hold: false,
+        installer_max_ma: 32_000,
     };
     h.set_console_limits(limits);
     h.advance(100);
@@ -626,6 +627,7 @@ impl Sim {
             reset_latch: false,
             enable_not_before_ms: 0,
             update_hold: false,
+            installer_max_ma: 32_000,
         });
         Sim {
             link,

@@ -118,7 +118,15 @@ fn access_of(command: InstallerCommand) -> Access {
         InstallerCommand::SetCurrentPersistent(_)
         | InstallerCommand::SetHardwareMax(_)
         | InstallerCommand::HeartbeatAck
-        | InstallerCommand::SetCableDetection(_) => Access::SESSION,
+        | InstallerCommand::SetCableDetection(_)
+        | InstallerCommand::SetSafetyCheck(..)
+        | InstallerCommand::SetServiceLevel(_)
+        // On the Safety page: a trip that was cleared is a fault that nobody sees any more.
+        | InstallerCommand::ResetFaultCounters => Access::SESSION,
+        InstallerCommand::SetCalibration { .. } => Access::pages(Pages::ENERGY),
+        InstallerCommand::SetDisplayType(_) | InstallerCommand::RestartController => {
+            Access::pages(Pages::FIRMWARE)
+        }
     }
 }
 

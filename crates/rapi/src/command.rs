@@ -1,14 +1,13 @@
 use crate::frame::EncodeError;
 use core::fmt::Write;
 
-/// Safety features togglable with `$FF <letter> <0|1>`.
+/// What `$FF <letter> <0|1>` turns on or off, kept by the controller in its EEPROM.
 ///
-/// Disabling the checks D, F, G, R, T, V, O, Z is persistent on the controller (EEPROM),
-/// and so is disabling `L` (boot lock). Therefore
-/// [`Command::SetFeature`] with `enabled: false` for any of those is refused with
-/// [`EncodeError::Forbidden`]. Only the front button (`B`) may be switched off. Not representable
-/// at all: echo (`E`, controller echo bug), and the cable detection (`P`), which is
-/// [`crate::InstallerCommand::SetCableDetection`] in both directions.
+/// [`Command::SetFeature`] encodes the front button (`B`) only. Every other one is refused with
+/// [`EncodeError::Forbidden`] in both directions: the safety checks and the boot lock are
+/// [`crate::InstallerCommand::SetSafetyCheck`] (change `m3-controller-installer-tools`, D4), and
+/// Nova never sets `Z`. Not representable at all: echo (`E`, controller echo bug), and the cable
+/// detection (`P`), which is [`crate::InstallerCommand::SetCableDetection`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Feature {
     ButtonEnable,
@@ -24,7 +23,7 @@ pub enum Feature {
 }
 
 impl Feature {
-    fn letter(self) -> char {
+    pub(crate) fn letter(self) -> char {
         match self {
             Feature::ButtonEnable => 'B',
             Feature::BootLock => 'L',
@@ -38,30 +37,14 @@ impl Feature {
             Feature::ZeroCrossingRelay => 'Z',
         }
     }
-
-    /// True for the safety features whose persistent disable is forbidden.
-    fn is_safety_check(self) -> bool {
-        matches!(
-            self,
-            Feature::BootLock
-                | Feature::DiodeCheck
-                | Feature::GfiSelfTest
-                | Feature::GroundCheck
-                | Feature::StuckRelayCheck
-                | Feature::TempCheck
-                | Feature::VentRequired
-                | Feature::OverCurrentCheck
-                | Feature::ZeroCrossingRelay
-        )
-    }
 }
 
 /// Commands Nova may send. There is deliberately no raw-string variant: the forbidden
-/// commands (`$SC n M`, `$FF <safety> 0`, `$Z0`, `$FF E`, `$SK` without argument, `$FC`)
+/// commands (`$SC n M`, `$FF <safety>`, `$Z0`, `$FF E`, `$SK` without argument, `$FC`)
 /// have no representation here, except `SetFeature` which is checked at encode time.
-/// Commands that must not run unauthenticated (persistent current, hardware maximum,
-/// `$SY 165`, cable detection) are [`crate::InstallerCommand`]s, encodable only with an
-/// [`crate::InstallerGrant`] (change `m1-api-v1`, design D13).
+/// Commands that must not run unauthenticated (what the controller keeps in its EEPROM, `$SY 165`,
+/// `$FR`) are [`crate::InstallerCommand`]s, encodable only with an [`crate::InstallerGrant`]
+/// (change `m1-api-v1`, design D13).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
     GetVersion,
@@ -70,6 +53,8 @@ pub enum Command {
     GetCurrentRange,
     GetSettings,
     GetFaultCounters,
+    /// `$GA`: scale and offset of the current sensor.
+    GetCalibration,
     /// `$GG`: charging current (mA) and voltage (mV).
     GetMeter,
     GetEnergy,
@@ -130,6 +115,7 @@ impl Command {
             Command::GetCurrentRange => out.write_str("GC"),
             Command::GetSettings => out.write_str("GE"),
             Command::GetFaultCounters => out.write_str("GF"),
+            Command::GetCalibration => out.write_str("GA"),
             Command::GetMeter => out.write_str("GG"),
             Command::GetEnergy => out.write_str("GU"),
             Command::GetTemperatures => out.write_str("GP"),
@@ -157,7 +143,7 @@ impl Command {
                 write!(out, "FP {x} {y} {text}")
             }
             Command::SetFeature { feature, enabled } => {
-                if !*enabled && feature.is_safety_check() {
+                if *feature != Feature::ButtonEnable {
                     return Err(EncodeError::Forbidden);
                 }
                 write!(out, "FF {} {}", feature.letter(), u8::from(*enabled))
@@ -197,7 +183,8 @@ mod tests {
     use crate::{encode, SeqId};
 
     /// Spec "Normal commands": the match is exhaustive, so a new variant must be listed here,
-    /// and none of the listed ones encodes a persistent `$SC n`, `$SC n M` or `$SY 165`.
+    /// and none of the listed ones encodes a persistent `$SC n`, `$SC n M` or `$SY 165`. `$FF` has
+    /// a test of its own below.
     #[test]
     fn scenario_normal_commands() {
         let samples = [
@@ -206,6 +193,7 @@ mod tests {
             Command::GetCurrentRange,
             Command::GetSettings,
             Command::GetFaultCounters,
+            Command::GetCalibration,
             Command::GetMeter,
             Command::GetEnergy,
             Command::GetTemperatures,
@@ -232,6 +220,7 @@ mod tests {
                 | Command::GetCurrentRange
                 | Command::GetSettings
                 | Command::GetFaultCounters
+                | Command::GetCalibration
                 | Command::GetMeter
                 | Command::GetEnergy
                 | Command::GetTemperatures
@@ -252,6 +241,32 @@ mod tests {
             let body = text.split(" :").next().unwrap();
             assert!(!body.starts_with("$SC") || body.ends_with(" V"), "{body}");
             assert_ne!(body, "$SY 165");
+        }
+    }
+
+    /// Change `m3-controller-installer-tools`, D4: neither direction, for any letter but `B`.
+    #[test]
+    fn a_normal_command_sets_the_front_button_only() {
+        for feature in [
+            Feature::ButtonEnable,
+            Feature::BootLock,
+            Feature::DiodeCheck,
+            Feature::GfiSelfTest,
+            Feature::GroundCheck,
+            Feature::StuckRelayCheck,
+            Feature::TempCheck,
+            Feature::VentRequired,
+            Feature::OverCurrentCheck,
+            Feature::ZeroCrossingRelay,
+        ] {
+            for enabled in [false, true] {
+                let frame = encode(&Command::SetFeature { feature, enabled }, SeqId::FIRST);
+                if feature == Feature::ButtonEnable {
+                    assert!(frame.unwrap().as_bytes().starts_with(b"$FF B "));
+                } else {
+                    assert_eq!(frame, Err(EncodeError::Forbidden), "{feature:?} {enabled}");
+                }
+            }
         }
     }
 }

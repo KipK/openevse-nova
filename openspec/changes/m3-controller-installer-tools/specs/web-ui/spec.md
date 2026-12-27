@@ -66,6 +66,10 @@ The web UI SHALL offer an installer a switch for each safety check and the boot 
 - **WHEN** the mode is not Off and turning the boot lock off is answered 409 `controller_state_unknown`
 - **THEN** the UI says to choose Off first
 
+#### Scenario: Refused although in Off
+- **WHEN** the mode is Off and setting the service level or turning the boot lock off is answered 409 `controller_state_unknown`
+- **THEN** the UI says to clear the timer set on the charger's own display, if there is one, and to try again
+
 #### Scenario: Temperature check off during an overheating
 - **WHEN** the controller reports 0x0A and turning the temperature check off is answered 409 `controller_state_unknown`
 - **THEN** the UI says to choose Off, to switch the charger off and on at the breaker, and to try again
@@ -88,6 +92,13 @@ After the GFCI self-test was turned off, the web UI SHALL always ask to restart 
 #### Scenario: Stuck relay check turned off
 - **WHEN** the stuck relay check was turned off and the controller still reports state 0x08
 - **THEN** the UI says to switch the circuit off at the breaker and to have the relay checked, with no restart button and no link to one
+
+### Requirement: The restart confirmation says that a stopped charge can resume
+Unless the boot lock reads on, the confirmation of the controller restart SHALL say that a charge stopped at the charger's button can start again.
+
+#### Scenario: Charge stopped at the button
+- **WHEN** the boot lock is off, or the controller has none, and a user asks for the restart
+- **THEN** the confirmation says that a charge stopped at the charger's button can start again
 
 ### Requirement: The controller restart is confirmed and followed
 The Firmware page SHALL offer the restart of the controller. The UI SHALL send it only after a confirmation, show it in progress for up to 25 s, and say each refusal in plain words: unplug the vehicle, stop the charge, wait, or, for a stuck relay, switch the circuit off at the breaker and have the relay checked. When the link or the state does not allow it, it SHALL say to switch the charger off and on at the breaker. An unknown outcome SHALL be said as such, and never sent again on its own.

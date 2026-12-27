@@ -205,9 +205,9 @@ fn deliver_stream(h: &mut Harness, pieces: &[Piece], cuts: &[(usize, u64)]) {
     h.inject(rest);
 }
 
+/// The link carries the button only: the others show that it refuses them.
 fn feature() -> impl Strategy<Value = Feature> {
-    prop::sample::select(vec![
-        Feature::ButtonEnable,
+    let refused = prop::sample::select(vec![
         Feature::BootLock,
         Feature::DiodeCheck,
         Feature::GfiSelfTest,
@@ -217,7 +217,8 @@ fn feature() -> impl Strategy<Value = Feature> {
         Feature::VentRequired,
         Feature::OverCurrentCheck,
         Feature::ZeroCrossingRelay,
-    ])
+    ]);
+    prop_oneof![4 => Just(Feature::ButtonEnable), 1 => refused]
 }
 
 fn start() -> impl Strategy<Value = Start> {

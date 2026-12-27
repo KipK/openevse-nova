@@ -225,6 +225,22 @@ pub fn fault_counters(data: &str) -> Result<FaultCounters, DecodeError> {
     Ok(f)
 }
 
+/// `$GA`: `%d %d`, the current sensor as the controller stores it, two signed 16-bit numbers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Calibration {
+    pub scale: i16,
+    pub offset_ma: i16,
+}
+
+pub fn calibration(data: &str) -> Result<Calibration, DecodeError> {
+    let mut it = tokens(data);
+    let mut stored = || i16::try_from(signed(it.next())?).map_err(|_| DecodeError::BadField);
+    Ok(Calibration {
+        scale: stored()?,
+        offset_ma: stored()?,
+    })
+}
+
 /// `$GP`: three sensors (DS3231, MCP9808, TMP007) in 0.1 degC; `None` when absent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Temperatures {

@@ -6,8 +6,7 @@ mod link_support;
 use link_support::{line, FakeController, Harness, Override};
 use proptest::prelude::*;
 use rapi::link::{
-    CheckState, Family, FeatureOutcome, Health, Link, LinkConfig, LinkEvent, SafetyCheck, Start,
-    TargetKind,
+    CheckState, Family, Health, Link, LinkConfig, LinkEvent, SafetyCheck, Start, TargetKind,
 };
 use rapi::typed::FaultCounters;
 use rapi::Feature;
@@ -350,18 +349,15 @@ fn controller_update_reports_new_checks_only_once_read() {
 }
 
 #[test]
-fn check_state_follows_a_feature_change() {
+fn check_state_follows_every_reading_of_the_settings() {
     let mut ctl = FakeController::charging_v9();
     ctl.ge_flags = 0x0008;
     let mut h = Harness::started(ctl, Some(RUN_16));
     let ground = |h: &Harness| h.link.snapshot().check_state(SafetyCheck::Ground);
     assert_eq!(ground(&h), CheckState::Off);
-    let id = h.request_feature(Feature::GroundCheck, true).unwrap();
-    h.advance(5000);
-    assert!(h.has_event(LinkEvent::FeatureDone {
-        id,
-        outcome: FeatureOutcome::Applied,
-    }));
+    // Turned on at the controller's own menu; the request of another feature reads it.
+    h.ctl.ge_flags = 0;
+    h.request_feature(Feature::ButtonEnable, true).unwrap();
     assert_eq!(ground(&h), CheckState::On);
 }
 

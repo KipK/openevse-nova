@@ -238,7 +238,15 @@ fn play(temperature_dc: i16, steps: &[Step]) -> (ChargerHarness, Vec<String>, bo
     for step in steps {
         match *step {
             Step::Advance(ms) => h.advance(ms),
-            Step::Applies(a) => applies(&mut h, a),
+            // The main loop does it, and says so; it answers the next `$SC` as usual.
+            Step::Applies(a) => {
+                if h.ctl.state != 0x00 {
+                    h.ctl.clear_overrides();
+                    h.ctl.capacity_a = a;
+                    let at = h.ctl.at_line();
+                    h.inject(&at);
+                }
+            }
             Step::Refuses(a) => {
                 h.ctl.clear_overrides();
                 h.ctl.capacity_a = a;
@@ -306,6 +314,32 @@ fn scenario_same_commands_hot_or_cold() {
         Step::Advance(20_000),
     ];
     assert!(assert_same_hot_and_cold(&steps));
+}
+
+/// Two inputs that the random test found when `Step::Applies` left a refusal pending.
+#[test]
+fn a_current_applied_during_a_cut_or_a_resync_is_corrected() {
+    let while_paused = [
+        Step::Pause,
+        Step::Reboot,
+        Step::Refuses(6),
+        Step::Limit(6000),
+        Step::Cut(5000),
+        Step::Applies(7),
+        Step::Advance(7000),
+    ];
+    let before_a_reboot = [
+        Step::Pause,
+        Step::Advance(5000),
+        Step::Cut(15_570),
+        Step::Advance(14_430),
+        Step::Resume,
+        Step::Applies(6),
+        Step::Cut(30_000),
+        Step::Reboot,
+    ];
+    assert_same_hot_and_cold(&while_paused);
+    assert_same_hot_and_cold(&before_a_reboot);
 }
 
 fn step() -> impl Strategy<Value = Step> {

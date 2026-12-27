@@ -88,7 +88,7 @@ fn scenario_write_once_hardware_max_is_blocked() {
 }
 
 #[test]
-fn scenario_safety_check_disable_is_blocked() {
+fn scenario_a_safety_check_is_installer_only() {
     for feature in [
         Feature::DiodeCheck,
         Feature::GfiSelfTest,
@@ -98,24 +98,13 @@ fn scenario_safety_check_disable_is_blocked() {
         Feature::VentRequired,
         Feature::OverCurrentCheck,
         Feature::ZeroCrossingRelay,
+        Feature::BootLock,
     ] {
-        let cmd = Command::SetFeature {
-            feature,
-            enabled: false,
-        };
-        assert_eq!(encode(&cmd, SeqId::FIRST), Err(EncodeError::Forbidden));
-        // Re-enabling is fine.
-        let cmd = Command::SetFeature {
-            feature,
-            enabled: true,
-        };
-        assert!(encode(&cmd, SeqId::FIRST).is_ok());
+        for enabled in [false, true] {
+            let cmd = Command::SetFeature { feature, enabled };
+            assert_eq!(encode(&cmd, SeqId::FIRST), Err(EncodeError::Forbidden));
+        }
     }
-    let cmd = Command::SetFeature {
-        feature: Feature::GroundCheck,
-        enabled: false,
-    };
-    assert_eq!(encode(&cmd, seq(5)), Err(EncodeError::Forbidden));
 }
 
 #[test]
@@ -426,17 +415,14 @@ fn scenario_boot_lock_release_refused() {
 }
 
 #[test]
-fn scenario_boot_lock_disable_is_blocked() {
-    let off = Command::SetFeature {
-        feature: Feature::BootLock,
-        enabled: false,
-    };
-    assert_eq!(encode(&off, SeqId::FIRST), Err(EncodeError::Forbidden));
-    let off = Command::SetFeature {
-        feature: Feature::ButtonEnable,
-        enabled: false,
-    };
-    assert!(encode(&off, SeqId::FIRST).is_ok());
+fn scenario_the_front_button_is_a_normal_feature() {
+    for enabled in [false, true] {
+        let cmd = Command::SetFeature {
+            feature: Feature::ButtonEnable,
+            enabled,
+        };
+        assert!(encode(&cmd, SeqId::FIRST).is_ok());
+    }
 }
 
 #[test]
@@ -495,4 +481,22 @@ fn signed_fields_reject_a_plus_sign() {
     assert!(typed::meter("+16000 240000").is_err());
     assert!(typed::meter("16000 +240000").is_err());
     assert_eq!(typed::meter("-1 -1").unwrap().current_ma, -1);
+}
+
+/// `$GA`, two signed 16-bit numbers (change `m3-controller-installer-tools`, D6).
+#[test]
+fn scenario_calibration() {
+    for (data, expected) in [
+        ("220 0", Some((220, 0))),
+        ("221 -135", Some((221, -135))),
+        ("-32768 32767", Some((-32_768, 32_767))),
+        ("32768 0", None),
+        ("0 -32769", None),
+        ("220", None),
+        ("", None),
+        ("x 0", None),
+    ] {
+        let read = typed::calibration(data).ok();
+        assert_eq!(read.map(|c| (c.scale, c.offset_ma)), expected, "{data:?}");
+    }
 }

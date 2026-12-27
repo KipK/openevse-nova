@@ -40,5 +40,5 @@ pub use decode::{
 };
 pub use frame::{checksum, encode, EncodeError, Frame, SeqId, MAX_FRAME_LEN, MAX_FRAME_TOKENS};
 pub use gate::{GateReport, RxGate};
-pub use installer::{InstallerCommand, InstallerGrant};
+pub use installer::{DisplayType, InstallerCommand, InstallerGrant, ServiceLevel};
 pub use reader::{LineReader, LINE_CAP};

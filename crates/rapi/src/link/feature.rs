@@ -37,8 +37,8 @@ pub(crate) struct FeatureRequest {
 impl Link {
     /// Ask the controller to enable or disable a feature (`$FF`). Refused without sending
     /// anything when the link is not synced, the variant's table (nearest known one for
-    /// untested versions) does not have the feature, the change would persistently disable a safety check, or another request
-    /// is in progress. Completion is reported by [`LinkEvent::FeatureDone`].
+    /// untested versions) does not have the feature, the feature is a safety check or the boot
+    /// lock (installer commands), or another request is in progress. Completion is reported by [`LinkEvent::FeatureDone`].
     pub fn request_feature(
         &mut self,
         now_ms: u64,

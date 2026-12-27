@@ -1,5 +1,5 @@
 //! Inbound frames: replies to the command in flight and asynchronous events.
-use super::ops::{Op, Poll, Step};
+use super::ops::{Op, Poll, Step, ValueReading};
 use super::reconcile::{is_active, is_fault_state};
 use super::snapshot::observed;
 use super::types::RunOutcome;
@@ -24,7 +24,7 @@ const POST_FAILURE_CODES: [u8; 4] = [0x07, 0x08, 0x09, 0x11];
 pub(super) struct BadPayload;
 
 /// J1772 states B and C: a vehicle is connected.
-fn is_plugged(state: Option<u8>) -> bool {
+pub(crate) fn is_plugged(state: Option<u8>) -> bool {
     matches!(state, Some(0x02 | 0x03))
 }
 
@@ -53,6 +53,7 @@ impl Link {
                 // must not take the link down and drop the re-send.
                 self.consecutive_failures = 0;
                 let post_failed = POST_FAILURE_CODES.contains(&boot.postcode);
+                self.installer_boot_heard(boot.postcode);
                 self.controller_rebooted(false, post_failed);
                 if post_failed {
                     self.emit(LinkEvent::Fault(Fault::PostFailed {
@@ -222,6 +223,20 @@ impl Link {
             Op::ClearBootLock => self.boot_lock_reply(reply),
             Op::Console => self.console_replied(reply),
             Op::Installer => self.installer_write_ended(true),
+            Op::PutBack(current_a) => {
+                // Anything else leaves the maximum just written in force, perhaps (D2).
+                if !self.current_reply(current_a, reply) {
+                    return Err(BadPayload);
+                }
+                self.installer_put_back_done();
+            }
+            Op::InstallerRead(reading) => {
+                let parsed = ok && self.installer_replied(reading, &reply.data, f.sent_at_ms);
+                if ok && !parsed {
+                    self.counters.bad_payloads = self.counters.bad_payloads.saturating_add(1);
+                }
+                self.installer_read_ended(parsed);
+            }
             Op::EnergyRead => return self.energy_replied(reply),
             Op::Poll(poll) => {
                 self.poll_due_ms[poll.index()] = after(self.now_ms, self.poll_period_ms(poll));
@@ -241,6 +256,20 @@ impl Link {
             }
         }
         Ok(())
+    }
+
+    /// Observes the answer to a reading of the installer command, which also stands for the poll of
+    /// the same value. `false` if it could not be read.
+    fn installer_replied(&mut self, reading: ValueReading, data: &str, sent_at_ms: u64) -> bool {
+        match reading {
+            ValueReading::Settings => typed::settings(data)
+                .map(|settings| self.observe_settings(settings))
+                .is_ok(),
+            ValueReading::Polled(poll) => {
+                self.poll_due_ms[poll.index()] = after(self.now_ms, self.poll_period_ms(poll));
+                self.poll_reply(poll, data, sent_at_ms).is_ok()
+            }
+        }
     }
 
     /// Reports a `$SC` reply; `true` when it printed the current in force.
@@ -424,6 +453,7 @@ impl Link {
         let now = self.now_ms;
         let prev = self.observed_state();
         self.console_note_state(state);
+        self.installer_note_state(state);
         self.status_soon_observed();
         self.snapshot.state = observed(state, now);
         self.boot.state_since_run_cmd = Some(state);
@@ -537,6 +567,9 @@ impl Link {
             Poll::CurrentRange => self.observe_current_range(typed::current_range(data)?),
             Poll::FaultCounters => {
                 self.snapshot.fault_counters = observed(typed::fault_counters(data)?, now);
+            }
+            Poll::Calibration => {
+                self.snapshot.calibration = observed(typed::calibration(data)?, now);
             }
         }
         Ok(())

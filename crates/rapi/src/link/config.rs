@@ -16,7 +16,8 @@ pub struct PollPeriods {
     pub current_range_active_ms: u32,
     /// `$GC` otherwise.
     pub current_range_idle_ms: u32,
-    /// `$GF` (fault counters). Also read soon after a fault, whatever this period.
+    /// `$GF` (fault counters), also read soon after a fault, whatever this period, and `$GA`
+    /// (current sensor calibration).
     pub fault_counters_ms: u32,
 }
 

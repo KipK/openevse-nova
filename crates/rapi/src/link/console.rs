@@ -29,7 +29,10 @@
 //! back with [`Link::console_not_sent`]: it ends `expired` and its sequence id is reused.
 use super::ops::{Op, Poll};
 use super::reconcile::is_fault_state;
-use super::{after, Link, Phase, TargetKind, STATE_CHARGING, STATE_DISABLED, STATE_SLEEPING};
+use super::{
+    after, Link, Phase, TargetKind, STATE_CHARGING, STATE_DISABLED, STATE_SLEEPING,
+    STATE_VENT_REQUIRED, VFLAG_RELAY_CLOSED,
+};
 use crate::console::ConsoleCommand;
 use crate::decode::{Reply, ReplyKind};
 use crate::frame::{Frame, SeqId};
@@ -47,10 +50,6 @@ pub const CONSOLE_RESTART_WAIT_MS: u64 = 10_000;
 /// The first reconcile frame within this time of a restored console set's end is its
 /// re-apply (design D6).
 const REAPPLY_WINDOW_MS: u64 = 10_000;
-/// `$GS`/`$AT` vflag `ECVF_CHARGING_ON`: relay closed (v9 `J1772EvseController.h` l.108).
-const VFLAG_RELAY_CLOSED: u16 = 0x0040;
-/// J1772 state D, vent required (a fault state too).
-const STATE_VENT_REQUIRED: u8 = 0x04;
 /// `$SC` refuses less than 6 A; a resume needs an installer maximum of at least that.
 const MIN_CURRENT_MA: u32 = 6000;
 
@@ -64,8 +63,8 @@ pub struct ConsoleRequest {
     pub send_by_ms: u64,
 }
 
-/// What the charger knows and the link needs to judge a console set, refreshed on every
-/// turn (design D5). The default refuses every current and resume: no ceiling.
+/// What the charger knows and the link needs to judge a console set, or an installer command,
+/// refreshed on every turn (design D5). The default refuses every current and resume: no ceiling.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ConsoleLimits {
     /// The hard ceiling of a console current (mA): the installer maximum in force, lowered
@@ -82,6 +81,9 @@ pub struct ConsoleLimits {
     /// The charger's firmware update gate is closed (change `m2-ota-not-while-charging`,
     /// design D2): no `$FE`, `$FD` or `$FR`.
     pub update_hold: bool,
+    /// Nova's installer maximum (mA), without the cable cap; 0 until it is set. It bounds the
+    /// maximums of the installer path (change `m3-controller-installer-tools`, D1, D11).
+    pub installer_max_ma: u32,
 }
 
 /// Why a console command is refused for the state it would act on (design D5).
@@ -246,8 +248,13 @@ fn is_run_state(cmd: &ConsoleCommand) -> bool {
     )
 }
 
+/// Rounded down.
+fn whole_amps(ma: u32) -> u8 {
+    u8::try_from(ma / 1000).unwrap_or(u8::MAX)
+}
+
 /// Whole seconds until `end_ms`, rounded up.
-fn seconds_until(now_ms: u64, end_ms: u64) -> u32 {
+pub(super) fn seconds_until(now_ms: u64, end_ms: u64) -> u32 {
     u32::try_from(end_ms.saturating_sub(now_ms).div_ceil(1000)).unwrap_or(u32::MAX)
 }
 
@@ -269,7 +276,13 @@ impl Link {
     pub(super) fn effective_cap_a(&self) -> Option<u8> {
         self.console
             .limits_set
-            .then(|| u8::try_from(self.console.limits.permitted_ma / 1000).unwrap_or(u8::MAX))
+            .then(|| whole_amps(self.console.limits.permitted_ma))
+    }
+
+    /// Nova's installer maximum in whole amps, rounded down then up; 0 until it is set.
+    pub(super) fn installer_max_a(&self) -> (u8, u8) {
+        let ma = self.console.limits.installer_max_ma;
+        (whole_amps(ma), whole_amps(ma.saturating_add(999)))
     }
 
     /// Accept a console command, or end it at once. `Err` carries its outcome (refused,

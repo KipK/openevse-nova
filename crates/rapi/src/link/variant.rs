@@ -43,6 +43,28 @@ pub fn auto_start_disabled(family: Family, flags: u16) -> Option<bool> {
     (family == Family::V8).then_some(flags & FLAG_0040 != 0)
 }
 
+/// `$GE` bit: service level 2, chosen or detected (`ECF_L2`, v9 h l.77).
+const FLAG_LEVEL_2: u16 = 0x0001;
+/// `$GE` bit: the service level is not detected (`ECF_AUTO_SVC_LEVEL_DISABLED`, v9 h l.82).
+const FLAG_LEVEL_FIXED: u16 = 0x0020;
+/// `$GE` bit: monochrome backlight (`ECF_MONO_LCD`, v9 h l.85).
+const FLAG_MONOCHROME: u16 = 0x0100;
+
+/// The service level in force, 1 or 2. The same bits on both generations.
+pub fn service_level(flags: u16) -> u8 {
+    1 + u8::from(flags & FLAG_LEVEL_2 != 0)
+}
+
+/// Whether the controller finds its service level by itself.
+pub fn service_level_detected(flags: u16) -> bool {
+    flags & FLAG_LEVEL_FIXED == 0
+}
+
+/// Whether the display has a monochrome backlight.
+pub fn monochrome_display(flags: u16) -> bool {
+    flags & FLAG_MONOCHROME != 0
+}
+
 /// Whether the controller clamps `$GC` field 4 to the PP cable rating in states B/C.
 /// - v8.2: compiled in only for the `.T2` build (`platformio.ini` `[env:emonevse]`
 ///   l.101-106), without a runtime flag (`J1772EvseController.cpp` l.614-621).
@@ -65,7 +87,8 @@ pub fn pp_auto_ampacity_active(variant: &Variant, flags: u16) -> bool {
 }
 
 /// Controller safety checks that `$GE` can show disabled (spec "Disabled safety checks
-/// are reported"). Nova only warns (owner decision Q2), never changes them.
+/// are reported"). Nova warns by itself; only an installer changes them
+/// ([`crate::InstallerCommand::SetSafetyCheck`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SafetyCheck {
     Diode,
@@ -97,6 +120,19 @@ impl SafetyCheck {
     /// decision, 2026-12-26).
     pub fn warns_when_off(self) -> bool {
         self != SafetyCheck::GfiSelfTest
+    }
+
+    pub(crate) fn feature(self) -> Feature {
+        match self {
+            SafetyCheck::Diode => Feature::DiodeCheck,
+            SafetyCheck::Vent => Feature::VentRequired,
+            SafetyCheck::Ground => Feature::GroundCheck,
+            SafetyCheck::StuckRelay => Feature::StuckRelayCheck,
+            SafetyCheck::GfiSelfTest => Feature::GfiSelfTest,
+            SafetyCheck::Temperature => Feature::TempCheck,
+            SafetyCheck::OverCurrent => Feature::OverCurrentCheck,
+            SafetyCheck::BootLock => Feature::BootLock,
+        }
     }
 }
 
@@ -247,11 +283,7 @@ pub fn disabled_safety_checks(
 /// The state of `check` by `$GE` flags. A flag that says disabled is certain; its absence shows a
 /// check only on a build known to have it.
 pub fn check_state(variant: &Variant, flags: u16, check: SafetyCheck) -> CheckState {
-    let enabled = FEATURES
-        .iter()
-        .find(|r| r.safety == Some(check))
-        .and_then(|r| feature_enabled(Family::of(variant), flags, r.feature));
-    match enabled {
+    match feature_enabled(Family::of(variant), flags, check.feature()) {
         Some(false) => CheckState::Off,
         Some(true) if built_with(variant, check) => CheckState::On,
         _ => CheckState::NotReported,
@@ -290,6 +322,14 @@ mod tests {
             Feature::ZeroCrossingRelay,
         ] {
             assert!(feature_row(f).is_some(), "{f:?}");
+        }
+    }
+
+    #[test]
+    fn every_check_has_its_row() {
+        for check in SafetyCheck::ALL {
+            let row = feature_row(check.feature()).unwrap();
+            assert_eq!(row.safety, Some(check));
         }
     }
 

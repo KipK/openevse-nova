@@ -108,6 +108,7 @@ pub enum CommandKind {
     GetEnergy,
     GetTemperatures,
     GetFaultCounters,
+    GetCalibration,
     SetCurrent {
         current_a: u8,
     },
@@ -249,8 +250,8 @@ pub enum Rejected {
     /// Unknown or untested variant, a letter absent from this generation, or a
     /// controller found unsupported (D10).
     UnsupportedByController,
-    /// Persistently disabling a safety check (`$FF <safety> 0`) is an installer-only
-    /// operation (design D9); the link never sends it.
+    /// Everything but the front button is an installer-only operation, in both directions (change
+    /// `m3-controller-installer-tools`, D4).
     Forbidden,
     /// Another feature request is still in progress (one at a time).
     Busy,

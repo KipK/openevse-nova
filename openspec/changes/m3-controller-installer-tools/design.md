@@ -78,6 +78,8 @@ F6 puts the voltage back to a default, which is how Nova detects a lost reboot. 
 
 D2 is not enough for the level. By F6 the current in between has no known bound: a vehicle that charges, or is plugged in, could draw it for the times of D2. So `$SL` is sent only on a reading 0xFE with the boot lock clear and no vehicle flag. The pilot is then steady at 12 V, and a vehicle does not charge until `$FE`, which Nova does not send in Off, or until someone presses the charger's button: that case stays open for the times of D2. The page says to choose Off first. In any other state: 409 `controller_state_unknown`.
 
+The controller's own delay timer (vflag 0x1000) can end that sleep by itself, without Nova and without a button. While it is set, `$SL` is refused in the same way, and so is turning the boot lock off (D8). Off does not help then: in Off, the page says to clear the timer set on the charger's own display and to try again.
+
 The `$GC` of the resync then gives the kept maximum of the new level. If it is above Nova's installer maximum, the page says so and asks to lower it before Off is left.
 
 ### D4 Every check has a switch, on the installer path only
@@ -135,7 +137,7 @@ What remains: a vehicle unplugged, the value read back, and this text: "The ener
 ### D8 The boot lock needs no change in the link
 By F12, turning it on shows no lock flag, so nothing looks like a restart. At the next start, the existing code sees the lock, handles the reboot and releases it last. What changes is the behaviour of the charger (F13): it no longer charges if Nova is stopped, and it stays locked in Off.
 
-Turning it off is different: by F19 it ends the wait at once. While the lock is shown, it is thus accepted only in 0xFE, where the controller stays asleep until `$FE`. In 0x00 a vehicle that nobody sees could charge at the controller's maximum: 409 `controller_state_unknown`, and the page says to choose Off first, which brings 0xFE. The flag stays shown, so the link treats the lock as before: vehicle unknown, `$SB` by the usual rules.
+Turning it off is different: by F19 it ends the wait at once. While the lock is shown, it is thus accepted only in 0xFE, where the controller stays asleep until `$FE`, and only if its own delay timer (vflag 0x1000) is not set: the timer could wake it with the lock off, at its own maximum. In 0x00 a vehicle that nobody sees could charge at the controller's maximum: 409 `controller_state_unknown`, and the page says to choose Off first, which brings 0xFE. The flag stays shown, so the link treats the lock as before: vehicle unknown, `$SB` by the usual rules.
 
 From then on, the controller starts at its own maximum (F2, bounded by D1), and charges by itself until Nova speaks. A restart that Nova did not hear is seen only by its default voltage.
 
@@ -151,7 +153,7 @@ A check that fails at start blocks the controller, and the presence rule would t
 | Temperature check | 0x0A | yes |
 | Boot lock | none | 0xFE only (D8): Nova may be unable to release it |
 
-The two start states are 0x00, with or without the boot lock, and 0xFE with the boot lock shown. The vehicle flag must be clear. Only turning off is accepted. The diode, ventilation and over-current checks are not in the table: unplugging ends their faults (F18). The stuck relay check needs its own state: a relay that may be closed must not be hidden while the controller shows something else.
+The two start states are 0x00, with or without the boot lock, and 0xFE with the boot lock shown. The vehicle flag must be clear. Only turning off is accepted. The diode, ventilation and over-current checks are not in the table: unplugging ends their faults (F18). The stuck relay check needs its own state: a relay that may be closed must not be hidden while the controller shows something else. For the same reason, turning it off is refused in every state other than 0x08, 0x01 and 0xFE included, while a stuck relay was seen (D13) or the flag 0x0002 is set.
 
 **0x0A without a vehicle is the exception.** By F31 the link is mostly down. The write in 0x0A and the restart stay allowed, but they mostly end in 409 `controller_state_unknown` or `link_not_ready`: nobody should count on them. The way out needs the boot lock on. Choose Off, switch the charger off and on at the breaker, and turn the check off while the boot lock is shown: the controller answers normally there. In Off, Nova does not release the lock.
 
@@ -162,7 +164,7 @@ With the boot lock off as well, Nova has no sure way out: the installer waits un
 - a vehicle may be plugged in without being seen. The write closes no relay. After a failed start nothing charges before a restart; after a cable fault the charge can start at once (D7 of the other change). So the page asks to unplug first;
 - in 0x08 the relay may be **closed**: the plug can be live, with or without the write. After a restart with the check off, nothing reports it any more. The text of D5 says what to do;
 - after a self-test failure the trip circuit may be dead (F8). The page cannot always know that the test failed, so its text is the same in all cases;
-- with the boot lock off, `$FS` leaves 0xFE without a lock. The ordinary rule then accepts every setting, on a flag that is not a reading. The current they set applies only after a restart or once the short circuit is gone, and D1 and D2 bound it.
+- with the boot lock off, `$FS` leaves 0xFE without a lock. The ordinary rule then accepts every setting, except turning the stuck relay check off while a stuck relay was seen or the flag 0x0002 is set, on a flag that is not a reading. The current they set applies only after a restart or once the short circuit is gone, and D1 and D2 bound it.
 
 After a failed start, the controller must be restarted to leave the fault: the page says so (D5).
 
@@ -187,7 +189,7 @@ The commands of the last two rows are the first ones that an open page can give 
 ### D11 The hardware maximum is offered only when it was never set
 No command tells whether the byte was written, but by F4 a written one can hardly read 80 A. So:
 - it can be changed only when `$GC` was read at level 2 with 80 A. Otherwise the value is shown without a control, and the page does not say that it was set: an 8.2 build can read 32 A unwritten. At level 1 `$GC` does not give it (F5): the value is unknown;
-- the range is Nova's installer maximum to 79 A. Lower, it could never be put right; 80 A changes nothing. With an installer maximum of 80 A nothing is left to set, so it is not offered. Without an installer maximum: 409 `limits_not_set`. Core 1 checks the range again, as in D1;
+- the range is Nova's installer maximum to 79 A. Lower, it could never be put right; 80 A changes nothing, so it cannot be asked and the hardware maximum is never "already set": the same value asked again gets 409, as it is no longer offered. With an installer maximum of 80 A nothing is left to set, so it is not offered. Without an installer maximum: 409 `limits_not_set`. Core 1 checks the range again, as in D1;
 - it needs a confirmation. The page asks for the rating of the charger's hardware, not of the circuit;
 - an `$NK` means that the byte was written at 80 on purpose: 409 `command_refused`, nothing changes.
 
@@ -206,6 +208,8 @@ The path of the cable detection is not enough as it is. In this table, "the rule
 | `$FR` | D13 | no | **no resync**: waits for `$AB` | `$AB` (D13) |
 
 The heartbeat is checked twice, when the command is submitted and when it leaves.
+
+With the cable detection on and a vehicle in B or C, `$GC` gives the rating of the cable instead of the kept maximum. If a vehicle is plugged in during the resync, the outcome of `$SC n` is then 504 `outcome_unknown`. If it is unplugged between that `$GC` and the `$GS`, the outcome can read refused although the value was kept: the next sync shows it. Accepted, it takes a plug and an unplug within the resync.
 
 **"Already set" is judged on a new reading.** By F23 and F24 Nova could answer 200 for a check that somebody turned off on the controller's menu days ago. So Nova answers "already set" only on a reading sent for this request:
 - the last reading shows another value: nothing more is read, `$GS` then the write, as today. At worst the write repeats the value in force, and the value read back decides;
@@ -233,13 +237,16 @@ The link sends `$GE`, then `$GS`, and decides in the next frame. `$GE` is read e
 | 0x00, 0xFE or 0xFF, check on | accepted, with a vehicle or not |
 | 0x01, 0x02 | accepted, with a vehicle or not |
 | Any other fault, no vehicle flag | accepted. In 0x0A the request seldom gets there (D9) |
-| Anything else | 409 `controller_state_unknown` |
+| Anything else, 0x0C and 0x0D included: the controller reserves them and Nova does not know them | 409 `controller_state_unknown` |
 
 - **Stuck relay seen.** The plug can be live and the flags do not always show it (F27). With the check on, the controller reports it again after the restart. With the check off nothing would. `$FS` can also write 0xFE over 0x08. So the link keeps one fact: `$AB`, a `$GS` or an `$AT` reported 0x08, and since then no `$AB` reported something else and no reading showed 0x01 or 0x02. Neither a link cut nor a restart that was only inferred clears it.
 - **Nova restarted since.** This fact is then lost. "Heard an `$AB`" is false too, so with the check off the three states that can hide a 0x08 are refused, until the controller restarts at the breaker. 0x01 and 0x02 come from the main loop, which a stuck relay never reaches: they stay accepted.
 - **Faults.** After a failed start the restart is the only way out without the breaker (F14), so the heartbeat and a fresh target are not asked for: a restart raises no cap, and by F30 Nova's current goes first after it. With a vehicle, a restart would clear a ground fault from a distance and charge again (F28): unplug first. The flags 0x0002 and 0x0080 say it when `$FS` has written over the fault. They do not show a ground fault (0x07) found later in a charge: the restart then tests the ground again at the next charge, as ending the pause would.
 - **Race.** If a charge starts in the one frame in between, the controller lowers the pilot and waits 3 s before it opens the relay (F26).
 - **Boot lock off.** After any restart, a vehicle plugged in can start at the controller's own maximum until Nova speaks, as after a power cut (D8).
+- **Stop at the charger's button.** Unless the boot lock reads on (it is off, unknown, or the controller has none, as on 8.2), a charge that was stopped at the button can resume after the restart: the controller forgets the stop, and Nova records none. The confirmation says so.
+- **State read during the start.** The controller keeps the frames that it receives while it starts. A `$FS` sent before `$AB` would be applied after a failed start and write 0xFE over 0x07, 0x08 or 0x09. So, from `$FR` to `$AB` or to the 20 s, Nova trusts only a state whose `$GS` was sent after `$FR`, and sends no `$FS` on an older one. The console's `$FS` and `$FD` wait in the same way. After the console's own `$FR` nothing is held back, as today.
+- **Known limit.** With a vehicle, the boot lock off, every report of the start lost and a default voltage other than Nova's, the pause can be shown as made at the charger. The controller stays asleep, and leaving Off or resuming clears it. A restart that Nova did not ask for already does the same today. To be handled with the next change of `run_state.rs`.
 - **Rate.** 60 s between two of these restarts: 409 `too_soon` with the time left. The console keeps its own spacing; the two do not count each other.
 - Refused with 503 `busy` while the slot is taken, and during a firmware update, a factory reset or a restart of Nova, checked again when the frame leaves. The other way round, `installer/restart` answers 503 `busy` while this restart waits for the start of the controller.
 - **Wake without `$AB`.** With the boot lock off and `$AB` lost, the controller is read awake while Nova pauses a vehicle. Within 20 s of `$FR` this is its start, never the button: the pause holds and `$FS` is sent.
@@ -304,6 +311,8 @@ The table of `m3-cable-current-detection` applies. In addition:
 | Second restart, or a setting, during the restart | 503 `busy`; a restart soon after it, 409 `too_soon` |
 | Update or factory reset that starts before `$FR` leaves | nothing sent, 503 `busy` |
 | Start that fails after `$FR` | 200; fault 0x07, 0x08 or 0x09 in the state; Nova sends no `$FS`, as today |
+| A pause asked while the controller starts, and the start fails | no `$FS` on a state read before `$FR`: the fault stays shown |
+| The controller's delay timer set | `$SL` and turning the boot lock off: 409 `controller_state_unknown` |
 | `$GE` or `$GS` of the restart lost | nothing sent, 409 `controller_state_unknown` |
 | Stuck relay check off, Nova restarted since the last `$AB` | 0x00, 0xFE and 0xFF: 409 `stuck_relay`, until the breaker |
 

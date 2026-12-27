@@ -808,6 +808,11 @@ impl Charger {
         submitted
     }
 
+    /// The controller was told to restart, and neither its start nor the end of the wait was seen.
+    pub fn controller_restarting(&self) -> bool {
+        self.link.controller_restarting()
+    }
+
     /// The outcome of the last accepted installer command, once.
     pub fn take_installer_outcome(&mut self) -> Option<InstallerOutcome> {
         self.link.take_installer_outcome()
@@ -849,6 +854,7 @@ impl Charger {
             reset_latch: self.local_resume_held,
             enable_not_before_ms: self.run.min_off_end_ms(),
             update_hold: self.resolution.closed.contains(Gate::FirmwareUpdate),
+            installer_max_ma: self.cfg.installer_max_ma,
         }
     }
 
@@ -1180,7 +1186,9 @@ impl Charger {
             self.obs.pause_confirmed_at_ms =
                 (pause_accepted && !rc_changed && o.value == STATE_SLEEPING)
                     .then_some(o.observed_at_ms);
-            let no_local_press = self.no_local_press();
+            // A controller that wakes after a restart that the installer asked for starts, even
+            // when its `$AB` was lost: nobody pressed the button.
+            let no_local_press = self.no_local_press() || self.controller_restarting();
             // Only the first observation after Nova's start may use the hint, whatever it shows.
             let handed_over = self.handover_from_ms.take().is_some_and(|from_ms| {
                 o.value == STATE_SLEEPING
