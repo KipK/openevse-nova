@@ -947,6 +947,21 @@ describe('7.8 Charge warnings', () => {
     }
   });
 
+  it('closes the list on a press outside it, but not in the window of an alert', async () => {
+    await start('warning_ap_password_default');
+    const title = 'Default access point password';
+    const list = await openWarnings('1 warning');
+    const details = screen.getByText('1 warning', { exact: false }).closest('details')!;
+    const badge = list.getByRole('button', { name: title });
+    await fireEvent.pointerDown(badge);
+    expect(details.open).toBe(true);
+    await fireEvent.click(badge);
+    await fireEvent.pointerDown(screen.getByRole('dialog', { name: title }));
+    expect(details.open).toBe(true);
+    await fireEvent.pointerDown(document.body);
+    expect(details.open).toBe(false);
+  });
+
   it('scenario_default_access_point_password', async () => {
     const action = 'Change access-point password';
     const title = 'Default access point password';

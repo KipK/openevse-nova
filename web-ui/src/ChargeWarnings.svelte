@@ -8,6 +8,7 @@
 
   let { connection, now }: { connection: ReturnType<typeof createConnection>; now: number } = $props();
   const warnings = $derived(connection.latest?.warnings ?? []);
+  let list = $state<HTMLElement>();
   let trigger = $state<HTMLElement>();
   let open = $state(false);
   let detail: ReturnType<typeof ChargeDialog>;
@@ -20,14 +21,22 @@
     trigger?.focus();
   }
 
+  function closeOutside({ target }: PointerEvent) {
+    if (!(target instanceof Element)) return;
+    // The window of one alert opens over the list, which stays there behind it.
+    if (!list?.contains(target) && !target.closest('dialog')) open = false;
+  }
+
   function showWarning(code: string, trigger: HTMLElement) {
     flushSync(() => { selected = code; });
     detail.show(trigger);
   }
 </script>
 
+<svelte:window onpointerdown={closeOutside} />
+
 {#if warnings.length}
-  <details bind:open>
+  <details bind:this={list} bind:open>
     <summary bind:this={trigger} onkeydown={closeList}>
       <span aria-hidden="true">{warningSymbol}</span>
       {t('charge.warnings', { count: warnings.length })}
