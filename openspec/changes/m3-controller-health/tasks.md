@@ -25,3 +25,4 @@
 ## 4. Hardware
 
 - [ ] 4.1 Test charger, no vehicle: counts and checks shown match `$GF` and `$GE` on the console [L3]
+      Measured (2026-12-27, controller `D9.0.0.legacy`, no vehicle, build `0089752`): `$GF` 0 0 0, `$GE` flags 2321, `$GC` 6 80 6 24, `$GP` 25.9 °C. `info` gives the three counts at 0, boot lock and GFCI self-test off, the six other checks on; the state has the warning `safety_check_disabled`. Left: the owner looks at the screens
