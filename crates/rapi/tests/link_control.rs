@@ -503,6 +503,20 @@ fn scenario_boot_lock_disabled_on_a_v9_controller() {
     assert!(count(&h, 0, "SY") >= 1, "pulses go on");
 }
 
+/// A development build of generation 8 has the flag too: read as unknown, it keeps the v9 table.
+#[test]
+fn scenario_development_build_of_generation_8() {
+    let mut ctl = FakeController::idle_v9();
+    ctl.version = "D8.5.0";
+    ctl.ge_flags = 0x2000;
+    let h = Harness::started(ctl, None);
+    assert_eq!(h.link.snapshot().variant(), Variant::Unknown);
+    assert_eq!(
+        h.link.snapshot().disabled_safety_checks().as_slice(),
+        [SafetyCheck::BootLock]
+    );
+}
+
 #[test]
 fn untested_controller_keeps_current_control() {
     let mut ctl = FakeController::charging_v9();

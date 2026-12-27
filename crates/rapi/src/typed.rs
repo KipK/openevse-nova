@@ -63,16 +63,23 @@ impl Variant {
         matches!(self, Variant::Known { tested: true, .. })
     }
 
-    /// Parse `[D]M.m.p[.suffix]`: one leading `D` marks a development build and changes nothing
-    /// else. Only a string that then does not start with three numbers is `Unknown`; an
-    /// unrecognised suffix (everything after the third dot) is `Suffix::Other`.
+    /// Parse `[D]M.m.p[.suffix]`. An unrecognised suffix (everything after the third dot) is
+    /// `Suffix::Other`. One leading `D` marks a development build, from generation 9 on: those of
+    /// 8.x already have the boot lock flag, which the v8 table does not read. Anything else is
+    /// `Unknown`.
     pub fn parse(version: &str) -> Variant {
-        let version = version.strip_prefix('D').unwrap_or(version);
+        let (development, version) = match version.strip_prefix('D') {
+            Some(rest) => (true, rest),
+            None => (false, version),
+        };
         let mut parts = version.splitn(4, '.');
         let mut num = || parts.next().and_then(|p| field::<u8>(Some(p), 10).ok());
         let (Some(generation), Some(minor), Some(patch)) = (num(), num(), num()) else {
             return Variant::Unknown;
         };
+        if development && generation < 9 {
+            return Variant::Unknown;
+        }
         let suffix = match parts.next() {
             None => Suffix::None,
             Some(s) if s.eq_ignore_ascii_case("T2") => Suffix::T2,

@@ -12,7 +12,7 @@
 | F4 | `BTN_MENU` is off by default since 2026-02-18; only the build without Wi-Fi turned it on | commit `66f05e7`, `targets/m328p/platformio.ini` |
 | F5 | Without the button, the controller sleeps by itself only through its delay timer (compiled with a clock, `HAVE_RTC`) or its own time and energy limits, which Nova never sets | uses of `Sleep()` |
 | F6 | The link gives the same outcome, `RejectedByController`, for a refused `$FF` and a refused `$GE` | `replies.rs` |
-| F7 | The controller model of the tests refuses `$FF B` and still acts on presses (`btn_menu = false`). F1 says that no controller does both | `charger_run_state.rs` |
+| F7 | The controller model of the tests refuses `$FF B` and still acts on presses (`btn_menu = false`). By F1 and F2, no controller of generation 8 or later does both; an older one does | `charger_run_state.rs` |
 | F8 | The test charger (`D9.0.0.legacy`) has no front button (owner, 2026-12-27) and reports `button_owned` false | `GET /state`, 2026-12-26 |
 | F9 | It answers `$FF B 0 :0B` with `$NK :0B`: the refusal carries the sequence id | its log after a restart, 2026-12-27 [L3] |
 | F10 | `Variant::parse` expects a number first, so `D9.0.0.legacy` is unknown: its flags are read with the v9 table, but the cable detection always counts as inactive and an "untested controller" event is emitted | `typed.rs`, `variant.rs` |
@@ -32,7 +32,7 @@ Three states instead of two: owned, absent, not owned. Absent needs the `$NK` to
 F2 excludes the oldest controllers. 7.x would qualify, but Nova does not test it. A version that Nova cannot read is not absent either. This is why `D9.0.0.legacy` must be read as 9 first (D7).
 
 ### D3 Valid for one sync generation
-Nova asks once per sync, as today. The refusal writes no EEPROM, so asking again costs one frame. Between a sync and the answer, the button is "not owned": no offer. A note set before a link cut follows the existing rule: link down ends the offer.
+Nova asks once per sync, as today. The refusal writes no EEPROM, so asking again costs one frame. The refusal is stored as the sync generation in which it came, and compared; no event has to clear it. Between a sync and the answer, the button is "not owned": no offer. A note set before a link cut follows the existing rule: link down ends the offer.
 
 ### D4 One predicate for the three rules
 `no_local_press()`: owned or absent. The state keeps `button_owned`, whose meaning does not change. For the user pause, absent goes to the safer side: the pause holds.
@@ -40,11 +40,14 @@ Nova asks once per sync, as today. The refusal writes no EEPROM, so asking again
 ### D5 The hand-over itself does not change
 Only the condition of the offer does. The note, its number, the reset cause, the boot lock check, the 15 s limit and the 30 s before a `$FE` stay.
 
-### D6 The controller model follows F1
-`btn_menu = false` now means that presses do nothing. The tests that need a live button that Nova does not own use a controller that accepts the command and keeps its flag, which is what "not followed" is for.
+### D6 The controller model follows F1 and F2
+`btn_menu = false` now means that presses do nothing. A third model, an old version, refuses the command and has a live button: it holds the generation check of D2. The tests that need a live button that Nova does not own use a controller that accepts the command and keeps its flag, which is what "not followed" is for.
 
 ### D7 One version prefix accepted, not any
-Only `D` is known, from the build files of the controller. The text shown stays as received. Taken over from `m3-controller-health`, because this change decides by the generation.
+Only `D` is known, from the build files of the controller. The text shown stays as received. From generation 9 on only: development builds of 8.x already have the boot lock flag 0x2000, which only the v9 table reads, so they stay unknown. Taken over from `m3-controller-health`, because this change decides by the generation.
+
+### D8 Silence is not "not followed"
+Three lost answers used to end as "not followed", after which Nova does not ask again until it restarts. A request without any `$OK` now ends as failed, and the next sync asks again.
 
 ## Failure modes
 
@@ -56,6 +59,11 @@ Only `D` is known, from the build files of the controller. The text shown stays 
 | Nova crashes before the button is known | external stop, as today |
 | Controller restarts while Nova is down | awake, or its boot lock shows: no takeover, as today |
 | Controller flashed with a build that has a button, while Nova is down | it restarts, so the line above applies |
+| `$NK` later than the 2 s timeout | a stale reply, ignored; `$FF` is sent again after a `$GE` |
+| Another feature request in progress | not owned until the next sync. Nothing else asks today; `m3-cable-current-detection` must ask for the button first |
+| Link cut after the refusal | no offer until the next sync has its own refusal and the pause is confirmed again |
+| Restart at the end of an update | the update pause is Nova's own and is offered like any other |
+| The update that installs this change | the running image offers nothing: a pause at that moment still needs one Resume |
 | Several restarts of Nova in a row | each one needs a confirmed pause and a new refusal before it offers again, as today |
 
 ## Risks / Trade-offs

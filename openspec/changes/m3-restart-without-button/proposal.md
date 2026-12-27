@@ -30,6 +30,7 @@ None.
 
 - `charge-control`: what a controller without a button is, and the rules that required an owned button.
 - `rapi-protocol`: versions with a "D" prefix.
+- `firmware-update`: the note after an update on a controller without a button.
 - `rapi-link`: a refused feature write is told apart from a refused reading.
 
 ## Safety impact

@@ -380,7 +380,7 @@ fn scenario_development_build() {
         }
     );
     assert_eq!(Variant::parse("D9.0.0"), Variant::parse("9.0.0"));
-    for other in ["X9.0.0", "D", "DD9.0.0", "d9.0.0"] {
+    for other in ["X9.0.0", "D", "DD9.0.0", "d9.0.0", "D8.5.0"] {
         assert_eq!(Variant::parse(other), Variant::Unknown, "{other}");
     }
 }
