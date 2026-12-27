@@ -96,7 +96,7 @@ For daily problems, see the [troubleshooting guide](troubleshooting.md).
 
 | On the Settings screen | What you find there | Password |
 |---|---|---|
-| **Charger status** | total energy, temperature, network, versions, warnings | no |
+| **Charger status** | total energy, temperature, [charger health](troubleshooting.md#the-charger-health), network, versions, warnings | no |
 | **Preferences** (on the screen itself) | **Language** and **Theme**: **Automatic**, **Light** or **Dark** | no |
 | **Schedule** | [charge at the hours you choose](scheduled-charging.md) | no |
 | **Wi-Fi** | the network in use; changing it | to change |

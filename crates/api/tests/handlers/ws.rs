@@ -532,7 +532,7 @@ fn the_worst_case_state_frame_fits_the_frame_buffer() {
         clock_jumped: true,
         storage_read_only: true,
         last_update_failed: false,
-        safety_check_disabled: false,
+        safety_check_disabled: true,
         pin_status: PinStatus::RecoveryRequired,
         commissioned: true,
         // An update under way, every field at its widest (`m1-ota` D2).
@@ -1332,8 +1332,7 @@ fn the_worst_case_info_frame_fits_the_frame_buffer() {
         .poll(0, &snapshot(0, 16_000, 0), &context(), info, &mut buf)
         .expect("fits")
         .expect("an info");
-    // Control characters are `\u0001` (6 B) in the controller strings: still within the design's
-    // 700 B per message, and far inside the buffer. The worst join outcome (number 4294967295,
+    // Control characters are `\u0001` (6 B) in the controller strings: far inside the buffer. The worst join outcome (number 4294967295,
     // `wrong_password`) adds 70 B: 844 B before `m1-setup-network` 1.6, 914 B with it, 1,166 B with
     // the controller health (`m3-controller-health`).
     assert!(len <= 1200, "{len} bytes");

@@ -96,7 +96,7 @@ Pour les problèmes du quotidien, voyez le [guide de dépannage](troubleshooting
 
 | Sur l’écran Réglages | Ce qu’on y trouve | Mot de passe |
 |---|---|---|
-| **État de la borne** | énergie totale, température, réseau, versions, avertissements | non |
+| **État de la borne** | énergie totale, température, [santé de la borne](troubleshooting.md#la-santé-de-la-borne), réseau, versions, avertissements | non |
 | **Préférences** (sur l’écran même) | **Langue** et **Thème** : **Automatique**, **Clair** ou **Sombre** | non |
 | **Programmation** | [charger aux heures que vous choisissez](scheduled-charging.md) | non |
 | **Wi-Fi** | le réseau utilisé ; en changer | pour changer |

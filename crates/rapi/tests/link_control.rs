@@ -7,8 +7,8 @@ mod link_support;
 use link_support::{line, FakeController, FrontButton, Harness, Override};
 use rapi::link::variant::{auto_start_disabled, pp_auto_ampacity_active};
 use rapi::link::{
-    Family, Fault, FeatureOutcome, Health, LinkConfig, LinkEvent, Rejected, SafetyCheck, Snapshot,
-    Start, TargetKind,
+    CheckState, Family, Fault, FeatureOutcome, Health, LinkConfig, LinkEvent, Rejected,
+    SafetyCheck, Snapshot, Start, TargetKind,
 };
 use rapi::typed::Variant;
 use rapi::Feature;
@@ -31,6 +31,13 @@ fn wake(current_a: u8) -> TargetKind {
         current_a,
         start: Start::Wake,
     }
+}
+
+fn checks_off(h: &Harness) -> Vec<SafetyCheck> {
+    SafetyCheck::ALL
+        .into_iter()
+        .filter(|c| h.link.snapshot().check_state(*c) == CheckState::Off)
+        .collect()
 }
 
 fn index_of(h: &Harness, from: usize, body: &str) -> Option<usize> {
@@ -465,7 +472,7 @@ fn scenario_bit_0x0040_on_each_generation() {
     let h = Harness::started(ctl, None);
     assert_eq!(h.link.snapshot().family(), Family::V8);
     assert!(!h.link.snapshot().pp_auto_ampacity_active());
-    assert!(h.link.snapshot().disabled_safety_checks().is_empty());
+    assert!(checks_off(&h).is_empty());
 }
 
 #[test]
@@ -475,10 +482,7 @@ fn scenario_ground_check_disabled_on_the_controller() {
     let mut h = Harness::started(ctl, Some(RUN_16));
     let warning = LinkEvent::SafetyCheckDisabled(SafetyCheck::Ground);
     assert!(h.has_event(warning));
-    assert_eq!(
-        h.link.snapshot().disabled_safety_checks().as_slice(),
-        [SafetyCheck::Ground]
-    );
+    assert_eq!(checks_off(&h), [SafetyCheck::Ground]);
     h.advance(30_000);
     assert!(h.bodies().iter().all(|b| !b.starts_with("FF")));
     assert_eq!(h.ctl.ge_flags, 0x0008, "left as is");
@@ -511,10 +515,7 @@ fn scenario_development_build_of_generation_8() {
     ctl.ge_flags = 0x2000;
     let h = Harness::started(ctl, None);
     assert_eq!(h.link.snapshot().variant(), Variant::Unknown);
-    assert_eq!(
-        h.link.snapshot().disabled_safety_checks().as_slice(),
-        [SafetyCheck::BootLock]
-    );
+    assert_eq!(checks_off(&h), [SafetyCheck::BootLock]);
 }
 
 #[test]
@@ -570,10 +571,7 @@ fn untested_version_still_reports_disabled_safety_checks() {
     let h = Harness::started(ctl, Some(RUN_16));
     assert!(h.has_event(LinkEvent::UntestedController));
     assert!(h.has_event(LinkEvent::SafetyCheckDisabled(SafetyCheck::Ground)));
-    assert_eq!(
-        h.link.snapshot().disabled_safety_checks().as_slice(),
-        &[SafetyCheck::Ground]
-    );
+    assert_eq!(checks_off(&h), [SafetyCheck::Ground]);
 }
 
 #[test]

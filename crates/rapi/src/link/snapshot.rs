@@ -72,18 +72,6 @@ impl Snapshot {
         Family::of(&self.variant())
     }
 
-    /// Safety checks the last `$GE` shows disabled, read with the nearest known table.
-    pub fn disabled_safety_checks(&self) -> heapless::Vec<SafetyCheck, 8> {
-        let mut out = heapless::Vec::new();
-        if let Some(s) = &self.settings {
-            for check in variant::disabled_safety_checks(self.family(), s.value.flags) {
-                // Cannot fail: the table has exactly 8 safety rows.
-                let _ = out.push(check);
-            }
-        }
-        out
-    }
-
     /// What the last `$GE` tells of `check`, on the build it was read from.
     pub fn check_state(&self, check: SafetyCheck) -> CheckState {
         match (&self.settings, &self.settings_variant) {
