@@ -58,6 +58,11 @@
 //! that follow the car. More oracles: a resume is accepted only with every gate open or closed by
 //! the solar cap alone, the solar current is set before any wake, and the bound of the end state
 //! holds the solar cap. A resume that waits for the sun ends the external stop for good.
+//!
+//! Change `m3-restart-without-button` task 1.4: every property runs on the four kinds of front
+//! button ([`FrontButton`]). More oracles: a pause is offered for a hand-over, and the boot lock
+//! released, only where no press acts on the controller, and once Nova knows that there is no
+//! button a wake of the controller ends no user pause.
 mod charger_support;
 #[path = "../../rapi/tests/link_support/mod.rs"]
 mod link_support;
@@ -322,12 +327,12 @@ fn resync_op() -> impl Strategy<Value = Op> {
 fn controller() -> impl Strategy<Value = FakeController> {
     (
         any::<bool>(),
-        any::<bool>(),
+        prop::sample::select(FrontButton::ALL.to_vec()),
         any::<bool>(),
         any::<bool>(),
         any::<bool>(),
     )
-        .prop_map(|(boot_lock, owned, at_before_reply, late_at, idle)| {
+        .prop_map(|(boot_lock, button, at_before_reply, late_at, idle)| {
             let mut ctl = if idle {
                 FakeController::idle_v9()
             } else {
@@ -335,11 +340,10 @@ fn controller() -> impl Strategy<Value = FakeController> {
             };
             ctl.at_events = true;
             ctl.boot_lock_enabled = boot_lock;
-            ctl.button = if owned {
-                FrontButton::Obeys
-            } else {
-                FrontButton::Kept
-            };
+            ctl.button = button;
+            if button == FrontButton::Old {
+                ctl.version = "7.1.3";
+            }
             ctl.at_before_reply = at_before_reply;
             ctl.late_at = late_at;
             ctl
@@ -622,6 +626,12 @@ fn apply(h: &mut ChargerHarness, op: Op) {
             }
         }
         Op::LocalSleep(cause) if running && matches!(h.ctl.state, 0x01..=0x03) => {
+            let absent = h.ctl.button == FrontButton::Absent;
+            let cause = if absent && cause == Cause::Button {
+                Cause::Own
+            } else {
+                cause
+            };
             let bytes = h.ctl.sleep_by_itself(h.now, cause);
             h.inject(&bytes);
         }
@@ -1424,6 +1434,7 @@ fn scenario_nova_crashes_never_end_a_stop_that_is_not_novas() {
         ("crash: pause offered, nothing while down", 1160),
         ("crash: pause offered, then a stop while down", 650),
         ("crash: stopped by a user or the controller", 4280),
+        ("crash: pause offered, no button", 830),
         ("opening: closure read", 2280),
         ("opening: only Nova's own wake known", 540),
         ("opening: Nova's own wake, 0xFE read before and after", 125),

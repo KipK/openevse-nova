@@ -164,6 +164,9 @@ impl ChargerHarness {
             (false, false, _, true) => "crash: Nova's pause, not offered",
             (false, false, _, false) => "crash: awake",
         });
+        if offered && self.ctl.button == FrontButton::Absent {
+            self.hit("crash: pause offered, no button");
+        }
     }
 
     fn wait_without_nova(&mut self, ms: u64) {
