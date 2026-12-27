@@ -1,11 +1,15 @@
 ## ADDED Requirements
 
 ### Requirement: Status shows the charger health
-Status SHALL show the fault counters and the state of each safety check, with no control and no request of its own. A check that is not reported SHALL say so.
+Status SHALL show the fault counters and the state of each safety check, with no control and no request of its own. A check that is not reported SHALL say so. While the link is not up or the state is outdated, the panel SHALL say that these are the last known values.
 
 #### Scenario: Counters
 - **WHEN** the health holds 0 GFCI trips, 14 missing grounds and 0 stuck relays
 - **THEN** Status shows the three counts with their names
+
+#### Scenario: Controller lost
+- **WHEN** the link goes down after the health was read
+- **THEN** the panel keeps the values and says that they are the last known ones
 
 #### Scenario: GFCI self-test off
 - **WHEN** only the GFCI self-test is off

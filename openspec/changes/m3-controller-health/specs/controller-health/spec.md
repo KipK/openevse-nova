@@ -5,7 +5,7 @@ Defines what Nova reports about the controller's own protections: which safety c
 ## ADDED Requirements
 
 ### Requirement: Each safety check has a reported state
-Nova SHALL report each safety check of the controller (diode, ventilation, ground, stuck relay, GFCI self-test, temperature, over-current, boot lock) as on, off or not reported, from the settings flags read at the last sync or feature change. A check whose flag the controller generation does not have SHALL be not reported, never on.
+Nova SHALL report each safety check of the controller (diode, ventilation, ground, stuck relay, GFCI self-test, temperature, over-current, boot lock) as on, off or not reported, from the settings flags read at the last sync or feature change. A flag that says disabled SHALL give off. A flag that does not SHALL give on only for a tested controller version whose build has the check, otherwise not reported.
 
 #### Scenario: All checks on
 - **WHEN** a v9 controller reports no disabled check
@@ -14,6 +14,14 @@ Nova SHALL report each safety check of the controller (diode, ventilation, groun
 #### Scenario: Older controller
 - **WHEN** the controller is of generation 8
 - **THEN** over-current and boot lock are not reported
+
+#### Scenario: Build without a boot lock
+- **WHEN** the controller is `9.0.0.noWIFI` and reports no disabled check
+- **THEN** the boot lock is not reported and the seven others are on
+
+#### Scenario: Untested version
+- **WHEN** the version is unreadable or of an untested generation, and only the ground check is reported disabled
+- **THEN** the ground check is off, with its warning, and the seven others are not reported
 
 #### Scenario: Before the first sync
 - **WHEN** Nova has not read the settings since it started
@@ -55,6 +63,10 @@ Nova SHALL report the charge as reduced by temperature, with the current applied
 #### Scenario: Target already low
 - **WHEN** Nova asks for 6 A for the sun and the controller is at 66.0 °C and applies 6 A
 - **THEN** nothing is reported as reduced
+
+#### Scenario: Same commands hot or cold
+- **WHEN** the same sequence of events is played with a controller at 66.0 °C and at 30.0 °C, the current applied being the same
+- **THEN** the permitted current, the gates and the frames sent are the same
 
 #### Scenario: Current restored
 - **WHEN** the controller is back at the current Nova asked for

@@ -38,6 +38,15 @@ The widest state is 3,258 B in a buffer of 3,264 B, and an overflow silences the
 ### D4 Not a cap
 `limits.caps` has the rule "the minimum equals the permitted current". The reduction is not decided by Nova, so it stays out of it.
 
+### D5 `$GF` is a poll that cannot hold the link
+It is a `Poll`, not a resync `Step`: a step refused twice could end as an unsupported controller. A failed `$GF` moves its due time to its next period, so other answers come between two attempts and `consecutive_failures` starts again. The reading after a fault has its own due time, set at the first entry and cleared only when its `$GF` is sent: neither the resync nor the answer to an earlier `$GF` may move it.
+
+### D6 On only when it is known
+A disabled flag is certain; its absence is not. `9.0.0.noWIFI` is built without the boot lock, and an unknown version is read with the nearest table. Hence "not reported" in the spec. `variant::disabled_safety_checks` keeps every check: only `report_disabled_safety_checks` and the lasting warning leave the GFCI self-test out.
+
+### D7 The report cannot reach a command
+The rule runs only where the charger publishes its state, after the resolver, and nothing reads its result back. `current_applied_for` is copied into the snapshot when it is read, not at each place that changes it.
+
 ## Failure modes
 
 | Failure | Result |
@@ -45,7 +54,7 @@ The widest state is 3,258 B in a buffer of 3,264 B, and an overflow silences the
 | Link down, stall | no reduction reported; health keeps the last values, the link state is shown beside them |
 | Controller reboot | values read again in the resync |
 | `$GF` refused | last counts, or none; asked again at the next poll |
-| `$GF` not answered | the rules of any poll: tried again, link down after three failures in a row |
+| `$GF` not answered | one failure, asked again at the next poll: alone, it never takes the link down (D5) |
 | `$GP` stale, or core stalled | no reduction reported: a low current without its reason, as today |
 | Low current for another reason on a warm controller (6 A after a missed heartbeat, cable just plugged in) | wrong reason shown until the next answer, no effect on the charge |
 

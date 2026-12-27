@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Polling schedule
-While synced, Nova SHALL poll `$GG` every 1000 ms, `$GS` every 5000 ms, `$GP` every 30000 ms, and `$GC` every 5000 ms in states 0x02/0x03 and every 30000 ms otherwise, plus on every state change between unplugged and plugged. It SHALL poll `$GF` after every resync, 5000 ms after every entry into a fault state and every 300000 ms. Polls SHALL yield to every other command.
+While synced, Nova SHALL poll `$GG` every 1000 ms, `$GS` every 5000 ms, `$GP` every 30000 ms, and `$GC` every 5000 ms in states 0x02/0x03 and every 30000 ms otherwise, plus on every state change between unplugged and plugged. It SHALL poll `$GF` after every resync, 5000 ms after every entry into a fault state and every 300000 ms; a `$GF` that is refused or not answered SHALL wait for the next of these times. Polls SHALL yield to every other command.
 
 #### Scenario: Vehicle plugged in
 - **WHEN** an `$AT` reports a change from state 0x01 to 0x02
@@ -14,6 +14,18 @@ While synced, Nova SHALL poll `$GG` every 1000 ms, `$GS` every 5000 ms, `$GP` ev
 #### Scenario: Fault counters refused
 - **WHEN** `$GF` is answered `$NK`
 - **THEN** the link stays up and synced, and `$GF` is asked again only at its next poll
+
+#### Scenario: Fault counters never answered
+- **WHEN** the controller answers everything but `$GF`
+- **THEN** the link stays up and synced, and the pulses and the other polls keep their schedule
+
+#### Scenario: Fault already there at the resync
+- **WHEN** the resync finds the controller in a fault state
+- **THEN** `$GF` is sent once after the resync and again 5000 ms after the fault was seen
+
+#### Scenario: Fault that comes and goes
+- **WHEN** the controller enters a fault state every 3000 ms
+- **THEN** the first of these entries still leads to a `$GF` 5000 ms later
 
 ### Requirement: Disabled safety checks are reported
 After every resync Nova SHALL report, as a prominent warning, each controller safety check that `$GE` shows as disabled (diode, vent, ground, stuck relay, temperature, and on v9 over-current and boot lock). The GFI self-test SHALL NOT give a warning. Nova SHALL NOT change them automatically.
