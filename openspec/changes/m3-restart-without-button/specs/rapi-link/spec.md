@@ -16,7 +16,7 @@ A feature request SHALL end as "write refused by the controller" only when two `
 - **THEN** the request ends as "write refused by the controller"
 
 ### Requirement: A feature write without a verdict is not "not followed"
-A feature request SHALL end as "not followed" only when a `$FF` of it was answered `$OK`; with neither an `$OK` nor two refusals after its 3 attempts, it SHALL end as failed.
+A feature request SHALL end as "not followed" only when a `$FF` of it was answered `$OK`; with neither an `$OK` nor two refusals after its 3 attempts, and `$GE` still showing the old state, it SHALL end as failed.
 
 #### Scenario: No answer to any write
 - **WHEN** the three `$FF B 0` get no answer and `$GE` still shows the button enabled

@@ -14,7 +14,7 @@
 
 ## 2. End
 
-- [ ] 2.1 One code review by a read-only `senior-dev` and the `safety-reviewer` on the diff. Check: no open finding. Round of 2026-12-27: no high finding. Applied: a single refusal, or one next to an `$OK`, no longer counts (D9); the oracle of a held user pause keeps what Nova knew at each wake; step 3.1 (d)
+- [x] 2.1 One code review by a read-only `senior-dev` and the `safety-reviewer` on the diff. Check: no open finding. Round of 2026-12-27: no high finding. Applied: a single refusal, or one next to an `$OK`, no longer counts (D9); the oracle of a held user pause keeps what Nova knew at each wake; step 3.1 (d). The `safety-reviewer` then read the fixes: GO
 - [ ] 2.2 `tools/check.sh` on the final tree. The sentence on updates and restarts in the guides, if any, is still right. Check: every job passes [L1, L2]
 
 ## 3. Hardware
