@@ -64,7 +64,8 @@ Base and reference: `main` after `shared-json-codec`. Starting point: branch `pr
 
 ## 3. Hardware (owner)
 
-- [ ] 3.1 On the test charger: 20 settings saved in a row while the page and MQTT are connected, then one firmware update. Check: the uptime shows no restart other than the update's; after it, every setting read again has the value saved [L3]
+- [x] 3.1 On the test charger: 20 settings saved in a row while the page and MQTT are connected, then one firmware update. Check: the uptime shows no restart other than the update's; after it, every setting read again has the value saved [L3]
+      Result (2026-12-27, build `43fc58c`, updated to `bfd5036`): 20 saves (load shedding and solar settings) of 70 to 80 ms each, all read back; no restart; every setting the same after the update
 - [ ] 3.2 On the classic dev board, `test esp32` images before and after, with a controller or the simulator on the link, MQTT and the page connected. At least 3 runs of 10 min per image, `POST /debug/stats-reset` before each, the same script for all: limits PUTs (`applier_run_worst_us` moves on nothing else), other settings, commands, Off included. Check, on `/debug/stats` at the end of each run [L3]:
       - every run: `stuck_turns` and `hold_timeouts` 0, `gap_worst_ms` below 2,000, at least 8 KB of the main stack free (`main_total` - `main_used`), `control_used` noted;
       - worst of the runs after, against the worst before: `applier_run_worst_us` and `slots_run_worst_us` at most 10 µs more than the highest run before; `core0_lag_worst_us`, `snapshot_age_worst_ms`, `hold_answer_worst_us` and `holds_retried` within the spread of the runs before, or explained.

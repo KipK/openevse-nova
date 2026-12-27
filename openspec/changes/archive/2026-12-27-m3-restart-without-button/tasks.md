@@ -15,8 +15,13 @@
 ## 2. End
 
 - [x] 2.1 One code review by a read-only `senior-dev` and the `safety-reviewer` on the diff. Check: no open finding. Round of 2026-12-27: no high finding. Applied: a single refusal, or one next to an `$OK`, no longer counts (D9); the oracle of a held user pause keeps what Nova knew at each wake; step 3.1 (d). The `safety-reviewer` then read the fixes: GO
-- [ ] 2.2 `tools/check.sh` on the final tree. The sentence on updates and restarts in the guides, if any, is still right. Check: every job passes [L1, L2]
+- [x] 2.2 `tools/check.sh` on the final tree. The sentence on updates and restarts in the guides, if any, is still right. Check: every job passes [L1, L2]. Result (2026-12-27): all six jobs concerned pass (1,023 s), `release esp32` 1,240,848 B; the guides stay right
 
 ## 3. Hardware
 
-- [ ] 3.1 Test charger on 9.x, no vehicle, as in task 8.1 of `m2-pause-across-restart`: (a) load shedding stop, installer restart, limit raised: "paused by Nova" at the first reading, one `$FE`, no Resume; (b) the same with a user pause: "paused externally", no `$FE` for 5 min, then a Resume works; (c) an update during a stop, from an image that already contains this change; (d) a restart of the controller during a wait for a schedule slot: `$FS`, then `$SB` after the minimum off time, the controller still asleep, no `$FE` before the slot [L3]
+- [x] 3.1 Test charger on 9.x, no vehicle, as in task 8.1 of `m2-pause-across-restart`: (a) load shedding stop, installer restart, limit raised: "paused by Nova" at the first reading, one `$FE`, no Resume; (b) the same with a user pause: "paused externally", no `$FE` for 5 min, then a Resume works; (c) an update during a stop, from an image that already contains this change; (d) a restart of the controller during a wait for a schedule slot: `$FS`, then `$SB` after the minimum off time, the controller still asleep, no `$FE` before the slot [L3]
+      Result (2026-12-27, controller `D9.0.0.legacy`, no vehicle, build `bfd5036`): `$FF B 0` refused twice after a sync, no warning.
+      - (a) and (c): "paused by gate" at the first reading, no `$FE` before the limit was raised, then one `$FE` and no Resume.
+      - (b): "paused externally" for 5 min without `$FE`, then a Resume works.
+      - (d): the controller, restarted with `$FR` from the console, was paused again at once and woken once, 30 s after the slot opened. No `$SB`: the boot lock is disabled on this controller (`$GE` flag 0x2000), so the release without a button is verified at L1 only.
+      - The update that installed this change left "paused externally", as expected, and needed one Resume.

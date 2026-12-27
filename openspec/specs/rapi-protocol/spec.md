@@ -127,7 +127,7 @@ Nova SHALL decode the replies of `GV`, `GS`, `GG`, `GU`, `GC`, `GE`, `GF`, `GP`,
 - **THEN** that sensor decodes as absent, not as −256.0 °C
 
 ### Requirement: Controller variant detection
-Nova SHALL derive the controller generation and build variant from the `GV` reply: v8.x or v9.x, with suffix `.T2`, `.core`, `.legacy`, `.SAMD`, `.noWIFI`, `.EU` or none. Only a string that does not start with three numbers SHALL decode as "unknown variant", without failing; an unrecognised suffix keeps the generation, minor and patch.
+Nova SHALL derive the controller generation and build variant from the `GV` reply: three numbers, then a suffix `.T2`, `.core`, `.legacy`, `.SAMD`, `.noWIFI`, `.EU` or none. An unrecognised suffix SHALL keep the generation, minor and patch. One leading `D` (development build) SHALL be ignored for this from generation 9 on, and kept in the version shown. Any other string SHALL decode as "unknown variant", without failing.
 
 #### Scenario: EmonEVSE v8
 - **WHEN** the reply to `GV` is `$OK 8.2.3.T2 5.2.1`
@@ -144,6 +144,18 @@ Nova SHALL derive the controller generation and build variant from the `GV` repl
 #### Scenario: Unknown version string
 - **WHEN** the reply to `GV` is `$OK 7.1.3 5.0.1`
 - **THEN** the variant is generation 7, no suffix, flagged as untested
+
+#### Scenario: Development build
+- **WHEN** the reply to `GV` is `$OK D9.0.0.legacy 6.0.0`
+- **THEN** the variant is generation 9, minor 0, patch 0, suffix `.legacy`, tested, and the version shown is `D9.0.0.legacy`
+
+#### Scenario: Development build of generation 8
+- **WHEN** the reply to `GV` is `$OK D8.5.0 5.2.1` and `$GE` reports bit 0x2000
+- **THEN** it decodes as "unknown variant", the flags are read with the v9 table, and the disabled boot lock is reported
+
+#### Scenario: Other prefix
+- **WHEN** the reply to `GV` is `$OK X9.0.0 6.0.0`
+- **THEN** it decodes as "unknown variant", without failing
 
 ### Requirement: Robust decoding
 Decoding SHALL never panic and SHALL use bounded memory for any input byte sequence. Malformed frames SHALL produce a decode error.

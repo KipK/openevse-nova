@@ -159,11 +159,11 @@ After each resync, when the controller settings show its button enabled, Nova SH
 - **THEN** a "long press" event is emitted and no control frame is sent
 
 #### Scenario: Button cannot be disabled
-- **WHEN** `$FF B 0` is refused with `$NK` (controller built without `BTN_MENU`) and a local press later makes the controller report state 0xFE
+- **WHEN** `$FF B 0` is answered `$OK`, `$GE` still shows the button enabled after the last attempt, and a local press later makes the controller report state 0xFE
 - **THEN** a "controller button not under Nova control" warning was emitted and the stop is latched as external
 
 #### Scenario: Local resume ends a user pause
-- **WHEN** the button is not owned, the user paused with a pause command whose `$FS` was accepted in this controller boot, Nova read state 0xFE after that command, and a local press makes the controller report state 0x03
+- **WHEN** the controller has a button that Nova does not own, the user paused with a pause command whose `$FS` was accepted in this controller boot, Nova read state 0xFE after that command, and a local press makes the controller report state 0x03
 - **THEN** the user pause ends and no `$FS` is sent again
 
 #### Scenario: Controller wake does not end a user pause
@@ -553,7 +553,7 @@ The hand-over hint SHALL be discarded by a first state observation that does not
 - **THEN** that sleep is an external stop and no `$FE` is sent
 
 ### Requirement: Only a confirmed gate pause may be handed over
-Nova's charging core SHALL offer its pause for a hand-over only while the link is up, a fresh reading shows the controller sleeping with its boot lock released, Nova itself paused it for a closed gate (the dwell after it included), Nova owns the button, and a state reading received after the controller accepted Nova's latest `$FS` showed it sleeping. It SHALL NOT offer it during an external stop, a user pause, mode Off or a pending resume.
+Nova's charging core SHALL offer its pause for a hand-over only while the link is up, a fresh reading shows the controller sleeping with its boot lock released, Nova itself paused it for a closed gate (the dwell after it included), Nova owns the button or the button is absent, and a state reading received after the controller accepted Nova's latest `$FS` showed it sleeping. It SHALL NOT offer it during an external stop, a user pause, mode Off or a pending resume.
 
 #### Scenario: External stop latched before the gate closed
 - **WHEN** the controller was stopped locally, a gate then closes, and Nova's `$FS` is accepted by the sleeping controller
@@ -574,6 +574,22 @@ Nova's charging core SHALL offer its pause for a hand-over only while the link i
 #### Scenario: Pause before the boot lock is released
 - **WHEN** the controller rebooted, a gate has stayed closed since, and Nova's `$FS` is accepted and confirmed while the readings still show the boot lock
 - **THEN** the pause is not offered for a hand-over
+
+#### Scenario: Restart on a controller without a button
+- **WHEN** the button is absent, load shedding paused the charge, the pause is confirmed, Nova restarts, and load shedding then allows 16000 mA
+- **THEN** the status is "paused by Nova" from the first reading on, and one `$FE` is sent after the minimum off time and the dwell, without a user resume
+
+#### Scenario: Restart before the button is known
+- **WHEN** a gate pause is in force and `$FF B 0` has not been answered yet in this sync generation
+- **THEN** the pause is not offered for a hand-over
+
+#### Scenario: Button present and not owned
+- **WHEN** the controller keeps its button and Nova restarts during a gate pause
+- **THEN** there is no hand-over, and the new run reports "paused externally"
+
+#### Scenario: User pause on a controller without a button
+- **WHEN** the button is absent, the user paused the charge and Nova restarts
+- **THEN** the new run reports "paused externally" and sends no `$FE` until a resume
 
 ### Requirement: A Nova restart ends no stop that is not Nova's
 When the controller stays asleep across a Nova restart, planned or not, and a user pause, mode Off or an external stop reported to Nova was in force at the restart, Nova SHALL send no `$FE` until a resume decision made after the restart.
@@ -659,7 +675,7 @@ A 0xFE reading whose vflags show the relay closed (0x0040) SHALL start the off t
 - **THEN** a resume command at t = 29000 ms is refused as too soon, and one at t = 34000 ms is accepted
 
 ### Requirement: A user pause outlives an older wake
-While the button is not under Nova's control, a local press that wakes the controller SHALL end a user pause only if Nova read state 0xFE after it accepted the latest pause command. Otherwise the pause SHALL stay and Nova SHALL pause the controller again.
+While the controller has a button that is not under Nova's control, a local press that wakes the controller SHALL end a user pause only if Nova read state 0xFE after it accepted the latest pause command. Otherwise the pause SHALL stay and Nova SHALL pause the controller again.
 
 #### Scenario: Pause after a press whose report was lost
 - **WHEN** the button is not owned, the controller sleeps, a local press wakes it and its `$AT 03` is lost, and the user sends pause before the next state reading, which shows 0x03
@@ -755,7 +771,7 @@ While a charge waits for the sun, until its `$FE` is sent, a pause command SHALL
 - **THEN** it is a resume again, and the charge waits for the sun
 
 ### Requirement: The boot lock does not outlast a wait
-When Nova pauses a controller that shows its boot lock, and the only closed gates are a reached session limit or a wait for the sun or the schedule, with no user pause and no external stop, Nova SHALL ask for the release of the lock while the controller sleeps, once the minimum off time has passed. A controller whose delay timer is enabled SHALL keep its lock. This SHALL NOT be the end of the pause nor a start: `$FE` SHALL follow only by the resume rules. In every other case the lock SHALL stay.
+When Nova pauses a controller that shows its boot lock, only for a reached session limit or a wait for the sun or the schedule, with no user pause, no external stop, and a button that Nova owns or that is absent, Nova SHALL ask for the release of the lock while the controller sleeps, once the minimum off time has passed. A controller whose delay timer is enabled SHALL keep its lock. The pause SHALL go on: `$FE` SHALL follow only by the resume rules. In every other case the lock SHALL stay.
 
 #### Scenario: Power cut with a limit reached
 - **WHEN** power returns with a session limit reached, and the controller starts in state 0x00 with its boot lock
@@ -785,6 +801,14 @@ When Nova pauses a controller that shows its boot lock, and the only closed gate
 - **WHEN** power returns at 14:00 in mode Scheduled with a slot at 22:00, and the controller starts with its boot lock
 - **THEN** `$FS`, then `$SB` are sent, no `$FE` is sent before 22:00, and an unplug in the afternoon is seen
 
+#### Scenario: Power cut before a slot without a button
+- **WHEN** the button is absent, power returns at 14:00 in mode Scheduled with a slot at 22:00, and the controller starts with its boot lock
+- **THEN** `$FS`, then `$SB` are sent, and no `$FE` is sent before 22:00
+
+#### Scenario: Button present and not owned during a wait
+- **WHEN** the controller has a button that Nova does not own, and power returns in mode Scheduled before a slot
+- **THEN** no `$SB` is sent before the resume
+
 ### Requirement: A temporary limit ends at a wall-clock time
 A temporary limit SHALL end at an absolute wall-clock time and SHALL be refused while the wall clock is not set. When restored after a restart, a temporary limit above the permanent limit (a "raising temporary limit") SHALL be dropped (a wrong wall clock could otherwise extend it); a lower one SHALL apply as the lower of the permanent and temporary limits until a plausible wall clock (not earlier than the time the limit was set) is known, then until its end time. It SHALL never be extended.
 
@@ -807,3 +831,45 @@ A temporary limit SHALL end at an absolute wall-clock time and SHALL be refused 
 #### Scenario: Clock earlier than the set time
 - **WHEN** a restored temporary limit of 10000 mA was set at 1798758000 s, the permanent limit is 32000 mA, and the wall clock is set to 1767225600 s
 - **THEN** the user limit stays 10000 mA and the temporary limit is kept
+
+### Requirement: A controller without a front button is recognised
+Nova SHALL take the front button as absent only when, in the current sync generation, a controller of generation 8 or later answered `$FF B 0` twice with a `$NK` carrying the matching sequence id, and never with `$OK`. Anything else, silence and an unknown version included, SHALL NOT make it absent. An absent button SHALL be reported as not owned and SHALL NOT give the "controller button not under Nova control" warning.
+
+#### Scenario: Wi-Fi build of 9.x
+- **WHEN** a controller `9.0.0.legacy` answers `$FF B 0` twice with `$NK` and the matching sequence id
+- **THEN** the button is absent, `button_owned` is false and no warning is emitted
+
+#### Scenario: Reply lost
+- **WHEN** none of the attempts of `$FF B 0` gets an answer and `$GE` still shows the button enabled
+- **THEN** the button is not absent, and the rules for a button that Nova does not own apply
+
+#### Scenario: Button that stays with the controller
+- **WHEN** `$FF B 0` is answered `$OK` three times and `$GE` still shows the button enabled
+- **THEN** the button is not absent and the warning is emitted
+
+#### Scenario: One false refusal
+- **WHEN** a controller whose button stays its own refuses one `$FF B 0` by mistake, a gate pauses the charge, Nova restarts, and meanwhile a person wakes then stops the controller with the button
+- **THEN** the pause was not offered, Nova reports "paused externally" and sends no `$FE` before a resume
+
+#### Scenario: Old or unknown version
+- **WHEN** a controller `7.1.3`, or one with a version that Nova cannot read, refuses `$FF B 0`
+- **THEN** the button is not absent
+
+#### Scenario: Controller replaced or restarted
+- **WHEN** the controller restarts after its button was found absent
+- **THEN** the button is not absent until the command is refused again in the new sync generation
+
+#### Scenario: Link cut and back
+- **WHEN** a gate pause is in force, the link is cut and synced again, and `$FF B 0` is refused again
+- **THEN** once Nova's pause is confirmed again, it is offered for a hand-over
+
+#### Scenario: Every reply lost, then a new sync
+- **WHEN** none of the attempts of `$FF B 0` gets an answer, and the link later syncs again
+- **THEN** `$FF B 0` is sent again in the new sync generation, and two matching `$NK` make the button absent
+
+### Requirement: No local wake without a button
+While the button is absent, a controller that reports an active state on its own during a user pause SHALL NOT end that pause: `$FS` SHALL be sent again within 1000 ms, as with a button that Nova owns.
+
+#### Scenario: Wake during a user pause
+- **WHEN** the button is absent, the user paused the charge and the controller reports state 0x03 on its own
+- **THEN** the user pause stays and `$FS` is sent again within 1000 ms

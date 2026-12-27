@@ -426,8 +426,12 @@ While the charging core offers its pause for a hand-over (`charge-control`, "Onl
 - **THEN** the next boot finds a valid note, reports "paused by Nova", and sends one `$FE` after the minimum off time and the dwell
 
 #### Scenario: Button not owned at the restart
-- **WHEN** a held Nova upload completes while the controller sleeps for the update gate only, and the controller button is not owned by Nova
+- **WHEN** a held Nova upload completes while the controller sleeps for the update gate only, and the controller has a button that Nova does not own
 - **THEN** there is no note, and the new image reports the sleeping controller as "paused externally"
+
+#### Scenario: Update on a controller without a button
+- **WHEN** a held Nova upload completes while the controller, whose button is absent, sleeps for the update gate only
+- **THEN** the new image reports "paused by Nova" and sends one `$FE` after the minimum off time and the dwell
 
 #### Scenario: Foreign-confirmed switch leaves no note
 - **WHEN** an upload with `confirm=foreign-image` switches and the unit restarts
