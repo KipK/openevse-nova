@@ -55,6 +55,6 @@ Steps 4 and 5 touch different crates, except `auth.rs`, and can change places. *
 
 ## 6. Hardware
 
-- [ ] 6.1 Test charger, no vehicle: on, then a controller restart, then off. Check: `$GE` on the console shows flag 0x0040 each time, the value survives the restart, and the controller reaches state 0x01 in mode Normal with the option on (0xFE could hide a failed start) [L3]
-- [ ] 6.2 With the owner, a vehicle and a removable cable of known rating: the cap `cable` shows the rating and the charge stays under it. Note the current shown in the first 5 s after plug-in [L3]
+- [x] 6.1 Test charger, no vehicle: on, then a controller restart, then off. Check: `$GE` on the console shows flag 0x0040 each time, the value survives the restart, and the controller reaches state 0x01 in mode Normal with the option on (0xFE could hide a failed start) [L3]. Done 2026-12-28 on `D9.0.0.legacy`, through the API and the console: 0x0040 set, still set after the restart, state 0x01 in Normal, then cleared
+- [x] 6.2 Moved to `v1-real-charger-validation` 2.6. With the owner, a vehicle and a removable cable of known rating: the cap `cable` shows the rating and the charge stays under it. Note the current shown in the first 5 s after plug-in [L3]
   This task holds back neither the other change nor the archive: if no vehicle is available by then, it goes to `v1-real-charger-validation`, task 2.6 (PP cable cap).

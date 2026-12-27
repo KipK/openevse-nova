@@ -75,7 +75,7 @@ Base: the branch of `m3-cable-current-detection` (C1) and `m3-controller-install
 
 ## 8. Hardware
 
-- [ ] 8.1 Test charger, with the owner: Settings on a phone and on a computer; Solar opened, used without the password, closed again; the update from an open Firmware page, then protected again. Check: each step does what its page says [L3]
+- [x] 8.1 Test charger, with the owner: Settings on a phone and on a computer; Solar opened, used without the password, closed again; the update from an open Firmware page, then protected again. Check: each step does what its page says [L3]. Done 2026-12-28 with a browser on the real charger, 390x844 and 1280x900, in French: every page opens, no sideways scroll, no console error; Solar opened, a value saved without the password, closed again; update 870a4ae to adf2d85 from an open Firmware page without a password in 57 s, then protected again; Network opened: the extra host names ask for the password alone
 
 ## Workflow follow-up
 
