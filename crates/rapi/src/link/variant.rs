@@ -80,6 +80,35 @@ pub enum SafetyCheck {
     BootLock,
 }
 
+impl SafetyCheck {
+    pub const ALL: [SafetyCheck; 8] = [
+        SafetyCheck::Diode,
+        SafetyCheck::Vent,
+        SafetyCheck::Ground,
+        SafetyCheck::StuckRelay,
+        SafetyCheck::GfiSelfTest,
+        SafetyCheck::Temperature,
+        SafetyCheck::OverCurrent,
+        SafetyCheck::BootLock,
+    ];
+
+    /// Every check but the GFI self-test, which a circuit with its own GFCI does not need (owner
+    /// decision, 2026-12-26).
+    pub fn warns_when_off(self) -> bool {
+        self != SafetyCheck::GfiSelfTest
+    }
+}
+
+/// What Nova knows of a safety check (change `m3-controller-health`, design D6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckState {
+    On,
+    Off,
+    /// Not read yet, absent from this build, or not shown disabled by a build that Nova does not
+    /// know: it may not have the check.
+    NotReported,
+}
+
 /// One row of the feature table: `$FF` letter is in the codec, the rest is here.
 struct FeatureRow {
     feature: Feature,
@@ -215,6 +244,33 @@ pub fn disabled_safety_checks(
         let check = r.safety?;
         (feature_enabled(family, flags, r.feature) == Some(false)).then_some(check)
     })
+}
+
+/// The state of `check` by `$GE` flags. A flag that says disabled is certain; its absence shows a
+/// check only on a build known to have it.
+pub fn check_state(variant: &Variant, flags: u16, check: SafetyCheck) -> CheckState {
+    let enabled = FEATURES
+        .iter()
+        .find(|r| r.safety == Some(check))
+        .and_then(|r| feature_enabled(Family::of(variant), flags, r.feature));
+    match enabled {
+        Some(false) => CheckState::Off,
+        Some(true) if built_with(variant, check) => CheckState::On,
+        _ => CheckState::NotReported,
+    }
+}
+
+/// The build is one that Nova knows, and `check` is compiled in if its generation has it. Only
+/// `.noWIFI` leaves one out: `-UBOOTLOCK` (v9 `targets/m328p/platformio.ini` `[env:m328p_noWiFi]`).
+fn built_with(variant: &Variant, check: SafetyCheck) -> bool {
+    let Variant::Known { suffix, tested, .. } = variant else {
+        return false;
+    };
+    match suffix {
+        Suffix::Other => false,
+        Suffix::NoWifi => *tested && check != SafetyCheck::BootLock,
+        _ => *tested,
+    }
 }
 
 #[cfg(test)]

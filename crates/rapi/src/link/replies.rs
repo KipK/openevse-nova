@@ -7,8 +7,9 @@ use super::variant;
 use super::voltage::Reading;
 use super::{
     after, BootLockRefusal, FailReason, Fault, FeatureOutcome, InFlight, JustDone, Link, LinkEvent,
-    Phase, RunState, TargetKind, COMMS_LOSS, HEARTBEAT_FALLBACK_A, RESYNC_REPEAT_MS, STATE_BOOT,
-    STATE_CHARGING, STATE_SLEEPING, VFLAG_BOOT_LOCK, VFLAG_DELAY_TIMER,
+    Phase, RunState, TargetKind, COMMS_LOSS, FAULT_READ_DELAY_MS, HEARTBEAT_FALLBACK_A,
+    RESYNC_REPEAT_MS, STATE_BOOT, STATE_CHARGING, STATE_SLEEPING, VFLAG_BOOT_LOCK,
+    VFLAG_DELAY_TIMER,
 };
 use crate::decode::{correlate, Correlation, DecodeError, Event, Inbound, Reply, ReplyKind};
 use crate::typed::{self, BootLock, CurrentResult};
@@ -406,7 +407,8 @@ impl Link {
 
     /// Spec "Disabled safety checks are reported": warn only (owner decision Q2).
     fn report_disabled_safety_checks(&mut self, flags: u16) {
-        for check in variant::disabled_safety_checks(self.snapshot.family(), flags) {
+        let disabled = variant::disabled_safety_checks(self.snapshot.family(), flags);
+        for check in disabled.filter(|c| c.warns_when_off()) {
             self.emit(LinkEvent::SafetyCheckDisabled(check));
         }
     }
@@ -436,6 +438,9 @@ impl Link {
         self.boot.recheck_below = true;
         if is_fault_state(state) {
             self.emit(LinkEvent::Fault(Fault::ControllerState { state }));
+            // Kept at the first entry: a fault that comes and goes would push it back for ever.
+            self.fault_read_at_ms
+                .get_or_insert(after(now, FAULT_READ_DELAY_MS));
         }
         let gc = Poll::CurrentRange.index();
         let plug_change =
@@ -522,6 +527,9 @@ impl Link {
                 self.snapshot.temperatures = observed(typed::temperatures(data)?, now);
             }
             Poll::CurrentRange => self.observe_current_range(typed::current_range(data)?),
+            Poll::FaultCounters => {
+                self.snapshot.fault_counters = observed(typed::fault_counters(data)?, now);
+            }
         }
         Ok(())
     }

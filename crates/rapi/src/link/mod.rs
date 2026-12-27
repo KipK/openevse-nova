@@ -64,7 +64,7 @@ pub use types::{
     BootLockRefusal, CommandKind, Counters, FailReason, Fault, FeatureOutcome, Health, LinkEvent,
     Rejected, RequestId, RunCommand, RunOp, RunOutcome, Start, Target, TargetKind,
 };
-pub use variant::{Family, SafetyCheck};
+pub use variant::{CheckState, Family, SafetyCheck};
 
 use crate::frame::{encode, EncodeError, Frame, SeqId};
 use crate::reader::LineReader;
@@ -88,6 +88,9 @@ const STATE_DISABLED: u8 = 0xFF;
 /// Minimum spacing between a failed or refused `$GS` and the next one (spec "Pause only on
 /// a current state reading").
 const STATE_READ_RETRY_MS: u64 = 1000;
+/// Wait before the `$GF` that follows a fault: v9 counts a missing ground only after 2 s in the fault
+/// (`NO_GND_RECORD_DELAY`; change `m3-controller-health`, F8, D5).
+const FAULT_READ_DELAY_MS: u64 = 5000;
 /// Greatest age, from its `$GS`, of the reading behind a `$SB` under a pause: a `$SB` that crosses
 /// an unseen reset starts a charge that nobody asked for (change `m2-session-limits`, D4b).
 const RELEASE_READING_MAX_AGE_MS: u64 = 1000;
@@ -262,6 +265,10 @@ pub struct Link {
     reboot_resend: Option<TargetKind>,
     boot: BootState,
     poll_due_ms: [u64; Poll::ALL.len()],
+    /// The `$GF` that follows a fault is due then, whatever `poll_due_ms` says: neither a resync
+    /// nor the answer to an earlier `$GF` moves it, only a `$GF` sent from that time on ends it
+    /// (change `m3-controller-health`, design D5).
+    fault_read_at_ms: Option<u64>,
     snapshot: Snapshot,
     /// Last `$SC n V` sent (value, time): rate limit of above-target corrections.
     last_current_cmd: Option<(u8, u64)>,
@@ -322,6 +329,7 @@ impl Link {
             reboot_resend: None,
             boot: BootState::default(),
             poll_due_ms: [0; Poll::ALL.len()],
+            fault_read_at_ms: None,
             snapshot: Snapshot::default(),
             last_current_cmd: None,
             last_run_cmd_ms: None,
@@ -494,6 +502,14 @@ impl Link {
         &self.snapshot
     }
 
+    /// The target current of the last `$SC n V` that the controller answered to with the current it
+    /// applies, `None` when Nova does not know what the controller holds (no answer yet in this
+    /// generation, a failure, a reboot). The current applied is [`Snapshot::capacity_a`]. For display
+    /// only (change `m3-controller-health`, design D7).
+    pub fn current_applied_for(&self) -> Option<u8> {
+        self.boot.current_applied_for
+    }
+
     pub fn health(&self) -> Health {
         match self.phase {
             Phase::Resync(_) => Health::Syncing,
@@ -565,6 +581,11 @@ impl Link {
                 }
             }
             Op::Poll(Poll::Status) => self.state_read_failed(),
+            // Not due again at once: other answers come before the next one, so that a controller
+            // that never answers it does not take the link down (design D5).
+            Op::Poll(poll @ Poll::FaultCounters) => {
+                self.poll_due_ms[poll.index()] = after(self.now_ms, self.poll_period_ms(poll));
+            }
             Op::SetVoltage { mv, resync: false } => self.voltage_unanswered(mv),
             Op::EnergyRead => self.energy_attempt_failed(),
             Op::Console => {
@@ -699,7 +720,7 @@ impl Link {
             let due = match poll {
                 // Just read by the resync.
                 Poll::Status | Poll::CurrentRange => after(self.now_ms, self.poll_period_ms(poll)),
-                Poll::Meter | Poll::Temperatures => self.now_ms,
+                Poll::Meter | Poll::Temperatures | Poll::FaultCounters => self.now_ms,
             };
             self.poll_due_ms[poll.index()] = due;
         }
@@ -714,6 +735,7 @@ impl Link {
             Poll::Meter => p.meter_ms,
             Poll::Status => p.status_ms,
             Poll::Temperatures => p.temperatures_ms,
+            Poll::FaultCounters => p.fault_counters_ms,
             Poll::CurrentRange => {
                 let state = self.snapshot.state.map(|s| s.value);
                 if matches!(state, Some(0x02 | 0x03)) {
@@ -1001,11 +1023,13 @@ impl Link {
             .min_by_key(|p| self.poll_ready_at(*p))
     }
 
-    /// A poll's due time; a `$GS` also waits for the retry spacing after a failed one.
+    /// A poll's due time. A `$GS` also waits for the retry spacing after a failed one; a `$GF` is due
+    /// earlier after a fault.
     fn poll_ready_at(&self, poll: Poll) -> u64 {
         let due = self.poll_due_ms[poll.index()];
         match poll {
             Poll::Status => due.max(self.state_read_retry_at_ms),
+            Poll::FaultCounters => self.fault_read_at_ms.map_or(due, |at| due.min(at)),
             _ => due,
         }
     }

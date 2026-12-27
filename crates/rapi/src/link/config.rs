@@ -16,6 +16,8 @@ pub struct PollPeriods {
     pub current_range_active_ms: u32,
     /// `$GC` otherwise.
     pub current_range_idle_ms: u32,
+    /// `$GF` (fault counters). Also read soon after a fault, whatever this period.
+    pub fault_counters_ms: u32,
 }
 
 impl Default for PollPeriods {
@@ -26,6 +28,7 @@ impl Default for PollPeriods {
             temperatures_ms: 30_000,
             current_range_active_ms: 5000,
             current_range_idle_ms: 30_000,
+            fault_counters_ms: 300_000,
         }
     }
 }
@@ -89,6 +92,7 @@ impl LinkConfig {
             &mut p.temperatures_ms,
             &mut p.current_range_active_ms,
             &mut p.current_range_idle_ms,
+            &mut p.fault_counters_ms,
         ] {
             *period = (*period).max(1);
         }

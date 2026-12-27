@@ -107,6 +107,7 @@ pub enum CommandKind {
     GetMeter,
     GetEnergy,
     GetTemperatures,
+    GetFaultCounters,
     SetCurrent {
         current_a: u8,
     },
@@ -218,9 +219,9 @@ pub enum LinkEvent {
     },
     /// No current-generation target refreshed within the target TTL: pulses stopped.
     TargetStale,
-    /// Resync `$GE` shows a controller safety check disabled. Reported after every
-    /// resync, never acted upon (owner decision Q2). Also in
-    /// [`Snapshot::disabled_safety_checks`](super::Snapshot::disabled_safety_checks).
+    /// Resync `$GE` shows a controller safety check disabled, one that
+    /// [warrants a warning](SafetyCheck::warns_when_off). Reported after every resync, never acted
+    /// upon (owner decision Q2). [`Snapshot::check_state`](super::Snapshot::check_state) tells all.
     SafetyCheckDisabled(SafetyCheck),
     /// `$GV` reports a version outside the tested generations (8, 9) or none parseable:
     /// everything still runs and `$GE` flags are read with the nearest known table (D10).

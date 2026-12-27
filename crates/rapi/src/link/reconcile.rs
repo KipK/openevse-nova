@@ -356,6 +356,10 @@ impl Link {
                 self.console_status_sent();
                 self.status_sends = self.status_sends.wrapping_add(1);
             }
+            Op::Poll(Poll::FaultCounters) => {
+                // One sent before that time may not count the fault yet.
+                self.fault_read_at_ms = self.fault_read_at_ms.filter(|at| *at > self.now_ms);
+            }
             _ => {}
         }
     }

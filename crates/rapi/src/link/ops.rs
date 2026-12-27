@@ -21,14 +21,16 @@ pub(crate) enum Poll {
     Status,
     Temperatures,
     CurrentRange,
+    FaultCounters,
 }
 
 impl Poll {
-    pub(crate) const ALL: [Poll; 4] = [
+    pub(crate) const ALL: [Poll; 5] = [
         Poll::Meter,
         Poll::Status,
         Poll::Temperatures,
         Poll::CurrentRange,
+        Poll::FaultCounters,
     ];
 
     pub(crate) fn index(self) -> usize {
@@ -100,6 +102,7 @@ impl Op {
             Op::Poll(Poll::Meter) => Command::GetMeter,
             Op::EnergyRead => Command::GetEnergy,
             Op::Poll(Poll::Temperatures) => Command::GetTemperatures,
+            Op::Poll(Poll::FaultCounters) => Command::GetFaultCounters,
             Op::Console => return None,
         })
     }
@@ -126,6 +129,7 @@ impl Op {
             Op::Poll(Poll::Meter) => CommandKind::GetMeter,
             Op::EnergyRead => CommandKind::GetEnergy,
             Op::Poll(Poll::Temperatures) => CommandKind::GetTemperatures,
+            Op::Poll(Poll::FaultCounters) => CommandKind::GetFaultCounters,
             Op::Console => CommandKind::Console,
         }
     }

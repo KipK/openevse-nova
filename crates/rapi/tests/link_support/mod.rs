@@ -161,6 +161,10 @@ pub struct FakeController {
     pub state: u8,
     pub elapsed_s: u32,
     pub ge_flags: u16,
+    /// `$GF`: GFI trips, missing grounds, stuck relays.
+    pub fault_counts: [u32; 3],
+    /// `$GP`: DS3231, MCP9808, TMP007, in 0.1 °C (-2560: absent).
+    pub temperatures_dc: [i16; 3],
     /// Command names answered `$NK :SS` (not compiled in).
     pub absent: Vec<&'static str>,
     /// Ground truth: `$NK` with a sequence id given to a `$GV`, `$GE`, `$GC` or `$GS`, all of which
@@ -285,6 +289,8 @@ impl FakeController {
             state: 0x03,
             elapsed_s: 100,
             ge_flags: 0,
+            fault_counts: [0; 3],
+            temperatures_dc: [250, -2560, -2560],
             absent: Vec::new(),
             refused_reads: 0,
             mute: false,
@@ -947,7 +953,14 @@ impl FakeController {
                 (true, format!("{ma} {mv}"))
             }
             ["GU"] => (true, "3600 12".to_string()),
-            ["GP"] => (true, "250 -2560 -2560".to_string()),
+            ["GP"] => {
+                let [a, b, c] = self.temperatures_dc;
+                (true, format!("{a} {b} {c}"))
+            }
+            ["GF"] => {
+                let [a, b, c] = self.fault_counts;
+                (true, format!("{a:x} {b:x} {c:x}"))
+            }
             ["SC", n, "V"] => {
                 let n: u8 = n.parse().unwrap();
                 if n > self.max_a() {

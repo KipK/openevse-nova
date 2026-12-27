@@ -1,6 +1,6 @@
 use super::types::RunCommand;
-use super::variant::{self, Family, SafetyCheck};
-use crate::typed::{CurrentRange, Meter, Settings, Temperatures, Variant, Version};
+use super::variant::{self, CheckState, Family, SafetyCheck};
+use crate::typed::{CurrentRange, FaultCounters, Meter, Settings, Temperatures, Variant, Version};
 
 /// A value with the monotonic time of its last observation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +44,8 @@ pub struct Snapshot {
     pub settings: Option<Observed<Settings>>,
     pub meter: Option<Observed<Meter>>,
     pub temperatures: Option<Observed<Temperatures>>,
+    /// The last `$GF` answered; a refused or failed one leaves it.
+    pub fault_counters: Option<Observed<FaultCounters>>,
     /// Latest `$FS`/`$FE` of the current controller boot, including the re-send after
     /// `$AB`. Cleared by an `$AT` reporting state 0x00 (sent at every controller boot,
     /// before `$AB`), by `$AB` and by a detected lost reboot; kept while the link is down.
@@ -77,6 +79,13 @@ impl Snapshot {
             }
         }
         out
+    }
+
+    /// What the last `$GE` tells of `check`.
+    pub fn check_state(&self, check: SafetyCheck) -> CheckState {
+        self.settings.as_ref().map_or(CheckState::NotReported, |s| {
+            variant::check_state(&self.variant(), s.value.flags, check)
+        })
     }
 
     /// Whether PP auto-ampacity clamps the controller maximum (D10 "PP active").
