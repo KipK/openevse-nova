@@ -8,7 +8,6 @@ Nova hides what the controller knows about its own health. The fault counters ar
 - Status gets a "Charger health" panel, read only: the three counters and the state of each safety check.
 - A lasting warning is shown while a safety check is off. **The GFCI self-test is the exception** (owner decision, 2026-12-26): a circuit that already has its own GFCI does not need it. It is shown as off, without a warning.
 - When the controller lowers the current because of its temperature, the Charge screen says so, with the current applied. Home Assistant gets it through `warnings`.
-- A controller version that starts with "D" (`D9.0.0.legacy`, a development build) is understood as generation 9. Today Nova shows the text correctly but treats the version as unknown.
 - Every controller fault has a name in French and English, with its number.
 
 ## Out of scope
@@ -25,7 +24,6 @@ Nova hides what the controller knows about its own health. The fault counters ar
 ### Modified Capabilities
 
 - `rapi-link`: `$GF` joins the polls; the GFCI self-test leaves the prominent warnings.
-- `rapi-protocol`: versions with a "D" prefix.
 - `local-api`: health in `info`, thermal reduction and two warnings in the state.
 - `web-ui`: health panel, thermal reduction on the Charge screen, fault names.
 

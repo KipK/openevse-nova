@@ -35,9 +35,6 @@ Counters and checks change rarely; the state is sent every few seconds and its b
 ### D4 Not a cap
 `limits.caps` has the rule "the minimum equals the permitted current". The reduction is not decided by Nova, so it stays out of it.
 
-### D5 One prefix accepted, not any
-Only `D` is known, from the build files of the controller. The text shown stays as received. The fix comes in this change because the next ones decide by the generation.
-
 ## Failure modes
 
 | Failure | Result |

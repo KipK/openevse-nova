@@ -6,6 +6,7 @@ The same condition keeps the controller's boot lock closed during a wait after a
 
 ## What Changes
 
+- A controller version that starts with "D" (`D9.0.0.legacy`, a development build) is understood as generation 9. Today Nova shows the text correctly but treats the version as unknown.
 - Nova recognises a controller **without a working front button**: it refuses the button command itself, not only its effect.
 - On such a controller, the two rules above apply as when Nova owns the button.
 - A user pause is no longer ended by a controller that wakes by itself there: nobody can have pressed.
@@ -28,6 +29,7 @@ None.
 ### Modified Capabilities
 
 - `charge-control`: what a controller without a button is, and the rules that required an owned button.
+- `rapi-protocol`: versions with a "D" prefix.
 - `rapi-link`: a refused feature write is told apart from a refused reading.
 
 ## Safety impact

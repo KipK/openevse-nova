@@ -4,7 +4,6 @@
 
 ## 1. Core
 
-- [ ] 1.0 `rapi`: "D" prefix in `Variant::parse` (D5). Tests first: `D9.0.0.legacy`, `D9.0.0`, `X9.0.0`, `D`, `DD9.0.0`, and the cable detection active with flag 0x0040. Check: `cargo test -p rapi` [L1]
 - [ ] 1.1 `rapi`: `$GF` poll, counts in the snapshot, early `$GP`, GFI self-test out of the warnings. Tests first, from the scenarios of the delta. Check: `cargo test -p rapi` [L1]
 - [ ] 1.2 `evse-core`: thermal rule (D2) as a pure function, and the lasting `safety_check_disabled`. Tests: 24/12/6 A steps, hysteresis from 65.0 to 62.0 °C, low target, cable cap, `$SC` in flight, stale temperature. Check: `cargo test -p evse-core` [L1]
 - [ ] 1.3 `api`: `info`, state, warnings, `api/openapi.yaml`, size of the state buffer. Check: contract tests pass [L1]

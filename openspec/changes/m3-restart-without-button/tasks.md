@@ -1,12 +1,11 @@
-Base: after task 1.0 of `m3-controller-health` (version `D9.0.0.legacy` read as generation 9).
-
 ## 0. Gate
 
-- [ ] 0.1 On the test charger console, after a sync: the answer to `$FF B 0`, and `$AN` or nothing when the owner presses the front button. Check: `$NK` with the sequence id and no `$AN`, noted in the design; anything else reopens D1 [L3]
+- [x] 0.1 On the test charger, after a sync: the answer to `$FF B 0`. Result (2026-12-27): `$NK` with the sequence id (F9); there is no button to press (F8) [L3]
 - [ ] 0.2 One review of the design by the `safety-reviewer`, functional and technical points included. Check: no open high or medium finding
 
 ## 1. Implementation
 
+- [ ] 1.0 `rapi`: "D" prefix in `Variant::parse` (D7). Tests first: `D9.0.0.legacy`, `D9.0.0`, `X9.0.0`, `D`, `DD9.0.0`, and the cable detection active with flag 0x0040. Check: `cargo test -p rapi` [L1]
 - [ ] 1.1 Controller model (D6): no button when the letter is missing; a second model that accepts the command and keeps its flag. Move the "local button" tests to the second. Check: all `evse-core` tests pass on the present code [L1]
 - [ ] 1.2 `rapi`: outcome of a refused write (F6). Tests first. Check: `cargo test -p rapi` [L1]
 - [ ] 1.3 `evse-core`: the three states and `no_local_press()` (D1 to D4). Tests first, one per scenario; the table of `charger_hand_over.rs` gets the absent button. Check: they fail on the present code, then pass; taking a timeout, or a version 7, as absent each fail a test [L1]

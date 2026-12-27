@@ -1,4 +1,4 @@
-Base: after `m3-controller-health`: fault names, and the version `D9.0.0.legacy` read as generation 9.
+Base: after `m3-controller-health` (fault names) and `m3-restart-without-button` (version `D9.0.0.legacy` read as generation 9).
 
 ## 0. Gate
 

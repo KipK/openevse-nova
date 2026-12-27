@@ -11,7 +11,7 @@ The cap of the cable is done (`observe_current_range`, `limits.caps.cable`). Onl
 | F3 | Ratings read: 13, 20, 32 and 63 A. No resistor gives fault 0x10, a short circuit fault 0x0F; the charge is refused | `AutoCurrentCapacityController.cpp`, `DoPPError` |
 | F4 | The rating is read when the vehicle connects, then on a volatile `$SC` | same |
 | F5 | On 8.2, detection exists only in some builds, always on; bit 0x0040 means something else there | `variant.rs` |
-| F6 | The test charger runs `D9.0.0.legacy`, RAPI 6.0.0. `$FF P` was not tried on it yet. Until `m3-controller-health`, Nova takes this version as unknown, and the option would be refused | `GET /info`, 2026-12-26 |
+| F6 | The test charger runs `D9.0.0.legacy`, RAPI 6.0.0. `$FF P` was not tried on it yet. Until `m3-restart-without-button`, Nova takes this version as unknown, and the option would be refused | `GET /info`, 2026-12-26 |
 
 ## Goals / Non-Goals
 
