@@ -15,7 +15,7 @@ Il vous faut la borne sous tension, un téléphone ou un ordinateur, et le nom e
 3. Appuyez sur **Commencer la configuration**.
 4. **Créer le mot de passe installateur** : de 6 à 32 caractères, sans accents. Notez-le : [un mot de passe perdu se récupère difficilement](#mot-de-passe-installateur-perdu).
 5. **Mot de passe du point d’accès** : pour remplacer `openevse`, saisissez votre mot de passe d’au moins 8 caractères et appuyez sur **Confirmer le changement de mot de passe**. Ou appuyez sur **Passer cette étape**.
-6. **Maximum installateur** : saisissez le **Courant maximal (A)** que le circuit permet, par exemple `16`. Choisissez **Monophasé** ou **Triphasé** sous **Nombre de phases**. En cas de doute, demandez à l’électricien. Cochez **Je confirme la mise en service.** puis appuyez sur **Enregistrer**.
+6. **Maximum installateur** : saisissez le **Courant maximal du circuit (A)**, par exemple `16`. Choisissez **Monophasé** ou **Triphasé** sous **Nombre de phases**. En cas de doute, demandez à l’électricien. Cochez **Je confirme la mise en service.** puis appuyez sur **Enregistrer**.
 
    Si une voiture est branchée, la charge peut démarrer environ 60 secondes plus tard.
 
@@ -31,16 +31,16 @@ Il protège les réglages. Saisissez-le et appuyez sur **Déverrouiller**. Recha
 
 ## Choisir les pages qui demandent le mot de passe
 
-Au départ, toutes les pages de réglages demandent le mot de passe, sauf **Programmation**. Pour le changer, ouvrez **Réglages** > **Accès**, décochez la page sous **Pages protégées**, saisissez le mot de passe installateur et appuyez sur **Enregistrer**. **Accès** et **Installation électrique** le demandent toujours.
+Au départ, toutes les pages de réglages demandent le mot de passe, sauf **Programmation**. Pour le changer, ouvrez **Réglages** > **Accès**, décochez la page sous **Pages protégées**, saisissez le mot de passe installateur et appuyez sur **Enregistrer**. **Accès**, **Installation électrique** et **Sécurité** le demandent toujours.
 
 Par exemple, laissez **Solaire** ouverte pour que toute la famille puisse activer ou arrêter la charge solaire.
 
 **Une page ouverte est utilisable par tout le monde** : tous les appareils de votre Wi-Fi ou du Wi-Fi de la borne, et n’importe qui sur Internet si vous avez rendu Nova accessible de là. Avant d’ouvrir une page :
 
 - **Délestage**, **Solaire**, **Mesures**, **MQTT** : de mauvaises valeurs peuvent empêcher le délestage de protéger votre disjoncteur général.
-- **Compteur d’énergie** : n’importe qui peut remettre le total à zéro, pour de bon.
+- **Compteur d’énergie** : n’importe qui peut remettre le total à zéro, pour de bon, ou changer le [calibrage du courant](charger-settings.md#calibrage-du-courant), et de mauvaises valeurs peuvent empêcher le délestage et le contrôle de surintensité de protéger.
 - **Réseau** : quelqu’un peut connecter la borne à un autre réseau. Une machine qui y a l’adresse de votre broker MQTT reçoit alors son mot de passe.
-- **Firmware** : n’importe quel firmware peut être installé. Il peut tout modifier, limites électriques et contrôles de sécurité compris, lire vos mots de passe Wi-Fi et MQTT, et rester même si vous protégez à nouveau la page.
+- **Firmware** : n’importe qui peut [redémarrer le contrôleur](charger-settings.md#redémarrer-le-contrôleur) ou changer le type d’écran, et n’importe quel firmware peut être installé. Il peut tout modifier, limites électriques et contrôles de sécurité compris, lire vos mots de passe Wi-Fi et MQTT, et rester même si vous protégez à nouveau la page.
 - **Le Wi-Fi de la borne compte aussi.** Il démarre tout seul quand le Wi-Fi de la maison est coupé, et tout le monde peut trouver son mot de passe d’usine, `openevse`. Changez-le d’abord, dans **Réseau**.
 
 Une réinitialisation demande toujours le mot de passe.
@@ -92,7 +92,7 @@ La page ne permet ni de le relire ni de le réinitialiser. Il faut brancher la p
 |---|---|---|
 | Le réseau Wi-Fi `nova-` est revenu | La borne ne joint plus le Wi-Fi de la maison depuis plus d’une minute | Vérifiez la box. Pour changer de réseau, rejoignez `nova-`, ouvrez `http://192.168.4.1`, puis **Réglages** > **Réseau** |
 | Seulement une erreur `origin_rejected` | Vous utilisez un nom que Nova ne connaît pas | Ouvrez Nova avec son adresse IP, ajoutez le nom dans **Réglages** > **Accès** > **Noms d’hôte supplémentaires**, puis redémarrez |
-| **Réglages installateur illisibles** | Les réglages enregistrés sont abîmés | Réglez de nouveau le maximum installateur |
+| **Réglages installateur illisibles** | Les réglages enregistrés sont abîmés | Réglez de nouveau le courant maximal du circuit |
 
 Pour les problèmes du quotidien, voyez le [guide de dépannage](troubleshooting.md).
 
@@ -110,9 +110,10 @@ Pour les problèmes du quotidien, voyez le [guide de dépannage](troubleshooting
 | **Charge** > **Véhicule** | [la batterie et l’autonomie de la voiture](vehicle.md) | oui, au départ |
 | **Connexions** > **Réseau** | Wi-Fi de la maison, mot de passe du point d’accès, nom de la borne (**Nom d’hôte**), **Serveur de temps** | oui, au départ |
 | **Connexions** > **MQTT** et **Mesures** | [le compteur de la maison](home-meter.md) | oui, au départ |
-| **Borne** > **Installation électrique** | **Maximum installateur** (courant et phases), **Tension par phase** (230 V en Europe, 240 V aux États-Unis) | toujours |
-| **Borne** > **Compteur d’énergie** | énergie totale ; **Importer le total du contrôleur** reprend ce que la borne avait compté avant ; **Remettre le compteur à zéro** l’efface pour de bon | oui, au départ |
-| **Borne** > **Firmware** | versions, [mise à jour](#mettre-à-jour-le-firmware), **Redémarrer Nova**, **Réinitialiser la borne** | oui, au départ |
+| **Borne** > **Installation électrique** | [les trois courants maximaux, niveau de tension, détection du câble](charger-settings.md), **Nombre de phases**, **Tension par phase** (230 V en Europe, 240 V aux États-Unis) | toujours |
+| **Borne** > **Sécurité** | [les contrôles de sécurité de la borne et les compteurs de défauts](charger-settings.md#sécurité) | toujours |
+| **Borne** > **Compteur d’énergie** | énergie totale ; **Importer le total du contrôleur** reprend ce que la borne avait compté avant ; **Remettre le compteur à zéro** l’efface pour de bon ; [calibrage du courant](charger-settings.md#calibrage-du-courant) | oui, au départ |
+| **Borne** > **Firmware** | versions, [mise à jour](#mettre-à-jour-le-firmware), **Écran de la borne**, [redémarrer le contrôleur](charger-settings.md#redémarrer-le-contrôleur), **Redémarrer Nova**, **Réinitialiser la borne** | oui, au départ |
 | **Borne** > **Accès** | mot de passe installateur, [les pages qui le demandent](#choisir-les-pages-qui-demandent-le-mot-de-passe), **Noms d’hôte supplémentaires** | toujours |
 
 La tension, les noms et le serveur de temps prennent effet après un redémarrage : **Redémarrer Nova** est sur la même page.

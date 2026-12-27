@@ -15,7 +15,7 @@ You need the charger powered on, a phone or computer, and the name and password 
 3. Press **Start setup**.
 4. **Create the installer password**: 6 to 32 characters, without accents. Note it down: [a lost password is hard to recover](#you-lost-the-installer-password).
 5. **Access-point password**: to replace `openevse`, type your own password of at least 8 characters and press **Confirm password change**. Or press **Skip this step**.
-6. **Installer maximum**: type the **Maximum current (A)** the circuit allows, for example `16`. Choose **Single-phase** or **Three-phase** under **Phase count**. Ask the electrician if you are not sure. Tick **I confirm commissioning.** and press **Save**.
+6. **Installer maximum**: type the **Maximum current of the circuit (A)**, for example `16`. Choose **Single-phase** or **Three-phase** under **Phase count**. Ask the electrician if you are not sure. Tick **I confirm commissioning.** and press **Save**.
 
    If a car is plugged in, charging can start about 60 seconds later.
 
@@ -31,16 +31,16 @@ It protects the settings. Type it and press **Unlock**. Reloading the page keeps
 
 ## Choose which pages ask for the password
 
-At first every settings page asks for the password, except **Schedule**. To change this, open **Settings** > **Access**, untick the page under **Protected pages**, type the installer password and press **Save**. **Access** and **Electrical installation** always ask.
+At first every settings page asks for the password, except **Schedule**. To change this, open **Settings** > **Access**, untick the page under **Protected pages**, type the installer password and press **Save**. **Access**, **Electrical installation** and **Safety** always ask.
 
 For example, leave **Solar** open so that everyone at home can turn solar charging on or off.
 
 **Anyone can use an open page**: every device on your home Wi-Fi or on the charger's own Wi-Fi, and anyone on the Internet if you made Nova reachable from there. Before you open a page:
 
 - **Load shedding**, **Solar**, **Measurements**, **MQTT**: wrong values can stop load shedding from protecting your main breaker.
-- **Energy counter**: anyone can set the total to zero, for good.
+- **Energy counter**: anyone can set the total to zero, for good, or change the [current calibration](charger-settings.md#current-calibration), and wrong values can stop load shedding and the overcurrent check from protecting.
 - **Network**: someone can connect the charger to another network. A machine there that has the address of your MQTT broker then receives its password.
-- **Firmware**: any firmware can be installed. It can change everything, the electrical limits and safety checks included, read your Wi-Fi and MQTT passwords, and stay even if you protect the page again.
+- **Firmware**: anyone can [restart the controller](charger-settings.md#restart-the-controller) or change the screen type, and any firmware can be installed. It can change everything, the electrical limits and safety checks included, read your Wi-Fi and MQTT passwords, and stay even if you protect the page again.
 - **The charger's own Wi-Fi counts too.** It starts by itself when the home Wi-Fi is lost, and everyone can find its factory password, `openevse`. Change it first, on **Network**.
 
 A factory reset always asks for the password.
@@ -92,7 +92,7 @@ There is no way to read it or reset it from the page. The charger's Wi-Fi module
 |---|---|---|
 | The `nova-` Wi-Fi network is back | The charger cannot reach the home Wi-Fi for more than a minute | Check the router. To change network, join `nova-`, open `http://192.168.4.1`, then **Settings** > **Network** |
 | Only an error with `origin_rejected` | You use a name Nova does not know | Open Nova with its IP address, then add the name under **Settings** > **Access** > **Extra host names** and restart |
-| **Installer settings unreadable** | Stored settings are damaged | Set the installer maximum again |
+| **Installer settings unreadable** | Stored settings are damaged | Set the maximum current of the circuit again |
 
 For daily problems, see the [troubleshooting guide](troubleshooting.md).
 
@@ -110,9 +110,10 @@ For daily problems, see the [troubleshooting guide](troubleshooting.md).
 | **Charge** > **Vehicle** | [your car's battery and range](vehicle.md) | yes, at first |
 | **Connections** > **Network** | home Wi-Fi, access-point password, charger name (**Host name**), **Time server** | yes, at first |
 | **Connections** > **MQTT** and **Measurements** | [your home's meter](home-meter.md) | yes, at first |
-| **Charger** > **Electrical installation** | **Installer maximum** (current and phases), **Voltage per phase** (230 V in Europe, 240 V in the US) | always |
-| **Charger** > **Energy counter** | total energy; **Import the controller total** takes over what the charger had counted before; **Reset the meter** sets it to zero, for good | yes, at first |
-| **Charger** > **Firmware** | versions, [update](#update-the-firmware), **Restart Nova**, **Factory reset** | yes, at first |
+| **Charger** > **Electrical installation** | [the three maximum currents, voltage level, cable detection](charger-settings.md), **Phase count**, **Voltage per phase** (230 V in Europe, 240 V in the US) | always |
+| **Charger** > **Safety** | [the charger's safety checks and fault counters](charger-settings.md#safety) | always |
+| **Charger** > **Energy counter** | total energy; **Import the controller total** takes over what the charger had counted before; **Reset the meter** sets it to zero, for good; [current calibration](charger-settings.md#current-calibration) | yes, at first |
+| **Charger** > **Firmware** | versions, [update](#update-the-firmware), **Charger screen**, [restart the controller](charger-settings.md#restart-the-controller), **Restart Nova**, **Factory reset** | yes, at first |
 | **Charger** > **Access** | installer password, [which pages ask for it](#choose-which-pages-ask-for-the-password), **Extra host names** | always |
 
 The voltage, the names and the time server apply after a restart: **Restart Nova** is on the same page.

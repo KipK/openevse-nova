@@ -42,9 +42,9 @@ The lowest limit always wins. The message on the Charging screen names it.
 | **Waiting for a new value from the car.** | [Nova stops at the car’s next new value](vehicle.md#when-a-limit-does-not-stop-or-stops-late) |
 | **Your limit sets the maximum.** | You chose this limit. Raise it if you wish |
 | **Installation limit** | The maximum set by the installer |
-| **The cable limits charging** | Your charging cable cannot carry more |
+| **The cable limits charging** | Your charging cable cannot carry more: [cable detection](charger-settings.md#cable-detection) |
 | **Charger hot: current lowered to …** | [The charger protects itself from the heat](#the-charger-is-hot) |
-| **Controller limit** | The maximum of the charger itself |
+| **Controller limit** | The [controller maximum](charger-settings.md#the-three-maximum-currents) |
 | **Controller communication limit** | A safety limit when Nova loses contact with the controller |
 | A message about the **sun** | Mode **Solar**: see [Solar charging](solar-charging.md#messages-on-the-charging-screen) |
 | A message about the **schedule**, a slot or a **goal** | Mode **Scheduled**: see [Scheduled charging](scheduled-charging.md) |
@@ -73,7 +73,7 @@ Above about 65 °C inside, the charger lowers the current by itself, down to 6 A
 
 These counters never go down by themselves, and stop at about 250. An old number is not a problem in itself: on some chargers, a simple power cut adds a missing ground. Watch whether a number **goes up**. If it does, call an electrician. For a stuck relay, switch off the breaker first.
 
-**A safety check is off.** One of the charger's protections was turned off in its settings. Ask your installer why, and have it turned back on. The GFCI self-test may be off without a warning: it is not needed when the circuit already has its own GFCI.
+**A safety check is off.** One of the charger's protections was turned off in its settings. Ask your installer why, and have it turned back on ([what each check does](charger-settings.md#safety)). The GFCI self-test may be off without a warning: it is not needed when the circuit already has its own GFCI.
 
 **Not reported** means that the charger does not have this check, or that Nova cannot tell.
 

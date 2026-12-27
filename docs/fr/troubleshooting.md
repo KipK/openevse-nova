@@ -42,9 +42,9 @@ La limite la plus basse l’emporte toujours. Le message de l’écran Charge la
 | **Attend une nouvelle valeur de la voiture.** | [Nova arrêtera à la prochaine nouvelle valeur](vehicle.md#quand-une-limite-narrête-pas-ou-arrête-tard) |
 | **Votre réglage fixe le maximum.** | Vous avez choisi cette limite. Relevez-la si vous voulez |
 | **Limite de l’installation** | Le maximum réglé par l’installateur |
-| **Le câble limite la charge** | Votre câble de recharge ne supporte pas plus |
+| **Le câble limite la charge** | Votre câble de recharge ne supporte pas plus : [détection du câble](charger-settings.md#détection-du-câble) |
 | **Borne chaude : courant abaissé à …** | [La borne se protège de la chaleur](#la-borne-est-chaude) |
-| **Limite du contrôleur** | Le maximum de la borne elle-même |
+| **Limite du contrôleur** | Le [maximum du contrôleur](charger-settings.md#les-trois-courants-maximaux) |
 | **Limite liée à la communication avec le contrôleur** | Une limite de sécurité quand Nova ne communique plus avec le contrôleur |
 | Un message sur le **soleil** | Mode **Solaire** : voyez [Charge solaire](solar-charging.md#les-messages-de-lécran-charge) |
 | Un message sur la **programmation**, une plage ou un **objectif** | Mode **Programmé** : voyez [Charge programmée](scheduled-charging.md) |
@@ -73,7 +73,7 @@ Au-dessus d’environ 65 °C à l’intérieur, la borne baisse elle-même le co
 
 Ces compteurs ne redescendent jamais seuls et s’arrêtent vers 250. Un ancien nombre n’est pas un problème en soi : sur certaines bornes, une simple coupure de courant ajoute un défaut de terre. Regardez plutôt si un nombre **augmente**. Dans ce cas, appelez un électricien. Pour un relais collé, coupez d’abord le disjoncteur.
 
-**Une protection est désactivée.** Une des protections de la borne a été désactivée dans ses réglages. Demandez à votre installateur pourquoi, et faites-la réactiver. Le test du différentiel peut être désactivé sans alerte : il est inutile quand le circuit a déjà son propre différentiel.
+**Une protection est désactivée.** Une des protections de la borne a été désactivée dans ses réglages. Demandez à votre installateur pourquoi, et faites-la réactiver ([ce que fait chaque contrôle](charger-settings.md#sécurité)). Le test du différentiel peut être désactivé sans alerte : il est inutile quand le circuit a déjà son propre différentiel.
 
 **Non communiqué** signifie que la borne n’a pas ce contrôle, ou que Nova ne peut pas le savoir.
 

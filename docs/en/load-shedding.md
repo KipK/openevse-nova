@@ -30,7 +30,7 @@ One phase, a 6 kVA contract (limit 6000, 230 V, a 32 A charger).
 Do the steps in this order. If you save load shedding before the meter values arrive, charging pauses or drops to 6 A until they do. These pages ask for the installer password, unless you [left them open](installation.md#choose-which-pages-ask-for-the-password).
 
 1. [Connect the meter](home-meter.md). Switch on a 2,000 W kettle and check that **Grid power** rises by about 2,000 W. Without solar panels, you should never see `The house sends`. If either check fails, have the setup checked before continuing.
-2. **Check the charger's limits.** In **Settings** > **Electrical installation** > **Installer maximum**, check **Maximum current (A)** and **Phase count**, then **Save**. They describe the charger, not the house: they must match what the electrician installed. Nova cannot save load shedding before this. If Nova says that it cannot read the saved limits, enter the maximum current again, check the phase count, and tick **I confirm the phase count.** and **I confirm commissioning.**
+2. **Check the charger's limits.** In **Settings** > **Electrical installation**, check **Maximum current of the circuit (A)** and **Phase count**, then **Save**. They describe the charger, not the house: they must match what the electrician installed. Nova cannot save load shedding before this. If Nova says that it cannot read the saved limits, enter the maximum current again, check the phase count, and tick **I confirm the phase count.** and **I confirm commissioning.**
 3. Open **Settings** > **Load shedding** and turn on **Enable load shedding**.
 4. Fill in **Power limit (W or VA)** with the power of your electricity contract:
 
@@ -107,4 +107,4 @@ These messages show on the **Charging** screen. For the others, such as `Paused 
 | `Paused: the meter sent a value Nova cannot read. Resumes by itself.` | The meter sent a word such as "unavailable", or an impossible number | Check the meter in your home automation |
 | The house goes over the limit for a while | Values arrive late, or the voltage is wrong | See [Late values](home-meter.md#late-values) and [Voltage](home-meter.md#voltage) |
 | **MQTT settings unreadable** | The stored meter settings are damaged | [Enter them again](home-meter.md#if-the-settings-were-lost) |
-| `Paused: the load shedding settings were lost.` | The stored settings are damaged | Check and save **Installer maximum**, then fill in **Load shedding** again and save |
+| `Paused: the load shedding settings were lost.` | The stored settings are damaged | Check and save **Maximum current of the circuit (A)**, then fill in **Load shedding** again and save |
