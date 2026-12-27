@@ -70,7 +70,7 @@ Base: the branch of `m3-cable-current-detection` (C1) and `m3-controller-install
 ## 7. End
 
 - [x] 7.1 (2026-12-27, the three changes together: one medium and one low finding in the texts for a stuck relay, fixed; one test gap, closed by C2 3.4) `safety-reviewer` on the whole diff. Check: no open finding
-- [ ] 7.2 `tools/check.sh` on the merged tree. Check: every job passes [L1, L2]
+- [x] 7.2 (2026-12-27, every area passed) `tools/check.sh` on the merged tree. Check: every job passes [L1, L2]
 - [x] 7.3 Texts of C1 and C2 in line with this change: the pages of their rows, `installer/controller/calibration` and `installer/controller/display` (D9), the button in C2, and the `api-auth` requirement that the three modify. Done 2026-12-27, before C2 3.1 builds the resource. Check: `openspec validate --strict` on the three changes
 
 ## 8. Hardware

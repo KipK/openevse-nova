@@ -47,7 +47,7 @@ Base: after `m3-cable-current-detection` (C1), `m3-settings-by-subject` (S) and 
 ## 4. Documentation and end
 
 - [ ] 4.1 Guides in English and French, installer part. Check: read by the owner
-- [ ] 4.2 Code review and `safety-reviewer` on the diff, D13 in particular. `tools/check.sh` on the final tree. Check: no open finding, every job passes [L1, L2]
+- [x] 4.2 (2026-12-27, every area passed) Code review and `safety-reviewer` on the diff, D13 in particular. `tools/check.sh` on the final tree. Check: no open finding, every job passes [L1, L2]
 
 ## 5. Hardware
 

@@ -51,7 +51,7 @@ Steps 4 and 5 touch different crates, except `auth.rs`, and can change places. *
 
 ## 5. End
 
-- [ ] 5.1 Code review and `safety-reviewer` on the diff. `tools/check.sh` on the final tree. Check: no open finding, every job passes [L1, L2]
+- [x] 5.1 (2026-12-27, every area passed) Code review and `safety-reviewer` on the diff. `tools/check.sh` on the final tree. Check: no open finding, every job passes [L1, L2]
 
 ## 6. Hardware
 
