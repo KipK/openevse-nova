@@ -25,6 +25,11 @@ no build-time or hard-coded network any more: L2 images get esp-emu's `myssid`/`
 and DHCP server (`src/ap_dhcp.rs`), and the HTTP server answers on it (192.168.4.1). The station's DHCP client sends the stored hostname in option 12 (`src/net.rs`, task 4.2);
 Nova takes no name from the lease.
 
+Access (change `m3-settings-by-subject`): the route table of `api` says which pages give access to a route; the
+installer may open pages (`PUT /api/v1/installer/access`, session and current PIN, stored with the PIN). Access,
+Electrical installation and Safety have no page that can be open. `info` shows `open_pages` and `phases`. The hook
+routes of bench images ignore open pages.
+
 Setup network (change `m1-setup-network`, design D1 to D6; details there, not repeated here):
 - Captive portal, on the access point only. Its stack answers every A query with 192.168.4.1 (`api::captive::dns_reply`,
   inside the `ap_dhcp` task) and nothing listens on port 53 of the station. A GET or HEAD whose Host is not the unit's,
@@ -32,7 +37,7 @@ Setup network (change `m1-setup-network`, design D1 to D6; details there, not re
   probe paths of Android, Apple and Windows go to `http://192.168.4.1/?portal`, any other path to `http://192.168.4.1/`.
   API paths, other methods and a missing Host keep the guard's 403. The device address allowed in Host and Origin is the
   one of the interface the request came through (I19): 192.168.4.1 on the access point, the station address on the station.
-- `POST /api/v1/installer/wifi-join {wifi_ssid, wifi_psk?}` on both interfaces, installer session required: 202
+- `POST /api/v1/installer/wifi-join {wifi_ssid, wifi_psk?}` on both interfaces, installer session (or the Network page open): 202
   `{join: n}`, then `info.network.join` is `joining`, `joined` or `failed` (`wrong_password`, `not_found`, `no_address`, `not_saved`, `failed`).
   Through the station the 202 leaves first (1 s grace, `JOIN_GRACE`) and then the link is cut; the connect is bounded at
   30 s. Nothing is stored on failure and the previous network is restored. A missing `wifi_psk` reuses the stored one
@@ -58,7 +63,7 @@ power limit, battery power, solar power), and of the car (state of charge, range
 readings in `shared::MQTT_READINGS`) and publishes a minimal state under its base topic, with a retained
 `online` / `offline` availability as last will. It never sends RAPI, queues a command or writes flash
 (`crates/api/tests/mqtt_never_acts.rs`).
-- Routes (`src/installer_path.rs`, installer session): the one `mqtt` record has two resources, each PUT keeping the
+- Routes (`src/installer_path.rs`, installer session or an open page): the one `mqtt` record has two resources, each PUT keeping the
   other part (`m2-measurements-page` D2, D3). `GET`/`PUT /api/v1/installer/mqtt`: the connection and its status.
   `GET`/`PUT /api/v1/installer/measurements`: the eight topics, `use_retained`, `mqtt_state` and the readings. A stored
   PUT of either clears every reading and reconnects. `GET`/`PUT /api/v1/installer/vehicle` (`m3-vehicle-data` D6): the
@@ -70,7 +75,7 @@ readings in `shared::MQTT_READINGS`) and publishes a minimal state under its bas
   boxed future from the heap when an attempt starts, and frees them when it ends. It starts only if the heap keeps
   `HEAP_FLOOR_BYTES` after them, and every allocation is fallible: a refusal is the `no_memory` error, never a reset.
   Disabled, down, in backoff or yielded, the task holds no heap. On esp32 its statics cost heap anyway (`MAIN_BYTES`).
-- Upload yield (D5, task 5.6): a firmware upload whose PIN matched asks the session to end (abort, no DISCONNECT, so
+- Upload yield (D5, task 5.6): a firmware upload with its proof (the PIN matched, or the Firmware page is open) asks the session to end (abort, no DISCONNECT, so
   the broker publishes the will) and counts the session's bytes as free for its admission (`src/http/upload.rs`). The
   task then stays `yielded` until the restart after the update. After a refused or abandoned upload it attempts again
   once the upload's token and memory are gone (I10, within 2000 ms; an upload abandoned during a sector write waits
@@ -143,7 +148,8 @@ until the next version.
 ## Over-the-air update (change m1-ota)
 
 `POST /api/v1/installer/firmware` takes the raw app image (`dist/nova-<kind>-<chip>.bin`, not the `.merged.bin`) with an
-installer session and the step-up PIN (design D2). The token comes from `POST /api/v1/auth/login`; the PIN header is the
+installer session and the step-up PIN (design D2), or with neither while the Firmware page is open
+(`m3-settings-by-subject` D7; `Nova-Installer-Pin` is then not read). The token comes from `POST /api/v1/auth/login`; the PIN header is the
 base64 of the PIN bytes. A Nova image is accepted; an image that is not Nova's (for example upstream's) is refused
 unless the query says `?confirm=foreign-image`. The answer is `202 {"project","version","foreign"}` after the switch, then
 the unit restarts by itself:
@@ -162,11 +168,11 @@ restart, and the old image reports `last_update_failed`.
 ### Not while charging and the update hold (change m2-ota-not-while-charging)
 
 - **A charge refuses the upload.** With the link up and a fresh reading showing status `charging` (state 0x03), the route
-  answers `409 {"error":{"code":"charge_in_progress"}}` before the body is read and again right after the PIN matched: no
+  answers `409 {"error":{"code":"charge_in_progress"}}` before the body is read and again right after the PIN matched, or at once when the page is open: no
   failed PIN attempt is counted, nothing is written and no `$FS` is sent. A vehicle connected but not charging (state B), a
   paused or sleeping controller, no vehicle (A), an unknown state and a link that is down are all accepted. Wait for the
   charge to end or pause it, then upload.
-- **A Nova upload holds the charger paused** from the end of its PIN check until it ends (a Nova image posted with
+- **A Nova upload holds the charger paused** from the end of its PIN check (from its admission when the Firmware page is open) until it ends (a Nova image posted with
   `?confirm=foreign-image` takes no hold; its switch needs the no-vehicle final check whatever it carries). The hold is the
   permission gate `firmware_update` (state `closed_gates`, `status` "paused" `paused_by` `gate`): `$FS` is the next control
   frame, a resume is refused `409 gate_closed` listing the gate, and a console `$FE`, `$FD` or `$FR` is refused `409

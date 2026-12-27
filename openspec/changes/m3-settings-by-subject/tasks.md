@@ -29,7 +29,7 @@ Base: the branch of `m3-cable-current-detection` (C1) and `m3-controller-install
 ## 3. Firmware
 
 - [x] 3.1 `firmware_update::admit`: no session and no password on an open page, with `confirm=foreign-image` too (D7). The proof that lets an upload start can come only from a password check or from an open page. Check: tests of a Nova and of a foreign image, on an open and on a protected page; without a password: 409 `pin_not_set`; with lost credentials: 409 `recovery_required`; a foreign image without the confirmation or with a vehicle still refused; the order of the refusals is unchanged on a protected page [L1]
-- [ ] 3.2 The glue: the new routes, `info`. From review 2.7:
+- [x] 3.2 The glue: the new routes, `info`. From review 2.7:
   - `installer_path::answer` checks the `Access` that came in `Call::Installer`; every other handler uses `InstallerAuth::open`, `schedule_path::put` included; the console gate of `hooks.rs` uses `Access::SESSION`. No `Access` or `Authorized` is kept beyond its request.
   - `SetAccess` ends through `drive_pin_write`, like the password change: a ticket that is dropped blocks every password check until a restart.
   - `UploadCheck::Open` skips the hash loop only: `Held::matched` still judges a fresh view, without an `.await` in between.
@@ -37,12 +37,24 @@ Base: the branch of `m3-cable-current-detection` (C1) and `m3-controller-install
   - The system settings serve three routes: one write at a time, and its result is reset before the next one is staged.
 
   Check: `firmware/esp32/build.sh release esp32` and `test esp32s3`, clippy; image size, HTTP task size and main stack recorded [L1]
-- [ ] 3.3 L2: `test_api_routes.py` with the pages: every route of the table without a token, with the nine pages open (each route behind a session answers 401), then with each page open alone; no CORS header in any response; a second change of the pages right after the first is accepted; one page opened, used without a token, closed, and a restart in between; the same page used through the access point; an MQTT page opened, another broker without the password refused; an update and a foreign image on an open page; the factory reset still asks. The tests that send the voltage or the extra names through `installer/system`, or change the broker without its password, are corrected. Check: pass in the emulated chain [L2]
-- [ ] 3.4 Review of the diff by a read-only `rust-dev`, and the `safety-reviewer` for 3.1. Check: no open finding
+
+  Recorded 2026-12-27 against bf403591 (same toolchain): `release esp32` 1,250,368 → 1,258,352 B (headroom 164,512), `test esp32s3` 1,320,432 → 1,327,824 B; main stack 35,792 → 35,744 B (esp32), 90,920 → 90,872 B (esp32s3); HTTP pools unchanged, 27,328 B (station) and 11,712 B (access point); stack frame of `Api::answer` 2,944 → 3,200 B. The high-water mark of the stack is left to 3.3.
+- [ ] 3.3 L2: `test_api_routes.py` with the pages: every route of the table without a token, with the nine pages open (each route behind a session answers 401), then with each page open alone; no CORS header in any response; a second change of the pages right after the first is accepted; one page opened, used without a token, closed, and a restart in between; the same page used through the access point; an MQTT page opened, another broker without the password refused; the factory reset still asks. From review 3.4:
+  - a protected Schedule: PUT 401 without a token, stored with one, GET open;
+  - a login right after a wrong password on `installer/access` is not held at 429;
+  - `open_pages` and `phases` reach a stream client within 5 s, and are right after a restart;
+  - the three system routes one after the other, and two at once (one 200, one 503), nothing lost;
+  - on an open Firmware page: a Nova image; a foreign image without the confirmation, with a vehicle, and accepted; 409 while a charge runs; the hold released when the client leaves; the page closed during the upload;
+  - a foreign Host and Origin refused through the access point too;
+  - with `force-hook-gate` and nine pages open, `/debug/` answers 401;
+  - an unreadable system record: the warning survives a host name write and a restart.
+
+  The tests that send the voltage or the extra names through `installer/system`, or change the broker without its password, are corrected. Check: pass in the emulated chain [L2]
+- [x] 3.4 Review of the diff by a read-only `rust-dev`, and the `safety-reviewer` for 3.1. Check: no open finding
 
 ## 4. Size limit
 
-- [ ] 4.1 126,976 B in `firmware/esp32/ui_pack.rs`, `build.sh`, `Cargo.toml`, `README.md`, in `AGENTS.md`, `crates/api/tests/ui_budget.rs` and `web-ui/scripts/size.mjs`. Check: `git grep` for 118,784, 118784 and 118_784 finds only the two specs, archives and dated results; `cargo test -p api --test ui_budget`; `check-guard.sh` still refuses an oversized image [L1]
+- [x] 4.1 126,976 B in `firmware/esp32/ui_pack.rs`, `build.sh`, `Cargo.toml`, `README.md`, in `AGENTS.md`, `crates/api/tests/ui_budget.rs` and `web-ui/scripts/size.mjs`. Check: `git grep` for 118,784, 118784 and 118_784 finds only the two specs, archives and dated results; `cargo test -p api --test ui_budget`; `check-guard.sh` still refuses an oversized image [L1]
 
 ## 5. Web UI
 

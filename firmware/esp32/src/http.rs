@@ -72,9 +72,11 @@ use api::render::{self, ERROR_BUF, Reply, STATE_BUF};
 use api::route::{Call, EVENTS_PATH, Request as ApiRequest, dispatch};
 use api::state::{
     AccessPointLink, ControllerVersion, EnergyView, InfoDoc, NetworkView, ScheduleView,
-    SheddingView, SolarView, StateContext, StationLink, VehicleView, info_doc, state_doc,
+    SettingsView, SheddingView, SolarView, StateContext, StationLink, VehicleView, info_doc,
+    state_doc,
 };
 use api::ws::{self, Hub, Interface};
+use config::Pages;
 use config::clock::ClockStatus;
 use embassy_net::{Stack, tcp::TcpSocket};
 use embassy_time::{Duration, Instant};
@@ -211,11 +213,20 @@ impl Shared {
         } = scratch;
         *controller = controller_info::read();
         *station_ssid = stored_station_ssid();
+        // Each under its own lock, one after the other, never nested (design D3). The open pages
+        // are those in force, empty while that state is not there, never the stored record. A
+        // change of them or of the phases reaches every stream client with its next `info`
+        // comparison, at most `ws::INFO_MIN_INTERVAL_MS` later (`m3-settings-by-subject` D6).
+        let settings = SettingsView {
+            hostname: self.hostname,
+            open_pages: auth::with_auth(|a| a.open_pages()).unwrap_or(Pages::NONE),
+            phases: read_config(|c| c.chosen_phases()).flatten(),
+        };
         info_doc(
             version,
             build,
             self.mac,
-            self.hostname,
+            settings,
             crate::flash::erases(),
             controller.as_ref().map(|(c, health)| ControllerVersion {
                 firmware: c.firmware.as_str(),
@@ -771,7 +782,7 @@ impl Api {
             Call::GetState => state(buf),
             Call::GetInfo => self.info(buf),
             Call::GetSchedule => schedule_path::get(buf),
-            Call::PutSchedule(body) => schedule_path::put(body, buf),
+            Call::PutSchedule(gated) => schedule_path::put(gated, authorization, buf),
             // Waits for core 1 (≤ `REPLY_TIMEOUT_MS`), rendered from its `Outcome` only (design D5).
             Call::Command(command) => {
                 let outcome = command_path::submit(command).await;
@@ -780,7 +791,10 @@ impl Api {
             Call::Login(gated) => auth::login(gated, buf).await,
             Call::Logout(gated) => auth::logout(gated, authorization, buf),
             Call::SetPin(gated) => auth::set_pin(gated, authorization, buf).await,
-            Call::Installer(call) => installer_path::answer(call, authorization, buf).await,
+            Call::SetAccess(gated) => auth::set_access(gated, authorization, buf).await,
+            Call::Installer(call, access) => {
+                installer_path::answer(call, access, authorization, buf).await
+            }
             // The interface: a join through the station gets a grace of 1 s (`m1-setup-network` 3.3).
             Call::WifiJoin(gated) => {
                 join::handle(gated, authorization, self.interface(), buf).await

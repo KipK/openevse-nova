@@ -61,13 +61,13 @@
 //! `ConfigManager::mqtt()` keeps the erased settings until the restart, so the task makes no
 //! attempt until then (D7).
 //!
-//! **Upload yield (task 5.6, D5).** The upload that holds the update latch, once its PIN matched,
-//! takes the resume token ([`request_yield`]) and waits for [`held_bytes`] to be 0; the task drops
-//! its session at any `.await` (abort, no DISCONNECT, so the broker publishes the will) and stays
-//! `yielded` while the token lives or any upload memory ([`upload_memory`]: work blocks and boxed
-//! updates of `ota.rs`) exists. It attempts only with both gone, checked in the same synchronous
-//! step as its allocations, and looks again every 20 ms without the backoff (I9, I10). The
-//! readings are not cleared by the yield.
+//! **Upload yield (task 5.6, D5).** The upload that holds the update latch, once its PIN matched or
+//! at once when the Firmware page is open, takes the resume token ([`request_yield`]) and waits for
+//! [`held_bytes`] to be 0; the task drops its session at any `.await` (abort, no DISCONNECT, so the
+//! broker publishes the will) and stays `yielded` while the token lives or any upload memory
+//! ([`upload_memory`]: work blocks and boxed updates of `ota.rs`) exists. It attempts only with
+//! both gone, checked in the same synchronous step as its allocations, and looks again every 20 ms
+//! without the backoff (I9, I10). The readings are not cleared by the yield.
 
 use core::cell::Cell;
 use core::fmt::Write as _;
@@ -279,10 +279,10 @@ pub fn factory_reset_began() {
 pub type ResumeToken = Resume<'static>;
 
 /// The upload asks for the session's memory (D5 step 3); only the update latch holder calls it,
-/// after its PIN matched and the hold's proof wait (change `m2-ota-not-while-charging` D9).
-/// `None` when a token already lives (not reachable under the latch). The task drops its session
-/// at its next `.await`; the caller then waits for [`held_bytes`] to be 0.
-/// No wake on the token's drop: a yielded task looks every [`YIELD_TICK`].
+/// after its proof (PIN or open page) and the hold's proof wait (change `m2-ota-not-while-charging`
+/// D9). `None` when a token already lives (not reachable under the latch). The task drops its
+/// session at its next `.await`; the caller then waits for [`held_bytes`] to be 0. No wake on the
+/// token's drop: a yielded task looks every [`YIELD_TICK`].
 pub fn request_yield() -> Option<ResumeToken> {
     let token = UPLOAD_YIELD.request();
     TASK_WAKE.signal(());

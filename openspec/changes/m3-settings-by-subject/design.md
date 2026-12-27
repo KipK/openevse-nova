@@ -271,7 +271,7 @@ What an open page gives to anyone who reaches it, on the home network, on the ch
 | Solar, Load shedding, Measurements, MQTT | load shedding off or fed with false values: the main breaker trips. With MQTT, a false server that sends charge commands | accepted (owner), said in the warning. The installer maximum and the controller still hold. The stored broker password does not leave (D11) |
 | Network | the charger leaves the home Wi-Fi, or gets another access point password. On another network, the machine that has the broker's address receives the MQTT password | accepted, said in the warning; the access point and the installer password remain. The names of allowed sites are not on this page (D4) |
 | Energy counter | total set to 0; later, a false calibration, which also misleads load shedding and the over-current check | accepted (owner); C2 brings the calibration, and with it the sentence of this page |
-| Firmware | restarts again and again; any firmware, with what D7 says | accepted (owner), said in the warning; the restarts of the controller are spaced by 60 s (C2) |
+| Firmware | restarts again and again; uploads that never end (300 s each): no charge meanwhile, and load shedding on its fallback; any firmware, with what D7 says | accepted (owner), said in the warning; the restarts of the controller are spaced by 60 s (C2) |
 | All | passwords read back | impossible through the API (F11, F11b); a firmware installed on an open Firmware page can read them all |
 
 - [Plain http: a password typed on a hostile network can be read] → as today, until TLS.

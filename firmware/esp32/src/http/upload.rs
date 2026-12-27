@@ -5,17 +5,18 @@
 //!
 //! The order (design D2): `api::firmware_update::admit` on the headers alone (the update latch and
 //! a hub `Upload` slot are taken there), the step-up PIN hashed in steps outside the lock with a
-//! yield between them (as the login, `auth.rs`), the work block, then the body streamed through
-//! the image parser into 4 KiB sectors, each handed to the `config` task with the block and
-//! awaited back (`ota::Mailbox`), then the switch in the `config` task and the 202.
+//! yield between them (as the login, `auth.rs`) unless the Firmware page is open
+//! (`m3-settings-by-subject` D7: no session, no PIN), the work block, then the body streamed
+//! through the image parser into 4 KiB sectors, each handed to the `config` task with the block
+//! and awaited back (`ota::Mailbox`), then the switch in the `config` task and the 202.
 //!
-//! `m2-ota-not-while-charging` (design D3, D7): after the PIN matches, in one synchronous step,
-//! the charge is checked again on the latest snapshot and the update hold is raised through the
-//! `Upload`'s token (`matched`), then core 1 is woken. A wait of at most 3000 ms for the proof
-//! that the controller sleeps follows (`wait_for_proof`), then the MQTT yield below, then the work
-//! block is taken with the held or the full reserve; the reserve travels to the `config` task in
-//! the block. A foreign upload takes no hold, waits for no proof and keeps the full reserve. The
-//! whole order: PIN, `matched`, proof wait, MQTT yield, work block.
+//! `m2-ota-not-while-charging` (design D3, D7): once the upload has its proof (the PIN matched, or
+//! the page is open), in one synchronous step, the charge is checked again on the latest snapshot
+//! and the update hold is raised through the `Upload`'s token (`matched`), then core 1 is woken. A
+//! wait of at most 3000 ms for the proof that the controller sleeps follows (`wait_for_proof`),
+//! then the MQTT yield below, then the work block is taken with the held or the full reserve; the
+//! reserve travels to the `config` task in the block. A foreign upload takes no hold, waits for no proof and keeps the full reserve. The
+//! whole order: PIN (protected page only), `matched`, proof wait, MQTT yield, work block.
 //!
 //! Bounds: the body reader's deadline is replaced by 300 s for the whole upload, and each read has
 //! its own 10 s; either ends the update with 400 `invalid_body` and nothing switched. Every answer
@@ -45,8 +46,8 @@ use picoserve::response::{IntoResponse, Response, ResponseWriter, StatusCode};
 
 use api::error::ApiError;
 use api::firmware_update::{
-    self as fw, ACCEPTED_BUF, ChargerView, ContentLength, Heap, Unit, render_accepted,
-    vehicle_check,
+    self as fw, ACCEPTED_BUF, ChargerView, ContentLength, Heap, Unit, UploadCheck, UploadProof,
+    render_accepted, vehicle_check,
 };
 use api::installer_auth::PinCheckStep;
 use api::pin::STEP_ITERATIONS;
@@ -249,19 +250,24 @@ async fn receive<R: Read>(
         api.with_policy(|policy| with_auth(|a| fw::admit(policy, &request, &unit, a, now_ms())))??
     };
 
-    // The step-up PIN (design D2): settle, then one step of hashing with no lock held, then yield.
-    let mut check = check;
-    let proof = loop {
-        match with_auth(|a| a.settle_pin_check(check, now_ms()))?? {
-            PinCheckStep::Pending(mut pending) => {
-                pending.hash(STEP_ITERATIONS);
-                check = pending;
+    let proof: UploadProof = match check {
+        // The page was open at admission: an upload that began goes on (`m3-settings-by-subject`
+        // D6), with no PIN to hash.
+        UploadCheck::Open(proof) => proof,
+        // The step-up PIN (design D2): settle, then one step of hashing with no lock held, then
+        // yield.
+        UploadCheck::Pin(mut check) => loop {
+            match with_auth(|a| a.settle_pin_check(check, now_ms()))?? {
+                PinCheckStep::Pending(mut pending) => {
+                    pending.hash(STEP_ITERATIONS);
+                    check = pending;
+                }
+                PinCheckStep::Matched(matched) => break matched.into(),
             }
-            PinCheckStep::Matched(proof) => break proof,
-        }
-        yield_now().await;
+            yield_now().await;
+        },
     };
-    // Design D3 steps 3 and 4 in one synchronous step: no `.await` between the PIN's match above
+    // Design D3 steps 3 and 4 in one synchronous step: no `.await` between the proof above
     // and `matched`, which checks the charge again on the latest snapshot and raises the hold.
     // The number is dropped with this future, however it ends: the `config` task then frees what
     // is left. `next_upload` never returns 0.

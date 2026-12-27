@@ -1011,11 +1011,11 @@ pub fn is_hook_path(path: &[u8]) -> bool {
 }
 
 /// Bench images (classic ESP32, not the emulator's) need a live installer session (design D13): the
-/// bearer token goes through `InstallerAuth::authorize`, the check every installer route uses. It
-/// fails closed: unclaimed unit or lost credentials 409, no or expired token 401, manager not yet
-/// installed 503. Sessions come from the login route (task 5.6). esp32s3 L2 images and the esp32
-/// `emu` image (never on hardware) have no gate, except an image built with `force-hook-gate`, which
-/// L2 uses to check the gate (`tests/l2/test_auth.py`).
+/// bearer token goes through `InstallerAuth::authorize` with `Access::SESSION`, so no open page
+/// reaches a hook. It fails closed: unclaimed unit or lost credentials 409, no or expired token 401,
+/// manager not yet installed 503. Sessions come from the login route (task 5.6). esp32s3 L2 images
+/// and the esp32 `emu` image (never on hardware) have no gate, except an image built with
+/// `force-hook-gate`, which L2 uses to check the gate (`tests/l2/test_auth.py`).
 fn installer_gate(authorization: Option<&[u8]>) -> Result<(), ApiError> {
     if !cfg!(any(
         feature = "force-hook-gate",
@@ -1026,9 +1026,10 @@ fn installer_gate(authorization: Option<&[u8]>) -> Result<(), ApiError> {
     let now_ms = Instant::now().as_millis();
     INSTALLER_AUTH
         .lock(|a| {
-            a.borrow_mut()
-                .as_mut()
-                .map(|auth| auth.authorize(authorization, now_ms).map(|_| ()))
+            a.borrow_mut().as_mut().map(|auth| {
+                auth.authorize(api::auth::Access::SESSION, authorization, now_ms)
+                    .map(|_| ())
+            })
         })
         .unwrap_or(Err(ApiError::Busy))
 }

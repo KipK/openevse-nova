@@ -18,10 +18,11 @@
 //! record is kept here instead (`SYSTEM_DIGEST`), computed from one copy of the record taken
 //! outside the render paths: at boot (`init`) and when the `config` task has adopted a stored
 //! record (`refresh_system_digest`, from `deliver`, before the PUT is answered); the hash runs
-//! after the config lock is released. `state_context()` and `GET installer/system` both read that
-//! one digest, so the two feeds always agree: a change shows from the refresh on, in the state
-//! and in a later GET alike, and never as a spurious A, B, A. No `.await` lies between reading a
-//! digest and observing it, so on the single core-0 executor observations are never reordered.
+//! after the config lock is released. `state_context()` and the `GET` of its three documents
+//! (`installer/system`, `.../voltage`, `.../host-names`) read that one digest, so they always
+//! agree: a change shows from the refresh on, in the state and in a later GET alike, and never as a
+//! spurious A, B, A. No `.await` lies between reading a digest and observing it, so on the single
+//! core-0 executor observations are never reordered.
 
 use alloc::boxed::Box;
 use core::cell::{Cell, RefCell};
@@ -114,8 +115,9 @@ pub fn refresh_system_digest() {
     revisions.system_digest.lock(|d| d.set(digest));
 }
 
-/// Record the system document's digest as of the last refresh; the revision after it. Fed by
-/// `state_context()` and by the `GET installer/system` handler, which read the same digest.
+/// Record the system record's digest as of the last refresh; the revision after it. Fed by
+/// `state_context()` and by the `GET` handlers of its three documents (`installer/system`,
+/// `.../voltage`, `.../host-names`), which read the same digest.
 pub fn observe_system() -> u32 {
     revisions().map_or(0, |r| {
         let digest = r.system_digest.lock(|d| d.get());

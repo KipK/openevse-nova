@@ -1,6 +1,7 @@
 //! The auth and PIN path (change `m1-firmware-integration`, task 5.6, design D5): `POST
-//! /api/v1/auth/login`, `/auth/logout` and `/auth/pin` (first claim and change), over the core-0
-//! `INSTALLER_AUTH` (`config_task.rs`).
+//! /api/v1/auth/login`, `/auth/logout`, `/auth/pin` (first claim and change) and `PUT
+//! /api/v1/installer/access` (the pages that do not ask for the PIN, `m3-settings-by-subject` D6),
+//! over the core-0 `INSTALLER_AUTH` (`config_task.rs`).
 //!
 //! PBKDF2 runs in steps of `STEP_ITERATIONS` (1000) with a `yield_now` between steps, and **never
 //! inside a lock hold**: `INSTALLER_AUTH` is a critical-section mutex, whose hold spins core 1 and
@@ -12,11 +13,12 @@
 //! never nest: `with_config` and `with_auth` are taken one after the other, never one inside the
 //! other (design D3).
 //!
-//! PIN write (design D5, obligation "PIN writes"): the handler that had the write accepted drives it
-//! to its end: hash, then every `PinPoll::Stage` to `ConfigManager::stage_credentials` and its
-//! result back through `InstallerAuth::staged`; the `config` task delivers the credentials
-//! completion to `InstallerAuth::completed` and raises [`PIN_WAKE`]. Nothing returns between the
-//! acceptance and `Done`: a write left behind would answer every PIN check 429 until a restart.
+//! PIN write (design D5, obligation "PIN writes"; a change of the open pages is one, of the same
+//! record and in the same slot): the handler that had the write accepted drives it to its end: hash,
+//! then every `PinPoll::Stage` to `ConfigManager::stage_credentials` and its result back through
+//! `InstallerAuth::staged`; the `config` task delivers the credentials completion to
+//! `InstallerAuth::completed` and raises [`PIN_WAKE`]. Nothing returns between the acceptance and
+//! `Done`: a write left behind would answer every PIN check 429 until a restart.
 //! Cancellation: picoserve 0.21 does not drop a handler whose client went away (`lib.rs`: the
 //! handler runs under a select with the read timeout, which then pends for ever, and our `serve`
 //! has no shutdown signal), so the write runs to its end with nobody to read the answer. A
@@ -41,7 +43,7 @@ use api::error::ApiError;
 use api::installer_auth::{InstallerAuth, Login, LoginStep, PinPoll, PinTicket};
 use api::pin::{NEW_PIN_ITERATIONS, STEP_ITERATIONS};
 use api::render::{self, EmptyDoc, LoginResult, Reply};
-use api::route::Gated;
+use api::route::{AccessUpdate, Gated};
 use api::session::{ABSOLUTE_TIMEOUT_S, IDLE_TIMEOUT_S};
 use config::{PinStatus, StageError};
 use embassy_futures::yield_now;
@@ -182,8 +184,7 @@ pub fn logout(
 ) -> Result<Reply, ApiError> {
     let now = now_ms();
     with_auth(|a| {
-        let authorized = a.authorize(authorization, now)?;
-        gated.open(&authorized)?;
+        a.open(gated, authorization, now)?;
         a.logout(authorization, now)
     })??;
     info!("auth: session closed");
@@ -207,6 +208,24 @@ pub async fn set_pin(
     match &result {
         Ok(()) => info!("auth: PIN stored"),
         Err(e) => info!("auth: PIN write refused ({})", e.status()),
+    }
+    result.and_then(|()| empty_200(buf))
+}
+
+/// `PUT /installer/access`: a session and `current_pin`; 200 `{}` once the choice is stored. The
+/// sessions stay.
+pub async fn set_access(
+    gated: Gated<'_, AccessUpdate, api::auth::Authorized>,
+    authorization: Option<&[u8]>,
+    buf: &mut [u8],
+) -> Result<Reply, ApiError> {
+    let now = now_ms();
+    // Accepted: from here the write slot is held until `drive_pin_write` returns (module doc).
+    let ticket = with_auth(|a| a.set_access(gated, authorization, now))??;
+    let result = drive_pin_write(ticket).await;
+    match &result {
+        Ok(()) => info!("auth: open pages stored"),
+        Err(e) => info!("auth: open pages refused ({})", e.status()),
     }
     result.and_then(|()| empty_200(buf))
 }

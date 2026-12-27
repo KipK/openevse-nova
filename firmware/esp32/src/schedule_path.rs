@@ -1,6 +1,7 @@
-//! `GET` and `PUT /api/v1/schedule` on core 0 (change `m2-schedule-boost`, design D8, D9): user
-//! level, the whole document. Both are synchronous and not inlined, so that no part of the
-//! schedule is held in a task's state and nothing can be cancelled half way.
+//! `GET` and `PUT /api/v1/schedule` on core 0 (change `m2-schedule-boost`, design D8, D9): the
+//! whole document. The `GET` is open to all; the `PUT` asks for a session when the Schedule page is
+//! protected (`m3-settings-by-subject` D1, D2). Both are synchronous and not inlined, so that no
+//! part of the schedule is held in a task's state and nothing can be cancelled half way.
 //!
 //! A `PUT` answers 200 once the manager holds the schedule (in force, written with the user record
 //! within 30 s) and core 1's level has it ([`store_schedule`]). It waits for neither the flash nor
@@ -10,10 +11,13 @@
 
 use core::sync::atomic::Ordering;
 
+use api::auth::Authorized;
 use api::error::ApiError;
 use api::render::{Reply, STATE_BUF};
+use api::route::Gated;
 use embassy_time::Instant;
 
+use crate::auth::with_auth;
 use crate::config_task::{CONFIG_WAKE, read_config, with_config};
 use crate::revision;
 use crate::shared::{CORE1_WAKE, PUBLISH_REQ, SLOTS, published_user, store_schedule};
@@ -26,9 +30,16 @@ pub fn get(buf: &mut [u8]) -> Result<Reply, ApiError> {
     api::schedule::render(&schedule, buf).map_err(|_| ApiError::Busy)
 }
 
-/// `body` checked, stored and handed to core 1, then answered with what is stored.
+/// Access first (409, 401), then the body checked, stored and handed to core 1, then answered with
+/// what is stored.
 #[inline(never)]
-pub fn put(body: &[u8], buf: &mut [u8]) -> Result<Reply, ApiError> {
+pub fn put(
+    gated: Gated<'_, &[u8], Authorized>,
+    authorization: Option<&[u8]>,
+    buf: &mut [u8],
+) -> Result<Reply, ApiError> {
+    let now_ms = Instant::now().as_millis();
+    let body = with_auth(|a| a.open(gated, authorization, now_ms))??;
     // The 200 carries the document, which the small error buffer does not hold: refused before
     // anything changes.
     if buf.len() < STATE_BUF || SLOTS.is_latched() {
