@@ -2,7 +2,7 @@
 
 The cap of the cable is done (`observe_current_range`, `limits.caps.cable`). Only the switch is missing, and the link has no path for an installer command: `Link::submit_installer` is named in comments but does not exist.
 
-`m3-controller-installer-tools` follows on the same branch and adds settings to this path. The shape below is chosen so that nothing here has to be redone.
+Two changes follow on the same branch. `m3-settings-by-subject` brings the pages: this setting is on Electrical installation, which always asks for the password, and `InstallerAuth::grant` then takes the command. `m3-controller-installer-tools` adds settings to this path; its D12 lists what it adds to the path itself, a new reading before "already set" included.
 
 ## Facts
 

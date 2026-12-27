@@ -109,10 +109,178 @@ Nova SHALL read the current sensor calibration with `$GA` once after each sync a
 - **WHEN** the controller never answers `$GA` and answers everything else
 - **THEN** the link does not go down, and `$GA` is sent once per period
 
+### Requirement: The controller restart is an installer command
+The link SHALL send `$FR` for an installer command only with an unexpired grant, once, as the frame right after the answers to a `$GE` then a `$GS` sent for it, within 3000 ms of the request, and at least 60 s after the last restart sent this way. It SHALL need neither a verified heartbeat nor a fresh target, and SHALL refuse it while a firmware update or a factory reset holds the charger.
+
+#### Scenario: Heartbeat unavailable
+- **WHEN** the heartbeat is unavailable, the controller is in state 0x01 and a restart is asked
+- **THEN** `$FR` is sent right after the answer to `$GS`
+
+#### Scenario: Second restart too soon
+- **WHEN** a restart was sent 20 s ago and another is asked
+- **THEN** it is refused as too soon with 40 s left, and nothing is sent
+
+#### Scenario: Update started meanwhile
+- **WHEN** a firmware update takes its hold after the request and before the frame
+- **THEN** `$FR` is not sent
+
+#### Scenario: Reading lost
+- **WHEN** the `$GE` or the `$GS` of the restart gets no answer
+- **THEN** `$FR` is not sent, and the refusal says that the state is not known
+
+### Requirement: The controller is not restarted under a charge or a fault with a vehicle
+`$FR` SHALL NOT be sent when that `$GS`, or an `$AT` since, shows state 0x03 or 0x04 or the relay flag 0x0040, nor, with the vehicle flag set, in a fault state or with the flag 0x0002 or 0x0080, nor in a state that Nova does not know. In 0x04 and with the vehicle flag, the refusal SHALL name the vehicle.
+
+#### Scenario: Relay on
+- **WHEN** `$GS` answers a sleeping state with the flag 0x0040 set
+- **THEN** `$FR` is not sent
+
+#### Scenario: Ground fault with a vehicle
+- **WHEN** `$GS` answers 0x06 with the vehicle flag set
+- **THEN** `$FR` is not sent, and the refusal names the vehicle
+
+#### Scenario: Fault hidden by a pause
+- **WHEN** `$GS` answers 0xFE with the vehicle flag and the flag 0x0080
+- **THEN** `$FR` is not sent, and the refusal names the vehicle
+
+#### Scenario: Ventilation asked
+- **WHEN** `$GS` answers 0x04
+- **THEN** `$FR` is not sent, and the refusal names the vehicle
+
+#### Scenario: Failed start
+- **WHEN** `$GS` answers 0x09 without the vehicle flag
+- **THEN** `$FR` is sent
+
+#### Scenario: Charge that starts after the reading
+- **WHEN** an `$AT` with state 0x03 arrives after the answer to `$GS` and before the frame
+- **THEN** `$FR` is not sent
+
+#### Scenario: Overheating without a vehicle
+- **WHEN** the controller is in 0x0A without a vehicle and answers once every 5 s, and a restart is asked
+- **THEN** the request ends within its time limits, as refused if a reading is missing or the link is not synced, and the installer path is free again
+
+### Requirement: A restart never hides a stuck relay
+A stuck relay SHALL count as seen from any `$AB`, `$GS` or `$AT` that reports 0x08 until an `$AB` with another result or a state 0x01 or 0x02. In 0x08 or with a stuck relay seen, `$FR` SHALL be sent only if the `$GE` read for it shows the stuck relay check on. With this check off, 0x00, 0xFE and 0xFF SHALL be accepted only if this run of Nova heard an `$AB` and the flag 0x0002 is clear.
+
+#### Scenario: Check on
+- **WHEN** the state is 0x08 without the vehicle flag and the check is on
+- **THEN** `$FR` is sent, and the controller tests the relay again
+
+#### Scenario: Check off
+- **WHEN** the state is 0x08 and the check is off
+- **THEN** `$FR` is not sent, and the refusal names the stuck relay
+
+#### Scenario: Check turned off on the controller's menu
+- **WHEN** the last sync showed the check on, somebody turned it off on the controller's display, and the state is 0x08
+- **THEN** the `$GE` of the restart shows it off, and `$FR` is not sent
+
+#### Scenario: State overwritten
+- **WHEN** the last `$AB` reported 0x08, a later `$FS` makes the state read 0xFE, and the check is off
+- **THEN** `$FR` is not sent
+
+#### Scenario: Nova restarted since
+- **WHEN** the check is off, Nova restarted after the last `$AB`, and the state reads 0xFE
+- **THEN** `$FR` is not sent, and the refusal names the stuck relay
+
+#### Scenario: Nova restarted, charger ready
+- **WHEN** the check is off, Nova restarted after the last `$AB`, and the state reads 0x01
+- **THEN** `$FR` is sent
+
+#### Scenario: Relay found stuck while running
+- **WHEN** the check is off, the last `$AB` reported no fault, and `$GS` answers 0xFE with the flag 0x0002
+- **THEN** `$FR` is not sent
+
+### Requirement: The restart ends with the start of the controller
+The restart SHALL be done when `$AB` arrives, or a reboot is detected, within 20 s of the frame, also when the start reports a failure. Otherwise its outcome SHALL be unknown. The missing reply to `$FR`, or a link that goes down meanwhile, SHALL NOT end the wait. The reboot SHALL be handled as any other.
+
+#### Scenario: Slow start
+- **WHEN** `$AB` arrives 14 s after `$FR`, after the link went down
+- **THEN** the restart is done, and the link resyncs
+
+#### Scenario: Vehicle plugged in, paused
+- **WHEN** the controller is restarted while Nova pauses a connected vehicle, and starts without a fault
+- **THEN** `$FS` is the first command after `$AB`
+
+#### Scenario: Frame lost
+- **WHEN** `$FR` is lost and no start is seen for 20 s
+- **THEN** the outcome is unknown, `$FR` is not sent again, and control went on meanwhile
+
+### Requirement: An installer command that cannot be encoded is invalid
+An installer command that cannot be encoded SHALL be refused as invalid when it is submitted, never as an expired grant, and nothing SHALL be sent for it, not even a reading.
+
+#### Scenario: Current out of range
+- **WHEN** a persistent maximum of 5 A is submitted with a live grant
+- **THEN** it ends as invalid, and neither `$GS` nor `$SC 5` is sent
+
 ## MODIFIED Requirements
 
+### Requirement: One path carries installer commands
+The link SHALL hold at most one installer command, submitted with an unexpired installer grant. It SHALL send it only while synced, within 3000 ms of the request, after every safety command and any feature request in progress, and at most once. The restart of the controller takes the same place by the same rules; only its conditions and its end differ.
+
+#### Scenario: Accepted
+- **WHEN** `$FF P 1` is submitted with a live grant on a synced link without a vehicle
+- **THEN** a `$GS` is sent, then `$FF P 1` once, and a resync follows
+
+#### Scenario: Grant expired while waiting
+- **WHEN** the grant expires before the frame can be sent
+- **THEN** the frame is never sent and the command ends as refused
+
+#### Scenario: Controller reboot while waiting
+- **WHEN** the controller reboots after the command was submitted and before it was sent
+- **THEN** the frame is never sent and the command ends as refused
+
+#### Scenario: Button request in progress
+- **WHEN** an installer command is submitted while `$FF B 0` waits for its answer
+- **THEN** it is sent only after the button request ended
+
+#### Scenario: Random operation sequences
+- **WHEN** random byte streams, ticks, targets, controller boots and installer commands are applied
+- **THEN** each accepted command gives at most one frame, never on a reading that shows a vehicle unless it is a restart that its own conditions accept, and every other link invariant holds
+
+### Requirement: An installer command leaves right after a new state reading
+The link SHALL send a `$GS` for the installer command, and the command SHALL be the frame right after its answer. If another frame goes first, `$GS` SHALL be sent again. The command SHALL leave only if this answer, and any `$AT` since, shows state 0x01 or 0xFE without the vehicle flag and with the boot lock released, or a case where the setting itself can block the controller. The service level and the restart have conditions of their own instead.
+
+#### Scenario: Controller start before the write
+- **WHEN** `$FF P 0` waits, the last reading allows it, and an `$AT` with state 0x00 arrives
+- **THEN** it is a controller start: the command is dropped and nothing is written
+
+#### Scenario: Safety command in between
+- **WHEN** a lower current must be sent after the answer to the `$GS` and before `$FF P 1`
+- **THEN** the current is sent, then a new `$GS`, then `$FF P 1`
+
+#### Scenario: Plugged in after the reading
+- **WHEN** an `$AT` with the vehicle flag arrives after the answer to the `$GS` and before `$FF P 1` is sent
+- **THEN** `$FF P 1` is never sent and the command ends as refused
+
+#### Scenario: Boot lock shown
+- **WHEN** the answer to the `$GS` is state 0xFE with the boot lock and without the vehicle flag
+- **THEN** `$FF P 1` is never sent, and `$FF P 0` would be
+
+#### Scenario: Restart with a vehicle
+- **WHEN** the answers to the `$GE` and the `$GS` of a restart show state 0x02 with the vehicle flag and no fault
+- **THEN** `$FR` is sent, while `$FF P 1` would not be
+
+### Requirement: The resync after an installer command is not a link cut
+As soon as an installer command other than the restart ends, answered, refused or timed out, the link SHALL resync, with no poll in between. It SHALL report neither a link cut nor a controller reboot for it, and SHALL still take a boot lock shown again, or a boot report, as a controller reboot.
+
+#### Scenario: Reply lost
+- **WHEN** `$FF P 1` gets no answer within the reply timeout
+- **THEN** the next frame is `$GV`
+
+#### Scenario: Vehicle plugged in while asleep
+- **WHEN** Nova pauses the charger and `$AT FE` with the vehicle flag arrives during this resync
+- **THEN** no stop at the charger is recorded, and the charge starts when Nova ends its pause
+
+#### Scenario: Controller restart during the write
+- **WHEN** the boot lock was released, the controller restarts unseen during the write, and the `$GS` of the resync shows the boot lock again
+- **THEN** a controller reboot is reported and handled
+
+#### Scenario: Restart without a reply
+- **WHEN** `$FR` gets no answer within the reply timeout
+- **THEN** no resync starts for it, no failed attempt is counted, and the reboot is reported only when the controller starts
+
 ### Requirement: Commands of the installer path
-The installer path SHALL carry only `$FF P 0`, `$FF P 1`, `$SC <n>`, `$SC <n> M`, `$SL 1`, `$SL 2`, `$SA <scale> <offset>`, `$S0 0`, `$S0 1`, `$FC`, and `$FF <letter> <0|1>` for a safety check (`D`, `V`, `G`, `R`, `F`, `T`, `O`) or the boot lock (`L`). Any other installer command SHALL be refused when it is submitted: in particular `$SL A`, `$FO`, `$SY 165`, `$Z0` and `$FF E`.
+The installer path SHALL carry only `$FF P 0`, `$FF P 1`, `$SC <n>`, `$SC <n> M`, `$SL 1`, `$SL 2`, `$SA <scale> <offset>`, `$S0 0`, `$S0 1`, `$FC`, `$FR`, and `$FF <letter> <0|1>` for a safety check (`D`, `V`, `G`, `R`, `F`, `T`, `O`) or the boot lock (`L`). Any other installer command SHALL be refused when it is submitted: in particular `$SL A`, `$FO`, `$SY 165`, `$Z0` and `$FF E`.
 
 #### Scenario: Command not carried
 - **WHEN** the heartbeat acknowledgement is submitted with a live grant

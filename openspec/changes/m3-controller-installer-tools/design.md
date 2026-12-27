@@ -1,6 +1,6 @@
 ## Context
 
-The path (grant, one slot, checks at send time, one write, resync, answer from the value read back) comes from `m3-cable-current-detection`. This change adds commands, members of the resource and rows of the page, and one step to the path: the current put back right after a write that changes it (D2).
+The path (grant, one slot, checks at send time, one write, resync, answer from the value read back) comes from `m3-cable-current-detection`. This change adds commands, members of the resource and rows of the page. It also adds to the path itself: D12 lists what each command needs that the cable detection did not. The pages, and the grant made for a command, come from `m3-settings-by-subject`. The restart of the controller (D13) was moved here from that change on 2026-12-27.
 
 ## Facts
 
@@ -28,6 +28,16 @@ The path (grant, one slot, checks at send time, one write, resync, answer from t
 | F20 | A build older than 2026-03-16, every 8.2 included, reads the arguments of `$SA` without a sign: `-135` is stored as `-2865` | `rapi_proc.cpp`, commit `457c46c`; `dtou32` in `5a2cf42` |
 | F21 | The display type is a flag of `$GE` (0x0100), read in the resync. `$S0` gets `$NK` from a build without a colour display | `SetBacklightType`, `rapi_proc.cpp` l.413 |
 | F22 | `$GF` is polled once after each sync, then every 300 s, outside the resync. A failed one is not sent again before the next period. `$GA` is not read by the link | `link/config.rs`, `link/mod.rs` `attempt_failed` |
+| F23 | The menu on the controller's own display changes the diode, ventilation, ground, stuck relay and temperature checks, the self-test, the display type, the service level and the maximum current, without a word to Nova. The boot lock, the over-current check, the cable detection, the calibration and the counters have no menu | `main.cpp` l.1244, 1305-1309, 1343-1552, 1608; the only callers are in `rapi_proc.cpp` for the others |
+| F24 | The link reads `$GE` only in a resync: its reading can be days old. "Already set" is judged on it today, when the command is submitted and when it leaves | `link/installer.rs`, `submit_installer` and `installer_check` (L1) |
+| F25 | A command that cannot be encoded ends as "grant expired" | `link/installer.rs:192` (L1) |
+| F26 | `$FR` has no reply. The controller puts the pilot at 12 V, waits 3 s more if its relay is on, then resets by its watchdog. At start it shows 1.5 s for each disabled check among six, before its self-test and `$AB`: 9 s if all are off | `rapi_proc.cpp` l.403; `J1772EvseController.cpp`, `Reboot`, `ShowDisabledTests`; `open_evse.h` l.717 |
+| F27 | The flag 0x0040 of `$GS` is the command of the relay, not its contact: with a stuck relay it can be clear. The flag 0x0002 is set during a fault that blocks the main loop. For a stuck relay found while running that is until a restart; a start that fails does not set it. The flag 0x0080 means that the ground-fault circuit tripped at least once since the start | `J1772EvseController.h` l.100-117; `HardFault`, `SetGfiTripped`; `Init` |
+| F28 | `$FR` clears any fault, a ground fault with a vehicle plugged in included | F26 |
+| F29 | The debug console refuses `$FR` in a fault, with a stale target or heartbeat, while charging, and within 60 s of its last run command. It waits 10 s for `$AB` | `link/console.rs`, `console_check`, `CONSOLE_RESTART_WAIT_MS` (L1) |
+| F30 | After `$AB`, Nova sends its current or `$FS` before anything else, and no `$FS` after a start that reports a failure. It does not keep what `$AB` reported | `link/mod.rs`, `controller_rebooted` (L1) |
+| F31 | In 0x0A without a vehicle the controller listens once, then is deaf for 5 s, again and again. Nova gives an answer 2 s, and three failures in a row put the link down: it is down most of the time | `Update` l.1945-1960, `HardFault(1)`; `link/config.rs` (source; not measured) |
+| F32 | How long a real controller takes from `$FR` to `$AB` | **unverified**: probe 0.3 |
 
 ## Goals / Non-Goals
 
@@ -93,7 +103,9 @@ What it says before the check is turned off, true whether the check has just fai
 
 Before turning the boot lock on, it says that after a restart the charger waits for Nova before it charges.
 
-**Restart the controller.** The page asks for it after the self-test was turned off, in every case (F8), and when a fault or a blocked start is still there after a write. Nova has no restart of the controller for this: `$FR` exists only as a command of the debug console, which refuses it in a fault state, without a verified heartbeat and while `rapi_console` is off (`rapi/src/link/console.rs`, `console_check`). `POST /installer/restart` restarts Nova, not the controller. The text comes with a "Restart the controller" button if a change brings that command; until then it says to switch the charger off and on at the breaker.
+**Restart the controller.** The page asks for it after the self-test was turned off, in every case (F8), and when a fault or a blocked start is still there after a write. The text leads to "Restart the controller" on the Firmware page (D13).
+
+One exception: after the stuck relay check was turned off in 0x08, D13 always refuses the restart. The page then names no button, only: switch the circuit off at the breaker and have the relay checked.
 
 ### D6 Calibration, counters and display type: how each is read back
 **Display type.** Its flag is in the resync (F21): same rules as a check, without a confirmation.
@@ -105,7 +117,7 @@ Before turning the boot lock on, it says that after a restart the charger waits 
 After `$SA` or `$FC`, the first `$GA` or `$GF` answered after the resync decides, by the rules of the path; a value read before the write never counts. If that reading fails: 504 `outcome_unknown` at once. In the worst case, 3 s of waiting, 2 s for the write, the resync and 2 s for this reading stay below the 12 s of the path.
 
 - `PUT {"current_calibration": {"scale": 214, "offset_ma": 0}}`.
-- `PUT {"fault_counters": 0, "confirm": "fault_counters"}`: 0 is the only value accepted. Done means 0, 0 and 0. Counters already at 0: 200, nothing sent, and the controller's energy total stays.
+- `PUT {"fault_counters": 0, "confirm": "fault_counters"}`: 0 is the only value accepted. Done means 0, 0 and 0. Counters that a new `$GF` shows at 0 (D12): 200, nothing sent, and the controller's energy total stays.
 
 **No bounds on the calibration, as upstream** (owner, 2026-12-27; it replaces "half to twice the scale in force" and the refusal of a negative offset). Neither the controller nor the upstream UI checks these values (F9). Nova refuses only what the controller cannot store: both are signed 16-bit numbers, and it would cut a larger one without a word. The page fills the two fields with the values read from the controller, which are its own defaults until somebody changes them.
 
@@ -127,7 +139,7 @@ Turning it off is different: by F19 it ends the wait at once. While the lock is 
 
 From then on, the controller starts at its own maximum (F2, bounded by D1), and charges by itself until Nova speaks. A restart that Nova did not hear is seen only by its default voltage.
 
-### D9 No setting can trap the installer: one table
+### D9 The way out of a fault that a setting causes: one table
 A check that fails at start blocks the controller, and the presence rule would then refuse every write, the one that turns it off included. The rule of `m3-cable-current-detection` (its D7) becomes one table:
 
 | Setting to turn off | Its own fault state | Also in the start states |
@@ -141,7 +153,9 @@ A check that fails at start blocks the controller, and the presence rule would t
 
 The two start states are 0x00, with or without the boot lock, and 0xFE with the boot lock shown. The vehicle flag must be clear. Only turning off is accepted. The diode, ventilation and over-current checks are not in the table: unplugging ends their faults (F18). The stuck relay check needs its own state: a relay that may be closed must not be hidden while the controller shows something else.
 
-For the temperature check with a wrong sensor, the controller answers badly in 0x0A (F17). The way out: choose Off, restart the controller, and turn the check off while the boot lock is shown. With the boot lock off, only the write in 0x0A remains, and it may need several tries, each asked by the installer.
+**0x0A without a vehicle is the exception.** By F31 the link is mostly down. The write in 0x0A and the restart stay allowed, but they mostly end in 409 `controller_state_unknown` or `link_not_ready`: nobody should count on them. The way out needs the boot lock on. Choose Off, switch the charger off and on at the breaker, and turn the check off while the boot lock is shown: the controller answers normally there. In Off, Nova does not release the lock.
+
+With the boot lock off as well, Nova has no sure way out: the installer waits until the sensor reads less, or has the charger repaired. This is a known limit, and the page says to use the breaker.
 
 **What the start states let through.** They do not tell which fault is behind them, or whether there is one:
 - the installer can turn off a check that is not the cause. It is confirmed, it is what was asked, and it unblocks nothing: the real fault shows again at the next start;
@@ -153,7 +167,18 @@ For the temperature check with a wrong sensor, the controller answers badly in 0
 After a failed start, the controller must be restarted to leave the fault: the page says so (D5).
 
 ### D10 One row and one confirmation, wherever they are shown
-The UI is reorganised by a change of its own before the UI tasks: settings grouped by subject, no "Installer" page. This change says what is shown, said and asked for each setting, not where. The rows and the confirmation created by the other change are reused. The names of the checks are those that Status already shows.
+The pages are those of `m3-settings-by-subject`. The rows and the confirmation created by the other change are reused. The names of the checks are those that Status already shows.
+
+| Page | Rows of this change | Resource | Password |
+|---|---|---|---|
+| Electrical installation | maximum current, hardware maximum, service level | `installer/controller` | always |
+| Safety, listed from now on | eight checks, fault counters | `installer/controller` | always |
+| Energy counter | calibration | `installer/controller/calibration` | unless the page is open |
+| Firmware | display type, restart of the controller | `installer/controller/display`, `installer/controller/restart` | unless the page is open |
+
+A resource never holds settings of a page that can be open together with settings of one that cannot. So the calibration and the display type have a resource each, with the same body, the same rules and the same code as `installer/controller`, which does not hold them. The slot is one for all.
+
+The commands of the last two rows are the first ones that an open page can give a grant for. Each command names its page in the `match` of `auth.rs` (D8 of `m3-settings-by-subject`).
 
 ### D11 The hardware maximum is offered only when it was never set
 No command tells whether the byte was written, but by F4 a written one can hardly read 80 A. So:
@@ -164,7 +189,71 @@ No command tells whether the byte was written, but by F4 a written one can hardl
 
 No `$SC x V` follows it: it cannot raise the current applied (F4).
 
+### D12 What each command needs from the path
+The path of the cable detection is not enough as it is. In this table, "the rule of the path" is: 0x01 or 0xFE, no vehicle, boot lock clear, or a line of D9.
+
+| Command | State read for it | Verified heartbeat | Right after the write | Judged on |
+|---|---|---|---|---|
+| Checks, boot lock, `$S0` | rule of the path | no | resync | `$GE` of the resync |
+| `$SC n` | rule of the path | **yes** | **`$SC x V`, confirmed (D2)**, then resync | `$GC` of the resync |
+| `$SC n M` | rule of the path | no | resync | `$GC` of the resync |
+| `$SL` | **only 0xFE**, boot lock clear, no vehicle flag: 0x01 and D9 do not count (D3) | **yes** | **`$SC x V`, confirmed**, then resync, no `$GG` before `$SV` | `$GE` of the resync: level and detection |
+| `$SA`, `$FC` | rule of the path | no | resync, **then one more stage**: the slot stays taken once synced | first `$GA` or `$GF` answered after the resync (D6) |
+| `$FR` | D13 | no | **no resync**: waits for `$AB` | `$AB` (D13) |
+
+The heartbeat is checked twice, when the command is submitted and when it leaves.
+
+**"Already set" is judged on a new reading.** By F23 and F24 Nova could answer 200 for a check that somebody turned off on the controller's menu days ago. So Nova answers "already set" only on a reading sent for this request:
+- the last reading shows another value: nothing more is read, `$GS` then the write, as today. At worst the write repeats the value in force, and the value read back decides;
+- the last reading shows the value asked: the link first sends the command that reads it (`$GE`, `$GC`, `$GA` or `$GF`). It still shows it: 200, nothing written. It does not: `$GS`, then the write;
+- no answer: 409 `controller_state_unknown`, nothing written.
+
+Cost: one exchange, and only when Nova believes that nothing is to be done. It counts in the 3 s. If it gets no answer it takes its 2 s and the request is refused, so the total stays under the 12 s: 3 s before the write, 2 s for it, the resync, and 2 s for the last stage of D6. In 0x0A the usual way needs no exchange more.
+
+Rejected: read before every write. It costs an exchange each time, and in 0x0A it would take the last chance away. The rule is the same for the cable detection: it has no menu (F23) and does not need it, but two rules would be more code.
+
+**A command that cannot be encoded** gets an outcome of its own, "invalid" (F25). It is refused when it is submitted, before any `$GS`, and answered 422 `invalid_field`. The API checks the bounds first, so only a fault in Nova leads there; "grant expired" would hide it.
+
+### D13 "Restart the controller"
+`InstallerCommand::RestartController`, `$FR`, through `POST /installer/controller/restart` with `{}`, on the slot of the path. The page asks for a confirmation. The console keeps its own `$FR` and its rules.
+
+The link sends `$GE`, then `$GS`, and decides in the next frame. `$GE` is read each time because the stuck relay check may have been turned off on the menu (F23). Without one of the two answers: 409 `controller_state_unknown`. The first line that fits decides:
+
+| Read | Restart |
+|---|---|
+| Charging (0x03), or the relay flag 0x0040 set | refused, 409 `charge_in_progress` |
+| Ventilation asked (0x04) | refused, 409 `vehicle_connected`: only unplugging ends it |
+| The vehicle flag, with a fault state or with the flag 0x0002 or 0x0080 | refused, 409 `vehicle_connected` |
+| 0x08, or a stuck relay seen (below) | accepted if the stuck relay check is **on** and the vehicle flag clear. Check off: 409 `stuck_relay`. Vehicle flag: 409 `vehicle_connected` |
+| 0x00, 0xFE or 0xFF, stuck relay check **off** | accepted only if this run of Nova heard an `$AB` and the flag 0x0002 is clear. Otherwise 409 `stuck_relay` |
+| 0x00, 0xFE or 0xFF, check on | accepted, with a vehicle or not |
+| 0x01, 0x02 | accepted, with a vehicle or not |
+| Any other fault, no vehicle flag | accepted. In 0x0A the request seldom gets there (D9) |
+| Anything else | 409 `controller_state_unknown` |
+
+- **Stuck relay seen.** The plug can be live and the flags do not always show it (F27). With the check on, the controller reports it again after the restart. With the check off nothing would. `$FS` can also write 0xFE over 0x08. So the link keeps one fact: `$AB`, a `$GS` or an `$AT` reported 0x08, and since then no `$AB` reported something else and no reading showed 0x01 or 0x02. Neither a link cut nor a restart that was only inferred clears it.
+- **Nova restarted since.** This fact is then lost. "Heard an `$AB`" is false too, so with the check off the three states that can hide a 0x08 are refused, until the controller restarts at the breaker. 0x01 and 0x02 come from the main loop, which a stuck relay never reaches: they stay accepted.
+- **Faults.** After a failed start the restart is the only way out without the breaker (F14), so the heartbeat and a fresh target are not asked for: a restart raises no cap, and by F30 Nova's current goes first after it. With a vehicle, a restart would clear a ground fault from a distance and charge again (F28): unplug first. The flags 0x0002 and 0x0080 say it when `$FS` has written over the fault.
+- **Race.** If a charge starts in the one frame in between, the controller lowers the pilot and waits 3 s before it opens the relay (F26).
+- **Boot lock off.** After any restart, a vehicle plugged in can start at the controller's own maximum until Nova speaks, as after a power cut (D8).
+- **Rate.** 60 s between two of these restarts: 409 `too_soon` with the time left. The console keeps its own spacing; the two do not count each other.
+- Refused with 503 `busy` while the slot is taken, and during a firmware update, a factory reset or a restart of Nova, checked again when the frame leaves.
+
+**Outcome.** `$AB` within 20 s of the frame is the success, also when it reports a failed start: the restart was done, and the fault shows in the state. By F26 the 10 s of the console are too short when checks are off. A reboot that is only inferred from the readings counts too. Otherwise: 504 `outcome_unknown`, never sent again.
+
+This is not the end of the other commands. The reply never comes, so its timeout is no failed attempt, starts no resync and does not end the command. The link goes on with its frames. If it goes down, the wait goes on. After `$AB` the usual reboot handling runs, and reports a reboot, because it is one.
+
+The whole request takes 23 s at most; the page waits 25 s. The slot is taken until then, so a setting asked meanwhile gets 503 `busy`.
+
+**What the page says** when it is refused: stop the charge; unplug; wait; for `stuck_relay`, switch the circuit off at the breaker and have the relay checked; for `link_not_ready` and `controller_state_unknown`, switch the charger off and on at the breaker.
+
 ## Failure modes
+
+Invariants, each with a test:
+- I1: `$FR` is never sent on a reading taken before the request, nor while the relay flag is set.
+- I2: with the stuck relay check off, `$FR` is never sent if a stuck relay was seen, nor from 0x00, 0xFE or 0xFF if this run of Nova heard no `$AB`.
+- I3: a setting is never reported as already set on a reading taken before the request.
+- I4: of all the installer commands, only the restart can leave on a reading that shows a vehicle.
 
 The table of `m3-cable-current-detection` applies. In addition:
 
@@ -186,7 +275,7 @@ The table of `m3-cable-current-detection` applies. In addition:
 | A check on, and it fails at start | 0x07, 0x08 or 0x09, or 0xFE or 0x00 after a `$FS` or `$FE`; the installer turns it off in any of these states (D9), then restarts the controller. For the stuck relay, only in 0x08: a restart brings it back |
 | Self-test fails just before a charge | 0x09 with the vehicle flag: refused. Unplugging ends the fault. If the test is then turned off, the controller must be restarted before the next charge: until then it may ignore real ground faults (F8). The page asks for it |
 | The wrong check turned off in a start state | nothing is unblocked; the real fault shows at the next start, and the warning stays until the check is on again |
-| Temperature check on, a sensor reads too hot | 0x0A, answers every 5 s: the write may time out, sent once, the value read decides. Otherwise: Off, a restart of the controller, and the check turned off while the boot lock is shown. Without a boot lock: several tries |
+| Temperature check on, a sensor reads too hot | 0x0A, the link mostly down: 409. Off, the charger off and on at the breaker, and the check turned off while the boot lock is shown. Without a boot lock: no sure way from Nova (D9) |
 | Temperature check turned off during a thermal reduction | the reduction stays until the controller restarts: the code that ends it is part of the check. A lower current, never a higher one |
 | Nova cannot release the boot lock (heartbeat or `$SB` refused) | in 0xFE, the installer turns the lock off; the controller stays asleep until `$FE`. In 0x00: 409, Off first |
 | Boot lock turned off while a vehicle is plugged in unseen | 0xFE only: no charge before `$FE`, or a press on the charger's button |
@@ -198,13 +287,25 @@ The table of `m3-cable-current-detection` applies. In addition:
 | Power cut between the two EEPROM writes of `$SA` | new scale with the old offset: 504, and the page shows both |
 | Hardware maximum set too low | cannot be undone by any tool: never below the installer maximum, and a confirmation |
 | Reply to `$SC n M` lost | not sent again; the value read decides |
+| A setting changed on the controller's menu since the last sync | the request reads it before it says "already set" (D12); a value shown on the page may be old until then |
+| The same, in the moment between that reading and the frame | not seen; the value read back decides |
+| `$FR` lost | nothing happens; 504 after 20 s, not sent again |
+| `$AB` lost | the boot lock or the default voltage shows the reboot, as today; else 504 |
+| Link down before `$AB` | the wait goes on; `$AB` starts the resync, as after any cut |
+| Nova restarts after `$FR` | the command is forgotten; the next sync reads the state |
+| Client gone during the restart | the slot is free after `$AB` or 20 s |
+| Second restart, or a setting, during the restart | 503 `busy`; a restart soon after it, 409 `too_soon` |
+| Update or factory reset that starts before `$FR` leaves | nothing sent, 503 `busy` |
+| Start that fails after `$FR` | 200; fault 0x07, 0x08 or 0x09 in the state; Nova sends no `$FS`, as today |
+| `$GE` or `$GS` of the restart lost | nothing sent, 409 `controller_state_unknown` |
+| Stuck relay check off, Nova restarted since the last `$AB` | 0x00, 0xFE and 0xFF: 409 `stuck_relay`, until the breaker |
 
 ## Risks / Trade-offs
 
 - [A calibration that reads too high makes load shedding allow too much] → accepted (D6): the text names load shedding and asks for a clamp meter.
 - [Many settings in one change] → each is a separate task and can be dropped alone.
 - [Heartbeat unavailable on a controller] → the maximum and the service level cannot be changed (D2). Nova allows no charge on such a controller either.
-- [An installer turns off checks that protect people] → owner decision: installer session, one at a time, a confirmation that names it, one sentence on the consequence, and a warning that lasts.
+- [An installer turns off checks that protect people] → owner decision: installer session, always, one at a time, a confirmation that names it, one sentence on the consequence, and a warning that lasts.
 - [A start blocked by a check is shown as a pause (0xFE)] → Nova sends no `$FS` after a start that reports a failure, so 0x07, 0x08 or 0x09 is the usual case.
 - [Size of the UI] → the reorganisation of the UI sets the budget; each row reports its size.
 - [Level 1 against level 2] → the page describes them as 120 V and 208–240 V.

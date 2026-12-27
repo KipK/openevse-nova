@@ -128,7 +128,7 @@ The resource SHALL report the scale and the offset (mA) read from the controller
 
 #### Scenario: Value that the controller cannot store
 - **WHEN** a request asks for a scale of 40000
-- **THEN** the response is 422 and nothing is sent
+- **THEN** the response is 422 `invalid_field` and nothing is sent
 
 #### Scenario: Older controller and a negative offset
 - **WHEN** the installer sets an offset of -135 mA and the controller then reads -2865 mA
@@ -146,7 +146,7 @@ An installer SHALL be able to choose a colour or a monochrome backlight for the 
 - **THEN** the response is 409 `command_refused` and the type shown is unchanged
 
 ### Requirement: Reset of the fault counters
-An installer SHALL be able to reset the three fault counters of the controller, with a confirmation, on controllers of generation 9 only. The value 0 SHALL be the only one accepted. When the three already read 0, the response SHALL be 200 and nothing sent. Nova's own energy meter SHALL NOT change.
+An installer SHALL be able to reset the three fault counters of the controller, with a confirmation, on controllers of generation 9 only. The value 0 SHALL be the only one accepted. When a new reading shows the three at 0, the response SHALL be 200 and nothing sent. Nova's own energy meter SHALL NOT change.
 
 #### Scenario: Reset
 - **WHEN** the counters read 0, 14 and 0 and the installer confirms the reset on a v9 controller
@@ -175,7 +175,52 @@ After a write of the calibration or a reset of the counters, the first reading o
 - **WHEN** the calibration is written and the controller then refuses to give it
 - **THEN** the response is 504 `outcome_unknown` and the write is not sent again
 
+### Requirement: Access to the resources of the controller
+`installer/controller` SHALL always need an installer session. `installer/controller/calibration` SHALL belong to the Energy counter page and `installer/controller/display` to the Firmware page: they need a session unless that page is open.
+
+#### Scenario: Energy counter open
+- **WHEN** only Energy counter is open and a client without a token reads the three resources
+- **THEN** the calibration answers 200, and the two others 401
+
+### Requirement: Already set is judged on a new reading
+Nova SHALL answer that a setting already has the value asked for only on a reading of that setting sent after the request. If it is not answered, the response SHALL be 409 `controller_state_unknown` and nothing written. A setting that the last reading shows different SHALL be written without this new reading.
+
+#### Scenario: Check turned off on the controller's own menu
+- **WHEN** the last sync showed the ground check on, somebody then turned it off on the controller's display, and the installer asks for it on
+- **THEN** the check is read again, `$FF G 1` is sent, and the response is 200 once the check reads on
+
+#### Scenario: Still set
+- **WHEN** the last sync showed the ground check on, nobody changed it, and the installer asks for it on
+- **THEN** the check is read again, nothing is written and the response is 200
+
+#### Scenario: Reading lost
+- **WHEN** the installer asks for the value that Nova last read, and the new reading gets no answer
+- **THEN** the response is 409 `controller_state_unknown` and nothing is written
+
+#### Scenario: Counter that rose since
+- **WHEN** the counters last read 0, 0 and 0, a fault was counted since, and the installer confirms the reset
+- **THEN** the counters are read again and the reset is sent
+
 ## MODIFIED Requirements
+
+### Requirement: Installer resource for controller settings
+`GET /api/v1/installer/controller` SHALL return each controller setting that Nova knows, with its value, null until read, and whether it can be changed on this controller. `PUT` SHALL take exactly one setting and answer 200 with the whole resource as read back. The calibration and the display type SHALL instead be on `installer/controller/calibration` and `installer/controller/display`, by the same rules. Nova SHALL NOT store a copy, and a factory reset of Nova SHALL NOT change the controller.
+
+#### Scenario: Turn the detection on
+- **WHEN** an installer puts `cable_detection` true on a v9 controller without a vehicle
+- **THEN** the response is 200 with `cable_detection` true, as read from the controller
+
+#### Scenario: Without a session
+- **WHEN** a client without an installer session sends the same request
+- **THEN** the response is 401 and nothing is sent to the controller
+
+#### Scenario: Two settings at once
+- **WHEN** a request holds two settings, or none
+- **THEN** the response is 422 and nothing is sent to the controller
+
+#### Scenario: Setting of another resource
+- **WHEN** an installer puts the calibration to `installer/controller`, or a safety check to `installer/controller/calibration`
+- **THEN** the response is 400 `invalid_body` and nothing is sent to the controller
 
 ### Requirement: A setting can be turned off in the fault that it causes
 On a state read for the request without the vehicle flag, Nova SHALL also accept to turn off: the cable detection in 0x0F, the GFCI self-test in 0x09, the ground check in 0x07, the temperature check in 0x0A, each of these four also in 0x00 or in 0xFE with the boot lock shown; the stuck relay check in 0x08 only; the boot lock in 0xFE with the lock shown. Every other write in a fault state, in 0x00 or with the lock shown SHALL be refused with 409 `controller_state_unknown`.

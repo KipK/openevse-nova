@@ -66,12 +66,16 @@ The web UI SHALL offer an installer a switch for each safety check and the boot 
 - **WHEN** the mode is not Off and turning the boot lock off is answered 409 `controller_state_unknown`
 - **THEN** the UI says to choose Off first
 
+#### Scenario: Temperature check off during an overheating
+- **WHEN** the controller reports 0x0A and turning the temperature check off is answered 409 `controller_state_unknown`
+- **THEN** the UI says to choose Off, to switch the charger off and on at the breaker, and to try again
+
 #### Scenario: Check turned on
 - **WHEN** the installer turns a check on
 - **THEN** no confirmation is asked and the check shows on only after it was read back
 
 ### Requirement: The web UI asks for a restart of the controller
-After the GFCI self-test was turned off, the web UI SHALL always ask to restart the controller before the next charge. After another check was turned off, it SHALL ask for it while the controller still reports a fault or a start that has not ended. The text SHALL come with a "Restart the controller" button where Nova offers that command outside the debug console, and otherwise SHALL say to switch the charger off and on at the breaker.
+After the GFCI self-test was turned off, the web UI SHALL always ask to restart the controller before the next charge. After another check was turned off, it SHALL ask for it while the controller still reports a fault or a start that has not ended. The text SHALL lead to "Restart the controller" on the Firmware page. After the stuck relay check was turned off in state 0x08, it SHALL offer no restart, and say only to switch the circuit off at the breaker and to have the relay checked.
 
 #### Scenario: Self-test turned off without a fault
 - **WHEN** the self-test was turned off and reads off, and the controller reports state 0x01
@@ -81,6 +85,44 @@ After the GFCI self-test was turned off, the web UI SHALL always ask to restart 
 - **WHEN** the ground check was turned off and the controller still reports state 0x07
 - **THEN** the UI asks to restart the controller
 
-#### Scenario: No restart command
-- **WHEN** Nova offers no restart of the controller outside the debug console
-- **THEN** the UI says to switch the charger off and on at the breaker, without a button
+#### Scenario: Stuck relay check turned off
+- **WHEN** the stuck relay check was turned off and the controller still reports state 0x08
+- **THEN** the UI says to switch the circuit off at the breaker and to have the relay checked, with no restart button and no link to one
+
+### Requirement: The controller restart is confirmed and followed
+The Firmware page SHALL offer the restart of the controller. The UI SHALL send it only after a confirmation, show it in progress for up to 25 s, and say each refusal in plain words: unplug the vehicle, stop the charge, wait, or, for a stuck relay, switch the circuit off at the breaker and have the relay checked. When the link or the state does not allow it, it SHALL say to switch the charger off and on at the breaker. An unknown outcome SHALL be said as such, and never sent again on its own.
+
+#### Scenario: Refused during a charge
+- **WHEN** the restart answers 409 `charge_in_progress`
+- **THEN** the UI says to pause the charge first
+
+#### Scenario: Refused with a vehicle
+- **WHEN** the restart answers 409 `vehicle_connected`
+- **THEN** the UI says to unplug the vehicle first
+
+#### Scenario: Stuck relay
+- **WHEN** the restart answers 409 `stuck_relay`
+- **THEN** the UI says to switch the circuit off at the breaker and to have the relay checked
+
+#### Scenario: Overheating without a vehicle
+- **WHEN** the controller reports 0x0A and the restart answers 409 `link_not_ready` or `controller_state_unknown`
+- **THEN** the UI says to switch the charger off and on at the breaker
+
+#### Scenario: Open Firmware page
+- **WHEN** Firmware is open and a user without a session confirms the restart
+- **THEN** it is sent and no password is asked
+
+#### Scenario: Fault after the restart
+- **WHEN** the restart answers 200 and the controller reports a failed start
+- **THEN** the UI says that it restarted, and shows the fault
+
+### Requirement: Each controller setting is on the page of its subject
+The web UI SHALL show the controller's maximum current, its hardware maximum and the service level on Electrical installation, the safety checks and the fault counters on Safety, the calibration on Energy counter, and the display type on Firmware. Safety SHALL be listed in Settings.
+
+#### Scenario: Energy counter open
+- **WHEN** Energy counter is open and a user without a session opens it
+- **THEN** the calibration is shown and can be changed, and no password is asked
+
+#### Scenario: Safety
+- **WHEN** a user without a session opens Safety
+- **THEN** the login is shown

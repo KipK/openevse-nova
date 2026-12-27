@@ -2,6 +2,8 @@
 
 Every route under `/api/v1/installer/` needs a session today, and `/api/v1/schedule` needs none. This change lets the user move that line page by page, except for three pages, and arranges the pages by subject.
 
+"C1" is `m3-cable-current-detection`, "C2" is `m3-controller-installer-tools`. They add the settings of the controller to these pages; the restart of the controller is in C2.
+
 "Open" below means: the page does not ask for the installer password. "Protected" means that it does.
 
 The owner decided the pages, their order, the default and the three pages that are always protected (2026-12-27). They are not discussed here.
@@ -12,7 +14,7 @@ L1 = read in Nova's source or covered by its host tests. "Source" = read in the 
 
 | # | Fact | Evidence |
 |---|---|---|
-| F1 | All session checks go through `InstallerAuth::authorize`; it reads the token only, not the route | `api/src/installer_auth.rs:339`; callers in `installer_path.rs`, `auth.rs`, `console_path.rs`, `wifi_join.rs`, `wifi_scan.rs`, `reset.rs` (L1) |
+| F1 | The routes that this change can open check the session through `InstallerAuth::authorize`; it reads the token only, not the route. The password change and the logout call `Sessions` directly: they always need a session and stay as they are | `api/src/installer_auth.rs:339`, `:367`, `:661`; callers in `installer_path.rs`, `auth.rs`, `console_path.rs`, `wifi_join.rs`, `wifi_scan.rs`, `reset.rs` (L1) |
 | F2 | The body of a protected route cannot be read without a witness made by that check | `route.rs`, `Gated`; `auth.rs` (L1) |
 | F3 | The upload is answered before the route table: session, then the password again in `Nova-Installer-Pin` | `firmware_update.rs`, `admit`; `installer_auth.rs:573` (L1) |
 | F4 | Every request needs an allowed Host. An Origin, when present, must be an allowed name, on any port; `null` is refused. A missing Origin passes (curl) | `guard.rs:74`, `guard.rs:93` (L1) |
@@ -22,25 +24,20 @@ L1 = read in Nova's source or covered by its host tests. "Source" = read in the 
 | F8 | The UI cannot be shown inside another site (`frame-ancestors 'none'`) | `api/src/ui.rs:12` (L1) |
 | F9 | Nova's access point starts after 60 s without the home Wi-Fi. Its password is `openevse` until it is changed | `network` spec; `config/src/manager.rs:117` (L1) |
 | F10 | The handlers know which interface a request came through | `firmware/esp32/src/http.rs:729` |
-| F11 | Wi-Fi, MQTT and access point passwords are never sent back: only "set or not" | `installer.rs:709`, `mqtt/resource.rs:287`; `config`, "Secrets are never readable" (L1) |
+| F11 | No answer holds a stored password: only "set or not". But a PUT of `installer/mqtt` without `password` keeps the stored one, **also with another host**, and Nova then sends it to that host | `installer.rs:709`, `mqtt/resource.rs:287`, and `stage_mqtt`, `mqtt/resource.rs:159` (L1) |
+| F11b | The three other stored secrets do not have this fault. Wi-Fi: another network needs its password, checked twice. Access point password and installer password: Nova sends them nowhere | `wifi_join.rs`, `admit`, and the check at the take; `Secret<` in `config/src/record.rs` (L1) |
 | F12 | A record can hold optional entries. An absent one reads as its default; an invalid one makes the whole record unreadable; an older image drops one that it does not know | `config/src/schema.rs`, "Rules"; `config` spec (L1) |
 | F13 | A ninth record would need a wider key set, a new map code and the "not before the image mark" rule | `nvs-map/src/map/check.rs`, `Keys(u8)`, `NOT_REQUIRED`; `map.rs:238` |
 | F14 | The credentials record is written only for a new or changed password, and erased last by a factory reset. Unreadable, the unit is in "recovery required" | `installer_auth.rs`; `manager.rs`, `RESET_ORDER` (L1) |
-| F15 | `installer/system` holds the nominal voltage with the host names and the time server | `api/src/route.rs`, `parse_system` |
-| F16 | The pages read each other: Load shedding, Solar and Measurements read `installer/limits` for the phases only; Load shedding, Solar and MQTT read the measurements; Measurements reads the shedding and solar settings | `web-ui/src/SheddingEditor.svelte:27`, `SolarEditor.svelte:38`, `Measurements.svelte:29`, `MqttEditor.svelte:35` |
+| F15 | `installer/system` holds the nominal voltage, the host name, the extra host names and the time server | `api/src/route.rs`, `parse_system` |
+| F15b | The extra host names are the list of the names that Nova accepts as Host **and** as Origin. The host name is on it too, but it is one label without a dot: no public site can have it | `guard.rs`, `HostPolicy`; `config/src/validate.rs:458` (L1) |
+| F16 | The pages read each other: Load shedding, Solar and Measurements read `installer/limits` for the phases only; Load shedding, Solar and MQTT read the measurements; Measurements reads the shedding and solar settings. The update reads `installer/limits` first, to see that the session is alive, and refuses to start without a token, in two places | `web-ui/src/SheddingEditor.svelte:27`, `SolarEditor.svelte:38`, `Measurements.svelte:29`, `MqttEditor.svelte:35`; `lib/firmware.svelte.ts:51` and `:63`, `lib/api.ts:279` |
+| F16b | The Charge screen reads the schedule without a token, for the goal. The save of the schedule sends none either | `web-ui/src/Charge.svelte:36`; `lib/schedule.svelte.ts`, `save` |
 | F17 | The refresh delay is one value, written by the shedding and by the solar resource, 5 to 600 s | `config/src/manager.rs:386`, `validate.rs:68` |
 | F18 | The information document is open, sent on the event stream, and sent again when it changes | `local-api`, "The event stream carries the unit information" |
 | F19 | An image is taken for Nova by the project name in its own header. Nova checks no signature | `nvs-map/src/app_image.rs:27,110` |
-| F20 | `$FR` has no reply. The controller puts the pilot at 12 V, waits 3 s more if its relay is on, then resets by its watchdog | `rapi_proc.cpp:399`, `J1772EvseController.cpp:348` (source) |
-| F21 | At start it shows 1.5 s for each disabled check among six, before its self-test and `$AB`: 9 s if all are off | `J1772EvseController.cpp:383`, `open_evse.h:717` (source) |
-| F22 | After a failed start it loops, still answering RAPI: `$FR` works there | `J1772EvseController.cpp:1365` (source) |
-| F23 | The flag 0x0040 of `$GS` is the command of the relay, not its contact: with a stuck relay (0x08) it can be clear | `J1772EvseController.h:108`; `Update` (source) |
-| F24 | `$FR` clears any fault, a ground fault with a vehicle plugged in included | F20 (source) |
-| F25 | The console refuses `$FR` in a fault, with a stale target or heartbeat, while charging, and within 60 s of its last run command. It waits 10 s for `$AB` | `rapi/src/link/console.rs`, `console_check`, `CONSOLE_RESTART_WAIT_MS` (L1) |
-| F26 | After `$AB`, Nova sends its current or `$FS` before anything else | `rapi/src/link/mod.rs`, `controller_rebooted` (L1) |
-| F27 | The installer path of `m3-cable-current-detection`: one slot, a new `$GS`, the command in the next frame, the outcome after a resync. Its resource `installer/controller` needs a session | its D2, D3, D8, D9; `rapi/src/link/installer.rs` (being built) |
-| F28 | The UI is 116,681 B of 118,784. The release image is 1,245,440 B, 177,424 B under its gate, which already keeps 150,000 B for TLS | tasks of `m3-controller-health`, 2026-12-27; `flash-build-settings` |
-| F29 | How long a real controller takes from `$FR` to `$AB` | **unverified**: probe 0.2 |
+| F20 | The installer path of C1: one slot, a new `$GS`, the command in the next frame, the outcome after a resync. Its resource `installer/controller` needs a session | its D2, D3, D8, D9; `rapi/src/link/installer.rs` |
+| F21 | The UI is 116,681 B of 118,784. The release image is 1,245,440 B, 177,424 B under its gate, which already keeps 150,000 B for TLS | tasks of `m3-controller-health`, 2026-12-27; `flash-build-settings` |
 
 ## Goals / Non-Goals
 
@@ -53,24 +50,30 @@ L1 = read in Nova's source or covered by its host tests. "Source" = read in the 
 
 Access, Electrical installation and Safety have no bit. So nothing can say that they are open: not the API, not a damaged or forged record, not a mistake in a table.
 
-Each row of the route table carries the set of pages that give access to it. The empty set means: always a session.
+Each protected row of the route table carries the set of pages that give access to it. The empty set means: always a session.
 
 | Route | Pages |
 |---|---|
-| `schedule` GET, PUT | Schedule |
+| `schedule` PUT | Schedule. The GET stays open to all, as today |
 | `installer/solar` PUT; GET | Solar; Solar, Measurements |
 | `installer/shedding` PUT; GET | Load shedding; Load shedding, Measurements |
 | `installer/vehicle` GET, PUT | Vehicle |
 | `installer/system` GET, PUT; `ap-password`; `wifi-scan`; `wifi-join` | Network |
+| `installer/host-names` GET, PUT | none (Access) |
 | `installer/mqtt` GET, PUT | MQTT |
 | `installer/measurements` PUT; GET | Measurements; Measurements, Load shedding, Solar, MQTT |
 | `installer/energy`, `energy/import`, `energy/reset` | Energy counter |
-| `installer/firmware`, `installer/restart`, `installer/controller/restart` | Firmware (D7 for the upload) |
+| `installer/firmware` | Firmware (D7) |
+| `installer/restart` | Network, Firmware: both have the button |
 | `installer/limits`, `installer/voltage` | none (Electrical installation) |
-| `installer/controller` | none (Electrical installation, Safety) |
+| `installer/controller` (C1, C2) | none (Electrical installation, Safety) |
+| `installer/controller/calibration` (C2) | Energy counter |
+| `installer/controller/display`, `installer/controller/restart` (C2) | Firmware |
 | `installer/access`, `auth/pin`, `auth/logout`, `installer/factory-reset`, `installer/console`, `installer/console/rapi` | none |
 
-A write has one page at most. A read can have several, because an open page must be able to show what it needs (F16). None of these reads holds a secret (F11).
+A write that stores a setting names one page at most. A read can name several, because an open page must be able to show what it needs (F16). None of these reads holds a secret (F11).
+
+**Schedule.** Only the write is protected when the page is. The slots are on MQTT and the Charge screen shows the goal without a password (F16b), so a protected read would hide nothing.
 
 `state`, `info`, `events` and the charge commands stay open, as today. The commands of the Charge screen are not a settings page.
 
@@ -109,7 +112,11 @@ On a protected page, a page of another site fails because it has no token. On an
 
 Two independent checks stand before each write, and none is new. What is new is that they are now alone, so a test runs them on every route that can be open: a route added later without them fails that test. `Sec-Fetch-Site` is not used: by F7 it does not arrive over plain http.
 
-No GET changes anything, and this becomes a tested rule.
+No GET stores anything or sends a command that changes something. This becomes a tested rule (`GET installer/energy` does send one, `$GU`, which only reads).
+
+**The names stay behind the password.** The Host check is what stops DNS rebinding. By F15b, whoever can add an extra host name can add the name of a web site, and that site can then use the open pages from the user's browser. So the extra host names are on Access, on a route of their own that always needs a session (D9). The host name can stay on Network.
+
+**Behind a proxy.** A proxy that answers `OPTIONS` itself, with its own CORS headers, takes away the fourth row of the table: Nova accepts an allowed name on any port. The guide says that the proxy must not add them.
 
 What remains is accepted: any device or program on the home network can use an open page. If a proxy makes Nova reachable from the Internet, so can anyone there. The UI and the guide say it.
 
@@ -132,14 +139,14 @@ By F3 the firmware upload asks for the password again, so that a stolen token is
 - It uses the one slot of the password change: same lockout, same 429 while another check runs, same store.
 - An unknown name, or one of the three pages, is 422 `invalid_field` and nothing is stored.
 - 200 only once it is stored. The sessions stay.
-- `info` carries `open_pages` (F18). It tells an intruder nothing that one request would not, and it saves a GET and a revision counter.
+- `info` carries `open_pages` (F18): the pages that are open on the home network now. That is the stored choice, Schedule alone on a unit without a password, and an empty list with lost credentials. It tells an intruder nothing that one request would not, and it saves a GET and a revision counter.
 
 A request that passed before a page was closed goes on: one installer command within 10 s, or an upload that already runs.
 
 ### D7 The Firmware page, open
 | Action | On an open page |
 |---|---|
-| Versions, restart Nova, restart the controller | no password |
+| Versions, restart Nova; with C2, restart the controller and the display type | no password |
 | Install a Nova image | no password. `Nova-Installer-Pin` is not read |
 | Install another firmware (`confirm=foreign-image`) | session and password, always |
 | Factory reset | session, current password and typed confirmation, always |
@@ -154,16 +161,18 @@ An open Firmware page is thus no way to get past a forgotten password. That stil
 ### D8 A grant is made for a command, not for a page
 Installer commands need an `InstallerGrant`, made today from a live session. On an open page there is none.
 
-`InstallerAuth::grant` takes the command. One `match` in `auth.rs`, without a default arm, gives the pages of each command, then `authorize` of D2 decides:
-- restart of the controller: Firmware;
-- cable detection and every other command that exists: none.
+`InstallerAuth::grant` takes the command, and gives it back with its grant in the one type that the slot of C1 takes (its D9): a handler cannot put another command beside the grant. One `match` in `auth.rs`, without a default arm, gives the pages of each command, then `authorize` of D2 decides.
+
+**This change brings the function, and every command that exists then has no page**: the cable detection of C1 always needs a session. C2 brings the first commands of pages that can be open: the restart and the display type (Firmware), the calibration (Energy counter).
 
 So an open page can only give a grant for its own commands, even if a handler is wrong. A new command does not compile until its page is chosen. The rest does not change: `auth.rs` is the only place that can create a grant, it lives 10 s, it is used once, and normal code has no such command. The safety note of `InstallerGrant::new` becomes "a live session, or a page that the installer opened".
 
 ### D9 A resource never spans a protected and an open page
 **Nominal voltage.** By F15 it sits with the host names, and now belongs to Electrical installation. It moves to `GET` and `PUT /installer/voltage`, `{"nominal_voltage_mv": 230000}`; `installer/system` no longer has it. Both write the same record from its stored value, as the Wi-Fi join does. `system_rev` counts a change of either.
 
-**Controller settings.** `installer/controller` stays always protected. A setting that is shown on a page that can be opened gets a resource of its own, with the same body and the same code behind it: `installer/controller/calibration` (Energy counter) and `installer/controller/display` (Firmware). The GET of `installer/controller` does not hold them. `m3-controller-installer-tools` builds them; the fault counters stay with Safety.
+**Extra host names.** For the reason in D4, they move to `GET` and `PUT /installer/host-names`, `{"extra_host_names": [...]}`, with the same rules, in the same record, and `system_rev` counts them too. `installer/system` refuses the field.
+
+**Controller settings.** `installer/controller` stays always protected. A setting that is shown on a page that can be opened gets a resource of its own, with the same body and the same code behind it: `installer/controller/calibration` (Energy counter) and `installer/controller/display` (Firmware). The GET of `installer/controller` does not hold them. C2 builds them; the fault counters stay with Safety.
 
 **Phases.** Three pages read `installer/limits` for the phase count only (F16). `info` gets `phases`, null until the installer chose them, so that the electrical settings need no exception.
 
@@ -175,62 +184,46 @@ Rejected: decide from the body of the PUT. The body would be read before the acc
 | Address | Title | Holds |
 |---|---|---|
 | `#schedule`, `#solar`, `#shedding`, `#vehicle`, `#mqtt`, `#measurements` | as today | as today |
-| `#network` | Network | Wi-Fi, access point password, host name, extra host names, time server |
-| `#electrical` | Electrical installation | installer maximum, phases, voltage |
-| `#energy` | Energy counter | total, import, reset |
-| `#firmware` | Firmware | versions of Nova and of the controller, update, restart Nova, restart the controller, factory reset |
-| `#access` | Access | installer password, protected pages |
+| `#network` | Network | Wi-Fi, access point password, host name, time server, restart Nova |
+| `#electrical` | Electrical installation | installer maximum, phases, voltage, restart Nova; with C1 and C2, the cable detection, the two maximums of the controller and the service level |
+| `#safety` | Safety | with C2: the eight checks and the fault counters |
+| `#energy` | Energy counter | total, import, reset; with C2, the calibration |
+| `#firmware` | Firmware | versions of Nova and of the controller, update, restart Nova, factory reset; with C2, the restart of the controller and the display type |
+| `#access` | Access | installer password, protected pages, extra host names, restart Nova |
 
 - Safety is listed by the change that brings its first setting. An empty page helps nobody; the health of the charger stays on Charger status.
 - Old addresses: `#wifi` leads to `#network`, `#update` to `#firmware`, `#installer` to the list.
 - One table in the UI gives each page its group, its icon and whether it can be opened. A page asks for the password if it is not open and there is no session. A padlock marks these pages in the list. The login form is the one of today, on the page itself.
 - An unexpected 401 on an open page shows the login, as today: the choice changed meanwhile.
 - **Access** shows one switch per page, "Ask for the password", and the three others in one line, "Always protected", without a switch. One password field and one button save them all.
-- **Warnings.** Turning a switch off shows its sentence beside it, before saving:
-  - every page: "Anyone on your network can then change these settings.";
-  - Load shedding, Measurements, MQTT, Solar: also "Wrong values can stop load shedding from protecting your main breaker.";
+- One line there says: "Through the charger's own Wi-Fi, the password is always asked, except for Schedule if you left it open." (D3).
+- **Warnings.** One sentence stands above the switches, always: "Anyone on your network can change the settings of a page that does not ask for the password." Only the pages with more to say have a sentence of their own, shown as soon as the switch is off, before saving:
+  - Load shedding, Measurements, MQTT, Solar: "Wrong values can stop load shedding from protecting your main breaker.";
   - Firmware: "Anyone on your network can then install a firmware. A malicious one could change everything, the electrical limits and the safety checks included."
+- The links inside the UI go to the new pages: the warning on the access point password to `#network`, the locked console to `#access`, the missing phase count of Load shedding to `#electrical`.
 - **Factory reset** without a session has one password field: the page logs in with it, then sends the reset. The same for another firmware.
 - The setup keeps its steps and its session.
 
-### D11 "Restart the controller"
-`InstallerCommand::RestartController`, `$FR`, on the installer path (F27), through `POST /installer/controller/restart` with `{}`. The page asks for a confirmation. The console keeps its own `$FR` and its rules.
+### D11 A stored password never follows a new address
+By F11, whoever can write the MQTT settings can name a broker of their own, leave the password out, and receive the stored one. Today that takes a session, which already allows worse. On an open MQTT page anyone on the network could do it, and the password of the home's broker is worth more than the charger.
 
-As for the other commands, the link reads a new `$GS` and decides on it in the next frame:
+So a PUT that changes `host` or `port` while a password is stored must carry `password`: the password itself, or an empty text to clear it. Otherwise: 422 `invalid_field` naming `password`, and nothing is stored. The rule holds for everybody, session or not: it is one rule less to explain, and the Wi-Fi join already works this way (F11b).
 
-| Read | Restart |
-|---|---|
-| Charging (0x03), or the relay flag 0x0040 set | refused, 409 `charge_in_progress` |
-| Ventilation asked (0x04) | refused, 409 `charge_in_progress`: a vehicle asks to charge |
-| 0x08, or a last `$AB` that reported 0x08 | only if `$GE` shows the stuck relay check **on** and no vehicle flag. Otherwise 409 `stuck_relay` |
-| Any other fault | only without the vehicle flag, else 409 `vehicle_connected` |
-| 0x01, 0x02, 0xFE, 0xFF, and 0x00 | accepted, with a vehicle or not |
-| Anything else, or no answer | 409 `controller_state_unknown` |
-
-- **Faults.** After a failed start the restart is the only way out without the breaker (F22), so the heartbeat and a fresh target are not asked for: a restart raises no cap, and by F26 Nova's current goes first after it. With a vehicle, a restart would clear a ground fault from a distance and charge again (F24): unplug first.
-- **Stuck relay.** The plug can be live and the flag does not show it (F23). With the check on, the controller reports it again after the restart. With the check off nothing would, so the page says to switch the circuit off at the breaker, which restarts the controller too. This also covers a state 0x08 that `$FS` has overwritten.
-- **Race.** If a charge starts in the one frame in between, the controller lowers the pilot and waits 3 s before it opens the relay (F20).
-- **Boot lock off.** After any restart, a vehicle plugged in can start at the controller's own maximum until Nova speaks. It is the same as after a power cut, and `m3-controller-installer-tools` bounds and explains it.
-- **Rate.** One restart per 60 s, shared with the console: 409 `too_soon`.
-- Refused during a firmware update, a factory reset or a restart of Nova, checked again when the frame leaves.
-
-**Outcome.** `$AB` within 20 s of the frame is the success, also when it reports a failed start: the restart was done, and the fault shows in the state. By F21 the 10 s of the console are too short when checks are off. Without `$AB`: 504 `outcome_unknown`, never sent again. A reboot that is only inferred from the readings counts as `$AB`. The link goes on meanwhile; if it goes down, the wait goes on too.
-
-The whole request takes 23 s at most, the page waits 25 s, as for the factory reset. The slot of the installer path is taken until then.
-
-This part needs the installer path. It has its own task group, which can come after the rest.
+- It is judged where the settings are stored, on the record in force, after the 503 and 409 checks, like the rule on a password without a user.
+- Host and port are compared as they are written. A change of case only asks for the password once more.
+- The page says it beside the password field as soon as the address is edited.
 
 ### D12 The size limit
-126,976 B (+8,192), for this change and the UI of the two others. By F28 the release image keeps at least 167,129 B under its gate if the UI takes everything up to the new limit. The Rust code of the three changes is on top and measured by each. Places: `ui_pack.rs`, `build.sh`, `Cargo.toml` and `README.md` of `firmware/esp32`, `AGENTS.md`, `crates/api/tests/ui_budget.rs`, `web-ui/scripts/size.mjs`, and two specs.
+126,976 B (+8,192), for this change and the UI of the two others. By F21 the release image keeps at least 167,129 B under its gate if the UI takes everything up to the new limit. The Rust code of the three changes is on top and measured by each. Places: `ui_pack.rs`, `build.sh`, `Cargo.toml` and `README.md` of `firmware/esp32`, `AGENTS.md`, `crates/api/tests/ui_budget.rs`, `web-ui/scripts/size.mjs`, and two specs.
 
 ## Failure modes
 
 Invariants, each with a test:
 - I1: Access, Electrical installation and Safety never pass without a live session, whatever is stored or sent.
 - I2: no page but Schedule passes without a session through the access point, on a unit without a password, or with lost credentials.
-- I3: a route that can be open refuses a foreign Host, a foreign or `null` Origin and a wrong media type before anything else happens.
+- I3: a route that can be open refuses a foreign Host, a foreign or `null` Origin and a wrong media type before anything else happens; the names that it accepts change only with a session.
 - I4: a grant is made only for a command of a page that is open or behind a live session.
-- I5: `$FR` is never sent on a reading taken before the request, nor while the relay flag is set.
+- I5: a stored password goes only to the address for which it was typed.
 
 | Step | Failure | Result |
 |---|---|---|
@@ -251,14 +244,10 @@ Invariants, each with a test:
 | | image cut, refused, or that does not start | as today: checks, read back, return to the previous version |
 | | a vehicle charges | 409 `charge_in_progress`, as today |
 | | foreign image without the confirmation | 409 `confirmation_required`; then session and password |
-| `$FR` sent | frame lost | nothing happens; 504 after 20 s, not sent again |
-| | `$AB` lost | the boot lock or the default voltage shows the reboot, as today; else 504 |
-| | link down before `$AB` | the wait goes on; `$AB` starts the resync, as after any cut |
-| | Nova restarts | the command is forgotten; the next sync reads the state |
-| | client gone | the slot is free after `$AB` or 20 s |
-| | second request | 503 `busy`, then `too_soon` |
-| | vehicle plugged in just before | see "Race" above |
-| | start fails | 200; fault 0x07, 0x08 or 0x09 in the state; Nova sends no `$FS`, as today |
+| MQTT address changed | without the password | 422, the old settings stay in force |
+| | host changed, then set back | each PUT is judged on the record in force: no way around in two steps |
+| | write fails, or power cut | the old or the new record, whole; the password is in the same record |
+| Voltage, host names, Wi-Fi join and system settings | two writes one after the other | each starts from the stored record, so neither undoes the other |
 
 ## Risks / Trade-offs
 
@@ -267,21 +256,21 @@ What an open page gives to anyone on the home network:
 | Page | Worst use | Answer |
 |---|---|---|
 | Schedule, Vehicle | charge at another time, wrong battery level | accepted; Schedule is so today |
-| Solar, Load shedding, Measurements, MQTT | load shedding off or fed with false values: the main breaker trips. With MQTT, a false server that sends charge commands | accepted (owner), said in the warning. The installer maximum and the controller still hold |
-| Network | the charger leaves the home Wi-Fi, or gets another access point password | accepted; the access point and the installer password remain |
+| Solar, Load shedding, Measurements, MQTT | load shedding off or fed with false values: the main breaker trips. With MQTT, a false server that sends charge commands | accepted (owner), said in the warning. The installer maximum and the controller still hold. The stored broker password does not leave (D11) |
+| Network | the charger leaves the home Wi-Fi, or gets another access point password | accepted; the access point and the installer password remain. The names of allowed sites are not on this page (D4) |
 | Energy counter | total set to 0; later, a false calibration, which also misleads load shedding and the over-current check | accepted (owner); the row of the calibration brings its own sentence |
-| Firmware | restarts again and again; a firmware made to pass for Nova | restarts accepted; the firmware is Q1 |
-| All | passwords read back | impossible (F11) |
+| Firmware | restarts again and again; a firmware made to pass for Nova | restarts accepted, those of the controller spaced by 60 s (C2); the firmware is Q1 |
+| All | passwords read back, or sent elsewhere | impossible (F11, F11b, D11) |
 
 - [Plain http: a password typed on a hostile network can be read] → as today, until TLS.
-- [Wording of three changes on the same requirement of `api-auth`] → the change archived later takes the text of the earlier one and adds its own (task 7.3).
+- [Three changes modify "Installer controller commands need an installer grant"] → fixed order, C1, then this change, then C2, to build the API and to archive. Each text starts from the one before (done 2026-12-27).
 
 ## Open questions for the owner
 
 **Q1. An open Firmware page and a false Nova image (D7).** The three pages are "always protected", but an image made to pass for Nova gets round them.
 - (a) Accept it, with the warning. It takes somebody already on the network who builds a firmware on purpose.
 - (b) Always ask for the password to install a file. The open page then only saves it for the restarts.
-- (c) Sign the official images, in a later change: an open page would take signed images only, and ask for the password for the others.
+- (c) Sign the official images, in a later change: an open page would take signed images only, and ask for the password for the others. It must also ask for it for an older signed image than the one that runs: otherwise a version with a known fault would be a way in.
 
 Recommendation: (a) now, because the owner wants this page to be the user's choice, and (c) before the first public release if possible. The tasks follow (a). Going to (b) removes code.
 

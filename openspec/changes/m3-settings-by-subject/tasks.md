@@ -1,13 +1,15 @@
-Base: the branch of `m3-cable-current-detection` (C1) and `m3-controller-installer-tools` (C2).
+Base: the branch of `m3-cable-current-detection` (C1) and `m3-controller-installer-tools` (C2). The table at the top of the `tasks.md` of C1 gives the steps of the three changes.
 
-Order on that branch: group 2 of C1 first, because both work in `rapi` and in `installer_auth.rs`. Then groups 1 to 5 here, before the UI tasks of C1 and C2 (C1 4.1, C2 3.2 and 3.3). Group 6 needs the installer slot of C1 (its 3.2) and can come after group 5; nothing else here waits for it. This change can ship without a row of C1 or C2.
+- Built after group 2 of C1, because both work in `installer_auth.rs`, and before the API and UI tasks of C1 and C2 (C1 3.1 and 4.1, C2 3.1 to 3.3), which use the pages and the grant of this one.
+- This change can go to `main` without a setting of C1 or C2.
+- Archived after C1 and before C2: "Installer controller commands need an installer grant" is modified by the three, each from the text of the one before.
 
 ## 0. Gate
 
 - [ ] 0.1 The owner answers Q1 and Q2 of the design. Check: the answers are written in the design; if Q1 is (b), D7, `firmware-update`, `web-ui` and tasks 3.1 and 5.4 are corrected first
-- [ ] 0.2 Probe, with the owner, test charger without a vehicle: `$FR` from the debug console, three times, as the charger is today (one check off). Check: the time from `$FR` to `$AB` is noted as F29. With 1.5 s more for each of the five other checks (F21), it stays under 15 s; if not, the 20 s of D11 are raised [L3]
-- [ ] 0.3 Fresh design review by an `architect` who did not write this. Check: no open high or medium finding
-- [ ] 0.4 `safety-reviewer` on the design, after 0.3: D2 to D8 and D11 in particular. Check: no open high or medium finding
+- 0.2 (probe of the restart) and group 6 (restart of the controller) are now in C2: its 0.3, 1.4, 2.7, 2.8, 3.5 and 3.6
+- [x] 0.3 Fresh design review by an `architect` who did not write this: done 2026-12-27, findings applied. Check: no open high or medium finding
+- [ ] 0.4 `safety-reviewer` on the design: D2 to D9 and D11 in particular. Check: no open high or medium finding
 
 ## 1. Storage of the choice
 
@@ -16,18 +18,19 @@ Order on that branch: group 2 of C1 first, because both work in `rapi` and in `i
 
 ## 2. Access in `api`
 
-- [ ] 2.1 The set of pages on each row of the route table, carried with the closed body; `authorize` as in D2, with the interface; every caller of F1. Check: one table test that gives the pages of every route and fails for a row that it does not name; for each open page alone, every route of the table answers as expected, with and without a session, on both interfaces, on a unit without a password and with lost credentials (I1, I2); a write with two pages fails a test [L1]
-- [ ] 2.2 I3 on every route that can be open: foreign Host, foreign and `null` Origin, another port with `OPTIONS`, wrong and missing media type, before the body is read; no GET leads to a store or a command. Check: the test takes its routes from the table of 2.1, so a new one is covered by itself [L1]
-- [ ] 2.3 `grant` by command (D8), and the safety note of `InstallerGrant::new`. Check: with nine pages open and no session, only a command of an open page gets a grant (I4); `cargo test -p rapi --test unsafe_policy`; the tests of C1 pass with the new signature [L1]
+- [ ] 2.1 The set of pages on each row of the route table, carried with the closed body; `authorize` as in D2, with the interface; every caller of F1. Check: one table test that gives the pages of every route and fails for a row that it does not name; for each open page alone, every route of the table answers as expected, with and without a session, on both interfaces, on a unit without a password and with lost credentials (I1, I2); a write that stores a setting and names two pages fails a test; `GET schedule` answers without a session in every case [L1]
+- [ ] 2.2 I3 on every route that can be open: foreign Host, foreign and `null` Origin, another port with `OPTIONS`, wrong and missing media type, before the body is read; no GET leads to a store, or to a command that changes something (`$GU` of `GET installer/energy` is allowed); a name added without a session is never accepted as Host. Check: the test takes its routes from the table of 2.1, so a new one is covered by itself [L1]
+- [ ] 2.3 `grant` by command (D8), which gives the command and its grant together, and the safety note of `InstallerGrant::new`. Check: with nine pages open and no session, no command that exists gets a grant (I4); `cargo test -p rapi --test unsafe_policy`; the tests of C1 pass with the new signature [L1]
 - [ ] 2.4 `PUT installer/access` in the slot of the password change (D6). Check: tests of a wrong password, the lockout, both changes at once in both orders, a failed store, a client that leaves, an unknown name and the three pages; no session ends [L1]
-- [ ] 2.5 `installer/voltage`, `installer/system` without it, `system_rev` for both (D9); `open_pages` and `phases` in `info`. Check: contract tests, `api/openapi.yaml`, `api/check.sh`; a voltage and a host name stored one after the other, in both orders, are both kept [L1]
-- [ ] 2.6 Review of groups 1 and 2 by a read-only `senior-dev` and the `safety-reviewer`. Check: no open finding
+- [ ] 2.5 `installer/voltage` and `installer/host-names`, `installer/system` without these two, `system_rev` for the three (D9); `open_pages` and `phases` in `info`, `open_pages` also without a password and with lost credentials. Check: contract tests, `api/openapi.yaml`, `api/check.sh`; a voltage, the extra names and a host name stored one after the other, in every order, are all kept [L1]
+- [ ] 2.6 The broker password (D11, I5), in `stage_mqtt`. Check: another host, another port and both, with and without `password`, with a session and on an open page; two PUTs in a row; nothing stored after a refusal, and no connection opened [L1]
+- [ ] 2.7 Review of groups 1 and 2 by a read-only `senior-dev` and the `safety-reviewer`. Check: no open finding
 
 ## 3. Firmware
 
 - [ ] 3.1 `firmware_update::admit`: no session and no password on an open page, both for `confirm=foreign-image` (D7). The proof that lets an upload start can come only from a password check or from an open page. Check: tests of the four cases on both interfaces; the order of the refusals is unchanged on a protected page [L1]
 - [ ] 3.2 The glue: interface passed to every access check, the new routes, `info`. Check: `firmware/esp32/build.sh release esp32` and `test esp32s3`, clippy; image size, HTTP task size and main stack recorded [L1]
-- [ ] 3.3 L2: `test_api_routes.py` with the pages; one page opened, used without a token, closed, and a restart in between; the access point still asks; an update on an open page; foreign image and factory reset still ask. The tests that send the voltage through `installer/system` are corrected. Check: pass in the emulated chain [L2]
+- [ ] 3.3 L2: `test_api_routes.py` with the pages; one page opened, used without a token, closed, and a restart in between; the access point still asks; an MQTT page opened, another broker without the password refused; an update on an open page; foreign image and factory reset still ask. The tests that send the voltage or the extra names through `installer/system`, or change the broker without its password, are corrected. Check: pass in the emulated chain [L2]
 - [ ] 3.4 Review of the diff by a read-only `rust-dev`, and the `safety-reviewer` for 3.1. Check: no open finding
 
 ## 4. Size limit
@@ -37,33 +40,22 @@ Order on that branch: group 2 of C1 first, because both work in `rapi` and in `i
 ## 5. Web UI
 
 - [ ] 5.1 The table of pages, the grouped list with the padlocks, the new addresses and the old ones, the login by page (D10). Check: `npm run check`, `npm test`; a test per old address; keyboard and screen reader checks of the list [L1]
-- [ ] 5.2 The content of the old Installer page on its new pages: Network, Electrical installation, Energy counter. The setup is unchanged. Load shedding, Solar and Measurements take the phases from `info`. Check: `npm test`; no request gets 401 when a page is open alone, for each of the nine [L1]
-- [ ] 5.3 Access: password, switches, the line of the protected pages, the warnings, one password for the save. Check: a test per warning in both languages; an unsaved choice survives a wrong password; a page closed from elsewhere shows its login [L1]
-- [ ] 5.4 Firmware: versions, update, restart of Nova, factory reset, with the single password field without a session. Check: tests of a Nova image, another firmware and a reset, on an open and on a protected page [L1]
+- [ ] 5.2 The content of the old Installer page on its new pages: Network, Electrical installation, Energy counter, with the restart of Nova where the settings need it. The setup is unchanged. The save of the schedule sends the token (`lib/schedule.svelte.ts`). The links: warning on the access point password to `#network` (`ChargeWarnings`), locked console to `#access`, missing phase count in `SheddingEditor` to `#electrical`. The sentence on the broker password (D11). Load shedding, Solar and Measurements take the phases from `info`. Check: `npm test`; no request gets 401 when a page is open alone, for each of the nine; a protected Schedule is saved with a session; a test per link [L1]
+- [ ] 5.3 Access: password, switches, the line of the protected pages, the line on the charger's own Wi-Fi, the sentence above the switches and the two of their own, one password for the save, the extra host names. Check: a test per sentence in both languages; an unsaved choice survives a wrong password; a page closed from elsewhere shows its login [L1]
+- [ ] 5.4 Firmware: versions, update, restart of Nova, factory reset, with the single password field without a session. On an open page (`info.open_pages`) the update neither reads `installer/limits` first (`lib/firmware.svelte.ts:63`) nor needs a token (`lib/firmware.svelte.ts:51`, `lib/api.ts:279`), and sends neither header. Check: tests of a Nova image, another firmware and a reset, on an open and on a protected page, without a token in this browser [L1]
 - [ ] 5.5 Playwright: the list in both languages at 360x640 and 1280x720, one page opened and closed, the old addresses, the update; the present files corrected. Check: `npm run test:e2e -- --project=chromium` [L1]
-- [ ] 5.6 The help texts that name "Installer" (`shedding`, `grid_voltage`, both languages). The guides in both languages: the installation guide by page, the table of the settings, each path "Settings > Installer" or "Settings > Wi-Fi"; what an open page allows, that a proxy open to the Internet opens it to anyone, that Nova's own Wi-Fi network always asks, that a lost password is still lost. New pictures of Settings. Check: `node scripts/help.mjs`; no "Installer" or "Installateur" page left in `docs/`; "firmware" and never "micrologiciel"; read by the owner
+- [ ] 5.6 The help texts that name "Installer" (`shedding`, `grid_voltage`, both languages). The guides in both languages: the installation guide by page, the table of the settings, each path "Settings > Installer" or "Settings > Wi-Fi"; what an open page allows, that a proxy open to the Internet opens it to anyone, that a proxy must not add CORS headers or answer `OPTIONS` itself (`https-access`), where the extra host names are now, that Nova's own Wi-Fi network always asks, that a lost password is still lost. New pictures of Settings. Check: `node scripts/help.mjs`; no "Installer" or "Installateur" page left in `docs/`; "firmware" and never "micrologiciel"; read by the owner
 - [ ] 5.7 Code review of group 5. Check: no open finding; `tools/ui-size.sh origin/main` reported here, and what is left of the limit for C1 and C2
-
-## 6. Restart of the controller
-
-- [ ] 6.1 `nova-rapi-relay`: `$FR` from a failed start and with a slow start of 14 s, a stuck relay with the check on and off, a lost `$FR`. Check: relay tests [L1]
-- [ ] 6.2 `rapi`: `RestartController`, the table of D11, the wait for `$AB`. Tests first. Check: one test per line of the table, with the vehicle flag clear and set; each of these versions fails a test: one that decides on an older reading (I5), one that ignores the relay flag, one that trusts state 0xFE after a start that reported 0x08, one that ends the wait when the link goes down, one that sends twice; the console's `$FR` is unchanged; the command joins `link_invariants` at default size [L1]
-- [ ] 6.3 `evse-core`: a restart in Off, in a pause, in Normal with a vehicle, longer than the time to a link down. Check: no stop at the charger is recorded, no pause of the user ends, the first command after `$AB` is `$FS` or Nova's current [L1]
-- [ ] 6.4 `api` and firmware: the route, its codes, the slot, the 23 s. Check: contract tests, one per refusal; no connection bound of the server cuts the wait; `api/openapi.yaml` [L1]
-- [ ] 6.5 The button, its confirmation and its messages on Firmware. Check: a test per refusal; `tools/ui-size.sh origin/main` reported [L1]
-- [ ] 6.6 Scenarios: from 0x01, from a failed self-test, refused during a charge, refused with a stuck relay and the check off, without a token on an open and on a protected Firmware page. Check: pass in the emulated chain [L2]
-- [ ] 6.7 Review of group 6 by a read-only `senior-dev` and the `safety-reviewer`. Check: no open finding
 
 ## 7. End
 
 - [ ] 7.1 `safety-reviewer` on the whole diff. Check: no open finding
 - [ ] 7.2 `tools/check.sh` on the merged tree. Check: every job passes [L1, L2]
-- [ ] 7.3 Texts of C1 and C2 in line with this change: the pages of their rows, `installer/controller/calibration` and `installer/controller/display` (D9), the button in C2 D5, and "Installer controller commands need an installer grant", which all three modify. Check: `openspec validate --strict` on the three changes
+- [x] 7.3 Texts of C1 and C2 in line with this change: the pages of their rows, `installer/controller/calibration` and `installer/controller/display` (D9), the button in C2, and the `api-auth` requirement that the three modify. Done 2026-12-27, before C2 3.1 builds the resource. Check: `openspec validate --strict` on the three changes
 
 ## 8. Hardware
 
 - [ ] 8.1 Test charger, with the owner: Settings on a phone and on a computer; Solar opened, used without the password, closed again; the update from an open Firmware page, then protected again. Check: each step does what its page says [L3]
-- [ ] 8.2 Test charger, no vehicle: "Restart the controller" in Normal and in Off. Check: the page says that it restarted, the time is noted, the mode and the limits are as before [L3]
 
 ## Workflow follow-up
 

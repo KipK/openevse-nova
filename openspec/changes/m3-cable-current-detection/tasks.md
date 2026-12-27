@@ -1,16 +1,20 @@
 Base: after `m3-controller-health` (fault names) and `m3-restart-without-button` (version `D9.0.0.legacy` read as generation 9).
 
-**Built together with `m3-controller-installer-tools`, on one branch, this change first.** Each change keeps its own tasks and its own commits, so that this one can ship and be archived alone. "T" is the other change.
+**Built together with `m3-settings-by-subject` (S) and `m3-controller-installer-tools` (T), on one branch.** Each change keeps its own tasks and its own commits, so that it can ship and be archived alone, in the order below.
 
 | Step | Tasks | Commits |
 |---|---|---|
-| 1 | gates of both changes, one safety review | texts |
-| 2 | T group 1, then 1.1 here | one per change |
+| 1 | gates of the three changes, one safety review | texts |
+| 2 | T 1.1 to 1.3, then 1.1 here (done) | one per change |
 | 3 | group 2 here, with its review | this change |
-| 4 | T group 2, with its review of that diff only | T |
-| 5 | group 3 here, then T 3.1 | one per change, one review |
-| 6 | 4.1 here, then T 3.2 and 3.3 in the same component; guides of both | one per change, one review |
-| 7 | 3.3 here and T 3.4, then the ends of both | `tools/check.sh` once on the final tree |
+| 4 | S groups 1 to 4, with their reviews: the pages, the grant by command, the size limit | S |
+| 5 | T 1.4 and group 2, with its review of that diff only | T |
+| 6 | S group 5: the new pages | S |
+| 7 | group 3 here (3.1, 3.2, 3.4), then T 3.1 and 3.5 | one per change, one review |
+| 8 | 4.1 here, then T 3.2, 3.3 and 3.6 in the same component; guides of both | one per change, one review |
+| 9 | 3.3 here and T 3.4, then the ends of the three | `tools/check.sh` once on the final tree, and once before if S goes to `main` first |
+
+Steps 4 and 5 touch different crates, except `auth.rs`, and can change places. **Archive in this order: this change, S, T.** The three modify "Installer controller commands need an installer grant" of `api-auth`, each from the text of the one before, and T modifies requirements that this change adds.
 
 ## 0. Gate
 
@@ -29,18 +33,18 @@ Base: after `m3-controller-health` (fault names) and `m3-restart-without-button`
 - [x] 2.5 `rapi`: the fault exception (D7). Check: one test per state 0x0F, 0x00, and 0xFE with the boot lock shown, with the flag clear and set, on and off; every other fault state refused, 0x10 included [L1]
 - [x] 2.6 `link_invariants`: installer commands join the random operations. Check: random tests pass at default size [L1]
 - [x] 2.7 `evse-core`: pass-through and outcome. Check: `cargo test -p evse-core` [L1]
-- [ ] 2.8 Review of group 2 by a read-only `senior-dev` and the `safety-reviewer`. Check: no open finding
+- [x] 2.8 Review of group 2 by a read-only `senior-dev` and the `safety-reviewer`. Check: no open finding
 
 ## 3. API and firmware
 
-- [ ] 3.1 `api`: resource (D8), strict body, error codes, `api/openapi.yaml`. Check: contract tests, one per refusal [L1]
+- [ ] 3.1 `api`: resource (D8), on a route without a page in the table of S, so always with a session, strict body, error codes, `api/openapi.yaml`. Check: contract tests, one per refusal [L1]
 - [ ] 3.2 Firmware: request and answer between the two cores, on the model of `ENERGY_READ` (D9), checked again by core 1, with the six requirements at the end of D9. Check: host tests of the late request and of each hold; release build, clippy; image size and main stack recorded [L1]
 - [ ] 3.4 Random test of the charger with installer commands, in `api`, which alone can make a grant: pause of the user, stop at the charger, minimum off time and load limits hold across the resync. Check: passes at default size; a version that sets `in_cut` in the installer resync fails it [L1]
 - [ ] 3.3 Scenarios: on and off, 20 A cable, no rating, lost reply, vehicle connected, controller without the command, off after a short circuit at start (0x0F, then 0xFE after Nova's `$FS`). Check: pass in the emulated chain [L2]
 
 ## 4. Web UI and documentation
 
-- [ ] 4.1 After the reorganisation of the web UI (a change of its own, which says where the setting is shown): the cable detection, texts in both languages. One table of rows and one confirmation block, which the other change extends. Check: `npm run check`, `npm test`, `tools/ui-size.sh origin/main` reported for this row alone [L1]
+- [ ] 4.1 After group 5 of S: the cable detection on Electrical installation, texts in both languages. One table of rows and one confirmation block, which the other change extends. Check: `npm run check`, `npm test`, `tools/ui-size.sh origin/main` reported for this row alone [L1]
 - [ ] 4.2 Guides in English and French: when to turn it on, what "cable" means as a limit. Check: read by the owner
 
 ## 5. End

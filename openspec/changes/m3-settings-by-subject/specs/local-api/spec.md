@@ -16,11 +16,19 @@
 - **THEN** the response is 503 "storage_error" and the pages open before stay the only ones
 
 ### Requirement: Info reports the open pages and the phase count
-`GET /api/v1/info` and the `info` message SHALL include `open_pages`, the stored choice, and `phases`, 1 or 3, or null until the installer chose it. A change of either SHALL send a new `info` message.
+`GET /api/v1/info` and the `info` message SHALL include `open_pages`, the pages open on the home network now, and `phases`, 1 or 3, or null until the installer chose it. A change of either SHALL send a new `info` message.
 
 #### Scenario: Page opened by another client
 - **WHEN** an installer opens Solar
 - **THEN** every stream client receives, within 5000 ms, an `info` message whose `open_pages` holds "solar"
+
+#### Scenario: No password yet
+- **WHEN** the unit has no installer password
+- **THEN** `open_pages` holds "schedule" alone
+
+#### Scenario: Credentials lost
+- **WHEN** the credentials record is unreadable
+- **THEN** `open_pages` is empty
 
 #### Scenario: Phases never chosen
 - **WHEN** the phase count is the default one
@@ -37,40 +45,74 @@
 - **WHEN** an installer session puts a voltage outside the accepted range
 - **THEN** the response is 422 with field "nominal_voltage_mv" and nothing is stored
 
-### Requirement: Controller restart
-`POST /api/v1/installer/controller/restart` SHALL restart the controller and answer 200 once it reports its start, or 504 "outcome_unknown" after 20 s. A refusal SHALL be 409 with "charge_in_progress", "vehicle_connected", "stuck_relay", "controller_state_unknown", "link_not_ready", "update_in_progress" or "too_soon", or 503 "busy", and nothing SHALL be sent.
+### Requirement: Extra host names resource
+`GET` and `PUT /api/v1/installer/host-names` SHALL read and store `extra_host_names` alone, always with a session. The other settings of the system record SHALL be kept, and the answer SHALL say that a restart is required.
 
-#### Scenario: Restart from a fault
-- **WHEN** the controller reports a failed self-test, no vehicle is plugged in and the restart is asked
-- **THEN** the controller restarts and the response is 200, also when the self-test fails again
-
-#### Scenario: During a charge
-- **WHEN** the restart is asked while the relay is on
-- **THEN** the response is 409 "charge_in_progress" and the charge goes on
-
-#### Scenario: No answer
-- **WHEN** the controller does not report a start within 20 s
-- **THEN** the response is 504 "outcome_unknown" and the restart is not sent again
+#### Scenario: Names stored
+- **WHEN** an installer session puts {"extra_host_names": ["nova.lan", "evse.example.org"]}
+- **THEN** the response has restart_required true, a following GET returns the same two names, and the host name, the voltage and the Wi-Fi network are unchanged
 
 ## MODIFIED Requirements
 
 ### Requirement: Installer system resource applies at restart
-With an installer session, GET /api/v1/installer/system SHALL return hostname, extra host names, the stored Wi-Fi SSID with its password reported only as set or not, and SNTP settings. PUT SHALL validate and store hostname, extra host names and SNTP settings in one write, keep the extra host names when their field is absent, keep the stored Wi-Fi network and nominal voltage, and report that a restart is required.
+With an installer session, GET /api/v1/installer/system SHALL return hostname, the stored Wi-Fi SSID with its password reported only as set or not, and SNTP settings. PUT SHALL validate and store hostname and SNTP settings in one write, keep the stored Wi-Fi network, nominal voltage and extra host names, and report that a restart is required.
 
 #### Scenario: Wi-Fi password kept
 - **WHEN** an installer session PUTs a system document with another hostname
 - **THEN** the stored Wi-Fi SSID and password are unchanged, the response has restart_required true and contains no password
 
 #### Scenario: Extra host names stored
-- **WHEN** an installer session PUTs a system document with extra_host_names ["nova.lan", "evse.example.org"]
-- **THEN** the response has restart_required true and a following GET returns the same two names
+- **WHEN** the extra host names "nova.lan" and "evse.example.org" are stored and an installer session PUTs a system document with another hostname
+- **THEN** the two names are kept, and a system document that carries `extra_host_names` is refused with 400 "invalid_body"
 
 #### Scenario: PUT and join in either order
 - **WHEN** a system PUT of another hostname and a successful Wi-Fi join are stored one after the other, in either order
 - **THEN** the stored record holds the PUT's hostname and the join's SSID and password
 
+### Requirement: Extra host names are validated
+PUT /api/v1/installer/host-names SHALL refuse with 400 more than 4 extra host names or one over 64 bytes, and with 422 "invalid_field" and field "extra_host_names" a well-typed name outside the configuration rule, storing nothing.
+
+#### Scenario: Loopback extra host name
+- **WHEN** an installer session PUTs extra_host_names ["localhost"]
+- **THEN** the response is 422 with code "invalid_field" and field "extra_host_names", and nothing is stored
+
+#### Scenario: Too many extra host names
+- **WHEN** an installer session PUTs 5 extra host names
+- **THEN** the response is 400 with code "invalid_body" and nothing is stored
+
+### Requirement: Installer MQTT resource stores the connection settings
+With an installer session, `PUT /api/v1/installer/mqtt` SHALL validate and store the connection settings in one write and apply them without a restart. An absent `password` SHALL keep the stored one, a string SHALL replace it, an empty string SHALL clear it. A PUT that changes `host` or `port` while a password is stored SHALL be refused without `password`. A measurement topic or `use_retained` SHALL be refused as an invalid body. No response SHALL contain the password.
+
+#### Scenario: Password kept
+- **WHEN** an installer session PUTs settings with the same host and port, another client identifier and no `password` field
+- **THEN** the stored password is unchanged and the response contains no password
+
+#### Scenario: Another broker without the password
+- **WHEN** a password is stored and settings with another host or another port are PUT without `password`, with a session or on an open MQTT page
+- **THEN** the response is 422 `invalid_field` naming `password`, nothing is stored, and Nova opens no connection to that broker
+
+#### Scenario: Another broker with a password
+- **WHEN** settings with another host and a `password`, empty or not, are PUT
+- **THEN** they are stored, and the password stored before is sent nowhere
+
+#### Scenario: Kept password without a user
+- **WHEN** a password is stored and an installer session PUTs settings with `user` empty and no `password` field
+- **THEN** the response is 422 `invalid_field` naming `password`, and nothing is stored; clearing the user requires `"password": ""`
+
+#### Scenario: Topics sent to the MQTT resource
+- **WHEN** an installer session PUTs the MQTT resource with a `grid_power_topic` field
+- **THEN** the response is 400 `invalid_body`, and nothing is stored
+
+#### Scenario: Base topic above a stored topic
+- **WHEN** the grid power topic `home/meter/power` is stored and an installer session PUTs the base topic `home/meter`
+- **THEN** the response is 422 `invalid_field` naming `base_topic`, and nothing is stored
+
+#### Scenario: Before the image mark
+- **WHEN** an installer session PUTs MQTT settings before the running image is marked valid
+- **THEN** the response is 409 `image_not_confirmed` and nothing is stored
+
 ### Requirement: State carries the installer resource revisions
-The state SHALL include `installer.limits_rev`, `installer.system_rev`, `installer.shedding_rev` and `installer.solar_rev`, counters that start at 0 at boot and increase whenever the `GET /api/v1/installer/limits`, `.../system`, `.../shedding` or `.../solar` document would change, `system_rev` also when `.../voltage` would; a change counts as a state change for the stream. No stream message SHALL carry the fields of those documents named in the scenario below.
+The state SHALL include `installer.limits_rev`, `installer.system_rev`, `installer.shedding_rev` and `installer.solar_rev`, counters that start at 0 at boot and increase whenever the `GET /api/v1/installer/limits`, `.../system`, `.../shedding` or `.../solar` document would change, `system_rev` also when `.../voltage` or `.../host-names` would; a change counts as a state change for the stream. No stream message SHALL carry the fields of those documents named in the scenario below.
 
 #### Scenario: Limits stored by another client
 - **WHEN** an installer stores a new installer maximum
@@ -89,7 +131,7 @@ The state SHALL include `installer.limits_rev`, `installer.system_rev`, `install
 - **THEN** every stream client receives, within 1000 ms, a state whose `installer.solar_rev` and `installer.shedding_rev` are both higher than before
 
 ### Requirement: Schedule resource
-`GET` and `PUT /api/v1/schedule` SHALL read and store the whole schedule: `enabled`, `slots` (each `days`, a bit per day with Monday as 1, `start_minute`, `end_minute`), `sun_outside`, `goal_wh` or null, and `time_zone` or null. Both SHALL need an installer session only while Schedule is not an open page. A `PUT` SHALL apply at once and answer 200 with what is stored; an invalid field SHALL answer 422 `invalid_field` with its name, and change nothing.
+`GET` and `PUT /api/v1/schedule` SHALL read and store the whole schedule: `enabled`, `slots` (each `days`, a bit per day with Monday as 1, `start_minute`, `end_minute`), `sun_outside`, `goal_wh` or null, and `time_zone` or null. `GET` SHALL need no session, `PUT` only while Schedule is not an open page. A `PUT` SHALL apply at once and answer 200 with what is stored; an invalid field SHALL answer 422 `invalid_field` with its name, and change nothing.
 
 #### Scenario: Two slots
 - **WHEN** a client puts two slots, a goal of 15000 Wh and the zone of Paris

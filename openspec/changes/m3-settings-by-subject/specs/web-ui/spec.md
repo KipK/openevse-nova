@@ -16,7 +16,7 @@ A settings page SHALL show the login in its place when it is not open and there 
 - **THEN** the next save shows the login, and the page says that nothing was saved
 
 ### Requirement: The Access page chooses the protected pages
-Access SHALL hold the password change and one switch "Ask for the password" per page that can be open. It SHALL say in one line that Access, Electrical installation and Safety are always protected, without a control for them, naming Safety once it is listed. It SHALL send the choice only with the current password, and show it as saved once Nova confirmed it.
+Access SHALL hold the password change, the extra host names and one switch "Ask for the password" per page that can be open. It SHALL say in one line that Access, Electrical installation and Safety are always protected, without a control for them, naming Safety once it is listed, and in another that through the charger's own Wi-Fi only Schedule can do without the password. It SHALL send the choice only with the current password, and show it as saved once Nova confirmed it.
 
 #### Scenario: First visit
 - **WHEN** the installer opens Access on a unit where nothing was chosen
@@ -26,27 +26,35 @@ Access SHALL hold the password change and one switch "Ask for the password" per 
 - **WHEN** the installer looks for Electrical installation on Access
 - **THEN** it is named as always protected and has no switch
 
+#### Scenario: The charger's own Wi-Fi
+- **WHEN** the installer opens Access
+- **THEN** one line says that through the charger's own Wi-Fi the password is always asked, except for Schedule if it was left open
+
 #### Scenario: Save refused
 - **WHEN** the choice is saved with a wrong password
 - **THEN** the page says so and the switches keep the unsaved choice
 
 ### Requirement: Opening a page says what it allows
-Before the choice is saved, each page switched off SHALL show that anyone on the network can then change it. Load shedding, Measurements, MQTT and Solar SHALL add that wrong values can stop load shedding from protecting the main breaker. Firmware SHALL say that anyone on the network can install a firmware, and that a malicious one could change everything, the electrical limits and the safety checks included.
+Access SHALL say once, above the switches, that anyone on the network can change the settings of a page without password. Some pages SHALL add their own sentence while their switch is off, before the save: Load shedding, Measurements, MQTT and Solar, that wrong values can stop load shedding from protecting the main breaker. Firmware, that anyone on the network can install a firmware, and that a malicious one could change everything, the electrical limits and the safety checks included.
 
 #### Scenario: Firmware switched off
 - **WHEN** the installer turns the switch of Firmware off
 - **THEN** its sentence is shown before the save, and nothing is sent
 
 #### Scenario: Page already open
-- **WHEN** the installer opens Access again while Vehicle is open
+- **WHEN** the installer opens Access again while Solar is open
 - **THEN** its switch is off and its sentence is still shown
 
+#### Scenario: Page without a sentence of its own
+- **WHEN** the installer turns the switch of Vehicle off
+- **THEN** only the sentence above the switches is shown
+
 ### Requirement: The Firmware page holds the firmware and the restarts
-Firmware SHALL show the versions of Nova and of the controller and offer the update, the restart of Nova, the restart of the controller and the factory reset. While it is open and without a session, a Nova image and the restarts SHALL ask for no password; another firmware and a factory reset SHALL ask for it once, in their confirmation.
+Firmware SHALL show the versions of Nova and of the controller and offer the update, the restart of Nova and the factory reset. While it is open and without a session, a Nova image and the restart SHALL ask for no password; another firmware and a factory reset SHALL ask for it once, in their confirmation.
 
 #### Scenario: Update on an open page
 - **WHEN** Firmware is open and a user without a session chooses a Nova image
-- **THEN** no password field is shown, and the image is sent after the confirmation
+- **THEN** no password field is shown, and the image is sent after the confirmation, with no request to a protected resource before it
 
 #### Scenario: Another firmware on an open page
 - **WHEN** the chosen file is not a Nova image
@@ -56,20 +64,27 @@ Firmware SHALL show the versions of Nova and of the controller and offer the upd
 - **WHEN** a user without a session starts a factory reset
 - **THEN** one password field and the typed confirmation are asked, and nothing is erased with a wrong password
 
-### Requirement: The controller restart is confirmed and followed
-The UI SHALL send the restart of the controller only after a confirmation, show it in progress for up to 25 s, and say each refusal in plain words: unplug the vehicle, stop the charge, wait, or, for a stuck relay, switch the circuit off at the breaker and have the relay checked. An unknown outcome SHALL be said as such, and never sent again on its own.
+### Requirement: Links inside the UI lead to the page of the setting
+A link of the UI to a setting SHALL open the page that holds it: the warning on the access point password, Network; the console that needs the installer, Access; the phase count that Load shedding misses, Electrical installation. Network, Electrical installation and Access SHALL offer the restart of Nova that their settings need.
 
-#### Scenario: Refused during a charge
-- **WHEN** the restart answers 409 `charge_in_progress`
-- **THEN** the UI says to pause the charge first
+#### Scenario: Default access point password
+- **WHEN** a user without a session follows the link of the warning on the access point password
+- **THEN** the Network page opens
 
-#### Scenario: Stuck relay
-- **WHEN** the restart answers 409 `stuck_relay`
-- **THEN** the UI says to switch the circuit off at the breaker and to have the relay checked
+#### Scenario: Restart on an open Network page
+- **WHEN** Network is open and a user without a session saves another host name, then confirms the restart
+- **THEN** Nova restarts and no password is asked
 
-#### Scenario: Fault after the restart
-- **WHEN** the restart answers 200 and the controller reports a failed start
-- **THEN** the UI says that it restarted, and shows the fault
+### Requirement: A new broker address asks for its password
+While an MQTT password is stored, the page SHALL say, as soon as the host or the port is edited, that the password must be typed again or cleared, because Nova does not send it to another address.
+
+#### Scenario: Host edited
+- **WHEN** a password is stored and the installer edits the host
+- **THEN** the sentence is shown beside the password field, before any save
+
+#### Scenario: Saved without it
+- **WHEN** the save is answered 422 naming `password` after a change of host
+- **THEN** the password field is marked with that reason and the other fields keep their input
 
 ### Requirement: Old addresses lead to the new pages
 The addresses `#wifi`, `#update` and `#installer` SHALL open Network, Firmware and the list of settings, and Back SHALL NOT return to the old address.
@@ -83,6 +98,60 @@ The addresses `#wifi`, `#update` and `#installer` SHALL open Network, Firmware a
 - **THEN** the list of settings opens
 
 ## MODIFIED Requirements
+
+### Requirement: The installer configures the MQTT connection
+The MQTT section SHALL offer the MQTT connection settings and no measurement topic, and SHALL ask for the PIN like the other pages while it is protected and without an installer session. The password field SHALL never be filled from the device: it SHALL show only whether a password is set, and SHALL send a password only when the installer typed one or chose to clear it.
+
+#### Scenario: Password left untouched
+- **WHEN** the installer changes the user or the base topic and saves without touching the password field
+- **THEN** the PUT carries no `password` field
+
+#### Scenario: Refused by validation
+- **WHEN** a PUT is answered 422 naming the host
+- **THEN** the host field is marked with the reason and the other fields keep their input
+
+#### Scenario: Base topic refused
+- **WHEN** a PUT is answered 422 naming `base_topic`
+- **THEN** the base topic field is marked with a reason that says measurement topics must not be under it
+
+### Requirement: The schedule is an option
+Settings SHALL offer a Schedule section, without an installer session while the page is open, as by default; its save SHALL carry the session when there is one. While the schedule is off it SHALL show only its switch, one line saying what it does, and "Clear the schedule" as long as something is stored; the mode selector SHALL NOT offer Scheduled. "Clear the schedule" SHALL, once confirmed, put every field back to its default in one request, with the switch on or off.
+
+#### Scenario: First visit
+- **WHEN** the user opens Schedule on a unit that never used it
+- **THEN** only the switch and its line are shown
+
+#### Scenario: Protected
+- **WHEN** Schedule is protected and an installer logs in, then saves one slot
+- **THEN** the slot is stored, and a user without a session who opens the page sees the login
+
+#### Scenario: Goal on the Charge screen
+- **WHEN** Schedule is protected, the mode is Scheduled and the goal is reached
+- **THEN** the Charge screen of a user without a session still names the goal
+
+#### Scenario: Turned on
+- **WHEN** the user turns it on, saves one slot, and goes back to the Charge screen
+- **THEN** the mode selector offers Scheduled
+
+#### Scenario: Turned off in mode Scheduled
+- **WHEN** the mode is Scheduled and the user turns the switch off, or presses "Clear the schedule"
+- **THEN** the page says to choose another mode first, and nothing is sent
+
+#### Scenario: Cleared while off
+- **WHEN** the schedule is off with two slots, a goal and a zone stored, the mode is Off, and the user presses "Clear the schedule" and confirms
+- **THEN** one request puts the default document, and the action is gone once it is accepted
+
+#### Scenario: Clearing asks first
+- **WHEN** the user presses "Clear the schedule", then cancels
+- **THEN** the question named what would be lost, no request is sent, and every field is unchanged
+
+#### Scenario: Way back to an older version
+- **WHEN** a car waits by a pause of Nova's in mode Scheduled, and the user follows the guide: mode Off, remove the session limit, "Clear the schedule", one minute without "Settings not saved"
+- **THEN** no `$FE` is sent at any step, and the stored record is in the format of the target image, in mode Off
+
+#### Scenario: Schedule off in mode Scheduled
+- **WHEN** a state shows mode `scheduled` with `schedule.enabled` false
+- **THEN** the Charge screen says that the schedule is off and that another mode must be chosen, and offers the other modes
 
 ### Requirement: The UI is served from the firmware image within its size budget
 The page SHALL load at most two assets, served from the firmware image. The image MAY also hold small files that phones and browsers request on their own. The gzip sizes of all these files, as embedded, SHALL total at most 126,976 B. The UI SHALL load no resource from any other origin, except a help text that the user opens. At load it SHALL request only its two assets and the API calls of the data flow, and over `https://` the manifest and its icon.
@@ -178,7 +247,7 @@ Protected pages SHALL require a PIN login, show a countdown while locked out, sh
 - **THEN** the UI explains that a USB erase is the only recovery and offers no PIN form
 
 ### Requirement: Destructive installer actions need a strong confirmation
-Both restarts, factory reset, access-point password changes and the energy meter reset SHALL be sent only after an explicit confirmation. Factory reset SHALL also require the current PIN and a typed confirmation.
+Restart, factory reset, access-point password changes and the energy meter reset SHALL be sent only after an explicit confirmation. Factory reset SHALL also require the current PIN and a typed confirmation.
 
 #### Scenario: Factory reset
 - **WHEN** the installer starts a factory reset
@@ -219,7 +288,7 @@ The charge details SHALL show the voltage from `measurements.voltage_mv` with a 
 - **THEN** the page shows the measured 236 V next to the nominal voltage field and says the field applies only without a measured voltage, and that a measured voltage is the voltage of one phase
 
 ### Requirement: Help opens in a small window on request
-The Measurements, MQTT, Load shedding and Solar sections, and the extra host names of the Network section, SHALL offer a "?" button beside the settings that have a help text. Its accessible name SHALL name that setting. It SHALL open a window over the page with the help text; closing it SHALL return the focus to the button and leave the page and its unsaved edits as they were. The setup steps SHALL offer no "?" button. While a window of the UI is open, the page behind it SHALL NOT scroll.
+The Measurements, MQTT, Load shedding and Solar sections, and the extra host names of the Access section, SHALL offer a "?" button beside the settings that have a help text. Its accessible name SHALL name that setting. It SHALL open a window over the page with the help text; closing it SHALL return the focus to the button and leave the page and its unsaved edits as they were. The setup steps SHALL offer no "?" button. While a window of the UI is open, the page behind it SHALL NOT scroll.
 
 #### Scenario: Help of a setting
 - **WHEN** the user presses "?" beside Grid power with the UI in French

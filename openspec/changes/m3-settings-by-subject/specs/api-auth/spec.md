@@ -20,10 +20,10 @@ Nova SHALL keep a set of open pages among Schedule, Solar, Load shedding, Vehicl
 - **THEN** the request is processed as without a token
 
 ### Requirement: Three pages always ask for the password
-Access, Electrical installation and Safety SHALL never be open. Their routes SHALL need a live session whatever is stored: the installer limits, the nominal voltage, `installer/controller`, the choice of the open pages, the password change, the factory reset and the debug console commands.
+Access, Electrical installation and Safety SHALL never be open. Their routes SHALL need a live session whatever is stored: the installer limits, the nominal voltage, `installer/controller`, the extra host names, the choice of the open pages, the password change, the factory reset and the debug console commands.
 
 #### Scenario: Every other page open
-- **WHEN** all nine pages are open and a client without a token reads or writes `installer/limits`, `installer/voltage`, `installer/controller` or `installer/access`
+- **WHEN** all nine pages are open and a client without a token reads or writes `installer/limits`, `installer/voltage`, `installer/controller` or `installer/host-names`, or writes `installer/access`
 - **THEN** each response is 401 "unauthorized" and nothing changes
 
 #### Scenario: Stored choice with unknown pages
@@ -31,11 +31,15 @@ Access, Electrical installation and Safety SHALL never be open. Their routes SHA
 - **THEN** the nine pages are open and the routes of the three others still answer 401
 
 ### Requirement: Each route belongs to pages in one table
-Every route that is not open to all SHALL name the pages that give access to it, and a write SHALL name one at most. A read MAY name several when the pages show it. A resource SHALL NOT hold settings of a page that can be open together with settings of a page that cannot.
+Every route that is not open to all SHALL name the pages that give access to it, and a write that stores a setting SHALL name one at most. A read MAY name several when the pages show it. A resource SHALL NOT hold settings of a page that can be open together with settings of a page that cannot.
 
 #### Scenario: Measurements opened alone
 - **WHEN** only Measurements is open and a client without a token reads the shedding and the solar settings, then writes them
 - **THEN** both reads answer 200 and both writes 401
+
+#### Scenario: Restart from Network
+- **WHEN** only Network is open and a client without a token posts to `installer/restart`
+- **THEN** Nova restarts
 
 #### Scenario: Host name and voltage
 - **WHEN** Network is open and a client without a token puts a system document that carries `nominal_voltage_mv`
@@ -54,10 +58,10 @@ Through the provisioning access point, and on a unit without a password, no page
 
 #### Scenario: Lost credentials
 - **WHEN** the credentials record is unreadable and a client puts a schedule
-- **THEN** the response is 409 "recovery_required" and the schedule is unchanged
+- **THEN** the response is 409 "recovery_required" and the schedule is unchanged, and a read of it answers 200
 
 ### Requirement: An open page refuses other web sites
-On every route that can be open, Nova SHALL refuse a Host that is not allowed, an Origin that is not allowed or is `null`, and a write with another media type, before it reads the body, whether the page is open or not. No GET SHALL change a setting or act on the charger.
+On every route that can be open, Nova SHALL refuse a Host that is not allowed, an Origin that is not allowed or is `null`, and a write with another media type, before it reads the body, whether the page is open or not. No GET SHALL store anything, or send the controller a command that changes something.
 
 #### Scenario: Write from another site
 - **WHEN** every page that can be open is open, and a browser page of http://evil.example sends a write to each of their routes
@@ -66,6 +70,10 @@ On every route that can be open, Nova SHALL refuse a Host that is not allowed, a
 #### Scenario: Firmware from another site
 - **WHEN** Firmware is open and a request with Origin `null` posts an image
 - **THEN** the response is 403 and no flash operation runs
+
+#### Scenario: Name of another site
+- **WHEN** every page that can be open is open, and a client without a token tries to add "evil.example" to the names that Nova accepts
+- **THEN** the response is 401, and a request with Host "evil.example" is still refused
 
 #### Scenario: Another port of the same name
 - **WHEN** a browser page of another port of an allowed name asks with `OPTIONS` to write to an open page
@@ -89,7 +97,7 @@ A change of the open pages SHALL need a session and the current password, under 
 ## MODIFIED Requirements
 
 ### Requirement: User-level access is open on the LAN
-Reading state, info and events, and submitting the user charging commands (mode, limits, pause, resume, Boost) SHALL NOT require a credential. The schedule and the installer resources SHALL require a valid installer session, unless a page they belong to is open.
+Reading state, info, events and the schedule, and submitting the user charging commands (mode, limits, pause, resume, Boost) SHALL NOT require a credential. Changing the schedule and the installer resources SHALL require a valid installer session, unless a page they belong to is open.
 
 #### Scenario: User command without a token
 - **WHEN** a same-origin client posts {"mode": "off"} without an Authorization header
@@ -104,11 +112,11 @@ Reading state, info and events, and submitting the user charging commands (mode,
 - **THEN** the schedule is stored
 
 #### Scenario: Schedule protected
-- **WHEN** Schedule is not open and a client reads or puts the schedule without an Authorization header
-- **THEN** the response is 401, and the charge commands are still processed without a token
+- **WHEN** Schedule is not open and a client puts the schedule without an Authorization header
+- **THEN** the response is 401 and the schedule is unchanged; reading it and the charge commands still work without a token
 
 ### Requirement: Installer controller commands need an installer grant
-Persistent controller current, hardware maximum, heartbeat-acknowledge and controller restart commands SHALL be representable only as installer commands. Encoding one SHALL consume an unexpired grant that only the auth module can create, for a command whose page is open or from a live installer session, valid for at most 10 s. No build option SHALL add them to normal commands.
+Persistent controller current, hardware maximum, heartbeat-acknowledge and cable detection commands SHALL be representable only as installer commands. Encoding one SHALL consume an unexpired grant that only the auth module can create, for that command, from a live installer session or while a page of the command is open, valid for at most 10 s. None of these commands has a page that can be open. No build option SHALL add them to normal commands.
 
 #### Scenario: Expired grant
 - **WHEN** an installer command is encoded with a grant whose expiry has passed
@@ -116,14 +124,14 @@ Persistent controller current, hardware maximum, heartbeat-acknowledge and contr
 
 #### Scenario: Normal commands
 - **WHEN** the normal command type is inspected in any build configuration
-- **THEN** it has no persistent current, hardware maximum, heartbeat-acknowledge or controller restart variant
+- **THEN** it has no persistent current, hardware maximum or heartbeat-acknowledge variant, and cannot turn the cable detection on or off
 
 #### Scenario: Grant outside a session
 - **WHEN** a grant is requested with an expired or unknown token, for a command whose page is not open
 - **THEN** none is issued
 
 #### Scenario: Grant for a command of another page
-- **WHEN** all nine pages are open and a grant is requested without a session for the hardware maximum
+- **WHEN** all nine pages are open and a grant is requested without a session for the cable detection
 - **THEN** none is issued
 
 #### Scenario: Grant created elsewhere
