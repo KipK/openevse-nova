@@ -18,7 +18,7 @@ Base: after `m3-controller-health` (fault names) and `m3-restart-without-button`
 
 ## 1. Relay
 
-- [ ] 1.1 `nova-rapi-relay`: `$FF P` on a v9 model and its refusal, cable ratings in `$GC`, faults 0x0F and 0x10. A short circuit at start (F7): `$FS` shows 0xFE, `$FE` shows 0x00, `$FF P 0` ends it. Check: relay tests [L1]
+- [x] 1.1 `nova-rapi-relay`: `$FF P` on a v9 model and its refusal, cable ratings in `$GC`, faults 0x0F and 0x10. A short circuit at start (F7): `$FS` shows 0xFE, `$FE` shows 0x00, `$FF P 0` ends it. Check: relay tests [L1]
 
 ## 2. Link and core
 
@@ -39,7 +39,7 @@ Base: after `m3-controller-health` (fault names) and `m3-restart-without-button`
 
 ## 4. Web UI and documentation
 
-- [ ] 4.1 `InstallerController.svelte`, a "Controller" section of the Installer page with the cable detection, texts in both languages. One table of rows and one confirmation block, which the other change extends. Check: `npm run check`, `npm test`, `tools/ui-size.sh origin/main` reported for this row alone [L1]
+- [ ] 4.1 After the reorganisation of the web UI (a change of its own, which says where the setting is shown): the cable detection, texts in both languages. One table of rows and one confirmation block, which the other change extends. Check: `npm run check`, `npm test`, `tools/ui-size.sh origin/main` reported for this row alone [L1]
 - [ ] 4.2 Guides in English and French: when to turn it on, what "cable" means as a limit. Check: read by the owner
 
 ## 5. End
@@ -48,6 +48,6 @@ Base: after `m3-controller-health` (fault names) and `m3-restart-without-button`
 
 ## 6. Hardware
 
-- [ ] 6.1 Test charger, no vehicle: on, then a controller restart, then off. Check: `$GE` on the console shows flag 0x0040 each time, the value survives the restart, and the controller reaches state 0x01 or 0xFE with the option on [L3]
+- [ ] 6.1 Test charger, no vehicle: on, then a controller restart, then off. Check: `$GE` on the console shows flag 0x0040 each time, the value survives the restart, and the controller reaches state 0x01 in mode Normal with the option on (0xFE could hide a failed start) [L3]
 - [ ] 6.2 With the owner, a vehicle and a removable cable of known rating: the cap `cable` shows the rating and the charge stays under it. Note the current shown in the first 5 s after plug-in [L3]
   This task holds back neither the other change nor the archive: if no vehicle is available by then, it goes to `v1-real-charger-validation`, task 2.6 (PP cable cap).

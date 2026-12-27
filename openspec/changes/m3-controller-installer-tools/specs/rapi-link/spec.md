@@ -87,17 +87,28 @@ After `$FF L 1`, the link SHALL report no controller reboot and send no `$SB` un
 - **WHEN** the controller then restarts with its lock shown, and the target is a run that may start
 - **THEN** `$SB` is sent once, after the current and the voltage
 
-### Requirement: Calibration is read at sync
-Nova SHALL read the current sensor calibration with `$GA` before it shows or changes it. A refused `$GA` SHALL make the calibration unavailable and SHALL NOT affect the sync or the charge.
+### Requirement: Turning the boot lock off changes nothing until a restart
+After `$FF L 0`, a boot lock that is shown SHALL still be released only by the rules of the boot lock release. The link SHALL NOT take the change for a controller reboot.
+
+#### Scenario: Turned off while locked
+- **WHEN** `$FF L 0` is answered in state 0xFE with the boot lock shown
+- **THEN** the lock is still shown and no `$SB` is sent while Nova is in Off
+
+### Requirement: Calibration is read outside the resync
+Nova SHALL read the current sensor calibration with `$GA` once after each sync and then every 300 s, as it reads the fault counters, never as a step of the resync. A refused or unanswered `$GA` SHALL NOT be sent again before the next period, and SHALL affect neither the sync nor the charge.
 
 #### Scenario: Refused
 - **WHEN** the controller answers `$GA` with `$NK`
-- **THEN** the link stays synced and the calibration is reported as unavailable
+- **THEN** the link stays synced, the target is applied as before and the calibration is not known
+
+#### Scenario: Never answered
+- **WHEN** the controller never answers `$GA` and answers everything else
+- **THEN** the link does not go down, and `$GA` is sent once per period
 
 ## MODIFIED Requirements
 
 ### Requirement: Commands of the installer path
-The installer path SHALL carry only `$FF P 0`, `$FF P 1`, `$SC <n>`, `$SC <n> M`, `$SL 1`, `$SL 2`, `$FF F 0`, `$SA <scale> <offset>`, `$S0 0`, `$S0 1`, `$FC`, and `$FF <letter> 1` for a safety check or the boot lock (`L`). Any other installer command SHALL be refused when it is submitted: in particular `$FF <letter> 0` for another safety check, `$SL A`, `$FO`, `$SY 165`, `$Z0` and `$FF E`.
+The installer path SHALL carry only `$FF P 0`, `$FF P 1`, `$SC <n>`, `$SC <n> M`, `$SL 1`, `$SL 2`, `$SA <scale> <offset>`, `$S0 0`, `$S0 1`, `$FC`, and `$FF <letter> <0|1>` for a safety check (`D`, `V`, `G`, `R`, `F`, `T`, `O`) or the boot lock (`L`). Any other installer command SHALL be refused when it is submitted: in particular `$SL A`, `$FO`, `$SY 165`, `$Z0` and `$FF E`.
 
 #### Scenario: Command not carried
 - **WHEN** the heartbeat acknowledgement is submitted with a live grant
@@ -105,7 +116,11 @@ The installer path SHALL carry only `$FF P 0`, `$FF P 1`, `$SC <n>`, `$SC <n> M`
 
 #### Scenario: Forbidden command
 - **WHEN** any sequence of installer commands is submitted
-- **THEN** no frame body is `FF G 0`, `FF D 0`, `FF V 0`, `FF R 0`, `FF T 0`, `FF O 0`, `FF L 0`, `SL A`, `Z0`, or starts with `FO`
+- **THEN** no frame body is `SL A`, `SY 165` or `Z0`, or starts with `FO` or `FF E`
+
+#### Scenario: Safety check without an installer command
+- **WHEN** any sequence of link operations without an installer command is performed
+- **THEN** no `$FF` frame for a safety check or the boot lock is sent, in either direction
 
 ### Requirement: Feature changes respect the controller variant
 Nova SHALL map `$GE` flag bits and `$FF` letters per controller generation, reject without sending a feature the variant's table lacks, and verify every `$FF` with `$GE`. Nova SHALL NOT refuse a feature change because of the controller firmware version: an untested, unrecognised or unparseable version is read with the nearest known table (generation 8 or lower: v8, otherwise v9), with an "untested controller" warning unless the generation is 8 or 9.

@@ -77,42 +77,46 @@ The resource SHALL report the service level, 1 or 2, and whether the controller 
 - **WHEN** the controller is in state 0x01 and the installer sets level 2
 - **THEN** the response is 409 `controller_state_unknown` and nothing is written
 
-### Requirement: Only the GFCI self-test can be turned off
-An installer SHALL be able to turn the GFCI self-test on or off. For the diode, ventilation, ground, stuck relay, temperature and over-current checks and the boot lock, a request to turn one on SHALL be accepted, and a request to turn one off SHALL be refused with 422 `invalid_field` and send nothing. No path of Nova SHALL turn one of them off.
+### Requirement: An installer can turn each safety check on or off
+An installer SHALL be able to turn on or off the GFCI self-test, the diode, ventilation, ground, stuck relay, temperature and over-current checks, and the boot lock. A check that this controller lacks SHALL be reported as not changeable, and a write refused with 409 `command_refused`. While a check other than the GFCI self-test is off, the warning `safety_check_disabled` SHALL stay active.
 
-#### Scenario: GFCI self-test off
-- **WHEN** the controller is ready, without a fault, and the installer turns the GFCI self-test off
-- **THEN** it reads off without a confirmation, no warning is raised, and nothing else changes in the controller's settings
+#### Scenario: Ground check off
+- **WHEN** the installer turns the ground check off with its confirmation
+- **THEN** it reads off and the warning `safety_check_disabled` is active
 
 #### Scenario: Ground check restored
-- **WHEN** the ground check was off and the installer turns it on
+- **WHEN** the ground check is the only check off and the installer turns it on
 - **THEN** it reads on and the warning `safety_check_disabled` ends
 
+#### Scenario: GFCI self-test off
+- **WHEN** the installer turns the GFCI self-test off with its confirmation
+- **THEN** it reads off, no warning is raised, and no other setting of the controller changes
+
+#### Scenario: Check that this controller lacks
+- **WHEN** the controller reports `8.2.3.T2` and a request turns the over-current check off with its confirmation
+- **THEN** the response is 409 `command_refused` and nothing is sent
+
 #### Scenario: Boot lock restored
-- **WHEN** the boot lock was off and the installer turns it on
+- **WHEN** the boot lock was the only check off and the installer turns it on
 - **THEN** it reads on, the warning `safety_check_disabled` ends, no controller restart is reported and the charger stays ready
 
 #### Scenario: Controller restart with the boot lock restored
 - **WHEN** the boot lock was turned on and the controller restarts
 - **THEN** it allows no charge until Nova releases the lock, after the current and the grid voltage are set again
 
-#### Scenario: Ground check off
-- **WHEN** a request asks to turn the ground check off
-- **THEN** the response is 422 and nothing is sent
-
-### Requirement: Turning off a self-test that failed needs a confirmation
-In fault state 0x09 the ground-fault protection may not work. A request that turns the GFCI self-test off in this state SHALL be refused with 422 `confirmation_required`, and send nothing, unless its member `confirm` names this setting.
+### Requirement: Turning a safety check off needs a confirmation
+In every state of the controller, a request that turns a safety check or the boot lock off SHALL be refused with 422 `confirmation_required`, and send nothing, unless its member `confirm` names this setting. Turning one on SHALL need none.
 
 #### Scenario: Without a confirmation
-- **WHEN** the controller reports state 0x09 and a request turns the self-test off without `confirm`
+- **WHEN** a request turns the GFCI self-test off without `confirm`
 - **THEN** the response is 422 `confirmation_required` and nothing is sent
 
-#### Scenario: Failure seen after the request
-- **WHEN** a request without `confirm` was accepted, and the state read for it is 0x09
-- **THEN** nothing is written and the response is 409 `controller_state_unknown`
+#### Scenario: Confirmation of another check
+- **WHEN** a request turns the ground check off and `confirm` names the diode check
+- **THEN** the response is 422 `confirmation_required` and nothing is sent
 
 ### Requirement: Current sensor calibration
-The resource SHALL report the scale and the offset (mA) of the current sensor. An installer SHALL be able to set both together, with a scale between half and twice the one in force and an offset from -2000 to 2000 mA. Outside, the request SHALL be refused with 422 `invalid_field`.
+The resource SHALL report the scale and the offset (mA) of the current sensor. An installer SHALL be able to set both together: the scale between half and twice the one in force, the offset from 0 to 2000 mA, or from -2000 mA if the one in force is negative. Outside, the request SHALL be refused with 422 `invalid_field`. While the calibration is not read, it SHALL be null and not changeable.
 
 #### Scenario: Small correction
 - **WHEN** the scale is 220 and the installer sets 214 with an offset of 0 mA
@@ -122,28 +126,59 @@ The resource SHALL report the scale and the offset (mA) of the current sensor. A
 - **WHEN** the scale is 220 and a request asks for 2140
 - **THEN** the response is 422 and nothing is sent
 
+#### Scenario: Negative offset
+- **WHEN** the offset in force is 0 mA and a request asks for -135 mA
+- **THEN** the response is 422 and nothing is sent
+
+#### Scenario: Board with a negative offset
+- **WHEN** the scale is 37 and the offset -135 mA, and the installer sets 38 and -120 mA
+- **THEN** the controller reads 38 and -120
+
 ### Requirement: Display backlight type
-An installer SHALL be able to choose a colour or a monochrome backlight for the controller's display.
+An installer SHALL be able to choose a colour or a monochrome backlight for the controller's display, without a confirmation. The controller's settings read in the resync SHALL decide the outcome.
 
 #### Scenario: Monochrome
 - **WHEN** the installer chooses monochrome
 - **THEN** the controller's settings read monochrome
 
+#### Scenario: Controller without a colour display
+- **WHEN** the controller refuses the command
+- **THEN** the response is 409 `command_refused` and the type shown is unchanged
+
 ### Requirement: Reset of the fault counters
-An installer SHALL be able to reset the fault counters of the controller with an explicit confirmation, on controllers of generation 9 only. Nova's own energy meter SHALL NOT change. The answer SHALL be judged on the counters read again.
+An installer SHALL be able to reset the three fault counters of the controller, with a confirmation, on controllers of generation 9 only. The value 0 SHALL be the only one accepted. When the three already read 0, the response SHALL be 200 and nothing sent. Nova's own energy meter SHALL NOT change.
 
 #### Scenario: Reset
 - **WHEN** the counters read 0, 14 and 0 and the installer confirms the reset on a v9 controller
 - **THEN** they read 0, 0 and 0, and the total energy shown by Nova is unchanged
 
+#### Scenario: Without a confirmation
+- **WHEN** a request resets the counters without `confirm`
+- **THEN** the response is 422 `confirmation_required` and nothing is sent
+
+#### Scenario: Controller without the command
+- **WHEN** a v9 controller answers the reset with `$NK`
+- **THEN** the response is 409 `command_refused` and the counters are unchanged
+
 #### Scenario: Version 8 controller
 - **WHEN** the controller is of generation 8
 - **THEN** the reset is reported as unavailable, a request is refused with 409 `command_refused`, and nothing is sent
 
+### Requirement: Calibration and counters are judged on a reading after the write
+After a write of the calibration or a reset of the counters, the first reading of that value sent after the resync SHALL decide the response. A reading made before the write SHALL NOT count. If this reading is refused or gets no answer, the response SHALL be 504 `outcome_unknown`.
+
+#### Scenario: Reply lost, reset done
+- **WHEN** the reset is applied, its reply is lost and the counters then read 0, 0 and 0
+- **THEN** the reset is not sent again and the response is 200
+
+#### Scenario: Reading refused
+- **WHEN** the calibration is written and the controller then refuses to give it
+- **THEN** the response is 504 `outcome_unknown` and the write is not sent again
+
 ## MODIFIED Requirements
 
 ### Requirement: A setting can be turned off in the fault that it causes
-A cable input shorted at start can show as 0x0F, as 0x00, or as 0xFE with the boot lock shown. Nova SHALL accept to turn the cable detection off in these three cases too, and the GFCI self-test off in 0x09, on a state read for the request without the vehicle flag. Every other write in these cases, and every write in another fault state, SHALL be refused with 409 `controller_state_unknown`.
+On a state read for the request without the vehicle flag, Nova SHALL also accept to turn off: the cable detection in 0x0F, the GFCI self-test in 0x09, the stuck relay check in 0x08, the ground check in 0x07, the temperature check in 0x0A; and any of these or the boot lock in 0x00, or in 0xFE with the boot lock shown. Every other write in these states, and every write in another fault state, SHALL be refused with 409 `controller_state_unknown`.
 
 #### Scenario: Cable input shorted at start
 - **WHEN** the detection is on, the controller reports state 0x0F without a vehicle, and the installer turns the detection off with its confirmation
@@ -161,8 +196,28 @@ A cable input shorted at start can show as 0x0F, as 0x00, or as 0xFE with the bo
 - **WHEN** the controller reports state 0x09 without a vehicle and the installer turns the GFCI self-test off with its confirmation
 - **THEN** the write is sent once and the self-test reads off
 
+#### Scenario: Self-test failed, then a pause and a resume
+- **WHEN** the self-test failed at start, the controller reads 0x00 after `$FS` then `$FE`, and the installer turns the self-test off with its confirmation
+- **THEN** the write is sent once and the self-test reads off
+
+#### Scenario: Stuck relay at start
+- **WHEN** the installer turned the stuck relay check on, the controller restarts in state 0x08, and the installer turns the check off with its confirmation
+- **THEN** the write is sent once and the check reads off
+
+#### Scenario: Boot lock that Nova cannot release
+- **WHEN** the controller is in state 0x00 with its boot lock shown and refuses `$SB`, and the installer turns the boot lock off with its confirmation
+- **THEN** the write is sent once and the boot lock reads off
+
+#### Scenario: Check of another fault
+- **WHEN** the controller reports state 0x09 and a request turns the ground check off with its confirmation
+- **THEN** the response is 409 `controller_state_unknown` and nothing is written
+
+#### Scenario: Check that a plug-out ends
+- **WHEN** the controller is in state 0x00 with its boot lock shown and a request turns the diode check off with its confirmation
+- **THEN** the response is 409 `controller_state_unknown` and nothing is written
+
 #### Scenario: Self-test failed with a vehicle
-- **WHEN** the controller reports state 0x09 with its vehicle flag and a request turns the self-test off
+- **WHEN** the controller reports state 0x09 with its vehicle flag and a request turns the self-test off with its confirmation
 - **THEN** the response is 409 `controller_state_unknown` and nothing is written
 
 #### Scenario: Turn on during a fault

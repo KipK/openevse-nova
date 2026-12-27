@@ -4,21 +4,20 @@ Some settings live in the controller and Nova cannot reach them. The missing one
 
 ## What Changes
 
-The Installer section gets a "Controller" page, on the path built by `m3-cable-current-detection`:
+An installer can change these settings of the controller, on the path built by `m3-cable-current-detection`:
 
 - **Maximum current** of the controller, never above Nova's installer maximum.
 - **Hardware maximum**, which the controller accepts once in its life: offered only when it was never set.
 - **Service level** 1 or 2, changed in Off. Automatic detection is shown but not offered.
-- **GFCI self-test** on or off, for a circuit that already has its own GFCI. No warning when off; a confirmation if the test has just failed.
-- **Other safety checks**, boot lock included: a check found off can be turned back **on**. Nova never turns one off (owner decision, 2026-12-26).
+- **Safety checks**, each on or off, as in the upstream firmware (owner decision, 2026-12-27, which replaces that of 2026-12-26): GFCI self-test, diode, ventilation, ground, stuck relay, temperature, over-current and boot lock. Turning one off needs a confirmation. A lasting warning shows while one is off, except for the GFCI self-test.
 - **Current sensor calibration**: scale and offset.
 - **Display backlight type**: colour or monochrome.
 - **Reset of the fault counters**, on controller firmware that offers it.
 
 ## Out of scope
 
-- Turning off any check other than the GFCI self-test.
 - Thermal thresholds: the controller keeps its own (owner decision, 2026-12-26).
+- Where the settings are shown: the web UI is reorganised in a change of its own first.
 - Voltage calibration: the controllers in use do not measure the voltage.
 - An assistant that computes the calibration.
 
@@ -33,17 +32,18 @@ None.
 - `controller-settings`: the settings above, with their bounds and confirmations.
 - `rapi-link`: more commands on the installer path.
 - `api-auth`: these commands need an installer grant.
-- `web-ui`: the "Controller" page.
+- `web-ui`: what is shown, said and asked for each setting.
 
 ## Safety impact
 
 - Writes the controller's EEPROM. Same rules as the cable detection: installer session, no vehicle, one write, read back.
 - Raising the controller's maximum raises the current it uses alone after a restart, before Nova speaks. Hence the bound by Nova's installer maximum.
 - Writing the maximum or the service level also changes the current in force at once: Nova puts it back in the very next frame, and needs a verified heartbeat before. The current that a service level brings is not known, so the level is changed only while the controller sleeps, in Off.
-- The GFCI self-test can be turned off while its own failure blocks the controller, without a vehicle. Without that, a failed test would leave no way back from Nova. The protection itself may be dead then: the page says so and asks for a confirmation.
+- An installer can turn off a check that protects people. Never from MQTT, the open API, the console or an automatic decision; one at a time, confirmed, with a sentence on what is no longer protected.
+- A check whose failure blocks the controller can be turned off in that state, without a vehicle flag. Without that, it would leave no way back from Nova. The state does not always tell which fault it is: design D9 lists what this lets through.
 - With the boot lock on, a charger whose Nova is stopped does not charge after a restart. The page says so before.
 - The hardware maximum can never be corrected: never below the installer maximum, and a confirmation.
-- A wrong calibration falsifies the energy and the controller's over-current check: each write is bounded.
+- A wrong calibration falsifies the energy and the controller's over-current check: each write is bounded, several in a row are not (design D6).
 - `safety-reviewer` pass required before implementation (done 2026-12-27) and before archiving.
 
 ## Impact

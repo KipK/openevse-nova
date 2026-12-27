@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: The installer can turn the cable detection on or off
-The Installer page SHALL have a "Controller" section with the cable detection as the controller reports it. Before turning it on, it SHALL say that it is for a socket with a removable cable, and that a charger with an attached cable may refuse to charge. Before turning it off, it SHALL ask to unplug the vehicle, say that a cable rated below the charger's current is no longer protected, and ask for a confirmation. Where it cannot be changed, it SHALL show its state without a control.
+The web UI SHALL show an installer the cable detection as the controller reports it. Before turning it on, it SHALL say that it is for a socket with a removable cable, and that a charger with an attached cable may refuse to charge. Before turning it off, it SHALL ask to unplug the vehicle, say that a cable rated below the charger's current is no longer protected, and ask for a confirmation. Where it cannot be changed, it SHALL show its state without a control.
 
 #### Scenario: Turn on
 - **WHEN** the installer turns the detection on
