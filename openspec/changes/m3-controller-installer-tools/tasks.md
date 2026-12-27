@@ -29,5 +29,5 @@ Base: after `m3-cable-current-detection` and `m3-controller-health`.
 
 ## 4. Hardware
 
-- [ ] 4.1 Test charger, no vehicle, with the owner: each setting changed, read on the console and put back. The hardware maximum is not written unless the owner asks for it [L3]
+- [ ] 4.1 Test charger, no vehicle, with the owner: each setting changed, read on the console and put back. The hardware maximum is not written unless the owner asks for it. This charger has its GFCI self-test and its boot lock off (`$GE`, 2026-12-27): both are turned on and stay on [L3]
 - [ ] 4.2 During a charge, the current shown against a clamp meter, then a calibration once unplugged [L3]

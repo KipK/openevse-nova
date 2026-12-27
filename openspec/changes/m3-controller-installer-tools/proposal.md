@@ -10,7 +10,7 @@ The Installer section gets a "Controller" page, on the path built by `m3-cable-c
 - **Hardware maximum**, which the controller accepts once in its life.
 - **Service level** 1 or 2. Automatic detection is shown but not offered.
 - **GFCI self-test** on or off, for a circuit that already has its own GFCI. No warning when off.
-- **Other safety checks**: a check found off can be turned back **on**. Nova never turns one off (owner decision, 2026-12-26).
+- **Other safety checks**, boot lock included: a check found off can be turned back **on**. Nova never turns one off (owner decision, 2026-12-26).
 - **Current sensor calibration**: scale and offset.
 - **Display backlight type**: colour or monochrome.
 - **Reset of the fault counters**, on controller firmware that offers it.

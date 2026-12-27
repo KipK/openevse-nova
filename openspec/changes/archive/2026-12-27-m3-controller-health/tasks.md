@@ -19,10 +19,10 @@
 
 ## 3. Documentation and end
 
-- [ ] 3.1 Guides in English and French: what each count means (253 or more: the counter is full), what to do when the charger is hot, what a check that is off means. Check: read by the owner
-- [x] 3.2 One code review. `tools/check.sh` on the final tree. Check: no open finding, every job passes [L1, L2]. Result (2026-12-27): no high or medium finding, the low ones applied; the precedence of the heat over the shedding and solar messages is kept, as in the spec. Every job passes (1,139 s), `release esp32` 1,247,040 B
+- [x] 3.1 Guides in English and French: what each count means (253 or more: the counter is full), what to do when the charger is hot, what a check that is off means. Check: read by the owner. Done 2026-12-27: the owner validated both parts
+- [x] 3.2 One code review. `tools/check.sh` on the final tree. Check: no open finding, every job passes [L1, L2]. Result (2026-12-27): no high or medium finding, the low ones applied; the heat first hid the shedding and solar messages, then the owner asked for both (2026-12-27): they now follow it in the same banner. Every job passes (1,139 s), `release esp32` 1,247,040 B
 
 ## 4. Hardware
 
-- [ ] 4.1 Test charger, no vehicle: counts and checks shown match `$GF` and `$GE` on the console [L3]
-      Measured (2026-12-27, controller `D9.0.0.legacy`, no vehicle, build `0089752`): `$GF` 0 0 0, `$GE` flags 2321, `$GC` 6 80 6 24, `$GP` 25.9 °C. `info` gives the three counts at 0, boot lock and GFCI self-test off, the six other checks on; the state has the warning `safety_check_disabled`. Left: the owner looks at the screens
+- [x] 4.1 Test charger, no vehicle: counts and checks shown match `$GF` and `$GE` on the console [L3]
+      Measured (2026-12-27, controller `D9.0.0.legacy`, no vehicle, build `0089752`): `$GF` 0 0 0, `$GE` flags 2321, `$GC` 6 80 6 24, `$GP` 25.9 °C. `info` gives the three counts at 0, boot lock and GFCI self-test off, the six other checks on; the state has the warning `safety_check_disabled`. The owner validated the panel on 2026-12-27. Not seen on hardware: a hot controller (L2 only)

@@ -38,7 +38,7 @@ The resource SHALL report the service level, 1 or 2, and whether the controller 
 - **THEN** the controller reads level 2 without automatic detection, and the grid voltage in force is sent again
 
 ### Requirement: Only the GFCI self-test can be turned off
-An installer SHALL be able to turn the GFCI self-test on or off. For the diode, ventilation, ground, stuck relay, temperature and over-current checks, a request to turn one on SHALL be accepted, and a request to turn one off SHALL be refused with 422 `invalid_field` and send nothing. No path of Nova SHALL turn one of them off.
+An installer SHALL be able to turn the GFCI self-test on or off. For the diode, ventilation, ground, stuck relay, temperature and over-current checks and the boot lock, a request to turn one on SHALL be accepted, and a request to turn one off SHALL be refused with 422 `invalid_field` and send nothing. No path of Nova SHALL turn one of them off.
 
 #### Scenario: GFCI self-test off
 - **WHEN** the installer turns the GFCI self-test off
@@ -47,6 +47,10 @@ An installer SHALL be able to turn the GFCI self-test on or off. For the diode, 
 #### Scenario: Ground check restored
 - **WHEN** the ground check was off and the installer turns it on
 - **THEN** it reads on and the warning `safety_check_disabled` ends
+
+#### Scenario: Boot lock restored
+- **WHEN** the boot lock was off and the installer turns it on
+- **THEN** it reads on, the warning `safety_check_disabled` ends, and after its next restart the controller waits for Nova before it allows a charge
 
 #### Scenario: Ground check off
 - **WHEN** a request asks to turn the ground check off

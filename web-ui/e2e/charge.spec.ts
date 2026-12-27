@@ -41,6 +41,17 @@ states.solar_dwell = { ...sun(solarWaiting, { state: 'following' }), resume_in_m
 const { vehicle_limit_soc: batteryLimit } = states;
 states.gauge_battery_and_energy = { ...batteryLimit, session_limit: { target_wh: 10000, used_wh: 4200, reached: false } };
 states.gauge_range_above = { ...batteryLimit, vehicle: { range_km: 312, range_age_s: 30 }, session_limit: { target_range_km: 300, reached: false } };
+// A hot charger adds its sentence to those of load shedding and the sun, while the charge goes on.
+const hot = (base: any) => ({ ...base, limits: { ...base.limits, temperature_ma: 6000 }, warnings: ['temperature_limited'] });
+const shed = { ...states.temperature_hot.limits, permitted_ma: 10000, binding: 'load_shedding',
+  caps: { ...states.temperature_hot.limits.caps, load_shedding: 10000 } };
+for (const reason of schemas.Shedding.properties.reason.enum) {
+  states[`hot_shedding_${reason ?? 'house'}`] = hot({ ...states.temperature_hot, limits: shed,
+    shedding: { ...sheddingFallback.shedding, state: reason ? 'fallback' : 'active', fallback: reason && 'min', reason } });
+}
+for (const name of Object.keys(states).filter(name => name === 'solar_following' || name.startsWith('solar_hold'))) {
+  states[`hot_${name}`] = hot(states[name]);
+}
 // The setup scenarios cover snapshots that route away from Charge.
 // The solar ones first: the lost and refused stream checks keep the last situation they had before them.
 const situations = Object.keys(states).filter(name => !name.startsWith('warning_') && states[name].installer.commissioned)
@@ -808,6 +819,9 @@ test('scenario_smallest_phone, a hot charger in French with every warning, then 
   await page.emulateMedia({ colorScheme: 'light' });
   await charger.send('temperature_hot');
   await page.screenshot({ path: 'test-results/screens/health-hot-fr-360.png' });
+  await charger.send('hot_shedding_house');
+  await expect(page.locator('.banner strong')).toHaveText('Borne chaude : courant abaissé à 6 A. Courant réduit à 10 A pour protéger la maison.');
+  await page.screenshot({ path: 'test-results/screens/health-hot-shedding-fr-360.png' });
   const info = structuredClone(extractFixtures(contract).info) as any;
   info.controller.health.fault_counts = { gfci: 0, ground: 14, stuck_relay: 0 };
   Object.assign(info.controller.health.safety_checks, { ground: false, gfi_self_test: false, boot_lock: null });

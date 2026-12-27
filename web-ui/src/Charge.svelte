@@ -127,28 +127,27 @@
   // neither shedding nor solar speaks: a missing meter value stays visible.
   const reached = $derived(health.layer === 'charger' && snapshot?.session_limit?.reached === true
     && snapshot.status.kind !== 'fault');
-  // The current a hot controller applies: the reason shown, after a fault and a reached limit.
+  // The current a hot controller applies: said before what else limits the charge, after a fault and a reached limit.
   const hotMa = $derived(snapshot && health.layer === 'charger' && !reached && !isFault(snapshot)
     ? snapshot.limits.temperature_ma : null);
-  const outranked = $derived(reached || hotMa !== null);
-  const shedding = $derived(snapshot && health.layer === 'charger' && !outranked ? sheddingBanner(snapshot) : null);
-  const solar = $derived(snapshot && health.layer === 'charger' && !outranked ? solarBanner(snapshot) : null);
-  const scheduled = $derived(snapshot && health.layer === 'charger' && !outranked ? scheduleBanner(snapshot) : null);
+  const hot = $derived(hotMa === null ? '' : `${t('charge.binding.temperature', { current: amps(hotMa) })} `);
+  const shedding = $derived(snapshot && health.layer === 'charger' && !reached ? sheddingBanner(snapshot) : null);
+  const solar = $derived(snapshot && health.layer === 'charger' && !reached ? solarBanner(snapshot) : null);
+  const scheduled = $derived(snapshot && health.layer === 'charger' && !reached ? scheduleBanner(snapshot) : null);
   const goal = $derived(stored.stored?.goal_wh ? kwh(stored.stored.goal_wh) : '');
   const limitKey = $derived(reached ? (carLimit ? 'charge.limit.reached_at' : 'charge.limit.reached')
-    : hotMa !== null ? 'charge.binding.temperature'
-    : shedding || solar ? null
+    : hot || shedding || solar ? null
     // The line never takes the place of what limits the current, or of a fault.
     : waitsForCar && !scheduled && snapshot?.limits.binding === 'user' && snapshot.status.kind !== 'fault' ? 'charge.limit.waiting_car'
     : counted?.reached === false && snapshot?.vehicle_connected === false ? 'charge.limit.unplugged' : null);
   const bindingKey = $derived(snapshot && health.layer === 'charger'
-    ? limitKey ?? (scheduled?.key === 'schedule.banner.goal' && !goal ? 'schedule.banner.goal_any' : scheduled?.key) ?? shedding?.key ?? solar?.key ?? `charge.binding.${snapshot.limits.binding}` : null);
+    ? limitKey ?? (scheduled?.key === 'schedule.banner.goal' && !goal ? 'schedule.banner.goal_any' : scheduled?.key) ?? shedding?.key ?? solar?.key ?? (hot ? null : `charge.binding.${snapshot.limits.binding}`) : null);
   const why = $derived.by(() => {
     const key = shedding?.why ?? solar?.why;
     return key ? t(key) : '';
   });
-  // Limit, shedding and solar sentences wrap.
-  const sentence = $derived(!!limitKey || !!scheduled || !!shedding || !!solar);
+  // Heat, limit, shedding and solar sentences wrap.
+  const sentence = $derived(!!hot || !!limitKey || !!scheduled || !!shedding || !!solar);
   const holdLeft = $derived(!shedding && solar?.holdMs !== undefined
     ? formatDuration(Math.ceil((solar.holdMs - elapsedMs) / 1000)) : '');
   // A reached limit is not named where the banner says it in plain words.
@@ -281,13 +280,13 @@
     {/if}
   </section>
 
-  {#if bindingKey}
+  {#if hot || bindingKey}
     <!-- A countdown is not read out every second: a text without it is read in its place. -->
     <div class={['banner', bannerLevel]} aria-live="polite">
       <span class="banner-symbol" role="img" aria-label={t(`charge.level.${bannerLevel}`)}>{symbols[bannerLevel]}</span>
       <!-- Before the text: the styles count on the text being last, or just before the count. -->
-      {#if holdLeft}<span class="sr-only">{t(`${bindingKey}.said`, { why })}</span>{/if}
-      <strong class={{ wrap: sentence }} aria-hidden={holdLeft ? 'true' : undefined}>{t(bindingKey, { current: amps(hotMa ?? health.allowedMaxMa),
+      {#if holdLeft}<span class="sr-only">{hot}{t(`${bindingKey}.said`, { why })}</span>{/if}
+      <strong class={{ wrap: sentence }} aria-hidden={holdLeft ? 'true' : undefined}>{hot}{bindingKey && t(bindingKey, { current: amps(health.allowedMaxMa),
         why, time: holdLeft, when: scheduled?.when ?? '', value: scheduled ? goal : shownTarget })}</strong>
       {#if otherCount}
         <span class="banner-count">
@@ -629,7 +628,7 @@
   }
   @media (max-width: 699px) and (max-height: 870px) {
     /* The load shedding and solar sentences wrap: the banner is denser and the status card does not say the same thing above it. */
-    .banner:has(.wrap) { padding-block: 5px; font-size: .82rem; line-height: 1.2; }
+    .banner:has(.wrap) { padding-block: 4px; font-size: .82rem; line-height: 1.2; }
     .repeated { display: none; }
   }
 </style>

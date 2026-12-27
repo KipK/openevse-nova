@@ -137,9 +137,24 @@ describe('The Charge screen explains a thermal reduction', () => {
       Object.assign(s.limits, { permitted_ma: 10000, binding: 'load_shedding', temperature_ma: 6000 });
       s.limits.caps.load_shedding = 10000;
     });
-    expect(banner().textContent).toContain('Charger hot: current lowered to 6 A.');
+    expect(banner().textContent).toMatch(/Charger hot: current lowered to 6 A\. Charging at 10 A: .+\./);
     await send('temperature_hot', s => { s.warnings = ['temperature_limited', 'clock_jump']; });
     expect(banner().querySelector('.banner-count')!.textContent).toContain('+1');
+  });
+
+  it('scenario_hot_while_following_the_sun', async () => {
+    await start('solarHolding', s => {
+      Object.assign(s.solar, { state: 'following', hold_left_ms: null });
+      Object.assign(s.limits, { permitted_ma: 10000, temperature_ma: 6000 });
+      s.limits.caps.solar = 10000;
+    });
+    expect(banner().querySelector('strong')!.textContent).toBe('Charger hot: current lowered to 6 A. Following the sun: up to 10 A.');
+  });
+
+  it('reads the heat out with a countdown', async () => {
+    await start('solarHolding', s => { s.limits.temperature_ma = 4000; });
+    expect(banner().querySelector('strong')!.textContent).toMatch(/^Charger hot: .+ 4 A\. Not enough sun: 6 A for /);
+    expect(banner().querySelector('.sr-only')!.textContent).toBe('Charger hot: current lowered to 4 A. Not enough sun: 6 A, then a pause.');
   });
 
   it('comes after a fault and a reached limit', async () => {

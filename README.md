@@ -74,7 +74,7 @@ Nova takes another route. It is one `no_std` Rust program running directly on th
   time. The RAM budget is part of the design, and the build checks it:
   - the linker refuses a main stack under 32 KB;
   - the build refuses an image over its size gate.
-- **Small and reproducible images.** The release image is about 1.24 MB today. That covers Wi-Fi
+- **Small and reproducible images.** The release image is about 1.25 MB today. That covers Wi-Fi
   with access-point fallback, DHCP, mDNS, SNTP, MQTT, power-cut-safe storage, the HTTP and
   WebSocket API, the web UI, over-the-air updates, load shedding, solar and
   scheduled charging, and session limits.
@@ -303,6 +303,7 @@ An item is ticked once it is done and verified at least on host tests (L1). Deta
 - [x] Smaller web UI: compact styles, and the size of every UI change reported
 - [x] A click or a tap outside a window (Boost, charge limit, help and the like) closes it
 - [x] The progress bar of a firmware update shows what the charger has received
+- [x] Charger health: the controller's fault counters and safety checks, the name of each fault, and a message when a hot charger lowers its current ([guide](docs/en/troubleshooting.md#the-charger-health)); checked on a test charger, the heat only in the emulator
 - [ ] Installer area and session history
 
 **M5: hardening**
