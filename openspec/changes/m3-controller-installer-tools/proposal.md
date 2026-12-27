@@ -31,6 +31,7 @@ None.
 ### Modified Capabilities
 
 - `controller-settings`: the settings above, with their bounds and confirmations.
+- `controller-health`: the over-current check reads off by the temperature flag too.
 - `local-api`: the restart of the controller.
 - `rapi-link`: more commands on the installer path, and the restart, which ends in another way than a write.
 - `api-auth`: these commands need an installer grant; the restart, the display type and the calibration can come from an open page.

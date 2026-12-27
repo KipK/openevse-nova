@@ -58,6 +58,10 @@ The web UI SHALL offer an installer a switch for each safety check and the boot 
 - **WHEN** the installer turns the stuck relay check off
 - **THEN** the UI says that, if the relay is stuck, the plug can be live now, even without a vehicle, and that nothing in the charger can cut it; it says to switch the circuit off at the breaker and have the relay checked, and sends nothing before the confirmation
 
+#### Scenario: Temperature or over-current check off
+- **WHEN** the installer turns the temperature check or the over-current check off
+- **THEN** the UI says that, on some controllers, the other one goes off too, and sends nothing before the confirmation
+
 #### Scenario: Self-test off
 - **WHEN** the installer turns the GFCI self-test off
 - **THEN** the UI says to do it only if the circuit has its own GFCI and to restart the controller before the next charge, and sends nothing before the confirmation

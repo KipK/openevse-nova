@@ -149,7 +149,7 @@ pub enum CheckState {
 /// One row of the feature table: `$FF` letter is in the codec, the rest is here.
 struct FeatureRow {
     feature: Feature,
-    /// `$GE` flag bit.
+    /// `$GE` flag bit, or all those that can stand for it.
     bit: u16,
     /// True when a set bit means "disabled" (`ECF_*_DISABLED`), false for `ECF_PP_*`.
     inverted: bool,
@@ -242,11 +242,13 @@ const FEATURES: [FeatureRow; 10] = [
         false,
         Some(SafetyCheck::BootLock),
     ),
-    // O: ECF_OVERCURRENT_DISABLED 0x4000 (v9 h l.90 / rapi l.346 `OVERCURRENT_THRESHOLD`).
-    // Absent on v8.2.
+    // O: ECF_OVERCURRENT_DISABLED (v9 h l.90 / rapi l.346 `OVERCURRENT_THRESHOLD`), absent on v8.2:
+    // 0x4000, but 0x0400 before upstream 8d9dc3e (2026-07-10), the flag of T. Such a build turns both
+    // checks on or off together, and no version string tells it from the others: either flag may
+    // mean "disabled".
     row(
         Feature::OverCurrentCheck,
-        0x4000,
+        0x4000 | 0x0400,
         true,
         false,
         Some(SafetyCheck::OverCurrent),

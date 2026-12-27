@@ -268,13 +268,32 @@ fn each_check_is_read_from_its_own_flag() {
         (SafetyCheck::Ground, 0x0008),
         (SafetyCheck::StuckRelay, 0x0010),
         (SafetyCheck::GfiSelfTest, 0x0200),
-        (SafetyCheck::Temperature, 0x0400),
         (SafetyCheck::BootLock, 0x2000),
         (SafetyCheck::OverCurrent, 0x4000),
     ] {
         let expected = all_but(CheckState::On, &[(check, CheckState::Off)]);
         assert_eq!(checks("9.0.0.core", flag), expected, "{check:?}");
     }
+}
+
+/// Seen on a real `D9.0.0.legacy` (2026-12-28): before 2026-07-10 both checks had this one flag.
+#[test]
+fn scenario_temperature_flag_tells_nothing_good_of_the_over_current_check() {
+    let off = [
+        (SafetyCheck::Temperature, CheckState::Off),
+        (SafetyCheck::OverCurrent, CheckState::Off),
+    ];
+    for version in ["D9.0.0.legacy", "9.0.0.core"] {
+        assert_eq!(checks(version, 0x0400), all_but(CheckState::On, &off));
+    }
+    assert_eq!(
+        checks("8.2.3.T2", 0x0400)[5..],
+        [
+            CheckState::Off,
+            CheckState::NotReported,
+            CheckState::NotReported
+        ]
+    );
 }
 
 #[test]

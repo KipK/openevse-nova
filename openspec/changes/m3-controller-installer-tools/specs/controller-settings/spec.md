@@ -100,6 +100,10 @@ An installer SHALL be able to turn on or off the GFCI self-test, the diode, vent
 - **WHEN** the controller reports `8.2.3.T2` and a request turns the over-current check off with its confirmation
 - **THEN** the response is 409 `command_refused` and nothing is sent
 
+#### Scenario: Controller where one flag holds two checks
+- **WHEN** the installer turns the over-current check off, or the temperature check off, on a controller that keeps both in one flag
+- **THEN** both read off, and turning either one on again makes both read on
+
 #### Scenario: Boot lock restored
 - **WHEN** the boot lock was the only check off and the installer turns it on
 - **THEN** it reads on, the warning `safety_check_disabled` ends, no controller restart is reported and the charger stays ready

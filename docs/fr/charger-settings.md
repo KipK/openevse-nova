@@ -53,6 +53,7 @@ Pour désactiver un contrôle, lisez la phrase affichée puis appuyez sur **Dés
 
 - **Test du différentiel** : ne le désactivez que si le circuit a son propre différentiel. Puis [redémarrez le contrôleur](#redémarrer-le-contrôleur) avant la prochaine charge.
 - **Relais collé** : si le relais est collé, la prise peut être sous tension en ce moment. Coupez le circuit au disjoncteur et faites vérifier le relais.
+- **Température et surintensité** : sur certains contrôleurs, ces deux contrôles sont un seul réglage. Désactiver ou réactiver l’un fait alors de même pour l’autre, et la page affiche les deux.
 - Si la borne signale encore un défaut après la désactivation d’un contrôle, la page demande de redémarrer le contrôleur.
 
 **Compteurs de défauts** : un nombre qui augmente signale un problème, appelez un électricien ([ce qu’ils comptent](troubleshooting.md#la-santé-de-la-borne)). **Remettre à zéro** efface aussi le total d’énergie propre au contrôleur ; celui de Nova est conservé.

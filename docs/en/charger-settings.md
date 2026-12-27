@@ -53,6 +53,7 @@ To turn a check off, read the sentence shown, then press **Turn off**. The charg
 
 - **GFCI self-test**: turn it off only if the circuit has its own GFCI. Then [restart the controller](#restart-the-controller) before the next charge.
 - **Stuck relay**: if the relay is stuck, the plug can be live now. Switch the circuit off at the breaker and have the relay checked.
+- **Temperature and overcurrent**: on some controllers these two checks are a single setting. Turning one off, or on, then does the same to the other, and the page shows both.
 - If the charger still reports a fault after a check was turned off, the page asks you to restart the controller.
 
 **Fault counters**: a number that goes up means a problem, call an electrician ([what they count](troubleshooting.md#the-charger-health)). **Reset to zero** also erases the controller's own energy total; Nova's is kept.

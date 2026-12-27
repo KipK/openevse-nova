@@ -38,6 +38,7 @@ The path (grant, one slot, checks at send time, one write, resync, answer from t
 | F30 | After `$AB`, Nova sends its current or `$FS` before anything else, and no `$FS` after a start that reports a failure. It does not keep what `$AB` reported | `link/mod.rs`, `controller_rebooted` (L1) |
 | F31 | In 0x0A without a vehicle the controller listens once, then is deaf for 5 s, again and again. Nova gives an answer 2 s, and three failures in a row put the link down: it is down most of the time. What it sends meanwhile waits in the serial buffer (64 bytes) and is answered late, at the next listen | `Update` l.1945-1960, `HardFault(1)`; `link/config.rs` (source; not measured) |
 | F32 | From `$FR` to `$AB`: 4.93 s, three times out of three, with one of the six checks of F26 off. The `$AT` 0x00 comes at 3.37 s. With the six off, F26 gives 12.4 s | test charger, `D9.0.0.legacy`, console, 2026-12-27 (L3); the 12.4 s are calculated |
+| F33 | The over-current check had the flag of the temperature check, 0x0400, until upstream 8d9dc3e (2026-07-10), which gave it 0x4000. The branch `release/9.0.0` still has the old one. `$FF O 0` then also turns the temperature check off, and `$FF T 0` the over-current one. No version string tells these builds apart | upstream history; test charger, `D9.0.0.legacy`, 2026-12-28: `$FF O 0` gives `$OK` and 0x0400 |
 
 ## Goals / Non-Goals
 
@@ -88,6 +89,7 @@ Owner decision of 2026-12-27; it replaces that of 2026-12-26, where only the sel
 - Turning any of them off needs `confirm` with the name of the setting, in every state. The API checks it; the link does not need to know.
 - While a check other than the self-test is off, the warning `safety_check_disabled` stays, as today.
 - A check that this controller does not have is not changeable. "Already set" and the outcome compare the flag of `$GE`, not the reported state, which is null on an unknown build.
+- **The over-current check reads off by either flag** (F33): 0x4000 or 0x0400. With 0x0400 alone nobody can tell, and a protection that may be off is never shown on. Both switches stay, and the sentence of each one says that the other check can go off too. The cost: on a build with two flags, with the temperature check off, the over-current check reads off although it is on, until the temperature check is on again. Rejected: turning the other check on again by itself (`$FF T 1` would also undo what was asked); no switch on these builds (the owner keeps every option).
 
 ### D5 What the page says of each check
 What it says before the check is turned off, true whether the check has just failed or not:

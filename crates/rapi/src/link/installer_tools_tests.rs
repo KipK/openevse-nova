@@ -3,6 +3,7 @@
 //! (`check_installer_frame`, `check_put_back`). L1.
 use super::link_support::{installer_body, installer_may_write, may_restart, Cause};
 use super::*;
+use crate::link::CheckState;
 use crate::link::SafetyCheck::{
     BootLock, Diode, GfiSelfTest, Ground, OverCurrent, Temperature, Vent,
 };
@@ -167,6 +168,24 @@ fn scenario_eight_checks_in_both_directions() {
             submit(&mut h, SetSafetyCheck(check, on)).unwrap();
             assert_eq!(outcome(&h), Some(Applied), "{check:?} {on}");
             assert_eq!(h.ctl.ge_flags, before ^ bit, "{check:?} {on}");
+        }
+    }
+}
+
+/// Spec "Controller where one flag holds two checks": both go off and on together, and Nova says so.
+#[test]
+fn scenario_two_checks_on_one_flag() {
+    for (written, body) in [(OverCurrent, "FF O"), (Temperature, "FF T")] {
+        let mut h = ready(|c| c.shared_over_current = true);
+        for (on, state) in [(false, CheckState::Off), (true, CheckState::On)] {
+            submit(&mut h, SetSafetyCheck(written, on)).unwrap();
+            assert_eq!(outcome(&h), Some(Applied), "{written:?} {on}");
+            assert_eq!(sent(&h, &format!("{body} {}", u8::from(on))), 1);
+            for check in [OverCurrent, Temperature] {
+                let shown = h.link.snapshot().check_state(check);
+                assert_eq!(shown, state, "{written:?} {on}: {check:?}");
+            }
+            h.advance(3500);
         }
     }
 }

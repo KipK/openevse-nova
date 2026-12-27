@@ -53,7 +53,8 @@ pub fn ff_letter(letter: &str) -> Option<(u16, bool, bool)> {
         "P" => (0x0040, false, true),
         "Z" => (0x0800, true, true),
         "L" => (0x2000, true, true),
-        "O" => (0x4000, true, true),
+        // 0x4000, or the flag of T on a build that shares it (see `shared_over_current`).
+        "O" => (0x4400, true, true),
         _ => return None,
     })
 }
@@ -168,6 +169,8 @@ pub struct FakeController {
     pub state: u8,
     pub elapsed_s: u32,
     pub ge_flags: u16,
+    /// A 9.0.0 of before 2026-07-10: `$FF O` acts on the flag of `$FF T`.
+    pub shared_over_current: bool,
     /// `$GF`: GFI trips, missing grounds, stuck relays.
     pub fault_counts: [u32; 3],
     /// `$GP`: DS3231, MCP9808, TMP007, in 0.1 °C (-2560: absent).
@@ -307,6 +310,7 @@ impl FakeController {
             state: 0x03,
             elapsed_s: 100,
             ge_flags: 0,
+            shared_over_current: false,
             fault_counts: [0; 3],
             temperatures_dc: [250, -2560, -2560],
             absent: Vec::new(),
@@ -1104,6 +1108,11 @@ impl FakeController {
                 match ff_letter(letter) {
                     Some((bit, inverted, _)) if !(self.v8() && v9_only) => {
                         let enabled = *v == "1";
+                        let bit = match (*letter, self.shared_over_current) {
+                            ("O", true) => 0x0400,
+                            ("O", false) => 0x4000,
+                            _ => bit,
+                        };
                         if enabled != inverted {
                             self.ge_flags |= bit;
                         } else {
