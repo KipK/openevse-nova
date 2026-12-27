@@ -30,4 +30,5 @@ No `design.md`: no design choice. Each task is a commit of its own, so that one 
 
 ## 4. Hardware (owner)
 
-- [ ] 4.1 On the test charger: update to the image, log in with the present PIN, Wi-Fi and MQTT connected, a mode change from the page and one from Home Assistant, then 24 h of normal use. Check: no unexpected restart in the state document's uptime [L3]
+- [x] 4.1 On the test charger: update to the image, log in with the present PIN, Wi-Fi and MQTT connected, a mode change from the page and one from Home Assistant, then 24 h of normal use. Check: no unexpected restart in the state document's uptime [L3]
+      Result (2026-12-27, build `bfd5036`): updated over the air, login with the present PIN, Wi-Fi and MQTT connected, one mode change from the page and one from Home Assistant. The 24 h of use were waived by the owner after 5 h (05:10 to 10:08) in which Home Assistant saw no loss of the unit: not run in full
