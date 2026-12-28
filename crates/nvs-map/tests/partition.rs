@@ -344,3 +344,99 @@ proptest! {
         }
     }
 }
+
+// --- the two sectors of the session history (m4-session-history D3) -------------------------------
+
+use nvs_map::find_history_sectors;
+
+fn history(table: &[u8], flash_size: u32) -> Option<std::ops::Range<u32>> {
+    find_history_sectors(table, flash_size).map(|a| a.range())
+}
+
+#[test]
+fn the_shipped_tables_put_the_history_at_the_start_of_spiffs() {
+    assert_eq!(history(MIN_SPIFFS, FLASH_4MB), Some(0x3D_0000..0x3D_2000));
+    assert_eq!(
+        history(OPENEVSE_16MB, 0x100_0000),
+        Some(0xC9_0000..0xC9_2000)
+    );
+    let area = find_history_sectors(MIN_SPIFFS, FLASH_4MB).expect("spiffs in the 4 MB table");
+    assert_eq!(area.sector_offset(0), 0x3D_0000);
+    assert_eq!(area.sector_offset(1), 0x3D_1000);
+}
+
+#[test]
+fn history_needs_a_spiffs_partition_of_three_sectors() {
+    let sized = |size| history(&table(&[entry(0x01, 0x82, 0x3D0000, size)]), FLASH_4MB);
+    for size in [0, 0x800, 0x1000, 0x2000, 0x2800] {
+        assert_eq!(sized(size), None, "{size:#x}");
+    }
+    assert_eq!(sized(0x3000), Some(0x3D_0000..0x3D_2000));
+    assert_eq!(
+        history(&table(&[entry(0x01, 0x02, 0x9000, 0x5000)]), FLASH_4MB),
+        None,
+        "no spiffs partition"
+    );
+    assert_eq!(history(&[], FLASH_4MB), None);
+}
+
+#[test]
+fn history_refuses_a_malformed_or_out_of_flash_partition() {
+    for (offset, size) in [
+        (0xFFFF_F000, 0x3000), // offset + size wraps
+        (0x3D0800, 0x20000),   // offset not sector-aligned
+        (0x3D0000, 0x20800),   // size not sector-aligned
+        (0x8000, 0x20000),     // the partition table itself
+        (0x0, 0x20000),        // the bootloader
+    ] {
+        let t = table(&[entry(0x01, 0x82, offset, size)]);
+        assert_eq!(history(&t, FLASH_4MB), None, "{offset:#x} + {size:#x}");
+    }
+    let t = table(&[entry(0x01, 0x82, 0x3D0000, 0x20000)]);
+    assert_eq!(history(&t, 0x3F_0000), Some(0x3D_0000..0x3D_2000));
+    assert_eq!(history(&t, 0x3E_F000), None, "ends past the flash");
+    assert_eq!(history(&t, 0), None);
+}
+
+#[test]
+fn history_refuses_either_sector_overlapped_by_another_entry() {
+    let with = |offset, size| {
+        let t = table(&[
+            entry(0x01, 0x82, 0x3D0000, 0x20000),
+            entry(0x00, 0x11, offset, size),
+        ]);
+        history(&t, FLASH_4MB)
+    };
+    let ours = Some(0x3D_0000..0x3D_2000);
+    assert_eq!(with(0x3D_0000, 0x1000), None, "the first sector");
+    assert_eq!(with(0x3D_1000, 0x1000), None, "the second sector");
+    assert_eq!(with(0x3C_F000, 0x1001), None, "runs into the first");
+    assert_eq!(with(0x3D_1FFF, 0x1000), None, "starts in the second");
+    assert_eq!(with(0xFFFF_0000, 0x2_0000), None, "its end wraps");
+    assert_eq!(with(0x3C_0000, 0x1_0000), ours, "just before");
+    assert_eq!(with(0x3D_2000, 0x1000), ours, "just after");
+}
+
+proptest! {
+    // Any table bytes: the history lies inside the flash, clear of the table, and never holds the
+    // sector that the flash-churn hook erases.
+    #[test]
+    fn history_is_total_in_bounds_and_never_the_scratch_sector(
+        bytes in proptest::collection::vec(any::<u8>(), 0..PARTITION_TABLE_LEN),
+        offset in (0u32..0x500).prop_map(|s| s * 4096),
+        sectors in 0u32..8,
+        flash_size in any::<u32>(),
+    ) {
+        let shaped = table(&[entry(0x01, 0x82, offset, sectors * 4096)]);
+        for t in [bytes.as_slice(), shaped.as_slice()] {
+            if let Some(ours) = history(t, flash_size) {
+                prop_assert_eq!(ours.start % 4096, 0);
+                prop_assert_eq!(ours.end - ours.start, 0x2000);
+                prop_assert!(ours.start >= 0x9000 && ours.end <= flash_size);
+                if let Some(scratch) = find_scratch_sector(t, flash_size) {
+                    prop_assert!(!ours.contains(&scratch));
+                }
+            }
+        }
+    }
+}

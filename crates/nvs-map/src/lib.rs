@@ -5,6 +5,7 @@
 //!
 //! - [`find_nvs`]: the `nvs` partition from the partition table at 0x8000, by subtype;
 //!   [`FlashRegions`]: the partition kind of a sector, for the erase counters.
+//! - [`find_history_sectors`]: the two sectors of the session history in the data partition.
 //! - [`RecordMap`]: a `sequential-storage` map of record envelopes (m1-config D2) with the
 //!   read-only latch of design D7.
 //! - [`OtaScan`], [`active_entry`], [`confirmed`]: the `otadata` entries and app slots, to confirm
@@ -57,8 +58,8 @@ pub use otadata::{
 #[cfg(feature = "test-util")]
 pub use partition::find_scratch_sector;
 pub use partition::{
-    find_nvs, FlashRegions, NvsLookupError, NvsPartition, PartitionKind, PARTITION_TABLE_LEN,
-    PARTITION_TABLE_OFFSET,
+    find_history_sectors, find_nvs, FlashRegions, HistoryArea, NvsLookupError, NvsPartition,
+    PartitionKind, PARTITION_TABLE_LEN, PARTITION_TABLE_OFFSET,
 };
 pub use ram::{FlashStats, RamFlash, RamFlashError};
 pub use sequential_storage::map::MapConfigError;

@@ -171,18 +171,21 @@ impl FlashRegions {
     }
 }
 
-#[cfg(feature = "test-util")]
 const SUBTYPE_SPIFFS: u8 = 0x82;
 
-/// Test images only (flash-churn hook, change `m1-firmware-integration` task 5.2): the flash offset
-/// of the last sector of the first data partition of subtype `spiffs` (the FS partition Nova does
-/// not use), or `None` when erasing it could touch anything else. Every check is a refusal:
-/// offset and size sector-aligned, not below the end of the table's sector, `offset + size` not
-/// overflowing and within `flash_size`, and no other table entry overlapping the sector (a foreign
-/// or malformed table must never aim an erase at `nvs`, an app slot or the bootloader). Total: any
-/// bytes give a verdict.
-#[cfg(feature = "test-util")]
-pub fn find_scratch_sector(table: &[u8], flash_size: u32) -> Option<u32> {
+/// The sectors that `ours` picks in the first data partition of subtype `spiffs` (the FS partition
+/// Nova does not use), or `None` when erasing them could touch anything else. Every check is a
+/// refusal: offset and size sector-aligned, `min_sectors` at least, not below the end of the
+/// table's sector, `offset + size` not overflowing and within `flash_size`, and no other table entry
+/// overlapping the picked sectors (a foreign or malformed table must never aim an erase at `nvs`, an
+/// app slot or the bootloader). Total: any bytes give a verdict. `ours` gets the partition's start
+/// and end and stays inside it when it holds `min_sectors`.
+fn find_in_spiffs(
+    table: &[u8],
+    flash_size: u32,
+    min_sectors: u32,
+    ours: fn(u32, u32) -> Range<u32>,
+) -> Option<u32> {
     let sector = FLASH_SECTOR as u32;
     let entries = table.as_chunks::<ENTRY_LEN>().0;
     let word = |entry: &[u8; ENTRY_LEN], at: usize| {
@@ -198,13 +201,13 @@ pub fn find_scratch_sector(table: &[u8], flash_size: u32) -> Option<u32> {
     let end = offset.checked_add(size)?;
     if offset % sector != 0
         || size % sector != 0
-        || size < sector
+        || size / sector < min_sectors
         || offset < FIRST_DATA_OFFSET
         || end > flash_size
     {
         return None;
     }
-    let at = end.checked_sub(sector)?;
+    let span = ours(offset, end);
     let overlaps_another = entries
         .iter()
         .take_while(valid)
@@ -215,7 +218,43 @@ pub fn find_scratch_sector(table: &[u8], flash_size: u32) -> Option<u32> {
             // An entry whose end overflows is as bad as one that overlaps.
             word(other, 8)
                 .checked_add(start)
-                .is_none_or(|other_end| start < end && at < other_end)
+                .is_none_or(|other_end| start < span.end && span.start < other_end)
         });
-    (!overlaps_another).then_some(at)
+    (!overlaps_another).then_some(span.start)
+}
+
+/// The two sectors of the session history, from [`find_history_sectors`] only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HistoryArea(pub(crate) u32);
+
+impl HistoryArea {
+    const LEN: u32 = 2 * FLASH_SECTOR as u32;
+
+    /// The flash offset of sector 0 or 1.
+    pub fn sector_offset(&self, sector: u8) -> u32 {
+        self.0 + u32::from(sector) * FLASH_SECTOR as u32
+    }
+
+    pub fn range(&self) -> Range<u32> {
+        self.0..self.0 + Self::LEN
+    }
+}
+
+/// The two sectors of the session history: the first two of the `spiffs` partition, which has three
+/// at least, so that its last one (the flash-churn hook's) is never one of them. Checks:
+/// `find_in_spiffs`.
+pub fn find_history_sectors(table: &[u8], flash_size: u32) -> Option<HistoryArea> {
+    find_in_spiffs(table, flash_size, 3, |start, _| {
+        start..start + HistoryArea::LEN
+    })
+    .map(HistoryArea)
+}
+
+/// Test images only (flash-churn hook, change `m1-firmware-integration` task 5.2): the flash offset
+/// of the last sector of the `spiffs` partition. Checks: `find_in_spiffs`.
+#[cfg(feature = "test-util")]
+pub fn find_scratch_sector(table: &[u8], flash_size: u32) -> Option<u32> {
+    find_in_spiffs(table, flash_size, 1, |_, end| {
+        end - FLASH_SECTOR as u32..end
+    })
 }
