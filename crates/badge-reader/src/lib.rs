@@ -4,6 +4,8 @@
 //! A badge number is private (spec `rfid-access`, "Badge numbers stay on the charger"): the type
 //! that carries it prints no digit, and no error carries a byte received from the reader.
 
+// Cargo `[lints]` do not reach doctests (design D13).
+#![doc(test(attr(forbid(unsafe_code))))]
 #![no_std]
 
 mod filter;
