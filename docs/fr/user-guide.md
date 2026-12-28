@@ -104,11 +104,26 @@ Certaines bornes ont un voyant couleur sur leur carte Wi-Fi ; d’autres n’en 
 
 Quand rien ne change, le voyant se repose : au bout d’une minute il baisse, sauf si vous avez choisi autrement. Un changement, un avertissement ou un défaut le rallume ; il reste rouge pendant tout un défaut. Un appui court sur le bouton de la borne peut aussi le réveiller, mais **il met aussi la charge en pause ou la reprend** (sauf en **Arrêt**).
 
-Avec une voiture branchée, l’écran de la borne montre une pause en blanc, alors que le voyant est violet.
-
-Pour changer la luminosité et le délai avant le repos, ouvrez **Réglages** > **Voyant**. La page demande le [mot de passe installateur](installation.md#le-mot-de-passe-installateur), sauf si elle a été ouverte.
+Pour changer la luminosité et le délai avant le repos, ouvrez **Réglages** > **Voyant et écran**. La page demande le [mot de passe installateur](installation.md#le-mot-de-passe-installateur), sauf si elle a été ouverte.
 
 **Le voyant n’est pas un signal de sécurité.** Sa couleur ne dit jamais qu’un câble ou une prise peut être touché sans danger.
+
+## L’écran de la borne
+
+Si votre borne a un écran à deux lignes, Nova peut y écrire, en français ou en anglais. Il faut un contrôleur en version 8.2 ou plus récente : voyez **Version du contrôleur** dans **Réglages** > **État de la borne**.
+
+Ouvrez **Réglages** > **Voyant et écran**, choisissez **Nova, en français** sous **Texte de l’écran**, puis **Enregistrer**. **La borne elle-même** lui rend l’écran.
+
+La première ligne dit ce que fait la borne, avec le courant. La seconde montre à tour de rôle l’énergie de cette charge, le prochain début ou la prochaine fin programmés, et l’adresse de la page Nova. Par exemple, pendant une charge (l’écran n’a pas d’accents) :
+
+    En charge 15,8 A
+    Charge 12,4 kWh
+
+- L’écran prend la couleur du voyant, sans clignoter. Il s’éteint après le délai avant le repos, mais reste allumé pendant une charge.
+- **Un défaut est toujours affiché par la borne elle-même**, quel que soit votre choix.
+- Si Nova s’arrête ou perd le contact avec la borne, le dernier texte et la couleur peuvent rester à l’écran. Ne vous y fiez plus ; couper puis remettre la borne au disjoncteur les efface.
+
+Avec le texte de la borne elle-même, une pause avec une voiture branchée s’affiche en blanc à l’écran, alors que le voyant est violet.
 
 ## L’énergie
 

@@ -42,12 +42,10 @@ pub enum DisplayText {
 
 impl DisplayText {
     /// Its name in the API.
-    pub const fn name(self) -> &'static str {
-        match self {
-            DisplayText::Controller => "controller",
-            DisplayText::En => "en",
-            DisplayText::Fr => "fr",
-        }
+    pub fn name(self) -> &'static str {
+        // Not a `match`, for the same reason as [`WORDS`].
+        static NAMES: [&str; DisplayText::Fr as usize + 1] = ["controller", "en", "fr"];
+        NAMES[self as usize]
     }
 
     pub fn parse(name: &str) -> Option<DisplayText> {
@@ -152,34 +150,27 @@ enum State {
     Disabled,
 }
 
-impl State {
-    const fn text(self, french: bool) -> &'static str {
-        let (en, fr) = match self {
-            State::Unknown => ("State unknown", "Etat inconnu"),
-            State::Ready => ("Ready", "Libre"),
-            State::PluggedIn => ("Plugged in", "Branchee"),
-            State::Charging => ("Charging", "En charge"),
-            State::Hot => ("Hot: max", "Chaud: max"),
-            State::Off => ("Charging off", "Charge arretee"),
-            State::UserPause => ("Paused", "En pause"),
-            State::Updating => ("Updating", "Mise a jour"),
-            State::SeePage => ("See the web page", "Voir la page web"),
-            State::LimitReached => ("Limit reached", "Limite atteinte"),
-            State::Scheduled => ("Scheduled later", "Attend l'heure"),
-            State::WaitingSun => ("Waiting for sun", "Attend le soleil"),
-            State::HomePower => ("Home power high", "Delestage"),
-            State::TooLow => ("Current too low", "Courant trop bas"),
-            State::Starting => ("Starting soon", "Reprise bientot"),
-            State::ControllerPause => ("Paused (charger)", "Pause (borne)"),
-            State::Disabled => ("Disabled", "Desactivee"),
-        };
-        if french {
-            fr
-        } else {
-            en
-        }
-    }
-}
+/// The words of the first line, English and French, in the order of [`State`]. A `static` and not a
+/// `match`: the ESP32 linker script keeps in RAM the tables that the compiler makes of a `match`.
+static WORDS: [[&str; 2]; State::Disabled as usize + 1] = [
+    ["State unknown", "Etat inconnu"],
+    ["Ready", "Libre"],
+    ["Plugged in", "Branchee"],
+    ["Charging", "En charge"],
+    ["Hot: max", "Chaud: max"],
+    ["Charging off", "Charge arretee"],
+    ["Paused", "En pause"],
+    ["Updating", "Mise a jour"],
+    ["See the web page", "Voir la page web"],
+    ["Limit reached", "Limite atteinte"],
+    ["Scheduled later", "Attend l'heure"],
+    ["Waiting for sun", "Attend le soleil"],
+    ["Home power high", "Delestage"],
+    ["Current too low", "Courant trop bas"],
+    ["Starting soon", "Reprise bientot"],
+    ["Paused (charger)", "Pause (borne)"],
+    ["Disabled", "Desactivee"],
+];
 
 /// The first line before its words: a state and its figure, A, or tenths of A while charging.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -220,7 +211,7 @@ impl First {
 
     /// The label, with its figure ended on the last column.
     fn line(self, french: bool) -> Line {
-        let label = self.state.text(french);
+        let label = WORDS[self.state as usize][usize::from(french)];
         let comma = if french { ',' } else { '.' };
         let mut figure = Line::new();
         // Every figure is bounded: none of these can fill its line.

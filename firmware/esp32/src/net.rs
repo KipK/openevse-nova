@@ -14,6 +14,7 @@
 //! one shared waker instead, which wakes both runners (design D11).
 
 use core::net::Ipv4Addr;
+use core::sync::atomic::{AtomicU32, Ordering};
 use core::task::{Context, RawWaker, RawWakerVTable, Waker};
 
 use alloc::boxed::Box;
@@ -196,7 +197,17 @@ fn dhcp_config() -> DhcpConfig {
     config
 }
 
-/// Log the station address once per change.
+/// The station's address as `sta_watch_task` saw it last, 0 for none: for the `led` task, which
+/// has no stack to ask.
+static STATION_ADDRESS: AtomicU32 = AtomicU32::new(0);
+
+/// The station's IPv4 address, at most 1 s old.
+pub fn station_address_seen() -> Option<Ipv4Addr> {
+    let address = STATION_ADDRESS.load(Ordering::Relaxed);
+    (address != 0).then(|| Ipv4Addr::from(address))
+}
+
+/// Log the station address once per change, and keep it for [`station_address_seen`].
 #[embassy_executor::task]
 pub async fn sta_watch_task(stack: Stack<'static>) -> ! {
     let mut last = None;
@@ -207,6 +218,7 @@ pub async fn sta_watch_task(stack: Stack<'static>) -> ! {
                 Some(ip) => info!("net: station address {}", ip),
                 None => info!("net: station address lost"),
             }
+            STATION_ADDRESS.store(ip.map_or(0, u32::from), Ordering::Relaxed);
             last = ip;
         }
         Timer::after(Duration::from_secs(1)).await;

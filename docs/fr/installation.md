@@ -113,7 +113,7 @@ Pour les problèmes du quotidien, voyez le [guide de dépannage](troubleshooting
 | **Borne** > **Installation électrique** | [les trois courants maximaux, niveau de tension, détection du câble](charger-settings.md), **Nombre de phases**, **Tension par phase** (230 V en Europe, 240 V aux États-Unis) | toujours |
 | **Borne** > **Sécurité** | [les contrôles de sécurité de la borne et les compteurs de défauts](charger-settings.md#sécurité) | toujours |
 | **Borne** > **Compteur d’énergie** | énergie totale ; **Importer le total du contrôleur** reprend ce que la borne avait compté avant ; **Remettre le compteur à zéro** l’efface pour de bon ; [calibrage du courant](charger-settings.md#calibrage-du-courant) | oui, au départ |
-| **Borne** > **Voyant** | [la luminosité du voyant de la borne](user-guide.md#le-voyant-de-la-borne) et son repos | oui, au départ |
+| **Borne** > **Voyant et écran** | [la luminosité du voyant de la borne](user-guide.md#le-voyant-de-la-borne) et son repos, [le texte de l’écran](user-guide.md#lécran-de-la-borne) | oui, au départ |
 | **Borne** > **Firmware** | versions, [mise à jour](#mettre-à-jour-le-firmware), **Écran de la borne**, [redémarrer le contrôleur](charger-settings.md#redémarrer-le-contrôleur), **Redémarrer Nova**, **Réinitialiser la borne** | oui, au départ |
 | **Borne** > **Accès** | mot de passe installateur, [les pages qui le demandent](#choisir-les-pages-qui-demandent-le-mot-de-passe) | toujours |
 

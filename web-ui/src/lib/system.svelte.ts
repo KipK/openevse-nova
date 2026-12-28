@@ -8,7 +8,7 @@ import { toSolarUpdate, type SolarForm, type SolarSettings } from './solar';
 
 type Connection = ReturnType<typeof createConnection>;
 /** The documents of the system record: each page writes its own. */
-export type SystemPart = 'system' | 'voltage' | 'host-names' | 'led';
+export type SystemPart = 'system' | 'voltage' | 'host-names' | 'led' | 'display-text';
 type SystemFields = {
   nominal_voltage_mv: number;
   hostname: string;
@@ -17,6 +17,8 @@ type SystemFields = {
   brightness_pct: number;
   rest_brightness_pct: number;
   rest_delay_s: number;
+  /** Who writes on the charger's screen: `controller`, `en`, `fr`, or a value of a newer image. */
+  display_text: string;
 };
 /** The Wi-Fi pair is read-only here: the network is set by `wifi-join` only (the PUT refuses it with 400). */
 type SystemDocument = SystemFields & { wifi_ssid: string; wifi_psk_set: boolean };

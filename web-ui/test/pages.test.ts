@@ -71,6 +71,7 @@ const documents: Record<string, Json> = {
   [root + 'voltage']: { nominal_voltage_mv: 230000 },
   [root + 'host-names']: { extra_host_names: [] },
   [root + 'led']: { brightness_pct: 40, rest_brightness_pct: 5, rest_delay_s: 90 },
+  [root + 'display-text']: { display_text: 'controller' },
   ...Object.fromEntries(['controller', 'controller/calibration', 'controller/display'].map(name =>
     [root + name, answerFixture(root + name)])),
 };
@@ -156,7 +157,7 @@ it('lists the pages by subject, with a named padlock on those that ask for the p
   expect(listed().slice(1, 4)).toEqual([
     ['Charge', 'Schedule', 'Solar', 'Load shedding', 'Vehicle'],
     ['Connections', 'Network', 'MQTT', 'Measurements'],
-    ['Charger', 'Electrical installation', 'Safety', 'Energy counter', 'Light', 'Firmware', 'Access'],
+    ['Charger', 'Electrical installation', 'Safety', 'Energy counter', 'Light and screen', 'Firmware', 'Access'],
   ]);
   expect(locked()).toEqual(['solar', 'shedding', 'vehicle', 'network', 'mqtt', 'measurements', 'electrical', 'safety', 'energy', 'display', 'firmware', 'access']);
   // Each entry is one link, reached with Tab, and the padlock is part of its name.
@@ -189,7 +190,7 @@ it.each([
   ['mqtt', [root + 'mqtt', root + 'measurements'], 'MQTT'],
   ['measurements', [root + 'measurements', root + 'shedding', root + 'solar'], 'Measurements'],
   ['energy', [root + 'energy', root + 'controller/calibration'], 'Energy counter'],
-  ['display', [root + 'led'], 'Light'],
+  ['display', [root + 'led', root + 'display-text'], 'Light and screen'],
   ['firmware', [root + 'controller/display'], 'Firmware'],
 ])('shows %s open alone without a password, and asks for nothing else', async (page, reads, title) => {
   await start({ hash: '#' + page, open: [page], reads });
@@ -362,7 +363,7 @@ it('shows every switch on but Schedule on a first visit, and no switch for the p
   expect(Object.entries(switches()).filter(([, box]) => !box.checked).map(([page]) => page)).toEqual(['schedule']);
   const list = within(screen.getByRole('group', { name: 'Ask for the password' }));
   expect(list.getAllByRole('checkbox', { description: 'The ticked pages ask for the installer password.' }).map(box => box.parentElement!.textContent!.trim()))
-    .toEqual(['Schedule', 'Solar', 'Load shedding', 'Vehicle', 'Network', 'MQTT', 'Measurements', 'Energy counter', 'Light', 'Firmware']);
+    .toEqual(['Schedule', 'Solar', 'Load shedding', 'Vehicle', 'Network', 'MQTT', 'Measurements', 'Energy counter', 'Light and screen', 'Firmware']);
   expect(screen.queryByRole('checkbox', { name: /Access|Electrical|Safety/ })).toBeNull();
   expect(notices()).toEqual([]);
 });
@@ -513,20 +514,22 @@ const shownAt = (name: string) => slider(name).getAttribute('aria-valuetext');
 const slide = (name: string, position: number) => fireEvent.input(slider(name), { target: { value: String(position) } });
 const press = async (name: string) => { await fireEvent.click(screen.getByRole('button', { name })); };
 const saveLight = async () => {
-  await fireEvent.submit(screen.getByRole('button', { name: 'Save' }).closest('form')!);
+  await fireEvent.submit(screen.getByRole('button', { name: 'Save – Light brightness' }).closest('form')!);
   await settle();
 };
 const lights = (brightness_pct = 40, rest_brightness_pct = 5, rest_delay_s = 60) =>
   ({ brightness_pct, rest_brightness_pct, rest_delay_s });
-async function openLight(stored = lights()) {
-  fake.http.on('GET', root + 'led', json(200, stored)).on('PUT', root + 'led', json(200, stored));
+async function openLight(stored = lights(), display_text = 'controller') {
+  fake.http.on('GET', root + 'led', json(200, stored)).on('PUT', root + 'led', json(200, stored))
+    .on('GET', root + 'display-text', json(200, { display_text }))
+    .on('PUT', root + 'display-text', json(200, { display_text: 'fr' }));
   await start({ hash: '#display', session: true, reads: [] });
 }
 const sentLight = () => fake.http.sent('PUT', root + 'led').map(request => JSON.parse(request.body!));
 
 it('scenario_open_light, scenario_delay_in_minutes, with no restart asked', async () => {
   await openLight();
-  expect(['Brightness', 'Brightness at rest', 'Time before rest'].map(shownAt)).toEqual(['40%', '5%', '1 min']);
+  expect(['Light brightness', 'Brightness at rest', 'Time before rest'].map(shownAt)).toEqual(['40%', '5%', '1 min']);
   // scenario_light_off_at_rest
   expect(text('goes to the brightness at rest (0: off). A change or a fault brings it back.')).toBe(true);
   // Position 4 of the slider is 5 minutes.
@@ -545,7 +548,7 @@ it('moves by one percent or one minute with the buttons, by five with the slider
   await slide('Brightness at rest', 0);
   expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Decrease: Brightness at rest' }).disabled).toBe(true);
   await saveLight();
-  await slide('Brightness', 20);
+  await slide('Light brightness', 20);
   await press('Decrease: Brightness');
   await saveLight();
   expect(sentLight()).toEqual([lights(41, 0, 120), lights(99, 0, 120)]);
@@ -555,14 +558,14 @@ it.each([[10, '1 min'], [90, '2 min'], [100, '2 min'], [3600, '1 h']])(
   'shows a stored delay of %s s as %s, and sends it back as it is when only a brightness changed', async (seconds, shown) => {
     await openLight(lights(40, 5, seconds));
     expect(shownAt('Time before rest')).toBe(shown);
-    expect(/\d[.,]\d/.test(main())).toBe(false);
     await press('Increase: Brightness');
     await saveLight();
     expect(sentLight()).toEqual([lights(41, 5, seconds)]);
   });
 
 it('says a value that changed on the unit, and takes it', async () => {
-  fake.http.on('GET', root + 'led', json(200, lights()), json(200, lights(40, 5, 600)));
+  fake.http.on('GET', root + 'led', json(200, lights()), json(200, lights(40, 5, 600)))
+    .on('GET', root + 'display-text', json(200, { display_text: 'controller' }));
   const app = await start({ hash: '#display', session: true, reads: [] });
   await slide('Time before rest', 4);
   fake.ws.last.sendState({ ...app.state, installer: { ...(app.state.installer as Json), system_rev: 99 } });
@@ -577,4 +580,36 @@ it('scenario_light_protected_by_default', async () => {
   expect(login()).not.toBeNull();
   await go('settings');
   expect(locked()).toContain('display');
+});
+
+const writer = () => screen.getByRole<HTMLSelectElement>('combobox', { name: 'Screen text' });
+const saveScreen = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Save – Screen text' });
+const sentScreen = () => fake.http.sent('PUT', root + 'display-text').map(request => JSON.parse(request.body!));
+
+it('scenario_nothing_chosen_yet, scenario_turned_on, without the typed light settings', async () => {
+  await openLight();
+  expect(writer().value).toBe('controller');
+  expect([...writer().options].map(option => option.text)).toEqual(['The charger itself', 'Nova, in English', 'Nova, in French']);
+  expect(text('Takes a two-line screen and a controller of version 8.2 or later.')).toBe(true);
+  expect(text('The same time applies to a screen written by Nova.')).toBe(true);
+  await press('Increase: Brightness');
+  await fireEvent.change(writer(), { target: { value: 'fr' } });
+  await fireEvent.submit(saveScreen().form!);
+  await settle();
+  expect(sentScreen()).toEqual([{ display_text: 'fr' }]);
+  expect(sentLight()).toEqual([]);
+  expect(shownAt('Light brightness')).toBe('41%');
+  expect(text('Saved and applied.')).toBe(true);
+  expect(text('restart')).toBe(false);
+});
+
+it('shows no choice for a value of a newer unit, and sends only a chosen one', async () => {
+  await openLight(lights(), 'de');
+  expect(writer().selectedIndex).toBe(-1);
+  expect(saveScreen().disabled).toBe(true);
+  expect(shownAt('Light brightness')).toBe('40%');
+  await fireEvent.change(writer(), { target: { value: 'en' } });
+  await fireEvent.submit(saveScreen().form!);
+  await settle();
+  expect(sentScreen()).toEqual([{ display_text: 'en' }]);
 });

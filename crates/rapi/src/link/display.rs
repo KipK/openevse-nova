@@ -66,6 +66,11 @@ impl ScreenText {
             colour: colour.min(MAX_LCD_COLOUR),
         }
     }
+
+    /// The backlight colour, as `$FB` takes it.
+    pub const fn colour(&self) -> u8 {
+        self.colour
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

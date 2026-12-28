@@ -21,6 +21,11 @@ Status LEDs (`src/status_led.rs`, change `m4-status-led`): every image runs the 
 `led: test rgb=[r, g, b] brightness=N` for each colour of the start test, then `led: colour=C effect=E brightness=N`
 at each change.
 
+Text on the controller's display (change `m4-controller-display`): the `led` task also makes it
+(`evse_core::screen`) and leaves it with its time in `shared::SCREEN`; every control turn gives the link the screen
+in force (the controller's own text once it is 10 s old), and the link sends what differs. Test images log
+`screen: nova colour=N "first line" "second line"` or `screen: controller` at each change.
+
 Wi-Fi (`src/wifi.rs`, task 4.1, design D10): the station joins the network of the stored `system` record
 (retries back off 1 to 10 s, one per 60 s while a client is associated to the access point); with no stored
 SSID, or after 60 s without a station, a WPA2 access point named after the hostname comes up (password: the

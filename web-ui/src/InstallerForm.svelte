@@ -31,11 +31,11 @@
   <small id={id + '-hint'}>{hint}</small>
 {/snippet}
 
-{#snippet selectField(id: string, topic: Topic, label: string, hint: string | undefined, value: string | undefined,
+{#snippet selectField(id: string, topic: Topic | undefined, label: string, hint: string | undefined, value: string | undefined,
   options: [string, string][], disabled: boolean, invalid: boolean, edit: (value: string) => void)}
   <div class="with-help">
     <label for={id}>{label}</label>
-    <Help {topic} {label} />
+    {#if topic}<Help {topic} {label} />{/if}
   </div>
   <select {id} {value} {disabled} aria-invalid={invalid}
     aria-describedby={[hint && id + '-hint', invalid && id + '-error'].filter(Boolean).join(' ') || undefined}
@@ -69,7 +69,7 @@
 
 <!-- The end of a form over a resource. `placed`: a field says the refusal. -->
 {#snippet resourceEnd(settings: { readError?: ApiError; saveError?: ApiError; saved: boolean; saving: boolean },
-  placed: boolean, disabled: boolean, description?: string)}
+  placed: boolean, disabled: boolean, description?: string, name?: string)}
   {#if settings.readError}<p role="status">{t('system.read_failed')}</p>{/if}
   {#if settings.saveError?.code === 'image_not_confirmed'}
     <p data-error role="status">{t('shedding.not_confirmed')}</p>
@@ -77,7 +77,7 @@
     <p data-error role="status">{t(installerWriteError(settings.saveError))}</p>
   {/if}
   {#if settings.saved}<p role="status">{t('shedding.saved')}</p>{/if}
-  {@render saveButton(disabled, settings.saving, description)}
+  {@render saveButton(disabled, settings.saving, description, name)}
 {/snippet}
 
 <!-- In place of the form until its resource is read. -->

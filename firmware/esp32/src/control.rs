@@ -13,6 +13,7 @@
 //! Reboot: everything here is rebuilt from the stored configuration; the link resyncs from the
 //! controller without assuming that charging stopped.
 
+use core::cell::Cell;
 use core::sync::atomic::Ordering;
 
 use api::console::{effect_name, outcome_name};
@@ -26,6 +27,7 @@ use embassy_futures::select::{Either3, select3};
 use embassy_time::Instant;
 use esp_hal::{Async, uart::UartTx};
 use evse_core::charger::{Charger, HOLD_MAX_MS, StartHint};
+use evse_core::screen;
 use log::{info, warn};
 use rapi::link::{ConsoleEffect, ConsoleOutcome, ConsoleRefused, ConsoleResult};
 use static_cell::StaticCell;
@@ -34,9 +36,9 @@ use crate::handover_note;
 use crate::rapi_link::{RxPipe, write_frame};
 use crate::shared::{
     APPLIER, CONSOLE_DONE, CONSOLE_REQ, CORE1_ALIVE, CORE1_WAKE, DOORBELL, ENERGY_READ, EVENTS,
-    EnergyStep, GRID_SETTINGS, MQTT_READINGS, PUBLISH_REQ, REPLY_WAKE, SLOTS, SNAPSHOT_TO_CONFIG,
-    STATUS_READING, STATUS_REQ, STATUS_WATCH_MS, SUBMIT_WAKE, StatusReading, WALL_CLOCK,
-    publish_state, store_grid_settings, store_schedule, take_schedule,
+    EnergyStep, GRID_SETTINGS, MQTT_READINGS, PUBLISH_REQ, REPLY_WAKE, SCREEN, SLOTS,
+    SNAPSHOT_TO_CONFIG, STATUS_READING, STATUS_REQ, STATUS_WATCH_MS, SUBMIT_WAKE, StatusReading,
+    WALL_CLOCK, publish_state, store_grid_settings, store_schedule, take_schedule,
 };
 
 static CHARGER: StaticCell<Charger> = StaticCell::new();
@@ -587,6 +589,18 @@ fn observe_readings(charger: &mut Charger) -> u16 {
     snapshot.configured
 }
 
+/// The screen wanted on the controller's display (`m4-controller-display` D7), before every
+/// `poll_transmit` and `next_deadline_ms` of the turn: a level, nothing before the first one, and
+/// the controller's own text once the `led` task has stopped making it. A plain function, so that
+/// the copy stays on the stack.
+#[inline(never)]
+fn follow_screen(charger: &mut Charger) {
+    let made = SCREEN.lock(Cell::get);
+    if let Some(screen) = screen::in_force(made, now_ms()) {
+        charger.set_screen(screen);
+    }
+}
+
 /// `control` (core 1): one turn per wake, in the order of design D4.
 #[embassy_executor::task]
 pub async fn control_task(
@@ -626,6 +640,7 @@ pub async fn control_task(
         // and on a rev change), so the link's `$SV` value and the load shedding cap are never
         // older than this turn.
         turn.configured = observe_readings(turn.charger);
+        follow_screen(turn.charger);
         turn.installer_to_link();
         // 1-2. Inputs.
         if rx_len == 0 {

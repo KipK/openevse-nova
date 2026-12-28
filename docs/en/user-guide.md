@@ -104,11 +104,26 @@ At power-on, the light shows red, green and blue in turn: this is a test.
 
 When nothing changes, the light rests: after 1 minute it dims, unless you chose otherwise. A change, a warning or a fault brings it back; red stays on during a fault. A short press on the charger's button may also wake it, but **it also pauses or resumes charging** (except in **Off**).
 
-With a car plugged in, the charger's screen shows a pause in white, while the light shows violet.
-
-To change the brightness and the delay before rest, open **Settings** > **Light**. It asks for the [installer password](installation.md#the-installer-password), unless the page was opened.
+To change the brightness and the delay before rest, open **Settings** > **Light and screen**. It asks for the [installer password](installation.md#the-installer-password), unless the page was opened.
 
 **The light is not a safety signal.** Its colour never tells you that a cable or plug is safe to touch.
+
+## The charger's screen
+
+If your charger has a two-line screen, Nova can write on it, in English or in French. It takes a controller of version 8.2 or later: see **Controller firmware** in **Settings** > **Charger status**.
+
+Open **Settings** > **Light and screen**, choose **Nova, in English** under **Screen text**, then **Save**. **The charger itself** gives the screen back.
+
+The first line says what the charger is doing, and the current. The second shows in turn the energy of this charge, the next scheduled start or end, and the address of the Nova page. For example, during a charge:
+
+    Charging  15.8 A
+    Session 12.4 kWh
+
+- The screen takes the colour of the light, without blinking. It goes dark after the delay before rest, but stays lit during a charge.
+- **A fault is always shown by the charger itself**, whatever you choose.
+- If Nova stops or loses contact with the charger, the last text and colour can stay on the screen. Do not rely on them then; switching the charger off and on at the breaker clears them.
+
+With the charger's own text, a pause with a car plugged in shows in white on the screen, while the light is violet.
 
 ## Energy
 

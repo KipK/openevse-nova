@@ -1,16 +1,21 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { amount } from './Amount.svelte';
-  import InstallerForm, { resourceEnd, resourceLoading } from './InstallerForm.svelte';
+  import InstallerForm, { resourceEnd, resourceLoading, selectField } from './InstallerForm.svelte';
   import { hoursMinutes } from './lib/charge';
   import type { createConnection } from './lib/connection.svelte';
   import { formatNumber, t } from './lib/i18n.svelte';
   import { createSystem } from './lib/system.svelte';
 
-  // The status LEDs of the Wi-Fi board (page `display` of the API).
+  // The page `display` of the API: the status LEDs of the Wi-Fi board, and who writes on the two-line screen.
   let { connection }: { connection: ReturnType<typeof createConnection> } = $props();
   const light = createSystem(untrack(() => connection), undefined, 'led');
   const disabled = $derived(!connection.health.installerActions || light.saving);
+  const screen = createSystem(untrack(() => connection), undefined, 'display-text');
+  const writers = ['controller', 'en', 'fr'] as const;
+  // A value of a newer image shows no choice, and is never sent back.
+  const writer = $derived(writers.find(known => known === screen.value('display_text')));
+  const screenDisabled = $derived(!connection.health.installerActions || screen.saving);
 
   const percents = Array.from({ length: 21 }, (_, index) => index * 5);
   // Seconds, in whole minutes only: closer stops for the short times.
@@ -29,6 +34,11 @@
     event.preventDefault();
     if (!disabled && !light.reading) void light.save();
   }
+
+  function submitScreen(event: SubmitEvent) {
+    event.preventDefault();
+    if (!screenDisabled && !screen.reading && writer) void screen.save();
+  }
 </script>
 
 {#if light.stored}
@@ -43,8 +53,27 @@
       {/if}
     {/each}
     <p>{t('installer.light_hint')}</p>
-    {@render resourceEnd(light, false, disabled || light.reading)}
+    {@render resourceEnd(light, false, disabled || light.reading, undefined,
+      t('system.save') + ' – ' + t('installer.brightness_pct'))}
   </InstallerForm>
 {:else}
   {@render resourceLoading(!!light.readError, connection.health.installerActions, () => light.reread())}
 {/if}
+
+<section class="card">
+  {#if screen.stored}
+    <InstallerForm onsubmit={submitScreen}>
+      {@render selectField('display-text', undefined, t('installer.display_text'), t('installer.display_text_hint'), writer ?? '',
+        writers.map(value => [value, t('installer.screen_' + value)]), screenDisabled, false,
+        value => screen.edit('display_text', value))}
+      {#if screen.changed('display_text')}
+        <p role="status">{t('system.changed_on_unit', { value: t('installer.screen_' + screen.stored.display_text) })}</p>
+        <button type="button" disabled={screenDisabled} onclick={() => screen.useStored('display_text')}>{t('system.take_unit_value')}</button>
+      {/if}
+      {@render resourceEnd(screen, false, screenDisabled || screen.reading || !writer, undefined,
+        t('system.save') + ' – ' + t('installer.display_text'))}
+    </InstallerForm>
+  {:else}
+    {@render resourceLoading(!!screen.readError, connection.health.installerActions, () => screen.reread())}
+  {/if}
+</section>

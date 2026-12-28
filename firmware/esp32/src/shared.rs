@@ -7,9 +7,9 @@
 //! Who writes what: core 1 publishes `SNAPSHOT`, `EVENTS`, `CORE1_ALIVE`, `CONSOLE_DONE` and the
 //! reply, config and submit wakes; core 0 pushes `DOORBELL`, `WALL_CLOCK`, `CONSOLE_REQ` and
 //! `PUBLISH_REQ`, then raises `CORE1_WAKE`; its user commands go through `command_queue`;
-//! `GRID_SETTINGS` is core 0's too, read by every turn with no wake. `ENERGY_READ` is written by
-//! both, each only in the states it owns (its doc). Nothing here survives a reboot: a restart starts
-//! from the stored configuration.
+//! `GRID_SETTINGS` and `SCREEN` are core 0's too, read by every turn with no wake. `ENERGY_READ`
+//! is written by both, each only in the states it owns (its doc). Nothing here survives a reboot: a
+//! restart starts from the stored configuration.
 
 use core::cell::{Cell, RefCell};
 use core::sync::atomic::{AtomicBool, AtomicU32};
@@ -22,12 +22,14 @@ use config::ConfigManager;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::channel::Channel;
 use embassy_sync::signal::Signal;
-use evse_core::charger::{ChargeStatus, Event, LimitValue, SessionLimitView};
-use evse_core::constraints::Gate;
+use evse_core::charger::{Event, LimitValue, SessionLimitView};
 use evse_core::schedule::Schedule;
+use evse_core::screen::Facts;
 use evse_core::shedding::Settings as SheddingSettings;
 use evse_core::solar::Settings as SolarSettings;
-use rapi::link::{ConsoleOutcome, ConsoleRequest, Health, Observed, Snapshot as LinkSnapshot};
+use rapi::link::{
+    ConsoleOutcome, ConsoleRequest, Health, Observed, Screen, Snapshot as LinkSnapshot,
+};
 
 use crate::raw_lock::CriticalSectionRawMutex as CS;
 
@@ -122,16 +124,25 @@ pub fn published_state() -> Option<(
     })
 }
 
-/// Core 0: what the status LEDs show of the latest publish: the status, whether the gate
-/// `controller_fault` is closed, and `read_at_ms`; `None` before the first publish.
-pub fn published_charger() -> Option<(ChargeStatus, bool, u64)> {
+/// Core 0: what the status LEDs and the controller's text are made from, of one publish: the
+/// facts of the state, the schedule with its Boost, and `read_at_ms`; `None` before the first.
+pub fn published_facts() -> Option<(Facts, ScheduleView, u64)> {
     SNAPSHOT.lock(|s| {
         s.get().map(|s| {
-            let fault = s.state.closed.contains(Gate::ControllerFault);
-            (s.state.status, fault, s.read_at_ms)
+            (
+                Facts::of(&s.state),
+                SCHEDULE_VIEW.lock(Cell::get),
+                s.read_at_ms,
+            )
         })
     })
 }
+
+/// The screen wanted on the controller's display and the time it was made, 0 -> 1
+/// (`m4-controller-display` D7): written by the `led` task at every tick, read by every control
+/// turn, which judges its age (`evse_core::screen::in_force`). `None` before the first. Each side
+/// holds it for the copy only.
+pub static SCREEN: Mutex<CS, Cell<Option<(Screen, u64)>>> = Mutex::new(Cell::new(None));
 
 /// Core 0: the latest snapshot with the session limit of the same publish, for the observers of
 /// the user settings (the `config` task and the restart wait); `None` before the first publish.

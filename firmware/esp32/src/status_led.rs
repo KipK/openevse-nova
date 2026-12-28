@@ -2,6 +2,11 @@
 //! GPIO17, driven by the RMT. What they show is `evse_core::status_led`; this module only gathers
 //! its inputs and renders its output.
 //!
+//! The same task makes Nova's text for the controller's display (change `m4-controller-display`,
+//! design D7), in every image: `evse_core::screen` from the same publish and the light's output,
+//! left with its time in `shared::SCREEN` for the control turn, which hands it to the link. Test
+//! images log each change of screen.
+//!
 //! The `led` task runs on core 0 in every image, every [`TICK_MS`]. It sends a frame when
 //! what the LEDs show changes, and the same one again every second: they send nothing back, and a
 //! lost frame would leave a wrong colour for a whole fault. Only an image with `cfg(led_driver)`
@@ -14,18 +19,23 @@
 //! never ends stops core 0, and the watchdog restarts Nova.
 //!
 //! Cancellation: the task never ends. Reboot: the LEDs keep their last frame through a reset, so
-//! the task runs a red, green and blue test and then always sends the first state.
+//! the task runs a red, green and blue test and then always sends the first state. The first screen
+//! is made after that test.
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
+use api::state::ScheduleView;
 use embassy_time::{Instant, Timer};
-use evse_core::charger::ChargeStatus;
+use evse_core::screen::{self, Facts, ScreenMaker};
 use evse_core::status_led::{Inputs, Network, Settings, StatusLed, TICK_MS, dim};
 #[cfg(feature = "test-hooks")]
 use log::info;
+#[cfg(feature = "test-hooks")]
+use rapi::link::Screen;
 
 use crate::config_task::read_config;
-use crate::shared::published_charger;
+use crate::net::{AP_ADDRESS, station_address_seen};
+use crate::shared::{SCREEN, published_facts};
 use crate::wifi;
 
 /// A press of the front button or a new warning that the task has not seen yet: set by the
@@ -149,20 +159,22 @@ pub async fn led_task(hardware: Hardware) -> ! {
     }
 }
 
-/// The settings in force: a PUT's once it is stored.
+/// The light's settings in force: a PUT's once it is stored.
 fn settings() -> Settings {
     read_config(|c| c.system().led).unwrap_or_default()
 }
 
-fn inputs() -> Inputs {
-    // The snapshot first, then the time: its age is never negative.
-    let charger = published_charger();
-    let state_age_ms = charger.map_or(0, |(_, _, read_at_ms)| {
+/// What one tick looks at: the inputs of the light and of the controller's text, of one publish and
+/// one reading of the settings.
+fn inputs() -> (Inputs, screen::Inputs) {
+    // The publish first, then the time: its age is never negative.
+    let published = published_facts();
+    let state_age_ms = published.map_or(0, |(_, _, read_at_ms)| {
         Instant::now().as_millis().saturating_sub(read_at_ms)
     });
-    let (status, controller_fault) = charger.map_or(
-        (ChargeStatus::Unknown, false),
-        |(status, controller_fault, _)| (status, controller_fault),
+    let (facts, schedule) = published.map_or(
+        (Facts::UNKNOWN, ScheduleView::EMPTY),
+        |(facts, schedule, _)| (facts, schedule),
     );
     let network = if wifi::station_up() {
         Network::Connected
@@ -171,14 +183,33 @@ fn inputs() -> Inputs {
     } else {
         Network::Joining
     };
-    Inputs {
-        status,
-        controller_fault,
+    let (settings, text, session_wh) = read_config(|c| {
+        let system = c.system();
+        (
+            system.led,
+            system.display_text,
+            c.energy_meter().session_wh(),
+        )
+    })
+    .unwrap_or_default();
+    let light = Inputs {
+        status: facts.status,
+        controller_fault: facts.controller_fault,
         state_age_ms,
         network,
-        settings: settings(),
+        settings,
         wake: WAKE.swap(false, Ordering::Relaxed),
-    }
+    };
+    let screen = screen::Inputs {
+        text,
+        facts,
+        state_age_ms,
+        boost: schedule.boost.is_some(),
+        schedule: schedule.status,
+        session_wh,
+        address: station_address_seen().or_else(|| wifi::ap_running().then_some(AP_ADDRESS)),
+    };
+    (light, screen)
 }
 
 /// The start test, then the state for ever. `show` sends one colour to every LED.
@@ -193,19 +224,38 @@ async fn run(mut show: impl FnMut([u8; 3])) -> ! {
         Timer::after_millis(TEST_STEP_MS).await;
     }
     let mut light = StatusLed::new();
+    let mut maker = ScreenMaker::default();
     let mut shown = None;
     #[cfg(feature = "test-hooks")]
     let mut logged = None;
+    #[cfg(feature = "test-hooks")]
+    let mut logged_screen = None;
     let mut tick = 0u32;
     loop {
-        let output = light.update(Instant::now().as_millis(), &inputs());
+        // The inputs end with this block: borrowed, they would else be kept in the task's state.
+        let output = {
+            let (light_inputs, screen_inputs) = inputs();
+            let now_ms = Instant::now().as_millis();
+            let output = light.update(now_ms, &light_inputs);
+            let wanted = maker.update(now_ms, &screen_inputs, output);
+            SCREEN.lock(|s| s.set(Some((wanted, now_ms))));
+            #[cfg(feature = "test-hooks")]
+            if logged_screen != Some(wanted) {
+                logged_screen = Some(wanted);
+                log_screen(wanted, maker.lines());
+            }
+            output
+        };
         #[cfg(feature = "test-hooks")]
-        if logged != Some(output) {
-            logged = Some(output);
-            info!(
-                "led: colour={:?} effect={:?} brightness={}",
-                output.colour, output.effect, output.brightness_pct
-            );
+        {
+            let change = (output.colour, output.effect, output.brightness_pct);
+            if logged != Some(change) {
+                logged = Some(change);
+                info!(
+                    "led: colour={:?} effect={:?} brightness={}",
+                    output.colour, output.effect, output.brightness_pct
+                );
+            }
         }
         let rgb = output.rgb(tick);
         if shown != Some(rgb) || tick.is_multiple_of(REPEAT_TICKS) {
@@ -216,5 +266,17 @@ async fn run(mut show: impl FnMut([u8; 3])) -> ! {
         // Not a `Ticker`: after a long flash operation it would send frames back to back, and
         // the LEDs would take them for one.
         Timer::after_millis(TICK_MS).await;
+    }
+}
+
+/// Test images: who writes the controller's display from now on, and what (the L2 oracle).
+#[cfg(feature = "test-hooks")]
+fn log_screen(wanted: Screen, [first, second]: [&str; 2]) {
+    match wanted {
+        Screen::Controller => info!("screen: controller"),
+        Screen::Nova(text) => info!(
+            "screen: nova colour={} \"{first}\" \"{second}\"",
+            text.colour()
+        ),
     }
 }
