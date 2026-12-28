@@ -78,7 +78,7 @@ Nova SHALL store a listed session only once a meter record built after its close
 - **THEN** the list starts empty, and the first session is stored after an erase of the first sector only
 
 ### Requirement: The history never holds up the charger
-The history SHALL NOT change a charge, a pause, a limit, a command or the times of the meter saves. A write of the history SHALL start only when no setting, mode or meter save is due, one flash operation at a time. A failed write SHALL keep the session in the list, SHALL be tried again after a later meter store, and SHALL have no other effect.
+The history SHALL NOT change a charge, a pause, a limit, a command or the times of the meter saves. A write or an erase of the history SHALL start only when no setting, mode or meter save is due, one flash operation at a time. A failed write SHALL keep the session in the list, SHALL be tried again after a later meter store, and SHALL have no other effect.
 
 #### Scenario: Off while sessions wait
 - **WHEN** mode Off is commanded while two sessions wait to be stored
@@ -97,8 +97,16 @@ The history SHALL NOT change a charge, a pause, a limit, a command or the times 
 - **THEN** the session is stored before the restart, within the existing 2000 ms limit of a restart
 
 #### Scenario: Restart with little time left
-- **WHEN** a restart was asked, a session waits to be stored and less than 700 ms of the 2000 ms are left
-- **THEN** no write of the history starts
+- **WHEN** a restart was asked, a session waits to be stored and less than 1400 ms of the 2000 ms are left
+- **THEN** no flash operation of the history starts
+
+#### Scenario: Off during the last write before a restart
+- **WHEN** a restart was asked, a write of the history starts with 1400 ms left and mode Off is commanded during it
+- **THEN** mode Off is stored before the restart
+
+#### Scenario: Data partition that cannot be read at boot
+- **WHEN** the two sectors cannot be read at boot
+- **THEN** the list holds the sessions since the start, and nothing is written to the two sectors except by a factory reset
 
 ### Requirement: A factory reset clears the history
 A factory reset SHALL erase the stored sessions and empty the list after mode Off is stored and before the energy meter is erased. A sector that cannot be erased in 3 tries SHALL be logged and skipped. No session SHALL enter the list from the start of the reset to the restart. Nothing else SHALL clear the history.

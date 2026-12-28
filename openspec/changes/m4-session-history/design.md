@@ -14,6 +14,7 @@ Facts read in the code on 2026-12-28; nothing was measured.
 | Both partition tables have a data partition `spiffs` of at least 128 KiB that Nova does not use. The flash-churn hook of the test images erases its last sector. | `partitions/*.csv`, `crates/nvs-map/src/partition.rs` |
 | Flash calls run one at a time with a control turn between two. An erase every 2 s during a charge is a tested scenario. | spec `config-storage`, "Flash operations stall control for one operation at a time" |
 | Storage is read at boot before core 1 runs control. The partition table is in the boot buffer only until `open` reuses it. | `firmware/esp32/src/storage.rs` |
+| One flash operation takes 0.2 s at worst with its spacing and its control turn; a settings store up to 700 ms counts as normal. | `firmware/esp32/src/validity.rs`, the comment on the mark; `crates/api/src/reset.rs`, `ENERGY_FLUSH_SLOW_OP_MS` |
 | An ordinary answer is rendered in a buffer of 3,344 B. | `crates/api/src/render.rs`, `STATE_BUF` |
 
 ## Goals / Non-Goals
@@ -56,8 +57,10 @@ A row on flash is 32 B, 128 per sector:
 | 28–31 | CRC-32 of the bytes before |
 
 - **Boot**: read both sectors before control starts, keep the rows with a good format and CRC, sort by number, count two rows of the same number once, keep the newest 50. The sector of the newest row is the current one.
-- **Append**: one write of 32 B in the first slot after the last used one of the current sector. A row keeps its number until its write succeeds, so a write that landed but was reported failed cannot make two rows. Sector full: erase the other one, and go on there. The full sector still holds 128 rows, so the newest 50 are never at risk.
+- **Append**: one write of 32 B in the first slot after the last used one of the current sector. A row keeps its number until its write succeeds, so a write that landed but was reported failed cannot make two rows. Sector full: erase the other one, and go on there. The full sector still holds its rows, so the newest 50 are at risk only when more than 78 of its slots were spent on failed or torn writes.
 - **First use**: with no good row anywhere, the first append erases the first sector. This is what clears a file system left by the upstream firmware. Nothing is erased at boot.
+- **Read error at boot**: the list stays in RAM for this run and nothing is written. A factory reset still erases both sectors.
+- **Own range check**: every write and erase is refused unless it lies whole inside the two sectors found at boot. The check of the record map protects `nvs` only.
 - **Always erased before its first row**, even when it reads blank: an erase cut by a power loss can leave a sector that reads blank and does not hold.
 - **Torn or damaged row**: the CRC refuses it and its slot counts as used. The others stay.
 
@@ -84,17 +87,19 @@ A closed session is in the list at once. It is written to flash once a meter rec
 
 No write is added to the meter, and its save times do not change: a date that becomes known goes with the next save, and never causes one.
 
-The list and the rows that wait live in `ConfigManager`, which gives the history step last, after the energy meter. The `config` task runs one history step (one row, with the erase of its sector when it needs one), then goes back to its first step, the latest snapshot and every operation due, before the next history step and before the next call of a firmware update. So an Off commanded during a row is stored before the next row. A history step counts as an operation in flight, like a store.
+The list and the rows that wait live in `ConfigManager`, which gives the history step last, after the energy meter. **A history step is one flash call**: the erase of a sector, or the write of a row. After it, the `config` task goes back to its first step (the latest snapshot, then every operation due) before the next history step and before the next call of a firmware update. So an Off commanded during a step is stored before the next one.
 
-A write that fails is tried again after the next meter store that succeeds; charging, settings and warnings do not change. If no charge follows before a restart, that row is lost.
+- It sets `OP_IN_FLIGHT`, so a restart does not cut it, and counts in `OPS_RUN`, so the final vehicle check of an update starts again after it. It does not write `LAST_OP_MS`, which tells the meter flush how fast the settings storage is.
+- A write that fails stops all rows until the next meter store that succeeds. Charging, settings and warnings do not change. If no charge follows before a restart, that row is lost.
+- A row that may not start now gives no deadline, or the `config` task would never sleep.
 
-**Restart.** A restart that Nova makes waits for the rows that are due, within its existing limit of 2,000 ms. This is a condition of its own, checked under the same lock as the meter flush, and also when that flush had nothing to do. Once a restart is asked, a history step starts only with at least 700 ms of the limit left, and a row that failed is not waited for: a row never takes the time of an Off. When the meter flush itself is skipped (a user write pending, slow or read-only storage, no image mark), the session closes again after the restart, with the values of its last save.
+**Restart.** Nova's restart waits for the rows that are due, within its existing limit of 2,000 ms. Once a restart is asked, a history step starts only when the restart allows it, under the manager lock, step by step: the meter flush is skipped or its attempt has ended, and at least 1,400 ms of the limit are left (`ENERGY_FLUSH_MIN_LEFT_MS`: the step, then an Off that arrives during it). Else the row is not waited for and is lost, as in a power cut. A failed row is not waited for. When the meter flush itself is skipped (a user write pending, slow or read-only storage, no image mark), the session closes again after the restart, with the values of its last save.
 
 **Wear**: 4 sessions a day fill a sector in 32 days, so each sector is erased about 6 times a year. A faulty plug adds nothing, because each row needs 100 Wh.
 
 ### D5. Factory reset
 
-After mode Off is stored and before the first record is erased, both sectors are erased. Each one is tried up to 3 times, 1,000 ms apart, by the existing retry of a reset step, then logged and skipped: a history that cannot be erased never blocks the reset, and one refused flash call does not leave it there. The list in RAM and the rows that wait are emptied when the reset begins, and nothing enters the list until the restart. A power cut during the reset leaves the unit commissioned, in mode Off, as today: the reset must be asked again.
+After mode Off is stored and before the first record is erased, both sectors are erased. Each one is tried up to 3 times, 1,000 ms apart, by the existing retry of a reset step, then logged and skipped. The third failure moves to the next step and clears the count in the same call, so the warning `reset_stalled` never shows and a restart that waits does not cut the reset. Without a data partition these steps do not exist. A history that cannot be erased never blocks the reset, and one refused flash call does not leave it there. The list in RAM and the rows that wait are emptied when the reset begins, and nothing enters the list until the restart. A power cut during the reset leaves the unit commissioned, in mode Off, as today: the reset must be asked again.
 
 *Rejected*: a mark that hides the old rows. It would leave the habits of the former owner readable on the flash.
 
@@ -120,8 +125,18 @@ Read when the tab opens, after a reconnection and when a session ends while it i
 
 A failed read uses the existing message, never the empty text. Target: 900 B of gzip at most, 2,935 B are left.
 
+### Failure modes
+
+| Step | Flash error | Power cut | Restart asked | Factory reset asked |
+|---|---|---|---|---|
+| Read at boot | RAM only for this run, nothing written | Read again | Not possible yet | Still erases |
+| Erase of a sector | All rows wait for the next meter store, then erased again | Newest row is in the other sector: erased again before its first row | Waited for; next step only if allowed | Starts after it |
+| Write of a row | Slot spent, same number again after the next meter store | Row lost, slot spent | Waited for; next step only if allowed | Starts after it |
+| Erase in the reset | 3 tries, then logged and skipped | Unit commissioned, Off; reset asked again | Held until the reset ends, as today | Already running |
+
 ## Risks / Trade-offs
 
+- **A history that a factory reset could not erase** after 3 tries is shown again after the restart, to the new owner too. The log says so. The other choice, a reset that never ends, is worse.
 - **An erase holds control for about 50 ms** once a month, as a settings change can today. Accepted under the existing rule.
 - **Older image after a failed update**: it ignores the two sectors and drops the date of the open session. The list is still there after the next update.
 - **Another firmware installed by hand** may write over the partition: Nova then starts an empty list.
