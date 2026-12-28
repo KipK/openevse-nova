@@ -96,7 +96,7 @@ When the PIN status is "recovery_required", login and every PIN operation SHALL 
 - **THEN** the response is 409 "recovery_required" and nothing is stored
 
 ### Requirement: Installer controller commands need an installer grant
-Persistent controller current, hardware maximum and heartbeat-acknowledge commands SHALL be representable only as installer commands. Encoding one SHALL consume an unexpired grant that only the auth module can create, from a live installer session, valid for at most 10 s. No build option SHALL add them to normal commands.
+Persistent controller current, hardware maximum, heartbeat-acknowledge and cable detection commands SHALL be representable only as installer commands. Encoding one SHALL consume an unexpired grant that only the auth module can create, from a live installer session, valid for at most 10 s. No build option SHALL add them to normal commands.
 
 #### Scenario: Expired grant
 - **WHEN** an installer command is encoded with a grant whose expiry has passed
@@ -104,7 +104,7 @@ Persistent controller current, hardware maximum and heartbeat-acknowledge comman
 
 #### Scenario: Normal commands
 - **WHEN** the normal command type is inspected in any build configuration
-- **THEN** it has no persistent current, hardware maximum or heartbeat-acknowledge variant
+- **THEN** it has no persistent current, hardware maximum or heartbeat-acknowledge variant, and cannot turn the cable detection on or off
 
 #### Scenario: Grant outside a session
 - **WHEN** a grant is requested with an expired or unknown token

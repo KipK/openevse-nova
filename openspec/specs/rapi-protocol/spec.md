@@ -29,7 +29,7 @@ Nova SHALL refuse to encode any frame whose length from `$` to the checksum, CR 
 - **THEN** encoding fails and no bytes are produced
 
 ### Requirement: Forbidden commands are not encodable by normal code
-The normal command interface SHALL NOT be able to produce `$SC <n> M`, persistent `$SC <n>`, `$FF <D|F|G|R|T|V|O|Z|P|L> 0`, `$Z0`, `$FF E <x>`, `$SK` without argument, or `$FC`. `$FF P 0` removes the PP cable-rating cap and `$FF L 0` removes the post-reboot boot lock, both persistently. LCD text SHALL NOT contain `$`, `^`, `*` or `:`.
+The normal command interface SHALL NOT be able to produce `$SC <n> M`, persistent `$SC <n>`, `$FF <D|F|G|R|T|V|O|Z|P|L> 0`, `$FF P 1`, `$Z0`, `$FF E <x>`, `$SK` without argument, or `$FC`. `$FF P 0` removes the PP cable-rating cap and `$FF L 0` removes the post-reboot boot lock, both persistently. LCD text SHALL NOT contain `$`, `^`, `*` or `:`.
 
 #### Scenario: Write-once hardware max is blocked
 - **WHEN** normal code requests a current-capacity command with the `M` flag
@@ -40,8 +40,8 @@ The normal command interface SHALL NOT be able to produce `$SC <n> M`, persisten
 - **THEN** no frame is produced and a "forbidden command" error is returned
 
 #### Scenario: PP auto-ampacity disable is blocked
-- **WHEN** normal code requests `FF P 0`
-- **THEN** no frame is produced and a "forbidden command" error is returned
+- **WHEN** normal code asks for `FF P 0` or `FF P 1`
+- **THEN** no normal command represents it and no frame is produced: only an installer command does
 
 ### Requirement: Heartbeat commands
 Nova SHALL be able to encode the heartbeat configuration `$SY <interval> 6`, the bare pulse `$SY` and the acknowledgement `$SY 165`. The fallback current SHALL always be 6 A, and the interval SHALL be 1 to 60 s. The controller only lowers current when the fallback is below the present current, and its interval timer overflows above 65 s on AVR.
