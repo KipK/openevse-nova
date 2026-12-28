@@ -48,6 +48,8 @@ The bound of D1 is half the time from the start to the next moment outside every
 ### D4 An optional entry of the user record
 `random_start_min`, number 2. An older image drops it and starts at the planned time, which is inside the hours that the user chose. By F9 the rule of the optional entries gets this exception, in the spec and in `schema.rs`.
 
+The entry makes the user record longer, so the flash wears a little faster. Measured (L1) for the largest schedule: 11.9 years with a change every second (12.0 before) and 0.99 year with every mode in every 10 s (1.0 before), both far from any real use. The owner agreed on 2026-12-28 to lower the two floors of the test to 11.8 and 0.98 year. A typical record keeps its 20 years.
+
 ### D5 A required member of the document
 As every other field (F7): a missing `random_start_min` is 400. Reading it as 0 would turn the option off without a word.
 

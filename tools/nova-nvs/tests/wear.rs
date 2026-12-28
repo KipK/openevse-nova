@@ -457,8 +457,8 @@ fn scenario_wear_of_user_writes_with_a_schedule_is_measured() {
         // Floors in years: a change every second, then every mode in every 10 s.
         for (pattern, every_second, every_mode) in [
             (Pattern::Schedule, 20.0, 1.9),
-            // Measured, waits for the owner's agreement (D8).
-            (Pattern::LargestSchedule, 12.0, 1.0),
+            // The entry of `m3-schedule-random-start` took 0.1 year (its D4).
+            (Pattern::LargestSchedule, 11.8, 0.98),
         ] {
             let run = user_stores_after(1_000, largest, pattern, WRITES, nvs_map::always);
             let hot = user_stores_with(largest, pattern, 1_000, lines::<CACHE_HOT_LINES>);
