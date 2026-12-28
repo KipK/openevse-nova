@@ -20,7 +20,7 @@ One agent per task. 1.1 to 1.3 can follow each other in any order; 1.4 needs 1.3
 ## 2. End
 
 - [x] 2.1 Code review of 1.1 by a read-only `senior-dev`, of the rest by a read-only `rust-dev`, and `safety-reviewer` on the diff. Check: no open finding. Done 2026-12-28 for 1.2 to 1.5 and 1.7, by reading: no finding that changes the charge or hides a fault. Corrected: a pause that only a resume ends is named before those that end by themselves; no start or end shown when the goal or a limit is reached or the charger disabled; a goal reached says "Limit reached"; load shedding without its meter says "See the web page" and not "Home power high"; the page uses the shared piece for a value changed on the unit
-- [ ] 2.2 `tools/check.sh` on the final tree. Check: every job passes [L1, L2]
+- [x] 2.2 `tools/check.sh` on the final tree. Check: every job passes [L1, L2]. Done 2026-12-28 on 8fa41ffb: soak, host, api, relay, ui with the browser tests, help, firmware and the L2 push smokes pass
 
 ## 3. On the charger
 
@@ -32,3 +32,4 @@ One agent per task. 1.1 to 1.3 can follow each other in any order; 1.4 needs 1.3
 
   Check: the owner's answers noted here
 - [ ] 3.2 Coordinator, on the test charger, through the API, the log and an event stream: the setting stored, applied and kept after a restart of Nova; the controller restarted from the page Firmware, then taken over again; the answer time of a 16-character `$FP` (F8); then one night with the option on: the event stream shows no link down, no restart and no missed heartbeat. The texts that need a vehicle go to `v1-real-charger-validation`. Check: results noted here
+  Partly done 2026-12-28, build 228bf7a, controller 9.0, no vehicle [L3]: `de` refused with 422, a missing member 400, no session 401; French, English and back to the controller's text without a restart; the choice kept after a restart of Nova; the display taken again after a restart of the controller. 32 display commands in the first run, all answered `$OK`, median 15 ms, 45 ms at most (F8); none of the 11 after the restart of Nova refused. Open: the night
