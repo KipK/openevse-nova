@@ -191,13 +191,15 @@ impl RfidShare {
     });
 
     /// The policy in force, at boot and after a successful store only, with the places that store
-    /// emptied: they add up until taken. A waiting tap of one is dropped, since the place may hold
-    /// another badge; any other tap stays, it may be a stop.
+    /// emptied: they add up until taken. A waiting tap of one starts nothing, since the place may
+    /// hold another badge.
     pub fn publish(&mut self, policy: RfidPolicy, revoked: u16) {
         self.0.policy = policy;
         self.0.revoked |= revoked;
-        let kept = |tap: &BadgeTap| revoked.checked_shr(tap.slot.into()).unwrap_or(0) & 1 == 0;
-        self.0.tap = self.0.tap.filter(kept);
+        let emptied = |tap: &BadgeTap| revoked.checked_shr(tap.slot.into()).unwrap_or(0) & 1 == 1;
+        if self.0.tap.as_ref().is_some_and(emptied) {
+            self.tap_only_stops();
+        }
     }
 
     /// The reader completed a poll.
@@ -210,9 +212,17 @@ impl RfidShare {
         self.0.tap = Some(BadgeTap { slot, at_ms });
     }
 
-    /// A scan for a new badge starts: a tap not taken yet is dropped.
+    /// A scan for a new badge starts: a tap not taken yet starts nothing.
     pub fn scan_started(&mut self) {
-        self.0.tap = None;
+        self.tap_only_stops();
+    }
+
+    /// The waiting tap becomes too old for a start. It stays, since a stop is never lost and a stop
+    /// has no age limit. The link is not up yet in the first second after boot, when 0 is recent.
+    fn tap_only_stops(&mut self) {
+        if let Some(tap) = &mut self.0.tap {
+            tap.at_ms = 0;
+        }
     }
 
     /// What the control turn gives the charger. The revoked places and the tap are given once.

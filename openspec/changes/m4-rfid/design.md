@@ -85,7 +85,7 @@ GPIO22 does not exist on ESP32-S3: only the hardware `esp32` images hold the dri
 
 The driver is Nova's own, on `embedded-hal-async`, with no new dependency. The only established crate, `pn532` 0.5.0 (MIT OR Apache-2.0), was read and set aside: its async mode keeps the I2C transfers blocking, waits for the reader in a loop with no pause and no deadline, and its frame parser is private. Nova needs five commands: firmware version, `SAMConfiguration`, retries, field on or off, and one card search.
 
-Match on core 0 and share one cell with control: both flags, record health, time of the last completed poll, revoked slots, and one tap (slot and time). No queue: the latest tap wins and control refuses a start older than 1000 ms. The start of a scan clears the tap under the same lock, and so does an edit that changes its slot; any other edit leaves it, since it may be a stop. Control reads the cell every turn and before each command, so a stored policy is in force for the next Resume. It never waits for I/O.
+Match on core 0 and share one cell with control: both flags, record health, time of the last completed poll, revoked slots, and one tap (slot and time). No queue: the latest tap wins and control refuses a start older than 1000 ms. Under the same lock, the start of a scan, or an edit that changes the slot of the tap, makes the waiting tap too old for a start. The tap stays, since it may be a stop. Control reads the cell every turn and before each command, so a stored policy is in force for the next Resume. It never waits for I/O.
 
 - A revision goes with each flag. A change of the required one drops any grant, a change of the remote start one drops a remote grant only, so off then on between two turns cannot keep one. A stored change that alters neither flag moves no revision.
 - Under one lock, control takes the revision and the revoked slots before the tap, and clears the last two. Revoked slots add up until taken. For a command it takes the queue entry first, then the cell.
@@ -102,7 +102,7 @@ Exact bounds: a tap grants for ages under 60,000 ms, judged before binding, and 
 |---|---|---|---|
 | Tap or Resume | Reject stale taps, reevaluate gates before wake | Forget grants | Apply in control order, retain command cancellation rules |
 | Scan | Refuse a used name or a full list, keep the old list on a failed store | Scan forgotten, old or new record | Second page refused, abandoned scan ends at 60 s |
-| Store, remove or switch | Keep old policy on failed write, block on corruption | Atomic old or new record | Serialize writes, finish accepted store despite disconnect, discard queued taps on edit |
+| Store, remove or switch | Keep old policy on failed write, block on corruption | Atomic old or new record | Serialize writes, finish accepted store despite disconnect, a queued tap of an edited slot can only stop |
 | Grant | Expires at 60 s, binds only on a fresh reading, survives a link cut | Forgotten | Policy revision and revoked slots before the tap |
 | Boot load | Access closed until read; unreadable stays closed, absent is free | Same | Nothing accepted before |
 | Console wake | Refused while RFID is closed, at submission and at the pick | Forgotten | Reevaluated before the frame |
@@ -111,6 +111,8 @@ Exact bounds: a tap grants for ages under 60,000 ms, judged before binding, and 
 `m3-disable-while-paused`, still in progress, adds a state where presence is unknown. The change that lands second adds that case.
 
 A vehicle swap missed between controller observations, or during a link cut, is invisible. Accepted: it needs a known badge just before.
+
+One tap waits for control at a time. A second known badge tapped before control has read the first replaces it, so a stop can be hidden. Accepted: the field must be clear for 1 s between two badges, so control would have to be late by more than 1 s.
 
 Accepted storage residuals. A trailer byte 0x00 of the last written item read as 0xFF (8 bits) looks like a cut store: the previous RFID record is used, or none. Damage during a migration to a record not yet copied leaves no RFID record, a double fault. A collection that loses the record altogether (flash fault) latches the map and the next boot finds none. No record means free access.
 

@@ -571,13 +571,16 @@ fn the_shared_cell_gives_the_tap_and_the_revoked_places_once() {
     assert_eq!(again.policy, RfidPolicy::FREE);
     share.tap(2, 13);
     share.scan_started();
+    let stop = share.take().tap;
+    assert_eq!(stop, Some(BadgeTap { slot: 2, at_ms: 0 }), "only a stop");
+    share.scan_started();
     assert_eq!(share.take().tap, None);
 }
 
-/// An edit racing a tap: only the tap of an emptied place goes, and a badge stored there since does
-/// not bring back the grant of the one before.
+/// An edit racing a tap: only the tap of an emptied place loses its right to start, and a badge
+/// stored there since does not bring back the grant of the one before.
 #[test]
-fn an_edit_drops_a_waiting_tap_of_its_place_only() {
+fn an_edit_ages_a_waiting_tap_of_its_place_only() {
     let mut r = Rig::marked(with_record(golden_rfid_bytes()));
     add(&mut r, "Carol", &[9, 9, 9, 9]).unwrap();
     let mut share = RfidShare::CLOSED;
@@ -592,7 +595,14 @@ fn an_edit_drops_a_waiting_tap_of_its_place_only() {
     share.tap(carol, 1);
     remove(&mut r, "Alice").unwrap();
     publish(&mut share, &mut r.m);
-    assert_eq!(share.take().tap.map(|t| t.slot), Some(carol));
+    let kept = share.take().tap;
+    assert_eq!(
+        kept,
+        Some(BadgeTap {
+            slot: carol,
+            at_ms: 1
+        })
+    );
 
     share.tap(carol, 2);
     remove(&mut r, "Carol").unwrap();
@@ -603,7 +613,14 @@ fn an_edit_drops_a_waiting_tap_of_its_place_only() {
     remove(&mut r, "Zo\u{e9}").unwrap();
     publish(&mut share, &mut r.m);
     let taken = share.take();
-    assert_eq!(taken.tap, None);
+    assert_eq!(
+        taken.tap,
+        Some(BadgeTap {
+            slot: carol,
+            at_ms: 0
+        }),
+        "only a stop"
+    );
     assert_eq!(r.m.rfid().slot_of(&[7, 7, 7, 7]), Some(alice));
     assert_eq!(taken.revoked, 1 << carol | 1 << 5);
     assert_eq!(share.take().revoked, 0);
