@@ -5,7 +5,7 @@ Let a household restrict charging with local badges even when the network is dow
 ## ADDED Requirements
 
 ### Requirement: A badge starts charging without a network
-With access required and no grant, a known badge SHALL request a start for the connected vehicle or the next one seen within 60 s. A successful tap SHALL grant permission and start or resume according to the selected mode without any other action. No network SHALL be needed. Free access, an unknown badge or a stale or lost controller link SHALL make charging taps ineffective.
+With access required and no grant, a known badge SHALL request a start for the connected vehicle or the next one seen within 60 s. A successful tap SHALL grant permission and start or resume according to the selected mode without any other action. No network SHALL be needed. Free access or an unknown badge SHALL make charging taps ineffective. So SHALL a stale or lost controller link, but for a stop.
 
 #### Scenario: Before plug-in
 - **WHEN** a known badge is presented without Wi-Fi and the car is seen 59 s later
@@ -20,7 +20,7 @@ With access required and no grant, a known badge SHALL request a start for the c
 - **THEN** only the second opens the RFID gate and resumes without an app or another tap
 
 ### Requirement: A badge controls the current charge
-The granting badge, or any known badge for a remote grant, SHALL stop a running charge or cancel a pending start, including a wait for sun or schedule. A stop SHALL revoke permission and end Boost. If already stopped by a user pause, external stop or reached limit, the eligible badge SHALL request a restart instead and become the granting badge on acceptance. Other badges SHALL have no effect.
+The granting badge, or any known badge for a remote grant, SHALL stop a running charge or cancel a pending start, including a wait for sun or schedule. A stop SHALL revoke permission and end Boost. If already stopped by a user pause, external stop or reached limit, the eligible badge SHALL request a restart instead and become the granting badge on acceptance, once the controller is read asleep. Other badges SHALL have no effect. A stop SHALL never be refused, also without a controller link.
 
 #### Scenario: Start, stop and restart offline
 - **WHEN** a driver in Normal with a connected car and no network presents the same known badge three times, removing it between taps, with enough time for each start
@@ -41,6 +41,14 @@ The granting badge, or any known badge for a remote grant, SHALL stop a running 
 #### Scenario: Resume after someone paused
 - **WHEN** a user pauses a badge-started charge over HTTP and the same badge is then presented
 - **THEN** the driver can resume with that tap alone
+
+#### Scenario: Stop during a link cut
+- **WHEN** the granting badge is presented while the controller link is down during a charge
+- **THEN** permission ends at once and the charge is paused when the link returns
+
+#### Scenario: Tap before the pause is answered
+- **WHEN** the granting badge is presented while a pause or a reached limit has asked for sleep but the controller still charges
+- **THEN** the tap is a stop and nothing restarts
 
 #### Scenario: Stop while a protection holds
 - **WHEN** the granting badge is presented while load shedding or a fault holds the authorized charge
@@ -97,7 +105,7 @@ Remote start SHALL default off. When enabled with access required, only an accep
 - **THEN** the charge is paused until a known badge is presented
 
 #### Scenario: Local attempt
-- **WHEN** remote start is enabled and a vehicle is plugged in, the mode changes from Off, a slot opens or Boost is requested without permission
+- **WHEN** remote start is enabled and a vehicle is plugged in, the mode changes from Off, a slot opens, the front button is pressed or Boost is requested without permission
 - **THEN** none grants access and Boost cannot start
 
 ### Requirement: A named badge is added by presenting it
@@ -120,7 +128,7 @@ After the installer gives a valid unused name, Nova SHALL wait 60 s for a badge 
 - **THEN** the page reports it already known and the charge continues
 
 ### Requirement: Reader failure prevents new starts only
-With access required, a missing or failed reader SHALL be reported and SHALL prevent any new permission, a remote one included. It SHALL NOT end a permission already given. Nova SHALL report a failure after 10 s without a completed poll and retry every 5 s without delaying control or networking. A held badge SHALL count once and SHALL be removed before a new presentation, also after boot or recovery. A badge SHALL count as removed after at least 3 polls in a row without one, spanning at least 1000 ms; a failed poll SHALL NOT count, and another badge seen before that SHALL have no effect. An installer SHALL still be able to turn the requirement off.
+With access required, a missing or failed reader SHALL be reported and SHALL prevent any new permission, a remote one included. It SHALL NOT end a permission already given. Nova SHALL report a failure after 10 s without a completed poll and retry every 5 s without delaying control or networking. An installer SHALL still be able to turn the requirement off.
 
 #### Scenario: No reader
 - **WHEN** Nova starts with access required and no reader, and a car is plugged in
@@ -137,6 +145,9 @@ With access required, a missing or failed reader SHALL be reported and SHALL pre
 #### Scenario: Stuck line
 - **WHEN** a bus line stays stuck for an hour
 - **THEN** the failure is reported within 10 s, each retry ends, and network requests and control keep their timing bounds
+
+### Requirement: A held badge counts once
+A held badge SHALL count once and SHALL be removed before a new presentation, also after boot or recovery. A badge SHALL count as removed after at least 3 polls in a row without one, spanning at least 1000 ms. A failed poll SHALL restart that count, and another badge seen before its end SHALL have no effect.
 
 #### Scenario: Reader returns
 - **WHEN** a reader returns with a known badge still on it and no permission was given
