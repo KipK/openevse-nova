@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Display commands leave last
-The link SHALL send `$F0`, `$FP` and `$FB` only while synced and when no other command, poll or console command can leave, at least 250 ms apart. The screen to show SHALL be the one in force when the frame is taken; an older one SHALL never be queued.
+The link SHALL send `$F0`, `$FP` and `$FB` only while synced and when no other command, poll or console command can leave, at least 250 ms apart. The screen to show SHALL be the one in force when the frame is taken; an older one SHALL never be queued. While the vflags say that a menu of the controller is open (0x0800), the link SHALL send none of them.
 
 #### Scenario: Pause during a redraw
 - **WHEN** a pause is decided while both lines wait to be written
@@ -19,6 +19,21 @@ The link SHALL send `$F0`, `$FP` and `$FB` only while synced and when no other c
 - **WHEN** random inputs are applied with a screen that changes on every turn
 - **THEN** every invariant of the link holds, and no control frame waits more than one display exchange
 
+#### Scenario: Menu open on the controller
+- **WHEN** a `$GS` or an `$AT` shows the flag 0x0800, with or without a fault
+- **THEN** no `$F0`, `$FP` or `$FB` is sent until a reading without it
+
+### Requirement: Nova takes only the displays of known controllers
+The link SHALL send `$F0 0`, `$FP` and `$FB` only to a controller whose version is known and is 8.2 or later. To any other it SHALL send `$F0 1` once per sync, whatever screen is asked for.
+
+#### Scenario: Older controller
+- **WHEN** a controller of version 8.1.1 is synced with a language chosen
+- **THEN** `$F0 1` is sent, and never `$F0 0`, `$FP` or `$FB`
+
+#### Scenario: Version not known
+- **WHEN** the version is `D8.2.0` or cannot be read
+- **THEN** the link does as with version 8.1.1
+
 ### Requirement: Only what differs is written
 The link SHALL send only the characters and the colour that differ from what the controller acknowledged since the sync. Every 60 s it SHALL send again who writes, both lines and the colour while Nova writes the display.
 
@@ -31,11 +46,11 @@ The link SHALL send only the characters and the colour that differ from what the
 - **THEN** no display command is sent
 
 #### Scenario: Display taken back by the controller
-- **WHEN** someone leaves the controller's own menu, which gives it its display back
-- **THEN** Nova's text is whole again within 65 s
+- **WHEN** a reading shows that the controller's own menu is closed, which gives it its display back
+- **THEN** `$F0 0`, both lines and the colour are sent again
 
 ### Requirement: A failed display command changes nothing else
-After a display command that is refused or gets no answer, the link SHALL send no display command for 10 s, then write again what is not known to be shown. Such a failure SHALL NOT count toward link down and SHALL raise no warning.
+After a display command that is refused or gets no answer, the link SHALL send no display command for 10 s, then write again what is not known to be shown. An answer to a display command, or its failure, SHALL neither add to the count of failures of the link nor reset it, and SHALL raise no warning.
 
 #### Scenario: Display command without an answer
 - **WHEN** a `$FP` gets no answer
@@ -45,12 +60,20 @@ After a display command that is refused or gets no answer, the link SHALL send n
 - **WHEN** the controller refuses every `$FP` and `$FB`
 - **THEN** at most one of them is sent every 10 s, and the polls, the pulses and the charge go on as usual
 
-### Requirement: The link gives the display back in a fault
-From a reading of a fault state until a reading of another state, the link SHALL send no `$FP` and no `$FB`, and SHALL send `$F0 1` once. Then it SHALL take the display again if Nova writes it.
+#### Scenario: Dead link
+- **WHEN** the controller stops answering while the screen changes all the time
+- **THEN** the link is reported down at most 2000 ms later than without a display
 
-#### Scenario: Older controller
-- **WHEN** a controller of version 8.1 whose display Nova writes enters fault state 0x06
-- **THEN** `$F0 1` is sent and the controller shows its own message
+### Requirement: The link gives the display back in a fault
+From a reading of a fault state until a reading of another state, the link SHALL send no `$FP` and no `$FB`, and, if Nova writes the display, SHALL send `$F0 1` until it is acknowledged once: without waiting for the 10 s of an earlier failure, and again 2 s after its own. Then it SHALL take the display again.
+
+#### Scenario: Fault after a failed command
+- **WHEN** a `$FP` gets no answer and fault state 0x06 is read 1 s later
+- **THEN** `$F0 1` is the next display command, without waiting for the end of the 10 s
+
+#### Scenario: Answer lost in a fault
+- **WHEN** this `$F0 1` gets no answer
+- **THEN** it is sent again 2 s later
 
 #### Scenario: Fault ends
 - **WHEN** the fault ends
@@ -59,7 +82,7 @@ From a reading of a fault state until a reading of another state, the link SHALL
 ## MODIFIED Requirements
 
 ### Requirement: Link down after consecutive failures
-After 3 consecutive failed attempts, those of display commands left out, with no matched reply in between, Nova SHALL report the link down. While down it SHALL send only a `$GV` probe every 5000 ms and SHALL start a full resync on the first matched reply.
+After 3 consecutive failed attempts with no matched reply in between, display commands and their replies left out of both, Nova SHALL report the link down. While down it SHALL send only a `$GV` probe every 5000 ms and SHALL start a full resync on the first matched reply.
 
 #### Scenario: All attempts time out
 - **WHEN** three consecutive attempts get no reply within 2000 ms each

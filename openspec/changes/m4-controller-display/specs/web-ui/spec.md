@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Screen text setting
-The page Light and screen SHALL offer who writes on the charger's two-line screen: the charger itself, Nova in English or Nova in French, whatever the language of the page. It SHALL say that only some chargers have this screen. A save SHALL NOT ask for a restart, and SHALL NOT store what was typed for the light.
+The page Light and screen SHALL offer who writes on the charger's two-line screen: the charger itself, Nova in English or Nova in French, whatever the language of the page. It SHALL say, whatever the charger, that this takes a two-line screen and a controller of version 8.2 or later. A save SHALL NOT ask for a restart, and SHALL NOT store what was typed for the light.
 
 #### Scenario: Nothing chosen yet
 - **WHEN** the installer opens the page on a unit where nothing was chosen

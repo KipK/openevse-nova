@@ -10,6 +10,7 @@ A charger that comes from the original Wi-Fi firmware by an update has a worse p
 - A pause shows its cause; a hot charger shows that its current is lowered.
 - One setting: the charger's own text (by default), English or French.
 - The backlight takes the colours of the light and goes off after the same delay, but stays on during a charge.
+- Nova takes the display only from controllers of version 8.2 or later. Older ones do not show their faults on a display that Nova has taken.
 - During a fault, and with the option off, the controller has its display back. Nova says so after each sync, which also frees a display left by another firmware.
 - The page "Light" becomes "Light and screen".
 
@@ -39,7 +40,7 @@ A charger that comes from the original Wi-Fi firmware by an update has a worse p
 No effect on current, pause or authorization. The risks are the shared serial link and a display that lies:
 
 - a display command leaves only when nothing else waits, so it can delay a control frame by one exchange, like any poll;
-- if Nova stops for good, the display keeps its last text until the controller restarts. The controller still shows its own faults from version 8.2.0 on.
+- if Nova stops for good or the link is down, the display keeps its last text and backlight. The controller still shows its own faults: Nova never takes the display of a version that would not.
 
 A `safety-reviewer` pass is required, since the RAPI scheduling changes.
 

@@ -5,7 +5,7 @@ Defines what Nova writes on the two-line display of the controller, how its back
 ## ADDED Requirements
 
 ### Requirement: The display is Nova's or the controller's
-With a language chosen, Nova SHALL take the display after each sync. Otherwise it SHALL give it back to the controller after each sync, and at once when the choice changes. By default the controller SHALL write its display.
+With a language chosen and a controller known to be of version 8.2 or later, Nova SHALL take the display after each sync. Otherwise it SHALL give it back after each sync, and at once when the choice changes. By default the controller SHALL write its display. The times of this capability hold while the link is synced, no menu of the controller is open and no display command failed in the last 10 s.
 
 #### Scenario: Controller restart
 - **WHEN** the controller restarts with a language chosen
@@ -13,7 +13,15 @@ With a language chosen, Nova SHALL take the display after each sync. Otherwise i
 
 #### Scenario: Turned off
 - **WHEN** the installer chooses the charger's own text
-- **THEN** the controller's own text is back within 3000 ms, without a restart
+- **THEN** the controller's own text is back within 3000 ms, unless a display command just failed, without a restart
+
+#### Scenario: Controller too old
+- **WHEN** a language is chosen with a controller of version 8.1.1
+- **THEN** the controller goes on writing its display, and the choice stays stored
+
+#### Scenario: Text no longer made
+- **WHEN** the part of Nova that makes the text gives none for 10 s
+- **THEN** the controller has its display back
 
 #### Scenario: Update from another firmware
 - **WHEN** Nova starts with the default on a controller whose display the previous firmware had taken
@@ -32,15 +40,19 @@ The first line SHALL give the state with its main figure: the permitted current 
 
 #### Scenario: Paused by the user
 - **WHEN** the user pauses the charge
-- **THEN** within 3000 ms the first line says paused, without any character left of the text before
+- **THEN** within 3000 ms, unless a display command just failed, the first line says paused, without any character left of the text before
 
 #### Scenario: Hot charger
 - **WHEN** the controller lowers the current to 12 A because of its temperature
 - **THEN** the first line says that the charger is hot and gives 12 A
 
 #### Scenario: State not known
-- **WHEN** the published state is unknown or more than 1000 ms old
+- **WHEN** the link is synced and the published state is unknown or more than 1000 ms old
 - **THEN** the first line says that the state is unknown, never the last state
+
+#### Scenario: Link down
+- **WHEN** the link goes down while Nova writes the display
+- **THEN** nothing is written, the last text and backlight stay, and both lines are written again after the next sync
 
 #### Scenario: Measured current missing
 - **WHEN** the charger charges and the measured current is unknown or stale
@@ -88,7 +100,7 @@ While Nova writes the display, its backlight SHALL have the colour that `status-
 
 #### Scenario: Vehicle plugged in
 - **WHEN** a vehicle is plugged in while the backlight is off
-- **THEN** it lights up with the colour of the new state within 3000 ms
+- **THEN** it lights up with the colour of the new state within 3000 ms, unless a display command just failed
 
 #### Scenario: Long charge
 - **WHEN** a charge goes on for 8 h without a change
