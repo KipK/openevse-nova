@@ -782,6 +782,26 @@ fn a_row_that_a_restart_does_not_allow_gives_no_deadline() {
     }
 }
 
+/// The firmware reads a waiting snapshot before the next step only while this is true.
+#[test]
+fn a_row_may_start_from_the_save_that_makes_it_due_until_it_is_stored() {
+    let mut u = usable();
+    u.session_ends(300);
+    let save = u.step().unwrap();
+    assert!(!u.m.history_may_start(), "not due yet");
+    u.perform(save);
+    assert!(u.m.history_may_start());
+    u.write_due();
+    assert!(!u.m.history_may_start(), "stored");
+    u.wait(ENERGY_CLOSE_SAVE_MIN_SPACING_MS);
+    u.session_ends(400);
+    let save = u.step().unwrap();
+    u.perform(save);
+    assert!(u.m.history_may_start());
+    u.m.factory_reset(u.now);
+    assert!(!u.m.history_may_start(), "the reset empties the list");
+}
+
 // ---- factory reset ----
 
 /// The calls of a reset, by name.

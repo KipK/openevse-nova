@@ -16,6 +16,7 @@
 //! | `POST /debug/deadline {"mode":"fixed"\|"moving"\|"off"}` | inject a link deadline into the control turn: `fixed` is one the tick never consumes (the `stuck` branch), `moving` one that follows the clock (the zero-wait cap) |
 //! | `POST /debug/flash-churn {"period_ms":0\|20..=60000}` | the `config` task erases the last sector of the `spiffs` partition every period (the FS partition, whose first two sectors hold the session history; through the one flash owner; the sector comes from `nvs_map::find_scratch_sector`, which refuses a malformed or overlapping entry) |
 //! | `POST /debug/config-delay {"ms":0..=120000}` | the `config` task waits that long before it observes each new snapshot (design D5 restart tests; above 60 s it wedges the task past the cap on a restart held by a factory reset), and the `otadata` mark waits that long between its erase and its write (task 10.1) |
+//! | `POST /debug/history-hold {"ms":0..=5000}` | each step of the session history (the erase of a sector or the write of a row) logs `hooks: history <step> held` and waits that long before its flash call, already counted as in flight, so a restart can be asked while it runs (`m4-session-history` 3.1) |
 //! | `POST /debug/ota-reset {"calls":0..=100000}` | reset the chip right after the Nth flash call of an update (counted from this request; `0` switches it off), logging the call class (`slot-erase`, `slot-write`, `slot-readback`, `otadata-erase`, `otadata-write`, `otadata-readback`, `restore-*`): a power cut between two calls (m1-ota task 3.5; a cut inside a call is not reproducible) |
 //! | `POST /debug/ota-hold {"ms":0..=120000}` | the update's switch waits that long between the `otadata` erase and its write (a restart requested then must wait for the read-back; it does not slow the `config` task's other passes as `config-delay` does) |
 //! | `POST /debug/ota-fail {"fail":["<class>",...]}` | each listed class of switch or restore call (`otadata-erase`, `otadata-write`, `otadata-readback`, `restore-erase`, `restore-readback`) fails once, at its next call, without running (`[]` disarms): the failed switch and the failed restore of m1-ota safety review 4.6 S1 |
@@ -59,6 +60,8 @@ use crate::storage::Records;
 /// Longest stall the route accepts (spec: at most 8000 ms).
 const STALL_MAX_MS: u32 = 8000;
 const CONFIG_DELAY_MAX_MS: u32 = 120_000;
+/// Above the 2000 ms of a restart, so a hold can also outlast it.
+const HISTORY_HOLD_MAX_MS: u32 = 5000;
 /// Shortest erase period: `ParkedFlash` spaces its operations by 20 ms anyway.
 const CHURN_MIN_MS: u32 = 20;
 const CHURN_MAX_MS: u32 = 60_000;
@@ -96,6 +99,7 @@ pub fn join_restart_delay_ms() -> u64 {
 // Config-side requests (read by `config_task.rs`).
 static CONFIG_DELAY_MS: AtomicU32 = AtomicU32::new(0);
 static CONFIG_OBSERVATIONS: AtomicU32 = AtomicU32::new(0);
+static HISTORY_HOLD_MS: AtomicU32 = AtomicU32::new(0);
 static OTA_RESET_AFTER: AtomicU32 = AtomicU32::new(0);
 static OTA_CALLS: AtomicU32 = AtomicU32::new(0);
 static OTA_HOLD_MS: AtomicU32 = AtomicU32::new(0);
@@ -891,6 +895,16 @@ pub async fn before_observation() {
     CONFIG_OBSERVATIONS.fetch_add(1, Relaxed);
 }
 
+/// The `config` task calls this before the flash call of a step of the session history: the
+/// `history-hold` time (the log line is the L2 test's trigger).
+pub async fn before_history_step(op: &config::HistoryOp) {
+    let ms = HISTORY_HOLD_MS.load(Relaxed);
+    if ms != 0 {
+        info!("hooks: history {op:?} held {ms} ms");
+        Timer::after(Duration::from_millis(u64::from(ms))).await;
+    }
+}
+
 /// The `otadata` mark, between its erase and its write: the `config-delay` time, so a restart can be
 /// requested while the entry is blank (task 10.1; the line is the L2 test's trigger).
 pub async fn after_otadata_erase() {
@@ -1127,6 +1141,7 @@ pub fn serve(
         | b"/debug/deadline"
         | b"/debug/flash-churn"
         | b"/debug/config-delay"
+        | b"/debug/history-hold"
         | b"/debug/ota-reset"
         | b"/debug/ota-hold"
         | b"/debug/ota-flip"
@@ -1215,6 +1230,12 @@ pub fn serve(
             CONFIG_DELAY_MS.store(ms, Relaxed);
             info!("hooks: config snapshot delay {} ms", ms);
             json(200, buf, |o| write!(o, "{{\"config_delay_ms\":{ms}}}"))
+        }
+        b"/debug/history-hold" => {
+            let ms = required(body, "ms", 0, HISTORY_HOLD_MAX_MS)?;
+            HISTORY_HOLD_MS.store(ms, Relaxed);
+            info!("hooks: history step hold {ms} ms");
+            json(200, buf, |o| write!(o, "{{\"history_hold_ms\":{ms}}}"))
         }
         b"/debug/ota-reset" => {
             let calls = required(body, "calls", 0, 100_000)?;

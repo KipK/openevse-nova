@@ -18,11 +18,11 @@
 //!    due, is one flash call ([`history_step`]), then back to step 1 at once: the latest snapshot
 //!    and every operation due (an Off commanded during it) go before the next one and before what
 //!    follows here (`m4-session-history` D4). A snapshot published during a store sends the task
-//!    back to step 1 too, so an Off applied then goes before a row that the store made due (not
-//!    during a factory reset, which reads no input). Each completion is delivered, in the order
-//!    the manager produced it and before the next `poll_write`, to `InstallerAuth::completed`,
-//!    `Applier::completed` (then `SUBMIT_WAKE` while an apply is pending), the system, AP
-//!    password, shedding and solar PUT waiters ([`SYSTEM_RESULT`], [`AP_PASSWORD_RESULT`],
+//!    back to step 1 too while a row may start, so that an Off applied then goes before it. Each
+//!    completion is delivered, in the order the manager produced it and before the next
+//!    `poll_write`, to `InstallerAuth::completed`, `Applier::completed` (then `SUBMIT_WAKE` while
+//!    an apply is pending), the system, AP password, shedding and solar PUT waiters
+//!    ([`SYSTEM_RESULT`], [`AP_PASSWORD_RESULT`],
 //!    [`SHEDDING_RESULT`], [`SOLAR_RESULT`], stored shedding or solar settings also reaching
 //!    core 1); the meter job waiters'
 //!    [`ENERGY_RESULT`] is fed under the very manager lock of `done` or `poll_write`, with the
@@ -312,6 +312,8 @@ async fn history_step(
 ) {
     OPS_RUN.fetch_add(1, Ordering::AcqRel);
     OP_IN_FLIGHT.store(true, Ordering::Release);
+    #[cfg(feature = "test-hooks")]
+    crate::hooks::before_history_step(&op).await;
     let result = match (map, history) {
         (Some(map), Some(history)) => history.perform(&mut map.outside(), &op).await,
         // Not given without them: `restore_history` was not called.
@@ -386,10 +388,9 @@ async fn write_due(map: &mut Option<Records>, history: &mut Option<HistoryStore>
         if let Some(c) = completion {
             deliver(c);
         }
-        // An Off applied during this step goes before a row that it made due
-        // (m4-session-history D4). A factory reset reads no input, and its last erase is
-        // followed by its completion with no await, so that a held restart does not go first.
-        if SNAPSHOT_TO_CONFIG.signaled() && with_config(|c| c.is_resetting()) != Some(true) {
+        // An Off applied during this step goes before a row (m4-session-history D4). Only with a
+        // row to come: else the next operation would wait for one more turn.
+        if SNAPSHOT_TO_CONFIG.signaled() && with_config(|c| c.history_may_start()) == Some(true) {
             return true;
         }
     }

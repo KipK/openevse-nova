@@ -39,6 +39,7 @@ HOOK_ROUTES = [
     ("POST", "/debug/deadline", b'{"mode":"off"}'),
     ("POST", "/debug/flash-churn", b'{"period_ms":0}'),
     ("POST", "/debug/config-delay", b'{"ms":0}'),
+    ("POST", "/debug/history-hold", b'{"ms":0}'),
     ("POST", "/debug/stats-reset", b""),
     ("GET", "/debug/stats", b""),
     ("GET", "/debug/log", b""),

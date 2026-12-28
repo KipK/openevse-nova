@@ -1444,6 +1444,13 @@ impl ConfigManager {
         true
     }
 
+    /// Whether a row of the history may be given as soon as no operation is due. The `config` task
+    /// then reads a waiting snapshot first, so that an Off goes before the row (m4-session-history
+    /// D4). False during a factory reset, which empties the list.
+    pub fn history_may_start(&self) -> bool {
+        self.history.may_start()
+    }
+
     /// Once a restart is asked, a row of the history starts only with this permission, which the
     /// restart gives again at each of its checks (m4-session-history D4): one step, started at
     /// `until_ms` at the latest, or none. Returns whether a row will use it: the restart then waits
