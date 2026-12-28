@@ -80,7 +80,7 @@ Si vous sautez l’étape 4, la version plus ancienne perd tous vos réglages MQ
 
 ## Repartir de zéro
 
-Si vous connaissez le mot de passe, **Réinitialiser la borne**, sur la page **Firmware**, efface tous les réglages, mots de passe et totaux d’énergie. On vous demande le mot de passe et de saisir `factory-reset`. Refaites ensuite [la première configuration](#première-configuration).
+Si vous connaissez le mot de passe, **Réinitialiser la borne**, sur la page **Firmware**, efface tous les réglages, mots de passe, totaux d’énergie et l’[historique](user-guide.md#historique). On vous demande le mot de passe et de saisir `factory-reset`. Refaites ensuite [la première configuration](#première-configuration).
 
 ## Mot de passe installateur perdu
 

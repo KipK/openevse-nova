@@ -135,6 +135,20 @@ L’énergie affichée est une estimation. La voiture peut indiquer un peu moins
 
 Pour changer la langue ou le thème, ouvrez [Réglages](installation.md#les-réglages).
 
+## Historique
+
+L’onglet **Historique** liste vos 50 dernières charges, la plus récente en premier : quand vous avez branché la voiture, l’énergie fournie et la durée de charge, sans les pauses. Une charge apparaît quand vous débranchez. Par exemple :
+
+    04/05/2027 01:30    12,4 kWh    2:05:10
+
+Le 4 mai 2027 à 1 h 30 du matin, vous avez branché ; la voiture a pris 12,4 kWh en 2 heures et 5 minutes de charge.
+
+- **Les charges de moins de 0,1 kWh ne sont pas gardées**, pour qu’une prise défaillante qui se connecte et se déconnecte ne remplisse pas la liste.
+- **Date inconnue** : Nova ne connaissait pas l’heure, par exemple juste après une coupure de courant, avant le retour de votre box. La charge en cours pendant la mise à jour qui a apporté l’historique n’a pas de date non plus.
+- **Après une coupure de courant**, au plus les 5 dernières minutes de comptage sont perdues. Une charge terminée juste avant la coupure peut manquer dans la liste, ou afficher un peu moins d’énergie.
+- **Toute personne sur votre réseau domestique peut lire la liste**, sans mot de passe.
+- **Seule la réinitialisation de la borne l’efface**. La remise à zéro du compteur d’énergie ne l’efface pas.
+
 ## En cas de problème
 
 [Retrouvez le message affiché et la marche à suivre](troubleshooting.md).

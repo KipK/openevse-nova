@@ -18,7 +18,7 @@
 
 - [x] 2.1 `GET /api/v1/history` in `api`, `api/openapi.yaml` and the route tables. Check: the scenarios of `local-api`, the largest answer in `STATE_BUF` [L1]. Done 2026-12-28: the five scenarios, largest answer 1,700 B of 3,344; `release esp32` 1,314,304 B (+752, headroom 108,560)
 - [x] 2.2 The History tab in English and French. Check: `npm run check`, `npm test`, Chromium at 320 px in both languages and themes, `tools/ui-size.sh origin/main` recorded here, 900 B at most [L1]. Done 2026-12-28: `History.svelte`, the six scenarios in `test/history.test.ts`, `e2e/history.spec.ts` at 320 px in both languages and themes (156 Chromium tests pass); UI +607 B of gzip against `origin/main`, 2,328 B left; a failed read shows `auth.failed`
-- [ ] 2.3 Both user guides: what is listed, the 0.1 kWh minimum, time without the pauses, unknown date, what a power cut can lose, who on the network can read it, and that only the factory reset clears it. Check: `npm test` with the help files [L1]
+- [x] 2.3 Both user guides: what is listed, the 0.1 kWh minimum, time without the pauses, unknown date, what a power cut can lose, who on the network can read it, and that only the factory reset clears it. Check: `npm test` with the help files [L1]. Done 2026-12-28: a History section in both user guides, and the factory reset of the installation guides now names the history; no help "?" (the Charge and History headings have none)
 - [ ] 2.4 Code review of the group. Check: no open finding
 
 ## 3. Emulator

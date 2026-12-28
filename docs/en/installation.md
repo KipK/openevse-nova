@@ -80,7 +80,7 @@ If you skip step 4, the older version loses all your MQTT settings and topics, t
 
 ## Start over
 
-If you know the password, **Factory reset**, on the **Firmware** page, erases every setting, password and energy total. You are asked for the password and to type `factory-reset`. Then do [the first setup](#first-setup) again.
+If you know the password, **Factory reset**, on the **Firmware** page, erases every setting, password, energy total and the [history](user-guide.md#history). You are asked for the password and to type `factory-reset`. Then do [the first setup](#first-setup) again.
 
 ## You lost the installer password
 
