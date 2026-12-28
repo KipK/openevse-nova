@@ -38,7 +38,8 @@ use crate::shared::{
     APPLIER, CONSOLE_DONE, CONSOLE_REQ, CORE1_ALIVE, CORE1_WAKE, DOORBELL, ENERGY_READ, EVENTS,
     EnergyStep, GRID_SETTINGS, MQTT_READINGS, PUBLISH_REQ, REPLY_WAKE, SCREEN, SLOTS,
     SNAPSHOT_TO_CONFIG, STATUS_READING, STATUS_REQ, STATUS_WATCH_MS, SUBMIT_WAKE, StatusReading,
-    WALL_CLOCK, publish_state, store_grid_settings, store_schedule, take_schedule,
+    WALL_CLOCK, publish_rfid, publish_state, store_grid_settings, store_schedule, take_rfid,
+    take_schedule,
 };
 
 static CHARGER: StaticCell<Charger> = StaticCell::new();
@@ -77,6 +78,12 @@ pub fn build(config: &ConfigManager, hint: Option<StartHint>) -> &'static mut Ch
     // In place, on the static: a builder would move the `Charger` through this frame
     // (`m2-session-limits` D9).
     charger.restore_session(&config.boot_session(), config.boot_session_limit());
+    // Before the first turn, so before any frame (`m4-rfid` D4): the charger and the cell from one
+    // policy, with one set of revisions. An absent record is free access, an unreadable one requires
+    // a badge that nobody has.
+    let rfid = config.rfid_policy();
+    charger.restore_rfid(rfid);
+    publish_rfid(rfid, 0);
     let applier = api::installer::Applier::new(
         config.accepted_installer_max_ma(),
         config.installer_phases(),
@@ -168,7 +175,7 @@ impl Turn {
     /// D9), before the first frame of the turn. The holds are read just before and nothing awaits
     /// in between; `Slots` checks everything again in one step with the submission.
     fn installer_to_link(&mut self) {
-        self.hold_local_resume();
+        self.before_input();
         #[cfg(feature = "test-hooks")]
         let started = Instant::now();
         SLOTS.installer_to_link(self.charger, now_ms());
@@ -227,7 +234,7 @@ impl Turn {
         let Ok(request) = CONSOLE_REQ.try_receive() else {
             return;
         };
-        self.hold_update();
+        self.before_input();
         if let Err(outcome) = self.charger.console_submit(now_ms(), request) {
             console_done(outcome);
         }
@@ -253,17 +260,23 @@ impl Turn {
         }
     }
 
-    /// A front-button resume is held while a factory reset holds the latch (design D4, task 3.2),
-    /// and the update hold is given as it stands (below). Before every input call.
-    fn hold_local_resume(&mut self) {
+    /// What the charger is given before every input call, in this order and with no `.await` up to
+    /// that call:
+    /// - a front-button resume is held while a factory reset holds the latch (design D4, task 3.2);
+    /// - the update hold as it stands (below);
+    /// - the access by badge (`m4-rfid` D7), whose tap is judged by the two above.
+    ///
+    /// The `transmit` that follows the input call writes what a tap asked for.
+    fn before_input(&mut self) {
         self.charger.hold_local_resume(SLOTS.is_latched());
         self.hold_update();
+        observe_rfid(self.charger);
     }
 
     /// The firmware update hold, level-triggered like the latch above (change
     /// `m2-ota-not-while-charging`, design D2, A6): core 0's upload number, read from the table
-    /// just now, so no message can be lost and a raise is seen by the very next input call. Before
-    /// each input call and each queued command. A hold that outlived its bound is logged once.
+    /// just now, so no message can be lost and a raise is seen by the very next input call. A hold
+    /// that outlived its bound is logged once.
     fn hold_update(&mut self) {
         let upload = SLOTS.update_hold();
         if self.charger.hold_for_update(now_ms(), upload) {
@@ -278,7 +291,7 @@ impl Turn {
     /// the tick (the latch is read again before it: the UART writes in between can take ms).
     async fn feed(&mut self, rx: &[u8]) {
         if !rx.is_empty() {
-            self.hold_local_resume();
+            self.before_input();
             #[cfg(feature = "test-hooks")]
             let in_flight = self.charger.link().in_flight_sent_at_ms();
             self.charger.handle_bytes(now_ms(), rx);
@@ -287,8 +300,8 @@ impl Turn {
             self.transmit().await;
         }
         if let Some((mono_ms, unix_s)) = WALL_CLOCK.try_take() {
-            // An input call too (design D2): the hold as it stands, also when no bytes came.
-            self.hold_update();
+            // An input call too (design D2), also when no bytes came.
+            self.before_input();
             let now = now_ms();
             // Core 0 may have stamped the sample after this core read its time: never negative.
             let unix_now = unix_s.saturating_add(now.saturating_sub(mono_ms) / 1000);
@@ -299,9 +312,9 @@ impl Turn {
         self.tick().await;
     }
 
-    /// The charger's turn at the present time, the latch and the hold read just before.
+    /// The charger's turn at the present time, the levels read just before.
     async fn tick(&mut self) {
-        self.hold_local_resume();
+        self.before_input();
         self.ticked_ms = now_ms();
         self.charger.handle_tick(self.ticked_ms);
         self.transmit().await;
@@ -317,8 +330,9 @@ impl Turn {
                 // the command inside the critical section of `SLOTS.run` (up to 504 edges).
                 self.tick().await;
             }
-            // Before the time is read for the command: the hold applied at that time.
-            self.hold_update();
+            // Before the time is read for the command, the queue entry already taken: a change
+            // stored before the command was sent is in force for it.
+            self.before_input();
             let now = now_ms();
             let charger = &mut *self.charger;
             #[cfg(feature = "test-hooks")]
@@ -358,7 +372,7 @@ impl Turn {
         let Ok(doorbell) = DOORBELL.try_receive() else {
             return;
         };
-        self.hold_update();
+        self.before_input();
         let now = now_ms();
         let charger = &mut *self.charger;
         #[cfg(feature = "test-hooks")]
@@ -492,6 +506,16 @@ impl Turn {
         SLOTS.published(runs);
         SNAPSHOT_TO_CONFIG.signal(());
         self.next_publish_ms = now.saturating_add(PUBLISH_PERIOD_MS);
+    }
+}
+
+/// The cell of the access by badge into the charger (`m4-rfid` D7), never from inside the critical
+/// section of `SLOTS.run`. A plain function, as `follow_schedule`. The log names no badge.
+#[inline(never)]
+fn observe_rfid(charger: &mut Charger) {
+    let input = take_rfid();
+    if let Some(effect) = charger.observe_rfid(now_ms(), &input) {
+        info!("control: badge tap: {:?}", effect);
     }
 }
 

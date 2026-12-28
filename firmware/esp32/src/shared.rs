@@ -7,7 +7,8 @@
 //! Who writes what: core 1 publishes `SNAPSHOT`, `EVENTS`, `CORE1_ALIVE`, `CONSOLE_DONE` and the
 //! reply, config and submit wakes; core 0 pushes `DOORBELL`, `WALL_CLOCK`, `CONSOLE_REQ` and
 //! `PUBLISH_REQ`, then raises `CORE1_WAKE`; its user commands go through `command_queue`;
-//! `GRID_SETTINGS` and `SCREEN` are core 0's too, read by every turn with no wake. `ENERGY_READ`
+//! `GRID_SETTINGS` and `SCREEN` are core 0's too, read by every turn with no wake; so is the cell of
+//! the access by badge ([`take_rfid`]), with a wake for a tap and a stored change. `ENERGY_READ`
 //! is written by both, each only in the states it owns (its doc). Nothing here survives a reboot: a
 //! restart starts from the stored configuration.
 
@@ -18,11 +19,12 @@ use api::energy::GuAnswer;
 use api::installer::{Applier, Doorbell};
 use api::queue::{Slots, Ticket};
 use api::state::{ScheduleView, SheddingView, Snapshot, SolarView, VehicleView};
-use config::ConfigManager;
+use config::{ConfigManager, RfidShare};
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::channel::Channel;
 use embassy_sync::signal::Signal;
-use evse_core::charger::{Event, LimitValue, SessionLimitView};
+use embassy_time::Instant;
+use evse_core::charger::{Event, LimitValue, RfidInput, RfidPolicy, SessionLimitView};
 use evse_core::schedule::Schedule;
 use evse_core::screen::Facts;
 use evse_core::shedding::Settings as SheddingSettings;
@@ -31,6 +33,7 @@ use rapi::link::{
     ConsoleOutcome, ConsoleRequest, Health, Observed, Screen, Snapshot as LinkSnapshot,
 };
 
+use crate::config_task::read_config;
 use crate::raw_lock::CriticalSectionRawMutex as CS;
 
 /// The command reply slots, the factory-reset latch and the one installer command (both cores; its
@@ -198,6 +201,60 @@ pub fn take_schedule() -> (Option<Schedule>, bool) {
         s.set((schedule, false));
         (schedule, stored)
     })
+}
+
+/// The access by badge, 0 -> 1 (`m4-rfid` D7): what `Charger::observe_rfid` is given. The policy
+/// is written after a successful store only, the last poll and the tap by the reader task. Before
+/// `control::build` published the stored record: access required, no reader.
+static RFID: Mutex<CS, Cell<RfidShare>> = Mutex::new(Cell::new(RfidShare::CLOSED));
+
+/// One method of the shared [`RfidShare`], under its lock.
+fn with_rfid<R>(f: impl FnOnce(&mut RfidShare) -> R) -> R {
+    RFID.lock(|cell| {
+        let mut share = cell.get();
+        let result = f(&mut share);
+        cell.set(share);
+        result
+    })
+}
+
+/// Core 0 (and boot, before core 1 starts): the policy in force and the places emptied since the
+/// last call ([`RfidShare::publish`]).
+pub fn publish_rfid(policy: RfidPolicy, revoked: u16) {
+    with_rfid(|share| share.publish(policy, revoked));
+    CORE1_WAKE.signal(());
+}
+
+/// Core 1: the cell for this control turn, its revoked places and tap taken.
+pub fn take_rfid() -> RfidInput {
+    with_rfid(RfidShare::take)
+}
+
+/// Core 0, the reader task: a poll of the reader completed, with a badge or not.
+#[expect(dead_code, reason = "called by the reader task, m4-rfid 3.2")]
+pub fn rfid_polled() {
+    let now = Instant::now().as_millis();
+    with_rfid(|share| share.polled(now));
+}
+
+/// Core 0, the reader task: a badge was presented, outside a scan. `false`: no stored badge has this
+/// number, nothing is shared. Matched and shared with no `.await` in between, so the place is that
+/// of the list in force.
+#[expect(dead_code, reason = "called by the reader task, m4-rfid 3.2")]
+pub fn rfid_tap(number: &[u8]) -> bool {
+    let Some(slot) = read_config(|c| c.rfid().slot_of(number)).flatten() else {
+        return false;
+    };
+    let now = Instant::now().as_millis();
+    with_rfid(|share| share.tap(slot, now));
+    CORE1_WAKE.signal(());
+    true
+}
+
+/// Core 0: a scan for a new badge starts.
+#[expect(dead_code, reason = "called by the reader task, m4-rfid 3.2")]
+pub fn rfid_scan_started() {
+    with_rfid(RfidShare::scan_started);
 }
 
 /// A new `SNAPSHOT` for the `config` task (latest wins).

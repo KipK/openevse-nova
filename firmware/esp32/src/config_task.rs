@@ -26,7 +26,9 @@
 //!    [`SHEDDING_RESULT`], [`SOLAR_RESULT`], stored shedding or solar settings also reaching
 //!    core 1); the meter job waiters'
 //!    [`ENERGY_RESULT`] is fed under the very manager lock of `done` or `poll_write`, with the
-//!    meter's total as the job left it; no `.await` sits between a `done` and its delivery;
+//!    meter's total as the job left it; no `.await` sits between a `done` and its delivery, so a
+//!    stored access change reaches the cell of core 1 (`m4-rfid` D7) before a badge can be matched
+//!    with the new list;
 //! 4. once `reset_complete()`: a restart request, once ([`crate::restart`]);
 //! 5. the firmware update in progress (change `m1-ota`, [`crate::ota`]): one flash call, then
 //!    back to step 1, so the latest snapshot is observed and every configuration `Op` due runs
@@ -66,8 +68,8 @@ use static_cell::StaticCell;
 use crate::ota::{Mailbox, Next, ToConfig, Updater};
 use crate::raw_lock::CriticalSectionRawMutex as CS;
 use crate::shared::{
-    APPLIER, CONFIG_OBSERVED_AT, SLOTS, SNAPSHOT_TO_CONFIG, SUBMIT_WAKE, published_user,
-    store_grid_settings,
+    APPLIER, CONFIG_OBSERVED_AT, SLOTS, SNAPSHOT_TO_CONFIG, SUBMIT_WAKE, publish_rfid,
+    published_user, store_grid_settings,
 };
 use crate::storage::{self, Records};
 
@@ -206,6 +208,13 @@ fn change_config(f: &mut dyn FnMut(&mut ConfigManager)) {
 #[inline(never)]
 fn deliver(completion: Completion) {
     info!("config: {:?}", completion);
+    // Stored first, then shared with core 1, before the request is answered (`m4-rfid` D7). A
+    // failed store shares nothing.
+    if matches!(completion, Completion::RfidStored)
+        && let Some((policy, revoked)) = with_config(|c| (c.rfid_policy(), c.take_rfid_revoked()))
+    {
+        publish_rfid(policy, revoked);
+    }
     // Before the PUT is answered: a state or a GET after that sees the stored record's digest
     // (`m1-web-ui` D17). Taken here, not in a render path, so the record is copied only on a store.
     if matches!(completion, Completion::SystemStored) {
