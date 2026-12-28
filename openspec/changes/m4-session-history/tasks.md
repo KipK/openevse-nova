@@ -28,8 +28,14 @@
 
 ## 4. Hardware, without a vehicle
 
-- [ ] 4.1 Dev board with a simulated car: three sessions, one under 100 Wh; a restart during one; the power cut during a charge and just after an unplug. Check: the list and the dates, result noted here [L3]
-- [ ] 4.2 Test charger: update, empty tab, settings and free memory as before (72 KiB at least). Check: result noted here [L3]
+- [x] 4.1 Dev board with a simulated car: three sessions, one under 100 Wh; a restart during one; the power cut during a charge and just after an unplug. Check: the list and the dates, result noted here [L3]. Done 2026-12-28 on the owner's 4 MB board (ESP32 v1.0, `release esp32` `f698a0a`, simulated controller and car on its RAPI line, 32 A single-phase), dates as plugged in:
+  - the session left open by the older image: listed once at the first unplug, 1,877 Wh, date unknown;
+  - 110 Wh in 57 s: listed; 42 Wh: not listed;
+  - 127 Wh with a restart of Nova at 60 Wh: listed once, kept over another restart asked 10 s after the unplug;
+  - power cut by the owner during a charge (last seen 1,044 Wh or more): 982 Wh back, the charge went on, listed once with 1,030 Wh;
+  - power cut by the owner less than 1 s after the unplug, before the close was saved: listed once with its last save, 567 Wh in 296 s;
+  - one more restart: the same five sessions
+- [x] 4.2 Test charger: update, empty tab, settings and free memory as before (72 KiB at least). Check: result noted here [L3]. Done 2026-12-28 on 192.168.1.147 (`f698a0a`, controller D9.0.0.legacy): updated from `65bda37`, the tab shows an empty list, no setting changed and the total is the same (534,720 Wh). Free heap 81,892 B with one page open and 75,060 B with two, the same as before the update; lowest seen in the first 2 min 74,228 B (72 KiB = 73,728 B). Main stack 18,204 of 33,952 B
 
 ## 5. End
 
