@@ -85,10 +85,11 @@ GPIO22 does not exist on ESP32-S3: only the hardware `esp32` images hold the dri
 
 The driver is Nova's own, on `embedded-hal-async`, with no new dependency. The only established crate, `pn532` 0.5.0 (MIT OR Apache-2.0), was read and set aside: its async mode keeps the I2C transfers blocking, waits for the reader in a loop with no pause and no deadline, and its frame parser is private. Nova needs five commands: firmware version, `SAMConfiguration`, retries, field on or off, and one card search.
 
-Match on core 0 and share one cell with control: both flags, record health, time of the last completed poll, revoked slots, and one tap (slot and time). No queue: the latest tap wins and control refuses a start older than 1000 ms. A list edit or a scan clears the tap under the same lock. Control reads the cell every turn and before each command, so a stored policy is in force for the next Resume. It never waits for I/O.
+Match on core 0 and share one cell with control: both flags, record health, time of the last completed poll, revoked slots, and one tap (slot and time). No queue: the latest tap wins and control refuses a start older than 1000 ms. The start of a scan clears the tap under the same lock, and so does an edit that changes its slot; any other edit leaves it, since it may be a stop. Control reads the cell every turn and before each command, so a stored policy is in force for the next Resume. It never waits for I/O.
 
 - A revision goes with each flag. A change of the required one drops any grant, a change of the remote start one drops a remote grant only, so off then on between two turns cannot keep one. A stored change that alters neither flag moves no revision.
-- Under one lock, control takes the revision and the revoked slots before the tap. Core 0 matches and publishes with no `.await` between.
+- Under one lock, control takes the revision and the revoked slots before the tap, and clears the last two. Revoked slots add up until taken. For a command it takes the queue entry first, then the cell.
+- Core 0 publishes a change only after its store succeeded. Core 0 matches and publishes with no `.await` between.
 - Times are `u64` ms of the common clock. A time later than the one control read has age 0.
 - The cell and the `Charger` start as access required, remote start off, reader not ready, until boot has read the record; an absent record means free access.
 - A tap or an edit raises `CORE1_WAKE`.
