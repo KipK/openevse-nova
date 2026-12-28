@@ -24,7 +24,7 @@
 ## 3. Emulator
 
 - [x] 3.1 One test file: a session listed after the unplug, kept over a restart in the middle of a charge, one 10 s after the unplug and a later one, a power cut just after the unplug, an Off sent during the meter store that makes a row due (stored before the row), a restart asked while a row is written, an update, a factory reset. The L2 tests of the restart and of the reset that use `config-delay` pass too. Check: the file passes [L2]. Done 2026-12-28: `test_session_history.py`, 8 tests, 6 min 24 s, with a hook `/debug/history-hold`; the Off case fails when the return for a waiting snapshot is removed. Two faults of that return found and fixed: it applied during a factory reset (a held restart then went first), and after every write (under `config-delay` the meter flush missed the restart bound, `test_session_limit.py`): it now applies only while a row may start. Restart, reset, meter, limit, image and churn tests that use `config-delay` pass. `release esp32` 1,315,040 B (headroom 107,824); main stack high-water 18,220 of 89,000 B, lowest free heap 55,156 B
-- [ ] 3.2 `tools/check.sh` on the merged tree. Check: every job passes [L1, L2]
+- [x] 3.2 `tools/check.sh` on the merged tree. Check: every job passes [L1, L2]. Done 2026-12-28: all passed in 1,171 s (soak, host, api, ui, firmware, l2, help)
 
 ## 4. Hardware, without a vehicle
 
