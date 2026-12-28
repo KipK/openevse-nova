@@ -18,7 +18,7 @@
 
 ## 3. Hardware, without a vehicle
 
-- [ ] 3.1 Test charger, with the owner's agreement to restart it: a setting changed, then a restart at once; the setting is kept and the restart is as quick as before. Check: result noted here [L3]
+- [x] 3.1 Test charger, with the owner's agreement to restart it: a setting changed, then a restart at once; the setting is kept and the restart is as quick as before. Check: result noted here [L3]. Done 2026-12-28 on 192.168.1.147 (`ee824fe`, controller D9.0.0.legacy, no vehicle): the brightness of the light at rest changed from 5 to 6 % with a restart asked 30 ms later: kept; the page answers again 3.4 s after the request; the same back to 5 %. The time before this change was not measured
 
 ## Workflow follow-up
 

@@ -95,15 +95,15 @@ The history SHALL NOT change a charge, a pause, a limit, a command or the times 
 - **THEN** Nova starts and charges normally, and the list holds the sessions since the start
 
 #### Scenario: Restart asked after an unplug
-- **WHEN** a restart is asked 10 s after a session closed, with no user write pending and storage at its usual speed
-- **THEN** the session is stored before the restart, within the existing 2000 ms limit of a restart
+- **WHEN** a restart is asked 10 s after a session closed, with no user write pending and flash writes succeeding
+- **THEN** the session is stored before the restart, within the 10000 ms limit of a restart
 
 #### Scenario: Restart with little time left
-- **WHEN** a restart was asked, a session waits to be stored and less than 1400 ms of the 2000 ms are left
+- **WHEN** a restart was asked, a session waits to be stored and less than 5000 ms of the 10000 ms are left
 - **THEN** no flash operation of the history starts
 
 #### Scenario: Off during the last write before a restart
-- **WHEN** a restart was asked, a write of the history starts with 1400 ms left and mode Off is commanded during it
+- **WHEN** a restart was asked, a write of the history starts with 5000 ms left and mode Off is commanded during it
 - **THEN** mode Off is stored before the restart
 
 #### Scenario: Data partition that cannot be read at boot

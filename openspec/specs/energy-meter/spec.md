@@ -112,7 +112,7 @@ At start, Nova SHALL restore the total energy, the session energy, the session c
 - **THEN** a new session opens at 0 Wh
 
 ### Requirement: The meter is saved every 5 minutes while it changes
-While its values changed since the last save, Nova SHALL save the meter when 300 s have passed since the last save attempt, and also at a session close, once before a restart Nova initiates (not during a factory reset nor when storage is slow or a user write is pending), and on a reset or an import. A meter save SHALL be the lowest-priority configuration write and SHALL never delay a stored Off beyond the bounds of the `config` capability.
+While its values changed since the last save, Nova SHALL save the meter 300 s after the last save attempt, at a session close, on a reset or an import, and once before a restart Nova initiates, after every user write. That last save SHALL NOT start during a factory reset, with read-only storage or with less than 5000 ms of the restart's limit left. A meter save SHALL be the lowest-priority configuration write and SHALL never delay a stored Off beyond the bounds of the `config` capability.
 
 #### Scenario: Long charge
 - **WHEN** a charge runs for 3600 s with the vehicle plugged before and after it
@@ -127,11 +127,15 @@ While its values changed since the last save, Nova SHALL save the meter when 300
 - **THEN** no meter save happens
 
 #### Scenario: Installer restart during a charge
-- **WHEN** an installer restarts Nova 200 s after the last save during a charge, with no user write pending and storage not slowed (last store at most 700 ms)
+- **WHEN** an installer restarts Nova 200 s after the last save during a charge, with no user write pending
 - **THEN** one meter save is attempted before the restart, within the restart's bound
 
 #### Scenario: Restart with slow storage
-- **WHEN** a restart is requested while the last store took more than 700 ms
+- **WHEN** an installer restarts Nova during a charge, with no user write pending, after a store that took 3300 ms
+- **THEN** one meter save is attempted before the restart
+
+#### Scenario: Restart with little time left for the meter
+- **WHEN** a restart was asked and less than 5000 ms of its limit are left once the user writes are stored
 - **THEN** no meter save is started for the restart, and the energy since the last save is lost
 
 #### Scenario: Factory reset during a charge
