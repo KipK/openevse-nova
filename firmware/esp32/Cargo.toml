@@ -114,6 +114,9 @@ rapi = { path = "../../crates/rapi" }
 evse-core = { path = "../../crates/evse-core" }
 api = { path = "../../crates/api" }
 config = { path = "../../crates/config" }
+# The badge reader's interface, PN532 driver and presentation filter (`m4-rfid` D7): part of this
+# repository, no_std, no alloc, no dependency the image did not have.
+badge-reader = { path = "../../crates/badge-reader" }
 # The one flash owner (design D7). Already in the tree through esp-bootloader-esp-idf (same
 # version); named here for `FlashStorage`. Its default `critical-section` feature runs every ROM
 # flash call with interrupts off.

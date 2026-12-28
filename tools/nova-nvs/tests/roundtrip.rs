@@ -7,7 +7,9 @@ use std::task::{Context, Poll, Waker};
 use config::{classify_nvs, ConfigManager, NvsContent, PinStatus, RecordKey, NVS_SECTOR_SIZE};
 use evse_core::charger::Mode;
 use evse_core::shedding::{Fallback, Settings};
-use nova_nvs::{build_image, cli, inspect_image, load_records, Spec, SystemSpec};
+use nova_nvs::{
+    build_image, cli, inspect_image, load_records, Spec, SystemSpec, RFID_FIXTURE_BADGES,
+};
 use nvs_map::{RamFlash, RecordMap};
 
 /// The `nvs` partition of `partitions/min_spiffs.csv`.
@@ -721,6 +723,65 @@ fn inspect_shows_no_badge_number_nor_name() {
         lines.contains(&"Rfid: ok, 0x80 (520 B)".to_string()),
         "{lines:?}"
     );
+}
+
+/// m4-rfid 3.2: `--rfid` writes the access record with the two test badges, which a boot reads
+/// back; neither the output nor `inspect` shows a number or a name.
+#[test]
+fn rfid_fixtures_are_read_back_and_show_no_badge() {
+    for (value, required, remote_start) in [
+        ("free", false, false),
+        ("required", true, false),
+        ("remote", true, true),
+    ] {
+        let out = temp(&format!("rfid-{value}.bin"));
+        let printed = run(
+            &[
+                "provision",
+                "--out",
+                &out,
+                "--size",
+                "0x5000",
+                "--rfid",
+                value,
+            ],
+            "",
+        )
+        .unwrap();
+        let image = std::fs::read(&out).unwrap();
+        let manager = manager(&image);
+        let rfid = manager.rfid();
+        assert_eq!(
+            (rfid.required(), rfid.remote_start()),
+            (required, remote_start)
+        );
+        for (name, number) in RFID_FIXTURE_BADGES {
+            assert!(rfid.slot_of(number).is_some(), "{name}");
+        }
+        let lines = inspect_image(&image).unwrap().join("\n");
+        for text in [&printed, &lines] {
+            for hidden in ["Test A", "Test B", "04a1b2c3", "5a6b7c8d", "04, a1"] {
+                assert!(
+                    !text.to_lowercase().contains(&hidden.to_lowercase()),
+                    "{text}"
+                );
+            }
+        }
+    }
+    let out = temp("rfid-bad.bin");
+    assert!(run(
+        &[
+            "provision",
+            "--out",
+            &out,
+            "--size",
+            "0x5000",
+            "--rfid",
+            "on"
+        ],
+        ""
+    )
+    .is_err());
 }
 
 /// m3-vehicle-data 2.4: the `--vehicle-*` flags write the vehicle record, which a boot reads back;

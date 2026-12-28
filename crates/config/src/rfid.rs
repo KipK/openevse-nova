@@ -117,6 +117,38 @@ impl RfidSettings {
             .map(|(slot, b)| (slot, b.name()))
     }
 
+    /// The place a new badge called `name` would take, `number` being unknown until it is
+    /// presented.
+    pub(crate) fn place_for(&self, name: &str, number: Option<&[u8]>) -> Result<usize, RfidError> {
+        if self.slot_named(name).is_some() {
+            return Err(RfidError::NameTaken);
+        }
+        if number.is_some_and(|n| self.slot_of(n).is_some()) {
+            return Err(RfidError::Known);
+        }
+        let free = self.badges.iter().position(Badge::is_empty);
+        free.ok_or(RfidError::Full)
+    }
+
+    /// A list built by the rules of the changes, for `tools/nova-nvs`: the firmware changes the
+    /// stored one only through the [`ConfigManager`](crate::ConfigManager).
+    pub fn with_badges(
+        required: bool,
+        remote_start: bool,
+        badges: &[(&str, &[u8])],
+    ) -> Result<RfidSettings, RfidError> {
+        let mut settings = RfidSettings::default();
+        for &(name, number) in badges {
+            let badge = Badge::new(number, name).map_err(RfidError::Invalid)?;
+            settings = RfidJob::Add(badge).apply(&settings, false)?.0;
+        }
+        let flags = RfidJob::Flags {
+            required,
+            remote_start,
+        };
+        Ok(flags.apply(&settings, false)?.0)
+    }
+
     pub(crate) fn slot_named(&self, name: &str) -> Option<usize> {
         self.badges
             .iter()
@@ -253,14 +285,10 @@ impl RfidJob {
         let mut revoked = 0;
         match self {
             &RfidJob::Add(badge) => {
-                if next.slot_named(badge.name()).is_some() {
-                    return Err(RfidError::NameTaken);
+                let place = next.place_for(badge.name(), Some(badge.number()))?;
+                if let Some(free) = next.badges.get_mut(place) {
+                    *free = badge;
                 }
-                if next.slot_of(badge.number()).is_some() {
-                    return Err(RfidError::Known);
-                }
-                let free = next.badges.iter_mut().find(|b| b.is_empty());
-                *free.ok_or(RfidError::Full)? = badge;
             }
             RfidJob::Remove(name) => {
                 let slot = next.slot_named(name).ok_or(RfidError::UnknownName)?;

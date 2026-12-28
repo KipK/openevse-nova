@@ -14,7 +14,8 @@
 //! /api/v1/installer/solar` (`m2-solar-divert`: the shedding flow, answered by `SOLAR_RESULT`),
 //! `POST /api/v1/installer/wifi-scan` (`m1-web-ui` task 3.2, answered by `scan.rs`: it holds no
 //! lock and never waits on the radio), the controller's own settings and its restart (answered by
-//! `controller_path`), and the `installer_submit` task.
+//! `controller_path`), the access by badge (`installer/rfid`, `m4-rfid`: the access check and the
+//! PUT lock here, the rest in `rfid_path`), and the `installer_submit` task.
 //!
 //! Access (`m3-settings-by-subject` D1, D2): [`answer`] checks the access that the route table gave
 //! the call, once, before anything else: an open page of the route, else 409 or a live session or
@@ -83,6 +84,7 @@ use config::wifi::StageTry;
 use config::{Installer, SystemConfig};
 use embassy_futures::select::select;
 use embassy_sync::mutex::{Mutex, MutexGuard};
+use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 
 use crate::config_task::{
@@ -94,6 +96,7 @@ use crate::energy_path;
 use crate::mqtt;
 use crate::raw_lock::CriticalSectionRawMutex;
 use crate::revision;
+use crate::rfid_path;
 use crate::scan;
 use crate::shared::{APPLIER, CORE1_WAKE, DOORBELL, MQTT_READINGS, SLOTS, SUBMIT_WAKE};
 use crate::storage;
@@ -257,7 +260,7 @@ pub async fn answer(
             return render_mqtt_now(render_put_mqtt, Ok(()), buf);
         }
         InstallerCall::PutMqtt(gated) => {
-            let _serialised = begin_mqtt_put(buf, || {
+            let _serialised = begin_put(&mqtt::RESULT, buf, || {
                 let update = gated.open(&authorized)?;
                 with_config(|c| stage_mqtt(c, &SLOTS, update, storage::device_id()))
                     .unwrap_or(Err(ApiError::Busy))
@@ -270,7 +273,7 @@ pub async fn answer(
             return render_mqtt_now(render_put_measurements, Ok(()), buf);
         }
         InstallerCall::PutMeasurements(gated) => {
-            let _serialised = begin_mqtt_put(buf, || {
+            let _serialised = begin_put(&mqtt::RESULT, buf, || {
                 let update = gated.open(&authorized)?;
                 with_config(|c| stage_measurements(c, &SLOTS, update))
                     .unwrap_or(Err(ApiError::Busy))
@@ -284,7 +287,7 @@ pub async fn answer(
             return render_vehicle_now(Ok(()), buf);
         }
         InstallerCall::PutVehicle(gated) => {
-            let _serialised = begin_mqtt_put(buf, || {
+            let _serialised = begin_put(&mqtt::RESULT, buf, || {
                 let settings = gated.open(&authorized)?;
                 with_config(|c| stage_vehicle(c, &SLOTS, settings)).unwrap_or(Err(ApiError::Busy))
             })?;
@@ -349,6 +352,42 @@ pub async fn answer(
             gated.open(&authorized)?;
             return energy_path::reset(buf).await;
         }
+        // The access by badge (`m4-rfid` D6): `rfid_path` renders it. A change has the flow of the
+        // MQTT resources.
+        InstallerCall::GetRfid(gated) => {
+            gated.open(&authorized)?;
+            return rfid_path::document(Ok(()), buf);
+        }
+        InstallerCall::PutRfid(gated) => {
+            let _serialised = begin_put(&rfid_path::RESULT, buf, || {
+                let update = gated.open(&authorized)?;
+                rfid_path::set_flags(update.required, update.remote_start)
+            })?;
+            let result = rfid_path::RESULT.wait().await;
+            return rfid_path::document(result, buf);
+        }
+        InstallerCall::RemoveBadge(gated) => {
+            let _serialised = begin_put(&rfid_path::RESULT, buf, || {
+                rfid_path::remove(&gated.open(&authorized)?.name)
+            })?;
+            let result = rfid_path::RESULT.wait().await;
+            return rfid_path::document(result, buf);
+        }
+        // The addition: its store is the reader task's to start, so nothing is waited for here.
+        InstallerCall::ScanBadge(gated) => {
+            let badge = gated.open(&authorized)?;
+            // Before the wait starts: its answer must fit.
+            if buf.len() < STATE_BUF {
+                return Err(ApiError::Busy);
+            }
+            rfid_path::start_scan(&badge.name)?;
+            return rfid_path::document(Ok(()), buf);
+        }
+        InstallerCall::CancelScan(gated) => {
+            gated.open(&authorized)?;
+            rfid_path::cancel_scan();
+            return rfid_path::document(Ok(()), buf);
+        }
         // The controller's own settings and its restart: `controller_path` renders them.
         InstallerCall::GetController(gated) => {
             return controller_path::show(gated.open(&authorized)?, buf);
@@ -380,13 +419,14 @@ fn solar_now() -> Result<(evse_core::solar::Settings, u16), ApiError> {
     read_config(|c| (c.solar(), c.shedding().refresh_delay_s)).ok_or(ApiError::Busy)
 }
 
-/// A PUT of either part of the MQTT record, or of the vehicle record, up to the wait for
-/// `mqtt::RESULT`. The returned guard is held until that verdict: with it, and with the manager
-/// refusing a second job of either record while one is staged, a PUT only ever reads its own. A
-/// function of its own so the parsed settings (about 500 B) are never held in the handler's future
-/// across its `.await`.
+/// A PUT of either part of the MQTT record, of the vehicle record or a change of the access by
+/// badge, up to the wait for its verdict in `verdict` (`mqtt::RESULT`, `rfid_path::RESULT`). The
+/// returned guard is held until that verdict: with it, and with the manager refusing a second job
+/// of the record while one is staged, a PUT only ever reads its own. A function of its own so the
+/// parsed settings (about 500 B) are never held in the handler's future across its `.await`.
 #[inline(never)]
-fn begin_mqtt_put(
+fn begin_put(
+    verdict: &Signal<CriticalSectionRawMutex, Result<(), ApiError>>,
     buf: &[u8],
     stage: impl FnOnce() -> Result<(), ApiError>,
 ) -> Result<PutGuard, ApiError> {
@@ -397,7 +437,7 @@ fn begin_mqtt_put(
         return Err(ApiError::Busy);
     }
     let serialised = PUT_LOCK.try_lock().map_err(|_| ApiError::Busy)?;
-    mqtt::RESULT.reset();
+    verdict.reset();
     stage()?;
     CONFIG_WAKE.signal(());
     Ok(serialised)

@@ -27,9 +27,18 @@ const MAX_LINE: usize = 320;
 
 static LOGGER: PipeLogger = PipeLogger;
 
+/// What the UART drain has not sent yet (115,200 baud carries 11.5 B/ms). A boot logs about 4 KiB
+/// in its first 150 ms (L2), the storage lines and then the RAPI handshake. The classic chip has no
+/// RAM for that since `m4-rfid` (design D7): 2 KiB there, so the UART copy of a boot loses part of
+/// the handshake lines, which the console ring keeps. The esp32s3 has the RAM and keeps 4 KiB.
 #[cfg(not(feature = "emu-console-uart0"))]
-static LOG_PIPE: embassy_sync::pipe::Pipe<crate::raw_lock::CriticalSectionRawMutex, 4096> =
-    embassy_sync::pipe::Pipe::new();
+const LOG_PIPE_BYTES: usize = if cfg!(feature = "esp32") { 2048 } else { 4096 };
+
+#[cfg(not(feature = "emu-console-uart0"))]
+static LOG_PIPE: embassy_sync::pipe::Pipe<
+    crate::raw_lock::CriticalSectionRawMutex,
+    LOG_PIPE_BYTES,
+> = embassy_sync::pipe::Pipe::new();
 
 /// The console ring. Statics are zero-initialised, so it lives in `.bss` (4 KiB plus a few words).
 static RING: Mutex<RefCell<Ring>> = Mutex::new(RefCell::new(Ring::new()));

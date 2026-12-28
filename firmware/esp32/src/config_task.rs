@@ -215,6 +215,8 @@ fn deliver(completion: Completion) {
     {
         publish_rfid(policy, revoked);
     }
+    // To the addition that waits for this store, else to the page that staged it (`api::rfid`).
+    crate::rfid_path::completed(&completion);
     // Before the PUT is answered: a state or a GET after that sees the stored record's digest
     // (`m1-web-ui` D17). Taken here, not in a render path, so the record is copied only on a store.
     if matches!(completion, Completion::SystemStored) {

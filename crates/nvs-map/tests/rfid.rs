@@ -7,7 +7,8 @@ use core::pin::pin;
 use core::task::{Context, Poll, Waker};
 
 use config::{encode, ConfigManager, Op, Record, RecordKey, Step, NVS_SECTOR_SIZE};
-use nvs_map::{RamFlash, RecordMap};
+use evse_core::charger::Mode;
+use nvs_map::{map_code, RamFlash, RecordMap};
 
 const LEN: usize = 5 * NVS_SECTOR_SIZE;
 const GOLDEN: &[u8] = include_bytes!("../../config/tests/golden/rfid_80.bin");
@@ -213,4 +214,194 @@ fn a_collection_that_copies_the_list_never_loses_it() {
             assert!(!wrong(&read, GOLDEN, GOLDEN), "{at} bit {bit}: {read:?}");
         }
     }
+}
+
+/// Stores of another record until `map` has erased 6 pages, checking `read` after each store.
+fn collect(map: &mut Map, read: &Read) {
+    let erases = map.flash().stats().erases;
+    for i in 0u32.. {
+        block_on(map.store(RecordKey::System, &[0x40 + (i % 2) as u8; 200])).unwrap();
+        assert_eq!(reboot(map.flash().bytes()), *read, "store {i}");
+        if map.flash().stats().erases >= erases + 6 {
+            break;
+        }
+    }
+}
+
+/// An image that does not yet keep the RFID record, as every image before its mark.
+fn trial(image: Vec<u8>) -> Map {
+    RecordMap::new(RamFlash::new(image), 0..LEN as u32).unwrap()
+}
+
+/// The only RFID item, the newest of the map, damaged, then an update boots: before the mark it
+/// gets a poison like a kept record, so no collection leaves free access.
+#[test]
+fn a_damaged_only_record_stays_unreadable_on_a_trial_image() {
+    // The first store of a blank map: no tombstone of its own kind before it.
+    let mut map = map_on(vec![0xFF; LEN]);
+    block_on(map.store(RecordKey::Rfid, GOLDEN)).unwrap();
+    let image = map.flash().bytes().to_vec();
+    let [at] = <[usize; 1]>::try_from(copies(&image, GOLDEN)).expect("one item");
+    // A data byte, one key byte, the other key byte.
+    for offset in [Some(at + 10), at.checked_sub(3), at.checked_sub(4)] {
+        let mut damaged = image.clone();
+        damaged[offset.unwrap()] ^= 1;
+        let unreadable = Read::Record(Vec::new());
+        let mut map = trial(damaged.clone());
+        assert_eq!(reboot(map.flash().bytes()), unreadable);
+        collect(&mut map, &unreadable);
+        // A factory reset still erases it.
+        let mut map = trial(damaged);
+        block_on(map.erase(RecordKey::Rfid)).unwrap();
+        assert_eq!(reboot(map.flash().bytes()), Read::Absent);
+        collect(&mut map, &Read::Absent);
+    }
+}
+
+/// A unit that never had badges: damage that names every record gives it no RFID item.
+#[test]
+fn damage_that_names_no_record_exactly_gives_no_rfid_item() {
+    let mut map = trial(vec![0xFF; LEN]);
+    let value = [0x12; 30];
+    block_on(map.store(RecordKey::User, &value)).unwrap();
+    let mut image = map.flash().bytes().to_vec();
+    let [at] = <[usize; 1]>::try_from(copies(&image, &value)).expect("one item");
+    // Both key bytes: before the body are the padding and the frame's code, then the crate's key.
+    let user = map_code(RecordKey::User);
+    for byte in image[at - 8..at].iter_mut().filter(|b| **b == user) {
+        *byte = 0x80;
+    }
+    let mut map = trial(image);
+    // While the damaged item is there, every record reads as unreadable.
+    assert_eq!(reboot(map.flash().bytes()), Read::Record(Vec::new()));
+    for i in 0..400u32 {
+        block_on(map.store(RecordKey::System, &[0x40 + (i % 2) as u8; 200])).unwrap();
+    }
+    assert!(map.flash().stats().erases > 5);
+    assert_eq!(reboot(map.flash().bytes()), Read::Absent);
+}
+
+/// Accepted residual (design, Risks): the trailer 0x00 of the last written item read as 0xFF is a
+/// cut store, so the previous version is used, none for a first store.
+#[test]
+fn residual_a_trailer_read_as_erased_gives_the_previous_record() {
+    let new = after_a_removal();
+    for (before, read) in [
+        (Some(GOLDEN), Read::Record(GOLDEN.to_vec())),
+        (None, Read::Absent),
+    ] {
+        let mut map = map_on(vec![0xFF; LEN]);
+        if let Some(record) = before {
+            block_on(map.store(RecordKey::Rfid, record)).unwrap();
+        }
+        block_on(map.store(RecordKey::Rfid, &new)).unwrap();
+        let mut image = map.flash().bytes().to_vec();
+        let at = *copies(&image, &new).last().unwrap();
+        assert_eq!(image[at + new.len()], 0x00, "the trailer");
+        image[at + new.len()] = 0xFF;
+        assert_eq!(reboot(&image), read);
+    }
+}
+
+/// Accepted residual (design, Risks): the record damaged on the page a collection is emptying,
+/// before its copy, leaves no record. A double fault.
+#[test]
+fn residual_damage_during_a_migration_leaves_no_record() {
+    let other = [0x33; 200];
+    let mut map = map_on(vec![0xFF; LEN]);
+    block_on(map.store(RecordKey::Rfid, GOLDEN)).unwrap();
+    let image = loop {
+        let image = map.flash().bytes().to_vec();
+        block_on(map.store(RecordKey::System, &other)).unwrap();
+        let before = copies(&image, GOLDEN);
+        let after = copies(map.flash().bytes(), GOLDEN);
+        if after.iter().any(|at| !before.contains(at)) {
+            break image;
+        }
+    };
+    let [at] = <[usize; 1]>::try_from(copies(&image, GOLDEN)).expect("one item");
+    let mut absent = 0;
+    for cut in 0.. {
+        let mut map = map_on(image.clone());
+        map.flash().cut_after = Some(cut);
+        if block_on(map.store(RecordKey::System, &other)).is_ok() {
+            break;
+        }
+        let mut cut_image = map.flash().bytes().to_vec();
+        // Only while the original is the one copy, and not erased yet.
+        if copies(&cut_image, GOLDEN) != [at] {
+            continue;
+        }
+        cut_image[at + 10] ^= 1;
+        match reboot(&cut_image) {
+            Read::Absent => absent += 1,
+            read => assert!(!wrong(&read, GOLDEN, GOLDEN), "cut {cut}: {read:?}"),
+        }
+    }
+    assert!(absent > 0);
+}
+
+/// Every record the map at `image` gives the manager.
+fn manager(image: &[u8]) -> ConfigManager {
+    let mut map = map_on(image.to_vec());
+    let mut seen = Vec::new();
+    block_on(map.load(|k, b| seen.push((k, b.to_vec())))).expect("loads");
+    let stored: Vec<(RecordKey, &[u8])> = seen.iter().map(|(k, b)| (*k, b.as_slice())).collect();
+    ConfigManager::load(&stored, [1, 2, 3])
+}
+
+/// A factory reset of a unit that requires a badge, cut after each step: until the badges are
+/// erased they are required, and from the first step on the stored mode is Off.
+#[test]
+fn a_factory_reset_cut_after_any_step_stays_off() {
+    let records: [(RecordKey, &[u8]); 4] = [
+        (
+            RecordKey::User,
+            include_bytes!("../../config/tests/golden/user_80.bin"),
+        ),
+        (
+            RecordKey::Installer,
+            include_bytes!("../../config/tests/golden/installer_80.bin"),
+        ),
+        (
+            RecordKey::Credentials,
+            include_bytes!("../../config/tests/golden/credentials_80.bin"),
+        ),
+        (RecordKey::Rfid, GOLDEN),
+    ];
+    let mut map = map_on(vec![0xFF; LEN]);
+    for (key, record) in records {
+        block_on(map.store(key, record)).unwrap();
+    }
+    let mut config = manager(map.flash().bytes());
+    assert!(config.rfid_policy().required);
+    config.factory_reset(0);
+    let (mut steps, mut erased) = (0, false);
+    while !config.reset_complete() {
+        match config.poll_write(0) {
+            Some(Step::Run(op)) => {
+                block_on(map.perform(&op)).unwrap();
+                config.done(0, op.key(), true);
+                erased |= matches!(
+                    op,
+                    Op::Erase {
+                        key: RecordKey::Rfid
+                    }
+                );
+                steps += 1;
+                let after = manager(map.flash().bytes());
+                let policy = after.rfid_policy();
+                assert!(policy.record_ok, "step {steps}");
+                assert_eq!(policy.required, !erased, "step {steps}");
+                // Off until the user record is erased, then a unit never commissioned.
+                assert!(
+                    after.boot_settings().mode == Mode::Off || !after.is_commissioned(),
+                    "step {steps}"
+                );
+            }
+            Some(Step::Report(_)) => {}
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(erased && steps > 1);
 }

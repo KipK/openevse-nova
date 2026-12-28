@@ -19,6 +19,8 @@ SECONDS = {
     "test_schedule": 2400,  # measured on a developer host, 2026-12-28: its slots count in real time
     "test_vehicle": 300,  # measured on a developer host, 2026-12-26
     "test_session_history": 390,  # measured on a developer host, 2026-12-28
+    "test_rfid": 300,  # measured on a developer host, 2026-12-28: minimum off times count in real time
+    "test_rfid_admin": 300, "test_rfid_remote": 250, "test_rfid_faults": 700, "test_rfid_load": 600, "test_rfid_ota": 250,
     "test_restart_without_button": 250,  # measured on a developer host, 2026-12-27
     # measured on a developer host, 2026-12-27: restarts 60 s apart and the 30 s minimum off time count in real time
     "test_controller_faults": 370, "test_controller_restart": 200, "test_controller_settings": 160,

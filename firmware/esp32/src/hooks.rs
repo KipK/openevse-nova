@@ -25,6 +25,7 @@
 //! | `POST /debug/heap-leave {"bytes":0\|16384..=262144}` | hold heap in 1 KiB pieces until at most that many bytes (plus one piece) are free, or release it all (`0`): a store and requests at low heap, for the Off latency tests (design D7, D14) |
 //! | `POST /debug/flash-hold {"mode":"ipc"\|"rtc"\|"unheld"}` | how core 1 is kept off the flash (`flash.rs` module doc, bench diagnostics): `ipc` the built-in hold (default), `rtc` the first design's RTC stall (reproduces the 2026-12-12 hang), `unheld` reads with core 1 running |
 //! | `POST /debug/join-restart-delay {"s":5..=300}` | the unattended restart after a setup join comes that long after the joins that follow instead of 300 s (`m1-setup-network` task 3.5, for L2 4.2 and 4.4) |
+//! | `POST /debug/rfid {"badge":"<hex>"\|null,"reader":"ok"\|"failed"\|"stalled"}` | only in the images with the simulated reader (`rfid::sim`; 404 on a classic ESP32 test image, which has the real one): replaces what is in front of the reader and how it behaves. `badge` is a number of 4, 7 or 10 bytes in hex, absent or `null` for an empty field; `reader` is `ok` when absent, `failed` fails every poll as a stuck bus line does (with its 50 ms of blocking), `stalled` never ends the poll. The number is not logged and not echoed |
 //! | `POST /debug/mqtt {"ack_delay_ms":0..=2000,"trace":0\|1}` | the MQTT task waits that long after each publish, as behind a broker that acknowledges late (`m3-mqtt-discovery` A23); with `trace` 1 it logs each publish's time (`mqtt: published in <us> us`) and each measurement message as it is decoded (`mqtt: decoded <payload>`) |
 //! | `POST /debug/stats-reset` | zero every worst-case figure |
 //! | `GET /debug/stats` | the captive answers of the access point since boot (`captive.http` redirects chosen, `captive.dns` answers built; not reset), the longest join staging (`join.stage_worst_us`, its critical section, since boot), worst RAPI gap and round trip, worst `Slots::run` and `Applier::run`, worst snapshot age at serve time, stacks, heap, longest flash operation, parked write/erase calls with their core-1 turn waits (calls without a turn, longest wait) and parked reads (count, longest), the longest core-0 executor lag (`core0_lag_worst_us`, a 10 ms probe tick) and the longest time its thread was ready but off the CPU (`core0_wait_worst_us`, esp-rtos trace hooks), the longest store since the reset split into flash calls, D7 pacing, yields, the cache's own read service, preemption by other threads, failed attempts to hold core 1 and the rest, with its logical and flash reads and longest stretch without an await (`store_worst`, µs; every store's split is also logged), counters (`ops`, `reads`, `holds` and `hold_answer_sum_us` count since boot and are not reset: per-store figures are the differences of the `config: store` lines), WebSocket clients (the erase counters by partition are in `/api/v1/info`, every image) |
@@ -44,6 +45,8 @@ use api::console::{CONSOLE_LINE_MAX, PIECE, Piece, Start};
 use api::error::ApiError;
 use api::guard::MAX_BODY;
 use api::render::Reply;
+#[cfg(not(rfid_driver))]
+use badge_reader::{BadgeNumber, MAX_NUMBER_BYTES};
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_time::{Duration, Instant, Timer};
 use embedded_storage_async::nor_flash::{NorFlash, ReadNorFlash};
@@ -1123,6 +1126,43 @@ fn contains(body: &[u8], needle: &[u8]) -> bool {
     body.windows(needle.len()).any(|w| w == needle)
 }
 
+/// `"badge":"<hex>"` of the body; `None` when absent or `null`.
+#[cfg(not(rfid_driver))]
+fn badge_number(body: &[u8]) -> Result<Option<BadgeNumber>, ApiError> {
+    const KEY: &[u8] = b"\"badge\"";
+    let Some(at) = body.windows(KEY.len()).position(|w| w == KEY) else {
+        return Ok(None);
+    };
+    let value = body
+        .get(at + KEY.len()..)
+        .unwrap_or_default()
+        .trim_ascii_start()
+        .strip_prefix(b":")
+        .ok_or(ApiError::InvalidBody)?
+        .trim_ascii_start();
+    if value.starts_with(b"null") {
+        return Ok(None);
+    }
+    let hex = value
+        .strip_prefix(b"\"")
+        .and_then(|rest| rest.split(|&b| b == b'"').next())
+        .filter(|hex| hex.len() % 2 == 0 && hex.iter().all(u8::is_ascii_hexdigit))
+        .ok_or(ApiError::InvalidBody)?;
+    let mut number = [0; MAX_NUMBER_BYTES];
+    let bytes = number
+        .get_mut(..hex.len() / 2)
+        .ok_or(ApiError::InvalidBody)?;
+    for (byte, pair) in bytes.iter_mut().zip(hex.as_chunks::<2>().0) {
+        *byte = core::str::from_utf8(pair)
+            .ok()
+            .and_then(|pair| u8::from_str_radix(pair, 16).ok())
+            .ok_or(ApiError::InvalidBody)?;
+    }
+    BadgeNumber::new(bytes)
+        .map(Some)
+        .ok_or(ApiError::InvalidBody)
+}
+
 /// Answer `method path` (the guard has passed). `buf` is the reply buffer (`STATE_BUF` bytes when
 /// the heap allowed, else the small error one: a document that does not fit is 503 `busy`).
 pub fn serve(
@@ -1152,6 +1192,8 @@ pub fn serve(
         | b"/debug/join-restart-delay"
         | b"/debug/mqtt"
         | b"/debug/stats-reset" => true,
+        #[cfg(not(rfid_driver))]
+        b"/debug/rfid" => true,
         b"/debug/stats" | b"/debug/log" | b"/debug/rng" | b"/debug/noise" => false,
         _ => return Err(ApiError::NotFound),
     };
@@ -1326,6 +1368,24 @@ pub fn serve(
             json(200, buf, |o| {
                 write!(o, "{{\"ack_delay_ms\":{delay},\"trace\":{trace}}}")
             })
+        }
+        #[cfg(not(rfid_driver))]
+        b"/debug/rfid" => {
+            use crate::rfid::sim::State;
+            let state = if contains(body, b"\"failed\"") {
+                State::Failed
+            } else if contains(body, b"\"stalled\"") {
+                State::Stalled
+            } else if contains(body, b"\"ok\"") || !contains(body, b"\"reader\"") {
+                State::Ok
+            } else {
+                return Err(ApiError::InvalidBody);
+            };
+            let badge = badge_number(body)?;
+            crate::rfid::sim::set(state, badge);
+            let present = badge.is_some();
+            info!("hooks: reader {state:?}, badge present: {present}");
+            json(200, buf, |o| write!(o, "{{\"badge\":{present}}}"))
         }
         b"/debug/stats-reset" => {
             reset_figures();

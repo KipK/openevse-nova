@@ -137,15 +137,24 @@ fn scenario_exact_match() {
 fn invalid_numbers_and_names_are_refused() {
     let mut r = Rig::marked(installed());
     add(&mut r, "Alice", &[1, 2, 3, 4]).unwrap();
-    for number in [&[][..], &[1; 3], &[1; 5], &[1; 8], &[1; 11], &[8, 2, 3, 4]] {
+    for number in [
+        &[][..],
+        &[1; 3],
+        &[1; 5],
+        &[1; 8],
+        &[1; 11],
+        &[8, 2, 3, 4],
+        &[0x88, 2, 3, 4],
+    ] {
         let refused = r.m.stage_rfid_add("Bob", number);
         assert!(
             matches!(refused, Err(RfidError::Invalid(f)) if f.field == "number"),
             "{number:?} {refused:?}"
         );
     }
-    // 0x08 is random only in a number of 4 bytes.
+    // 0x08 and 0x88 say so only in a number of 4 bytes.
     add(&mut r, "eight", &[8, 2, 3, 4, 5, 6, 7]).unwrap();
+    add(&mut r, "cascade", &[0x88, 2, 3, 4, 5, 6, 7]).unwrap();
     let long = "x".repeat(21);
     // 11 characters of 2 bytes.
     let wide = "\u{e9}".repeat(11);

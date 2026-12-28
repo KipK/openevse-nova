@@ -83,7 +83,9 @@
 //!   Both need a flash where a word can be programmed again (`MultiwriteNorFlash`). An erased
 //!   item is judged as above from its data, which it keeps. A record a damaged item makes
 //!   unreadable gets a poison item (the body `[0xA5]`) before the next
-//!   store, its own store included, so it stays unreadable once garbage collection has
+//!   store, its own store included (before the mark, a kind that is not kept and has no intact
+//!   item gets none, except the RFID record when a key byte names it exactly: without it a
+//!   collection would leave free access), so it stays unreadable once garbage collection has
 //!   dropped the erased item and copied the previous version forward. It is unreadable while
 //!   no poison of it follows a damaged or erased item that names it; a later ordinary store
 //!   does not count (a copy cannot be told apart from it).
@@ -112,7 +114,9 @@
 //!     the source adds to *needed*, so the rule still holds. A newest MQTT version on that
 //!     source needs a second fault, bit rot of
 //!     the source during a migration that had not copied it yet: MQTT then reads absent
-//!     (disabled), and nothing that charging depends on is lost (the required kinds latch).
+//!     (disabled). The same double fault on the vehicle topics or the RFID record, both not
+//!     required either, reads them as absent: for the latter that is free access (accepted,
+//!     m4-rfid D5). The required kinds latch.
 //!     The rule repairs a cut in the source's erase that leaves both page markers written,
 //!     a plain power cut, while MQTT has no item;
 //!   - its erase began (a marker reads unwritten, or bytes are left on an open page): the
@@ -164,13 +168,15 @@
 //! crate's repair inside the store) is followed by the check again, `Ok` or not: every other
 //! record must keep its newest item (data CRC and length) or be a suspect. If one does not (lost,
 //! or an older version copied forward), the map latches with [`RecordMap::storage_fault`] set,
-//! and a changed user or installer record (`NEUTRALIZED_ON_REGRESSION`, owner decision
+//! and a changed user, installer or RFID record (`NEUTRALIZED_ON_REGRESSION`, owner decision
 //! 2026-12-13) has its newest item neutralized like a damaged one; the store is reported stored
 //! if it reads back (or its read-back keeps failing), `Corrupted` otherwise. The latch keeps the
 //! settings in RAM; the next boot reads a lost record as missing and a neutralized one as
-//! unreadable (both fail safe, m1-config "Unreadable or missing records fail safe"). A regressed
-//! system, credentials or provisioning record keeps its older value, as does a user or installer
-//! record whose neutralization was refused or cut before it programmed (design D17 residual).
+//! unreadable (both fail safe, m1-config "Unreadable or missing records fail safe"). Residual: an
+//! RFID record lost altogether reads as absent, which is free access: no poison is written, since
+//! the flash just failed and the map is latched. A regressed
+//! system, credentials or provisioning record keeps its older value, as does a user, installer or
+//! RFID record whose neutralization was refused or cut before it programmed (design D17 residual).
 //! A check that proves
 //! corruption is `Corrupted`; one whose reads keep failing latches with the fault and leaves the
 //! store's own outcome.
@@ -301,12 +307,14 @@ pub enum MapError<E> {
 }
 
 /// The records the collection guard neutralizes when a collection changed them (design D17,
-/// owner decision 2026-12-13): unreadable, the user record boots Off and the installer record
-/// at 0 mA with its gate closed. Never the others, which keep the older value under the latch
+/// owner decision 2026-12-13): unreadable, the user record boots Off, the installer record at
+/// 0 mA with its gate closed, and the access settings closed (m4-rfid D5: an older badge list, or
+/// free access, must not come back). Never the others, which keep the older value under the latch
 /// and its `storage_read_only` warning: unreadable credentials put the unit in "recovery
 /// required", which only a physical erase clears, and an unreadable provisioning record brings
 /// back the public default AP password, weaker than an older one the installer chose.
-const NEUTRALIZED_ON_REGRESSION: [RecordKey; 2] = [RecordKey::User, RecordKey::Installer];
+const NEUTRALIZED_ON_REGRESSION: [RecordKey; 3] =
+    [RecordKey::User, RecordKey::Installer, RecordKey::Rfid];
 
 /// Checks the collection guard tries before it gives up on flash errors (design D17).
 const GUARD_TRIES: u32 = 3;
@@ -505,6 +513,8 @@ pub struct RecordMap<F: NorFlash> {
     /// The kinds the check reads: every kind, except to emulate an older image's check
     /// ([`RecordMap::as_older_image`], tests only).
     known: Keys,
+    /// The check in progress found an item that names the RFID record exactly.
+    rfid_named: bool,
     #[cfg(feature = "key-cache-switch")]
     key_cache: bool,
     #[cfg(feature = "key-cache-switch")]
@@ -534,6 +544,7 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
             storage_fault: false,
             kept: Keys::of(config::ROLLBACK_KINDS),
             known: Keys::all(),
+            rfid_named: false,
             #[cfg(feature = "key-cache-switch")]
             key_cache: true,
             #[cfg(feature = "key-cache-switch")]
@@ -715,7 +726,8 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
         // doc), not even the repairs: the next store makes them.
         if value.is_empty() && !self.kept.contains(key) {
             let survey = self.check(None).await?;
-            if !survey.present.contains(key) {
+            let damaged_rfid = key == RecordKey::Rfid && survey.rfid_named;
+            if !survey.present.contains(key) && !damaged_rfid {
                 return Ok(Newest::default());
             }
         }
@@ -723,7 +735,12 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
         let mut newest = Newest::default();
         let survey = self.settle(true, Some(&mut newest)).await?;
         // The kinds that may get an item now: kept, already holding one, or being stored.
-        let writable = self.kept.union(survey.present).with(key);
+        let mut writable = self.kept.union(survey.present).with(key);
+        // Also the RFID record that damage names exactly (module doc): never through the broad
+        // rules, which would give a unit that never had badges a poisoned record.
+        if survey.rfid_named {
+            writable = writable.with(RecordKey::Rfid);
+        }
         // `key` included: its own store would not clear it (module doc).
         for suspect in survey.suspects.iter().filter(|k| writable.contains(*k)) {
             self.put(suspect, &[POISON], &mut newest).await?;

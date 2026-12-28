@@ -51,6 +51,8 @@ mod raw_lock;
 mod reset_path;
 mod restart;
 mod revision;
+mod rfid;
+mod rfid_path;
 mod rng;
 mod scan;
 mod schedule_path;
@@ -317,6 +319,17 @@ async fn main(spawner: Spawner) -> ! {
     #[cfg(not(led_driver))]
     let led_hardware = status_led::Hardware;
     spawner.spawn(status_led::led_task(led_hardware).expect("led task"));
+    // The badge reader (`m4-rfid`): the PN532 in the images that own GPIO21 and GPIO22 (`board`), a
+    // simulated reader or none in the others.
+    #[cfg(rfid_driver)]
+    let rfid_hardware = rfid::Hardware {
+        i2c: peripherals.I2C0,
+        sda: peripherals.GPIO21,
+        scl: peripherals.GPIO22,
+    };
+    #[cfg(not(rfid_driver))]
+    let rfid_hardware = rfid::Hardware;
+    spawner.spawn(rfid::rfid_task(rfid_hardware).expect("rfid task"));
 
     // The TRNG source is kept for the life of the firmware (esp32s3; none on the classic chip, whose
     // ADC2 the radio needs); draws wait for the radio (task 4.5, design D13): the network seed and

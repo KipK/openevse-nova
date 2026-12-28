@@ -801,10 +801,11 @@ fn page_items(image: &[u8], page: usize) -> Vec<(usize, Vec<u8>)> {
 
 /// The records of [`regression_case`] but the system record: each one's current body, and the
 /// older body of the same length it had before.
-fn regression_records() -> [(RecordKey, Vec<u8>, Vec<u8>); 4] {
+fn regression_records() -> [(RecordKey, Vec<u8>, Vec<u8>); 5] {
     [
         (RecordKey::User, body(30, 0x12), body(30, 0x11)),
         (RecordKey::Installer, body(40, 0x22), body(40, 0x21)),
+        (RecordKey::Rfid, body(100, 0x33), body(100, 0x32)),
         (RecordKey::Credentials, body(70, 0x44), body(70, 0x43)),
         (RecordKey::Provisioning, body(20, 0x55), body(20, 0x54)),
     ]
@@ -926,14 +927,14 @@ fn regressed(regressed: RecordKey, key_cache: bool) -> Vec<(RecordKey, Vec<u8>)>
 
 /// Design D17 test 6, the value-regression oracle: a collection that ends with an older version
 /// of another record as its newest (a test hook writes the older item over the copy) fails the
-/// guard, which compares values, not presence. The guard neutralizes the user and installer
+/// guard, which compares values, not presence. The guard neutralizes the user, installer and RFID
 /// records (owner decision 2026-12-13): after a reboot such a record reads as unreadable (its
 /// fail-safe), never as the older value, and every other record, the one just stored included,
 /// reads as written.
 #[test]
 #[cfg_attr(feature = "crate-cache-asserts", ignore = "fault injection")]
 fn a_collection_that_brings_an_older_value_back_latches() {
-    for key in [RecordKey::User, RecordKey::Installer] {
+    for key in [RecordKey::User, RecordKey::Installer, RecordKey::Rfid] {
         for key_cache in [true, false] {
             assert_eq!(
                 regressed(key, key_cache),
@@ -951,7 +952,7 @@ fn a_collection_that_brings_an_older_value_back_latches() {
 #[test]
 #[cfg_attr(feature = "crate-cache-asserts", ignore = "fault injection")]
 fn a_regression_of_credentials_or_provisioning_keeps_the_older_value_latched() {
-    for (key, _, older) in regression_records().into_iter().skip(2) {
+    for (key, _, older) in regression_records().into_iter().skip(3) {
         for key_cache in [true, false] {
             assert_eq!(
                 regressed(key, key_cache),

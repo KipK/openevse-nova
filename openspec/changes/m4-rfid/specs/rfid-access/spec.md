@@ -128,7 +128,7 @@ After the installer gives a valid unused name, Nova SHALL wait 60 s for a badge 
 - **THEN** the page reports it already known and the charge continues
 
 ### Requirement: Reader failure prevents new starts only
-With access required, a missing or failed reader SHALL be reported and SHALL prevent any new permission, a remote one included. It SHALL NOT end a permission already given. Nova SHALL report a failure after 10 s without a completed poll and retry every 5 s without delaying control or networking. An installer SHALL still be able to turn the requirement off.
+With access required, a missing or failed reader SHALL be reported and SHALL prevent any new permission, a remote one included. It SHALL NOT end a permission already given. Nova SHALL report a failure after 10 s without a completed poll and retry at least every 5 s without delaying control or networking. An installer SHALL still be able to turn the requirement off.
 
 #### Scenario: No reader
 - **WHEN** Nova starts with access required and no reader, and a car is plugged in
@@ -144,7 +144,7 @@ With access required, a missing or failed reader SHALL be reported and SHALL pre
 
 #### Scenario: Stuck line
 - **WHEN** a bus line stays stuck for an hour
-- **THEN** the failure is reported within 10 s, each retry ends, and network requests and control keep their timing bounds
+- **THEN** the failure is reported within 11 s, each retry ends, and network requests and control keep their timing bounds
 
 ### Requirement: A held badge counts once
 A held badge SHALL count once and SHALL be removed before a new presentation, also after boot or recovery. A badge SHALL count as removed after at least 3 polls in a row without one, spanning at least 1000 ms. A failed poll SHALL restart that count, and another badge seen before its end SHALL have no effect.

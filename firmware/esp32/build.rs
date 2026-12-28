@@ -38,6 +38,7 @@ fn main() {
         );
     }
     select_led_driver();
+    select_rfid_driver();
     export_version();
     if let Err(message) = generate_assets() {
         panic!("\n\nembedded UI assets: {message}\n");
@@ -124,6 +125,16 @@ fn select_led_driver() {
     println!("cargo:rustc-check-cfg=cfg(led_driver)");
     if feature("esp32") && !feature("test-hooks") && !feature("emu-console-uart0") {
         println!("cargo:rustc-cfg=led_driver");
+    }
+}
+
+/// `cfg(rfid_driver)`: the image owns I2C0, GPIO21 and GPIO22 for the badge reader (`m4-rfid` D7):
+/// every classic ESP32 image for hardware, the bench test image included. The other images have no
+/// GPIO22 (`esp32s3`) or only run in the emulator, and their test builds a simulated reader.
+fn select_rfid_driver() {
+    println!("cargo:rustc-check-cfg=cfg(rfid_driver)");
+    if feature("esp32") && !feature("emu-console-uart0") {
+        println!("cargo:rustc-cfg=rfid_driver");
     }
 }
 
