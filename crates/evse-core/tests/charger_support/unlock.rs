@@ -23,7 +23,7 @@ impl ChargerHarness {
     }
 
     /// Nova put the controller to sleep, read it asleep since, and only a reached session limit,
-    /// the lack of sun or the schedule closes a gate; a wake of the controller's own would find an allowed current.
+    /// a missing badge, the lack of sun or the schedule closes a gate; a wake of the controller's own would find an allowed current.
     /// Mode Off, a user pause, an external stop, the update hold and the minimum off time are judged
     /// as for any `$SB`. The reading is a second old at most, so a reset that Nova could not see is
     /// too: such a `$SB` starts a charge (accepted, D4b "Left over"), within the caps all the same,
@@ -39,9 +39,9 @@ impl ChargerHarness {
             self.crossed_a_reset = true;
         }
         let closed = self.ch.state(now).closed;
-        let others = closed.without(Gate::SessionLimit);
+        let others = closed.without(Gate::SessionLimit).without(Gate::Rfid);
         let waits = if others.is_empty() {
-            self.limit.reached()
+            self.limit.reached() || self.badges.missing()
         } else {
             self.wait_alone_closes(others)
         };

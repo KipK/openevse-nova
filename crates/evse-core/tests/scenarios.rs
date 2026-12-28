@@ -40,6 +40,7 @@ fn baseline() -> Inputs {
         firmware_update: false,
         session_limit_reached: false,
         waits_for_schedule: false,
+        needs_badge: false,
         load_shedding: CapState::Absent,
         solar: CapState::Absent,
     }
@@ -198,6 +199,22 @@ fn scenario_schedule_gate() {
     assert_eq!(closed_gates(&inputs), vec![Gate::Schedule]);
     assert_eq!(Gate::Schedule.reason(), "waiting for the schedule");
     // A gate, not a cap: the permitted current is unchanged.
+    assert_eq!(resolution.permitted_ma, resolve(&baseline()).permitted_ma);
+}
+
+/// Change `m4-rfid`, spec charge-constraints "Missing permission"; who opens it is tested in
+/// `charger_rfid.rs`.
+#[test]
+fn scenario_missing_permission() {
+    let inputs = Inputs {
+        needs_badge: true,
+        ..baseline()
+    };
+    let resolution = resolve(&inputs);
+    assert!(!resolution.charging_allowed());
+    assert_eq!(resolution.target, ControllerTarget::Pause);
+    assert_eq!(closed_gates(&inputs), vec![Gate::Rfid]);
+    assert_eq!(Gate::Rfid.reason(), "RFID access required");
     assert_eq!(resolution.permitted_ma, resolve(&baseline()).permitted_ma);
 }
 

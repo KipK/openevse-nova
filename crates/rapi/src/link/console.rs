@@ -81,6 +81,9 @@ pub struct ConsoleLimits {
     /// The charger's firmware update gate is closed (change `m2-ota-not-while-charging`,
     /// design D2): no `$FE`, `$FD` or `$FR`.
     pub update_hold: bool,
+    /// A badge is required and nobody gave a permission (change `m4-rfid`, spec
+    /// `debug-console`): no `$FE`.
+    pub rfid_closed: bool,
     /// Nova's installer maximum (mA), without the cable cap; 0 until it is set. It bounds the
     /// maximums of the installer path (change `m3-controller-installer-tools`, D1, D11).
     pub installer_max_ma: u32,
@@ -114,6 +117,8 @@ pub enum ConsoleRefused {
     /// `m2-ota-not-while-charging`, design D2): each would wake the controller or leave it
     /// in a state the update's hand-over does not know.
     FirmwareUpdate,
+    /// `$FE` while a badge is required (change `m4-rfid`): the console grants no access.
+    Rfid,
 }
 
 /// How a console command ended (design D4 `outcome`, plus the refusals at submit or pick).
@@ -736,6 +741,9 @@ impl Link {
         );
         if limits.update_hold && wakes {
             return Check::Refuse(FirmwareUpdate);
+        }
+        if limits.rfid_closed && *cmd == ConsoleCommand::Enable {
+            return Check::Refuse(Rfid);
         }
         // A stale target stops the pulses and caps the link's `$SC` at 6 A so the
         // controller's heartbeat fallback holds; a console set would lift it.

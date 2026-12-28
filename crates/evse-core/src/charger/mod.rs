@@ -18,6 +18,7 @@ mod energy;
 mod events;
 mod health;
 mod inputs;
+mod rfid;
 mod run_state;
 mod session_limit;
 mod types;
@@ -32,6 +33,10 @@ pub use health::ControllerHealth;
 pub use inputs::{resolver_inputs, MaxAges, READING_POLL_PERIODS};
 /// The one vehicle-presence rule, which the link needs too.
 pub use rapi::link::vehicle_presence;
+pub use rfid::{
+    reader_ready, BadgeTap, RfidAccess, RfidInput, RfidPolicy, TapEffect, BADGE_SLOTS, GRANT_MS,
+    READER_MAX_SILENCE_MS, TAP_MAX_AGE_MS,
+};
 pub use types::{
     Accepted, BoostView, ButtonAction, ChargeStatus, ChargerConfig, ChargerState, Command,
     ControllerFault, Event, EventKind, LimitValue, LinkStatus, Mode, PauseCause, PausedBy,
@@ -54,7 +59,8 @@ use rapi::typed::Variant;
 use rapi::{Feature, Frame, InstallerCommand, InstallerGrant};
 
 use crate::constraints::{
-    resolve, CapSource, CapState, ControllerTarget, Gate, Gates, Resolution, MIN_CHARGE_MA,
+    resolve, CapSource, CapState, ControllerTarget, FaultStatus, Gate, Gates, Resolution,
+    MIN_CHARGE_MA,
 };
 use crate::energy::Saved;
 use crate::grid::{EffectiveVoltage, VoltageSelector};
@@ -67,6 +73,7 @@ use decision::{decide, Boost, Decision, Scheduled, Slotted};
 use energy::{power_w, Departure, EnergyTracker, Turn};
 use events::EventQueue;
 use health::{reduced_by_temperature, Currents};
+use rfid::{Access, Holder};
 use run_state::{RunLatches, STATE_BOOT, STATE_DISABLED, STATE_SLEEPING};
 
 /// `t + ms`, saturating (times near `u64::MAX` never panic).
@@ -188,6 +195,11 @@ pub struct Charger {
     /// decides: what allowed it was gone already, so its end cancels nothing (`m2-schedule-boost`
     /// D6b).
     resume_outlives_start: bool,
+    /// The latest resume decision was a badge start: a current below the minimum does not cancel it
+    /// (`m4-rfid` D3).
+    resume_by_badge: bool,
+    /// Permission by badge (`m4-rfid`).
+    rfid: Access,
     /// Sync generation whose `$GE` flags were checked for the button (0: none yet).
     button_checked_gen: u32,
     button_request: Option<RequestId>,
@@ -236,7 +248,8 @@ impl Charger {
         let ages = MaxAges::from_link(link.config());
         let (user, clamped_at_start) = UserState::restored(settings, cfg.installer_max_ma);
         let mode = user.settings.mode;
-        let resolution = first_resolution(&cfg, ages, &link, &user);
+        let rfid = Access::default();
+        let resolution = first_resolution(&cfg, ages, &link, &user, &rfid);
         Charger {
             cfg,
             ages,
@@ -256,6 +269,8 @@ impl Charger {
             boost: None,
             start_sent_ms: None,
             resume_outlives_start: false,
+            resume_by_badge: false,
+            rfid,
             button_checked_gen: 0,
             button_request: None,
             button_refused_gen: 0,
@@ -293,7 +308,19 @@ impl Charger {
         self.user.session_limit = limit;
         self.user
             .follow_session(self.energy.session(), &self.vehicle);
-        self.resolution = first_resolution(&self.cfg, self.ages, &self.link, &self.user);
+        self.resolve_first();
+    }
+
+    /// The stored access policy (`m4-rfid` D4), set at boot before any other input: until then a
+    /// badge is required and none can be accepted. No permission is ever restored.
+    pub fn restore_rfid(&mut self, policy: RfidPolicy) {
+        self.rfid = Access::restored(policy);
+        self.resolve_first();
+    }
+
+    fn resolve_first(&mut self) {
+        self.resolution =
+            first_resolution(&self.cfg, self.ages, &self.link, &self.user, &self.rfid);
     }
 
     /// The previous run's hand-over (changes `m2-ota-not-while-charging` D5, I7, and
@@ -425,6 +452,11 @@ impl Charger {
         self.solar.status(self.shedder.measured().0)
     }
 
+    /// The access by badge at `now_ms`. Not in [`ChargerState`], like [`Charger::solar_status`].
+    pub fn rfid_access(&self, now_ms: u64) -> RfidAccess {
+        self.rfid.shown(now_ms)
+    }
+
     /// The session limit in force and what it has counted. Not in [`ChargerState`], like
     /// [`Charger::solar_status`], but under the same [`ChargerState::settings_rev`]: setting,
     /// reaching and ending it change the revision, counting does not.
@@ -516,15 +548,22 @@ impl Charger {
     /// pauses still pauses), and a button resume decided but whose `$FE` or `$SB` has not
     /// been taken yet is taken back (`ResumeCancelled`). Core 0 sets it from the factory
     /// reset latch before each input call (`m1-firmware-integration` D4): a press during
-    /// the reset must not wake the controller the reset's Off is about to pause. Nothing
-    /// else changes: Nova's own resumes and the reset's mode Off are not affected.
+    /// the reset must not wake the controller the reset's Off is about to pause. A permission
+    /// by badge or remote start whose wake has not been sent ends too, and no tap starts anything
+    /// (`m4-rfid` D3). Nothing else changes: Nova's own resumes and the reset's mode Off are
+    /// not affected.
     pub fn hold_local_resume(&mut self, held: bool) {
         self.local_resume_held = held;
         if !held {
             return;
         }
+        let revoked = self.rfid.revoke_unsent();
         let undo = self.button_resume_undo.take();
         let Some(before) = undo.filter(|_| !self.button_resume_spent()) else {
+            if revoked {
+                // The gate closes and cancels the start before any frame is taken.
+                self.update();
+            }
             return;
         };
         // Whether the decision still stands (`Resume`) or was cancelled since (a closing
@@ -591,6 +630,25 @@ impl Charger {
             .is_some_and(|seen| seen.in_force(self.now_ms))
     }
 
+    /// The access policy, the reader's health and a tap (`m4-rfid` D2, D7): core 1 gives what core 0
+    /// shares at every control turn and before each command. A change of the policy or a removed
+    /// badge ends the permission in this call, before the tap is judged. Returns what the tap did.
+    pub fn observe_rfid(&mut self, now_ms: u64, input: &RfidInput) -> Option<TapEffect> {
+        self.begin(now_ms);
+        let moved = self.rfid.take(input);
+        let Some(tap) = input.tap else {
+            if moved {
+                self.update();
+            }
+            return None;
+        };
+        self.observe();
+        self.evaluate();
+        let effect = self.on_tap(tap);
+        self.update();
+        Some(effect)
+    }
+
     /// Wall clock from SNTP (owner decision Q2). Fixes the end of a restored temporary
     /// limit once the clock is plausible for its record (D7).
     pub fn set_wall_clock(&mut self, now_ms: u64, unix_s: u64) {
@@ -618,9 +676,9 @@ impl Charger {
     }
 
     /// Validate and apply a command in this call (D8). A refused command changes nothing:
-    /// it is validated before the call evaluates anything (no expiry, no event). A Boost is judged
-    /// again after that, and refused if the evaluation closed a gate; a session limit too, which the
-    /// evaluation may have reached or ended.
+    /// it is validated before the call evaluates anything (no expiry, no event). A resume and a Boost
+    /// are judged again after that, and refused if the evaluation closed a gate; a session limit
+    /// too, which the evaluation may have reached or ended.
     pub fn command(&mut self, now_ms: u64, cmd: Command) -> Result<Accepted, Rejected> {
         self.begin(now_ms);
         self.validate(cmd)?;
@@ -690,9 +748,20 @@ impl Charger {
                 false
             }
             Command::Resume => {
+                let grants = self.remote_start_grants(&self.resolution);
+                let resumes = match self.command_resume_check(&self.resolution) {
+                    Ok(resumes) => resumes,
+                    Err(refused) => {
+                        self.update();
+                        return Err(refused);
+                    }
+                };
                 self.button_resume_undo = None;
+                if grants {
+                    self.rfid.grant(Holder::Remote, now);
+                }
                 self.end_reached_limit();
-                if let Ok(true) = self.resume_check(&self.resolution) {
+                if resumes {
                     self.decide_resume(self.only_a_start_keeps());
                 }
                 false
@@ -739,7 +808,7 @@ impl Charger {
                 .user
                 .check_temporary(self.now_ms, limit_ma, duration_s, max_ma)
                 .map(|_| ()),
-            Command::Resume => self.resume_check(&self.resolve_now()).map(|_| ()),
+            Command::Resume => self.command_resume_check(&self.resolve_now()).map(|_| ()),
             Command::SetMode(Mode::Solar) if !self.solar.enabled() => Err(Rejected::SolarOff),
             Command::SetMode(Mode::Scheduled) if !self.slotted.on() => Err(Rejected::ScheduleOff),
             Command::SetSessionLimit(value) => self.session_limit_check(value).map(|_| ()),
@@ -862,6 +931,7 @@ impl Charger {
             reset_latch: self.local_resume_held,
             enable_not_before_ms: self.run.min_off_end_ms(),
             update_hold: self.resolution.closed.contains(Gate::FirmwareUpdate),
+            rfid_closed: self.resolution.closed.contains(Gate::Rfid),
             installer_max_ma: self.cfg.installer_max_ma,
         }
     }
@@ -908,8 +978,14 @@ impl Charger {
                     }
                 }
                 if is_enable_frame(&frame) {
+                    self.rfid.wake_sent();
                     self.run.enable_sent();
                 } else {
+                    // A `$SB` wakes no sleeping controller: its `$FE` comes next.
+                    let last = self.obs.last_state.map(|o| o.value);
+                    if self.requested != ControllerTarget::Pause && last != Some(STATE_SLEEPING) {
+                        self.rfid.wake_sent();
+                    }
                     self.run.wake_sent();
                 }
             }
@@ -954,6 +1030,7 @@ impl Charger {
         );
         consider(Some(self.run.min_off_end_ms()));
         consider(self.solar.next_fall_ms());
+        consider(self.rfid.expires_at_ms());
         consider(self.start_sent_ms.map(|t| after(t, START_MAX_MS)));
         // The update hold's bound: the gate reopens then without any other input.
         consider(
@@ -1146,6 +1223,7 @@ impl Charger {
             // A controller reboot loses the sleep the hint vouches for (design D5).
             self.handover_from_ms = None;
             self.start_sent_ms = None;
+            self.rfid.revoke();
         }
         if self.link.console_sending().is_none() {
             self.run.console_exchange_ended();
@@ -1234,7 +1312,10 @@ impl Charger {
         // Not `departure`, which also tells an absence found at boot: no vehicle left then.
         if was_present && self.energy.counters().presence == Some(false) {
             self.boost = None;
+            self.rfid.vehicle_left();
         }
+        // At each line: a vehicle seen in time keeps the permission, whatever comes after it.
+        self.rfid.follow(now, self.vehicle_seen());
         let limit_ended = match departure {
             Some(Departure::SessionEnded) => self.user.end_session_limit(),
             Some(Departure::AbsentAtBoot) => self.user.end_limit_of_a_past_session(),
@@ -1300,6 +1381,7 @@ impl Charger {
     /// Resolve and decide the start policy at `now_ms` (no target handed to the link).
     fn evaluate(&mut self) {
         let now = self.now_ms;
+        self.rfid.follow(now, self.vehicle_seen());
         if self.user.expire(now) {
             self.settings_changed();
         }
@@ -1322,6 +1404,9 @@ impl Charger {
             self.start_sent_ms = None;
             if self.only_waits(&r) {
                 self.resume_waits |= self.run.wait();
+            } else if self.resume_by_badge && held_by_the_current(r.closed) {
+                // The driver has gone when the current is back: Nova's own pause, not cancelled.
+                self.run.wait();
             } else {
                 // A closing gate (or Off) cancels a resume decision (D5).
                 self.run.cancel_resume();
@@ -1480,7 +1565,10 @@ impl Charger {
     /// hide for hours that the car left (`m2-session-limits` D4b). As for a hand-over, no press may
     /// have put it to sleep.
     fn pause_unlocks(&self) -> bool {
-        self.gates_beyond_waits(&self.resolution).is_empty()
+        let r = &self.resolution;
+        // A wait for a badge is a wait here only: the vehicle must be seen for a remote start.
+        let closed = r.closed.without(Gate::Rfid);
+        self.gates_beyond_waits(&Resolution { closed, ..*r }).is_empty()
             // The link asks for more, an accepted `$FS`: kept as the rule itself, on Nova's latch.
             && self.run.nova_paused
             && !self.run.user_pause()
@@ -1509,6 +1597,7 @@ impl Charger {
         inputs.firmware_update = self.update_hold_in_force();
         inputs.session_limit_reached = self.user.session_limit_reached();
         inputs.waits_for_schedule = decision == Decision::Wait;
+        inputs.needs_badge = self.rfid.needs_badge(self.now_ms);
         inputs.load_shedding = self.shedder.cap();
         if decision == Decision::Sun {
             inputs.solar = self.solar.cap();
@@ -1538,6 +1627,120 @@ impl Charger {
         // `set_target` may report a stale target; take it now.
         self.observe();
         self.emit_changes();
+    }
+
+    // ---- badge access (change `m4-rfid`, design D2, D3) -------------------------------
+
+    /// A known badge was presented: the table of D2, right after an evaluation.
+    fn on_tap(&mut self, tap: BadgeTap) -> TapEffect {
+        if self.rfid.is_free() || tap.slot >= BADGE_SLOTS {
+            return TapEffect::Ignored;
+        }
+        let may_start = self.tap_may_start(tap);
+        match self.rfid.holder(self.now_ms) {
+            Some(Holder::Badge(slot)) if slot != tap.slot => TapEffect::Ignored,
+            Some(_) if !(may_start && self.asleep_until_a_resume()) => {
+                self.stop_by_badge();
+                TapEffect::Stopped
+            }
+            _ if may_start && self.start_by_badge(tap) => TapEffect::Started,
+            _ => TapEffect::Ignored,
+        }
+    }
+
+    /// The tap and what Nova knows of the controller are recent enough for a start. The age of the
+    /// state is the one of the fault gate.
+    fn tap_may_start(&self, tap: BadgeTap) -> bool {
+        !self.local_resume_held
+            && self.link.health() == Health::Up
+            && self.resolution.controller_fault != FaultStatus::Stale
+            && self.now_ms.saturating_sub(tap.at_ms) <= TAP_MAX_AGE_MS
+            && self.rfid.reader_ready(self.now_ms)
+    }
+
+    /// Only a resume ends the pause, and the relay is open: with it still closed, a tap is a stop.
+    fn asleep_until_a_resume(&self) -> bool {
+        let state = self.link.snapshot().state.map(|o| o.value);
+        matches!(state, Some(STATE_SLEEPING | STATE_BOOT))
+            && (self.run.user_pause()
+                || self.run.external_stop
+                || self.user.session_limit_reached())
+    }
+
+    /// Never refused: with the link down the pause follows when it is back. The gate that closes
+    /// cancels a pending start.
+    fn stop_by_badge(&mut self) {
+        self.rfid.revoke();
+        self.boost = None;
+        self.resume_waits = false;
+    }
+
+    /// Permission and resume together, or neither.
+    fn start_by_badge(&mut self, tap: BadgeTap) -> bool {
+        let Ok(resumes) = self.badge_check() else {
+            return false;
+        };
+        self.button_resume_undo = None;
+        self.rfid.grant(Holder::Badge(tap.slot), tap.at_ms);
+        self.end_reached_limit();
+        if resumes {
+            self.decide_resume(self.only_a_start_keeps());
+            self.resume_by_badge = true;
+        }
+        true
+    }
+
+    /// A badge start is a resume judged with its permission, and that waits for the current as it
+    /// does for the schedule. The minimum off time defers it. `Ok(false)`: nothing to resume. Pure.
+    fn badge_check(&self) -> Result<bool, Rejected> {
+        let waits = [Gate::Rfid, Gate::Schedule, Gate::BelowMinimum];
+        let closed = waits
+            .into_iter()
+            .fold(self.resolution.closed, Gates::without);
+        let r = Resolution {
+            closed,
+            ..self.resolution
+        };
+        match self.resume_check(&r) {
+            Err(Rejected::TooSoon { .. }) => Ok(true),
+            // The `$FS` of the gate may be sent and not read yet.
+            Ok(false) => Ok(self.run.too_soon_s(self.now_ms) > 0),
+            answer => answer,
+        }
+    }
+
+    /// A remote Resume stands for a badge: allowed by the installer, for a vehicle that is there,
+    /// with a reader that works. Judged on `r`. Pure.
+    fn remote_start_grants(&self, r: &Resolution) -> bool {
+        r.closed.contains(Gate::Rfid)
+            && !self.local_resume_held
+            && self.rfid.remote_may_grant(self.now_ms)
+            && self.vehicle_seen()
+    }
+
+    /// [`Charger::resume_check`] of a `Resume` command, which may bring its own permission. Pure.
+    fn command_resume_check(&self, r: &Resolution) -> Result<bool, Rejected> {
+        if !self.remote_start_grants(r) {
+            return self.resume_check(r);
+        }
+        let closed = r.closed.without(Gate::Rfid);
+        let resumes = self.resume_check(&Resolution { closed, ..*r })?;
+        // Closed with its `$FS` sent and not read yet: like a reached limit, the minimum off time
+        // counts all the same.
+        let retry_after_s = self.run.too_soon_s(self.now_ms);
+        if retry_after_s > 0 {
+            return Err(Rejected::TooSoon { retry_after_s });
+        }
+        Ok(resumes)
+    }
+
+    /// A vehicle is there, by a fresh reading with the link up, and no unplug is pending. The
+    /// presence alone survives a link cut: it could be of a car that left.
+    fn vehicle_seen(&self) -> bool {
+        let counters = self.energy.counters();
+        counters.presence == Some(true)
+            && counters.settled
+            && self.vehicle_connected(self.now_ms) == Some(true)
     }
 
     // ---- button (D6) ------------------------------------------------------------------
@@ -1655,6 +1858,7 @@ impl Charger {
         self.run.resume();
         self.resume_waits = false;
         self.resume_outlives_start = outlives_start;
+        self.resume_by_badge = false;
     }
 
     /// An accepted resume, or the end of mode Off, comes with no limit left if it was reached (change
@@ -1951,6 +2155,7 @@ fn first_resolution(
     ages: MaxAges,
     link: &Link,
     user: &UserState,
+    rfid: &Access,
 ) -> Resolution {
     let mut inputs = resolver_inputs(
         link.snapshot(),
@@ -1963,10 +2168,18 @@ fn first_resolution(
     );
     inputs.session_limit_reached = user.session_limit_reached();
     inputs.waits_for_schedule = user.settings.mode == Mode::Scheduled;
+    inputs.needs_badge = rfid.needs_badge(0);
     if user.settings.mode == Mode::Solar {
         inputs.solar = CapState::Fresh { value_ma: 0 };
     }
     resolve(&inputs)
+}
+
+/// The current below its minimum is the only closed gate beyond the waits for the schedule and for a
+/// limit (`m4-rfid` D3).
+fn held_by_the_current(closed: Gates) -> bool {
+    let beyond = closed.without(Gate::SessionLimit).without(Gate::Schedule);
+    beyond.iter().eq([Gate::BelowMinimum])
 }
 
 /// The reading tells the outcome of a `$FE` or `$SB` sent before it. Not 0x00, which a wake passes

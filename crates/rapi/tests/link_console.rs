@@ -24,6 +24,7 @@ const LIMITS: ConsoleLimits = ConsoleLimits {
     reset_latch: false,
     enable_not_before_ms: 0,
     update_hold: false,
+    rfid_closed: false,
     installer_max_ma: 32_000,
 };
 
@@ -906,6 +907,44 @@ fn run_state_wakes_refused_during_an_update_hold() {
         assert!(h.console_sent.is_empty(), "{set}");
         assert_eq!(h.ctl.state, 0xFE, "{set}");
     }
+}
+
+/// Change `m4-rfid`, design D3: without a permission `$FE` is refused `rfid` at submit and at the
+/// pick, and only it. `$FD` relays nothing, and the pause that follows an `$FR` is the charger's.
+#[test]
+fn an_enable_is_refused_without_a_badge() {
+    let closed = ConsoleLimits {
+        rfid_closed: true,
+        ..LIMITS
+    };
+    let mut h = paused();
+    h.advance(60_000);
+    h.set_console_limits(closed);
+    assert_eq!(refusal(h.console("$FE")), refused(ConsoleRefused::Rfid));
+    assert!(h.console_sent.is_empty());
+    for own_rules in ["$GE", "$SC 10 V", "$FS", "$FD", "$FR"] {
+        let mut h = paused();
+        h.advance(60_000);
+        let free = h.console(own_rules);
+        let mut h = paused();
+        h.advance(60_000);
+        h.set_console_limits(closed);
+        assert_eq!(h.console(own_rules), free, "{own_rules}");
+        assert_eq!(free, Ok(1), "{own_rules}");
+        assert_eq!(h.console_bodies(), [&own_rules[1..]]);
+    }
+
+    // The permission ends between submit and pick.
+    let mut h = paused();
+    h.advance(60_000);
+    let in_flight = link_frame_in_flight(&mut h);
+    let id = h.console_only(cmd("$FE")).unwrap();
+    h.set_console_limits(closed);
+    deliver(&mut h, in_flight);
+    h.pump();
+    assert_eq!(outcome(&h, id).result, refused(ConsoleRefused::Rfid));
+    assert!(h.console_sent.is_empty());
+    assert_eq!(h.ctl.state, 0xFE);
 }
 
 #[test]

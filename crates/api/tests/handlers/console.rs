@@ -811,6 +811,7 @@ mod answers {
                 "command_refused",
                 "firmware_update",
             ),
+            (ConsoleRefused::Rfid, 409, "command_refused", "rfid"),
         ];
         for (refused, status, code, reason) in cases {
             // As the answer to a command that the link refused at the pick, and as the error

@@ -68,12 +68,17 @@
 //! says from the messages when each is available and when the car got to the target of a limit;
 //! [`limit`] follows a limit by one of them, and judges the answer to each of those commands.
 //!
+//! Change `m4-rfid` (group 2): [`badge`] says who has a permission. Access is free, as without a badge
+//! record, until a test says otherwise. A badge start is a resume decision for every oracle, one that a
+//! current below 6000 mA does not drop.
+//!
 //! Change `m1-debug-console` (task 2.5): debug-console frames are recorded apart
 //! (`console_sent`), not in `sent`, and the state changes they cause are
 //! [`Cause::Console`], so a console `$FS` is an external stop in the oracles. They are
 //! checked for their shape and the installer maximum only; the guards are the link tests'.
 #![allow(dead_code)]
 
+pub mod badge;
 pub mod crash;
 pub mod day;
 pub mod decision;
@@ -88,8 +93,8 @@ use crate::link_support::display::DisplayWatch;
 use crate::link_support::{is_installer_body, parse_frame, Cause, FakeController, FrontButton};
 use evse_core::charger::{
     ButtonAction, ChargeStatus, Charger, ChargerConfig, Command, Event, EventKind, Mode,
-    PauseCause, PausedBy, Rejected, StartHint, UserSettings, HANDOVER_MAX_MS, HOLD_MAX_MS,
-    MIN_LIMIT_MA, MIN_OFF_MS, PLAUSIBLE_UNIX_S, TEMPORARY_MAX_S,
+    PauseCause, PausedBy, Rejected, RfidPolicy, StartHint, UserSettings, HANDOVER_MAX_MS,
+    HOLD_MAX_MS, MIN_LIMIT_MA, MIN_OFF_MS, PLAUSIBLE_UNIX_S, TEMPORARY_MAX_S,
 };
 use evse_core::constraints::{CapSource, ControllerTarget, Gate, Gates};
 use evse_core::measurement::{Quantity, RawReading};
@@ -352,6 +357,7 @@ pub struct ChargerHarness {
     /// Handed over with the grid readings: no message, unless a test sends one.
     pub vehicle: vehicle::Vehicle,
     pub flash: flash::Flash,
+    pub badges: badge::Badges,
     /// What the next restart finds stored: nothing, unless a test says so.
     pub stored: flash::Stored,
     /// The unlocks ([`unlock`]): index in `sent`.
@@ -401,8 +407,10 @@ pub const EXTERNAL: ChargeStatus = ChargeStatus::Paused {
 
 impl ChargerHarness {
     pub fn new(cfg: ChargerConfig, settings: UserSettings, ctl: FakeController) -> Self {
+        let mut ch = Charger::new(cfg, settings);
+        ch.restore_rfid(RfidPolicy::FREE);
         ChargerHarness {
-            ch: Charger::new(cfg, settings),
+            ch,
             ctl,
             now: 0,
             sent: Vec::new(),
@@ -457,6 +465,7 @@ impl ChargerHarness {
             vehicle: vehicle::Vehicle::default(),
             flash: flash::Flash::new(flash::Stored::default()),
             stored: flash::Stored::default(),
+            badges: badge::Badges::default(),
             unlocks: Vec::new(),
             unlocked: None,
             unread_boot_until_ms: 0,
@@ -510,6 +519,7 @@ impl ChargerHarness {
         let stored = core::mem::take(&mut self.stored);
         let mut ch = Charger::new(cfg, settings);
         ch.restore_session(&stored.meter, stored.limit);
+        ch.restore_rfid(self.badges.policy());
         self.ch = match hint {
             Some(created_ms) => ch.with_start_hint(StartHint::OwnPause, created_ms),
             None => ch,
@@ -533,6 +543,7 @@ impl ChargerHarness {
         self.pauses.clear();
         self.decision.restart(settings.mode);
         self.limit.restart(&stored);
+        self.badges.restart();
         self.vehicle.restart();
         self.vehicle.follow(&self.ch, self.now);
         self.limit.follow(&self.ch, self.now, &self.vehicle);
@@ -557,6 +568,8 @@ impl ChargerHarness {
     }
 
     pub fn command(&mut self, cmd: Command) -> Result<u32, Rejected> {
+        self.hand_over_badges();
+        let before = self.ch.state(self.now);
         let was_off = self.mode_off;
         let outlives_start = cmd == Command::Resume && self.only_a_start_keeps();
         let expected = match cmd {
@@ -574,7 +587,11 @@ impl ChargerHarness {
                 Command::Pause => !was_off,
                 _ => false,
             };
+            if cmd == Command::Resume {
+                self.judge_remote_start(&before);
+            }
             if decides {
+                self.badges.other_resume();
                 self.forget_button_resumes();
                 self.decision.resumed(outlives_start);
             }
@@ -692,6 +709,9 @@ impl ChargerHarness {
     pub fn hold_local_resume(&mut self, held: bool) {
         self.local_resume_held = held;
         self.ch.hold_local_resume(held);
+        if held {
+            self.badges.reset_begins();
+        }
         self.pump();
     }
 
@@ -705,6 +725,7 @@ impl ChargerHarness {
 
     /// The start of a control turn: the levels, then the readings of one snapshot.
     pub fn hand_over_grid(&mut self) {
+        self.hand_over_badges();
         self.ch.set_schedule(self.schedule);
         if let Some(grid) = &self.grid {
             self.ch.set_shedding(grid.settings);
@@ -746,9 +767,9 @@ impl ChargerHarness {
         caps.into_iter().flatten().min()
     }
 
-    /// Only the solar cap closes the gate, with the option on.
+    /// Only the solar cap closes the gate, with the option on, whether or not a badge is missing.
     pub fn waits_for_sun(&self) -> bool {
-        self.sun_alone_closes(self.ch.state(self.now).closed)
+        self.sun_alone_closes(self.ch.state(self.now).closed.without(Gate::Rfid))
     }
 
     /// Only the lack of sun or the schedule closes a gate.
@@ -988,6 +1009,10 @@ impl ChargerHarness {
                 self.receive(&at);
             }
         }
+        let asleep_read = self.ch.link().snapshot().state.map(|o| o.value) == Some(0xFE);
+        if is_fe || (is_sb && !is_unlock && !asleep_read) {
+            self.badges.wake_sent();
+        }
         if is_fe || (is_sb && !is_unlock) {
             self.read_before_start = self.ch.link().snapshot().state;
         }
@@ -1068,6 +1093,7 @@ impl ChargerHarness {
         for _ in 0..1000 {
             if !self.step() {
                 self.check_resent_corrected();
+                self.check_access();
                 self.check_offer();
                 self.check_stopped();
                 return;
@@ -1169,9 +1195,11 @@ impl ChargerHarness {
             self.cov.temporary_active = true;
         }
         self.forget_undoable_after_an_active_read();
-        let closed = !self.ch.state(self.now).closed.is_empty();
+        let state = self.ch.state(self.now);
+        self.badges.follow(&state, self.now);
+        let closed = !state.closed.is_empty();
         let cancels = self.decision.cancels_the_start(&self.ch, self.now);
-        if !cancels && self.only_waits() {
+        if !cancels && (self.only_waits() || self.badges.start_waits(state.closed)) {
             self.pending_stop_resumes = 0;
         } else if cancels || closed {
             self.decision.seen.stop_back += usize::from(cancels && self.pending_stop_resumes > 0);
@@ -1209,6 +1237,7 @@ impl ChargerHarness {
                         "button resume decided at {} while held",
                         self.now
                     );
+                    self.badges.other_resume();
                     self.limit.resumed();
                     self.decision.resumed(self.only_a_start_keeps());
                     self.resumes.push(self.now);
@@ -1240,6 +1269,7 @@ impl ChargerHarness {
                 }
                 EventKind::ControllerRebooted { .. } => {
                     self.decision.start_ended();
+                    self.badges.rebooted();
                     // An event read late may be about an earlier boot.
                     self.boot_to_judge = (!late).then_some(self.ctl.boots);
                 }
@@ -1679,6 +1709,11 @@ impl ChargerHarness {
             self.now,
             self.update_hold
         );
+        assert!(
+            name != "FE" || !self.badges.missing(),
+            "console {body} at {} without a badge",
+            self.now
+        );
         if name == "SC" {
             let n: u32 = tokens[1].parse().unwrap();
             assert!(
@@ -1895,6 +1930,11 @@ impl ChargerHarness {
             if self.is_unlock(name) {
                 self.check_unlock();
             } else {
+                assert!(
+                    !self.badges.missing(),
+                    "{body} at {} without a permission",
+                    self.now
+                );
                 self.check_wake_caps(body);
             }
             assert!(

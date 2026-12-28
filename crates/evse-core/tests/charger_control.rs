@@ -251,8 +251,9 @@ fn settings_change_events_carry_the_settings() {
 /// deadlines), whatever the call.
 #[test]
 fn times_near_the_end_of_the_clock_do_not_panic() {
-    use evse_core::charger::{Charger, Command, Mode};
+    use evse_core::charger::{Charger, Command, Mode, RfidPolicy};
     let mut ch = Charger::new(config(), normal(16_000));
+    ch.restore_rfid(RfidPolicy::FREE);
     for now in [u64::MAX - 10, u64::MAX - 1, u64::MAX] {
         ch.handle_tick(now);
         // At `u64::MAX` every reply deadline saturates to "now": each frame times out at

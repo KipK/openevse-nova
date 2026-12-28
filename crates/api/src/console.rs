@@ -509,6 +509,8 @@ pub enum Refusal {
     },
     /// `$FE`, `$FD` or `$FR` during a firmware update hold (`m2-ota-not-while-charging` D2).
     FirmwareUpdate,
+    /// `$FE` while a badge is required (`m4-rfid`).
+    Rfid,
 }
 
 impl Refusal {
@@ -525,7 +527,8 @@ impl Refusal {
             | Self::Stale
             | Self::CapacityMismatch
             | Self::TooSoon { .. }
-            | Self::FirmwareUpdate => 409,
+            | Self::FirmwareUpdate
+            | Self::Rfid => 409,
         }
     }
 
@@ -543,6 +546,7 @@ impl Refusal {
             Self::CapacityMismatch => "capacity_mismatch",
             Self::TooSoon { .. } => "too_soon",
             Self::FirmwareUpdate => "firmware_update",
+            Self::Rfid => "rfid",
         }
     }
 }
@@ -581,6 +585,7 @@ impl From<ConsoleRefused> for ApiError {
             ConsoleRefused::Charging => Self::CommandRefused(Refusal::Charging),
             ConsoleRefused::Invalid => Self::CommandRefused(Refusal::Invalid),
             ConsoleRefused::FirmwareUpdate => Self::CommandRefused(Refusal::FirmwareUpdate),
+            ConsoleRefused::Rfid => Self::CommandRefused(Refusal::Rfid),
         }
     }
 }

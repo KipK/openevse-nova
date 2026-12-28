@@ -42,7 +42,7 @@ use std::time::{Duration, Instant};
 
 use evse_core::charger::{
     ButtonAction, ChargeStatus, Charger, ChargerConfig, Command, EventKind, Mode, PauseCause,
-    PausedBy, UserSettings, MIN_OFF_MS,
+    PausedBy, RfidPolicy, UserSettings, MIN_OFF_MS,
 };
 use evse_core::constraints::Gate;
 use rapi::link::Health;
@@ -331,8 +331,11 @@ fn main() -> Res<()> {
     };
     let user_limit_ma = settings.permanent_ma;
     let augment = a.augment;
+    let mut ch = Charger::new(ChargerConfig::new(INSTALLER_MAX_MA), settings);
+    // No badge record.
+    ch.restore_rfid(RfidPolicy::FREE);
     let mut h = Host {
-        ch: Charger::new(ChargerConfig::new(INSTALLER_MAX_MA), settings),
+        ch,
         uart,
         start: Instant::now(),
         a,

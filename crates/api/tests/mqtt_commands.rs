@@ -368,10 +368,7 @@ fn a_refusal_carries_the_members_of_the_http_answer() {
     }
     // The longest one, on the longest topic: far from the 1,024 B of a publish.
     let longest = refusal_of(rejected(Rejected::GateClosed(all_gates)));
-    assert!(
-        longest.ends_with(r#""session_limit","schedule"]}"#),
-        "{longest}"
-    );
+    assert!(longest.ends_with(r#""schedule","rfid"]}"#), "{longest}");
     assert!(longest.len() <= 320, "{}", longest.len());
 }
 

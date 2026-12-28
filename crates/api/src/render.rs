@@ -65,6 +65,7 @@ pub fn gate_name(gate: Gate) -> &'static str {
         FirmwareUpdate => "firmware_update",
         SessionLimit => "session_limit",
         Schedule => "schedule",
+        Rfid => "rfid",
     })
 }
 
