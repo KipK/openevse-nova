@@ -1,4 +1,5 @@
 //! Inbound frames: replies to the command in flight and asynchronous events.
+use super::display::VFLAG_IN_MENU;
 use super::ops::{Op, Poll, Step, ValueReading};
 use super::reconcile::{is_active, is_fault_state};
 use super::snapshot::observed;
@@ -120,6 +121,8 @@ impl Link {
             Correlation::Matched => {
                 self.in_flight = None;
                 match self.handle_matched(f, reply) {
+                    // Counted, it would hide a controller that answers nothing else.
+                    Ok(()) if matches!(f.op, Op::Display(_)) => {}
                     Ok(()) => self.consecutive_failures = 0,
                     Err(BadPayload) => {
                         self.counters.bad_payloads = self.counters.bad_payloads.saturating_add(1);
@@ -238,6 +241,11 @@ impl Link {
                 self.installer_read_ended(parsed);
             }
             Op::EnergyRead => return self.energy_replied(reply),
+            Op::Display(op) => {
+                if !ok {
+                    self.display_failed(op);
+                }
+            }
             Op::Poll(poll) => {
                 self.poll_due_ms[poll.index()] = after(self.now_ms, self.poll_period_ms(poll));
                 let parsed = ok && self.poll_reply(poll, &reply.data, f.sent_at_ms).is_ok();
@@ -457,6 +465,9 @@ impl Link {
         self.status_soon_observed();
         self.snapshot.state = observed(state, now);
         self.boot.state_since_run_cmd = Some(state);
+        if is_fault_state(state) {
+            self.display.drawn_over();
+        }
         self.zero_since_ms = match self.zero_since_ms {
             Some(since) if state == STATE_BOOT && prev == Some(STATE_BOOT) => Some(since),
             _ => (state == STATE_BOOT).then_some(now),
@@ -493,6 +504,9 @@ impl Link {
 
     fn observe_vflags(&mut self, vflags: u16) {
         self.snapshot.vflags = observed(vflags, self.now_ms);
+        if vflags & VFLAG_IN_MENU != 0 {
+            self.display.drawn_over();
+        }
         if vflags & VFLAG_BOOT_LOCK != 0 && self.boot.lock_release_done {
             self.boot.relock_seen = true;
         }

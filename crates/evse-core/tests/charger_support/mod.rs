@@ -84,6 +84,7 @@ pub mod unlock;
 pub mod vehicle;
 pub mod week;
 
+use crate::link_support::display::DisplayWatch;
 use crate::link_support::{is_installer_body, parse_frame, Cause, FakeController, FrontButton};
 use evse_core::charger::{
     ButtonAction, ChargeStatus, Charger, ChargerConfig, Command, Event, EventKind, Mode,
@@ -99,7 +100,7 @@ use rapi::link::{
     ConsoleOutcome, ConsoleRequest, Health, Observed, RunCommand, RunOp, RunOutcome, Start,
     TargetKind, CONSOLE_SEND_WINDOW_MS,
 };
-use rapi::ConsoleCommand;
+use rapi::{ConsoleCommand, Frame};
 use std::collections::VecDeque;
 
 pub const INSTALLER_MAX_MA: u32 = 32_000;
@@ -371,6 +372,9 @@ pub struct ChargerHarness {
     known_absent: Vec<bool>,
     /// `settings_rev` when the events were last drained.
     last_rev: u32,
+    /// The screen wanted, if any, the display commands sent (apart from `sent`) and their rules
+    /// (change `m4-controller-display`).
+    pub display: DisplayWatch,
 }
 
 pub fn config() -> ChargerConfig {
@@ -461,6 +465,7 @@ impl ChargerHarness {
             button_refusals: Vec::new(),
             known_absent: Vec::new(),
             last_rev: 0,
+            display: DisplayWatch::default(),
         }
     }
 
@@ -537,6 +542,7 @@ impl ChargerHarness {
         self.last_seq = 0;
         self.last_dropped = 0;
         self.last_rev = 0;
+        self.display.restart();
         self.in_cut = false;
         self.button_refusals.clear();
         self.start();
@@ -816,7 +822,8 @@ impl ChargerHarness {
     /// Deliver controller bytes without taking any frame. A control turn: the readings first.
     pub fn receive(&mut self, bytes: &[u8]) {
         self.hand_over_grid();
-        let after_gs = self.sent.last().is_some_and(|s| s.body == "GS");
+        self.display.delivered(self.now, bytes);
+        let after_gs = !self.display.is_last && self.sent.last().is_some_and(|s| s.body == "GS");
         self.note_readings(bytes, after_gs);
         let known = self.ch.link().snapshot().state;
         let in_cut = self.in_cut;
@@ -892,9 +899,35 @@ impl ChargerHarness {
         self.console_sent.iter().map(|s| s.body.as_str()).collect()
     }
 
+    /// Take frames up to the first that is not for the display. A display command has its whole
+    /// exchange here: the oracles of everything else do not see it.
+    fn next_frame(&mut self) -> Option<Frame> {
+        let mut answered = false;
+        loop {
+            let ch = &mut self.ch;
+            self.display.hand_over(self.now, |s| ch.set_screen(s));
+            let frame = self.ch.poll_transmit(self.now)?;
+            let console = self.ch.console_send_by().is_some();
+            let (body, seq) = parse_frame(frame.as_bytes());
+            let link = self.ch.link();
+            if !self
+                .display
+                .frame_sent(self.now, frame.as_bytes(), (&body, seq), link, console)
+            {
+                assert!(!answered, "{body} was due before a display command");
+                return Some(frame);
+            }
+            let chunks = self.ctl.on_frame_chunks(self.now, frame.as_bytes());
+            for chunk in &chunks {
+                self.receive(chunk);
+            }
+            answered = self.display.is_quiet(&chunks);
+        }
+    }
+
     /// Take one frame and return the controller's answer as rx chunks, not delivered.
     pub fn send_one(&mut self) -> Option<Vec<Vec<u8>>> {
-        let frame = self.ch.poll_transmit(self.now)?;
+        let frame = self.next_frame()?;
         let (body, _) = parse_frame(frame.as_bytes());
         if self.ch.console_send_by().is_some() {
             self.check_console_frame(&body);

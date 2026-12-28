@@ -211,7 +211,9 @@ fn scenario_all_attempts_time_out() {
     let (h, cut) = down_harness();
     assert_eq!(h.link.health(), Health::Down);
     let down = h.event_index(LinkEvent::Down).unwrap();
-    assert!(h.events[down].at_ms <= cut + 3 * 2000 + 1000);
+    // One exchange more if a display command was among them (change `m4-controller-display`, D3).
+    let display_ms = 2000 * u64::from(link_support::display_flood_binary());
+    assert!(h.events[down].at_ms <= cut + 3 * 2000 + 1000 + display_ms);
     match h.events[down - 1].event {
         LinkEvent::CommandFailed { reason, .. } => assert_eq!(reason, FailReason::Timeout),
         ref other => panic!("expected CommandFailed, got {other:?}"),

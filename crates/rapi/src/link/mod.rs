@@ -42,12 +42,18 @@
 //!   `status_ms + reply_timeout_ms` (a `$GS` is read first).
 mod config;
 mod console;
+mod display;
 mod energy;
 mod events;
 mod feature;
 mod installer;
 #[cfg(test)]
 mod installer_tests;
+/// The same tests with a display that changes on every turn (`link_support::display_flood_binary`).
+#[cfg(test)]
+#[allow(clippy::duplicate_mod)]
+#[path = "installer_tests.rs"]
+mod installer_tests_display_flood;
 mod ops;
 mod reconcile;
 mod replies;
@@ -64,6 +70,7 @@ pub use console::{
     ConsoleSending, CONSOLE_GAP_MS, CONSOLE_RESTART_WAIT_MS, CONSOLE_RUN_SPACING_MS,
     CONSOLE_SEND_WINDOW_MS,
 };
+pub use display::{Screen, ScreenText};
 pub use energy::EnergyReadError;
 pub use events::EVENT_QUEUE_CAP;
 pub use installer::{
@@ -323,6 +330,8 @@ pub struct Link {
     energy_read: energy::EnergyReadState,
     /// The installer command (change `m3-cable-current-detection`).
     installer: installer::InstallerState,
+    /// The display of the controller (change `m4-controller-display`).
+    display: display::DisplayState,
     /// The effective grid voltage ([`Link::set_voltage`]), in range.
     voltage_mv: u32,
     /// The voltage check loop breaker; survives every controller boot (design D3).
@@ -369,6 +378,7 @@ impl Link {
             console: console::ConsoleState::default(),
             energy_read: energy::EnergyReadState::default(),
             installer: installer::InstallerState::default(),
+            display: display::DisplayState::default(),
             voltage_mv: cfg.voltage_mv,
             voltage_breaker: voltage::Breaker::default(),
         }
@@ -507,6 +517,9 @@ impl Link {
                     // A pause waiting for its `$GS` re-read.
                     consider(self.state_read_retry_at_ms);
                 }
+                if let Some((_, at_ms)) = self.display_next() {
+                    consider(at_ms);
+                }
             }
             Phase::Resync(_) => {
                 if let Some(at) = self.resync_wait_until() {
@@ -623,6 +636,8 @@ impl Link {
             Op::EnergyRead => self.energy_attempt_failed(),
             // `$FR` has no reply: not a failure, and the wait for the start goes on.
             Op::Installer if self.controller_restarting() => return,
+            // The display tells nothing of the link.
+            Op::Display(op) => return self.display_failed(op),
             Op::Installer => self.installer_write_ended(false),
             Op::Console => {
                 // An `$FR` past its reply timeout waits for `$AB` and is not a failure.
@@ -790,6 +805,7 @@ impl Link {
         self.boot.lock_release_refused = false;
         self.boot.resync_repeat_at_ms = None;
         self.state_read_refusals = 0;
+        self.display.forget();
         // Requests belong to one generation; resyncs are preceded by a cancel anyway.
         self.finish_feature(FeatureOutcome::Failed);
         self.installer_read_back();
@@ -898,6 +914,9 @@ impl Link {
                 }
                 None => return self.schedule(),
             },
+            Op::Display(op) => self
+                .display_command(op)
+                .map_or(Err(EncodeError::InvalidArgument), |c| encode(&c, seq)),
             _ => op
                 .command(&self.cfg)
                 .map_or(Err(EncodeError::InvalidArgument), |c| encode(&c, seq)),
@@ -908,6 +927,9 @@ impl Link {
                 self.control_sent(op);
                 self.console_frame_picked(op);
                 self.energy_frame_picked(op);
+                if let Op::Display(op) = op {
+                    self.display_sent(op);
+                }
                 if let (true, Op::Poll(poll)) = (console_read, op) {
                     self.console_read_sent(poll);
                 }
@@ -1045,8 +1067,12 @@ impl Link {
         if let Some(op) = self.energy_pick() {
             return Some(op);
         }
-        // Last: only when no link work is due (design D5 "Scheduling").
-        self.console_pick()
+        // Only when no link work is due (design D5 "Scheduling").
+        if let Some(op) = self.console_pick() {
+            return Some(op);
+        }
+        // Last of all: a text never delays anything but by its own exchange.
+        self.display_pick()
     }
 
     /// `what` is the last exchange, and its reply came at most [`JUST_DONE_MS`] ago.

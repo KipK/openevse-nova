@@ -436,6 +436,11 @@ pub fn run_sequence(
     hb_configured: bool,
     version: &'static str,
 ) -> Harness {
+    run_steps(random_harness(boot_lock, hb_configured, version), steps)
+}
+
+/// The charging controller of [`run_sequence`], nothing sent yet.
+pub fn random_harness(boot_lock: bool, hb_configured: bool, version: &'static str) -> Harness {
     let mut ctl = FakeController::charging_v9();
     ctl.version = version;
     ctl.boot_lock_enabled = boot_lock;
@@ -447,6 +452,11 @@ pub fn run_sequence(
         current_a: 16,
         start: Start::Unlock,
     });
+    h
+}
+
+/// The rest of [`run_sequence`].
+pub fn run_steps(mut h: Harness, steps: Vec<Step>) -> Harness {
     h.start();
     for s in steps {
         apply_counting_refusals(&mut h, s);

@@ -19,6 +19,7 @@
 //! `#[path]` and drive the link with the constraint resolver through [`CoreFn`].
 #![allow(dead_code)]
 
+pub mod display;
 mod pause_release;
 pub mod voltage;
 
@@ -27,7 +28,7 @@ use rapi::link::{
     LinkEvent, Rejected, RequestId, Start, Target, TargetKind, CONSOLE_SEND_WINDOW_MS,
     INSTALLER_SEND_WINDOW_MS, MAX_VOLTAGE_MV, MIN_VOLTAGE_MV,
 };
-use rapi::{checksum, decode, Event, Inbound, LineReader, ReplyKind};
+use rapi::{checksum, decode, Event, Frame, Inbound, LineReader, ReplyKind};
 use rapi::{ConsoleCommand, DisplayType, Feature, InstallerCommand, InstallerGrant, ServiceLevel};
 // For the unit tests of `rapi`, a `no_std` crate.
 use std::{
@@ -36,6 +37,7 @@ use std::{
     vec::Vec,
 };
 
+use display::{changing_screen, is_fault, DisplayWatch, FakeDisplay};
 use pause_release::PauseRelease;
 
 /// `$FF` letter → (`$GE` bit, bit set means disabled, safety check), from the ECF defines
@@ -282,6 +284,8 @@ pub struct FakeController {
     pub calibration: [i16; 2],
     /// Over its temperature threshold: no `$SC` raises the current.
     pub too_hot: bool,
+    /// What its display shows.
+    pub display: FakeDisplay,
 }
 
 impl FakeController {
@@ -352,6 +356,7 @@ impl FakeController {
             other_level_max_a: 24,
             calibration: [220, 0],
             too_hot: false,
+            display: FakeDisplay::default(),
         }
     }
 
@@ -569,6 +574,8 @@ impl FakeController {
         self.hb_trigger = 0;
         self.hb_last_pulse_ms = now_ms;
         self.elapsed_s = 0;
+        self.display.by_controller = true;
+        self.display.draw();
         self.deferred_at.clear();
         // A reset loses a pending `Enable()`: `Update()` would otherwise finish it into the
         // awake state, even under the boot lock (proptest seed "SB at 658000 within the
@@ -686,6 +693,9 @@ impl FakeController {
                 .then(|| now_ms.saturating_add(self.sleep_relay_ms));
         }
         self.state = state;
+        if is_fault(state) {
+            self.display.draw();
+        }
     }
 
     /// What a new `$AT` is compared with. The relay flag alone sends none: it is not in
@@ -883,8 +893,9 @@ impl FakeController {
 
     fn answer(&mut self, now_ms: u64, tokens: &[&str], seq: u8) -> Vec<u8> {
         let name = tokens[0];
-        if let Some(i) = self.overrides.iter().position(|(n, _)| *n == name) {
-            let (_, o) = self.overrides.remove(i);
+        let asked = self.overrides.iter().position(|(n, _)| *n == name);
+        let asked = asked.map(|i| self.overrides.remove(i).1);
+        if let Some(o) = asked.or_else(|| self.display.failure(name)) {
             return match o {
                 Override::Mute => Vec::new(),
                 Override::BareNak => line("NK"),
@@ -948,6 +959,9 @@ impl FakeController {
     }
 
     fn execute(&mut self, now_ms: u64, tokens: &[&str]) -> (bool, String) {
+        if let Some(ok) = self.display.execute(tokens, is_fault(self.state)) {
+            return (ok, String::new());
+        }
         let hb = |c: &FakeController| {
             format!("{} {} {}", c.hb_interval_s, c.hb_fallback_a, c.hb_trigger)
         };
@@ -1365,6 +1379,8 @@ pub struct Harness {
     /// A synced `$SV` was answered at the instant it was sent, its reply alone on the wire:
     /// a control frame taken right after it was due before it (L8).
     sv_quiet_answer_ms: Option<u64>,
+    /// The screen wanted, if any, the display commands sent (apart from `sent`) and their rules.
+    pub display: DisplayWatch,
     /// Applied to the controller right before it receives the next link frame of this name.
     pub before_frame: Option<(&'static str, FrameHook)>,
     /// The independent voltage-check model, for tests where `$GG` is the only lost-reboot
@@ -1547,6 +1563,12 @@ pub fn flood_binary() -> bool {
     module_path!().starts_with("console_flood")
 }
 
+/// Change `m4-controller-display` task 1.1: the same with a display whose text changes on every
+/// turn, in the `display_flood` test binary and the unit tests of the installer commands.
+pub fn display_flood_binary() -> bool {
+    module_path!().contains("display_flood")
+}
+
 impl Harness {
     pub fn new(cfg: LinkConfig, ctl: FakeController) -> Harness {
         let link = Link::new(cfg);
@@ -1599,6 +1621,7 @@ impl Harness {
             sv_values_this_boot: Vec::new(),
             last_answer: None,
             sv_quiet_answer_ms: None,
+            display: DisplayWatch::new(display_flood_binary().then(|| changing_screen(1))),
             before_frame: None,
             voltage_model: None,
             installer_outcomes: Vec::new(),
@@ -1644,6 +1667,7 @@ impl Harness {
         self.sb_unanswered = false;
         self.pause_release = PauseRelease::default();
         self.last_frame = None;
+        self.display.restart();
         self.flood_pending = None;
         self.installer = None;
         self.reads = Reads::default();
@@ -1970,6 +1994,7 @@ impl Harness {
     /// A `$GE` answered `$OK` (from the fake or a spoofed line) is recorded for the `$FF`
     /// check, a `$GY` reply for the `$SY <i> 6` check.
     fn deliver(&mut self, bytes: &[u8]) {
+        self.display.delivered(self.now, bytes);
         for &byte in bytes {
             let reply = match self.rx_mirror.push(byte).map(decode) {
                 Some(Ok(Inbound::Reply(reply))) => reply,
@@ -2150,16 +2175,64 @@ impl Harness {
                 while let Some(outcome) = self.link.take_console_outcome() {
                     self.console_outcomes.push((self.now, outcome));
                 }
+                // Nothing to send, and a deadline that says so: the control loop would spin.
+                let next_ms = self.link.next_deadline_ms();
+                assert!(
+                    self.display.screen.is_none() || next_ms.is_none_or(|t| t > self.now),
+                    "nothing sent at {}, due at {next_ms:?}",
+                    self.now
+                );
                 return;
             }
         }
         panic!("more than 1000 frames at t = {} ms", self.now);
     }
 
+    /// Take frames from the link up to the first that is not for the display. A display command has
+    /// its whole exchange here: the tests of everything else do not see it.
+    fn next_frame(&mut self) -> Option<Frame> {
+        let mut answered_ms = None;
+        loop {
+            let link = &mut self.link;
+            self.display.hand_over(self.now, |s| link.set_screen(s));
+            let frame = self.link.poll_transmit(self.now)?;
+            let console = self.link.console_sending().is_some();
+            let (body, seq) = parse_frame(frame.as_bytes());
+            if !self.display.frame_sent(
+                self.now,
+                frame.as_bytes(),
+                (&body, seq),
+                &self.link,
+                console,
+            ) {
+                assert_eq!(answered_ms, None, "{body} was due before a display command");
+                return Some(frame);
+            }
+            self.check_in_flight(&body);
+            self.check_after_installer_frame(&body);
+            self.outstanding_since_ms = Some(self.now);
+            self.last_answer = None;
+            let at_ms = self.now;
+            self.last_frame = Some((Sent { at_ms, body, seq }, false));
+            let chunks = self.ctl.on_frame_chunks(self.now, frame.as_bytes());
+            let delay_ms = self.display.delay_next_reply_ms.take();
+            match (self.pending_rx.as_mut(), delay_ms) {
+                (Some((_, held)), _) => held.extend(chunks),
+                (None, Some(delay_ms)) => self.pending_rx = Some((self.now + delay_ms, chunks)),
+                (None, None) => {
+                    for chunk in &chunks {
+                        self.deliver(chunk);
+                    }
+                    answered_ms = self.display.is_quiet(&chunks).then_some(self.now);
+                }
+            }
+        }
+    }
+
     /// Take one frame from the link, check and log it, and return the controller's answer
     /// as rx chunks, not delivered yet.
     pub fn send_one(&mut self) -> Option<Vec<Vec<u8>>> {
-        let frame = self.link.poll_transmit(self.now)?;
+        let frame = self.next_frame()?;
         let console = self.link.console_sending();
         {
             let (body, seq) = parse_frame(frame.as_bytes());

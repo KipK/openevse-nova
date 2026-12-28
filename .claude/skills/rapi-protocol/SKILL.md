@@ -36,7 +36,7 @@ Full evidence is in `.local/docs/audit-m0-existing-firmware.md` §3. Source of t
 - Faults cannot be cleared by RAPI (only unplug, `$FR` or a power cycle). Never try.
 
 ## Forbidden in normal code paths
-`$SC n M` (write-once hardware max), `$FF D|F|G|R|T|V|O|Z 0` (persistently disables safety checks), `$FF P 0` (removes PP cable cap), `$FF L 0` (removes boot lock), `$Z0`, `$FF E x` (echo bug), `$SK` without argument, `$FC` (also zeroes total Wh). Installer tools only, behind installer auth, with explicit confirmation. Every `$FF` writes EEPROM on each call: read `$GE` first, send only on a real change. LCD text must not contain `$ ^ * :` (`*` starts an additive checksum).
+`$SC n M` (write-once hardware max), `$FF D|F|G|R|T|V|O|Z 0` (persistently disables safety checks), `$FF P 0` (removes PP cable cap), `$FF L 0` (removes boot lock), `$Z0`, `$FF E x` (echo bug), `$SK` without argument, `$FC` (also zeroes total Wh). Installer tools only, behind installer auth, with explicit confirmation. Every `$FF` writes EEPROM on each call: read `$GE` first, send only on a real change. LCD text must not contain `$ ^ *` (`*` starts an additive checksum); a colon is refused on the console only.
 
 ## Comms-loss safety (no controller firmware change)
 - Heartbeat: `$SY <interval_s> <fallback_a>` is persisted in controller EEPROM. Pulse with `$SY` every interval/3.

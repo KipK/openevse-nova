@@ -437,7 +437,7 @@ fn scenario_out_of_range_heartbeat_interval() {
 
 #[test]
 fn lcd_text_with_framing_characters_is_rejected() {
-    for bad in ["a$b", "a^b", "a:b", "a*b", "a  b", " a", "a ", ""] {
+    for bad in ["a$b", "a^b", "a*b", "a\tb", "a\u{e9}", ""] {
         let c = Command::lcd_print(0, 0, bad).unwrap();
         assert_eq!(
             encode(&c, SeqId::FIRST),
@@ -445,6 +445,60 @@ fn lcd_text_with_framing_characters_is_rejected() {
             "{bad:?}"
         );
     }
+}
+
+fn lcd_print(x: u8, y: u8, text: &str) -> Result<Frame, EncodeError> {
+    encode(&Command::lcd_print(x, y, text).unwrap(), seq(0x2A))
+}
+
+/// The bytes between `$` and the checksum.
+fn body_of(frame: &Frame) -> &str {
+    let text = core::str::from_utf8(frame.as_bytes()).unwrap();
+    text.strip_prefix('$').unwrap().rsplit_once('^').unwrap().0
+}
+
+/// Change `m4-controller-display`, D6: the 5 spaces that a frame has room for (F4), anywhere.
+#[test]
+fn scenario_blanks() {
+    let frame = lcd_print(11, 0, "     ").unwrap();
+    assert_eq!(body_of(&frame), "FP 11 0       :2A");
+    assert_eq!(body_of(&frame).split(' ').count(), 10);
+    for text in [" a  b  c", "Ready     ", "  16 A", "     a", "a "] {
+        let frame = lcd_print(0, 1, text).unwrap();
+        assert_eq!(body_of(&frame), format!("FP 0 1 {text} :2A"));
+    }
+}
+
+/// The guard of the encoder counts every space, whoever writes the text (F20).
+#[test]
+fn scenario_sixth_space() {
+    for text in ["      ", "a      b", "a b c d e f g", " a b c d e "] {
+        let refused = lcd_print(0, 0, text);
+        assert_eq!(refused, Err(EncodeError::InvalidArgument), "{text:?}");
+    }
+}
+
+#[test]
+fn scenario_time_of_day() {
+    let frame = lcd_print(0, 1, "Starts 22:00").unwrap();
+    assert_eq!(body_of(&frame), "FP 0 1 Starts 22:00 :2A");
+    let last = lcd_print(0, 1, "at :30").unwrap();
+    assert_eq!(body_of(&last), "FP 0 1 at :30 :2A");
+}
+
+#[test]
+fn who_writes_the_display_and_its_colour() {
+    let encoded = |c| encode(&c, seq(0x2A)).map(|f| body_of(&f).to_owned());
+    let own = encoded(Command::LcdByController(true));
+    assert_eq!(own.as_deref(), Ok("F0 1 :2A"));
+    let nova = encoded(Command::LcdByController(false));
+    assert_eq!(nova.as_deref(), Ok("F0 0 :2A"));
+    for colour in 0..=7 {
+        let expected = format!("FB {colour} :2A");
+        assert_eq!(encoded(Command::LcdBacklight(colour)), Ok(expected));
+    }
+    let refused = encoded(Command::LcdBacklight(8));
+    assert_eq!(refused, Err(EncodeError::InvalidArgument));
 }
 
 #[test]

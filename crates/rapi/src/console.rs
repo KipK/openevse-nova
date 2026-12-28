@@ -5,7 +5,7 @@
 //! and a forbidden command has no variant to be built from. The link encodes it at send
 //! time with its own sequence id and checksum; the console never supplies bytes.
 
-use crate::command::Command;
+use crate::command::{check_console_lcd_text, Command};
 use crate::frame::{frame_with, EncodeError, Frame, SeqId};
 use core::fmt::Write;
 
@@ -151,24 +151,22 @@ impl ConsoleCommand {
                 write!(out, "G{}", read.code()).map_err(|_| EncodeError::FrameTooLong)
             }
             ConsoleCommand::Restart => out.write_str("FR").map_err(|_| EncodeError::FrameTooLong),
-            ConsoleCommand::LcdBacklight(c) => {
-                if *c > 7 {
-                    return Err(EncodeError::InvalidArgument);
-                }
-                write!(out, "FB {c}").map_err(|_| EncodeError::FrameTooLong)
-            }
+            ConsoleCommand::LcdBacklight(c) => Command::LcdBacklight(*c).write_body(out),
             ConsoleCommand::SetCurrentVolatile(a) => {
                 Command::SetCurrentVolatile(*a).write_body(out)
             }
             ConsoleCommand::Sleep => Command::Sleep.write_body(out),
             ConsoleCommand::Disable => Command::Disable.write_body(out),
             ConsoleCommand::Enable => Command::Enable.write_body(out),
-            ConsoleCommand::LcdPrint { x, y, text } => Command::LcdPrint {
-                x: *x,
-                y: *y,
-                text: text.clone(),
+            ConsoleCommand::LcdPrint { x, y, text } => {
+                check_console_lcd_text(text)?;
+                Command::LcdPrint {
+                    x: *x,
+                    y: *y,
+                    text: text.clone(),
+                }
+                .write_body(out)
             }
-            .write_body(out),
         }
     }
 }
@@ -284,7 +282,7 @@ fn classify_lcd_print(text: &str, args: &[&str]) -> Result<ConsoleCommand, Conso
     };
     // The text is everything after "FP x y ", spaces included (already single).
     let rest = text.splitn(4, ' ').nth(3).ok_or(Invalid)?;
-    crate::command::check_lcd_text(rest).map_err(|_| Invalid)?;
+    check_console_lcd_text(rest).map_err(|_| Invalid)?;
     match Command::lcd_print(x, y, rest) {
         Ok(Command::LcdPrint { x, y, text }) => Ok(ConsoleCommand::LcdPrint { x, y, text }),
         _ => Err(Invalid),

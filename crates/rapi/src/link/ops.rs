@@ -1,5 +1,6 @@
 //! The operations the scheduler can pick, and how each maps to a codec command.
 use super::config::LinkConfig;
+use super::display::DisplayOp;
 use super::types::{CommandKind, TargetKind};
 use crate::command::{Command, Feature};
 
@@ -88,11 +89,14 @@ pub(crate) enum Op {
     /// `$SC n V`, the frame right after an installer write that changes the current (change
     /// `m3-controller-installer-tools`, D2), again until an answer gives the current in force.
     PutBack(u8),
+    /// A command for the display (change `m4-controller-display`, D2), encoded from the screen
+    /// wanted.
+    Display(DisplayOp),
 }
 
 impl Op {
-    /// The codec command of a link operation; `None` for [`Op::Console`] and
-    /// [`Op::Installer`], which the link encodes from their slots, and for `Op::Resync(Step::Sv)`,
+    /// The codec command of a link operation; `None` for [`Op::Console`], [`Op::Installer`] and
+    /// [`Op::Display`], which the link encodes from their slots, and for `Op::Resync(Step::Sv)`,
     /// never taken.
     pub(crate) fn command(self, cfg: &LinkConfig) -> Option<Command> {
         let heartbeat = Command::Heartbeat {
@@ -126,7 +130,7 @@ impl Op {
             Op::Poll(Poll::FaultCounters) => Command::GetFaultCounters,
             Op::Poll(Poll::Calibration) => Command::GetCalibration,
             Op::InstallerRead(ValueReading::Polled(poll)) => return Op::Poll(poll).command(cfg),
-            Op::Console | Op::Installer => return None,
+            Op::Console | Op::Installer | Op::Display(_) => return None,
         })
     }
 
@@ -159,6 +163,7 @@ impl Op {
             Op::InstallerRead(ValueReading::Polled(poll)) => Op::Poll(poll).kind(),
             Op::Console => CommandKind::Console,
             Op::Installer => CommandKind::Installer,
+            Op::Display(_) => CommandKind::Display,
         }
     }
 }

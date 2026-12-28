@@ -121,6 +121,8 @@ pub enum CommandKind {
     Console,
     /// An installer command (change `m3-cable-current-detection`).
     Installer,
+    /// `$F0`, `$FP` or `$FB` of the link's own (change `m4-controller-display`).
+    Display,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

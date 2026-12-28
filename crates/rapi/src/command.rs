@@ -85,12 +85,17 @@ pub enum Command {
     /// current at the fallback, then re-send `SetCurrentVolatile` (change
     /// `m1-rapi-link-and-constraints`, design D7; [`crate::link`] does this).
     HeartbeatPulse,
-    /// `$FP x y text`: text is printable ASCII without `$ ^ : *`, single spaces only.
+    /// `$F0`: who writes the display from now on, the controller (`$F0 1`) or Nova (`$F0 0`).
+    LcdByController(bool),
+    /// `$FP x y text`: 1 to 16 printable ASCII characters without `$ ^ *`, 5 spaces at most, in any
+    /// place (change `m4-controller-display`, D6).
     LcdPrint {
         x: u8,
         y: u8,
         text: heapless::String<16>,
     },
+    /// `$FB c`: the backlight, 0 (off) to 7.
+    LcdBacklight(u8),
     SetFeature {
         feature: Feature,
         enabled: bool,
@@ -99,8 +104,7 @@ pub enum Command {
 
 impl Command {
     /// Build an LCD print; fails with `InvalidArgument` if the text is longer than the
-    /// 16-character LCD line. Characters, spacing and word count are checked when the
-    /// command is encoded (and by the console parser through `check_lcd_text`).
+    /// 16-character LCD line. Characters and spaces are checked when the command is encoded.
     pub fn lcd_print(x: u8, y: u8, text: &str) -> Result<Command, EncodeError> {
         let mut s = heapless::String::new();
         s.push_str(text).map_err(|_| EncodeError::InvalidArgument)?;
@@ -138,9 +142,19 @@ impl Command {
                 write!(out, "SY {interval_s} 6")
             }
             Command::HeartbeatPulse => out.write_str("SY"),
+            Command::LcdByController(on) => write!(out, "F0 {}", u8::from(*on)),
             Command::LcdPrint { x, y, text } => {
-                check_lcd_text(text)?;
+                let spaces = text.bytes().filter(|b| *b == b' ').count();
+                if text.is_empty() || !text.bytes().all(is_lcd_char) || spaces > MAX_LCD_SPACES {
+                    return Err(EncodeError::InvalidArgument);
+                }
                 write!(out, "FP {x} {y} {text}")
+            }
+            Command::LcdBacklight(colour) => {
+                if *colour > MAX_LCD_COLOUR {
+                    return Err(EncodeError::InvalidArgument);
+                }
+                write!(out, "FB {colour}")
             }
             Command::SetFeature { feature, enabled } => {
                 if *feature != Feature::ButtonEnable {
@@ -153,23 +167,28 @@ impl Command {
     }
 }
 
-const MAX_LCD_SPACES: usize = 5;
+/// The controller starts a word at every space, puts them all back for `$FP`, and refuses a frame of
+/// more than 10 words (`ESRAPI_MAX_ARGS`) with a bare `$NK`: `FP x y` and the link's ` :SS` leave
+/// room for 6, so for 5 spaces.
+pub(crate) const MAX_LCD_SPACES: usize = 5;
+/// White.
+pub(crate) const MAX_LCD_COLOUR: u8 = 7;
 
-/// The controller tokenizes on single spaces and restores them for `$FP`, so doubled,
-/// leading or trailing spaces would be lost or shift tokens. `*` is the controller's
-/// additive-checksum marker and makes it answer a bare `$NK`. The controller also refuses a
-/// frame of more than 10 tokens (`ESRAPI_MAX_ARGS`) with a bare `$NK`: `FP x y`, the words
-/// and the link's ` :SS` leave room for 6 words, so at most 5 spaces.
-pub(crate) fn check_lcd_text(text: &str) -> Result<(), EncodeError> {
-    let bytes = text.as_bytes();
-    let printable = bytes
-        .iter()
-        .all(|b| (0x20..0x7F).contains(b) && !matches!(b, b'$' | b'^' | b':' | b'*'));
-    let spacing_ok = !bytes.is_empty()
-        && bytes.first() != Some(&b' ')
-        && bytes.last() != Some(&b' ')
+/// `*` starts the controller's additive checksum. A colon only matters as the first character of the
+/// last word, which is always the link's sequence id.
+pub(crate) fn is_lcd_char(b: u8) -> bool {
+    (0x20..0x7F).contains(&b) && !matches!(b, b'$' | b'^' | b'*')
+}
+
+/// The stricter rule of the debug console, whose text is typed: no colon, single spaces, none at
+/// either end.
+pub(crate) fn check_console_lcd_text(text: &str) -> Result<(), EncodeError> {
+    let printable = text.bytes().all(|b| is_lcd_char(b) && b != b':');
+    let spacing_ok = !text.is_empty()
+        && !text.starts_with(' ')
+        && !text.ends_with(' ')
         && !text.contains("  ")
-        && bytes.iter().filter(|b| **b == b' ').count() <= MAX_LCD_SPACES;
+        && text.bytes().filter(|b| *b == b' ').count() <= MAX_LCD_SPACES;
     if printable && spacing_ok {
         Ok(())
     } else {
@@ -206,7 +225,9 @@ mod tests {
             Command::SetVoltage(230_000),
             Command::Heartbeat { interval_s: 30 },
             Command::HeartbeatPulse,
+            Command::LcdByController(false),
             Command::lcd_print(0, 0, "Nova").unwrap(),
+            Command::LcdBacklight(7),
             Command::SetFeature {
                 feature: Feature::ButtonEnable,
                 enabled: false,
@@ -233,7 +254,9 @@ mod tests {
                 | Command::SetVoltage(_)
                 | Command::Heartbeat { .. }
                 | Command::HeartbeatPulse
+                | Command::LcdByController(_)
                 | Command::LcdPrint { .. }
+                | Command::LcdBacklight(_)
                 | Command::SetFeature { .. } => {}
             }
             let frame = encode(cmd, SeqId::FIRST).unwrap();

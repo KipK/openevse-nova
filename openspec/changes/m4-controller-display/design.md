@@ -49,7 +49,7 @@ The runtime gives a level: the controller's own text, or two lines and a colour.
 2. the first characters that differ, up to the last one or to the fifth space (F4);
 3. the colour, if it differs.
 
-Frames are 250 ms apart. Every 60 s it sends `$F0 0`, both lines and the colour again: the console, an unseen restart or a menu too short to be seen is so corrected.
+Frames are 250 ms apart. 60 s after each `$F0 0` it sends `$F0 0`, both lines and the colour again: the console, an unseen restart or a menu too short to be seen is so corrected.
 
 While a menu is open (F10) no display command leaves, not even `$F0 1` or in a fault: it would damage the menu, or let the controller write over it. When it closes, what is shown is unknown and everything is sent again.
 
@@ -132,7 +132,7 @@ Read by the owner in 1.2. No accent: the character set of the display is not kno
 
 Invariants, each with a test in 1.1:
 - no display command is picked while any other frame could be;
-- no answer to a display command and no failure of one changes the count of link failures, up or down, the state of the charge or any other frame's content;
+- no answer to a display command and no failure of one, except a `$NK` without a sequence number that comes after its 2000 ms, as for any command, changes the count of link failures, up or down, the state of the charge or any other frame's content;
 - no `$F0 0`, `$FP` or `$FB` leaves for a controller older than 8.2 or of unknown version;
 - no display command leaves while the last vflags read say that a menu is open;
 - a dead link is reported at most 2000 ms later than without a display;

@@ -63,6 +63,11 @@
 //! button ([`FrontButton`]). More oracles: a pause is offered for a hand-over, and the boot lock
 //! released, only where no press acts on the controller, and once Nova knows that there is no
 //! button a wake of the controller ends no user pause.
+//!
+//! Change `m4-controller-display` task 1.1, `scenario_arbitrary_control_sequences_with_a_display`:
+//! the operations of the first property with a screen that changes, and a controller that refuses
+//! display commands, loses them or their answers. The same oracles, plus those of
+//! `link_support::display`.
 mod charger_support;
 #[path = "../../rapi/tests/link_support/mod.rs"]
 mod link_support;
@@ -78,6 +83,7 @@ use evse_core::charger::{
 use evse_core::constraints::ControllerTarget;
 use evse_core::measurement::{PayloadError, Quantity, RawReading};
 use evse_core::shedding::Settings as Shedding;
+use link_support::display::{any_screen, changing_screen};
 use link_support::{Cause, FakeController, FrontButton, Override};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestCaseError, TestError, TestRunner};
@@ -979,6 +985,8 @@ struct Counts {
     crossed_a_reset: u32,
     fe: u32,
     sb: u32,
+    /// Cases with a display command.
+    display: u32,
     fe_after_external: u32,
     events_dropped: u32,
     temporary_active: u32,
@@ -1092,6 +1100,7 @@ fn run_harness(
     c.cases += 1;
     c.fe += u32::from(h.cov.fe);
     c.sb += u32::from(h.cov.sb);
+    c.display += u32::from(!h.display.sent.is_empty());
     c.fe_after_external += u32::from(h.cov.fe_after_external);
     c.events_dropped += u32::from(h.cov.events_dropped);
     c.temporary_active += u32::from(h.cov.temporary_active);
@@ -1155,6 +1164,50 @@ fn scenario_arbitrary_control_sequences() {
     for (what, share, min) in shares {
         assert!(share >= min, "coverage of {what}: {share:.1} % < {min} %");
     }
+}
+
+/// Change `m4-controller-display` task 1.1, 5 000 cases: see the module documentation.
+#[test]
+fn scenario_arbitrary_control_sequences_with_a_display() {
+    let config = Config {
+        cases: cases() / 2,
+        failure_persistence: None,
+        ..Config::default()
+    };
+    let mut runner = TestRunner::new(config);
+    let counts = RefCell::new(Counts::default());
+    let strategy = (
+        controller(),
+        any::<bool>(),
+        origin(),
+        prop::collection::vec(op(), 1..40),
+        any::<(bool, bool, u64)>(),
+    );
+    let result = runner.run(
+        &strategy,
+        |(mut ctl, off, origin, ops, (every_turn, failures, seed))| {
+            ctl.display.failures = failures.then_some(seed);
+            let mut h = harness(ctl, off, origin);
+            h.display.screen = Some(if every_turn {
+                changing_screen(seed)
+            } else {
+                any_screen(seed)
+            });
+            run_harness(h, ops, &counts)
+        },
+    );
+    if let Err(e) = result {
+        panic!("{e}");
+    }
+    let c = counts.into_inner();
+    c.check_crossed_resets();
+    assert!(c.fe > 0 && c.sb > 0, "no start in {} cases", c.cases);
+    assert!(
+        c.display > c.cases * 9 / 10,
+        "display commands in {} cases of {}",
+        c.display,
+        c.cases
+    );
 }
 
 /// Change `m2-stop-while-resyncing` task 1.2, 2 000 cases: see the module documentation.

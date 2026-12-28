@@ -42,7 +42,7 @@ The link SHALL send only the characters and the colour that differ from what the
 - **THEN** one `$FP` with the character that changed is sent
 
 #### Scenario: Nothing changes
-- **WHEN** the screen stays the same for 59 s after it was written
+- **WHEN** the screen stays the same for 50 s after it was written
 - **THEN** no display command is sent
 
 #### Scenario: Display taken back by the controller

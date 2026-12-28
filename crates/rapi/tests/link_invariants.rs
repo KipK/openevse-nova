@@ -37,11 +37,16 @@
 mod link_support;
 mod random_ops;
 
+use link_support::display::{any_screen, changing_screen};
 use link_support::{line, without_boot_notice, FakeController, Harness, Override};
 use proptest::prelude::*;
 use proptest::test_runner::{TestError, TestRunner};
-use random_ops::{apply, kind, permitted_ma, run_sequence, step, versions, Step};
-use rapi::link::{ConsoleLimits, Health, LinkConfig, LinkEvent, Start, TargetKind};
+use random_ops::{
+    apply, kind, permitted_ma, random_harness, run_sequence, run_steps, step, versions, Step,
+};
+use rapi::link::{
+    ConsoleLimits, Health, LinkConfig, LinkEvent, Screen, ScreenText, Start, TargetKind,
+};
 use std::cell::Cell;
 
 /// Spec "Random operation sequences" (change `m1-charge-control`, task 1.5): at least
@@ -68,6 +73,64 @@ proptest! {
             "{:?}, {} refused reads", health, h.ctl.refused_reads
         );
     }
+}
+
+/// Spec "Screen that changes all the time" (change `m4-controller-display`, task 1.1): the same
+/// operations with a screen that changes, on every turn or now and then, and a controller that
+/// refuses display commands, loses them or their answers. The harness judges every frame, those of
+/// the display included, and that none other was due before them. Longer by hand:
+/// `PROPTEST_CASES=100000`.
+#[test]
+fn scenario_random_operation_sequences_with_a_display() {
+    let asked = std::env::var("PROPTEST_CASES").ok();
+    let cases = asked.and_then(|n| n.parse().ok());
+    let config = ProptestConfig {
+        failure_persistence: None,
+        ..ProptestConfig::with_cases(cases.unwrap_or(RANDOM_SEQUENCE_CASES))
+    };
+    let cases = config.cases;
+    let shown = Cell::new(0);
+    let versions = ["9.0.0.core", "8.2.3.T2", "D9.0.0.legacy", "8.1.1", "7.0.0"];
+    proptest!(config, |(
+        steps in prop::collection::vec(step(), 1..60),
+        boot_lock in any::<bool>(),
+        hb_configured in any::<bool>(),
+        version in prop::sample::select(versions.to_vec()),
+        menu in any::<bool>(),
+        every_turn in any::<bool>(),
+        failures in any::<bool>(),
+        seed in any::<u64>(),
+    )| {
+        let mut h = random_harness(boot_lock, hb_configured, version);
+        h.display.screen = Some(if every_turn { changing_screen(seed) } else { any_screen(seed) });
+        h.ctl.display.failures = failures.then_some(seed);
+        h.ctl.extra_vflags = if menu { 0x0800 } else { 0 };
+        let mut h = run_steps(h, steps);
+        let health = h.link.health();
+        prop_assert!(
+            health == Health::Up || (health == Health::Unsupported && h.ctl.refused_reads > 0),
+            "{:?}, {} refused reads", health, h.ctl.refused_reads
+        );
+        // The menu closed, the controller answers: whatever happened before, one repeat later the
+        // display shows the screen wanted. Not if the stream made another version up.
+        let text = Screen::Nova(ScreenText::new(["Ready       16 A", "192.168.1.42"], 2));
+        h.display.screen = Some(Box::new(move |_| text));
+        h.ctl.display.failures = None;
+        h.ctl.extra_vflags = 0;
+        h.advance(80_000);
+        let in_fault = matches!(h.ctl.state, 0x04..=0x11);
+        if health == Health::Up && h.display.may_be_taken() && !in_fault {
+            let d = &h.ctl.display;
+            prop_assert_eq!(d.text(), ["Ready       16 A", "192.168.1.42    "]);
+            prop_assert_eq!((d.by_controller, d.colour), (false, 2));
+            shown.set(shown.get() + 1);
+        }
+    });
+    let shown = shown.get();
+    assert!(
+        shown > cases / 4,
+        "{shown} screens shown over {cases} cases"
+    );
 }
 
 /// What follows a boot under a pause that asks for the release, on a line that fails at times.

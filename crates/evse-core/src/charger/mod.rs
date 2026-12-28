@@ -47,7 +47,8 @@ pub use types::{
 use rapi::link::{
     is_fault_state, variant, CheckState, ConsoleLimits, ConsoleOutcome, ConsoleRequest,
     EnergyReadError, Fault, FeatureOutcome, Health, InstallerOutcome, Link, LinkEvent, Observed,
-    RequestId, RunCommand, RunOp, RunOutcome, SafetyCheck, Snapshot, Start, Target, TargetKind,
+    RequestId, RunCommand, RunOp, RunOutcome, SafetyCheck, Screen, Snapshot, Start, Target,
+    TargetKind,
 };
 use rapi::typed::Variant;
 use rapi::{Feature, Frame, InstallerCommand, InstallerGrant};
@@ -479,6 +480,13 @@ impl Charger {
     /// ahead of a control frame. Read only; the caller then calls [`Charger::poll_transmit`].
     pub fn request_status_soon(&mut self, now_ms: u64) {
         self.link.request_status_soon(now_ms.max(self.now_ms));
+    }
+
+    /// What the display of the controller must show from now on (`Link::set_screen`, change
+    /// `m4-controller-display` D2): a level, never ahead of any other frame. The caller then calls
+    /// [`Charger::poll_transmit`].
+    pub fn set_screen(&mut self, screen: Screen) {
+        self.link.set_screen(screen);
     }
 
     /// The `$GU` read's answer (`Link::take_energy_read`), once.

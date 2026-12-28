@@ -35,9 +35,16 @@ fn all_commands() -> impl Strategy<Value = Command> {
         any::<u8>().prop_map(|interval_s| Command::Heartbeat { interval_s }),
         (features, any::<bool>())
             .prop_map(|(feature, enabled)| Command::SetFeature { feature, enabled }),
-        (any::<u8>(), any::<u8>(), "[ -~]{0,20}").prop_filter_map("too long", |(x, y, t)| {
-            Command::lcd_print(x, y, &t).ok()
-        }),
+        any::<bool>().prop_map(Command::LcdByController),
+        any::<u8>().prop_map(Command::LcdBacklight),
+        (
+            any::<u8>(),
+            any::<u8>(),
+            prop_oneof!["[ -~]{0,20}", "[ a:]{0,16}"]
+        )
+            .prop_filter_map("too long", |(x, y, t)| {
+                Command::lcd_print(x, y, &t).ok()
+            }),
     ]
 }
 

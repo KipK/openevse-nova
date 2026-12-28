@@ -80,7 +80,8 @@ pub(crate) fn frame_with(
     write_body(&mut body)?;
     write!(body, " :{:02X}", seq.get()).map_err(|_| EncodeError::FrameTooLong)?;
 
-    if body.split_ascii_whitespace().count() > MAX_FRAME_TOKENS {
+    // The controller starts a token at every space, even in a run.
+    if body.split(' ').count() > MAX_FRAME_TOKENS {
         return Err(EncodeError::TooManyTokens);
     }
     // `^` + two hex digits.

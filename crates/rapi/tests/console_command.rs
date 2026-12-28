@@ -213,6 +213,7 @@ fn scenario_smuggled_frame_refused() {
         "$FP 0 0 a$b",
         "$GE\0",
         "$FP 0 0 a:b",
+        "$FP 0 0 22:00",
         // 33 bytes
         "$FP 0 0 abcdefghijklmnopqrstuvwxyz",
     ] {
@@ -249,6 +250,21 @@ fn accepted_lcd_print_fits_the_frame() {
     )
     .is_ok());
     assert_eq!(body(&cmd).as_str(), "FP 0 1 abcdefghijklmnop");
+}
+
+/// Change `m4-controller-display`, D6: the texts that only Nova's own screens may have, in a command
+/// that did not come from the parser.
+#[test]
+fn a_console_command_keeps_its_stricter_text() {
+    for text in ["a  b", "22:00", " a", "a ", ""] {
+        let cmd = ConsoleCommand::LcdPrint {
+            x: 0,
+            y: 0,
+            text: heapless::String::try_from(text).unwrap(),
+        };
+        assert!(cmd.canonical().is_none(), "{text:?}");
+    }
+    assert!(ConsoleCommand::LcdBacklight(8).canonical().is_none());
 }
 
 /// The controller refuses a frame of more than 10 tokens: `FP x y`, the words and ` :SS`.
