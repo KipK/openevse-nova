@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import time
 from collections.abc import Callable
 
-from .augment import (CABLE_RATINGS, HOT_LEVELS, INTERCEPTED, L2_MAX_AMPS, MIN_AMPS, REWRITTEN, SIM_MAX_AMPS,
+from .augment import (CABLE_RATINGS, DISPLAY, HOT_LEVELS, INTERCEPTED, L2_MAX_AMPS, MIN_AMPS, REWRITTEN, SIM_MAX_AMPS,
                       ControllerState)
 
 ESP_TO_EVSE = "ESP→EVSE"
@@ -23,7 +24,7 @@ DEAF_S = 5.0
 RX_BUFFER = 63
 # Control commands that set the emulated controller up (--augment).
 SETUP_COMMANDS = ("fr-real", "fr-delay", "menu", "cable", "selftest", "ground", "stuck-relay", "overheat", "pp-build", "sa-build", "fc-build",
-                  "rgb-build", "version", "level", "maximum", "hwmax", "ammeter", "faults")
+                  "rgb-build", "lcd-build", "version", "level", "maximum", "hwmax", "ammeter", "faults")
 
 
 def checksum(data: bytes, marker: bytes = b"^") -> int:
@@ -356,6 +357,10 @@ class Relay:
             if self.ctl.applied != before:
                 await self._send_internal_sc(self.ctl.applied)
             return True
+        if name in DISPLAY:
+            reply, sequenced = self.ctl.display(body, seq is not None)
+            await self._answer(reply, seq if sequenced else None, with_chk or seq is not None, raw)
+            return True
         if name not in INTERCEPTED:
             return False
         if name == b"$SY" and body.split()[1:] == [b"165"]:
@@ -563,6 +568,8 @@ class Relay:
             ctl.fc_build = word == "on"
         elif cmd == "rgb-build" and words in (["on"], ["off"]):
             ctl.set_rgb_build(word == "on")
+        elif cmd == "lcd-build" and words in (["on"], ["off"]):
+            ctl.lcd_build = word == "on"
         elif cmd == "ammeter" and len(words) == 2 and all(w.removeprefix("-").isdigit() for w in words):
             ctl.ammeter = (int(words[0]), int(words[1]))
         elif cmd == "faults" and len(words) == 3 and all(w.isdigit() and int(w) <= 255 for w in words):
@@ -642,6 +649,10 @@ class Relay:
                 if not self.ctl:
                     return "err augment off"
                 return "ok " + self.ctl.state_text()
+            elif cmd == "screen":
+                if not self.ctl:
+                    return "err augment off"
+                return "ok " + json.dumps(self.ctl.screen())
             elif cmd == "hot":
                 if not self.ctl:
                     return "err augment off"

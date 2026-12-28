@@ -31,6 +31,7 @@ Line-based TCP on the control port; each command gets one reply line, `ok` or `e
 | `strict on\|off` | toggle strict framing |
 | `status` | connection state and pending faults |
 | `state` | (`--augment`) `ok hb_interval= hb_current= hb_trigger= hb_expired= locked= lock_flag= boot_lock= voltage_mv= flags= evse_state= hot= commanded= level= kept_l1= kept_l2= hw_max= hw_written= cable= selftest= ground= stuck_relay= overheat= ammeter= faults=` |
+| `screen` | (`--augment`) `ok` and a JSON object: `writer` (`controller` or `nova`, who writes the display), `colour` (last `$FB`, `null` none) and `lines` (two of 16 characters; `~` where the controller's own text is) |
 | `hot half\|quarter\|off` | (`--augment`) the controller's thermal throttling, see below |
 | `cable 13\|20\|32\|63\|none\|short` | (`--augment`) what the PP pin reads at the next plug-in or start (initial 32): a rating, no resistor, a short circuit |
 | `selftest fail\|ok` | (`--augment`) the GFCI self-test result at the next start (initial ok) |
@@ -45,6 +46,7 @@ Line-based TCP on the control port; each command gets one reply line, `ok` or `e
 | `faults <gfci> <ground> <relay>` | (`--augment`) the fault counts (0 to 255) in place of the simulator's |
 | `sa-build signed\|unsigned` | (`--augment`) `unsigned`: an older build, `$SA` reads `-135` as `-2865` |
 | `fc-build on\|off`, `rgb-build on\|off` | (`--augment`) `off`: `$FC` gets `$NK` (a 9.0 before 2026-02-03); `$S0` gets `$NK` (a monochrome display, flag 0x0100) |
+| `lcd-build on\|off` | (`--augment`) `off`: a build without the 16x2 display commands, `$FP` and `$FB` get `$NK`, `$F0` is still accepted |
 | `pp-build on\|off` | (`--augment`) `off`: a build without PP detection, `$FF P` gets `$NK` |
 | `version <firmware>\|off` | (`--augment`) the version in `$GV` and `$AB`, e.g. `version D9.0.0.legacy` then `reboot` (`off`: the simulator's 8.2.3) |
 | `level 1\|2` | (`--augment`) the service level, as set by `$SL` from another tool |
@@ -117,6 +119,21 @@ the current to a half or a quarter of the maximum (32 A: 16 or 8 A; 6 A at least
 is followed by an `$AT`); the `$GP` ambient sensors read 66.0 (half) or 69.0 °C (quarter); `$GC` field 3, `$GE` field 1 and
 `$AT` carry the current applied. It does not wait for a charge (the controller throttles only while charging), and a
 `reboot` or `$FR` ends it.
+
+**Display** (change `m4-controller-display`, fact F17). `$F0`, `$FP` and `$FB` are read from the raw command as the
+controller's tokenizer does: every space ends a word and `$FP` puts the spaces of its text back. A command of more than
+10 words, the command and the sequence id included, is answered `$NK` without sequence id.
+
+| Command | Reply / effect |
+|---|---|
+| `$F0 0` | `$OK`, the other side writes the display (`screen`: `writer` `nova`) |
+| `$F0 1` | `$OK`, the controller writes it again: its text replaces what was written, no colour |
+| `$FP <column> <row> <text>` | `$OK`, the text is written from that column, cut at 16; `$NK` without text, out of the screen, in a fault that blocks the main loop (stuck relay found while running) or with `lcd-build off` |
+| `$FB <0-7>` | `$OK`, the backlight colour; `$NK` with `lcd-build off` |
+
+A `reboot` or `$FR` gives the display back to the controller. The relay has no model of the controller's own screen, of
+its fonts, of its menu or of what it draws by itself over the text (a fault): a test on the relay proves what was sent,
+not what a driver reads on a controller (L3).
 
 Differences from the real controller: an installer write sends no `$AT` of its own; a self-test failing just before a charge is not emulated, nor a ground fault in the main loop, nor the 3 s a `$FR` waits with the relay on (`fr-delay`), nor the 1.5 s per disabled check at a start (`fr-delay`), nor an `$AT` for a current changed by `level` or `maximum`; the boot lock only changes the reported state (`state`: `locked`,
 `lock_flag`) and holds back the temperature check: the simulator is not told to stop charging, so ending the wait does

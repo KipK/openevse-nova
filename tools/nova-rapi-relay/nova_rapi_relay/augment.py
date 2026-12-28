@@ -4,7 +4,7 @@ Pure state machine (no I/O, injectable clock). Implemented from the observable b
 controller firmware 8.2.x (rapi_proc.cpp, J1772EvseController.cpp): heartbeat supervision
 (`$SY`, `$GY`), voltage (`$SV`), boot lock (`$SB`), feature flags (`$FF`, `$GE`), fault counters (`$GF`) and the
 current lowered by a hot controller (`hot`). From 9.0: the maximum kept per service level (`$SC n`, `$SL`), the
-hardware maximum (`$SC n M`), the checks that block a start (ground, stuck relay, GFCI self-test), an overheating, the
+hardware maximum (`$SC n M`), what the display shows (`$F0`, `$FP`, `$FB`), the checks that block a start (ground, stuck relay, GFCI self-test), an overheating, the
 PP cable detection (`$FF P`), the ammeter calibration (`$GA`, `$SA`), the display type (`$S0`) and the counter reset
 (`$FC`).
 """
@@ -47,6 +47,10 @@ AB_FW = b"8.2.3"  # firmware version announced by a simulated reboot (`$AB 00 <f
 INTERCEPTED = (b"$GY", b"$SY", b"$SV", b"$SB", b"$FF", b"$SL", b"$GA", b"$SA", b"$S0", b"$FC")
 VFLAG_HARD_FAULT = 0x0002  # a fault that blocks the main loop
 VFLAG_BOOT_LOCK = 0x4000  # `$GS` / `$AT` vflags: locked at boot, shown until `$SB`
+DISPLAY = (b"$F0", b"$FP", b"$FB")  # answered from the raw command, `display()`
+MAX_WORDS = 10  # `ESRAPI_MAX_ARGS`: the command, its arguments and the sequence id
+LCD_COLUMNS = 16
+OWN_TEXT = "~" * LCD_COLUMNS  # a line the controller wrote itself: the relay has no model of its screen
 REWRITTEN = (b"$GG", b"$GE", b"$GS", b"$GU", b"$GC", b"$GF", b"$GP", b"$GV")
 # A hot controller, level -> (part of its maximum, ambient temperature in 0.1 degC): design F2 of m3-controller-health.
 HOT_LEVELS = {"half": (2, 660), "quarter": (4, 690)}
@@ -93,7 +97,7 @@ class ControllerState:
         self.selftest_fails = self.ground_bad = self.relay_stuck = False
         self.overheat = self.overheat_slow = False  # a sensor reads too hot; deaf between two listens
         self.relay_welded = False  # a relay that stuck while running
-        self.sa_signed = self.fc_build = self.rgb_build = True
+        self.sa_signed = self.fc_build = self.rgb_build = self.lcd_build = True
         # EEPROM: the ammeter scale and offset. None for the counts: the simulator's, until set or reset.
         self.ammeter = (220, 0)
         self.faults: list[int] | None = None
@@ -123,6 +127,7 @@ class ControllerState:
             self.flags |= FLAG_BOOT_LOCK_DISABLED
         if volatile_hb:
             self.hb_interval = self.hb_current = 0
+        self.own_screen()
         self.hb_trigger = 0
         self.hot: str | None = None  # a `HOT_LEVELS` key
         self.evse_state: int | None = None  # last state seen from the simulator ($GS / $AT)
@@ -144,6 +149,49 @@ class ControllerState:
             self.start_fault = STATE_PP_SHORTED
         self.loop_state = self.start_fault
         self.hard_fault = False  # the loop state comes from a fault of the main loop, not of the start
+
+    # ---- display -------------------------------------------------------
+    def own_screen(self) -> None:
+        """The controller writes its own screen: at a start and after `$F0 1`."""
+        self.writer = "controller"
+        self.lines = [OWN_TEXT, OWN_TEXT]
+        self.colour: int | None = None  # the last `$FB`
+
+    def display(self, body: bytes, sequenced: bool) -> tuple[bytes, bool]:
+        """`$F0`, `$FP`, `$FB` as rapi_proc.cpp reads them: every space ends a word, and `$FP` puts the spaces of
+        its text back. `body` is the raw command without sequence id and checksum. Returns the reply and whether it
+        carries the sequence id (an 11th word fails the tokenizer, which answers without one)."""
+        words = body.split(b" ")
+        if len(words) + sequenced > MAX_WORDS:
+            return b"$NK", False
+        cmd, args = words[0].upper(), words[1:]
+        if cmd == b"$F0":
+            if len(args) != 1:
+                return b"$NK", True
+            if args[0].startswith(b"0"):
+                self.writer = "nova"
+            else:
+                self.own_screen()
+        elif not self.lcd_build:  # no 16x2 display in the build: both commands are unknown to it
+            return b"$NK", True
+        elif cmd == b"$FB":
+            code = _int(args[0]) if len(args) == 1 else None
+            if code is None or not 0 <= code <= 7:
+                return b"$NK", True
+            self.colour = code
+        else:  # $FP <column> <row> <text, spaces included>
+            if len(args) < 3 or self.hard_fault:
+                return b"$NK", True
+            x, y = _int(args[0]), _int(args[1])
+            if x is None or y not in (0, 1) or not 0 <= x < LCD_COLUMNS:
+                return b"$NK", True
+            text = b" ".join(args[2:]).decode("latin-1")
+            line = self.lines[y]
+            self.lines[y] = (line[:x] + text + line[x + len(text):])[:LCD_COLUMNS]
+        return b"$OK", True
+
+    def screen(self) -> dict:
+        return {"writer": self.writer, "colour": self.colour, "lines": list(self.lines)}
 
     @property
     def boot_lock_enabled(self) -> bool:

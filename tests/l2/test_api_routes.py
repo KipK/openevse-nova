@@ -65,6 +65,7 @@ READS = {
     "installer/controller/calibration": "current_calibration",
     "installer/controller/display": "display_type",
     "installer/led": "rest_delay_s",
+    "installer/display-text": "display_text",
 }
 
 ANY = object()  # a field that must be there, whatever its value
@@ -81,6 +82,7 @@ VEHICLE = {"soc_topic": "car/soc", "range_topic": "", "range_unit": "km", "charg
 SHEDDING = {"enabled": False, "power_limit_w": None, "current_limit_ma": None, "refresh_delay_s": 91, "fallback": "stop",
             "rise_filter_s": 61}
 LED = {"brightness_pct": 55, "rest_brightness_pct": 5, "rest_delay_s": 30}
+DISPLAY_TEXT = {"display_text": "fr"}
 SOLAR = {"enabled": False, "reference": "grid", "accepted_grid_power_w": 0, "hold_s": 301, "battery": "none",
          "refresh_delay_s": 91}
 
@@ -114,6 +116,7 @@ WRITES = [
     ("PUT", "installer/shedding", SHEDDING, 200, SHEDDING),
     ("PUT", "installer/solar", SOLAR, 200, SOLAR),
     ("PUT", "installer/led", LED, 200, LED),
+    ("PUT", "installer/display-text", DISPLAY_TEXT, 200, DISPLAY_TEXT),
     # Too short: its 200 is the answer of `installer/system`.
     ("PUT", "installer/ap-password", {"ap_psk": "short"}, 422, {"code": "invalid_field", "field": "ap_psk"}),
     ("POST", "installer/energy/import", {"controller_total_wh": 400_000}, 503, {"code": "link_not_ready"}),
@@ -300,6 +303,7 @@ def test_every_write_reaches_its_handler(unit, token):
     assert send(unit, "GET", "installer/voltage", token=token)[1] == VOLTAGE
     assert send(unit, "GET", "installer/host-names", token=token)[1] == HOST_NAMES
     assert send(unit, "GET", "installer/led", token=token)[1] == LED
+    assert send(unit, "GET", "installer/display-text", token=token)[1] == DISPLAY_TEXT
     assert unit.log.read_text(errors="replace").count("reset: PIN check started") == 1
 
 

@@ -1,4 +1,5 @@
 import asyncio
+import json
 
 import pytest
 
@@ -1027,3 +1028,66 @@ async def test_stuck_relay_now_and_slow_overheat_on_the_wire():
         assert await rig.esp.wait_rx(Rig.frame("$OK 0 0 0 :03"), timeout=0.3)
         for bad in ("fr-real", "fr-delay x", "menu bootlock off", "lose-fr 2", "stuck-relay later"):
             assert (await rig.ctl(bad)).startswith("err"), bad
+
+
+# ---- display (F17 of m4-controller-display) ----------------------------
+def shown(c: ControllerState) -> tuple[str, list[str], int | None]:
+    return c.screen()["writer"], c.screen()["lines"], c.screen()["colour"]
+
+
+def test_display_writes_and_the_controller_takes_it_back():
+    c = ControllerState(FakeClock())
+    own = "~" * 16
+    assert shown(c) == ("controller", [own, own], None)
+    assert c.display(b"$F0 0", True) == (b"$OK", True)
+    # Seven spaces in a row do not fit in one command: written in two.
+    assert c.display(b"$FP 0 0 Ready       16 A", True) == (b"$NK", False)
+    assert c.display(b"$FP 0 0 Ready     ", True) == (b"$OK", True)
+    assert c.display(b"$FP 10 0   16 A", True) == (b"$OK", True)
+    assert c.display(b"$FB 6", True) == (b"$OK", True)
+    assert c.display(b"$FP 6 1 12.4 kWh  ", True) == (b"$OK", True)  # from a column, trailing spaces kept
+    assert shown(c) == ("nova", ["Ready       16 A", "~~~~~~12.4 kWh  "], 6)
+    c.display(b"$FP 10 0 too long for it", True)
+    assert c.screen()["lines"][0] == "Ready     too lo"
+    assert c.display(b"$F0 1", True) == (b"$OK", True)
+    assert shown(c) == ("controller", [own, own], None)
+
+
+def test_display_counts_every_space_as_a_new_word():
+    c = ControllerState(FakeClock())
+    # `$FP x y` and the sequence id leave 6 words of text: 5 spaces in it are read, a sixth is not.
+    assert c.display(b"$FP 0 0 a" + b" " * 5 + b"b", True) == (b"$OK", True)
+    assert c.display(b"$FP 0 0 a" + b" " * 6 + b"b", True) == (b"$NK", False)
+    assert c.display(b"$FP 0 0 a" + b" " * 6 + b"b", False) == (b"$OK", True)
+    assert c.screen()["lines"][0] == "a      b" + "~" * 8
+
+
+def test_display_refusals_change_nothing():
+    c = ControllerState(FakeClock())
+    before = shown(c)
+    for bad in (b"$F0", b"$F0 0 0", b"$FB", b"$FB 8", b"$FB x", b"$FP 0 0", b"$FP 0 2 a", b"$FP 16 0 a", b"$FP x 0 a"):
+        assert c.display(bad, True)[0] == b"$NK", bad
+    assert shown(c) == before
+    c.lcd_build = False
+    assert c.display(b"$FP 0 0 a", True) == (b"$NK", True) and c.display(b"$FB 1", True) == (b"$NK", True)
+    assert c.display(b"$F0 0", True) == (b"$OK", True)
+    c.lcd_build, c.hard_fault = True, True
+    assert c.display(b"$FP 0 0 a", True) == (b"$NK", True) and c.display(b"$FB 1", True) == (b"$OK", True)
+    c.reboot(lock=None)
+    assert c.writer == "controller"
+
+
+@arun
+async def test_display_over_the_wire_and_on_the_control_port():
+    async with Rig(strict=True, augment=True) as rig:
+        assert await ask(rig, "$F0 0", "0A") == Rig.frame("$OK :0A")[:-1]
+        assert await ask(rig, "$FP 0 1 Charge 12,4 kWh", "0B") == Rig.frame("$OK :0B")[:-1]
+        screen = json.loads((await rig.ctl("screen")).removeprefix("ok "))
+        assert screen == {"writer": "nova", "colour": None, "lines": ["~" * 16, "Charge 12,4 kWh~"]}
+        # An 11th word: `$NK` without sequence id, the failed tokenizer's answer.
+        assert await ask(rig, "$FP 0 0 a      b", "0C") == Rig.frame("$NK")[:-1]
+        assert await rig.ctl("lcd-build off") == "ok"
+        assert await ask(rig, "$FB 3", "0D") == Rig.frame("$NK :0D")[:-1]
+        assert await rig.ctl("reboot") == "ok"
+        assert json.loads((await rig.ctl("screen")).removeprefix("ok "))["writer"] == "controller"
+        assert rig.evse.rx == b""  # none of it reaches the simulator
