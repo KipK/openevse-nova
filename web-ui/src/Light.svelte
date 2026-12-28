@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { amount } from './Amount.svelte';
-  import InstallerForm, { resourceEnd, resourceLoading, selectField } from './InstallerForm.svelte';
+  import InstallerForm, { resourceEnd, resourceLoading, selectField, unitValue } from './InstallerForm.svelte';
   import { hoursMinutes } from './lib/charge';
   import type { createConnection } from './lib/connection.svelte';
   import { formatNumber, t } from './lib/i18n.svelte';
@@ -15,6 +15,7 @@
   const writers = ['controller', 'en', 'fr'] as const;
   // A value of a newer image shows no choice, and is never sent back.
   const writer = $derived(writers.find(known => known === screen.value('display_text')));
+  const writerName = (value: string) => writers.some(known => known === value) ? t('installer.screen_' + value) : value;
   const screenDisabled = $derived(!connection.health.installerActions || screen.saving);
 
   const percents = Array.from({ length: 21 }, (_, index) => index * 5);
@@ -64,12 +65,11 @@
   {#if screen.stored}
     <InstallerForm onsubmit={submitScreen}>
       {@render selectField('display-text', undefined, t('installer.display_text'), t('installer.display_text_hint'), writer ?? '',
-        writers.map(value => [value, t('installer.screen_' + value)]), screenDisabled, false,
+        writers.map(value => [value, writerName(value)]), screenDisabled, false,
         value => screen.edit('display_text', value))}
-      {#if screen.changed('display_text')}
-        <p role="status">{t('system.changed_on_unit', { value: t('installer.screen_' + screen.stored.display_text) })}</p>
-        <button type="button" disabled={screenDisabled} onclick={() => screen.useStored('display_text')}>{t('system.take_unit_value')}</button>
-      {/if}
+      {@render unitValue('display-text', t('installer.display_text'),
+        screen.changed('display_text') ? writerName(screen.stored.display_text) : undefined,
+        screenDisabled, () => screen.useStored('display_text'), undefined)}
       {@render resourceEnd(screen, false, screenDisabled || screen.reading || !writer, undefined,
         t('system.save') + ' – ' + t('installer.display_text'))}
     </InstallerForm>

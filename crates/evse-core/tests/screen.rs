@@ -78,7 +78,7 @@ impl Rig {
             now_ms,
             &status_led::Inputs {
                 status: inputs.facts.status,
-                controller_fault: inputs.facts.controller_fault,
+                controller_fault: inputs.facts.controller_fault(),
                 state_age_ms: inputs.state_age_ms,
                 network: Network::Connected,
                 settings: Settings::default(),
@@ -212,9 +212,15 @@ fn the_order_of_the_causes() {
     ];
     while !all.is_empty() {
         let closed: Vec<Gate> = all.iter().map(|(gate, _)| *gate).collect();
-        for status in [EXTERNAL, nova(PauseCause::Gate), nova(PauseCause::Resuming)] {
+        for status in [nova(PauseCause::Gate), nova(PauseCause::Resuming)] {
             assert_eq!(first(&paused(status, &closed)), all[0].1, "{status:?}");
         }
+        // Only a resume ends an external stop: no cause below it is shown.
+        let external = match all[0].0 {
+            Gate::ModeOff | Gate::FirmwareUpdate | Gate::HeartbeatUnavailable => all[0].1,
+            _ => "Paused (charger)",
+        };
+        assert_eq!(first(&paused(EXTERNAL, &closed)), external, "{closed:?}");
         all.remove(0);
     }
     // The user's pause comes after mode Off, before every other gate.
@@ -223,6 +229,18 @@ fn the_order_of_the_causes() {
     assert_eq!(first(&paused(user, &[Gate::ModeOff])), "Charging off");
     let off = nova(PauseCause::ModeOff);
     assert_eq!(first(&paused(off, &[])), "Charging off");
+}
+
+#[test]
+fn a_goal_reached_is_a_limit_and_a_lost_meter_no_high_power() {
+    let mut goal = scheduled(true, 1_500, 1_800);
+    goal.schedule.goal_reached = true;
+    assert_both(&goal, "Limit reached", "Limite atteinte");
+    let mut home = paused(nova(PauseCause::Gate), &[Gate::BelowMinimum]);
+    home.facts.binding = CapSource::LoadShedding;
+    assert_both(&home, "Home power high", "Delestage");
+    home.facts.meter_lost = true;
+    assert_both(&home, "See the web page", "Voir la page web");
 }
 
 fn scheduled(in_slot: bool, now_minute: u16, next_minute: u32) -> Inputs {
@@ -403,10 +421,24 @@ fn no_start_nor_end_that_would_not_happen() {
     let mut boost = base;
     boost.boost = true;
     assert_eq!(second(&boost), "");
-    for status in [EXTERNAL, nova(PauseCause::UserPause)] {
+    for status in [
+        EXTERNAL,
+        nova(PauseCause::UserPause),
+        ChargeStatus::Disabled,
+    ] {
         let mut i = base;
         i.facts.status = status;
         assert_eq!(second(&i), "", "{status:?}");
+    }
+    let mut limit = base;
+    limit.facts.closed.insert(Gate::SessionLimit);
+    assert_eq!(second(&limit), "");
+    // This vehicle has its energy, in a slot or not; the next one has not.
+    for mut goal in [base, scheduled(true, 1_500, 1_800)] {
+        goal.schedule.goal_reached = true;
+        assert_eq!(second(&goal), "");
+        goal.facts.status = ChargeStatus::Disconnected;
+        assert_ne!(second(&goal), "");
     }
     let mut stale = base;
     stale.state_age_ms = 1_001;
@@ -473,7 +505,7 @@ fn scenario_missing_ground() {
     // The failed self-test closes the gate without the status, and an old state may still be one.
     for age in [0, 1_001] {
         let mut i = paused(EXTERNAL, &[]);
-        i.facts.controller_fault = true;
+        i.facts.closed.insert(Gate::ControllerFault);
         i.state_age_ms = age;
         assert_eq!(rig.turn(500, &i).0, Screen::Controller);
         let mut i = fault;
@@ -520,7 +552,7 @@ fn the_facts_of_a_state() {
     assert_eq!(facts.permitted_ma, state.permitted_ma);
     assert_eq!(facts.closed, state.closed);
     assert_eq!(
-        facts.controller_fault,
+        facts.controller_fault(),
         state.closed.contains(Gate::ControllerFault)
     );
     assert_eq!(facts.measured_ma, None);
@@ -558,20 +590,21 @@ fn any_inputs() -> impl Strategy<Value = Inputs> {
     );
     let facts = facts.prop_map(|f| Facts {
         status: f.0,
-        controller_fault: f.1,
         closed: gates(&f.2),
         binding: f.3,
+        meter_lost: f.1,
         permitted_ma: f.4,
         measured_ma: f.5,
         temperature_limited_a: f.6,
         mode: f.7,
     });
-    let schedule = any::<(Option<bool>, Option<u16>, Option<u32>)>().prop_map(|s| ScheduleStatus {
-        in_slot: s.0,
-        goal_reached: false,
-        now_minute: s.1,
-        next_minute: s.2,
-    });
+    let schedule =
+        any::<(Option<bool>, Option<u16>, Option<u32>, bool)>().prop_map(|s| ScheduleStatus {
+            in_slot: s.0,
+            goal_reached: s.3,
+            now_minute: s.1,
+            next_minute: s.2,
+        });
     let text = prop::sample::select(vec![
         DisplayText::Controller,
         DisplayText::En,
@@ -612,9 +645,9 @@ proptest! {
                 prop_assert!(line.len() <= 16, "{line:?}");
                 prop_assert!(line.bytes().all(|b| (b' '..=b'~').contains(&b)), "{line:?}");
             }
-            let fault = i.facts.controller_fault
+            let fault = i.facts.controller_fault()
                 || matches!(i.facts.status, ChargeStatus::Fault { .. });
-            let red = status_led::colour(i.facts.status, i.facts.controller_fault)
+            let red = status_led::colour(i.facts.status, i.facts.controller_fault())
                 == status_led::Colour::Red;
             if red || i.text == DisplayText::Controller {
                 prop_assert_eq!(screen, Screen::Controller);

@@ -19,7 +19,7 @@ One agent per task. 1.1 to 1.3 can follow each other in any order; 1.4 needs 1.3
 
 ## 2. End
 
-- [ ] 2.1 Code review of 1.1 by a read-only `senior-dev`, of the rest by a read-only `rust-dev`, and `safety-reviewer` on the diff. Check: no open finding
+- [x] 2.1 Code review of 1.1 by a read-only `senior-dev`, of the rest by a read-only `rust-dev`, and `safety-reviewer` on the diff. Check: no open finding. Done 2026-12-28 for 1.2 to 1.5 and 1.7, by reading: no finding that changes the charge or hides a fault. Corrected: a pause that only a resume ends is named before those that end by themselves; no start or end shown when the goal or a limit is reached or the charger disabled; a goal reached says "Limit reached"; load shedding without its meter says "See the web page" and not "Home power high"; the page uses the shared piece for a value changed on the unit
 - [ ] 2.2 `tools/check.sh` on the final tree. Check: every job passes [L1, L2]
 
 ## 3. On the charger

@@ -17,6 +17,7 @@ use crate::charger::{
 };
 use crate::constraints::{CapSource, Gate, Gates};
 use crate::schedule::DAY_MINUTES;
+use crate::shedding::shedder::SheddingState;
 use crate::status_led::{self, Colour, STATE_MAX_AGE_MS};
 
 /// A figure of the first line and the detail of the second change at most this often.
@@ -72,10 +73,10 @@ pub fn in_force(made: Option<(Screen, u64)>, now_ms: u64) -> Option<Screen> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Facts {
     pub status: ChargeStatus,
-    /// The gate `controller_fault` is closed.
-    pub controller_fault: bool,
     pub closed: Gates,
     pub binding: CapSource,
+    /// Load shedding misses an input: its cap says nothing of the power of the home.
+    pub meter_lost: bool,
     pub permitted_ma: u32,
     /// `None` when unknown or stale.
     pub measured_ma: Option<i32>,
@@ -87,9 +88,9 @@ impl Facts {
     /// Nothing published yet.
     pub const UNKNOWN: Facts = Facts {
         status: ChargeStatus::Unknown,
-        controller_fault: false,
         closed: Gates::NONE,
         binding: CapSource::Installer,
+        meter_lost: false,
         permitted_ma: 0,
         measured_ma: None,
         temperature_limited_a: None,
@@ -99,9 +100,9 @@ impl Facts {
     pub fn of(state: &ChargerState) -> Facts {
         Facts {
             status: state.status,
-            controller_fault: state.closed.contains(Gate::ControllerFault),
             closed: state.closed,
             binding: state.binding,
+            meter_lost: matches!(state.shedding.state, SheddingState::Fallback { .. }),
             permitted_ma: state.permitted_ma,
             measured_ma: state
                 .measured_current_ma
@@ -110,6 +111,10 @@ impl Facts {
             temperature_limited_a: state.temperature_limited_a,
             mode: state.settings.mode,
         }
+    }
+
+    pub fn controller_fault(&self) -> bool {
+        self.closed.contains(Gate::ControllerFault)
     }
 }
 
@@ -180,7 +185,8 @@ struct First {
 }
 
 impl First {
-    fn of(facts: &Facts, stale: bool) -> First {
+    fn of(inputs: &Inputs, stale: bool) -> First {
+        let facts = &inputs.facts;
         let permitted = Some(facts.permitted_ma)
             .filter(|ma| *ma <= MAX_MA)
             .map(|ma| ma / 1000);
@@ -201,7 +207,7 @@ impl First {
                     .map(|ma| ma / 100);
                 (State::Charging, tenths)
             }
-            ChargeStatus::Paused { by } => (pause(by, facts), None),
+            ChargeStatus::Paused { by } => (pause(by, inputs), None),
             ChargeStatus::Disabled => (State::Disabled, None),
             // A fault never reaches here: it gives the controller its display.
             ChargeStatus::Unknown | ChargeStatus::Fault { .. } => (State::Unknown, None),
@@ -234,7 +240,8 @@ impl First {
 }
 
 /// The cause of a pause: the first of the table that holds it.
-fn pause(by: PausedBy, facts: &Facts) -> State {
+fn pause(by: PausedBy, inputs: &Inputs) -> State {
+    let facts = &inputs.facts;
     let closed = |gate| facts.closed.contains(gate);
     let nova = |cause| by == PausedBy::Nova(cause);
     if closed(Gate::ModeOff) || nova(PauseCause::ModeOff) {
@@ -248,18 +255,21 @@ fn pause(by: PausedBy, facts: &Facts) -> State {
         || closed(Gate::InstallerConfigInvalid)
     {
         State::SeePage
-    } else if closed(Gate::SessionLimit) {
+    } else if by == PausedBy::External {
+        // Only a resume ends it: nothing below would.
+        State::ControllerPause
+    } else if closed(Gate::SessionLimit) || (closed(Gate::Schedule) && inputs.schedule.goal_reached)
+    {
         State::LimitReached
     } else if closed(Gate::Schedule) {
         State::Scheduled
     } else if closed(Gate::BelowMinimum) {
         match facts.binding {
             CapSource::Solar => State::WaitingSun,
+            CapSource::LoadShedding if facts.meter_lost => State::SeePage,
             CapSource::LoadShedding => State::HomePower,
             _ => State::TooLow,
         }
-    } else if by == PausedBy::External {
-        State::ControllerPause
     } else {
         State::Starting
     }
@@ -312,18 +322,21 @@ fn energy_line(wh: u64, french: bool) -> Option<Line> {
 }
 
 /// The next start or end, less than 24 h away, where the schedule decides it: in mode Scheduled,
-/// with no Boost and no pause that only the user or a resume ends.
+/// with no Boost, nothing that only the user ends, and no goal that this vehicle has reached.
 fn change_line(inputs: &Inputs, french: bool) -> Option<Line> {
+    let facts = &inputs.facts;
+    let schedule = inputs.schedule;
     let held = matches!(
-        inputs.facts.status,
-        ChargeStatus::Paused {
-            by: PausedBy::External | PausedBy::Nova(PauseCause::UserPause)
-        }
-    );
-    if inputs.facts.mode != Mode::Scheduled || inputs.boost || held {
+        facts.status,
+        ChargeStatus::Disabled
+            | ChargeStatus::Paused {
+                by: PausedBy::External | PausedBy::Nova(PauseCause::UserPause)
+            }
+    ) || facts.closed.contains(Gate::SessionLimit)
+        || (schedule.goal_reached && facts.status != ChargeStatus::Disconnected);
+    if facts.mode != Mode::Scheduled || inputs.boost || held {
         return None;
     }
-    let schedule = inputs.schedule;
     let in_slot = schedule.in_slot?;
     let next = schedule.next_minute?;
     let away = next.checked_sub(u32::from(schedule.now_minute?))?;
@@ -364,7 +377,7 @@ impl ScreenMaker {
     pub fn update(&mut self, now_ms: u64, inputs: &Inputs, led: status_led::Output) -> Screen {
         let facts = &inputs.facts;
         // An old state may show a fault that is over, never hide one: the controller knows.
-        let red = status_led::colour(facts.status, facts.controller_fault) == Colour::Red;
+        let red = status_led::colour(facts.status, facts.controller_fault()) == Colour::Red;
         let french = inputs.text == DisplayText::Fr;
         if inputs.text == DisplayText::Controller || red {
             *self = ScreenMaker::default();
@@ -375,7 +388,7 @@ impl ScreenMaker {
         // A dark display cannot be read, and the button that wakes it also pauses the charge.
         let dark = led.at_rest && !charging;
 
-        let new = First::of(facts, stale);
+        let new = First::of(inputs, stale);
         let (first, since_ms) = match self.first {
             // Only one figure for another waits: a state, or a figure lost or found, does not.
             Some((old, since_ms))

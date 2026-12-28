@@ -82,7 +82,7 @@ The resource is `installer/display-text`, on the page `display`: `installer/cont
 Entry 6, a number. Unknown value: the controller's text, so that a language of a newer image does not make the record unreadable. Same store path and revision as the light.
 
 ### The texts
-Read by the owner in 1.2. No accent: the character set of the display is not known. If several causes hold a pause, the first in this order is shown.
+Read by the owner in 1.2. No accent: the character set of the display is not known. If several causes hold a pause, the first in this order is shown. A pause by the controller comes before the causes that end by themselves, since only a resume ends it (safety review, 2026-12-28). The next start or end is not shown when it would change nothing: a Boost, a limit or a goal reached, a pause that only a resume ends, a charger disabled.
 
 | State | English | French |
 |---|---|---|
@@ -94,14 +94,14 @@ Read by the owner in 1.2. No accent: the character set of the display is not kno
 | mode Off | `Charging off` | `Charge arretee` |
 | paused by the user | `Paused` | `En pause` |
 | update | `Updating` | `Mise a jour` |
-| heartbeat, controller or setting refused | `See the web page` | `Voir la page web` |
-| session limit | `Limit reached` | `Limite atteinte` |
+| heartbeat, controller or setting refused; load shedding without its meter | `See the web page` | `Voir la page web` |
+| paused by the controller | `Paused (charger)` | `Pause (borne)` |
+| session limit, or the goal of the schedule for this vehicle | `Limit reached` | `Limite atteinte` |
 | schedule | `Scheduled later` | `Attend l'heure` |
 | below the minimum, solar | `Waiting for sun` | `Attend le soleil` |
-| below the minimum, load shedding | `Home power high` | `Delestage` |
+| below the minimum, load shedding with its meter | `Home power high` | `Delestage` |
 | below the minimum, other | `Current too low` | `Courant trop bas` |
 | minimum off time, resuming | `Starting soon` | `Reprise bientot` |
-| paused by the controller | `Paused (charger)` | `Pause (borne)` |
 | disabled | `Disabled` | `Desactivee` |
 | second line: energy, once above 0 | `Session 12.4 kWh` | `Charge 12,4 kWh` |
 | second line: next change within 24 h | `Starts 22:00`, `Ends 06:00` | `Debut 22:00`, `Fin 06:00` |
@@ -140,13 +140,9 @@ Invariants, each with a test in 1.1:
 - a frame never has more than 31 bytes or 10 words, each space counted;
 - with the same screen wanted, no display frame but the repeat.
 
-## Questions to the owner
+## Answers of the owner, 2026-12-28
 
-The text above assumes the first answer of each.
-
-1. Three details on the second line and 24-hour times, or also temperature, total energy, state of charge, time of day and a 12-hour clock (about two more settings and more frames)?
-2. The screen stays lit during a charge, or rests like the light?
-3. The texts of the table, and the name "Light and screen", « Voyant et écran ».
+Three details on the second line and 24-hour times; the screen stays lit during a charge; the texts of the table and the name "Light and screen", « Voyant et écran ».
 
 ## Risks / Trade-offs
 

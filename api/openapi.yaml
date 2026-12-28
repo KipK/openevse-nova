@@ -2487,7 +2487,7 @@ paths:
       summary: Read the settings of the status LEDs
       description: |
         Of the page Light and screen (`display`): with a session unless that page is open. The values
-        in force; the defaults are 40 %, 0 % and 60 s. A board without the LEDs has the same settings.
+        in force; the defaults are 40 %, 5 % and 60 s. A board without the LEDs has the same settings.
       security:
         - bearerAuth: []
         - {}

@@ -28,7 +28,7 @@ With a language chosen and a controller known to be of version 8.2 or later, Nov
 - **THEN** the controller writes its display again after the first sync
 
 ### Requirement: The first line gives the state
-The first line SHALL give the state with its main figure: the permitted current without a charge, the measured current during one. During a pause it SHALL give the cause. While the temperature lowers the current, it SHALL say so in place of the state, with the current applied. A new state SHALL be shown within 3000 ms; a figure SHALL change at most every 4000 ms.
+The first line SHALL give the state with its main figure: the permitted current without a charge, the measured current during one. During a pause it SHALL give the cause; one that lasts until a resume SHALL come before one that ends by itself. While the temperature lowers the current, it SHALL say so in place of the state, with the current applied. A new state SHALL be shown within 3000 ms; a figure SHALL change at most every 4000 ms.
 
 #### Scenario: Charging
 - **WHEN** the charger charges at 15800 mA
@@ -59,10 +59,14 @@ The first line SHALL give the state with its main figure: the permitted current 
 - **THEN** the first line says that it charges, without a figure
 
 ### Requirement: The second line gives details in turn
-The second line SHALL show in turn, 4000 ms each, the details that are known: the energy of the session once above 0, the next start or end of the schedule if it is less than 24 h away, and the address of the web page. With one detail it SHALL stay, with none the line SHALL be empty. While the backlight is off, the turn SHALL stop.
+The second line SHALL show in turn, 4000 ms each, the details that are known: the energy of the session once above 0, the next start or end of the schedule if it is less than 24 h away and the schedule decides it, and the address of the web page. With one detail it SHALL stay, with none the line SHALL be empty. While the backlight is off, the turn SHALL stop.
 
 #### Scenario: Schedule off or time unknown
 - **WHEN** the schedule is off or Nova does not know the time
+- **THEN** no start and no end are shown
+
+#### Scenario: Start that would not happen
+- **WHEN** a Boost runs, a session limit is reached, the vehicle plugged in has reached the goal of the schedule, the charger is disabled, or a pause lasts until a resume
 - **THEN** no start and no end are shown
 
 #### Scenario: Home network lost

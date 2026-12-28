@@ -63,6 +63,6 @@ Settings SHALL show Charger status, language and theme first, then Charge (Sched
 - **WHEN** the installer opens Vehicle
 - **THEN** the page offers the four topics, not a placeholder
 
-#### Scenario: Open Light and screen
+#### Scenario: Open Light
 - **WHEN** the installer opens Light and screen
 - **THEN** the page offers the brightness, the brightness at rest, the delay before rest and the text of the screen, not a placeholder

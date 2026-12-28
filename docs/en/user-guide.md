@@ -112,7 +112,7 @@ To change the brightness and the delay before rest, open **Settings** > **Light 
 
 If your charger has a two-line screen, Nova can write on it, in English or in French. It takes a controller of version 8.2 or later: see **Controller firmware** in **Settings** > **Charger status**.
 
-Open **Settings** > **Light and screen**, choose **Nova, in English** under **Screen text**, then **Save**. **The charger itself** gives the screen back.
+Open **Settings** > **Light and screen**, choose **Nova, in English** under **Screen text**, then **Save** just below. **The charger itself** gives the screen back.
 
 The first line says what the charger is doing, and the current. The second shows in turn the energy of this charge, the next scheduled start or end, and the address of the Nova page. For example, during a charge:
 

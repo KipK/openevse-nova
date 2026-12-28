@@ -194,7 +194,7 @@ fn inputs() -> (Inputs, screen::Inputs) {
     .unwrap_or_default();
     let light = Inputs {
         status: facts.status,
-        controller_fault: facts.controller_fault,
+        controller_fault: facts.controller_fault(),
         state_age_ms,
         network,
         settings,

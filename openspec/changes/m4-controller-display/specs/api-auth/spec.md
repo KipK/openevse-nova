@@ -19,6 +19,6 @@ Nova SHALL keep a set of open pages among Schedule, Solar, Load shedding, Vehicl
 - **WHEN** a client sends an expired token to a route of an open page
 - **THEN** the request is processed as without a token
 
-#### Scenario: Light and screen on an updated unit
+#### Scenario: Light on an updated unit
 - **WHEN** a unit whose nine other pages were open is updated to an image with the page Light and screen, and a client without a token reads or writes `installer/led` or `installer/display-text`
 - **THEN** each response is 401 "unauthorized", and the nine pages stay open
