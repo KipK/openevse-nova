@@ -631,3 +631,32 @@ pub fn mqtt_host(bytes: &[u8]) -> Option<String> {
     let host = rest.get(..usize::from(len))?;
     String::from_utf8(host.to_vec()).ok()
 }
+
+/// An RFID record (m4-rfid D5): two flags, then 16 places of 32 bytes (two lengths, 10 bytes of
+/// number, 20 of name). `badges` are (place, number, name); no rule is applied.
+pub fn rfid_bytes(required: bool, remote_start: bool, badges: &[(usize, &[u8], &[u8])]) -> Vec<u8> {
+    let mut slots = [[0u8; 32]; 16];
+    for (place, number, name) in badges {
+        let slot = &mut slots[*place];
+        slot[0] = number.len() as u8;
+        slot[1] = name.len() as u8;
+        slot[2..2 + number.len()].copy_from_slice(number);
+        slot[12..12 + name.len()].copy_from_slice(name);
+    }
+    let mut p = vec![u8::from(required), u8::from(remote_start)];
+    p.extend(slots.concat());
+    stored(9, &p)
+}
+
+/// The record of `golden/rfid_80.bin`: one badge of each number size.
+pub fn golden_rfid_bytes() -> Vec<u8> {
+    rfid_bytes(
+        true,
+        true,
+        &[
+            (0, &[0, 0, 0x12, 0x34], b"Alice"),
+            (5, &[4, 1, 2, 3, 4, 5, 6], "Zo\u{e9}".as_bytes()),
+            (15, &[9, 8, 7, 6, 5, 4, 3, 2, 1, 0], b"Twenty bytes of name"),
+        ],
+    )
+}

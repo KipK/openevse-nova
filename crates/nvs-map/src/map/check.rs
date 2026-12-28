@@ -15,9 +15,10 @@ use super::{
 };
 
 /// The kinds the first recovery rule asks for only when the map shows an item of them
-/// (m2-mqtt-client D7 "First recovery rule"): the optional MQTT settings and vehicle topics, which
-/// have no item until the first store after the image mark. Every other kind is required.
-const NOT_REQUIRED: [RecordKey; 2] = [RecordKey::Mqtt, RecordKey::Vehicle];
+/// (m2-mqtt-client D7 "First recovery rule"): the optional MQTT settings, vehicle topics and access
+/// settings, which have no item until the first store after the image mark. Every other kind is
+/// required.
+const NOT_REQUIRED: [RecordKey; 3] = [RecordKey::Mqtt, RecordKey::Vehicle, RecordKey::Rfid];
 
 const fn lists(kinds: &[RecordKey], key: RecordKey) -> bool {
     let mut i = 0;
@@ -50,11 +51,11 @@ const _: () = assert!(
     "a kind outside config::ROLLBACK_KINDS must be in NOT_REQUIRED (m2-mqtt-client D7)"
 );
 
-/// A set of record keys, whose numbers are 1 to 8.
+/// A set of record keys, whose numbers are 1 to 16.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct Keys(u8);
+pub(super) struct Keys(u16);
 
-const fn bit(key: RecordKey) -> u8 {
+const fn bit(key: RecordKey) -> u16 {
     1 << (key as u8 - 1)
 }
 
@@ -1039,7 +1040,7 @@ mod tests {
     /// The codes in use, the optional kinds last (m2-mqtt-client task 0.4, A8): every damage rule
     /// of the module doc that depends on the codes is proved below over all of them, each beside
     /// every other.
-    const CODES: [u8; 8] = [0x03, 0x05, 0x06, 0x09, 0x0A, 0x0C, 0x11, 0x60];
+    const CODES: [u8; 9] = [0x03, 0x05, 0x06, 0x09, 0x0A, 0x0C, 0x11, 0x60, 0x90];
     const MQTT: usize = 6;
     const VEHICLE: usize = 7;
     const NONE_NAMED: [bool; CODES.len()] = [false; CODES.len()];
@@ -1087,6 +1088,7 @@ mod tests {
             Keys::all()
                 .without(RecordKey::Mqtt)
                 .without(RecordKey::Vehicle)
+                .without(RecordKey::Rfid)
         );
         let table: [u8; 6] = CODES[..MQTT].try_into().unwrap();
         for b0 in 0..=0xFFu8 {
@@ -1156,7 +1158,7 @@ mod tests {
                     let named = named_codes(&[b0, b1, PAD, PAD, TRAILER], &CODES);
                     assert!(named[i], "{c:02x}: {b0:02x} {b1:02x}");
                     if b0 & c != c || b1 & c != c {
-                        assert_eq!(named, [true; 8], "{c:02x}: {b0:02x} {b1:02x}");
+                        assert_eq!(named, [true; 9], "{c:02x}: {b0:02x} {b1:02x}");
                     }
                 }
             }
@@ -1189,7 +1191,7 @@ mod tests {
         let named = named_codes(&[0x13, 0x13, PAD, PAD, TRAILER], &CODES);
         assert_eq!(
             named,
-            [true, false, false, false, false, false, true, false]
+            [true, false, false, false, false, false, true, false, false]
         );
         // The vehicle code shares no bit with another: one more bit in both key bytes names it alone.
         for bit in 0..8 {

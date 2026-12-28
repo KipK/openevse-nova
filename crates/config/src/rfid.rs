@@ -1,0 +1,253 @@
+//! The access settings and the badges (change `m4-rfid`, design D5): one fixed list of
+//! [`BADGE_SLOTS`] places. A badge keeps its place, so that a removal moves no other.
+//!
+//! A number is compared by its exact length and bytes, never as an integer. `Debug` shows no number
+//! and no name.
+use core::fmt;
+
+use evse_core::charger::BADGE_SLOTS;
+use heapless::String;
+
+use crate::error::FieldError;
+use crate::validate::{validate_badge_name, validate_badge_number};
+
+/// Longest badge number, in bytes (ISO 14443-3 triple size).
+pub const BADGE_NUMBER_MAX: usize = 10;
+/// Longest badge name, in UTF-8 bytes.
+pub const BADGE_NAME_MAX: usize = 20;
+/// Places of the list.
+pub const BADGES: usize = BADGE_SLOTS as usize;
+
+/// One place of the list; both lengths are 0 in an empty one. Built only from a valid number and
+/// name.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Badge {
+    pub(crate) number_len: u8,
+    pub(crate) name_len: u8,
+    pub(crate) number: [u8; BADGE_NUMBER_MAX],
+    pub(crate) name: [u8; BADGE_NAME_MAX],
+}
+
+impl Badge {
+    pub(crate) const EMPTY: Badge = Badge {
+        number_len: 0,
+        name_len: 0,
+        number: [0; BADGE_NUMBER_MAX],
+        name: [0; BADGE_NAME_MAX],
+    };
+
+    pub(crate) fn new(number: &[u8], name: &str) -> Result<Badge, FieldError> {
+        validate_badge_number(number)?;
+        validate_badge_name(name)?;
+        let mut badge = Badge {
+            // The lengths were just checked.
+            number_len: number.len() as u8,
+            name_len: name.len() as u8,
+            ..Badge::EMPTY
+        };
+        for (to, from) in badge.number.iter_mut().zip(number) {
+            *to = *from;
+        }
+        for (to, from) in badge.name.iter_mut().zip(name.bytes()) {
+            *to = from;
+        }
+        Ok(badge)
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.number_len == 0
+    }
+
+    pub(crate) fn number(&self) -> &[u8] {
+        self.number
+            .get(..usize::from(self.number_len))
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn name(&self) -> &str {
+        let bytes = self.name.get(..usize::from(self.name_len));
+        // Cannot fail: copied from a `str`.
+        core::str::from_utf8(bytes.unwrap_or_default()).unwrap_or_default()
+    }
+}
+
+/// The stored access settings. The default, both off and no badge, is also what an absent record
+/// gives. Changed only by a [`ConfigManager`](crate::ConfigManager) job.
+#[derive(Clone, PartialEq, Eq)]
+pub struct RfidSettings {
+    pub(crate) required: bool,
+    pub(crate) remote_start: bool,
+    pub(crate) badges: [Badge; BADGES],
+}
+
+impl Default for RfidSettings {
+    fn default() -> RfidSettings {
+        RfidSettings {
+            required: false,
+            remote_start: false,
+            badges: [Badge::EMPTY; BADGES],
+        }
+    }
+}
+
+impl RfidSettings {
+    /// A badge is needed to charge.
+    pub fn required(&self) -> bool {
+        self.required
+    }
+
+    /// A remote Resume may stand for a badge.
+    pub fn remote_start(&self) -> bool {
+        self.remote_start
+    }
+
+    /// The place of the badge with exactly this number.
+    pub fn slot_of(&self, number: &[u8]) -> Option<u8> {
+        (0..BADGE_SLOTS)
+            .zip(&self.badges)
+            .find(|(_, b)| !b.is_empty() && b.number() == number)
+            .map(|(slot, _)| slot)
+    }
+
+    /// The badges as place and name, in the order of the places.
+    pub fn badges(&self) -> impl Iterator<Item = (u8, &str)> {
+        (0..BADGE_SLOTS)
+            .zip(&self.badges)
+            .filter(|(_, b)| !b.is_empty())
+            .map(|(slot, b)| (slot, b.name()))
+    }
+
+    pub(crate) fn slot_named(&self, name: &str) -> Option<usize> {
+        self.badges
+            .iter()
+            .position(|b| !b.is_empty() && b.name() == name)
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.badges.iter().all(Badge::is_empty)
+    }
+}
+
+impl fmt::Debug for RfidSettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RfidSettings")
+            .field("required", &self.required)
+            .field("remote_start", &self.remote_start)
+            .field("badges", &self.badges().count())
+            .finish()
+    }
+}
+
+/// Why a change of the access settings was refused. Nothing was queued.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RfidError {
+    /// A factory reset is running.
+    Resetting,
+    /// As for the installer limits: the API already requires an installer session.
+    NotClaimed,
+    /// Every change waits for the image mark: 409 `image_not_confirmed`.
+    ImageNotConfirmed,
+    /// A change is queued or being stored.
+    Busy,
+    /// The record is unreadable: only both options off is accepted, which clears it.
+    Damaged,
+    Invalid(FieldError),
+    NameTaken,
+    /// The number is in the list.
+    Known,
+    /// Every place is taken.
+    Full,
+    /// Requiring a badge needs one.
+    NoBadge,
+    /// The last badge stays while one is required.
+    LastBadge,
+    UnknownName,
+}
+
+/// A change waiting to be stored: the record is built when its store starts.
+#[derive(Clone)]
+pub(crate) enum RfidJob {
+    Add(Badge),
+    /// By name.
+    Remove(String<BADGE_NAME_MAX>),
+    Flags {
+        required: bool,
+        remote_start: bool,
+    },
+}
+
+impl RfidJob {
+    /// The settings with this change, and the places revoked by it, one bit each. The one place of
+    /// the rules: staging, the write and its completion all use it. `damaged`: the stored record is
+    /// unreadable.
+    pub(crate) fn apply(
+        &self,
+        current: &RfidSettings,
+        damaged: bool,
+    ) -> Result<(RfidSettings, u16), RfidError> {
+        let clears = matches!(
+            self,
+            RfidJob::Flags {
+                required: false,
+                remote_start: false,
+            }
+        );
+        if damaged && !clears {
+            return Err(RfidError::Damaged);
+        }
+        let mut next = current.clone();
+        let mut revoked = 0;
+        match self {
+            &RfidJob::Add(badge) => {
+                if next.slot_named(badge.name()).is_some() {
+                    return Err(RfidError::NameTaken);
+                }
+                if next.slot_of(badge.number()).is_some() {
+                    return Err(RfidError::Known);
+                }
+                let free = next.badges.iter_mut().find(|b| b.is_empty());
+                *free.ok_or(RfidError::Full)? = badge;
+            }
+            RfidJob::Remove(name) => {
+                let slot = next.slot_named(name).ok_or(RfidError::UnknownName)?;
+                if let Some(badge) = next.badges.get_mut(slot) {
+                    *badge = Badge::EMPTY;
+                    revoked = 1 << slot;
+                }
+                if next.required && next.is_empty() {
+                    return Err(RfidError::LastBadge);
+                }
+            }
+            &RfidJob::Flags {
+                required,
+                remote_start,
+            } => {
+                if required && next.is_empty() {
+                    return Err(RfidError::NoBadge);
+                }
+                next.required = required;
+                // Free access has no remote start.
+                next.remote_start = remote_start && required;
+            }
+        }
+        Ok((next, revoked))
+    }
+}
+
+/// No name, no number.
+impl fmt::Debug for RfidJob {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            RfidJob::Add(_) => f.write_str("Add"),
+            RfidJob::Remove(_) => f.write_str("Remove"),
+            RfidJob::Flags {
+                required,
+                remote_start,
+            } => f
+                .debug_struct("Flags")
+                .field("required", required)
+                .field("remote_start", remote_start)
+                .finish(),
+        }
+    }
+}

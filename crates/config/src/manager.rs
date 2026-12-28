@@ -51,14 +51,17 @@
 //! The MQTT settings and the vehicle topics share one job (m3-vehicle-data D5): no topic may be in
 //! both records nor under the base topic, and one store at a time makes that check sure, against
 //! topics that no other store is about to replace.
+//!
+//! The access settings and the badges (m4-rfid D5) are one list, changed by one small job at a
+//! time: the record is built when its store starts, and the list changes when that store succeeds.
 use evse_core::charger::{
-    ChargerConfig, EnergyCounters, Mode, SessionLimit, UserSettings, MIN_LIMIT_MA,
+    ChargerConfig, EnergyCounters, Mode, RfidPolicy, SessionLimit, UserSettings, MIN_LIMIT_MA,
 };
 use evse_core::energy::{self, ClosedSession, Meter, Observation, Saved};
 use evse_core::schedule::Schedule;
 use evse_core::shedding::Settings as Shedding;
 use evse_core::solar::Settings as Solar;
-use heapless::Deque;
+use heapless::{Deque, String};
 
 use crate::codec::{RecordBytes, MAX_RECORD_LEN};
 use crate::error::{DecodeError, FieldError};
@@ -66,14 +69,16 @@ use crate::formats::{holds_current, RecordFormat, ROLLBACK_SAFE};
 use crate::history::{History, HistoryOp, HistoryResult, HistoryStorage, HISTORY_SECTORS};
 use crate::record::{
     charger_config, decode_credentials, decode_energy, decode_installer, decode_mqtt,
-    decode_provisioning, decode_system, decode_user_record, decode_vehicle, encode,
+    decode_provisioning, decode_rfid, decode_system, decode_user_record, decode_vehicle, encode,
     mqtt_record_len, Credentials, EnergyBoot, EnergyRecord, Installer, MqttMeasurements,
     MqttSettings, Provisioning, Record, RecordKey, SystemConfig, UserRecord, VehicleSettings,
 };
+use crate::rfid::{Badge, RfidError, RfidJob, RfidSettings, BADGES};
 use crate::secret::Secret;
 use crate::validate::{
-    check_mqtt_beside, check_vehicle_beside, validate_installer, validate_new_shedding,
-    validate_schedule, validate_session_limit, validate_solar_update, SolarUpdate,
+    check_mqtt_beside, check_vehicle_beside, validate_badge_name, validate_installer,
+    validate_new_shedding, validate_schedule, validate_session_limit, validate_solar_update,
+    SolarUpdate,
 };
 
 /// A mode that buys less is written at once, another at once too, but at most once per this period.
@@ -105,14 +110,16 @@ pub const ENERGY_CLOSE_SAVE_MIN_SPACING_MS: u64 = 60_000;
 /// credentials stay last so no prefix leaves it unclaimed while commissioned.
 ///
 /// The MQTT settings (a broker password) go before the access-point password and the
-/// credentials (m2-mqtt-client D7), so the claim order is unchanged. The vehicle topics follow them.
-pub const RESET_ORDER: [RecordKey; 8] = [
+/// credentials (m2-mqtt-client D7), so the claim order is unchanged. The vehicle topics follow them,
+/// then the access settings and the badges (m4-rfid D5).
+pub const RESET_ORDER: [RecordKey; 9] = [
     RecordKey::Energy,
     RecordKey::Installer,
     RecordKey::User,
     RecordKey::System,
     RecordKey::Mqtt,
     RecordKey::Vehicle,
+    RecordKey::Rfid,
     RecordKey::Provisioning,
     RecordKey::Credentials,
 ];
@@ -287,6 +294,11 @@ pub enum Completion {
     VehicleStored,
     /// Not stored, or dropped by a factory reset: nothing applies; report a storage error.
     VehicleRefused,
+    /// The access settings or a badge change are stored: apply [`ConfigManager::rfid`] and
+    /// [`ConfigManager::rfid_policy`].
+    RfidStored,
+    /// Not stored, or dropped by a factory reset: nothing applies; report a storage error.
+    RfidRefused,
     /// The staged meter reset or import is stored and applied (m2-phases-energy-meter D7).
     EnergyStored {
         ticket: EnergyTicket,
@@ -469,6 +481,8 @@ enum InFlight {
     Credentials(Credentials),
     Provisioning(Provisioning),
     Mqtt(MqttJob),
+    /// The job, not the list, which changes only when its store is done.
+    Rfid(RfidJob),
     ResetOff,
     Erase(RecordKey),
     /// A meter store: the values (`ticket: None`) or a staged reset or import.
@@ -494,6 +508,7 @@ impl InFlight {
             InFlight::Credentials(_) => RecordKey::Credentials,
             InFlight::Provisioning(_) => RecordKey::Provisioning,
             InFlight::Mqtt(job) => job.key(),
+            InFlight::Rfid(_) => RecordKey::Rfid,
             InFlight::Energy { .. } => RecordKey::Energy,
             InFlight::Erase(k) => *k,
             InFlight::HistoryRow(_) | InFlight::HistoryErase => return None,
@@ -848,7 +863,7 @@ impl Reset {
 /// redact theirs).
 #[derive(Debug)]
 pub struct ConfigManager {
-    statuses: [RecordStatus; 8],
+    statuses: [RecordStatus; 9],
     /// The saved meter at boot (D4).
     energy_boot: EnergyBoot,
     energy: EnergyWriter,
@@ -866,18 +881,29 @@ pub struct ConfigManager {
     mqtt: MqttSettings,
     /// The vehicle topics in force: the stored ones, or none.
     vehicle: VehicleSettings,
+    /// The access settings and the badges in force. With an unreadable record: a badge required
+    /// and none stored, so nothing opens.
+    rfid: RfidSettings,
+    /// The stored record is unreadable: kept until both options are stored off.
+    rfid_damaged: bool,
+    /// Moved with each stored change of `required`, and of `remote_start`.
+    rfid_required_rev: u32,
+    rfid_remote_start_rev: u32,
+    /// Places emptied since [`ConfigManager::take_rfid_revoked`], one bit each.
+    rfid_revoked: u16,
     pin: PinStatus,
     warnings: Warnings,
     system_job: Option<SystemConfig>,
     credentials_job: Option<Credentials>,
     provisioning_job: Option<Provisioning>,
     mqtt_job: Option<MqttJob>,
+    rfid_job: Option<RfidJob>,
     in_flight: Option<InFlight>,
     reset: Option<Reset>,
     /// Completions of jobs dropped by a factory reset: at most one per record kind with jobs
-    /// (installer, system, credentials, provisioning, energy, MQTT or vehicle;
+    /// (installer, system, credentials, provisioning, energy, MQTT or vehicle, RFID;
     /// m2-phases-energy-meter A13).
-    reports: Deque<Completion, 6>,
+    reports: Deque<Completion, 7>,
     /// The running image is marked valid, or cannot be rolled back. Never undone.
     confirmed: bool,
     /// What may be written before that: [`ROLLBACK_SAFE`], but in tests.
@@ -894,6 +920,7 @@ fn status_index(key: RecordKey) -> usize {
         RecordKey::Energy => 5,
         RecordKey::Mqtt => 6,
         RecordKey::Vehicle => 7,
+        RecordKey::Rfid => 8,
     }
 }
 
@@ -937,6 +964,8 @@ impl ConfigManager {
         let mqtt = find(RecordKey::Mqtt).map(decode_mqtt);
         // Unreadable reads as no topic; the status tells the firmware to log it.
         let vehicle = find(RecordKey::Vehicle).map(decode_vehicle);
+        // Unreadable blocks access; no older list is used.
+        let rfid = find(RecordKey::Rfid).map(decode_rfid);
         let statuses = [
             status_of(&user),
             status_of(&installer),
@@ -946,6 +975,7 @@ impl ConfigManager {
             status_of(&energy),
             status_of(&mqtt),
             status_of(&vehicle),
+            status_of(&rfid),
         ];
         let system = match system {
             Some(Ok(s)) => s,
@@ -1034,12 +1064,25 @@ impl ConfigManager {
                 _ => MqttSettings::fail_safe(device_id),
             },
             vehicle: vehicle.and_then(Result::ok).unwrap_or_default(),
+            rfid_damaged: matches!(rfid, Some(Err(_))),
+            rfid: match rfid {
+                Some(Ok(r)) => r,
+                Some(Err(_)) => RfidSettings {
+                    required: true,
+                    ..RfidSettings::default()
+                },
+                None => RfidSettings::default(),
+            },
+            rfid_required_rev: 0,
+            rfid_remote_start_rev: 0,
+            rfid_revoked: 0,
             pin,
             warnings,
             system_job: None,
             credentials_job: None,
             provisioning_job: None,
             mqtt_job: None,
+            rfid_job: None,
             in_flight: None,
             reset: None,
             reports: Deque::new(),
@@ -1225,6 +1268,97 @@ impl ConfigManager {
     /// is absent or unreadable. They change only when a store completes.
     pub fn vehicle(&self) -> &VehicleSettings {
         &self.vehicle
+    }
+
+    /// The access settings and the badges in force (m4-rfid D5). They change only when a store
+    /// completes ([`Completion::RfidStored`]). The numbers never leave the unit.
+    pub fn rfid(&self) -> &RfidSettings {
+        &self.rfid
+    }
+
+    /// What the charger applies. An unreadable record requires a badge (`record_ok` false).
+    pub fn rfid_policy(&self) -> RfidPolicy {
+        RfidPolicy {
+            required_rev: self.rfid_required_rev,
+            remote_start_rev: self.rfid_remote_start_rev,
+            record_ok: !self.rfid_damaged,
+            required: self.rfid.required,
+            remote_start: self.rfid.remote_start,
+        }
+    }
+
+    /// The places whose badge was removed since the last call, one bit each. A new badge may be in
+    /// one already: its grant must end before a tap of the new one is read.
+    pub fn take_rfid_revoked(&mut self) -> u16 {
+        core::mem::take(&mut self.rfid_revoked)
+    }
+
+    /// Whether a badge may be added under `name`: what [`ConfigManager::stage_rfid_add`] refuses
+    /// before it knows the number. Call it before waiting for the badge.
+    pub fn rfid_add_allowed(&self, name: &str) -> Result<(), RfidError> {
+        self.rfid_stage_allowed()?;
+        if self.rfid_damaged {
+            return Err(RfidError::Damaged);
+        }
+        validate_badge_name(name).map_err(RfidError::Invalid)?;
+        if self.rfid.slot_named(name).is_some() {
+            return Err(RfidError::NameTaken);
+        }
+        if self.rfid.badges().count() == BADGES {
+            return Err(RfidError::Full);
+        }
+        Ok(())
+    }
+
+    /// Stage a badge under `name`: stored, then in force on [`Completion::RfidStored`].
+    pub fn stage_rfid_add(&mut self, name: &str, number: &[u8]) -> Result<(), RfidError> {
+        let badge = Badge::new(number, name).map_err(RfidError::Invalid);
+        self.queue_rfid(badge.map(RfidJob::Add))
+    }
+
+    /// Stage the removal of the badge called `name`. Its place stays empty, the others keep theirs.
+    pub fn stage_rfid_remove(&mut self, name: &str) -> Result<(), RfidError> {
+        // A name too long for a badge is the name of none.
+        let name = String::try_from(name).map_err(|_| RfidError::UnknownName);
+        self.queue_rfid(name.map(RfidJob::Remove))
+    }
+
+    /// Stage both options. Free access stores remote start off. Over an unreadable record only
+    /// both off is accepted: the explicit reset, which clears the list.
+    pub fn stage_rfid_flags(
+        &mut self,
+        required: bool,
+        remote_start: bool,
+    ) -> Result<(), RfidError> {
+        self.queue_rfid(Ok(RfidJob::Flags {
+            required,
+            remote_start,
+        }))
+    }
+
+    fn rfid_stage_allowed(&self) -> Result<(), RfidError> {
+        if self.reset.is_some() {
+            return Err(RfidError::Resetting);
+        }
+        if self.pin != PinStatus::Claimed {
+            return Err(RfidError::NotClaimed);
+        }
+        // Also what keeps the map from getting an item that the previous image cannot read.
+        if !self.confirmed {
+            return Err(RfidError::ImageNotConfirmed);
+        }
+        if self.rfid_job.is_some() || matches!(self.in_flight, Some(InFlight::Rfid(_))) {
+            return Err(RfidError::Busy);
+        }
+        Ok(())
+    }
+
+    fn queue_rfid(&mut self, job: Result<RfidJob, RfidError>) -> Result<(), RfidError> {
+        self.rfid_stage_allowed()?;
+        let job = job?;
+        job.apply(&self.rfid, self.rfid_damaged)?;
+        self.rfid_job = Some(job);
+        Ok(())
     }
 
     pub fn pin_status(&self) -> PinStatus {
@@ -1766,6 +1900,7 @@ impl ConfigManager {
                 .take()
                 .map(|_| Completion::ProvisioningRefused),
             self.mqtt_job.take().map(|job| job.refused()),
+            self.rfid_job.take().map(|_| Completion::RfidRefused),
             self.energy_job_dropped(),
         ];
         for c in dropped.into_iter().flatten() {
@@ -1898,6 +2033,7 @@ impl ConfigManager {
             || due(self.provisioning_job.is_some(), RecordKey::Provisioning)
             // Staged only after the image mark.
             || self.mqtt_job.is_some()
+            || self.rfid_job.is_some()
             || self.installer.settings_job.is_some()
         {
             return Some(0);
@@ -1987,6 +2123,11 @@ impl ConfigManager {
                 self.vehicle = settings;
                 Some(Completion::VehicleStored)
             }
+            InFlight::Rfid(job) => Some(if ok && self.rfid_stored(&job) {
+                Completion::RfidStored
+            } else {
+                Completion::RfidRefused
+            }),
             InFlight::ResetOff => {
                 let r = self.reset.as_mut()?;
                 if ok {
@@ -2020,6 +2161,28 @@ impl ConfigManager {
             // Unreachable: no key.
             InFlight::HistoryRow(_) | InFlight::HistoryErase => None,
         }
+    }
+
+    /// Put the stored change in force. A store that ends after a reset began is not applied, as
+    /// for the MQTT settings.
+    fn rfid_stored(&mut self, job: &RfidJob) -> bool {
+        if self.reset.is_some() {
+            return false;
+        }
+        // Cannot fail: the list has not changed since the record was built.
+        let Ok((next, revoked)) = job.apply(&self.rfid, self.rfid_damaged) else {
+            return false;
+        };
+        if next.required != self.rfid.required {
+            self.rfid_required_rev = self.rfid_required_rev.wrapping_add(1);
+        }
+        if next.remote_start != self.rfid.remote_start {
+            self.rfid_remote_start_rev = self.rfid_remote_start_rev.wrapping_add(1);
+        }
+        self.rfid_revoked |= revoked;
+        self.rfid_damaged = false;
+        self.rfid = next;
+        true
     }
 
     fn energy_done(
@@ -2130,6 +2293,9 @@ impl ConfigManager {
             }
         }
         // Staged only after the image mark.
+        if let Some(job) = self.rfid_job.take() {
+            return Some(self.rfid_op(job));
+        }
         if let Some(job) = self.mqtt_job.take() {
             return Some(match write(&job.record()) {
                 Some(op) => Ok((InFlight::Mqtt(job), op)),
@@ -2144,6 +2310,16 @@ impl ConfigManager {
         }
         // Energy in its own branch, after every other job (D5, A15).
         self.energy_op(now_ms)
+    }
+
+    /// The RFID record with the change of `job`. Out of line: the list is copied on the stack.
+    #[inline(never)]
+    fn rfid_op(&self, job: RfidJob) -> Result<(InFlight, Op), Completion> {
+        job.apply(&self.rfid, self.rfid_damaged)
+            .ok()
+            .and_then(|(next, _)| write(&Record::Rfid(next)))
+            .map(|op| (InFlight::Rfid(job), op))
+            .ok_or(Completion::RfidRefused)
     }
 
     /// The energy store due now, if any: the staged reset or import, else the values.

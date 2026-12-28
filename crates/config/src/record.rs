@@ -16,16 +16,17 @@ use heapless::{String, Vec};
 use crate::codec::{self, RecordBytes, Stored};
 use crate::error::{DecodeError, FieldError};
 use crate::pages::Pages;
+use crate::rfid::{Badge, RfidSettings};
 use crate::schema::{
     self, CredentialsEntries, EnergyEntries, InstallerEntries, MqttEntries, ProvisioningEntries,
-    SystemEntries, UserEntries, VehicleEntries,
+    RfidEntries, SystemEntries, UserEntries, VehicleEntries,
 };
 use crate::secret::Secret;
 use crate::validate::{
     is_valid_host_name, validate_ap_psk, validate_installer, validate_led, validate_mqtt_fields,
-    validate_pin_record, validate_session_limit, validate_stored_shedding, validate_stored_solar,
-    validate_system, validate_user_record, validate_vehicle_fields, SystemInput,
-    EXTRA_HOST_NAMES_MAX, HOST_NAME_MAX_LEN,
+    validate_pin_record, validate_rfid, validate_session_limit, validate_stored_shedding,
+    validate_stored_solar, validate_system, validate_user_record, validate_vehicle_fields,
+    SystemInput, EXTRA_HOST_NAMES_MAX, HOST_NAME_MAX_LEN,
 };
 
 /// The version of `key`'s record that this firmware writes and reads: the one of the schema. A
@@ -40,6 +41,7 @@ pub const fn current_version(key: RecordKey) -> u8 {
         RecordKey::Energy => schema::Energy::VERSION,
         RecordKey::Mqtt => schema::Mqtt::VERSION,
         RecordKey::Vehicle => schema::Vehicle::VERSION,
+        RecordKey::Rfid => schema::Rfid::VERSION,
     }
 }
 
@@ -85,10 +87,13 @@ pub enum RecordKey {
     Mqtt = 7,
     /// The vehicle topics (m3-vehicle-data D5). Optional, as the MQTT settings.
     Vehicle = 8,
+    /// The access settings and the badges (m4-rfid D5). Optional, as the vehicle topics: an
+    /// unreadable one blocks access, never the image mark.
+    Rfid = 9,
 }
 
 impl RecordKey {
-    pub const ALL: [RecordKey; 8] = [
+    pub const ALL: [RecordKey; 9] = [
         RecordKey::User,
         RecordKey::Installer,
         RecordKey::System,
@@ -97,15 +102,16 @@ impl RecordKey {
         RecordKey::Energy,
         RecordKey::Mqtt,
         RecordKey::Vehicle,
+        RecordKey::Rfid,
     ];
 
     /// An unreadable record of this kind keeps a new image from being marked valid. Not the
-    /// meter (m2-phases-energy-meter D4) nor the MQTT settings (m2-mqtt-client D7) and the vehicle
-    /// topics: an optional feature never blocks the mark.
+    /// meter (m2-phases-energy-meter D4) nor the MQTT settings (m2-mqtt-client D7), the vehicle
+    /// topics and the badges (m4-rfid D5): an optional feature never blocks the mark.
     pub const fn gates_image_mark(self) -> bool {
         !matches!(
             self,
-            RecordKey::Energy | RecordKey::Mqtt | RecordKey::Vehicle
+            RecordKey::Energy | RecordKey::Mqtt | RecordKey::Vehicle | RecordKey::Rfid
         )
     }
 
@@ -522,6 +528,7 @@ pub enum Record {
     Energy(EnergyRecord),
     Mqtt(MqttSettings),
     Vehicle(VehicleSettings),
+    Rfid(RfidSettings),
 }
 
 impl Record {
@@ -535,6 +542,7 @@ impl Record {
             Record::Energy(_) => RecordKey::Energy,
             Record::Mqtt(_) => RecordKey::Mqtt,
             Record::Vehicle(_) => RecordKey::Vehicle,
+            Record::Rfid(_) => RecordKey::Rfid,
         }
     }
 }
@@ -609,6 +617,7 @@ pub fn encode(record: &Record) -> Result<RecordBytes, FieldError> {
             codec::encode(&fixed, &entries)
         }
         Record::Vehicle(v) => encode_vehicle(v),
+        Record::Rfid(r) => encode_rfid(r),
     }
 }
 
@@ -624,6 +633,7 @@ pub fn decode(key: RecordKey, bytes: &[u8]) -> Result<Record, DecodeError> {
         RecordKey::Energy => decode_energy(bytes).map(Record::Energy),
         RecordKey::Mqtt => decode_mqtt(bytes).map(Record::Mqtt),
         RecordKey::Vehicle => decode_vehicle(bytes).map(Record::Vehicle),
+        RecordKey::Rfid => decode_rfid(bytes).map(Record::Rfid),
     }
 }
 
@@ -1138,6 +1148,49 @@ pub fn decode_vehicle(bytes: &[u8]) -> Result<VehicleSettings, DecodeError> {
         charge_limit_topic: text(v.charge_limit_topic)?,
     };
     validate_vehicle_fields(&settings).map_err(DecodeError::Invalid)?;
+    Ok(settings)
+}
+
+// ---- RFID ----
+
+#[inline(never)]
+fn encode_rfid(r: &RfidSettings) -> Result<RecordBytes, FieldError> {
+    validate_rfid(r)?;
+    let stored = schema::Rfid {
+        required: r.required,
+        remote_start: r.remote_start,
+        slots: r.badges.map(|b| schema::BadgeSlot {
+            number_len: b.number_len,
+            name_len: b.name_len,
+            number: b.number,
+            name: b.name,
+        }),
+    };
+    codec::encode(&stored, &RfidEntries {})
+}
+
+/// The RFID record. A record that breaks the validation rules is unreadable, like any other.
+#[inline(never)]
+pub fn decode_rfid(bytes: &[u8]) -> Result<RfidSettings, DecodeError> {
+    let (r, RfidEntries {}) = codec::decode::<schema::Rfid>(bytes)?;
+    let mut settings = RfidSettings {
+        required: r.required,
+        remote_start: r.remote_start,
+        ..RfidSettings::default()
+    };
+    for (badge, slot) in settings.badges.iter_mut().zip(&r.slots) {
+        if slot.number_len == 0 && slot.name_len == 0 {
+            continue;
+        }
+        let number = slot.number.get(..usize::from(slot.number_len));
+        let name = slot.name.get(..usize::from(slot.name_len));
+        let name = name.and_then(|n| core::str::from_utf8(n).ok());
+        let (Some(number), Some(name)) = (number, name) else {
+            return Err(DecodeError::Payload);
+        };
+        *badge = Badge::new(number, name).map_err(DecodeError::Invalid)?;
+    }
+    validate_rfid(&settings).map_err(DecodeError::Invalid)?;
     Ok(settings)
 }
 

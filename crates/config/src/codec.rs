@@ -17,7 +17,9 @@ pub const MAX_RECORD_LEN: usize = 560;
 /// the newest record of every kind at its largest (evolve-nvs-config D7): `nvs-map` proves it.
 pub const fn max_record_len(key: RecordKey) -> usize {
     match key {
-        RecordKey::System | RecordKey::Mqtt | RecordKey::Vehicle => MAX_RECORD_LEN,
+        RecordKey::System | RecordKey::Mqtt | RecordKey::Vehicle | RecordKey::Rfid => {
+            MAX_RECORD_LEN
+        }
         RecordKey::User => 384,
         RecordKey::Installer
         | RecordKey::Credentials

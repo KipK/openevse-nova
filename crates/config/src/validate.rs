@@ -4,10 +4,10 @@
 use core::ops::RangeInclusive;
 
 use evse_core::charger::{
-    LimitValue, Mode, SessionLimit, UserSettings, MIN_LIMIT_MA, SESSION_LIMIT_MAX_RANGE,
-    SESSION_LIMIT_MAX_S, SESSION_LIMIT_MAX_SOC_PCT, SESSION_LIMIT_MAX_WH, SESSION_LIMIT_MIN_RANGE,
-    SESSION_LIMIT_MIN_S, SESSION_LIMIT_MIN_SOC_PCT, SESSION_LIMIT_MIN_WH, TEMPORARY_MAX_S,
-    TEMPORARY_MIN_S,
+    LimitValue, Mode, SessionLimit, UserSettings, BADGE_SLOTS, MIN_LIMIT_MA,
+    SESSION_LIMIT_MAX_RANGE, SESSION_LIMIT_MAX_S, SESSION_LIMIT_MAX_SOC_PCT, SESSION_LIMIT_MAX_WH,
+    SESSION_LIMIT_MIN_RANGE, SESSION_LIMIT_MIN_S, SESSION_LIMIT_MIN_SOC_PCT, SESSION_LIMIT_MIN_WH,
+    TEMPORARY_MAX_S, TEMPORARY_MIN_S,
 };
 use evse_core::measurement::RangeUnit;
 use evse_core::schedule::{Schedule, Slot, MAX_GOAL_WH, MAX_RANDOM_START_MIN, MIN_GOAL_WH};
@@ -25,6 +25,7 @@ use crate::record::{
     Installer, MqttMeasurements, MqttProtocol, MqttSettings, PinRecord, SystemConfig, UserRecord,
     VehicleSettings,
 };
+use crate::rfid::{RfidSettings, BADGE_NAME_MAX};
 use crate::secret::Secret;
 
 pub const INSTALLER_MAX_MA_RANGE: RangeInclusive<u32> = MIN_LIMIT_MA..=80_000;
@@ -606,6 +607,59 @@ pub fn validate_mqtt_measurements(
     let measurements = bounded_measurements(i)?;
     check_topics(&measurements.topics(), &[], None)?;
     Ok(measurements)
+}
+
+/// A badge number of 4, 7 or 10 bytes. A 4-byte one starting with 0x08 changes at each
+/// presentation (ISO 14443-3, most phones): it is not stored.
+pub fn validate_badge_number(number: &[u8]) -> Result<(), FieldError> {
+    match number {
+        [0x08, _, _, _] => Err(FieldError::format(
+            "number",
+            "not a number that changes at each presentation",
+        )),
+        _ if matches!(number.len(), 4 | 7 | 10) => Ok(()),
+        _ => Err(FieldError::one_of("number", &[4, 7, 10])),
+    }
+}
+
+/// A badge name of 1 to 20 UTF-8 bytes, not blank, without control characters.
+pub fn validate_badge_name(name: &str) -> Result<(), FieldError> {
+    if name.is_empty() || name.len() > BADGE_NAME_MAX {
+        return Err(FieldError::length("name", 1, BADGE_NAME_MAX));
+    }
+    if name.trim().is_empty() || name.chars().any(char::is_control) {
+        return Err(FieldError::format(
+            "name",
+            "not blank, no control characters",
+        ));
+    }
+    Ok(())
+}
+
+/// The rules between the places and the options of the RFID record; each badge was checked when it
+/// was built.
+pub(crate) fn validate_rfid(r: &RfidSettings) -> Result<(), FieldError> {
+    let used = (0..BADGE_SLOTS)
+        .zip(&r.badges)
+        .filter(|(_, b)| !b.is_empty());
+    for (slot, badge) in used {
+        // The first badge with this number, and with this name, is this one.
+        if r.slot_of(badge.number()) != Some(slot)
+            || r.slot_named(badge.name()) != Some(usize::from(slot))
+        {
+            return Err(FieldError::format("badges", "distinct numbers and names"));
+        }
+    }
+    if r.required && r.is_empty() {
+        return Err(FieldError::format("required", "at least one badge"));
+    }
+    if r.remote_start && !r.required {
+        return Err(FieldError::format(
+            "remote_start",
+            "only with a required badge",
+        ));
+    }
+    Ok(())
 }
 
 /// Unvalidated vehicle settings as submitted by a client (m3-vehicle-data D6).

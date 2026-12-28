@@ -17,6 +17,7 @@ mod manager;
 mod nvs;
 mod pages;
 mod record;
+mod rfid;
 mod schema;
 mod secret;
 mod validate;
@@ -39,19 +40,20 @@ pub use nvs::{classify_nvs, NvsContent, NVS_SECTOR_SIZE};
 pub use pages::Pages;
 pub use record::{
     charger_config, current_version, decode, decode_credentials, decode_energy, decode_installer,
-    decode_mqtt, decode_provisioning, decode_system, decode_user, decode_user_record,
+    decode_mqtt, decode_provisioning, decode_rfid, decode_system, decode_user, decode_user_record,
     decode_vehicle, encode, Credentials, EnergyBoot, EnergyRecord, Installer, MqttMeasurements,
     MqttProtocol, MqttSettings, MqttTopic, PinRecord, Provisioning, Record, RecordKey,
     SystemConfig, SystemView, UserRecord, VehicleSettings, DEFAULT_NOMINAL_VOLTAGE_MV,
     MQTT_TOPIC_MAX_LEN,
 };
+pub use rfid::{RfidError, RfidSettings, BADGES, BADGE_NAME_MAX, BADGE_NUMBER_MAX};
 pub use secret::Secret;
 pub use validate::{
-    is_valid_host_name, validate_ap_psk, validate_installer, validate_led, validate_mqtt,
-    validate_mqtt_measurements, validate_nominal_voltage, validate_pin_record, validate_schedule,
-    validate_session_limit, validate_shedding, validate_solar, validate_system, validate_user,
-    validate_vehicle, validate_wifi_join, MqttInput, MqttMeasurementsInput, SheddingInput,
-    SolarInput, SolarUpdate, SystemInput, VehicleInput, BUILD_FLOOR_UNIX_S, EXTRA_HOST_NAMES_MAX,
-    HOST_NAME_MAX_LEN, INSTALLER_MAX_MA_RANGE, INSTALLER_PHASES, USER_LIMIT_MA_RANGE,
-    VOLTAGE_MV_RANGE,
+    is_valid_host_name, validate_ap_psk, validate_badge_name, validate_badge_number,
+    validate_installer, validate_led, validate_mqtt, validate_mqtt_measurements,
+    validate_nominal_voltage, validate_pin_record, validate_schedule, validate_session_limit,
+    validate_shedding, validate_solar, validate_system, validate_user, validate_vehicle,
+    validate_wifi_join, MqttInput, MqttMeasurementsInput, SheddingInput, SolarInput, SolarUpdate,
+    SystemInput, VehicleInput, BUILD_FLOOR_UNIX_S, EXTRA_HOST_NAMES_MAX, HOST_NAME_MAX_LEN,
+    INSTALLER_MAX_MA_RANGE, INSTALLER_PHASES, USER_LIMIT_MA_RANGE, VOLTAGE_MV_RANGE,
 };

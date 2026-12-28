@@ -21,7 +21,7 @@ use evse_core::charger::{LimitValue, Mode, TemporarySetting, UserSettings};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestRunner};
 
-const KEYS: [RecordKey; 8] = RecordKey::ALL;
+const KEYS: [RecordKey; 9] = RecordKey::ALL;
 const CASES: u32 = 10_000;
 const FLOOR_S: u64 = 1_767_225_600;
 
@@ -89,6 +89,8 @@ fn assert_valid(rec: &Record) {
             assert!((1..=32).contains(&m.base_topic.len()));
             assert_topics(&m.topics());
         }
+        // Its rules: `rfid.rs`.
+        Record::Rfid(r) => assert!(!r.required() || r.badges().next().is_some()),
         Record::Vehicle(v) => assert_topics(&v.topics()),
     }
     let bytes = encode(rec).expect("a decoded record re-encodes");
@@ -404,6 +406,8 @@ fn without_entries(key: RecordKey) -> Vec<u8> {
         // The golden record is the largest one.
         RecordKey::Mqtt => mqtt_bytes(&MqttFields::BASIC),
         RecordKey::Vehicle => golden("vehicle_80.bin"),
+        // Full to its largest: no room for an entry.
+        RecordKey::Rfid => golden("rfid_80.bin"),
     }
 }
 

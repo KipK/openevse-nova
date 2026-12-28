@@ -55,6 +55,7 @@ use serde::{Deserialize, Serialize};
 use crate::codec::{entries, FIRST_VERSION};
 use crate::pages::Pages;
 use crate::record::RecordKey;
+use crate::rfid::{BADGES, BADGE_NAME_MAX, BADGE_NUMBER_MAX};
 use crate::validate::EXTRA_HOST_NAMES_MAX;
 
 // ---- key 1: what the user chose ----
@@ -355,6 +356,30 @@ pub(crate) enum RangeUnit {
 
 entries! { RecordKey::Vehicle, version FIRST_VERSION, Vehicle<'_>, VehicleEntries {} }
 
+// ---- key 9: who may charge ----
+
+/// The access settings and the badges (m4-rfid D5), at most 520 B: the places are fixed, so that a
+/// removal moves no other badge.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Rfid {
+    /// A badge is needed to charge.
+    pub required: bool,
+    /// A remote Resume may stand for a badge.
+    pub remote_start: bool,
+    pub slots: [BadgeSlot; BADGES],
+}
+
+/// 32 B. Both lengths are 0 in an empty place.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct BadgeSlot {
+    pub number_len: u8,
+    pub name_len: u8,
+    pub number: [u8; BADGE_NUMBER_MAX],
+    pub name: [u8; BADGE_NAME_MAX],
+}
+
+entries! { RecordKey::Rfid, version FIRST_VERSION, Rfid, RfidEntries {} }
+
 #[cfg(test)]
 mod tests {
     use serde::de::DeserializeOwned;
@@ -390,6 +415,8 @@ mod tests {
         const NONE: &[u8] = &[];
         assert_eq!(InstallerEntries::NUMBERS, NONE);
         assert_eq!(ProvisioningEntries::NUMBERS, NONE);
+        // Access.
+        assert_eq!(RfidEntries::NUMBERS, NONE);
         // The open pages, whose loss closes every page but Schedule.
         assert_eq!(CredentialsEntries::NUMBERS, [1]);
         // A limit on a session, which only stops a charge, and the random start window, without

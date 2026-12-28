@@ -1201,6 +1201,10 @@ fn records() -> [(RecordKey, Vec<u8>); RecordKey::ALL.len()] {
             RecordKey::Vehicle,
             include_bytes!("../../config/tests/golden/vehicle_80.bin").to_vec(),
         ),
+        (
+            RecordKey::Rfid,
+            include_bytes!("../../config/tests/golden/rfid_80.bin").to_vec(),
+        ),
     ]
 }
 
@@ -1464,6 +1468,7 @@ fn new_records() -> [(RecordKey, Vec<u8>); RecordKey::ALL.len()] {
         (RecordKey::Energy, vec![0x61; 33]),
         (RecordKey::Mqtt, vec![0x71; 550]),
         (RecordKey::Vehicle, vec![0x62; 70]),
+        (RecordKey::Rfid, vec![0x93; 520]),
     ]
 }
 
@@ -2080,11 +2085,11 @@ fn item_keys_walks_past_a_neutralized_header() {
     });
 }
 
-/// The kinds the rollback target does not know: the MQTT settings (key 7) and the vehicle topics
-/// (key 8), written after the image mark only (m3-vehicle-data I6).
-const NEW_KINDS: [RecordKey; 2] = [RecordKey::Mqtt, RecordKey::Vehicle];
+/// The kinds the rollback target does not know: the MQTT settings (key 7), the vehicle topics
+/// (key 8) and the badges (key 9), written after the image mark only (m3-vehicle-data I6).
+const NEW_KINDS: [RecordKey; 3] = [RecordKey::Mqtt, RecordKey::Vehicle, RecordKey::Rfid];
 
-/// Whether `image` holds an item of a new kind (code 0x11 or 0x60) in either key byte.
+/// Whether `image` holds an item of a new kind (code 0x11, 0x60 or 0x90) in either key byte.
 fn holds_new_kind(image: &[u8]) -> bool {
     item_keys(image)
         .iter()
@@ -2226,6 +2231,34 @@ fn factory_reset(map: &mut Map) -> u32 {
     }
     assert_eq!(steps, NEW_KINDS, "the reset erases both records");
     calls
+}
+
+/// Config spec "Trial boot" (m4-rfid): Off stored on a trial image upgrading from a version without
+/// RFID, then a rollback: the old image reads Off and finds no RFID item.
+#[test]
+fn scenario_off_stored_on_a_trial_image_is_read_after_a_rollback() {
+    let (mut map, seen) = boot(older_unit(), "trial boot");
+    let stored: Vec<(RecordKey, &[u8])> = seen.iter().map(|(k, b)| (*k, b.as_slice())).collect();
+    let mut config = ConfigManager::load(&stored, [1, 2, 3]);
+    assert_eq!(
+        config.stage_rfid_flags(false, false),
+        Err(config::RfidError::ImageNotConfirmed)
+    );
+    let mut settings = config.boot_settings();
+    settings.mode = Mode::Off;
+    config.observe_user(0, &settings, None);
+    let Some(Step::Run(op)) = config.poll_write(0) else {
+        panic!("the Off is written at once");
+    };
+    assert_eq!(op.key(), RecordKey::User);
+    block_on(map.perform(&op)).unwrap();
+
+    let image = bytes(&mut map);
+    assert!(!holds_new_kind(&image));
+    let (_, seen) = boot_older(image);
+    let seen = seen.unwrap();
+    let user = seen.iter().find(|(k, _)| *k == RecordKey::User).unwrap();
+    assert_eq!(config::decode_user(&user.1).unwrap().mode, Mode::Off);
 }
 
 /// Config spec "Factory reset before the mark": on a unit that never stored MQTT settings nor

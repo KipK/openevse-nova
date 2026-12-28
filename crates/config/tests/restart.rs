@@ -648,6 +648,7 @@ fn op_kind(op: &Op) -> &'static str {
             RecordKey::Energy => "write energy",
             RecordKey::Mqtt => "write mqtt",
             RecordKey::Vehicle => "write vehicle",
+            RecordKey::Rfid => "write rfid",
         },
         Op::Erase { key } => match key {
             RecordKey::User => "erase user",
@@ -658,6 +659,7 @@ fn op_kind(op: &Op) -> &'static str {
             RecordKey::Energy => "erase energy",
             RecordKey::Mqtt => "erase mqtt",
             RecordKey::Vehicle => "erase vehicle",
+            RecordKey::Rfid => "erase rfid",
         },
     }
 }
@@ -828,6 +830,8 @@ impl Sim {
             RecordKey::Provisioning => panic!("provisioning is never staged here"),
             // Nor this one (tests/vehicle.rs).
             RecordKey::Vehicle => panic!("the vehicle topics are never staged here"),
+            // Nor this one (tests/rfid.rs).
+            RecordKey::Rfid => panic!("badges are never staged here"),
             RecordKey::Mqtt => {
                 assert!(self.marked, "MQTT store before the image mark");
                 assert!(!self.m.is_resetting(), "MQTT store during a factory reset");

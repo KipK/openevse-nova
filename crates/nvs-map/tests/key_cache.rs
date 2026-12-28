@@ -663,7 +663,7 @@ fn more_key_bytes_than_cache_slots_change_no_write() {
         let config = MapConfig::new(0..LEN as u32);
         let mut raw = MapStorage::<u8, _, _>::new(&mut ram, config, Cache::new_uncached());
         let mut buf = [0u8; DATA_BUFFER_LEN];
-        for code in [0x30u8, 0x50, 0x90] {
+        for code in [0x30u8, 0x50, 0xA0] {
             let value = [code, 0, 0, 0x00];
             raw.store_item(&mut buf, &code, &&value[..]).await.unwrap();
         }
@@ -692,7 +692,7 @@ fn more_key_bytes_than_cache_slots_change_no_write() {
         let config = MapConfig::new(0..LEN as u32);
         let mut raw = MapStorage::<u8, _, _>::new(&mut ram, config, Cache::new_uncached());
         let mut buf = [0u8; DATA_BUFFER_LEN];
-        for code in [0x30u8, 0x50, 0x90] {
+        for code in [0x30u8, 0x50, 0xA0] {
             let value = raw.fetch_item::<&[u8]>(&mut buf, &code).await.unwrap();
             assert_eq!(value, Some(&[code, 0, 0, 0x00][..]));
         }

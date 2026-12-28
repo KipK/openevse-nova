@@ -234,7 +234,8 @@ const _: () = assert!(largest_items() <= 4088);
 /// The six two-of-four-bit codes are taken (0x03, 0x05, 0x06, 0x09, 0x0A, 0x0C). The seventh
 /// kind, the MQTT settings, takes 0x11, which keeps every damage rule beside them
 /// (m2-mqtt-client task 0.4); any other two-of-eight code would too. The vehicle topics take 0x60,
-/// which shares no bit with the others. `check::Keys` holds keys up to 8.
+/// which shares no bit with the others, and the access settings and badges 0x90. `check::Keys` holds
+/// keys up to 16.
 pub const fn map_code(key: RecordKey) -> u8 {
     match key {
         RecordKey::User => 0x03,
@@ -245,6 +246,7 @@ pub const fn map_code(key: RecordKey) -> u8 {
         RecordKey::Energy => 0x0C,
         RecordKey::Mqtt => 0x11,
         RecordKey::Vehicle => 0x60,
+        RecordKey::Rfid => 0x90,
     }
 }
 
@@ -1043,5 +1045,14 @@ const fn word<F: NorFlash>() -> usize {
         F::READ_SIZE
     } else {
         F::WRITE_SIZE
+    }
+}
+
+#[cfg(test)]
+mod size_tests {
+    /// m4-rfid D5: the newest item of every kind at its largest, headers included.
+    #[test]
+    fn the_largest_items_take_3280_bytes() {
+        assert_eq!(super::largest_items(), 3_280);
     }
 }

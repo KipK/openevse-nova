@@ -111,11 +111,11 @@ fn settings(mode: Mode, permanent_ma: u32) -> UserSettings {
 
 /// A version above 0x80 never enters this list by itself: the previous image cannot read it.
 #[test]
-fn rollback_safe_lists_every_kind_but_energy_mqtt_and_vehicle_at_the_first_version() {
+fn rollback_safe_lists_every_kind_but_energy_mqtt_vehicle_and_rfid_at_the_first_version() {
     let kinds = RecordKey::ALL.into_iter().filter(|key| {
         !matches!(
             key,
-            RecordKey::Energy | RecordKey::Mqtt | RecordKey::Vehicle
+            RecordKey::Energy | RecordKey::Mqtt | RecordKey::Vehicle | RecordKey::Rfid
         )
     });
     let expected: Vec<RecordFormat> = kinds.map(|key| (key, 0x80)).collect();
@@ -190,6 +190,7 @@ fn a_start_and_the_mark_write_nothing() {
         (RecordKey::Energy, "energy_80.bin"),
         (RecordKey::Mqtt, "mqtt_80.bin"),
         (RecordKey::Vehicle, "vehicle_80.bin"),
+        (RecordKey::Rfid, "rfid_80.bin"),
     ]
     .map(|(k, name)| (k, golden(name)))
     .to_vec();

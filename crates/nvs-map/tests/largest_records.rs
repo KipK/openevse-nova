@@ -121,6 +121,7 @@ fn a_power_cut_in_a_collection_with_every_kind_at_the_limit_loses_nothing() {
         (RecordKey::Mqtt, SIX_TOPICS_MQTT, 5),
         (RecordKey::Mqtt, MAX_RECORD_LEN, 13),
         (RecordKey::Vehicle, MAX_RECORD_LEN, 13),
+        (RecordKey::Rfid, MAX_RECORD_LEN, 13),
         (RecordKey::User, max_record_len(RecordKey::User), 13),
         (RecordKey::User, 30, 13),
     ] {
