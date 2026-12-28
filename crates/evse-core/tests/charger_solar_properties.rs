@@ -10,7 +10,10 @@ use std::cell::RefCell;
 use charger_support::config;
 use charger_support::house::{controller, option_on, House, Sun};
 use evse_core::charger::{Command, Mode};
-use evse_core::shedding::{ev_current::HIGH_WINDOW_MS, Settings as Shedding};
+use evse_core::shedding::{
+    ev_current::{HIGH_WINDOW_MS, METER_SILENT_MS},
+    Settings as Shedding,
+};
 use evse_core::solar::{Battery, Reference, Settings};
 use link_support::{Cause, Override};
 use proptest::prelude::*;
@@ -146,6 +149,33 @@ fn a_car_that_stops_as_the_current_rises() {
         reference: Reference::Grid,
         battery: Battery::None,
         battery_ms: 10_000,
+        offset_ms: 0,
+    };
+    if let Err(e) = run_ops(plan, &ops) {
+        panic!("{e}");
+    }
+}
+
+/// The car stops as `$GG` is lost: its last current counts until `$GG` is silent, and a rise due in
+/// that time counts it.
+#[test]
+fn a_car_that_stops_as_its_current_is_lost() {
+    let ops = [
+        Op::Turns(false, 11),
+        Op::Discharge(Sun::Bad, 110_078),
+        Op::Turns(false, 4),
+        Op::Run(4_583),
+        Op::Discharge(Sun::Spare(0), 58_334),
+        Op::Car(false),
+        Op::GgLost(true),
+        Op::Discharge(Sun::Spare(91), 1_998),
+    ];
+    let plan = Plan {
+        power_ms: 1_000,
+        hold_s: 300,
+        reference: Reference::Grid,
+        battery: Battery::CarFirst,
+        battery_ms: 1_000,
         offset_ms: 0,
     };
     if let Err(e) = run_ops(plan, &ops) {
@@ -623,9 +653,15 @@ impl Oracle {
                 // INV1.
                 let proof = self.proof_since(now.saturating_sub(60_000));
                 let highest = proof.into_iter().flatten().map(|r| {
-                    // `$GG` still shows a car that stopped a moment ago.
+                    // `$GG` still shows a car that stopped a moment ago, for longer if it is lost.
                     let at = r.newest[0].map_or(r.at, |(at, _)| at);
-                    let shown = drawn(house, at.saturating_sub(GG_PERIOD_MS + STEP_MS), now);
+                    let lost = |lost_at| at <= lost_at + METER_SILENT_MS;
+                    let late_ms = if self.gg_lost_at.is_some_and(lost) {
+                        METER_SILENT_MS
+                    } else {
+                        GG_PERIOD_MS
+                    };
+                    let shown = drawn(house, at.saturating_sub(late_ms + STEP_MS), now);
                     let gone_w = shown.1.saturating_sub(shown.0) * 230 * u32::from(basis.phases);
                     let gone_w = match basis.reference {
                         Reference::Grid => gone_w as i32 / 1_000,
