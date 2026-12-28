@@ -157,8 +157,8 @@
   // A reached limit is not named where the banner says it in plain words.
   const gate = $derived(snapshot?.closed_gates.find(gate => gate !== 'mode_off' && !(gate === 'session_limit' && reached)));
   // A shedding or solar pause closes "below minimum": the banner already names it, so it is not an "other item".
-  const otherGates = $derived(snapshot?.closed_gates.filter(gate => gate !== 'mode_off'
-    && solar?.key !== `charge.gate.${gate}` && !(gate === 'rfid' && access) && !(gate === 'session_limit' && limitKey) && !(gate === 'schedule' && scheduled)
+  const otherGates = $derived(snapshot?.closed_gates.filter(gate => gate !== 'mode_off' && gate !== 'rfid'
+    && solar?.key !== `charge.gate.${gate}` && !(gate === 'session_limit' && limitKey) && !(gate === 'schedule' && scheduled)
     && !(gate === 'below_minimum' && (snapshot.limits.binding === 'load_shedding' || snapshot.limits.binding === 'solar'))).length ?? 0);
   const otherCount = $derived(otherGates
     + (snapshot?.warnings.filter(code => !(hotMa !== null && code === 'temperature_limited')).length ?? 0));

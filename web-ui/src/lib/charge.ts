@@ -3,6 +3,7 @@ import type { Command } from './commands.svelte';
 import { formatNumber, t } from './i18n.svelte';
 import { carKinds, isRange, type CarKind } from './vehicle';
 import { waitsForSun } from './solar';
+import { MIN_CHARGE_MA } from './health';
 
 function onlyScheduleGate({ closed_gates: gates }: State): boolean {
   return gates.length > 0 && gates.every(gate => gate === 'schedule');
@@ -93,7 +94,10 @@ export function mainAction(state: State | null): { key: string; command?: Comman
   if (status.kind === 'fault' || status.kind === 'disabled') return null;
   // Before the other waits: nothing else starts without a badge, and only a remote start stands for one.
   if (needsBadge(state)) {
-    return state.remote_start && vehicle_connected && (state.rfid === 'waiting' || state.rfid === 'unknown_badge')
+    // Refused while a cap other than the sun's is under the minimum.
+    const capped = state.closed_gates.includes('below_minimum') && Object.entries(state.limits.caps)
+      .some(([source, ma]) => source !== 'solar' && ma !== null && ma < MIN_CHARGE_MA);
+    return state.remote_start && !capped && vehicle_connected && (state.rfid === 'waiting' || state.rfid === 'unknown_badge')
       ? { key: `charge.action.badge_free${state.session_limit?.reached ? '_unlimited' : ''}`, command: { kind: 'resume' } }
       : null;
   }

@@ -22,8 +22,12 @@
     'settings_unreadable'];
   let name = $state('');
   let asking = $state(false);
-  // The result of an addition stays on the charger until its restart: only one followed here is told.
-  let added = $state(false);
+  // The result of an addition stays on the charger until its restart: only that of a wait seen here is told. Seen, not
+  // asked: the answer to the request may be lost.
+  let seen = $state(false);
+  $effect(() => {
+    if (view.doc?.scan.waiting) seen = true;
+  });
 
   function flags(required: boolean, remote_start: boolean) {
     asking = false;
@@ -39,8 +43,8 @@
 
   async function add(event: SubmitEvent) {
     event.preventDefault();
-    added = await editor.send('POST', `${path}/scan`, { name });
-    if (added) name = '';
+    seen = false;
+    if (await editor.send('POST', `${path}/scan`, { name })) name = '';
   }
 </script>
 
@@ -60,7 +64,7 @@
         {#if !doc.required && !doc.badges.length}<small>{t('badge.first')}</small>{/if}
         <label class="check"><input type="checkbox" checked={doc.remote_start} disabled={editor.disabled || !doc.required}
           onchange={event => turn(event.currentTarget, on => on ? asking = true : flags(true, false))} />{t('badge.remote')}</label>
-        {#if asking}
+        {#if asking && doc.required}
           <p data-notice role="alert">{t('badge.warning')}</p>
           <div class="buttons">
             <button class="primary" type="button" disabled={editor.disabled} onclick={() => flags(true, true)}>{t('badge.allow')}</button>
@@ -81,9 +85,9 @@
           <input id="badge-name" required maxlength="20" autocomplete="off" disabled={editor.disabled} bind:value={name} />
           <button class="primary" type="submit" disabled={editor.disabled || !doc.reader_ok}>{t('badge.add')}</button>
         {/if}
-        <p role="status">{added && doc.scan.result ? t('badge.result.' + doc.scan.result) : ''}</p>
+        <p role="status">{seen && doc.scan.result ? t('badge.result.' + doc.scan.result) : ''}</p>
       {/if}
-      {#if view.saveError}
+      {#if view.saveError && view.saveError.code !== 'not_found'}
         <p data-error role="status">{t(refusals.includes(view.saveError.code)
           ? 'badge.error.' + view.saveError.code : installerWriteError(view.saveError))}</p>
       {/if}

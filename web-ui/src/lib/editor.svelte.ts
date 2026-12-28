@@ -98,7 +98,8 @@ export function createEditor<Document, Form>(
     } finally {
       view.saving = false;
     }
-    if (view.saveError && uncertain(view.saveError)) await read(true);
+    // `not_found`: what was to be changed is gone already.
+    if (view.saveError && (uncertain(view.saveError) || view.saveError.code === 'not_found')) await read(true);
     return false;
   }
 

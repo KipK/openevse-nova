@@ -99,6 +99,14 @@ it('cannot require a badge without one, or without a reader, and says why', asyn
   expect(required().disabled).toBe(true);
   expect(remote().disabled).toBe(true);
   expect(screen.getByText('Add a badge first.')).toBeTruthy();
+  cleanup();
+  sessionStorage.clear();
+  await advance(0);
+  fake.uninstall();
+  fake = installFakeApi();
+  await open(json(200, doc({ required: false, reader_ok: false })));
+  expect(required().disabled).toBe(true);
+  expect(screen.getByText('The badge reader does not respond.')).toBeTruthy();
 });
 
 it('turns protection off with a failed reader', async () => {
@@ -195,6 +203,9 @@ it('offers a start without a badge only with remote start, a car and a wait', ()
     expect(action(over)).toBeNull();
     expect(action({ ...over, session_limit: { target_s: 60, used_s: 60, reached: true } })).toBeNull();
   }
+  for (const paused_by of ['user_pause', 'external'] as const) {
+    expect(action({ remote_start: false, status: { kind: 'paused', paused_by, fault_state: null } })).toBeNull();
+  }
   expect(action({ mode: 'off' })).toBe('charge.action.normal');
 });
 
@@ -202,4 +213,53 @@ it('names what access says, and nothing of a wait without a car', () => {
   expect(accessKey(state({ rfid: 'waiting', vehicle_connected: true }))).toBe('rfid.waiting');
   expect(accessKey(state({ rfid: 'waiting', vehicle_connected: false }))).toBeNull();
   for (const rfid of ['off', 'granted', undefined] as const) expect(accessKey(state({ rfid }))).toBeNull();
+});
+
+it('does not offer a remote start that shedding would refuse, but does one that waits for the sun', () => {
+  const action = (name: string, binding: 'load_shedding' | 'solar') => {
+    const base = stateFixture(name);
+    const limits = { ...base.limits, binding, caps: { ...base.limits.caps, [binding]: 0 } };
+    return mainAction(state({ ...waiting, limits, closed_gates: ['below_minimum', 'rfid'], mode: 'solar' }))?.key ?? null;
+  };
+  expect(action('charging', 'load_shedding')).toBeNull();
+  expect(action('charging', 'solar')).toBe('charge.action.badge_free');
+});
+
+async function charge(over: Partial<State>) {
+  const snapshot = state({ ...waiting, closed_gates: ['rfid'], status: paused, warnings: [], ...over });
+  fake.http.on('GET', '/api/v1/state', json(200, snapshot));
+  render(App);
+  await advance(0);
+  fake.ws.last.accept();
+  fake.ws.last.sendState(snapshot);
+  await tick();
+}
+
+it.each([{ vehicle_connected: false }, { mode: 'off' as const }])('counts no other item for a badge wait with %o', async over => {
+  await charge(over);
+  expect(document.querySelector('.banner')!.classList.contains('warning')).toBe(false);
+  expect(document.querySelector('.banner-count')).toBeNull();
+});
+
+it('hides Boost during a badge wait', async () => {
+  await charge({ mode: 'scheduled' });
+  expect(screen.queryByRole('button', { name: 'Boost' })).toBeNull();
+});
+
+it('reads again, without an error, when the badge to remove is gone', async () => {
+  fake.http.on('POST', path + '/remove', apiError(404, 'not_found'));
+  await open(json(200, doc()), json(200, doc({ badges: [] })));
+  await press(button('Remove Anna'));
+  expect(screen.queryByRole('button', { name: 'Remove Anna' })).toBeNull();
+  expect(document.querySelector('.card [data-error]:not([data-error=""])')).toBeNull();
+  expect(screen.queryByText('Could not save the settings.')).toBeNull();
+});
+
+it('tells the result of a wait whose first answer was lost', async () => {
+  fake.http.on('POST', path + '/scan', apiError(504, 'outcome_unknown'));
+  await open(json(200, doc()), json(200, doc({}, { waiting: true, left_s: 59 })), json(200, doc({}, { result: 'added' })));
+  await add('Bob');
+  expect(screen.getByRole('timer')).toBeTruthy();
+  await advance(1000);
+  expect(screen.getByText('Badge added.')).toBeTruthy();
 });

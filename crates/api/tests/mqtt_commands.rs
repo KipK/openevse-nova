@@ -1554,6 +1554,9 @@ fn scenario_home_assistant_start_with_remote_start_on() {
     assert_eq!(nova.set("charge_enabled", "OFF"), Fate::Accepted);
     nova.house.run(60_000);
     assert_eq!(nova.charge_enabled(), "OFF");
+    assert_eq!(nova.set("charge_enabled", "ON"), Fate::Accepted);
+    nova.house.run(5_000);
+    assert_eq!(nova.charge_enabled(), "ON");
 }
 
 fn rfid_gate() -> Gates {
