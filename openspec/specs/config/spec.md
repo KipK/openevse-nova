@@ -836,7 +836,7 @@ The brightness (0 to 100 %, 40 by default), the rest brightness (0 to 100 %, 5 b
 - **THEN** after the restart the old or the new one applies, and the other settings of the record are unchanged
 
 ### Requirement: The display text is kept
-Who writes the display SHALL be an optional entry of the system record: the controller by default, Nova in English, or Nova in French. An unreadable record or a value that the image does not know SHALL read as the controller, and an unknown value SHALL NOT make the record unreadable. A change SHALL apply without a restart, once it is stored.
+Who writes the display SHALL be an optional entry of the system record: the controller by default, Nova in English, or Nova in French. Whether that display goes off at rest SHALL be another one, yes by default. An unreadable record or a value that the image does not know SHALL read as the controller, and an unknown value SHALL NOT make the record unreadable. A change SHALL apply without a restart, once it is stored.
 
 #### Scenario: Restart
 - **WHEN** French is chosen and Nova restarts
@@ -849,3 +849,7 @@ Who writes the display SHALL be an optional entry of the system record: the cont
 #### Scenario: Record unreadable
 - **WHEN** the system record cannot be read at start
 - **THEN** the display is left to the controller
+
+#### Scenario: Screen that stays lit
+- **WHEN** the installer chose that the screen stays lit and Nova restarts
+- **THEN** it still stays lit; an older image that reads the record turns it off at rest

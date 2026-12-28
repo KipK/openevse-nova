@@ -98,7 +98,7 @@ During a controller fault, the failed self-test included, the display SHALL be t
 - **THEN** its own message is shown and stays readable until the fault ends
 
 ### Requirement: The backlight rests with the LEDs
-While Nova writes the display, its backlight SHALL have the colour that `status-led` gives to the state. It SHALL be off while the LEDs rest, after the same delay and with the same wake events, except during a charge, when it SHALL stay on. The brightness settings and the blinking of the LEDs SHALL NOT apply to it.
+While Nova writes the display, its backlight SHALL have the colour that `status-led` gives to the state. It SHALL be off while the LEDs rest, after the same delay and with the same wake events, except during a charge or when the installer chose that the screen stays lit. The brightness settings and the blinking of the LEDs SHALL NOT apply to it.
 
 #### Scenario: Nobody there
 - **WHEN** the rest delay is 60 s and nothing changes for 60 s without a charge
@@ -115,3 +115,7 @@ While Nova writes the display, its backlight SHALL have the colour that `status-
 #### Scenario: Paused with a vehicle
 - **WHEN** a charge is paused with a vehicle connected
 - **THEN** the backlight is violet, as the LEDs are
+
+#### Scenario: Screen that stays lit
+- **WHEN** the installer chose that the screen stays lit and nothing changes for 1 h without a charge
+- **THEN** the LEDs rest, the backlight keeps the colour of the state, and the details go on in turn

@@ -2362,7 +2362,7 @@ The page Light and screen, « Voyant et écran » in French, SHALL offer the bri
 - **THEN** the page shows the login, and its entry in the list has the padlock
 
 ### Requirement: Screen text setting
-The page Light and screen SHALL offer who writes on the charger's two-line screen: the charger itself, Nova in English or Nova in French, whatever the language of the page. It SHALL say, whatever the charger, that this takes a two-line screen and a controller of version 8.2 or later. A save SHALL NOT ask for a restart, and SHALL NOT store what was typed for the light.
+The page Light and screen SHALL offer who writes on the charger's two-line screen: the charger itself, Nova in English or Nova in French, whatever the language of the page. It SHALL say, whatever the charger, that this takes a two-line screen and a controller of version 8.2 or later. A save SHALL NOT ask for a restart, and SHALL NOT store what was typed for the light. When Nova writes the screen, the page SHALL offer whether it goes off at rest, on by default.
 
 #### Scenario: Nothing chosen yet
 - **WHEN** the installer opens the page on a unit where nothing was chosen
@@ -2370,4 +2370,35 @@ The page Light and screen SHALL offer who writes on the charger's two-line scree
 
 #### Scenario: Turned on
 - **WHEN** the installer chooses French and saves
-- **THEN** the document sent is {"display_text": "fr"} and the page does not ask for a restart
+- **THEN** the document sent is {"display_text": "fr", "off_at_rest": true} and the page does not ask for a restart
+
+#### Scenario: Screen stays lit
+- **WHEN** Nova writes the screen, the installer unticks "Turn the screen off at rest" and saves
+- **THEN** the document sent has `off_at_rest` false; with the charger's own text this choice is not offered
+
+### Requirement: The maximum currents are set with a slider
+The maximum current of the circuit, the controller maximum and the hardware maximum SHALL be set with the control of the other currents, with one position per ampere: the circuit from 6 A to the hardware maximum, the controller from 6 A to the lower of the installer maximum and the hardware maximum, the hardware from the installer maximum to 79 A. A stored value outside these bounds or between two amperes SHALL be shown as it is. Moving a slider SHALL send nothing before Save.
+
+#### Scenario: Circuit slider
+- **WHEN** the hardware maximum is 32 A
+- **THEN** the slider of the circuit ends at 32 A, on the page and in the setup
+
+#### Scenario: Circuit slider without a hardware maximum
+- **WHEN** the hardware maximum was never set
+- **THEN** the slider of the circuit ends at 80 A, and at 24 A when the charger is at level 1
+
+#### Scenario: Controller slider
+- **WHEN** the installer maximum is 40 A and the hardware maximum 32 A
+- **THEN** the slider of the controller maximum ends at 32 A
+
+#### Scenario: Controller above its bound
+- **WHEN** the controller maximum is 32 A and the installer maximum 16 A
+- **THEN** the page shows 32 A, and − goes to 16 A
+
+#### Scenario: Hardware slider
+- **WHEN** the hardware maximum was never set and the installer maximum is 32 A
+- **THEN** its slider goes from 32 to 79 A, the page says that it was never set, and Save is disabled until the slider or a button was used
+
+#### Scenario: First commissioning
+- **WHEN** no installer maximum was ever stored
+- **THEN** the slider of the circuit stands at 6 A, and nothing is sent before commissioning is confirmed

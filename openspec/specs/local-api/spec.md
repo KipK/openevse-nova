@@ -391,7 +391,7 @@ The state SHALL include `installer.limits_rev`, `installer.system_rev`, `install
 
 #### Scenario: Installer data stays off the stream
 - **WHEN** every kind of stream message is rendered with the installer resources at their widest
-- **THEN** none contains the field `max_current_ma`, `phases`, `phases_defaulted`, `saved`, `apply_pending`, `nominal_voltage_mv`, `extra_host_names`, `wifi_psk_set`, `sntp_server`, `controller_total_wh`, `import_wh`, `import_allowed`, `current_limit_ma`, `refresh_delay_s`, `rise_filter_s`, `accepted_grid_power_w`, `hold_s`, `brightness_pct`, `rest_brightness_pct`, `rest_delay_s` or `display_text` (the `info` message keeps its own `hostname`, `phases` and station SSID)
+- **THEN** none contains the field `max_current_ma`, `phases`, `phases_defaulted`, `saved`, `apply_pending`, `nominal_voltage_mv`, `extra_host_names`, `wifi_psk_set`, `sntp_server`, `controller_total_wh`, `import_wh`, `import_allowed`, `current_limit_ma`, `refresh_delay_s`, `rise_filter_s`, `accepted_grid_power_w`, `hold_s`, `brightness_pct`, `rest_brightness_pct`, `rest_delay_s`, `display_text` or `off_at_rest` (the `info` message keeps its own `hostname`, `phases` and station SSID)
 
 #### Scenario: Shared refresh delay
 - **WHEN** an installer stores solar settings with another refresh delay
@@ -1180,14 +1180,14 @@ During the random delay of a start, `schedule.in_slot` SHALL be false. Before th
 - **THEN** the response is 503 "storage_error" and the settings before stay in force
 
 ### Requirement: Display text resource
-`GET` and `PUT /api/v1/installer/display-text` SHALL read and store `display_text`: `controller`, `en` or `fr`, on the page Light and screen: without an open page they SHALL need an installer session. A `PUT` SHALL answer 200 with the stored document once it is stored, and apply without a restart. Another value SHALL answer 422 `invalid_field` with the field's name and change nothing.
+`GET` and `PUT /api/v1/installer/display-text` SHALL read and store `display_text`: `controller`, `en` or `fr`, and `off_at_rest`, whether the display that Nova writes goes off at rest, on the page Light and screen: without an open page they SHALL need an installer session. A `PUT` SHALL answer 200 with the stored document once it is stored, and apply without a restart. Another value SHALL answer 422 `invalid_field` with the field's name and change nothing.
 
 #### Scenario: Stored and applied
-- **WHEN** an installer session puts `fr`
-- **THEN** the response is 200, `GET` returns `fr`, and the display changes to French without a restart
+- **WHEN** an installer session puts `fr` with `off_at_rest` true
+- **THEN** the response is 200, `GET` returns the same document, and the display changes to French without a restart
 
 #### Scenario: Unknown language
-- **WHEN** an installer session puts `de`
+- **WHEN** an installer session puts `de` with `off_at_rest` true
 - **THEN** the response is 422 with field "display_text" and nothing changes
 
 #### Scenario: Page protected, then open
@@ -1197,3 +1197,7 @@ During the random delay of a start, `schedule.in_slot` SHALL be false. Before th
 #### Scenario: Not the kind of display
 - **WHEN** the display text is changed
 - **THEN** `installer/controller/display` returns the same document as before
+
+#### Scenario: One field missing
+- **WHEN** an installer session puts `display_text` alone
+- **THEN** the response is 400 `invalid_body` and nothing changes

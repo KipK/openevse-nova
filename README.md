@@ -300,7 +300,7 @@ An item is ticked once it is done and verified at least on host tests (L1). Deta
 - [x] Nova icon (the "N") in the browser tab, on the phone's home screen and while the page loads
 - [x] Installable as a phone app from its own page when opened over https, through your own reverse proxy (checked on Android; iPhone not yet)
 - [x] Status light: the colour LEDs of the Wi-Fi board show the state, dimmed after a while without a change ([guide](docs/en/user-guide.md)); seen on a test charger without a vehicle
-- [x] The charger's two-line screen: Nova can write the state, its figures and the address of the web page on it, in English or French, with the colours of the light; off by default ([guide](docs/en/user-guide.md#the-chargers-screen)); seen on a test charger without a vehicle
+- [x] The charger's two-line screen: Nova can write the state, its figures and the address of the web page on it, in English or French, with the colours of the light, dark at rest or always lit; off by default ([guide](docs/en/user-guide.md#the-chargers-screen)); seen on a test charger without a vehicle
 - [ ] RFID, buttons
 - [x] Installer session kept when the page is reloaded, and a padlock in the header to end it from any page
 - [x] Smaller web UI: compact styles, and the size of every UI change reported
@@ -308,6 +308,7 @@ An item is ticked once it is done and verified at least on host tests (L1). Deta
 - [x] The progress bar of a firmware update shows what the charger has received
 - [x] Charger health: the controller's fault counters and safety checks, the name of each fault, and a message when a hot charger lowers its current ([guide](docs/en/troubleshooting.md#the-charger-health)); checked on a test charger, the heat only in the emulator
 - [x] The status block of the Charge screen is a gauge: it fills with the car's battery or the progress of the limit, with the icon and the colour of the state; checked in browsers, not yet with a real vehicle
+- [x] The maximum currents of the circuit, the controller and the hardware are set with sliders that stop at what the charger and the circuit allow ([guide](docs/en/charger-settings.md)); seen on a test charger
 - [x] Detection of the maximum current of a removable cable (optional, controller 9.0 or later) ([guide](docs/en/charger-settings.md)); checked on a test charger without a vehicle
 - [x] Settings grouped by subject, and the installer chooses which pages ask for the password ([guide](docs/en/installation.md)); checked on a test charger
 - [x] Settings of the controller for the installer: maximum current, safety checks, calibration of the current sensor, restart of the controller ([guide](docs/en/charger-settings.md)); checked on a test charger without a vehicle
