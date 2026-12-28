@@ -5,7 +5,7 @@
 //! and no name.
 use core::fmt;
 
-use evse_core::charger::BADGE_SLOTS;
+use evse_core::charger::{BadgeTap, RfidInput, RfidPolicy, BADGE_SLOTS};
 use heapless::String;
 
 use crate::error::FieldError;
@@ -135,6 +135,60 @@ impl fmt::Debug for RfidSettings {
             .field("remote_start", &self.remote_start)
             .field("badges", &self.badges().count())
             .finish()
+    }
+}
+
+/// What core 0 shares with the control turn about the badges (design D7). The firmware keeps one
+/// behind a lock, and each method is one hold of it.
+#[derive(Clone, Copy, Debug)]
+pub struct RfidShare(RfidInput);
+
+impl RfidShare {
+    /// Before the record is read: access required, no reader.
+    pub const CLOSED: RfidShare = RfidShare(RfidInput {
+        policy: RfidPolicy {
+            required_rev: 0,
+            remote_start_rev: 0,
+            record_ok: false,
+            required: true,
+            remote_start: false,
+        },
+        polled_at_ms: None,
+        revoked: 0,
+        tap: None,
+    });
+
+    /// The policy in force, at boot and after a successful store only, with the places that store
+    /// emptied: they add up until taken. A waiting tap of one is dropped, since the place may hold
+    /// another badge; any other tap stays, it may be a stop.
+    pub fn publish(&mut self, policy: RfidPolicy, revoked: u16) {
+        self.0.policy = policy;
+        self.0.revoked |= revoked;
+        let kept = |tap: &BadgeTap| revoked.checked_shr(tap.slot.into()).unwrap_or(0) & 1 == 0;
+        self.0.tap = self.0.tap.filter(kept);
+    }
+
+    /// The reader completed a poll.
+    pub fn polled(&mut self, at_ms: u64) {
+        self.0.polled_at_ms = Some(at_ms);
+    }
+
+    /// A known badge was presented. The latest one wins.
+    pub fn tap(&mut self, slot: u8, at_ms: u64) {
+        self.0.tap = Some(BadgeTap { slot, at_ms });
+    }
+
+    /// A scan for a new badge starts: a tap not taken yet is dropped.
+    pub fn scan_started(&mut self) {
+        self.0.tap = None;
+    }
+
+    /// What the control turn gives the charger. The revoked places and the tap are given once.
+    pub fn take(&mut self) -> RfidInput {
+        let taken = self.0;
+        self.0.revoked = 0;
+        self.0.tap = None;
+        taken
     }
 }
 

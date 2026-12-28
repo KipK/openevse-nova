@@ -46,7 +46,7 @@ pub use record::{
     SystemConfig, SystemView, UserRecord, VehicleSettings, DEFAULT_NOMINAL_VOLTAGE_MV,
     MQTT_TOPIC_MAX_LEN,
 };
-pub use rfid::{RfidError, RfidSettings, BADGES, BADGE_NAME_MAX, BADGE_NUMBER_MAX};
+pub use rfid::{RfidError, RfidSettings, RfidShare, BADGES, BADGE_NAME_MAX, BADGE_NUMBER_MAX};
 pub use secret::Secret;
 pub use validate::{
     is_valid_host_name, validate_ap_psk, validate_badge_name, validate_badge_number,

@@ -8,9 +8,9 @@ use common::rig::{damaged, load, unit, Flash, Rig};
 use common::*;
 use config::{
     decode, encode, Completion, ConfigManager, DecodeError, Op, Record, RecordKey, RecordStatus,
-    RfidError, RfidSettings, Step, RESET_ORDER, ROLLBACK_KINDS, ROLLBACK_SAFE,
+    RfidError, RfidSettings, RfidShare, Step, RESET_ORDER, ROLLBACK_KINDS, ROLLBACK_SAFE,
 };
-use evse_core::charger::RfidPolicy;
+use evse_core::charger::{BadgeTap, RfidInput, RfidPolicy};
 use proptest::prelude::*;
 
 const RFID: u8 = 9;
@@ -539,4 +539,63 @@ proptest! {
             prop_assert_eq!(settings(&again), Ok(read));
         }
     }
+}
+
+/// What the control turn is given: closed until a policy is published, the revoked places and the
+/// tap once, the policy and the last poll every time.
+#[test]
+fn the_shared_cell_gives_the_tap_and_the_revoked_places_once() {
+    let mut share = RfidShare::CLOSED;
+    let closed = RfidInput {
+        policy: RfidPolicy::default(),
+        ..RfidInput::default()
+    };
+    assert_eq!(share.take(), closed);
+    share.publish(RfidPolicy::FREE, 0);
+    share.polled(10);
+    share.tap(1, 11);
+    share.tap(2, 12);
+    let taken = share.take();
+    assert_eq!(taken.tap, Some(BadgeTap { slot: 2, at_ms: 12 }), "latest");
+    let again = share.take();
+    assert_eq!((again.tap, again.polled_at_ms), (None, Some(10)));
+    assert_eq!(again.policy, RfidPolicy::FREE);
+    share.tap(2, 13);
+    share.scan_started();
+    assert_eq!(share.take().tap, None);
+}
+
+/// An edit racing a tap: only the tap of an emptied place goes, and a badge stored there since does
+/// not bring back the grant of the one before.
+#[test]
+fn an_edit_drops_a_waiting_tap_of_its_place_only() {
+    let mut r = Rig::marked(with_record(golden_rfid_bytes()));
+    add(&mut r, "Carol", &[9, 9, 9, 9]).unwrap();
+    let mut share = RfidShare::CLOSED;
+    let publish = |share: &mut RfidShare, m: &mut ConfigManager| {
+        share.publish(m.rfid_policy(), m.take_rfid_revoked())
+    };
+    publish(&mut share, &mut r.m);
+    share.take();
+    let alice = r.m.rfid().badges().find(|(_, n)| *n == "Alice").unwrap().0;
+    let carol = r.m.rfid().slot_of(&[9, 9, 9, 9]).unwrap();
+
+    share.tap(carol, 1);
+    remove(&mut r, "Alice").unwrap();
+    publish(&mut share, &mut r.m);
+    assert_eq!(share.take().tap.map(|t| t.slot), Some(carol));
+
+    share.tap(carol, 2);
+    remove(&mut r, "Carol").unwrap();
+    publish(&mut share, &mut r.m);
+    // Two more stores before a turn: the places add up, also once reused.
+    add(&mut r, "Dave", &[7, 7, 7, 7]).unwrap();
+    publish(&mut share, &mut r.m);
+    remove(&mut r, "Zo\u{e9}").unwrap();
+    publish(&mut share, &mut r.m);
+    let taken = share.take();
+    assert_eq!(taken.tap, None);
+    assert_eq!(r.m.rfid().slot_of(&[7, 7, 7, 7]), Some(alice));
+    assert_eq!(taken.revoked, 1 << carol | 1 << 5);
+    assert_eq!(share.take().revoked, 0);
 }
