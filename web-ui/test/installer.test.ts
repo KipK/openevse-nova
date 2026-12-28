@@ -3,7 +3,7 @@ import { tick } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App from '../src/App.svelte';
 import { setLang } from '../src/lib/i18n.svelte';
-import { apiError, infoFixture, installFakeApi, json, networkError, silence, stateFixture, text, type FakeApi } from './fake';
+import { apiError, infoFixture, installFakeApi, json, networkError, silence, stateFixture, text, type FakeApi, answerFixture } from './fake';
 
 const login = '/api/v1/auth/login';
 const change = '/api/v1/auth/pin';
@@ -313,6 +313,7 @@ it.each(['unclaimed', 'recovery_required'])('scenario_reload_on_a_unit_that_was_
 it('scenario_lock_from_any_page', async () => {
   sessionStorage.setItem('nova.session', token);
   fake.http.on('POST', logout, json(200, {}));
+  fake.http.on('GET', '/api/v1/history', json(200, answerFixture('/api/v1/history')));
   for (const name of ['system', 'measurements', 'shedding', 'solar']) fake.http.on('GET', '/api/v1/installer/' + name, apiError(503, 'busy'));
   await start();
   fake.ws.last.sendInfo(infoFixture());

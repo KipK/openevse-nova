@@ -8,6 +8,7 @@
   import Electrical from './Electrical.svelte';
   import Firmware from './Firmware.svelte';
   import Gate from './Gate.svelte';
+  import History from './History.svelte';
   import Light from './Light.svelte';
   import InstallerEnergy from './InstallerEnergy.svelte';
   import Network from './Network.svelte';
@@ -227,6 +228,8 @@
           {/if}
         </Gate>
       {/key}
+    {:else if page === 'history'}
+      <History {connection} />
     {:else if page === 'status'}
       <Status {connection} {now} />
     {:else}

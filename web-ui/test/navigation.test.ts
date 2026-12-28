@@ -46,7 +46,7 @@ it('scenario_open_a_planned_section', async () => {
   const tabs = within(screen.getByRole('navigation')).getAllByRole('link');
   expect(tabs.map(tab => tab.getAttribute('href'))).toEqual(['#charge', '#history', '#settings']);
   for (const [hash, heading] of Object.entries({
-    home: 'Home Assistant', history: 'History',
+    home: 'Home Assistant',
   })) {
     await navigate('settings');
     expect(screen.getByRole('link', { name: heading }).getAttribute('href')).toBe('#' + hash);
@@ -57,7 +57,7 @@ it('scenario_open_a_planned_section', async () => {
     expect(main.queryByRole('button')).toBeNull();
     expect(main.queryByRole('combobox')).toBeNull();
     expect(main.queryByRole('slider')).toBeNull();
-    expect(tabs[hash === 'history' ? 1 : 2].getAttribute('aria-current')).toBe('page');
+    expect(tabs[2]!.getAttribute('aria-current')).toBe('page');
   }
   noExtraRequests();
 });
