@@ -268,7 +268,7 @@ The Charge screen SHALL fit without vertical scrolling on portrait viewports fro
 - **THEN** its document height does not exceed the viewport
 
 ### Requirement: Settings are split into sections with planned placeholders
-Settings SHALL show Charger status, language and theme first, then Charge (Schedule, Solar, Load shedding, Vehicle), Connections (Network, MQTT, Measurements) and Charger (Electrical installation, Safety once it has a setting, Energy counter, Light, Firmware, Access), then Developer, and Home Assistant as a placeholder. The History tab is a placeholder too. A placeholder SHALL show only that it is planned, with no control and no sample data.
+Settings SHALL show Charger status, language and theme first, then Charge (Schedule, Solar, Load shedding, Vehicle), Connections (Network, MQTT, Measurements) and Charger (Electrical installation, Safety once it has a setting, Energy counter, Light and screen, Firmware, Access), then Developer, and Home Assistant as a placeholder. The History tab is a placeholder too. A placeholder SHALL show only that it is planned, with no control and no sample data.
 
 #### Scenario: Open a planned section
 - **WHEN** the user opens Home Assistant
@@ -303,8 +303,8 @@ Settings SHALL show Charger status, language and theme first, then Charge (Sched
 - **THEN** the page offers the four topics, not a placeholder
 
 #### Scenario: Open Light
-- **WHEN** the installer opens Light
-- **THEN** the page offers the brightness, the brightness at rest and the delay before rest, not a placeholder
+- **WHEN** the installer opens Light and screen
+- **THEN** the page offers the brightness, the brightness at rest, the delay before rest and the text of the screen, not a placeholder
 
 ### Requirement: Status shows live and static diagnostics
 The Status section SHALL show the controller link, clock, temperature, the total energy of Nova's meter (`energy.total_wh`) and warnings from the live state, and the Nova version and build, controller firmware, hostname, device id and network from the latest `info` message of the stream, with no request and no refresh control.
@@ -2310,7 +2310,7 @@ The Firmware page SHALL offer the restart of the controller. The UI SHALL send i
 - **THEN** the UI says that it restarted, and shows the fault
 
 ### Requirement: Each controller setting is on the page of its subject
-The web UI SHALL show the controller's maximum current, its hardware maximum and the service level on Electrical installation, the safety checks and the fault counters on Safety, the calibration on Energy counter, and the display type on Firmware. Safety SHALL be listed in Settings.
+The web UI SHALL show the controller's maximum current, its hardware maximum and the service level on Electrical installation, the safety checks and the fault counters on Safety, the calibration on Energy counter, and the display type on Light and screen. Safety SHALL be listed in Settings.
 
 #### Scenario: Energy counter open
 - **WHEN** Energy counter is open and a user without a session opens it
@@ -2347,7 +2347,7 @@ While the schedule is on, the Schedule section SHALL offer the random start wind
 - **THEN** the document sent has `random_start_min` 0
 
 ### Requirement: Light settings
-The page Light, « Voyant » in French, SHALL offer the brightness and the brightness at rest in %, and the time without a change before rest in whole minutes, each with a slider. It SHALL say that the light goes to rest after this time and comes back on a change or a fault, and that only chargers with a colour light on their Wi-Fi board have one. A save SHALL NOT ask for a restart.
+The page Light and screen, « Voyant et écran » in French, SHALL offer the brightness and the brightness at rest in %, and the time without a change before rest in whole minutes, each with a slider. It SHALL say that this time also applies to a screen written by Nova, that the light goes to rest after it and comes back on a change or a fault, and that only chargers with a colour light on their Wi-Fi board have one. A save SHALL NOT ask for a restart.
 
 #### Scenario: Light off at rest
 - **WHEN** the user sets the brightness at rest to 0 %
@@ -2358,5 +2358,16 @@ The page Light, « Voyant » in French, SHALL offer the brightness and the brigh
 - **THEN** the document sent has `rest_delay_s` 300, and a stored delay of 90 s is shown as 2 minutes, without a decimal, and sent back as 90 when it is not touched
 
 #### Scenario: Protected by default
-- **WHEN** a user without a session opens Light on a unit where nothing was chosen
+- **WHEN** a user without a session opens Light and screen on a unit where nothing was chosen
 - **THEN** the page shows the login, and its entry in the list has the padlock
+
+### Requirement: Screen text setting
+The page Light and screen SHALL offer who writes on the charger's two-line screen: the charger itself, Nova in English or Nova in French, whatever the language of the page. It SHALL say, whatever the charger, that this takes a two-line screen and a controller of version 8.2 or later. A save SHALL NOT ask for a restart, and SHALL NOT store what was typed for the light.
+
+#### Scenario: Nothing chosen yet
+- **WHEN** the installer opens the page on a unit where nothing was chosen
+- **THEN** the charger's own text is selected
+
+#### Scenario: Turned on
+- **WHEN** the installer chooses French and saves
+- **THEN** the document sent is {"display_text": "fr"} and the page does not ask for a restart

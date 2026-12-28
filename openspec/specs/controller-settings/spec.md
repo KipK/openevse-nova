@@ -377,11 +377,15 @@ After a write of the calibration or a reset of the counters, the first reading o
 - **THEN** the response is 504 `outcome_unknown` and the write is not sent again
 
 ### Requirement: Access to the resources of the controller
-`installer/controller` SHALL always need an installer session. `installer/controller/calibration` SHALL belong to the Energy counter page and `installer/controller/display` to the Firmware page: they need a session unless that page is open.
+`installer/controller` SHALL always need an installer session. `installer/controller/calibration` SHALL belong to the Energy counter page and `installer/controller/display` to the page Light and screen: they need a session unless that page is open.
 
 #### Scenario: Energy counter open
 - **WHEN** only Energy counter is open and a client without a token reads the three resources
 - **THEN** the calibration answers 200, and the two others 401
+
+#### Scenario: Light and screen open
+- **WHEN** only Light and screen is open and a client without a token changes the display type
+- **THEN** it is written, and the same client with only Firmware open gets 401
 
 ### Requirement: Already set is judged on a new reading
 Nova SHALL answer that a setting already has the value asked for only on a reading of that setting sent after the request. If it is not answered, the response SHALL be 409 `controller_state_unknown` and nothing written. A setting that the last reading shows different SHALL be written without this new reading.

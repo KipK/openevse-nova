@@ -300,7 +300,8 @@ An item is ticked once it is done and verified at least on host tests (L1). Deta
 - [x] Nova icon (the "N") in the browser tab, on the phone's home screen and while the page loads
 - [x] Installable as a phone app from its own page when opened over https, through your own reverse proxy (checked on Android; iPhone not yet)
 - [x] Status light: the colour LEDs of the Wi-Fi board show the state, dimmed after a while without a change ([guide](docs/en/user-guide.md)); seen on a test charger without a vehicle
-- [ ] RFID, 16×2 LCD, buttons
+- [x] The charger's two-line screen: Nova can write the state, its figures and the address of the web page on it, in English or French, with the colours of the light; off by default ([guide](docs/en/user-guide.md#the-chargers-screen)); seen on a test charger without a vehicle
+- [ ] RFID, buttons
 - [x] Installer session kept when the page is reloaded, and a padlock in the header to end it from any page
 - [x] Smaller web UI: compact styles, and the size of every UI change reported
 - [x] A click or a tap outside a window (Boost, charge limit, help and the like) closes it
