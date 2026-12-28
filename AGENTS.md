@@ -48,6 +48,7 @@ Main session (Opus) talks with the user, drives OpenSpec, coordinates agents and
   - an implementer runs fmt, clippy and the tests of the crates it touched, not the workspace;
   - a reviewer runs only the tests its question needs (a mutation, a scenario), never the full suite;
   - the coordinator runs `tools/check.sh` once per merge to main, on the merged tree, before the push. It picks the CI jobs the change concerns, firmware link and L2 smoke included;
+  - **small change** (owner, 2026-12-28), one that stays in one or two crates or files and changes no API contract, storage format or dependency: no full `tools/check.sh`. Before the push: fmt, clippy and tests of the touched crates, the L2 tests of the changed behaviour, and `firmware/esp32/build.sh release esp32` when the image changes. CI does the rest. In doubt, or before a merge of several task groups, the full check;
   - after the push, go on with the next task while CI runs, and read its result when it ends. Never push over a red `main` without the fix.
 - **One review round per task group**, not per task: one code review, plus `safety-reviewer` when the group touches RAPI, current, authorization or energy. The implementer checks the fixes; a second round only for a high finding.
 - **An agent silent for 45 min gets a look**: its worktree, its processes, a message; stop it if it is stuck.
@@ -63,7 +64,7 @@ Run from `openevse-nova/`. Host commands need `source ~/.cargo/env`; firmware co
 | What | Command |
 |---|---|
 | Host format / lint / tests / docs (L1; what the `host` job of `ci.yml` runs) | `cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps` |
-| **Before a push**: the CI jobs that the changed files concern, run locally (`--list` shows them, `--all` takes every one, or name areas: `soak host api relay ui firmware l2`); logs in `target/check/` | `tools/check.sh` |
+| **Before a push** (not for a small change, see "Tests: each level once"): the CI jobs that the changed files concern, run locally (`--list` shows them, `--all` takes every one, or name areas: `soak host api relay ui firmware l2`); logs in `target/check/` | `tools/check.sh` |
 | Installer-only commands (`InstallerCommand` + `InstallerGrant`, no cargo feature) and the workspace `unsafe_code` policy (L1; part of the host tests). Any line naming `unsafe_code` in a member `.rs` file outside the test's allowlist fails, comments included | `cargo test -p rapi --test unsafe_policy` |
 | Web UI (L1: svelte-check, lints, contrast, tests; what the `ui` job of `ci.yml` runs; its `ui-e2e` job adds `npm run test:e2e -- --project=chromium`). `build` rewrites the committed `firmware/esp32/ui/` and prints the zlib-9 size line; `git diff --exit-code firmware/esp32/ui` must stay clean. Every UI change follows "Keeping the UI small" in `web-ui/README.md` and reports `tools/ui-size.sh origin/main` | `cd web-ui && npm ci && npm run check && npm test && npm run build` |
 | Relay tests (L1) | `cd tools/nova-rapi-relay && .venv/bin/pytest -q` (create the venv per its README) |
