@@ -42,6 +42,10 @@ The granting badge, or any known badge for a remote grant, SHALL stop a running 
 - **WHEN** a user pauses a badge-started charge over HTTP and the same badge is then presented
 - **THEN** the driver can resume with that tap alone
 
+#### Scenario: Stop while a protection holds
+- **WHEN** the granting badge is presented while load shedding or a fault holds the authorized charge
+- **THEN** permission ends and nothing starts when the protection clears
+
 #### Scenario: Different badges
 - **WHEN** A grants access, B is also known, then B and an unknown badge are presented
 - **THEN** A still owns the grant and presenting A again requests a pause
@@ -97,7 +101,7 @@ Remote start SHALL default off. When enabled with access required, only an accep
 - **THEN** none grants access and Boost cannot start
 
 ### Requirement: A named badge is added by presenting it
-After the installer gives a valid unused name, Nova SHALL wait 60 s for a badge and store the first new one under that name at once. Taps during the wait SHALL never operate the charger. A known badge SHALL end the wait as already known. Cancellation, reader failure, expiry or restart SHALL end it with nothing stored. A second wait SHALL be refused while one runs.
+After the installer gives a valid unused name, Nova SHALL wait 60 s for a badge and store the first new one under that name at once. Taps during the wait SHALL never operate the charger. A known badge SHALL end the wait as already known. Cancellation, reader failure, expiry or restart SHALL end it with nothing stored, and so SHALL a 4-byte number starting with 0x08, which changes at each presentation. A second wait SHALL be refused while one runs.
 
 #### Scenario: Add one
 - **WHEN** the installer enters a name and presents a new badge 20 s later
@@ -116,7 +120,7 @@ After the installer gives a valid unused name, Nova SHALL wait 60 s for a badge 
 - **THEN** the page reports it already known and the charge continues
 
 ### Requirement: Reader failure prevents new starts only
-With access required, a missing or failed reader SHALL be reported and SHALL prevent any new permission, a remote one included. It SHALL NOT end a permission already given. Nova SHALL report a failure after 10 s without a completed poll and retry every 5 s without delaying control or networking. A held badge SHALL count once and SHALL be removed before a new presentation, also after boot or recovery. An installer SHALL still be able to turn the requirement off.
+With access required, a missing or failed reader SHALL be reported and SHALL prevent any new permission, a remote one included. It SHALL NOT end a permission already given. Nova SHALL report a failure after 10 s without a completed poll and retry every 5 s without delaying control or networking. A held badge SHALL count once and SHALL be removed before a new presentation, also after boot or recovery. A badge SHALL count as removed after at least 3 polls in a row without one, spanning at least 1000 ms; a failed poll SHALL NOT count, and another badge seen before that SHALL have no effect. An installer SHALL still be able to turn the requirement off.
 
 #### Scenario: No reader
 - **WHEN** Nova starts with access required and no reader, and a car is plugged in
@@ -137,6 +141,10 @@ With access required, a missing or failed reader SHALL be reported and SHALL pre
 #### Scenario: Reader returns
 - **WHEN** a reader returns with a known badge still on it and no permission was given
 - **THEN** the failure clears but the gate stays closed until the badge is removed and presented again
+
+#### Scenario: Missed reads
+- **WHEN** a held badge starts a charge, then two polls out of three miss it for a minute
+- **THEN** the charge goes on
 
 #### Scenario: Repeated polls
 - **WHEN** a badge stays in the field through ten polls

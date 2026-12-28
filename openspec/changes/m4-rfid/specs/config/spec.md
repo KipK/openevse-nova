@@ -53,7 +53,7 @@ Nova SHALL store required access, remote start and up to 16 badges in one fixed 
 - **THEN** the page reports failure and the original list stays in force
 
 ### Requirement: First use and damaged settings
-An absent record SHALL mean both options off and an empty list. An unreadable record SHALL block access, disable remote start and report an error until the installer explicitly resets access. Before image confirmation Nova SHALL refuse RFID changes and create no RFID item, even through another store or reset.
+An absent record SHALL mean both options off and an empty list. An unreadable record SHALL block access, disable remote start and report an error until the installer explicitly resets access. It SHALL NOT keep an image from being confirmed. Before image confirmation Nova SHALL refuse RFID changes and create no RFID item, even through another store or reset.
 
 #### Scenario: Older installation
 - **WHEN** a charger without an RFID record starts without a reader

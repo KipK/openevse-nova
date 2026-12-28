@@ -27,11 +27,11 @@ Under `/api/v1/installer/rfid`, POST to `/scan` with a name SHALL start one wait
 - **THEN** GET reports the addition as failed and the list is unchanged
 
 ### Requirement: Public access status
-`GET /api/v1/state` SHALL report `rfid` as `off`, `waiting`, `granted`, `reader_error` or `settings_error`, and `remote_start` as a boolean. `reader_error` SHALL appear only without a permission. A refused unknown badge SHALL set `badge_unknown` for 5 s. The gate SHALL be `rfid` wherever closed gates are listed. HTTP and MQTT SHALL keep the existing Resume command and refusal codes.
+`GET /api/v1/state` SHALL report `rfid` as `off`, `waiting`, `granted`, `unknown_badge`, `reader_error` or `settings_error`, and `remote_start` as a boolean. `reader_error` SHALL appear only without a permission. A refused unknown badge SHALL replace `waiting` by `unknown_badge` for 5 s. The gate SHALL be `rfid` wherever closed gates are listed. HTTP and MQTT SHALL keep the existing Resume command and refusal codes.
 
 #### Scenario: Unknown badge
 - **WHEN** a stranger presents a badge outside enrollment while the car needs permission
-- **THEN** the state shows `waiting` and `badge_unknown` is true for 5 s without exposing the number
+- **THEN** the state shows `unknown_badge` for 5 s, then `waiting`, without exposing the number
 
 #### Scenario: Anonymous Resume
 - **WHEN** an anonymous client posts to `/api/v1/commands/resume` with only RFID closed and remote start off
