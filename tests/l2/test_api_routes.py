@@ -60,6 +60,9 @@ READS = {
     "installer/vehicle": "soc_topic",
     "installer/shedding": "fallback",
     "installer/solar": "hold_s",
+    "installer/controller": "cable_detection",
+    "installer/controller/calibration": "current_calibration",
+    "installer/controller/display": "display_type",
 }
 
 ANY = object()  # a field that must be there, whatever its value
@@ -116,6 +119,12 @@ WRITES = [
     ("POST", "installer/wifi-scan", {}, 200, {"networks": ANY}),
     # No password for a network that is not the stored one: refused by the `wifi` task.
     ("POST", "installer/wifi-join", {"wifi_ssid": "other-network"}, 422, {"code": "invalid_field", "field": "wifi_psk"}),
+    # This unit has no controller: nothing can be written to it.
+    ("PUT", "installer/controller", {"service_level": 1}, 409, {"code": "controller_state_unknown"}),
+    ("PUT", "installer/controller/calibration", {"current_calibration": {"scale": 220, "offset_ma": 0}}, 409,
+     {"code": "controller_state_unknown"}),
+    ("PUT", "installer/controller/display", {"display_type": "colour"}, 409, {"code": "controller_state_unknown"}),
+    ("POST", "installer/controller/restart", {}, 409, {"code": "link_not_ready"}),
     ("POST", "installer/factory-reset", {"confirm": "factory-reset", "current_pin": WRONG_PIN}, 401, {"code": "wrong_pin"}),
     ("POST", "auth/pin", {"new_pin": "135790", "current_pin": WRONG_PIN}, 401, {"code": "wrong_pin"}),
     ("POST", FIRMWARE, None, 401, {"code": "pin_required"}),
