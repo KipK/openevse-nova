@@ -144,7 +144,7 @@ The **History** tab lists your last 50 charges, the newest first: when you plugg
 On 4 May 2027 at 1:30 in the morning, you plugged in; the car took 12.4 kWh in 2 hours and 5 minutes of charging.
 
 - **Charges under 0.1 kWh are not kept**, so that a faulty plug that connects and disconnects does not fill the list.
-- **Unknown date**: Nova did not know the time, for example just after a power cut, before your router was back. The charge in progress during the update that brought History has no date either.
+- **Unknown date**: Nova never learned the time before the charge ended, for example because your router stayed off after a power cut. The charge in progress during the update that brought History has no date either.
 - **After a power cut**, at most the last 5 minutes of counting are lost. A charge that ended just before the cut may be missing from the list, or show a little less energy.
 - **Anyone on your home network can read the list**, without a password.
 - **Only a factory reset clears it**. Resetting the energy counter does not.

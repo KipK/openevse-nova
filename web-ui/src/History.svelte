@@ -42,6 +42,7 @@
       <li>
         <span>{start === null ? t('history.no_date') : formatDate(start * 1000)}</span>
         <b>{t('unit.energy', { value: formatNumber(sessions.energy_wh[i]! / 1000) })}</b>
+        <span class="sr-only">{t('charge.time')}</span>
         <span>{formatDuration(sessions.charge_time_s[i]!)}</span>
       </li>
     {/each}

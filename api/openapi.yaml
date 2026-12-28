@@ -388,6 +388,8 @@ paths:
                   value: {started_at_s: [], charge_time_s: [], energy_wh: []}
         "403":
           $ref: "#/components/responses/OriginRejected"
+        "503":
+          $ref: "#/components/responses/Busy"
   /api/v1/commands/mode:
     post:
       tags: [commands]
