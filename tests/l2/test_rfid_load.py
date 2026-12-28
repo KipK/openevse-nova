@@ -30,6 +30,8 @@ LAG_MAX_US = 50_000
 
 
 def _image(layout: str) -> str:
+    if os.environ.get("NOVA_L2_CHIP", "esp32s3") != "esp32s3":
+        pytest.skip("esp32 emu image: esp-emu never returns from WifiController::new, no network task runs")
     env = "NOVA_L2_IMAGE" if layout == "dual" else "NOVA_L2_SINGLE_IMAGE"
     path = os.environ.get(env, "")
     if not path:
