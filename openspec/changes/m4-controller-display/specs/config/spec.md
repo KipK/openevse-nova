@@ -1,8 +1,16 @@
 ## ADDED Requirements
 
-### Requirement: Display settings are kept
-The display option, its language, its clock format and its backlight delay SHALL be optional entries of the settings, by default off, English, 24 hours and 300 s. Unreadable settings SHALL read as the defaults.
+### Requirement: The display text is kept
+Who writes the display SHALL be an optional entry of the system record: the controller by default, Nova in English, or Nova in French. An unreadable record or a value that the image does not know SHALL read as the controller, and an unknown value SHALL NOT make the record unreadable. A change SHALL apply without a restart, once it is stored.
 
-#### Scenario: Settings unreadable
-- **WHEN** the settings cannot be read at start
+#### Scenario: Restart
+- **WHEN** French is chosen and Nova restarts
+- **THEN** it is still French
+
+#### Scenario: Language of a newer image
+- **WHEN** the record holds a language that the image does not know
+- **THEN** the controller writes its display, and the Wi-Fi network and the other settings are as stored
+
+#### Scenario: Record unreadable
+- **WHEN** the system record cannot be read at start
 - **THEN** the display is left to the controller

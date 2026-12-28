@@ -1,71 +1,99 @@
 ## Purpose
 
-Defines what Nova writes on the two-line display of the controller, which settings change it, and when the display is left to the controller.
+Defines what Nova writes on the two-line display of the controller, how its backlight rests, and when the display is left to the controller.
 
 ## ADDED Requirements
 
-### Requirement: Nova writes the display while it is in charge
-With the option on, Nova SHALL take the display over after each sync and after each controller restart. With the option off, and before a planned restart, it SHALL give the display back to the controller. The option SHALL be off by default.
+### Requirement: The display is Nova's or the controller's
+With a language chosen, Nova SHALL take the display after each sync. Otherwise it SHALL give it back to the controller after each sync, and at once when the choice changes. By default the controller SHALL write its display.
 
 #### Scenario: Controller restart
-- **WHEN** the controller restarts
-- **THEN** Nova takes the display over again after the resync and writes both lines
+- **WHEN** the controller restarts with a language chosen
+- **THEN** after the resync Nova takes the display again and writes both lines
 
-#### Scenario: Option turned off
-- **WHEN** the user leaves the display to the controller
-- **THEN** the controller's own text is back without a restart
+#### Scenario: Turned off
+- **WHEN** the installer chooses the charger's own text
+- **THEN** the controller's own text is back within 3000 ms, without a restart
+
+#### Scenario: Update from another firmware
+- **WHEN** Nova starts with the default on a controller whose display the previous firmware had taken
+- **THEN** the controller writes its display again after the first sync
 
 ### Requirement: The first line gives the state
-The first line SHALL give the state and its main figure: the permitted current without a charge, the measured current during one, the cause during a pause. While the current is lowered by temperature, it SHALL say so. A text SHALL never exceed 16 characters.
+The first line SHALL give the state with its main figure: the permitted current without a charge, the measured current during one. During a pause it SHALL give the cause. While the temperature lowers the current, it SHALL say so in place of the state, with the current applied. A new state SHALL be shown within 3000 ms; a figure SHALL change at most every 4000 ms.
 
 #### Scenario: Charging
 - **WHEN** the charger charges at 15800 mA
-- **THEN** the first line gives the charge and 15.8 A
+- **THEN** the first line is `Charging  15.8 A`, or `En charge 15,8 A` in French
 
 #### Scenario: Waiting for the schedule
-- **WHEN** the charge is paused until 22:00
-- **THEN** the first line says that it waits for the schedule
+- **WHEN** the charge is paused by the schedule
+- **THEN** the first line says that it waits for the schedule, not that it is paused
+
+#### Scenario: Paused by the user
+- **WHEN** the user pauses the charge
+- **THEN** within 3000 ms the first line says paused, without any character left of the text before
+
+#### Scenario: Hot charger
+- **WHEN** the controller lowers the current to 12 A because of its temperature
+- **THEN** the first line says that the charger is hot and gives 12 A
+
+#### Scenario: State not known
+- **WHEN** the published state is unknown or more than 1000 ms old
+- **THEN** the first line says that the state is unknown, never the last state
+
+#### Scenario: Measured current missing
+- **WHEN** the charger charges and the measured current is unknown or stale
+- **THEN** the first line says that it charges, without a figure
+
+### Requirement: The second line gives details in turn
+The second line SHALL show in turn, 4000 ms each, the details that are known: the energy of the session once above 0, the next start or end of the schedule if it is less than 24 h away, and the address of the web page. With one detail it SHALL stay, with none the line SHALL be empty. While the backlight is off, the turn SHALL stop.
+
+#### Scenario: Schedule off or time unknown
+- **WHEN** the schedule is off or Nova does not know the time
+- **THEN** no start and no end are shown
+
+#### Scenario: Home network lost
+- **WHEN** the home network is lost
+- **THEN** its address is no longer shown; while the access point of Nova is up, `192.168.4.1` is
+
+#### Scenario: Nobody there
+- **WHEN** the backlight is off and nothing changes
+- **THEN** the second line does not change
+
+### Requirement: Texts fit the display
+Every line SHALL have at most 16 characters, all printable ASCII, in the language chosen, whatever the state and the values. Times SHALL be local, on 24 hours.
 
 #### Scenario: Longest texts
 - **WHEN** every state, cause and extreme value is written in both languages
 - **THEN** no line exceeds 16 characters
 
-### Requirement: The second line gives details in turn
-The second line SHALL show in turn, 4000 ms each, the details that are known: session energy, total energy, temperature, time, next start or end, state of charge, and address of the web page. A value that is unknown or stale SHALL be left out.
-
-#### Scenario: No clock
-- **WHEN** the time is unknown
-- **THEN** no time and no next start are shown
-
-#### Scenario: Access point
-- **WHEN** Nova waits for its setup on its access point
-- **THEN** the name of the access point and its address are shown, never its password
+#### Scenario: French text
+- **WHEN** the language is French
+- **THEN** no text has an accented character
 
 ### Requirement: Faults are shown by the controller
-During a controller fault, Nova SHALL write nothing on the display. When it ends, Nova SHALL write both lines again.
+During a controller fault, the failed self-test included, the display SHALL be the controller's. When it ends, Nova SHALL write both lines again.
 
 #### Scenario: Missing ground
 - **WHEN** the controller enters a fault state
 - **THEN** its own message is shown and stays readable until the fault ends
 
-### Requirement: The backlight goes off at rest
-After the backlight delay (0 to 3600 s, 0 for never) without a change, the backlight SHALL go off, except while charging or during a fault. A new state, a button press or a new warning SHALL light it again. Its colour SHALL follow the state.
+### Requirement: The backlight rests with the LEDs
+While Nova writes the display, its backlight SHALL have the colour that `status-led` gives to the state. It SHALL be off while the LEDs rest, after the same delay and with the same wake events, except during a charge, when it SHALL stay on. The brightness settings and the blinking of the LEDs SHALL NOT apply to it.
 
 #### Scenario: Nobody there
-- **WHEN** the delay is 300 s and nothing changes for 300 s without a charge
-- **THEN** the backlight goes off
+- **WHEN** the rest delay is 60 s and nothing changes for 60 s without a charge
+- **THEN** the backlight is off and the text stays
 
 #### Scenario: Vehicle plugged in
 - **WHEN** a vehicle is plugged in while the backlight is off
-- **THEN** it lights up with the colour of the new state
+- **THEN** it lights up with the colour of the new state within 3000 ms
 
-### Requirement: Clock format and language
-Times SHALL be shown in the 24 or 12 hour format and texts in French or English, as set, in characters that the display has. Times SHALL use the time zone of the schedule; without one, no time SHALL be shown.
+#### Scenario: Long charge
+- **WHEN** a charge goes on for 8 h without a change
+- **THEN** the backlight stays on until the charge ends, then goes off after the delay
 
-#### Scenario: 12 hours
-- **WHEN** the format is 12 hours and it is 15:14 local time
-- **THEN** the display gives 3.14 PM
-
-#### Scenario: French text
-- **WHEN** the language is French
-- **THEN** texts have no accented character
+#### Scenario: Paused with a vehicle
+- **WHEN** a charge is paused with a vehicle connected
+- **THEN** the backlight is violet, as the LEDs are
