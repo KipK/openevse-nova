@@ -9,7 +9,6 @@
     schedule: 'M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0M12 7v5l3 3',
     solar: 'M7 12a5 5 0 1 0 10 0 5 5 0 1 0-10 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1',
     shedding: 'M3 19V9m5 10V4m5 15v-7m6-9v12m-3-3 3 3 3-3',
-    home: 'M3 10 12 2l9 8v11h-6v-8H9v8H3z',
     mqtt: 'M4 20v-1h1v1zM4 14a6 6 0 0 1 6 6M4 9a11 11 0 0 1 11 11M4 4a16 16 0 0 1 16 16',
     measurements: 'M3 18a9 9 0 1 1 18 0M12 18l4-6',
     vehicle: 'M4 17v-5l3-6h10l3 6v5zm0-5h16M7 17v2m10-2v2',

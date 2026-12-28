@@ -42,23 +42,13 @@ function noExtraRequests() {
   expect(fake.ws.last.sent).toEqual([]);
 }
 
-it('scenario_open_a_planned_section', async () => {
+it.each(['en', 'fr'] as const)('scenario_no_home_assistant_entry (%s)', async lang => {
+  setLang(lang);
   const tabs = within(screen.getByRole('navigation')).getAllByRole('link');
   expect(tabs.map(tab => tab.getAttribute('href'))).toEqual(['#charge', '#history', '#settings']);
-  for (const [hash, heading] of Object.entries({
-    home: 'Home Assistant',
-  })) {
-    await navigate('settings');
-    expect(screen.getByRole('link', { name: heading }).getAttribute('href')).toBe('#' + hash);
-    await navigate(hash);
-    const main = within(screen.getByRole('main'));
-    expect(main.getByRole('heading', { name: heading })).toBe(document.activeElement);
-    expect(main.getByText('Planned for a later version.')).toBeTruthy();
-    expect(main.queryByRole('button')).toBeNull();
-    expect(main.queryByRole('combobox')).toBeNull();
-    expect(main.queryByRole('slider')).toBeNull();
-    expect(tabs[2]!.getAttribute('aria-current')).toBe('page');
-  }
+  await navigate('settings');
+  expect(screen.queryByRole('link', { name: 'Home Assistant' })).toBeNull();
+  for (const link of within(screen.getByRole('main')).getAllByRole('link')) expect(link.getAttribute('href')).not.toBe('#home');
   noExtraRequests();
 });
 

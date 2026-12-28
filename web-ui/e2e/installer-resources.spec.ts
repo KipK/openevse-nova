@@ -107,8 +107,9 @@ for (const [width, height] of [[360, 640], [1280, 720]] as const) {
           await serve(page);
           await page.goto('/#settings');
           await expect(page.getByRole('heading', { level: 2 })).toHaveText(french
-            ? ['Préférences', 'Charge', 'Connexions', 'Borne', 'À venir']
-            : ['Preferences', 'Charge', 'Connections', 'Charger', 'Coming later']);
+            ? ['Préférences', 'Charge', 'Connexions', 'Borne']
+            : ['Preferences', 'Charge', 'Connections', 'Charger']);
+          await expect(page.getByRole('link', { name: 'Home Assistant' })).toHaveCount(0);
           await expect(page.getByRole('img', { name: french ? 'Mot de passe demandé' : 'Password required' })).toHaveCount(12);
           await check(page, `settings-${name}`, width);
 
