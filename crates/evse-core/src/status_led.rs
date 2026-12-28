@@ -130,7 +130,8 @@ pub struct Inputs {
     pub state_age_ms: u64,
     pub network: Network,
     pub settings: Settings,
-    /// A press of the front button or a new warning since the last update.
+    /// Since the last update: a press of the front button, a new warning, or a badge presented
+    /// while one is required (once for a badge held there).
     pub wake: bool,
 }
 

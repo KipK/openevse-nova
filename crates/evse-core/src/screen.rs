@@ -13,7 +13,8 @@ use heapless::String;
 use rapi::link::{Screen, ScreenText};
 
 use crate::charger::{
-    ChargeStatus, ChargerState, Mode, PauseCause, PausedBy, ScheduleStatus, MAX_CURRENT_MA,
+    ChargeStatus, ChargerState, Mode, PauseCause, PausedBy, RfidAccess, ScheduleStatus,
+    MAX_CURRENT_MA,
 };
 use crate::constraints::{CapSource, Gate, Gates};
 use crate::schedule::DAY_MINUTES;
@@ -22,6 +23,8 @@ use crate::status_led::{self, Colour, STATE_MAX_AGE_MS};
 
 /// A figure of the first line and the detail of the second change at most this often.
 pub const ROTATION_MS: u64 = 4_000;
+/// How long a refused unknown badge shows.
+pub const UNKNOWN_BADGE_MS: u64 = 5_000;
 /// A screen made longer ago than this is no longer written (D7).
 pub const SCREEN_MAX_AGE_MS: u64 = 10_000;
 /// Columns of the display.
@@ -133,6 +136,10 @@ pub struct Inputs {
     pub session_wh: u64,
     /// Where the web page is: the home network's address, else the access point's.
     pub address: Option<Ipv4Addr>,
+    /// `Charger::rfid_access`, of the same publish as `facts`.
+    pub access: RfidAccess,
+    /// When the reader last refused an unknown badge; `None` once a known one was presented.
+    pub unknown_badge_at_ms: Option<u64>,
 }
 
 /// The state of the first line; the table of the design.
@@ -147,6 +154,9 @@ enum State {
     UserPause,
     Updating,
     SeePage,
+    TapBadge,
+    UnknownBadge,
+    RfidError,
     LimitReached,
     Scheduled,
     WaitingSun,
@@ -169,6 +179,9 @@ static WORDS: [[&str; 2]; State::Disabled as usize + 1] = [
     ["Paused", "En pause"],
     ["Updating", "Mise a jour"],
     ["See the web page", "Voir la page web"],
+    ["Tap badge", "Badge SVP"],
+    ["Unknown badge", "Badge inconnu"],
+    ["RFID error", "Erreur RFID"],
     ["Limit reached", "Limite atteinte"],
     ["Scheduled later", "Attend l'heure"],
     ["Waiting for sun", "Attend le soleil"],
@@ -260,6 +273,14 @@ fn pause(by: PausedBy, inputs: &Inputs) -> State {
     } else if by == PausedBy::External {
         // Only a resume ends it: nothing below would.
         State::ControllerPause
+    } else if inputs.access == RfidAccess::Waiting {
+        // One tap ends this wait, and a reached limit too: it comes before one.
+        State::TapBadge
+    } else if matches!(
+        inputs.access,
+        RfidAccess::ReaderError | RfidAccess::SettingsError
+    ) {
+        State::RfidError
     } else if closed(Gate::SessionLimit) || (closed(Gate::Schedule) && inputs.schedule.goal_reached)
     {
         State::LimitReached
@@ -365,6 +386,8 @@ pub struct ScreenMaker {
     /// The detail shown, and when its turn started.
     second: Option<(Detail, u64)>,
     lines: [Line; 2],
+    /// The time of a refused badge that a higher state has ended.
+    spent_refusal_ms: Option<u64>,
 }
 
 impl ScreenMaker {
@@ -382,7 +405,10 @@ impl ScreenMaker {
         let red = status_led::colour(facts.status, facts.controller_fault()) == Colour::Red;
         let french = inputs.text == DisplayText::Fr;
         if inputs.text == DisplayText::Controller || red {
-            *self = ScreenMaker::default();
+            *self = ScreenMaker {
+                spent_refusal_ms: inputs.unknown_badge_at_ms,
+                ..ScreenMaker::default()
+            };
             return Screen::Controller;
         }
         let stale = inputs.state_age_ms > STATE_MAX_AGE_MS;
@@ -390,7 +416,8 @@ impl ScreenMaker {
         // A dark display cannot be read, and the button that wakes it also pauses the charge.
         let dark = inputs.off_at_rest && led.at_rest && !charging;
 
-        let new = First::of(inputs, stale);
+        let mut new = First::of(inputs, stale);
+        self.refusal(now_ms, inputs.unknown_badge_at_ms, &mut new);
         let (first, since_ms) = match self.first {
             // Only one figure for another waits: a state, or a figure lost or found, does not.
             Some((old, since_ms))
@@ -410,6 +437,17 @@ impl ScreenMaker {
         let colour = if dark { 0 } else { backlight(led.colour) };
         let [first, second] = self.lines();
         Screen::Nova(ScreenText::new([first, second], colour))
+    }
+
+    /// Puts a refused badge in place of the prompt. Any other first line ends it for good.
+    fn refusal(&mut self, now_ms: u64, at_ms: Option<u64>, first: &mut First) {
+        if first.state != State::TapBadge {
+            self.spent_refusal_ms = at_ms;
+        } else if at_ms != self.spent_refusal_ms
+            && at_ms.is_some_and(|at| now_ms.saturating_sub(at) < UNKNOWN_BADGE_MS)
+        {
+            first.state = State::UnknownBadge;
+        }
     }
 
     /// The second line. The turn stops while the backlight is off.

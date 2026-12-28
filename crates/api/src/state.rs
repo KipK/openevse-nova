@@ -184,8 +184,7 @@ impl VehicleView {
     }
 }
 
-/// How long a refused unknown badge shows.
-pub const UNKNOWN_BADGE_MS: u64 = 5_000;
+pub use evse_core::screen::UNKNOWN_BADGE_MS;
 
 /// The access by badge as the state shows it (`m4-rfid` D6). No name, no number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -194,7 +193,8 @@ pub struct RfidView {
     pub access: RfidAccess,
     /// The stored option.
     pub remote_start: bool,
-    /// When the reader task last refused an unknown badge, outside an addition.
+    /// When the reader task last refused an unknown badge, outside an addition; `None` once a
+    /// known one is presented.
     pub unknown_badge_at_ms: Option<u64>,
 }
 
