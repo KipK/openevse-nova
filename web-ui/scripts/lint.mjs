@@ -26,6 +26,7 @@ const COMPONENT_NON_TEXT = new Set([
   'color', 'icon', 'orientation', 'to', 'unsaved', 'topic',
 ]);
 const BANNED_NAMES = {
+  __proto__: null, // `in` must not find toString and the other names that every object has
   localStorage: 'local-storage',
   sessionStorage: 'local-storage',
   indexedDB: 'storage-api',

@@ -65,6 +65,12 @@ describe('lints', () => {
     expect(lintSource('src/lib/fixture.ts', fixture('comments-and-strings.ts.fixture'))).toEqual([]);
   });
 
+  it('passes a name that every object has, such as toLocaleString', () => {
+    const script = "const a = n.toLocaleString(); const b = n['toString']();";
+    expect(lintSource('src/lib/fixture.ts', script)).toEqual([]);
+    expect(lintSource('src/Fixture.svelte', `<script>${script}</script>`)).toEqual([]);
+  });
+
   it('passes components with key-based text, allowed props, id selectors and token colours', () => {
     expect(lintSource('src/Fixture.svelte', fixture('ok-component.svelte.fixture'))).toEqual([]);
   });
