@@ -185,6 +185,15 @@ it.each([[32000, 80000, 2, 32], [40000, 32000, 2, 32], [16500, 80000, 2, 16], [8
     expect(slider('Controller maximum').max).toBe(String(top - 6));
   });
 
+// scenario_circuit_slider: the circuit up to what the hardware takes, 80 A while it was never set.
+it.each([[32000, 2, 32], [80000, 2, 80], [null, 1, 24]])(
+  'bounds the circuit by a hardware maximum of %s mA at level %i', async (hardware, level, top) => {
+    await start({ page: 'electrical',
+      doc: settings({ hardware_max_current_ma: { value: hardware, changeable: hardware === 80000 }, service_level: { value: level } }) });
+    expect(slider('Maximum current of the circuit').max).toBe(String(top - 6));
+    expect(fake.http.sent('GET', controller)).toHaveLength(1);
+  });
+
 // scenario_controller_above
 it('shows a controller maximum above its bound as it is, and comes back within it', async () => {
   await start({ page: 'electrical', limits: { installer_max_ma: 16000 }, script: answer(controller, json(200, settings({ max_current_ma: { value: 16000 } }))) });
@@ -587,6 +596,7 @@ it('says what each maximum is for', async () => {
   await start({ page: 'electrical' });
   expect(slider('Maximum current of the circuit')).toBeTruthy();
   expect(has('Used by the charger when Nova does not control it.')).toBe(true);
+  expect(has('The slider stops at the current of the circuit.')).toBe(true);
 });
 
 it('says nothing of the timer when the link is not ready', async () => {

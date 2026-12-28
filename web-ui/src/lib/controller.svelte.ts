@@ -62,6 +62,10 @@ export function createController(connection: ReturnType<typeof createConnection>
   return {
     get stored() { return stored; },
     get readFailed() { return readFailed; },
+    /** The most the controller takes, 80 A while unknown. At level 1 it does not give its hardware maximum, and takes 24 A. */
+    get highest() {
+      return stored?.service_level?.value === 1 ? 24000 : Number(stored?.hardware_max_current_ma?.value ?? 80000);
+    },
     get saving() { return saving; },
     get failed() { return failed; },
     /** A value that is null may still come. */

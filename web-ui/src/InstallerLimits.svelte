@@ -2,11 +2,18 @@
   import { untrack } from 'svelte';
   import { amount, wholeAmps } from './Amount.svelte';
   import InstallerForm, { saveButton } from './InstallerForm.svelte';
+  import { createController } from './lib/controller.svelte';
   import { t, formatNumber } from './lib/i18n.svelte';
   import { createLimits, installerWriteError } from './lib/system.svelte';
   import type { createConnection } from './lib/connection.svelte';
 
-  let { connection, advance }: { connection: ReturnType<typeof createConnection>; advance?: () => void } = $props();
+  let { connection, shared, advance }: {
+    connection: ReturnType<typeof createConnection>;
+    /** The settings that the page already reads. */
+    shared?: ReturnType<typeof createController>;
+    advance?: () => void;
+  } = $props();
+  const controller = untrack(() => shared ?? createController(connection, ''));
   const limits = createLimits(untrack(() => connection));
   const disabled = $derived(!connection.health.installerActions || limits.saving || !limits.stored);
   const commissioning = $derived(limits.stored?.max_current_ma === null);
@@ -14,8 +21,8 @@
   const down = $derived(connection.latest?.link === 'down' || connection.latest?.link === 'unsupported');
   const vehicle = $derived(connection.health.layer === 'charger' ? connection.latest?.vehicle_connected : null);
   const hardwareMax = $derived(connection.health.currentHidden ? null : connection.latest?.limits.controller_max_ma);
-  // What Nova accepts, whatever the charger: this is the circuit's own maximum. Never set, it starts at the lowest.
-  const currents = wholeAmps(6000, 80000);
+  // Up to what the charger can give. Never set, it starts at the lowest.
+  const currents = $derived(wholeAmps(6000, controller.highest));
   const amps = (ma: number) => t('unit.amps', { value: formatNumber(ma / 1000) });
   const value = $derived(limits.value('max_current_ma') ?? currents[0]);
   const invalid = $derived(limits.saveError?.details.field === 'max_current_ma');

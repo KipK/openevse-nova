@@ -18,6 +18,7 @@ They are under **Settings** > **Electrical installation**. Example: a 20 A circu
 | **Controller maximum** | the circuit while Nova does not control the charger, for example just after a restart | 20 or less |
 | **Hardware maximum** | the charger itself | 32 |
 
+- The slider of the circuit stops at the hardware maximum: the charger cannot give more. That of the controller stops at the lower of the two. To raise it, raise the circuit's first, if the wiring and the breaker allow it.
 - Keep the controller maximum no higher than the circuit's. Below it, it limits charging too. Above it, the page warns you.
 - The hardware maximum is the rating printed on the charger, **not that of the circuit**. It can be set **only once**, and only if it never was: otherwise the page shows it without letting you change it. **Save** works only once you have moved the slider, even back to the same value. A value that is too low can never be put right.
 

@@ -86,6 +86,9 @@ async function prepare(page: Page, initial: 'unclaimed' | 'charging' | 'claimed_
         await route.fulfill({ json: { max_current_ma: 16000, phases: 1, phases_defaulted: false, saved: true, apply_pending: false } });
         publish();
         return;
+      case 'GET /api/v1/installer/controller':
+        expect(authorized).toBe(true);
+        return route.fulfill({ json: { hardware_max_current_ma: { value: 32000, changeable: false } } });
       case 'GET /api/v1/installer/system':
         expect(authorized).toBe(true);
         return route.fulfill({ json: {

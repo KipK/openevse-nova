@@ -12,10 +12,12 @@
     | 'over_current' | 'boot_lock';
   type Pair = { scale: number; offset_ma: number };
 
-  let { connection, rows, part = '' }: {
+  let { connection, rows, part = '', shared }: {
     connection: ReturnType<typeof createConnection>; rows: Name[]; part?: '' | '/calibration' | '/display';
+    /** The settings that the page already reads. */
+    shared?: ReturnType<typeof createController>;
   } = $props();
-  const controller = createController(untrack(() => connection), untrack(() => part));
+  const controller = untrack(() => shared ?? createController(connection, part));
   const live = $derived(connection.latest);
   const off = $derived(live?.mode === 'off');
   const vehicle = $derived(connection.health.layer === 'charger' && live?.vehicle_connected === true);
@@ -94,9 +96,6 @@
     return t(installerWriteError(error));
   }
 
-  // The most the controller takes. At level 1 it does not give its hardware maximum, and takes 24 A.
-  const highest = $derived(controller.stored?.service_level?.value === 1 ? 24000
-    : Number(controller.stored?.hardware_max_current_ma?.value ?? 80000));
   const whole = (value: unknown) => typeof value === 'number' && Number.isInteger(value);
   const number = (input: HTMLInputElement) => Number.isNaN(input.valueAsNumber) ? undefined : input.valueAsNumber;
 </script>
@@ -121,10 +120,10 @@
     {#if change && value != null}
       <!-- The bounds of the API. A hardware maximum never set starts at the lowest, and is saved only once moved. -->
       {@const currents = hardware ? wholeAmps(installerMax ?? 6000, 79000)
-        : wholeAmps(6000, Math.min(installerMax ?? 80000, highest))}
+        : wholeAmps(6000, Math.min(installerMax ?? 80000, controller.highest))}
       {@const chosen = Number(draft[name] ?? (hardware ? currents[0] : value))}
       {@render amount(label(name), currents, 1000, chosen, amps, next => draft[name] = next, disabled)}
-      {#if hardware}<p>{t('ctl.hardware_hint')}</p>{/if}
+      <p>{t(hardware ? 'ctl.hardware_hint' : 'ctl.circuit_hint')}</p>
       {@render save(name, chosen, name in draft, hardware)}
     {:else}
       <p>{label(name)} : <strong>{value == null ? t('charge.missing') : amps(Number(value))}</strong></p>

@@ -860,6 +860,7 @@
   "ctl.cable_detection": "Détection du câble",
   "ctl.current_calibration": "Calibrage du courant",
   "ctl.standalone": "Utilisé par la borne quand Nova ne la pilote pas.",
+  "ctl.circuit_hint": "Le curseur s’arrête au courant du circuit.",
   "ctl.display_type": "Type d’écran",
   "ctl.fault_counters": "Compteurs de défauts",
   "ctl.scale": "Facteur d’échelle",

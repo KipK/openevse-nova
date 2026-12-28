@@ -860,6 +860,7 @@
   "ctl.cable_detection": "Cable detection",
   "ctl.current_calibration": "Current calibration",
   "ctl.standalone": "Used by the charger when Nova does not control it.",
+  "ctl.circuit_hint": "The slider stops at the current of the circuit.",
   "ctl.display_type": "Screen type",
   "ctl.fault_counters": "Fault counters",
   "ctl.scale": "Scale factor",

@@ -3,12 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/App.svelte';
 import { navigation } from '../src/lib/portal';
 import { setLang } from '../src/lib/i18n.svelte';
-import { apiError, installFakeApi, json, networkError, networkInfo, setupInfoFixture, stubHostname, setupSystemFixture, stateFixture, type FakeApi, type Reply } from './fake';
+import { answerFixture, apiError, installFakeApi, json, networkError, networkInfo, setupInfoFixture, stubHostname, setupSystemFixture, stateFixture, type FakeApi, type Reply } from './fake';
 
 const claim = '/api/v1/auth/pin';
 const login = '/api/v1/auth/login';
 const apPassword = '/api/v1/installer/ap-password';
 const limits = '/api/v1/installer/limits';
+const controller = '/api/v1/installer/controller';
 const system = '/api/v1/installer/system';
 const restart = '/api/v1/installer/restart';
 const finishLabel = 'Finish: switch off the setup network and open Nova on my network';
@@ -28,6 +29,7 @@ beforeEach(() => {
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
   setLang('en');
   fake = installFakeApi();
+  fake.http.on('GET', controller, json(200, { ...answerFixture(controller), hardware_max_current_ma: { value: 32000, changeable: false } }));
 });
 
 afterEach(async () => {
@@ -401,6 +403,8 @@ it('scenario_first_commissioning: starts at 6 A, and a move takes the confirmati
   await start('claimed_uncommissioned');
   await logIn();
   expect(circuit().getAttribute('aria-valuetext')).toBe('6 A');
+  // scenario_circuit_slider: up to the hardware maximum of the charger, 32 A here.
+  expect(circuit().max).toBe(String(32 - 6));
   expect(button('Save').disabled).toBe(true);
   const confirm = screen.getByRole<HTMLInputElement>('checkbox', { name: 'I confirm commissioning.' });
   await fireEvent.click(confirm);

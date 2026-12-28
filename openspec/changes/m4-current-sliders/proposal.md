@@ -5,7 +5,7 @@ The three maximum currents of Electrical installation are typed in number fields
 ## What Changes
 
 - The maximum current of the circuit, the controller maximum and the hardware maximum use the shared control: the value in large, − and + for 1 A, a slider with a position every 1 A.
-- Circuit: 6 to 80 A, whatever the charger. It describes the circuit, which may take more than the charger gives.
+- Circuit: from 6 A to the hardware maximum, 80 A while it was never set, and 24 A at level 1. The owner saw 80 A on a 32 A charger on 2026-12-28 and asked for this bound: the charger never gives more. The API still accepts 6 to 80 A.
 - Controller: from 6 A to the lower of the installer maximum and the hardware maximum, the bounds of the API.
 - Hardware: from the installer maximum to 79 A, the bounds of the API. It can be set only once, so nothing can be saved before the slider was moved, and the confirmation stays.
 - At commissioning the circuit starts at 6 A, the lowest. The confirmation of commissioning stays.
