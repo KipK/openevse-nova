@@ -50,7 +50,7 @@ The link SHALL send only the characters and the colour that differ from what the
 - **THEN** `$F0 0`, both lines and the colour are sent again
 
 ### Requirement: A failed display command changes nothing else
-After a display command that is refused or gets no answer, the link SHALL send no display command for 10 s, then write again what is not known to be shown. An answer to a display command, or its failure, SHALL neither add to the count of failures of the link nor reset it, and SHALL raise no warning.
+After a display command that is refused or gets no answer, the link SHALL send no display command for 10 s, except the `$F0 1` of a fault, then write again what is not known to be shown. An answer to a display command, or its failure, SHALL neither add to the count of failures of the link nor reset it, and SHALL raise no warning.
 
 #### Scenario: Display command without an answer
 - **WHEN** a `$FP` gets no answer
@@ -65,7 +65,7 @@ After a display command that is refused or gets no answer, the link SHALL send n
 - **THEN** the link is reported down at most 2000 ms later than without a display
 
 ### Requirement: The link gives the display back in a fault
-From a reading of a fault state until a reading of another state, the link SHALL send no `$FP` and no `$FB`, and, if Nova writes the display, SHALL send `$F0 1` until it is acknowledged once: without waiting for the 10 s of an earlier failure, and again 2 s after its own. Then it SHALL take the display again.
+From a reading of a fault state until a reading of another state, the link SHALL send no `$FP` and no `$FB`, and, if Nova writes the display, SHALL send `$F0 1` until it is acknowledged once: without waiting for the 10 s of an earlier failure, and again 2 s after its own failure, a refusal or the end of the wait for its answer. Then it SHALL take the display again.
 
 #### Scenario: Fault after a failed command
 - **WHEN** a `$FP` gets no answer and fault state 0x06 is read 1 s later
@@ -73,7 +73,7 @@ From a reading of a fault state until a reading of another state, the link SHALL
 
 #### Scenario: Answer lost in a fault
 - **WHEN** this `$F0 1` gets no answer
-- **THEN** it is sent again 2 s later
+- **THEN** it is sent again 2 s after the end of the wait for that answer
 
 #### Scenario: Fault ends
 - **WHEN** the fault ends

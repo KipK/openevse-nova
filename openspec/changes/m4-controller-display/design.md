@@ -122,7 +122,7 @@ Read by the owner in 1.2. No accent: the character set of the display is not kno
 | | version older than 8.2 or not known | never sent |
 | | Nova crashes or restarts | the last text stays a few seconds, then the display is taken over again |
 | | the controller restarts unseen | its own text, for 60 s at most (D2) |
-| `$F0 1` | lost | sent again after 10 s, in a fault after 2 s |
+| `$F0 1` | lost | sent again 10 s after the failure, in a fault 2 s after |
 | `$FP` | sent as a fault starts | refused, or drawn over by the controller at `$F0 1` (D4) |
 | `$FB 0` | the wake is lost | corrected after 10 s |
 | shared cell | the `led` task stops alone | the watchdog does not see it (F19): after 10 s the controller has its display back (D7) |

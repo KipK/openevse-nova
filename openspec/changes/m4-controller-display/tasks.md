@@ -2,7 +2,7 @@ Base: `m4-status-led` merged.
 
 ## 0. Gate
 
-- [ ] 0.1 Design review by a fresh `architect` (done 2026-12-28, its corrections are in the text), then by the `safety-reviewer` (done 2026-12-28: 1 high and 2 medium findings, corrected in the text). The questions to the owner answered and written into the design. Check: no open high or medium finding
+- [ ] 0.1 Design review by a fresh `architect` (done 2026-12-28, its corrections are in the text), then by the `safety-reviewer` (done 2026-12-28: 1 high and 2 medium findings, corrected in the text). The questions to the owner answered and written into the design: 1.1 does not depend on them, the other tasks do. Check: no open high or medium finding
 
 ## 1. Implementation
 
