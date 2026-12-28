@@ -57,6 +57,7 @@ mod schedule_path;
 mod shared;
 mod sntp;
 mod stack;
+mod status_led;
 mod storage;
 mod validity;
 mod watchdog;
@@ -295,6 +296,26 @@ async fn main(spawner: Spawner) -> ! {
     }
     #[cfg(not(feature = "esp32"))]
     let _ = control_running;
+
+    // The status LEDs (`m4-status-led`): their start test runs once `main` waits, after the radio
+    // is up and long before the image is marked valid. Only the hardware release image gives them
+    // GPIO17 (`board`).
+    #[cfg(led_driver)]
+    let led_hardware = status_led::Hardware {
+        rmt: peripherals.RMT,
+        blocks: (
+            peripherals.RMT_CH0,
+            peripherals.RMT_CH1,
+            peripherals.RMT_CH2,
+            peripherals.RMT_CH3,
+            peripherals.RMT_CH4,
+            peripherals.RMT_CH5,
+        ),
+        pin: peripherals.GPIO17,
+    };
+    #[cfg(not(led_driver))]
+    let led_hardware = status_led::Hardware;
+    spawner.spawn(status_led::led_task(led_hardware).expect("led task"));
 
     // The TRNG source is kept for the life of the firmware (esp32s3; none on the classic chip, whose
     // ADC2 the radio needs); draws wait for the radio (task 4.5, design D13): the network seed and

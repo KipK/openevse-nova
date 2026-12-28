@@ -104,7 +104,7 @@ fn unit(largest: bool) -> Vec<u8> {
         long_name('e'),
     ];
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
-    let system = validate_system(&SystemInput {
+    let mut system = validate_system(&SystemInput {
         nominal_voltage_mv: 240_000,
         hostname: &"h".repeat(32),
         wifi_ssid: &"s".repeat(32),
@@ -113,6 +113,10 @@ fn unit(largest: bool) -> Vec<u8> {
         extra_host_names: &names,
     })
     .expect("a valid system record");
+    // Stored, being away from their defaults, and at their longest.
+    system.led.brightness_pct = 100;
+    system.led.rest_brightness_pct = 100;
+    system.led.rest_delay_s = 3_600;
     let bytes = encode(&Record::System(system)).expect("encodes");
     let mut map = RecordMap::new(RamFlash::new(image), 0..SIZE).expect("five sectors");
     block_on(map.store(RecordKey::System, &bytes)).expect("stored");

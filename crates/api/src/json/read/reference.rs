@@ -203,6 +203,14 @@ pub struct InstallerVoltageUpdate {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+pub struct InstallerLedUpdate {
+    pub brightness_pct: u32,
+    pub rest_brightness_pct: u32,
+    pub rest_delay_s: u32,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct InstallerHostNamesUpdate {
     pub extra_host_names: heapless::Vec<Text<64>, { config::EXTRA_HOST_NAMES_MAX }>,
 }

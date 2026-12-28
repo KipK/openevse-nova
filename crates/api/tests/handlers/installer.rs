@@ -83,7 +83,7 @@ fn info_shows_the_pages_open_now_and_the_chosen_phases() {
     );
     assert_eq!(
         shown(&claimed.with_every_page_open(), "pages_all"),
-        r#""open_pages":["schedule","solar","shedding","vehicle","network","mqtt","measurements","energy","firmware"],"phases":1}"#
+        r#""open_pages":["schedule","solar","shedding","vehicle","network","mqtt","measurements","energy","firmware","display"],"phases":1}"#
     );
     let fresh = Rig::boot(BTreeMap::new());
     assert_eq!(

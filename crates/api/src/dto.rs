@@ -348,6 +348,13 @@ body! {
         pub extra_host_names: Vec<Text<64>, { config::EXTRA_HOST_NAMES_MAX }>,
     }
 
+    /// `PUT installer/led`. Wider than the stored types, so any integer is a 422 and not a 400.
+    pub struct InstallerLedUpdate {
+        pub brightness_pct: u32,
+        pub rest_brightness_pct: u32,
+        pub rest_delay_s: u32,
+    }
+
     /// `PUT installer/access` (m3-settings-by-subject D6).
     pub struct AccessRequest {
         pub open_pages: PageNames,

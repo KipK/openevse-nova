@@ -55,6 +55,9 @@ async function serve(page: Page, pages: string[] = ['schedule']) {
   await page.route('/api/v1/installer/system', route => route.fulfill({
     json: { hostname: 'nova-garage', wifi_ssid: 'Maison', wifi_psk_set: true, sntp_server: 'pool.ntp.org' },
   }));
+  await page.route('/api/v1/installer/led', route => route.fulfill({
+    json: { brightness_pct: 40, rest_brightness_pct: 0, rest_delay_s: 90 },
+  }));
   await page.route('/api/v1/installer/vehicle', route => route.fulfill({ json: vehicle }));
   for (const name of ['controller', 'controller/calibration', 'controller/display']) {
     const path = '/api/v1/installer/' + name;
@@ -105,13 +108,13 @@ for (const [width, height] of [[360, 640], [1280, 720]] as const) {
           await expect(page.getByRole('heading', { level: 2 })).toHaveText(french
             ? ['Préférences', 'Charge', 'Connexions', 'Borne', 'À venir']
             : ['Preferences', 'Charge', 'Connections', 'Charger', 'Coming later']);
-          await expect(page.getByRole('img', { name: french ? 'Mot de passe demandé' : 'Password required' })).toHaveCount(11);
+          await expect(page.getByRole('img', { name: french ? 'Mot de passe demandé' : 'Password required' })).toHaveCount(12);
           await check(page, `settings-${name}`, width);
 
           await page.goto('/#access');
           await unlock(page, french);
-          await expect(page.getByRole('checkbox')).toHaveCount(9);
-          await page.getByRole('checkbox').nth(8).uncheck();
+          await expect(page.getByRole('checkbox')).toHaveCount(10);
+          await page.getByRole('checkbox').nth(9).uncheck();
           await expect(page.locator('[id="access.firmware"]')).toBeVisible();
           await check(page, `access-${name}`, width);
           await page.goto('/#electrical');
@@ -123,6 +126,9 @@ for (const [width, height] of [[360, 640], [1280, 720]] as const) {
           await page.goto('/#energy');
           await expect(page.locator('#ctl-scale')).toHaveValue('220');
           await check(page, `energy-${name}`, width);
+          await page.goto('/#display');
+          await expect(page.locator('#system-rest_delay_s')).toHaveValue('1.5');
+          await check(page, `light-${name}`, width);
           await page.goto('/#network');
           await expect(page.locator('#wifi-ssid')).toHaveValue('Maison');
           await check(page, `network-${name}`, width);

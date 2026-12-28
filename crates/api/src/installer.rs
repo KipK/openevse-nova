@@ -79,8 +79,8 @@ use heapless::Deque;
 use crate::error::ApiError;
 use crate::queue::Slots;
 use crate::render::{
-    self, BufferFull, InstallerHostNamesDoc, InstallerLimitsDoc, InstallerSheddingDoc,
-    InstallerSolarDoc, InstallerSystemDoc, InstallerVoltageDoc, Reply,
+    self, BufferFull, InstallerHostNamesDoc, InstallerLedDoc, InstallerLimitsDoc,
+    InstallerSheddingDoc, InstallerSolarDoc, InstallerSystemDoc, InstallerVoltageDoc, Reply,
 };
 use crate::route::{invalid_field, SystemUpdate};
 use crate::state::fallback_name;
@@ -474,13 +474,13 @@ pub(crate) fn stage_error(e: StageError) -> ApiError {
     }
 }
 
-/// `PUT` of `installer/system`, `installer/voltage` and `installer/host-names`, run by the task that
-/// owns `config`: one record, where only what `update` holds changes. The merge is made here, at
-/// staging time, against the stored record (a join or another PUT may have replaced a part since the
-/// request was parsed, I15), and a warning about a lost value goes only with a write of that value.
-/// The verdict is the next system completion ([`system_result`]): the manager refuses a second
-/// system job until the first one ends, so it cannot be another PUT's. 503 `busy` during a factory
-/// reset.
+/// `PUT` of `installer/system`, `installer/voltage`, `installer/host-names` and `installer/led`,
+/// run by the task that owns `config`: one record, where only what `update` holds changes. The
+/// merge is made here, at staging time, against the stored record (a join or another PUT may have
+/// replaced a part since the request was parsed, I15), and a warning about a lost value goes only
+/// with a write of that value. The verdict is the next system completion ([`system_result`]): the
+/// manager refuses a second system job until the first one ends, so it cannot be another PUT's. 503
+/// `busy` during a factory reset.
 pub fn stage_system(
     config: &mut ConfigManager,
     slots: &Slots,
@@ -506,6 +506,7 @@ pub fn stage_system(
             system.extra_host_names = names;
             system.extra_host_names_dropped = false;
         }
+        SystemUpdate::Led(led) => system.led = led,
     }
     config.stage_system(system).map_err(stage_error)
 }
@@ -536,6 +537,7 @@ pub fn stage_wifi_join(
         extra_host_names: stored.extra_host_names.clone(),
         voltage_lost: stored.voltage_lost,
         extra_host_names_dropped: stored.extra_host_names_dropped,
+        led: stored.led,
     };
     config.stage_system(system).map_err(stage_error)
 }
@@ -734,6 +736,29 @@ pub fn render_host_names(system: &SystemConfig, buf: &mut [u8]) -> Result<Reply,
         extra_host_names: &system.extra_host_names,
     };
     render::json(200, &doc, buf)
+}
+
+/// `GET installer/led`: the stored settings, which are the ones in force.
+pub fn render_led(system: &SystemConfig, buf: &mut [u8]) -> Result<Reply, BufferFull> {
+    let doc = InstallerLedDoc {
+        brightness_pct: system.led.brightness_pct,
+        rest_brightness_pct: system.led.rest_brightness_pct,
+        rest_delay_s: system.led.rest_delay_s,
+    };
+    render::json(200, &doc, buf)
+}
+
+/// The answer of an LED PUT: the stored document once the write is done, or the error. `system` is
+/// read after the verdict.
+pub fn render_put_led(
+    result: Result<(), ApiError>,
+    system: &SystemConfig,
+    buf: &mut [u8],
+) -> Result<Reply, BufferFull> {
+    match result {
+        Ok(()) => render_led(system, buf),
+        Err(e) => render::error(e, buf),
+    }
 }
 
 /// The answer of a write that applies at the next restart (`installer/system`, `installer/voltage`,

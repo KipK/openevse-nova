@@ -2366,7 +2366,7 @@ enum AnyChange {
 }
 
 fn change() -> impl Strategy<Value = AnyChange> {
-    let pages = proptest::sample::subsequence(Pages::NAMED.to_vec(), 0..=9)
+    let pages = proptest::sample::subsequence(Pages::NAMED.to_vec(), 0..=10)
         .prop_map(|s| s.iter().fold(Pages::NONE, |all, (_, page)| all.with(*page)));
     prop_oneof![
         (guess(), 0usize..2).prop_map(|(current, new)| AnyChange::Pin { current, new }),

@@ -1253,6 +1253,12 @@ const VALID: &[(&str, &str, &str)] = &[
         "/api/v1/installer/host-names",
         r#"{"extra_host_names":["nova.lan"]}"#,
     ),
+    ("GET", "/api/v1/installer/led", ""),
+    (
+        "PUT",
+        "/api/v1/installer/led",
+        r#"{"brightness_pct":40,"rest_brightness_pct":0,"rest_delay_s":60}"#,
+    ),
     (
         "PUT",
         "/api/v1/installer/access",

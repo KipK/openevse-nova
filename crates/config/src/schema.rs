@@ -238,6 +238,12 @@ entries! { RecordKey::System, version FIRST_VERSION, System<'_>, SystemEntries {
     1 => voltage_lost: bool = false, if dropped "the warning goes, the default voltage stays";
     /// `extra_host_names` is empty in place of a stored list that broke the rule, not by choice.
     2 => extra_host_names_dropped: bool = false, if dropped "the warning goes, the list stays empty";
+    /// Brightness of the status LEDs, %.
+    3 => led_brightness_pct: u8 = 40, if dropped "the light is back at its default brightness";
+    /// Their brightness at rest, %.
+    4 => led_rest_brightness_pct: u8 = 0, if dropped "the light goes off again at rest";
+    /// The time without a change before they rest, s.
+    5 => led_rest_delay_s: u16 = 60, if dropped "the light rests after its default delay";
 } }
 
 // ---- key 4: the installer PIN ----

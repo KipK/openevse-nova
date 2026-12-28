@@ -82,6 +82,34 @@ During a charge, this block fills like a gauge: with your car’s battery, or el
 
 **Details** shows every limit and what blocks charging. A greyed value is old.
 
+## The light on the charger
+
+Some chargers have a colour light on their Wi-Fi board; others have none. The colour shows what the charger is doing.
+
+| Colour | Meaning |
+|---|---|
+| **Green** | no car plugged in |
+| **Yellow** | car plugged in, not charging |
+| **Teal** (blue-green) | charging |
+| **Violet** | paused or **Off** |
+| **Red** | fault: see [troubleshooting](troubleshooting.md#if-something-is-wrong) |
+| **White** | state not known yet, for example just after start-up, or contact lost inside the charger |
+
+- **Steady**: the charger is on your home Wi-Fi.
+- **Slow blinking**: the charger's own Wi-Fi is on, for example during setup.
+- **Fast blinking**: the charger is joining your home Wi-Fi.
+- A fault is always steady red.
+
+At power-on, the light shows red, green and blue in turn: this is a test.
+
+When nothing changes, the light rests: after 1 minute it goes out, unless you chose otherwise. A change, a warning or a fault brings it back; red stays on during a fault. A short press on the charger's button may also wake it, but **it also pauses or resumes charging** (except in **Off**).
+
+With a car plugged in, the charger's screen shows a pause in white, while the light shows violet.
+
+To change the brightness and the delay before rest, open **Settings** > **Light**. It asks for the [installer password](installation.md#the-installer-password), unless the page was opened.
+
+**The light is not a safety signal.** Its colour never tells you that a cable or plug is safe to touch.
+
 ## Energy
 
 The Charging screen shows the energy and charging time since the car was plugged in. The figures stay after you unplug, until the next car is plugged in.

@@ -149,6 +149,11 @@ pub fn station_rssi_dbm() -> Option<i8> {
     }
 }
 
+/// Whether the station is associated and has its network, as of the last turn of the `wifi` task.
+pub fn station_up() -> bool {
+    STATION_UP.load(Ordering::Relaxed)
+}
+
 /// Whether the access point is up as of the last radio mode the `wifi` task applied.
 pub fn ap_running() -> bool {
     AP_RUNNING.load(Ordering::Relaxed)

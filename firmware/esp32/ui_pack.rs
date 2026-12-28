@@ -4,10 +4,9 @@
 // options or what counts. It holds items only (no inner attributes, no `use`: every path is
 // spelled out). Needs `zopfli` (`gzip`, `std`) on both sides.
 
-/// All UI assets together, gzipped, at most this many bytes (124 KiB, owner, 2026-12-27, for the
-/// settings by subject and those of the controller: change `m3-settings-by-subject` D12): a limit, not
-/// a target.
-pub const UI_BUDGET_BYTES: usize = 126_976;
+/// All UI assets together, gzipped, at most this many bytes (128 KiB, owner, 2026-12-27, for the
+/// status LEDs and the controller's display: change `m4-status-led` D9): a limit, not a target.
+pub const UI_BUDGET_BYTES: usize = 131_072;
 
 /// Standard gzip, zopfli, default options: deterministic (the header carries no mtime and no file
 /// name), readable by every browser.

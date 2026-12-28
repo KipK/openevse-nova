@@ -7,13 +7,16 @@ import { toForm, toUpdate, type SheddingForm, type SheddingSettings } from './sh
 import { toSolarUpdate, type SolarForm, type SolarSettings } from './solar';
 
 type Connection = ReturnType<typeof createConnection>;
-/** The three documents of the system record: each page writes its own. */
-export type SystemPart = 'system' | 'voltage' | 'host-names';
+/** The documents of the system record: each page writes its own. */
+export type SystemPart = 'system' | 'voltage' | 'host-names' | 'led';
 type SystemFields = {
   nominal_voltage_mv: number;
   hostname: string;
   extra_host_names: string[];
   sntp_server: string;
+  brightness_pct: number;
+  rest_brightness_pct: number;
+  rest_delay_s: number;
 };
 /** The Wi-Fi pair is read-only here: the network is set by `wifi-join` only (the PUT refuses it with 400). */
 type SystemDocument = SystemFields & { wifi_ssid: string; wifi_psk_set: boolean };
@@ -165,6 +168,8 @@ export function createSystem(connection: Connection, enabled?: () => boolean, pa
     save() {
       return system.write(async ({ wifi_ssid, wifi_psk_set, ...fields }, edits) => {
         const update = { ...fields, ...edits };
+        // Typed in minutes: a part of a minute may not make whole seconds.
+        if (edits.rest_delay_s !== undefined) update.rest_delay_s = Math.round(edits.rest_delay_s);
         await connection.api.installer('PUT', system.path, update);
         return { ...update, wifi_ssid, wifi_psk_set };
       });

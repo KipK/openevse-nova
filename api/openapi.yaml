@@ -121,6 +121,7 @@ info:
       | `measurements` | `installer/measurements`; `GET installer/solar`, `GET installer/shedding` |
       | `energy` | `installer/energy`, `energy/import`, `energy/reset`, `controller/calibration` |
       | `firmware` | `installer/firmware`, `restart`, `controller/display`, `controller/restart` |
+      | `display` (the page Light) | `installer/led` |
 
       Always a session, whatever is open: `installer/limits`, `voltage`, `host-names`, `access`,
       `controller`, `factory-reset`, `console`, `console/rapi`, `auth/logout`, and `auth/pin` on a claimed unit.
@@ -2471,6 +2472,118 @@ paths:
               examples:
                 storage_error:
                   summary: Flash write failed
+                  value:
+                    error:
+                      code: storage_error
+                busy:
+                  summary: Factory reset running
+                  value:
+                    error:
+                      code: busy
+  /api/v1/installer/led:
+    get:
+      tags: [installer]
+      operationId: getInstallerLed
+      summary: Read the settings of the status LEDs
+      description: |
+        Of the page Light (`display`): with a session unless that page is open. The values in force;
+        the defaults are 40 %, 0 % and 60 s. A board without the LEDs has the same settings.
+      security:
+        - bearerAuth: []
+        - {}
+      responses:
+        "200":
+          description: As stored.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InstallerLed"
+              examples:
+                stored:
+                  summary: "Scenario: Stored and applied (GET after the PUT)"
+                  value: {brightness_pct: 20, rest_brightness_pct: 5, rest_delay_s: 120}
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          $ref: "#/components/responses/PinUnavailable"
+    put:
+      tags: [installer]
+      operationId: putInstallerLed
+      summary: Store the settings of the status LEDs
+      description: |
+        Stores the three settings; the other settings of the system record are kept. All three are
+        required. They apply once stored, without a restart. With a session unless the page Light
+        (`display`) is open.
+      security:
+        - bearerAuth: []
+        - {}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InstallerLedUpdate"
+            examples:
+              stored:
+                summary: "Scenario: Stored and applied"
+                value: {brightness_pct: 20, rest_brightness_pct: 5, rest_delay_s: 120}
+              out_of_range:
+                summary: "Scenario: Out of range (422)"
+                value: {brightness_pct: 101, rest_brightness_pct: 0, rest_delay_s: 60}
+      responses:
+        "200":
+          description: Stored and in force.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InstallerLed"
+              examples:
+                stored:
+                  summary: "Scenario: Stored and applied"
+                  value: {brightness_pct: 20, rest_brightness_pct: 5, rest_delay_s: 120}
+        "400":
+          $ref: "#/components/responses/InvalidBody"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          $ref: "#/components/responses/PinUnavailable"
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "422":
+          description: A value out of its range. Nothing stored.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorInvalidField"
+              examples:
+                brightness:
+                  summary: "Scenario: Out of range"
+                  value:
+                    error:
+                      code: invalid_field
+                      field: brightness_pct
+                      min: 0
+                      max: 100
+        "503":
+          description: |
+            Nothing changed. `storage_error`: the record write failed. `busy`: the write could not
+            be staged (a factory reset is running, or the previous write of the record has not
+            ended).
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorStorageError"
+                  - $ref: "#/components/schemas/ErrorBusy"
+              examples:
+                storage_error:
+                  summary: "Scenario: Storage failure"
                   value:
                     error:
                       code: storage_error
@@ -7755,8 +7868,9 @@ components:
               minimum: 0
               maximum: 4294967295
               description: |
-                Same for the `GET /api/v1/installer/system`, `/api/v1/installer/voltage` and
-                `/api/v1/installer/host-names` documents, counted together.
+                Same for the `GET /api/v1/installer/system`, `/api/v1/installer/voltage`,
+                `/api/v1/installer/host-names` and `/api/v1/installer/led` documents, counted
+                together.
             shedding_rev:
               type: integer
               minimum: 0
@@ -7945,7 +8059,7 @@ components:
             The settings pages that need no session now: what the installer chose, `schedule` alone
             on a unit without a PIN, none when the credentials are lost.
           type: array
-          maxItems: 9
+          maxItems: 10
           uniqueItems: true
           items:
             $ref: "#/components/schemas/Page"
@@ -7957,7 +8071,8 @@ components:
         A settings page that can be open. Access, Electrical installation and Safety cannot, and
         have no name here.
       type: string
-      enum: [schedule, solar, shedding, vehicle, network, mqtt, measurements, energy, firmware]
+      enum: [schedule, solar, shedding, vehicle, network, mqtt, measurements, energy, firmware,
+        display]
     ControllerInfo:
       type: object
       additionalProperties: false
@@ -8406,6 +8521,44 @@ components:
           minimum: 0
           maximum: 4294967295
           description: 100000 to 260000 mV; otherwise 422 `invalid_field`. Applies at restart.
+    InstallerLed:
+      type: object
+      additionalProperties: false
+      required: [brightness_pct, rest_brightness_pct, rest_delay_s]
+      properties:
+        brightness_pct:
+          type: integer
+          minimum: 0
+          maximum: 100
+        rest_brightness_pct:
+          type: integer
+          minimum: 0
+          maximum: 100
+          description: Never above `brightness_pct` in effect.
+        rest_delay_s:
+          type: integer
+          minimum: 10
+          maximum: 3600
+    InstallerLedUpdate:
+      type: object
+      additionalProperties: false
+      required: [brightness_pct, rest_brightness_pct, rest_delay_s]
+      properties:
+        brightness_pct:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+          description: 0 to 100 %; otherwise 422 `invalid_field`.
+        rest_brightness_pct:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+          description: 0 to 100 %; otherwise 422 `invalid_field`.
+        rest_delay_s:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+          description: 10 to 3600 s; otherwise 422 `invalid_field`.
     InstallerHostNames:
       type: object
       additionalProperties: false

@@ -308,6 +308,14 @@ pub struct InstallerVoltageDoc {
     pub nominal_voltage_mv: u32,
 }
 
+/// Body of `GET` and of a stored `PUT /installer/led`.
+#[derive(Serialize)]
+pub struct InstallerLedDoc {
+    pub brightness_pct: u8,
+    pub rest_brightness_pct: u8,
+    pub rest_delay_s: u16,
+}
+
 /// Body of `GET /installer/host-names`.
 #[derive(Serialize)]
 pub struct InstallerHostNamesDoc<'a> {

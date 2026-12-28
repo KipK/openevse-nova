@@ -2,11 +2,17 @@
   import InstallerForm, { saveButton } from './InstallerForm.svelte';
   import Help from './Help.svelte';
   import { voltageSource } from './lib/health';
-  import { getLang, t } from './lib/i18n.svelte';
+  import { formatNumber, getLang, t } from './lib/i18n.svelte';
   import { installerWriteError, type createSystem } from './lib/system.svelte';
   import type { createConnection } from './lib/connection.svelte';
 
-  type Field = 'nominal_voltage_mv' | 'hostname' | 'extra_host_names' | 'sntp_server';
+  type Field = 'nominal_voltage_mv' | 'hostname' | 'extra_host_names' | 'sntp_server'
+    | 'brightness_pct' | 'rest_brightness_pct' | 'rest_delay_s';
+  /** Numbers: what one typed unit is in the document, and the range in the document. */
+  const numbers: Partial<Record<Field, [unit: number, min: number, max: number]>> = {
+    nominal_voltage_mv: [1000, 100000, 260000],
+    brightness_pct: [1, 0, 100], rest_brightness_pct: [1, 0, 100], rest_delay_s: [60, 10, 3600],
+  };
   // One document of the system record, with the fields that it holds.
   let { connection, system, fields }: {
     connection: ReturnType<typeof createConnection>; system: ReturnType<typeof createSystem>; fields: Field[];
@@ -18,6 +24,8 @@
   const timeServerLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
   const reserved = ['localhost', 'localhost.localdomain', 'localhost4', 'localhost6', 'ip6-localhost', 'ip6-loopback', 'local'];
   let localError = $state<Field>();
+  // The LEDs apply at once, the rest of the record at the next start.
+  const live = $derived(fields.includes('brightness_pct'));
   const invalid = $derived(localError ?? system.saveError?.details.field);
 
   function validExtraName(name: string) {
@@ -39,22 +47,34 @@
 
   function display(field: Field, current = false) {
     const value = current ? system.stored?.[field] : system.value(field);
-    if (typeof value === 'number') return Number.isNaN(value) ? '' : String(value / 1000);
+    if (typeof value === 'number') return Number.isNaN(value) ? '' : String(+(value / numbers[field]![0]).toFixed(3));
     return Array.isArray(value) ? value.join(current ? ', ' : '\n') : value ?? '';
   }
 
   function edit(field: Field, input: HTMLInputElement | HTMLTextAreaElement) {
     localError = undefined;
-    if (field === 'nominal_voltage_mv') system.edit(field, Math.round((input as HTMLInputElement).valueAsNumber * 1000));
-    else if (field === 'extra_host_names') system.edit(field, input.value.split('\n'));
+    const unit = numbers[field]?.[0];
+    if (unit) {
+      // The delay is rounded when it is sent: rounding here would rewrite what is being typed.
+      const value = (input as HTMLInputElement).valueAsNumber * unit;
+      system.edit(field, field === 'nominal_voltage_mv' ? Math.round(value) : value);
+    } else if (field === 'extra_host_names') system.edit(field, input.value.split('\n'));
     else system.edit(field, input.value);
   }
 
+  function inRange(field: Field) {
+    const [, min, max] = numbers[field]!;
+    let value = Number(system.value(field) ?? NaN);
+    if (field === 'rest_delay_s') value = Math.round(value);
+    else if (field !== 'nominal_voltage_mv' && !Number.isInteger(value)) return false;
+    return value >= min && value <= max;
+  }
+
   const valid: Record<Field, () => boolean> = {
-    nominal_voltage_mv: () => {
-      const voltage = system.value('nominal_voltage_mv') ?? NaN;
-      return voltage >= 100000 && voltage <= 260000;
-    },
+    nominal_voltage_mv: () => inRange('nominal_voltage_mv'),
+    brightness_pct: () => inRange('brightness_pct'),
+    rest_brightness_pct: () => inRange('rest_brightness_pct'),
+    rest_delay_s: () => inRange('rest_delay_s'),
     hostname: () => {
       const hostname = system.value('hostname') ?? '';
       return hostname.length <= 32 && hostname !== 'localhost' && hostLabel.test(hostname);
@@ -100,7 +120,7 @@
       </div>
     {:else}
       <label for={id}>{t('installer.' + field)}</label>
-      <input {id} type={field === 'nominal_voltage_mv' ? 'number' : 'text'} step="0.001" value={display(field)} {disabled}
+      <input {id} type={numbers[field] ? 'number' : 'text'} step="0.001" value={display(field)} {disabled}
         autocapitalize="none" spellcheck="false" aria-invalid={invalid === field} aria-describedby={describedBy}
         oninput={event => edit(field, event.currentTarget)} />
       {#if field === 'nominal_voltage_mv'}
@@ -114,13 +134,23 @@
       <p role="status">{t('system.changed_on_unit', { value: display(field, true) || t('charge.missing') })}</p>
       <button type="button" {disabled} onclick={() => { localError = undefined; system.useStored(field); }}>{t('system.take_unit_value')}</button>
     {/if}
-    {#if invalid === field}<p id={id + '-error'} role="status">{t('installer.invalid_' + field)}</p>{/if}
+    {#if invalid === field}
+      {@const range = numbers[field]}
+      <p id={id + '-error'} role="status">{range && field !== 'nominal_voltage_mv'
+        ? t('ctl.err_range', { min: formatNumber(+(range[1] / range[0]).toFixed(2)), max: formatNumber(range[2] / range[0]) })
+        : t('installer.invalid_' + field)}</p>
+    {/if}
   {/each}
   {#if system.readError}<p role="status">{t('system.read_failed')}</p>{/if}
   {#if system.saveError && !fields.some(field => field === invalid)}
     <p role="status">{t(installerWriteError(system.saveError))}</p>
   {/if}
-  <p role="status">{t(system.saved ? 'system.saved_restart' : 'system.applies_restart')}</p>
+  {#if live}
+    <p>{t('installer.light_hint')}</p>
+    <p role="status">{system.saved ? t('shedding.saved') : ''}</p>
+  {:else}
+    <p role="status">{t(system.saved ? 'system.saved_restart' : 'system.applies_restart')}</p>
+  {/if}
   <!-- Alone in its form beside others, the field names its Save button. -->
   {@render saveButton(disabled || system.reading, system.saving, undefined,
     fields.length === 1 ? t('system.save') + ' – ' + t('installer.' + fields[0]) : undefined)}

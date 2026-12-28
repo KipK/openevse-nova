@@ -30,6 +30,7 @@ use config::{
 };
 use evse_core::charger::{Command, LimitValue};
 use evse_core::shedding::Settings as Shedding;
+use evse_core::status_led;
 use rapi::InstallerCommand;
 
 use crate::auth::{Access, Authorized, LoginGate, PinGate};
@@ -37,7 +38,7 @@ use crate::controller::{parse_change, Resource};
 use crate::dto::{
     AccessRequest, BoostCommand, ConsoleRapiRequest, ConsoleToggle, Empty, EnergyImportRequest,
     EnergyResetRequest, FactoryResetRequest, InstallerApPasswordUpdate, InstallerHostNamesUpdate,
-    InstallerLimitsUpdate, InstallerMeasurementsUpdate, InstallerMqttUpdate,
+    InstallerLedUpdate, InstallerLimitsUpdate, InstallerMeasurementsUpdate, InstallerMqttUpdate,
     InstallerSheddingUpdate, InstallerSolarUpdate, InstallerSystemUpdate, InstallerVehicleUpdate,
     InstallerVoltageUpdate, LoginRequest, ModeCommand, PermanentLimitCommand, PinRequest,
     SessionLimitCommand, TemporaryLimitCommand, Text, WifiJoinRequest,
@@ -154,7 +155,10 @@ pub enum InstallerCall<'a> {
     GetSystem(Gated<'a, (), Authorized>),
     GetVoltage(Gated<'a, (), Authorized>),
     GetHostNames(Gated<'a, (), Authorized>),
-    /// Of `installer/system`, `installer/voltage` and `installer/host-names`: one record.
+    /// The settings of the status LEDs (`m4-status-led`).
+    GetLed(Gated<'a, (), Authorized>),
+    /// Of `installer/system`, `installer/voltage`, `installer/host-names` and `installer/led`: one
+    /// record.
     PutSystem(Gated<'a, SystemUpdate, Authorized>),
     GetMqtt(Gated<'a, (), Authorized>),
     PutMqtt(Gated<'a, MqttUpdate, Authorized>),
@@ -315,6 +319,16 @@ const ENDPOINTS: &[Endpoint] = &[
     put(b"/api/v1/installer/host-names", SESSION, |r, access| {
         installer(r, access, parse_host_names, InstallerCall::PutSystem)
     }),
+    get(
+        b"/api/v1/installer/led",
+        needs(Pages::DISPLAY),
+        |r, access| installer(r, access, ignore_body, InstallerCall::GetLed),
+    ),
+    put(
+        b"/api/v1/installer/led",
+        needs(Pages::DISPLAY),
+        |r, access| installer(r, access, parse_led, InstallerCall::PutSystem),
+    ),
     get(
         b"/api/v1/installer/mqtt",
         needs(Pages::MQTT),
@@ -618,6 +632,9 @@ pub enum SystemUpdate {
     Voltage { nominal_voltage_mv: u32 },
     /// `installer/host-names`.
     ExtraHostNames(heapless::Vec<heapless::String<64>, { config::EXTRA_HOST_NAMES_MAX }>),
+    /// `installer/led`: applies once stored, so its answer is the document
+    /// ([`crate::installer::render_put_led`]), not "restart required".
+    Led(status_led::Settings),
 }
 
 /// The change of `PUT installer/access`: the pages that will not ask for the password, and the
@@ -820,6 +837,13 @@ fn parse_host_names(body: &[u8]) -> Result<SystemUpdate, ApiError> {
     })
     .map_err(invalid_field)?;
     Ok(SystemUpdate::ExtraHostNames(system.extra_host_names))
+}
+
+fn parse_led(body: &[u8]) -> Result<SystemUpdate, ApiError> {
+    let r: InstallerLedUpdate = parse(body)?;
+    config::validate_led(r.brightness_pct, r.rest_brightness_pct, r.rest_delay_s)
+        .map(SystemUpdate::Led)
+        .map_err(invalid_field)
 }
 
 /// Shape (400), then the names of the pages (422): Access, Electrical installation and Safety are as

@@ -2,7 +2,8 @@
 //! `installer/host-names` (parts of one record, the stored Wi-Fi network kept, extra host names
 //! validated by `config`), L1, through the [`Rig`] of `installer`.
 use api::installer::{
-    render_host_names, render_restart_required, render_system, render_voltage, stage_system,
+    render_host_names, render_led, render_put_led, render_restart_required, render_system,
+    render_voltage, stage_system,
 };
 use api::route::{Call, InstallerCall};
 use config::{decode_system, validate_system, RecordKey, SystemConfig, SystemInput};
@@ -15,6 +16,8 @@ use crate::samples::{error_exchange, exchange, sample, Exchange};
 const SYSTEM: &str = "/api/v1/installer/system";
 pub const VOLTAGE: &str = "/api/v1/installer/voltage";
 pub const HOST_NAMES: &str = "/api/v1/installer/host-names";
+const LED: &str = "/api/v1/installer/led";
+const LED_BODY: &str = r#"{"brightness_pct":20,"rest_brightness_pct":5,"rest_delay_s":120}"#;
 const PSK: &str = "hunter2hunter2";
 
 fn stored_system() -> SystemConfig {
@@ -80,6 +83,28 @@ fn put_names(rig: &mut Rig, names: &str) -> Exchange {
     put_part(rig, HOST_NAMES, &body, true, &mut Vec::new())
 }
 
+/// A `PUT installer/led` as the glue runs it: as [`put_part`], answered with the document.
+pub fn put_led(rig: &mut Rig, body: &str, flash_ok: bool) -> Exchange {
+    let staged = rig.installer_call("PUT", LED, body, |rig, call, authorized| {
+        let Call::Installer(InstallerCall::PutSystem(gated), _) = call else {
+            panic!("not a PUT of the system record")
+        };
+        let update = gated.open(authorized)?;
+        rig.system_results.clear();
+        stage_system(&mut rig.config, rig.slots, update)
+    });
+    let ex = match staged {
+        Ok(()) => {
+            rig.flash_all(flash_ok);
+            let result = rig.system_results.pop().expect("one verdict");
+            exchange(|b| render_put_led(result, rig.config.system(), b))
+        }
+        Err(e) => error_exchange(e),
+    };
+    assert_declared("PUT", LED, &ex);
+    ex
+}
+
 fn get_part(rig: &mut Rig, path: &str) -> Exchange {
     let ex = rig
         .installer_call("GET", path, "", |rig, call, authorized| {
@@ -90,6 +115,7 @@ fn get_part(rig: &mut Rig, path: &str) -> Exchange {
                 InstallerCall::GetSystem(gated) => (gated, render_system),
                 InstallerCall::GetVoltage(gated) => (gated, render_voltage),
                 InstallerCall::GetHostNames(gated) => (gated, render_host_names),
+                InstallerCall::GetLed(gated) => (gated, render_led),
                 other => panic!("{other:?}"),
             };
             gated.open(authorized)?;
@@ -173,6 +199,81 @@ fn scenario_extra_host_names_stored() {
     );
     assert_eq!(put_names(&mut rig, "[]").status, 200);
     assert!(stored(&rig).extra_host_names.is_empty());
+}
+
+/// Spec `local-api` "Stored and applied" (`m4-status-led`): the document, not "restart required",
+/// and the other settings of the record are kept.
+#[test]
+fn scenario_led_settings_stored_and_applied() {
+    let mut rig = rig();
+    let ex = put_led(&mut rig, LED_BODY, true);
+    sample("InstallerLed", "stored", &ex);
+    assert_eq!((ex.status, ex.body.as_str()), (200, LED_BODY));
+    let ex = get_part(&mut rig, LED);
+    sample("InstallerLed", "read", &ex);
+    assert_eq!((ex.status, ex.body.as_str()), (200, LED_BODY));
+    let led = evse_core::status_led::Settings {
+        brightness_pct: 20,
+        rest_brightness_pct: 5,
+        rest_delay_s: 120,
+    };
+    let expected = SystemConfig {
+        led,
+        ..stored_system()
+    };
+    assert_eq!(stored(&rig), expected);
+    assert_eq!(rig.config.system().led, led, "in force without a restart");
+}
+
+/// Spec `local-api` "Out of range".
+#[test]
+fn scenario_led_settings_out_of_range() {
+    let mut rig = rig();
+    let body = |brightness: u32, rest: u32, delay: u32| {
+        format!(
+            r#"{{"brightness_pct":{brightness},"rest_brightness_pct":{rest},"rest_delay_s":{delay}}}"#
+        )
+    };
+    for (bad, field, min, max) in [
+        (body(101, 0, 60), "brightness_pct", 0, 100),
+        (body(296, 0, 60), "brightness_pct", 0, 100),
+        (body(40, 101, 60), "rest_brightness_pct", 0, 100),
+        (body(40, 0, 9), "rest_delay_s", 10, 3_600),
+        (body(40, 0, 3_601), "rest_delay_s", 10, 3_600),
+        (body(40, 0, 65_596), "rest_delay_s", 10, 3_600),
+    ] {
+        let ex = put_led(&mut rig, &bad, true);
+        sample("InstallerLed", "out_of_range", &ex);
+        let error = format!(
+            r#"{{"error":{{"code":"invalid_field","field":"{field}","min":{min},"max":{max}}}}}"#
+        );
+        assert_eq!((ex.status, ex.body), (422, error), "{bad}");
+    }
+    for bad in [
+        "{}",
+        r#"{"brightness_pct":40,"rest_brightness_pct":0}"#,
+        r#"{"brightness_pct":-1,"rest_brightness_pct":0,"rest_delay_s":60}"#,
+        r#"{"brightness_pct":40,"rest_brightness_pct":0,"rest_delay_s":60,"hostname":"x"}"#,
+    ] {
+        let ex = put_led(&mut rig, bad, true);
+        assert_eq!((ex.status, ex.body.as_str()), (400, INVALID_BODY), "{bad}");
+    }
+    assert!(!rig.flash(true), "nothing stored");
+    assert_eq!(stored(&rig), stored_system());
+}
+
+/// Spec `local-api` "Storage failure".
+#[test]
+fn scenario_led_settings_storage_failure() {
+    let mut rig = rig();
+    let ex = put_led(&mut rig, LED_BODY, false);
+    sample("InstallerLed", "storage_error", &ex);
+    assert_eq!(
+        (ex.status, ex.body.as_str()),
+        (503, r#"{"error":{"code":"storage_error"}}"#)
+    );
+    assert_eq!(rig.config.system(), &stored_system());
+    assert_eq!(stored(&rig), stored_system());
 }
 
 #[test]
@@ -371,10 +472,12 @@ fn store_join(
 
 #[test]
 fn a_join_store_changes_only_the_wifi_pair() {
-    let mut rig = rig();
+    let mut before = stored_system();
+    before.led.brightness_pct = 7;
+    let mut rig = Rig::bare(Some(32_000), Some(&before));
     store_join(&mut rig, "other", "", true).expect("an open network is stored");
-    let before = stored_system();
     let s = stored(&rig);
+    assert_eq!(s.led, before.led);
     assert_eq!(s.wifi_ssid.as_str(), "other");
     assert!(!s.wifi_psk.is_set());
     assert_eq!(

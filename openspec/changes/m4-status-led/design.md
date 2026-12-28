@@ -39,7 +39,7 @@ L1 = read in the source or covered by host tests. "esp-hal" is 1.3.0, the versio
 ## Decisions
 
 ### D1 Our own small driver on the RMT
-One pulse code per bit, 6 blocks (F5), the blocking `transmit` (F7), no interrupt and no new crate. It holds core 0 for 0.42 ms per change.
+One pulse code per bit, 6 blocks (F5), the blocking `transmit` (F7), no interrupt and no new crate. It holds core 0 for 0.42 ms per frame, so at least once a second (D3).
 
 The frame of 1,348 B is built in a function that is not inlined, on the stack, and never lives across an `.await`: in the state of the task it would be static data and take half of what F8 leaves. The static data of the whole change stays under 512 B.
 
@@ -53,7 +53,7 @@ A pure module of `evse-core`: the status, the gate `controller_fault`, the netwo
 Order: unknown, white; fault, red; then the other states. Nova's own warnings never change the colour.
 
 ### D3 One task that looks four times a second
-Every 250 ms the task reads the snapshot, the network, the settings and the wake flag, and sends a frame only when the output changed. Slow blinking is 1 s on and 1 s off, fast blinking 250 ms each: whole ticks.
+Every 250 ms the task reads the snapshot, the network, the settings and the wake flag. It sends a frame when the output changed, and the same one again every second: by F3 a frame lost on the wire is not seen, and a fault, steady red, would have no next change to correct it. Slow blinking is 1 s on and 1 s off, fast blinking 250 ms each: whole ticks.
 
 - Network: station up, steady; else access point up, slow; else fast. A phone joined to the access point changes nothing.
 - Wake: by F10 the `events` task raises a flag for `Button` and `Warning`; the LED task takes it. A lost event costs one delay of light.
@@ -86,7 +86,7 @@ By F4 an emulator image must not touch GPIO17. There the task runs with everythi
 | Snapshot older than 1000 ms, control core stalled | white |
 | Link to the controller lost | white, then rest like any state |
 | Panic | the last colour stays until the restart, then the test runs |
-| Driver refuses to start, or a frame is cut | logged once; everything else runs; after a cut frame the next change sends a whole one |
+| Driver refuses to start, or a frame is cut | logged once; everything else runs; after a cut or lost frame the right one follows within 1 s |
 | `transmit` never ends | F9: the watchdog restarts Nova. The start test sends the first frames, so this shows at the first start of an image, before it is marked valid |
 | Write of the settings fails | 503, the old settings stay in force and stored |
 | Power cut during the write | the old or the new settings, and the rest of the record is intact: the store path of today |

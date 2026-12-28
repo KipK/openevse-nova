@@ -9,6 +9,7 @@ use evse_core::measurement::RangeUnit;
 use evse_core::schedule::{Change, Schedule, Slot, Slots, Summer, Zone, ZoneName, MAX_SLOTS};
 use evse_core::shedding::{Fallback, Settings as Shedding};
 use evse_core::solar::{Battery, Reference, Settings as Solar};
+use evse_core::status_led::Settings as LedSettings;
 use heapless::{String, Vec};
 
 use crate::codec::{self, RecordBytes, Stored};
@@ -20,7 +21,7 @@ use crate::schema::{
 };
 use crate::secret::Secret;
 use crate::validate::{
-    is_valid_host_name, validate_ap_psk, validate_installer, validate_mqtt_fields,
+    is_valid_host_name, validate_ap_psk, validate_installer, validate_led, validate_mqtt_fields,
     validate_pin_record, validate_session_limit, validate_stored_shedding, validate_stored_solar,
     validate_system, validate_user_record, validate_vehicle_fields, SystemInput,
     EXTRA_HOST_NAMES_MAX, HOST_NAME_MAX_LEN,
@@ -332,6 +333,8 @@ pub struct SystemConfig {
     /// The list is empty because the stored one broke the rule (design D3). Stored as well: only a
     /// write of the list clears it.
     pub extra_host_names_dropped: bool,
+    /// The status LEDs of the Wi-Fi board (`m4-status-led` D6). A change applies once stored.
+    pub led: LedSettings,
 }
 
 impl SystemConfig {
@@ -356,6 +359,7 @@ impl SystemConfig {
             extra_host_names: Vec::new(),
             voltage_lost: false,
             extra_host_names_dropped: false,
+            led: LedSettings::DEFAULT,
         }
     }
 }
@@ -371,6 +375,7 @@ impl fmt::Debug for SystemConfig {
             .field("extra_host_names", &self.extra_host_names)
             .field("voltage_lost", &self.voltage_lost)
             .field("extra_host_names_dropped", &self.extra_host_names_dropped)
+            .field("led", &self.led)
             .finish()
     }
 }
@@ -863,6 +868,12 @@ fn encode_system(s: &SystemConfig) -> Result<RecordBytes, FieldError> {
         sntp_server: &s.sntp_server,
         extra_host_names: &extra_host_names,
     })?;
+    let led = s.led;
+    validate_led(
+        u32::from(led.brightness_pct),
+        u32::from(led.rest_brightness_pct),
+        u32::from(led.rest_delay_s),
+    )?;
     let stored = schema::System {
         nominal_voltage_mv: s.nominal_voltage_mv,
         hostname: &s.hostname,
@@ -874,6 +885,9 @@ fn encode_system(s: &SystemConfig) -> Result<RecordBytes, FieldError> {
     let entries = SystemEntries {
         voltage_lost: s.voltage_lost,
         extra_host_names_dropped: s.extra_host_names_dropped,
+        led_brightness_pct: led.brightness_pct,
+        led_rest_brightness_pct: led.rest_brightness_pct,
+        led_rest_delay_s: led.rest_delay_s,
     };
     codec::encode(&stored, &entries)
 }
@@ -898,7 +912,14 @@ pub fn decode_system(bytes: &[u8]) -> Result<SystemConfig, DecodeError> {
         extra_host_names: if dropped { &[] } else { names },
     })
     .map_err(DecodeError::Invalid)?;
+    let led = validate_led(
+        u32::from(entries.led_brightness_pct),
+        u32::from(entries.led_rest_brightness_pct),
+        u32::from(entries.led_rest_delay_s),
+    )
+    .map_err(DecodeError::Invalid)?;
     Ok(SystemConfig {
+        led,
         voltage_lost: entries.voltage_lost,
         extra_host_names_dropped: dropped || entries.extra_host_names_dropped,
         ..config

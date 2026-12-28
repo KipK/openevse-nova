@@ -18,4 +18,4 @@ const parts = files.map((f) => {
   return `${f} ${raw.length} B -> ${gz} B`;
 });
 console.log(`ui size (zlib-9): ${parts.join(', ')}; total ${total} B gzip. Not the gate's figure: the firmware compresses\n` +
-  'with zopfli, a few kB smaller, against 126976 B (cargo test -p api --test ui_budget -- --nocapture)');
+  'with zopfli, a few kB smaller, against 131072 B (cargo test -p api --test ui_budget -- --nocapture)');

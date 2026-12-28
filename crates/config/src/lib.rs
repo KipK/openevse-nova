@@ -42,7 +42,7 @@ pub use record::{
 };
 pub use secret::Secret;
 pub use validate::{
-    is_valid_host_name, validate_ap_psk, validate_installer, validate_mqtt,
+    is_valid_host_name, validate_ap_psk, validate_installer, validate_led, validate_mqtt,
     validate_mqtt_measurements, validate_nominal_voltage, validate_pin_record, validate_schedule,
     validate_session_limit, validate_shedding, validate_solar, validate_system, validate_user,
     validate_vehicle, validate_wifi_join, MqttInput, MqttMeasurementsInput, SheddingInput,

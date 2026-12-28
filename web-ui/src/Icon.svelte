@@ -26,6 +26,7 @@
     panel: 'M5 3h14v18H5zM9 7v4m6-4v4M9 15h6',
     shield: 'M12 3 4 6v6q1 6 8 9 7-3 8-9V6z',
     counter: 'M3 6h18v12H3zM7 10v4m5-4v4m5-4v4',
+    light: 'M9 18h6m-5 3h4m-6-7a6 6 0 1 1 8 0l-1 2H9z',
     key: 'M3 16a4 4 0 1 0 8 0 4 4 0 1 0-8 0m7-3L20 3m-4 4 3 3',
     temperature: 'M9 13V5a3 3 0 0 1 6 0v8a5 5 0 1 1-6 0M12 9v8m5-9h3m-3-4h3',
   };

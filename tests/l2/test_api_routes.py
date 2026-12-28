@@ -43,7 +43,8 @@ WRONG_PIN = "000000"
 FIRMWARE = "installer/firmware"
 NO_SESSION = (401, "unauthorized")
 # The pages that can be open, in the order `info` names them (design D1).
-PAGES = ("schedule", "solar", "shedding", "vehicle", "network", "mqtt", "measurements", "energy", "firmware")
+PAGES = ("schedule", "solar", "shedding", "vehicle", "network", "mqtt", "measurements", "energy", "firmware",
+         "display")
 
 # Every GET: a field that only its document has.
 READS = {
@@ -63,6 +64,7 @@ READS = {
     "installer/controller": "cable_detection",
     "installer/controller/calibration": "current_calibration",
     "installer/controller/display": "display_type",
+    "installer/led": "rest_delay_s",
 }
 
 ANY = object()  # a field that must be there, whatever its value
@@ -78,6 +80,7 @@ VEHICLE = {"soc_topic": "car/soc", "range_topic": "", "range_unit": "km", "charg
            "charge_limit_topic": ""}
 SHEDDING = {"enabled": False, "power_limit_w": None, "current_limit_ma": None, "refresh_delay_s": 91, "fallback": "stop",
             "rise_filter_s": 61}
+LED = {"brightness_pct": 55, "rest_brightness_pct": 5, "rest_delay_s": 30}
 SOLAR = {"enabled": False, "reference": "grid", "accepted_grid_power_w": 0, "hold_s": 301, "battery": "none",
          "refresh_delay_s": 91}
 
@@ -110,6 +113,7 @@ WRITES = [
     ("PUT", "installer/vehicle", VEHICLE, 200, VEHICLE),
     ("PUT", "installer/shedding", SHEDDING, 200, SHEDDING),
     ("PUT", "installer/solar", SOLAR, 200, SOLAR),
+    ("PUT", "installer/led", LED, 200, LED),
     # Too short: its 200 is the answer of `installer/system`.
     ("PUT", "installer/ap-password", {"ap_psk": "short"}, 422, {"code": "invalid_field", "field": "ap_psk"}),
     ("POST", "installer/energy/import", {"controller_total_wh": 400_000}, 503, {"code": "link_not_ready"}),
@@ -295,6 +299,7 @@ def test_every_write_reaches_its_handler(unit, token):
     assert send(unit, "GET", "schedule")[1]["goal_wh"] == 9000
     assert send(unit, "GET", "installer/voltage", token=token)[1] == VOLTAGE
     assert send(unit, "GET", "installer/host-names", token=token)[1] == HOST_NAMES
+    assert send(unit, "GET", "installer/led", token=token)[1] == LED
     assert unit.log.read_text(errors="replace").count("reset: PIN check started") == 1
 
 
@@ -317,7 +322,7 @@ def test_logout_ends_the_session(unit, token):
 
 
 def test_scenario_each_page_opens_its_routes_and_no_other(unit):
-    """Scenarios of "pages open one by one": without a token, with no page open, with the nine, then with each alone,
+    """Scenarios of "pages open one by one": without a token, with no page open, with the ten, then with each alone,
     every route behind a session answers as its pages say. An open read is 200, an open write gets as far as its body
     (400), an open upload as far as the image (422); all else is 401. Each change of the pages follows the one before
     at once, and is accepted."""
@@ -343,7 +348,7 @@ def test_scenario_each_page_opens_its_routes_and_no_other(unit):
 
 def test_scenario_no_route_answers_a_preflight(unit):
     """Design D4: an OPTIONS request as a browser sends one before a cross-site write is 405, without a CORS header
-    (`send` checks the header on this and on every other answer), with the nine pages open."""
+    (`send` checks the header on this and on every other answer), with the ten pages open."""
     set_pages(unit, login(unit), PAGES)
     wrong = []
     preflight = {"Origin": f"http://{STATION}", "Access-Control-Request-Method": "PUT",

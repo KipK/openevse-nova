@@ -22,7 +22,8 @@ use config::ConfigManager;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::channel::Channel;
 use embassy_sync::signal::Signal;
-use evse_core::charger::{Event, LimitValue, SessionLimitView};
+use evse_core::charger::{ChargeStatus, Event, LimitValue, SessionLimitView};
+use evse_core::constraints::Gate;
 use evse_core::schedule::Schedule;
 use evse_core::shedding::Settings as SheddingSettings;
 use evse_core::solar::Settings as SolarSettings;
@@ -118,6 +119,17 @@ pub fn published_state() -> Option<(
             SCHEDULE_VIEW.lock(Cell::get),
             VEHICLE_VIEW.lock(Cell::get),
         ))
+    })
+}
+
+/// Core 0: what the status LEDs show of the latest publish: the status, whether the gate
+/// `controller_fault` is closed, and `read_at_ms`; `None` before the first publish.
+pub fn published_charger() -> Option<(ChargeStatus, bool, u64)> {
+    SNAPSHOT.lock(|s| {
+        s.get().map(|s| {
+            let fault = s.state.closed.contains(Gate::ControllerFault);
+            (s.state.status, fault, s.read_at_ms)
+        })
     })
 }
 

@@ -9,7 +9,7 @@ What each test shows (L2: the emulated chip and network, a Python client; never 
 - 5 wrong PINs lock the login: the 6th attempt gets 429 with `Retry-After` and `retry_after_s`, the right PIN too;
 - neither the test PINs nor a token appear in the console log;
 - on a gated image every `/debug/*` route answers 409 `pin_not_set` before the claim, 401 without a session or with
-  a wrong or ended token, and is served with a live session; with the nine settings pages open they stay behind it.
+  a wrong or ended token, and is served with a live session; with the ten settings pages open they stay behind it.
 The worst RAPI gap during logins needs a controller: `test_smoke_chain.py::test_scenario_login_keeps_the_rapi_link_on_time`.
 
 Only test PINs here (`482916`, `135790`, `000000`). Logs in `artifacts/auth/`. Switched on by NOVA_L2_HTTP=1.
@@ -217,11 +217,12 @@ def test_scenario_hook_routes_need_an_installer_session(gated):
 
 
 def test_scenario_open_pages_open_no_hook_route(gated):
-    """"The hook routes stay behind a session" (change `m3-settings-by-subject`, task 3.3): with the nine pages open,
+    """"The hook routes stay behind a session" (change `m3-settings-by-subject`, task 3.3): with the ten pages open,
     every `/debug/` route of a `force-hook-gate` image is still 401 without a token."""
     status, _, doc = login(gated, FIRST_PIN)  # claimed by the test above
     assert status == 200, (status, doc)
-    pages = ["schedule", "solar", "shedding", "vehicle", "network", "mqtt", "measurements", "energy", "firmware"]
+    pages = ["schedule", "solar", "shedding", "vehicle", "network", "mqtt", "measurements", "energy", "firmware",
+             "display"]
     headers = {**JSON_CT, "Authorization": f"Bearer {doc['token']}"}
     status, _, doc = http_request(gated.port, "PUT", "/api/v1/installer/access", headers=headers, timeout=30,
                                   body=json.dumps({"open_pages": pages, "current_pin": FIRST_PIN}).encode())

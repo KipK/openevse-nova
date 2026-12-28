@@ -37,6 +37,7 @@ fn main() {
             "\n\nimage kind guard: {message}\n\nUse firmware/esp32/build.sh <release|test|emu> <esp32|esp32s3>.\n"
         );
     }
+    select_led_driver();
     export_version();
     if let Err(message) = generate_assets() {
         panic!("\n\nembedded UI assets: {message}\n");
@@ -114,6 +115,16 @@ fn content_type_of(path: &str) -> Option<&'static str> {
         "woff2" => "font/woff2",
         _ => return None,
     })
+}
+
+/// `cfg(led_driver)`: the image owns GPIO17 and the RMT for the status LEDs (`m4-status-led` D8),
+/// which only the hardware release image does. Every `esp32s3` and `emu` image has RAPI on GPIO17
+/// (`src/board.rs`), and a test image never drives the LEDs.
+fn select_led_driver() {
+    println!("cargo:rustc-check-cfg=cfg(led_driver)");
+    if feature("esp32") && !feature("test-hooks") && !feature("emu-console-uart0") {
+        println!("cargo:rustc-cfg=led_driver");
+    }
 }
 
 fn feature(name: &str) -> bool {

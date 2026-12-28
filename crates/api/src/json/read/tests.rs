@@ -73,6 +73,7 @@ bodies! {
     InstallerSystemUpdate r#"{"hostname":"nova","sntp_server":"pool.ntp.org"}"#
     InstallerVoltageUpdate r#"{"nominal_voltage_mv":230000}"#
     InstallerHostNamesUpdate r#"{"extra_host_names":["nova.lan","évse"]}"#
+    InstallerLedUpdate r#"{"brightness_pct":40,"rest_brightness_pct":0,"rest_delay_s":4294967295}"#
     InstallerMqttUpdate r#"{"enabled":true,"host":"broker","port":1883,"protocol":"5","client_id":"nova","user":"me","password":"~\"\\\ud83d\ude00","base_topic":"n","home_assistant":true,"accept_commands":false}"#
     InstallerMeasurementsUpdate r#"{"grid_power_topic":"p","grid_current_l1_topic":"1","grid_current_l2_topic":"2","grid_current_l3_topic":"3","grid_voltage_topic":"v","grid_power_limit_topic":"m","battery_power_topic":"b","solar_power_topic":"s","use_retained":true}"#
     InstallerVehicleUpdate r#"{"soc_topic":"a","range_topic":"b","range_unit":"km","charge_time_left_topic":"c","charge_limit_topic":"d"}"#

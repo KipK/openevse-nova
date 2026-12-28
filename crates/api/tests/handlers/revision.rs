@@ -6,7 +6,9 @@ use api::revision::{limits_digest, system_digest, RevisionObserver};
 use proptest::prelude::*;
 
 use crate::installer::Rig;
-use crate::installer_system::{put_part, put_system, rig as system_rig, HOST_NAMES, VOLTAGE};
+use crate::installer_system::{
+    put_led, put_part, put_system, rig as system_rig, HOST_NAMES, VOLTAGE,
+};
 
 fn feed_limits(rig: &Rig, observer: &mut RevisionObserver) -> (LimitsView, u32) {
     let view = rig.applier.view(&rig.config);
@@ -129,6 +131,29 @@ fn a_voltage_and_the_extra_host_names_move_the_system_revision() {
     ] {
         let ex = put_part(&mut rig, route, body, true, &mut Vec::new());
         assert_eq!(ex.status, 200, "{body}");
+        let digest = system_digest(rig.config.system());
+        assert_eq!(observer.observe(digest), revision, "{body}");
+    }
+}
+
+/// Spec "LED settings stored by another client" (`m4-status-led`): each of the three values moves
+/// `system_rev`.
+#[test]
+fn scenario_led_settings_stored_by_another_client() {
+    let mut rig = system_rig();
+    let mut observer = RevisionObserver::new();
+    observer.observe(system_digest(rig.config.system()));
+    for (body, revision) in [
+        ((40, 0, 60), 0),
+        ((20, 0, 60), 1),
+        ((20, 5, 60), 2),
+        ((20, 5, 120), 3),
+        ((20, 5, 120), 3),
+    ] {
+        let (b, r, d) = body;
+        let body =
+            format!(r#"{{"brightness_pct":{b},"rest_brightness_pct":{r},"rest_delay_s":{d}}}"#);
+        assert_eq!(put_led(&mut rig, &body, true).status, 200, "{body}");
         let digest = system_digest(rig.config.system());
         assert_eq!(observer.observe(digest), revision, "{body}");
     }

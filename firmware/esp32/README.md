@@ -15,6 +15,12 @@ cross-core statics of design D3 live in `src/shared.rs`. Before core 1 starts it
 supervision tasks (`src/watchdog.rs`, `src/validity.rs`, `src/restart.rs`), and the `mqtt` task (below). No TLS or build-time credentials. `test` and `emu`
 images add the `/debug/...` hook routes (`src/hooks.rs`, design D13); a release image answers 404 there.
 
+Status LEDs (`src/status_led.rs`, change `m4-status-led`): every image runs the `led` task (what it shows is
+`evse_core::status_led`); only the hardware release image drives the 14 WS2812 on GPIO17 through the RMT
+(`cfg(led_driver)`, `build.rs`), since `esp32s3` and `emu` images have RAPI on that pin. Test images log
+`led: test rgb=[r, g, b] brightness=N` for each colour of the start test, then `led: colour=C effect=E brightness=N`
+at each change.
+
 Wi-Fi (`src/wifi.rs`, task 4.1, design D10): the station joins the network of the stored `system` record
 (retries back off 1 to 10 s, one per 60 s while a client is associated to the access point); with no stored
 SSID, or after 60 s without a station, a WPA2 access point named after the hostname comes up (password: the
@@ -102,7 +108,7 @@ NOVA_LINT=1 firmware/esp32/build.sh <kind> <chip>   # clippy -D warnings for tha
 (`m1-web-ui` design D13): 1,422,864 B for `release` (the 1,572,864 B bound minus the 150,000 B kept for TLS 1.3
 only with `embedded-tls`, `m2-mqtt-client` D2, lowered from 400,000 B on 2026-12-19; the TLS images of M6 get 1,572,864 B, for that kind only), 1,572,864 B for `test` and `emu`, which
 are never shipped and carry no TLS; `NOVA_SIZE_GATE` overrides the gate of any kind (to lower it). `build.rs`
-also fails when the embedded UI (`ui/*`, zopfli gzip, `ui_pack.rs`) exceeds 126,976 B and prints its size; the
+also fails when the embedded UI (`ui/*`, zopfli gzip, `ui_pack.rs`) exceeds 131,072 B and prints its size; the
 same file is included by the host test `crates/api/tests/ui_budget.rs`. On esp32 `build.sh` sets `ESP_HAL_CONFIG_MIN_CHIP_REVISION=100` so the image
 header accepts first-generation boards (ESP32 v1.0, esp-hal defaults to v3.0); not on esp32s3 (task 1.6).
 `.cargo/esp-config.toml` makes the linker refuse a core-0 stack below 32 KB. On esp32 that stack is what DRAM leaves after

@@ -22,6 +22,7 @@ use config::SystemConfig;
 use evse_core::schedule::{Schedule, Summer, Zone};
 use evse_core::shedding::{Fallback, Settings as Shedding};
 use evse_core::solar::{Battery, Reference, Settings as Solar};
+use evse_core::status_led;
 
 use crate::installer::LimitsView;
 
@@ -84,8 +85,8 @@ pub fn limits_digest(view: &LimitsView) -> u64 {
     d.finish()
 }
 
-/// The digest of the `installer/system`, `.../voltage` and `.../host-names` documents: what they show, so the password
-/// counts as set or not, like in the document.
+/// The digest of the `installer/system`, `.../voltage`, `.../host-names` and `.../led` documents:
+/// what they show, so the password counts as set or not, like in the document.
 pub fn system_digest(system: &SystemConfig) -> u64 {
     let mut d = Digest::new();
     d.write_u32(system.nominal_voltage_mv);
@@ -97,6 +98,14 @@ pub fn system_digest(system: &SystemConfig) -> u64 {
     for name in &system.extra_host_names {
         d.write_str(name);
     }
+    // Destructured without `..`: a new setting fails to compile here until it is digested.
+    let status_led::Settings {
+        brightness_pct,
+        rest_brightness_pct,
+        rest_delay_s,
+    } = system.led;
+    d.write(&[brightness_pct, rest_brightness_pct]);
+    d.write_u32(u32::from(rest_delay_s));
     d.finish()
 }
 

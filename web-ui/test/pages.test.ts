@@ -70,6 +70,7 @@ const documents: Record<string, Json> = {
   [root + 'limits']: { max_current_ma: 32000, phases: 1, phases_defaulted: false, saved: true, apply_pending: false },
   [root + 'voltage']: { nominal_voltage_mv: 230000 },
   [root + 'host-names']: { extra_host_names: [] },
+  [root + 'led']: { brightness_pct: 40, rest_brightness_pct: 0, rest_delay_s: 90 },
   ...Object.fromEntries(['controller', 'controller/calibration', 'controller/display'].map(name =>
     [root + name, answerFixture(root + name)])),
 };
@@ -155,9 +156,9 @@ it('lists the pages by subject, with a named padlock on those that ask for the p
   expect(listed().slice(1, 4)).toEqual([
     ['Charge', 'Schedule', 'Solar', 'Load shedding', 'Vehicle'],
     ['Connections', 'Network', 'MQTT', 'Measurements'],
-    ['Charger', 'Electrical installation', 'Safety', 'Energy counter', 'Firmware', 'Access'],
+    ['Charger', 'Electrical installation', 'Safety', 'Energy counter', 'Light', 'Firmware', 'Access'],
   ]);
-  expect(locked()).toEqual(['solar', 'shedding', 'vehicle', 'network', 'mqtt', 'measurements', 'electrical', 'safety', 'energy', 'firmware', 'access']);
+  expect(locked()).toEqual(['solar', 'shedding', 'vehicle', 'network', 'mqtt', 'measurements', 'electrical', 'safety', 'energy', 'display', 'firmware', 'access']);
   // Each entry is one link, reached with Tab, and the padlock is part of its name.
   expect(screen.getByRole('link', { name: /Network.*Password required|Password required.*Network/ })).toBeTruthy();
   const link = screen.getByRole<HTMLAnchorElement>('link', { name: 'Schedule' });
@@ -188,6 +189,7 @@ it.each([
   ['mqtt', [root + 'mqtt', root + 'measurements'], 'MQTT'],
   ['measurements', [root + 'measurements', root + 'shedding', root + 'solar'], 'Measurements'],
   ['energy', [root + 'energy', root + 'controller/calibration'], 'Energy counter'],
+  ['display', [root + 'led'], 'Light'],
   ['firmware', [root + 'controller/display'], 'Firmware'],
 ])('shows %s open alone without a password, and asks for nothing else', async (page, reads, title) => {
   await start({ hash: '#' + page, open: [page], reads });
@@ -347,7 +349,7 @@ const words = {
   },
 } as const;
 
-const openablePages = ['schedule', 'solar', 'shedding', 'vehicle', 'network', 'mqtt', 'measurements', 'energy', 'firmware'];
+const openablePages = ['schedule', 'solar', 'shedding', 'vehicle', 'network', 'mqtt', 'measurements', 'energy', 'display', 'firmware'];
 /** The switch of a page, on: it asks for the password. */
 const switches = () => Object.fromEntries(openablePages.map(page =>
   [page, screen.getAllByRole<HTMLInputElement>('checkbox')[openablePages.indexOf(page)]!]));
@@ -360,7 +362,7 @@ it('shows every switch on but Schedule on a first visit, and no switch for the p
   expect(Object.entries(switches()).filter(([, box]) => !box.checked).map(([page]) => page)).toEqual(['schedule']);
   const list = within(screen.getByRole('group', { name: 'Ask for the password' }));
   expect(list.getAllByRole('checkbox', { description: 'The ticked pages ask for the installer password.' }).map(box => box.parentElement!.textContent!.trim()))
-    .toEqual(['Schedule', 'Solar', 'Load shedding', 'Vehicle', 'Network', 'MQTT', 'Measurements', 'Energy counter', 'Firmware']);
+    .toEqual(['Schedule', 'Solar', 'Load shedding', 'Vehicle', 'Network', 'MQTT', 'Measurements', 'Energy counter', 'Light', 'Firmware']);
   expect(screen.queryByRole('checkbox', { name: /Access|Electrical|Safety/ })).toBeNull();
   expect(notices()).toEqual([]);
 });
@@ -502,4 +504,65 @@ it.each([['Broker host (IP address or DNS name, not .local)', 'other.lan'], ['Br
   expect(JSON.parse(fake.http.sent('PUT', root + 'mqtt')[0]!.body!)).not.toHaveProperty('password');
   expect(password.getAttribute('aria-invalid')).toBe('true');
   expect(field.value).toBe(value);
+});
+
+// The page Light.
+
+const light = (label: string) => screen.getByLabelText<HTMLInputElement>(label);
+const type = (label: string, value: string) => fireEvent.input(light(label), { target: { value } });
+const saveLight = async () => {
+  await fireEvent.submit(screen.getByRole('button', { name: 'Save' }).closest('form')!);
+  await settle();
+};
+const openLight = () => start({ hash: '#display', session: true, reads: [root + 'led'] });
+const sentLight = () => fake.http.sent('PUT', root + 'led').map(request => JSON.parse(request.body!));
+
+it('scenario_open_light, scenario_delay_in_minutes, with no restart asked', async () => {
+  fake.http.on('PUT', root + 'led', json(200, { brightness_pct: 40, rest_brightness_pct: 0, rest_delay_s: 300 }));
+  await openLight();
+  expect(light('Brightness (%)').value).toBe('40');
+  expect(light('Brightness at rest (%)').value).toBe('0');
+  expect(light('Time before rest (min)').value).toBe('1.5');
+  // scenario_light_off_at_rest
+  expect(text('goes to the brightness at rest (0: off). A change or a fault brings it back.')).toBe(true);
+  expect(text('restart')).toBe(false);
+  await type('Time before rest (min)', '5');
+  await saveLight();
+  expect(sentLight()).toEqual([{ brightness_pct: 40, rest_brightness_pct: 0, rest_delay_s: 300 }]);
+  expect(text('Saved and applied.')).toBe(true);
+  expect(text('restart')).toBe(false);
+});
+
+it.each([['90', undefined, 90], ['100', undefined, 100], ['100', '1.51', 91], ['100', '0.17', 10]])(
+  'keeps a delay of %s s that was not edited, and sends whole seconds of a typed %s min', async (stored, typed, sent) => {
+    const document = { brightness_pct: 40, rest_brightness_pct: 0, rest_delay_s: Number(stored) };
+    fake.http.on('GET', root + 'led', json(200, document)).on('PUT', root + 'led', json(200, document));
+    await start({ hash: '#display', session: true, reads: [] });
+    await type('Brightness (%)', '20');
+    if (typed) {
+      await type('Time before rest (min)', typed);
+      expect(light('Time before rest (min)').value).toBe(typed);
+    }
+    await saveLight();
+    expect(sentLight()).toEqual([{ brightness_pct: 20, rest_brightness_pct: 0, rest_delay_s: sent }]);
+  });
+
+it.each([
+  ['Brightness (%)', '101', 'Choose between 0 and 100.'],
+  ['Brightness at rest (%)', '2.5', 'Choose between 0 and 100.'],
+  ['Time before rest (min)', '61', 'Choose between 0.17 and 60.'],
+  ['Time before rest (min)', '', 'Choose between 0.17 and 60.'],
+])('refuses %s of "%s" and sends nothing', async (label, value, sentence) => {
+  await openLight();
+  await type(label, value);
+  await saveLight();
+  expect(text(sentence)).toBe(true);
+  expect(sentLight()).toEqual([]);
+});
+
+it('scenario_light_protected_by_default', async () => {
+  await start({ hash: '#display', reads: [] });
+  expect(login()).not.toBeNull();
+  await go('settings');
+  expect(locked()).toContain('display');
 });

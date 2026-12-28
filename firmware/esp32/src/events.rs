@@ -44,9 +44,11 @@ use api::ws::{
     self, CLOSE_TOO_BIG, Client, ClientAction, FRAME_BUF, Hub, Interface, MAX_CLIENT_FRAME,
 };
 use core::pin::Pin;
+use core::sync::atomic::Ordering;
 use embassy_futures::select::select;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer, with_timeout};
+use evse_core::charger::EventKind;
 use log::info;
 use picoserve::ResponseSent;
 use picoserve::extract::FromRequest;
@@ -61,6 +63,7 @@ use picoserve::response::{IntoResponse, ResponseWriter};
 use crate::http::{InfoScratch, Shared, state_context, try_box_with, try_buffer};
 use crate::raw_lock::CriticalSectionRawMutex as CS;
 use crate::shared::{EVENTS, published_state};
+use crate::status_led;
 
 /// One per hub slot, raised by the `events` task after each fan-out. Latest wins; a stale one only
 /// makes the next occupant poll early. Core 0 only, but a static needs a `Sync` signal.
@@ -94,6 +97,10 @@ pub fn init() -> &'static Hub {
 pub async fn events_task(hub: &'static Hub) -> ! {
     loop {
         let event = EVENTS.receive().await;
+        // What wakes the status LEDs, raised here: `EVENTS` has this one reader.
+        if matches!(event.kind, EventKind::Button { .. } | EventKind::Warning(_)) {
+            status_led::WAKE.store(true, Ordering::Relaxed);
+        }
         hub.push_event(event);
         for wake in &WAKE {
             wake.signal(());

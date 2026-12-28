@@ -8,6 +8,7 @@
   import Electrical from './Electrical.svelte';
   import Firmware from './Firmware.svelte';
   import Gate from './Gate.svelte';
+  import Light from './Light.svelte';
   import InstallerEnergy from './InstallerEnergy.svelte';
   import Network from './Network.svelte';
   import NetworkStatus from './NetworkStatus.svelte';
@@ -217,6 +218,8 @@
           {:else if page === 'energy'}
             <InstallerEnergy {connection} />
             <ControllerRows {connection} part="/calibration" rows={['current_calibration']} />
+          {:else if page === 'display'}
+            <Light {connection} />
           {:else if page === 'firmware'}
             <Firmware {connection} {now} />
           {:else}

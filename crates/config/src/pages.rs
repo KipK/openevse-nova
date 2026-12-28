@@ -19,13 +19,15 @@ impl Pages {
     pub const MEASUREMENTS: Pages = Pages(1 << 6);
     pub const ENERGY: Pages = Pages(1 << 7);
     pub const FIRMWARE: Pages = Pages(1 << 8);
+    /// The page Light; the controller display will share it (`m4-status-led` D7).
+    pub const DISPLAY: Pages = Pages(1 << 9);
     /// Every page that can be open.
-    pub const ALL: Pages = Pages((1 << 9) - 1);
+    pub const ALL: Pages = Pages((1 << 10) - 1);
     /// What is open until the installer chooses.
     pub const DEFAULT: Pages = Pages::SCHEDULE;
 
     /// Each page with its name in the API, in the order of the bits.
-    pub const NAMED: [(&'static str, Pages); 9] = [
+    pub const NAMED: [(&'static str, Pages); 10] = [
         ("schedule", Pages::SCHEDULE),
         ("solar", Pages::SOLAR),
         ("shedding", Pages::SHEDDING),
@@ -35,6 +37,7 @@ impl Pages {
         ("measurements", Pages::MEASUREMENTS),
         ("energy", Pages::ENERGY),
         ("firmware", Pages::FIRMWARE),
+        ("display", Pages::DISPLAY),
     ];
 
     /// The pages of a stored choice. A bit without a page, as one of a later image, is ignored.
@@ -88,6 +91,7 @@ mod tests {
             ("measurements", 0x0040),
             ("energy", 0x0080),
             ("firmware", 0x0100),
+            ("display", 0x0200),
         ];
         assert_eq!(Pages::NAMED.map(|(name, page)| (name, page.bits())), stored);
         let all = Pages::NAMED
@@ -100,7 +104,7 @@ mod tests {
     #[test]
     fn only_the_known_bits_are_pages() {
         assert_eq!(Pages::from_bits(0xFFFF), Pages::ALL);
-        assert_eq!(Pages::from_bits(0xFE00), Pages::NONE);
+        assert_eq!(Pages::from_bits(0xFC00), Pages::NONE);
         for name in ["access", "electrical", "safety", "", "Schedule"] {
             assert_eq!(Pages::named(name), None, "{name}");
         }

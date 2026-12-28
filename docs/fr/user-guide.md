@@ -82,6 +82,34 @@ Pendant la charge, ce bloc se remplit comme une jauge : selon la batterie de vot
 
 **Détails** montre toutes les limites et ce qui bloque la charge. Une valeur grisée est ancienne.
 
+## Le voyant de la borne
+
+Certaines bornes ont un voyant couleur sur leur carte Wi-Fi ; d’autres n’en ont pas. La couleur montre ce que fait la borne.
+
+| Couleur | Signification |
+|---|---|
+| **Vert** | aucune voiture branchée |
+| **Jaune** | voiture branchée, pas en charge |
+| **Bleu-vert** | en charge |
+| **Violet** | en pause ou sur **Arrêt** |
+| **Rouge** | défaut : voyez le [dépannage](troubleshooting.md#en-cas-de-problème) |
+| **Blanc** | état pas encore connu, par exemple juste après le démarrage, ou contact perdu à l’intérieur de la borne |
+
+- **Fixe** : la borne est sur le Wi-Fi de la maison.
+- **Clignotement lent** : le Wi-Fi propre à la borne est allumé, par exemple pendant la configuration.
+- **Clignotement rapide** : la borne se connecte au Wi-Fi de la maison.
+- Un défaut est toujours rouge fixe.
+
+À la mise sous tension, le voyant s’allume en rouge, vert puis bleu : c’est un test.
+
+Quand rien ne change, le voyant se repose : au bout d’une minute il s’éteint, sauf si vous avez choisi autrement. Un changement, un avertissement ou un défaut le rallume ; il reste rouge pendant tout un défaut. Un appui court sur le bouton de la borne peut aussi le réveiller, mais **il met aussi la charge en pause ou la reprend** (sauf en **Arrêt**).
+
+Avec une voiture branchée, l’écran de la borne montre une pause en blanc, alors que le voyant est violet.
+
+Pour changer la luminosité et le délai avant le repos, ouvrez **Réglages** > **Voyant**. La page demande le [mot de passe installateur](installation.md#le-mot-de-passe-installateur), sauf si elle a été ouverte.
+
+**Le voyant n’est pas un signal de sécurité.** Sa couleur ne dit jamais qu’un câble ou une prise peut être touché sans danger.
+
 ## L’énergie
 
 L’écran Charge affiche l’énergie et la durée de charge depuis le branchement. Ces chiffres restent après le débranchement, jusqu’à la voiture suivante.

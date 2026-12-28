@@ -765,6 +765,8 @@ pub const PUBLISH_PERIOD_MS: u64 = 500;
 /// A snapshot older than this when served is not shown as current: core 1 has stalled or
 /// stopped publishing, so everything reads as stale and the status as unknown.
 pub const SNAPSHOT_MAX_AGE_MS: u64 = 2 * PUBLISH_PERIOD_MS;
+// The status LEDs show a snapshot as current for as long as the state does (`m4-status-led`).
+const _: () = assert!(SNAPSHOT_MAX_AGE_MS == evse_core::status_led::STATE_MAX_AGE_MS);
 
 /// What core 1 publishes for the GET handlers on core 0 (design D1): the charger's state, the
 /// time it was read at and the installer maximum in force, all from one [`Snapshot::read`]. The

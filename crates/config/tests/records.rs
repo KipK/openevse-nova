@@ -10,6 +10,7 @@ use config::{
 };
 use evse_core::charger::{LimitValue, Mode, SessionLimit, TemporarySetting, UserSettings};
 use evse_core::schedule::Schedule;
+use evse_core::status_led::Settings as LedSettings;
 
 fn user(mode: Mode, ma: u32) -> UserSettings {
     UserSettings {
@@ -329,10 +330,10 @@ fn credentials_opening(pages: Pages) -> Vec<u8> {
 fn the_open_pages_are_kept_with_the_password() {
     let golden = golden("credentials_80.bin");
     assert_eq!(credentials_opening(Pages::DEFAULT), golden, "no entry");
-    // The entry holds two bytes at most (postcard varint of 9 bits).
-    let every_page = with_entries(&golden, &entry(1, &varint(0x1FF)));
+    // The entry holds two bytes at most (postcard varint of 10 bits).
+    let every_page = with_entries(&golden, &entry(1, &varint(0x3FF)));
     assert_eq!(credentials_opening(Pages::ALL), every_page);
-    for bits in 0..512u32 {
+    for bits in 0..1024u32 {
         let pages = Pages::NAMED.iter().enumerate();
         let pages = pages.filter(|(n, _)| bits & (1 << n) != 0);
         let pages = pages.fold(Pages::NONE, |set, (_, (_, page))| set.with(*page));
@@ -351,8 +352,8 @@ fn an_unknown_bit_of_the_open_pages_opens_nothing() {
         let bytes = with_entries(&golden, &entry(1, &varint(bits)));
         decode_credentials(&bytes).map(|c| c.open_pages)
     };
-    assert_eq!(decoded(0xFE00), Ok(Pages::NONE));
-    assert_eq!(decoded(0xFE02), Ok(Pages::SOLAR));
+    assert_eq!(decoded(0xFC00), Ok(Pages::NONE));
+    assert_eq!(decoded(0xFC02), Ok(Pages::SOLAR));
     assert_eq!(decoded(0x1_0000), Err(DecodeError::Payload), "not 16 bits");
 }
 
@@ -393,6 +394,75 @@ fn charger_config_takes_voltage_and_keeps_link_defaults() {
     assert_eq!(s.hostname.as_str(), "nova-010203");
     // No readable installer record: the fail-safe 0 mA (design D4).
     assert_eq!(charger_config(None, &s).installer_max_ma, 0);
+}
+
+// ---- the settings of the status LEDs (m4-status-led D6) ----
+
+fn led(brightness_pct: u8, rest_brightness_pct: u8, rest_delay_s: u16) -> LedSettings {
+    LedSettings {
+        brightness_pct,
+        rest_brightness_pct,
+        rest_delay_s,
+    }
+}
+
+/// A system record as an image without these settings writes it.
+fn earlier_system() -> Vec<u8> {
+    let payload = system_payload(240_000, "garage", "HomeNet", "correct horse", "time.lan");
+    stored(RecordKey::System as u8, &payload)
+}
+
+#[test]
+fn scenario_record_of_an_earlier_image() {
+    let s = decode_system(&earlier_system()).expect("readable");
+    assert_eq!(s.led, led(40, 0, 60));
+    assert_eq!(s.wifi_ssid.as_str(), "HomeNet");
+    assert_eq!(s.nominal_voltage_mv, 240_000);
+    // The defaults are not stored.
+    let again = encode(&Record::System(s)).expect("valid");
+    assert_eq!(again.to_vec(), earlier_system());
+}
+
+/// What an older image reads is the record without the entries that it does not know.
+#[test]
+fn led_settings_are_three_entries() {
+    let mut s = decode_system(&earlier_system()).expect("readable");
+    s.led = led(20, 5, 3_600);
+    let bytes = encode(&Record::System(s.clone())).expect("valid").to_vec();
+    let entries = [entry(3, &[20]), entry(4, &[5]), entry(5, &[0x90, 0x1C])].concat();
+    assert_eq!(bytes, with_entries(&earlier_system(), &entries));
+    assert_eq!(decode_system(&bytes), Ok(s));
+}
+
+#[test]
+fn a_led_setting_out_of_its_range_is_refused_by_name() {
+    let stored = |settings| {
+        let mut s = decode_system(&earlier_system()).expect("readable");
+        s.led = settings;
+        encode(&Record::System(s)).map(|_| ()).map_err(|e| e.field)
+    };
+    for ok in [led(0, 0, 10), led(100, 100, 3_600)] {
+        assert_eq!(stored(ok), Ok(()), "{ok:?}");
+    }
+    for (bad, field) in [
+        (led(101, 0, 60), "brightness_pct"),
+        (led(40, 101, 60), "rest_brightness_pct"),
+        (led(40, 0, 9), "rest_delay_s"),
+        (led(40, 0, 3_601), "rest_delay_s"),
+    ] {
+        assert_eq!(stored(bad), Err(field), "{bad:?}");
+    }
+    // Stored by no image: the record is unreadable, and every setting reads as its default.
+    let bytes = with_entries(&earlier_system(), &entry(3, &[101]));
+    assert!(matches!(
+        decode_system(&bytes),
+        Err(DecodeError::Invalid(e)) if e.field == "brightness_pct"
+    ));
+    // Never cut to fit.
+    let wide = config::validate_led(256 + 40, 0, 60);
+    assert_eq!(wide.map_err(|e| e.field), Err("brightness_pct"));
+    let wide = config::validate_led(40, 0, 65_536 + 60);
+    assert_eq!(wide.map_err(|e| e.field), Err("rest_delay_s"));
 }
 
 // ---- 2.2 validation ----
@@ -905,6 +975,13 @@ fn worst_case_system_record_fits_in_the_limit() {
         extra_host_names: &refs,
     })
     .unwrap();
+    // The entries of the status LEDs at their longest.
+    let sys = SystemConfig {
+        led: led(100, 100, 3_600),
+        voltage_lost: true,
+        extra_host_names_dropped: true,
+        ..sys
+    };
     let bytes = encode(&Record::System(sys)).unwrap();
     assert_eq!(MAX_RECORD_LEN, 560);
     assert!(bytes.len() <= MAX_RECORD_LEN, "{}", bytes.len());

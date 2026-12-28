@@ -1563,6 +1563,8 @@ fn a_dropped_raising_limit_is_stored_without_it() {
     );
 }
 
+use evse_core::status_led::Settings as LedSettings;
+
 const BUILD_S: u64 = 1_767_225_600;
 
 // ---- 2.5 extra host names ----
@@ -1689,6 +1691,31 @@ fn refused_extra_host_names_leave_the_stored_record_unchanged() {
     assert_eq!(n.flash, before_flash);
     assert_eq!(*n.m.system(), before_sys);
     assert!(n.attempts.is_empty());
+}
+
+// ---- m4-status-led: the settings of the status LEDs ----
+
+#[test]
+fn scenario_led_settings_after_a_restart_and_a_power_cut() {
+    let mut n = Nova::boot(flash_with_system(&["nova.lan"]), FakeController::idle_v9());
+    let old = n.m.system().clone();
+    let new = SystemConfig {
+        led: LedSettings {
+            brightness_pct: 20,
+            ..old.led
+        },
+        ..old.clone()
+    };
+    // Cut before the write: the old one applies.
+    n.m.stage_system(new.clone()).unwrap();
+    assert_eq!(*n.m.system(), old, "in force once stored, not before");
+    let mut n = n.power_cut();
+    assert_eq!(*n.m.system(), old);
+    // Written: in force at once, and after the restart, the rest of the record unchanged.
+    n.m.stage_system(new.clone()).unwrap();
+    n.flush();
+    assert_eq!(*n.m.system(), new);
+    assert_eq!(*n.power_cut().m.system(), new);
 }
 
 // ---- firmware-integration 2.7: the restart wait of design D5 ----

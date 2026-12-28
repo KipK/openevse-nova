@@ -71,6 +71,9 @@ const WHO: &[(&str, &str, Who)] = &[
     ("PUT", "/api/v1/installer/limits", Some(&[])),
     ("GET", "/api/v1/installer/voltage", Some(&[])),
     ("PUT", "/api/v1/installer/voltage", Some(&[])),
+    // Light.
+    ("GET", "/api/v1/installer/led", Some(&["display"])),
+    ("PUT", "/api/v1/installer/led", Some(&["display"])),
     // Access.
     ("GET", "/api/v1/installer/host-names", Some(&[])),
     ("PUT", "/api/v1/installer/host-names", Some(&[])),
@@ -283,6 +286,19 @@ fn each_open_page_opens_its_own_routes_and_no_other() {
     }
 }
 
+/// Spec `api-auth` "Light on an updated unit" (`m4-status-led`): the nine pages of before stay
+/// open, and Light asks for the password.
+#[test]
+fn scenario_light_on_an_updated_unit() {
+    let before = Pages::NAMED.iter().filter(|(name, _)| *name != "display");
+    let before = before.fold(Pages::NONE, |all, (_, page)| all.with(*page));
+    let mut rig = Rig::claimed("482916");
+    rig.choose_open_pages(before, "482916");
+    let open: Vec<_> = before.names().collect();
+    assert_eq!(open.len(), 9);
+    check_every_route(&mut rig, Unit::Claimed, &open, None);
+}
+
 /// I2.
 #[test]
 fn without_a_known_password_no_page_but_schedule_is_open() {
@@ -302,6 +318,7 @@ fn only_reads(call: &Call<'_>) -> bool {
             | InstallerCall::GetSystem(_)
             | InstallerCall::GetVoltage(_)
             | InstallerCall::GetHostNames(_)
+            | InstallerCall::GetLed(_)
             | InstallerCall::GetMqtt(_)
             | InstallerCall::GetMeasurements(_)
             | InstallerCall::GetVehicle(_)

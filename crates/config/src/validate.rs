@@ -13,6 +13,9 @@ use evse_core::measurement::RangeUnit;
 use evse_core::schedule::{Schedule, Slot, MAX_GOAL_WH, MAX_RANDOM_START_MIN, MIN_GOAL_WH};
 use evse_core::shedding::{Fallback, Settings as Shedding};
 use evse_core::solar::{Battery, Reference, Settings as Solar};
+use evse_core::status_led::{
+    Settings as LedSettings, MAX_BRIGHTNESS_PCT, REST_DELAY_MAX_S, REST_DELAY_MIN_S,
+};
 
 use heapless::{String, Vec};
 
@@ -396,6 +399,27 @@ pub fn validate_system(i: &SystemInput<'_>) -> Result<SystemConfig, FieldError> 
         extra_host_names,
         voltage_lost: false,
         extra_host_names_dropped: false,
+        led: LedSettings::DEFAULT,
+    })
+}
+
+/// The settings of the status LEDs. Wider than the stored types, so that any number submitted is
+/// refused by name, never cut to fit.
+pub fn validate_led(
+    brightness_pct: u32,
+    rest_brightness_pct: u32,
+    rest_delay_s: u32,
+) -> Result<LedSettings, FieldError> {
+    let percent = 0..=u32::from(MAX_BRIGHTNESS_PCT);
+    range_u32("brightness_pct", brightness_pct, &percent)?;
+    range_u32("rest_brightness_pct", rest_brightness_pct, &percent)?;
+    let delay = u32::from(REST_DELAY_MIN_S)..=u32::from(REST_DELAY_MAX_S);
+    range_u32("rest_delay_s", rest_delay_s, &delay)?;
+    // The casts keep the value: each one was bounded above by its own type.
+    Ok(LedSettings {
+        brightness_pct: brightness_pct as u8,
+        rest_brightness_pct: rest_brightness_pct as u8,
+        rest_delay_s: rest_delay_s as u16,
     })
 }
 
