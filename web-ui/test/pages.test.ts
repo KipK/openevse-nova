@@ -543,13 +543,13 @@ it('scenario_open_light, scenario_delay_in_minutes, with no restart asked', asyn
 
 it('moves by one percent or one minute with the buttons, by five with the slider, and reaches 0 % at rest', async () => {
   await openLight();
-  await press('Increase: Brightness');
+  await press('Increase: Light brightness');
   await press('Increase: Time before rest');
   await slide('Brightness at rest', 0);
   expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Decrease: Brightness at rest' }).disabled).toBe(true);
   await saveLight();
   await slide('Light brightness', 20);
-  await press('Decrease: Brightness');
+  await press('Decrease: Light brightness');
   await saveLight();
   expect(sentLight()).toEqual([lights(41, 0, 120), lights(99, 0, 120)]);
 });
@@ -558,7 +558,7 @@ it.each([[10, '1 min'], [90, '2 min'], [100, '2 min'], [3600, '1 h']])(
   'shows a stored delay of %s s as %s, and sends it back as it is when only a brightness changed', async (seconds, shown) => {
     await openLight(lights(40, 5, seconds));
     expect(shownAt('Time before rest')).toBe(shown);
-    await press('Increase: Brightness');
+    await press('Increase: Light brightness');
     await saveLight();
     expect(sentLight()).toEqual([lights(41, 5, seconds)]);
   });
@@ -592,7 +592,7 @@ it('scenario_nothing_chosen_yet, scenario_turned_on, without the typed light set
   expect([...writer().options].map(option => option.text)).toEqual(['The charger itself', 'Nova, in English', 'Nova, in French']);
   expect(text('Takes a two-line screen and a controller of version 8.2 or later.')).toBe(true);
   expect(text('The same time applies to a screen written by Nova.')).toBe(true);
-  await press('Increase: Brightness');
+  await press('Increase: Light brightness');
   await fireEvent.change(writer(), { target: { value: 'fr' } });
   await fireEvent.submit(saveScreen().form!);
   await settle();
