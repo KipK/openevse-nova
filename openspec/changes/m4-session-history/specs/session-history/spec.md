@@ -1,104 +1,100 @@
 ## Purpose
 
-Keep a bounded local list of completed charges without making control depend on storage.
+Keep a short list of the last charging sessions, without any effect on the charge.
 
 ## ADDED Requirements
 
-### Requirement: Capture qualifying closes independently
-Nova SHALL capture each observable meter close before replacement, retaining only sessions with at least 100000 mWh. Each row SHALL use whole Wh rounded down, meter charging seconds and UTC plug-in seconds or null if unknown at opening. Clock changes SHALL NOT reorder or redate rows. History SHALL report incomplete if boundaries cannot be recovered.
+### Requirement: Closed sessions enter the history
+When the meter closes a session of at least 100 Wh, Nova SHALL add it at once to a list of the 50 newest sessions, in the order they closed, with its plug-in date, its charging time in s and its energy in Wh rounded down. A smaller session SHALL NOT be listed. A reset or an import of the energy counter SHALL leave the listed sessions unchanged.
 
-#### Scenario: Two closes in one save interval [L1, L2]
-- **WHEN** sessions of 120 Wh and 130 Wh close 40 s apart and another plug-in occurs before the next allowed save
-- **THEN** both rows are visible newest first and both persist once when storage catches up without changing meter save spacing
+#### Scenario: Charge with a pause
+- **WHEN** a vehicle charges 1800 s, pauses 600 s, charges 1200 s, takes 6500 Wh and is unplugged
+- **THEN** the newest session has 3000 s and 6500 Wh
 
-#### Scenario: Flapping plug [L1, L2]
-- **WHEN** a single fresh absence is followed by presence, then confirmed closes of 0 mWh, 99999 mWh and 100000 mWh occur
-- **THEN** only the last close adds a row, with 100 Wh
+#### Scenario: Faulty plug
+- **WHEN** a faulty pilot opens and closes sessions of 0 Wh and 99 Wh for 1 h, then one of 100 Wh
+- **THEN** only the session of 100 Wh is listed
 
-#### Scenario: Late clock sync and pause [L1, L2]
-- **WHEN** an undated session charges 1800 s, pauses 600 s, gains clock sync and charges another 1200 s before closing above threshold
-- **THEN** its date remains null and charging time is 3000 s
+#### Scenario: Next vehicle in the same snapshot
+- **WHEN** one snapshot of the meter closes a session of 5000 Wh and opens the next one
+- **THEN** the session of 5000 Wh is listed and the open session starts at 0
 
-#### Scenario: Replacement in a snapshot [L1]
-- **WHEN** a plug counter increment implies the close of a qualifying session and the new session is already closed in the same snapshot
-- **THEN** both qualifying rows survive without counting energy twice
+#### Scenario: More than 50 sessions
+- **WHEN** 51 sessions of at least 100 Wh have closed
+- **THEN** the list holds the 50 newest ones
 
-#### Scenario: No trustworthy boundary [L1]
-- **WHEN** a stale snapshot, boot lock, pause, fault or unsynced reading occurs during a charge
-- **THEN** it creates no row and the session stays open until the normal confirmed departure
+#### Scenario: Counter reset during a session
+- **WHEN** an installer resets the energy counter at 7000 Wh of a session, which then takes 2000 Wh and closes
+- **THEN** the earlier sessions stay and this one is listed with 2000 Wh
 
-#### Scenario: Several unseen plug-ins [L1]
-- **WHEN** the plug counter advances by more than one between observations
-- **THEN** only attributable values are used and the list is marked incomplete
+### Requirement: A session has the date of its plug-in
+The date of a session SHALL be the UTC time at which Nova saw it open. If the clock was not set then, Nova SHALL work the date out when the clock is set before the next restart. A date already known SHALL NOT change, and SHALL be saved with the open session. Otherwise the date SHALL be unknown.
 
-### Requirement: Restore the meter boundary
-History SHALL follow the saved open meter across restart, retain its known start, ignore downtime and reject duplicate closes of the same checkpoint. Import and reset SHALL preserve existing rows. Successful reset SHALL retain the open start but use only subsequent counters.
+#### Scenario: Clock set after the plug-in
+- **WHEN** a session opens with no clock and the clock is set to 10:05:00 UTC, 300 s later
+- **THEN** the date of the session is 10:00:00 UTC
 
-#### Scenario: Away during outage [L1, L2]
-- **WHEN** a saved open session of 700 Wh and 900 s is restored and two fresh synced readings show absence
-- **THEN** one row holds 700 Wh and 900 s, even after replay of that checkpoint
+#### Scenario: Restart during a session
+- **WHEN** Nova saves an open session dated 10:00:00 UTC, restarts with the vehicle plugged in, and the session closes later
+- **THEN** one session is listed, with that date and the energy counted before and after the restart
 
-#### Scenario: Still present [L1, L2]
-- **WHEN** a restored 700 Wh session remains connected and delivers another 300 Wh before confirmed unplug
-- **THEN** one 1000 Wh row has the saved start
+#### Scenario: Clock never set before a restart
+- **WHEN** Nova restarts during a session that has no date
+- **THEN** the session is listed with an unknown date
 
-#### Scenario: Reset outcome [L1, L2]
-- **WHEN** a 700 Wh open session undergoes a reset and gains 200 Wh before close
-- **THEN** the row holds 200 Wh on success or 900 Wh on failure
+#### Scenario: Clock moved back
+- **WHEN** the clock is corrected by 1 h backwards between two sessions
+- **THEN** the later session is still the first of the list
 
-#### Scenario: No retrospective dating [L1]
-- **WHEN** the first connection is already present at boot without a saved start, then the clock synchronizes or an import succeeds
-- **THEN** its eventual qualifying close has a null date and contains only the session's measured energy
+### Requirement: The history survives restarts and power cuts
+Nova SHALL store a listed session after a meter save that started after its close has succeeded, and SHALL restore the 50 newest stored sessions at boot. A session SHALL never be stored twice. A damaged or half-written session SHALL be left out without losing the others. Nova SHALL use only the first two sectors of its unused data partition, and SHALL erase none of them at boot.
 
-#### Scenario: Reset and replug [L1]
-- **WHEN** a reset staged at 700 Wh succeeds after the vehicle leaves at 750 Wh and a new session opens
-- **THEN** the remaining 50 Wh do not qualify, earlier rows survive and the new session retains its own full counts
+#### Scenario: Update
+- **WHEN** 60 sessions were stored and Nova is updated
+- **THEN** the 50 newest ones are listed with the same values
 
-### Requirement: Recover bounded history independently
-Nova SHALL keep the newest 50 qualifying sessions in close order and preserve committed rows through restart and compatible Nova OTA, subject to eviction and factory reset. A torn or damaged row SHALL be skipped without invalidating unrelated rows. Pending rows SHALL be distinguished from durable rows.
+#### Scenario: Power cut before the meter save
+- **WHEN** power is lost after an unplug and before the next meter save, and Nova starts without a vehicle
+- **THEN** the session closes from its last save and is listed once
 
-#### Scenario: Wrap and update [L1, L2]
-- **WHEN** 51 rows commit and Nova updates
-- **THEN** rows 51 through 2 appear in descending order
+#### Scenario: Power cut after the meter save
+- **WHEN** power is lost after the meter saved the close and before the session was stored
+- **THEN** that session is missing and every earlier one is listed
 
-#### Scenario: Saved meter ahead of journal [L1]
-- **WHEN** power fails after a meter checkpoint includes a close but before its summary is durable
-- **THEN** no row is invented, the gap is reported and later closes cannot reuse its number
+#### Scenario: Power cut at any point of a write or an erase
+- **WHEN** power is lost during the write of a session or the erase of the older sector
+- **THEN** the stored sessions before it, up to 50, are listed and new ones can be stored
 
-#### Scenario: Interrupted rotation [L1, L2]
-- **WHEN** power fails during sector recycling or append
-- **THEN** recovery shows the prior committed window or the window including the complete new row, never a partial row
+#### Scenario: Partition with other data
+- **WHEN** the partition holds a file system of the upstream firmware
+- **THEN** the list starts empty, and the first session is stored after an erase of the first sector only
 
-#### Scenario: Bad checksum [L1, L2]
-- **WHEN** one retained slot fails CRC
-- **THEN** valid neighbors remain readable and history reports incomplete
+### Requirement: The history never holds up the charger
+The history SHALL NOT change a charge, a pause, a limit, a command or the times of the meter saves. A write of the history SHALL start only when no setting, mode or meter save is due, one flash operation at a time. A failed write SHALL keep the session in the list, SHALL be tried again after a later meter save, and SHALL have no other effect.
 
-#### Scenario: Scan deferred by a connected vehicle [L1, L2]
-- **WHEN** a reboot with the vehicle present prevents safe reading and a qualifying session closes before recovery finishes
-- **THEN** the list is marked incomplete until recovery, then the new row and previous entries appear in order without duplicates
+#### Scenario: Off while sessions wait
+- **WHEN** mode Off is commanded while two sessions wait to be stored
+- **THEN** mode Off is stored before the next of them
 
-#### Scenario: Journal ahead of restored meter [L1]
-- **WHEN** a restored checkpoint covers 18 closes but its journal already contains number 19
-- **THEN** Nova reports incomplete, quarantines the conflicting result and does not issue number 19 again
+#### Scenario: History cannot be written
+- **WHEN** every write of the history fails
+- **THEN** charging, settings and meter saves go on as before, and the sessions of this run stay listed until the restart
 
-### Requirement: Control independence
-History SHALL never delay or change charge, pause, Off, current limits, meter saves or restart. Nova SHALL defer unsafe flash operations, bound pending memory, and report degraded history on lost rows or storage failure.
+#### Scenario: No data partition
+- **WHEN** the partition table has no usable data partition
+- **THEN** Nova starts and charges normally, and the list holds the sessions since the start
 
-#### Scenario: Busy or failed storage [L1, L2, L3]
-- **WHEN** storage stalls, fails or lacks safe time while commands arrive
-- **THEN** control outcomes and deadlines remain unchanged, pending work never blocks commands and loss is visible
+#### Scenario: Restart asked after an unplug
+- **WHEN** a restart is asked 10 s after a session closed
+- **THEN** the session is stored before the restart, within the existing 2000 ms limit of a restart
 
-### Requirement: Bound flash wear
-A qualifying close SHALL produce at most one committed summary. Nova SHALL attempt at most one new append per 60 s and at most 32 per rolling 24 h of uptime. Excess qualifying closes SHALL stay pending within the 50-row window. Pages, clock updates, excluded sessions and time alone SHALL cause no journal writes or erases.
+### Requirement: A factory reset clears the history
+A factory reset SHALL erase the stored sessions and empty the list after mode Off is stored and before the energy meter is erased. A history that cannot be erased SHALL be logged and SHALL NOT hold up the reset. Nothing else SHALL clear the history.
 
-#### Scenario: Sustained qualifying closes [L1]
-- **WHEN** a 33rd qualifying session closes after 32 append attempts in the last 24 h of this boot
-- **THEN** it stays visible and pending until the rate limit and control conditions allow persistence
+#### Scenario: New owner
+- **WHEN** a unit with 20 stored sessions is reset to factory settings and commissioned again
+- **THEN** its history is empty and none of the 20 sessions comes back
 
-#### Scenario: No idle wear [L1, L2]
-- **WHEN** the journal is up to date and a day passes with only page reads, clock syncs and sub-threshold closes
-- **THEN** there are no history programs or erases
-
-#### Scenario: History cannot keep up [L1]
-- **WHEN** 51 qualifying rows await persistence without a safe write opportunity
-- **THEN** only the latest 50 remain pending, history reports incomplete and charging continues
+#### Scenario: History that cannot be erased
+- **WHEN** the erase of the history fails during a factory reset
+- **THEN** the reset goes on with the energy meter and completes

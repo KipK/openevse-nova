@@ -41,29 +41,25 @@ Settings SHALL show Charger status, language and theme first, then Charge (Sched
 
 ## ADDED Requirements
 
-### Requirement: History tab lists recent sessions
-The History tab SHALL show the latest page on entry and refresh on reconnect or changed revision without polling. It SHALL offer older and newer pages, browser-local plug-in date and time or unknown date, charging duration and energy in kWh in English and French. Pending, incomplete, failed and empty states SHALL be distinguishable.
+### Requirement: The History tab lists the last sessions
+The History tab SHALL show the listed sessions, newest first, each with its plug-in date and time in the time zone of the browser, its energy in kWh and its charging time. It SHALL read them when it opens, after a reconnection and when a session ends while it is shown, and never on a timer. It SHALL say that sessions under 0.1 kWh are left out and that the time leaves out the pauses.
 
-#### Scenario: Narrow phone [L1]
-- **WHEN** a French reader opens History at 320 CSS px with an undated 1250 Wh charge lasting 90000 s
-- **THEN** Date inconnue, 25:00:00 and 1,25 kWh are readable without horizontal scrolling
+#### Scenario: Narrow phone in French
+- **WHEN** the tab shows at 320 px wide a session without a date of 12400 Wh and 90000 s
+- **THEN** « Date inconnue », « 12,4 kWh » and « 25:00:00 » are shown without horizontal scrolling
 
-#### Scenario: Empty or failed [L1]
-- **WHEN** the first page returns zero rows successfully without warnings
-- **THEN** the tab says No charges yet or Aucune charge without a sample row or a paging control
+#### Scenario: Date in the zone of the browser
+- **WHEN** a session started on 3 May at 23:30 UTC and the browser is at UTC+2
+- **THEN** its date is 4 May at 01:30
 
-#### Scenario: Changed while browsing [L1]
-- **WHEN** the revision changes while an older page is in flight
-- **THEN** the tab reloads the newest page and ignores the obsolete response
+#### Scenario: No session yet
+- **WHEN** the history is empty
+- **THEN** the tab says that there is no charge yet
 
-#### Scenario: Charge on a different day in UTC [L1]
-- **WHEN** the recorded date is 23:30 UTC on 3 May and the browser zone is UTC+02:00
-- **THEN** the local date shown is 4 May at 01:30, and the 900 s charge duration reads 15:00
+#### Scenario: Failed read
+- **WHEN** the history cannot be read
+- **THEN** the tab says so, and never says that there is no charge
 
-#### Scenario: Degraded or unavailable [L1]
-- **WHEN** history has pending rows or known gaps, or the request fails
-- **THEN** the tab shows the corresponding notice in the chosen language, keeps available rows for a degraded response and never presents a failure as an empty history
-
-#### Scenario: Dormant tab [L1]
-- **WHEN** the user switches to Charge and another session ends
-- **THEN** no history request runs until the user returns to History
+#### Scenario: Session that ends while the tab is shown
+- **WHEN** the vehicle is unplugged after 5000 Wh while the tab is open
+- **THEN** the session appears at the top without an action of the user
