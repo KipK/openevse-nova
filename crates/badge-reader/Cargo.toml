@@ -1,0 +1,16 @@
+[package]
+name = "badge-reader"
+version = "0.1.0"
+edition = "2021"
+description = "Badge reader interface, PN532 I2C driver and presentation filter (no_std, no alloc)"
+license = "GPL-3.0-only"
+
+[lints]
+workspace = true
+
+[dependencies]
+# The bus and delay traits of the async drivers, already in the firmware's lock file (design D7).
+embedded-hal-async = "1.0.0"
+
+[dev-dependencies]
+proptest = "1"

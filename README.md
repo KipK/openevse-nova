@@ -192,6 +192,7 @@ ESP32-S3 builds exist for the emulator used in CI. They are not a hardware targe
 | `crates/config/` | Configuration records, Wi-Fi policy, wall clock and SNTP client, as sans-IO logic |
 | `crates/nvs-map/` | Power-cut-safe record map in the `nvs` partition, shared by the firmware and `tools/nova-nvs` |
 | `crates/api/` | HTTP API v1 handlers, installer authentication, sessions, over-the-air update steps, web UI asset table |
+| `crates/badge-reader/` | `no_std`, allocation-free badge reader interface, PN532 I2C driver and held-badge filter |
 | `api/` | OpenAPI contract of the v1 API (`openapi.yaml`) and its checks |
 | `web-ui/` | The web UI (Svelte 5, French and English), embedded in the firmware. Has its own [README](web-ui/README.md) |
 | `ui/` | Early web UI mockups |
