@@ -15,7 +15,7 @@ Il vous faut la borne sous tension, un téléphone ou un ordinateur, et le nom e
 3. Appuyez sur **Commencer la configuration**.
 4. **Créer le mot de passe installateur** : de 6 à 32 caractères, sans accents. Notez-le : [un mot de passe perdu se récupère difficilement](#mot-de-passe-installateur-perdu).
 5. **Mot de passe du point d’accès** : pour remplacer `openevse`, saisissez votre mot de passe d’au moins 8 caractères et appuyez sur **Confirmer le changement de mot de passe**. Ou appuyez sur **Passer cette étape**.
-6. **Maximum installateur** : saisissez le **Courant maximal du circuit (A)**, par exemple `16`. Choisissez **Monophasé** ou **Triphasé** sous **Nombre de phases**. En cas de doute, demandez à l’électricien. Cochez **Je confirme la mise en service.** puis appuyez sur **Enregistrer**.
+6. **Maximum installateur** : réglez le **Courant maximal du circuit**, par exemple 16 A. Choisissez **Monophasé** ou **Triphasé** sous **Nombre de phases**. En cas de doute, demandez à l’électricien. Cochez **Je confirme la mise en service.** puis appuyez sur **Enregistrer**.
 
    Si une voiture est branchée, la charge peut démarrer environ 60 secondes plus tard.
 
@@ -23,7 +23,7 @@ Il vous faut la borne sous tension, un téléphone ou un ordinateur, et le nom e
 8. Notez les deux adresses affichées. Puis appuyez sur **Terminer : couper le réseau d’installation et ouvrir Nova sur mon réseau**.
 9. Si la page ne revient pas toute seule, reconnectez votre téléphone au Wi-Fi de la maison et ouvrez l’une des deux adresses.
 
-![L’étape où l’on saisit le courant maximal et le nombre de phases](../images/fr/setup.png)
+![L’étape où l’on règle le courant maximal et le nombre de phases](../images/fr/setup.png)
 
 ## Le mot de passe installateur
 

@@ -50,7 +50,10 @@ async function save(field: HTMLElement) {
   await fireEvent.click(within(field.closest('form')!).getByRole('button', { name: /^Save/ }));
   await advance(0);
 }
-function maximum() { return screen.getByLabelText<HTMLInputElement>('Maximum current of the circuit (A)'); }
+/** The slider of the circuit: position 0 is 6 A, then one per ampere. */
+function maximum() { return screen.getByRole<HTMLInputElement>('slider', { name: 'Maximum current of the circuit' }); }
+const shown = () => maximum().getAttribute('aria-valuetext');
+const choose = (amps: number) => fireEvent.input(maximum(), { target: { value: String(amps - 6) } });
 function snapshot(revision = 0, name = 'charging') {
   const state = stateFixture(name);
   return { ...state, installer: { ...state.installer, limits_rev: revision, system_rev: revision } };
@@ -166,23 +169,23 @@ it.each(['link_down', 'stalled'])('requires restart confirmation with %s', async
 
 it('scenario_limits_changed_by_another_installer', async () => {
   await start({ reads: [json(200, limit), json(200, { ...limit, max_current_ma: 24000 })] });
-  expect(maximum().value).toBe('32');
+  expect(shown()).toBe('32 A');
   fake.ws.last.sendState(snapshot(1));
   await advance(0);
   expect(writes('GET', limits)).toHaveLength(2);
-  expect(maximum().value).toBe('24');
+  expect(shown()).toBe('24 A');
   expect(screen.queryByRole('button', { name: /refresh/i })).toBeNull();
 });
 
 it('scenario_value_edited_while_it_changes_on_the_unit', async () => {
   await start({ reads: [json(200, limit), json(200, { ...limit, max_current_ma: 24000 })] });
-  await set(maximum(), '20');
+  await choose(20);
   fake.ws.last.sendState(snapshot(1));
   await advance(0);
-  expect(maximum().value).toBe('20');
-  expect(screen.getByText('Changed on the charger: 24')).toBeTruthy();
+  expect(shown()).toBe('20 A');
+  expect(screen.getByText('Changed on the charger: 24 A')).toBeTruthy();
   await open('Use the charger’s value');
-  expect(maximum().value).toBe('24');
+  expect(shown()).toBe('24 A');
 });
 
 it('scenario_reconnect_with_an_installer_page_open', async () => {
@@ -202,7 +205,7 @@ it('scenario_reconnect_with_an_installer_page_open', async () => {
 it('scenario_commissioning_during_a_link_loss', async () => {
   fake.http.on('PUT', limits, json(200, limit));
   await start({ name: 'link_down', reads: [json(200, { ...limit, max_current_ma: null })] });
-  await set(maximum(), '32');
+  await choose(32);
   expect(screen.getByText(/Vehicle presence is unknown.*60 seconds after the controller answers again/)).toBeTruthy();
   await fireEvent.submit(maximum().form!);
   expect(writes('PUT', limits)).toHaveLength(0);
@@ -220,11 +223,11 @@ it('scenario_installer_maximum_stored_during_a_stall', async () => {
   fake.http.on('PUT', limits, apiError(504, 'stored_apply_pending'));
   const pending = { ...limit, max_current_ma: 20000, apply_pending: true };
   await start({ name: 'stalled', reads: [json(200, limit), json(200, pending), json(200, { ...pending, apply_pending: false })] });
-  await set(maximum(), '20');
+  await choose(20);
   await save(maximum());
   expect(screen.getByText('Stored. Nova will apply it when it resumes updating.')).toBeTruthy();
   expect(writes('GET', limits)).toHaveLength(2);
-  expect(maximum().value).toBe('20');
+  expect(shown()).toBe('20 A');
   fake.ws.last.sendState(snapshot(1));
   await advance(1000);
   expect(screen.queryByText(/will apply it when/)).toBeNull();
@@ -234,19 +237,17 @@ it('scenario_installer_maximum_stored_during_a_stall', async () => {
 it('shows applied, not saved yet for an unsaved decrease', async () => {
   fake.http.on('PUT', limits, json(200, { ...limit, max_current_ma: 16000, saved: false }));
   await start();
-  await set(maximum(), '16');
+  await choose(16);
   await save(maximum());
   expect(screen.getByText('Applied, not saved yet.')).toBeTruthy();
 });
 
-it('shows the 422 invalid_field on the maximum current field', async () => {
+it('says the bounds after a 422 on the maximum current', async () => {
   fake.http.on('PUT', limits, apiError(422, 'invalid_field', { field: 'max_current_ma', min: 6000, max: 80000 }));
   await start();
-  await set(maximum(), '20');
+  await choose(20);
   await save(maximum());
-  expect(maximum().getAttribute('aria-invalid')).toBe('true');
-  const feedback = document.getElementById(maximum().getAttribute('aria-describedby')!)!;
-  expect(feedback.textContent).toBe('Enter a current between 6 and 80 A.');
+  expect(screen.getByText('Choose a current between 6 and 80 A.')).toBeTruthy();
 });
 
 it('validates D9 extra names and writes them alone on their own route', async () => {
@@ -398,9 +399,9 @@ it('keeps the stored maximum and pending state when its follow-up GET fails', as
   await start({ name: 'stalled', reads: [
     json(200, { ...limit, saved: false }), apiError(503, 'busy'), json(200, { ...pending, apply_pending: false }),
   ] });
-  await set(maximum(), '20');
+  await choose(20);
   await save(maximum());
-  expect(maximum().value).toBe('20');
+  expect(shown()).toBe('20 A');
   expect(screen.getByText('Stored. Nova will apply it when it resumes updating.')).toBeTruthy();
   expect(screen.getByText('Could not read the settings.')).toBeTruthy();
   expect(screen.queryByText('Applied, not saved yet.')).toBeNull();
@@ -456,7 +457,7 @@ it('scenario_defaulted_phase_count asks for a confirmation before saving', async
   // The installer record is unreadable: no maximum either, so this is a commissioning too.
   await start({ reads: [json(200, { ...limit, max_current_ma: null, phases_defaulted: true })] });
   expect(screen.getByText(/cannot read the saved limits/)).toBeTruthy();
-  await set(maximum(), '32');
+  await choose(32);
   await fireEvent.click(screen.getByRole('checkbox', { name: 'I confirm commissioning.' }));
   expect(within(maximum().form!).getByRole<HTMLButtonElement>('button', { name: 'Save' }).disabled).toBe(true);
   await fireEvent.submit(maximum().form!);
@@ -470,7 +471,7 @@ it('regression: a stored three-phase unit shows Three-phase and saving the maxim
   fake.http.on('PUT', limits, json(200, { ...limit, phases: 3, max_current_ma: 24000 }));
   await start({ reads: [json(200, { ...limit, phases: 3 })] });
   expect(screen.getByRole<HTMLInputElement>('radio', { name: 'Three-phase' }).checked).toBe(true);
-  await set(maximum(), '24');
+  await choose(24);
   await save(maximum());
   expect(JSON.parse(writes('PUT', limits)[0]!.body!)).toEqual({ max_current_ma: 24000, phases: 3 });
 });

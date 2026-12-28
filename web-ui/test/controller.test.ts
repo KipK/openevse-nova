@@ -92,6 +92,10 @@ async function start({ page, doc = settings(), state = {}, limits = {}, info = {
 
 const answer = (path: string, ...replies: Reply[]) => (http: FakeApi['http']) => { http.on('PUT', path, ...replies); };
 
+const slider = (name: string) => screen.getByRole<HTMLInputElement>('slider', { name });
+const shownAt = (name: string) => slider(name).getAttribute('aria-valuetext');
+const slide = (name: string, position: number) => fireEvent.input(slider(name), { target: { value: String(position) } });
+
 // The cable detection.
 
 it('turns the cable detection on without confirmation and shows it on only once read back', async () => {
@@ -129,15 +133,15 @@ it('shows a setting that cannot be changed without a control, and one the contro
   expect(has('Cable detection : On')).toBe(true);
   expect(has('This charger cannot change this setting.')).toBe(true);
   expect(has('Voltage level : Not available on this charger')).toBe(true);
-  expect(screen.queryByLabelText('Hardware maximum (A)')).toBeNull();
-  expect(screen.queryByLabelText('Controller maximum (A)')).toBeNull();
+  expect(screen.queryByRole('slider', { name: 'Hardware maximum' })).toBeNull();
+  expect(screen.queryByRole('slider', { name: 'Controller maximum' })).toBeNull();
 });
 
 it('disables every control while a vehicle is plugged in', async () => {
   await start({ page: 'electrical', state: { vehicle_connected: true } });
   expect(has('Unplug the vehicle first.')).toBe(true);
   expect(box('Cable detection').disabled).toBe(true);
-  expect(screen.getByLabelText<HTMLInputElement>('Controller maximum (A)').disabled).toBe(true);
+  expect(slider('Controller maximum').disabled).toBe(true);
 });
 
 it.each([
@@ -157,8 +161,9 @@ it.each([
 
 it('saves the controller maximum in mA', async () => {
   await start({ page: 'electrical', script: answer(controller, json(200, settings({ max_current_ma: { value: 24000 } }))) });
-  await fireEvent.input(screen.getByLabelText('Controller maximum (A)'), { target: { value: '24' } });
-  await click(within(screen.getByLabelText('Controller maximum (A)').parentElement!).getByRole('button', { name: /^Save/ }));
+  expect(button('Save – Controller maximum').disabled).toBe(true);
+  await slide('Controller maximum', 24 - 6);
+  await click(button('Save – Controller maximum'));
   expect(puts()).toEqual([{ max_current_ma: 24000 }]);
   expect(has('The controller limits the charge to 24 A.')).toBe(true);
 });
@@ -172,19 +177,41 @@ it.each([
   expect(has(message)).toBe(true);
 });
 
+// scenario_controller_slider: up to the lower of the installer maximum and the hardware maximum.
+it.each([[32000, 80000, 2, 32], [40000, 32000, 2, 32], [16500, 80000, 2, 16], [80000, 80000, 2, 80], [32000, null, 1, 24]])(
+  'bounds the controller maximum under an installer maximum of %i mA and a hardware maximum of %s mA at level %i', async (installer, hardware, level, top) => {
+    await start({ page: 'electrical', limits: { installer_max_ma: installer },
+      doc: settings({ max_current_ma: { value: 10000 }, hardware_max_current_ma: { value: hardware, changeable: false }, service_level: { value: level } }) });
+    expect(slider('Controller maximum').max).toBe(String(top - 6));
+  });
+
+// scenario_controller_above
+it('shows a controller maximum above its bound as it is, and comes back within it', async () => {
+  await start({ page: 'electrical', limits: { installer_max_ma: 16000 }, script: answer(controller, json(200, settings({ max_current_ma: { value: 16000 } }))) });
+  expect(shownAt('Controller maximum')).toBe('32 A');
+  expect(button('Increase: Controller maximum').disabled).toBe(true);
+  expect(button('Save – Controller maximum').disabled).toBe(true);
+  await click(button('Decrease: Controller maximum'));
+  await click(button('Save – Controller maximum'));
+  expect(puts()).toEqual([{ max_current_ma: 16000 }]);
+});
+
 it('offers the hardware maximum only when it can be set, and confirms it', async () => {
   await start({ page: 'electrical', script: answer(controller, json(200, settings({ hardware_max_current_ma: { value: 32000, changeable: false } }))) });
-  const input = screen.getByLabelText<HTMLInputElement>('Hardware maximum (A)');
-  expect(input.value).toBe('');
-  expect(has('The rating of the charger itself, not of the circuit.')).toBe(true);
-  await fireEvent.input(input, { target: { value: '32' } });
-  await click(within(input.parentElement!).getByRole('button', { name: /^Save/ }));
+  // scenario_hardware_slider: from the installer maximum to 79 A, and nothing to save before it is moved.
+  const save = button('Save – Hardware maximum');
+  expect([shownAt('Hardware maximum'), slider('Hardware maximum').max]).toEqual(['32 A', String(79 - 32)]);
+  expect(save.disabled).toBe(true);
+  expect(has('Never set. Choose the rating of the charger itself, not of the circuit.')).toBe(true);
+  await slide('Hardware maximum', 1);
+  await slide('Hardware maximum', 0);
+  await click(save);
   expect(group('Hardware maximum').textContent).toContain(
     '32 A for the charger’s hardware. It can never be changed again.');
   expect(puts()).toEqual([]);
   await click(within(group('Hardware maximum')).getByRole('button', { name: /^Save/ }));
   expect(puts()).toEqual([{ hardware_max_current_ma: 32000, confirm: 'hardware_max_current_ma' }]);
-  expect(screen.queryByLabelText('Hardware maximum (A)')).toBeNull();
+  expect(screen.queryByRole('slider', { name: 'Hardware maximum' })).toBeNull();
   expect(has('Hardware maximum : 32 A')).toBe(true);
 });
 
@@ -531,10 +558,9 @@ it('shows the maximum read again after an unknown outcome, not the typed one', a
     http.on('PUT', controller, apiError(504, 'outcome_unknown'))
       .on('GET', controller, json(200, settings()), json(200, settings({ max_current_ma: { value: 28000 } })));
   } });
-  const input = screen.getByLabelText<HTMLInputElement>('Controller maximum (A)');
-  await fireEvent.input(input, { target: { value: '24' } });
+  await slide('Controller maximum', 24 - 6);
   await click(button('Save – Controller maximum'));
-  expect(input.value).toBe('28');
+  expect(shownAt('Controller maximum')).toBe('28 A');
 });
 
 it('says that the read after a write failed', async () => {
@@ -559,7 +585,7 @@ it('reads a counter that is null just after a sync again', async () => {
 
 it('says what each maximum is for', async () => {
   await start({ page: 'electrical' });
-  expect(screen.getByLabelText('Maximum current of the circuit (A)')).toBeTruthy();
+  expect(slider('Maximum current of the circuit')).toBeTruthy();
   expect(has('Used by the charger when Nova does not control it.')).toBe(true);
 });
 
@@ -573,7 +599,7 @@ it('says nothing of the timer when the link is not ready', async () => {
 
 it('has no control and no claim for a hardware maximum that cannot be set', async () => {
   await start({ page: 'electrical', doc: settings({ hardware_max_current_ma: { value: 80000, changeable: false } }) });
-  expect(screen.queryByLabelText('Hardware maximum (A)')).toBeNull();
+  expect(screen.queryByRole('slider', { name: 'Hardware maximum' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Save – Hardware maximum' })).toBeNull();
   const row = document.getElementById('row-hardware_max_current_ma')!;
   expect(row.textContent!.trim()).toBe('Hardware maximum : 80 A');
@@ -582,16 +608,17 @@ it('has no control and no claim for a hardware maximum that cannot be set', asyn
 // Keyboard, focus and interruptions.
 
 it('saves with Enter, once however often it is asked', async () => {
-  await start({ page: 'electrical', script: answer(controller, { ...json(200, settings({ max_current_ma: { value: 24000 } })), delayMs: 1000 } as Reply) });
-  const input = screen.getByLabelText('Controller maximum (A)');
-  await fireEvent.input(input, { target: { value: '24' } });
+  const path = controller + '/calibration';
+  await start({ page: 'energy', script: answer(path, { ...json(200, answerFixture(path)), delayMs: 1000 } as Reply) });
+  const input = screen.getByLabelText('Scale factor');
+  await fireEvent.input(input, { target: { value: '230' } });
   await fireEvent.keyDown(input, { key: 'Enter' });
   await settle();
   await fireEvent.keyDown(input, { key: 'Enter' });
-  await fireEvent.click(button('Save – Controller maximum'));
+  await fireEvent.click(button('Save – Current calibration'));
   await advance(1000);
   await settle();
-  expect(puts()).toEqual([{ max_current_ma: 24000 }]);
+  expect(puts(path)).toHaveLength(1);
 });
 
 it.each(['Cancel', 'Turn off'])('gives the focus back to the row after %s', async action => {

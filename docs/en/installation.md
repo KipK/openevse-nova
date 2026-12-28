@@ -15,7 +15,7 @@ You need the charger powered on, a phone or computer, and the name and password 
 3. Press **Start setup**.
 4. **Create the installer password**: 6 to 32 characters, without accents. Note it down: [a lost password is hard to recover](#you-lost-the-installer-password).
 5. **Access-point password**: to replace `openevse`, type your own password of at least 8 characters and press **Confirm password change**. Or press **Skip this step**.
-6. **Installer maximum**: type the **Maximum current of the circuit (A)**, for example `16`. Choose **Single-phase** or **Three-phase** under **Phase count**. Ask the electrician if you are not sure. Tick **I confirm commissioning.** and press **Save**.
+6. **Installer maximum**: set the **Maximum current of the circuit**, for example 16 A. Choose **Single-phase** or **Three-phase** under **Phase count**. Ask the electrician if you are not sure. Tick **I confirm commissioning.** and press **Save**.
 
    If a car is plugged in, charging can start about 60 seconds later.
 
@@ -23,7 +23,7 @@ You need the charger powered on, a phone or computer, and the name and password 
 8. Note the two addresses shown. Then press **Finish: switch off the setup network and open Nova on my network**.
 9. If the page does not come back by itself, connect your phone to the home Wi-Fi and open one of the two addresses.
 
-![The setup step where you type the maximum current and choose the number of phases](../images/en/setup.png)
+![The setup step where you set the maximum current and choose the number of phases](../images/en/setup.png)
 
 ## The installer password
 

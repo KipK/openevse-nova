@@ -83,6 +83,9 @@ async function beginClaim() {
   expect(credentials.map(input => input.value)).toEqual(['', '']);
 }
 
+/** Position 0 is 6 A, then one per ampere. */
+const circuit = () => screen.getByRole<HTMLInputElement>('slider', { name: 'Maximum current of the circuit' });
+
 it('scenario_fresh_unit', async () => {
   const stored = setupSystemFixture();
   fake.http.on('GET', '/api/v1/state', json(200, state('unclaimed')))
@@ -110,13 +113,13 @@ it('scenario_fresh_unit', async () => {
   expect(sent('PUT', apPassword)[0]?.headers.authorization).toBe(`Bearer ${token}`);
   expect(heading('Installer maximum')).toBeTruthy();
   expect(screen.getByText(/Hardware maximum.* A/)).toBeTruthy();
-  await fireEvent.input(field('Maximum current of the circuit (A)'), { target: { value: '16' } });
+  await fireEvent.input(circuit(), { target: { value: '10' } });
   // scenario_commissioning_step: single-phase is preselected and three-phase can be chosen.
   expect(screen.getByRole<HTMLInputElement>('radio', { name: 'Single-phase' }).checked).toBe(true);
   expect(screen.getByRole<HTMLInputElement>('radio', { name: 'Three-phase' }).checked).toBe(false);
   expect(screen.getByText(/every phase of the charger with a balanced load.*per phase/)).toBeTruthy();
   expect(button('Save').disabled).toBe(true);
-  await fireEvent.submit(field('Maximum current of the circuit (A)').form!);
+  await fireEvent.submit(circuit().form!);
   expect(sent('PUT', limits)).toHaveLength(0);
   await fireEvent.click(screen.getByRole('checkbox', { name: 'I confirm commissioning.' }));
   await click('Save');
@@ -155,7 +158,7 @@ it('scenario_reload_mid_setup', async () => {
   expect(heading('Continue setup')).toBeTruthy();
   await logIn();
   expect(heading('Installer maximum')).toBeTruthy();
-  await fireEvent.input(field('Maximum current of the circuit (A)'), { target: { value: '16' } });
+  await fireEvent.input(circuit(), { target: { value: '10' } });
   await fireEvent.click(screen.getByRole('checkbox'));
   await click('Save');
   expect(heading('Connect to Wi-Fi')).toBeTruthy();
@@ -352,8 +355,8 @@ async function openCommissioning(name: string, result: Reply, ...rereads: Reply[
   await start(name);
   await logIn();
   expect(heading('Installer maximum')).toBeTruthy();
-  const maximum = field('Maximum current of the circuit (A)');
-  await fireEvent.input(maximum, { target: { value: '16' } });
+  const maximum = circuit();
+  await fireEvent.input(maximum, { target: { value: '10' } });
   return maximum;
 }
 
@@ -387,9 +390,24 @@ it('shows unknown vehicle presence and confirms storage during a controller link
   await click('Save');
   expect(screen.getByText(/Saved.*will use this maximum when it answers again/)).toBeTruthy();
   expect(heading('Installer maximum')).toBeTruthy();
-  expect(maximum.readOnly).toBe(true);
+  expect(maximum.disabled).toBe(true);
   expect(button('Continue').disabled).toBe(false);
   expect(sent('PUT', limits)).toHaveLength(1);
+});
+
+it('scenario_first_commissioning: starts at 6 A, and a move takes the confirmation back', async () => {
+  fake.http.on('GET', '/api/v1/state', json(200, state('claimed_uncommissioned')))
+    .on('GET', limits, json(200, emptyLimits)).on('PUT', limits, json(200, storedLimits));
+  await start('claimed_uncommissioned');
+  await logIn();
+  expect(circuit().getAttribute('aria-valuetext')).toBe('6 A');
+  expect(button('Save').disabled).toBe(true);
+  const confirm = screen.getByRole<HTMLInputElement>('checkbox', { name: 'I confirm commissioning.' });
+  await fireEvent.click(confirm);
+  await fireEvent.input(circuit(), { target: { value: '10' } });
+  expect([confirm.checked, button('Save').disabled]).toEqual([false, true]);
+  await fireEvent.submit(circuit().form!);
+  expect(sent('PUT', limits)).toHaveLength(0);
 });
 
 it('scenario_commissioning_warning_changes_after_confirmation', async () => {

@@ -119,7 +119,7 @@ for (const [width, height] of [[360, 640], [1280, 720]] as const) {
           await expect(page.locator('[id="access.firmware"]')).toBeVisible();
           await check(page, `access-${name}`, width);
           await page.goto('/#electrical');
-          await expect(page.getByLabel(french ? 'Courant maximal du circuit (A)' : 'Maximum current of the circuit (A)')).toHaveValue('32');
+          await expect(page.getByRole('slider', { name: french ? 'Courant maximal du circuit' : 'Maximum current of the circuit' })).toHaveValue('26');
           await check(page, `electrical-${name}`, width);
           await page.goto('/#safety');
           await expect(page.getByRole('checkbox')).toHaveCount(8);
@@ -205,13 +205,14 @@ test('the installer maximum: saved, then changed on the unit', async ({ page }) 
   const unit = await serve(page);
   await page.goto('/#electrical');
   await unlock(page, false);
-  const current = page.getByLabel('Maximum current of the circuit (A)');
-  await expect(current).toHaveValue('32');
-  await current.fill('16');
-  await current.press('Enter');
+  const current = page.getByRole('slider', { name: 'Maximum current of the circuit' });
+  // Position 0 is 6 A.
+  await expect(current).toHaveValue('26');
+  await current.fill('10');
+  await page.getByRole('button', { name: 'Save', exact: true }).first().click();
   await expect(page.getByText('Applied, not saved yet.')).toBeVisible();
-  await current.fill('20');
+  await current.fill('14');
   unit.changeLimit();
-  await expect(page.getByText('Changed on the charger: 24')).toBeVisible();
-  await expect(current).toHaveValue('20');
+  await expect(page.getByText('Changed on the charger: 24 A')).toBeVisible();
+  await expect(current).toHaveValue('14');
 });

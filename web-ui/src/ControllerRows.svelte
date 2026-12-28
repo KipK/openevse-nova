@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
+  import { amount, wholeAmps } from './Amount.svelte';
   import InstallerForm, { resourceLoading } from './InstallerForm.svelte';
   import { createController, selfTest, type Setting } from './lib/controller.svelte';
   import { t, formatNumber } from './lib/i18n.svelte';
@@ -93,6 +94,9 @@
     return t(installerWriteError(error));
   }
 
+  // The most the controller takes. At level 1 it does not give its hardware maximum, and takes 24 A.
+  const highest = $derived(controller.stored?.service_level?.value === 1 ? 24000
+    : Number(controller.stored?.hardware_max_current_ma?.value ?? 80000));
   const whole = (value: unknown) => typeof value === 'number' && Number.isInteger(value);
   const number = (input: HTMLInputElement) => Number.isNaN(input.valueAsNumber) ? undefined : input.valueAsNumber;
 </script>
@@ -114,14 +118,17 @@
   {@const change = setting.changeable}
   {#if name === 'max_current_ma' || name === 'hardware_max_current_ma'}
     {@const hardware = name === 'hardware_max_current_ma'}
-    {@const typed = name in draft ? draft[name] : hardware || value == null ? undefined : Number(value) / 1000}
-    {#if change}
-      {@render integer('ctl-' + name, label(name) + ' (A)', typed, next => draft[name] = next)}
+    {#if change && value != null}
+      <!-- The bounds of the API. A hardware maximum never set starts at the lowest, and is saved only once moved. -->
+      {@const currents = hardware ? wholeAmps(installerMax ?? 6000, 79000)
+        : wholeAmps(6000, Math.min(installerMax ?? 80000, highest))}
+      {@const chosen = Number(draft[name] ?? (hardware ? currents[0] : value))}
+      {@render amount(label(name), currents, 1000, chosen, amps, next => draft[name] = next, disabled)}
       {#if hardware}<p>{t('ctl.hardware_hint')}</p>{/if}
-      {@render save(name, Number(typed) * 1000, whole(typed) && (hardware || name in draft), hardware)}
+      {@render save(name, chosen, name in draft, hardware)}
     {:else}
       <p>{label(name)} : <strong>{value == null ? t('charge.missing') : amps(Number(value))}</strong></p>
-      {#if !hardware}<p>{t('ctl.fixed')}</p>{/if}
+      {#if !hardware && !change}<p>{t('ctl.fixed')}</p>{/if}
     {/if}
     {#if !hardware && value != null}<p>{t('ctl.standalone')}</p>{/if}
     {#if !hardware && value != null && installerMax != null && Number(value) !== installerMax}

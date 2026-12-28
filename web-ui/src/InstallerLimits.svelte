@@ -1,5 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
+  import { amount, wholeAmps } from './Amount.svelte';
   import InstallerForm, { saveButton } from './InstallerForm.svelte';
   import { t, formatNumber } from './lib/i18n.svelte';
   import { createLimits, installerWriteError } from './lib/system.svelte';
@@ -13,7 +14,10 @@
   const down = $derived(connection.latest?.link === 'down' || connection.latest?.link === 'unsupported');
   const vehicle = $derived(connection.health.layer === 'charger' ? connection.latest?.vehicle_connected : null);
   const hardwareMax = $derived(connection.health.currentHidden ? null : connection.latest?.limits.controller_max_ma);
-  const value = $derived(limits.value('max_current_ma'));
+  // What Nova accepts, whatever the charger: this is the circuit's own maximum. Never set, it starts at the lowest.
+  const currents = wholeAmps(6000, 80000);
+  const amps = (ma: number) => t('unit.amps', { value: formatNumber(ma / 1000) });
+  const value = $derived(limits.value('max_current_ma') ?? currents[0]);
   const invalid = $derived(limits.saveError?.details.field === 'max_current_ma');
   const phases = $derived(limits.value('phases') ?? 1);
   const phasesInvalid = $derived(limits.saveError?.details.field === 'phases');
@@ -30,12 +34,12 @@
 
   function edit(next: number) {
     confirmed = false;
-    limits.edit('max_current_ma', Number.isNaN(next) ? null : Math.round(next * 1000));
+    limits.edit('max_current_ma', next);
   }
 
   async function submit(event: SubmitEvent) {
     event.preventDefault();
-    if (disabled || limits.reading || completed || value == null || value < 6000 || value > 80000
+    if (disabled || limits.reading || completed
       || (commissioning && !confirmed) || (defaulted && !phasesConfirmed)) return;
     confirmed = false;
     phasesConfirmed = false;
@@ -45,14 +49,12 @@
 </script>
 
 <InstallerForm onsubmit={submit}>
-  <label for="installer-max">{t('installer.max')}</label>
-  <input id="installer-max" type="number" min="6" max="80" step="0.001" required {disabled} readonly={completed}
-    value={value == null ? '' : value / 1000}
-    aria-invalid={invalid} aria-describedby={invalid ? 'installer-max-error' : undefined}
-    oninput={event => edit(event.currentTarget.valueAsNumber)} />
+  {#if limits.stored}
+    {@render amount(t('installer.max'), currents, 1000, value, amps, edit, disabled || completed)}
+  {/if}
   {#if limits.changed('max_current_ma')}
     <p role="status">{t('system.changed_on_unit', {
-      value: limits.stored?.max_current_ma == null ? t('charge.missing') : formatNumber(limits.stored.max_current_ma / 1000),
+      value: limits.stored?.max_current_ma == null ? t('charge.missing') : amps(limits.stored.max_current_ma),
     })}</p>
     <button type="button" {disabled} onclick={() => { confirmed = false; limits.useStored('max_current_ma'); }}>
       {t('system.take_unit_value')}
@@ -75,7 +77,7 @@
   {/if}
 
   {#if advance}
-    <p>{t('setup.controller_max', { current: hardwareMax == null ? t('charge.missing') : t('unit.amps', { value: formatNumber(hardwareMax / 1000) }) })}</p>
+    <p>{t('setup.controller_max', { current: hardwareMax == null ? t('charge.missing') : amps(hardwareMax) })}</p>
   {/if}
   {#if commissioning}
     <p id="commission-warning" data-warning={vehicle === true ? 'vehicle' : undefined}>
@@ -94,12 +96,12 @@
     <p role="status">{t(down ? 'installer.saved_link' : 'installer.saved')}</p>
   {/if}
   {#if limits.saveError && limits.saveError.code !== 'stored_apply_pending'}
-    <p id="installer-max-error" role="status">{t(invalid ? 'installer.invalid_max' : phasesInvalid ? 'installer.invalid_phases' : installerWriteError(limits.saveError))}</p>
+    <p role="status">{t(invalid ? 'installer.invalid_max' : phasesInvalid ? 'installer.invalid_phases' : installerWriteError(limits.saveError))}</p>
   {/if}
   {#if completed}
     <button class="primary" type="button" {disabled} onclick={advance}>{t('setup.continue')}</button>
   {:else}
-    {@render saveButton(disabled || limits.reading || value == null || commissioning && !confirmed || defaulted && !phasesConfirmed, limits.saving)}
+    {@render saveButton(disabled || limits.reading || commissioning && !confirmed || defaulted && !phasesConfirmed, limits.saving)}
   {/if}
 </InstallerForm>
 

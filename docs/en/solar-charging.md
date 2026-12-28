@@ -41,7 +41,7 @@ Your settings can also [allow extra grid power](#accepted-grid-power), even at n
 The settings pages ask for the installer password, unless you [left them open](installation.md#choose-which-pages-ask-for-the-password).
 
 1. [Connect your electricity meter to Nova](home-meter.md). To track surplus, the reading must show both imports and exports.
-2. **Check the charger's limits.** In **Settings** > **Electrical installation**, check **Maximum current of the circuit (A)** and **Phase count**, then **Save**.
+2. **Check the charger's limits.** In **Settings** > **Electrical installation**, check **Maximum current of the circuit** and **Phase count**, then **Save**.
 3. Open **Settings** > **Solar** and turn on **Enable solar charging**.
 4. Choose **What Nova follows**: see [Which choice for your home](#which-choice-for-your-home).
 5. With a home battery, set **Home battery**: see [Home battery](#home-battery). Leave the other settings as they are, and press **Save**.
