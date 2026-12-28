@@ -39,7 +39,7 @@ Tap the same badge again to stop a charge or cancel a pending start, even before
 | Grant, eligible badge, anything else, whatever gates are closed, link down, stale state, latch or late tap included | stop |
 | Grant, other badge | ignored |
 
-Eligible is the granting badge, or any known one for a remote grant. A stop is never refused nor lost: with the link down, permission and Boost end at once and the pause follows when the link returns. While the relay may still be closed (0x01 to 0x03, a pause sent and not yet answered) a tap is a stop, as for the front button.
+Eligible is the granting badge, or any known one for a remote grant. A stop is never refused nor lost: with the link down, permission and Boost end at once and the pause follows when the link returns. While the relay may still be closed (0x01 to 0x03, a pause sent and not yet answered) a tap is a stop, as for the front button. A wake that Nova has not read yet cannot count: in a user pause the tap is then a start, which changes nothing at the relay, and the next tap stops the charge.
 
 ### 3. Compose with charging policy
 

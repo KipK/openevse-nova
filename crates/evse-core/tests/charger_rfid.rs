@@ -13,7 +13,7 @@ use evse_core::charger::{
     RfidAccess, RfidPolicy, TapEffect, MIN_OFF_MS,
 };
 use evse_core::constraints::{ControllerTarget, Gate, Gates};
-use link_support::{without_boot_notice, FakeController, Override};
+use link_support::{without_boot_notice, FakeController, FrontButton, Override};
 use rapi::link::{ConsoleRefused, ConsoleResult, Health};
 use TapEffect::{Ignored, Started, Stopped};
 
@@ -283,6 +283,60 @@ fn scenario_after_plug_in_during_a_user_pause() {
     let from = house.h.sent.len();
     assert_eq!(house.h.tap(A), Started);
     house.starts_once(from, 1_000);
+}
+
+/// The user pauses a car that already sleeps, and the front button, still the controller's, wakes it
+/// before Nova reads that sleep again. Nova cannot tell which came first: it keeps the pause and
+/// stops the car at once. The driver sees a paused car, and the tap starts it.
+#[test]
+fn scenario_tap_after_a_wake_that_nova_undid() {
+    let mut ctl = car();
+    ctl.button = FrontButton::Kept;
+    let mut house = needing(ctl, Mode::Normal, DAY, at(0, 12, 0));
+    let from = house.h.sent.len();
+    assert_eq!(house.h.tap(A), Started);
+    house.starts_once(from, 1_000);
+    assert_eq!(house.h.tap(A), Stopped);
+    house.run(5_000);
+    // Deferred by the off time.
+    assert_eq!(house.h.tap(A), Started);
+    house.h.advance(1);
+    house.command(Command::Pause);
+    let line = house.h.ctl.wake_by_itself(house.h.now);
+    house.h.inject(&line);
+    house.h.advance(1_000);
+    let stopped_ms = house.h.now;
+    assert_eq!((house.h.ctl.state, house.h.status()), (0xFE, BY_USER));
+    let from = house.h.sent.len();
+    assert_eq!(house.h.tap(A), Started);
+    house.starts_once(from, MIN_OFF_MS);
+    assert!(house.first_wake(from).unwrap() + 1_000 >= stopped_ms + MIN_OFF_MS);
+    assert_eq!(house.h.tap(A), Stopped);
+    needs_a_new_tap(&mut house);
+}
+
+/// The car wakes by itself in a pause and the report is lost: for Nova it still sleeps, and the tap
+/// is a start. The relay stays as it is, and the next tap stops the charge.
+#[test]
+fn scenario_tap_after_a_wake_that_nova_has_not_read() {
+    let mut ctl = car();
+    ctl.button = FrontButton::Kept;
+    let mut house = needing(ctl, Mode::Normal, DAY, at(0, 12, 0));
+    let from = house.h.sent.len();
+    assert_eq!(house.h.tap(A), Started);
+    house.starts_once(from, 1_000);
+    house.command(Command::Pause);
+    house.run(RESTED_MS);
+    let _lost = house.h.ctl.wake_by_itself(house.h.now);
+    let changes = house.h.ctl.transitions.len();
+    assert_eq!(house.h.status(), BY_USER);
+    assert_eq!(house.h.tap(A), Started);
+    house.run(60_000);
+    assert!(house.is_charging());
+    assert_eq!(house.h.access(), RfidAccess::Granted);
+    assert_eq!(house.h.ctl.transitions.len(), changes);
+    assert_eq!(house.h.tap(A), Stopped);
+    needs_a_new_tap(&mut house);
 }
 
 #[test]

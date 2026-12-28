@@ -651,6 +651,7 @@ impl ChargerHarness {
                 Command::Pause if !was_off => {
                     self.decision.paused();
                     self.pauses.push(self.now);
+                    self.badges.paused();
                     self.drop_pending_stop_resumes();
                 }
                 Command::Pause => {}
@@ -1270,6 +1271,7 @@ impl ChargerHarness {
                 } => {
                     self.decision.paused();
                     self.pauses.push(self.now);
+                    self.badges.paused();
                     self.forget_button_resumes();
                     self.drop_pending_stop_resumes();
                 }

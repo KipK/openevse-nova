@@ -57,6 +57,15 @@ struct Truth {
     booted_ms: u64,
 }
 
+/// The last user pause, by the readings: a local wake ends it only if Nova read a sleep after the
+/// pause and then the wake. Else Nova undoes the wake: it may have come before the pause.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PauseRead {
+    Ended,
+    Taken,
+    Asleep,
+}
+
 #[derive(Clone, Debug)]
 pub struct Badges {
     policy: RfidPolicy,
@@ -72,6 +81,7 @@ pub struct Badges {
     /// The last reading, and whether a wake sent or begun before it may still close the relay.
     read: Option<Observed<u8>>,
     wake_unread: bool,
+    pause: PauseRead,
     pub started: usize,
     pub stopped: usize,
     pub remote: usize,
@@ -95,6 +105,7 @@ impl Default for Badges {
             starting: false,
             read: None,
             wake_unread: false,
+            pause: PauseRead::Ended,
             started: 0,
             stopped: 0,
             remote: 0,
@@ -150,6 +161,11 @@ impl Badges {
         self.starting = false;
         self.read = None;
         self.wake_unread = false;
+        self.pause = PauseRead::Ended;
+    }
+
+    pub(super) fn paused(&mut self) {
+        self.pause = PauseRead::Taken;
     }
 
     pub(super) fn wake_sent(&mut self) {
@@ -175,6 +191,13 @@ impl Badges {
             return;
         }
         let before = core::mem::replace(&mut self.read, read).map(|o| o.value);
+        match (self.pause, read.map(|o| o.value)) {
+            (PauseRead::Taken, Some(0xFE)) => self.pause = PauseRead::Asleep,
+            (PauseRead::Asleep, Some(0x01..=0x03)) if before == Some(0xFE) => {
+                self.pause = PauseRead::Ended;
+            }
+            _ => {}
+        }
         match read.map(|o| o.value) {
             Some(0x01..=0x03 | 0xFE) if !wake_waits => self.wake_unread = false,
             Some(0x04..=0x11) => self.wake_unread = true,
@@ -431,6 +454,7 @@ impl ChargerHarness {
         // it: the driver acts on what is shown.
         let only_a_resume = before.status == EXTERNAL
             || self.user_pause_truth().is_some()
+            || self.user_pause_read()
             || self.external_stop_held()
             || self.limit.reached();
         if may_start && asleep && only_a_resume {
@@ -438,6 +462,12 @@ impl ChargerHarness {
         } else {
             TapEffect::Stopped
         }
+    }
+
+    /// The last user pause as Nova can know it, see [`PauseRead`].
+    fn user_pause_read(&self) -> bool {
+        let resumed = |p: &u64| self.resumes.iter().any(|r| r >= p);
+        self.badges.pause != PauseRead::Ended && self.pauses.last().is_some_and(|p| !resumed(p))
     }
 
     /// `before`: the state that the start found.
