@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Badge settings on Access
-Access SHALL show reader status, the two switches and the badge names with Add and Remove in English and French. Add SHALL guide the user through presenting, naming and saving or cancelling, and show the remaining time. Enabling remote start SHALL require confirmation that anyone on the local network can start without a badge, and that accepted MQTT commands can do so too.
+Access SHALL show reader status, the two switches and the badge names with Add and Remove in English and French. Add SHALL ask for a name, then for the badge, show the remaining time and allow cancelling. Enabling remote start SHALL require confirmation that anyone on the local network can start without a badge, and that accepted MQTT commands can do so too.
 
 #### Scenario: Confirm the scope
 - **WHEN** the installer turns on remote start and dismisses the warning
@@ -9,7 +9,7 @@ Access SHALL show reader status, the two switches and the badge names with Add a
 
 #### Scenario: Already enrolled
 - **WHEN** the reader reports a known badge during Add
-- **THEN** the page explains that it already exists and offers no duplicate save
+- **THEN** the page explains that it already exists and adds nothing
 
 #### Scenario: Broken reader
 - **WHEN** the reader fails

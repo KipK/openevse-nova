@@ -11,6 +11,10 @@ When Nova writes the display, the first line SHALL distinguish a badge wait from
 - **WHEN** the reader fails while the badge prompt is shown
 - **THEN** the first line reports an RFID error in place of the prompt
 
+#### Scenario: Reader lost during a charge
+- **WHEN** the reader fails during an authorized charge
+- **THEN** the display keeps showing the charge
+
 #### Scenario: Controller fault
 - **WHEN** the controller reports a fault during the badge wait
 - **THEN** the controller owns the display and the LEDs show steady red

@@ -47,7 +47,7 @@ The granting badge, or any known badge for a remote grant, SHALL stop a running 
 - **THEN** A still owns the grant and presenting A again requests a pause
 
 ### Requirement: Permission ends with the connection
-Nova SHALL forget permission on confirmed unplug, granting badge removal, loss of the controller link, stale controller state, controller reboot or any Nova restart. No restored meter, setting or pause hand-over SHALL grant access. Changing the required setting SHALL clear permission. Turning off remote start SHALL revoke a remote grant.
+Nova SHALL forget permission on confirmed unplug, granting badge removal, controller reboot or any Nova restart. A cut of the controller link or a stale state SHALL keep it, and the unplug rule SHALL decide again from fresh readings. No restored meter, setting or pause hand-over SHALL grant access. Changing the required setting SHALL clear permission. Turning off remote start SHALL revoke a remote grant.
 
 #### Scenario: Two vehicles
 - **WHEN** the existing session rule confirms unplug during a scheduled wait and another car arrives
@@ -57,9 +57,21 @@ Nova SHALL forget permission on confirmed unplug, granting badge removal, loss o
 - **WHEN** Nova starts after an update, power cut or reset with a grant previously active
 - **THEN** its first target with RFID required is pause even with a valid hand-over
 
-#### Scenario: Lost observation
-- **WHEN** the link drops, state goes stale or the controller restarts while the vehicle could be changed
-- **THEN** resynchronizing alone cannot restore access
+#### Scenario: Short link cut
+- **WHEN** the link drops during a badge-started charge and returns with the car still connected and no controller reboot
+- **THEN** the permission is kept and no new tap is needed
+
+#### Scenario: Unplugged during a link cut
+- **WHEN** the link returns and fresh readings confirm that the car left
+- **THEN** permission ends and the next car needs its own
+
+#### Scenario: Controller restarted
+- **WHEN** the controller reboots during a badge-started charge, seen at once or after a link cut
+- **THEN** permission ends and a new tap is needed
+
+#### Scenario: Pause and Resume in the app
+- **WHEN** remote start is off and a user pauses a badge-started charge in the app, then resumes it with the car still connected
+- **THEN** the charge resumes on the permission already given
 
 ### Requirement: Only an explicit remote Resume may substitute for a badge
 Remote start SHALL default off. When enabled with access required, only an accepted HTTP Resume or non-retained MQTT charge_enabled ON with commands enabled SHALL grant access without a badge, for a vehicle already seen connected with fresh data and a working reader. Refusal SHALL change nothing. A remote grant SHALL also allow local badge control for this connection.
@@ -84,35 +96,47 @@ Remote start SHALL default off. When enabled with access required, only an accep
 - **WHEN** remote start is enabled and a vehicle is plugged in, the mode changes from Off, a slot opens or Boost is requested without permission
 - **THEN** none grants access and Boost cannot start
 
-### Requirement: Enrollment holds one badge in memory
-One installer page SHALL have 60 s from Add to present and explicitly save one new badge. Enrollment taps SHALL never operate the charger. A known badge SHALL end the scan as already known. Cancellation, session loss, reader failure, expiry or restart SHALL discard the draft. A second page SHALL NOT take over.
+### Requirement: A named badge is added by presenting it
+After the installer gives a valid unused name, Nova SHALL wait 60 s for a badge and store the first new one under that name at once. Taps during the wait SHALL never operate the charger. A known badge SHALL end the wait as already known. Cancellation, reader failure, expiry or restart SHALL end it with nothing stored. A second wait SHALL be refused while one runs.
 
-#### Scenario: Two tabs
-- **WHEN** two tabs share a login and the first starts enrollment
-- **THEN** the second cannot start, save or cancel that scan
+#### Scenario: Add one
+- **WHEN** the installer enters a name and presents a new badge 20 s later
+- **THEN** the badge is stored under that name without another action and the same tap starts no charge
 
-#### Scenario: Page gone
-- **WHEN** a badge is presented and the page disappears before Save
-- **THEN** nothing is stored and another page can start at 60 s
+#### Scenario: Two pages
+- **WHEN** a second page starts an addition while the first waits
+- **THEN** it is refused and the first goes on
+
+#### Scenario: Nobody comes
+- **WHEN** no badge is presented for 60 s
+- **THEN** nothing is stored and another addition can start
 
 #### Scenario: Known badge during enrollment
 - **WHEN** the badge that authorized the car is presented during Add
 - **THEN** the page reports it already known and the charge continues
 
-### Requirement: Reader failure closes access
-When access is required, a missing or failed reader SHALL close the gate, revoke permission and report the failure. Nova SHALL treat 2 s without a completed poll as failure and retry after 5 s without delaying control or networking. A held badge SHALL count once and SHALL require removal before a new presentation, including after boot or recovery. A broken reader SHALL NOT prevent an installer from turning the requirement off.
+### Requirement: Reader failure prevents new starts only
+With access required, a missing or failed reader SHALL be reported and SHALL prevent any new permission, a remote one included. It SHALL NOT end a permission already given. Nova SHALL report a failure after 10 s without a completed poll and retry every 5 s without delaying control or networking. A held badge SHALL count once and SHALL be removed before a new presentation, also after boot or recovery. An installer SHALL still be able to turn the requirement off.
 
 #### Scenario: No reader
-- **WHEN** required access starts without a reader or the bus stops answering during charging
+- **WHEN** Nova starts with access required and no reader, and a car is plugged in
 - **THEN** the target is pause, remote start cannot grant permission and Access remains usable
 
+#### Scenario: Reader lost during a charge
+- **WHEN** the reader stops answering during a badge-started charge
+- **THEN** the charge goes on, Access reports the failure, and after unplug the next car cannot start until the reader works
+
+#### Scenario: Reader lost before the slot
+- **WHEN** a badge was accepted in the evening, the reader fails, and the slot opens at 22:00
+- **THEN** the charge starts
+
 #### Scenario: Stuck line
-- **WHEN** the worker stops completing polls on a stuck bus
-- **THEN** after 2 s permission is lost and the 5 s retry interval leaves network requests and control responsive
+- **WHEN** a bus line stays stuck for an hour
+- **THEN** the failure is reported within 10 s, each retry ends, and network requests and control keep their timing bounds
 
 #### Scenario: Reader returns
-- **WHEN** a reader returns with a known badge still on it
-- **THEN** the failure clears but the gate stays closed until a new grant
+- **WHEN** a reader returns with a known badge still on it and no permission was given
+- **THEN** the failure clears but the gate stays closed until the badge is removed and presented again
 
 #### Scenario: Repeated polls
 - **WHEN** a badge stays in the field through ten polls
