@@ -379,7 +379,7 @@ A scan request SHALL never wait for the radio owner: it SHALL be refused at once
 - **THEN** the answer is 503 `scan_failed`, not an empty list
 
 ### Requirement: State carries the installer resource revisions
-The state SHALL include `installer.limits_rev`, `installer.system_rev`, `installer.shedding_rev` and `installer.solar_rev`, counters that start at 0 at boot and increase whenever the `GET /api/v1/installer/limits`, `.../system`, `.../shedding` or `.../solar` document would change, `system_rev` also when `.../voltage` or `.../host-names` would; a change counts as a state change for the stream. No stream message SHALL carry the fields of those documents named in the scenario below.
+The state SHALL include `installer.limits_rev`, `installer.system_rev`, `installer.shedding_rev` and `installer.solar_rev`, counters that start at 0 at boot and increase whenever the `GET /api/v1/installer/limits`, `.../system`, `.../shedding` or `.../solar` document would change, `system_rev` also when `.../voltage`, `.../host-names` or `.../led` would; a change counts as a state change for the stream. No stream message SHALL carry the fields of those documents named in the scenario below.
 
 #### Scenario: Limits stored by another client
 - **WHEN** an installer stores a new installer maximum
@@ -391,11 +391,15 @@ The state SHALL include `installer.limits_rev`, `installer.system_rev`, `install
 
 #### Scenario: Installer data stays off the stream
 - **WHEN** every kind of stream message is rendered with the installer resources at their widest
-- **THEN** none contains the field `max_current_ma`, `phases`, `phases_defaulted`, `saved`, `apply_pending`, `nominal_voltage_mv`, `extra_host_names`, `wifi_psk_set`, `sntp_server`, `controller_total_wh`, `import_wh`, `import_allowed`, `current_limit_ma`, `refresh_delay_s`, `rise_filter_s`, `accepted_grid_power_w` or `hold_s` (the `info` message keeps its own `hostname`, `phases` and station SSID)
+- **THEN** none contains the field `max_current_ma`, `phases`, `phases_defaulted`, `saved`, `apply_pending`, `nominal_voltage_mv`, `extra_host_names`, `wifi_psk_set`, `sntp_server`, `controller_total_wh`, `import_wh`, `import_allowed`, `current_limit_ma`, `refresh_delay_s`, `rise_filter_s`, `accepted_grid_power_w`, `hold_s`, `brightness_pct`, `rest_brightness_pct` or `rest_delay_s` (the `info` message keeps its own `hostname`, `phases` and station SSID)
 
 #### Scenario: Shared refresh delay
 - **WHEN** an installer stores solar settings with another refresh delay
 - **THEN** every stream client receives, within 1000 ms, a state whose `installer.solar_rev` and `installer.shedding_rev` are both higher than before
+
+#### Scenario: LED settings stored by another client
+- **WHEN** an installer stores another brightness, another rest brightness or another rest delay
+- **THEN** every stream client receives, within 1000 ms, a state whose `installer.system_rev` is higher than before
 
 ### Requirement: The event stream carries the unit information
 The event stream SHALL send each client a message `{"type":"info","info":…}` holding the `GET /api/v1/info` document, right after the first state of every connection, and again when that document changes, at most once per 5000 ms per client.
@@ -1037,7 +1041,7 @@ The state SHALL include `limits.temperature_ma`: the current applied by the cont
 - **THEN** the state is still sent whole
 
 ### Requirement: Open pages resource
-`PUT /api/v1/installer/access` SHALL take `open_pages`, a list of names among `schedule`, `solar`, `shedding`, `vehicle`, `network`, `mqtt`, `measurements`, `energy` and `firmware`, and `current_pin`. It SHALL answer 200 once stored. Any other name SHALL be refused with 422 "invalid_field" naming `open_pages`, and nothing stored.
+`PUT /api/v1/installer/access` SHALL take `open_pages`, a list of names among `schedule`, `solar`, `shedding`, `vehicle`, `network`, `mqtt`, `measurements`, `energy`, `display` (the page Light) and `firmware`, and `current_pin`. It SHALL answer 200 once stored. Any other name SHALL be refused with 422 "invalid_field" naming `open_pages`, and nothing stored.
 
 #### Scenario: Two pages opened
 - **WHEN** an installer session puts {"open_pages": ["schedule", "solar"], "current_pin": "482916"}
@@ -1151,3 +1155,22 @@ During the random delay of a start, `schedule.in_slot` SHALL be false. Before th
 #### Scenario: During the delay
 - **WHEN** it is 22:05 the same evening, then 22:17
 - **THEN** `in_slot` is false and `next_minute` 2777, then `in_slot` is true and `next_minute` 3240
+
+### Requirement: LED resource
+`GET` and `PUT /api/v1/installer/led` SHALL read and store `brightness_pct`, `rest_brightness_pct` and `rest_delay_s`, all three required, on the page Light: without an open page they SHALL need an installer session. A `PUT` SHALL answer 200 with the stored document once it is stored, and apply without a restart. A value out of range SHALL answer 422 `invalid_field` with its name and change nothing.
+
+#### Scenario: Stored and applied
+- **WHEN** an installer session puts a brightness of 20 %, a rest brightness of 5 % and a delay of 120 s
+- **THEN** the response is 200 with these values, `GET` returns them, and the LEDs change without a restart
+
+#### Scenario: Out of range
+- **WHEN** an installer session puts a brightness of 101 %, a rest brightness of 101 %, or a delay of 9 s or 3601 s
+- **THEN** the response is 422 with field "brightness_pct", "rest_brightness_pct" or "rest_delay_s", and nothing changes
+
+#### Scenario: Page protected, then open
+- **WHEN** a client without a token reads and writes the resource, before and after the installer opens Light
+- **THEN** both answers are 401 before, and 200 after
+
+#### Scenario: Storage failure
+- **WHEN** the write fails
+- **THEN** the response is 503 "storage_error" and the settings before stay in force

@@ -127,7 +127,7 @@ Persistent controller current, hardware maximum, heartbeat-acknowledge, cable de
 - **THEN** the build fails
 
 ### Requirement: The installer chooses which pages ask for the password
-Nova SHALL keep a set of open pages among Schedule, Solar, Load shedding, Vehicle, Network, MQTT, Measurements, Energy counter and Firmware. By default only Schedule SHALL be open. The routes of an open page SHALL need no session: where another requirement asks for an installer session on such a route, the open page stands for it.
+Nova SHALL keep a set of open pages among Schedule, Solar, Load shedding, Vehicle, Network, MQTT, Measurements, Energy counter, Light and Firmware. By default only Schedule SHALL be open. The routes of an open page SHALL need no session: where another requirement asks for an installer session on such a route, the open page stands for it.
 
 #### Scenario: Load shedding opened
 - **WHEN** Load shedding is open and a client without a token puts valid shedding settings
@@ -145,16 +145,20 @@ Nova SHALL keep a set of open pages among Schedule, Solar, Load shedding, Vehicl
 - **WHEN** a client sends an expired token to a route of an open page
 - **THEN** the request is processed as without a token
 
+#### Scenario: Light on an updated unit
+- **WHEN** a unit whose nine other pages were open is updated to an image with the page Light, and a client without a token reads or writes `installer/led`
+- **THEN** each response is 401 "unauthorized", and the nine pages stay open
+
 ### Requirement: Three pages always ask for the password
 Access, Electrical installation and Safety SHALL never be open. Their routes SHALL need a live session whatever is stored: the installer limits, the nominal voltage, `installer/controller`, the extra host names, the choice of the open pages, the password change, the factory reset and the debug console commands.
 
 #### Scenario: Every other page open
-- **WHEN** all nine pages are open and a client without a token reads or writes `installer/limits`, `installer/voltage`, `installer/controller` or `installer/host-names`, or writes `installer/access`
+- **WHEN** all ten pages that can be open are and a client without a token reads or writes `installer/limits`, `installer/voltage`, `installer/controller` or `installer/host-names`, or writes `installer/access`
 - **THEN** each response is 401 "unauthorized" and nothing changes
 
 #### Scenario: Stored choice with unknown pages
 - **WHEN** the stored choice has every bit set, those of no known page included
-- **THEN** the nine pages are open and the routes of the three others still answer 401
+- **THEN** the ten pages are open and the routes of the three others still answer 401
 
 ### Requirement: Each route belongs to pages in one table
 Every route that is not open to all SHALL name the pages that give access to it, and a write that stores a setting SHALL name one at most. A read MAY name several when the pages show it. A resource SHALL NOT hold settings of a page that can be open together with settings of a page that cannot.
