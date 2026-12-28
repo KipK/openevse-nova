@@ -952,6 +952,9 @@ impl ChargerHarness {
         let (body, _) = parse_frame(frame.as_bytes());
         if self.ch.console_send_by().is_some() {
             self.check_console_frame(&body);
+            if body == "FE" {
+                self.badges.wake_begins();
+            }
             self.console_sent.push(Sent {
                 at_ms: self.now,
                 body,
@@ -1008,6 +1011,9 @@ impl ChargerHarness {
             if !at.is_empty() {
                 self.receive(&at);
             }
+        }
+        if is_fe || is_sb {
+            self.badges.wake_begins();
         }
         let asleep_read = self.ch.link().snapshot().state.map(|o| o.value) == Some(0xFE);
         if is_fe || (is_sb && !is_unlock && !asleep_read) {
@@ -1196,7 +1202,7 @@ impl ChargerHarness {
         }
         self.forget_undoable_after_an_active_read();
         let state = self.ch.state(self.now);
-        self.badges.follow(&state, self.now);
+        self.follow_badges(&state);
         let closed = !state.closed.is_empty();
         let cancels = self.decision.cancels_the_start(&self.ch, self.now);
         if !cancels && (self.only_waits() || self.badges.start_waits(state.closed)) {
@@ -1269,7 +1275,6 @@ impl ChargerHarness {
                 }
                 EventKind::ControllerRebooted { .. } => {
                     self.decision.start_ended();
-                    self.badges.rebooted();
                     // An event read late may be about an earlier boot.
                     self.boot_to_judge = (!late).then_some(self.ctl.boots);
                 }

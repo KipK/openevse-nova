@@ -632,7 +632,8 @@ impl Charger {
 
     /// The access policy, the reader's health and a tap (`m4-rfid` D2, D7): core 1 gives what core 0
     /// shares at every control turn and before each command. A change of the flags or a removed
-    /// badge ends the permission that depends on it in this call, before the tap is judged. Returns what the tap did.
+    /// badge ends the permission that depends on it in this call, before the tap is judged. Returns
+    /// what the tap did.
     pub fn observe_rfid(&mut self, now_ms: u64, input: &RfidInput) -> Option<TapEffect> {
         self.begin(now_ms);
         let moved = self.rfid.take(input);
@@ -758,7 +759,7 @@ impl Charger {
                 };
                 self.button_resume_undo = None;
                 if grants {
-                    self.rfid.grant(Holder::Remote, now);
+                    self.rfid.grant(Holder::Remote, now, true);
                 }
                 self.end_reached_limit();
                 if resumes {
@@ -1381,7 +1382,6 @@ impl Charger {
     /// Resolve and decide the start policy at `now_ms` (no target handed to the link).
     fn evaluate(&mut self) {
         let now = self.now_ms;
-        self.rfid.follow(now, self.vehicle_seen());
         if self.user.expire(now) {
             self.settings_changed();
         }
@@ -1655,13 +1655,15 @@ impl Charger {
             && self.link.health() == Health::Up
             && self.resolution.controller_fault != FaultStatus::Stale
             && self.now_ms.saturating_sub(tap.at_ms) <= TAP_MAX_AGE_MS
-            && self.rfid.reader_ready(self.now_ms)
+            && self.rfid.can_read_badges(self.now_ms)
     }
 
-    /// Only a resume ends the pause, and the relay is open: with it still closed, a tap is a stop.
+    /// Only a resume ends the pause, and the relay is open: with it still closed, or a wake whose
+    /// outcome is not read yet, a tap is a stop.
     fn asleep_until_a_resume(&self) -> bool {
         let state = self.link.snapshot().state.map(|o| o.value);
         matches!(state, Some(STATE_SLEEPING | STATE_BOOT))
+            && !self.run.wake_unread()
             && (self.run.user_pause()
                 || self.run.external_stop
                 || self.user.session_limit_reached())
@@ -1681,7 +1683,9 @@ impl Charger {
             return false;
         };
         self.button_resume_undo = None;
-        self.rfid.grant(Holder::Badge(tap.slot), tap.at_ms);
+        let vehicle_seen = self.vehicle_seen();
+        self.rfid
+            .grant(Holder::Badge(tap.slot), tap.at_ms, vehicle_seen);
         self.end_reached_limit();
         if resumes {
             self.decide_resume(self.only_a_start_keeps());
@@ -1693,19 +1697,23 @@ impl Charger {
     /// A badge start is a resume judged with its permission, and that waits for the current as it
     /// does for the schedule. The minimum off time defers it. `Ok(false)`: nothing to resume. Pure.
     fn badge_check(&self) -> Result<bool, Rejected> {
-        let waits = [Gate::Rfid, Gate::Schedule, Gate::BelowMinimum];
-        let closed = waits
-            .into_iter()
-            .fold(self.resolution.closed, Gates::without);
-        let r = Resolution {
-            closed,
-            ..self.resolution
-        };
-        match self.resume_check(&r) {
+        let r = &self.resolution;
+        let closed = r.closed.without(Gate::Schedule).without(Gate::BelowMinimum);
+        match self.permitted_resume_check(&Resolution { closed, ..*r }) {
             Err(Rejected::TooSoon { .. }) => Ok(true),
-            // The `$FS` of the gate may be sent and not read yet.
-            Ok(false) => Ok(self.run.too_soon_s(self.now_ms) > 0),
             answer => answer,
+        }
+    }
+
+    /// [`Charger::resume_check`] as if the permission were given. The gate may have closed with its
+    /// `$FS` sent and not read yet: like a reached limit, the minimum off time counts all the same.
+    /// Pure.
+    fn permitted_resume_check(&self, r: &Resolution) -> Result<bool, Rejected> {
+        let closed = r.closed.without(Gate::Rfid);
+        let resumes = self.resume_check(&Resolution { closed, ..*r })?;
+        match self.run.too_soon_s(self.now_ms) {
+            0 => Ok(resumes),
+            retry_after_s => Err(Rejected::TooSoon { retry_after_s }),
         }
     }
 
@@ -1720,18 +1728,11 @@ impl Charger {
 
     /// [`Charger::resume_check`] of a `Resume` command, which may bring its own permission. Pure.
     fn command_resume_check(&self, r: &Resolution) -> Result<bool, Rejected> {
-        if !self.remote_start_grants(r) {
-            return self.resume_check(r);
+        if self.remote_start_grants(r) {
+            self.permitted_resume_check(r)
+        } else {
+            self.resume_check(r)
         }
-        let closed = r.closed.without(Gate::Rfid);
-        let resumes = self.resume_check(&Resolution { closed, ..*r })?;
-        // Closed with its `$FS` sent and not read yet: like a reached limit, the minimum off time
-        // counts all the same.
-        let retry_after_s = self.run.too_soon_s(self.now_ms);
-        if retry_after_s > 0 {
-            return Err(Rejected::TooSoon { retry_after_s });
-        }
-        Ok(resumes)
     }
 
     /// A vehicle is there, by a fresh reading with the link up, and no unplug is pending. The

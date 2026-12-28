@@ -502,7 +502,7 @@ impl RunLatches {
     /// plugged in since the last reading. So does a wake (`$FE`, `$SB`) whose outcome was not
     /// read after its reply: the controller may be charging already.
     pub(crate) fn pause_sent(&mut self, now_ms: u64, last_state: Option<u8>) {
-        if last_state.is_some_and(is_active) || self.wake_unconfirmed || self.closure_unseen {
+        if last_state.is_some_and(is_active) || self.wake_unread() {
             self.start_off_window(now_ms);
         }
     }
@@ -552,6 +552,12 @@ impl RunLatches {
             self.nova_paused = true;
         }
         pending
+    }
+
+    /// A wake was sent, or seen to begin, and no reading tells its outcome: the relay may be closed or
+    /// close by itself, whatever state was read last.
+    pub(crate) fn wake_unread(&self) -> bool {
+        self.wake_unconfirmed || self.closure_unseen
     }
 
     fn restore_stop(&mut self) {

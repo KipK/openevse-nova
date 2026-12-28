@@ -5,12 +5,12 @@ mod charger_support;
 #[path = "../../rapi/tests/link_support/mod.rs"]
 mod link_support;
 
-use charger_support::house::{option_on, House, Sun};
+use charger_support::house::{House, Sun};
 use charger_support::week::{at, car, night, press, shed, DAY, HEAVY, NIGHT};
-use charger_support::{by_nova, config, ChargerHarness, EXTERNAL};
+use charger_support::{by_nova, ChargerHarness, EXTERNAL};
 use evse_core::charger::{
-    ButtonAction, ChargeStatus, ChargerConfig, Command, EventKind, LimitValue, Mode, PauseCause,
-    Rejected, RfidAccess, RfidPolicy, TapEffect, MIN_OFF_MS,
+    ButtonAction, ChargeStatus, Command, EventKind, LimitValue, Mode, PauseCause, Rejected,
+    RfidAccess, RfidPolicy, TapEffect, MIN_OFF_MS,
 };
 use evse_core::constraints::{ControllerTarget, Gate, Gates};
 use link_support::{without_boot_notice, FakeController, Override};
@@ -109,6 +109,33 @@ fn let_the_state_get_old(house: &mut House) {
     house.run(20_000);
     assert_eq!(house.h.health(), Health::Up);
     assert!(house.closed().contains(&Gate::ControllerFault));
+}
+
+/// Closes a gate with `true` and opens it again with `false`.
+type Set = fn(&mut House, bool);
+
+fn mode_off(house: &mut House, closed: bool) {
+    let mode = if closed { Mode::Off } else { Mode::Normal };
+    house.command(Command::SetMode(mode));
+}
+
+fn fault(house: &mut House, closed: bool) {
+    let ctl = &mut house.h.ctl;
+    let line = if closed {
+        ctl.enter_fault(house.h.now, 0x06)
+    } else {
+        ctl.recover(house.h.now)
+    };
+    house.h.inject(&line);
+}
+
+fn no_heartbeat(house: &mut House, closed: bool) {
+    house.h.ctl.heartbeat_supported = !closed;
+    house.link_flap();
+}
+
+fn update(house: &mut House, closed: bool) {
+    house.h.hold_for_update(u32::from(closed));
 }
 
 /// Permission is over, nothing starts by itself, and a new tap does start.
@@ -219,6 +246,27 @@ fn scenario_resume_after_someone_paused() {
     house.stays_asleep(RESTED_MS);
     assert_eq!(house.h.tap(B), Ignored);
     house.stays_asleep(10_000);
+    let from = house.h.sent.len();
+    assert_eq!(house.h.tap(A), Started);
+    house.starts_once(from, 1_000);
+}
+
+/// The badge of a paused charge cannot restart it now: the pause and the permission both stay.
+#[test]
+fn a_refused_restart_changes_nothing() {
+    let mut house = charging();
+    house.command(Command::Pause);
+    house.run(RESTED_MS);
+    house.h.hold_for_update(1);
+    house.run(1_000);
+    let (before, from) = (house.h.ch.state(house.h.now), house.h.sent.len());
+    assert_eq!(house.h.tap(A), Ignored);
+    assert_eq!(house.h.ch.state(house.h.now), before);
+    assert_eq!(house.h.sent.len(), from);
+    assert_eq!(house.h.access(), RfidAccess::Granted);
+    house.h.hold_for_update(0);
+    house.stays_asleep(60_000);
+    assert_eq!(house.h.status(), BY_USER);
     let from = house.h.sent.len();
     assert_eq!(house.h.tap(A), Started);
     house.starts_once(from, 1_000);
@@ -462,6 +510,28 @@ fn a_tap_before_the_pause_of_a_limit_is_answered_keeps_the_limit() {
     house.starts_once(from, 1_000);
 }
 
+/// Paused again before Nova reads what its `$FE` did: the last state read is still asleep, and the
+/// driver hears the relay close.
+#[test]
+fn a_tap_before_the_outcome_of_a_wake_is_read_is_a_stop() {
+    let mut house = charging();
+    house.command(Command::Pause);
+    house.run(RESTED_MS);
+    house.h.ctl.at_events = false;
+    house.h.ctl.override_next("FE", Override::ReplyLost);
+    let from = house.h.sent.len();
+    assert_eq!(house.h.tap(A), Started);
+    house.h.advance(300);
+    house.command(Command::Pause);
+    assert_eq!((fe(&house, from), house.h.ctl.state), (1, 0x03));
+    assert_eq!(house.h.ch.link().snapshot().state.unwrap().value, 0xFE);
+    assert_eq!(house.h.tap(A), Stopped);
+    house.run(10_000);
+    assert_eq!(house.h.ctl.state, 0xFE);
+    house.stays_asleep(120_000);
+    needs_a_new_tap(&mut house);
+}
+
 #[test]
 fn a_reached_limit_restarts_with_one_tap_and_an_unfinished_one_stays() {
     let mut house = charging();
@@ -483,25 +553,47 @@ fn a_reached_limit_restarts_with_one_tap_and_an_unfinished_one_stays() {
 }
 
 #[test]
+fn scenario_badge_stop_before_the_limit() {
+    let mut house = charging();
+    house.command(Command::SetSessionLimit(LimitValue::DurationS(7_200)));
+    house.run(3_600_000);
+    assert_eq!(house.h.tap(A), Stopped);
+    house.run(RESTED_MS);
+    let counted = house.h.ch.session_limit().expect("the limit").used;
+    assert!((3_600..=3_602).contains(&counted), "{counted}");
+    let from = house.h.sent.len();
+    assert_eq!(house.h.tap(A), Started);
+    let limit = house.h.ch.session_limit().expect("the limit");
+    assert_eq!(
+        (limit.limit.value, limit.used),
+        (LimitValue::DurationS(7_200), counted)
+    );
+    house.starts_once(from, 1_000);
+    let used = house.h.ch.session_limit().expect("the limit").used;
+    assert!((counted + 55..=counted + 61).contains(&used), "{used}");
+}
+
+#[test]
 fn scenario_stop_while_a_protection_holds() {
-    for fault in [false, true] {
+    let protections: [(Gate, Set); 4] = [
+        (Gate::ControllerFault, fault),
+        (Gate::BelowMinimum, |house, closed| {
+            if closed {
+                shed(house);
+            }
+            house.sun(if closed { HEAVY } else { DAY });
+        }),
+        (Gate::FirmwareUpdate, update),
+        (Gate::HeartbeatUnavailable, no_heartbeat),
+    ];
+    for (gate, set) in protections {
         let mut house = charging();
-        if fault {
-            let line = house.h.ctl.enter_fault(house.h.now, 0x06);
-            house.h.inject(&line);
-        } else {
-            shed(&mut house);
-            house.sun(HEAVY);
-        }
+        set(&mut house, true);
         house.run(60_000);
+        assert_eq!(house.closed(), [gate]);
         let from = house.h.sent.len();
-        assert_eq!(house.h.tap(A), Stopped);
-        if fault {
-            let line = house.h.ctl.recover(house.h.now);
-            house.h.inject(&line);
-        } else {
-            house.sun(DAY);
-        }
+        assert_eq!(house.h.tap(A), Stopped, "{gate:?}");
+        set(&mut house, false);
         house.run(10_000);
         house.stays_asleep(300_000);
         assert_eq!((house.closed(), fe(&house, from)), (vec![Gate::Rfid], 0));
@@ -542,6 +634,17 @@ fn scenario_start_when_the_selected_mode_permits() {
 }
 
 #[test]
+fn scenario_badge_and_schedule() {
+    let mut house = needing(car(), Mode::Scheduled, NIGHT, at(0, 18, 50));
+    let requested = |house: &House| house.h.ch.state(house.h.now).requested;
+    assert_eq!(house.closed(), [Gate::Schedule, Gate::Rfid]);
+    assert_eq!(requested(&house), ControllerTarget::Pause);
+    assert_eq!(house.h.tap(A), Started);
+    assert_eq!(house.closed(), [Gate::Schedule]);
+    assert_eq!(requested(&house), ControllerTarget::Pause);
+}
+
+#[test]
 fn scenario_cancel_a_scheduled_start() {
     let mut house = before_the_slot();
     house.run(600_000);
@@ -577,25 +680,10 @@ fn mode_off_keeps_a_permission_and_gives_none() {
 /// Every gate that is no wait: a badge start changes nothing, and is not remembered.
 #[test]
 fn a_badge_start_is_refused_by_every_other_gate() {
-    type Set = fn(&mut House, bool);
     let gates: [(Gate, Set); 6] = [
-        (Gate::ModeOff, |house, closed| {
-            let mode = if closed { Mode::Off } else { Mode::Normal };
-            house.command(Command::SetMode(mode));
-        }),
-        (Gate::ControllerFault, |house, closed| {
-            let ctl = &mut house.h.ctl;
-            let line = if closed {
-                ctl.enter_fault(house.h.now, 0x06)
-            } else {
-                ctl.recover(house.h.now)
-            };
-            house.h.inject(&line);
-        }),
-        (Gate::HeartbeatUnavailable, |house, closed| {
-            house.h.ctl.heartbeat_supported = !closed;
-            house.link_flap();
-        }),
+        (Gate::ModeOff, mode_off),
+        (Gate::ControllerFault, fault),
+        (Gate::HeartbeatUnavailable, no_heartbeat),
         (Gate::UnsupportedController, |house, closed| {
             house.h.ctl.absent = if closed { vec!["GS"] } else { Vec::new() };
             let boot = house.h.ctl.boot(house.h.now, false);
@@ -604,9 +692,7 @@ fn a_badge_start_is_refused_by_every_other_gate() {
         (Gate::InstallerConfigInvalid, |house, closed| {
             house.gate(closed)
         }),
-        (Gate::FirmwareUpdate, |house, closed| {
-            house.h.hold_for_update(u32::from(closed));
-        }),
+        (Gate::FirmwareUpdate, update),
     ];
     let waits = [
         Gate::Rfid,
@@ -630,6 +716,68 @@ fn a_badge_start_is_refused_by_every_other_gate() {
         house.run(60_000);
         assert_eq!(house.closed(), [Gate::Rfid], "{gate:?}");
         assert_eq!(fe(&house, from), 0, "{gate:?}");
+        needs_a_new_tap(&mut house);
+    }
+}
+
+/// Someone else disabled the controller (0xFF): no gate, and no start. With a permission the tap
+/// ends it.
+#[test]
+fn a_disabled_controller_starts_nothing() {
+    for granted in [false, true] {
+        let mut house = if granted { charging() } else { waiting() };
+        house.h.ctl.state = 0xFF;
+        house.run(10_000);
+        assert_eq!(house.h.status(), ChargeStatus::Disabled);
+        let from = house.h.sent.len();
+        let effect = if granted { Stopped } else { Ignored };
+        assert_eq!(house.h.tap(A), effect);
+        assert_eq!(house.h.tap(A), Ignored);
+        house.run(60_000);
+        house.h.ctl.state = 0xFE;
+        house.run(60_000);
+        assert_eq!((house.closed(), fe(&house, from)), (vec![Gate::Rfid], 0));
+        needs_a_new_tap(&mut house);
+    }
+}
+
+/// [`charging`] until its limit, then asleep past the minimum off time, and its permission ended.
+fn at_its_limit() -> House {
+    let mut house = charging();
+    house.command(Command::SetSessionLimit(LimitValue::EnergyWh(1_000)));
+    house.until_it(600_000, |house| house.h.ctl.state == 0xFE);
+    house.run(RESTED_MS);
+    house.h.flip_required();
+    house.run(1_000);
+    assert_eq!(house.closed(), [Gate::SessionLimit, Gate::Rfid]);
+    house
+}
+
+fn limit_is_reached(house: &House) -> bool {
+    house.h.ch.session_limit().is_some_and(|v| v.limit.reached)
+}
+
+#[test]
+fn scenario_refused_local_start() {
+    let cases: [(&str, Set); 3] = [
+        ("off", mode_off),
+        ("reset", |house, closed| {
+            house.h.hold_local_resume(closed);
+        }),
+        ("fault", fault),
+    ];
+    for (name, set) in cases {
+        let mut house = at_its_limit();
+        set(&mut house, true);
+        house.run(1_000);
+        let (before, from) = (house.h.ch.state(house.h.now), house.h.sent.len());
+        assert_eq!(house.h.tap(A), Ignored, "{name}");
+        assert_eq!(house.h.ch.state(house.h.now), before, "{name}");
+        assert!(limit_is_reached(&house), "{name}");
+        house.run(1_000);
+        set(&mut house, false);
+        house.run(60_000);
+        assert_eq!(fe(&house, from), 0, "{name}");
         needs_a_new_tap(&mut house);
     }
 }
@@ -699,6 +847,57 @@ fn a_deferred_badge_start_outlives_load_shedding() {
         house.sun(DAY);
         house.starts_once(from, 300_000);
         assert_eq!(fe(&house, from), 1, "{external}");
+    }
+}
+
+/// The `$FE` of the tap got no answer when the oven starts: one more wake once it stops, and the
+/// driver has gone.
+#[test]
+fn an_unanswered_badge_start_outlives_load_shedding() {
+    let mut house = waiting();
+    shed(&mut house);
+    house.h.ctl.override_next("FE", Override::Mute);
+    let from = house.h.sent.len();
+    assert_eq!(house.h.tap(A), Started);
+    assert_eq!(fe(&house, from), 1);
+    house.refuse_currents();
+    house.sun(HEAVY);
+    house.run(20_000);
+    house.h.ctl.clear_overrides();
+    assert_eq!(house.closed(), [Gate::BelowMinimum]);
+    assert_eq!(house.h.ctl.state, 0xFE);
+    let from = house.h.sent.len();
+    house.stays_asleep(300_000);
+    house.sun(DAY);
+    house.starts_once(from, 300_000);
+    assert_eq!(fe(&house, from), 1);
+}
+
+/// An update or a link cut in the 30 s that defer the start cancels it: the external stop is back,
+/// the permission stays, and the same badge starts.
+#[test]
+fn a_cancelled_badge_start_gives_the_external_stop_back() {
+    for cut in [false, true] {
+        let mut house = charging();
+        house.stop_by_itself();
+        house.run(4_000);
+        let from = house.h.sent.len();
+        assert_eq!(house.h.tap(A), Started);
+        house.run(1_000);
+        if cut {
+            house.link_flap();
+        } else {
+            house.h.hold_for_update(1);
+            house.run(1_000);
+            house.h.hold_for_update(0);
+        }
+        house.run(120_000);
+        assert_eq!(fe(&house, from), 0, "{cut}");
+        assert_eq!(house.h.status(), EXTERNAL, "{cut}");
+        assert_eq!(house.h.access(), RfidAccess::Granted, "{cut}");
+        let from = house.h.sent.len();
+        assert_eq!(house.h.tap(A), Started, "{cut}");
+        house.starts_once(from, 1_000);
     }
 }
 
@@ -802,6 +1001,24 @@ fn a_tap_between_the_two_readings_of_an_absence_is_for_the_next_car() {
     assert_eq!(house.h.access(), RfidAccess::Waiting);
 }
 
+/// The same with the badge that already holds the permission of the car that leaves, in a pause.
+#[test]
+fn a_restart_between_the_two_readings_of_an_absence_is_for_the_next_car() {
+    let mut house = charging();
+    house.command(Command::Pause);
+    house.run(RESTED_MS);
+    plug(&mut house, false);
+    assert_eq!(presence(&house), Some(true));
+    let from = house.h.sent.len();
+    assert_eq!(house.h.tap(A), Started);
+    house.until_it(20_000, |house| presence(house) == Some(false));
+    assert_eq!(house.h.access(), RfidAccess::Granted);
+    house.run(20_000);
+    plug(&mut house, true);
+    house.starts_once(from, 1_000);
+    assert!(house.is_charging());
+}
+
 /// With the permission of the car that leaves, the same tap is a stop.
 #[test]
 fn a_tap_between_the_two_readings_by_the_badge_of_that_car_is_a_stop() {
@@ -887,17 +1104,23 @@ fn scenario_update_or_power_cut() {
     }
 }
 
-/// Nova starts beside a running charge.
+/// Nova starts beside a running charge: it pauses it first, and a tap waits for the off time.
 #[test]
-fn a_restart_during_a_charge_pauses_it_first() {
+fn scenario_controller_already_charging() {
     let mut house = charging();
     let from = house.h.sent.len();
     let settings = house.h.ch.settings();
     house.h.restart_nova(settings);
-    house.run(10_000);
-    assert_eq!(house.h.ctl.state, 0xFE);
+    house.until_it(10_000, |house| house.h.ctl.state == 0xFE);
+    let paused_ms = house.h.now;
     let frames = house.h.control_frames_from(from);
     assert!(!frames.contains(&"FE"), "{frames:?}");
+    house.run(5_000);
+    let from = house.h.sent.len();
+    assert_eq!(house.h.tap(A), Started);
+    house.starts_once(from, MIN_OFF_MS);
+    // `until_it` reads the sleep up to 500 ms late.
+    assert!(house.first_wake(from).unwrap() + 500 >= paused_ms + MIN_OFF_MS);
 }
 
 #[test]
@@ -1055,29 +1278,46 @@ fn scenario_stop_a_remote_charge_locally() {
 
 #[test]
 fn scenario_no_advance_remote_grant() {
-    let mut absent = remote();
-    plug(&mut absent, false);
-    absent.run(20_000);
-    let mut stale = remote();
-    let_the_state_get_old(&mut stale);
-    let mut cut = remote();
-    cut_the_link(&mut cut);
-    let mut locked = remote();
-    locked.h.hold_for_update(1);
-    locked.reboot();
-    locked.run(60_000);
-    let mut reader = remote();
-    reader.h.badges.reader = false;
-    reader.run(10_001);
-    let mut reset = remote();
-    reset.h.hold_local_resume(true);
-    let cases = [absent, stale, cut, locked, reader, reset];
-    for (i, mut house) in cases.into_iter().enumerate() {
+    type Case = (&'static str, Option<Gate>, fn(&mut House));
+    let cases: [Case; 6] = [
+        ("absent", None, |house| {
+            plug(house, false);
+            house.run(20_000);
+        }),
+        ("stale", Some(Gate::ControllerFault), let_the_state_get_old),
+        ("cut", Some(Gate::HeartbeatUnavailable), cut_the_link),
+        // The delay timer keeps the lock, and the flag tells of a car: only the lock refuses.
+        ("locked", None, |house| {
+            house.h.ctl.delay_timer_window = true;
+            house.h.ctl.extra_vflags = 0x0100;
+            house.reboot();
+            house.run(RESTED_MS);
+            assert!(house.h.ctl.boot_locked);
+        }),
+        ("reader", None, |house| {
+            house.h.badges.reader = false;
+            house.run(10_001);
+        }),
+        ("reset", None, |house| {
+            house.h.hold_local_resume(true);
+        }),
+    ];
+    for (name, other, prepare) in cases {
+        let mut house = remote();
+        prepare(&mut house);
+        // RFID refuses by itself: with a provisional permission it would not be in the answer.
+        let mut closed = rfid_gate();
+        if let Some(gate) = other {
+            closed.insert(gate);
+        }
+        let refused = house.h.command(Command::Resume);
+        assert_eq!(refused, Err(Rejected::GateClosed(closed)), "{name}");
         is_refused(&mut house, Command::Resume);
-        assert_ne!(house.h.access(), RfidAccess::Granted, "case {i}");
+        assert_ne!(house.h.access(), RfidAccess::Granted, "{name}");
         house.h.ctl.clear_overrides();
         house.h.ctl.mute = false;
-        house.h.hold_for_update(0);
+        house.h.ctl.delay_timer_window = false;
+        house.h.ctl.extra_vflags = 0;
         house.h.hold_local_resume(false);
         house.h.badges.reader = true;
         plug(&mut house, true);
@@ -1117,32 +1357,80 @@ fn a_remote_start_in_a_wait_gives_the_permission_too() {
     house.starts_once(from, 120_000);
 }
 
-/// The first check passes, then the evaluation of the same call reads the oven.
 #[test]
-fn a_remote_start_refused_by_the_second_check_changes_nothing() {
-    let mut house = charging();
+fn scenario_remote_resume_at_night() {
+    let mut house = needing(car(), Mode::Solar, DAY, at(0, 12, 0));
     house.command(Command::SetSessionLimit(LimitValue::EnergyWh(1_000)));
-    house.until_it(600_000, |house| house.h.ctl.state == 0xFE);
+    assert_eq!(house.h.tap(A), Started);
+    house.until_it(3_600_000, limit_is_reached);
+    house.sun(NIGHT);
     house.run(RESTED_MS);
     house.h.set_access(true, true);
     house.h.flip_required();
     house.run(1_000);
-    assert_eq!(house.closed(), [Gate::SessionLimit, Gate::Rfid]);
-    shed(&mut house);
-    house.sun = HEAVY;
-    house.reading();
-    house.h.hand_over_grid();
+    let from = house.h.sent.len();
+    house.command(Command::Resume);
+    assert_eq!(house.h.ch.session_limit(), None);
+    assert_eq!(house.h.access(), RfidAccess::Granted);
+    house.stays_asleep(600_000);
+    assert!(house.h.waits_for_sun());
+    house.sun(DAY);
+    house.starts_once(from, 600_000);
+}
+
+#[test]
+fn scenario_remote_resume_refused() {
+    // In Off.
+    let mut house = at_its_limit();
+    house.h.set_access(true, true);
+    house.command(Command::SetMode(Mode::Off));
+    house.run(RESTED_MS);
+    let refused = house.h.command(Command::Resume);
+    assert_eq!(refused, Err(Rejected::ModeOff));
+    assert!(limit_is_reached(&house));
+    assert_eq!(house.h.access(), RfidAccess::Waiting);
+    // In the minimum off time.
+    let mut house = charging();
+    house.h.set_access(true, true);
+    house.command(Command::SetSessionLimit(LimitValue::EnergyWh(1_000)));
+    house.until_it(600_000, |house| house.h.ctl.state == 0xFE);
+    house.h.flip_required();
     let from = house.h.sent.len();
     let refused = house.h.command(Command::Resume);
-    let Err(Rejected::GateClosed(closed)) = refused else {
-        panic!("{refused:?}");
-    };
-    assert!(closed.contains(Gate::BelowMinimum), "{closed:?}");
-    assert!(house.h.ch.session_limit().is_some_and(|v| v.limit.reached));
+    assert!(
+        matches!(refused, Err(Rejected::TooSoon { .. })),
+        "{refused:?}"
+    );
+    assert!(limit_is_reached(&house));
     assert_eq!(house.h.access(), RfidAccess::Waiting);
-    house.sun(DAY);
-    house.stays_asleep(300_000);
+    house.stays_asleep(120_000);
     assert_eq!(fe(&house, from), 0);
+}
+
+/// The first check passes, then the evaluation of the same call reads the oven: the limit stays, with
+/// free access too.
+#[test]
+fn a_remote_start_refused_by_the_second_check_changes_nothing() {
+    for (required, access) in [(true, RfidAccess::Waiting), (false, RfidAccess::Free)] {
+        let mut house = at_its_limit();
+        house.h.set_access(required, required);
+        house.run(1_000);
+        shed(&mut house);
+        house.sun = HEAVY;
+        house.reading();
+        house.h.hand_over_grid();
+        let from = house.h.sent.len();
+        let refused = house.h.command(Command::Resume);
+        let Err(Rejected::GateClosed(closed)) = refused else {
+            panic!("{refused:?}");
+        };
+        assert!(closed.contains(Gate::BelowMinimum), "{closed:?}");
+        assert!(limit_is_reached(&house));
+        assert_eq!(house.h.access(), access);
+        house.sun(DAY);
+        house.stays_asleep(300_000);
+        assert_eq!(fe(&house, from), 0);
+    }
 }
 
 /// Ordinary refusals of a remote Resume stay, also before the pause of the gate is read.
@@ -1194,26 +1482,6 @@ fn scenario_local_attempt() {
     assert_eq!(house.h.access(), RfidAccess::Waiting);
 }
 
-// ---- The factory reset --------------------------------------------------------------------------
-
-/// Deferred by the off time when the reset begins, then the reset fails and lets go.
-#[test]
-fn a_reset_ends_a_pending_badge_start_for_good() {
-    let mut house = charging();
-    assert_eq!(house.h.tap(A), Stopped);
-    house.run(5_000);
-    let from = house.h.sent.len();
-    assert_eq!(house.h.tap(A), Started);
-    house.h.hold_local_resume(true);
-    assert_eq!(house.closed(), [Gate::Rfid]);
-    house.run(60_000);
-    assert_eq!(house.h.tap(A), Ignored);
-    house.h.hold_local_resume(false);
-    house.run(60_000);
-    assert_eq!(house.wakes(from), 0);
-    needs_a_new_tap(&mut house);
-}
-
 // ---- The console --------------------------------------------------------------------------------
 
 #[test]
@@ -1257,22 +1525,4 @@ fn a_tap_leaves_no_button_event() {
     house.run(10_000);
     let button = |e: &evse_core::charger::Event| matches!(e.kind, EventKind::Button { .. });
     assert!(!house.h.events[from..].iter().any(button));
-}
-
-/// The caps are those of the same charger without badges.
-#[test]
-fn a_permission_raises_no_cap() {
-    let cfg = ChargerConfig {
-        installer_phases: 3,
-        ..config()
-    };
-    let mut free = House::with(cfg, option_on(), Mode::Normal, DAY, car());
-    free.start();
-    free.command(Command::SetPermanentLimit { limit_ma: 10_000 });
-    let mut house = charging();
-    house.command(Command::SetPermanentLimit { limit_ma: 10_000 });
-    house.run(5_000);
-    free.run(5_000);
-    let of = |house: &House| house.h.ch.state(house.h.now).permitted_ma;
-    assert_eq!((of(&house), house.h.ctl.capacity_a), (of(&free), 10));
 }

@@ -550,9 +550,30 @@ fn badge_op() -> impl Strategy<Value = Op> {
         5 => (0u8..3, age_ms).prop_map(|(slot, age_ms)| Op::Tap { slot, age_ms }),
         1 => access.prop_map(|(required, remote)| Op::Access { required, remote }),
         1 => any::<bool>().prop_map(|remote| Op::FlipAccess { remote }),
+        1 => (0u32..2).prop_map(Op::UpdateHold),
         1 => (0u8..3).prop_map(Op::RemoveBadge),
         1 => prop::bool::weighted(0.7).prop_map(Op::Reader),
         2 => prop::bool::weighted(0.6).prop_map(Op::Car),
+    ]
+}
+
+/// One operation, or the row "if refused, nothing changes" of design D2, too rare by chance: the
+/// badge of a paused charge during an update.
+fn badge_ops() -> impl Strategy<Value = Vec<Op>> {
+    let refused = (0u8..3, 0u64..40_000).prop_map(|(slot, ms)| {
+        let tap = Op::Tap { slot, age_ms: 0 };
+        vec![
+            tap.clone(),
+            Op::Advance(ms),
+            Op::Cmd(Command::Pause),
+            Op::Advance(ms),
+            Op::UpdateHold(1),
+            tap,
+        ]
+    });
+    prop_oneof![
+        40 => badge_op().prop_map(|op| vec![op]),
+        1 => refused,
     ]
 }
 
@@ -1058,8 +1079,8 @@ struct Counts {
     stop_in_resync: u32,
     stop_in_resync_left_out: u32,
     /// Cases with a badge start, a stop by badge, a remote start, a permission ended by an unplug,
-    /// and a badge start followed by a `$FE`.
-    badge: [u32; 5],
+    /// a wake for a badge, and a restart of its holder that a gate refused.
+    badge: [u32; 6],
     /// Cases per path of [`crash::Crashes::hits`].
     crashes: BTreeMap<&'static str, u32>,
 }
@@ -1112,6 +1133,10 @@ fn run_harness(
             break;
         }
         apply(&mut h, op);
+        // Which of a pause and a tap came last is not told by the same ms.
+        if h.badges.is_followed() {
+            h.advance(1);
+        }
         if h.crossed_a_reset {
             counts.borrow_mut().crossed_a_reset += 1;
             return Ok(());
@@ -1176,7 +1201,7 @@ fn run_harness(
     c.stop_in_resync += u32::from(h.cov.stop_in_resync);
     c.stop_in_resync_left_out += u32::from(h.cov.stop_in_resync_left_out);
     let b = &h.badges;
-    let seen = [b.started, b.stopped, b.remote, b.left, b.woken];
+    let seen = [b.started, b.stopped, b.remote, b.left, b.woken, b.refused];
     for (count, seen) in c.badge.iter_mut().zip(seen) {
         *count += u32::from(seen > 0);
     }
@@ -1397,7 +1422,7 @@ fn scenario_no_wake_without_a_badge() {
         prop_oneof![1 => Just(Mode::Off), 3 => Just(Mode::Normal), 2 => Just(Mode::Solar)],
         origin(),
         any::<(bool, bool)>(),
-        prop::collection::vec(badge_op(), 1..40),
+        prop::collection::vec(badge_ops(), 1..40),
     );
     let result = runner.run(
         &strategy,
@@ -1405,7 +1430,7 @@ fn scenario_no_wake_without_a_badge() {
             ctl.ev_flag = ev_flag;
             let mut h = solar_harness(ctl, mode, origin);
             h.set_access(true, remote);
-            run_harness(h, ops, &counts)
+            run_harness(h, ops.concat(), &counts)
         },
     );
     match result {
@@ -1418,14 +1443,16 @@ fn scenario_no_wake_without_a_badge() {
     let c = counts.into_inner();
     c.check_crossed_resets();
     let pct = |n: u32| f64::from(n) * 100.0 / f64::from(c.cases.max(1));
-    let [started, stopped, remote, left, woken] = c.badge.map(pct);
-    // Minimums at about 60 % of the shares measured over 5 000 cases (68.6, 30.5, 2.7, 7.7, 43.7 %).
+    let [started, stopped, remote, left, woken, refused] = c.badge.map(pct);
+    // Minimums at about 60 % of the shares measured over 5 000 cases (66.3, 27.0, 2.0, 8.6, 38.4,
+    // 8.8 %).
     let shares = [
-        ("a badge start", started, 41.0),
-        ("a stop by badge", stopped, 18.0),
-        ("a remote start", remote, 1.5),
-        ("a permission ended by an unplug", left, 4.5),
-        ("a wake by badge", woken, 26.0),
+        ("a badge start", started, 39.0),
+        ("a stop by badge", stopped, 16.0),
+        ("a remote start", remote, 1.2),
+        ("a permission ended by an unplug", left, 5.0),
+        ("a wake by badge", woken, 23.0),
+        ("a refused restart", refused, 5.0),
     ];
     eprintln!("coverage over {} cases:", c.cases);
     for (what, share, _) in shares {

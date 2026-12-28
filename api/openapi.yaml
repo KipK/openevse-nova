@@ -4467,9 +4467,9 @@ paths:
         current above the installer maximum (`above_installer_max`), 409 `command_refused` for a
         state condition (`fault`, `charging`, `stale`, `capacity_mismatch`, `too_soon` with
         `retry_after_s`, `firmware_update` for `$FE`, `$FD` and `$FR` while a firmware update
-        holds the charger), 409 `link_not_ready`, 503 `busy`, 504 `outcome_unknown` (queued, no
-        outcome within the bound: the command is never sent after this answer). Order of checks:
-        guard, session, body, option, command text, then the control task.
+        holds the charger, `rfid` for `$FE` while the `rfid` gate is closed), 409
+        `link_not_ready`, 503 `busy`, 504 `outcome_unknown` (queued, no outcome within the
+        bound: the command is never sent after this answer). Order of checks: guard, session, body, option, command text, then the control task.
       security:
         - bearerAuth: []
       requestBody:
@@ -4518,7 +4518,7 @@ paths:
             `pin_not_set` or `recovery_required` (as every installer route), `console_disabled`
             (`rapi_console` is off), `link_not_ready` (the link is not synced), or
             `command_refused` for a state condition (`reason` one of `fault`, `charging`, `stale`,
-            `capacity_mismatch`, `too_soon`, `firmware_update`). Nothing was written to the
+            `capacity_mismatch`, `too_soon`, `firmware_update`, `rfid`). Nothing was written to the
             controller.
           content:
             application/json:
@@ -7203,11 +7203,12 @@ components:
         `scheduled` = charge in the slots of the schedule.
     Gate:
       type: string
-      enum: [mode_off, controller_fault, heartbeat_unavailable, unsupported_controller, installer_config_invalid, below_minimum, firmware_update, session_limit, schedule]
+      enum: [mode_off, controller_fault, heartbeat_unavailable, unsupported_controller, installer_config_invalid, below_minimum, firmware_update, session_limit, schedule, rfid]
       description: |
         A permission gate. Charging runs only when every gate is open. `session_limit` is closed
         once the session limit is reached. `schedule` is closed in mode Scheduled while Nova waits
         for a slot: outside every slot, goal reached, or time unknown, and the sun does not decide.
+        `rfid` is closed while a badge is required and no permission was given.
     CapSource:
       type: string
       enum: [comms_loss, cable, controller_max, installer, user, load_shedding, solar]
@@ -10409,6 +10410,7 @@ components:
                 - capacity_mismatch
                 - too_soon
                 - firmware_update
+                - rfid
             retry_after_s:
               type: integer
               minimum: 1

@@ -19,10 +19,10 @@ pub const BADGE_SLOTS: u8 = 16;
 /// The stored access settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RfidPolicy {
-    /// Core 0 changes it with every change of `required`, so that one made and undone between two
-    /// turns still drops the grant. No other edit moves it.
+    /// Core 0 moves it when `required` or `record_ok` changes, and at no other edit: a change made and
+    /// undone between two turns still drops the grant.
     pub required_rev: u32,
-    /// The same for `remote_start` and a remote grant.
+    /// Moves when `remote_start` changes, and at no other edit: the same for a remote grant.
     pub remote_start_rev: u32,
     /// The record was read, or there is none. An unreadable one requires a badge that nobody has.
     pub record_ok: bool,
@@ -185,12 +185,13 @@ impl Access {
         !self.policy.needs_badge()
     }
 
-    pub(super) fn reader_ready(&self, now_ms: u64) -> bool {
+    /// The reader works, and the list it is matched with was read.
+    pub(super) fn can_read_badges(&self, now_ms: u64) -> bool {
         self.policy.record_ok && reader_ready(self.polled_at_ms, now_ms)
     }
 
     pub(super) fn remote_may_grant(&self, now_ms: u64) -> bool {
-        self.policy.remote_start && self.reader_ready(now_ms)
+        self.policy.remote_start && self.can_read_badges(now_ms)
     }
 
     pub(super) fn holder(&self, now_ms: u64) -> Option<Holder> {
@@ -204,7 +205,7 @@ impl Access {
             RfidAccess::Granted
         } else if !self.policy.record_ok {
             RfidAccess::SettingsError
-        } else if !self.reader_ready(now_ms) {
+        } else if !self.can_read_badges(now_ms) {
             RfidAccess::ReaderError
         } else {
             RfidAccess::Waiting
@@ -217,13 +218,13 @@ impl Access {
         Some(grant.at_ms.saturating_add(GRANT_MS))
     }
 
-    /// A start is accepted: it gives the permission, or takes over the one there is, with its
-    /// vehicle.
-    pub(super) fn grant(&mut self, holder: Holder, at_ms: u64) {
+    /// A start is accepted: it gives the permission, or takes over the one there is. Only a vehicle
+    /// seen now holds it: the one before may be leaving.
+    pub(super) fn grant(&mut self, holder: Holder, at_ms: u64, vehicle_seen: bool) {
         self.grant = Some(Grant {
             holder,
             at_ms,
-            bound: self.grant.is_some_and(|grant| grant.bound),
+            bound: vehicle_seen,
             wake_sent: false,
         });
     }
@@ -299,7 +300,7 @@ mod tests {
 
     fn granted(holder: Holder) -> Access {
         let mut access = Access::restored(REQUIRED);
-        access.grant(holder, 1_000);
+        access.grant(holder, 1_000, false);
         access
     }
 
@@ -397,18 +398,24 @@ mod tests {
         assert!(!access.revoke_unsent());
         assert!(!access.needs_badge(1_000));
         // A new start under the same permission.
-        access.grant(Holder::Badge(3), 2_000);
+        access.grant(Holder::Badge(3), 2_000, false);
         assert!(access.revoke_unsent());
         assert!(access.needs_badge(2_000));
         assert!(!access.revoke_unsent());
     }
 
     #[test]
-    fn a_new_start_keeps_the_vehicle_and_changes_the_holder() {
-        let mut access = granted(Holder::Remote);
-        access.follow(1_000, true);
-        access.grant(Holder::Badge(7), 2_000);
-        assert_eq!(access.holder(u64::MAX), Some(Holder::Badge(7)));
+    fn a_new_start_changes_the_holder_and_is_for_the_vehicle_seen_now() {
+        for seen in [true, false] {
+            let mut access = granted(Holder::Remote);
+            access.follow(1_000, true);
+            access.grant(Holder::Badge(7), 2_000, seen);
+            assert_eq!(access.holder(2_000), Some(Holder::Badge(7)));
+            assert_eq!(access.expires_at_ms(), (!seen).then_some(62_000));
+            // The unplug under way, if any, is of the vehicle before.
+            access.vehicle_left();
+            assert_eq!(access.needs_badge(2_000), seen);
+        }
     }
 
     #[test]
