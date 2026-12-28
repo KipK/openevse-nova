@@ -2,9 +2,31 @@
 
 Today Nova never sends `$FD`, except from the debug console, and leaves state 0xFF (disabled) alone.
 
-Reviewed on 2026-12-28 by an `architect` that had not written it. The first version kept the charger disabled for the whole pause; D1 says why it was replaced.
+This is the third version. The first kept the charger disabled for the whole pause. The second, reviewed on 2026-12-28, switched it off for 5 s before every restart. On 2026-12-28 the owner chose to act only after a failed start, with fixed durations, added the short charge, and lifted the wait for a vehicle: users test after the release.
 
-**Base texts.** `rapi-link` and `charge-control` are modified from the specs of today: none of the changes archived before this one touches these three requirements. Everything else is added, so nothing depends on the final text of `m4-controller-display`.
+**Base texts.** `rapi-link` and `charge-control` are modified from the specs of today. So are one requirement each of `solar-divert`, `charge-schedule` and `boost`. Neither `m4-session-history` nor `m4-rfid` touches any of them.
+
+Reviewed on 2026-12-28 by an `architect` that had not written it; then by the `safety-reviewer`; the findings of both are folded in.
+
+## Reports
+
+Read on 2026-12-28. All come from users, none from a manufacturer. The BYD Atto 3 thread (Whirlpool) could not be read.
+
+| # | Vehicle | Report | Source |
+|---|---|---|---|
+| R1 | Think City 2010 | after a long sleep, a start does nothing; `$FD`, 10 s, start: charges | upstream issue 83 |
+| R2 | MG5 | asleep 30 min, a start fails for 10 min; disable, then start: charges soon after. The "more than 3 s" without pilot is hearsay | OpenEnergyMonitor 16914, posts 6 and 8 |
+| R3 | Peugeot iOn | does not start after a pause; `$FD` then `$FE`: charges (2019). Another iOn is cured by "disabled" for the whole pause (2024) | OpenEnergyMonitor 11376, posts 5 and 8 |
+| R4 | Zoe R90 22 kWh | `$FD` then `$FE` starts the charge; a short charge before the sleep did not help | ESP8266_WiFi_v2.x issue 223 |
+| R5 | Zoe 2015 and 2017 | 30 s at 6 A at plug-in, and a restart of the controller for the start; `$FE` alone does nothing | same issue |
+| R6 | Zoe, model not given | 30 s at 8 A at plug-in; before the start, disabled for 30 s | issue 512, 2025-08-22 |
+| R7 | Zoe R90 2018 | neither sleep nor disabled helps; the key does | issue 512, 2024-01-15 |
+| R8 | Dacia Spring 2024 | disabled does not help; 10 s of charge at plug-in was enough for pauses of 8 h, until the spring of 2025, then no longer. A door or the key undoes it | issue 512, 2024-12-03, 2025-04-07 |
+| R9 | Zoe ZE50 | the "2 s at plug-in" often quoted: its author removed it and the car charges without | issue 512, 2023-05-20 and 07-05 |
+| R10 | a Zoe next to the MG5 of R2 | "disabled" for the whole pause broke its timed charge | OpenEnergyMonitor 16914 post 7, 18002 post 2 |
+| R11 | 2019 Ioniq, 2021 Model 3 | did not start again after "disabled" | F12 |
+
+In R1 to R3 a plain start had failed before the switch-off worked: that is the sequence chosen here.
 
 ## Facts
 
@@ -23,77 +45,140 @@ Reviewed on 2026-12-28 by an `architect` that had not written it. The first vers
 | F9 | A button that Nova owns still reports its presses in 0xFF. The Wi-Fi builds of 9.0 have no button | source, `ChkBtn()`; `m3-restart-without-button`, F1 and F4 |
 | F10 | A controller restart always leaves 0xFF: it starts awake, or behind its boot lock | source, `setup()` |
 | F11 | Only a RAPI command leads to 0xFF: `$FD` is the only caller of `Disable()` | source |
-| F12 | OpenEVSE support calls "disabled" a hack for vehicles that do not wake from a normal sleep: "Some vehicle will respond to Disabled to On". It also says that it is an error state for the vehicle, which "may require a new session"; a user reports a 2019 Ioniq and a 2021 Model 3 that did not start again after it | [topic 6000071593](https://openev.freshdesk.com/support/discussions/topics/6000071593), [topic 6000069930](https://openev.freshdesk.com/support/discussions/topics/6000069930) |
-| F13 | Upstream has the option, off by default. In 2026 it had to stop trusting the "vehicle connected" flag in 0xFF: a car gone for an hour was still shown | upstream `app_config.cpp`, commit `ba6ce9f6` |
-| F14 | How long -12 V must last to wake a vehicle: **unverified**. 5 s is a guess, checked in 4.2 | none |
+| F12 | OpenEVSE support calls "disabled" a hack for vehicles that do not wake from a normal sleep. It also says that it is an error state for the vehicle, which "may require a new session" | [topic 6000071593](https://openev.freshdesk.com/support/discussions/topics/6000071593), [topic 6000069930](https://openev.freshdesk.com/support/discussions/topics/6000069930) |
+| F13 | Upstream has the option "disabled while paused", off by default. In 2026 it had to stop trusting the "vehicle connected" flag in 0xFF: a car gone for an hour was still shown | upstream `app_config.cpp`, commit `ba6ce9f6` |
+| F14 | How long -12 V must last to wake a given vehicle: **unverified** | R1 to R8 |
 | F15 | The debug console can already send `$FS`, `$FD`, `$FE` and `$SC n V`, with 60 s between two of the first three | `crates/rapi/src/console.rs`, `link/console.rs` (L1) |
 | F16 | A new image is marked valid after 30 s of healthy running, and no `$FE` leaves in the first 30 s of Nova | `firmware/esp32/src/validity.rs`; `MIN_OFF_MS` (L1) |
 | F17 | The hand-over note is cleared before Nova resumes, and a first reading other than 0xFE discards it | `own_pause_to_hand_over`, `with_start_hint` (L1) |
 | F18 | An unknown presence neither opens nor closes a session, and ends neither a limit nor a Boost | `charger/energy.rs`, `charger/mod.rs` (L1) |
+| F19 | A vehicle that asks for current puts the controller in 0x03; in 0x02 the relay is open. So 0x02 is the reading "does not start", whatever the current sensor or the car's own app says. Exception: builds with `AUTH_LOCK` (OCPP) hold a car that asks in 0x02 | source, `Update()`, `open_evse.h:318` |
+| F20 | A `$FS` sent in 0x02 starts the 30 s of the minimum off time; Nova's own pause resumes once the gates have been open for the dwell. While the sun decides, any pause drops the solar cap to 0, which closes "below minimum" | `pause_sent`, `resume_wanted`, `Solar::evaluate` (L1) |
+| F21 | A plug-in is counted only after a confirmed absence, so not at a start of Nova or behind the boot lock | `EnergyTracker`, `plug_ins` (L1) |
+| F22 | When a slot or a Boost gives way to the sun without enough of it, the charge stops in the same turn, without the solar hold | `solar.rs`, `handed_over` (L1) |
 
 ## Decisions
 
-### D1 A short switch-off at the restart, not a disabled pause
-By F12, what wakes a vehicle is the way back from "disabled". Disabled for the whole pause would add, by F5:
-- a car that leaves in the morning and comes back in the evening is not seen: with a daily schedule, all days become one session, and limits and Boost do not end at the unplug;
-- a car that arrives during the pause finds a charger that looks broken;
-- a cable that can be taken, where there is a lock (F2);
-- a charger that stays off for hours if Nova stops, and a hand-over across restarts to extend.
+### D1 A switch-off after a failed start, not a disabled pause
+What wakes a vehicle is the way back from "disabled" (R1 to R4). Disabled for the whole pause would add, by F5:
+- a car that leaves and comes back during the pause is not seen: sessions merge, limits and Boost do not end at the unplug;
+- a car that arrives finds a charger that looks broken, and a cable that can be taken where there is a lock (F2);
+- a charger that stays off for hours if Nova stops;
+- a known loser (R10).
 
-The switch-off of 5 s has none of these. It does not help a vehicle that shows an error during an ordinary sleep; no evidence says that -12 V, itself an error state, would help it more.
+A switch-off before every restart would impose an error state on vehicles that need nothing (R11). After a failed start it costs only the slow ones: about 100 s before the second start.
 
-Rejected too: nothing at all, if 0.1 finds that no vehicle needs it.
+### D2 The wake decides in `evse-core`, the link executes
+A small module of the charger, `charger/wake.rs`, pure and single task like its neighbours, keeps: the start being watched, the tries used, whether the vehicle finished by itself. Load shedding, solar charging and the schedule know nothing of it.
 
-### D2 One more step before `$FE`, in the link
-The core decides a resume as today. The link then sends, for a target marked wake: `$GS`; `$FD` as the next frame if the answer shows 0xFE, a vehicle, the relay open and no boot lock; 5 s later `$SC`, then `$FE` by the rules of today. By F3 nothing can close the relay between that answer and `$FD`. In any other case, `$FE` alone. One `$FD` per resume decision.
+Watched: a `$FE` of Nova with an accepted answer, if the last reading before it showed a vehicle. A reading of 0x02 after it starts 60 s; only fresh readings of 0x02 count.
 
-The step is every resume of Nova with a vehicle, also after a short pause: one rule, and 5 s cost nothing.
+| Reading or event | Effect |
+|---|---|
+| 0x03 | the vehicle started: tries back to 0, nothing watched |
+| 0x01 | the 60 s end; a car that is there can show it once on the way of a start |
+| confirmed unplug (two readings) | nothing watched; tries back to 0; "finished" and a switch-off not sent yet are forgotten |
+| 0x03 then 0x02 without a pause by Nova, outside a short charge | "finished": no try until 0x03 or an unplug |
+| fault, link down, controller restart | nothing watched until the next `$FE` |
+| 0x02 for 60 s, tries left | the target becomes a pause; the next resume carries the switch-off |
+| 0x02 for 60 s, two tries used | given up: shown, no more tries until 0x03, an unplug, or a resume or Boost by the user |
+| closed gate, user pause, mode Off | nothing watched; a switch-off not sent yet stays for the next resume |
+| any active reading once the pause of a try has been seen | a switch-off not sent yet is forgotten: the controller woke otherwise |
+| `$FE` of a short charge | not watched; if the charge goes on into its slot or with the sun, the 60 s start then |
 
-### D3 Level, not sequence
-The link knows that a 0xFF is its own: it sent `$FD` and has read no other state since the answer. From there, only the target counts: wake, `$FE` once the 5 s have passed; anything else, `$FS` (F4). So a pause, a closed gate, Off or an update during the 5 s needs no case of its own.
+The pause of a try is Nova's own pause: a pause target, as for the user's, without a gate. The target lasts until 0xFE is read after its `$FS`, or 0x01 or 0x03; a lost `$FS` is thus sent again, and from the 0xFE on Nova's ordinary pause holds the controller. The gates stay open, so the dwell has passed and the minimum off time alone (F20) decides when `$FE` may leave.
 
-### D4 At its start, Nova puts a disabled controller to sleep
-If the first state read after a start of Nova is 0xFF and the option is on, it is taken as the link's own (F11) and as an external stop: `$FS` follows, and a user can resume. Not automatically: nothing says whether the user had just paused. With the option off, 0xFF is left alone as today.
+While the sun decides, the pause of a try is a solar pause too (F20): the next start waits for a new steady surplus and the dwell, as `solar-divert` asks of every pause. The switch-off is kept until then. No exception: it would need a second way to a start in the solar rules.
+
+No new gate, no new pause cause. A try is used when its `$FD` is sent or, without one, its `$FE`: a vehicle whose flag drops while the controller sleeps must not be paused every 90 s all night.
+
+One series per plug-in, unless the vehicle charges or the user asks: a vehicle that is full looks the same as one asleep, and must not be shaken at each cloud.
+
+### D3 The durations are 60 s, then 10 s and 30 s
+60 s: the reports of a vehicle that starts by itself are of 7 s (R8). 10 s is R1 and more than the 3 s of R2; 30 s is R6. No setting: nobody can know the right value, and two tries cover all of them. Constants, in one place.
+
+In time from the first start: 60 s, pause of 30 s, 10 s off, second start at about 100 s; third start at about 220 s; given up at about 280 s. In mode Solar each start comes at least 60 s later, and only with enough sun.
+
+### D4 One more step before `$FE`, in the link
+The target says how long the switch-off is, or none. For one with a switch-off the link sends: `$GS`; `$FD` as the next frame if the answer shows 0xFE, a vehicle, the relay open and no boot lock; then, once the time has passed, `$SC`, then `$FE` by the rules of today. "Next" has the bound that the link already has for such pairs (`JUST_DONE_MS`, 50 ms), and no other state may have been read since: F3 protects for 250 ms only, and a stalled turn can last longer. Later, `$GS` is sent again. In any other case the rules of a resume apply without `$FD`, and a 0xFF that is not Nova's gets nothing. One `$FD` per resume decision.
+
+### D5 Level, not sequence
+A 0xFF is Nova's when the last `$FD` sent since Nova started is its own, answered or not, whatever was read since, controller restarts included (F11), or by D6. So a late `$AT`, a lost reply or a `$FD` that a restarting controller had buffered leaves no charger in 0xFF. A `$FD` from the console, also one typed during a switch-off, makes it foreign until another state is read.
+
+From there, only the target counts: wake, `$FE` once the time has passed; anything else, `$FS` (F4). Once the `$FE` is sent, only a 0xFF read after its final answer counts as still disabled: the controller does not report 0x00, so the reading before stays for up to 250 ms, and the decision is already consumed. A `$FE` with a final answer that leaves 0xFF ends the decision as today: `$FS`, and an external stop. So a pause, a closed gate, Off or an update during the switch-off needs no case of its own.
+
+### D6 At its start, Nova puts a disabled controller to sleep
+If the first state read after a start of Nova is 0xFF and the option is on, it is taken as the link's own (F11) and as an external stop: `$FS` follows, and a user can resume. Not automatically: nothing says whether the user had just paused. With the option off, 0xFF is left alone as today; so turning it off during a switch-off ends that one at once with `$FS`.
 
 A `$FD` typed on the console later is not Nova's and stays.
 
-### D5 The 5 s are "resuming"
-The status is paused by Nova, resuming. The presence is unknown for that time, which the state already allows, and F18 keeps sessions and limits. No new field, no new colour: the LEDs stay violet.
+In `evse-core`, the 0xFF of a try, and only that one, counts as asleep wherever 0xFE does: the current asked, the button, `resume_check`, Off then Normal, `paused_by`, the status, and a local wake in `run_state.rs`. The current asked is 0 until the `$FE` of the try is sent, whatever the start policy: otherwise load shedding counts a charge that does not run and lowers its cap too late.
 
-### D6 Vehicle page, existing protection
-The option is about the car, so it goes on the Vehicle page and follows its protection: the password, unless the installer opened the page. Opened, the worst that a stranger can do is to add or remove 5 s at a restart; no current and no gate depends on it. It has its own route, `installer/wake`, because the vehicle document belongs to the MQTT record. It is one more optional entry of the system record, applied at once, as `installer/led`.
+### D7 The short charge is one more answer to "who decides"
+At a counted plug-in (F21), with the option on and the decision "wait", or "sun" with a closed gate for lack of it, the schedule and the sun do not decide for a while: as in a Boost, without being one. It is part of the present decision itself (`decision_now`), so a resume during it is judged by it, and it is its own value there: the 8 A follow the decision in force, also while a start in progress keeps it past the 180 s. A schedule or solar charging turned off is no wait: nothing starts. It ends after 30 s of readings 0x03, at 180 s after the plug-in (up to 15 s later if a start is in progress, as for a slot), or when a Boost starts, a mode is chosen, the user pauses, or the vehicle leaves.
+
+- The start is Nova's ordinary automatic resume: no user pause, no external stop, gates open for the dwell of 30 s, minimum off time. So the vehicle charges about 30 s after the plug-in. No new way to a `$FE`.
+- The current asked is the lower of the permitted current and 8 A: upstream's choice, since some old Zoes start at no less than about 7 A. It bounds the target, below every cap; it is not a new cap source.
+- The end is the end of a slot: `$FS` at once, or the sun without its hold (F22). A pause by Nova, so the vehicle has not "finished".
+- 180 s leave room for the dwell and a slow start. A vehicle that does not start in that time is left waiting: no try is made for a short charge.
+- About 20 Wh on one phase, 50 Wh on three. The random delay of a slot does not apply.
+- It is once per plug-in. R8 says that a door undoes it: nothing tells Nova.
+
+Both options together are the sequence of R6.
+
+### D8 What is shown
+During a try the status is paused by Nova: minimum off time, then resuming. In 0xFF the presence is unknown, which the state already allows, and F18 keeps sessions and limits. The LEDs stay violet; the screen of the controller shows its own "disabled" for the 10 or 30 s.
+
+One field is added to the state of the charger, `vehicle_wake`: null, `waking` from the pause of a try to its start while nothing else holds the charge, `no_answer` once given up. The Charge screen turns it into a sentence. For `no_answer` it says that the vehicle asks for no current: it may be full, wait for its own timer, or sleep. It cannot know which.
+
+No MQTT entity: nothing needs one yet.
+
+### D9 Vehicle page, existing protection
+Both options are about the car, so they go on the Vehicle page and follow its protection. Opened, the worst that a stranger can do is to make a vehicle that does not start wait longer, or to allow 30 s of charge per plug-in; no limit and no protection depends on them. They have their own route, `installer/wake`, because the vehicle document belongs to the MQTT record, and one optional entry of the system record, applied at once, as `installer/led`.
 
 ## Failure modes
 
 | During | Event | Result |
 |---|---|---|
+| watching | Nova restarts | nothing watched: no try before the next `$FE` |
+| watching | the vehicle starts as `$FS` leaves | an ordinary pause (F1), then the start with its switch-off; at worst one more relay cycle |
 | before `$FD` | `$GS` not answered | no `$FD`; the retries and "link down" of today |
-| `$FD` | refused, or no answer and 0xFE read next | `$FE` alone: the charge starts as today |
-| `$FD` | no answer, 0xFF read next | it was done: the 5 s run, then `$FE` |
-| `$FD` | the controller wakes by itself between the reading and the frame | the relay is still open (F3); 0xFF, then `$FE` |
-| the 5 s | pause, Off, closed gate, end of a slot, update | `$FS`: 0xFE, an ordinary pause. An external stop that the resume had ended is back |
-| the 5 s | installer command | refused, presence unknown. A restart of the controller is accepted: see its row |
-| the 5 s | second resume, press on a button that Nova owns | already resuming: nothing changes |
-| the 5 s | press on a button that the controller owns | it wakes: the charge starts at the current set before |
-| the 5 s | cap lowered | `$SC` before `$FE`, as today (F7) |
-| the 5 s | link down | stays off, relay open; after the resync, D3 |
-| the 5 s | control turn stalled, target stale | no `$FE`; the watchdog, then the row below |
-| the 5 s | crash, restart or power cut of Nova alone | 0xFF read at the start: `$FS`, "paused externally", a resume works (D4) |
-| the 5 s | controller restart, or power cut of both | awake or locked (F10): the rules of today; `$FD` again only for a new resume |
-| the 5 s | option turned off | the wake ends as it began |
+| pause of a try, before `$FD` | Nova restarts | "paused externally", a resume works; with a gate closed, as in mode Solar, the hand-over of today. It covers gate pauses only; extending it is not worth it for 30 s on a car that had not started |
+| pause of a try, before `$FD` | the controller restarts | the rules of today; the switch-off is forgotten |
+| before `$FD` | the vehicle was unplugged | no vehicle in the answer: `$FE` alone |
+| `$FD` | refused, or no answer and 0xFE read next | `$FE` alone |
+| `$FD` | no answer, 0xFF read next | it was done: the time runs, then `$FE` |
+| `$FD` | the controller wakes by itself between the reading and the frame | the relay is still open within the 50 ms (F3, D4); 0xFF, then `$FE` |
+| switch-off | pause, Off, closed gate, end of a slot, update | `$FS`: 0xFE, an ordinary pause |
+| switch-off | installer command | refused, presence unknown. A restart of the controller is accepted: see its row |
+| switch-off | resume by the user, press on a button that Nova owns | accepted, nothing changes: it is already resuming |
+| switch-off | press on a button that the controller owns | it wakes: the charge starts at the current set before |
+| switch-off | cap lowered | `$SC` before `$FE`, as today (F7) |
+| switch-off | link down | stays off, relay open; after the resync, D5 |
+| switch-off | control turn stalled, target stale | no `$FE`; the watchdog, then the row below |
+| switch-off | crash, restart or power cut of Nova alone | 0xFF read at the start: `$FS`, "paused externally", a resume works (D6) |
+| switch-off | controller restart, or power cut of both | awake or locked (F10): the rules of today |
+| switch-off | option turned off | `$FS` at once, an ordinary pause; no try follows |
+| switch-off | `$FD` typed on the console | 0xFF is no longer Nova's: left alone, as today |
 | `$SC` or `$FE` | refused, or no answer | the rules of today; 0xFF with a target other than wake gets `$FS` |
-| after | the vehicle does not start | as today: connected, not charging; no second `$FD` |
-| after | the vehicle takes -12 V for an error and stays stopped (F12) | unplug and plug in; the text says to turn the option off |
-| rollback | an older image starts on 0xFF | it leaves it alone: power cycle of the charger. By F16, only if a new image crashes in the 5 s before it is marked valid |
+| after two tries | the vehicle still asks for nothing | connected, not charging, as today; `no_answer` |
+| after | the vehicle takes -12 V for an error and stays stopped (F12) | unplug and plug in; it had not started anyway |
+| short charge | load shedding, limit, fault, Off, user pause | the charge stops or never starts, by their own rules; the 180 s go on |
+| short charge | Nova or the controller restarts | not resumed: no plug-in is counted (F21) |
+| short charge | the presence flag does not show a vehicle that arrives while the controller sleeps (task 2.13 of `v1-real-charger-validation`) | no short charge; the pause goes on as today |
+| rollback | an older image starts on 0xFF | it leaves it alone: power cycle of the charger. By F16, only if a new image crashes during a switch-off before it is marked valid |
 
-Invariants, each with a random test (1.2, 1.3):
-- no `$FD` unless the answer just read shows 0xFE and an open relay;
-- with a target other than wake, 0xFF from Nova gets `$FS`, never `$FE`;
-- `$FD` never prevents or repeats a `$FE` that would be sent without the option;
-- with the option off, the frames are those of today.
+Invariants, each with a random test:
+- the relay of the model is open whenever it processes a `$FD` of Nova's, with stalled turns, late `$AT` and local wakes between the frames;
+- with a target other than wake, 0xFF from Nova gets `$FS`, never `$FE`; once the target rests, the model is not left in 0xFF by a `$FD` of Nova's, lost replies and controller restarts included; a console `$FD` is never undone;
+- two `$FD`, and two pauses of a try, at most between two of: a reading of 0x03, an unplug, a resume or Boost by the user;
+- no short charge in mode Off, during a user pause or an external stop, or with a gate closed other than for the sun or the schedule; never above 8 A nor the permitted current, the 15 s after its end included;
+- with both options off, the frames are those of today.
 
 ## Risks / Trade-offs
 
-- [No vehicle on the bench needs it] → 0.1 comes first and needs no code. Without such a vehicle, the change waits.
-- [5 s is not enough, or too long] → one constant, checked in 4.2.
-- [A vehicle gets worse] → off by default; the text says when to use it.
+- [Nobody has seen it wake a vehicle] → off by default; the texts say "may help"; the guide asks users to report the model and what happened.
+- [A full vehicle gets two switch-offs] → once per plug-in, and never after a charge that it ended itself.
+- [A vehicle that takes more than 60 s to start, or waits for its own timer] → two switch-offs at most, then nothing more for that plug-in; the option can be turned off.
+- [R7 and R8: nothing helps] → `no_answer` tells the driver instead of a silent "connected".
+- [The short charge draws from the grid in mode Solar] → its text says so.

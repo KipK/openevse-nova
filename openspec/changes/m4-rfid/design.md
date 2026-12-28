@@ -1,0 +1,83 @@
+# Design
+
+## Context
+
+Source inspection only. Decisions of the owner on 2026-12-28: a passing failure keeps a permission already given, the name comes before the badge, remote start stays an option that is off by default, and a power cut needs a new tap. Nova is assumed always present, so neither this change nor the guides cover a controller without Nova. L1 host, L2 emulated and L3 hardware checks are planned in tasks.md.
+
+| Assumption | Evidence |
+|---|---|
+| Nine gates, separate Resume checks and sleeping release | `evse-core/src/constraints.rs:173`, `charger/mod.rs:1457–1492,1722` |
+| The meter ignores locked presence and confirms departure on two absences | `charger/energy.rs:217–248`, `rapi/src/link/snapshot.rs:118` |
+| LAN commands are open, Access has no open bit | `api-auth`, `config/src/pages.rs:4`, `api/src/mqtt/command.rs:88` |
+| 560 B per record, 4,088 B per page | `config/src/codec.rs:14`, `nvs-map/src/map.rs:216` |
+| Free classic pins, separate control executor, tight RAM | firmware `board.rs:3–17`, `main.rs:137–150`, `heap.rs:75–83` |
+| Reader unknown, PN532 likely. Budget estimates after history are 2,000 compressed UI bytes and 118 KB of image | Owner estimates, unverified until probe and size reports |
+
+## Goals / Non-Goals
+
+After setup, a badge alone starts and stops charging offline.
+
+## Decisions
+
+### 1. Identify the reader first
+
+The owner installs a diagnostic image by OTA. On classic ESP32 ask only address 0x24 on SDA21/SCL22 for [GetFirmwareVersion](https://www.nxp.com/docs/en/user-guide/141520.pdf#page=73). Require a valid PN532 reply with IC 0x32. An ACK alone identifies no model. Leave a possible MCP9808 and all other addresses alone. If unanswered, read only the RC522 version register on compatible SPI wiring (SCK18, MISO19, MOSI23, SS5, RST4 untouched). Report model or unknown, never initialize cards, change settings or reset hardware. Other SPI readers exist (upstream `docs/user/rfid.md:16–32`). Avoid a speculative second driver. An inconclusive result calls for checking the module label.
+
+### 2. Start and stop at the reader
+
+In `evse-core` use `Gate::Rfid` and one volatile grant, local or remote. Free access ignores the reader. An accepted start tap grants access and requests a start together. Permission alone would leave a paused driver needing the UI. Before connection the grant expires at 60 s monotonic, long enough to fetch the cable. Bind on fresh unlocked presence before expiry. Use the meter's existing unplug decision once bound. Never extend the window by polling.
+
+Tap the same badge again to stop a charge or cancel a pending start, even before plug-in. Revoke permission and end Boost immediately. A different badge cannot interrupt another driver's charge. For a remote start any known badge can stop it. After a stop any known badge can start again. If a user pause, external stop or reached limit already prevents charging, the eligible tap resumes instead. A local resume takes ownership of a remote grant.
+
+### 3. Compose with charging policy
+
+In the charging core evaluate a badge start as explicit Resume with provisional permission. End a user pause, external stop or reached limit on acceptance. Keep unfinished limits. Skip automatic dwell. Defer through the 30 s minimum off time as for Boost. Keep Schedule and Solar waits, since forcing Boost could buy unwanted grid energy. Refuse starts in Off, during reset, when disabled or blocked by protection. Cancel pending wakes on revocation or reset. Only the RAPI owner reconciles sent wakes. Guard console `$FE` at acceptance and transmission.
+
+Remote start defaults off. Only HTTP Resume (including the app) or live MQTT `charge_enabled=ON` (including Home Assistant, commands enabled) may substitute. Reuse the public Resume route. Any client reaching the local API, including via the setup network, can then start. Keep ordinary Host, Origin and MQTT guards. Never turn a button, mode change, message delivered with the retain flag or Boost into a grant.
+
+Remote starts require a healthy reader and fresh unlocked connected presence. Commit permission only with an accepted Resume. Keep ordinary remote timing refusals and existing badge ownership. A remote grant stays through a reader failure like a local one. Disabling remote start revokes it. Publish `charge_enabled` OFF for an RFID block so the switch can request ON.
+
+### 4. Restarts and absence
+
+Load policy before the first target. The grant follows the connection of the vehicle. Clear it on the meter's confirmed unplug, granting badge removal, required flag change, controller reboot and any Nova restart (OTA and power loss included). Persisting it could authorize a different car.
+
+A failed reader, a link cut and a stale state keep the grant. Ending it there would stop a night's charge for a disturbance of a few seconds, with nobody at the charger to tap again. Keeping an existing permission grants nothing new. The pause command, unplug and Access still end the charge. After a link cut the same unplug rule decides from fresh readings, and the existing reboot detection covers a controller that restarted unseen. Do not accept a tap or a remote start while the link is down or stale.
+
+An update hold alone uses the existing gate. Hand-over preserves only pause ownership. A single badge start can resume an external sleep without a hint.
+
+A controller booting locked waits for `$SB`. Extend only `pause_unlocks` to count RFID among eligible waits so the vehicle becomes visible. Keep confirmed sleep, current, minimum off time, button and timer guards (`rapi-link`, “A paused controller may be unlocked asleep”). This releases the lock while asleep without `$FE`. Keeping it locked throughout would hide plug-in from remote Resume. Where release is barred, the timed local badge still works.
+
+### 5. Storage and privacy
+
+Use one fixed `config` record (key 9, version 0x80, map code 0x90). Optional entries could disappear on downgrade. Reserve 560 B. Two flags, count, 16 entries with two length bytes, exact [4/7/10-byte UID](https://www.nxp.com/docs/en/application-note/AN10927.pdf#page=3) and up to 20 UTF-8 bytes for the unique name, plus envelope give 6 + 3 + 16 × 32 = 521 B. No integer conversion. `largest_items` grows from 2,704 to 3,280 B including framing. Widen `check::Keys` and follow Vehicle for old maps and the image mark. Keep access separate from installer limits so badge corruption leaves those limits readable.
+
+A badge number can be copied. This is home access control, unsuitable for strong security. Keep numbers out of every interface, even authenticated responses. Defer attribution. History is public and its eight spare bytes cannot hold a name. Looking up a reused name or slot later could misidentify someone.
+
+### 6. Management and feedback
+
+Reuse Access and installer sessions in `api`. The installer types the name, then has 60 s to present the badge. The first new badge is stored at once under that name. Presenting first and naming after would need a draft, a private handle per tab and a Save step, and typing would eat the 60 s. Nova holds one scan. A second page gets 409, and either page may cancel. Consume every tap of a scan locally. Poll GET during Add for the seconds left and the result. Delete by unique name. If a stranger's badge was stored by mistake, the name in the list shows it and Remove undoes it.
+
+Reuse existing controls and translations. Use “Add badge / Ajouter un badge” and “Start without badge / Démarrer sans badge”. Confirm with “Anyone on this network can start without a badge. This includes MQTT if commands are enabled. / Toute personne sur ce réseau pourra démarrer sans badge, y compris via MQTT si les commandes sont activées.” Show “Tap badge / Badge SVP” or “RFID error / Erreur RFID” on line one with the usual current. A tap wakes LEDs and backlight. Keep line two, violet pause and fault red. Show “Unknown badge / Badge inconnu” for 5 s on Charge and in place of the LCD prompt.
+
+### 7. Reader isolation
+
+The PN532 driver reads ISO 14443-A badges through a small interface reporting empty, UID or error. Poll even in free mode for setup, showing reader faults only on Access. Use `no_std` and the async I2C of esp-hal 1.3 in an ordinary Embassy task on the existing core 0 executor. Control has its own executor and never waits for it. After a transfer timeout the HAL clears the bus and can hold its caller for 50 ms (`i2c/master/low_level/mod.rs:570`). The network can bear that once per 5 s retry. A thread of its own would cost a stack of several KB, while free heap has only a few KB over its 73,728 B bar. Use hardware timeouts on transfers and finite PN532 polling, yield between polls and release the bus between transactions. Never spin on stuck SDA/SCL. Require a clear field before arming, including after recovery.
+
+Keep one list on core 0. Match there and send the matched slot and tap time to control. Publish policy and reader health as levels before commands. Flush pending taps on list edits, scan boundaries and link loss. Keep slots stable on unrelated removals. Control never waits for I/O. Report a failure after 10 s without a completed poll, so that one failed exchange and its retry show nothing. On error or overflow discard pending taps. Without a grant the gate stays closed. Recovery restores readiness alone. Only an explicit installer change restores free access. A permissive fallback would silently defeat the badge requirement.
+
+## Risks / Trade-offs
+
+| Action | Error or stale input | Power cut or restart | Concurrent request or lost client |
+|---|---|---|---|
+| Tap or Resume | Reject stale taps, reevaluate gates before wake | Forget grants | Apply in control order, retain command cancellation rules |
+| Scan | Refuse a used name or a full list, keep the old list on a failed store | Scan forgotten, old or new record | Second page refused, abandoned scan ends at 60 s |
+| Store, remove or switch | Keep old policy on failed write, block on corruption | Atomic old or new record | Serialize writes, finish accepted store despite disconnect, discard queued taps on edit |
+| Reset | Retry failed erase | Off stored first | Refuse changes during reset |
+
+A vehicle swap missed between controller observations, or during a link cut, is invisible. Accepted: it needs a known badge just before.
+
+## Migration Plan
+
+Implement after `m4-session-history` is archived. Both change the factory reset requirement, and the delta here already starts from its text.
+
+Absent record means free access. Create no new item before image confirmation so trial rollback remains readable. Warn that downgrading to firmware without RFID may remove protection.
