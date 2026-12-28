@@ -10,6 +10,7 @@ use config::{
 };
 use evse_core::charger::{LimitValue, Mode, SessionLimit, TemporarySetting, UserSettings};
 use evse_core::schedule::Schedule;
+use evse_core::screen::DisplayText;
 use evse_core::status_led::Settings as LedSettings;
 
 fn user(mode: Mode, ma: u32) -> UserSettings {
@@ -463,6 +464,34 @@ fn a_led_setting_out_of_its_range_is_refused_by_name() {
     assert_eq!(wide.map_err(|e| e.field), Err("brightness_pct"));
     let wide = config::validate_led(40, 0, 65_536 + 60);
     assert_eq!(wide.map_err(|e| e.field), Err("rest_delay_s"));
+}
+
+// ---- who writes the controller's display (m4-controller-display D10) ----
+
+/// What an older image reads is the record without the entry: the controller's text.
+#[test]
+fn the_display_text_is_one_entry() {
+    let s = decode_system(&earlier_system()).expect("readable");
+    assert_eq!(s.display_text, DisplayText::Controller);
+    for (text, stored) in [(DisplayText::En, 1), (DisplayText::Fr, 2)] {
+        let s = SystemConfig {
+            display_text: text,
+            ..s.clone()
+        };
+        let bytes = encode(&Record::System(s.clone())).expect("valid").to_vec();
+        assert_eq!(bytes, with_entries(&earlier_system(), &entry(6, &[stored])));
+        assert_eq!(decode_system(&bytes), Ok(s));
+    }
+}
+
+/// Spec `config` "Language of a newer image".
+#[test]
+fn scenario_language_of_a_newer_image() {
+    let earlier = decode_system(&earlier_system()).expect("readable");
+    for value in [0, 3, 255] {
+        let bytes = with_entries(&earlier_system(), &entry(6, &[value]));
+        assert_eq!(decode_system(&bytes).as_ref(), Ok(&earlier), "{value}");
+    }
 }
 
 // ---- 2.2 validation ----
@@ -975,8 +1004,9 @@ fn worst_case_system_record_fits_in_the_limit() {
         extra_host_names: &refs,
     })
     .unwrap();
-    // The entries of the status LEDs at their longest.
+    // The entries of the status LEDs and of the display at their longest.
     let sys = SystemConfig {
+        display_text: DisplayText::Fr,
         led: led(100, 100, 3_600),
         voltage_lost: true,
         extra_host_names_dropped: true,

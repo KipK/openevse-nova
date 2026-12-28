@@ -32,6 +32,7 @@ fn out(colour: Colour, effect: Effect, brightness_pct: u8) -> Output {
         colour,
         effect,
         brightness_pct,
+        at_rest: false,
     }
 }
 
@@ -165,7 +166,11 @@ fn scenario_long_charge() {
     led.update(5_000, &charging);
     assert_eq!(led.update(64_999, &charging).brightness_pct, 40);
     let rested = led.update(65_000, &charging);
-    assert_eq!(rested, steady(Colour::Teal, 0));
+    let expected = Output {
+        at_rest: true,
+        ..steady(Colour::Teal, 0)
+    };
+    assert_eq!(rested, expected);
     assert_eq!(rested.rgb(0), [0, 0, 0]);
     assert_eq!(led.update(u64::MAX, &charging).brightness_pct, 0);
     // The next change.
@@ -252,7 +257,10 @@ fn scenario_rest_brighter_than_normal() {
     let mut led = StatusLed::new();
     let idle = set(20, 50, ChargeStatus::Disconnected);
     led.update(0, &idle);
-    assert_eq!(led.update(60_000, &idle).brightness_pct, 20);
+    let rested = led.update(60_000, &idle);
+    assert_eq!(rested.brightness_pct, 20);
+    // At rest whatever the two brightnesses.
+    assert!(rested.at_rest);
 }
 
 #[test]
@@ -263,6 +271,7 @@ fn scenario_fault_while_resting() {
     assert_eq!(led.update(70_000, &idle).brightness_pct, 0);
     let fault = inputs(FAULT);
     assert_eq!(led.update(70_250, &fault), steady(Colour::Red, 40));
+    // Never at rest in a fault.
     assert_eq!(led.update(3_600_000, &fault), steady(Colour::Red, 40));
     // The delay starts again when the fault ends.
     assert_eq!(led.update(3_600_250, &idle).brightness_pct, 40);

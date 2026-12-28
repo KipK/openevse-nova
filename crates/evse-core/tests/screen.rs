@@ -1,0 +1,631 @@
+//! The text of the controller's display (change `m4-controller-display`), L1: the table of the
+//! design in both languages, the scenarios of `controller-display` that the module decides, and
+//! what no input may break.
+use core::net::Ipv4Addr;
+
+use evse_core::charger::{
+    ChargeStatus, Charger, ChargerConfig, Mode, PauseCause, PausedBy, ScheduleStatus, UserSettings,
+};
+use evse_core::constraints::{CapSource, Gate, Gates};
+use evse_core::screen::{
+    in_force, DisplayText, Facts, Inputs, ScreenMaker, ROTATION_MS, SCREEN_MAX_AGE_MS,
+};
+use evse_core::status_led::{self, Network, Settings, StatusLed};
+use proptest::prelude::*;
+use rapi::link::{Screen, ScreenText};
+
+const OFF: u8 = 0;
+const GREEN: u8 = 2;
+const YELLOW: u8 = 3;
+const VIOLET: u8 = 5;
+const TEAL: u8 = 6;
+const WHITE: u8 = 7;
+
+const EXTERNAL: ChargeStatus = ChargeStatus::Paused {
+    by: PausedBy::External,
+};
+
+const fn nova(cause: PauseCause) -> ChargeStatus {
+    ChargeStatus::Paused {
+        by: PausedBy::Nova(cause),
+    }
+}
+
+fn gates(closed: &[Gate]) -> Gates {
+    let mut all = Gates::NONE;
+    for gate in closed {
+        all.insert(*gate);
+    }
+    all
+}
+
+fn facts(status: ChargeStatus) -> Facts {
+    Facts {
+        status,
+        permitted_ma: 16_000,
+        ..Facts::UNKNOWN
+    }
+}
+
+fn inputs(status: ChargeStatus) -> Inputs {
+    Inputs {
+        text: DisplayText::En,
+        facts: facts(status),
+        state_age_ms: 0,
+        boost: false,
+        schedule: ScheduleStatus::default(),
+        session_wh: 0,
+        address: None,
+    }
+}
+
+fn charging(measured_ma: Option<i32>) -> Inputs {
+    let mut i = inputs(ChargeStatus::Charging);
+    i.facts.measured_ma = measured_ma;
+    i
+}
+
+/// A display with its light, run as the `led` task runs them.
+#[derive(Default)]
+struct Rig {
+    light: StatusLed,
+    maker: ScreenMaker,
+}
+
+impl Rig {
+    fn turn(&mut self, now_ms: u64, inputs: &Inputs) -> (Screen, [String; 2]) {
+        let led = self.light.update(
+            now_ms,
+            &status_led::Inputs {
+                status: inputs.facts.status,
+                controller_fault: inputs.facts.controller_fault,
+                state_age_ms: inputs.state_age_ms,
+                network: Network::Connected,
+                settings: Settings::default(),
+                wake: false,
+            },
+        );
+        let screen = self.maker.update(now_ms, inputs, led);
+        (screen, self.maker.lines().map(String::from))
+    }
+
+    fn lines(&mut self, now_ms: u64, inputs: &Inputs) -> [String; 2] {
+        self.turn(now_ms, inputs).1
+    }
+}
+
+fn first(inputs: &Inputs) -> String {
+    let [first, _] = Rig::default().lines(0, inputs);
+    first
+}
+
+fn second(inputs: &Inputs) -> String {
+    let [_, second] = Rig::default().lines(0, inputs);
+    second
+}
+
+fn in_french(mut inputs: Inputs) -> Inputs {
+    inputs.text = DisplayText::Fr;
+    inputs
+}
+
+fn assert_both(inputs: &Inputs, en: &str, fr: &str) {
+    assert_eq!(first(inputs), en);
+    assert_eq!(first(&in_french(*inputs)), fr);
+}
+
+fn paused(status: ChargeStatus, closed: &[Gate]) -> Inputs {
+    let mut i = inputs(status);
+    i.facts.closed = gates(closed);
+    i
+}
+
+/// The first lines of the table of the design, as the owner read them.
+#[test]
+fn every_first_line_of_the_table() {
+    use ChargeStatus::*;
+    assert_both(&inputs(Unknown), "State unknown", "Etat inconnu");
+    assert_both(
+        &inputs(Disconnected),
+        "Ready       16 A",
+        "Libre       16 A",
+    );
+    assert_both(&inputs(Connected), "Plugged in  16 A", "Branchee    16 A");
+    assert_both(
+        &charging(Some(15_800)),
+        "Charging  15.8 A",
+        "En charge 15,8 A",
+    );
+    let mut hot = charging(Some(15_800));
+    hot.facts.temperature_limited_a = Some(12);
+    assert_both(&hot, "Hot: max 12 A", "Chaud: max 12 A");
+    let by_gate = nova(PauseCause::Gate);
+    assert_both(
+        &paused(nova(PauseCause::ModeOff), &[Gate::ModeOff]),
+        "Charging off",
+        "Charge arretee",
+    );
+    assert_both(
+        &paused(nova(PauseCause::UserPause), &[]),
+        "Paused",
+        "En pause",
+    );
+    assert_both(
+        &paused(by_gate, &[Gate::FirmwareUpdate]),
+        "Updating",
+        "Mise a jour",
+    );
+    for gate in [
+        Gate::HeartbeatUnavailable,
+        Gate::UnsupportedController,
+        Gate::InstallerConfigInvalid,
+    ] {
+        assert_both(
+            &paused(by_gate, &[gate]),
+            "See the web page",
+            "Voir la page web",
+        );
+    }
+    assert_both(
+        &paused(by_gate, &[Gate::SessionLimit]),
+        "Limit reached",
+        "Limite atteinte",
+    );
+    assert_both(
+        &paused(by_gate, &[Gate::Schedule]),
+        "Scheduled later",
+        "Attend l'heure",
+    );
+    for (binding, en, fr) in [
+        (CapSource::Solar, "Waiting for sun", "Attend le soleil"),
+        (CapSource::LoadShedding, "Home power high", "Delestage"),
+        (CapSource::User, "Current too low", "Courant trop bas"),
+        (CapSource::Cable, "Current too low", "Courant trop bas"),
+    ] {
+        let mut i = paused(by_gate, &[Gate::BelowMinimum]);
+        i.facts.binding = binding;
+        assert_both(&i, en, fr);
+    }
+    for cause in [PauseCause::MinOffTime, PauseCause::Resuming] {
+        assert_both(
+            &paused(nova(cause), &[]),
+            "Starting soon",
+            "Reprise bientot",
+        );
+    }
+    // The dwell after a gate reopened.
+    assert_both(&paused(by_gate, &[]), "Starting soon", "Reprise bientot");
+    assert_both(&paused(EXTERNAL, &[]), "Paused (charger)", "Pause (borne)");
+    assert_both(&inputs(Disabled), "Disabled", "Desactivee");
+}
+
+/// Several causes hold the pause: the first of the table is shown.
+#[test]
+fn the_order_of_the_causes() {
+    let mut all = vec![
+        (Gate::ModeOff, "Charging off"),
+        (Gate::FirmwareUpdate, "Updating"),
+        (Gate::HeartbeatUnavailable, "See the web page"),
+        (Gate::SessionLimit, "Limit reached"),
+        (Gate::Schedule, "Scheduled later"),
+        (Gate::BelowMinimum, "Current too low"),
+    ];
+    while !all.is_empty() {
+        let closed: Vec<Gate> = all.iter().map(|(gate, _)| *gate).collect();
+        for status in [EXTERNAL, nova(PauseCause::Gate), nova(PauseCause::Resuming)] {
+            assert_eq!(first(&paused(status, &closed)), all[0].1, "{status:?}");
+        }
+        all.remove(0);
+    }
+    // The user's pause comes after mode Off, before every other gate.
+    let user = nova(PauseCause::UserPause);
+    assert_eq!(first(&paused(user, &[Gate::FirmwareUpdate])), "Paused");
+    assert_eq!(first(&paused(user, &[Gate::ModeOff])), "Charging off");
+    let off = nova(PauseCause::ModeOff);
+    assert_eq!(first(&paused(off, &[])), "Charging off");
+}
+
+fn scheduled(in_slot: bool, now_minute: u16, next_minute: u32) -> Inputs {
+    let mut i = paused(nova(PauseCause::Gate), &[Gate::Schedule]);
+    i.facts.mode = Mode::Scheduled;
+    i.schedule = ScheduleStatus {
+        in_slot: Some(in_slot),
+        goal_reached: false,
+        now_minute: Some(now_minute),
+        next_minute: Some(next_minute),
+    };
+    i
+}
+
+#[test]
+fn every_second_line_of_the_table() {
+    let mut energy = inputs(ChargeStatus::Connected);
+    energy.session_wh = 12_499;
+    assert_eq!(second(&energy), "Session 12.4 kWh");
+    assert_eq!(second(&in_french(energy)), "Charge 12,4 kWh");
+    // Monday 20:00, a slot at 22:00.
+    let start = scheduled(false, 1_200, 1_320);
+    assert_eq!(second(&start), "Starts 22:00");
+    assert_eq!(second(&in_french(start)), "Debut 22:00");
+    // Tuesday 01:00 to 06:00 the same day.
+    let end = scheduled(true, 1_500, 1_800);
+    assert_eq!(second(&end), "Ends 06:00");
+    assert_eq!(second(&in_french(end)), "Fin 06:00");
+    // Past the week.
+    assert_eq!(second(&scheduled(false, 10_000, 10_085)), "Starts 00:05");
+    let mut address = inputs(ChargeStatus::Disconnected);
+    address.address = Some(Ipv4Addr::new(192, 168, 1, 42));
+    assert_eq!(second(&address), "192.168.1.42");
+    assert_eq!(second(&in_french(address)), "192.168.1.42");
+    assert_eq!(second(&inputs(ChargeStatus::Disconnected)), "");
+}
+
+#[test]
+fn extreme_values() {
+    let mut i = inputs(ChargeStatus::Connected);
+    for (ma, line) in [
+        (0, "Plugged in   0 A"),
+        (6_999, "Plugged in   6 A"),
+        (80_000, "Plugged in  80 A"),
+        // No current that a charger has: no figure.
+        (80_001, "Plugged in"),
+        (u32::MAX, "Plugged in"),
+    ] {
+        i.facts.permitted_ma = ma;
+        assert_eq!(first(&i), line, "{ma}");
+    }
+    assert_eq!(first(&charging(Some(0))), "Charging   0.0 A");
+    assert_eq!(first(&charging(Some(80_000))), "Charging  80.0 A");
+    for unknown in [None, Some(-1), Some(80_001), Some(i32::MIN), Some(i32::MAX)] {
+        assert_eq!(first(&charging(unknown)), "Charging", "{unknown:?}");
+    }
+    let mut hot = inputs(ChargeStatus::Connected);
+    hot.facts.temperature_limited_a = Some(u8::MAX);
+    assert_eq!(first(&hot), "Hot: max 255 A");
+    assert_eq!(first(&in_french(hot)), "Chaud: max 255 A");
+
+    let energy = |wh, fr| {
+        let mut i = inputs(ChargeStatus::Connected);
+        i.session_wh = wh;
+        second(&if fr { in_french(i) } else { i })
+    };
+    assert_eq!(energy(1, false), "Session 0.0 kWh");
+    assert_eq!(energy(99_999, false), "Session 99.9 kWh");
+    assert_eq!(energy(100_000, false), "Session 100 kWh");
+    assert_eq!(energy(9_999_999, false), "Session 9999 kWh");
+    assert_eq!(energy(10_000_000, false), "");
+    assert_eq!(energy(999_999, true), "Charge 999,9 kWh");
+    assert_eq!(energy(u64::MAX, true), "");
+
+    let mut address = inputs(ChargeStatus::Connected);
+    address.address = Some(Ipv4Addr::BROADCAST);
+    assert_eq!(second(&address), "255.255.255.255");
+}
+
+#[test]
+fn scenario_measured_current_missing() {
+    let mut rig = Rig::default();
+    let [line, _] = rig.lines(0, &charging(Some(15_800)));
+    assert_eq!(line, "Charging  15.8 A");
+    // At once, however recent the figure.
+    let [line, _] = rig.lines(250, &charging(None));
+    assert_eq!(line, "Charging");
+}
+
+#[test]
+fn scenario_state_not_known() {
+    let mut rig = Rig::default();
+    let mut i = charging(Some(15_800));
+    i.session_wh = 5_000;
+    i.address = Some(Ipv4Addr::new(10, 0, 0, 2));
+    i.state_age_ms = 1_000;
+    assert_eq!(rig.lines(0, &i)[0], "Charging  15.8 A");
+    i.state_age_ms = 1_001;
+    let (screen, lines) = rig.turn(250, &i);
+    // Nothing that comes from the old state.
+    assert_eq!(lines, ["State unknown", "10.0.0.2"]);
+    let text = ScreenText::new(["State unknown", "10.0.0.2"], WHITE);
+    assert_eq!(screen, Screen::Nova(text));
+}
+
+#[test]
+fn scenario_figures_change_every_4_s_a_state_at_once() {
+    let mut rig = Rig::default();
+    rig.lines(0, &charging(Some(15_800)));
+    for now in [250, ROTATION_MS - 1] {
+        let [line, _] = rig.lines(now, &charging(Some(15_200)));
+        assert_eq!(line, "Charging  15.8 A");
+    }
+    let [line, _] = rig.lines(ROTATION_MS, &charging(Some(15_200)));
+    assert_eq!(line, "Charging  15.2 A");
+    let now = ROTATION_MS + 250;
+    let [line, _] = rig.lines(now, &paused(nova(PauseCause::UserPause), &[]));
+    assert_eq!(line, "Paused");
+    let [line, _] = rig.lines(now + 250, &charging(Some(7_000)));
+    assert_eq!(line, "Charging   7.0 A");
+    // Another language at once, the figure as old as before.
+    let [line, _] = rig.lines(now + 500, &in_french(charging(Some(8_000))));
+    assert_eq!(line, "En charge  7,0 A");
+}
+
+fn three_details() -> Inputs {
+    let mut i = scheduled(false, 1_200, 1_320);
+    i.session_wh = 12_400;
+    i.address = Some(Ipv4Addr::new(192, 168, 1, 42));
+    i
+}
+
+#[test]
+fn the_details_take_turns() {
+    let mut rig = Rig::default();
+    let turns = [
+        "Session 12.4 kWh",
+        "Starts 22:00",
+        "192.168.1.42",
+        "Session 12.4 kWh",
+    ];
+    for (n, expected) in turns.iter().enumerate() {
+        let start = n as u64 * ROTATION_MS;
+        assert_eq!(rig.lines(start, &three_details())[1], *expected);
+        let end = start + ROTATION_MS - 1;
+        assert_eq!(rig.lines(end, &three_details())[1], *expected);
+    }
+}
+
+#[test]
+fn scenario_home_network_lost() {
+    let mut rig = Rig::default();
+    let mut i = inputs(ChargeStatus::Disconnected);
+    i.address = Some(Ipv4Addr::new(192, 168, 1, 42));
+    assert_eq!(rig.lines(0, &i)[1], "192.168.1.42");
+    i.address = None;
+    assert_eq!(rig.lines(250, &i)[1], "");
+    i.address = Some(Ipv4Addr::new(192, 168, 4, 1));
+    assert_eq!(rig.lines(500, &i)[1], "192.168.4.1");
+}
+
+#[test]
+fn scenario_schedule_off_or_time_unknown() {
+    let mut off = scheduled(false, 1_200, 1_320);
+    off.schedule = ScheduleStatus::default();
+    assert_eq!(second(&off), "");
+}
+
+/// A start or an end only where the schedule decides the next one.
+#[test]
+fn no_start_nor_end_that_would_not_happen() {
+    let base = scheduled(false, 1_200, 1_320);
+    for mode in [Mode::Normal, Mode::Solar, Mode::Off] {
+        let mut i = base;
+        i.facts.mode = mode;
+        assert_eq!(second(&i), "", "{mode:?}");
+    }
+    let mut boost = base;
+    boost.boost = true;
+    assert_eq!(second(&boost), "");
+    for status in [EXTERNAL, nova(PauseCause::UserPause)] {
+        let mut i = base;
+        i.facts.status = status;
+        assert_eq!(second(&i), "", "{status:?}");
+    }
+    let mut stale = base;
+    stale.state_age_ms = 1_001;
+    assert_eq!(second(&stale), "");
+    // Less than 24 h away.
+    assert_eq!(second(&scheduled(false, 100, 100 + 1_439)), "Starts 01:39");
+    assert_eq!(second(&scheduled(false, 100, 100 + 1_440)), "");
+    assert_eq!(second(&scheduled(false, 100, 99)), "");
+}
+
+#[test]
+fn scenario_nobody_there() {
+    let mut rig = Rig::default();
+    let mut i = inputs(ChargeStatus::Disconnected);
+    i.session_wh = 12_400;
+    i.address = Some(Ipv4Addr::new(192, 168, 1, 42));
+    let (screen, before) = rig.turn(0, &i);
+    let lit = ScreenText::new(["Ready       16 A", "Session 12.4 kWh"], GREEN);
+    assert_eq!(screen, Screen::Nova(lit));
+    let mut shown = before;
+    for now in (250..60_000).step_by(250) {
+        shown = rig.lines(now, &i);
+    }
+    // The default delay: the backlight goes off, the text stays, the turn stops.
+    for now in (60_000..90_000).step_by(250) {
+        let (screen, lines) = rig.turn(now, &i);
+        assert_eq!(lines, shown, "{now}");
+        let text = ScreenText::new([&shown[0], &shown[1]], OFF);
+        assert_eq!(screen, Screen::Nova(text));
+    }
+    // A vehicle: lit again with the colour of the new state.
+    i.facts.status = ChargeStatus::Connected;
+    let (screen, lines) = rig.turn(90_000, &i);
+    assert_eq!(
+        screen,
+        Screen::Nova(ScreenText::new([&lines[0], &lines[1]], YELLOW))
+    );
+}
+
+#[test]
+fn scenario_long_charge_and_paused_with_a_vehicle() {
+    let mut rig = Rig::default();
+    let i = charging(Some(16_000));
+    for now in [0, 60_000, 8 * 3_600_000] {
+        let text = ScreenText::new(["Charging  16.0 A", ""], TEAL);
+        assert_eq!(rig.turn(now, &i).0, Screen::Nova(text), "{now}");
+    }
+    let end = 8 * 3_600_000 + 250;
+    let i = paused(nova(PauseCause::UserPause), &[]);
+    let violet = ScreenText::new(["Paused", ""], VIOLET);
+    assert_eq!(rig.turn(end, &i).0, Screen::Nova(violet));
+    let dark = ScreenText::new(["Paused", ""], OFF);
+    assert_eq!(rig.turn(end + 60_000, &i).0, Screen::Nova(dark));
+}
+
+/// Spec "Faults are shown by the controller": red means the controller's own text.
+#[test]
+fn scenario_missing_ground() {
+    let mut rig = Rig::default();
+    rig.turn(0, &charging(Some(16_000)));
+    let fault = inputs(ChargeStatus::Fault { state: 6 });
+    let (screen, lines) = rig.turn(250, &fault);
+    assert_eq!((screen, lines), (Screen::Controller, Default::default()));
+    // The failed self-test closes the gate without the status, and an old state may still be one.
+    for age in [0, 1_001] {
+        let mut i = paused(EXTERNAL, &[]);
+        i.facts.controller_fault = true;
+        i.state_age_ms = age;
+        assert_eq!(rig.turn(500, &i).0, Screen::Controller);
+        let mut i = fault;
+        i.state_age_ms = age;
+        assert_eq!(rig.turn(750, &i).0, Screen::Controller);
+    }
+    // The end of the fault: written at once.
+    assert_eq!(
+        rig.lines(1_000, &charging(Some(9_000)))[0],
+        "Charging   9.0 A"
+    );
+}
+
+#[test]
+fn scenario_turned_off() {
+    let mut i = charging(Some(16_000));
+    i.text = DisplayText::Controller;
+    assert_eq!(Rig::default().turn(0, &i).0, Screen::Controller);
+    assert_eq!(DisplayText::default(), DisplayText::Controller);
+}
+
+#[test]
+fn scenario_text_no_longer_made() {
+    let text = Screen::Nova(ScreenText::new(["a", "b"], WHITE));
+    assert_eq!(in_force(None, 0), None, "nothing is sent before the first");
+    let made = Some((text, 1_000));
+    assert_eq!(in_force(made, 1_000 + SCREEN_MAX_AGE_MS), Some(text));
+    assert_eq!(
+        in_force(made, 1_001 + SCREEN_MAX_AGE_MS),
+        Some(Screen::Controller)
+    );
+    // The stamp is the other core's: it may be ahead of this clock.
+    assert_eq!(in_force(made, 0), Some(text));
+}
+
+/// What the module keeps of the published state.
+#[test]
+fn the_facts_of_a_state() {
+    let cfg = ChargerConfig::new(32_000);
+    let state = Charger::new(cfg, UserSettings::defaults(&cfg)).state(0);
+    let facts = Facts::of(&state);
+    assert_eq!(facts.status, ChargeStatus::Unknown);
+    assert_eq!(facts.binding, state.binding);
+    assert_eq!(facts.permitted_ma, state.permitted_ma);
+    assert_eq!(facts.closed, state.closed);
+    assert_eq!(
+        facts.controller_fault,
+        state.closed.contains(Gate::ControllerFault)
+    );
+    assert_eq!(facts.measured_ma, None);
+    assert_eq!(facts.mode, Mode::Normal);
+}
+
+fn any_status() -> impl Strategy<Value = ChargeStatus> {
+    use ChargeStatus::*;
+    prop::sample::select(vec![
+        Unknown,
+        Disconnected,
+        Connected,
+        Charging,
+        Disabled,
+        Fault { state: 8 },
+        EXTERNAL,
+        nova(PauseCause::ModeOff),
+        nova(PauseCause::UserPause),
+        nova(PauseCause::Gate),
+        nova(PauseCause::MinOffTime),
+        nova(PauseCause::Resuming),
+    ])
+}
+
+fn any_inputs() -> impl Strategy<Value = Inputs> {
+    let facts = (
+        any_status(),
+        any::<bool>(),
+        prop::collection::vec(prop::sample::select(Gate::ALL.to_vec()), 0..3),
+        prop::sample::select(CapSource::ALL.to_vec()),
+        any::<u32>(),
+        any::<Option<i32>>(),
+        any::<Option<u8>>(),
+        prop::sample::select(vec![Mode::Normal, Mode::Off, Mode::Solar, Mode::Scheduled]),
+    );
+    let facts = facts.prop_map(|f| Facts {
+        status: f.0,
+        controller_fault: f.1,
+        closed: gates(&f.2),
+        binding: f.3,
+        permitted_ma: f.4,
+        measured_ma: f.5,
+        temperature_limited_a: f.6,
+        mode: f.7,
+    });
+    let schedule = any::<(Option<bool>, Option<u16>, Option<u32>)>().prop_map(|s| ScheduleStatus {
+        in_slot: s.0,
+        goal_reached: false,
+        now_minute: s.1,
+        next_minute: s.2,
+    });
+    let text = prop::sample::select(vec![
+        DisplayText::Controller,
+        DisplayText::En,
+        DisplayText::Fr,
+    ]);
+    (
+        text,
+        facts,
+        prop_oneof![0..=1_000u64, any::<u64>()],
+        any::<bool>(),
+        schedule,
+        any::<u64>(),
+        any::<Option<[u8; 4]>>(),
+    )
+        .prop_map(|i| Inputs {
+            text: i.0,
+            facts: i.1,
+            state_age_ms: i.2,
+            boost: i.3,
+            schedule: i.4,
+            session_wh: i.5,
+            address: i.6.map(Ipv4Addr::from),
+        })
+}
+
+proptest! {
+    /// Spec "Texts fit the display" and "Faults are shown by the controller", over any history.
+    #[test]
+    fn texts_fit_and_hide_no_fault(
+        turns in prop::collection::vec((0..100_000u64, any_inputs()), 1..40),
+    ) {
+        let mut rig = Rig::default();
+        let mut now = 0;
+        for (later, i) in turns {
+            now += later;
+            let (screen, lines) = rig.turn(now, &i);
+            for line in &lines {
+                prop_assert!(line.len() <= 16, "{line:?}");
+                prop_assert!(line.bytes().all(|b| (b' '..=b'~').contains(&b)), "{line:?}");
+            }
+            let fault = i.facts.controller_fault
+                || matches!(i.facts.status, ChargeStatus::Fault { .. });
+            let red = status_led::colour(i.facts.status, i.facts.controller_fault)
+                == status_led::Colour::Red;
+            if red || i.text == DisplayText::Controller {
+                prop_assert_eq!(screen, Screen::Controller);
+            } else {
+                prop_assert!(!fault || i.facts.status == ChargeStatus::Unknown);
+                prop_assert!(matches!(screen, Screen::Nova(_)));
+                if i.state_age_ms > status_led::STATE_MAX_AGE_MS {
+                    let unknown = ["State unknown", "Etat inconnu"];
+                    prop_assert!(unknown.contains(&lines[0].as_str()));
+                }
+            }
+        }
+    }
+}

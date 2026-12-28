@@ -1563,6 +1563,7 @@ fn a_dropped_raising_limit_is_stored_without_it() {
     );
 }
 
+use evse_core::screen::DisplayText;
 use evse_core::status_led::Settings as LedSettings;
 
 const BUILD_S: u64 = 1_767_225_600;
@@ -1716,6 +1717,25 @@ fn scenario_led_settings_after_a_restart_and_a_power_cut() {
     n.flush();
     assert_eq!(*n.m.system(), new);
     assert_eq!(*n.power_cut().m.system(), new);
+}
+
+// ---- m4-controller-display: who writes the display ----
+
+/// Spec `config` "Restart" and "Record unreadable".
+#[test]
+fn scenario_display_text_after_a_restart() {
+    let mut n = Nova::boot(flash_with_system(&["nova.lan"]), FakeController::idle_v9());
+    let new = SystemConfig {
+        display_text: DisplayText::Fr,
+        ..n.m.system().clone()
+    };
+    n.m.stage_system(new.clone()).unwrap();
+    assert_eq!(n.m.system().display_text, DisplayText::Controller);
+    n.flush();
+    assert_eq!(*n.m.system(), new);
+    assert_eq!(*n.power_cut().m.system(), new);
+    let fail_safe = SystemConfig::fail_safe([1, 2, 3]);
+    assert_eq!(fail_safe.display_text, DisplayText::Controller);
 }
 
 // ---- firmware-integration 2.7: the restart wait of design D5 ----

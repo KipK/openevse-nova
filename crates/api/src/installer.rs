@@ -79,8 +79,9 @@ use heapless::Deque;
 use crate::error::ApiError;
 use crate::queue::Slots;
 use crate::render::{
-    self, BufferFull, InstallerHostNamesDoc, InstallerLedDoc, InstallerLimitsDoc,
-    InstallerSheddingDoc, InstallerSolarDoc, InstallerSystemDoc, InstallerVoltageDoc, Reply,
+    self, BufferFull, InstallerDisplayTextDoc, InstallerHostNamesDoc, InstallerLedDoc,
+    InstallerLimitsDoc, InstallerSheddingDoc, InstallerSolarDoc, InstallerSystemDoc,
+    InstallerVoltageDoc, Reply,
 };
 use crate::route::{invalid_field, SystemUpdate};
 use crate::state::fallback_name;
@@ -474,11 +475,11 @@ pub(crate) fn stage_error(e: StageError) -> ApiError {
     }
 }
 
-/// `PUT` of `installer/system`, `installer/voltage`, `installer/host-names` and `installer/led`,
-/// run by the task that owns `config`: one record, where only what `update` holds changes. The
-/// merge is made here, at staging time, against the stored record (a join or another PUT may have
-/// replaced a part since the request was parsed, I15), and a warning about a lost value goes only
-/// with a write of that value. The verdict is the next system completion ([`system_result`]): the
+/// `PUT` of `installer/system`, `installer/voltage`, `installer/host-names`, `installer/led` and
+/// `installer/display-text`, run by the task that owns `config`: one record, where only what
+/// `update` holds changes. The merge is made here, at staging time, against the stored record (a
+/// join or another PUT may have replaced a part since the request was parsed, I15), and a warning
+/// about a lost value goes only with a write of that value. The verdict is the next system completion ([`system_result`]): the
 /// manager refuses a second system job until the first one ends, so it cannot be another PUT's. 503
 /// `busy` during a factory reset.
 pub fn stage_system(
@@ -507,6 +508,7 @@ pub fn stage_system(
             system.extra_host_names_dropped = false;
         }
         SystemUpdate::Led(led) => system.led = led,
+        SystemUpdate::DisplayText(text) => system.display_text = text,
     }
     config.stage_system(system).map_err(stage_error)
 }
@@ -538,6 +540,7 @@ pub fn stage_wifi_join(
         voltage_lost: stored.voltage_lost,
         extra_host_names_dropped: stored.extra_host_names_dropped,
         led: stored.led,
+        display_text: stored.display_text,
     };
     config.stage_system(system).map_err(stage_error)
 }
@@ -757,6 +760,26 @@ pub fn render_put_led(
 ) -> Result<Reply, BufferFull> {
     match result {
         Ok(()) => render_led(system, buf),
+        Err(e) => render::error(e, buf),
+    }
+}
+
+/// `GET installer/display-text`: the stored choice, which is the one in force.
+pub fn render_display_text(system: &SystemConfig, buf: &mut [u8]) -> Result<Reply, BufferFull> {
+    let doc = InstallerDisplayTextDoc {
+        display_text: system.display_text.name(),
+    };
+    render::json(200, &doc, buf)
+}
+
+/// The answer of a display text PUT, like [`render_put_led`].
+pub fn render_put_display_text(
+    result: Result<(), ApiError>,
+    system: &SystemConfig,
+    buf: &mut [u8],
+) -> Result<Reply, BufferFull> {
+    match result {
+        Ok(()) => render_display_text(system, buf),
         Err(e) => render::error(e, buf),
     }
 }

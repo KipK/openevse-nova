@@ -978,7 +978,7 @@ fn a_new_meter_message_sends_nothing_a_status_value_reason_or_cap_change_does() 
 /// Names of the fields of the installer documents (`installer/limits`, `installer/system`,
 /// `installer/energy`) that must never reach the open stream (I14). `energy.total_wh` of the
 /// state is not one: the state carries the meter, not the controller's total or the import.
-const INSTALLER_FIELDS: [&str; 24] = [
+const INSTALLER_FIELDS: [&str; 25] = [
     "max_current_ma",
     "phases",
     "phases_defaulted",
@@ -1003,6 +1003,7 @@ const INSTALLER_FIELDS: [&str; 24] = [
     "brightness_pct",
     "rest_brightness_pct",
     "rest_delay_s",
+    "display_text",
 ];
 
 #[test]

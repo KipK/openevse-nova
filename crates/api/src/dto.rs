@@ -355,6 +355,11 @@ body! {
         pub rest_delay_s: u32,
     }
 
+    /// `PUT installer/display-text`: `controller`, `en` or `fr`, else 422.
+    pub struct InstallerDisplayTextUpdate {
+        pub display_text: Text<16>,
+    }
+
     /// `PUT installer/access` (m3-settings-by-subject D6).
     pub struct AccessRequest {
         pub open_pages: PageNames,

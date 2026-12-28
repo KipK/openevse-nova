@@ -1,0 +1,438 @@
+//! What Nova writes on the two-line display of the controller (change `m4-controller-display`,
+//! design D4, D7, D8 and the table "The texts"): two lines and a backlight colour from the
+//! published state, the schedule, the session energy, the address and the light of the LEDs. The
+//! time is given, never read; the link sends what differs.
+//!
+//! Nothing here reaches what drives the charge. Owner: the `led` task alone; only the [`Screen`]
+//! and the time it was made cross to the control core, which asks [`in_force`].
+
+use core::fmt::Write;
+use core::net::Ipv4Addr;
+
+use heapless::String;
+use rapi::link::{Screen, ScreenText};
+
+use crate::charger::{
+    ChargeStatus, ChargerState, Mode, PauseCause, PausedBy, ScheduleStatus, MAX_CURRENT_MA,
+};
+use crate::constraints::{CapSource, Gate, Gates};
+use crate::schedule::DAY_MINUTES;
+use crate::status_led::{self, Colour, STATE_MAX_AGE_MS};
+
+/// A figure of the first line and the detail of the second change at most this often.
+pub const ROTATION_MS: u64 = 4_000;
+/// A screen made longer ago than this is no longer written (D7).
+pub const SCREEN_MAX_AGE_MS: u64 = 10_000;
+/// Columns of the display.
+const COLUMNS: usize = 16;
+/// Wider than the display, so that a text too long shows in the tests instead of being cut.
+type Line = String<24>;
+/// A current above this one is no current of a charger: it gives no figure.
+const MAX_MA: u32 = MAX_CURRENT_MA.unsigned_abs();
+
+/// Who writes the display, as the installer chose.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DisplayText {
+    /// The controller's own text.
+    #[default]
+    Controller,
+    En,
+    Fr,
+}
+
+impl DisplayText {
+    /// Its name in the API.
+    pub const fn name(self) -> &'static str {
+        match self {
+            DisplayText::Controller => "controller",
+            DisplayText::En => "en",
+            DisplayText::Fr => "fr",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<DisplayText> {
+        [DisplayText::Controller, DisplayText::En, DisplayText::Fr]
+            .into_iter()
+            .find(|text| text.name() == name)
+    }
+}
+
+/// The screen for the control core to give the link at `now_ms`, from the last one made and the
+/// time it was made: `None` before the first, and the controller's own text once it is too old.
+/// The time may be ahead of `now_ms`: it is the other core's.
+pub fn in_force(made: Option<(Screen, u64)>, now_ms: u64) -> Option<Screen> {
+    made.map(|(screen, made_at_ms)| {
+        if now_ms.saturating_sub(made_at_ms) > SCREEN_MAX_AGE_MS {
+            Screen::Controller
+        } else {
+            screen
+        }
+    })
+}
+
+/// What the texts take from the [`ChargerState`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Facts {
+    pub status: ChargeStatus,
+    /// The gate `controller_fault` is closed.
+    pub controller_fault: bool,
+    pub closed: Gates,
+    pub binding: CapSource,
+    pub permitted_ma: u32,
+    /// `None` when unknown or stale.
+    pub measured_ma: Option<i32>,
+    pub temperature_limited_a: Option<u8>,
+    pub mode: Mode,
+}
+
+impl Facts {
+    /// Nothing published yet.
+    pub const UNKNOWN: Facts = Facts {
+        status: ChargeStatus::Unknown,
+        controller_fault: false,
+        closed: Gates::NONE,
+        binding: CapSource::Installer,
+        permitted_ma: 0,
+        measured_ma: None,
+        temperature_limited_a: None,
+        mode: Mode::Normal,
+    };
+
+    pub fn of(state: &ChargerState) -> Facts {
+        Facts {
+            status: state.status,
+            controller_fault: state.closed.contains(Gate::ControllerFault),
+            closed: state.closed,
+            binding: state.binding,
+            permitted_ma: state.permitted_ma,
+            measured_ma: state
+                .measured_current_ma
+                .filter(|v| !v.stale)
+                .map(|v| v.value),
+            temperature_limited_a: state.temperature_limited_a,
+            mode: state.settings.mode,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Inputs {
+    pub text: DisplayText,
+    pub facts: Facts,
+    /// Age of the published state that `facts`, `boost` and `schedule` come from.
+    pub state_age_ms: u64,
+    /// A Boost runs.
+    pub boost: bool,
+    pub schedule: ScheduleStatus,
+    /// The meter's session energy.
+    pub session_wh: u64,
+    /// Where the web page is: the home network's address, else the access point's.
+    pub address: Option<Ipv4Addr>,
+}
+
+/// The state of the first line; the table of the design.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum State {
+    Unknown,
+    Ready,
+    PluggedIn,
+    Charging,
+    Hot,
+    Off,
+    UserPause,
+    Updating,
+    SeePage,
+    LimitReached,
+    Scheduled,
+    WaitingSun,
+    HomePower,
+    TooLow,
+    Starting,
+    ControllerPause,
+    Disabled,
+}
+
+impl State {
+    const fn text(self, french: bool) -> &'static str {
+        let (en, fr) = match self {
+            State::Unknown => ("State unknown", "Etat inconnu"),
+            State::Ready => ("Ready", "Libre"),
+            State::PluggedIn => ("Plugged in", "Branchee"),
+            State::Charging => ("Charging", "En charge"),
+            State::Hot => ("Hot: max", "Chaud: max"),
+            State::Off => ("Charging off", "Charge arretee"),
+            State::UserPause => ("Paused", "En pause"),
+            State::Updating => ("Updating", "Mise a jour"),
+            State::SeePage => ("See the web page", "Voir la page web"),
+            State::LimitReached => ("Limit reached", "Limite atteinte"),
+            State::Scheduled => ("Scheduled later", "Attend l'heure"),
+            State::WaitingSun => ("Waiting for sun", "Attend le soleil"),
+            State::HomePower => ("Home power high", "Delestage"),
+            State::TooLow => ("Current too low", "Courant trop bas"),
+            State::Starting => ("Starting soon", "Reprise bientot"),
+            State::ControllerPause => ("Paused (charger)", "Pause (borne)"),
+            State::Disabled => ("Disabled", "Desactivee"),
+        };
+        if french {
+            fr
+        } else {
+            en
+        }
+    }
+}
+
+/// The first line before its words: a state and its figure, A, or tenths of A while charging.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct First {
+    state: State,
+    figure: Option<u32>,
+}
+
+impl First {
+    fn of(facts: &Facts, stale: bool) -> First {
+        let permitted = Some(facts.permitted_ma)
+            .filter(|ma| *ma <= MAX_MA)
+            .map(|ma| ma / 1000);
+        let (state, figure) = match facts.status {
+            _ if stale => (State::Unknown, None),
+            ChargeStatus::Connected | ChargeStatus::Charging
+                if facts.temperature_limited_a.is_some() =>
+            {
+                (State::Hot, facts.temperature_limited_a.map(u32::from))
+            }
+            ChargeStatus::Disconnected => (State::Ready, permitted),
+            ChargeStatus::Connected => (State::PluggedIn, permitted),
+            ChargeStatus::Charging => {
+                let tenths = facts
+                    .measured_ma
+                    .and_then(|ma| u32::try_from(ma).ok())
+                    .filter(|ma| *ma <= MAX_MA)
+                    .map(|ma| ma / 100);
+                (State::Charging, tenths)
+            }
+            ChargeStatus::Paused { by } => (pause(by, facts), None),
+            ChargeStatus::Disabled => (State::Disabled, None),
+            // A fault never reaches here: it gives the controller its display.
+            ChargeStatus::Unknown | ChargeStatus::Fault { .. } => (State::Unknown, None),
+        };
+        First { state, figure }
+    }
+
+    /// The label, with its figure ended on the last column.
+    fn line(self, french: bool) -> Line {
+        let label = self.state.text(french);
+        let comma = if french { ',' } else { '.' };
+        let mut figure = Line::new();
+        // Every figure is bounded: none of these can fill its line.
+        let _ = match (self.state, self.figure) {
+            (_, None) => Ok(()),
+            (State::Charging, Some(t)) => write!(figure, "{}{comma}{} A", t / 10, t % 10),
+            (_, Some(a)) => write!(figure, "{a} A"),
+        };
+        let mut line = Line::new();
+        let _ = match self.state {
+            State::Hot => write!(line, "{label} {figure}"),
+            _ if figure.is_empty() => line.write_str(label),
+            _ => {
+                let width = COLUMNS.saturating_sub(label.len());
+                write!(line, "{label}{:>width$}", figure.as_str())
+            }
+        };
+        line
+    }
+}
+
+/// The cause of a pause: the first of the table that holds it.
+fn pause(by: PausedBy, facts: &Facts) -> State {
+    let closed = |gate| facts.closed.contains(gate);
+    let nova = |cause| by == PausedBy::Nova(cause);
+    if closed(Gate::ModeOff) || nova(PauseCause::ModeOff) {
+        State::Off
+    } else if nova(PauseCause::UserPause) {
+        State::UserPause
+    } else if closed(Gate::FirmwareUpdate) {
+        State::Updating
+    } else if closed(Gate::HeartbeatUnavailable)
+        || closed(Gate::UnsupportedController)
+        || closed(Gate::InstallerConfigInvalid)
+    {
+        State::SeePage
+    } else if closed(Gate::SessionLimit) {
+        State::LimitReached
+    } else if closed(Gate::Schedule) {
+        State::Scheduled
+    } else if closed(Gate::BelowMinimum) {
+        match facts.binding {
+            CapSource::Solar => State::WaitingSun,
+            CapSource::LoadShedding => State::HomePower,
+            _ => State::TooLow,
+        }
+    } else if by == PausedBy::External {
+        State::ControllerPause
+    } else {
+        State::Starting
+    }
+}
+
+/// What the second line can give, in the order of its turns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Detail {
+    Energy,
+    Change,
+    Address,
+}
+
+impl Detail {
+    const ALL: [Detail; 3] = [Detail::Energy, Detail::Change, Detail::Address];
+
+    /// Its line; `None` while it is not known, or does not fit.
+    fn line(self, inputs: &Inputs, french: bool) -> Option<Line> {
+        let fresh = inputs.state_age_ms <= STATE_MAX_AGE_MS;
+        match self {
+            Detail::Energy if fresh => energy_line(inputs.session_wh, french),
+            Detail::Change if fresh => change_line(inputs, french),
+            Detail::Energy | Detail::Change => None,
+            Detail::Address => {
+                let mut line = Line::new();
+                write!(line, "{}", inputs.address?).ok()?;
+                Some(line)
+            }
+        }
+    }
+}
+
+/// The session energy once above 0: tenths of kWh, whole kWh once they do not fit.
+fn energy_line(wh: u64, french: bool) -> Option<Line> {
+    let (label, comma) = if french {
+        ("Charge", ',')
+    } else {
+        ("Session", '.')
+    };
+    if wh == 0 {
+        return None;
+    }
+    let (kwh, tenth) = (wh / 1000, wh % 1000 / 100);
+    let mut line = Line::new();
+    if write!(line, "{label} {kwh}{comma}{tenth} kWh").is_err() || line.len() > COLUMNS {
+        line.clear();
+        write!(line, "{label} {kwh} kWh").ok()?;
+    }
+    (line.len() <= COLUMNS).then_some(line)
+}
+
+/// The next start or end, less than 24 h away, where the schedule decides it: in mode Scheduled,
+/// with no Boost and no pause that only the user or a resume ends.
+fn change_line(inputs: &Inputs, french: bool) -> Option<Line> {
+    let held = matches!(
+        inputs.facts.status,
+        ChargeStatus::Paused {
+            by: PausedBy::External | PausedBy::Nova(PauseCause::UserPause)
+        }
+    );
+    if inputs.facts.mode != Mode::Scheduled || inputs.boost || held {
+        return None;
+    }
+    let schedule = inputs.schedule;
+    let in_slot = schedule.in_slot?;
+    let next = schedule.next_minute?;
+    let away = next.checked_sub(u32::from(schedule.now_minute?))?;
+    if away >= u32::from(DAY_MINUTES) {
+        return None;
+    }
+    let label = match (in_slot, french) {
+        (false, false) => "Starts",
+        (false, true) => "Debut",
+        (true, false) => "Ends",
+        (true, true) => "Fin",
+    };
+    let minute = next % u32::from(DAY_MINUTES);
+    let mut line = Line::new();
+    write!(line, "{label} {:02}:{:02}", minute / 60, minute % 60).ok()?;
+    Some(line)
+}
+
+/// The memory that "every 4 s at most" needs.
+#[derive(Clone, Debug, Default)]
+pub struct ScreenMaker {
+    /// The first line shown, and when it last changed.
+    first: Option<(First, u64)>,
+    /// The detail shown, and when its turn started.
+    second: Option<(Detail, u64)>,
+    lines: [Line; 2],
+}
+
+impl ScreenMaker {
+    /// The two lines of the last update; empty with the controller's own text.
+    pub fn lines(&self) -> [&str; 2] {
+        self.lines.each_ref().map(|line| line.as_str())
+    }
+
+    /// The screen wanted at `now_ms`, a monotonic time. `led` is the output of
+    /// [`status_led::StatusLed::update`] for the same state.
+    #[inline(never)]
+    pub fn update(&mut self, now_ms: u64, inputs: &Inputs, led: status_led::Output) -> Screen {
+        let facts = &inputs.facts;
+        // An old state may show a fault that is over, never hide one: the controller knows.
+        let red = status_led::colour(facts.status, facts.controller_fault) == Colour::Red;
+        let french = inputs.text == DisplayText::Fr;
+        if inputs.text == DisplayText::Controller || red {
+            *self = ScreenMaker::default();
+            return Screen::Controller;
+        }
+        let stale = inputs.state_age_ms > STATE_MAX_AGE_MS;
+        let charging = !stale && facts.status == ChargeStatus::Charging;
+        // A dark display cannot be read, and the button that wakes it also pauses the charge.
+        let dark = led.at_rest && !charging;
+
+        let new = First::of(facts, stale);
+        let (first, since_ms) = match self.first {
+            // Only one figure for another waits: a state, or a figure lost or found, does not.
+            Some((old, since_ms))
+                if old == new
+                    || (old.state == new.state
+                        && old.figure.is_some()
+                        && new.figure.is_some()
+                        && now_ms.saturating_sub(since_ms) < ROTATION_MS) =>
+            {
+                (old, since_ms)
+            }
+            _ => (new, now_ms),
+        };
+        self.first = Some((first, since_ms));
+        self.lines = [first.line(french), self.turn(now_ms, inputs, french, dark)];
+
+        let colour = if dark { 0 } else { backlight(led.colour) };
+        let [first, second] = self.lines();
+        Screen::Nova(ScreenText::new([first, second], colour))
+    }
+
+    /// The second line. The turn stops while the backlight is off.
+    fn turn(&mut self, now_ms: u64, inputs: &Inputs, french: bool, dark: bool) -> Line {
+        if let Some((detail, since_ms)) = self.second {
+            if dark || now_ms.saturating_sub(since_ms) < ROTATION_MS {
+                // One that is no longer known leaves at once.
+                if let Some(line) = detail.line(inputs, french) {
+                    return line;
+                }
+            }
+        }
+        let after = self.second.map_or(0, |(detail, _)| detail as usize + 1);
+        let next = (0..Detail::ALL.len())
+            .map(|i| Detail::ALL[(after + i) % Detail::ALL.len()])
+            .find_map(|detail| Some((detail, detail.line(inputs, french)?)));
+        self.second = next.as_ref().map(|(detail, _)| (*detail, now_ms));
+        next.map_or_else(Line::new, |(_, line)| line)
+    }
+}
+
+/// The number of `$FB` for a colour of the LEDs.
+const fn backlight(colour: Colour) -> u8 {
+    match colour {
+        Colour::Red => 1,
+        Colour::Green => 2,
+        Colour::Yellow => 3,
+        Colour::Violet => 5,
+        Colour::Teal => 6,
+        Colour::White => 7,
+    }
+}

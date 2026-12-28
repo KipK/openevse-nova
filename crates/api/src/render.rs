@@ -316,6 +316,12 @@ pub struct InstallerLedDoc {
     pub rest_delay_s: u16,
 }
 
+/// Body of `GET` and of a stored `PUT /installer/display-text`.
+#[derive(Serialize)]
+pub struct InstallerDisplayTextDoc {
+    pub display_text: &'static str,
+}
+
 /// Body of `GET /installer/host-names`.
 #[derive(Serialize)]
 pub struct InstallerHostNamesDoc<'a> {

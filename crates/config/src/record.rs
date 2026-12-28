@@ -7,6 +7,7 @@ use evse_core::charger::{
 };
 use evse_core::measurement::RangeUnit;
 use evse_core::schedule::{Change, Schedule, Slot, Slots, Summer, Zone, ZoneName, MAX_SLOTS};
+use evse_core::screen::DisplayText;
 use evse_core::shedding::{Fallback, Settings as Shedding};
 use evse_core::solar::{Battery, Reference, Settings as Solar};
 use evse_core::status_led::Settings as LedSettings;
@@ -335,6 +336,9 @@ pub struct SystemConfig {
     pub extra_host_names_dropped: bool,
     /// The status LEDs of the Wi-Fi board (`m4-status-led` D6). A change applies once stored.
     pub led: LedSettings,
+    /// Who writes the controller's display (`m4-controller-display` D10). A change applies once
+    /// stored.
+    pub display_text: DisplayText,
 }
 
 impl SystemConfig {
@@ -360,6 +364,7 @@ impl SystemConfig {
             voltage_lost: false,
             extra_host_names_dropped: false,
             led: LedSettings::DEFAULT,
+            display_text: DisplayText::Controller,
         }
     }
 }
@@ -376,6 +381,7 @@ impl fmt::Debug for SystemConfig {
             .field("voltage_lost", &self.voltage_lost)
             .field("extra_host_names_dropped", &self.extra_host_names_dropped)
             .field("led", &self.led)
+            .field("display_text", &self.display_text)
             .finish()
     }
 }
@@ -888,6 +894,11 @@ fn encode_system(s: &SystemConfig) -> Result<RecordBytes, FieldError> {
         led_brightness_pct: led.brightness_pct,
         led_rest_brightness_pct: led.rest_brightness_pct,
         led_rest_delay_s: led.rest_delay_s,
+        display_text: match s.display_text {
+            DisplayText::Controller => 0,
+            DisplayText::En => 1,
+            DisplayText::Fr => 2,
+        },
     };
     codec::encode(&stored, &entries)
 }
@@ -918,8 +929,15 @@ pub fn decode_system(bytes: &[u8]) -> Result<SystemConfig, DecodeError> {
         u32::from(entries.led_rest_delay_s),
     )
     .map_err(DecodeError::Invalid)?;
+    // A language of a newer image reads as the controller's text, not as an unreadable record.
+    let display_text = match entries.display_text {
+        1 => DisplayText::En,
+        2 => DisplayText::Fr,
+        _ => DisplayText::Controller,
+    };
     Ok(SystemConfig {
         led,
+        display_text,
         voltage_lost: entries.voltage_lost,
         extra_host_names_dropped: dropped || entries.extra_host_names_dropped,
         ..config

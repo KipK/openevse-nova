@@ -85,8 +85,9 @@ pub fn limits_digest(view: &LimitsView) -> u64 {
     d.finish()
 }
 
-/// The digest of the `installer/system`, `.../voltage`, `.../host-names` and `.../led` documents:
-/// what they show, so the password counts as set or not, like in the document.
+/// The digest of the `installer/system`, `.../voltage`, `.../host-names`, `.../led` and
+/// `.../display-text` documents: what they show, so the password counts as set or not, like in
+/// the document.
 pub fn system_digest(system: &SystemConfig) -> u64 {
     let mut d = Digest::new();
     d.write_u32(system.nominal_voltage_mv);
@@ -106,6 +107,7 @@ pub fn system_digest(system: &SystemConfig) -> u64 {
     } = system.led;
     d.write(&[brightness_pct, rest_brightness_pct]);
     d.write_u32(u32::from(rest_delay_s));
+    d.write(system.display_text.name().as_bytes());
     d.finish()
 }
 

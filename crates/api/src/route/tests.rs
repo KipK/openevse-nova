@@ -1259,6 +1259,12 @@ const VALID: &[(&str, &str, &str)] = &[
         "/api/v1/installer/led",
         r#"{"brightness_pct":40,"rest_brightness_pct":5,"rest_delay_s":60}"#,
     ),
+    ("GET", "/api/v1/installer/display-text", ""),
+    (
+        "PUT",
+        "/api/v1/installer/display-text",
+        r#"{"display_text":"fr"}"#,
+    ),
     (
         "PUT",
         "/api/v1/installer/access",

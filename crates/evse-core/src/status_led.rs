@@ -139,6 +139,8 @@ pub struct Output {
     pub colour: Colour,
     pub effect: Effect,
     pub brightness_pct: u8,
+    /// The delay before rest has passed without a change; never in a fault.
+    pub at_rest: bool,
 }
 
 impl Output {
@@ -192,9 +194,10 @@ impl StatusLed {
         };
         let normal = settings.brightness_pct.min(MAX_BRIGHTNESS_PCT);
         let quiet_ms = now_ms.saturating_sub(self.since_ms);
+        let at_rest = !fault && quiet_ms >= u64::from(settings.rest_delay_s) * 1_000;
         let brightness_pct = if fault {
             normal.max(FAULT_MIN_BRIGHTNESS_PCT)
-        } else if quiet_ms >= u64::from(settings.rest_delay_s) * 1_000 {
+        } else if at_rest {
             normal.min(settings.rest_brightness_pct)
         } else {
             normal
@@ -203,6 +206,7 @@ impl StatusLed {
             colour,
             effect,
             brightness_pct,
+            at_rest,
         }
     }
 }

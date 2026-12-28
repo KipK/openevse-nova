@@ -7,7 +7,7 @@ use proptest::prelude::*;
 
 use crate::installer::Rig;
 use crate::installer_system::{
-    put_led, put_part, put_system, rig as system_rig, HOST_NAMES, VOLTAGE,
+    put_display_text, put_led, put_part, put_system, rig as system_rig, HOST_NAMES, VOLTAGE,
 };
 
 fn feed_limits(rig: &Rig, observer: &mut RevisionObserver) -> (LimitsView, u32) {
@@ -154,6 +154,20 @@ fn scenario_led_settings_stored_by_another_client() {
         let body =
             format!(r#"{{"brightness_pct":{b},"rest_brightness_pct":{r},"rest_delay_s":{d}}}"#);
         assert_eq!(put_led(&mut rig, &body, true).status, 200, "{body}");
+        let digest = system_digest(rig.config.system());
+        assert_eq!(observer.observe(digest), revision, "{body}");
+    }
+}
+
+/// Spec "Display text stored by another client" (`m4-controller-display`).
+#[test]
+fn scenario_display_text_stored_by_another_client() {
+    let mut rig = system_rig();
+    let mut observer = RevisionObserver::new();
+    observer.observe(system_digest(rig.config.system()));
+    for (text, revision) in [("controller", 0), ("en", 1), ("fr", 2), ("fr", 2)] {
+        let body = format!(r#"{{"display_text":"{text}"}}"#);
+        assert_eq!(put_display_text(&mut rig, &body, true).status, 200);
         let digest = system_digest(rig.config.system());
         assert_eq!(observer.observe(digest), revision, "{body}");
     }

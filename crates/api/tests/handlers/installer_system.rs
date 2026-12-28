@@ -2,12 +2,13 @@
 //! `installer/host-names` (parts of one record, the stored Wi-Fi network kept, extra host names
 //! validated by `config`), L1, through the [`Rig`] of `installer`.
 use api::installer::{
-    render_host_names, render_led, render_put_led, render_restart_required, render_system,
-    render_voltage, stage_system,
+    render_display_text, render_host_names, render_led, render_put_display_text, render_put_led,
+    render_restart_required, render_system, render_voltage, stage_system,
 };
 use api::route::{Call, InstallerCall};
 use config::{decode_system, validate_system, RecordKey, SystemConfig, SystemInput};
 use evse_core::charger::{Command, Mode};
+use evse_core::screen::DisplayText;
 
 use crate::contract::assert_declared;
 use crate::installer::Rig;
@@ -18,6 +19,7 @@ pub const VOLTAGE: &str = "/api/v1/installer/voltage";
 pub const HOST_NAMES: &str = "/api/v1/installer/host-names";
 const LED: &str = "/api/v1/installer/led";
 const LED_BODY: &str = r#"{"brightness_pct":20,"rest_brightness_pct":5,"rest_delay_s":120}"#;
+const DISPLAY_TEXT: &str = "/api/v1/installer/display-text";
 const PSK: &str = "hunter2hunter2";
 
 fn stored_system() -> SystemConfig {
@@ -105,6 +107,28 @@ pub fn put_led(rig: &mut Rig, body: &str, flash_ok: bool) -> Exchange {
     ex
 }
 
+/// A `PUT installer/display-text` as the glue runs it: as [`put_led`].
+pub fn put_display_text(rig: &mut Rig, body: &str, flash_ok: bool) -> Exchange {
+    let staged = rig.installer_call("PUT", DISPLAY_TEXT, body, |rig, call, authorized| {
+        let Call::Installer(InstallerCall::PutSystem(gated), _) = call else {
+            panic!("not a PUT of the system record")
+        };
+        let update = gated.open(authorized)?;
+        rig.system_results.clear();
+        stage_system(&mut rig.config, rig.slots, update)
+    });
+    let ex = match staged {
+        Ok(()) => {
+            rig.flash_all(flash_ok);
+            let result = rig.system_results.pop().expect("one verdict");
+            exchange(|b| render_put_display_text(result, rig.config.system(), b))
+        }
+        Err(e) => error_exchange(e),
+    };
+    assert_declared("PUT", DISPLAY_TEXT, &ex);
+    ex
+}
+
 fn get_part(rig: &mut Rig, path: &str) -> Exchange {
     let ex = rig
         .installer_call("GET", path, "", |rig, call, authorized| {
@@ -116,6 +140,7 @@ fn get_part(rig: &mut Rig, path: &str) -> Exchange {
                 InstallerCall::GetVoltage(gated) => (gated, render_voltage),
                 InstallerCall::GetHostNames(gated) => (gated, render_host_names),
                 InstallerCall::GetLed(gated) => (gated, render_led),
+                InstallerCall::GetDisplayText(gated) => (gated, render_display_text),
                 other => panic!("{other:?}"),
             };
             gated.open(authorized)?;
@@ -268,6 +293,70 @@ fn scenario_led_settings_storage_failure() {
     let mut rig = rig();
     let ex = put_led(&mut rig, LED_BODY, false);
     sample("InstallerLed", "storage_error", &ex);
+    assert_eq!(
+        (ex.status, ex.body.as_str()),
+        (503, r#"{"error":{"code":"storage_error"}}"#)
+    );
+    assert_eq!(rig.config.system(), &stored_system());
+    assert_eq!(stored(&rig), stored_system());
+}
+
+/// Spec `local-api` "Stored and applied" (`m4-controller-display`).
+#[test]
+fn scenario_display_text_stored_and_applied() {
+    let mut rig = rig();
+    let ex = get_part(&mut rig, DISPLAY_TEXT);
+    assert_eq!(ex.body, r#"{"display_text":"controller"}"#);
+    for (name, text) in [
+        ("en", DisplayText::En),
+        ("fr", DisplayText::Fr),
+        ("controller", DisplayText::Controller),
+        ("fr", DisplayText::Fr),
+    ] {
+        let body = format!(r#"{{"display_text":"{name}"}}"#);
+        let ex = put_display_text(&mut rig, &body, true);
+        sample("InstallerDisplayText", "stored", &ex);
+        assert_eq!((ex.status, &ex.body), (200, &body));
+        let ex = get_part(&mut rig, DISPLAY_TEXT);
+        sample("InstallerDisplayText", "read", &ex);
+        assert_eq!((ex.status, &ex.body), (200, &body));
+        assert_eq!(rig.config.system().display_text, text, "without a restart");
+        let expected = SystemConfig {
+            display_text: text,
+            ..stored_system()
+        };
+        assert_eq!(stored(&rig), expected);
+    }
+}
+
+/// Spec `local-api` "Unknown language".
+#[test]
+fn scenario_display_text_unknown_language() {
+    let mut rig = rig();
+    for bad in ["de", "", "EN", "Controller"] {
+        let body = format!(r#"{{"display_text":"{bad}"}}"#);
+        let ex = put_display_text(&mut rig, &body, true);
+        sample("InstallerDisplayText", "unknown", &ex);
+        let error = r#"{"error":{"code":"invalid_field","field":"display_text"}}"#;
+        assert_eq!((ex.status, ex.body.as_str()), (422, error), "{body}");
+    }
+    for bad in [
+        "{}",
+        r#"{"display_text":1}"#,
+        r#"{"display_text":"fr","hostname":"x"}"#,
+    ] {
+        let ex = put_display_text(&mut rig, bad, true);
+        assert_eq!((ex.status, ex.body.as_str()), (400, INVALID_BODY), "{bad}");
+    }
+    assert!(!rig.flash(true), "nothing stored");
+    assert_eq!(stored(&rig), stored_system());
+}
+
+#[test]
+fn scenario_display_text_storage_failure() {
+    let mut rig = rig();
+    let ex = put_display_text(&mut rig, r#"{"display_text":"fr"}"#, false);
+    sample("InstallerDisplayText", "storage_error", &ex);
     assert_eq!(
         (ex.status, ex.body.as_str()),
         (503, r#"{"error":{"code":"storage_error"}}"#)

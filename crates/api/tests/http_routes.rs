@@ -97,6 +97,8 @@ const ROUTES: &[Row] = &[
     ("PUT", "/api/v1/installer/host-names", "{}", None, "PutSystem"),
     ("GET", "/api/v1/installer/led", "", None, "GetLed"),
     ("PUT", "/api/v1/installer/led", "{}", None, "PutSystem"),
+    ("GET", "/api/v1/installer/display-text", "", None, "GetDisplayText"),
+    ("PUT", "/api/v1/installer/display-text", "{}", None, "PutSystem"),
     ("GET", "/api/v1/installer/mqtt", "", None, "GetMqtt"),
     ("PUT", "/api/v1/installer/mqtt", "{}", None, "PutMqtt"),
     ("GET", "/api/v1/installer/measurements", "", None, "GetMeasurements"),

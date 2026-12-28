@@ -211,6 +211,12 @@ pub struct InstallerLedUpdate {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+pub struct InstallerDisplayTextUpdate {
+    pub display_text: Text<16>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct InstallerHostNamesUpdate {
     pub extra_host_names: heapless::Vec<Text<64>, { config::EXTRA_HOST_NAMES_MAX }>,
 }

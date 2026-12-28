@@ -761,6 +761,14 @@ fn scenario_response_matches_the_contract_for_every_route() {
     for (method, case) in [("GET", "route_get_led"), ("PUT", "route_put_led")] {
         done(method, "/api/v1/installer/led", "InstallerLed", case, &led);
     }
+    let text = exchange(|b| api::installer::render_display_text(&stored, b));
+    for (method, case) in [
+        ("GET", "route_get_display_text"),
+        ("PUT", "route_put_display_text"),
+    ] {
+        let path = "/api/v1/installer/display-text";
+        done(method, path, "InstallerDisplayText", case, &text);
+    }
     done(
         "PUT",
         "/api/v1/installer/access",

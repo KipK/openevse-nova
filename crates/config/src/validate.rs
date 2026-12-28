@@ -11,6 +11,7 @@ use evse_core::charger::{
 };
 use evse_core::measurement::RangeUnit;
 use evse_core::schedule::{Schedule, Slot, MAX_GOAL_WH, MAX_RANDOM_START_MIN, MIN_GOAL_WH};
+use evse_core::screen::DisplayText;
 use evse_core::shedding::{Fallback, Settings as Shedding};
 use evse_core::solar::{Battery, Reference, Settings as Solar};
 use evse_core::status_led::{
@@ -400,6 +401,7 @@ pub fn validate_system(i: &SystemInput<'_>) -> Result<SystemConfig, FieldError> 
         voltage_lost: false,
         extra_host_names_dropped: false,
         led: LedSettings::DEFAULT,
+        display_text: DisplayText::Controller,
     })
 }
 

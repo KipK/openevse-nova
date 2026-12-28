@@ -71,9 +71,11 @@ const WHO: &[(&str, &str, Who)] = &[
     ("PUT", "/api/v1/installer/limits", Some(&[])),
     ("GET", "/api/v1/installer/voltage", Some(&[])),
     ("PUT", "/api/v1/installer/voltage", Some(&[])),
-    // Light.
+    // Light and screen.
     ("GET", "/api/v1/installer/led", Some(&["display"])),
     ("PUT", "/api/v1/installer/led", Some(&["display"])),
+    ("GET", "/api/v1/installer/display-text", Some(&["display"])),
+    ("PUT", "/api/v1/installer/display-text", Some(&["display"])),
     // Access.
     ("GET", "/api/v1/installer/host-names", Some(&[])),
     ("PUT", "/api/v1/installer/host-names", Some(&[])),
@@ -286,10 +288,11 @@ fn each_open_page_opens_its_own_routes_and_no_other() {
     }
 }
 
-/// Spec `api-auth` "Light on an updated unit" (`m4-status-led`): the nine pages of before stay
-/// open, and Light asks for the password.
+/// Spec `api-auth` "Light and screen on an updated unit" (`m4-status-led`,
+/// `m4-controller-display`): the nine pages of before stay open, and Light and screen asks for the
+/// password.
 #[test]
-fn scenario_light_on_an_updated_unit() {
+fn scenario_light_and_screen_on_an_updated_unit() {
     let before = Pages::NAMED.iter().filter(|(name, _)| *name != "display");
     let before = before.fold(Pages::NONE, |all, (_, page)| all.with(*page));
     let mut rig = Rig::claimed("482916");
@@ -319,6 +322,7 @@ fn only_reads(call: &Call<'_>) -> bool {
             | InstallerCall::GetVoltage(_)
             | InstallerCall::GetHostNames(_)
             | InstallerCall::GetLed(_)
+            | InstallerCall::GetDisplayText(_)
             | InstallerCall::GetMqtt(_)
             | InstallerCall::GetMeasurements(_)
             | InstallerCall::GetVehicle(_)

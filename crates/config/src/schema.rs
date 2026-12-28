@@ -244,6 +244,8 @@ entries! { RecordKey::System, version FIRST_VERSION, System<'_>, SystemEntries {
     4 => led_rest_brightness_pct: u8 = 5, if dropped "the light rests at its default brightness";
     /// The time without a change before they rest, s.
     5 => led_rest_delay_s: u16 = 60, if dropped "the light rests after its default delay";
+    /// Who writes the controller's display: 0 the controller, 1 Nova in English, 2 in French.
+    6 => display_text: u8 = 0, if dropped "the controller writes its display again";
 } }
 
 // ---- key 4: the installer PIN ----

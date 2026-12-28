@@ -29,6 +29,7 @@ use config::{
     VehicleSettings,
 };
 use evse_core::charger::{Command, LimitValue};
+use evse_core::screen::DisplayText;
 use evse_core::shedding::Settings as Shedding;
 use evse_core::status_led;
 use rapi::InstallerCommand;
@@ -37,11 +38,12 @@ use crate::auth::{Access, Authorized, LoginGate, PinGate};
 use crate::controller::{parse_change, Resource};
 use crate::dto::{
     AccessRequest, BoostCommand, ConsoleRapiRequest, ConsoleToggle, Empty, EnergyImportRequest,
-    EnergyResetRequest, FactoryResetRequest, InstallerApPasswordUpdate, InstallerHostNamesUpdate,
-    InstallerLedUpdate, InstallerLimitsUpdate, InstallerMeasurementsUpdate, InstallerMqttUpdate,
-    InstallerSheddingUpdate, InstallerSolarUpdate, InstallerSystemUpdate, InstallerVehicleUpdate,
-    InstallerVoltageUpdate, LoginRequest, ModeCommand, PermanentLimitCommand, PinRequest,
-    SessionLimitCommand, TemporaryLimitCommand, Text, WifiJoinRequest,
+    EnergyResetRequest, FactoryResetRequest, InstallerApPasswordUpdate, InstallerDisplayTextUpdate,
+    InstallerHostNamesUpdate, InstallerLedUpdate, InstallerLimitsUpdate,
+    InstallerMeasurementsUpdate, InstallerMqttUpdate, InstallerSheddingUpdate,
+    InstallerSolarUpdate, InstallerSystemUpdate, InstallerVehicleUpdate, InstallerVoltageUpdate,
+    LoginRequest, ModeCommand, PermanentLimitCommand, PinRequest, SessionLimitCommand,
+    TemporaryLimitCommand, Text, WifiJoinRequest,
 };
 use crate::error::ApiError;
 use crate::firmware_update;
@@ -157,8 +159,10 @@ pub enum InstallerCall<'a> {
     GetHostNames(Gated<'a, (), Authorized>),
     /// The settings of the status LEDs (`m4-status-led`).
     GetLed(Gated<'a, (), Authorized>),
-    /// Of `installer/system`, `installer/voltage`, `installer/host-names` and `installer/led`: one
-    /// record.
+    /// Who writes the controller's display (`m4-controller-display`).
+    GetDisplayText(Gated<'a, (), Authorized>),
+    /// Of `installer/system`, `installer/voltage`, `installer/host-names`, `installer/led` and
+    /// `installer/display-text`: one record.
     PutSystem(Gated<'a, SystemUpdate, Authorized>),
     GetMqtt(Gated<'a, (), Authorized>),
     PutMqtt(Gated<'a, MqttUpdate, Authorized>),
@@ -328,6 +332,16 @@ const ENDPOINTS: &[Endpoint] = &[
         b"/api/v1/installer/led",
         needs(Pages::DISPLAY),
         |r, access| installer(r, access, parse_led, InstallerCall::PutSystem),
+    ),
+    get(
+        b"/api/v1/installer/display-text",
+        needs(Pages::DISPLAY),
+        |r, access| installer(r, access, ignore_body, InstallerCall::GetDisplayText),
+    ),
+    put(
+        b"/api/v1/installer/display-text",
+        needs(Pages::DISPLAY),
+        |r, access| installer(r, access, parse_display_text, InstallerCall::PutSystem),
     ),
     get(
         b"/api/v1/installer/mqtt",
@@ -635,6 +649,8 @@ pub enum SystemUpdate {
     /// `installer/led`: applies once stored, so its answer is the document
     /// ([`crate::installer::render_put_led`]), not "restart required".
     Led(status_led::Settings),
+    /// `installer/display-text`: like `installer/led`.
+    DisplayText(DisplayText),
 }
 
 /// The change of `PUT installer/access`: the pages that will not ask for the password, and the
@@ -844,6 +860,17 @@ fn parse_led(body: &[u8]) -> Result<SystemUpdate, ApiError> {
     config::validate_led(r.brightness_pct, r.rest_brightness_pct, r.rest_delay_s)
         .map(SystemUpdate::Led)
         .map_err(invalid_field)
+}
+
+fn parse_display_text(body: &[u8]) -> Result<SystemUpdate, ApiError> {
+    let r: InstallerDisplayTextUpdate = parse(body)?;
+    DisplayText::parse(&r.display_text)
+        .map(SystemUpdate::DisplayText)
+        .ok_or(ApiError::InvalidField {
+            field: "display_text",
+            min: None,
+            max: None,
+        })
 }
 
 /// Shape (400), then the names of the pages (422): Access, Electrical installation and Safety are as

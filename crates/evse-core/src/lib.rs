@@ -23,6 +23,8 @@
 //!
 //! [`schedule`] turns UTC into local time and judges the weekly slots (change `m2-schedule-boost`).
 //!
+//! [`screen`] is what Nova writes on the controller's display (change `m4-controller-display`).
+//!
 //! [`status_led`] is what the colour LEDs of the Wi-Fi board show (change `m4-status-led`).
 // Cargo `[lints]` do not reach doctests (design D13).
 #![doc(test(attr(forbid(unsafe_code))))]
@@ -34,6 +36,7 @@ pub mod energy;
 pub mod grid;
 pub mod measurement;
 pub mod schedule;
+pub mod screen;
 pub mod shedding;
 pub mod solar;
 pub mod status_led;

@@ -121,7 +121,7 @@ info:
       | `measurements` | `installer/measurements`; `GET installer/solar`, `GET installer/shedding` |
       | `energy` | `installer/energy`, `energy/import`, `energy/reset`, `controller/calibration` |
       | `firmware` | `installer/firmware`, `restart`, `controller/display`, `controller/restart` |
-      | `display` (the page Light) | `installer/led` |
+      | `display` (the page Light and screen) | `installer/led`, `installer/display-text` |
 
       Always a session, whatever is open: `installer/limits`, `voltage`, `host-names`, `access`,
       `controller`, `factory-reset`, `console`, `console/rapi`, `auth/logout`, and `auth/pin` on a claimed unit.
@@ -2486,8 +2486,8 @@ paths:
       operationId: getInstallerLed
       summary: Read the settings of the status LEDs
       description: |
-        Of the page Light (`display`): with a session unless that page is open. The values in force;
-        the defaults are 40 %, 0 % and 60 s. A board without the LEDs has the same settings.
+        Of the page Light and screen (`display`): with a session unless that page is open. The values
+        in force; the defaults are 40 %, 0 % and 60 s. A board without the LEDs has the same settings.
       security:
         - bearerAuth: []
         - {}
@@ -2514,8 +2514,8 @@ paths:
       summary: Store the settings of the status LEDs
       description: |
         Stores the three settings; the other settings of the system record are kept. All three are
-        required. They apply once stored, without a restart. With a session unless the page Light
-        (`display`) is open.
+        required. They apply once stored, without a restart. With a session unless the page Light and
+        screen (`display`) is open.
       security:
         - bearerAuth: []
         - {}
@@ -2570,6 +2570,118 @@ paths:
                       field: brightness_pct
                       min: 0
                       max: 100
+        "503":
+          description: |
+            Nothing changed. `storage_error`: the record write failed. `busy`: the write could not
+            be staged (a factory reset is running, or the previous write of the record has not
+            ended).
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorStorageError"
+                  - $ref: "#/components/schemas/ErrorBusy"
+              examples:
+                storage_error:
+                  summary: "Scenario: Storage failure"
+                  value:
+                    error:
+                      code: storage_error
+                busy:
+                  summary: Factory reset running
+                  value:
+                    error:
+                      code: busy
+  /api/v1/installer/display-text:
+    get:
+      tags: [installer]
+      operationId: getInstallerDisplayText
+      summary: Read who writes the controller's display
+      description: |
+        Of the page Light and screen (`display`): with a session unless that page is open.
+        `controller` (the default): the charger's own text; `en`, `fr`: Nova's, in that language.
+        Nova writes only the display of a controller of version 8.2 or later; the choice is stored
+        whatever the controller. It is not `installer/controller/display`, the kind of display
+        fitted.
+      security:
+        - bearerAuth: []
+        - {}
+      responses:
+        "200":
+          description: As stored.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InstallerDisplayText"
+              examples:
+                stored:
+                  summary: "Scenario: Stored and applied (GET after the PUT)"
+                  value: {display_text: fr}
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          $ref: "#/components/responses/PinUnavailable"
+    put:
+      tags: [installer]
+      operationId: putInstallerDisplayText
+      summary: Choose who writes the controller's display
+      description: |
+        Stores the choice; the other settings of the system record are kept. It applies once stored,
+        without a restart. With a session unless the page Light and screen (`display`) is open.
+      security:
+        - bearerAuth: []
+        - {}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InstallerDisplayTextUpdate"
+            examples:
+              stored:
+                summary: "Scenario: Stored and applied"
+                value: {display_text: fr}
+              unknown:
+                summary: "Scenario: Unknown language (422)"
+                value: {display_text: de}
+      responses:
+        "200":
+          description: Stored and in force.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InstallerDisplayText"
+              examples:
+                stored:
+                  summary: "Scenario: Stored and applied"
+                  value: {display_text: fr}
+        "400":
+          $ref: "#/components/responses/InvalidBody"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          $ref: "#/components/responses/PinUnavailable"
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "422":
+          description: Another value. Nothing stored.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorInvalidField"
+              examples:
+                unknown:
+                  summary: "Scenario: Unknown language"
+                  value:
+                    error:
+                      code: invalid_field
+                      field: display_text
         "503":
           description: |
             Nothing changed. `storage_error`: the record write failed. `busy`: the write could not
@@ -7869,8 +7981,8 @@ components:
               maximum: 4294967295
               description: |
                 Same for the `GET /api/v1/installer/system`, `/api/v1/installer/voltage`,
-                `/api/v1/installer/host-names` and `/api/v1/installer/led` documents, counted
-                together.
+                `/api/v1/installer/host-names`, `/api/v1/installer/led` and
+                `/api/v1/installer/display-text` documents, counted together.
             shedding_rev:
               type: integer
               minimum: 0
@@ -8559,6 +8671,23 @@ components:
           minimum: 0
           maximum: 4294967295
           description: 10 to 3600 s; otherwise 422 `invalid_field`.
+    InstallerDisplayText:
+      type: object
+      additionalProperties: false
+      required: [display_text]
+      properties:
+        display_text:
+          type: string
+          enum: [controller, en, fr]
+    InstallerDisplayTextUpdate:
+      type: object
+      additionalProperties: false
+      required: [display_text]
+      properties:
+        display_text:
+          type: string
+          maxLength: 16
+          description: '`controller`, `en` or `fr`; otherwise 422 `invalid_field`.'
     InstallerHostNames:
       type: object
       additionalProperties: false
