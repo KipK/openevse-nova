@@ -268,6 +268,7 @@ def test_scenario_flash_churn_with_command_traffic(layout):
     assert after["flash"]["churn_errors"] == 0, after["flash"]
     # At least half the nominal rate: one erase per 20 ms is 50 a second of guest time.
     assert figures["churn_erases"] >= figures["guest_s"] * 25, figures
+    # No session ends in this run, so the session history erases nothing (it would count here too).
     assert figures["info_other_erases"] == figures["churn_erases"], "the scratch sector counts as other"
     assert after["flash"]["ops"] >= figures["churn_erases"] and after["flash"]["ops_without_turn"] == 0, after["flash"]
     assert NO_TURN not in text

@@ -1,7 +1,8 @@
 //! The `config` task on core 0 (change `m1-firmware-integration`, design D2, D5, D8; task 2.4):
 //! the flash writer loop of m1-config D1 over the record map on `ParkedFlash`.
 //!
-//! Ownership: the task owns the record map (the one flash owner, design D7). The
+//! Ownership: the task owns the record map (the one flash owner, design D7) and the two sectors
+//! of the session history (`m4-session-history`), outside the map's range. The
 //! `ConfigManager` and the `InstallerAuth` sit in core-0 statics behind short blocking locks,
 //! because the HTTP handlers stage into them (design D5); nothing holds either lock across an
 //! `.await`, and the lock order is config → applier (design D3). Every flash operation runs
@@ -13,7 +14,10 @@
 //!    (core 1's meter counters, `m2-phases-energy-meter` D1);
 //! 2. `SLOTS.erase_ordered()` → `factory_reset(now)` (idempotent; the only path to it);
 //! 3. `poll_write` until nothing is due: a `Step::Run` is performed on flash and reported with
-//!    `done`, a `Step::Report` is delivered as is. Each completion is delivered, in the order
+//!    `done`, a `Step::Report` is delivered as is. A `Step::History`, given when no operation is
+//!    due, is one flash call ([`history_step`]), then back to step 1 at once: the latest snapshot
+//!    and every operation due (an Off commanded during it) go before the next one and before what
+//!    follows here (`m4-session-history` D4). Each completion is delivered, in the order
 //!    the manager produced it and before the next `poll_write`, to `InstallerAuth::completed`,
 //!    `Applier::completed` (then `SUBMIT_WAKE` while an apply is pending), the system, AP
 //!    password, shedding and solar PUT waiters ([`SYSTEM_RESULT`], [`AP_PASSWORD_RESULT`],
@@ -34,7 +38,8 @@
 //! a request of the upload ([`crate::ota::Mailbox`]).
 //!
 //! Cancellation: the task never ends; an operation in flight runs to completion (the map's
-//! rule). Reboot: everything here is rebuilt from the stored records (`storage::boot`).
+//! rule). Reboot: everything here is rebuilt from the stored records and the stored sessions
+//! (`storage::boot`); sessions not written yet are forgotten.
 //!
 //! In read-only mode (a map corrupted at boot, latched at run time, or no usable `nvs`) every
 //! operation is answered `done(ok = false)` without a flash access (`storage::perform`), and the
@@ -47,12 +52,13 @@ use api::energy::EnergyResults;
 use api::error::ApiError;
 use api::installer::{ap_password_result, shedding_result, solar_result, system_result};
 use api::installer_auth::InstallerAuth;
-use config::{Completion, ConfigManager, RecordKey, Step};
+use config::{Completion, ConfigManager, HistoryOp, HistoryResult, RecordKey, Step};
 use embassy_futures::select::{Either4, select4};
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Instant, Timer};
 use log::{info, warn};
+use nvs_map::HistoryStore;
 use static_cell::StaticCell;
 
 use crate::ota::{Mailbox, Next, ToConfig, Updater};
@@ -111,12 +117,12 @@ pub static SOLAR_RESULT: Signal<CS, Result<(), ApiError>> = Signal::new();
 /// snapshot (≤ 500 ms).
 pub static CONFIG_WAKE: Signal<CS, ()> = Signal::new();
 
-/// A configuration `Op` (a whole map store or erase, garbage collection included) is in
-/// flight: the restart wait does not cut it (design D5).
+/// A configuration `Op` (a whole map store or erase, garbage collection included) or a step of the
+/// session history is in flight: the restart wait does not cut it (design D5).
 pub static OP_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
-/// Configuration `Op`s run since boot (wraps): the final check of a foreign switch starts again
-/// when one ran after its request (`m1-ota`, safety re-pass of 2.8).
+/// Configuration `Op`s and history steps run since boot (wraps): the final check of a foreign
+/// switch starts again when one ran after its request (`m1-ota`, safety re-pass of 2.8).
 static OPS_RUN: AtomicU32 = AtomicU32::new(0);
 
 pub fn ops_run() -> u32 {
@@ -294,8 +300,41 @@ pub fn last_op_ms() -> u32 {
     LAST_OP_MS.load(Ordering::Acquire)
 }
 
-/// Step 3: every step due now.
-async fn write_due(map: &mut Option<Records>) {
+/// One flash call of the session history, like a store for the restart wait and for the update's
+/// final check, but not in [`LAST_OP_MS`]: it says nothing of the settings storage. `done_history`
+/// is always called: until then the manager gives no step at all.
+async fn history_step(
+    map: Option<&mut Records>,
+    history: Option<&mut HistoryStore>,
+    op: HistoryOp,
+) {
+    OPS_RUN.fetch_add(1, Ordering::AcqRel);
+    OP_IN_FLIGHT.store(true, Ordering::Release);
+    let result = match (map, history) {
+        (Some(map), Some(history)) => history.perform(&mut map.outside(), &op).await,
+        // Not given without them: `restore_history` was not called.
+        _ => HistoryResult::Failed,
+    };
+    with_config(|c| c.done_history(now_ms(), result));
+    OP_IN_FLIGHT.store(false, Ordering::Release);
+    match (op, result) {
+        (HistoryOp::Store(_), HistoryResult::Done) => info!("history: session stored"),
+        (HistoryOp::Store(_), HistoryResult::RowLeft) => {
+            info!("history: sector erased for the next sessions")
+        }
+        (HistoryOp::Store(_), HistoryResult::Failed) => {
+            warn!("history: session not stored, tried again after the next meter save")
+        }
+        (HistoryOp::Erase { sector }, HistoryResult::Failed) => warn!(
+            "history: erase of sector {sector} failed; given up after 3 tries, old sessions may then show again"
+        ),
+        (HistoryOp::Erase { sector }, _) => info!("history: sector {sector} erased"),
+    }
+}
+
+/// Step 3: every step due now, up to one step of the session history: `true` after one, and the
+/// caller goes back to step 1.
+async fn write_due(map: &mut Option<Records>, history: &mut Option<HistoryStore>) -> bool {
     while let Some(step) = with_config(|c| {
         let step = c.poll_write(now_ms());
         if let Some(Step::Report(completion)) = &step {
@@ -307,10 +346,9 @@ async fn write_due(map: &mut Option<Records>) {
     {
         let completion = match step {
             Step::Report(c) => Some(c),
-            // Not given before `restore_history` is called (m4-session-history 1.6).
-            Step::History(_) => {
-                with_config(|c| c.done_history(now_ms(), config::HistoryResult::Failed));
-                None
+            Step::History(op) => {
+                history_step(map.as_mut(), history.as_mut(), op).await;
+                return true;
             }
             Step::Run(op) => {
                 // m2-mqtt-client D7 "Keys before the mark": every record kind keeps an item
@@ -347,11 +385,16 @@ async fn write_due(map: &mut Option<Records>) {
             deliver(c);
         }
     }
+    false
 }
 
 /// `config` (core 0): see the module doc. `map` is `None` without a usable `nvs` partition.
 #[embassy_executor::task]
-pub async fn config_task(mut map: Option<Records>, mailbox: &'static Mailbox) -> ! {
+pub async fn config_task(
+    mut map: Option<Records>,
+    mut history: Option<HistoryStore>,
+    mailbox: &'static Mailbox,
+) -> ! {
     info!(
         "config: task running, storage {}",
         match &map {
@@ -381,7 +424,11 @@ pub async fn config_task(mut map: Option<Records>, mailbox: &'static Mailbox) ->
             // The session stops for good when the reset begins (`m2-mqtt-client` D7).
             crate::mqtt::factory_reset_began();
         }
-        write_due(&mut map).await;
+        if write_due(&mut map, &mut history).await {
+            // A step of the history ran (module doc, step 3). A `request` taken stays for later.
+            fresh = false;
+            continue;
+        }
         let (complete, deadline) =
             with_config(|c| (c.reset_complete(), c.next_deadline_ms())).unwrap_or((false, None));
         if complete && !restart_requested {

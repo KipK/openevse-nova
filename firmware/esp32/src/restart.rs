@@ -6,7 +6,7 @@
 //! On a request it notes `t_req`, asks core 1 for a publish now (`PUBLISH_REQ`, `CORE1_WAKE`),
 //! then waits, at most `api::reset::RESTART_WAIT_MS` (2000 ms; 60 s for an unattended restart,
 //! below) in total, until (1) the `config` task has taken a snapshot read at or after `t_req`
-//! (`CONFIG_OBSERVED_AT`), (2) no configuration `Op` is in
+//! (`CONFIG_OBSERVED_AT`), (2) no configuration `Op` and no step of the session history is in
 //! flight and (3) no user write is due (`api::reset::restart_waits_for_user_write`, which first
 //! gives the manager the settings and the session limit of the latest publish), then resets.
 //! Why: a mode Off answered 200 must reach flash first, or the stored Normal would resume after
@@ -37,6 +37,12 @@
 //! nothing is left to save, and never while a factory reset runs (it drops the flush). A gate
 //! that fails first skips (5) for this restart. `next_op` order keeps an Off ahead of the meter store.
 //! The bound is unchanged, so an unattended restart waits for that one attempt at most.
+//!
+//! A sixth condition (change `m4-session-history`, design D4): (6) no session of the history is to
+//! be written now (`api::reset::EnergyFlush::history_holds`, at every check, right after (5) and
+//! under the same lock). It is also what lets the manager start a row once a restart is asked: one
+//! flash call, after the meter flush, while at least 1400 ms of the bound are left. A session that
+//! cannot be written in that time is not waited for and is lost, as in a power cut.
 //!
 //! Hold during a factory reset (safety review of 2.4, task 6.2 carry-over, done by 5.7): while a
 //! reset pauses the charger (latch `Pausing`, bounded by the PIN check plus 11 s: a restart
@@ -219,7 +225,7 @@ impl Hold {
     }
 }
 
-/// What the restart waited for, among the five conditions of the module doc; logged when it
+/// What the restart waited for, among the six conditions of the module doc; logged when it
 /// restarts (the L2 oracle of the scenarios that need a store or a write in its way, task 6.2).
 #[derive(Clone, Copy, Default)]
 struct Waited {
@@ -228,15 +234,16 @@ struct Waited {
     user_write: bool,
     publish: bool,
     energy: bool,
+    history: bool,
     /// Condition (5) of this restart, kept across the log flush.
     flush: EnergyFlush,
 }
 
 impl Waited {
-    /// Checks the five conditions (the factory reset hold is checked before them), notes those
+    /// Checks the six conditions (the factory reset hold is checked before them), notes those
     /// that held the restart, and says whether they are all met. `remaining_ms`: the time left in
-    /// the bound. No `.await`: the last check runs right before the reset.
-    fn settled(&mut self, t_req_ms: u64, remaining_ms: u64) -> bool {
+    /// the bound at `now`. No `.await`: the last check runs right before the reset.
+    fn settled(&mut self, t_req_ms: u64, now: u64, remaining_ms: u64) -> bool {
         // Read before the snapshot below, so that snapshot holds every run counted here.
         let publish = !SLOTS.runs_published();
         if publish {
@@ -256,18 +263,22 @@ impl Waited {
             others_clear: !publish && !store,
         };
         let flush = &mut self.flush;
-        let (user_write, energy) = with_config(|c| {
+        let (user_write, energy, history) = with_config(|c| {
             let latest = published_user();
             let latest = latest
                 .as_ref()
                 .map(|(s, limit)| (&s.state.settings, *limit));
             let user_write = restart_waits_for_user_write(c, latest, now_ms());
             // After the settings above, so a write they made pending defers the flush.
-            (user_write, flush.holds(c, t_req_ms, inputs))
+            let energy = flush.holds(c, t_req_ms, inputs);
+            // After the flush, with the `now` of `remaining_ms`: a later one would push the last
+            // start of a row past 1400 ms before the bound.
+            let history = flush.history_holds(c, t_req_ms, now, remaining_ms);
+            (user_write, energy, history)
         })
-        .unwrap_or((false, false));
-        if energy {
-            // The meter store is due: a turn now runs it.
+        .unwrap_or((false, false, false));
+        if energy || history {
+            // The meter store or a row is due: a turn now runs it.
             CONFIG_WAKE.signal(());
         }
         if user_write {
@@ -279,7 +290,16 @@ impl Waited {
         self.user_write |= user_write;
         self.publish |= publish;
         self.energy |= energy;
-        !(observation || store || user_write || publish || energy)
+        self.history |= history;
+        !(observation || store || user_write || publish || energy || history)
+    }
+
+    /// Conditions (5) and (6). The text up to "history" is an L2 oracle.
+    fn log_flush(&self) {
+        info!(
+            "restart: energy flush {:?} (waited for it {}), history (waited for it {})",
+            self.flush, self.energy, self.history
+        );
     }
 }
 
@@ -312,13 +332,10 @@ async fn wait_for_settings(
         let held = held(hold, now);
         become_patient(wait);
         let remaining = wait.remaining_ms(now);
-        match wait.check(now, held, || waited.settled(t_req, remaining)) {
+        match wait.check(now, held, || waited.settled(t_req, now, remaining)) {
             SettleCheck::Settled => {
                 // Its own line: the L2 oracles parse the `settled` line below as it is.
-                info!(
-                    "restart: energy flush {:?} (waited for it {})",
-                    waited.flush, waited.energy
-                );
+                waited.log_flush();
                 info!(
                     "restart: configuration settled after {} ms (waited for observation {}, store {}, user write {}, publish {}), restarting",
                     now.saturating_sub(t_req),
@@ -330,10 +347,7 @@ async fn wait_for_settings(
                 return true;
             }
             SettleCheck::GaveUp => {
-                info!(
-                    "restart: energy flush {:?} (waited for it {})",
-                    waited.flush, waited.energy
-                );
+                waited.log_flush();
                 warn!(
                     "restart: configuration not settled after {} ms, restarting anyway",
                     wait.kind().wait_ms()
@@ -375,7 +389,7 @@ pub async fn restart_task() -> ! {
         // Gave up only if the bound is still passed after the check above: a switch that completed
         // during the flush made the wait patient (I12), which a reset without a check would ignore.
         let gave_up = !settled && remaining == 0;
-        match after_log_flush(held, gave_up, || waited.settled(t_req, remaining)) {
+        match after_log_flush(held, gave_up, || waited.settled(t_req, now, remaining)) {
             AfterFlush::Reset => break,
             AfterFlush::Held => info!("restart: held again after the log flush, waiting"),
             AfterFlush::Unsettled => {

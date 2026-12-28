@@ -8335,8 +8335,9 @@ components:
       required: [nvs, otadata, app, other]
       description: >-
         Flash sector erases (4 KiB each) since boot, by partition: the stored settings, the OTA
-        state, the app slots, and every other sector. Counted in RAM, never stored, reset by a
-        restart: divide by the uptime to read the unit's wear rate.
+        state, the app slots, and every other sector (`other`: the session history among them).
+        Counted in RAM, never stored, reset by a restart: divide by the uptime to read the unit's
+        wear rate.
       properties:
         nvs:
           type: integer

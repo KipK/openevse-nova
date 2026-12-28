@@ -1,5 +1,6 @@
 //! The configuration storage at boot (design D2 boot order, D7, D8; spec `config-storage`;
-//! task 2.3): partition table at 0x8000 → `nvs` by subtype → first-boot classification and
+//! task 2.3): partition table at 0x8000 → `nvs` by subtype → the two sectors of the session history
+//! (change `m4-session-history`, design D3: read, never erased here) → first-boot classification and
 //! format → the record map on `ParkedFlash` → every record read → `ConfigManager::load`.
 //!
 //! Runs before core 1 starts, so the format and the reads need no hold (they use the raw
@@ -22,8 +23,8 @@ use esp_hal::peripherals::FLASH;
 use esp_storage::{FlashStorage, FlashStorageError};
 use log::{info, warn};
 use nvs_map::{
-    BootContent, BootScan, FlashRegions, MapError, NvsPartition, PARTITION_TABLE_LEN,
-    PARTITION_TABLE_OFFSET, RecordMap, find_nvs,
+    BootContent, BootScan, FlashRegions, HistoryScan, HistoryStore, MapError, NvsPartition,
+    PARTITION_TABLE_LEN, PARTITION_TABLE_OFFSET, RecordMap, find_history_sectors, find_nvs,
 };
 
 use crate::config_task;
@@ -48,6 +49,8 @@ pub fn read_only() -> bool {
 pub struct Storage {
     /// `None` without a usable `nvs` partition: every operation then fails.
     pub map: Option<Records>,
+    /// The flash side of the session history; `None` without a map or a place for it.
+    pub history: Option<HistoryStore>,
     /// Built in its static (`config_task::load`), not yet in its slot (`config_task::install`).
     pub config: &'static mut ConfigManager,
     /// The sequence of the `otadata` entry this image booted from (`None`: none selects it), for
@@ -81,6 +84,8 @@ pub async fn boot(flash: FLASH<'static>, device_id: [u8; 3]) -> Storage {
     crate::fail_boot::before_self_mark();
     let own_seq =
         crate::validity::self_mark_at_boot(&mut flash, &scratch.sector()[..PARTITION_TABLE_LEN]);
+    // Before `open`, which reuses the buffer that holds the partition table.
+    let scan = read_history(&mut flash, scratch.sector());
     let map = match located {
         Some(part) => open(flash, part, scratch.sector(), &mut records).await,
         None => None,
@@ -94,6 +99,17 @@ pub async fn boot(flash: FLASH<'static>, device_id: [u8; 3]) -> Storage {
         }
         // Present and empty: unreadable, not absent (absent would mean a fresh unit).
         _ => config_task::load(&RecordKey::ALL.map(|k| (k, &[][..])), device_id),
+    };
+    let history = match (scan, &map) {
+        (Some(scan), Some(_)) => {
+            let (store, rows) = scan.finish();
+            config.restore_history(store.storage(), rows);
+            Some(store)
+        }
+        _ => {
+            warn!("history: no data partition or no nvs: sessions are kept until a restart only");
+            None
+        }
     };
     info!(
         "config: commissioned={} installer_max_ma={} pin={:?} mode={:?} storage={}",
@@ -115,9 +131,28 @@ pub async fn boot(flash: FLASH<'static>, device_id: [u8; 3]) -> Storage {
     );
     Storage {
         map,
+        history,
         config,
         own_seq,
     }
+}
+
+/// Reads the two sectors of the session history. `buf` holds the partition table on entry, then each
+/// sector. `None` without a place for them. A read error ends the read: the store then only erases,
+/// in a factory reset.
+#[inline(never)]
+fn read_history(flash: &mut FlashStorage, buf: &mut [u8]) -> Option<HistoryScan> {
+    let flash_size = u32::try_from(flash.capacity()).ok()?;
+    let area = find_history_sectors(&buf[..PARTITION_TABLE_LEN], flash_size)?;
+    let mut scan = HistoryScan::new(area);
+    for sector in 0..2 {
+        if let Err(e) = flash.read_nor(area.sector_offset(sector), buf) {
+            warn!("history: read failed ({e:?}): nothing is written before a factory reset");
+            break;
+        }
+        scan.add(buf);
+    }
+    Some(scan)
 }
 
 /// One `ConfigManager` operation: `true` is `done(ok = true)`. Logs the run-time latch once,
