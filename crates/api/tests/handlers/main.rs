@@ -26,6 +26,7 @@ mod installer_vehicle;
 mod queue;
 mod reset;
 mod revision;
+mod rfid;
 mod samples;
 mod schedule;
 mod state;

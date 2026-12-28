@@ -1,7 +1,3 @@
-<script module lang="ts">
-  export const planned = ['home'] as const;
-</script>
-
 <script lang="ts">
   import { onMount } from 'svelte';
   import ChargeDialog from './ChargeDialog.svelte';
@@ -87,14 +83,6 @@
       </div>
     </section>
   {/each}
-  <section>
-    <h2>{t('nav.later')}</h2>
-    <div>
-      {#each planned as item (item)}
-        <a href={'#' + item}><Icon name={item} />{t('nav.' + item)}<Icon name="next" /></a>
-      {/each}
-    </div>
-  </section>
 </div>
 
 {#if install === 'apple'}

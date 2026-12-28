@@ -67,6 +67,7 @@ READS = {
     "installer/controller/display": "display_type",
     "installer/led": "rest_delay_s",
     "installer/display-text": "display_text",
+    "installer/rfid": "remote_start",
 }
 
 ANY = object()  # a field that must be there, whatever its value
@@ -122,6 +123,10 @@ WRITES = [
     ("PUT", "installer/ap-password", {"ap_psk": "short"}, 422, {"code": "invalid_field", "field": "ap_psk"}),
     ("POST", "installer/energy/import", {"controller_total_wh": 400_000}, 503, {"code": "link_not_ready"}),
     ("POST", "installer/energy/reset", {"confirm": "energy-reset"}, 200, {"total_wh": 0}),
+    ("PUT", "installer/rfid", {"required": False, "remote_start": False}, 200, {"required": False, "badges": []}),
+    ("POST", "installer/rfid/remove", {"name": "nobody"}, 404, {"code": "not_found"}),
+    ("POST", "installer/rfid/scan", {"name": ""}, 400, {"code": "invalid_body"}),
+    ("POST", "installer/rfid/cancel", {}, 200, {"badges": []}),
     ("PUT", "installer/console", {"rapi_console": True}, 200, {"rapi_console": True}),
     ("POST", "installer/console/rapi", {"command": "$GV"}, 409, {"code": "link_not_ready"}),
     ("POST", "installer/wifi-scan", {}, 200, {"networks": ANY}),

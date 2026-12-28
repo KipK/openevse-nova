@@ -75,6 +75,7 @@ pub fn context() -> StateContext {
         schedule: api::state::ScheduleView::EMPTY,
         vehicle: VehicleView::EMPTY,
         energy: Default::default(),
+        rfid: api::state::RfidView::FREE,
     }
 }
 
@@ -428,6 +429,12 @@ fn the_worst_case_state_serialises_within_the_state_buffer() {
             session_open: false,
             total_wh: u64::MAX,
         },
+        // The longest name; `false` is wider than `true`.
+        rfid: api::state::RfidView {
+            access: evse_core::charger::RfidAccess::SettingsError,
+            remote_start: false,
+            unknown_badge_at_ms: None,
+        },
     };
     let mut s = full_state();
     s.vehicle_connected = Some(false);
@@ -453,9 +460,9 @@ fn the_worst_case_state_serialises_within_the_state_buffer() {
     )
     .expect("fits");
     assert!(reply.len <= STATE_BUF, "{} bytes", reply.len);
-    // The fixture is the true worst case (3,328 B with the controller health): a shrinking one would
+    // The fixture is the true worst case (3,380 B with the access by badge): a shrinking one would
     // hide growth.
-    assert!(reply.len >= 3328, "{} bytes", reply.len);
+    assert!(reply.len >= 3380, "{} bytes", reply.len);
     let body = std::str::from_utf8(&buf[..reply.len]).unwrap();
     assert!(body.contains(r#""temperature_ma":255000"#), "{body}");
     // First in the list: MQTT keeps only its first 255 bytes.
@@ -528,6 +535,7 @@ fn clock_pin_and_warnings_follow_the_config_layer() {
         schedule: api::state::ScheduleView::EMPTY,
         vehicle: VehicleView::EMPTY,
         energy: Default::default(),
+        rfid: api::state::RfidView::FREE,
     };
     let fresh = get_state(&h, 0, &ctx, "fresh_unit");
     assert!(fresh
@@ -1432,6 +1440,8 @@ fn scenario_client_that_does_not_know_it() {
         "limits",
         "settings_rev",
         "closed_gates",
+        "rfid",
+        "remote_start",
         "requested",
         "measurements",
         "energy",

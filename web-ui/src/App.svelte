@@ -2,7 +2,7 @@
   import { onMount, tick } from 'svelte';
   import Charge from './Charge.svelte';
   import ChargeWarnings from './ChargeWarnings.svelte';
-  import Settings, { planned } from './Settings.svelte';
+  import Settings from './Settings.svelte';
   import Access from './Access.svelte';
   import ControllerRows from './ControllerRows.svelte';
   import Electrical from './Electrical.svelte';
@@ -34,7 +34,7 @@
   import { settingsPages, type SettingsPage } from './lib/pages';
 
   const tabs = ['charge', 'history', 'settings'] as const;
-  const sections: readonly string[] = ['status', ...settingsPages, ...planned];
+  const sections: readonly string[] = ['status', ...settingsPages];
   const pages = [...tabs, ...sections];
   // Addresses of earlier versions.
   const moved = new Map([['wifi', 'network'], ['update', 'firmware'], ['installer', 'settings']]);
@@ -230,10 +230,8 @@
       {/key}
     {:else if page === 'history'}
       <History {connection} />
-    {:else if page === 'status'}
-      <Status {connection} {now} />
     {:else}
-      <p>{t('nav.planned')}</p>
+      <Status {connection} {now} />
     {/if}
   {/if}
 </main>

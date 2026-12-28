@@ -81,6 +81,11 @@ const WHO: &[(&str, &str, Who)] = &[
     ("GET", "/api/v1/installer/host-names", Some(&[])),
     ("PUT", "/api/v1/installer/host-names", Some(&[])),
     ("PUT", "/api/v1/installer/access", Some(&[])),
+    ("GET", "/api/v1/installer/rfid", Some(&[])),
+    ("PUT", "/api/v1/installer/rfid", Some(&[])),
+    ("POST", "/api/v1/installer/rfid/remove", Some(&[])),
+    ("POST", "/api/v1/installer/rfid/scan", Some(&[])),
+    ("POST", "/api/v1/installer/rfid/cancel", Some(&[])),
     ("POST", "/api/v1/auth/login", None),
     ("POST", "/api/v1/auth/logout", Some(&[])),
     ("POST", "/api/v1/auth/pin", Some(&[])),
@@ -334,7 +339,8 @@ fn only_reads(call: &Call<'_>) -> bool {
             | InstallerCall::GetVehicle(_)
             | InstallerCall::GetShedding(_)
             | InstallerCall::GetSolar(_)
-            | InstallerCall::GetController(_) => true,
+            | InstallerCall::GetController(_)
+            | InstallerCall::GetRfid(_) => true,
             InstallerCall::PutLimits(_)
             | InstallerCall::ImportEnergy(_)
             | InstallerCall::ResetEnergy(_)
@@ -346,7 +352,11 @@ fn only_reads(call: &Call<'_>) -> bool {
             | InstallerCall::PutSolar(_)
             | InstallerCall::PutApPassword(_)
             | InstallerCall::WifiScan(_)
-            | InstallerCall::ChangeController(_) => false,
+            | InstallerCall::ChangeController(_)
+            | InstallerCall::PutRfid(_)
+            | InstallerCall::RemoveBadge(_)
+            | InstallerCall::ScanBadge(_)
+            | InstallerCall::CancelScan(_) => false,
         },
         Call::PutSchedule(_)
         | Call::Command(_)

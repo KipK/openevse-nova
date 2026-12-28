@@ -4,11 +4,13 @@
 use core::net::Ipv4Addr;
 
 use evse_core::charger::{
-    ChargeStatus, Charger, ChargerConfig, Mode, PauseCause, PausedBy, ScheduleStatus, UserSettings,
+    ChargeStatus, Charger, ChargerConfig, Mode, PauseCause, PausedBy, RfidAccess, ScheduleStatus,
+    UserSettings,
 };
 use evse_core::constraints::{CapSource, Gate, Gates};
 use evse_core::screen::{
     in_force, DisplayText, Facts, Inputs, ScreenMaker, ROTATION_MS, SCREEN_MAX_AGE_MS,
+    UNKNOWN_BADGE_MS,
 };
 use evse_core::status_led::{self, Network, Settings, StatusLed};
 use proptest::prelude::*;
@@ -57,6 +59,8 @@ fn inputs(status: ChargeStatus) -> Inputs {
         schedule: ScheduleStatus::default(),
         session_wh: 0,
         address: None,
+        access: RfidAccess::Free,
+        unknown_badge_at_ms: None,
     }
 }
 
@@ -75,15 +79,15 @@ struct Rig {
 
 impl Rig {
     fn turn(&mut self, now_ms: u64, inputs: &Inputs) -> (Screen, [String; 2]) {
+        self.woken(now_ms, inputs, false)
+    }
+
+    fn woken(&mut self, now_ms: u64, inputs: &Inputs, wake: bool) -> (Screen, [String; 2]) {
         let led = self.light.update(
             now_ms,
             &status_led::Inputs {
-                status: inputs.facts.status,
-                controller_fault: inputs.facts.controller_fault(),
-                state_age_ms: inputs.state_age_ms,
-                network: Network::Connected,
-                settings: Settings::default(),
-                wake: false,
+                wake,
+                ..light(inputs)
             },
         );
         let screen = self.maker.update(now_ms, inputs, led);
@@ -645,6 +649,14 @@ fn any_inputs() -> impl Strategy<Value = Inputs> {
         any::<u64>(),
         any::<Option<[u8; 4]>>(),
         any::<bool>(),
+        prop::sample::select(vec![
+            RfidAccess::Free,
+            RfidAccess::Granted,
+            RfidAccess::Waiting,
+            RfidAccess::ReaderError,
+            RfidAccess::SettingsError,
+        ]),
+        prop::option::of(prop_oneof![0..=200_000u64, any::<u64>()]),
     )
         .prop_map(|i| Inputs {
             text: i.0,
@@ -655,6 +667,8 @@ fn any_inputs() -> impl Strategy<Value = Inputs> {
             session_wh: i.5,
             address: i.6.map(Ipv4Addr::from),
             off_at_rest: i.7,
+            access: i.8,
+            unknown_badge_at_ms: i.9,
         })
 }
 
@@ -689,4 +703,202 @@ proptest! {
             }
         }
     }
+}
+
+// ---- badge access (change `m4-rfid`, design D6) ----------------------------------------
+
+/// Paused with the RFID gate closed, as the control core publishes a wait for a badge.
+fn badge_wait(access: RfidAccess) -> Inputs {
+    let mut i = paused(nova(PauseCause::Gate), &[Gate::Rfid]);
+    i.access = access;
+    i
+}
+
+fn unknown_at(at_ms: u64) -> Inputs {
+    let mut i = badge_wait(RfidAccess::Waiting);
+    i.unknown_badge_at_ms = Some(at_ms);
+    i
+}
+
+#[test]
+fn the_badge_first_lines() {
+    assert_both(&badge_wait(RfidAccess::Waiting), "Tap badge", "Badge SVP");
+    assert_both(&unknown_at(0), "Unknown badge", "Badge inconnu");
+    for access in [RfidAccess::ReaderError, RfidAccess::SettingsError] {
+        assert_both(&badge_wait(access), "RFID error", "Erreur RFID");
+        // A badge refused before the failure says nothing any more.
+        let mut i = unknown_at(0);
+        i.access = access;
+        assert_both(&i, "RFID error", "Erreur RFID");
+    }
+    for access in [RfidAccess::Free, RfidAccess::Granted] {
+        let mut i = unknown_at(0);
+        i.access = access;
+        assert_eq!(first(&i), "Starting soon", "{access:?}");
+    }
+}
+
+#[test]
+fn the_place_of_the_badge_among_the_causes() {
+    for access in [RfidAccess::Waiting, RfidAccess::ReaderError] {
+        let line = first(&badge_wait(access));
+        // One tap ends the wait and the limit: the badge comes first.
+        for gate in [Gate::SessionLimit, Gate::Schedule, Gate::BelowMinimum] {
+            let mut i = badge_wait(access);
+            i.facts.closed.insert(gate);
+            assert_eq!(first(&i), line, "{gate:?}");
+            i.schedule.goal_reached = true;
+            assert_eq!(first(&i), line, "{gate:?}");
+        }
+        for (gate, higher) in [
+            (Gate::ModeOff, "Charging off"),
+            (Gate::FirmwareUpdate, "Updating"),
+            (Gate::HeartbeatUnavailable, "See the web page"),
+        ] {
+            let mut i = badge_wait(access);
+            i.facts.closed.insert(gate);
+            assert_eq!(first(&i), higher, "{gate:?}");
+        }
+        for (status, higher) in [
+            (nova(PauseCause::UserPause), "Paused"),
+            (EXTERNAL, "Paused (charger)"),
+        ] {
+            let mut i = badge_wait(access);
+            i.facts.status = status;
+            assert_eq!(first(&i), higher);
+        }
+        let mut hot = badge_wait(access);
+        hot.facts.status = ChargeStatus::Connected;
+        hot.facts.temperature_limited_a = Some(12);
+        assert_eq!(first(&hot), "Hot: max 12 A");
+    }
+}
+
+#[test]
+fn scenario_waiting_for_two_things() {
+    let mut i = scheduled(false, 1_200, 1_320);
+    i.facts.closed.insert(Gate::Rfid);
+    i.access = RfidAccess::Waiting;
+    for (i, lines) in [
+        (i, ["Tap badge", "Starts 22:00"]),
+        (in_french(i), ["Badge SVP", "Debut 22:00"]),
+    ] {
+        let text = ScreenText::new(lines, VIOLET);
+        assert_eq!(Rig::default().turn(0, &i).0, Screen::Nova(text));
+    }
+}
+
+#[test]
+fn scenario_reader_missing() {
+    let mut rig = Rig::default();
+    assert_eq!(
+        rig.lines(0, &badge_wait(RfidAccess::Waiting))[0],
+        "Tap badge"
+    );
+    let failed = badge_wait(RfidAccess::ReaderError);
+    assert_eq!(rig.lines(250, &failed)[0], "RFID error");
+}
+
+#[test]
+fn scenario_reader_lost_during_a_charge() {
+    // The permission stands, so the access stays granted and nothing speaks of the reader.
+    let mut i = charging(Some(16_000));
+    i.access = RfidAccess::Granted;
+    assert_eq!(first(&i), "Charging  16.0 A");
+}
+
+#[test]
+fn scenario_controller_fault_during_the_badge_wait() {
+    let mut rig = Rig::default();
+    let mut i = unknown_at(0);
+    rig.turn(0, &i);
+    i.facts.status = ChargeStatus::Fault { state: 6 };
+    assert_eq!(rig.turn(250, &i).0, Screen::Controller);
+    let led = rig.light.update(500, &light(&i));
+    assert_eq!(
+        (led.colour, led.effect),
+        (status_led::Colour::Red, status_led::Effect::Steady)
+    );
+    // The fault is higher than the refusal: it does not come back.
+    let after = unknown_at(0);
+    assert_eq!(rig.lines(1_000, &after)[0], "Tap badge");
+}
+
+#[test]
+fn scenario_no_phone_at_the_charger() {
+    let mut rig = Rig::default();
+    let waiting = badge_wait(RfidAccess::Waiting);
+    assert_eq!(rig.lines(0, &waiting)[0], "Tap badge");
+    let mut pending = paused(nova(PauseCause::MinOffTime), &[]);
+    pending.access = RfidAccess::Granted;
+    assert_eq!(rig.lines(250, &pending)[0], "Starting soon");
+    // The second tap cancels.
+    assert_eq!(rig.lines(500, &waiting)[0], "Tap badge");
+}
+
+#[test]
+fn scenario_unknown_badge_at_the_charger() {
+    let mut rig = Rig::default();
+    let waiting = badge_wait(RfidAccess::Waiting);
+    rig.lines(0, &waiting);
+    let refused = unknown_at(1_000);
+    let end = 1_000 + UNKNOWN_BADGE_MS;
+    for now in [1_000, end - 1] {
+        assert_eq!(rig.lines(now, &refused)[0], "Unknown badge", "{now}");
+    }
+    assert_eq!(rig.lines(end, &refused)[0], "Tap badge");
+    // Another refusal starts 5 s of its own; its stamp is the other core's, maybe ahead.
+    assert_eq!(
+        rig.lines(end + 250, &unknown_at(end + 500))[0],
+        "Unknown badge"
+    );
+}
+
+#[test]
+fn an_unknown_badge_ends_early_at_a_new_tap_or_a_higher_state() {
+    let waiting = badge_wait(RfidAccess::Waiting);
+    // A known badge: its time is gone with it.
+    let mut rig = Rig::default();
+    rig.lines(0, &unknown_at(0));
+    assert_eq!(rig.lines(250, &waiting)[0], "Tap badge");
+    // A higher state, and after it the prompt even within the 5 s.
+    let mut user = unknown_at(0);
+    user.facts.status = nova(PauseCause::UserPause);
+    let mut granted = unknown_at(0);
+    granted.access = RfidAccess::Granted;
+    let mut stale = unknown_at(0);
+    stale.state_age_ms = 1_001;
+    let mut reader = unknown_at(0);
+    reader.access = RfidAccess::ReaderError;
+    for higher in [user, granted, stale, reader] {
+        let mut rig = Rig::default();
+        assert_eq!(rig.lines(0, &unknown_at(0))[0], "Unknown badge");
+        assert_ne!(rig.lines(250, &higher)[0], "Unknown badge");
+        assert_eq!(rig.lines(500, &unknown_at(0))[0], "Tap badge");
+    }
+}
+
+fn light(inputs: &Inputs) -> status_led::Inputs {
+    status_led::Inputs {
+        status: inputs.facts.status,
+        controller_fault: inputs.facts.controller_fault(),
+        state_age_ms: inputs.state_age_ms,
+        network: Network::Connected,
+        settings: Settings::default(),
+        wake: false,
+    }
+}
+
+/// Spec `status-led` "Badge at night", the backlight's part.
+#[test]
+fn scenario_badge_at_night_lights_the_display() {
+    let mut rig = Rig::default();
+    let i = badge_wait(RfidAccess::Waiting);
+    rig.turn(0, &i);
+    let dark = ScreenText::new(["Tap badge", ""], OFF);
+    assert_eq!(rig.turn(100_000, &i).0, Screen::Nova(dark));
+    let lit = ScreenText::new(["Tap badge", ""], VIOLET);
+    assert_eq!(rig.woken(100_250, &i, true).0, Screen::Nova(lit));
+    // Held there: no further wake, the delay runs out.
+    assert_eq!(rig.turn(160_250, &i).0, Screen::Nova(dark));
 }

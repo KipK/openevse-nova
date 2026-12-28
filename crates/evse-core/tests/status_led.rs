@@ -241,6 +241,22 @@ fn a_new_led_setting_wakes() {
     assert_eq!(led.update(220_250, &delayed).brightness_pct, 0);
 }
 
+#[test]
+fn scenario_badge_at_night() {
+    let mut led = StatusLed::new();
+    let waiting = inputs(PAUSED);
+    led.update(0, &waiting);
+    assert_eq!(led.update(100_000, &waiting).brightness_pct, 0);
+    // One wake per tap: a badge held there gives no other.
+    let tap = Inputs {
+        wake: true,
+        ..waiting
+    };
+    assert_eq!(led.update(100_250, &tap), steady(Colour::Violet, 40));
+    assert_eq!(led.update(160_249, &waiting).brightness_pct, 40);
+    assert_eq!(led.update(160_250, &waiting).brightness_pct, 0);
+}
+
 fn set(brightness_pct: u8, rest_brightness_pct: u8, status: ChargeStatus) -> Inputs {
     Inputs {
         settings: Settings {

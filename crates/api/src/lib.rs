@@ -33,6 +33,7 @@ pub mod queue;
 pub mod render;
 pub mod reset;
 pub mod revision;
+pub mod rfid;
 pub mod route;
 pub mod schedule;
 pub mod session;

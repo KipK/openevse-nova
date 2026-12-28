@@ -37,13 +37,13 @@ use rapi::InstallerCommand;
 use crate::auth::{Access, Authorized, LoginGate, PinGate};
 use crate::controller::{parse_change, Resource};
 use crate::dto::{
-    AccessRequest, BoostCommand, ConsoleRapiRequest, ConsoleToggle, Empty, EnergyImportRequest,
-    EnergyResetRequest, FactoryResetRequest, InstallerApPasswordUpdate, InstallerDisplayTextUpdate,
-    InstallerHostNamesUpdate, InstallerLedUpdate, InstallerLimitsUpdate,
-    InstallerMeasurementsUpdate, InstallerMqttUpdate, InstallerSheddingUpdate,
-    InstallerSolarUpdate, InstallerSystemUpdate, InstallerVehicleUpdate, InstallerVoltageUpdate,
-    LoginRequest, ModeCommand, PermanentLimitCommand, PinRequest, SessionLimitCommand,
-    TemporaryLimitCommand, Text, WifiJoinRequest,
+    AccessRequest, BadgeName, BoostCommand, ConsoleRapiRequest, ConsoleToggle, Empty,
+    EnergyImportRequest, EnergyResetRequest, FactoryResetRequest, InstallerApPasswordUpdate,
+    InstallerDisplayTextUpdate, InstallerHostNamesUpdate, InstallerLedUpdate,
+    InstallerLimitsUpdate, InstallerMeasurementsUpdate, InstallerMqttUpdate,
+    InstallerSheddingUpdate, InstallerSolarUpdate, InstallerSystemUpdate, InstallerVehicleUpdate,
+    InstallerVoltageUpdate, LoginRequest, ModeCommand, PermanentLimitCommand, PinRequest,
+    RfidUpdate, SessionLimitCommand, TemporaryLimitCommand, Text, WifiJoinRequest,
 };
 use crate::error::ApiError;
 use crate::firmware_update;
@@ -180,6 +180,13 @@ pub enum InstallerCall<'a> {
     /// The validated access-point password (`config::validate_ap_psk`).
     PutApPassword(Gated<'a, Secret<63>, Authorized>),
     WifiScan(Gated<'a, (), Authorized>),
+    /// The access settings, the badge names and the addition ([`crate::rfid`]).
+    GetRfid(Gated<'a, (), Authorized>),
+    PutRfid(Gated<'a, RfidUpdate, Authorized>),
+    RemoveBadge(Gated<'a, BadgeName, Authorized>),
+    /// Start the wait for a new badge.
+    ScanBadge(Gated<'a, BadgeName, Authorized>),
+    CancelScan(Gated<'a, (), Authorized>),
     /// `installer/controller`, `.../calibration` or `.../display`: opens to the one asked for.
     GetController(Gated<'a, Resource, Authorized>),
     /// One setting of one of them, or the restart of the controller. The command names its resource
@@ -455,6 +462,22 @@ const ENDPOINTS: &[Endpoint] = &[
         needs(Pages::FIRMWARE),
         |r, access| change(r, access, parse_controller_restart),
     ),
+    // The badges and who needs one (`m4-rfid`): of Access, so never open.
+    get(b"/api/v1/installer/rfid", SESSION, |r, access| {
+        installer(r, access, ignore_body, InstallerCall::GetRfid)
+    }),
+    put(b"/api/v1/installer/rfid", SESSION, |r, access| {
+        installer(r, access, parse::<RfidUpdate>, InstallerCall::PutRfid)
+    }),
+    post(b"/api/v1/installer/rfid/remove", SESSION, |r, access| {
+        installer(r, access, parse::<BadgeName>, InstallerCall::RemoveBadge)
+    }),
+    post(b"/api/v1/installer/rfid/scan", SESSION, |r, access| {
+        installer(r, access, parse::<BadgeName>, InstallerCall::ScanBadge)
+    }),
+    post(b"/api/v1/installer/rfid/cancel", SESSION, |r, access| {
+        installer(r, access, parse_empty_object, InstallerCall::CancelScan)
+    }),
     put(b"/api/v1/installer/console", SESSION, |r, access| {
         installer(r, access, parse::<ConsoleToggle>, Call::PutConsole)
     }),

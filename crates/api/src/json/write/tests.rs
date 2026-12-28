@@ -90,6 +90,7 @@ fn state(full: bool) -> (Snapshot, StateContext) {
         schedule: ScheduleView::EMPTY,
         vehicle: VehicleView::EMPTY,
         energy: EnergyView::default(),
+        rfid: crate::state::RfidView::FREE,
     };
     if full {
         let s = &mut snapshot.state;

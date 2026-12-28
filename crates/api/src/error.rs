@@ -151,6 +151,18 @@ pub enum ApiError {
     SettingNotConfirmed,
     /// 409: a restart that would hide a relay that may be stuck.
     StuckRelay,
+    /// 409: the badge reader does not work (`m4-rfid` D6).
+    ReaderUnavailable,
+    /// 409: a required badge needs one in the list: protection on without any, or the last removed.
+    BadgeRequired,
+    /// 409: a badge of this name is in the list.
+    NameTaken,
+    /// 409: every place of the badge list is taken.
+    ListFull,
+    /// 409: another addition waits for its badge.
+    ScanRunning,
+    /// 409: the access record is unreadable: only both options off is accepted.
+    SettingsUnreadable,
 }
 
 impl ApiError {
@@ -192,7 +204,13 @@ impl ApiError {
             | Self::ControllerTotalChanged
             | Self::SessionChanging
             | Self::SettingRefused
-            | Self::StuckRelay => 409,
+            | Self::StuckRelay
+            | Self::ReaderUnavailable
+            | Self::BadgeRequired
+            | Self::NameTaken
+            | Self::ListFull
+            | Self::ScanRunning
+            | Self::SettingsUnreadable => 409,
             Self::CommandRefused(r) => r.status(),
             Self::TextsTooLong { .. }
             | Self::LimitOutOfRange { .. }
@@ -279,6 +297,12 @@ impl ApiError {
             SettingRefused => "command_refused",
             SettingNotConfirmed => "confirmation_required",
             StuckRelay => "stuck_relay",
+            ReaderUnavailable => "reader_unavailable",
+            BadgeRequired => "badge_required",
+            NameTaken => "name_taken",
+            ListFull => "list_full",
+            ScanRunning => "scan_running",
+            SettingsUnreadable => "settings_unreadable",
         })
     }
 

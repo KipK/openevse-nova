@@ -122,7 +122,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
 test('nothing leaves for another host before a click on "?", and one click sends one request', async ({ page }) => {
   const away = await serve(page);
   await open(page, '#measurements');
-  for (const hash of ['charge', 'history', 'settings', 'status', 'electrical', 'network', 'mqtt', 'measurements', 'shedding', 'firmware', 'solar', 'home']) {
+  for (const hash of ['charge', 'history', 'settings', 'status', 'electrical', 'network', 'mqtt', 'measurements', 'shedding', 'firmware', 'solar']) {
     await page.goto('/#' + hash);
     await expect(page.locator('h1')).toBeFocused();
     if (['mqtt', 'measurements', 'shedding'].includes(hash)) await expect(page.locator('button.help').first()).toBeVisible();

@@ -177,6 +177,12 @@ fn every_error() -> Vec<(&'static str, ApiError)> {
         // Without a reason: a setting of the controller.
         ("command_refused", ApiError::SettingRefused),
         ("stuck_relay", ApiError::StuckRelay),
+        ("reader_unavailable", ApiError::ReaderUnavailable),
+        ("badge_required", ApiError::BadgeRequired),
+        ("name_taken", ApiError::NameTaken),
+        ("list_full", ApiError::ListFull),
+        ("scan_running", ApiError::ScanRunning),
+        ("settings_unreadable", ApiError::SettingsUnreadable),
         // One code under two statuses: 409 for a foreign image, 422 for a setting.
         ("confirmation_required", ApiError::SettingNotConfirmed),
     ]
@@ -380,6 +386,7 @@ fn scenario_response_matches_the_contract_for_every_route() {
         schedule: api::state::ScheduleView::EMPTY,
         vehicle: api::state::VehicleView::EMPTY,
         energy: Default::default(),
+        rfid: api::state::RfidView::FREE,
     };
     let ex = exchange(|b| {
         render::json(
@@ -897,6 +904,24 @@ fn scenario_response_matches_the_contract_for_every_route() {
         "route_factory_reset",
         &accepted,
     );
+
+    let settings = config::RfidSettings::default();
+    let access = api::rfid::AccessView {
+        settings: &settings,
+        record_ok: true,
+        reader_ready: true,
+        scan: api::rfid::Enrollment::new().status(0),
+    };
+    for (method, path) in [
+        ("GET", "/api/v1/installer/rfid"),
+        ("PUT", "/api/v1/installer/rfid"),
+        ("POST", "/api/v1/installer/rfid/remove"),
+        ("POST", "/api/v1/installer/rfid/scan"),
+        ("POST", "/api/v1/installer/rfid/cancel"),
+    ] {
+        let ex = exchange(|b| api::rfid::render(&access, b));
+        done(method, path, "InstallerRfid", "route_rfid", &ex);
+    }
 
     // The event stream answers with an upgrade (101), not a JSON body.
     let mut upgrade = request("GET", "/api/v1/events", "");

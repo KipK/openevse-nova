@@ -128,7 +128,6 @@ describe.each(['en', 'fr'] as const)('Measurements page (%s)', lang => {
   it('scenario_open_measurements', async () => {
     await start();
     expect(screen.getByRole('heading', { level: 1, name: is('Measurements', 'Mesures') })).toBeTruthy();
-    expect(screen.queryByText(t('nav.planned'))).toBeNull();
     expect(screen.getByRole('textbox', { name: is('Grid power MQTT topic', 'Puissance réseau Topic MQTT') })).toBe(input('grid_power'));
     expect(input('grid_power')!.value).toBe('meter/power');
   });

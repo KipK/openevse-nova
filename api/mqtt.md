@@ -40,11 +40,12 @@ Each value has its own topic under `<base>/`. The payload is raw text, never JSO
   as `HH:MM-HH:MM`. An end that is not after the start is on the next day. Example:
   `12345 22:00-06:00,67 00:00-00:00`. Without any slot: `none`.
 
-`charge_enabled` is `OFF` while only a resume, or leaving mode Off, lets the car charge: mode `off`,
-a user pause, a stop by something else (`external`), or a reached session limit. It is `ON`
-otherwise, also while Nova waits by itself (closed gate, minimum off time, schedule, sun). While
-`status` is `fault` or `disabled` there is no pause reason: a user pause or an external stop then
-reads `ON`.
+`charge_enabled` is `OFF` while only a resume, a permission, or leaving mode Off, lets the car
+charge: mode `off`, a user pause, a stop by something else (`external`), a reached session limit, or
+a badge needed (`rfid` in `closed_gates`). It is `ON` otherwise, also while Nova waits by itself
+(another closed gate, minimum off time, schedule, sun). While `status` is `fault` or `disabled` there
+is no pause reason: a user pause or an external stop then reads `ON`. While a badge is needed, `ON` is
+refused (`gate_closed`) unless the installer allowed starting without a badge.
 
 While `status` is `unknown`, `charge_enabled`, `pause_reason`, `resume_in_s`, `vehicle_connected`, `current_ma`,
 `power_w` and `temperature_ddegc` are `None`. So are `voltage_mv`, `grid_power_w`,

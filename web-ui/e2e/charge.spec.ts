@@ -722,8 +722,6 @@ test('keyboard navigation preserves one stream and opens the live status without
   await page.getByLabel('Language').selectOption('fr');
   await page.getByLabel('Thème').selectOption('dark');
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-  await page.getByRole('link', { name: 'Home Assistant' }).click();
-  await expect(page.getByText('Prévu dans une prochaine version.')).toBeVisible();
   await links.first().click();
   await expect(page.locator('.live-charge')).toBeVisible();
   expect(await page.evaluate(() => window.chargeTestSocket.sockets.length)).toBe(1);
