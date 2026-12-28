@@ -18,8 +18,8 @@
 //!    due, is one flash call ([`history_step`]), then back to step 1 at once: the latest snapshot
 //!    and every operation due (an Off commanded during it) go before the next one and before what
 //!    follows here (`m4-session-history` D4). A snapshot published during a store sends the task
-//!    back to step 1 too, so an Off applied then goes before a row that the store made due. Each
-//!    completion is delivered, in the order
+//!    back to step 1 too, so an Off applied then goes before a row that the store made due (not
+//!    during a factory reset, which reads no input). Each completion is delivered, in the order
 //!    the manager produced it and before the next `poll_write`, to `InstallerAuth::completed`,
 //!    `Applier::completed` (then `SUBMIT_WAKE` while an apply is pending), the system, AP
 //!    password, shedding and solar PUT waiters ([`SYSTEM_RESULT`], [`AP_PASSWORD_RESULT`],
@@ -387,8 +387,9 @@ async fn write_due(map: &mut Option<Records>, history: &mut Option<HistoryStore>
             deliver(c);
         }
         // An Off applied during this step goes before a row that it made due
-        // (m4-session-history D4).
-        if SNAPSHOT_TO_CONFIG.signaled() {
+        // (m4-session-history D4). A factory reset reads no input, and its last erase is
+        // followed by its completion with no await, so that a held restart does not go first.
+        if SNAPSHOT_TO_CONFIG.signaled() && with_config(|c| c.is_resetting()) != Some(true) {
             return true;
         }
     }
