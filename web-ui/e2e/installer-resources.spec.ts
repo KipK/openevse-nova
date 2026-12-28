@@ -56,7 +56,7 @@ async function serve(page: Page, pages: string[] = ['schedule']) {
     json: { hostname: 'nova-garage', wifi_ssid: 'Maison', wifi_psk_set: true, sntp_server: 'pool.ntp.org' },
   }));
   await page.route('/api/v1/installer/led', route => route.fulfill({
-    json: { brightness_pct: 40, rest_brightness_pct: 0, rest_delay_s: 90 },
+    json: { brightness_pct: 40, rest_brightness_pct: 5, rest_delay_s: 90 },
   }));
   await page.route('/api/v1/installer/vehicle', route => route.fulfill({ json: vehicle }));
   for (const name of ['controller', 'controller/calibration', 'controller/display']) {
@@ -127,7 +127,8 @@ for (const [width, height] of [[360, 640], [1280, 720]] as const) {
           await expect(page.locator('#ctl-scale')).toHaveValue('220');
           await check(page, `energy-${name}`, width);
           await page.goto('/#display');
-          await expect(page.locator('#system-rest_delay_s')).toHaveValue('1.5');
+          await expect(page.getByRole('slider', { name: french ? 'Délai avant le repos' : 'Time before rest', exact: true }))
+            .toHaveAttribute('aria-valuetext', '2 min');
           await check(page, `light-${name}`, width);
           await page.goto('/#network');
           await expect(page.locator('#wifi-ssid')).toHaveValue('Maison');

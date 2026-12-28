@@ -18,7 +18,11 @@ fn inputs(status: ChargeStatus) -> Inputs {
         controller_fault: false,
         state_age_ms: 0,
         network: Network::Connected,
-        settings: Settings::default(),
+        // Off at rest, as most scenarios say.
+        settings: Settings {
+            rest_brightness_pct: 0,
+            ..Settings::DEFAULT
+        },
         wake: false,
     }
 }
@@ -39,7 +43,7 @@ fn steady(colour: Colour, brightness_pct: u8) -> Output {
 fn defaults() {
     let expected = Settings {
         brightness_pct: 40,
-        rest_brightness_pct: 0,
+        rest_brightness_pct: 5,
         rest_delay_s: 60,
     };
     assert_eq!(Settings::default(), expected);

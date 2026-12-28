@@ -1,3 +1,5 @@
+**Postponed by the owner on 2026-12-28**, reduced to the short switch-off before a restart, until a real vehicle needs it.
+
 Base: after `m4-controller-display`. Nothing below 0.1 starts before 0.1 has found a vehicle.
 
 ## 0. Gate

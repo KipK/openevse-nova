@@ -102,7 +102,7 @@ Certaines bornes ont un voyant couleur sur leur carte Wi-Fi ; d’autres n’en 
 
 À la mise sous tension, le voyant s’allume en rouge, vert puis bleu : c’est un test.
 
-Quand rien ne change, le voyant se repose : au bout d’une minute il s’éteint, sauf si vous avez choisi autrement. Un changement, un avertissement ou un défaut le rallume ; il reste rouge pendant tout un défaut. Un appui court sur le bouton de la borne peut aussi le réveiller, mais **il met aussi la charge en pause ou la reprend** (sauf en **Arrêt**).
+Quand rien ne change, le voyant se repose : au bout d’une minute il baisse, sauf si vous avez choisi autrement. Un changement, un avertissement ou un défaut le rallume ; il reste rouge pendant tout un défaut. Un appui court sur le bouton de la borne peut aussi le réveiller, mais **il met aussi la charge en pause ou la reprend** (sauf en **Arrêt**).
 
 Avec une voiture branchée, l’écran de la borne montre une pause en blanc, alors que le voyant est violet.
 

@@ -62,7 +62,7 @@ Every 250 ms the task reads the snapshot, the network, the settings and the wake
 ### D4 Rest is a delay, and the network does not end it
 Rest comes after a delay without a new colour, a press, a warning or a new LED setting. It is never a time of the day. By F13, a network that is lost would light the LEDs all night if a new effect counted, so it does not, and neither does the blinking itself.
 
-There is no "never": whoever wants a steady light sets both brightnesses to the same value. The rest brightness is never above the normal one: the lower of the two applies.
+There is no "never": whoever wants a steady light sets both brightnesses to the same value. The rest brightness is never above the normal one: the lower of the two applies. It is 5 % by default (owner, 2026-12-28, after a look at the charger): the state stays readable at night without lighting the place.
 
 ### D5 The controller's colours, but for one
 Violet for every pause, also with a vehicle, where the controller shows white (F14): here white means "unknown". The guide says it, until `m4-controller-display` gives both the same colours.

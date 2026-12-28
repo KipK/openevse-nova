@@ -1257,7 +1257,7 @@ const VALID: &[(&str, &str, &str)] = &[
     (
         "PUT",
         "/api/v1/installer/led",
-        r#"{"brightness_pct":40,"rest_brightness_pct":0,"rest_delay_s":60}"#,
+        r#"{"brightness_pct":40,"rest_brightness_pct":5,"rest_delay_s":60}"#,
     ),
     (
         "PUT",

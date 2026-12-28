@@ -28,7 +28,7 @@ pub struct Settings {
 impl Settings {
     pub const DEFAULT: Settings = Settings {
         brightness_pct: 40,
-        rest_brightness_pct: 0,
+        rest_brightness_pct: 5,
         rest_delay_s: 60,
     };
 }

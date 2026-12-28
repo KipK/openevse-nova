@@ -102,7 +102,7 @@ Some chargers have a colour light on their Wi-Fi board; others have none. The co
 
 At power-on, the light shows red, green and blue in turn: this is a test.
 
-When nothing changes, the light rests: after 1 minute it goes out, unless you chose otherwise. A change, a warning or a fault brings it back; red stays on during a fault. A short press on the charger's button may also wake it, but **it also pauses or resumes charging** (except in **Off**).
+When nothing changes, the light rests: after 1 minute it dims, unless you chose otherwise. A change, a warning or a fault brings it back; red stays on during a fault. A short press on the charger's button may also wake it, but **it also pauses or resumes charging** (except in **Off**).
 
 With a car plugged in, the charger's screen shows a pause in white, while the light shows violet.
 

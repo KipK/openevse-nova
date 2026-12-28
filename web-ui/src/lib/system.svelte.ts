@@ -168,8 +168,6 @@ export function createSystem(connection: Connection, enabled?: () => boolean, pa
     save() {
       return system.write(async ({ wifi_ssid, wifi_psk_set, ...fields }, edits) => {
         const update = { ...fields, ...edits };
-        // Typed in minutes: a part of a minute may not make whole seconds.
-        if (edits.rest_delay_s !== undefined) update.rest_delay_s = Math.round(edits.rest_delay_s);
         await connection.api.installer('PUT', system.path, update);
         return { ...update, wifi_ssid, wifi_psk_set };
       });

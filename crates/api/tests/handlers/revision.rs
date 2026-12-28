@@ -144,11 +144,11 @@ fn scenario_led_settings_stored_by_another_client() {
     let mut observer = RevisionObserver::new();
     observer.observe(system_digest(rig.config.system()));
     for (body, revision) in [
-        ((40, 0, 60), 0),
-        ((20, 0, 60), 1),
-        ((20, 5, 60), 2),
-        ((20, 5, 120), 3),
-        ((20, 5, 120), 3),
+        ((40, 5, 60), 0),
+        ((20, 5, 60), 1),
+        ((20, 0, 60), 2),
+        ((20, 0, 120), 3),
+        ((20, 0, 120), 3),
     ] {
         let (b, r, d) = body;
         let body =

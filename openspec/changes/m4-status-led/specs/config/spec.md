@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: LED settings are kept
-The brightness (0 to 100 %, 40 by default), the rest brightness (0 to 100 %, 0 by default) and the rest delay (10 to 3600 s, 60 by default) SHALL be optional entries of the system record. With an unreadable record they SHALL read as the defaults. A change SHALL apply without a restart, once it is stored.
+The brightness (0 to 100 %, 40 by default), the rest brightness (0 to 100 %, 5 by default) and the rest delay (10 to 3600 s, 60 by default) SHALL be optional entries of the system record. With an unreadable record they SHALL read as the defaults. A change SHALL apply without a restart, once it is stored.
 
 #### Scenario: Restart
 - **WHEN** the brightness is set to 20 % and Nova restarts

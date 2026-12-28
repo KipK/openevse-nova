@@ -415,7 +415,7 @@ fn earlier_system() -> Vec<u8> {
 #[test]
 fn scenario_record_of_an_earlier_image() {
     let s = decode_system(&earlier_system()).expect("readable");
-    assert_eq!(s.led, led(40, 0, 60));
+    assert_eq!(s.led, led(40, 5, 60));
     assert_eq!(s.wifi_ssid.as_str(), "HomeNet");
     assert_eq!(s.nominal_voltage_mv, 240_000);
     // The defaults are not stored.
@@ -427,9 +427,9 @@ fn scenario_record_of_an_earlier_image() {
 #[test]
 fn led_settings_are_three_entries() {
     let mut s = decode_system(&earlier_system()).expect("readable");
-    s.led = led(20, 5, 3_600);
+    s.led = led(20, 1, 3_600);
     let bytes = encode(&Record::System(s.clone())).expect("valid").to_vec();
-    let entries = [entry(3, &[20]), entry(4, &[5]), entry(5, &[0x90, 0x1C])].concat();
+    let entries = [entry(3, &[20]), entry(4, &[1]), entry(5, &[0x90, 0x1C])].concat();
     assert_eq!(bytes, with_entries(&earlier_system(), &entries));
     assert_eq!(decode_system(&bytes), Ok(s));
 }

@@ -14,7 +14,7 @@ The page Light and screen SHALL offer who writes on the charger's two-line scree
 ## MODIFIED Requirements
 
 ### Requirement: Light settings
-The page Light and screen, « Voyant et écran » in French, SHALL offer the brightness and the brightness at rest in %, and the time without a change before rest in minutes. It SHALL say that this time also applies to a screen written by Nova, that the light goes to rest after it and comes back on a change or a fault, and that only chargers with a colour light on their Wi-Fi board have one. A save SHALL NOT ask for a restart.
+The page Light and screen, « Voyant et écran » in French, SHALL offer the brightness and the brightness at rest in %, and the time without a change before rest in whole minutes, each with a slider. It SHALL say that this time also applies to a screen written by Nova, that the light goes to rest after it and comes back on a change or a fault, and that only chargers with a colour light on their Wi-Fi board have one. A save SHALL NOT ask for a restart.
 
 #### Scenario: Light off at rest
 - **WHEN** the user sets the brightness at rest to 0 %
@@ -22,7 +22,7 @@ The page Light and screen, « Voyant et écran » in French, SHALL offer the bri
 
 #### Scenario: Delay in minutes
 - **WHEN** the user sets the delay to 5 minutes and saves
-- **THEN** the document sent has `rest_delay_s` 300, and a stored delay of 90 s is shown as 1.5 minutes
+- **THEN** the document sent has `rest_delay_s` 300, and a stored delay of 90 s is shown as 2 minutes, without a decimal, and sent back as 90 when it is not touched
 
 #### Scenario: Protected by default
 - **WHEN** a user without a session opens Light and screen on a unit where nothing was chosen

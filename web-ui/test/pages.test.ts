@@ -70,7 +70,7 @@ const documents: Record<string, Json> = {
   [root + 'limits']: { max_current_ma: 32000, phases: 1, phases_defaulted: false, saved: true, apply_pending: false },
   [root + 'voltage']: { nominal_voltage_mv: 230000 },
   [root + 'host-names']: { extra_host_names: [] },
-  [root + 'led']: { brightness_pct: 40, rest_brightness_pct: 0, rest_delay_s: 90 },
+  [root + 'led']: { brightness_pct: 40, rest_brightness_pct: 5, rest_delay_s: 90 },
   ...Object.fromEntries(['controller', 'controller/calibration', 'controller/display'].map(name =>
     [root + name, answerFixture(root + name)])),
 };
@@ -508,56 +508,68 @@ it.each([['Broker host (IP address or DNS name, not .local)', 'other.lan'], ['Br
 
 // The page Light.
 
-const light = (label: string) => screen.getByLabelText<HTMLInputElement>(label);
-const type = (label: string, value: string) => fireEvent.input(light(label), { target: { value } });
+const slider = (name: string) => screen.getByRole<HTMLInputElement>('slider', { name });
+const shownAt = (name: string) => slider(name).getAttribute('aria-valuetext');
+const slide = (name: string, position: number) => fireEvent.input(slider(name), { target: { value: String(position) } });
+const press = async (name: string) => { await fireEvent.click(screen.getByRole('button', { name })); };
 const saveLight = async () => {
   await fireEvent.submit(screen.getByRole('button', { name: 'Save' }).closest('form')!);
   await settle();
 };
-const openLight = () => start({ hash: '#display', session: true, reads: [root + 'led'] });
+const lights = (brightness_pct = 40, rest_brightness_pct = 5, rest_delay_s = 60) =>
+  ({ brightness_pct, rest_brightness_pct, rest_delay_s });
+async function openLight(stored = lights()) {
+  fake.http.on('GET', root + 'led', json(200, stored)).on('PUT', root + 'led', json(200, stored));
+  await start({ hash: '#display', session: true, reads: [] });
+}
 const sentLight = () => fake.http.sent('PUT', root + 'led').map(request => JSON.parse(request.body!));
 
 it('scenario_open_light, scenario_delay_in_minutes, with no restart asked', async () => {
-  fake.http.on('PUT', root + 'led', json(200, { brightness_pct: 40, rest_brightness_pct: 0, rest_delay_s: 300 }));
   await openLight();
-  expect(light('Brightness (%)').value).toBe('40');
-  expect(light('Brightness at rest (%)').value).toBe('0');
-  expect(light('Time before rest (min)').value).toBe('1.5');
+  expect(['Brightness', 'Brightness at rest', 'Time before rest'].map(shownAt)).toEqual(['40%', '5%', '1 min']);
   // scenario_light_off_at_rest
   expect(text('goes to the brightness at rest (0: off). A change or a fault brings it back.')).toBe(true);
-  expect(text('restart')).toBe(false);
-  await type('Time before rest (min)', '5');
+  // Position 4 of the slider is 5 minutes.
+  await slide('Time before rest', 4);
+  expect(shownAt('Time before rest')).toBe('5 min');
   await saveLight();
-  expect(sentLight()).toEqual([{ brightness_pct: 40, rest_brightness_pct: 0, rest_delay_s: 300 }]);
+  expect(sentLight()).toEqual([lights(40, 5, 300)]);
   expect(text('Saved and applied.')).toBe(true);
   expect(text('restart')).toBe(false);
 });
 
-it.each([['90', undefined, 90], ['100', undefined, 100], ['100', '1.51', 91], ['100', '0.17', 10]])(
-  'keeps a delay of %s s that was not edited, and sends whole seconds of a typed %s min', async (stored, typed, sent) => {
-    const document = { brightness_pct: 40, rest_brightness_pct: 0, rest_delay_s: Number(stored) };
-    fake.http.on('GET', root + 'led', json(200, document)).on('PUT', root + 'led', json(200, document));
-    await start({ hash: '#display', session: true, reads: [] });
-    await type('Brightness (%)', '20');
-    if (typed) {
-      await type('Time before rest (min)', typed);
-      expect(light('Time before rest (min)').value).toBe(typed);
-    }
+it('moves by one percent or one minute with the buttons, by five with the slider, and reaches 0 % at rest', async () => {
+  await openLight();
+  await press('Increase: Brightness');
+  await press('Increase: Time before rest');
+  await slide('Brightness at rest', 0);
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Decrease: Brightness at rest' }).disabled).toBe(true);
+  await saveLight();
+  await slide('Brightness', 20);
+  await press('Decrease: Brightness');
+  await saveLight();
+  expect(sentLight()).toEqual([lights(41, 0, 120), lights(99, 0, 120)]);
+});
+
+it.each([[10, '1 min'], [90, '2 min'], [100, '2 min'], [3600, '1 h']])(
+  'shows a stored delay of %s s as %s, and sends it back as it is when only a brightness changed', async (seconds, shown) => {
+    await openLight(lights(40, 5, seconds));
+    expect(shownAt('Time before rest')).toBe(shown);
+    expect(/\d[.,]\d/.test(main())).toBe(false);
+    await press('Increase: Brightness');
     await saveLight();
-    expect(sentLight()).toEqual([{ brightness_pct: 20, rest_brightness_pct: 0, rest_delay_s: sent }]);
+    expect(sentLight()).toEqual([lights(41, 5, seconds)]);
   });
 
-it.each([
-  ['Brightness (%)', '101', 'Choose between 0 and 100.'],
-  ['Brightness at rest (%)', '2.5', 'Choose between 0 and 100.'],
-  ['Time before rest (min)', '61', 'Choose between 0.17 and 60.'],
-  ['Time before rest (min)', '', 'Choose between 0.17 and 60.'],
-])('refuses %s of "%s" and sends nothing', async (label, value, sentence) => {
-  await openLight();
-  await type(label, value);
-  await saveLight();
-  expect(text(sentence)).toBe(true);
-  expect(sentLight()).toEqual([]);
+it('says a value that changed on the unit, and takes it', async () => {
+  fake.http.on('GET', root + 'led', json(200, lights()), json(200, lights(40, 5, 600)));
+  const app = await start({ hash: '#display', session: true, reads: [] });
+  await slide('Time before rest', 4);
+  fake.ws.last.sendState({ ...app.state, installer: { ...(app.state.installer as Json), system_rev: 99 } });
+  await settle();
+  expect(text('10 min')).toBe(true);
+  await press('Use the charger’s value: Time before rest');
+  expect(shownAt('Time before rest')).toBe('10 min');
 });
 
 it('scenario_light_protected_by_default', async () => {
