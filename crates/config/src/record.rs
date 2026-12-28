@@ -461,6 +461,8 @@ pub struct EnergyRecord {
     pub session_open: bool,
     /// True for a meter never saved and after a reset; false after an import.
     pub importable: bool,
+    /// When the session opened, UTC; 0 when unknown.
+    pub session_started_at_s: u32,
 }
 
 impl EnergyRecord {
@@ -471,6 +473,7 @@ impl EnergyRecord {
         session_time_s: 0,
         session_open: false,
         importable: true,
+        session_started_at_s: 0,
     };
 }
 
@@ -1014,19 +1017,23 @@ fn encode_energy(e: &EnergyRecord) -> Result<RecordBytes, FieldError> {
         session_open: e.session_open,
         importable: e.importable,
     };
-    codec::encode(&stored, &EnergyEntries {})
+    let entries = EnergyEntries {
+        session_started_at_s: e.session_started_at_s,
+    };
+    codec::encode(&stored, &entries)
 }
 
 /// The energy record. Any value is a valid meter: there is no range to check.
 #[inline(never)]
 pub fn decode_energy(bytes: &[u8]) -> Result<EnergyRecord, DecodeError> {
-    let (e, EnergyEntries {}) = codec::decode::<schema::Energy>(bytes)?;
+    let (e, entries) = codec::decode::<schema::Energy>(bytes)?;
     Ok(EnergyRecord {
         total_mwh: e.total_mwh,
         session_mwh: e.session_mwh,
         session_time_s: e.session_time_s,
         session_open: e.session_open,
         importable: e.importable,
+        session_started_at_s: entries.session_started_at_s,
     })
 }
 

@@ -771,7 +771,7 @@ fn saved_of(r: EnergyRecord) -> Saved {
         session_time_s: r.session_time_s,
         session_open: r.session_open,
         importable: r.importable,
-        session_started_at_s: 0,
+        session_started_at_s: r.session_started_at_s,
     }
 }
 
@@ -782,6 +782,7 @@ fn record_of(s: Saved) -> EnergyRecord {
         session_time_s: s.session_time_s,
         session_open: s.session_open,
         importable: s.importable,
+        session_started_at_s: s.session_started_at_s,
     }
 }
 

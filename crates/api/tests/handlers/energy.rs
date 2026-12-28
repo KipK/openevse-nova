@@ -72,6 +72,7 @@ fn record(total_wh: u64, session_wh: u64, open: bool, importable: bool) -> Energ
         session_time_s: 3_600,
         session_open: open,
         importable,
+        session_started_at_s: 0,
     }
 }
 

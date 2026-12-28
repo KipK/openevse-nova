@@ -24,6 +24,50 @@ fn sample() -> EnergyRecord {
         session_time_s: 3_600,
         session_open: true,
         importable: false,
+        session_started_at_s: 0,
+    }
+}
+
+/// 2027-01-01 10:00:00 UTC.
+const TEN: u32 = 1_798_797_600;
+
+/// The bytes of `sample` with these entries.
+fn sample_with(entries: &[u8]) -> Vec<u8> {
+    with_entries(&stored(6, &energy_payload(&sample())), entries)
+}
+
+fn dated(session_started_at_s: u32) -> EnergyRecord {
+    EnergyRecord {
+        session_started_at_s,
+        ..sample()
+    }
+}
+
+/// m4-session-history D2. The record of an earlier image has no date: the golden bytes of
+/// `energy_record_matches_its_golden_bytes`.
+#[test]
+fn the_date_of_the_session_is_entry_1() {
+    let bytes = encode(&Record::Energy(dated(TEN))).expect("encodes");
+    let entry_1 = entry(1, &varint(u64::from(TEN)));
+    assert_eq!(bytes.as_slice(), sample_with(&entry_1));
+    assert_eq!(decode_energy(&bytes), Ok(dated(TEN)));
+}
+
+#[test]
+fn a_record_of_a_newer_image_keeps_the_date() {
+    let entries = [entry(1, &varint(u64::from(TEN))), entry(2, b"new")].concat();
+    assert_eq!(decode_energy(&sample_with(&entries)), Ok(dated(TEN)));
+}
+
+#[test]
+fn a_damaged_date_makes_the_record_unreadable() {
+    let too_large = varint(u64::from(u32::MAX) + 1);
+    for value in [&[][..], &[1, 1], &[0x80], &too_large] {
+        assert_eq!(
+            decode_energy(&sample_with(&entry(1, value))),
+            Err(DecodeError::Payload),
+            "{value:?}"
+        );
     }
 }
 
@@ -63,9 +107,10 @@ fn energy_record_extremes_fit_the_budget() {
         session_time_s: u32::MAX,
         session_open: true,
         importable: true,
+        session_started_at_s: u32::MAX,
     };
     let bytes = encode(&Record::Energy(e)).expect("encodes");
-    assert!(bytes.len() <= 40, "{}", bytes.len());
+    assert!(bytes.len() <= 41, "{}", bytes.len());
     assert_eq!(decode_energy(&bytes), Ok(e));
 }
 
@@ -151,11 +196,11 @@ proptest! {
     #[test]
     fn any_meter_round_trips(
         total in any::<u64>(), session in any::<u64>(), time in any::<u32>(),
-        open in any::<bool>(), importable in any::<bool>()
+        open in any::<bool>(), importable in any::<bool>(), started in any::<u32>()
     ) {
         let e = EnergyRecord {
             total_mwh: total, session_mwh: session, session_time_s: time,
-            session_open: open, importable,
+            session_open: open, importable, session_started_at_s: started,
         };
         let bytes = encode(&Record::Energy(e)).expect("encodes");
         prop_assert_eq!(decode_energy(&bytes), Ok(e));

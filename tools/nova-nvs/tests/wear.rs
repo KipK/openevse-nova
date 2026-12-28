@@ -547,6 +547,7 @@ fn energy_record(i: u32) -> Vec<u8> {
         session_time_s: u32::MAX - i,
         session_open: true,
         importable: false,
+        session_started_at_s: u32::MAX,
     }))
     .expect("a valid energy record")
     .to_vec()
@@ -607,7 +608,7 @@ fn energy_run(pattern: Pattern, user_per_energy: u32, energy_stores: u32) -> Ene
 
 /// m2-phases-energy-meter D6: one real-sized energy record per 300 s of charging, with the worst
 /// user automation of m1-config D6 (one user write per 30 s, a temporary limit on every one: ten
-/// user stores per energy store), costs about 0.01 sector erases per store (0.0109 with the worst automation, 0.0118 with
+/// user stores per energy store), costs about 0.01 sector erases per store (0.0112 with the worst automation, 0.0138 with
 /// the energy record alone), the garbage collection included; each store still erases at most one sector and takes at most 21 write and
 /// erase calls. The typical day (3 h of charging, 37 energy stores, a few user writes) and the
 /// energy record alone are measured too (`--nocapture` prints the figures for D6).
@@ -618,13 +619,15 @@ fn scenario_wear_of_energy_stores_is_measured() {
     let typical = energy_run(Pattern::L2Wear, 2, 3_000);
     let alone = energy_run(Pattern::Never, 0, 30_000);
     println!("energy record: {} B encoded", worst.energy_len);
-    // Bounds per 10,000 stores, pinned just above the figures measured with the 33 B record: the
-    // worst automation 0.0109, the energy record alone 0.0118 (fewer, larger items per page than
-    // user records): above the 0.01 of task 2.8 (design D6).
+    // Bounds per 10,000 stores, pinned just above the figures measured with the 41 B record: the
+    // worst automation 0.0112, the energy record alone 0.0138 (fewer, larger items per page than
+    // user records): above the 0.01 of task 2.8 (design D6). Without the date of the session
+    // (m4-session-history D2) it was 33 B: 0.0109 and 0.0118. With 100 MWh in total and 100 kWh in
+    // the session, a dated record is 29 B: 0.0109 for both.
     for (name, run, bound_per_10k) in [
-        ("energy + worst automation", &worst, 110),
+        ("energy + worst automation", &worst, 113),
         ("energy + 2 user writes per store", &typical, 100),
-        ("energy alone", &alone, 120),
+        ("energy alone", &alone, 140),
     ] {
         println!(
             "{name}: {} stores, {} sector erases, {:.4} per store, worst store {} write/erase calls",
@@ -642,7 +645,7 @@ fn scenario_wear_of_energy_stores_is_measured() {
         assert_eq!(run.worst_erases_per_store, 1);
         assert!(run.worst_ops <= 24, "{} calls", run.worst_ops);
     }
-    assert!(worst.energy_len >= 33, "a real-sized record");
+    assert!(worst.energy_len >= 41, "a real-sized record");
 }
 
 /// Sector erases and read calls of one installer store of `ma` on a loaded copy of `image`.

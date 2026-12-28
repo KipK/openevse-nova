@@ -126,6 +126,7 @@ fn golden_records_decode_to_their_values() {
             session_time_s: 5_400,
             session_open: true,
             importable: false,
+            session_started_at_s: 0,
         })
     );
     // The user, installer, MQTT and vehicle ones: `schedule.rs`, `solar.rs`, `mqtt.rs`, `vehicle.rs`.
@@ -1100,6 +1101,7 @@ fn scenario_off_always_fits_and_so_does_every_other_largest_record() {
         session_time_s: u32::MAX,
         session_open: true,
         importable: true,
+        session_started_at_s: u32::MAX,
     };
     for (record, most) in [
         (Record::User(user), 163),
@@ -1108,7 +1110,7 @@ fn scenario_off_always_fits_and_so_does_every_other_largest_record() {
         (Record::Installer(installer), 30),
         (Record::Credentials(credentials), 60),
         (Record::Provisioning(Provisioning { ap_psk }), 70),
-        (Record::Energy(energy), 33),
+        (Record::Energy(energy), 41),
     ] {
         let bytes = encode(&record).expect("valid at every bound");
         let key = record.key();

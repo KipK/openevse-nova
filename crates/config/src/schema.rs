@@ -288,7 +288,10 @@ pub(crate) struct Energy {
     pub importable: bool,
 }
 
-entries! { RecordKey::Energy, version FIRST_VERSION, Energy, EnergyEntries {} }
+entries! { RecordKey::Energy, version FIRST_VERSION, Energy, EnergyEntries {
+    /// When the session opened, UTC; 0 when unknown.
+    1 => session_started_at_s: u32 = 0, if dropped "the history lists the open session without its date";
+} }
 
 // ---- key 7: the MQTT client ----
 

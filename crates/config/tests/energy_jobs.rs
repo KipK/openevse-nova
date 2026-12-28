@@ -241,6 +241,33 @@ fn scenario_idle_charger() {
     }
 }
 
+/// m4-session-history D2: the date goes with the next save and never causes one.
+#[test]
+fn a_date_alone_never_makes_a_save_due() {
+    const TEN: u32 = 1_798_797_600;
+    let date = |u: &Unit| config::decode_energy(&u.flash[&6]).map(|e| e.session_started_at_s);
+    let mut u = Unit::marked(unit_flash(1, None));
+    u.reading(true);
+    u.power_uw = P16_UW;
+    u.run_for(ENERGY_SAVE_PERIOD_MS);
+    u.power_uw = 0;
+    u.run_for(ENERGY_SAVE_PERIOD_MS);
+    assert_eq!(date(&u), Ok(0), "saved before the clock is set");
+    let saves = u.energy_attempts().len();
+    u.now += 1;
+    let age_s = u32::try_from(u.now / 1000).unwrap();
+    let counters = u.core1.c;
+    let _ =
+        u.m.observe_energy(u.now, u.now, &counters, Some(TEN + age_s));
+    u.run_for(4 * ENERGY_SAVE_PERIOD_MS);
+    assert_eq!(u.energy_attempts().len(), saves);
+    assert!(!u.m.energy_save_pending());
+    u.power_uw = P16_UW;
+    u.run_for(1_000);
+    assert_eq!(u.energy_attempts().len(), saves + 1);
+    assert_eq!(date(&u), Ok(TEN));
+}
+
 #[test]
 fn scenario_failed_save() {
     let mut u = plugged_unit(energy_bytes(0, 0, 0, true, true));
