@@ -10,7 +10,7 @@ mod link_support;
 
 use charger_support::{by_nova, ChargerHarness, EXTERNAL};
 use evse_core::charger::{
-    ButtonAction, ChargeStatus, Command, EventKind, Mode, PauseCause, MIN_OFF_MS,
+    ButtonAction, ChargeStatus, Command, EventKind, Mode, PauseCause, TapEffect, MIN_OFF_MS,
 };
 use link_support::{Cause, FakeController};
 use proptest::prelude::*;
@@ -528,4 +528,55 @@ fn the_defaults_are_unchanged_without_a_hold() {
     let an = h.ctl.press_button(h.now, false);
     h.inject(&an);
     assert_eq!(h.count(from, "FE"), 1);
+}
+
+// ---- A badge start (change `m4-rfid`, design D3) ------------------------------------------------
+
+/// Paused by a press, the badge start that ends it waits for the off time. The hold revokes it: the
+/// permission is gone, so nothing starts once the hold is let go, whoever asks but a new tap.
+#[test]
+fn a_pending_badge_start_is_cancelled_by_the_hold() {
+    for external in [false, true] {
+        let mut h = charging();
+        h.set_access(true, false);
+        h.advance(MIN_OFF_MS + 1_000);
+        assert_eq!(h.tap(3), TapEffect::Started);
+        h.advance(60_000);
+        assert_eq!(h.ctl.state, 0x03);
+        let bytes = if external {
+            h.ctl.sleep_by_itself(h.now, Cause::Own)
+        } else {
+            h.ctl.press_button(h.now, false)
+        };
+        h.inject(&bytes);
+        h.advance(5_000);
+        let from = h.sent.len();
+        assert_eq!(h.tap(3), TapEffect::Started);
+        assert_eq!(wake_frames(&h, from), 0, "{external}: before the off time");
+        h.hold_local_resume(true);
+        assert!(h.badges.missing());
+        assert_eq!(h.tap(3), TapEffect::Ignored);
+        h.advance(60_000);
+        h.hold_local_resume(false);
+        h.advance(120_000);
+        assert_eq!(wake_frames(&h, from), 0, "{external}");
+        assert_eq!(h.tap(3), TapEffect::Started);
+        h.advance(1_000);
+        assert_eq!(h.ctl.state, 0x03, "{external}");
+    }
+}
+
+/// The wake is sent: the hold ends no charge that runs.
+#[test]
+fn a_badge_start_whose_wake_was_sent_is_not_cancelled() {
+    let mut h = charging();
+    h.set_access(true, false);
+    h.advance(MIN_OFF_MS + 1_000);
+    let from = h.sent.len();
+    assert_eq!(h.tap(3), TapEffect::Started);
+    assert_eq!(h.count(from, "FE"), 1);
+    h.hold_local_resume(true);
+    h.advance(60_000);
+    assert_eq!(h.ctl.state, 0x03);
+    assert!(h.badges.is_given());
 }

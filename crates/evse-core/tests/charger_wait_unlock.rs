@@ -9,7 +9,7 @@ use charger_support::house::{controller, option_on, House, Sun};
 use charger_support::{by_nova, config, EXTERNAL};
 use evse_core::charger::{
     ButtonAction, ChargeStatus, ChargerConfig, Command, EventKind, LimitValue, Mode, PauseCause,
-    Rejected, MIN_OFF_MS,
+    Rejected, RfidAccess, TapEffect, MIN_OFF_MS,
 };
 use evse_core::constraints::Gate;
 use evse_core::shedding::Settings as Shedding;
@@ -539,4 +539,69 @@ fn a_limit_reached_at_night_waits_for_both() {
     house.sun(DAY);
     house.stays_asleep(300_000);
     assert_eq!(closed(&house), [Gate::SessionLimit]);
+}
+
+// ---- A missing badge (change `m4-rfid`, design D4) ----------------------------------------------
+
+/// The power returns: the lock is released on a sleeping controller, which shows the car, and
+/// nobody gets a permission from it.
+#[test]
+fn a_missing_badge_releases_the_lock_after_a_power_cut() {
+    for there in [true, false] {
+        let mut house = house(Mode::Normal, DAY);
+        house.h.set_access(true, false);
+        house.run(60_000);
+        let from = house.h.sent.len();
+        house.h.ctl.awake_state = if there { 0x03 } else { 0x01 };
+        house.power_cut(3_600_000, 0, 0);
+        is_released(&mut house, UNLOCK_MS);
+        let sb = house.h.index_of(from, "SB").unwrap();
+        assert!(house.h.index_of(from, "FS").unwrap() < sb);
+        assert_eq!(closed(&house), [Gate::Rfid]);
+        assert_eq!(house.h.access(), RfidAccess::Waiting);
+        assert_eq!(vehicle_connected(&house), Some(there));
+        house.stays_asleep(600_000);
+        // The lock is gone: the badge needs only a `$FE`.
+        if there {
+            let from = house.h.sent.len();
+            assert_eq!(house.h.tap(3), TapEffect::Started);
+            house.starts_once(from, 1_000);
+            assert_eq!(house.h.count(from, "SB"), 0);
+        }
+    }
+}
+
+#[test]
+fn a_missing_badge_and_the_lack_of_sun_release_the_lock() {
+    let mut house = house(Mode::Solar, NIGHT);
+    house.h.set_access(true, false);
+    house.run(120_000);
+    assert_eq!(closed(&house), [Gate::BelowMinimum, Gate::Rfid]);
+    house.reboot();
+    is_released(&mut house, UNLOCK_MS);
+    house.sun(DAY);
+    house.stays_asleep(300_000);
+}
+
+/// Load shedding is no wait: the lock stays, and a tap under it starts nothing before the power is
+/// back.
+#[test]
+fn a_missing_badge_under_load_shedding_keeps_the_lock() {
+    let mut house = house(Mode::Normal, DAY);
+    house.h.set_access(true, false);
+    house.run(60_000);
+    *house.shedding() = Shedding {
+        enabled: true,
+        power_limit_w: 6_000,
+        rise_filter_s: 0,
+        ..Shedding::DISABLED
+    };
+    house.sun(Sun::Spare(-5_000));
+    house.reboot();
+    stays_locked(&mut house, 300_000);
+    assert_eq!(closed(&house), [Gate::BelowMinimum, Gate::Rfid]);
+    house.sun(DAY);
+    house.shedding().power_limit_w = 60_000;
+    house.stays_asleep(60_000);
+    assert_eq!((unlocks(&house), closed(&house)), (1, vec![Gate::Rfid]));
 }

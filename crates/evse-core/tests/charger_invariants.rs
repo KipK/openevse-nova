@@ -68,6 +68,12 @@
 //! the operations of the first property with a screen that changes, and a controller that refuses
 //! display commands, loses them or their answers. The same oracles, plus those of
 //! `link_support::display`.
+//!
+//! Change `m4-rfid` task 2.3b, `scenario_no_wake_without_a_badge`: the operations of the solar
+//! property with taps of three badges, edits of the list and of the flags, a reader that fails and
+//! cars that come and go. More oracles, from the independent model of `charger_support::badge`: no
+//! `$FE`, nor `$SB` that is no unlock, without a permission; none outlives a confirmed unplug, a
+//! reboot or an edit; a tap changes no cap; the end state charges only with a permission.
 mod charger_support;
 #[path = "../../rapi/tests/link_support/mod.rs"]
 mod link_support;
@@ -80,7 +86,7 @@ use charger_support::{by_nova, config, normal, ChargerHarness, Grid, CLOCK_END_M
 use evse_core::charger::{
     Command, Mode, PauseCause, UserSettings, MIN_LIMIT_MA, MIN_OFF_MS, PLAUSIBLE_UNIX_S,
 };
-use evse_core::constraints::ControllerTarget;
+use evse_core::constraints::{ControllerTarget, Gate};
 use evse_core::measurement::{PayloadError, Quantity, RawReading};
 use evse_core::shedding::Settings as Shedding;
 use link_support::display::{any_screen, changing_screen};
@@ -216,6 +222,21 @@ enum Op {
     },
     /// An external stop, a `Resume` in the sun whose `$FE` gets no answer, and a gate closes.
     UnansweredResume,
+    /// A badge presented `age_ms` ago.
+    Tap {
+        slot: u8,
+        age_ms: u64,
+    },
+    /// The flags are stored; `flip`: changed and changed back between two turns.
+    Access {
+        required: bool,
+        remote: bool,
+        flip: bool,
+    },
+    RemoveBadge(u8),
+    Reader(bool),
+    /// A car comes or leaves.
+    Car(bool),
 }
 
 /// See [`ChargerHarness::crash_nova_blind`].
@@ -517,6 +538,24 @@ fn solar_op() -> impl Strategy<Value = Op> {
     ]
 }
 
+/// [`solar_op`] plus the operations of change `m4-rfid`.
+fn badge_op() -> impl Strategy<Value = Op> {
+    let age_ms = prop_oneof![4 => Just(0u64), 1 => 900u64..1_100];
+    let access = (
+        prop::bool::weighted(0.9),
+        any::<bool>(),
+        prop::bool::weighted(0.2),
+    );
+    prop_oneof![
+        10 => solar_op(),
+        5 => (0u8..3, age_ms).prop_map(|(slot, age_ms)| Op::Tap { slot, age_ms }),
+        1 => access.prop_map(|(required, remote, flip)| Op::Access { required, remote, flip }),
+        1 => (0u8..3).prop_map(Op::RemoveBadge),
+        1 => prop::bool::weighted(0.7).prop_map(Op::Reader),
+        2 => prop::bool::weighted(0.6).prop_map(Op::Car),
+    ]
+}
+
 /// [`controller`] whose relay opens up to 3 s after a sleep.
 fn crash_controller() -> impl Strategy<Value = FakeController> {
     let sleep_relay_ms = prop_oneof![1 => Just(0u64), 1 => 0u64..3_000];
@@ -549,7 +588,9 @@ fn apply(h: &mut ChargerHarness, op: Op) {
         Op::Cmd(cmd) => {
             // INV14, on the gates of this very ms.
             h.advance(0);
-            let gates_open = h.ch.state(h.now).closed.is_empty() || h.waits_for_sun();
+            // The model of the badges judges a Resume that needs none.
+            let closed = h.ch.state(h.now).closed.without(Gate::Rfid);
+            let gates_open = closed.is_empty() || h.waits_for_sun();
             let accepted = h.command(cmd).is_ok();
             assert!(
                 cmd != Command::Resume || !accepted || gates_open,
@@ -893,6 +934,24 @@ fn apply(h: &mut ChargerHarness, op: Op) {
             }
             h.advance(run_ms);
         }
+        Op::Tap { slot, age_ms } => {
+            h.tap_at(slot, h.now.saturating_sub(age_ms));
+        }
+        Op::Access { flip: true, .. } => h.flip_access(),
+        Op::Access {
+            required, remote, ..
+        } => h.set_access(required, remote),
+        Op::RemoveBadge(slot) => h.remove_badge(slot),
+        Op::Reader(works) => h.badges.reader = works,
+        Op::Car(there) if running => {
+            h.ctl.awake_state = if there { 0x03 } else { 0x01 };
+            let bytes = match h.ctl.state {
+                0x01..=0x03 => h.ctl.wake_by_itself(h.now),
+                0xFE => h.ctl.at_line(),
+                _ => Vec::new(),
+            };
+            h.inject(&bytes);
+        }
         _ => {}
     }
 }
@@ -999,6 +1058,9 @@ struct Counts {
     fe_solar_after_external: u32,
     stop_in_resync: u32,
     stop_in_resync_left_out: u32,
+    /// Cases with a badge start, a stop by badge, a remote start, a permission ended by an unplug,
+    /// and a badge start followed by a `$FE`.
+    badge: [u32; 5],
     /// Cases per path of [`crash::Crashes::hits`].
     crashes: BTreeMap<&'static str, u32>,
 }
@@ -1084,7 +1146,8 @@ fn run_harness(
         let must_stop = h.mode_off
             || bound_ma < MIN_LIMIT_MA
             || h.user_pause_truth().is_some()
-            || h.external_stop_held();
+            || h.external_stop_held()
+            || h.badges.missing();
         prop_assert!(
             !(must_stop && matches!(state, 0x02 | 0x03)),
             "controller in state {:#04x} while it must be stopped (off {}, bound {} mA, user \
@@ -1113,6 +1176,11 @@ fn run_harness(
     c.fe_solar_after_external += u32::from(h.cov.fe_solar_after_external);
     c.stop_in_resync += u32::from(h.cov.stop_in_resync);
     c.stop_in_resync_left_out += u32::from(h.cov.stop_in_resync_left_out);
+    let b = &h.badges;
+    let seen = [b.started, b.stopped, b.remote, b.left, b.woken];
+    for (count, seen) in c.badge.iter_mut().zip(seen) {
+        *count += u32::from(seen > 0);
+    }
     for what in h.crashes.iter().flat_map(|crashes| &crashes.hits) {
         *c.crashes.entry(what).or_default() += 1;
     }
@@ -1313,6 +1381,60 @@ fn solar_harness(ctl: FakeController, mode: Mode, origin: u64) -> ChargerHarness
     grid.configured = 1 << Quantity::GridPower.index();
     h.grid = Some(grid);
     h
+}
+
+/// Change `m4-rfid` task 2.3b, 5 000 cases: see the module documentation.
+#[test]
+fn scenario_no_wake_without_a_badge() {
+    let config = Config {
+        cases: cases() / 2,
+        source_file: Some(file!()),
+        ..Config::default()
+    };
+    let mut runner = TestRunner::new(config);
+    let counts = RefCell::new(Counts::default());
+    let strategy = (
+        controller(),
+        prop_oneof![1 => Just(Mode::Off), 3 => Just(Mode::Normal), 2 => Just(Mode::Solar)],
+        origin(),
+        any::<(bool, bool)>(),
+        prop::collection::vec(badge_op(), 1..40),
+    );
+    let result = runner.run(
+        &strategy,
+        |(mut ctl, mode, origin, (ev_flag, remote), ops)| {
+            ctl.ev_flag = ev_flag;
+            let mut h = solar_harness(ctl, mode, origin);
+            h.set_access(true, remote);
+            run_harness(h, ops, &counts)
+        },
+    );
+    match result {
+        Ok(()) => {}
+        Err(TestError::Fail(reason, input)) => {
+            panic!("Test failed: {reason}.\nminimal failing input: {input:#?}")
+        }
+        Err(e) => panic!("{e}"),
+    }
+    let c = counts.into_inner();
+    c.check_crossed_resets();
+    let pct = |n: u32| f64::from(n) * 100.0 / f64::from(c.cases.max(1));
+    let [started, stopped, remote, left, woken] = c.badge.map(pct);
+    // Minimums at about 60 % of the shares measured over 5 000 cases (68.6, 30.5, 2.7, 7.7, 43.7 %).
+    let shares = [
+        ("a badge start", started, 41.0),
+        ("a stop by badge", stopped, 18.0),
+        ("a remote start", remote, 1.5),
+        ("a permission ended by an unplug", left, 4.5),
+        ("a wake by badge", woken, 26.0),
+    ];
+    eprintln!("coverage over {} cases:", c.cases);
+    for (what, share, _) in shares {
+        eprintln!("  {what}: {share:.1} %");
+    }
+    for (what, share, min) in shares {
+        assert!(share >= min, "coverage of {what}: {share:.1} % < {min} %");
+    }
 }
 
 /// Change `m2-ota-not-while-charging` task 1.4 (I1, I7, I9), 10 000 cases: see the module
