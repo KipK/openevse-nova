@@ -2,7 +2,7 @@ Base: `m4-status-led` merged.
 
 ## 0. Gate
 
-- [ ] 0.1 Design review by a fresh `architect` (done 2026-12-28, its corrections are in the text), then by the `safety-reviewer` (done 2026-12-28: 1 high and 2 medium findings, corrected in the text). The questions to the owner answered and written into the design: 1.1 does not depend on them, the other tasks do. Check: no open high or medium finding
+- [x] 0.1 Design review by a fresh `architect` (done 2026-12-28, its corrections are in the text), then by the `safety-reviewer` (done 2026-12-28: 1 high and 2 medium findings, corrected in the text). The questions to the owner answered and written into the design: 1.1 does not depend on them, the other tasks do. Check: no open high or medium finding. Answered 2026-12-28: controller 8.2.0 or later only; three details on the second line, 24 h times; the screen stays lit during a charge; the texts of the table and the name « Voyant et écran » accepted
 
 ## 1. Implementation
 
