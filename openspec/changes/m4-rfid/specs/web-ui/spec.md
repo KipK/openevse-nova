@@ -7,7 +7,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: The main action matches the situation
-The main button SHALL offer "Switch back to Normal" in Off, "Pause" while Nova requests charging with a vehicle connected, "Start without badge" while one waits for a badge and remote start is on, "Resume" when paused by the user or externally, "Resume without limit" when the session limit is reached without such a pause, whatever else is awaited, a countdown with "Stay paused" during an automatic resume, "Stay paused" while waiting for sun or a slot, else nothing. It SHALL never be a clickable placeholder.
+The main button SHALL offer "Switch back to Normal" in Off, "Pause" while Nova requests charging with a vehicle connected, "Start without badge" while one awaits a badge with remote start on, "Resume" when paused by the user or externally, "Resume without limit" when the session limit is reached without such a pause, whatever else is awaited, a countdown with "Stay paused" during an automatic resume, "Stay paused" while waiting for sun or a slot, else nothing, never a clickable placeholder.
 
 #### Scenario: Automatic resume pending
 - **WHEN** `paused_by` is `min_off_time` with `resume_in_ms: 42000`
