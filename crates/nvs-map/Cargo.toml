@@ -11,6 +11,8 @@ workspace = true
 [dependencies]
 # `RecordKey` and `MAX_RECORD_LEN`: the map stores the record envelopes of m1-config D2.
 config = { path = "../config" }
+# `ClosedSession`, a row of the session history; already under `config`.
+evse-core = { path = "../evse-core" }
 # The map itself (design D8). Pinned: the latch below depends on how this exact version reports
 # and auto-repairs corruption (`src/map.rs` doc). no_std, no alloc with default features off;
 # MIT OR Apache-2.0.
@@ -41,6 +43,5 @@ crate-cache-asserts = ["sequential-storage/_test"]
 
 [dev-dependencies]
 proptest = "1"
-evse-core = { path = "../evse-core" }
 # The integration tests damage the flash through `RecordMap::flash` and check the store probe.
 nvs-map = { path = ".", features = ["test-util", "probe", "key-cache-switch"] }

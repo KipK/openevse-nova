@@ -5,7 +5,8 @@
 //!
 //! - [`find_nvs`]: the `nvs` partition from the partition table at 0x8000, by subtype;
 //!   [`FlashRegions`]: the partition kind of a sector, for the erase counters.
-//! - [`find_history_sectors`]: the two sectors of the session history in the data partition.
+//! - [`find_history_sectors`], [`HistoryScan`], [`HistoryStore`]: the rows of the session history
+//!   in two sectors of the data partition.
 //! - [`RecordMap`]: a `sequential-storage` map of record envelopes (m1-config D2) with the
 //!   read-only latch of design D7.
 //! - [`OtaScan`], [`active_entry`], [`confirmed`]: the `otadata` entries and app slots, to confirm
@@ -23,6 +24,7 @@ extern crate alloc;
 mod app_image;
 mod boot;
 mod cache;
+mod history;
 mod map;
 mod ota_plan;
 mod otadata;
@@ -41,6 +43,7 @@ pub use cache::{
 };
 #[cfg(feature = "probe")]
 pub use cache::{CacheProbe, Probe};
+pub use history::{HistoryScan, HistoryStore};
 pub use map::{map_code, MapError, OutsideFlash, OutsideFlashError, RecordMap, DATA_BUFFER_LEN};
 pub use ota_plan::{
     switch_ops, Op, OpKind, OtaPlan, PlanError, CHUNK as OTA_CHUNK,
