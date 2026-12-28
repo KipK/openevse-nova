@@ -6,7 +6,8 @@ use config::clock::ClockStatus;
 use config::{Pages, PinStatus, Warnings};
 use evse_core::charger::{
     BoostView, ChargeStatus, Charger, ChargerState, ControllerHealth, LimitValue, LinkStatus, Mode,
-    PauseCause, PausedBy, ScheduleStatus, SessionLimitView, Value, VehicleStatus, VehicleValue,
+    PauseCause, PausedBy, RfidAccess, ScheduleStatus, SessionLimitView, Value, VehicleStatus,
+    VehicleValue,
 };
 use evse_core::constraints::{CapSource, CapStatus, ControllerTarget};
 use evse_core::energy::Meter;
@@ -73,6 +74,8 @@ pub struct StateContext {
     /// The values of the car, read from their cross-core cell, of the same publish as the
     /// [`Snapshot`].
     pub vehicle: VehicleView,
+    /// The access by badge (`m4-rfid`).
+    pub rfid: RfidView,
     /// Nova's meter as of this read (`m2-phases-energy-meter` D10): core 0 owns it, so it is
     /// taken with the config view, not from the snapshot.
     pub energy: EnergyView,
@@ -181,6 +184,50 @@ impl VehicleView {
     }
 }
 
+/// How long a refused unknown badge shows.
+pub const UNKNOWN_BADGE_MS: u64 = 5_000;
+
+/// The access by badge as the state shows it (`m4-rfid` D6). No name, no number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RfidView {
+    /// `Charger::rfid_access`, of the same publish as the [`Snapshot`].
+    pub access: RfidAccess,
+    /// The stored option.
+    pub remote_start: bool,
+    /// When the reader task last refused an unknown badge, outside an addition.
+    pub unknown_badge_at_ms: Option<u64>,
+}
+
+impl RfidView {
+    /// Free access, no remote start.
+    pub const FREE: RfidView = RfidView {
+        access: RfidAccess::Free,
+        remote_start: false,
+        unknown_badge_at_ms: None,
+    };
+
+    /// The `rfid` of the state document at `now_ms`.
+    pub(crate) fn name(&self, now_ms: u64) -> &'static str {
+        match self.access {
+            RfidAccess::Free => "off",
+            RfidAccess::Granted => "granted",
+            RfidAccess::Waiting => {
+                // A time later than `now_ms` (the other core's clock read) has age 0.
+                let refused = self
+                    .unknown_badge_at_ms
+                    .is_some_and(|at| now_ms.saturating_sub(at) < UNKNOWN_BADGE_MS);
+                if refused {
+                    "unknown_badge"
+                } else {
+                    "waiting"
+                }
+            }
+            RfidAccess::ReaderError => "reader_error",
+            RfidAccess::SettingsError => "settings_error",
+        }
+    }
+}
+
 /// The meter's values the state shows: Wh, seconds and the open flag, never the controller's.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct EnergyView {
@@ -221,6 +268,8 @@ pub struct StateDoc {
     pub(crate) boost: Option<BoostDoc>,
     pub(crate) schedule: ScheduleDoc,
     pub(crate) closed_gates: Vec<&'static str, GATE_COUNT>,
+    rfid: &'static str,
+    remote_start: bool,
     requested: RequestedDoc,
     pub(crate) measurements: MeasurementsDoc,
     pub(crate) energy: EnergyView,
@@ -864,6 +913,8 @@ pub fn state_doc(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> StateD
         boost: ctx.schedule.boost.map(|b| BoostDoc::of(b, now_ms)),
         schedule: schedule_doc(ctx),
         closed_gates,
+        rfid: ctx.rfid.name(now_ms),
+        remote_start: ctx.rfid.remote_start,
         requested: RequestedDoc {
             kind: requested_kind,
             current_ma: requested_ma,

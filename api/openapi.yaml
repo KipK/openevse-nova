@@ -3711,6 +3711,246 @@ paths:
                   value:
                     error:
                       code: busy
+  /api/v1/installer/rfid:
+    get:
+      tags: [installer]
+      operationId: getInstallerRfid
+      summary: Read the access settings, the badge names and the addition
+      description: |
+        Of the Access page: always an installer session. No badge number is ever answered, here or
+        anywhere. Poll it during an addition for the seconds left and the result.
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Settings, reader, record, addition and names.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InstallerRfid"
+              examples:
+                waiting:
+                  value:
+                    required: true
+                    remote_start: false
+                    reader_ok: true
+                    record_ok: true
+                    scan: {waiting: true, left_s: 40, result: null}
+                    badges: [Anna]
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          $ref: "#/components/responses/PinUnavailable"
+    put:
+      tags: [installer]
+      operationId: putInstallerRfid
+      summary: Set both access options
+      description: |
+        Turning `required` on needs a working reader (409 `reader_unavailable`) and a badge (409
+        `badge_required`). Free access stores `remote_start` false. Over an unreadable record only
+        both false is accepted (else 409 `settings_unreadable`), which clears it. The 200 comes once
+        stored. 409 `image_not_confirmed` until the running image is marked valid.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InstallerRfidUpdate"
+            examples:
+              protect:
+                value: {required: true, remote_start: false}
+              invalid_missing_flag:
+                summary: A missing field (400)
+                value: {required: true}
+      responses:
+        "200":
+          description: Stored and in force.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InstallerRfid"
+              examples:
+                protected:
+                  value:
+                    required: true
+                    remote_start: false
+                    reader_ok: true
+                    record_ok: true
+                    scan: {waiting: false, left_s: null, result: added}
+                    badges: [Anna]
+        "400":
+          $ref: "#/components/responses/InvalidBody"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          $ref: "#/components/responses/RfidRefused"
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "503":
+          $ref: "#/components/responses/RfidNotStored"
+  /api/v1/installer/rfid/remove:
+    post:
+      tags: [installer]
+      operationId: removeBadge
+      summary: Remove a badge by its name
+      description: |
+        Its permission ends with it. The last badge stays while one is required (409
+        `badge_required`). The 200 comes once stored.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BadgeName"
+            examples:
+              anna:
+                value: {name: Anna}
+      responses:
+        "200":
+          description: Removed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InstallerRfid"
+              examples:
+                removed:
+                  value:
+                    required: false
+                    remote_start: false
+                    reader_ok: true
+                    record_ok: true
+                    scan: {waiting: false, left_s: null, result: null}
+                    badges: []
+        "400":
+          $ref: "#/components/responses/RfidInvalid"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "404":
+          description: No badge has this name.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorNotFound"
+              examples:
+                unknown_name:
+                  value: {error: {code: not_found}}
+        "409":
+          $ref: "#/components/responses/RfidRefused"
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "503":
+          $ref: "#/components/responses/RfidNotStored"
+  /api/v1/installer/rfid/scan:
+    post:
+      tags: [installer]
+      operationId: scanBadge
+      summary: Wait 60 s for a new badge to store under a name
+      description: |
+        The first new badge presented within 60 s is stored under the name at once; taps operate
+        nothing meanwhile. One wait at a time (409 `scan_running`). A used name (409
+        `name_taken`), 16 badges (409 `list_full`) or a reader that does not work (409
+        `reader_unavailable`) refuse it. The wait is not stored: a restart ends it.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BadgeName"
+            examples:
+              anna:
+                value: {name: Anna}
+      responses:
+        "200":
+          description: The wait runs.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InstallerRfid"
+              examples:
+                waiting:
+                  value:
+                    required: false
+                    remote_start: false
+                    reader_ok: true
+                    record_ok: true
+                    scan: {waiting: true, left_s: 60, result: null}
+                    badges: []
+        "400":
+          $ref: "#/components/responses/RfidInvalid"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          $ref: "#/components/responses/RfidRefused"
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "503":
+          $ref: "#/components/responses/Busy"
+  /api/v1/installer/rfid/cancel:
+    post:
+      tags: [installer]
+      operationId: cancelBadgeScan
+      summary: End the wait for a badge
+      description: |
+        From any page. Without a wait, or once the badge came, it changes nothing.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Empty"
+            examples:
+              empty:
+                value: {}
+      responses:
+        "200":
+          description: The document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InstallerRfid"
+              examples:
+                cancelled:
+                  value:
+                    required: false
+                    remote_start: false
+                    reader_ok: true
+                    record_ok: true
+                    scan: {waiting: false, left_s: null, result: cancelled}
+                    badges: []
+        "400":
+          $ref: "#/components/responses/InvalidBody"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          $ref: "#/components/responses/PinUnavailable"
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
   /api/v1/installer/shedding:
     get:
       tags: [installer]
@@ -5548,6 +5788,65 @@ components:
               value:
                 error:
                   code: recovery_required
+    RfidInvalid:
+      description: Not JSON, an unknown or missing field, a wrong type, or a name that is blank, over 20 bytes or holds a control character. Nothing changed.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorInvalidBody"
+          examples:
+            invalid_name:
+              value: {error: {code: invalid_body}}
+    RfidRefused:
+      description: Nothing changed. The code says why.
+      content:
+        application/json:
+          schema:
+            anyOf:
+              - $ref: "#/components/schemas/ErrorPinNotSet"
+              - $ref: "#/components/schemas/ErrorRecoveryRequired"
+              - $ref: "#/components/schemas/ErrorImageNotConfirmed"
+              - $ref: "#/components/schemas/ErrorReaderUnavailable"
+              - $ref: "#/components/schemas/ErrorBadgeRequired"
+              - $ref: "#/components/schemas/ErrorNameTaken"
+              - $ref: "#/components/schemas/ErrorListFull"
+              - $ref: "#/components/schemas/ErrorScanRunning"
+              - $ref: "#/components/schemas/ErrorSettingsUnreadable"
+          examples:
+            reader_unavailable:
+              summary: "Scenario: Missing prerequisites (no reader)"
+              value: {error: {code: reader_unavailable}}
+            badge_required:
+              summary: "Scenario: Missing prerequisites (no badge, or the last one)"
+              value: {error: {code: badge_required}}
+            name_taken:
+              summary: "Scenario: Competing wait (a used name)"
+              value: {error: {code: name_taken}}
+            list_full:
+              value: {error: {code: list_full}}
+            scan_running:
+              summary: "Scenario: Competing wait"
+              value: {error: {code: scan_running}}
+            settings_unreadable:
+              value: {error: {code: settings_unreadable}}
+            image_not_confirmed:
+              value: {error: {code: image_not_confirmed}}
+    RfidNotStored:
+      description: |
+        Nothing changed. `storage_error`: the write failed. `busy`: a factory reset is running, or
+        the previous change has not ended.
+      content:
+        application/json:
+          schema:
+            anyOf:
+              - $ref: "#/components/schemas/ErrorStorageError"
+              - $ref: "#/components/schemas/ErrorBusy"
+          examples:
+            storage_error:
+              summary: "Scenario: Store that fails"
+              value: {error: {code: storage_error}}
+            busy:
+              value: {error: {code: busy}}
     LockedOut:
       description: PIN checks are locked, another verification is running, or a PIN write is pending. No hash computed.
       headers:
@@ -5693,6 +5992,8 @@ components:
         boost: null
         schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
         closed_gates: []
+        rfid: "off"
+        remote_start: false
         requested:
           kind: run
           current_ma: 16000
@@ -5774,6 +6075,8 @@ components:
         boost: null
         schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
         closed_gates: []
+        rfid: "off"
+        remote_start: false
         requested:
           kind: run
           current_ma: 16000
@@ -5855,6 +6158,8 @@ components:
         boost: null
         schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
         closed_gates: []
+        rfid: "off"
+        remote_start: false
         requested:
           kind: run
           current_ma: 13000
@@ -5936,6 +6241,8 @@ components:
         boost: null
         schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
         closed_gates: [installer_config_invalid]
+        rfid: "off"
+        remote_start: false
         requested:
           kind: pause
           current_ma: null
@@ -6011,6 +6318,8 @@ components:
         boost: null
         schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
         closed_gates: [mode_off]
+        rfid: "off"
+        remote_start: false
         requested:
           kind: pause
           current_ma: null
@@ -6092,6 +6401,8 @@ components:
         boost: null
         schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
         closed_gates: [installer_config_invalid]
+        rfid: "off"
+        remote_start: false
         requested:
           kind: pause
           current_ma: null
@@ -6172,6 +6483,8 @@ components:
         boost: null
         schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
         closed_gates: []
+        rfid: "off"
+        remote_start: false
         requested:
           kind: run
           current_ma: 10000
@@ -6243,6 +6556,8 @@ components:
         boost: null
         schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
         closed_gates: []
+        rfid: "off"
+        remote_start: false
         requested: {kind: run, current_ma: 25000}
         measurements:
           current_ma: {value: 24800, age_ms: 800, stale: false}
@@ -6285,6 +6600,8 @@ components:
         boost: null
         schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
         closed_gates: []
+        rfid: "off"
+        remote_start: false
         requested: {kind: run, current_ma: 11000}
         measurements:
           current_ma: {value: 10800, age_ms: 800, stale: false}
@@ -6327,6 +6644,8 @@ components:
         boost: null
         schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
         closed_gates: []
+        rfid: "off"
+        remote_start: false
         requested: {kind: run, current_ma: 6000}
         measurements:
           current_ma: {value: 10800, age_ms: 800, stale: false}
@@ -6369,6 +6688,8 @@ components:
         boost: null
         schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
         closed_gates: []
+        rfid: "off"
+        remote_start: false
         requested: {kind: run, current_ma: 6000}
         measurements:
           current_ma: {value: 10800, age_ms: 800, stale: false}
@@ -6411,6 +6732,8 @@ components:
         boost: null
         schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
         closed_gates: [below_minimum]
+        rfid: "off"
+        remote_start: false
         requested: {kind: pause, current_ma: null}
         measurements:
           current_ma: {value: 10800, age_ms: 800, stale: false}
@@ -6453,6 +6776,8 @@ components:
         boost: null
         schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
         closed_gates: [below_minimum]
+        rfid: "off"
+        remote_start: false
         requested: {kind: pause, current_ma: null}
         measurements:
           current_ma: {value: 0, age_ms: 800, stale: false}
@@ -6495,6 +6820,8 @@ components:
         boost: null
         schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
         closed_gates: []
+        rfid: "off"
+        remote_start: false
         requested: {kind: run, current_ma: 32000}
         measurements:
           current_ma: {value: 31800, age_ms: 800, stale: false}
@@ -6537,6 +6864,8 @@ components:
         boost: null
         schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
         closed_gates: []
+        rfid: "off"
+        remote_start: false
         requested: {kind: run, current_ma: 25000}
         measurements:
           current_ma: {value: 24800, age_ms: 800, stale: false}
@@ -6579,6 +6908,8 @@ components:
         boost: null
         schedule: {enabled: true, rev: 1, in_slot: false, goal_reached: false, now_minute: 2580, next_minute: 2760}
         closed_gates: [schedule]
+        rfid: "off"
+        remote_start: false
         requested: {kind: pause, current_ma: null}
         measurements:
           current_ma: {value: 0, age_ms: 800, stale: false}
@@ -6621,6 +6952,8 @@ components:
         boost: null
         schedule: {enabled: true, rev: 1, in_slot: true, goal_reached: false, now_minute: 2760, next_minute: 3240}
         closed_gates: []
+        rfid: "off"
+        remote_start: false
         requested: {kind: pause, current_ma: null}
         measurements:
           current_ma: {value: 0, age_ms: 800, stale: false}
@@ -6663,6 +6996,8 @@ components:
         boost: null
         schedule: {enabled: true, rev: 1, in_slot: true, goal_reached: false, now_minute: 2940, next_minute: 3240}
         closed_gates: []
+        rfid: "off"
+        remote_start: false
         requested: {kind: run, current_ma: 16000}
         measurements:
           current_ma: {value: 16000, age_ms: 800, stale: false}
@@ -6705,6 +7040,8 @@ components:
         boost: null
         schedule: {enabled: true, rev: 1, in_slot: false, goal_reached: false, now_minute: 7920, next_minute: 11400}
         closed_gates: [schedule]
+        rfid: "off"
+        remote_start: false
         requested: {kind: pause, current_ma: null}
         measurements:
           current_ma: {value: 0, age_ms: 800, stale: false}
@@ -6747,6 +7084,8 @@ components:
         boost: null
         schedule: {enabled: true, rev: 1, in_slot: true, goal_reached: true, now_minute: 3060, next_minute: 3240}
         closed_gates: [schedule]
+        rfid: "off"
+        remote_start: false
         requested: {kind: pause, current_ma: null}
         measurements:
           current_ma: {value: 0, age_ms: 800, stale: false}
@@ -6789,6 +7128,8 @@ components:
         boost: null
         schedule: {enabled: true, rev: 1, in_slot: true, goal_reached: true, now_minute: 3660, next_minute: 3840}
         closed_gates: []
+        rfid: "off"
+        remote_start: false
         requested: {kind: run, current_ma: 8000}
         measurements:
           current_ma: {value: 8000, age_ms: 800, stale: false}
@@ -6831,6 +7172,8 @@ components:
         boost: null
         schedule: {enabled: true, rev: 1, in_slot: true, goal_reached: true, now_minute: 3660, next_minute: 3840}
         closed_gates: [below_minimum]
+        rfid: "off"
+        remote_start: false
         requested: {kind: pause, current_ma: null}
         measurements:
           current_ma: {value: 0, age_ms: 800, stale: false}
@@ -6873,6 +7216,8 @@ components:
         boost: null
         schedule: {enabled: true, rev: 1, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
         closed_gates: [schedule]
+        rfid: "off"
+        remote_start: false
         requested: {kind: pause, current_ma: null}
         measurements:
           current_ma: {value: 0, age_ms: 800, stale: false}
@@ -6915,6 +7260,8 @@ components:
         boost: null
         schedule: {enabled: false, rev: 1, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
         closed_gates: [schedule]
+        rfid: "off"
+        remote_start: false
         requested: {kind: pause, current_ma: null}
         measurements:
           current_ma: {value: 0, age_ms: 800, stale: false}
@@ -6957,6 +7304,8 @@ components:
         boost: null
         schedule: {enabled: true, rev: 1, in_slot: false, goal_reached: false, now_minute: 2280, next_minute: 2760}
         closed_gates: []
+        rfid: "off"
+        remote_start: false
         requested: {kind: run, current_ma: 8000}
         measurements:
           current_ma: {value: 8000, age_ms: 800, stale: false}
@@ -6999,6 +7348,8 @@ components:
         boost: null
         schedule: {enabled: true, rev: 1, in_slot: false, goal_reached: false, now_minute: 2280, next_minute: 2760}
         closed_gates: [below_minimum]
+        rfid: "off"
+        remote_start: false
         requested: {kind: pause, current_ma: null}
         measurements:
           current_ma: {value: 0, age_ms: 800, stale: false}
@@ -7041,6 +7392,8 @@ components:
         boost: {left_s: 5400}
         schedule: {enabled: true, rev: 1, in_slot: false, goal_reached: false, now_minute: 2580, next_minute: 2760}
         closed_gates: []
+        rfid: "off"
+        remote_start: false
         requested: {kind: run, current_ma: 16000}
         measurements:
           current_ma: {value: 16000, age_ms: 800, stale: false}
@@ -7083,6 +7436,8 @@ components:
         boost: {left_s: null}
         schedule: {enabled: true, rev: 1, in_slot: false, goal_reached: false, now_minute: 2580, next_minute: 2760}
         closed_gates: []
+        rfid: "off"
+        remote_start: false
         requested: {kind: run, current_ma: 16000}
         measurements:
           current_ma: {value: 16000, age_ms: 800, stale: false}
@@ -7125,6 +7480,8 @@ components:
         boost: {left_s: 7200}
         schedule: {enabled: true, rev: 1, in_slot: false, goal_reached: false, now_minute: 3240, next_minute: 4200}
         closed_gates: []
+        rfid: "off"
+        remote_start: false
         requested: {kind: pause, current_ma: null}
         measurements:
           current_ma: {value: 0, age_ms: 800, stale: false}
@@ -7167,6 +7524,8 @@ components:
         boost: {left_s: 7200}
         schedule: {enabled: true, rev: 1, in_slot: false, goal_reached: false, now_minute: 2580, next_minute: 2760}
         closed_gates: [session_limit]
+        rfid: "off"
+        remote_start: false
         requested: {kind: pause, current_ma: null}
         measurements:
           current_ma: {value: 0, age_ms: 800, stale: false}
@@ -7793,11 +8152,11 @@ components:
       type: object
       additionalProperties: false
       description: |
-        Canonical charger state (design D6). Serialised size ≤ 3344 bytes (`m3-controller-health` adds `limits.temperature_ma` and two warnings; `m3-vehicle-data` adds `vehicle` and the vehicle limits; `m2-schedule-boost` adds `boost` and `schedule`; `m2-session-limits` adds `session_limit`; `m2-solar-divert` D11; `m2-load-shedding` D10; `m1-web-ui` D9: 1.1 adds
+        Canonical charger state (design D6). Serialised size ≤ 3380 bytes (`m4-rfid` adds `rfid` and `remote_start`; `m3-controller-health` adds `limits.temperature_ma` and two warnings; `m3-vehicle-data` adds `vehicle` and the vehicle limits; `m2-schedule-boost` adds `boost` and `schedule`; `m2-session-limits` adds `session_limit`; `m2-solar-divert` D11; `m2-load-shedding` D10; `m1-web-ui` D9: 1.1 adds
         `vehicle_connected`, `limits.caps` and `installer.limits_rev` / `installer.system_rev`;
         `m2-phases-energy-meter` adds `measurements.power_w` and `energy`, and drops the
         controller-sourced `charge_time_s`, `session_energy_wh` and `lifetime_energy_wh`).
-      required: [seq, link, status, mode, limits, settings_rev, session_limit, vehicle, boost, schedule, closed_gates, requested, measurements, energy, vehicle_connected, resume_in_ms, button_owned, events_dropped, clock, installer, shedding, solar, warnings, firmware_update]
+      required: [seq, link, status, mode, limits, settings_rev, session_limit, vehicle, boost, schedule, closed_gates, rfid, remote_start, requested, measurements, energy, vehicle_connected, resume_in_ms, button_owned, events_dropped, clock, installer, shedding, solar, warnings, firmware_update]
       properties:
         seq:
           type: integer
@@ -7901,10 +8260,22 @@ components:
           $ref: "#/components/schemas/ScheduleState"
         closed_gates:
           type: array
-          maxItems: 9
+          maxItems: 10
           uniqueItems: true
           items:
             $ref: "#/components/schemas/Gate"
+        rfid:
+          type: string
+          enum: ["off", waiting, granted, unknown_badge, reader_error, settings_error]
+          description: |
+            Access by badge (`m4-rfid`), never who: `off` (free access), `waiting` (a badge is
+            needed), `granted`, `unknown_badge` (in place of `waiting`, for 5 s after a badge that is
+            not in the list), `reader_error` (no permission, and the reader cannot give one),
+            `settings_error` (no permission, and the access record cannot be read). On the event
+            stream, a change is sent like a change of mode.
+        remote_start:
+          type: boolean
+          description: A Resume from the network may stand for a badge (`PUT /api/v1/installer/rfid`).
         requested:
           type: object
           additionalProperties: false
@@ -9527,6 +9898,64 @@ components:
           description: |
             The topics that the broker refused, or did not answer within 10 s, in the present
             session; empty otherwise. The session stays, and `mqtt_state` stays `connected`.
+    InstallerRfid:
+      type: object
+      additionalProperties: false
+      required: [required, remote_start, reader_ok, record_ok, scan, badges]
+      properties:
+        required:
+          type: boolean
+          description: A badge is needed to charge.
+        remote_start:
+          type: boolean
+          description: A Resume from the network may stand for a badge.
+        reader_ok:
+          type: boolean
+          description: The reader completed a poll in the last 10 s.
+        record_ok:
+          type: boolean
+          description: False while the stored access record is unreadable; access is then closed.
+        scan:
+          type: object
+          additionalProperties: false
+          required: [waiting, left_s, result]
+          properties:
+            waiting:
+              type: boolean
+            left_s:
+              type: [integer, "null"]
+              minimum: 0
+              maximum: 60
+              description: Seconds left of the wait, null without one.
+            result:
+              type: [string, "null"]
+              enum: [added, already_known, expired, cancelled, failed, null]
+              description: How the latest wait ended; null while one runs, and before the first since the restart.
+        badges:
+          type: array
+          maxItems: 16
+          items:
+            type: string
+          description: The names, in the order of their places.
+    InstallerRfidUpdate:
+      type: object
+      additionalProperties: false
+      required: [required, remote_start]
+      properties:
+        required:
+          type: boolean
+        remote_start:
+          type: boolean
+    BadgeName:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 20
+          description: 1 to 20 UTF-8 bytes, not blank, without control characters.
     InstallerVehicleUpdate:
       type: object
       additionalProperties: false
@@ -9753,6 +10182,8 @@ components:
             boost: null
             schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
             closed_gates: [controller_fault]
+            rfid: "off"
+            remote_start: false
             requested:
               kind: pause
               current_ma: null
@@ -9823,6 +10254,8 @@ components:
             boost: null
             schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
             closed_gates: []
+            rfid: "off"
+            remote_start: false
             requested:
               kind: run
               current_ma: 32000
@@ -9911,6 +10344,8 @@ components:
             boost: null
             schedule: {enabled: false, rev: 0, in_slot: null, goal_reached: false, now_minute: null, next_minute: null}
             closed_gates: []
+            rfid: "off"
+            remote_start: false
             requested:
               kind: run
               current_ma: 32000
@@ -10133,7 +10568,7 @@ components:
           const: gates
         closed_gates:
           type: array
-          maxItems: 9
+          maxItems: 10
           uniqueItems: true
           items:
             $ref: "#/components/schemas/Gate"
@@ -10212,7 +10647,7 @@ components:
           enum: [paused, resumed, resume_refused, resume_refused_too_soon, resume_held, resume_cancelled, ignored_mode_off, reported]
         gates:
           type: array
-          maxItems: 9
+          maxItems: 10
           uniqueItems: true
           items:
             $ref: "#/components/schemas/Gate"
@@ -10297,6 +10732,90 @@ components:
         - $ref: "#/components/schemas/ErrorSessionChanging"
         - $ref: "#/components/schemas/ErrorSavePending"
         - $ref: "#/components/schemas/ErrorLimitsNotSet"
+        - $ref: "#/components/schemas/ErrorReaderUnavailable"
+        - $ref: "#/components/schemas/ErrorBadgeRequired"
+        - $ref: "#/components/schemas/ErrorNameTaken"
+        - $ref: "#/components/schemas/ErrorListFull"
+        - $ref: "#/components/schemas/ErrorScanRunning"
+        - $ref: "#/components/schemas/ErrorSettingsUnreadable"
+    ErrorReaderUnavailable:
+      description: 409. The badge reader does not work.
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: reader_unavailable
+    ErrorBadgeRequired:
+      description: 409. A required badge needs one in the list.
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: badge_required
+    ErrorNameTaken:
+      description: 409. A badge of this name is in the list.
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: name_taken
+    ErrorListFull:
+      description: 409. Every place of the badge list is taken.
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: list_full
+    ErrorScanRunning:
+      description: 409. Another addition waits for its badge.
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: scan_running
+    ErrorSettingsUnreadable:
+      description: 409. The access record is unreadable, only both options off is accepted.
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: settings_unreadable
     ErrorImportNotAllowed:
       description: 409. An energy import was already done since the last reset. The meter is unchanged.
       type: object
@@ -10877,7 +11396,7 @@ components:
             gates:
               type: array
               minItems: 1
-              maxItems: 9
+              maxItems: 10
               uniqueItems: true
               items:
                 $ref: "#/components/schemas/Gate"

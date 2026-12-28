@@ -781,6 +781,7 @@ impl Unit {
             schedule: api::state::ScheduleView::EMPTY,
             vehicle: api::state::VehicleView::EMPTY,
             energy: Default::default(),
+            rfid: api::state::RfidView::FREE,
         }
     }
 

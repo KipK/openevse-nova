@@ -280,9 +280,10 @@ fn untimed<T>(v: Option<Value<T>>) -> Option<Value<T>> {
 /// whose hold ends at a fixed time; the session limit, what it counted at the granularity of the
 /// meter's values (whole Wh, whole minutes); the schedule and the Boost, but neither the present
 /// minute nor the time left, which the forced refresh carries; and the values of the car, with the
-/// expected end of its charge, not the time left, and only whether each age is known. A digest: a
+/// expected end of its charge, not the time left, and only whether each age is known; and the access
+/// by badge. A digest: a
 /// collision would hold one change back until the forced refresh.
-fn shown_views(ctx: &StateContext) -> u32 {
+fn shown_views(ctx: &StateContext, now_ms: u64) -> u32 {
     let (view, solar, limit) = (&ctx.shedding, &ctx.solar, ctx.session_limit);
     let mut d = Digest::new();
     for input in &view.0 {
@@ -354,6 +355,9 @@ fn shown_views(ctx: &StateContext) -> u32 {
         d.write(&until_ms.unwrap_or(0).to_be_bytes());
     }
     digest_vehicle(&ctx.vehicle, &mut d);
+    // The name, not the view: the unknown badge ends by the time alone.
+    d.write(ctx.rfid.name(now_ms).as_bytes());
+    d.write_bool(ctx.rfid.remote_start);
     let h = d.finish();
     (h ^ (h >> 32)) as u32
 }
@@ -411,7 +415,7 @@ fn shown(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> Shown {
             .wrapping_add(ctx.shedding_rev)
             .wrapping_add(ctx.solar_rev)
             .wrapping_add(ctx.schedule_rev),
-        views: shown_views(ctx),
+        views: shown_views(ctx, now_ms),
         energy: EnergyView {
             session_charge_time_s: 0,
             ..ctx.energy

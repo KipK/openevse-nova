@@ -1168,6 +1168,7 @@ fn context(ch: &Charger) -> StateContext {
         schedule: ScheduleView::read(ch),
         vehicle: VehicleView::EMPTY,
         energy: EnergyView::default(),
+        rfid: api::state::RfidView::FREE,
     }
 }
 
@@ -1504,4 +1505,59 @@ proptest! {
         prop_assert!(bounded(&refusals, 2), "{:?}", refusals);
         prop_assert!(bounded(&of_others, 1), "{:?}", of_others);
     }
+}
+
+// ---- m4-rfid 3.4: "The charge enabled state" -----------------------------------------------
+
+/// A connected car that waits for a badge, past the minimum off time.
+fn needing_a_badge(remote_start: bool) -> Nova {
+    let mut nova = Nova::charging();
+    nova.house.h.set_access(true, remote_start);
+    nova.house.run(60_000);
+    assert!(nova.house.closed() == [Gate::Rfid]);
+    nova
+}
+
+#[test]
+fn scenario_home_assistant_start_with_remote_start_off() {
+    let mut nova = needing_a_badge(false);
+    assert_eq!(nova.charge_enabled(), "OFF");
+    let from = nova.house.h.sent.len();
+    assert_eq!(nova.set("charge_enabled", "ON"), Fate::Refused);
+    // The same code and gates as the HTTP answer.
+    assert_eq!(
+        nova.refusal().unwrap(),
+        r#"{"event_type":"refused","command":"charge_enabled","reason":"gate_closed","gates":["rfid"]}"#
+    );
+    assert_eq!(
+        nova.house.h.command(http("resume", "{}")),
+        Err(Rejected::GateClosed(rfid_gate()))
+    );
+    nova.house.run(60_000);
+    assert_eq!(nova.house.wakes(from), 0);
+    assert_eq!(nova.charge_enabled(), "OFF");
+}
+
+#[test]
+fn scenario_home_assistant_start_with_remote_start_on() {
+    let mut nova = needing_a_badge(true);
+    assert_eq!(nova.charge_enabled(), "OFF");
+    // A retained ON grants nothing.
+    let topic = format!("{BASE}/set/charge_enabled");
+    let _ = nova.receive(&topic, "ON", true);
+    nova.house.run(5_000);
+    assert_eq!(nova.charge_enabled(), "OFF");
+    assert_eq!(nova.set("charge_enabled", "ON"), Fate::Accepted);
+    nova.house.run(5_000);
+    assert_eq!(nova.charge_enabled(), "ON");
+    // OFF pauses, and ON resumes on the permission given.
+    assert_eq!(nova.set("charge_enabled", "OFF"), Fate::Accepted);
+    nova.house.run(60_000);
+    assert_eq!(nova.charge_enabled(), "OFF");
+}
+
+fn rfid_gate() -> Gates {
+    let mut gates = Gates::NONE;
+    gates.insert(Gate::Rfid);
+    gates
 }

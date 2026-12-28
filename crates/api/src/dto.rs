@@ -362,6 +362,18 @@ body! {
     }
 
     /// `PUT installer/access` (m3-settings-by-subject D6).
+    /// `PUT installer/rfid` (`m4-rfid` D6): both options.
+    pub struct RfidUpdate {
+        pub required: bool,
+        pub remote_start: bool,
+    }
+
+    /// A badge by its name: to remove, or to add. The length is that of `config`
+    /// (`BADGE_NAME_MAX`), so a longer one is a 400 like any other invalid name.
+    pub struct BadgeName {
+        pub name: Text<20>,
+    }
+
     pub struct AccessRequest {
         pub open_pages: PageNames,
         pub current_pin: Text<32>,

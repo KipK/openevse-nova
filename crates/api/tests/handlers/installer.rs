@@ -744,6 +744,7 @@ fn warnings_of(rig: &Rig) -> String {
         schedule: api::state::ScheduleView::EMPTY,
         vehicle: api::state::VehicleView::EMPTY,
         energy: Default::default(),
+        rfid: api::state::RfidView::FREE,
     };
     let snapshot = Snapshot::read(&rig.h.ch, rig.now());
     let ex = exchange(|b| api::render::json(200, &state_doc(&snapshot, rig.now(), &ctx), b));

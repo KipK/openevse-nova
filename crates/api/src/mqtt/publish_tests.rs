@@ -61,6 +61,7 @@ impl Rig {
                 schedule: ScheduleView::EMPTY,
                 vehicle: VehicleView::EMPTY,
                 energy: EnergyView::default(),
+                rfid: crate::state::RfidView::FREE,
             },
             schedule: Schedule::default(),
             unix_s: None,
@@ -774,6 +775,18 @@ fn scenario_two_gates_closed() {
         rig.payload(Topic::ClosedGates),
         "mode_off,heartbeat_unavailable"
     );
+}
+
+/// `m4-rfid`, "Permission missing": the switch can ask for On.
+#[test]
+fn scenario_permission_missing() {
+    let mut rig = Rig::new();
+    assert_eq!(rig.payload(Topic::ChargeEnabled), "ON");
+    rig.snapshot.state.closed.insert(Gate::Rfid);
+    assert_eq!(rig.payload(Topic::ChargeEnabled), "OFF");
+    assert_eq!(rig.payload(Topic::ClosedGates), "rfid");
+    rig.snapshot.state.status = ChargeStatus::Unknown;
+    assert_eq!(rig.payload(Topic::ChargeEnabled), "None");
 }
 
 #[test]

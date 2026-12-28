@@ -570,6 +570,11 @@ fn the_worst_case_state_frame_fits_the_frame_buffer() {
             session_open: false,
             total_wh: u64::MAX,
         },
+        rfid: api::state::RfidView {
+            access: evse_core::charger::RfidAccess::SettingsError,
+            remote_start: false,
+            unknown_badge_at_ms: None,
+        },
     };
     let mut s = Session::new();
     let mut buf = [0u8; FRAME_BUF];
@@ -578,8 +583,8 @@ fn the_worst_case_state_frame_fits_the_frame_buffer() {
         .expect("fits")
         .expect("a state");
     assert!(len <= FRAME_BUF);
-    // `m3-controller-health` D3: 3,344 B of state and its envelope.
-    assert_eq!((render::STATE_BUF, FRAME_BUF), (3344, 3424));
+    // `m4-rfid` D6: 3,380 B of state and its envelope.
+    assert_eq!((render::STATE_BUF, FRAME_BUF), (3380, 3460));
 }
 
 fn all_event_kinds() -> Vec<(&'static str, EventKind)> {
@@ -1870,6 +1875,44 @@ fn a_boost_start_is_sent_and_its_countdown_is_not() {
     minute.status.now_minute = Some(1);
     assert_eq!(due(2 * STATE_MIN_INTERVAL_MS, minute), 0);
     assert_eq!(due(3 * STATE_MIN_INTERVAL_MS, ScheduleView::EMPTY), 1);
+}
+
+/// `m4-rfid`: two pages get each change of the access, the end of the unknown badge included,
+/// which no input marks.
+#[test]
+fn a_change_of_the_access_refreshes_every_page() {
+    use api::state::{RfidView, UNKNOWN_BADGE_MS};
+    use evse_core::charger::RfidAccess;
+    let mut pages = [Session::new(), Session::new()];
+    let mut sent = |now_ms: u64, rfid: RfidView| {
+        let snap = snapshot(1, 16_000, now_ms);
+        let ctx = StateContext { rfid, ..context() };
+        let [first, second] = pages
+            .each_mut()
+            .map(|s| without_info(collect(|buf| s.poll(now_ms, &snap, &ctx, info, buf))));
+        assert_eq!(first, second);
+        first
+    };
+    let waiting = RfidView {
+        access: RfidAccess::Waiting,
+        ..RfidView::FREE
+    };
+    assert_eq!(sent(0, waiting).len(), 1);
+    assert!(sent(2_000, waiting).is_empty());
+    let refused = RfidView {
+        unknown_badge_at_ms: Some(2_500),
+        ..waiting
+    };
+    let frame = sent(2_500, refused).pop().expect("sent");
+    assert!(frame.contains(r#""rfid":"unknown_badge""#), "{frame}");
+    let frame = sent(2_500 + UNKNOWN_BADGE_MS, refused).pop().expect("sent");
+    assert!(frame.contains(r#""rfid":"waiting""#), "{frame}");
+    let option = RfidView {
+        remote_start: true,
+        ..waiting
+    };
+    let frame = sent(10_000, option).pop().expect("sent");
+    assert!(frame.contains(r#""remote_start":true"#), "{frame}");
 }
 
 // ---- m3-vehicle-data 3.1: "Time alone sends no vehicle state" ----
