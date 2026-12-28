@@ -108,6 +108,7 @@ pub fn system_digest(system: &SystemConfig) -> u64 {
     d.write(&[brightness_pct, rest_brightness_pct]);
     d.write_u32(u32::from(rest_delay_s));
     d.write(system.display_text.name().as_bytes());
+    d.write_bool(system.display_off_at_rest);
     d.finish()
 }
 

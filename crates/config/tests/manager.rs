@@ -1727,6 +1727,7 @@ fn scenario_display_text_after_a_restart() {
     let mut n = Nova::boot(flash_with_system(&["nova.lan"]), FakeController::idle_v9());
     let new = SystemConfig {
         display_text: DisplayText::Fr,
+        display_off_at_rest: false,
         ..n.m.system().clone()
     };
     n.m.stage_system(new.clone()).unwrap();
@@ -1736,6 +1737,7 @@ fn scenario_display_text_after_a_restart() {
     assert_eq!(*n.power_cut().m.system(), new);
     let fail_safe = SystemConfig::fail_safe([1, 2, 3]);
     assert_eq!(fail_safe.display_text, DisplayText::Controller);
+    assert!(fail_safe.display_off_at_rest);
 }
 
 // ---- firmware-integration 2.7: the restart wait of design D5 ----

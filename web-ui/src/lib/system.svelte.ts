@@ -19,6 +19,8 @@ type SystemFields = {
   rest_delay_s: number;
   /** Who writes on the charger's screen: `controller`, `en`, `fr`, or a value of a newer image. */
   display_text: string;
+  /** The screen that Nova writes goes dark with the light at rest. */
+  off_at_rest: boolean;
 };
 /** The Wi-Fi pair is read-only here: the network is set by `wifi-join` only (the PUT refuses it with 400). */
 type SystemDocument = SystemFields & { wifi_ssid: string; wifi_psk_set: boolean };

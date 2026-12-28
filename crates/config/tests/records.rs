@@ -484,6 +484,20 @@ fn the_display_text_is_one_entry() {
     }
 }
 
+/// `m4-screen-at-rest`: an older image reads the default, dark at rest.
+#[test]
+fn the_display_that_stays_lit_is_one_entry() {
+    let s = decode_system(&earlier_system()).expect("readable");
+    assert!(s.display_off_at_rest);
+    let s = SystemConfig {
+        display_off_at_rest: false,
+        ..s
+    };
+    let bytes = encode(&Record::System(s.clone())).expect("valid").to_vec();
+    assert_eq!(bytes, with_entries(&earlier_system(), &entry(7, &[0])));
+    assert_eq!(decode_system(&bytes), Ok(s));
+}
+
 /// Spec `config` "Language of a newer image".
 #[test]
 fn scenario_language_of_a_newer_image() {
@@ -1007,6 +1021,7 @@ fn worst_case_system_record_fits_in_the_limit() {
     // The entries of the status LEDs and of the display at their longest.
     let sys = SystemConfig {
         display_text: DisplayText::Fr,
+        display_off_at_rest: false,
         led: led(100, 100, 3_600),
         voltage_lost: true,
         extra_host_names_dropped: true,

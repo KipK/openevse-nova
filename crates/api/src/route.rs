@@ -650,7 +650,10 @@ pub enum SystemUpdate {
     /// ([`crate::installer::render_put_led`]), not "restart required".
     Led(status_led::Settings),
     /// `installer/display-text`: like `installer/led`.
-    DisplayText(DisplayText),
+    DisplayText {
+        text: DisplayText,
+        off_at_rest: bool,
+    },
 }
 
 /// The change of `PUT installer/access`: the pages that will not ask for the password, and the
@@ -865,7 +868,10 @@ fn parse_led(body: &[u8]) -> Result<SystemUpdate, ApiError> {
 fn parse_display_text(body: &[u8]) -> Result<SystemUpdate, ApiError> {
     let r: InstallerDisplayTextUpdate = parse(body)?;
     DisplayText::parse(&r.display_text)
-        .map(SystemUpdate::DisplayText)
+        .map(|text| SystemUpdate::DisplayText {
+            text,
+            off_at_rest: r.off_at_rest,
+        })
         .ok_or(ApiError::InvalidField {
             field: "display_text",
             min: None,

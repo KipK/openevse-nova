@@ -82,7 +82,7 @@ VEHICLE = {"soc_topic": "car/soc", "range_topic": "", "range_unit": "km", "charg
 SHEDDING = {"enabled": False, "power_limit_w": None, "current_limit_ma": None, "refresh_delay_s": 91, "fallback": "stop",
             "rise_filter_s": 61}
 LED = {"brightness_pct": 55, "rest_brightness_pct": 5, "rest_delay_s": 30}
-DISPLAY_TEXT = {"display_text": "fr"}
+DISPLAY_TEXT = {"display_text": "fr", "off_at_rest": False}
 SOLAR = {"enabled": False, "reference": "grid", "accepted_grid_power_w": 0, "hold_s": 301, "battery": "none",
          "refresh_delay_s": 91}
 

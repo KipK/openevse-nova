@@ -450,7 +450,7 @@ fn numbers_oracle(mut bytes: &[u8]) -> Option<Vec<u8>> {
 /// evolve-nvs-config I2: a record of every kind followed by arbitrary entries, its CRC valid. Entries
 /// that this image does not know change nothing and are gone from the next write; malformed ones
 /// make the record unreadable. The entries that this image knows have their own tests (1 of the
-/// user record below and 2 in `schedule.rs`, 1 of the credentials, 1 to 6 of the system record in
+/// user record below and 2 in `schedule.rs`, 1 of the credentials, 1 to 7 of the system record in
 /// `records.rs`): left out here, as each new one must be.
 #[test]
 fn scenario_arbitrary_entries_after_every_kind() {
@@ -464,7 +464,7 @@ fn scenario_arbitrary_entries_after_every_kind() {
         let numbers = numbers_oracle(&entries).filter(|_| bytes.len() <= MAX_RECORD_LEN);
         let known: &[u8] = match key {
             RecordKey::User => &[1, 2],
-            RecordKey::System => &[1, 2, 3, 4, 5, 6],
+            RecordKey::System => &[1, 2, 3, 4, 5, 6, 7],
             RecordKey::Credentials => &[1],
             _ => &[],
         };

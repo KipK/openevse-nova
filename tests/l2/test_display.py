@@ -130,8 +130,9 @@ def _written_ms(unit, since: int, first: str) -> int:
 def _choose(unit, text: str) -> int:
     """`PUT installer/display-text`; the guest ms of its store."""
     offset = len(emu_log(unit))
-    answer = api(unit, "PUT", DISPLAY, {"display_text": text}, session=True, timeout=30)
-    assert answer == (200, {"display_text": text}), answer
+    choice = {"display_text": text, "off_at_rest": True}
+    answer = api(unit, "PUT", DISPLAY, choice, session=True, timeout=30)
+    assert answer == (200, choice), answer
     return _match_ms(unit, STORED, offset, "the choice stored")
 
 
@@ -172,8 +173,8 @@ def test_scenario_only_the_access_point_gives_its_address():
                     access_point=True) as unit:
         status, _, doc = http_request_retry(unit["port"], "PUT", DISPLAY, host=unit["host"], timeout=30,
                                             headers={"Content-Type": "application/json", **unit["auth"]},
-                                            body=json.dumps({"display_text": "en"}).encode())
-        assert (status, doc) == (200, {"display_text": "en"}), (status, doc)
+                                            body=json.dumps({"display_text": "en", "off_at_rest": True}).encode())
+        assert (status, doc) == (200, {"display_text": "en", "off_at_rest": True}), (status, doc)
         wait_until(lambda: _relay(unit)["lines"][1].rstrip() == "192.168.4.1", timeout_s=60,
                    what="the address of the access point", step_s=0.3)
         assert not [w for w in _wanted(unit) if ADDRESS.search(w[3][1])], _wanted(unit)

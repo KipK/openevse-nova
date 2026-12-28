@@ -50,6 +50,7 @@ fn facts(status: ChargeStatus) -> Facts {
 fn inputs(status: ChargeStatus) -> Inputs {
     Inputs {
         text: DisplayText::En,
+        off_at_rest: true,
         facts: facts(status),
         state_age_ms: 0,
         boost: false,
@@ -494,6 +495,31 @@ fn scenario_long_charge_and_paused_with_a_vehicle() {
     assert_eq!(rig.turn(end + 60_000, &i).0, Screen::Nova(dark));
 }
 
+/// Spec "The backlight rests with the LEDs", `m4-screen-at-rest`: only the light rests, and the
+/// details go on in turn.
+#[test]
+fn scenario_screen_that_stays_lit() {
+    let mut rig = Rig::default();
+    let mut i = inputs(ChargeStatus::Disconnected);
+    i.off_at_rest = false;
+    i.session_wh = 12_400;
+    i.address = Some(Ipv4Addr::new(192, 168, 1, 42));
+    let [energy, address] = ["Session 12.4 kWh", "192.168.1.42"];
+    for (now, second) in [
+        (0, energy),
+        (4_000, address),
+        (3_600_000, energy),
+        (3_604_000, address),
+    ] {
+        let text = ScreenText::new(["Ready       16 A", second], GREEN);
+        assert_eq!(rig.turn(now, &i).0, Screen::Nova(text), "{now}");
+    }
+    // Chosen while the light rests: dark at once, on the detail shown.
+    i.off_at_rest = true;
+    let text = ScreenText::new(["Ready       16 A", address], OFF);
+    assert_eq!(rig.turn(3_604_250, &i).0, Screen::Nova(text));
+}
+
 /// Spec "Faults are shown by the controller": red means the controller's own text.
 #[test]
 fn scenario_missing_ground() {
@@ -618,6 +644,7 @@ fn any_inputs() -> impl Strategy<Value = Inputs> {
         schedule,
         any::<u64>(),
         any::<Option<[u8; 4]>>(),
+        any::<bool>(),
     )
         .prop_map(|i| Inputs {
             text: i.0,
@@ -627,6 +654,7 @@ fn any_inputs() -> impl Strategy<Value = Inputs> {
             schedule: i.4,
             session_wh: i.5,
             address: i.6.map(Ipv4Addr::from),
+            off_at_rest: i.7,
         })
 }
 

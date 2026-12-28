@@ -213,6 +213,7 @@ pub struct InstallerLedUpdate {
 #[serde(deny_unknown_fields)]
 pub struct InstallerDisplayTextUpdate {
     pub display_text: Text<16>,
+    pub off_at_rest: bool,
 }
 
 #[derive(Deserialize, Serialize)]

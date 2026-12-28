@@ -402,6 +402,7 @@ pub fn validate_system(i: &SystemInput<'_>) -> Result<SystemConfig, FieldError> 
         extra_host_names_dropped: false,
         led: LedSettings::DEFAULT,
         display_text: DisplayText::Controller,
+        display_off_at_rest: true,
     })
 }
 

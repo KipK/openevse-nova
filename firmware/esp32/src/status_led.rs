@@ -183,11 +183,12 @@ fn inputs() -> (Inputs, screen::Inputs) {
     } else {
         Network::Joining
     };
-    let (settings, text, session_wh) = read_config(|c| {
+    let (settings, text, off_at_rest, session_wh) = read_config(|c| {
         let system = c.system();
         (
             system.led,
             system.display_text,
+            system.display_off_at_rest,
             c.energy_meter().session_wh(),
         )
     })
@@ -202,6 +203,7 @@ fn inputs() -> (Inputs, screen::Inputs) {
     };
     let screen = screen::Inputs {
         text,
+        off_at_rest,
         facts,
         state_age_ms,
         boost: schedule.boost.is_some(),

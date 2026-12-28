@@ -907,6 +907,7 @@
   "installer.controller_restarted": "Le contrôleur a redémarré.",
   "installer.display_text": "Texte de l’écran",
   "installer.display_text_hint": "Il faut un écran à deux lignes et un contrôleur en version 8.2 ou plus récente.",
+  "installer.off_at_rest": "Éteindre l’écran au repos",
   "installer.screen_controller": "La borne elle-même",
   "installer.screen_en": "Nova, en anglais",
   "installer.screen_fr": "Nova, en français",

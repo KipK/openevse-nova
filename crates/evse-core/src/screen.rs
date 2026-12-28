@@ -121,6 +121,8 @@ impl Facts {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Inputs {
     pub text: DisplayText,
+    /// The backlight goes off while the LEDs rest.
+    pub off_at_rest: bool,
     pub facts: Facts,
     /// Age of the published state that `facts`, `boost` and `schedule` come from.
     pub state_age_ms: u64,
@@ -386,7 +388,7 @@ impl ScreenMaker {
         let stale = inputs.state_age_ms > STATE_MAX_AGE_MS;
         let charging = !stale && facts.status == ChargeStatus::Charging;
         // A dark display cannot be read, and the button that wakes it also pauses the charge.
-        let dark = led.at_rest && !charging;
+        let dark = inputs.off_at_rest && led.at_rest && !charging;
 
         let new = First::of(inputs, stale);
         let (first, since_ms) = match self.first {

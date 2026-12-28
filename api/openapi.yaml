@@ -2601,8 +2601,9 @@ paths:
         Of the page Light and screen (`display`): with a session unless that page is open.
         `controller` (the default): the charger's own text; `en`, `fr`: Nova's, in that language.
         Nova writes only the display of a controller of version 8.2 or later; the choice is stored
-        whatever the controller. It is not `installer/controller/display`, the kind of display
-        fitted.
+        whatever the controller. `off_at_rest` (true by default): the display that Nova writes goes
+        dark with the LEDs at rest, except during a charge; false: it stays lit. It is not
+        `installer/controller/display`, the kind of display fitted.
       security:
         - bearerAuth: []
         - {}
@@ -2616,7 +2617,7 @@ paths:
               examples:
                 stored:
                   summary: "Scenario: Stored and applied (GET after the PUT)"
-                  value: {display_text: fr}
+                  value: {display_text: fr, off_at_rest: true}
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -2642,10 +2643,10 @@ paths:
             examples:
               stored:
                 summary: "Scenario: Stored and applied"
-                value: {display_text: fr}
+                value: {display_text: fr, off_at_rest: true}
               unknown:
                 summary: "Scenario: Unknown language (422)"
-                value: {display_text: de}
+                value: {display_text: de, off_at_rest: true}
       responses:
         "200":
           description: Stored and in force.
@@ -2656,7 +2657,7 @@ paths:
               examples:
                 stored:
                   summary: "Scenario: Stored and applied"
-                  value: {display_text: fr}
+                  value: {display_text: fr, off_at_rest: true}
         "400":
           $ref: "#/components/responses/InvalidBody"
         "401":
@@ -8674,20 +8675,24 @@ components:
     InstallerDisplayText:
       type: object
       additionalProperties: false
-      required: [display_text]
+      required: [display_text, off_at_rest]
       properties:
         display_text:
           type: string
           enum: [controller, en, fr]
+        off_at_rest:
+          type: boolean
     InstallerDisplayTextUpdate:
       type: object
       additionalProperties: false
-      required: [display_text]
+      required: [display_text, off_at_rest]
       properties:
         display_text:
           type: string
           maxLength: 16
           description: '`controller`, `en` or `fr`; otherwise 422 `invalid_field`.'
+        off_at_rest:
+          type: boolean
     InstallerHostNames:
       type: object
       additionalProperties: false

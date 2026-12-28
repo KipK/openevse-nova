@@ -119,7 +119,7 @@ The first line says what the charger is doing, and the current. The second shows
     Charging  15.8 A
     Session 12.4 kWh
 
-- The screen takes the colour of the light, without blinking. It goes dark after the delay before rest, but stays lit during a charge.
+- The screen takes the colour of the light, without blinking. It goes dark after the delay before rest, but stays lit during a charge. To keep it always lit, untick **Turn the screen off at rest**.
 - **A fault is always shown by the charger itself**, whatever you choose.
 - If Nova stops or loses contact with the charger, the last text and colour can stay on the screen. Do not rely on them then; switching the charger off and on at the breaker clears them.
 

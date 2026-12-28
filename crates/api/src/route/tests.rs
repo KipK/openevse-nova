@@ -1263,7 +1263,7 @@ const VALID: &[(&str, &str, &str)] = &[
     (
         "PUT",
         "/api/v1/installer/display-text",
-        r#"{"display_text":"fr"}"#,
+        r#"{"display_text":"fr","off_at_rest":true}"#,
     ),
     (
         "PUT",

@@ -508,7 +508,10 @@ pub fn stage_system(
             system.extra_host_names_dropped = false;
         }
         SystemUpdate::Led(led) => system.led = led,
-        SystemUpdate::DisplayText(text) => system.display_text = text,
+        SystemUpdate::DisplayText { text, off_at_rest } => {
+            system.display_text = text;
+            system.display_off_at_rest = off_at_rest;
+        }
     }
     config.stage_system(system).map_err(stage_error)
 }
@@ -541,6 +544,7 @@ pub fn stage_wifi_join(
         extra_host_names_dropped: stored.extra_host_names_dropped,
         led: stored.led,
         display_text: stored.display_text,
+        display_off_at_rest: stored.display_off_at_rest,
     };
     config.stage_system(system).map_err(stage_error)
 }
@@ -768,6 +772,7 @@ pub fn render_put_led(
 pub fn render_display_text(system: &SystemConfig, buf: &mut [u8]) -> Result<Reply, BufferFull> {
     let doc = InstallerDisplayTextDoc {
         display_text: system.display_text.name(),
+        off_at_rest: system.display_off_at_rest,
     };
     render::json(200, &doc, buf)
 }

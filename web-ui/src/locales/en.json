@@ -907,6 +907,7 @@
   "installer.controller_restarted": "The controller has restarted.",
   "installer.display_text": "Screen text",
   "installer.display_text_hint": "Takes a two-line screen and a controller of version 8.2 or later.",
+  "installer.off_at_rest": "Turn the screen off at rest",
   "installer.screen_controller": "The charger itself",
   "installer.screen_en": "Nova, in English",
   "installer.screen_fr": "Nova, in French",

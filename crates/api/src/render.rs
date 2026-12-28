@@ -320,6 +320,7 @@ pub struct InstallerLedDoc {
 #[derive(Serialize)]
 pub struct InstallerDisplayTextDoc {
     pub display_text: &'static str,
+    pub off_at_rest: bool,
 }
 
 /// Body of `GET /installer/host-names`.

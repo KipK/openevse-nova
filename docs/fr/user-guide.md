@@ -119,7 +119,7 @@ La première ligne dit ce que fait la borne, avec le courant. La seconde montre 
     En charge 15,8 A
     Charge 12,4 kWh
 
-- L’écran prend la couleur du voyant, sans clignoter. Il s’éteint après le délai avant le repos, mais reste allumé pendant une charge.
+- L’écran prend la couleur du voyant, sans clignoter. Il s’éteint après le délai avant le repos, mais reste allumé pendant une charge. Pour qu’il reste toujours allumé, décochez **Éteindre l’écran au repos**.
 - **Un défaut est toujours affiché par la borne elle-même**, quel que soit votre choix.
 - Si Nova s’arrête ou perd le contact avec la borne, le dernier texte et la couleur peuvent rester à l’écran. Ne vous y fiez plus ; couper puis remettre la borne au disjoncteur les efface.
 

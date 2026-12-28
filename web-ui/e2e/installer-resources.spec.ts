@@ -58,7 +58,7 @@ async function serve(page: Page, pages: string[] = ['schedule']) {
   await page.route('/api/v1/installer/led', route => route.fulfill({
     json: { brightness_pct: 40, rest_brightness_pct: 5, rest_delay_s: 90 },
   }));
-  await page.route('/api/v1/installer/display-text', route => route.fulfill({ json: { display_text: 'controller' } }));
+  await page.route('/api/v1/installer/display-text', route => route.fulfill({ json: { display_text: 'fr', off_at_rest: true } }));
   await page.route('/api/v1/installer/vehicle', route => route.fulfill({ json: vehicle }));
   for (const name of ['controller', 'controller/calibration', 'controller/display']) {
     const path = '/api/v1/installer/' + name;
@@ -130,7 +130,7 @@ for (const [width, height] of [[360, 640], [1280, 720]] as const) {
           await page.goto('/#display');
           await expect(page.getByRole('slider', { name: french ? 'Délai avant le repos' : 'Time before rest', exact: true }))
             .toHaveAttribute('aria-valuetext', '2 min');
-          await expect(page.locator('#display-text')).toHaveValue('controller');
+          await expect(page.locator('#display-text')).toHaveValue('fr');
           await check(page, `light-${name}`, width);
           await page.goto('/#network');
           await expect(page.locator('#wifi-ssid')).toHaveValue('Maison');

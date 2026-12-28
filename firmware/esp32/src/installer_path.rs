@@ -224,7 +224,7 @@ pub async fn answer(
             // apply at the next restart.
             let applied: Option<RenderStored> = match update {
                 SystemUpdate::Led(_) => Some(render_put_led),
-                SystemUpdate::DisplayText(_) => Some(render_put_display_text),
+                SystemUpdate::DisplayText { .. } => Some(render_put_display_text),
                 SystemUpdate::Names { .. }
                 | SystemUpdate::Voltage { .. }
                 | SystemUpdate::ExtraHostNames(_) => None,

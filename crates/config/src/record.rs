@@ -339,6 +339,9 @@ pub struct SystemConfig {
     /// Who writes the controller's display (`m4-controller-display` D10). A change applies once
     /// stored.
     pub display_text: DisplayText,
+    /// The display that Nova writes goes dark while the LEDs rest (`m4-screen-at-rest`). A change
+    /// applies once stored.
+    pub display_off_at_rest: bool,
 }
 
 impl SystemConfig {
@@ -365,6 +368,7 @@ impl SystemConfig {
             extra_host_names_dropped: false,
             led: LedSettings::DEFAULT,
             display_text: DisplayText::Controller,
+            display_off_at_rest: true,
         }
     }
 }
@@ -382,6 +386,7 @@ impl fmt::Debug for SystemConfig {
             .field("extra_host_names_dropped", &self.extra_host_names_dropped)
             .field("led", &self.led)
             .field("display_text", &self.display_text)
+            .field("display_off_at_rest", &self.display_off_at_rest)
             .finish()
     }
 }
@@ -899,6 +904,7 @@ fn encode_system(s: &SystemConfig) -> Result<RecordBytes, FieldError> {
             DisplayText::En => 1,
             DisplayText::Fr => 2,
         },
+        display_off_at_rest: s.display_off_at_rest,
     };
     codec::encode(&stored, &entries)
 }
@@ -938,6 +944,7 @@ pub fn decode_system(bytes: &[u8]) -> Result<SystemConfig, DecodeError> {
     Ok(SystemConfig {
         led,
         display_text,
+        display_off_at_rest: entries.display_off_at_rest,
         voltage_lost: entries.voltage_lost,
         extra_host_names_dropped: dropped || entries.extra_host_names_dropped,
         ..config

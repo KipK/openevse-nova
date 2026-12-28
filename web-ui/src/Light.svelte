@@ -71,6 +71,14 @@
       {@render unitValue('display-text', t('installer.display_text'),
         screen.changed('display_text') ? writerName(screen.stored.display_text) : undefined,
         screenDisabled, () => screen.useStored('display_text'), undefined)}
+      <!-- The charger lights its own text. -->
+      {#if writer && writer !== 'controller'}
+        <label class="check"><input type="checkbox" checked={screen.value('off_at_rest')} disabled={screenDisabled}
+          onchange={event => screen.edit('off_at_rest', event.currentTarget.checked)} />{t('installer.off_at_rest')}</label>
+        {@render unitValue('off-at-rest', t('installer.off_at_rest'),
+          screen.changed('off_at_rest') ? t(screen.stored.off_at_rest ? 'shedding.on' : 'shedding.off') : undefined,
+          screenDisabled, () => screen.useStored('off_at_rest'), undefined)}
+      {/if}
       {@render resourceEnd(screen, false, screenDisabled || screen.reading || !writer, undefined,
         t('system.save') + ' – ' + t('installer.display_text'))}
     </InstallerForm>

@@ -246,6 +246,8 @@ entries! { RecordKey::System, version FIRST_VERSION, System<'_>, SystemEntries {
     5 => led_rest_delay_s: u16 = 60, if dropped "the light rests after its default delay";
     /// Who writes the controller's display: 0 the controller, 1 Nova in English, 2 in French.
     6 => display_text: u8 = 0, if dropped "the controller writes its display again";
+    /// The display that Nova writes goes dark while the LEDs rest.
+    7 => display_off_at_rest: bool = true, if dropped "the display goes dark at rest again";
 } }
 
 // ---- key 4: the installer PIN ----

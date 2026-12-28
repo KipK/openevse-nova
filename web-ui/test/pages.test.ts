@@ -71,7 +71,7 @@ const documents: Record<string, Json> = {
   [root + 'voltage']: { nominal_voltage_mv: 230000 },
   [root + 'host-names']: { extra_host_names: [] },
   [root + 'led']: { brightness_pct: 40, rest_brightness_pct: 5, rest_delay_s: 90 },
-  [root + 'display-text']: { display_text: 'controller' },
+  [root + 'display-text']: { display_text: 'controller', off_at_rest: true },
   ...Object.fromEntries(['controller', 'controller/calibration', 'controller/display'].map(name =>
     [root + name, answerFixture(root + name)])),
 };
@@ -521,8 +521,8 @@ const lights = (brightness_pct = 40, rest_brightness_pct = 5, rest_delay_s = 60)
   ({ brightness_pct, rest_brightness_pct, rest_delay_s });
 async function openLight(stored = lights(), display_text = 'controller') {
   fake.http.on('GET', root + 'led', json(200, stored)).on('PUT', root + 'led', json(200, stored))
-    .on('GET', root + 'display-text', json(200, { display_text }))
-    .on('PUT', root + 'display-text', json(200, { display_text: 'fr' }));
+    .on('GET', root + 'display-text', json(200, { display_text, off_at_rest: true }))
+    .on('PUT', root + 'display-text', json(200, { display_text: 'fr', off_at_rest: true }));
   await start({ hash: '#display', session: true, reads: [root + 'controller/display'] });
 }
 const sentLight = () => fake.http.sent('PUT', root + 'led').map(request => JSON.parse(request.body!));
@@ -565,7 +565,7 @@ it.each([[10, '1 min'], [90, '2 min'], [100, '2 min'], [3600, '1 h']])(
 
 it('says a value that changed on the unit, and takes it', async () => {
   fake.http.on('GET', root + 'led', json(200, lights()), json(200, lights(40, 5, 600)))
-    .on('GET', root + 'display-text', json(200, { display_text: 'controller' }));
+    .on('GET', root + 'display-text', json(200, { display_text: 'controller', off_at_rest: true }));
   const app = await start({ hash: '#display', session: true, reads: [root + 'controller/display'] });
   await slide('Time before rest', 4);
   fake.ws.last.sendState({ ...app.state, installer: { ...(app.state.installer as Json), system_rev: 99 } });
@@ -596,7 +596,7 @@ it('scenario_nothing_chosen_yet, scenario_turned_on, without the typed light set
   await fireEvent.change(writer(), { target: { value: 'fr' } });
   await fireEvent.submit(saveScreen().form!);
   await settle();
-  expect(sentScreen()).toEqual([{ display_text: 'fr' }]);
+  expect(sentScreen()).toEqual([{ display_text: 'fr', off_at_rest: true }]);
   expect(sentLight()).toEqual([]);
   expect(shownAt('Light brightness')).toBe('41%');
   expect(text('Saved and applied.')).toBe(true);
@@ -611,5 +611,17 @@ it('shows no choice for a value of a newer unit, and sends only a chosen one', a
   await fireEvent.change(writer(), { target: { value: 'en' } });
   await fireEvent.submit(saveScreen().form!);
   await settle();
-  expect(sentScreen()).toEqual([{ display_text: 'en' }]);
+  expect(sentScreen()).toEqual([{ display_text: 'en', off_at_rest: true }]);
+});
+
+it('scenario_screen_stays_lit: offers the rest of the screen only when Nova writes it', async () => {
+  await openLight();
+  const rest = () => screen.queryByRole<HTMLInputElement>('checkbox', { name: 'Turn the screen off at rest' });
+  expect(rest()).toBeNull();
+  await fireEvent.change(writer(), { target: { value: 'fr' } });
+  expect(rest()!.checked).toBe(true);
+  await fireEvent.click(rest()!);
+  await fireEvent.submit(saveScreen().form!);
+  await settle();
+  expect(sentScreen()).toEqual([{ display_text: 'fr', off_at_rest: false }]);
 });

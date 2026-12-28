@@ -165,8 +165,14 @@ fn scenario_display_text_stored_by_another_client() {
     let mut rig = system_rig();
     let mut observer = RevisionObserver::new();
     observer.observe(system_digest(rig.config.system()));
-    for (text, revision) in [("controller", 0), ("en", 1), ("fr", 2), ("fr", 2)] {
-        let body = format!(r#"{{"display_text":"{text}"}}"#);
+    for (text, off_at_rest, revision) in [
+        ("controller", true, 0),
+        ("en", true, 1),
+        ("fr", true, 2),
+        ("fr", true, 2),
+        ("fr", false, 3),
+    ] {
+        let body = format!(r#"{{"display_text":"{text}","off_at_rest":{off_at_rest}}}"#);
         assert_eq!(put_display_text(&mut rig, &body, true).status, 200);
         let digest = system_digest(rig.config.system());
         assert_eq!(observer.observe(digest), revision, "{body}");
@@ -194,6 +200,9 @@ fn the_digests_tell_every_field_apart() {
     variants.push(v);
     let mut v = base.clone();
     v.extra_host_names.clear();
+    variants.push(v);
+    let mut v = base.clone();
+    v.display_off_at_rest = false;
     variants.push(v);
     for v in variants {
         assert_ne!(system_digest(&v), d0);

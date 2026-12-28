@@ -74,7 +74,7 @@ async function start({ page, doc = settings(), state = {}, limits = {}, info = {
     .on('GET', controller + '/calibration', json(200, answerFixture(controller + '/calibration')))
     .on('GET', controller + '/display', json(200, answerFixture(controller + '/display')))
     .on('GET', root + 'led', json(200, { brightness_pct: 40, rest_brightness_pct: 5, rest_delay_s: 60 }))
-    .on('GET', root + 'display-text', json(200, { display_text: 'controller' }))
+    .on('GET', root + 'display-text', json(200, { display_text: 'controller', off_at_rest: true }))
     .on('GET', root + 'limits', json(200, { max_current_ma: 32000, phases: 1, phases_defaulted: false, saved: true, apply_pending: false }))
     .on('GET', root + 'voltage', json(200, { nominal_voltage_mv: 230000 }))
     .on('GET', root + 'host-names', json(200, { extra_host_names: [] }))

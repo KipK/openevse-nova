@@ -358,6 +358,7 @@ body! {
     /// `PUT installer/display-text`: `controller`, `en` or `fr`, else 422.
     pub struct InstallerDisplayTextUpdate {
         pub display_text: Text<16>,
+        pub off_at_rest: bool,
     }
 
     /// `PUT installer/access` (m3-settings-by-subject D6).

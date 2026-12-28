@@ -306,14 +306,17 @@ fn scenario_led_settings_storage_failure() {
 fn scenario_display_text_stored_and_applied() {
     let mut rig = rig();
     let ex = get_part(&mut rig, DISPLAY_TEXT);
-    assert_eq!(ex.body, r#"{"display_text":"controller"}"#);
-    for (name, text) in [
-        ("en", DisplayText::En),
-        ("fr", DisplayText::Fr),
-        ("controller", DisplayText::Controller),
-        ("fr", DisplayText::Fr),
+    assert_eq!(
+        ex.body,
+        r#"{"display_text":"controller","off_at_rest":true}"#
+    );
+    for (name, text, off_at_rest) in [
+        ("en", DisplayText::En, true),
+        ("fr", DisplayText::Fr, false),
+        ("controller", DisplayText::Controller, true),
+        ("fr", DisplayText::Fr, true),
     ] {
-        let body = format!(r#"{{"display_text":"{name}"}}"#);
+        let body = format!(r#"{{"display_text":"{name}","off_at_rest":{off_at_rest}}}"#);
         let ex = put_display_text(&mut rig, &body, true);
         sample("InstallerDisplayText", "stored", &ex);
         assert_eq!((ex.status, &ex.body), (200, &body));
@@ -323,6 +326,7 @@ fn scenario_display_text_stored_and_applied() {
         assert_eq!(rig.config.system().display_text, text, "without a restart");
         let expected = SystemConfig {
             display_text: text,
+            display_off_at_rest: off_at_rest,
             ..stored_system()
         };
         assert_eq!(stored(&rig), expected);
@@ -334,7 +338,7 @@ fn scenario_display_text_stored_and_applied() {
 fn scenario_display_text_unknown_language() {
     let mut rig = rig();
     for bad in ["de", "", "EN", "Controller"] {
-        let body = format!(r#"{{"display_text":"{bad}"}}"#);
+        let body = format!(r#"{{"display_text":"{bad}","off_at_rest":true}}"#);
         let ex = put_display_text(&mut rig, &body, true);
         sample("InstallerDisplayText", "unknown", &ex);
         let error = r#"{"error":{"code":"invalid_field","field":"display_text"}}"#;
@@ -342,8 +346,10 @@ fn scenario_display_text_unknown_language() {
     }
     for bad in [
         "{}",
-        r#"{"display_text":1}"#,
-        r#"{"display_text":"fr","hostname":"x"}"#,
+        r#"{"display_text":"fr"}"#,
+        r#"{"display_text":1,"off_at_rest":true}"#,
+        r#"{"display_text":"fr","off_at_rest":0}"#,
+        r#"{"display_text":"fr","off_at_rest":true,"hostname":"x"}"#,
     ] {
         let ex = put_display_text(&mut rig, bad, true);
         assert_eq!((ex.status, ex.body.as_str()), (400, INVALID_BODY), "{bad}");
@@ -355,7 +361,11 @@ fn scenario_display_text_unknown_language() {
 #[test]
 fn scenario_display_text_storage_failure() {
     let mut rig = rig();
-    let ex = put_display_text(&mut rig, r#"{"display_text":"fr"}"#, false);
+    let ex = put_display_text(
+        &mut rig,
+        r#"{"display_text":"fr","off_at_rest":true}"#,
+        false,
+    );
     sample("InstallerDisplayText", "storage_error", &ex);
     assert_eq!(
         (ex.status, ex.body.as_str()),
@@ -563,26 +573,16 @@ fn store_join(
 fn a_join_store_changes_only_the_wifi_pair() {
     let mut before = stored_system();
     before.led.brightness_pct = 7;
+    before.display_text = DisplayText::Fr;
+    before.display_off_at_rest = false;
     let mut rig = Rig::bare(Some(32_000), Some(&before));
     store_join(&mut rig, "other", "", true).expect("an open network is stored");
-    let s = stored(&rig);
-    assert_eq!(s.led, before.led);
-    assert_eq!(s.wifi_ssid.as_str(), "other");
-    assert!(!s.wifi_psk.is_set());
-    assert_eq!(
-        (
-            s.nominal_voltage_mv,
-            &s.hostname,
-            &s.sntp_server,
-            &s.extra_host_names
-        ),
-        (
-            before.nominal_voltage_mv,
-            &before.hostname,
-            &before.sntp_server,
-            &before.extra_host_names
-        )
-    );
+    let expected = SystemConfig {
+        wifi_ssid: "other".try_into().unwrap(),
+        wifi_psk: config::Secret::empty(),
+        ..before
+    };
+    assert_eq!(stored(&rig), expected);
     // A refused write leaves the record as it was.
     let mut rig = Rig::bare(Some(32_000), Some(&stored_system()));
     assert_eq!(
@@ -733,6 +733,8 @@ mod either_order {
             let mut model = SystemConfig {
                 voltage_lost,
                 extra_host_names_dropped,
+                display_text: DisplayText::Fr,
+                display_off_at_rest: false,
                 ..stored_system()
             };
             let mut rig = Rig::bare(Some(32_000), Some(&model));
