@@ -440,12 +440,12 @@ const ENDPOINTS: &[Endpoint] = &[
     ),
     get(
         b"/api/v1/installer/controller/display",
-        needs(Pages::FIRMWARE),
+        needs(Pages::DISPLAY),
         |r, access| show(r, access, |_| Ok(Resource::Display)),
     ),
     put(
         b"/api/v1/installer/controller/display",
-        needs(Pages::FIRMWARE),
+        needs(Pages::DISPLAY),
         |r, access| change(r, access, |body| parse_change(body, Resource::Display)),
     ),
     post(

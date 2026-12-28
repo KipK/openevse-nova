@@ -53,7 +53,7 @@ async function click(element: Element) {
 }
 
 interface Start {
-  page: 'electrical' | 'safety' | 'energy' | 'firmware' | 'access';
+  page: 'electrical' | 'safety' | 'energy' | 'display' | 'firmware' | 'access';
   doc?: Json;
   state?: Record<string, Json>;
   limits?: Record<string, Json>;
@@ -73,6 +73,8 @@ async function start({ page, doc = settings(), state = {}, limits = {}, info = {
     .on('GET', controller, json(200, doc))
     .on('GET', controller + '/calibration', json(200, answerFixture(controller + '/calibration')))
     .on('GET', controller + '/display', json(200, answerFixture(controller + '/display')))
+    .on('GET', root + 'led', json(200, { brightness_pct: 40, rest_brightness_pct: 5, rest_delay_s: 60 }))
+    .on('GET', root + 'display-text', json(200, { display_text: 'controller' }))
     .on('GET', root + 'limits', json(200, { max_current_ma: 32000, phases: 1, phases_defaulted: false, saved: true, apply_pending: false }))
     .on('GET', root + 'voltage', json(200, { nominal_voltage_mv: 230000 }))
     .on('GET', root + 'host-names', json(200, { extra_host_names: [] }))
@@ -345,11 +347,11 @@ it('has no calibration field while the controller gives none', async () => {
   expect(fake.http.sent('GET', controller + '/calibration')).toHaveLength(5);
 });
 
-it('saves the screen type on an open Firmware page without a session', async () => {
+it('saves the screen type on an open page Light and screen without a session', async () => {
   const path = controller + '/display';
-  await start({ page: 'firmware', session: false, open: ['firmware'],
+  await start({ page: 'display', session: false, open: ['display'],
     script: answer(path, json(200, { display_type: { value: 'monochrome', changeable: true } })) });
-  const select = screen.getByLabelText<HTMLSelectElement>('Charger screen');
+  const select = screen.getByLabelText<HTMLSelectElement>('Screen type');
   expect(select.value).toBe('colour');
   await fireEvent.change(select, { target: { value: 'monochrome' } });
   await click(within(select.parentElement!).getByRole('button', { name: /^Save/ }));
@@ -617,10 +619,10 @@ it('asks for the password when the session ends during a write', async () => {
 
 it('asks for the password when the page is protected during a write', async () => {
   const path = controller + '/display';
-  await start({ page: 'firmware', session: false, open: ['firmware'],
+  await start({ page: 'display', session: false, open: ['display'],
     script: answer(path, { ...apiError(401, 'unauthorized'), delayMs: 1000 } as Reply) });
-  await fireEvent.change(screen.getByLabelText('Charger screen'), { target: { value: 'monochrome' } });
-  await click(button('Save – Charger screen'));
+  await fireEvent.change(screen.getByLabelText('Screen type'), { target: { value: 'monochrome' } });
+  await click(button('Save – Screen type'));
   fake.ws.last.sendInfo({ ...infoFixture(), open_pages: [], phases: 1 });
   await advance(1000);
   await settle();

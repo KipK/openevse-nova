@@ -60,8 +60,6 @@ const WHO: &[(&str, &str, Who)] = &[
     ("POST", "/api/v1/installer/restart", Some(&["network", "firmware"])),
     ("GET", "/api/v1/installer/controller/calibration", Some(&["energy"])),
     ("PUT", "/api/v1/installer/controller/calibration", Some(&["energy"])),
-    ("GET", "/api/v1/installer/controller/display", Some(&["firmware"])),
-    ("PUT", "/api/v1/installer/controller/display", Some(&["firmware"])),
     ("POST", "/api/v1/installer/controller/restart", Some(&["firmware"])),
     // Electrical installation and Safety.
     ("GET", "/api/v1/installer/controller", Some(&[])),
@@ -72,6 +70,8 @@ const WHO: &[(&str, &str, Who)] = &[
     ("GET", "/api/v1/installer/voltage", Some(&[])),
     ("PUT", "/api/v1/installer/voltage", Some(&[])),
     // Light and screen.
+    ("GET", "/api/v1/installer/controller/display", Some(&["display"])),
+    ("PUT", "/api/v1/installer/controller/display", Some(&["display"])),
     ("GET", "/api/v1/installer/led", Some(&["display"])),
     ("PUT", "/api/v1/installer/led", Some(&["display"])),
     ("GET", "/api/v1/installer/display-text", Some(&["display"])),

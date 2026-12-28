@@ -40,7 +40,7 @@ Par exemple, laissez **Solaire** ouverte pour que toute la famille puisse active
 - **Délestage**, **Solaire**, **Mesures**, **MQTT** : de mauvaises valeurs peuvent empêcher le délestage de protéger votre disjoncteur général.
 - **Compteur d’énergie** : n’importe qui peut remettre le total à zéro, pour de bon, ou changer le [calibrage du courant](charger-settings.md#calibrage-du-courant), et de mauvaises valeurs peuvent empêcher le délestage et le contrôle de surintensité de protéger.
 - **Réseau** : quelqu’un peut connecter la borne à un autre réseau. Une machine qui y a l’adresse de votre broker MQTT reçoit alors son mot de passe.
-- **Firmware** : n’importe qui peut [redémarrer le contrôleur](charger-settings.md#redémarrer-le-contrôleur) ou changer le type d’écran, et n’importe quel firmware peut être installé. Il peut tout modifier, limites électriques et contrôles de sécurité compris, lire vos mots de passe Wi-Fi et MQTT, et rester même si vous protégez à nouveau la page.
+- **Firmware** : n’importe qui peut [redémarrer le contrôleur](charger-settings.md#redémarrer-le-contrôleur), et n’importe quel firmware peut être installé. Il peut tout modifier, limites électriques et contrôles de sécurité compris, lire vos mots de passe Wi-Fi et MQTT, et rester même si vous protégez à nouveau la page.
 - **Le Wi-Fi de la borne compte aussi.** Il démarre tout seul quand le Wi-Fi de la maison est coupé, et tout le monde peut trouver son mot de passe d’usine, `openevse`. Changez-le d’abord, dans **Réseau**.
 
 Une réinitialisation demande toujours le mot de passe.
@@ -113,8 +113,8 @@ Pour les problèmes du quotidien, voyez le [guide de dépannage](troubleshooting
 | **Borne** > **Installation électrique** | [les trois courants maximaux, niveau de tension, détection du câble](charger-settings.md), **Nombre de phases**, **Tension par phase** (230 V en Europe, 240 V aux États-Unis) | toujours |
 | **Borne** > **Sécurité** | [les contrôles de sécurité de la borne et les compteurs de défauts](charger-settings.md#sécurité) | toujours |
 | **Borne** > **Compteur d’énergie** | énergie totale ; **Importer le total du contrôleur** reprend ce que la borne avait compté avant ; **Remettre le compteur à zéro** l’efface pour de bon ; [calibrage du courant](charger-settings.md#calibrage-du-courant) | oui, au départ |
-| **Borne** > **Voyant et écran** | [la luminosité du voyant de la borne](user-guide.md#le-voyant-de-la-borne) et son repos, [le texte de l’écran](user-guide.md#lécran-de-la-borne) | oui, au départ |
-| **Borne** > **Firmware** | versions, [mise à jour](#mettre-à-jour-le-firmware), **Écran de la borne**, [redémarrer le contrôleur](charger-settings.md#redémarrer-le-contrôleur), **Redémarrer Nova**, **Réinitialiser la borne** | oui, au départ |
+| **Borne** > **Voyant et écran** | [la luminosité du voyant de la borne](user-guide.md#le-voyant-de-la-borne) et son repos, [le texte de l’écran](user-guide.md#lécran-de-la-borne) et [son type](charger-settings.md#type-décran) | oui, au départ |
+| **Borne** > **Firmware** | versions, [mise à jour](#mettre-à-jour-le-firmware), [redémarrer le contrôleur](charger-settings.md#redémarrer-le-contrôleur), **Redémarrer Nova**, **Réinitialiser la borne** | oui, au départ |
 | **Borne** > **Accès** | mot de passe installateur, [les pages qui le demandent](#choisir-les-pages-qui-demandent-le-mot-de-passe) | toujours |
 
 La tension, les noms et le serveur de temps prennent effet après un redémarrage : **Redémarrer Nova** est sur la même page.

@@ -120,8 +120,8 @@ info:
       | `mqtt` | `installer/mqtt`; `GET installer/measurements` |
       | `measurements` | `installer/measurements`; `GET installer/solar`, `GET installer/shedding` |
       | `energy` | `installer/energy`, `energy/import`, `energy/reset`, `controller/calibration` |
-      | `firmware` | `installer/firmware`, `restart`, `controller/display`, `controller/restart` |
-      | `display` (the page Light and screen) | `installer/led`, `installer/display-text` |
+      | `firmware` | `installer/firmware`, `restart`, `controller/restart` |
+      | `display` (the page Light and screen) | `installer/led`, `installer/display-text`, `controller/display` |
 
       Always a session, whatever is open: `installer/limits`, `voltage`, `host-names`, `access`,
       `controller`, `factory-reset`, `console`, `console/rapi`, `auth/logout`, and `auth/pin` on a claimed unit.

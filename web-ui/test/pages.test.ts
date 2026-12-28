@@ -190,8 +190,8 @@ it.each([
   ['mqtt', [root + 'mqtt', root + 'measurements'], 'MQTT'],
   ['measurements', [root + 'measurements', root + 'shedding', root + 'solar'], 'Measurements'],
   ['energy', [root + 'energy', root + 'controller/calibration'], 'Energy counter'],
-  ['display', [root + 'led', root + 'display-text'], 'Light and screen'],
-  ['firmware', [root + 'controller/display'], 'Firmware'],
+  ['display', [root + 'led', root + 'display-text', root + 'controller/display'], 'Light and screen'],
+  ['firmware', [], 'Firmware'],
 ])('shows %s open alone without a password, and asks for nothing else', async (page, reads, title) => {
   await start({ hash: '#' + page, open: [page], reads });
   expect(heading()).toBe(title);
@@ -254,7 +254,7 @@ it('saves another host name on an open Network page, then restarts Nova, without
 
 it('restarts Nova from an open Firmware page without a password', async () => {
   fake.http.on('POST', root + 'restart', json(202, {}));
-  await start({ hash: '#firmware', open: ['firmware'], reads: [root + 'controller/display'] });
+  await start({ hash: '#firmware', open: ['firmware'], reads: [] });
   await restart();
 });
 
@@ -523,7 +523,7 @@ async function openLight(stored = lights(), display_text = 'controller') {
   fake.http.on('GET', root + 'led', json(200, stored)).on('PUT', root + 'led', json(200, stored))
     .on('GET', root + 'display-text', json(200, { display_text }))
     .on('PUT', root + 'display-text', json(200, { display_text: 'fr' }));
-  await start({ hash: '#display', session: true, reads: [] });
+  await start({ hash: '#display', session: true, reads: [root + 'controller/display'] });
 }
 const sentLight = () => fake.http.sent('PUT', root + 'led').map(request => JSON.parse(request.body!));
 
@@ -566,7 +566,7 @@ it.each([[10, '1 min'], [90, '2 min'], [100, '2 min'], [3600, '1 h']])(
 it('says a value that changed on the unit, and takes it', async () => {
   fake.http.on('GET', root + 'led', json(200, lights()), json(200, lights(40, 5, 600)))
     .on('GET', root + 'display-text', json(200, { display_text: 'controller' }));
-  const app = await start({ hash: '#display', session: true, reads: [] });
+  const app = await start({ hash: '#display', session: true, reads: [root + 'controller/display'] });
   await slide('Time before rest', 4);
   fake.ws.last.sendState({ ...app.state, installer: { ...(app.state.installer as Json), system_rev: 99 } });
   await settle();

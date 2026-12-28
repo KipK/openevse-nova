@@ -40,7 +40,7 @@ For example, leave **Solar** open so that everyone at home can turn solar chargi
 - **Load shedding**, **Solar**, **Measurements**, **MQTT**: wrong values can stop load shedding from protecting your main breaker.
 - **Energy counter**: anyone can set the total to zero, for good, or change the [current calibration](charger-settings.md#current-calibration), and wrong values can stop load shedding and the overcurrent check from protecting.
 - **Network**: someone can connect the charger to another network. A machine there that has the address of your MQTT broker then receives its password.
-- **Firmware**: anyone can [restart the controller](charger-settings.md#restart-the-controller) or change the screen type, and any firmware can be installed. It can change everything, the electrical limits and safety checks included, read your Wi-Fi and MQTT passwords, and stay even if you protect the page again.
+- **Firmware**: anyone can [restart the controller](charger-settings.md#restart-the-controller), and any firmware can be installed. It can change everything, the electrical limits and safety checks included, read your Wi-Fi and MQTT passwords, and stay even if you protect the page again.
 - **The charger's own Wi-Fi counts too.** It starts by itself when the home Wi-Fi is lost, and everyone can find its factory password, `openevse`. Change it first, on **Network**.
 
 A factory reset always asks for the password.
@@ -113,8 +113,8 @@ For daily problems, see the [troubleshooting guide](troubleshooting.md).
 | **Charger** > **Electrical installation** | [the three maximum currents, voltage level, cable detection](charger-settings.md), **Phase count**, **Voltage per phase** (230 V in Europe, 240 V in the US) | always |
 | **Charger** > **Safety** | [the charger's safety checks and fault counters](charger-settings.md#safety) | always |
 | **Charger** > **Energy counter** | total energy; **Import the controller total** takes over what the charger had counted before; **Reset the meter** sets it to zero, for good; [current calibration](charger-settings.md#current-calibration) | yes, at first |
-| **Charger** > **Light and screen** | [brightness of the charger light](user-guide.md#the-light-on-the-charger) and its rest, [text of the screen](user-guide.md#the-chargers-screen) | yes, at first |
-| **Charger** > **Firmware** | versions, [update](#update-the-firmware), **Charger screen**, [restart the controller](charger-settings.md#restart-the-controller), **Restart Nova**, **Factory reset** | yes, at first |
+| **Charger** > **Light and screen** | [brightness of the charger light](user-guide.md#the-light-on-the-charger) and its rest, [text of the screen](user-guide.md#the-chargers-screen) and [its type](charger-settings.md#screen-type) | yes, at first |
+| **Charger** > **Firmware** | versions, [update](#update-the-firmware), [restart the controller](charger-settings.md#restart-the-controller), **Restart Nova**, **Factory reset** | yes, at first |
 | **Charger** > **Access** | installer password, [which pages ask for it](#choose-which-pages-ask-for-the-password) | always |
 
 The voltage, the names and the time server apply after a restart: **Restart Nova** is on the same page.

@@ -105,8 +105,8 @@ def test_scenario_slow_start(unit):
 
 
 def test_scenario_too_soon_and_the_pages(unit):
-    """A second restart within 60 s: 409. Without a session: `installer/controller` always 401; the restart and the
-    display follow the Firmware page, the calibration the Energy counter page."""
+    """A second restart within 60 s: 409. Without a session: `installer/controller` always 401; the restart
+    follows the Firmware page, the display Light and screen, the calibration the Energy counter page."""
     # Until the link has synced again after the restart before, the answer is `link_not_ready`.
     answer = wait_until(lambda: (lambda a: a if a[1] != "link_not_ready" else None)(unit.restart()), timeout_s=20,
                         what="the resync", step_s=0.3)
@@ -124,7 +124,7 @@ def test_scenario_too_soon_and_the_pages(unit):
         status, code, doc = unit.call("PUT", ACCESS, {"open_pages": pages, "current_pin": TEST_PIN})
         assert status == 200, (status, code, doc)
 
-    open_pages([*before, "firmware", "energy"])
+    open_pages([*before, "firmware", "energy", "display"])
     try:
         assert unit.restart(auth=False)[:2] == (409, "too_soon"), "an open Firmware page: processed"
         for method, path, body in protected[3:]:

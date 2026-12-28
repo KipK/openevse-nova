@@ -76,7 +76,7 @@ The lines are built in a function that is not inlined. The static data of the wh
 Figures and the second line change every 4 s at most, a new state at once. The rotation has three details, not seven, and stops at rest. During a charge this is at most 1 frame/s beside F13; at rest, only the repeat of D2.
 
 ### D9 Names
-The resource is `installer/display-text`, on the page `display`: `installer/controller/display` is the kind of display fitted, this one is who writes on it. The page is "Light and screen", « Voyant et écran »: the UI already says "screen" and « écran » for this display.
+The resource is `installer/display-text`, on the page `display`: `installer/controller/display` is the kind of display fitted, this one is who writes on it. The page is "Light and screen", « Voyant et écran »: the UI already says "screen" and « écran » for this display. The kind of display (`installer/controller/display`) moves from the page Firmware to this one, with its access (owner, 2026-12-28): both settings are about the same screen.
 
 ### D10 One entry of the system record
 Entry 6, a number. Unknown value: the controller's text, so that a language of a newer image does not make the record unreadable. Same store path and revision as the light.
@@ -147,6 +147,6 @@ Three details on the second line and 24-hour times; the screen stays lit during 
 ## Risks / Trade-offs
 
 - [A frozen "charging" text after a failure of Nova] → D1, F2, the guide.
-- [More traffic on the safety link] → D2, D8, the invariants, and a night on the test charger before archiving.
+- [More traffic on the safety link] → D2, D8, the invariants, and the measures on the test charger (tasks 3.2). The night planned before archiving was waived by the owner on 2026-12-28.
 - [Size: about 6 to 8 kB of image and 0.5 to 0.8 kB of UI, estimates] → recorded in 1.5 and 1.7.
 - [The test charger has one controller version, and no test makes it draw a fault] → 8.2 and the display in a fault rest on F1 to F7 and F10; said in the task report.

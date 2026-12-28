@@ -12,14 +12,13 @@ A charger that comes from the original Wi-Fi firmware by an update has a worse p
 - The backlight takes the colours of the light and goes off after the same delay, but stays on during a charge.
 - Nova takes the display only from controllers of version 8.2 or later. Older ones do not show their faults on a display that Nova has taken.
 - During a fault, and with the option off, the controller has its display back. Nova says so after each sync, which also frees a display left by another firmware.
-- The page "Light" becomes "Light and screen".
+- The page "Light" becomes "Light and screen". The type of backlight that is fitted (`installer/controller/display`) moves there from the page Firmware.
 
 ## Out of scope
 
 - Colour touch screens (no hardware to test).
 - Menus on the display, messages sent from Home Assistant, the name of the access point during the first setup.
 - Temperature, total energy, state of charge, time of day and a 12-hour clock: later, if a user misses them.
-- The type of backlight that is fitted: `installer/controller/display`, page Firmware, from `m3-controller-installer-tools`.
 
 ## Capabilities
 

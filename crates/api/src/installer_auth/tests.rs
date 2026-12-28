@@ -2315,7 +2315,8 @@ fn pages_of(command: InstallerCommand) -> &'static [&'static str] {
         | InstallerCommand::SetServiceLevel(_)
         | InstallerCommand::ResetFaultCounters => &[],
         InstallerCommand::SetCalibration { .. } => &["energy"],
-        InstallerCommand::SetDisplayType(_) | InstallerCommand::RestartController => &["firmware"],
+        InstallerCommand::SetDisplayType(_) => &["display"],
+        InstallerCommand::RestartController => &["firmware"],
     }
 }
 

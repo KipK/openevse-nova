@@ -74,9 +74,9 @@ La mesure à la pince se fait sur un seul conducteur, dans un tableau ou un boî
 
 **Pour revenir en arrière**, saisissez les valeurs notées et enregistrez. Certains contrôleurs anciens enregistrent mal un décalage négatif : la valeur affichée après l’enregistrement n’est alors pas celle saisie. Saisissez 0 comme décalage et enregistrez.
 
-## Écran de la borne
+## Type d’écran
 
-Dans **Réglages** > **Firmware**, **Écran de la borne** : choisissez **Couleur** ou **Monochrome**, selon l’écran de votre borne.
+Dans **Réglages** > **Voyant et écran**, **Type d’écran** : choisissez **Couleur** ou **Monochrome**, selon l’écran de votre borne.
 
 ## Redémarrer le contrôleur
 

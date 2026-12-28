@@ -74,9 +74,9 @@ A clamp meter measures a single wire, in a panel or an enclosure: leave it to an
 
 **To go back**, type the values you wrote down and save. Some older controllers store a negative offset wrongly: the value shown after saving is then not the one you typed. Type 0 as the offset and save.
 
-## Charger screen
+## Screen type
 
-Under **Settings** > **Firmware**, **Charger screen**: choose **Colour** or **Monochrome**, to match your charger's screen.
+Under **Settings** > **Light and screen**, **Screen type**: choose **Colour** or **Monochrome**, to match your charger's screen.
 
 ## Restart the controller
 

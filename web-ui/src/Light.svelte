@@ -1,13 +1,14 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { amount } from './Amount.svelte';
+  import ControllerRows from './ControllerRows.svelte';
   import InstallerForm, { resourceEnd, resourceLoading, selectField, unitValue } from './InstallerForm.svelte';
   import { hoursMinutes } from './lib/charge';
   import type { createConnection } from './lib/connection.svelte';
   import { formatNumber, t } from './lib/i18n.svelte';
   import { createSystem } from './lib/system.svelte';
 
-  // The page `display` of the API: the status LEDs of the Wi-Fi board, and who writes on the two-line screen.
+  // The page `display` of the API: the status LEDs of the Wi-Fi board, who writes on the two-line screen, and its type.
   let { connection }: { connection: ReturnType<typeof createConnection> } = $props();
   const light = createSystem(untrack(() => connection), undefined, 'led');
   const disabled = $derived(!connection.health.installerActions || light.saving);
@@ -77,3 +78,5 @@
     {@render resourceLoading(!!screen.readError, connection.health.installerActions, () => screen.reread())}
   {/if}
 </section>
+
+<ControllerRows {connection} part="/display" rows={['display_type']} />

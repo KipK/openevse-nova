@@ -66,3 +66,14 @@ Settings SHALL show Charger status, language and theme first, then Charge (Sched
 #### Scenario: Open Light
 - **WHEN** the installer opens Light and screen
 - **THEN** the page offers the brightness, the brightness at rest, the delay before rest and the text of the screen, not a placeholder
+
+### Requirement: Each controller setting is on the page of its subject
+The web UI SHALL show the controller's maximum current, its hardware maximum and the service level on Electrical installation, the safety checks and the fault counters on Safety, the calibration on Energy counter, and the display type on Light and screen. Safety SHALL be listed in Settings.
+
+#### Scenario: Energy counter open
+- **WHEN** Energy counter is open and a user without a session opens it
+- **THEN** the calibration is shown and can be changed, and no password is asked
+
+#### Scenario: Safety
+- **WHEN** a user without a session opens Safety
+- **THEN** the login is shown

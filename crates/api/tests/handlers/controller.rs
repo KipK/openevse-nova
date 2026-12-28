@@ -771,8 +771,15 @@ fn an_open_page_opens_its_own_resource_only() {
     let display = unit.put(DISPLAY, r#"{"display_type":"monochrome"}"#);
     assert_eq!(display.status, 200);
     assert_eq!(unit.writes(), ["S0 0"]);
+    // "Light and screen open": that page alone, not Firmware.
+    let monochrome = r#"{"display_type":"monochrome"}"#;
+    let mut unit = Unit::open(Pages::DISPLAY);
+    assert_eq!(unit.put(DISPLAY, monochrome).status, 200);
+    assert_eq!(unit.writes(), ["S0 0"]);
     // "Open and protected page", for the restart.
     let mut unit = Unit::open(Pages::FIRMWARE);
+    assert_eq!(answered(unit.put(DISPLAY, monochrome)), unauthorized());
+    assert!(unit.writes().is_empty());
     let wait = restart_sent(&mut unit);
     unit.advance(3_000);
     unit.controller_starts();
@@ -1107,7 +1114,7 @@ fn no_upload_comes_while_the_controller_restarts() {
 /// of its answer, no longer.
 #[test]
 fn a_controller_that_never_settles_does_not_stop_the_updates() {
-    let mut unit = Unit::open(Pages::FIRMWARE);
+    let mut unit = Unit::open(Pages::FIRMWARE.with(Pages::DISPLAY));
     let display = r#"{"display_type":"monochrome"}"#;
     let synced = unit.view;
     let asked_at = unit.rig.now();

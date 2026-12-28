@@ -120,7 +120,7 @@ def test_scenario_new_state_and_info_fields(unit):
 
     status, _, info = http_request(port, "GET", "/api/v1/info", host=STATION)
     assert status == 200 and info["api_version"] == "1.1", (status, info)
-    assert set(info["controller"]) == {"firmware", "rapi"} and all(info["controller"].values()), info["controller"]
+    assert set(info["controller"]) == {"firmware", "rapi", "health"} and all(info["controller"].values()), info["controller"]
     station = info["network"]["station"]
     assert station["ssid"] == "myssid" and station["ipv4"] == STATION and -127 <= station["rssi_dbm"] <= 0, info
     assert info["network"]["access_point"] is None, info
