@@ -63,3 +63,7 @@ The History tab SHALL show the listed sessions, newest first, each with its plug
 #### Scenario: Session that ends while the tab is shown
 - **WHEN** the vehicle is unplugged after 5000 Wh while the tab is open
 - **THEN** the session appears at the top without an action of the user
+
+#### Scenario: Next vehicle at once
+- **WHEN** the page never saw the session closed, and `session_wh` goes from 5000 to 0
+- **THEN** the list is read again

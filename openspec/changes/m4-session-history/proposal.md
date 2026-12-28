@@ -31,10 +31,11 @@ Graphs, costs, export, MQTT and Home Assistant history, the vehicle or badge of 
 
 - `local-api`: the history resource.
 - `web-ui`: the History tab.
+- `config`: the factory reset also erases the history.
 
 ## Safety impact
 
-The history only reads the meter. No charge, pause, limit or command depends on it, and a failure of its storage loses rows, nothing else. Its flash calls go through the one flash owner, after every setting that waits, one call per turn, so an Off is always stored first. Anyone on the local network can read when the vehicle charges; the guides say so.
+The history only reads the meter. No charge, pause, limit or command depends on it, and a failure of its storage loses rows, nothing else. Its flash calls go through the one flash owner, after every setting that waits, one row per turn, so an Off is always stored first. Anyone on the local network can read when the vehicle charges; the guides say so.
 
 ## Impact
 

@@ -6,12 +6,12 @@
 
 ## 1. The list and its storage
 
-- [ ] 1.1 `evse-core`: `Meter::observe` returns the session it closes, and the meter keeps the start of the open one (clock set before, after, never, moved back). Check: tests from the scenarios of "Closed sessions enter the history" and "A session has the date of its plug-in", meter totals unchanged [L1]
+- [ ] 1.1 `evse-core`: `Meter::observe` returns the session it closes, and the meter keeps the start of the open one (clock set before, after, never, moved back; kept by a reset and an import; unknown for a session restored without one). One snapshot that closes two sessions returns the older one. Check: tests from the scenarios of "Closed sessions enter the history" and "A session has the date of its plug-in", meter totals unchanged [L1]
 - [ ] 1.2 `config`: optional entry 1 of the energy record, `session_started_at_s`; a date alone never makes a save due. Check: earlier record, record of a newer image, longest record, known entries of the random-entries test [L1]
-- [ ] 1.3 `config`: the list of 50, the 100 Wh minimum, the rows due after a meter save that started after the close. Check: 99 and 100 Wh, 51 sessions, two closes in 60 s, failed save, no row due before the save; the same meter saves at the same times with and without the history [L1]
-- [ ] 1.4 `nvs-map`: the place of the two sectors, with the checks of `find_scratch_sector` shared and no longer for tests only. Check: both partition tables, missing, short, overlapping and out-of-flash partitions; never the sector of the churn hook [L1]
-- [ ] 1.5 `nvs-map`: format of a row, read at boot, append, change of sector. Check: 300 rows against a reference list with a power cut at every flash word of a write and at every erase, damaged rows, foreign data, blank flash; the 50 newest rows never in the erased sector [L1]
-- [ ] 1.6 Firmware: read at boot before control starts, one row per step after every other step due, a restart waits for the rows due within its 2000 ms, erase in the factory reset after Off. Check: Off stored before a waiting row, failed erase does not hold up the reset; `firmware/esp32/build.sh release esp32` and `test esp32s3`, sizes and static RAM recorded here [L1]
+- [ ] 1.3 `config`: the list of 50, the 100 Wh minimum, the rows due once a meter record built after the close is stored, the history step last in the order, its place in the factory reset (3 tries per sector), the condition of the restart and its 700 ms. Check: 99 and 100 Wh, 51 sessions, two closes in 60 s, failed save, no row due before the save; import and reset staged before and after a close, with a power cut after each store: never two rows, never a row left waiting; Off before a waiting row; reset order, failed history erase, nothing listed during the reset; the same meter saves at the same times with and without the history [L1]
+- [ ] 1.4 `nvs-map`: the place of the two sectors, with the checks of `find_scratch_sector` shared and no longer for tests only. Check: both partition tables, missing, short (under 3 sectors), overlapping and out-of-flash partitions; never the sector of the churn hook [L1]
+- [ ] 1.5 `nvs-map`: format of a row, read at boot, append, change of sector, always through the access that refuses the `nvs` range. Check: 300 rows against a reference list with a power cut at every flash word of a write and at every erase, the sector being erased left as old rows, blank or random bytes; a write that landed but was reported failed, then retried; damaged rows, foreign data, blank flash; the 50 newest rows never in the erased sector [L1]
+- [ ] 1.6 Firmware: read at boot after the self-mark and before `open`, in the same heap buffer; one history step, then back to the latest snapshot and every operation due; the restart condition; the reset steps; `flash_erases.other` now counts these erases (`openapi.yaml`, the churn test). Check: `firmware/esp32/build.sh release esp32` and `test esp32s3`, sizes and static RAM recorded here [L1]
 - [ ] 1.7 Review of the group: `senior-dev` (read-only) and `safety-reviewer`. Check: no open high finding
 
 ## 2. API, page and guides
@@ -23,7 +23,7 @@
 
 ## 3. Emulator
 
-- [ ] 3.1 One test file: a session listed after the unplug, kept over a restart in the middle of a charge and after it, an update, a factory reset. Check: the file passes [L2]
+- [ ] 3.1 One test file: a session listed after the unplug, kept over a restart in the middle of a charge, one 10 s after the unplug and a later one, a power cut just after the unplug, an Off while rows wait, an update, a factory reset. Check: the file passes [L2]
 - [ ] 3.2 `tools/check.sh` on the merged tree. Check: every job passes [L1, L2]
 
 ## 4. Hardware, without a vehicle

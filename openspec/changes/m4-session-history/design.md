@@ -6,13 +6,14 @@ Facts read in the code on 2026-12-28; nothing was measured.
 
 | Fact | Where |
 |---|---|
-| Core 0's `Meter` opens a session at plug-in and closes it at unplug or at the next plug-in. It keeps one session. | `crates/evse-core/src/energy.rs`, `observe` |
-| The meter is saved every 300 s while it changes, and at a close, at least 60 s after the last save. | `crates/config/src/manager.rs`, `EnergyWriter` |
+| Core 0's `Meter` opens a session at plug-in, or at boot for a vehicle seen with no open session. It closes it at unplug (two readings without a vehicle) or at the next plug-in. It keeps one session. | `crates/evse-core/src/energy.rs`, `observe` |
+| The meter is saved every 300 s while it changes, and at a close, at least 60 s after the last save. A restart asks for one save at once, unless one of its gates refuses. No save before the image mark. | `crates/config/src/manager.rs`, `EnergyWriter`; `crates/api/src/reset.rs`, `EnergyFlush` |
+| A reset or an import of the counter stores a record built when it was staged, not when its store starts. | `crates/evse-core/src/energy.rs`, `stage` |
 | A session left open by a power cut is restored, then closed at the first readings without a vehicle. | spec `energy-meter` |
 | A record holds 560 B at most, and the largest records of all kinds must fit in one page of 4,088 B. | `crates/nvs-map/src/map.rs`, `largest_items` |
 | Both partition tables have a data partition `spiffs` of at least 128 KiB that Nova does not use. The flash-churn hook of the test images erases its last sector. | `partitions/*.csv`, `crates/nvs-map/src/partition.rs` |
 | Flash calls run one at a time with a control turn between two. An erase every 2 s during a charge is a tested scenario. | spec `config-storage`, "Flash operations stall control for one operation at a time" |
-| Storage is read at boot before core 1 runs control. | `firmware/esp32/src/storage.rs` |
+| Storage is read at boot before core 1 runs control. The partition table is in the boot buffer only until `open` reuses it. | `firmware/esp32/src/storage.rs` |
 | An ordinary answer is rendered in a buffer of 3,344 B. | `crates/api/src/render.rs`, `STATE_BUF` |
 
 ## Goals / Non-Goals
@@ -23,7 +24,7 @@ A list that is right in ordinary use and loses little in a power cut, with as li
 
 ### D1. A row comes from the meter
 
-`Meter::observe` returns the session that it closes: start, charging seconds, energy. If one snapshot closes a session and opens the next, it returns the old one. The list in `config` takes it when it holds at least 100 Wh, rounded down to 1 Wh.
+`Meter::observe` returns the session that it closes: start, charging seconds, energy. If one snapshot closes a session and opens the next, it returns the old one. If it closes both, it still returns the older one: the other lasted less than the gap between two snapshots. The list in `ConfigManager` takes it when it holds at least 100 Wh, rounded down to 1 Wh.
 
 A row is `{started_at_s, charge_time_s, energy_wh}`, three `u32`, 0 for an unknown date. The list is 50 rows in RAM (600 B), newest first in the order of the closes, whatever the clock did.
 
@@ -34,15 +35,15 @@ A row is `{started_at_s, charge_time_s, energy_wh}`, three `u32`, 0 for an unkno
 
 ### D2. The date
 
-The meter notes the moment a session opens, on the clock of this boot. The date is that moment in UTC, computed at once when the wall clock is set, else when it becomes set during the same boot: after a power cut, Nova is often ready before the router. It never changes afterwards.
+The meter notes the moment a session opens, on the clock of this boot. The date is that moment in UTC, computed at once when the wall clock is set, else when it becomes set during the same boot: after a power cut, Nova is often ready before the router. It never changes afterwards, and a reset or an import of the counter keeps it.
 
-It is saved with the meter, as optional entry 1 of the energy record: `session_started_at_s: u32 = 0`. So a session that goes on after a restart keeps its date. It stays unknown when the clock was never set between the plug-in and the next restart, and for the session that is open during the update that brings this change.
+It is saved with the meter, as optional entry 1 of the energy record: `session_started_at_s: u32 = 0`. So a session that goes on after a restart keeps its date. The comparison that makes a save due ignores the date. The date stays unknown when no meter save followed it before a restart (the clock was never set, or was set after the last change of the energy), and for the session that is open during the update that brings this change: a session restored without a date has no plug-in moment in this boot, so it never gets one.
 
 A vehicle already plugged in when Nova starts with no open session gets the moment Nova first saw it.
 
 ### D3. Two sectors of the data partition
 
-The first two sectors of 4,096 B of the partition `spiffs`, found through the partition table at boot with the checks that `find_scratch_sector` already does (aligned, inside the flash, no overlap). No partition: the list lives in RAM only, and the log says so. 120 KiB stay free for the language packs and the certificates.
+The first two sectors of 4,096 B of the partition `spiffs`, found through the partition table at boot with the checks that `find_scratch_sector` already does (aligned, inside the flash, no overlap), and at least three sectors long, so the last one is never one of ours. No such partition: the list lives in RAM only, and the log says so. 120 KiB stay free for the language packs and the certificates, which must leave sectors 0 and 1 alone.
 
 A row on flash is 32 B, 128 per sector:
 
@@ -54,37 +55,46 @@ A row on flash is 32 B, 128 per sector:
 | 20–27 | 0xFF, room for a badge later |
 | 28–31 | CRC-32 of the bytes before |
 
-- **Boot**: read both sectors before control starts, keep the rows with a good format and CRC, sort by number, keep the newest 50. The sector of the newest row is the current one.
-- **Append**: one write of 32 B in the first slot after the last used one of the current sector. Sector full: erase the other one unless blank, and go on there. The full sector still holds 128 rows, so the newest 50 are never at risk.
-- **First use**: with no good row anywhere, the first append erases the first sector unless it is blank. This is what clears a file system left by the upstream firmware. Nothing is erased at boot.
+- **Boot**: read both sectors before control starts, keep the rows with a good format and CRC, sort by number, count two rows of the same number once, keep the newest 50. The sector of the newest row is the current one.
+- **Append**: one write of 32 B in the first slot after the last used one of the current sector. A row keeps its number until its write succeeds, so a write that landed but was reported failed cannot make two rows. Sector full: erase the other one, and go on there. The full sector still holds 128 rows, so the newest 50 are never at risk.
+- **First use**: with no good row anywhere, the first append erases the first sector. This is what clears a file system left by the upstream firmware. Nothing is erased at boot.
+- **Always erased before its first row**, even when it reads blank: an erase cut by a power loss can leave a sector that reads blank and does not hold.
 - **Torn or damaged row**: the CRC refuses it and its slot counts as used. The others stay.
 
 *Rejected*:
 - A record in `nvs`: 50 rows do not fit in 560 B, would take a large part of the page that all records share, and would be rewritten and moved at each session.
 - A file system: more code and memory for one short list.
+- The queue of `sequential-storage`, already a dependency: its own page format and repair rules, and a format step before the first use over foreign data.
 
 ### D4. After the meter, never before
 
-A closed session is in the list at once. It is written to flash once a meter save that started after the close has succeeded. The order makes a double row impossible: before that save, a power cut restores the open session and it closes again; after it, the meter knows that the session is closed.
+A closed session is in the list at once. It is written to flash once a meter record **built after the close** is stored. A periodic or close save builds its record when it starts; a reset or an import builds it when it is staged, so one staged before the close does not count, and one staged after it does. The order makes a double row impossible: before that store, a power cut restores the open session and it closes again; after it, the meter knows that the session is closed.
 
 | Power cut | Result |
 |---|---|
 | During the charge | The session goes on, at most 300 s of counting behind |
-| Between the unplug and the meter save | The session closes again at the next start, same row, same delay |
+| Between the unplug and the meter save | The session closes again at the next start with the values of its last save, at most 300 s behind. Under 100 Wh, it is not listed |
+| The same, and a vehicle is connected at the next start | The session goes on |
+| The same, after a reset of the counter during the session | Only what followed the reset, often nothing |
 | Between the meter save and the write of the row, normally the next turn | The row is lost |
 | During the write of a row | The row is lost, the others stay |
 | During the erase of the old sector | The 50 newest rows are in the other one |
-| Two sessions ended before one meter save (less than 60 s apart) | The first one is lost |
+| Two sessions ended before one meter save (less than 60 s apart) | The first one closes again, the second one is lost. With a vehicle connected at the next start, the first one goes on |
+| Before the image mark, about 30 s after the start of a new version | No meter save, so no row: as between the unplug and the meter save |
 
 No write is added to the meter, and its save times do not change: a date that becomes known goes with the next save, and never causes one.
 
-A write is one step of the `config` task, after every other step due: an Off, a setting and the meter go first, and one row is written per step. A restart that Nova makes waits for the rows that are due, within its existing 2,000 ms limit. A write that fails is tried again after the next meter save that succeeds; charging, settings and warnings do not change.
+The list and the rows that wait live in `ConfigManager`, which gives the history step last, after the energy meter. The `config` task runs one history step (one row, with the erase of its sector when it needs one), then goes back to its first step, the latest snapshot and every operation due, before the next history step and before the next call of a firmware update. So an Off commanded during a row is stored before the next row. A history step counts as an operation in flight, like a store.
+
+A write that fails is tried again after the next meter store that succeeds; charging, settings and warnings do not change. If no charge follows before a restart, that row is lost.
+
+**Restart.** A restart that Nova makes waits for the rows that are due, within its existing limit of 2,000 ms. This is a condition of its own, checked under the same lock as the meter flush, and also when that flush had nothing to do. Once a restart is asked, a history step starts only with at least 700 ms of the limit left, and a row that failed is not waited for: a row never takes the time of an Off. When the meter flush itself is skipped (a user write pending, slow or read-only storage, no image mark), the session closes again after the restart, with the values of its last save.
 
 **Wear**: 4 sessions a day fill a sector in 32 days, so each sector is erased about 6 times a year. A faulty plug adds nothing, because each row needs 100 Wh.
 
 ### D5. Factory reset
 
-After mode Off is stored and before the first record is erased, both sectors are erased unless blank, and the list in RAM is emptied. One attempt each: a history that cannot be erased is logged and never blocks the reset.
+After mode Off is stored and before the first record is erased, both sectors are erased. Each one is tried up to 3 times, 1,000 ms apart, by the existing retry of a reset step, then logged and skipped: a history that cannot be erased never blocks the reset, and one refused flash call does not leave it there. The list in RAM and the rows that wait are emptied when the reset begins, and nothing enters the list until the restart. A power cut during the reset leaves the unit commissioned, in mode Off, as today: the reset must be asked again.
 
 *Rejected*: a mark that hides the old rows. It would leave the habits of the former owner readable on the flash.
 
@@ -94,9 +104,9 @@ After mode Off is stored and before the first record is erased, both sectors are
 
 `{"started_at_s":[1798459608,null],"charge_time_s":[7510,2400],"energy_wh":[12400,3100]}`
 
-Three lists of the same length, newest first. In columns, 50 rows at their widest take about 1.7 KB, so one answer in the ordinary buffer is enough: no pages and no revision. A graph can use the columns as they are, and a later column is additive. 50 objects with named members could pass 3,344 B.
+Three lists of the same length, newest first. In columns, 50 rows at their widest take about 1.7 KB, so one answer in the ordinary buffer is enough: no pages and no revision. The rows are copied under the lock and rendered outside it. A graph can use the columns as they are, and a later column is additive. 50 objects with named members could pass 3,344 B.
 
-Nothing is added to the state. A page knows that the list may have changed when `energy.session_open` becomes false.
+Nothing is added to the state. A page knows that the list may have changed when `energy.session_open` becomes false, or when `energy.session_wh` goes down (a quick change of vehicle). The list and the meter are under one lock, so a state that shows the end is never ahead of the list.
 
 ### D7. The History tab
 

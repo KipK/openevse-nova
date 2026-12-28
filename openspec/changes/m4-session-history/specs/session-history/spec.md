@@ -28,7 +28,7 @@ When the meter closes a session of at least 100 Wh, Nova SHALL add it at once to
 - **THEN** the earlier sessions stay and this one is listed with 2000 Wh
 
 ### Requirement: A session has the date of its plug-in
-The date of a session SHALL be the UTC time at which Nova saw it open. If the clock was not set then, Nova SHALL work the date out when the clock is set before the next restart. A date already known SHALL NOT change, and SHALL be saved with the open session. Otherwise the date SHALL be unknown.
+The date of a session SHALL be the UTC time at which Nova saw it open. If the clock was not set then, Nova SHALL work the date out when the clock is set before the next restart. A date already known SHALL NOT change, and SHALL be saved with the next save of the open session. A reset or an import of the energy counter SHALL keep it. A date alone SHALL NOT cause a save. Otherwise the date SHALL be unknown.
 
 #### Scenario: Clock set after the plug-in
 - **WHEN** a session opens with no clock and the clock is set to 10:05:00 UTC, 300 s later
@@ -47,7 +47,7 @@ The date of a session SHALL be the UTC time at which Nova saw it open. If the cl
 - **THEN** the later session is still the first of the list
 
 ### Requirement: The history survives restarts and power cuts
-Nova SHALL store a listed session after a meter save that started after its close has succeeded, and SHALL restore the 50 newest stored sessions at boot. A session SHALL never be stored twice. A damaged or half-written session SHALL be left out without losing the others. Nova SHALL use only the first two sectors of its unused data partition, and SHALL erase none of them at boot.
+Nova SHALL store a listed session only once a meter record built after its close is stored, and SHALL restore the 50 newest stored sessions at boot. A session SHALL never be stored twice. A damaged or half-written session SHALL be left out without losing the others. Nova SHALL use only the first two sectors of its unused data partition, and SHALL erase none of them at boot.
 
 #### Scenario: Update
 - **WHEN** 60 sessions were stored and Nova is updated
@@ -55,7 +55,15 @@ Nova SHALL store a listed session after a meter save that started after its clos
 
 #### Scenario: Power cut before the meter save
 - **WHEN** power is lost after an unplug and before the next meter save, and Nova starts without a vehicle
-- **THEN** the session closes from its last save and is listed once
+- **THEN** the session closes with the values of its last save, and is listed once if they reach 100 Wh
+
+#### Scenario: Import around an unplug
+- **WHEN** an import of the counter is staged before a session closes and stored after it, and power is lost before the next meter save
+- **THEN** the session is listed once
+
+#### Scenario: Write that landed but was reported failed
+- **WHEN** the write of a session reaches the flash, is reported failed and is tried again
+- **THEN** the session is listed once after a restart
 
 #### Scenario: Power cut after the meter save
 - **WHEN** power is lost after the meter saved the close and before the session was stored
@@ -70,7 +78,7 @@ Nova SHALL store a listed session after a meter save that started after its clos
 - **THEN** the list starts empty, and the first session is stored after an erase of the first sector only
 
 ### Requirement: The history never holds up the charger
-The history SHALL NOT change a charge, a pause, a limit, a command or the times of the meter saves. A write of the history SHALL start only when no setting, mode or meter save is due, one flash operation at a time. A failed write SHALL keep the session in the list, SHALL be tried again after a later meter save, and SHALL have no other effect.
+The history SHALL NOT change a charge, a pause, a limit, a command or the times of the meter saves. A write of the history SHALL start only when no setting, mode or meter save is due, one flash operation at a time. A failed write SHALL keep the session in the list, SHALL be tried again after a later meter store, and SHALL have no other effect.
 
 #### Scenario: Off while sessions wait
 - **WHEN** mode Off is commanded while two sessions wait to be stored
@@ -85,16 +93,20 @@ The history SHALL NOT change a charge, a pause, a limit, a command or the times 
 - **THEN** Nova starts and charges normally, and the list holds the sessions since the start
 
 #### Scenario: Restart asked after an unplug
-- **WHEN** a restart is asked 10 s after a session closed
+- **WHEN** a restart is asked 10 s after a session closed, with no user write pending and storage at its usual speed
 - **THEN** the session is stored before the restart, within the existing 2000 ms limit of a restart
 
+#### Scenario: Restart with little time left
+- **WHEN** a restart was asked, a session waits to be stored and less than 700 ms of the 2000 ms are left
+- **THEN** no write of the history starts
+
 ### Requirement: A factory reset clears the history
-A factory reset SHALL erase the stored sessions and empty the list after mode Off is stored and before the energy meter is erased. A history that cannot be erased SHALL be logged and SHALL NOT hold up the reset. Nothing else SHALL clear the history.
+A factory reset SHALL erase the stored sessions and empty the list after mode Off is stored and before the energy meter is erased. A sector that cannot be erased in 3 tries SHALL be logged and skipped. No session SHALL enter the list from the start of the reset to the restart. Nothing else SHALL clear the history.
 
 #### Scenario: New owner
 - **WHEN** a unit with 20 stored sessions is reset to factory settings and commissioned again
 - **THEN** its history is empty and none of the 20 sessions comes back
 
 #### Scenario: History that cannot be erased
-- **WHEN** the erase of the history fails during a factory reset
+- **WHEN** every erase of the history fails during a factory reset
 - **THEN** the reset goes on with the energy meter and completes
