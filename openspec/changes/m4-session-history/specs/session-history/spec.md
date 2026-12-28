@@ -28,7 +28,7 @@ When the meter closes a session of at least 100 Wh, Nova SHALL add it at once to
 - **THEN** the earlier sessions stay and this one is listed with 2000 Wh
 
 ### Requirement: A session has the date of its plug-in
-The date of a session SHALL be the UTC time at which Nova saw it open. If the clock was not set then, Nova SHALL work the date out when the clock is set before the next restart. A date already known SHALL NOT change, and SHALL be saved with the next save of the open session. A reset or an import of the energy counter SHALL keep it. A date alone SHALL NOT cause a save. Otherwise the date SHALL be unknown.
+The date of a session SHALL be the UTC time at which Nova saw it open. If the clock was not set then, Nova SHALL work the date out when the clock is set before the session closes and before a restart. A date already known SHALL NOT change, and SHALL be saved with the next save of the open session. A reset or an import of the energy counter SHALL keep it. A date alone SHALL NOT cause a save. Otherwise the date SHALL be unknown.
 
 #### Scenario: Clock set after the plug-in
 - **WHEN** a session opens with no clock and the clock is set to 10:05:00 UTC, 300 s later

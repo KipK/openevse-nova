@@ -38,7 +38,7 @@ A row is `{started_at_s, charge_time_s, energy_wh}`, three `u32`, 0 for an unkno
 
 The meter notes the moment a session opens, on the clock of this boot. The date is that moment in UTC, computed at once when the wall clock is set, else when it becomes set during the same boot: after a power cut, Nova is often ready before the router. It never changes afterwards, and a reset or an import of the counter keeps it.
 
-It is saved with the meter, as optional entry 1 of the energy record: `session_started_at_s: u32 = 0`. So a session that goes on after a restart keeps its date. The comparison that makes a save due ignores the date. The date stays unknown when no meter save followed it before a restart (the clock was never set, or was set after the last change of the energy), and for the session that is open during the update that brings this change: a session restored without a date has no plug-in moment in this boot, so it never gets one.
+It is saved with the meter, as optional entry 1 of the energy record: `session_started_at_s: u32 = 0`. So a session that goes on after a restart keeps its date. The comparison that makes a save due ignores the date. The date stays unknown for a session that closes before the clock is set, when no meter save followed it before a restart (the clock was never set, or was set after the last change of the energy), and for the session that is open during the update that brings this change: a session restored without a date has no plug-in moment in this boot, so it never gets one.
 
 A vehicle already plugged in when Nova starts with no open session gets the moment Nova first saw it.
 
