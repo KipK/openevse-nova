@@ -1,9 +1,14 @@
 //! L1 round trip of task 2.5: what the tool writes, read back through the map and
 //! `ConfigManager::load`, exactly as the firmware boot does.
+use std::future::Future;
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
+
 use config::{classify_nvs, ConfigManager, NvsContent, PinStatus, RecordKey, NVS_SECTOR_SIZE};
 use evse_core::charger::Mode;
 use evse_core::shedding::{Fallback, Settings};
 use nova_nvs::{build_image, cli, inspect_image, load_records, Spec, SystemSpec};
+use nvs_map::{RamFlash, RecordMap};
 
 /// The `nvs` partition of `partitions/min_spiffs.csv`.
 const SIZE: u32 = 0x5000;
@@ -696,6 +701,26 @@ fn scenario_inspect_reports_whether_the_mqtt_record_decodes_never_a_value() {
     damaged[at] ^= 1;
     let lines = inspect_image(&damaged).unwrap().join("\n");
     assert!(lines.contains("Mqtt: unreadable"), "{lines}");
+}
+
+/// m4-rfid 2.4: `inspect` says that the badge record decodes, no number, name nor option.
+#[test]
+fn inspect_shows_no_badge_number_nor_name() {
+    let golden = include_bytes!("../../../crates/config/tests/golden/rfid_80.bin");
+    let mut image = build_image(&Spec::default(), SIZE).unwrap();
+    let mut flash = RamFlash::new(std::mem::take(&mut image));
+    {
+        let mut map = RecordMap::new(&mut flash, 0..SIZE).unwrap();
+        map.keep_every_kind();
+        let mut store = pin!(map.store(RecordKey::Rfid, golden));
+        let stored = store.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+        assert!(matches!(stored, Poll::Ready(Ok(()))));
+    }
+    let lines = inspect_image(flash.bytes()).unwrap();
+    assert!(
+        lines.contains(&"Rfid: ok, 0x80 (520 B)".to_string()),
+        "{lines:?}"
+    );
 }
 
 /// m3-vehicle-data 2.4: the `--vehicle-*` flags write the vehicle record, which a boot reads back;
