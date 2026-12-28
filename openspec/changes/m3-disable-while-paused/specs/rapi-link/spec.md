@@ -40,8 +40,8 @@ For any sequence of inputs, every `$SC <n> V` SHALL have n ≤ the target curren
 
 #### Scenario: Random operation sequences
 - **WHEN** random byte streams, ticks, targets (hold, plain, wake), generations, feature requests and controller boots (also split: serial port open, `$AT 00`, `$AB`, with frames buffered until `$AB`) are applied
-- **THEN** every invariant holds, no pulse is sent while down or with a stale target, and no `$SY 165` or `$SY 0 x` is ever emitted, nor any `$FD` while the wake option is off
+- **THEN** every invariant holds, no pulse is sent while down or with a stale target, and no `$SY 165` or `$SY 0 x` is ever emitted, nor any `$FD` without a target that asks for a switch-off
 
-#### Scenario: Random operation sequences with the wake option on
-- **WHEN** the same inputs are applied with the wake option on
-- **THEN** every invariant holds, each `$FD` is the next frame after a `$GS` answer that shows state 0xFE with the relay open, and no `$FE` follows a `$FD` within 5000 ms
+#### Scenario: Random operation sequences with switch-offs
+- **WHEN** the same inputs are applied with targets that ask for a switch-off of 10 s or 30 s
+- **THEN** every invariant holds, each `$FD` is the next frame after a `$GS` answer that shows state 0xFE with the relay open, at most 50 ms after it, the relay of the controller is open when it processes it, and no `$FE` follows a `$FD` before the time asked

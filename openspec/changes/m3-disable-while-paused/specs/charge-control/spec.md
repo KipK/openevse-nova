@@ -20,5 +20,70 @@ Nova SHALL report a charge status (unknown, disconnected, connected, charging, p
 - **THEN** the status is "disabled" and neither `$FS` nor `$FE` is sent
 
 #### Scenario: Disabled by Nova before a restart
-- **WHEN** Nova resumes with the wake option on and the controller reports state 0xFF after its `$FD`
+- **WHEN** the controller reports state 0xFF after the `$FD` of a try of `vehicle-wake`
 - **THEN** the status is "paused by Nova (resuming)"
+
+### Requirement: Never above the permitted current
+Every run target SHALL be the resolver's controller target for the latest inputs or, during the short charge of `vehicle-wake`, the lower of it and 8 A. Nova SHALL NOT ask the controller for a current above the permitted current, including across resyncs, controller reboots and commands. The one exception is `$SC 6 V`, the lowest value, when a pause follows or is in force.
+
+#### Scenario: Cable cap below the user limit
+- **WHEN** the user limit is 32000 mA and the cable cap 20000 mA
+- **THEN** every `$SC n V` sent has n ≤ 20
+
+#### Scenario: Load shedding cap falls in the turn of a controller reboot
+- **WHEN** Nova charges at 32 A, and the load shedding cap falls to 20 A in the turn that learns of a controller reboot
+- **THEN** no `$SC n V` sent from that turn on has n > 20 while the cap lasts
+
+### Requirement: Explicit pause and resume commands
+A pause command in any mode but Off SHALL pause at once until a resume and SHALL NOT be persisted. A resume command SHALL be refused while the mode is Off, any gate is closed (listed in the reason; exceptions: a wait for the sun or the schedule, a reached session limit) or the state is 0xFF, not from `vehicle-wake`. An accepted resume SHALL end a user pause or an external stop and request an immediate resume, cancelled by a closing gate, a new external stop, a pause or mode Off.
+
+#### Scenario: User pause
+- **WHEN** the controller charges in mode Normal and the user sends pause
+- **THEN** `$FS` is the next control frame, the status is "paused by Nova (user pause)", and no `$FE` is sent after the resume dwell
+
+#### Scenario: User resumes an external stop
+- **WHEN** the controller went to sleep by itself and the user sends resume with every gate open
+- **THEN** `$FE` is sent and the status becomes "charging" once the controller reports state 0x03
+
+#### Scenario: Resume with a closed gate
+- **WHEN** the heartbeat is unavailable and the user sends resume
+- **THEN** the command is refused with reason "gate closed: heartbeat unavailable" and nothing is sent
+
+#### Scenario: Resume cancelled by a closing gate
+- **WHEN** resume is accepted while `$SC 16 V` is still pending, and the fault reading goes stale before `$FE` is sent
+- **THEN** no `$FE` is sent, and none is sent later without a new resume or the dwell
+
+#### Scenario: Resume with only the session limit reached
+- **WHEN** the only closed gate is "session limit reached", the minimum off time has passed, and the user sends resume
+- **THEN** the command is accepted and the session limit ends
+
+### Requirement: A wake counts as charging until its outcome is seen
+A wake SHALL be watched from an accepted or unanswered `$FE` or `$SB`, a fault reading, or a 0x00 reading right after 0xFE or after the 0xFF of a try of `vehicle-wake`, until a reading of 0x01 to 0x03 or 0xFE, or a controller reboot: the relay closes up to 250 ms after a 0x00 reading, and its report can be lost. A `$FS`, a 0x00 reading, or a reading taken while a `$FE` is pending SHALL NOT end the watch.
+
+#### Scenario: Only an outcome ends the watch on a wake
+- **WHEN** Nova's `$FE` is answered `$OK`, several readings show state 0x00, the `$AT 03` is lost, and Nova then sends `$FS` for a closed gate
+- **THEN** that `$FS` starts the off time, and after a reading of state 0x01 to 0x03 only the ordinary rules start it
+
+#### Scenario: Readings before the wake reply
+- **WHEN** a 0xFE reading arrives while Nova's `$FE` is pending, the `$FE` is then answered `$OK`, the next reading is 0x00, the `$AT 03` is lost, and Nova sends `$FS` for a closed gate
+- **THEN** that `$FS` starts the off time
+
+#### Scenario: Sleep after a wake and a lost pause
+- **WHEN** the controller sleeps, Nova's `$FE` wakes it with no reading of it, Nova's `$FS` for a closed gate is lost, and the controller then sleeps by itself
+- **THEN** neither `$FE` nor `$SB` is sent within 30000 ms after that 0xFE reading
+
+#### Scenario: Pause after a fault whose end was not seen
+- **WHEN** the controller goes from 0x03 to a fault, the next reading is 0x00, the relay closes again with its `$AT 03` lost, and Nova sends `$FS` for a closed gate
+- **THEN** neither `$FE` nor `$SB` is sent within 30000 ms after that `$FS`
+
+#### Scenario: Relay opened with a fault as the last reading
+- **WHEN** the last reading is a fault, the relay closes again with no reading of it, and the controller then sleeps by itself
+- **THEN** a resume command within 30000 ms after that 0xFE reading is refused as too soon
+
+#### Scenario: Pause after a local wake whose relay closure was not seen
+- **WHEN** the button or the delay timer wakes a sleeping controller, the next reading is 0x00, the `$AT 03` is lost, and Nova sends `$FS` for a closed gate
+- **THEN** neither `$FE` nor `$SB` is sent within 30000 ms after that `$FS`
+
+#### Scenario: Local wake during a switch-off
+- **WHEN** a button that the controller owns wakes it from the 0xFF of a try, the next reading is 0x00, the `$AT 03` is lost, and Nova sends `$FS` for a closed gate
+- **THEN** neither `$FE` nor `$SB` is sent within 30000 ms after that `$FS`
