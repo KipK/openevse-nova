@@ -87,7 +87,7 @@ The driver is Nova's own, on `embedded-hal-async`, with no new dependency. The o
 
 Match on core 0 and share one cell with control: both flags, record health, time of the last completed poll, revoked slots, and one tap (slot and time). No queue: the latest tap wins and control refuses a start older than 1000 ms. A list edit or a scan clears the tap under the same lock. Control reads the cell every turn and before each command, so a stored policy is in force for the next Resume. It never waits for I/O.
 
-- A policy revision goes with the flags. Any change of it drops the grant, so off then on between two turns cannot keep one.
+- A revision goes with each flag. A change of the required one drops any grant, a change of the remote start one drops a remote grant only, so off then on between two turns cannot keep one. A stored change that alters neither flag moves no revision.
 - Under one lock, control takes the revision and the revoked slots before the tap. Core 0 matches and publishes with no `.await` between.
 - Times are `u64` ms of the common clock. A time later than the one control read has age 0.
 - The cell and the `Charger` start as access required, remote start off, reader not ready, until boot has read the record; an absent record means free access.
