@@ -60,7 +60,7 @@ use crate::storage::Records;
 /// Longest stall the route accepts (spec: at most 8000 ms).
 const STALL_MAX_MS: u32 = 8000;
 const CONFIG_DELAY_MAX_MS: u32 = 120_000;
-/// Above the 2000 ms of a restart, so a hold can also outlast it.
+/// Up to the 5 s that a restart keeps for such a step.
 const HISTORY_HOLD_MAX_MS: u32 = 5000;
 /// Shortest erase period: `ParkedFlash` spaces its operations by 20 ms anyway.
 const CHURN_MIN_MS: u32 = 20;

@@ -379,9 +379,9 @@ def _post(unit, path: str, body: bytes, *, auth: bool = False, expect: int = 200
 
 def _settled(console: str) -> dict:
     """The restart's last `settled` line: when, after how long, and what it waited for (a change during the log flush
-    sends the restart back to waiting, and the next line counts it). A restart that gave up at the 2000 ms bound logs
+    sends the restart back to waiting, and the next line counts it). A restart that gave up at its 10 s bound logs
     `not settled` instead, which fails here."""
-    assert "restart: configuration not settled" not in console, "the restart gave up at the 2000 ms bound"
+    assert "restart: configuration not settled" not in console, "the restart gave up at its bound"
     m = next(reversed(list(_SETTLED.finditer(console))), None)
     assert m, "no `restart: configuration settled` line before the restart"
     waited = {"at_ms": int(m.group(1)), "after_ms": int(m.group(2)), "observation": m.group(3) == "true",
@@ -495,11 +495,13 @@ def test_scenario_restart_right_after_mode_off(unit):
     pytest.fail(f"the Off was already stored when the restart was requested on all {RACE_ATTEMPTS} attempts: no race")
 
 
-def test_scenario_restart_with_a_slow_configuration_task(unit):
-    """The `config-delay` hook holds each of the `config` task's observations 500 ms; mode Off, then an installer
+@pytest.mark.parametrize("delay_ms", [500, 4000])
+def test_scenario_restart_with_a_slow_configuration_task(unit, delay_ms):
+    """The `config-delay` hook holds each of the `config` task's observations 500 ms, then 4000 ms, more than the 2000 ms
+    that a restart waited before `m4-restart-waits`; mode Off, then an installer
     restart as soon as the Off is answered: the restart waits for the late observation (its `settled` line says so)
     and the store, and the unit restarts in mode Off."""
-    _post(unit, "/debug/config-delay", b'{"ms": 500}')
+    _post(unit, "/debug/config-delay", f'{{"ms": {delay_ms}}}'.encode())
     _off(unit)
     console = _restart_and_wait(unit)
     waited = _settled(console)
@@ -525,7 +527,7 @@ def test_scenario_installer_restart_during_a_settings_write(unit):
 
 def test_scenario_restart_after_a_completed_factory_reset(unit):
     """A factory reset completes its erase with flash writes succeeding: the restart it requests lands as soon as
-    the `config` task saw the state as of the request, well under the 2000 ms bound (guest time from the reset's
+    the `config` task saw the state as of the request, well under the 10 s bound (guest time from the reset's
     completion to the restart's `settled` line)."""
     relay_from = len(unit["relay_log"].read_text(errors="replace"))
     banners = _log(unit).count(BANNER)
@@ -546,7 +548,7 @@ def test_restart_hold_by_a_wedged_reset_is_capped_at_60_s(unit):
     """Safety review of 6.1/6.2: a `config` task wedged in an `.await` (the `config-delay` hook at 120 s, so it never
     takes the erase order in time) holds a restart accepted after the reset's 202. The watchdog does not end that
     (both cores run), so the restart stops waiting 60 s (guest time) after the hold began, says so, and restarts
-    within the 2000 ms bound after that, the erase not done: nothing was erased, the unit comes back commissioned
+    within the 10 s bound after that, the erase not done: nothing was erased, the unit comes back commissioned
     (every prefix of the erase is safe, m1-config D8)."""
     banners = _log(unit).count(BANNER)
     console_from = len(_log(unit))
@@ -565,7 +567,8 @@ def test_restart_hold_by_a_wedged_reset_is_capped_at_60_s(unit):
     assert reboot > 0 and "config: factory reset complete" not in console[:reboot], "the erase ran after all"
     print(f"hold from {held.group(1)} ms to {cut.group(1)} ms of guest time")
     assert 60_000 <= int(cut.group(1)) - int(held.group(1)) <= 60_100, (held.group(1), cut.group(1))
-    last = re.findall(r"(\d+) +\w+ +\S+: ", console[cut.start():reboot])
-    assert int(last[-1]) - int(cut.group(1)) <= 2100, f"restart {int(last[-1]) - int(cut.group(1))} ms after the cap"
+    # The largest time: the first line of the new boot, with its small time, comes before its banner.
+    last = max(int(ms) for ms in re.findall(r"^ *(\d+) +[A-Z]+ +\S+: ", console[cut.start():reboot], re.M))
+    assert 0 < last - int(cut.group(1)) <= 10_100, f"restart {last - int(cut.group(1))} ms after the cap"
     after = console[reboot:]
     assert re.search(r"config: commissioned=true installer_max_ma=16000", after), after[:2000]

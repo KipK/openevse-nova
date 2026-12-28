@@ -45,7 +45,7 @@ const ERASE_WORST_MS: u64 = 400;
 /// L2: an Off whose own store collected was stored ≤ 658 ms after its POST.
 const OFF_STORE_MEASURED_MS: u64 = 658;
 /// The restart's own wait for a due user write (`restart::RESTART_WAIT_MS`).
-const RESTART_WAIT_MS: u64 = 2000;
+const RESTART_WAIT_MS: u64 = 10_000;
 /// m1-config D6: an Off is stored within 1000 ms.
 const OFF_BOUND_MS: u64 = 1000;
 

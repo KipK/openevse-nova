@@ -376,8 +376,8 @@ def test_scenario_off_during_a_held_update_with_a_starved_cache(images):
 
 
 def test_scenario_off_after_the_switch_under_a_starved_cache(images):
-    """A held update with the cache starved has switched; the `config` task is then delayed 8 s (`/debug/config-delay`, so
-    that a short wait could not see the store) and the user sets mode Off before the restart: the restart waits as an
+    """A held update with the cache starved has switched; the `config` task is then delayed 8 s (`/debug/config-delay`)
+    and the user sets mode Off before the restart: the restart waits as an
     unattended restart (the log line "update switched, waiting up to 60 s for pending writes"), the Off is stored before the
     new image's boot, and the new image boots in mode Off. Spec "Off after the switch under a starved cache", I12."""
     from ota_chain import SWITCHING, state_doc

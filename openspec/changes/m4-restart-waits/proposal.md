@@ -27,7 +27,7 @@ None.
 - Charging current, RAPI and authorization do not change. During the wait Nova keeps controlling the charge and answers commands, as in the 60 s wait after an update.
 - A stored Off is safer: with slow storage it can take up to 5,000 ms, which the present limit cuts.
 - A charger whose storage fails still restarts, after 10 s instead of 2 s.
-- Reviews by `architect` and `safety-reviewer` come before any code.
+- `safety-reviewer` checks the design and the code before the merge.
 
 ## Out of scope
 
@@ -39,6 +39,6 @@ None.
 ## Impact
 
 - `crates/api/src/reset.rs` (limits and the meter rule), `firmware/esp32/src/restart.rs` and `config_task.rs` (the duration of the last store is no longer needed).
-- Four L2 test files whose delays were chosen around 2,000 ms.
+- L2 test files whose delays were chosen around 2,000 ms.
 - No change of the API, the stored records, the web UI or the guides.
 - Archived after `m4-session-history`, which adds the `session-history` capability.

@@ -250,7 +250,7 @@ def test_scenario_limit_in_progress_across_a_restart_and_a_power_cut(unit):
 
 def test_scenario_reached_limit_is_stored_before_a_restart(unit):
     """Spec "Restart after the limit was reached". An installer restart the moment the limit is reached, with the store
-    held back (`/debug/config-delay` 1500 ms, under the 2000 ms restart bound): the limit is stored before the restart
+    held back (`/debug/config-delay` 1500 ms, under the 10 s restart bound): the limit is stored before the restart
     settles, and the new boot shows it reached, stays paused and sends no `$FE`. The request is sent on the console's
     `$FS` and usually comes before the store, so the run shows the wait; whether it did is in the figure
     `asked_before_store` (the delay is counted from a publish the test does not choose).

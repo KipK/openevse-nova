@@ -258,9 +258,9 @@ def test_scenario_image_with_an_unreadable_record(image, chip, workdir):
     assert flash.read_bytes()[off:off + size] == before[off:off + size], "otadata written"
 
 
-# The `config-delay` hook, between the erase and the write: far above the 2000 ms restart bound, so a request that
+# The `config-delay` hook, between the erase and the write: above the 10 s restart bound, so a request that
 # arrives late in the window still finds the old code giving up inside it (safety review of 10.1).
-MARK_PAUSE_MS = 8000
+MARK_PAUSE_MS = 15000
 ERASED = f"hooks: otadata erased, the mark waits {MARK_PAUSE_MS} ms before its write"
 
 
@@ -268,11 +268,11 @@ ERASED = f"hooks: otadata erased, the mark waits {MARK_PAUSE_MS} ms before its w
                     reason="NOVA_L2_HTTP and NOVA_L2_CONTROL not set")
 def test_scenario_restart_during_the_image_mark(image, chip, workdir):
     """Task 10.1 (global safety review F1): a restart requested while the selected `otadata` entry is erased and
-    not yet written. The `config-delay` hook (8000 ms) holds the mark between its erase and its write, and the
+    not yet written. The `config-delay` hook (15 s) holds the mark between its erase and its write, and the
     restart is requested as soon as the console says so: it says it is held by the mark and lands only after the entry
     was written and read back (`marked valid` before the restart), and the restarted unit's bootloader finds that entry (it does not set up a
     blank `otadata` again) and the image reads it as valid. Before the fix the restart, waiting only for the
-    observation, gave up at its 2000 ms bound inside the window and cut the mark."""
+    observation, gave up at its bound (2000 ms then) inside the window and cut the mark."""
     def pending(flash: Path) -> None:
         seed_otadata(flash, STATE_PENDING)
 

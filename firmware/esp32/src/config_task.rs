@@ -294,17 +294,8 @@ fn observe() {
     }
 }
 
-/// How long the last configuration `Op` of this boot took, in ms (0 before the first): the restart
-/// flush of the meter is skipped after a slow one (m2-phases-energy-meter D5, `restart.rs`).
-static LAST_OP_MS: AtomicU32 = AtomicU32::new(0);
-
-pub fn last_op_ms() -> u32 {
-    LAST_OP_MS.load(Ordering::Acquire)
-}
-
 /// One flash call of the session history, like a store for the restart wait and for the update's
-/// final check, but not in [`LAST_OP_MS`]: it says nothing of the settings storage. `done_history`
-/// is always called: until then the manager gives no step at all.
+/// final check. `done_history` is always called: until then the manager gives no step at all.
 async fn history_step(
     map: Option<&mut Records>,
     history: Option<&mut HistoryStore>,
@@ -367,10 +358,7 @@ async fn write_due(map: &mut Option<Records>, history: &mut Option<HistoryStore>
                 OP_IN_FLIGHT.store(true, Ordering::Release);
                 #[cfg(feature = "test-hooks")]
                 crate::hooks::note_store(op.key(), None);
-                let started = now_ms();
                 let ok = storage::perform(map.as_mut(), &op).await;
-                let took = u32::try_from(now_ms().saturating_sub(started)).unwrap_or(u32::MAX);
-                LAST_OP_MS.store(took, Ordering::Release);
                 #[cfg(feature = "test-hooks")]
                 crate::hooks::note_store(op.key(), Some(ok));
                 let c = with_config(|c| {

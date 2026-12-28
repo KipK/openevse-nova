@@ -4,7 +4,7 @@
 //! scenarios, whose oracle is the `settled` line saying what the restart waited for).
 //!
 //! On a request it notes `t_req`, asks core 1 for a publish now (`PUBLISH_REQ`, `CORE1_WAKE`),
-//! then waits, at most `api::reset::RESTART_WAIT_MS` (2000 ms; 60 s for an unattended restart,
+//! then waits, at most `api::reset::RESTART_WAIT_MS` (10 s; 60 s for an unattended restart,
 //! below) in total, until (1) the `config` task has taken a snapshot read at or after `t_req`
 //! (`CONFIG_OBSERVED_AT`), (2) no configuration `Op` and no step of the session history is in
 //! flight and (3) no user write is due (`api::reset::restart_waits_for_user_write`, which first
@@ -19,7 +19,7 @@
 //!
 //! The conditions are checked again after the log flush, with the holds below and with no
 //! `.await` between that check and the reset (`api::reset::after_log_flush`); any of them not met
-//! sends the restart back to waiting, within the same 2000 ms bound (nightly 2026-12-16: an Off
+//! sends the restart back to waiting, within the same bound (nightly 2026-12-16: an Off
 //! run during the flush had its store cut). This covers every command answered 200 before the
 //! reset: handlers write on this core's executor, so once the last check runs no further answer
 //! is written; every command already answered (or being answered) was applied before the check,
@@ -29,9 +29,8 @@
 //!
 //! A fifth condition (change `m2-phases-energy-meter`, design D5; task 5.2): (5) the meter flush
 //! (`api::reset::EnergyFlush`). At the first check with (2) and (4) clear, no user write pending
-//! (a due one included), at least `ENERGY_FLUSH_MIN_LEFT_MS` (1400 ms) of the bound left, the last
-//! configuration `Op` of this boot no slower than `ENERGY_FLUSH_SLOW_OP_MS` (700 ms,
-//! `config_task::last_op_ms`) and storage not read-only, the restart calls `flush_energy(t_req)`
+//! (a due one included), at least `RESTART_WRITE_MIN_LEFT_MS` (5 s) of the bound left
+//! (change `m4-restart-waits` D2) and storage not read-only, the restart calls `flush_energy(t_req)`
 //! once; if it accepts (image marked, no factory reset, something to save), the restart also waits
 //! until one meter store attempt that started at or after `t_req` has ended, stored or not, or
 //! nothing is left to save, and never while a factory reset runs (it drops the flush). A gate
@@ -41,14 +40,14 @@
 //! A sixth condition (change `m4-session-history`, design D4): (6) no session of the history is to
 //! be written now (`api::reset::EnergyFlush::history_holds`, at every check, right after (5) and
 //! under the same lock). It is also what lets the manager start a row once a restart is asked: one
-//! flash call, after the meter flush, while at least 1400 ms of the bound are left. A session that
+//! flash call, after the meter flush, while at least 5 s of the bound are left. A session that
 //! cannot be written in that time is not waited for and is lost, as in a power cut.
 //!
 //! Hold during a factory reset (safety review of 2.4, task 6.2 carry-over, done by 5.7): while a
 //! reset pauses the charger (latch `Pausing`, bounded by the PIN check plus 11 s: a restart
 //! accepted before the latch was not refused), or while an accepted reset is being answered or
 //! erased (latch `EraseAccepted` or `Erasing`) and the manager has neither completed it nor
-//! reported it stalled, the restart waits, and the 2000 ms bound starts again from the end of that
+//! reported it stalled, the restart waits, and the bound starts again from the end of that
 //! hold. The hold is checked again after the log flush, with no `.await` between that check and
 //! the reset, so a reset that moved on during the flush is not cut either. So a restart accepted mid-reset never cuts the erase
 //! sequence (it lands once `reset_complete()`, like the reset's own request), and a reset that
@@ -58,11 +57,11 @@
 //! and, for a `config` task wedged in an `.await` (which the watchdog does not see: both cores keep
 //! running), by [`api::reset::RESTART_HOLD_MAX_MS`] from the first moment it held the restart
 //! (safety review of 6.1/6.2): past it the reset is cut with a warning, which every prefix of the
-//! erase allows, and the 2000 ms bound is no longer pushed forward.
+//! erase allows, and the bound is no longer pushed forward.
 //!
 //! Hold during the image mark (task 10.1, global safety review): while `validity` rewrites the
 //! selected `otadata` entry (`OTADATA_REWRITE`, from just before its erase through its read-back),
-//! the restart waits the same way, checked before the 2000 ms bound and again after the log flush.
+//! the restart waits the same way, checked before the bound and again after the log flush.
 //! A reset between the erase and the write would leave the entry blank and the bootloader would
 //! boot by the other one. Without this hold the observation condition does not cover it: the mark
 //! can start in the very `config` turn that made the observation the restart waited for. Bounded
@@ -109,7 +108,7 @@ use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer};
 use log::{info, warn};
 
-use crate::config_task::{CONFIG_WAKE, OP_IN_FLIGHT, last_op_ms, with_config};
+use crate::config_task::{CONFIG_WAKE, OP_IN_FLIGHT, with_config};
 use crate::raw_lock::CriticalSectionRawMutex as CS;
 use crate::shared::{CONFIG_OBSERVED_AT, CORE1_WAKE, PUBLISH_REQ, SLOTS, published_user};
 use crate::validity::OTADATA_REWRITE;
@@ -256,7 +255,6 @@ impl Waited {
         // and this observation (module doc).
         let inputs = FlushInputs {
             remaining_ms,
-            last_op_ms: last_op_ms(),
             read_only: crate::storage::read_only(),
             // Decided only once (4) and (2) are clear: an Off that only an unpublished snapshot
             // holds is observed, and goes first, before the meter store is made due.
@@ -272,7 +270,7 @@ impl Waited {
             // After the settings above, so a write they made pending defers the flush.
             let energy = flush.holds(c, t_req_ms, inputs);
             // After the flush, with the `now` of `remaining_ms`: a later one would push the last
-            // start of a row past 1400 ms before the bound.
+            // start of a row past its last moment.
             let history = flush.history_holds(c, t_req_ms, now, remaining_ms);
             (user_write, energy, history)
         })

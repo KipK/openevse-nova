@@ -121,9 +121,11 @@ pub fn restart_waits_for_user_write(
     config.user_write_due(now_ms)
 }
 
-/// The wait of a restart a user asked for (installer restart, a firmware switch): the user is
-/// present, so a store that is not done in this long is cut, as a power cut would (F16).
-pub const RESTART_WAIT_MS: u64 = 2_000;
+/// The wait of a restart a user asked for (installer restart, a firmware switch): long enough for
+/// a slow store in flight (3.3 s measured with a low heap), then an Off within its degraded bound
+/// of 5000 ms. A store still not done is cut, as a power cut would: with failed storage the restart
+/// is what the user tries (`m4-restart-waits` D1).
+pub const RESTART_WAIT_MS: u64 = 10_000;
 /// The wait of a restart made without a user (`m1-setup-network` D6, safety review 0.9 S1: the
 /// timed restart after a setup join, and the restart of a join whose store verdict was lost):
 /// far above the 5000 ms bound of a degraded Off store (`m1-config` D6), so a user's Off sent just
@@ -254,21 +256,16 @@ impl SettleWait {
     }
 }
 
-/// Least time left in the restart's bound for the meter flush to be asked for
-/// (`m2-phases-energy-meter` D5): a store already in flight, then the meter's own, each at most
-/// [`ENERGY_FLUSH_SLOW_OP_MS`].
-pub const ENERGY_FLUSH_MIN_LEFT_MS: u64 = 1_400;
-/// A configuration operation of this boot slower than this means degraded storage (A11): the
-/// restart does not flush the meter, so an Off queued behind it is not cut.
-pub const ENERGY_FLUSH_SLOW_OP_MS: u32 = 700;
+/// Least time left in the restart's bound to ask for the meter flush, or to start a step of the
+/// session history. An Off commanded during it is stored in that
+/// time, even behind a slow meter store (`m4-restart-waits` D2).
+pub const RESTART_WRITE_MIN_LEFT_MS: u64 = 5_000;
 
 /// What the restart knows, at one check, of the time and the storage (firmware `restart.rs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FlushInputs {
     /// [`SettleWait::remaining_ms`] now.
     pub remaining_ms: u64,
-    /// How long the last configuration operation of this boot took (0 before the first).
-    pub last_op_ms: u32,
     /// The storage is read-only (at boot or latched since).
     pub read_only: bool,
     /// The restart's other conditions are clear at this check: every command applied is
@@ -286,9 +283,9 @@ pub enum EnergyFlush {
     /// gates held so far.
     #[default]
     Undecided,
-    /// No flush for this restart: read-only storage, a slow last operation, too little of the
-    /// bound left, or `ConfigManager::flush_energy` refused (before the image mark, during a
-    /// factory reset, nothing to save).
+    /// No flush for this restart: read-only storage, too little of the bound left, or
+    /// `ConfigManager::flush_energy` refused (before the image mark, during a factory reset,
+    /// nothing to save).
     Skipped,
     /// `flush_energy(t_req)` accepted: the restart waits for one meter store attempt.
     Asked,
@@ -310,10 +307,7 @@ impl EnergyFlush {
         inputs: FlushInputs,
     ) -> bool {
         if *self == EnergyFlush::Undecided {
-            if inputs.read_only
-                || inputs.last_op_ms > ENERGY_FLUSH_SLOW_OP_MS
-                || inputs.remaining_ms < ENERGY_FLUSH_MIN_LEFT_MS
-            {
+            if inputs.read_only || inputs.remaining_ms < RESTART_WRITE_MIN_LEFT_MS {
                 *self = EnergyFlush::Skipped;
             } else if inputs.others_clear && !config.user_write_pending() {
                 *self = if config.flush_energy(t_req_ms) {
@@ -338,7 +332,7 @@ impl EnergyFlush {
     /// hold the restart now. Call it at every check, right after [`EnergyFlush::holds`] and under the
     /// same lock: from the first one on, the manager starts a row only with the permission given here.
     /// It is given once the flush is skipped or over, for one step that starts while
-    /// [`ENERGY_FLUSH_MIN_LEFT_MS`] are left: the step, then an Off that arrives during it.
+    /// [`RESTART_WRITE_MIN_LEFT_MS`] are left: the step, then an Off that arrives during it.
     pub fn history_holds(
         self,
         config: &mut ConfigManager,
@@ -348,7 +342,7 @@ impl EnergyFlush {
     ) -> bool {
         let over = self != EnergyFlush::Undecided && !self.waits(config, t_req_ms);
         let until_ms = remaining_ms
-            .checked_sub(ENERGY_FLUSH_MIN_LEFT_MS)
+            .checked_sub(RESTART_WRITE_MIN_LEFT_MS)
             .filter(|_| over)
             .map(|spare_ms| now_ms.saturating_add(spare_ms));
         config.restart_allows_history(until_ms)

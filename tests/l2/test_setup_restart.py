@@ -10,12 +10,12 @@ succeeded keeps its deadline, so it is set before the join in both tests.
    asks for a restart 3 s later (`POST installer/restart`), and Nova restarts once: the console has one more banner,
    still one 40 s later (the timed deadline, in RAM, died with the first boot, so there is nothing that could fire).
 2. "Off just before the timed restart" (I18, S1, safety review 0.9): a charge runs on the simulator, the delay is 10 s,
-   the unit joins, `/debug/config-delay` is set to 20,000 ms right after the join and mode Off is sent about 1 s before
+   the unit joins, `/debug/config-delay` is set to 25,000 ms right after the join and mode Off is sent about 1 s before
    the deadline. The `config` task sleeps the delay before each observation, in cycles whose phase a test cannot see:
-   with 5000 ms the Off could be observed and stored within the 2000 ms cut of `restart::request()`, and the test
-   could not tell that restart from the patient one. With 20,000 ms the Off is stored 10 s after the deadline, far
+   with 10,000 ms the Off could be observed and stored within the 10 s cut of `restart::request()`, and the test
+   could not tell that restart from the patient one. With 25,000 ms the Off is stored 15 s after the deadline, far
    above the cut, by construction. The unattended restart waits for the Off to be stored (`restart: configuration
-   settled after N ms`, N above 2000), the unit boots in mode Off, Nova sends no `$FE`, and the first `$SC n V` after
+   settled after N ms`, N above 10,000), the unit boots in mode Off, Nova sends no `$FE`, and the first `$SC n V` after
    the restart's `$GV` resync is at most the last `$SC n V` Nova sent before the restart.
 
 L2 evidence only (esp-emu, the simulated controller behind nova-rapi-relay). Switched on by NOVA_L2_HTTP=1 and
@@ -38,7 +38,9 @@ from test_smoke_chain import _relay_events
 pytestmark = pytest.mark.skipif(os.environ.get("NOVA_L2_HTTP") != "1", reason="NOVA_L2_HTTP not set")
 
 
-CONFIG_DELAY_MS = 20_000
+# Above 20 s: the Off must come 10 s after the deadline. Under 30 s: the meter save that the restart then asks for waits
+# the delay once more, and both must fit in the 60 s of an unattended restart.
+CONFIG_DELAY_MS = 25_000
 _TX = re.compile(r"rapi: \d+ TX [$~]([^\\^]*?)(?: :[0-9A-F]{2})?\^")
 _TX_SC = re.compile(r"rapi: \d+ TX [$~]SC (\d+) V")
 
@@ -136,8 +138,8 @@ def test_scenario_off_just_before_the_timed_restart(image):
         joined_ms = line_ms(log(), rf"join {n} joined and stored")
         due_ms = joined_ms + 10_000
         # Set right after the join, so the join's own store is not slowed. The `config` task waits the delay before
-        # each observation, a wait that began before the Off and ends 20 s after the join: the Off is stored only
-        # then, 10 s after the deadline, far above the 2000 ms of `restart::request()` (a 5 s delay has a
+        # each observation, a wait that began before the Off and ends 25 s after the join: the Off is stored only
+        # then, 15 s after the deadline, far above the 10 s of `restart::request()` (a 10 s delay has a
         # phase the test cannot see: the Off could land at the end of a wait that began before it).
         status, doc = api(port, host, "POST", "/debug/config-delay", {"ms": CONFIG_DELAY_MS})
         assert status == 200, (status, doc)
@@ -158,9 +160,9 @@ def test_scenario_off_just_before_the_timed_restart(image):
         stored_line = re.search(r"^\s*(\d+) INFO +\S+: config: UserStored", before_restart[before_restart.rfind("wifi: setup restart due"):], re.M)
         print(f"deadline {due_line - joined_ms} ms after the join, restart waited {waited} ms for the configuration, "
               f"Off stored at device {stored_line and stored_line.group(1)} ms")
-        assert 2000 < waited < 60_000, f"the restart waited {waited} ms: the 2000 ms cut of `request()` or the 60 s cap"
-        assert stored_line and int(stored_line.group(1)) > due_ms + 2000, (
-            "the Off was stored within the 2000 ms of `restart::request()`: the test would not tell the two restarts apart")
+        assert 10_000 < waited < 60_000, f"the restart waited {waited} ms: the 10 s cut of `request()` or the 60 s cap"
+        assert stored_line and int(stored_line.group(1)) > due_ms + 10_000, (
+            "the Off was stored within the 10 s of `restart::request()`: the test would not tell the two restarts apart")
         assert "not settled" not in before_restart, "the restart gave up waiting"
 
         # After the restart: the unit is on the station, in mode Off.

@@ -1171,16 +1171,26 @@ fn an_unattended_restart_cuts_a_store_still_pending_at_60_s() {
     assert_eq!(reset_at, 1_000 + UNATTENDED_RESTART_WAIT_MS);
 }
 
-/// Task 3.7: the restart a user asks for keeps its 2000 ms bound, checked every 10 ms.
+/// `m4-restart-waits` D1: the restart a user asks for waits for a slow store then a degraded Off
+/// store, and gives up after 10 s, checked every 10 ms.
 #[test]
-fn a_requested_restart_keeps_its_2000_ms_bound() {
+fn a_requested_restart_waits_10_s_for_an_off_store() {
     use api::reset::{RestartKind, RESTART_WAIT_MS};
-    assert_eq!(RESTART_WAIT_MS, 2_000);
+    assert_eq!(RESTART_WAIT_MS, 10_000);
     assert_eq!(RestartKind::Requested.wait_ms(), RESTART_WAIT_MS);
     assert_eq!(RestartKind::Requested.check_every_ms(), 10);
     let (reset_at, gave_up, stored) =
-        restart_with_an_off_store(RestartKind::Requested, Some(6_000));
-    assert!(!stored && gave_up, "cut at its bound, as before");
+        restart_with_an_off_store(RestartKind::Requested, Some(1_000 + 3_300 + 5_000));
+    assert!(
+        stored && !gave_up,
+        "an Off at its bound behind a slow store"
+    );
+    assert_eq!(reset_at, 9_300);
+    let (reset_at, gave_up, stored) = restart_with_an_off_store(RestartKind::Requested, None);
+    assert!(
+        !stored && gave_up,
+        "failed storage does not prevent a restart"
+    );
     assert_eq!(reset_at, 1_000 + RESTART_WAIT_MS);
     let (reset_at, gave_up, stored) =
         restart_with_an_off_store(RestartKind::Requested, Some(1_500));
@@ -1241,7 +1251,6 @@ fn unit_with_unsaved_energy() -> ConfigManager {
 fn flush_inputs(remaining_ms: u64) -> api::reset::FlushInputs {
     api::reset::FlushInputs {
         remaining_ms,
-        last_op_ms: 650,
         read_only: false,
         others_clear: true,
     }
@@ -1264,7 +1273,7 @@ fn scenario_restart_flushes_the_meter_with_one_attempt() {
         let mut config = unit_with_unsaved_energy();
         let t_req = 1_000;
         let mut flush = EnergyFlush::default();
-        assert!(flush.holds(&mut config, t_req, flush_inputs(2_000)));
+        assert!(flush.holds(&mut config, t_req, flush_inputs(10_000)));
         assert_eq!(flush, EnergyFlush::Asked);
         let op = energy_store_starts(&mut config, t_req + 5);
         assert!(
@@ -1297,10 +1306,10 @@ fn a_meter_store_started_before_the_request_does_not_serve_the_flush() {
     let _ = config.observe_energy(30, 30, &more, None);
     let t_req = 40;
     let mut flush = EnergyFlush::default();
-    assert!(flush.holds(&mut config, t_req, flush_inputs(2_000)));
+    assert!(flush.holds(&mut config, t_req, flush_inputs(10_000)));
     config.done(600, early.key(), true);
     assert!(
-        flush.holds(&mut config, t_req, flush_inputs(1_400)),
+        flush.holds(&mut config, t_req, flush_inputs(9_400)),
         "the attempt started before the request"
     );
     let op = energy_store_starts(&mut config, 600);
@@ -1308,25 +1317,18 @@ fn a_meter_store_started_before_the_request_does_not_serve_the_flush() {
     assert!(!flush.holds(&mut config, t_req, flush_inputs(800)));
 }
 
-/// D5: no flush, and nothing waited for, on read-only storage, after a slow operation, with less
-/// than 1400 ms of the bound left, before the image mark, or with nothing to save.
+/// D5: no flush, and nothing waited for, on read-only storage, with less than 5000 ms of the
+/// bound left, before the image mark, or with nothing to save.
 #[test]
 fn the_restart_flush_is_skipped_when_a_gate_fails() {
-    use api::reset::{EnergyFlush, FlushInputs, ENERGY_FLUSH_MIN_LEFT_MS, ENERGY_FLUSH_SLOW_OP_MS};
-    assert_eq!(
-        (ENERGY_FLUSH_MIN_LEFT_MS, ENERGY_FLUSH_SLOW_OP_MS),
-        (1_400, 700)
-    );
+    use api::reset::{EnergyFlush, FlushInputs, RESTART_WRITE_MIN_LEFT_MS};
+    assert_eq!(RESTART_WRITE_MIN_LEFT_MS, 5_000);
     let gates = [
         FlushInputs {
             read_only: true,
-            ..flush_inputs(2_000)
+            ..flush_inputs(10_000)
         },
-        FlushInputs {
-            last_op_ms: 701,
-            ..flush_inputs(2_000)
-        },
-        flush_inputs(1_399),
+        flush_inputs(4_999),
     ];
     for inputs in gates {
         let mut config = unit_with_unsaved_energy();
@@ -1338,21 +1340,17 @@ fn the_restart_flush_is_skipped_when_a_gate_fails() {
             "no meter store made due"
         );
     }
-    // At the gates' limits, the flush is asked.
+    // At the limit, the flush is asked.
     let mut config = unit_with_unsaved_energy();
     let mut flush = EnergyFlush::default();
-    let limits = FlushInputs {
-        last_op_ms: 700,
-        ..flush_inputs(1_400)
-    };
-    assert!(flush.holds(&mut config, 1_000, limits));
+    assert!(flush.holds(&mut config, 1_000, flush_inputs(5_000)));
     // Before the image mark, `flush_energy` refuses.
     let mut config = ConfigManager::load(&[], [1, 2, 3]);
     let normal = config.boot_settings();
     config.observe_user(0, &normal, None);
     store_due(&mut config, 0);
     let mut flush = EnergyFlush::default();
-    assert!(!flush.holds(&mut config, 1_000, flush_inputs(2_000)));
+    assert!(!flush.holds(&mut config, 1_000, flush_inputs(10_000)));
     assert_eq!(flush, EnergyFlush::Skipped);
     // Nothing to save.
     let mut config = unit_with_unsaved_energy();
@@ -1362,7 +1360,7 @@ fn the_restart_flush_is_skipped_when_a_gate_fails() {
     config.done(30, op.key(), true);
     assert!(!config.energy_save_pending());
     let mut flush = EnergyFlush::default();
-    assert!(!flush.holds(&mut config, 1_000, flush_inputs(2_000)));
+    assert!(!flush.holds(&mut config, 1_000, flush_inputs(10_000)));
     assert_eq!(flush, EnergyFlush::Skipped);
 }
 
@@ -1371,7 +1369,7 @@ fn the_restart_flush_is_skipped_when_a_gate_fails() {
 #[test]
 fn a_pending_user_write_defers_the_restart_flush() {
     use api::reset::EnergyFlush;
-    for (left_after_off, asked) in [(1_400, true), (1_399, false)] {
+    for (left_after_off, asked) in [(5_000, true), (4_999, false)] {
         let mut config = unit_with_unsaved_energy();
         let off = UserSettings {
             mode: Mode::Off,
@@ -1379,13 +1377,13 @@ fn a_pending_user_write_defers_the_restart_flush() {
         };
         config.observe_user(1_000, &off, None);
         let mut flush = EnergyFlush::default();
-        assert!(!flush.holds(&mut config, 1_000, flush_inputs(2_000)));
+        assert!(!flush.holds(&mut config, 1_000, flush_inputs(10_000)));
         assert_eq!(flush, EnergyFlush::Undecided);
         let Some(Step::Run(op)) = config.poll_write(1_000) else {
             panic!("the Off goes first")
         };
         assert_eq!(op.key(), RecordKey::User);
-        assert!(!flush.holds(&mut config, 1_000, flush_inputs(1_800)));
+        assert!(!flush.holds(&mut config, 1_000, flush_inputs(9_800)));
         assert_eq!(flush, EnergyFlush::Undecided, "in flight");
         config.done(1_600, op.key(), true);
         assert_eq!(
@@ -1405,11 +1403,11 @@ fn a_pending_user_write_defers_the_restart_flush() {
 fn settle_wait_reports_the_time_left_in_its_bound() {
     use api::reset::{RestartKind, SettleWait};
     let mut wait = SettleWait::new(RestartKind::Requested, 1_000);
-    assert_eq!(wait.remaining_ms(1_000), 2_000);
-    assert_eq!(wait.remaining_ms(2_600), 400);
-    assert_eq!(wait.remaining_ms(5_000), 0);
+    assert_eq!(wait.remaining_ms(1_000), 10_000);
+    assert_eq!(wait.remaining_ms(10_600), 400);
+    assert_eq!(wait.remaining_ms(13_000), 0);
     let _ = wait.check(2_500, true, || false);
-    assert_eq!(wait.remaining_ms(2_500), 2_000, "a hold moves the bound");
+    assert_eq!(wait.remaining_ms(2_500), 10_000, "a hold moves the bound");
 }
 
 /// `m2-ota-not-while-charging` task 4.3 (design D7, A30, I12): the restart is patient once the
@@ -1427,26 +1425,26 @@ fn restart_kind_is_patient_once_the_update_has_switched() {
 fn a_switch_seen_at_a_later_check_makes_the_wait_patient_from_its_own_start() {
     use api::reset::{RestartKind, SettleCheck, SettleWait, UNATTENDED_RESTART_WAIT_MS};
     let mut wait = SettleWait::new(RestartKind::Requested, 1_000);
-    // Not switched: the short bound gives up at 3000 ms.
+    // Not switched: the short bound gives up at 11000 ms.
     wait.patient_once_switched(false);
-    assert_eq!(wait.remaining_ms(1_000), 2_000);
+    assert_eq!(wait.remaining_ms(1_000), 10_000);
     // Switched at the second check: the bound is the patient one, from the request.
     wait.patient_once_switched(true);
     assert_eq!(wait.kind(), RestartKind::Unattended);
     assert_eq!(wait.remaining_ms(1_000), UNATTENDED_RESTART_WAIT_MS);
     assert_eq!(
-        wait.check(3_500, false, || false),
+        wait.check(11_500, false, || false),
         SettleCheck::CheckAgainIn(RestartKind::Unattended.check_every_ms()),
         "not given up at the short bound"
     );
     // A hold restarts the bound from its end, with the patient kind.
-    let _ = wait.check(10_000, true, || false);
-    assert_eq!(wait.remaining_ms(10_000), UNATTENDED_RESTART_WAIT_MS);
+    let _ = wait.check(12_000, true, || false);
+    assert_eq!(wait.remaining_ms(12_000), UNATTENDED_RESTART_WAIT_MS);
     // Never back to the short wait.
     wait.patient_once_switched(false);
     assert_eq!(wait.kind(), RestartKind::Unattended);
     assert_eq!(
-        wait.check(10_000 + UNATTENDED_RESTART_WAIT_MS, false, || false),
+        wait.check(12_000 + UNATTENDED_RESTART_WAIT_MS, false, || false),
         SettleCheck::GaveUp
     );
 }
@@ -1458,9 +1456,9 @@ fn a_switch_seen_at_a_later_check_makes_the_wait_patient_from_its_own_start() {
 fn a_switch_during_the_log_flush_makes_the_last_check_run() {
     use api::reset::{after_log_flush, AfterFlush, RestartKind, SettleCheck, SettleWait};
     let mut wait = SettleWait::new(RestartKind::Requested, 1_000);
-    assert_eq!(wait.check(3_000, false, || false), SettleCheck::GaveUp);
+    assert_eq!(wait.check(11_000, false, || false), SettleCheck::GaveUp);
     // After the 50 ms flush: the switch is seen, the bound is the patient one.
-    let now = 3_050;
+    let now = 11_050;
     wait.patient_once_switched(true);
     let remaining = wait.remaining_ms(now);
     assert!(remaining > 0);
@@ -1472,7 +1470,7 @@ fn a_switch_during_the_log_flush_makes_the_last_check_run() {
     );
     // Without the switch the bound is still passed: the reset follows, as on a power cut.
     let mut wait = SettleWait::new(RestartKind::Requested, 1_000);
-    assert_eq!(wait.check(3_000, false, || false), SettleCheck::GaveUp);
+    assert_eq!(wait.check(11_000, false, || false), SettleCheck::GaveUp);
     wait.patient_once_switched(false);
     assert_eq!(wait.remaining_ms(now), 0);
     assert_eq!(after_log_flush(false, true, || false), AfterFlush::Reset);
@@ -1496,7 +1494,7 @@ fn a_factory_reset_after_the_flush_releases_condition_5() {
     let mut config = unit_with_unsaved_energy();
     let t_req = 1_000;
     let mut flush = EnergyFlush::default();
-    assert!(flush.holds(&mut config, t_req, flush_inputs(2_000)));
+    assert!(flush.holds(&mut config, t_req, flush_inputs(10_000)));
     config.factory_reset(t_req + 10);
     assert!(config.energy_save_pending(), "the meter stays dirty");
     assert!(!flush.holds(&mut config, t_req, flush_inputs(1_900)));
@@ -1513,7 +1511,7 @@ fn the_restart_flush_waits_for_the_other_conditions_to_clear() {
     let mut flush = EnergyFlush::default();
     let unclear = FlushInputs {
         others_clear: false,
-        ..flush_inputs(2_000)
+        ..flush_inputs(10_000)
     };
     assert!(!flush.holds(&mut config, t_req, unclear));
     assert_eq!(flush, EnergyFlush::Undecided);
@@ -1527,21 +1525,21 @@ fn the_restart_flush_waits_for_the_other_conditions_to_clear() {
         ..config.boot_settings()
     };
     config.observe_user(t_req + 5, &off, None);
-    assert!(!flush.holds(&mut config, t_req, flush_inputs(1_990)));
+    assert!(!flush.holds(&mut config, t_req, flush_inputs(9_990)));
     assert_eq!(flush, EnergyFlush::Undecided);
     let Some(Step::Run(op)) = config.poll_write(t_req + 5) else {
         panic!("the Off goes first")
     };
     assert_eq!(op.key(), RecordKey::User);
     config.done(t_req + 300, op.key(), true);
-    assert!(flush.holds(&mut config, t_req, flush_inputs(1_700)));
+    assert!(flush.holds(&mut config, t_req, flush_inputs(9_700)));
     assert_eq!(flush, EnergyFlush::Asked);
     // Too little of the bound left while the others are not clear: skipped.
     let mut config = unit_with_unsaved_energy();
     let mut flush = EnergyFlush::default();
     let late = FlushInputs {
         others_clear: false,
-        ..flush_inputs(1_399)
+        ..flush_inputs(4_999)
     };
     assert!(!flush.holds(&mut config, t_req, late));
     assert_eq!(flush, EnergyFlush::Skipped);
@@ -1616,8 +1614,13 @@ struct LastWrites {
     meter_ms: u64,
     op_ms: u64,
     row: config::HistoryResult,
-    /// An Off commanded this long after the first row starts.
+    /// An Off commanded this long after the first `off_during` starts.
     off_after_ms: Option<u64>,
+    off_during: &'static str,
+    /// The first write of the Off is refused.
+    off_refused: bool,
+    /// A settings store is in flight for this long after the request.
+    busy_ms: u64,
 }
 
 /// 10 s after the session closed.
@@ -1632,6 +1635,9 @@ impl LastWrites {
             op_ms,
             row: config::HistoryResult::Done,
             off_after_ms: None,
+            off_during: "row",
+            off_refused: false,
+            busy_ms: 0,
         }
     }
 
@@ -1640,12 +1646,14 @@ impl LastWrites {
         let mut started = Vec::new();
         let mut in_flight: Option<(u64, Step)> = None;
         let mut off_at_ms = u64::MAX;
-        for waited_ms in (0..=2_000).step_by(10) {
+        for waited_ms in (0..=api::reset::RESTART_WAIT_MS).step_by(10) {
             let now = T_REQ_MS + waited_ms;
             if let Some((_, step)) = in_flight.take_if(|(end, _)| *end <= now) {
                 match step {
                     Step::Run(op) => {
-                        self.config.done(now, op.key(), true);
+                        let refused =
+                            op.key() == RecordKey::User && std::mem::take(&mut self.off_refused);
+                        self.config.done(now, op.key(), !refused);
                     }
                     Step::History(_) => self.config.done_history(now, self.row),
                     Step::Report(_) => {}
@@ -1661,16 +1669,20 @@ impl LastWrites {
             }
             // The restart's check, then the turn of the `config` task that it wakes.
             let user_write = self.config.user_write_pending();
+            let busy = waited_ms < self.busy_ms;
             let inputs = api::reset::FlushInputs {
-                others_clear: in_flight.is_none(),
-                ..flush_inputs(2_000 - waited_ms)
+                others_clear: in_flight.is_none() && !busy,
+                ..flush_inputs(api::reset::RESTART_WAIT_MS - waited_ms)
             };
             let flush = self.flush.holds(&mut self.config, T_REQ_MS, inputs);
             let rows =
                 self.flush
                     .history_holds(&mut self.config, T_REQ_MS, now, inputs.remaining_ms);
-            if !(user_write || flush || rows || in_flight.is_some()) {
+            if !(user_write || flush || rows || busy || in_flight.is_some()) {
                 return (started, waited_ms);
+            }
+            if busy {
+                continue;
             }
             if let Some(step) = self.config.poll_write(now) {
                 let name = match &step {
@@ -1679,7 +1691,7 @@ impl LastWrites {
                     Step::History(_) => "row",
                     other => panic!("not expected here: {other:?}"),
                 };
-                if name == "row" {
+                if name == self.off_during {
                     if let Some(after_ms) = self.off_after_ms.take() {
                         off_at_ms = now + after_ms;
                     }
@@ -1693,7 +1705,7 @@ impl LastWrites {
                 in_flight = Some((now + took_ms, step));
             }
         }
-        (started, 2_000)
+        (started, api::reset::RESTART_WAIT_MS)
     }
 }
 
@@ -1710,8 +1722,8 @@ fn scenario_restart_asked_after_an_unplug() {
     let (started, waited_ms) = unit.run();
     assert_eq!(started[..3], [(0, "meter"), (50, "row"), (100, "row")]);
     let last = started.last().unwrap();
-    assert_eq!(*last, (600, "row"), "a call that never writes the row");
-    assert_eq!(waited_ms, 650);
+    assert_eq!(*last, (5_000, "row"), "a call that never writes the row");
+    assert_eq!(waited_ms, 5_050);
 }
 
 #[test]
@@ -1721,30 +1733,44 @@ fn a_session_that_cannot_be_stored_does_not_hold_the_restart() {
     assert_eq!(unit.run(), (vec![(0, "meter"), (50, "row")], 100));
 }
 
-/// The flush takes 600 ms, or a little more: 1400 ms are left, or less.
+/// The flush takes 5000 ms, or a little more: 5000 ms are left, or less.
 #[test]
 fn scenario_restart_with_little_time_left() {
-    let mut unit = LastWrites::new(600, 600);
-    assert_eq!(unit.run(), (vec![(0, "meter"), (600, "row")], 1_200));
-    let mut unit = LastWrites::new(610, 600);
-    assert_eq!(unit.run(), (vec![(0, "meter")], 610));
+    let mut unit = LastWrites::new(5_000, 600);
+    assert_eq!(unit.run(), (vec![(0, "meter"), (5_000, "row")], 5_600));
+    let mut unit = LastWrites::new(5_010, 600);
+    assert_eq!(unit.run(), (vec![(0, "meter")], 5_010));
 }
 
-/// At the slowest durations for which the flush is asked, 700 ms, the Off is stored just in time.
+/// The last row starts with 5000 ms left; with an Off behind it, both slow, the Off is just in time.
 #[test]
 fn scenario_off_during_the_last_write_before_a_restart() {
-    for off_after_ms in [10, 350, 700] {
-        let mut unit = LastWrites::new(600, 700);
+    for off_after_ms in [10, 1_250, 2_500] {
+        let mut unit = LastWrites::new(5_000, 2_500);
         unit.off_after_ms = Some(off_after_ms);
-        let started = vec![(0, "meter"), (600, "row"), (1_300, "user")];
-        assert_eq!(unit.run(), (started, 2_000), "{off_after_ms}");
+        let started = vec![(0, "meter"), (5_000, "row"), (7_500, "user")];
+        assert_eq!(unit.run(), (started, 10_000), "{off_after_ms}");
         assert!(!unit.config.user_write_pending());
     }
 }
 
+/// `m4-restart-waits` D2: the slowest meter store measured (3300 ms), asked at the last moment, an
+/// Off commanded at its end and the first write of that Off refused: the Off is still stored.
+#[test]
+fn an_off_behind_a_slow_meter_store_is_stored_before_the_restart() {
+    let mut unit = LastWrites::new(3_300, 250);
+    unit.busy_ms = 5_000;
+    unit.off_during = "meter";
+    unit.off_after_ms = Some(3_290);
+    unit.off_refused = true;
+    let started = vec![(5_000, "meter"), (8_300, "user"), (9_550, "user")];
+    assert_eq!(unit.run(), (started, 9_800));
+    assert!(!unit.config.user_write_pending());
+}
+
 /// `scenario_restart_with_little_time_left`, to the millisecond, and a permission used too late.
 #[test]
-fn the_permission_of_a_restart_ends_1400_ms_before_its_limit() {
+fn the_permission_of_a_restart_ends_5_s_before_its_limit() {
     use api::reset::EnergyFlush;
     let due = || {
         let mut config = unit_with_a_closed_session();
@@ -1754,15 +1780,15 @@ fn the_permission_of_a_restart_ends_1400_ms_before_its_limit() {
     };
     let now = 400_010;
     for (remaining_ms, start_ms, allowed) in [
-        (1_399, now, false),
-        (1_400, now, true),
-        (1_400, now + 1, false),
-        (2_000, now + 600, true),
-        (2_000, now + 601, false),
+        (4_999, now, false),
+        (5_000, now, true),
+        (5_000, now + 1, false),
+        (10_000, now + 5_000, true),
+        (10_000, now + 5_001, false),
     ] {
         let mut config = due();
         let holds = EnergyFlush::Skipped.history_holds(&mut config, now, now, remaining_ms);
-        assert_eq!(holds, remaining_ms >= 1_400);
+        assert_eq!(holds, remaining_ms >= 5_000);
         let step = config.poll_write(start_ms);
         assert_eq!(step.is_some(), allowed, "{remaining_ms} {start_ms}");
         if !allowed {
@@ -1771,7 +1797,7 @@ fn the_permission_of_a_restart_ends_1400_ms_before_its_limit() {
     }
     // Not before the flush is decided, nor while it is waited for.
     let mut config = due();
-    assert!(!EnergyFlush::Undecided.history_holds(&mut config, now, now, 2_000));
+    assert!(!EnergyFlush::Undecided.history_holds(&mut config, now, now, 10_000));
     assert!(config.poll_write(now).is_none());
 }
 

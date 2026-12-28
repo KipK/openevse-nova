@@ -45,7 +45,7 @@ F1 and F3 contradict each other: with a low heap, an Off answered just before a 
 | Every write fails, a user write is due | Tried again every second, then a restart at 10,000 ms with the last stored values, as today at 2,000 ms |
 | Storage read-only | No meter save, no history step; the rest as today |
 | The `config` task is stuck | Restart at 10,000 ms; the watchdog acts as today if a core stops |
-| Optional write with less than 5,000 ms left | Not started: at most 300 s of energy lost; a session whose close was not saved closes again after the restart, one whose close was saved is lost |
+| Optional write with less than 5,000 ms left | Not asked for by the restart (one asked for earlier, or a periodic meter save, can still start behind another store, as before): at most 300 s of energy lost; a session whose close was not saved closes again after the restart, one whose close was saved is lost |
 | Commands keep arriving during the wait | Each is stored; the limit does not move |
 | Factory reset, image mark or controller restart in progress | Holds as today; the limit starts again at their end |
 | Power cut during the wait | As any power cut |
@@ -53,5 +53,5 @@ F1 and F3 contradict each other: with a low heap, an Off answered just before a 
 ## Risks / Trade-offs
 
 - [With a failed storage the user waits 10 s after "Nova is restarting"] → rare, and the storage warning is already shown.
-- [L2 tests whose delays sit just above 2,000 ms would pass without testing anything] → each delay is raised above 10,000 ms and the test is seen failing without the rule it checks (tasks 2.1 and 2.2).
+- [L2 tests whose delays sit just above 2,000 ms would pass without testing anything] → the delays that must outlast the limit are raised above 10,000 ms (task 2.1).
 - [The bound of 5,000 ms is provisional in `config`] → D2 rests on the measured 3,287 ms, not on that bound alone.
