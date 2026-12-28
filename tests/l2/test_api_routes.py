@@ -67,7 +67,7 @@ READS = {
     "installer/controller/display": "display_type",
     "installer/led": "rest_delay_s",
     "installer/display-text": "display_text",
-    "installer/rfid": "remote_start",
+    "installer/rfid": "record_ok",
 }
 
 ANY = object()  # a field that must be there, whatever its value
