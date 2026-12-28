@@ -48,7 +48,7 @@ const hasSession = () => !!sessionStorage.length;
 const topics = (names: string[]) => Object.fromEntries(names.map(name => [name + '_topic', '']));
 const gridInputs = ['grid_power', 'grid_voltage', 'grid_current_l1', 'grid_current_l2', 'grid_current_l3', 'grid_power_limit'];
 const documents: Record<string, Json> = {
-  [api + 'schedule']: { enabled: false, slots: [], sun_outside: false, goal_wh: null, time_zone: null },
+  [api + 'schedule']: { enabled: false, slots: [], sun_outside: false, goal_wh: null, random_start_min: 0, time_zone: null },
   [root + 'solar']: { enabled: false, reference: 'grid', accepted_grid_power_w: 0, hold_s: 300, battery: 'none', refresh_delay_s: 90 },
   [root + 'shedding']: { enabled: true, power_limit_w: 9000, current_limit_ma: null, refresh_delay_s: 90, fallback: 'stop', rise_filter_s: 60 },
   [root + 'vehicle']: {

@@ -11,7 +11,15 @@ Vous pouvez programmer jusqu’à six plages horaires sans mot de passe.
 3. Vérifiez le **Fuseau horaire**, appuyez sur **Enregistrer** et contrôlez l’heure affichée.
 4. Sur l’écran **Charge**, choisissez **Programmé**.
 
-Branchez la voiture quand vous voulez. L’écran indique le prochain départ. La charge commence dans la minute qui suit l’heure prévue et s’arrête en fin de plage. Si l’heure de fin est identique ou antérieure au début, la plage finit le lendemain.
+Branchez la voiture quand vous voulez. L’écran indique le prochain départ. La charge commence dans la minute qui suit l’heure affichée et s’arrête en fin de plage. Si l’heure de fin est identique ou antérieure au début, la plage finit le lendemain.
+
+## Pas tous à la même minute
+
+**Départ aléatoire (min)** retarde le début de chaque plage de quelques minutes, tirées au hasard, pour que toutes les bornes ne démarrent pas ensemble au début des heures creuses. Saisissez le retard le plus long, jusqu’à 60, puis **Enregistrer** ; 0 le désactive.
+
+Exemple : avec 30 et une plage à partir de 22:00, la charge peut commencer à 22:17 une nuit et à 22:04 la suivante. L’écran **Charge** affiche l’heure réelle. Le **Boost** démarre toujours tout de suite.
+
+La plage finit toujours à la même heure. Une plage courte laisse alors moins de temps, et un objectif peut ne pas être atteint.
 
 ## Le soleil le jour, un complément la nuit
 

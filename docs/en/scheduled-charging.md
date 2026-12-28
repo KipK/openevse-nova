@@ -11,7 +11,15 @@ Set up to six time slots without a password.
 3. Check **Time zone**, tap **Save** and check the displayed charger time.
 4. On the **Charging** screen, choose **Scheduled**.
 
-Plug in whenever you like. The screen shows the next start time. Charging starts within a minute of that time and stops at the end of the slot. An end time at or before the start time means the slot ends the next day.
+Plug in whenever you like. The screen shows the next start time. Charging starts within a minute of the time shown and stops at the end of the slot. An end time at or before the start time means the slot ends the next day.
+
+## Not everyone at the same minute
+
+**Random start (min)** delays the start of each slot by a few minutes, chosen at random, so that all chargers do not start together when off-peak rates begin. Enter the longest delay, up to 60, then **Save**; 0 turns it off.
+
+Example: with 30 and a slot from 22:00, charging may start at 22:17 one night and 22:04 the next. The **Charging** screen shows the real time. **Boost** still starts at once.
+
+The slot still ends at the same time. A short slot then leaves less time, and a goal may not be reached.
 
 ## Sun by day, top-up at night
 

@@ -19,11 +19,11 @@
 {/snippet}
 
 <!-- The rows of a settings form: a label with its "?", the control, one short line. -->
-{#snippet numberField(id: string, topic: Topic, label: string, hint: string, value: number | null | undefined,
+{#snippet numberField(id: string, topic: Topic | undefined, label: string, hint: string, value: number | null | undefined,
   disabled: boolean, invalid: boolean, edit: (value: number | null) => void, step: number = 1)}
   <div class="with-help">
     <label for={id}>{label}</label>
-    <Help {topic} {label} />
+    {#if topic}<Help {topic} {label} />{/if}
   </div>
   <input {id} type="number" {step} min="0" inputmode="decimal" {disabled} value={value ?? ''} aria-invalid={invalid}
     aria-describedby={invalid ? `${id}-hint ${id}-error` : id + '-hint'}

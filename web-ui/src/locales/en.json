@@ -752,6 +752,8 @@
   "schedule.remove": "Remove slot {number}",
   "schedule.remove_short": "Remove",
   "schedule.goal": "Stop at a goal",
+  "schedule.random_start": "Random start (min)",
+  "schedule.random_start_hint": "Delays each start by a random time, up to this value. 0: off.",
   "schedule.sun_outside": "Charge with the sun outside the slots",
   "schedule.zone": "Time zone",
   "schedule.irregular": "This zone changes its time on no fixed date: save again after each change.",

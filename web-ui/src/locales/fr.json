@@ -752,6 +752,8 @@
   "schedule.remove": "Supprimer la plage {number}",
   "schedule.remove_short": "Supprimer",
   "schedule.goal": "S’arrêter à un objectif",
+  "schedule.random_start": "Départ aléatoire (min)",
+  "schedule.random_start_hint": "Retarde chaque départ d’une durée au hasard, jusqu’à cette valeur. 0 : désactivé.",
   "schedule.sun_outside": "Charger au soleil hors des plages",
   "schedule.zone": "Fuseau horaire",
   "schedule.irregular": "Ce fuseau change d’heure sans date fixe : enregistrez à nouveau après chaque changement.",

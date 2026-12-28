@@ -7,6 +7,8 @@ fresh unit per test.
   server that never answers, then no server set: a slot that lasts all day starts nothing, a Boost does.
 - 6.2: a restart of Nova and a power cut of both, in a slot, outside the slots and during a Boost.
 - 6.3: the flash writes over a slot start, a slot end and a Boost, against the same charge in mode Normal.
+- m3-schedule-random-start 1.8: a delayed start with a restart of Nova in the middle, MQTT included (skipped without
+  NOVA_L2_MQTT=1: a Mosquitto broker on the host, `mqtt_support.py`).
 - The worst command of core 1 (`slots_run_worst_us`) with six daily slots in a zone with summer time, recorded in
   `artifacts/schedule/figures.txt`.
 
@@ -16,7 +18,7 @@ waits. A start goes through the 30 s resume dwell, so `$FE` leaves about 30 s af
 L1 (crates/evse-core). A power cut is that of
 `test_session_limit.py`: esp-emu held in reset while the relay reboots the controller.
 
-About 35 min, the slots count in real time. L2 evidence only: an emulated chip, a simulated controller and a Python
+About 45 min, the slots count in real time. L2 evidence only: an emulated chip, a simulated controller and a Python
 time server; nothing here is hardware (L3, tasks 7.x).
 Needs NOVA_L2_HTTP=1, NOVA_L2_CONTROL=1, NOVA_L2_AUGMENT=1 and NOVA_L2_SNTP=1 (ci-run.sh sets all four for `nova`),
 esp32s3 only. Logs in `artifacts/schedule/`.
@@ -31,6 +33,8 @@ from pathlib import Path
 import pytest
 
 from console_support import api, emu_log, sim, stats, stats_reset, try_state, wait_kind
+from mqtt_support import BASE, Broker
+from mqtt_support import nvs_args as mqtt_nvs_args
 from ota_chain import ChainEmu, control_frames, sim_state, wait_confirmed, wait_lock_released
 from sntp_server import SntpServer
 from test_energy_meter import _first_state_after_boot
@@ -65,6 +69,14 @@ SIX_SLOTS = ((60, 120), (300, 360), (540, 600), (780, 840), (1020, 1080), (1260,
 START_S = 55
 EVERY_DAY = 127
 WEEK_MINUTES = 7 * 1440
+NO_SCHEDULE = {"enabled": False, "slots": [], "sun_outside": False, "goal_wh": None, "random_start_min": 0,
+               "time_zone": None}
+# The random start window, and the shortest delay that leaves time for a restart in its middle.
+WINDOW_MIN = 6
+SHORTEST_DELAY_MIN = 3
+IN_SLOT_TOPIC = f"{BASE}/schedule_in_slot"
+# The least time between the end of a delay and `$FE`: the 30 s resume dwell, less the step of the host's polls.
+LEAST_DWELL_S = 28
 CONNECTED = 2  # the simulator's state with a vehicle that does not ask for charge
 STORED = "config: UserStored"
 # How long a unit is watched to send nothing: past the 30 s minimum off time, so a resume would have been sent.
@@ -76,11 +88,11 @@ def _artifacts(name: str) -> Path:
 
 
 @contextlib.contextmanager
-def _unit(name: str, behaviour: str = "good"):
+def _unit(name: str, behaviour: str = "good", nvs: tuple[str, ...] = ()):
     """A charging unit with the responder stored as its time server. Yields the unit and the responder."""
     with SntpServer(PORT, [behaviour]) as server, \
             chain_unit(Path(os.environ.get("NOVA_L2_IMAGE", "")), _artifacts(name), emu_timeout="1800s",
-                       nvs_args=("--sntp-server", GATEWAY)) as unit:
+                       nvs_args=("--sntp-server", GATEWAY, *nvs)) as unit:
         wait_confirmed(ChainEmu(unit))  # a reset before the image mark would roll back; energy writes wait for it
         wait_lock_released(ChainEmu(unit), 90)
         wait_kind(unit, "charging", CHARGE_WAIT_S, "the first charge")
@@ -102,9 +114,10 @@ def _wait_stored(unit, offset: int) -> None:
     wait_until(lambda: STORED in emu_log(unit)[offset:], timeout_s=45, what="the user record stored", step_s=0.5)
 
 
-def _put(unit, slots, zone: dict = UTC, goal_wh: int | None = None) -> None:
+def _put(unit, slots, zone: dict = UTC, goal_wh: int | None = None, random_start_min: int = 0) -> None:
     """The schedule on, with `slots` (start and end as minutes of the local day) every day."""
-    body = {"enabled": True, "sun_outside": False, "goal_wh": goal_wh, "random_start_min": 0, "time_zone": zone,
+    body = {"enabled": True, "sun_outside": False, "goal_wh": goal_wh, "random_start_min": random_start_min,
+            "time_zone": zone,
             "slots": [{"days": EVERY_DAY, "start_minute": s, "end_minute": e} for s, e in slots]}
     status, doc = api(unit, "PUT", SCHEDULE, body)
     assert (status, doc) == (200, body), (status, doc)
@@ -287,6 +300,99 @@ def test_scenario_no_answer_then_no_server_waits_then_boost():
         assert _state(unit)["schedule"]["in_slot"] is None
         _command(unit, STOP_BOOST, {})
         assert _waiting(unit)["boost"] is None
+
+
+# ---- random start (m3-schedule-random-start 1.8) -----------------------------------------------------------------
+
+def _delayed_start(unit) -> tuple[int, int]:
+    """Tries starts until one is delayed by SHORTEST_DELAY_MIN or more: the delay of a start follows from the unit's
+    identifier and cannot be chosen. Returns the planned start and the delayed one, Unix times of whole minutes."""
+    base, delays = _minutes_ahead(2), []
+    for attempt in range(12):
+        # Off between two tries, so that the state never shows the answer of the try before.
+        assert api(unit, "PUT", SCHEDULE, NO_SCHEDULE) == (200, NO_SCHEDULE)
+        _wait_state(unit, lambda s: s["schedule"]["next_minute"] is None, 30, "no schedule")
+        start = base + 60 * attempt
+        _put(unit, [_slot(start, 20)], random_start_min=WINDOW_MIN)
+        schedule = _wait_state(unit, lambda s: s["schedule"]["next_minute"] is not None, 30, "the next change")["schedule"]
+        delay = (schedule["next_minute"] - _week_minute(start)) % WEEK_MINUTES
+        assert schedule["in_slot"] is False and delay <= WINDOW_MIN, (schedule, _week_minute(start))
+        delays.append(delay)
+        if delay >= SHORTEST_DELAY_MIN:
+            print(f"delays of the starts tried, min: {delays}")
+            return start, start + 60 * delay
+    raise AssertionError(f"no start delayed by {SHORTEST_DELAY_MIN} min or more: {delays}")
+
+
+def _delayed(schedule: dict) -> tuple[bool | None, int]:
+    """`in_slot`, and the next change as a minute of the week (the state counts past the week's end)."""
+    return schedule["in_slot"], schedule["next_minute"] % WEEK_MINUTES
+
+
+def _values(sub, mark: int) -> list[str]:
+    return [m.payload for m in sub.since(mark, IN_SLOT_TOPIC)]
+
+
+def _firmware_figures(unit, what: str) -> None:
+    read = stats(unit)
+    stack, heap = read["stack"], read["heap"]
+    figures = {"random_start": what, "main_stack_free": stack["main_total"] - stack["main_used"], "stack": stack,
+               "heap_free": heap["free"], "heap_lowest": heap["min_free"]}
+    print(figures)
+    with _artifacts("figures.txt").open("a") as f:
+        f.write(json.dumps(figures) + "\n")
+
+
+@pytest.mark.skipif(os.environ.get("NOVA_L2_MQTT") != "1", reason="NOVA_L2_MQTT not set")
+def test_scenario_delayed_start_with_a_restart():
+    """Spec "Restart during the delay", "During the delay" and "Random delay of a start": a slot whose start is delayed
+    by 3 min or more, and a restart of Nova during the delay. The next change is the same before and after it, `$FE`
+    leaves at the end of the delay and not before, and MQTT gives `schedule_in_slot` `OFF` until then."""
+    with Broker() as home, home.subscribe(f"{BASE}/#") as sub:
+        with _unit("random-start", nvs=tuple(mqtt_nvs_args(home)[0])) as (unit, _):
+            _clock_known(unit)
+            planned, delayed = _delayed_start(unit)
+            planned_min, delayed_min = _week_minute(planned), _week_minute(delayed)
+            mark = sub.mark()
+            offset = len(emu_log(unit))
+            _set_mode(unit, "scheduled")
+            assert _delayed(_waiting(unit)["schedule"]) == (False, delayed_min)
+            sub.wait(IN_SLOT_TOPIC, "OFF", timeout_s=60)
+
+            # The restart, once the planned start has passed.
+            schedule = _wait_state(unit, lambda s: (s["schedule"]["now_minute"] - planned_min) % WEEK_MINUTES < 5,
+                                   planned - time.time() + 90, "the planned start")["schedule"]
+            assert _delayed(schedule) == (False, delayed_min), schedule
+            assert "FE" not in _frames(unit, offset), _frames(unit, offset)
+            _firmware_figures(unit, "before the restart")
+            restarted = sub.mark()
+            offset = _restart(unit)
+            _slots_read(unit)
+            schedule = _waiting(unit)["schedule"]
+            assert _delayed(schedule) == (False, delayed_min), schedule
+            assert (schedule["now_minute"] - planned_min) % WEEK_MINUTES < (delayed - planned) // 60, schedule
+            sub.wait(IN_SLOT_TOPIC, "OFF", mark=restarted, timeout_s=60)
+
+            until = time.monotonic() + delayed - time.time() + 90
+            while True:
+                # The frames and the topic first: with the delay still running after them, neither was too early.
+                frames, published = _frames(unit, offset), _values(sub, mark)
+                schedule = _state(unit)["schedule"]
+                if schedule["in_slot"]:
+                    break
+                assert _delayed(schedule) == (False, delayed_min), schedule
+                assert "FE" not in frames and set(published) == {"OFF"}, (frames, published)
+                assert time.monotonic() < until, "the delay never ended"
+                time.sleep(1)
+            ended = time.monotonic()
+            assert schedule["now_minute"] == delayed_min, (schedule, delayed_min)
+            wait_until(lambda: "FE" in _frames(unit, offset), timeout_s=START_S, what="`$FE`", step_s=0.5)
+            dwell_s = time.monotonic() - ended
+            assert dwell_s >= LEAST_DWELL_S, f"`$FE` {dwell_s:.1f} s after the end of the delay"
+            wait_kind(unit, "charging", START_S, "the delayed charge")
+            sub.wait(IN_SLOT_TOPIC, "ON", mark=restarted, timeout_s=30)
+            print(f"delay {(delayed - planned) // 60} min, `$FE` {dwell_s:.1f} s after its end")
+            _firmware_figures(unit, "after the delayed start")
 
 
 # ---- 6.2 ---------------------------------------------------------------------------------------------------------

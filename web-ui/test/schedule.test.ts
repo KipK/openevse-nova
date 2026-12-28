@@ -20,8 +20,8 @@ const paris = {
   },
 };
 const night = { days: 127, start_minute: 1320, end_minute: 360 };
-const empty: ScheduleDocument = { enabled: false, slots: [], sun_outside: false, goal_wh: null, time_zone: null };
-const on: ScheduleDocument = { enabled: true, slots: [night], sun_outside: false, goal_wh: 15000, time_zone: paris };
+const empty: ScheduleDocument = { enabled: false, slots: [], sun_outside: false, goal_wh: null, random_start_min: 0, time_zone: null };
+const on: ScheduleDocument = { enabled: true, slots: [night], sun_outside: false, goal_wh: 15000, random_start_min: 0, time_zone: paris };
 
 beforeEach(() => {
   // Before the fake timers: they put their own Intl in place, which reads this one.
@@ -104,7 +104,7 @@ describe('the Schedule page', () => {
     expect(screen.getByRole<HTMLSelectElement>('combobox', { name: 'Time zone' }).value).toBe('Europe/Paris');
     answer();
     await click('Save');
-    expect(sent()).toEqual([{ enabled: true, slots: [night], sun_outside: false, goal_wh: null, time_zone: paris }]);
+    expect(sent()).toEqual([{ enabled: true, slots: [night], sun_outside: false, goal_wh: null, random_start_min: 0, time_zone: paris }]);
     expect(screen.getByText('Saved and applied.')).toBeTruthy();
     await send(state('charging', snapshot => { snapshot.schedule = { ...stateFixture('scheduleInSlot').schedule, rev: 2 }; }));
     history.replaceState(null, '', '#charge');
@@ -222,6 +222,31 @@ describe('the Schedule page', () => {
     expect(screen.queryByRole('button', { name: 'Clear the schedule' })).toBeNull();
   });
 
+  it('scenario_window_out_of_range', async () => {
+    await page(on);
+    const field = screen.getByLabelText('Random start (min)');
+    for (const typed of ['61', '-1', '1.5', '']) {
+      await fireEvent.input(field, { target: { value: typed } });
+      expect(screen.getByText('Choose between 0 and 60.')).toBeTruthy();
+      expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Save' }).disabled).toBe(true);
+    }
+    expect(sent()).toEqual([]);
+    await fireEvent.input(field, { target: { value: '60' } });
+    expect(screen.queryByText('Choose between 0 and 60.')).toBeNull();
+    answer();
+    await click('Save');
+    expect(sent()[0]!.random_start_min).toBe(60);
+  });
+
+  it('scenario_schedule_cleared', async () => {
+    await page({ ...on, random_start_min: 30 });
+    expect(screen.getByLabelText<HTMLInputElement>('Random start (min)').value).toBe('30');
+    fake.http.on('PUT', SCHEDULE, json(200, empty));
+    await click('Clear the schedule');
+    await click('Erase');
+    expect(sent()[0]!.random_start_min).toBe(0);
+  });
+
   it('turns off without sending hidden edits', async () => {
     await page(on);
     await fireEvent.change(screen.getByLabelText('Start'), { target: { value: '12:30' } });
@@ -315,6 +340,13 @@ describe('the Charge screen in mode Scheduled', () => {
     expect(screen.getByRole('button', { name: 'Boost' }).className).toContain('accent');
     expect(document.querySelector('.main-action')!.className).toContain('plain');
     expect(screen.queryByText(/Resumes in/)).toBeNull();
+  });
+
+  // 22:05 and 21:00 on a Monday, the start of 22:00 delayed to 22:17: the charger reports the delayed one.
+  it.each([['during_the_delay', 1325], ['before_the_slot', 1260]])('scenario_%s', async (_, now) => {
+    await charge('scheduleWaiting', snapshot => { Object.assign(snapshot.schedule, { now_minute: now, next_minute: 1337 }); },
+      { ...on, random_start_min: 30 });
+    expect(banner()).toContain('Charging starts at 22:17. Boost charges now.');
   });
 
   it('scenario_tomorrow_or_later', async () => {

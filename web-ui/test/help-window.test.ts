@@ -128,7 +128,7 @@ describe('the "?" buttons', () => {
     expect([...new Set(used.map(([, topic]) => topic))].sort()).toEqual([...topics].sort());
     for (const [, topic] of used) fake.http.on('GET', raw(topic, 'en'), text(200, help(`About ${topic}.`)));
     fake.http.on('GET', '/api/v1/schedule', json(200, {
-      enabled: true, slots: [{ days: 127, start_minute: 1320, end_minute: 360 }], sun_outside: false, goal_wh: 15000, time_zone: null,
+      enabled: true, slots: [{ days: 127, start_minute: 1320, end_minute: 360 }], sun_outside: false, goal_wh: 15000, random_start_min: 0, time_zone: null,
     }));
     // Mode Solar offers Boost, which has its own "?".
     await start('#measurements', { state: { ...stateFixture('sheddingActive'), mode: 'solar' } });

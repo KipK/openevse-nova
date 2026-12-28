@@ -11,6 +11,8 @@ export type ScheduleDocument = {
   slots: Slot[];
   sun_outside: boolean;
   goal_wh: number | null;
+  /** Minutes, 0 is off. Null only while its field is empty: such a document is not sent. */
+  random_start_min: number | null;
   time_zone: Zone | null;
 };
 export type ScheduleState = {
@@ -22,7 +24,7 @@ export type ScheduleState = {
   next_minute: number | null;
 };
 
-export const emptySchedule: ScheduleDocument = { enabled: false, slots: [], sun_outside: false, goal_wh: null, time_zone: null };
+export const emptySchedule: ScheduleDocument = { enabled: false, slots: [], sun_outside: false, goal_wh: null, random_start_min: 0, time_zone: null };
 
 const PATH = '/api/v1/schedule';
 

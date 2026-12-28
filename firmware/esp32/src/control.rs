@@ -64,7 +64,10 @@ fn now_ms() -> u64 {
 /// Never inlined: the `Charger` is built on the stack, see `config_task::load`.
 #[inline(never)]
 pub fn build(config: &ConfigManager, hint: Option<StartHint>) -> &'static mut Charger {
-    let mut charger = Charger::new(config.charger_config(), config.boot_settings());
+    let mut charger_config = config.charger_config();
+    let [a, b, c] = crate::storage::device_id();
+    charger_config.schedule_seed = u32::from_be_bytes([0, a, b, c]);
+    let mut charger = Charger::new(charger_config, config.boot_settings());
     if let Some(hint) = hint {
         charger = charger.with_start_hint(hint, now_ms());
     }

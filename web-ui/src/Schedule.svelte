@@ -2,7 +2,7 @@
   import { tick, untrack } from 'svelte';
   import { amount, energies, kwh } from './Amount.svelte';
   import Help from './Help.svelte';
-  import InstallerForm, { optionSwitch, resourceEnd, resourceLoading } from './InstallerForm.svelte';
+  import InstallerForm, { numberField, optionSwitch, resourceEnd, resourceLoading } from './InstallerForm.svelte';
   import type { createConnection } from './lib/connection.svelte';
   import { t } from './lib/i18n.svelte';
   import {
@@ -49,7 +49,11 @@
     }
   });
   const now = $derived(snapshot?.schedule?.now_minute);
-  const incomplete = $derived(!!form?.enabled && (!form.slots.length || form.slots.some(slot => !slot.days)));
+  const badStart = $derived.by(() => {
+    const minutes = form?.random_start_min;
+    return !(Number.isInteger(minutes) && minutes! >= 0 && minutes! <= 60);
+  });
+  const incomplete = $derived(!!form?.enabled && (!form.slots.length || form.slots.some(slot => !slot.days) || badStart));
 
   function edit(change: Partial<ScheduleDocument>) {
     form = { ...form!, ...change };
@@ -171,6 +175,12 @@
       {/each}
       {#if form.slots.length < MAX_SLOTS}
         <button id="schedule-add" type="button" {disabled} onclick={addSlot}>{t('schedule.add')}</button>
+      {/if}
+
+      {@render numberField('schedule-random', undefined, t('schedule.random_start'), t('schedule.random_start_hint'),
+        form.random_start_min, disabled, badStart, minutes => edit({ random_start_min: minutes }))}
+      {#if badStart}
+        <p id="schedule-random-error" data-error role="status">{t('ctl.err_range', { min: '0', max: '60' })}</p>
       {/if}
 
       <div class="with-help">

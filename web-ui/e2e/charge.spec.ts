@@ -369,7 +369,7 @@ test('scenario_smallest_phone, four modes and Boost in French with every warning
 });
 
 const storedSchedule = {
-  enabled: true, slots: Array(6).fill({ days: 127, start_minute: 1320, end_minute: 360 }), sun_outside: true, goal_wh: 15000,
+  enabled: true, slots: Array(6).fill({ days: 127, start_minute: 1320, end_minute: 360 }), sun_outside: true, goal_wh: 15000, random_start_min: 30,
   time_zone: { name: 'Europe/Paris', offset_min: 60, summer: null },
 };
 
@@ -506,7 +506,7 @@ test.describe('the time zone, with the real clock of the browser', () => {
   test.use({ timezoneId: 'Europe/Paris' });
 
   test('scenario_first_use_in_france', async ({ page }) => {
-    const empty = { enabled: false, slots: [], sun_outside: false, goal_wh: null, time_zone: null };
+    const empty = { enabled: false, slots: [], sun_outside: false, goal_wh: null, random_start_min: 0, time_zone: null };
     const sent: { time_zone: unknown }[] = [];
     await page.route('**/api/v1/schedule', route => {
       if (route.request().method() === 'PUT') sent.push(route.request().postDataJSON());
