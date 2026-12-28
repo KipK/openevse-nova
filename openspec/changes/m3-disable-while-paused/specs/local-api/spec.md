@@ -1,12 +1,16 @@
 ## ADDED Requirements
 
-### Requirement: Option to disable while paused in the API
-`GET` and `PUT /api/v1/installer/pause` SHALL read and store `disable_controller`, with an installer session. In the state, a pause of Nova with the controller disabled SHALL keep its status "paused" and its cause; `vehicle_connected` SHALL be null.
+### Requirement: Wake option in the API
+`GET` and `PUT /api/v1/installer/wake` SHALL read and store `wake_vehicle`, true or false, and answer the document as stored. The route SHALL belong to the page Vehicle. A change SHALL increase `installer.system_rev`, and no stream message SHALL carry the field.
 
-#### Scenario: Paused and disabled
-- **WHEN** the user paused the charge and Nova disabled the controller
-- **THEN** the status is paused by the user, not "disabled", and `vehicle_connected` is null
+#### Scenario: Stored
+- **WHEN** an installer session puts {"wake_vehicle": true}
+- **THEN** the response is 200 with the same document, the next resume uses it without a restart of Nova, and every stream client receives a higher `installer.system_rev`
 
-#### Scenario: Without a session
-- **WHEN** a client without an installer session puts the option
-- **THEN** the response is 401 and nothing changes
+#### Scenario: Page protected
+- **WHEN** the page Vehicle is protected and a client without a session reads or writes the resource
+- **THEN** the response is 401 "unauthorized" and nothing changes
+
+#### Scenario: Write failed
+- **WHEN** the write fails
+- **THEN** the response is 503 "storage_error" and the option before stays in force

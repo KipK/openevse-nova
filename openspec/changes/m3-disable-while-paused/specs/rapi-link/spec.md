@@ -1,10 +1,10 @@
 ## MODIFIED Requirements
 
 ### Requirement: Run state reconciliation
-Nova SHALL pause with `$FS` to match a pause target, re-sent at most once per 1000 ms while the controller is observed active after it. Nova SHALL resume with `$FE` only for a run target marked wake, once its current is applied and the boot lock released, while the controller sleeps (0xFE) or was paused by Nova. Nova SHALL send neither `$FS` nor `$FE` to a disabled (0xFF) or faulted controller, SHALL NOT send `$FD` (exception for both: `disabled-pause`), and SHALL NOT attempt to clear a fault.
+Nova SHALL pause with `$FS` to match a pause target, re-sent at most once per 1000 ms while the controller is observed active after it. It SHALL resume with `$FE` only for a run target marked wake, once its current is applied and the boot lock released, while the controller sleeps (0xFE) or was paused by Nova. Except as `vehicle-wake` says, it SHALL send no `$FD`, and neither `$FS` nor `$FE` to a disabled controller (0xFF). It SHALL send neither to a faulted one, nor try to clear a fault.
 
 #### Scenario: Pause requested
-- **WHEN** the target becomes "pause", the controller state is 0x03 and the option of `disabled-pause` is off
+- **WHEN** the target becomes "pause" and the controller state is 0x03
 - **THEN** `$FS` is sent and `$FD` is never sent
 
 #### Scenario: Controller fault
@@ -32,16 +32,16 @@ Nova SHALL pause with `$FS` to match a pause target, re-sent at most once per 10
 - **THEN** `$FE` is sent once in the same generation
 
 #### Scenario: Disabled controller is left alone
-- **WHEN** the controller reports state 0xFF without a `$FD` from Nova, and the target is "pause", then "run at 16 A" with wake
+- **WHEN** the controller reports state 0xFF, not from a `$FD` of `vehicle-wake`, and the target is "pause", then "run at 16 A" with wake
 - **THEN** neither `$FS` nor `$FE` is sent
 
 ### Requirement: Link output invariants
-For any sequence of inputs, every `$SC <n> V` SHALL have n ≤ the target current in force when sent; no `$FE` SHALL be sent unless the target in force is a fresh current-generation run target marked wake; no `$FS` SHALL be sent from another generation's target (except the immediate re-send after `$AB`); no `$FD` SHALL be sent unless `disabled-pause` allows it; every `$SY a b` SHALL have a = configured interval and b = 6.
+For any sequence of inputs, every `$SC <n> V` SHALL have n ≤ the target current in force when sent; no `$FE` SHALL be sent unless the target in force is a fresh current-generation run target marked wake; no `$FS` SHALL be sent from another generation's target (except the immediate re-send after `$AB`); no `$FD` SHALL be sent unless `vehicle-wake` allows it; every `$SY a b` SHALL have a = configured interval and b = 6.
 
 #### Scenario: Random operation sequences
 - **WHEN** random byte streams, ticks, targets (hold, plain, wake), generations, feature requests and controller boots (also split: serial port open, `$AT 00`, `$AB`, with frames buffered until `$AB`) are applied
-- **THEN** every invariant holds, no pulse is sent while down or with a stale target, and no `$SY 165` or `$SY 0 x` is ever emitted, nor any `$FD` while the option is off
+- **THEN** every invariant holds, no pulse is sent while down or with a stale target, and no `$SY 165` or `$SY 0 x` is ever emitted, nor any `$FD` while the wake option is off
 
-#### Scenario: Random operation sequences with the option on
-- **WHEN** the same inputs are applied with the option of `disabled-pause` on
-- **THEN** every invariant holds, and each `$FD` follows a reading of state 0xFE with the relay open, with no `$FE` between them
+#### Scenario: Random operation sequences with the wake option on
+- **WHEN** the same inputs are applied with the wake option on
+- **THEN** every invariant holds, each `$FD` is the next frame after a `$GS` answer that shows state 0xFE with the relay open, and no `$FE` follows a `$FD` within 5000 ms
