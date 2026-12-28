@@ -631,8 +631,8 @@ impl Charger {
     }
 
     /// The access policy, the reader's health and a tap (`m4-rfid` D2, D7): core 1 gives what core 0
-    /// shares at every control turn and before each command. A change of the policy or a removed
-    /// badge ends the permission in this call, before the tap is judged. Returns what the tap did.
+    /// shares at every control turn and before each command. A change of the flags or a removed
+    /// badge ends the permission that depends on it in this call, before the tap is judged. Returns what the tap did.
     pub fn observe_rfid(&mut self, now_ms: u64, input: &RfidInput) -> Option<TapEffect> {
         self.begin(now_ms);
         let moved = self.rfid.take(input);

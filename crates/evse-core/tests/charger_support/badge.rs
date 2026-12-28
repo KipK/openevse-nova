@@ -136,34 +136,45 @@ impl Badges {
 }
 
 impl ChargerHarness {
-    /// Core 0 stored these flags, each time a new revision: a control turn.
+    /// Core 0 stored these flags: a control turn.
     pub fn set_access(&mut self, required: bool, remote_start: bool) {
         self.set_policy(RfidPolicy {
-            rev: 0,
             record_ok: true,
             required,
             remote_start,
+            ..RfidPolicy::FREE
         });
     }
 
+    /// The revisions of `policy` do not count: each moves if its flag changes.
     pub fn set_policy(&mut self, policy: RfidPolicy) {
-        let rev = self.badges.policy.rev + 1;
-        self.store_policy(RfidPolicy { rev, ..policy });
-        self.inject(&[]);
+        let old = self.badges.policy;
+        let required = (policy.required, policy.record_ok) != (old.required, old.record_ok);
+        let remote = policy.remote_start != old.remote_start;
+        self.store_policy(policy, required.into(), remote.into());
     }
 
-    /// Stored, and not taken by core 1 yet.
-    fn store_policy(&mut self, policy: RfidPolicy) {
-        self.badges.policy = policy;
-        self.badges.followed = true;
-        self.badges.permission = None;
+    /// The requirement was turned off and on, or on and off, between two control turns.
+    pub fn flip_required(&mut self) {
+        self.store_policy(self.badges.policy, 2, 0);
     }
 
-    /// The flags changed and changed back between two control turns.
-    pub fn flip_access(&mut self) {
-        let policy = self.badges.policy;
-        let rev = policy.rev + 2;
-        self.store_policy(RfidPolicy { rev, ..policy });
+    /// The same for remote start.
+    pub fn flip_remote_start(&mut self) {
+        self.store_policy(self.badges.policy, 0, 2);
+    }
+
+    fn store_policy(&mut self, policy: RfidPolicy, required_changes: u32, remote_changes: u32) {
+        let badges = &mut self.badges;
+        badges.policy = RfidPolicy {
+            required_rev: badges.policy.required_rev + required_changes,
+            remote_start_rev: badges.policy.remote_start_rev + remote_changes,
+            ..policy
+        };
+        badges.followed = true;
+        badges.permission = badges
+            .permission
+            .filter(|p| required_changes == 0 && (p.badge.is_some() || remote_changes == 0));
         self.inject(&[]);
     }
 

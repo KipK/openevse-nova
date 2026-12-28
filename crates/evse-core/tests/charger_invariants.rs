@@ -227,11 +227,14 @@ enum Op {
         slot: u8,
         age_ms: u64,
     },
-    /// The flags are stored; `flip`: changed and changed back between two turns.
+    /// The flags are stored.
     Access {
         required: bool,
         remote: bool,
-        flip: bool,
+    },
+    /// Changed and changed back between two turns: remote start, or the requirement.
+    FlipAccess {
+        remote: bool,
     },
     RemoveBadge(u8),
     Reader(bool),
@@ -541,15 +544,12 @@ fn solar_op() -> impl Strategy<Value = Op> {
 /// [`solar_op`] plus the operations of change `m4-rfid`.
 fn badge_op() -> impl Strategy<Value = Op> {
     let age_ms = prop_oneof![4 => Just(0u64), 1 => 900u64..1_100];
-    let access = (
-        prop::bool::weighted(0.9),
-        any::<bool>(),
-        prop::bool::weighted(0.2),
-    );
+    let access = (prop::bool::weighted(0.9), any::<bool>());
     prop_oneof![
         10 => solar_op(),
         5 => (0u8..3, age_ms).prop_map(|(slot, age_ms)| Op::Tap { slot, age_ms }),
-        1 => access.prop_map(|(required, remote, flip)| Op::Access { required, remote, flip }),
+        1 => access.prop_map(|(required, remote)| Op::Access { required, remote }),
+        1 => any::<bool>().prop_map(|remote| Op::FlipAccess { remote }),
         1 => (0u8..3).prop_map(Op::RemoveBadge),
         1 => prop::bool::weighted(0.7).prop_map(Op::Reader),
         2 => prop::bool::weighted(0.6).prop_map(Op::Car),
@@ -937,10 +937,9 @@ fn apply(h: &mut ChargerHarness, op: Op) {
         Op::Tap { slot, age_ms } => {
             h.tap_at(slot, h.now.saturating_sub(age_ms));
         }
-        Op::Access { flip: true, .. } => h.flip_access(),
-        Op::Access {
-            required, remote, ..
-        } => h.set_access(required, remote),
+        Op::Access { required, remote } => h.set_access(required, remote),
+        Op::FlipAccess { remote: true } => h.flip_remote_start(),
+        Op::FlipAccess { remote: false } => h.flip_required(),
         Op::RemoveBadge(slot) => h.remove_badge(slot),
         Op::Reader(works) => h.badges.reader = works,
         Op::Car(there) if running => {

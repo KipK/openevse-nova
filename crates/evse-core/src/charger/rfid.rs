@@ -19,9 +19,11 @@ pub const BADGE_SLOTS: u8 = 16;
 /// The stored access settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RfidPolicy {
-    /// Core 0 changes it with every change of the flags, so that one made and undone between two
-    /// turns still drops the grant.
-    pub rev: u32,
+    /// Core 0 changes it with every change of `required`, so that one made and undone between two
+    /// turns still drops the grant. No other edit moves it.
+    pub required_rev: u32,
+    /// The same for `remote_start` and a remote grant.
+    pub remote_start_rev: u32,
     /// The record was read, or there is none. An unreadable one requires a badge that nobody has.
     pub record_ok: bool,
     pub required: bool,
@@ -32,7 +34,8 @@ pub struct RfidPolicy {
 impl RfidPolicy {
     /// No stored record: free access.
     pub const FREE: RfidPolicy = RfidPolicy {
-        rev: 0,
+        required_rev: 0,
+        remote_start_rev: 0,
         record_ok: true,
         required: false,
         remote_start: false,
@@ -41,13 +44,25 @@ impl RfidPolicy {
     fn needs_badge(&self) -> bool {
         self.required || !self.record_ok
     }
+
+    /// The requirement changed since `old`, maybe to and fro: no grant outlives it.
+    fn requirement_changed(&self, old: &RfidPolicy) -> bool {
+        (self.required_rev, self.required, self.record_ok)
+            != (old.required_rev, old.required, old.record_ok)
+    }
+
+    /// Remote start changed since `old`, maybe to and fro: only a remote grant depends on it.
+    fn remote_start_changed(&self, old: &RfidPolicy) -> bool {
+        (self.remote_start_rev, self.remote_start) != (old.remote_start_rev, old.remote_start)
+    }
 }
 
 /// Before the record is read: closed, and nothing can open it.
 impl Default for RfidPolicy {
     fn default() -> RfidPolicy {
         RfidPolicy {
-            rev: 0,
+            required_rev: 0,
+            remote_start_rev: 0,
             record_ok: false,
             required: true,
             remote_start: false,
@@ -147,11 +162,12 @@ impl Access {
     /// Takes all but the tap. Whether the gate may have moved.
     pub(super) fn take(&mut self, input: &RfidInput) -> bool {
         self.polled_at_ms = input.polled_at_ms;
-        let changed = self.policy != input.policy;
+        let changed = input.policy.requirement_changed(&self.policy);
+        let remote_changed = input.policy.remote_start_changed(&self.policy);
         self.policy = input.policy;
         let revoked = self.grant.is_some_and(|grant| match grant.holder {
             Holder::Badge(slot) => input.revoked & slot_bit(slot) != 0,
-            Holder::Remote => false,
+            Holder::Remote => remote_changed,
         });
         let moved = changed || revoked;
         if moved {
@@ -260,10 +276,25 @@ mod tests {
     use super::*;
 
     const REQUIRED: RfidPolicy = RfidPolicy {
-        rev: 1,
+        required_rev: 1,
+        remote_start_rev: 1,
         record_ok: true,
         required: true,
         remote_start: true,
+    };
+
+    const REQUIRED_AGAIN: RfidPolicy = RfidPolicy {
+        required_rev: 3,
+        ..REQUIRED
+    };
+    const REMOTE_AGAIN: RfidPolicy = RfidPolicy {
+        remote_start_rev: 3,
+        ..REQUIRED
+    };
+    const REMOTE_OFF: RfidPolicy = RfidPolicy {
+        remote_start: false,
+        remote_start_rev: 2,
+        ..REQUIRED
     };
 
     fn granted(holder: Holder) -> Access {
@@ -341,16 +372,12 @@ mod tests {
             (Holder::Badge(u8::MAX), u16::MAX, REQUIRED, false),
             (Holder::Remote, u16::MAX, REQUIRED, false),
             // Off then on again between two turns.
-            (Holder::Badge(3), 0, RfidPolicy { rev: 2, ..REQUIRED }, true),
-            (
-                Holder::Remote,
-                0,
-                RfidPolicy {
-                    remote_start: false,
-                    ..REQUIRED
-                },
-                true,
-            ),
+            (Holder::Badge(3), 0, REQUIRED_AGAIN, true),
+            (Holder::Remote, 0, REQUIRED_AGAIN, true),
+            (Holder::Badge(3), 0, REMOTE_AGAIN, false),
+            (Holder::Remote, 0, REMOTE_AGAIN, true),
+            (Holder::Badge(3), 0, REMOTE_OFF, false),
+            (Holder::Remote, 0, REMOTE_OFF, true),
         ] {
             let mut access = granted(holder);
             let moved = access.take(&RfidInput {

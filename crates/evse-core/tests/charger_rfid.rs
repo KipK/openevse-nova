@@ -7,7 +7,7 @@ mod link_support;
 
 use charger_support::house::{option_on, House, Sun};
 use charger_support::week::{at, car, night, press, shed, DAY, HEAVY, NIGHT};
-use charger_support::{by_nova, config, EXTERNAL};
+use charger_support::{by_nova, config, ChargerHarness, EXTERNAL};
 use evse_core::charger::{
     ButtonAction, ChargeStatus, ChargerConfig, Command, EventKind, LimitValue, Mode, PauseCause,
     Rejected, RfidAccess, RfidPolicy, TapEffect, MIN_OFF_MS,
@@ -304,11 +304,37 @@ fn a_badge_removed_during_the_wake() {
 }
 
 #[test]
-fn flags_changed_and_changed_back_between_two_turns_end_the_permission() {
+fn a_change_of_remote_start_ends_no_charge_by_badge() {
     let mut house = charging();
-    house.h.flip_access();
-    assert_eq!(house.h.ctl.state, 0xFE);
-    needs_a_new_tap(&mut house);
+    let from = house.h.sent.len();
+    for remote_start in [true, false] {
+        house.h.set_access(true, remote_start);
+        house.run(60_000);
+        assert!(house.is_charging(), "{remote_start}");
+    }
+    house.h.flip_remote_start();
+    house.run(60_000);
+    assert!(house.is_charging());
+    assert_eq!((house.h.count(from, "FS"), fe(&house, from)), (0, 0));
+    assert_eq!(house.h.tap(B), Ignored);
+    assert_eq!(house.h.tap(A), Stopped);
+}
+
+/// Off then on: the state of the flags is the same at both turns.
+#[test]
+fn flags_changed_and_changed_back_between_two_turns_end_the_permission() {
+    type Flip = fn(&mut ChargerHarness);
+    let cases: [(fn() -> House, Flip); 3] = [
+        (charging, ChargerHarness::flip_required),
+        (charging_remotely, ChargerHarness::flip_required),
+        (charging_remotely, ChargerHarness::flip_remote_start),
+    ];
+    for (charging, flip) in cases {
+        let mut house = charging();
+        flip(&mut house.h);
+        assert_eq!(house.h.ctl.state, 0xFE);
+        needs_a_new_tap(&mut house);
+    }
 }
 
 // ---- A stop is never refused --------------------------------------------------------------------
@@ -965,6 +991,15 @@ fn remote() -> House {
     house
 }
 
+/// Charging for a minute by a remote Resume.
+fn charging_remotely() -> House {
+    let mut house = remote();
+    let from = house.h.sent.len();
+    house.command(Command::Resume);
+    house.starts_once(from, 1_000);
+    house
+}
+
 fn is_refused(house: &mut House, cmd: Command) {
     let (before, from) = (house.h.ch.state(house.h.now), house.h.sent.len());
     let refused = house.h.command(cmd);
@@ -1090,6 +1125,7 @@ fn a_remote_start_refused_by_the_second_check_changes_nothing() {
     house.until_it(600_000, |house| house.h.ctl.state == 0xFE);
     house.run(RESTED_MS);
     house.h.set_access(true, true);
+    house.h.flip_required();
     house.run(1_000);
     assert_eq!(house.closed(), [Gate::SessionLimit, Gate::Rfid]);
     shed(&mut house);
@@ -1115,9 +1151,6 @@ fn a_remote_start_in_the_off_time_is_too_soon() {
     for read in [true, false] {
         let mut house = charging();
         house.h.set_access(true, true);
-        house.run(RESTED_MS);
-        house.command(Command::Resume);
-        house.run(60_000);
         if !read {
             house.h.ctl.override_next("FS", Override::Mute);
         }
