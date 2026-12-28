@@ -46,6 +46,7 @@ La limite la plus basse l’emporte toujours. Le message de l’écran Charge la
 | **Borne chaude : courant abaissé à …** | [La borne se protège de la chaleur](#la-borne-est-chaude) |
 | **Limite du contrôleur** | Le [maximum du contrôleur](charger-settings.md#les-trois-courants-maximaux) |
 | **Limite liée à la communication avec le contrôleur** | Une limite de sécurité quand Nova ne communique plus avec le contrôleur |
+| **Présentez votre badge pour charger.** | La borne [demande un badge](badges.md) |
 | Un message sur le **soleil** | Mode **Solaire** : voyez [Charge solaire](solar-charging.md#les-messages-de-lécran-charge) |
 | Un message sur la **programmation**, une plage ou un **objectif** | Mode **Programmé** : voyez [Charge programmée](scheduled-charging.md) |
 | Un message sur la **maison** ou le **compteur** | Le [délestage](load-shedding.md) protège votre disjoncteur général |

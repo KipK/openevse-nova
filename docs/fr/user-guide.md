@@ -14,7 +14,7 @@ Si le nom en `.local` ne fonctionne pas, cherchez l’adresse IP de la borne dan
 
 Branchez la voiture et choisissez **Normal** sur l’écran **Charge**. La charge démarre automatiquement si les conditions le permettent. Si vous aviez mis la charge en pause, appuyez sur **Reprendre**.
 
-**Charge en cours** confirme le démarrage. Pour savoir pourquoi la voiture attend ou charge moins vite, ouvrez **Détails** ou consultez le [dépannage](troubleshooting.md).
+**Charge en cours** confirme le démarrage. Si l’écran demande un badge, voyez [Charger avec un badge](badges.md). Pour savoir pourquoi la voiture attend ou charge moins vite, ouvrez **Détails** ou consultez le [dépannage](troubleshooting.md).
 
 ## Les modes de charge
 
@@ -60,7 +60,7 @@ Une fois la limite atteinte, attendez 30 secondes avant de choisir **Reprendre s
 
 Si Nova reçoit les valeurs de votre voiture, vous pouvez aussi choisir **Batterie** ou **Autonomie**, par exemple pour arrêter à 80 % : voyez [La batterie de ma voiture](vehicle.md).
 
-Toute personne sur votre Wi-Fi peut démarrer ou arrêter la charge et modifier cette limite. Elle ne sert pas de protection électrique.
+Toute personne sur votre Wi-Fi peut démarrer ou arrêter la charge, sauf si [un badge est exigé](badges.md) pour démarrer, et modifier cette limite. Elle ne sert pas de protection électrique.
 
 ## L’écran Charge
 

@@ -70,7 +70,7 @@ actions:
 
 Avec **Accepter les commandes**, vous avez en plus :
 
-- **Charge enabled** devient un interrupteur : coupé, la charge est en pause ; activé, elle reprend. Si Nova refuse de reprendre, l’interrupteur reste coupé et **Command refused** dit pourquoi. N’utilisez pas d’automatisation qui le remet sans cesse sur activé : elle annulerait une limite de session atteinte, et la charge repartirait. En cas de défaut de la borne, fiez-vous à **Status**, pas à cet interrupteur.
+- **Charge enabled** devient un interrupteur : coupé, la charge est en pause ; activé, elle reprend. Si Nova refuse de reprendre, l’interrupteur reste coupé et **Command refused** dit pourquoi. N’utilisez pas d’automatisation qui le remet sans cesse sur activé : elle annulerait une limite de session atteinte, et la charge repartirait. En cas de défaut de la borne, fiez-vous à **Status**, pas à cet interrupteur. Si la borne exige un badge, il ne démarre la charge que si le [démarrage sans badge](badges.md#démarrer-sans-badge) est autorisé.
 - Des boutons : **Boost until unplugged**, **Stop Boost**, **Clear session limit**.
 - **Temporary limit command** : un courant en mA, une espace, une durée en secondes (de 1 minute à 24 heures). `8000 7200` veut dire 8 A pendant 2 heures. `0` la supprime. La borne doit être à l’heure. Ce champ peut afficher la dernière commande envoyée, même si elle a été refusée : lisez le résultat dans **Temporary limit** et **Temporary limit left**.
 - **Command refused** : un évènement qui dit pourquoi une commande n’a pas été appliquée.

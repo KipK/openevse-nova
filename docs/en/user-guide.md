@@ -14,7 +14,7 @@ If the `.local` name doesn’t work, find the charger’s IP address in your rou
 
 Plug in and select **Normal** on the **Charging** screen. Charging starts automatically when conditions allow. If you paused charging earlier, tap **Resume**.
 
-Look for **Charging now**. If the car is waiting or charging slowly, open **Details** or check [troubleshooting](troubleshooting.md).
+Look for **Charging now**. If the screen asks for a badge, see [Charge with a badge](badges.md). If the car is waiting or charging slowly, open **Details** or check [troubleshooting](troubleshooting.md).
 
 ## Charging modes
 
@@ -60,7 +60,7 @@ Once you reach the limit, wait 30 seconds before tapping **Resume without limit*
 
 If Nova receives your car’s values, you can also choose **Battery** or **Range**, for example to stop at 80 %: see [My car’s battery](vehicle.md).
 
-Anyone on your Wi-Fi can start or stop charging and change this limit. Never rely on it for electrical safety.
+Anyone on your Wi-Fi can start or stop charging, unless [a badge is required](badges.md) to start, and change this limit. Never rely on it for electrical safety.
 
 ## The Charging screen
 

@@ -9,12 +9,13 @@ Check your car’s charging progress and choose when to charge from your phone o
 - [Open Nova and charge my car](user-guide.md)
 - [Charge overnight](scheduled-charging.md) or [start now with Boost](scheduled-charging.md#i-need-the-car-now)
 - [Use spare solar power](solar-charging.md)
+- [Keep charging for the people who have a badge](badges.md)
 - [See my car’s battery and stop at 80 %](vehicle.md)
 - [Find out why charging slows down when my home uses more power](load-shedding.md)
 - [Add Nova to my phone](https-access.md)
 - **[My car won’t charge or I can’t find my charger](troubleshooting.md)**
 
-Anyone on your Wi-Fi can start or stop charging and change the schedule. The other settings need the installer password, unless you [open a page](installation.md#choose-which-pages-ask-for-the-password).
+Anyone on your Wi-Fi can start or stop charging and change the schedule. To start, you can [require a badge](badges.md). The other settings need the installer password, unless you [open a page](installation.md#choose-which-pages-ask-for-the-password).
 
 ## Set up a charger that already has Nova
 

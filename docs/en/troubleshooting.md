@@ -46,6 +46,7 @@ The lowest limit always wins. The message on the Charging screen names it.
 | **Charger hot: current lowered to …** | [The charger protects itself from the heat](#the-charger-is-hot) |
 | **Controller limit** | The [controller maximum](charger-settings.md#the-three-maximum-currents) |
 | **Controller communication limit** | A safety limit when Nova loses contact with the controller |
+| **Present your badge to charge.** | The charger [asks for a badge](badges.md) |
 | A message about the **sun** | Mode **Solar**: see [Solar charging](solar-charging.md#messages-on-the-charging-screen) |
 | A message about the **schedule**, a slot or a **goal** | Mode **Scheduled**: see [Scheduled charging](scheduled-charging.md) |
 | A message about your **house** or your **meter** | [Load shedding](load-shedding.md) is protecting your main breaker |
