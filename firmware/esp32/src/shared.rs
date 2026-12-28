@@ -249,19 +249,14 @@ pub fn take_rfid() -> RfidInput {
 /// display and the page say for a while (`m4-rfid` 3.4, 3.6). `None` once a known one was.
 pub static UNKNOWN_BADGE_AT: Mutex<CS, Cell<Option<u64>>> = Mutex::new(Cell::new(None));
 
-/// When the reader task last completed a poll: what core 0 judges the reader by (core 1 has it
-/// from the cell of the access).
-static READER_POLLED_AT: Mutex<CS, Cell<Option<u64>>> = Mutex::new(Cell::new(None));
-
 /// Core 0: the reader works at `now_ms`, by the rule of both cores.
 pub fn rfid_reader_ready(now_ms: u64) -> bool {
-    reader_ready(READER_POLLED_AT.lock(Cell::get), now_ms)
+    reader_ready(with_rfid(|share| share.polled_at_ms()), now_ms)
 }
 
 /// Core 0, the reader task: a poll of the reader completed, with a badge or not.
 pub fn rfid_polled() {
     let now = Instant::now().as_millis();
-    READER_POLLED_AT.lock(|at| at.set(Some(now)));
     with_rfid(|share| share.polled(now));
 }
 
@@ -288,7 +283,8 @@ pub fn rfid_tap(number: &[u8]) -> bool {
 }
 
 /// Core 0: a scan for a new badge starts. The caller sets the scan's state and calls this with no
-/// `.await` in between, so that no tap of the scan reaches core 1.
+/// `.await` in between: a tap still waiting for core 1 can then only stop, and the badges of the
+/// scan are not shared at all.
 pub fn rfid_scan_started() {
     with_rfid(RfidShare::scan_started);
 }

@@ -202,6 +202,11 @@ impl RfidShare {
         }
     }
 
+    /// When the reader last completed a poll; `None`: none since boot.
+    pub fn polled_at_ms(&self) -> Option<u64> {
+        self.0.polled_at_ms
+    }
+
     /// The reader completed a poll.
     pub fn polled(&mut self, at_ms: u64) {
         self.0.polled_at_ms = Some(at_ms);

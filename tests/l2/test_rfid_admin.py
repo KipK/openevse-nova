@@ -11,8 +11,9 @@ import time
 
 import pytest
 
-from console_support import api, emu_log, login, relay_len, state
-from rfid_support import (ACCESS, ADDITION_LINE, BADGE_A, BADGE_B, CANCEL, NAMES, NEW, REMOVE, SCAN, UNKNOWN, access,
+from console_support import api, emu_log, login, relay_len, sim, state
+from rfid_support import (ACCESS, ADDITION_LINE, BADGE_A, BADGE_B, CANCEL, NAMES, NEW, REMOVE, SCAN, UNKNOWN,
+                          UNKNOWN_LINE, access,
                           assert_console_private, assert_no_identity, assert_nothing_starts, charge, console_lines,
                           document, guest_ms, guest_sleep, installer, present, public_state, reader, rfid_unit, stop,
                           wait_access)
@@ -173,7 +174,38 @@ def test_scenario_an_unknown_badge_shows_and_wakes(request):
         assert 4500 <= guest_ms(unit) - since, "the unknown badge showed for less than 5 s"
         wait_until(lambda: "Tap badge" in screens()[-1][1], timeout_s=10, what="the prompt again", step_s=0.2)
         # Held there: it rests again, and does not wake a second time.
-        guest_sleep(unit, 15_000)
+        def rested():
+            return [ms for ms, _ in console_lines(unit, r"led: colour=.* brightness=0\b") if ms > woken()[0]]
+
+        wait_until(rested, timeout_s=60, what="the LEDs at rest again, the badge still there", step_s=0.5)
+        guest_sleep(unit, 5000)
         assert len(woken()) == 1, woken()
         assert access(unit) == "waiting" and state(unit)["status"]["kind"] != "charging"
+
+        # A known badge within the 5 s of an unknown one: the unknown one is forgotten at once, so ending the
+        # permission just after does not show it again.
+        present(unit, UNKNOWN)
+        refused_at = console_lines(unit, UNKNOWN_LINE)[-1][0]
+        wait_access(unit, "unknown_badge", 5)
+        present(unit, BADGE_A)
+        wait_access(unit, "granted", 5)
+        wait_until(lambda: "Unknown badge" not in screens()[-1][1], timeout_s=5, what="another line", step_s=0.1)
+        present(unit, BADGE_A)
+        wait_access(unit, "waiting", 10)
+        assert guest_ms(unit) - refused_at < 5000, "judged after the unknown badge's own 5 s: nothing tested"
+
+        # Access free: a badge wakes nothing. No vehicle, so that nothing else changes meanwhile.
+        sim(unit, "/api/ev/disconnect")
+        status, doc = installer(unit, "PUT", ACCESS, {"required": False, "remote_start": False})
+        assert status == 200, (status, doc)
+        wait_access(unit, "off")
+        wait_until(lambda: state(unit)["status"]["kind"] == "disconnected", timeout_s=90, what="no vehicle")
+        guest_sleep(unit, 12_000)
+        wait_until(lambda: "brightness=0" in console_lines(unit, r"led: colour=.* brightness=\d+")[-1][1], timeout_s=60,
+                   what="the LEDs at rest, access free", step_s=0.5)
+        since = guest_ms(unit)
+        present(unit, UNKNOWN)
+        present(unit, BADGE_A)
+        guest_sleep(unit, 3000)
+        assert not woken(), woken()
         assert_console_private(unit)

@@ -12,8 +12,8 @@ import pytest
 from console_support import api, emu_log, relay_len, stats, stats_reset
 from rfid_support import (ANSWERS_LINE, BADGE_A, BADGE_B, FAILED_LINE, KNOWN_LINE, MIN_OFF_MS, UNKNOWN, access,
                           assert_console_private, assert_nothing_starts, assert_refused_by_the_gate, charge, cmds,
-                          console_lines, guest_sleep, kind, present, reader, resume, rfid_unit, stop, wait_cmd,
-                          wait_vehicle_seen)
+                          console_lines, guest_sleep, kind, present, reader, resume, rfid_unit, stop, wait_access,
+                          wait_cmd, wait_vehicle_seen)
 from test_http import http_request, wait_until
 from test_reset import BANNER, CONFIRMED, RESET
 
@@ -61,13 +61,15 @@ def test_scenario_a_stalled_reader_is_reported_failed_after_10_s_and_recovers(re
     """A poll that does not end: after 10 s without a completed one a remote Resume is refused at the gate. Once polls
     complete again the same Resume charges (remote start on), and any known badge stops it."""
     with rfid_unit(request.node.name, "remote") as unit:
+        # First: with the vehicle still hidden by the boot lock a Resume is refused whatever the reader does.
+        wait_vehicle_seen(unit)
         reader(unit, mode="stalled")
         guest_sleep(unit, 12_000)
         assert access(unit) == "reader_error"
         assert_refused_by_the_gate(unit)
 
         reader(unit)
-        wait_vehicle_seen(unit)
+        wait_access(unit, "waiting")
         start = relay_len(unit)
         status, doc = resume(unit)
         assert status == 200, (status, doc)
@@ -77,20 +79,24 @@ def test_scenario_a_stalled_reader_is_reported_failed_after_10_s_and_recovers(re
 
 
 def test_scenario_a_stuck_line_is_reported_failed_and_a_badge_left_there_starts_nothing(request):
-    """Every poll fails, blocking core 0 as the clearing of a stuck bus does: the failure is reported after 10 s and
-    within one retry more, and no start is granted. When the reader answers again with a known badge already on it,
+    """Every poll fails, blocking core 0 as the clearing of a stuck bus does: the failure is reported after 10 s
+    without a completed poll and within 11 s, and no start is granted. When the reader answers again with a known badge already on it,
     nothing starts before it was removed and presented again."""
     with rfid_unit(request.node.name, "remote") as unit:
+        # First: with the vehicle still hidden by the boot lock a Resume is refused whatever the reader does.
+        wait_vehicle_seen(unit)
         stats_reset(unit)
         reader(unit, BADGE_A, "failed")
         stuck_ms = _line_ms(unit, "hooks: reader Failed", 0)
         failed_after = _line_ms(unit, FAILED_LINE, stuck_ms) - stuck_ms
-        # From the last completed poll, at most 250 ms and one poll before the hook; a try every 5 s.
+        # The spec's 10 to 11 s count from the last completed poll, which is before the hook's line, by up to the
+        # 250 ms between polls: counted from the line, the figure can only be that much shorter.
         print(f"the reader reported failed {failed_after} ms after the line got stuck")
-        assert 9_400 <= failed_after <= 16_000, failed_after
+        assert 9_400 <= failed_after <= 11_000, failed_after
         lag_us = stats(unit)["flash"]["core0_lag_worst_us"]
         print(f"longest core 0 executor lag with a stuck line: {lag_us} us")
-        assert lag_us < 500_000, lag_us
+        # Each try blocks 50 ms, as the clearing of the bus does: 49 ms measured.
+        assert lag_us < 100_000, lag_us
         assert_refused_by_the_gate(unit)
         assert len(console_lines(unit, FAILED_LINE)) == 1
 
@@ -106,10 +112,13 @@ def test_scenario_a_stuck_line_is_reported_failed_and_a_badge_left_there_starts_
 
 
 def test_scenario_a_tap_during_a_factory_reset_starts_nothing(request):
-    """The reset latch is taken and the erase held (`/debug/config-delay`): a known badge presented then sends no
-    `$FE` up to the restart."""
+    """The reset latch is taken and the erase held (`/debug/config-delay`): a known badge presented then gives no
+    permission and sends no `$FE` up to the restart."""
     with rfid_unit(request.node.name, "required") as unit:
-        status, doc = api(unit, "POST", "/debug/config-delay", {"ms": 2000})
+        # Past the minimum off time of the boot's pause: a start wrongly accepted would be sent at once, not deferred
+        # past the restart.
+        guest_sleep(unit, MIN_OFF_MS)
+        status, doc = api(unit, "POST", "/debug/config-delay", {"ms": 5000})
         assert status == 200, (status, doc)
         log_from, start = len(emu_log(unit)), relay_len(unit)
         banners = emu_log(unit).count(BANNER)
@@ -118,6 +127,9 @@ def test_scenario_a_tap_during_a_factory_reset_starts_nothing(request):
                                       timeout=40)
         assert (status, doc) == (202, {}), (status, doc)
         reader(unit, BADGE_A)
+        wait_until(lambda: KNOWN_LINE in emu_log(unit)[log_from:], timeout_s=30, what="the tap", step_s=0.1)
+        guest_sleep(unit, 500)
+        assert access(unit) != "granted"
         wait_until(lambda: emu_log(unit).count(BANNER) > banners, timeout_s=180, what="the unit to restart")
         console = emu_log(unit)[log_from:]
         assert KNOWN_LINE in console[:console.find(BANNER)], "the tap did not reach the reset unit: nothing tested"

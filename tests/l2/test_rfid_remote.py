@@ -60,6 +60,8 @@ def test_scenario_remote_start_off_refuses_every_network_start(request):
         _published(unit, "OFF", timeout_s=60)
         wait_until(lambda: status_of(unit)["dropped"]["retained"] >= 1, timeout_s=30, what="the retained ON dropped")
         assert_nothing_starts(unit, 0, MIN_OFF_MS)
+        # The vehicle is seen: only the policy is left to refuse.
+        wait_vehicle_seen(unit)
 
         start, mark = relay_len(unit), unit["sub"].mark()
         unit["broker"].publish(ENABLE, "ON")

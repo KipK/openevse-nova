@@ -561,7 +561,9 @@ fn the_shared_cell_gives_the_tap_and_the_revoked_places_once() {
     };
     assert_eq!(share.take(), closed);
     share.publish(RfidPolicy::FREE, 0);
+    assert_eq!(share.polled_at_ms(), None);
     share.polled(10);
+    assert_eq!(share.polled_at_ms(), Some(10));
     share.tap(1, 11);
     share.tap(2, 12);
     let taken = share.take();

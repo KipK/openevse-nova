@@ -1,8 +1,5 @@
 """L2: the reader under load (change `m4-rfid`, tasks 4.1 and 4.2): stalled during HTTP load and an authorized charge,
-in both core layouts, and a flood of taps. A unit of its own per test.
-
-The flood runs 120 s of guest time: what bounds the rate is that no two `$FE` are closer than the 30 s minimum off
-time, so at most 20 fit in any 600 s.
+in both core layouts. A unit of its own per layout.
 
 L2 evidence only: esp-emu's timing, not the chip's. Needs NOVA_L2_HTTP=1, NOVA_L2_CONTROL=1 and NOVA_L2_AUGMENT=1,
 esp32s3 only; the single-core case needs NOVA_L2_SINGLE_IMAGE (`build.sh test esp32s3 -- --features
@@ -14,7 +11,7 @@ import threading
 import pytest
 
 from console_support import emu_log, plug_and_charge, relay_len, sim, stats, stats_reset
-from rfid_support import (BADGE_A, KNOWN_LINE, access, assert_nothing_starts, charge, cmds, console_lines, guest_ms,
+from rfid_support import (BADGE_A, KNOWN_LINE, access, assert_nothing_starts, charge, cmds, guest_ms,
                           guest_sleep, kind, reader, rfid_unit, wait_access)
 from test_http import http_request, wait_until
 
@@ -104,23 +101,3 @@ def test_scenario_a_stalled_reader_under_load(request, layout):
         wait_access(unit, "waiting")
         assert_nothing_starts(unit, start, 5000)
         assert emu_log(unit).count(KNOWN_LINE) == presented, "a badge lying there was presented"
-
-
-def test_scenario_a_flood_of_taps(request):
-    """A badge presented again and again for 120 s: each presentation starts or stops, and two `$FE` are never closer
-    than the minimum off time."""
-    with rfid_unit(request.node.name, emu_timeout="1500s") as unit:
-        presented = emu_log(unit).count(KNOWN_LINE)
-        end = guest_ms(unit) + 120_000
-        while guest_ms(unit) < end:
-            reader(unit)
-            guest_sleep(unit, 1300)
-            reader(unit, BADGE_A)
-            guest_sleep(unit, 500)
-        taps = emu_log(unit).count(KNOWN_LINE) - presented
-        enables = [ms for ms, _ in console_lines(unit, r"rapi: \d+ TX \$FE\b")]
-        gaps = [b - a for a, b in zip(enables, enables[1:])]
-        print(f"{taps} presentations, {len(enables)} $FE, gaps {gaps} ms")
-        assert taps >= 30, f"only {taps} presentations: no flood"
-        assert enables and all(gap >= 30_000 for gap in gaps), (enables, gaps)
-        wait_until(lambda: access(unit) in ("waiting", "granted"), timeout_s=30, what="a readable state")

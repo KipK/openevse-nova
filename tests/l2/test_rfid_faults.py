@@ -105,21 +105,30 @@ def test_scenario_a_stop_tap_during_a_link_cut(request):
 
 
 def test_scenario_an_edit_that_races_a_tap(request):
-    """The badge is presented while its removal is being stored: whatever the tap did, its permission ends with the
-    removal, and the number is unknown afterwards."""
+    """The badge is presented between the staging of its removal and the store: it is still known, its permission ends
+    with the removal, and the number is unknown afterwards."""
     with rfid_unit(request.node.name) as unit:
-        status, doc = api(unit, "POST", "/debug/config-delay", {"ms": 3000})
+        status, doc = api(unit, "POST", "/debug/config-delay", {"ms": 5000})
         assert status == 200, (status, doc)
         reader(unit)
         guest_sleep(unit, 1500)
-        start, presented = relay_len(unit), emu_log(unit).count(KNOWN_LINE)
+        start, presented, log_from = relay_len(unit), emu_log(unit).count(KNOWN_LINE), len(emu_log(unit))
         answer: list = []
         removal = threading.Thread(target=lambda: answer.append(installer(unit, "POST", REMOVE, {"name": NAMES[0]})))
         removal.start()
+
+        def staged() -> bool:
+            # A second change is refused while one is staged; before that this one finds no such badge.
+            status, doc = installer(unit, "POST", REMOVE, {"name": "nobody"})
+            return doc["error"]["code"] == "busy"
+
+        wait_until(staged, timeout_s=30, what="the removal staged", step_s=0.1)
         reader(unit, BADGE_A)
         removal.join(timeout=120)
         assert answer and answer[0][0] == 200 and answer[0][1]["badges"] == [NAMES[1]], answer
-        assert emu_log(unit).count(KNOWN_LINE) == presented + 1, "the tap missed the store: nothing tested"
+        assert emu_log(unit).count(KNOWN_LINE) == presented + 1, "the badge was not presented as known"
+        console = emu_log(unit)[log_from:]
+        assert -1 < console.find(KNOWN_LINE) < console.find("config: RfidStored"), "the tap missed the store"
         wait_access(unit, "waiting")
         wait_until(lambda: kind(unit) != "charging", timeout_s=90, what="no charge", step_s=0.3)
         sent = cmds(unit, start)

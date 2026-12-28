@@ -3,7 +3,7 @@
 //! writer's completions and the documents of `installer/rfid`.
 //!
 //! All of it is synchronous, on the core-0 executor: nothing else runs between the start of an
-//! addition and the clearing of a waiting tap, between a presentation and its staging, or between
+//! addition and the ageing of a waiting tap, between a presentation and its staging, or between
 //! a completion and its hand-on. The one wait, for a page's store, is the route's
 //! (`installer_path`), under the PUT lock.
 //!
@@ -79,12 +79,12 @@ pub fn remove(name: &str) -> Result<(), ApiError> {
     with_config(|c| rfid::remove(c, &SLOTS, name)).unwrap_or(Err(ApiError::Busy))
 }
 
-/// `POST installer/rfid/scan`: the wait starts and a tap still waiting for core 1 goes, with
-/// nothing in between.
+/// `POST installer/rfid/scan`: the wait starts and a tap still waiting for core 1 can only stop
+/// from then on, with nothing in between.
 pub fn start_scan(name: &str) -> Result<(), ApiError> {
     let now = now_ms();
     let ready = rfid_reader_ready(now);
-    with_config(|c| enrollment(|e| e.start(c, &SLOTS, name, ready, now)))
+    read_config(|c| enrollment(|e| e.start(c, &SLOTS, name, ready, now)))
         .unwrap_or(Err(ApiError::Busy))?;
     rfid_scan_started();
     Ok(())

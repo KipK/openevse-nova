@@ -39,12 +39,12 @@ def test_scenario_an_update_ends_the_permission(request):
         assert status == 200, (status, doc)
         wait_until(lambda: kind(unit) == "paused", timeout_s=90, what="the pause", step_s=0.3)
         assert access(unit) == "granted"
-        banners = emu_log(unit).count("nova-esp32 ")
+        # From before the upload: an `$FE` of the new boot's first frames shows too.
+        banners, start = emu_log(unit).count("nova-esp32 "), relay_len(unit)
         result = curl_upload(_Emu(unit), app, unit["workdir"], token=_login(_Emu(unit)))
         assert result.get("status") == 202, result
         wait_banner(unit, banners, 300)
         ready_again(unit)
-        boot = relay_len(unit)
         wait_access(unit, "waiting")
-        assert_nothing_starts(unit, boot, MIN_OFF_MS)
+        assert_nothing_starts(unit, start, MIN_OFF_MS)
         charge(unit)
