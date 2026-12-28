@@ -24,7 +24,9 @@ use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::channel::Channel;
 use embassy_sync::signal::Signal;
 use embassy_time::Instant;
-use evse_core::charger::{Event, LimitValue, RfidInput, RfidPolicy, SessionLimitView};
+use evse_core::charger::{
+    Event, LimitValue, RfidAccess, RfidInput, RfidPolicy, SessionLimitView, reader_ready,
+};
 use evse_core::schedule::Schedule;
 use evse_core::screen::Facts;
 use evse_core::shedding::Settings as SheddingSettings;
@@ -87,6 +89,9 @@ static SCHEDULE_VIEW: Mutex<CS, Cell<ScheduleView>> = Mutex::new(Cell::new(Sched
 /// The values of the car, of the same publish (`m3-vehicle-data` D6), as `SHEDDING_VIEW`.
 static VEHICLE_VIEW: Mutex<CS, Cell<VehicleView>> = Mutex::new(Cell::new(VehicleView::EMPTY));
 
+/// The access by badge as users see it, of the same publish (`m4-rfid` D6), as `SHEDDING_VIEW`.
+static ACCESS_VIEW: Mutex<CS, Cell<RfidAccess>> = Mutex::new(Cell::new(RfidAccess::Free));
+
 /// Core 1: every part of one publish.
 pub fn publish_state(
     snapshot: Snapshot,
@@ -95,6 +100,7 @@ pub fn publish_state(
     session_limit: Option<SessionLimitView>,
     schedule: ScheduleView,
     vehicle: VehicleView,
+    access: RfidAccess,
 ) {
     SNAPSHOT.lock(|s| {
         s.set(Some(snapshot));
@@ -103,39 +109,47 @@ pub fn publish_state(
         SESSION_LIMIT_VIEW.lock(|v| v.set(session_limit));
         SCHEDULE_VIEW.lock(|v| v.set(schedule));
         VEHICLE_VIEW.lock(|v| v.set(vehicle));
+        ACCESS_VIEW.lock(|v| v.set(access));
     });
 }
 
+/// Every part of one publish, as core 0 reads it.
+pub struct Published {
+    pub snapshot: Snapshot,
+    pub shedding: SheddingView,
+    pub solar: SolarView,
+    pub session_limit: Option<SessionLimitView>,
+    pub schedule: ScheduleView,
+    pub vehicle: VehicleView,
+    pub access: RfidAccess,
+}
+
 /// Core 0: what the state document is rendered from; `None` before the first publish.
-pub fn published_state() -> Option<(
-    Snapshot,
-    SheddingView,
-    SolarView,
-    Option<SessionLimitView>,
-    ScheduleView,
-    VehicleView,
-)> {
+pub fn published_state() -> Option<Published> {
     SNAPSHOT.lock(|s| {
         let snapshot = s.get()?;
-        Some((
+        Some(Published {
             snapshot,
-            SHEDDING_VIEW.lock(Cell::get),
-            SOLAR_VIEW.lock(Cell::get),
-            SESSION_LIMIT_VIEW.lock(Cell::get),
-            SCHEDULE_VIEW.lock(Cell::get),
-            VEHICLE_VIEW.lock(Cell::get),
-        ))
+            shedding: SHEDDING_VIEW.lock(Cell::get),
+            solar: SOLAR_VIEW.lock(Cell::get),
+            session_limit: SESSION_LIMIT_VIEW.lock(Cell::get),
+            schedule: SCHEDULE_VIEW.lock(Cell::get),
+            vehicle: VEHICLE_VIEW.lock(Cell::get),
+            access: ACCESS_VIEW.lock(Cell::get),
+        })
     })
 }
 
 /// Core 0: what the status LEDs and the controller's text are made from, of one publish: the
-/// facts of the state, the schedule with its Boost, and `read_at_ms`; `None` before the first.
-pub fn published_facts() -> Option<(Facts, ScheduleView, u64)> {
+/// facts of the state, the schedule with its Boost, the access by badge and `read_at_ms`; `None`
+/// before the first.
+pub fn published_facts() -> Option<(Facts, ScheduleView, RfidAccess, u64)> {
     SNAPSHOT.lock(|s| {
         s.get().map(|s| {
             (
                 Facts::of(&s.state),
                 SCHEDULE_VIEW.lock(Cell::get),
+                ACCESS_VIEW.lock(Cell::get),
                 s.read_at_ms,
             )
         })
@@ -232,12 +246,22 @@ pub fn take_rfid() -> RfidInput {
 }
 
 /// When a badge that no stored one matches was last presented, ms of the common clock: what the
-/// display and the page say for a while (`m4-rfid` 3.4, 3.6).
+/// display and the page say for a while (`m4-rfid` 3.4, 3.6). `None` once a known one was.
 pub static UNKNOWN_BADGE_AT: Mutex<CS, Cell<Option<u64>>> = Mutex::new(Cell::new(None));
+
+/// When the reader task last completed a poll: what core 0 judges the reader by (core 1 has it
+/// from the cell of the access).
+static READER_POLLED_AT: Mutex<CS, Cell<Option<u64>>> = Mutex::new(Cell::new(None));
+
+/// Core 0: the reader works at `now_ms`, by the rule of both cores.
+pub fn rfid_reader_ready(now_ms: u64) -> bool {
+    reader_ready(READER_POLLED_AT.lock(Cell::get), now_ms)
+}
 
 /// Core 0, the reader task: a poll of the reader completed, with a badge or not.
 pub fn rfid_polled() {
     let now = Instant::now().as_millis();
+    READER_POLLED_AT.lock(|at| at.set(Some(now)));
     with_rfid(|share| share.polled(now));
 }
 
@@ -257,6 +281,7 @@ pub fn rfid_tap(number: &[u8]) -> bool {
         UNKNOWN_BADGE_AT.lock(|at| at.set(Some(now)));
         return false;
     };
+    UNKNOWN_BADGE_AT.lock(|at| at.set(None));
     with_rfid(|share| share.tap(slot, now));
     CORE1_WAKE.signal(());
     true
@@ -264,7 +289,6 @@ pub fn rfid_tap(number: &[u8]) -> bool {
 
 /// Core 0: a scan for a new badge starts. The caller sets the scan's state and calls this with no
 /// `.await` in between, so that no tap of the scan reaches core 1.
-#[expect(dead_code, reason = "called by the scan's route, m4-rfid 3.3")]
 pub fn rfid_scan_started() {
     with_rfid(RfidShare::scan_started);
 }

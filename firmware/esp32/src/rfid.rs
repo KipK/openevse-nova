@@ -19,6 +19,7 @@ use badge_reader::{BadgeNumber, BadgeReader, FAILED_AFTER_MS, PresentationFilter
 use embassy_time::{Duration, Instant, Timer};
 use log::{info, warn};
 
+use crate::rfid_path;
 use crate::shared::{rfid_polled, rfid_tap};
 
 /// Between the starts of two polls, at most this unless a poll takes longer: at 500 ms three missed
@@ -82,6 +83,7 @@ async fn run<R: BadgeReader>(mut reader: R) -> ! {
                 }
             }
         }
+        rfid_path::tick();
         // Every poll, also during a scan: a badge already lying there neither enrols nor taps.
         if let Some(number) = filter.observe(&poll, now_ms) {
             presented(&number);
@@ -92,7 +94,10 @@ async fn run<R: BadgeReader>(mut reader: R) -> ! {
 
 /// A new presentation of a badge (design D6): the running scan's, else a tap. Never both.
 fn presented(number: &BadgeNumber) {
-    // `m4-rfid` 3.3: while a scan runs it takes the number here, and the function returns.
+    if rfid_path::taken(number.as_bytes()) {
+        info!("rfid: badge presented to the addition");
+        return;
+    }
     let known = rfid_tap(number.as_bytes());
     info!("rfid: badge presented, known: {known}");
 }

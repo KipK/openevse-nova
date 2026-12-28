@@ -71,16 +71,14 @@ use api::guard::{HostPolicy, MAX_BODY, check_host_origin};
 use api::render::{self, ERROR_BUF, Reply, STATE_BUF};
 use api::route::{Call, EVENTS_PATH, Request as ApiRequest, dispatch};
 use api::state::{
-    AccessPointLink, ControllerVersion, EnergyView, InfoDoc, NetworkView, ScheduleView,
-    SettingsView, SheddingView, SolarView, StateContext, StationLink, VehicleView, info_doc,
-    state_doc,
+    AccessPointLink, ControllerVersion, EnergyView, InfoDoc, NetworkView, RfidView, SettingsView,
+    StateContext, StationLink, info_doc, state_doc,
 };
 use api::ws::{self, Hub, Interface};
 use config::clock::ClockStatus;
 use config::{HISTORY_ROWS, Pages};
 use embassy_net::{Stack, tcp::TcpSocket};
 use embassy_time::{Duration, Instant};
-use evse_core::charger::SessionLimitView;
 use heapless::{String, Vec};
 use log::warn;
 use picoserve::io::Read;
@@ -96,7 +94,7 @@ use crate::controller_info::{self, ControllerStrings};
 use crate::http_socket::{Conn, GuardedSocket, RESPONSE_WRITE};
 use crate::net::{AP_HTTP_TASKS, STA_HTTP_TASKS, station_address};
 use crate::reset_path::{self, Held};
-use crate::shared::{APPLIER, published_state};
+use crate::shared::{APPLIER, Published, UNKNOWN_BADGE_AT, published_state};
 use crate::{assets, auth, command_path, console_path, events, installer_path, join, revision};
 use crate::{ota, schedule_path, sntp, storage, wifi};
 use evse_core::charger::ControllerHealth;
@@ -870,9 +868,9 @@ fn history(buf: &mut [u8]) -> Result<Reply, ApiError> {
 }
 
 fn state(buf: &mut [u8]) -> Result<Reply, ApiError> {
-    let (snapshot, shedding, solar, session_limit, schedule, vehicle) =
-        published_state().ok_or(ApiError::Busy)?;
-    let ctx = state_context(shedding, solar, session_limit, schedule, vehicle)?;
+    let published = published_state().ok_or(ApiError::Busy)?;
+    let ctx = state_context(&published)?;
+    let snapshot = published.snapshot;
     let now_ms = Instant::now().as_millis();
     #[cfg(feature = "test-hooks")]
     crate::hooks::note_snapshot_age(now_ms, snapshot.read_at_ms);
@@ -891,22 +889,24 @@ fn is_websocket_handshake(parts: &RequestParts<'_>) -> bool {
         && headers.get("sec-websocket-key").is_some()
 }
 
-/// What `state_doc` takes from the configuration layer and the clock, plus the shedding, solar,
-/// session limit, schedule and vehicle views of the same publish as the snapshot it renders
-/// (`shared::published_state`).
-pub(crate) fn state_context(
-    shedding_view: SheddingView,
-    solar_view: SolarView,
-    session_limit: Option<SessionLimitView>,
-    schedule_view: ScheduleView,
-    vehicle: VehicleView,
-) -> Result<StateContext, ApiError> {
+/// What `state_doc` takes from the configuration layer and the clock, plus the views of the same
+/// publish as the snapshot it renders (`shared::published_state`).
+pub(crate) fn state_context(published: &Published) -> Result<StateContext, ApiError> {
+    let &Published {
+        snapshot: _,
+        shedding: shedding_view,
+        solar: solar_view,
+        session_limit,
+        schedule: schedule_view,
+        vehicle,
+        access,
+    } = published;
     // One config critical section: the limits view is copied out under it, the applier's lock
     // nested inside in the one order (config -> applier, `installer_path`), and hashed after
     // both are released (design D17). The system record is not copied: its digest is kept by
     // `revision` (it holds the station password, which no render path touches).
     // `read_config`: this only reads, and the MQTT task calls it too.
-    let (pin_status, commissioned, warnings, limits, shedding, solar, energy, schedule) =
+    let (pin_status, commissioned, warnings, limits, shedding, solar, energy, schedule, remote) =
         read_config(|c| {
             (
                 c.pin_status(),
@@ -918,6 +918,7 @@ pub(crate) fn state_context(
                 // Nova's meter, copied out under the same lock (m2-phases-energy-meter D10).
                 EnergyView::of(c.energy_meter()),
                 *c.schedule(),
+                c.rfid().remote_start(),
             )
         })
         .ok_or(ApiError::Busy)?;
@@ -952,6 +953,11 @@ pub(crate) fn state_context(
         schedule_rev,
         schedule: schedule_view,
         vehicle,
+        rfid: RfidView {
+            access,
+            remote_start: remote,
+            unknown_badge_at_ms: UNKNOWN_BADGE_AT.lock(core::cell::Cell::get),
+        },
         energy,
     })
 }

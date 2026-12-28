@@ -52,6 +52,7 @@ mod reset_path;
 mod restart;
 mod revision;
 mod rfid;
+mod rfid_path;
 mod rng;
 mod scan;
 mod schedule_path;

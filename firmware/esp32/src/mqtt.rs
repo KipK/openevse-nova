@@ -1200,8 +1200,9 @@ async fn close_in_order<IO: minimq::Io>(
 /// views and the context stay out of the frame of the publish.
 #[inline(never)]
 fn observation_now(now: u64) -> Option<Observation> {
-    let (snapshot, shedding, solar, session_limit, schedule_view, vehicle) = published_state()?;
-    let ctx = state_context(shedding, solar, session_limit, schedule_view, vehicle).ok()?;
+    let published = published_state()?;
+    let ctx = state_context(&published).ok()?;
+    let snapshot = published.snapshot;
     let schedule = read_config(|c| *c.schedule())?;
     Some(observe(
         &snapshot,

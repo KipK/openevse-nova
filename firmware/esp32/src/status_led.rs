@@ -26,6 +26,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use api::state::ScheduleView;
 use embassy_time::{Instant, Timer};
+use evse_core::charger::RfidAccess;
 use evse_core::screen::{self, Facts, ScreenMaker};
 use evse_core::status_led::{Inputs, Network, Settings, StatusLed, TICK_MS, dim};
 #[cfg(feature = "test-hooks")]
@@ -35,11 +36,12 @@ use rapi::link::Screen;
 
 use crate::config_task::read_config;
 use crate::net::{AP_ADDRESS, station_address_seen};
-use crate::shared::{SCREEN, published_facts};
+use crate::shared::{SCREEN, UNKNOWN_BADGE_AT, published_facts};
 use crate::wifi;
 
-/// A press of the front button or a new warning that the task has not seen yet: set by the
-/// `events` task, the one reader of `EVENTS`, taken here.
+/// A press of the front button, a new warning or a badge presented while one is required that the
+/// task has not seen yet: set by the `events` task, the one reader of `EVENTS`, and by
+/// `shared::rfid_tap`, taken here.
 pub static WAKE: AtomicBool = AtomicBool::new(false);
 
 /// How long each colour of the start test stays: the three stay under 1500 ms.
@@ -169,12 +171,12 @@ fn settings() -> Settings {
 fn inputs() -> (Inputs, screen::Inputs) {
     // The publish first, then the time: its age is never negative.
     let published = published_facts();
-    let state_age_ms = published.map_or(0, |(_, _, read_at_ms)| {
+    let state_age_ms = published.map_or(0, |(_, _, _, read_at_ms)| {
         Instant::now().as_millis().saturating_sub(read_at_ms)
     });
-    let (facts, schedule) = published.map_or(
-        (Facts::UNKNOWN, ScheduleView::EMPTY),
-        |(facts, schedule, _)| (facts, schedule),
+    let (facts, schedule, access) = published.map_or(
+        (Facts::UNKNOWN, ScheduleView::EMPTY, RfidAccess::Free),
+        |(facts, schedule, access, _)| (facts, schedule, access),
     );
     let network = if wifi::station_up() {
         Network::Connected
@@ -210,6 +212,8 @@ fn inputs() -> (Inputs, screen::Inputs) {
         schedule: schedule.status,
         session_wh,
         address: station_address_seen().or_else(|| wifi::ap_running().then_some(AP_ADDRESS)),
+        access,
+        unknown_badge_at_ms: UNKNOWN_BADGE_AT.lock(core::cell::Cell::get),
     };
     (light, screen)
 }

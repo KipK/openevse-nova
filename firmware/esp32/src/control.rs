@@ -495,6 +495,7 @@ impl Turn {
         let session_limit = self.charger.session_limit();
         let schedule = ScheduleView::read(self.charger);
         let vehicle = VehicleView::read(self.charger, self.configured, now);
+        let access = self.charger.rfid_access(now);
         publish_state(
             Snapshot::read(self.charger, now),
             shedding,
@@ -502,6 +503,7 @@ impl Turn {
             session_limit,
             schedule,
             vehicle,
+            access,
         );
         SLOTS.published(runs);
         SNAPSHOT_TO_CONFIG.signal(());
