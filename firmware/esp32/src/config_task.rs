@@ -80,7 +80,7 @@ static CONFIG_CELL: StaticCell<ConfigManager> = StaticCell::new();
 ///
 /// The manager itself sits in a [`StaticCell`] and the slot holds a reference, so the slot starts as
 /// all zeros (`.bss`). An `Option<ConfigManager>` that starts as `None` is not all zeros (a niche
-/// tag), so the whole 3.9 KB would sit in `.data` and be stored in the image (m2-mqtt-client D2, 5.9).
+/// tag), so the whole 5.8 KB would sit in `.data` and be stored in the image (m2-mqtt-client D2, 5.9).
 pub static CONFIG: Mutex<CS, RefCell<Option<&'static mut ConfigManager>>> =
     Mutex::new(RefCell::new(None));
 
@@ -140,7 +140,7 @@ fn now_ms() -> u64 {
 /// boot-time invariant).
 ///
 /// Never inlined, like the other boot steps that build a large value (`install`,
-/// `control::build`, `http::init`): inlined, the 3.9 KB value and its copies sit in the frame of
+/// `control::build`, `http::init`): inlined, the 5.8 KB value and its copies sit in the frame of
 /// `main`'s poll function, under everything that `main` calls (m2-load-shedding task 0.3a).
 #[inline(never)]
 pub fn load(stored: &[(RecordKey, &[u8])], device_id: [u8; 3]) -> &'static mut ConfigManager {
@@ -328,7 +328,7 @@ async fn history_step(
             warn!("history: session not stored, tried again after the next meter save")
         }
         (HistoryOp::Erase { sector }, HistoryResult::Failed) => warn!(
-            "history: erase of sector {sector} failed; given up after 3 tries, old sessions may then show again"
+            "history: erase of sector {sector} failed; after 3 failures the reset goes on and old sessions may show again"
         ),
         (HistoryOp::Erase { sector }, _) => info!("history: sector {sector} erased"),
     }

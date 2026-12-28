@@ -852,7 +852,7 @@ proptest! {
                     if in_flight.is_none() {
                         loop {
                             match u.m.poll_write(u.now) {
-Some(Step::History(op)) => panic!("no history here: {op:?}"),
+                                Some(Step::History(op)) => panic!("no history here: {op:?}"),
                                 Some(Step::Report(c)) => u.completions.push(c),
                                 Some(Step::Run(op)) => {
                                     in_flight = Some(op);

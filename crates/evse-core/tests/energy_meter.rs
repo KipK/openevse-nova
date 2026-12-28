@@ -108,7 +108,7 @@ fn plugged(s: Saved) -> (Meter, Core1) {
     let mut m = Meter::restore(s);
     let mut c1 = Core1::default();
     c1.plug_in();
-    assert!(!c1.observe(&mut m).closed.is_some());
+    assert!(c1.observe(&mut m).closed.is_none());
     (m, c1)
 }
 
@@ -176,7 +176,7 @@ fn scenario_nova_restarts_during_a_charge() {
     c1.plug_in();
     c1.charge(3_600_000, P16_UW);
     let out = c1.observe(&mut m);
-    assert!(!out.closed.is_some());
+    assert!(out.closed.is_none());
     let counted = c1.c.energy_nj / NJ_WH;
     assert_eq!(m.session_wh(), 10_000 + counted);
     assert_eq!(m.total_wh(), 50_000 + counted);
@@ -191,7 +191,7 @@ fn scenario_unplugged_while_nova_was_down() {
     c1.reading(Some(false));
     let out = c1.observe(&mut m);
     assert!(
-        m.session_open() && !out.closed.is_some(),
+        m.session_open() && out.closed.is_none(),
         "one reading never closes"
     );
     c1.reading(Some(false));
@@ -216,7 +216,7 @@ fn scenario_power_cut_restarts_nova_and_the_controller_together() {
     c1.reading(Some(true));
     c1.charge(3_600_000, P16_UW);
     let out = c1.observe(&mut m);
-    assert!(!out.closed.is_some());
+    assert!(out.closed.is_none());
     assert!(m.session_open());
     assert_eq!(m.session_wh(), 5_000 + c1.c.energy_nj / NJ_WH);
 }
@@ -244,14 +244,14 @@ fn scenario_plugged_in_while_nova_was_down() {
 fn scenario_unplug() {
     let (mut m, mut c1) = plugged(saved(50_000, 12_400, true));
     c1.reading(Some(false));
-    assert!(!c1.observe(&mut m).closed.is_some());
+    assert!(c1.observe(&mut m).closed.is_none());
     assert!(m.session_open());
     c1.reading(Some(false));
     assert!(c1.observe(&mut m).closed.is_some());
     assert!(!m.session_open());
     assert_eq!(m.session_wh(), 12_400);
     c1.idle(600_000);
-    assert!(!c1.observe(&mut m).closed.is_some(), "the close saves once");
+    assert!(c1.observe(&mut m).closed.is_none(), "the close saves once");
     assert_eq!(m.session_wh(), 12_400);
 }
 
@@ -274,7 +274,7 @@ fn scenario_plug_in_after_a_previous_session() {
     let _ = c1.observe(&mut m);
     c1.plug_in();
     let out = c1.observe(&mut m);
-    assert!(!out.closed.is_some());
+    assert!(out.closed.is_none());
     assert!(m.session_open());
     assert_eq!((m.session_wh(), m.session_charge_time_s()), (0, 0));
 }
@@ -430,7 +430,7 @@ fn scenario_idle_charger_is_never_dirty() {
     for _ in 0..2880 {
         c1.idle(30_000);
         c1.reading(Some(true));
-        assert!(!c1.observe(&mut m).closed.is_some());
+        assert!(c1.observe(&mut m).closed.is_none());
     }
     assert!(!m.dirty());
     c1.charge(4000, P16_UW);

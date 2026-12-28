@@ -12,7 +12,7 @@
 - [x] 1.4 `nvs-map`: the place of the two sectors, with the checks of `find_scratch_sector` shared and no longer for tests only. Check: both partition tables, missing, short (under 3 sectors), overlapping either sector and out-of-flash partitions; never the sector of the churn hook [L1]. Done 2026-12-28: `find_history_sectors` gives a `HistoryArea`, the checks are shared in `find_in_spiffs`, 5 tests, one of them a property test
 - [x] 1.5 `nvs-map`: format of a row, read at boot, append, change of sector, one flash call per step, refused outside the two sectors. Check: offsets just before and just after the two sectors; read error at boot; 300 rows against a reference list with a power cut at every flash word of a write and at every erase, the sector being erased left as old rows, blank or random bytes; a write that landed but was reported failed, then retried; damaged rows, foreign data, blank flash; the 50 newest rows never in the erased sector while at most 78 slots of the other are spent [L1]. Done 2026-12-28: `HistoryScan` and `HistoryStore` in `history.rs`, 16 tests on `RamFlash`, one of them a property test, and the range check in the module; 6 hand mutations all caught
 - [x] 1.6 Firmware: read at boot after the self-mark and before `open`, in the same heap buffer; one history step (`OP_IN_FLIGHT` and `OPS_RUN`, not `LAST_OP_MS`), then back to the latest snapshot and every operation due; the restart condition; the reset steps; `flash_erases.other` now counts these erases (`openapi.yaml`, the churn test). Check: `firmware/esp32/build.sh release esp32` and `test esp32s3`, sizes and static RAM recorded here [L1]. Done 2026-12-28, against 6517f5ab (the whole change so far): `release esp32` 1,304,688 to 1,313,552 B (+8,864, headroom 109,312 of 1,422,864), `.data` + `.bss` +800 B, main stack 34,816 to 34,016 B (1,248 over the 32 KB floor, `MAIN_BYTES` unchanged); `test esp32s3` 1,366,704 to 1,375,520 B (headroom 197,344), static +800 B, stack 89,864 to 89,064 B; `test esp32` 1,338,288 to 1,346,688 B, stack 34,752 to 33,952 B. Lint clean; the `test esp32s3` image boots in esp-emu (main stack high-water 18,220 B at boot, 18,156 before), no history step seen there yet (task 3.1) [L2 boot only]
-- [ ] 1.7 Review of the group: `senior-dev` (read-only) and `safety-reviewer`. Check: no open high finding
+- [x] 1.7 Review of the group: `senior-dev` (read-only) and `safety-reviewer`. Check: no open high finding. Done 2026-12-28: no high finding; the one medium (the order Off, then row, is only testable on the firmware) is in task 3.1, the low ones are fixed or written in D1 and D4
 
 ## 2. API, page and guides
 
@@ -23,7 +23,7 @@
 
 ## 3. Emulator
 
-- [ ] 3.1 One test file: a session listed after the unplug, kept over a restart in the middle of a charge, one 10 s after the unplug and a later one, a power cut just after the unplug, an Off while rows wait, an update, a factory reset. Check: the file passes [L2]
+- [ ] 3.1 One test file: a session listed after the unplug, kept over a restart in the middle of a charge, one 10 s after the unplug and a later one, a power cut just after the unplug, an Off sent during the meter store that makes a row due (stored before the row), a restart asked while a row is written, an update, a factory reset. The L2 tests of the restart and of the reset that use `config-delay` pass too. Check: the file passes [L2]
 - [ ] 3.2 `tools/check.sh` on the merged tree. Check: every job passes [L1, L2]
 
 ## 4. Hardware, without a vehicle

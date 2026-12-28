@@ -25,7 +25,7 @@ A list that is right in ordinary use and loses little in a power cut, with as li
 
 ### D1. A row comes from the meter
 
-`Meter::observe` returns the session that it closes: start, charging seconds, energy. If one snapshot closes a session and opens the next, it returns the old one. If it closes both, it still returns the older one: the other lasted less than the gap between two snapshots. The list in `ConfigManager` takes it when it holds at least 100 Wh, rounded down to 1 Wh.
+`Meter::observe` returns the session that it closes: start, charging seconds, energy. If one snapshot closes a session and opens the next, it returns the old one. If it closes both, it still returns the older one: the other lasted less than the gap between two snapshots. When a vehicle replaces another within one snapshot, the energy since the snapshot before (normally 0.5 s) goes to the total only. The list in `ConfigManager` takes it when it holds at least 100 Wh, rounded down to 1 Wh.
 
 A row is `{started_at_s, charge_time_s, energy_wh}`, three `u32`, 0 for an unknown date. The list is 50 rows in RAM (600 B), newest first in the order of the closes, whatever the clock did.
 
@@ -84,6 +84,8 @@ A closed session is in the list at once. It is written to flash once a meter rec
 | During the erase of the old sector | The 50 newest rows are in the other one |
 | Two sessions ended before one meter save (less than 60 s apart) | The first one closes again, the second one is lost. With a vehicle connected at the next start, the first one goes on |
 | Before the image mark, about 30 s after the start of a new version | No meter save, so no row: as between the unplug and the meter save |
+
+Two rarer cases, both without a double row. A counter reset stored while one session ends and the next begins can leave the meter with nothing to save: the row then waits for the first energy of the next session, and a restart before it loses the row. In the same way, a vehicle replaced at once by another that has not charged yet can keep the date of the first one after a restart, normally a few minutes early.
 
 No write is added to the meter, and its save times do not change: a date that becomes known goes with the next save, and never causes one.
 

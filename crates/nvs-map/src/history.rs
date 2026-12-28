@@ -9,7 +9,7 @@
 
 use alloc::vec::Vec;
 
-use config::{crc32, HistoryOp, HistoryResult, HistoryStorage, HISTORY_ROWS};
+use config::{crc32, HistoryOp, HistoryResult, HistoryStorage, HISTORY_ROWS, HISTORY_SECTORS};
 use embedded_storage_async::nor_flash::NorFlash;
 use evse_core::energy::ClosedSession;
 
@@ -17,7 +17,6 @@ use crate::{HistoryArea, FLASH_SECTOR};
 
 const ROW: usize = 32;
 const SLOTS: u8 = (FLASH_SECTOR / ROW) as u8;
-const SECTORS: u8 = 2;
 const FORMAT: [u8; 4] = [1, 0xFF, 0xFF, 0xFF];
 const CRC_AT: usize = ROW - 4;
 
@@ -59,7 +58,7 @@ pub struct HistoryScan {
     /// The number and the sector of the newest row.
     newest: Option<(u32, u8)>,
     /// Per sector, the slot after the last one that is not blank.
-    used: [u8; SECTORS as usize],
+    used: [u8; HISTORY_SECTORS as usize],
 }
 
 impl HistoryScan {
@@ -69,13 +68,13 @@ impl HistoryScan {
             fed: 0,
             rows: Vec::with_capacity(HISTORY_ROWS),
             newest: None,
-            used: [0; SECTORS as usize],
+            used: [0; HISTORY_SECTORS as usize],
         }
     }
 
     /// The bytes of the next sector; anything that is not one whole sector is not counted.
     pub fn add(&mut self, bytes: &[u8]) {
-        if bytes.len() != FLASH_SECTOR || self.fed >= SECTORS {
+        if bytes.len() != FLASH_SECTOR || self.fed >= HISTORY_SECTORS {
             return;
         }
         let sector = self.fed;
@@ -111,7 +110,7 @@ impl HistoryScan {
     /// [`ConfigManager::restore_history`](config::ConfigManager::restore_history). Unless both
     /// sectors were fed (a read error), there are no rows and the store only erases.
     pub fn finish(mut self) -> (HistoryStore, impl Iterator<Item = ClosedSession>) {
-        let tail = (self.fed == SECTORS).then(|| match self.newest {
+        let tail = (self.fed == HISTORY_SECTORS).then(|| match self.newest {
             Some((number, sector)) => Tail {
                 sector,
                 slot: self.used[usize::from(sector)],
@@ -151,7 +150,7 @@ impl HistoryStore {
     pub async fn perform<F: NorFlash>(&mut self, flash: &mut F, op: &HistoryOp) -> HistoryResult {
         match op {
             HistoryOp::Store(row) => self.append(flash, row).await,
-            HistoryOp::Erase { sector } if *sector < SECTORS => {
+            HistoryOp::Erase { sector } if *sector < HISTORY_SECTORS => {
                 // Set before the call: whatever comes of it, the next row starts on an erase.
                 self.tail = self.tail.map(|t| Tail::fresh(t.number));
                 if self.erase(flash, *sector).await {

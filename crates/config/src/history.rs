@@ -11,8 +11,8 @@ use heapless::Vec;
 pub const HISTORY_ROWS: usize = 50;
 /// A session under this is not listed: a faulty plug would fill the list.
 pub const HISTORY_MIN_WH: u32 = 100;
-/// The flash sectors that a factory reset erases, numbered from 0.
-pub(crate) const HISTORY_SECTORS: u8 = 2;
+/// The flash sectors of the history, numbered from 0.
+pub const HISTORY_SECTORS: u8 = 2;
 
 /// What the flash of the history allows, found at boot.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

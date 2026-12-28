@@ -18,7 +18,10 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use alloc::vec;
 use alloc::vec::Vec;
 
-use config::{ConfigManager, NVS_SECTOR_SIZE, Op, RecordBytes, RecordKey, storage_not_converted};
+use config::{
+    ConfigManager, HISTORY_SECTORS, NVS_SECTOR_SIZE, Op, RecordBytes, RecordKey,
+    storage_not_converted,
+};
 use esp_hal::peripherals::FLASH;
 use esp_storage::{FlashStorage, FlashStorageError};
 use log::{info, warn};
@@ -145,7 +148,7 @@ fn read_history(flash: &mut FlashStorage, buf: &mut [u8]) -> Option<HistoryScan>
     let flash_size = u32::try_from(flash.capacity()).ok()?;
     let area = find_history_sectors(&buf[..PARTITION_TABLE_LEN], flash_size)?;
     let mut scan = HistoryScan::new(area);
-    for sector in 0..2 {
+    for sector in 0..HISTORY_SECTORS {
         if let Err(e) = flash.read_nor(area.sector_offset(sector), buf) {
             warn!("history: read failed ({e:?}): nothing is written before a factory reset");
             break;

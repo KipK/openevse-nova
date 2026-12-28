@@ -173,8 +173,8 @@ impl FlashRegions {
 
 const SUBTYPE_SPIFFS: u8 = 0x82;
 
-/// The sectors that `ours` picks in the first data partition of subtype `spiffs` (the FS partition
-/// Nova does not use), or `None` when erasing them could touch anything else. Every check is a
+/// The sectors that `ours` picks in the first data partition of subtype `spiffs` (the FS partition,
+/// where Nova uses the first two sectors), or `None` when erasing them could touch anything else. Every check is a
 /// refusal: offset and size sector-aligned, `min_sectors` at least, not below the end of the
 /// table's sector, `offset + size` not overflowing and within `flash_size`, and no other table entry
 /// overlapping the picked sectors (a foreign or malformed table must never aim an erase at `nvs`, an
@@ -228,7 +228,7 @@ fn find_in_spiffs(
 pub struct HistoryArea(pub(crate) u32);
 
 impl HistoryArea {
-    const LEN: u32 = 2 * FLASH_SECTOR as u32;
+    const LEN: u32 = config::HISTORY_SECTORS as u32 * FLASH_SECTOR as u32;
 
     /// The flash offset of sector 0 or 1.
     pub fn sector_offset(&self, sector: u8) -> u32 {
