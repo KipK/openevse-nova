@@ -28,7 +28,7 @@ Anyone who can reach a home charger can plug in. After setup, a driver should be
 - `api-auth` assigns management to Access.
 - `local-api` exposes management and anonymous status.
 - `mqtt` reflects the wait on the existing Home Assistant switch.
-- `web-ui` adds badge controls, warnings and a start action.
+- `web-ui` adds badge controls, warnings and a start action, and drops the Home Assistant placeholder from Settings.
 - `controller-display` shows the result at the charger.
 - `status-led` wakes the LEDs and backlight on a tap.
 

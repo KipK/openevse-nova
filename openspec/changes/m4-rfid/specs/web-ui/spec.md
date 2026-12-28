@@ -1,3 +1,9 @@
+## REMOVED Requirements
+
+### Requirement: Settings are split into sections with planned placeholders
+**Reason**: the last placeholder, Home Assistant, is no longer needed: its option is on the MQTT page.
+**Migration**: replaced by "Settings are split into sections".
+
 ## MODIFIED Requirements
 
 ### Requirement: The main action matches the situation
@@ -36,6 +42,45 @@ The main button SHALL offer "Switch back to Normal" in mode Off, "Pause" while N
 - **THEN** "Start without badge" is offered with remote start on, and no start is offered with it off
 
 ## ADDED Requirements
+
+### Requirement: Settings are split into sections
+Settings SHALL show Charger status, language and theme first, then Charge (Schedule, Solar, Load shedding, Vehicle), Connections (Network, MQTT, Measurements) and Charger (Electrical installation, Safety once it has a setting, Energy counter, Light and screen, Firmware, Access), then Developer. Every entry SHALL open a page that works: no placeholder.
+
+#### Scenario: No Home Assistant entry
+- **WHEN** the user opens Settings
+- **THEN** no entry is named Home Assistant, and its option stays on the MQTT page
+
+#### Scenario: Open MQTT
+- **WHEN** the installer opens MQTT
+- **THEN** the page offers the MQTT settings and the connection status
+
+#### Scenario: Open Measurements
+- **WHEN** the installer opens Measurements
+- **THEN** the page offers the measurement rows with their topics and values
+
+#### Scenario: Open Load shedding
+- **WHEN** the installer opens Load shedding
+- **THEN** the page offers the shedding settings and the shedding status
+
+#### Scenario: Open Solar
+- **WHEN** the installer opens Solar
+- **THEN** the page offers the solar option
+
+#### Scenario: Open Schedule
+- **WHEN** the user opens Schedule without an installer session, with the default protection
+- **THEN** the page offers the schedule option and no PIN
+
+#### Scenario: No Installer entry
+- **WHEN** the user opens Settings
+- **THEN** no entry is named Installer, and every setting of the former page is on one page of its subject
+
+#### Scenario: Open Vehicle
+- **WHEN** the installer opens Vehicle
+- **THEN** the page offers the four topics
+
+#### Scenario: Open Light
+- **WHEN** the installer opens Light and screen
+- **THEN** the page offers the brightness, the brightness at rest, the delay before rest and the text of the screen
 
 ### Requirement: Badge settings on Access
 Access SHALL show reader status, the two switches and the badge names with Add and Remove in English and French. Add SHALL ask for a name, then for the badge, show the remaining time and allow cancelling. Enabling remote start SHALL require confirmation that anyone on the local network can start without a badge, and that accepted MQTT commands can do so too.
