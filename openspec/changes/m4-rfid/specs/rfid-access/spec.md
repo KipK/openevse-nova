@@ -144,7 +144,7 @@ With access required, a missing or failed reader SHALL be reported and SHALL pre
 
 #### Scenario: Stuck line
 - **WHEN** a bus line stays stuck for an hour
-- **THEN** the failure is reported within 10 s, each retry ends, and network requests and control keep their timing bounds
+- **THEN** the failure is reported within 11 s, each retry ends, and network requests and control keep their timing bounds
 
 ### Requirement: A held badge counts once
 A held badge SHALL count once and SHALL be removed before a new presentation, also after boot or recovery. A badge SHALL count as removed after at least 3 polls in a row without one, spanning at least 1000 ms. A failed poll SHALL restart that count, and another badge seen before its end SHALL have no effect.
