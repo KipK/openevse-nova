@@ -353,7 +353,7 @@ const words = {
 const openablePages = ['schedule', 'solar', 'shedding', 'vehicle', 'network', 'mqtt', 'measurements', 'energy', 'display', 'firmware'];
 /** The switch of a page, on: it asks for the password. */
 const switches = () => Object.fromEntries(openablePages.map(page =>
-  [page, screen.getAllByRole<HTMLInputElement>('checkbox')[openablePages.indexOf(page)]!]));
+  [page, within(document.querySelector('fieldset')!).getAllByRole<HTMLInputElement>('checkbox')[openablePages.indexOf(page)]!]));
 const notices = () => [...document.querySelectorAll('main [data-notice]')].map(note => note.textContent!.trim());
 const toggle = async (page: string) => { await fireEvent.click(switches()[page]!); };
 const access = (extra: Partial<Start> = {}) => start({ hash: '#access', session: true, reads: [], ...extra });
@@ -375,7 +375,7 @@ it.each(['en', 'fr'] as const)('says in %s what each open page allows, before an
   expect(text(t.intro)).toBe(true);
   expect(text(t.always)).toBe(true);
   expect(screen.getByRole('group', { name: t.ask })).toBeTruthy();
-  const regions = document.querySelector('main form')!.querySelectorAll('[role="status"]');
+  const regions = document.querySelector('fieldset')!.closest('form')!.querySelectorAll('[role="status"]');
   expect([...regions].map(region => region.textContent!.trim())).toEqual(['', '']);
   for (const [page, sentence] of [
     ['solar', t.grid], ['shedding', t.grid], ['measurements', t.grid], ['mqtt', t.grid],
@@ -414,7 +414,7 @@ it.each(['en', 'fr'] as const)('warns in %s about the factory password of the ch
   expect(text(t.ap)).toBe(false);
   await toggle('vehicle');
   expect(notices()).toEqual([t.ap]);
-  expect(document.querySelector('main form [role="status"]')!.textContent).toContain(t.ap);
+  expect(document.querySelector('fieldset')!.closest('form')!.querySelector('[role="status"]')!.textContent).toContain(t.ap);
   await toggle('vehicle');
   expect(text(t.ap)).toBe(false);
 });

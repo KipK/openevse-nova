@@ -42,6 +42,10 @@ async function serve(page: Page, pages: string[] = ['schedule']) {
     if (route.request().method() === 'PUT') stored = { ...limit, max_current_ma: 16000, saved: false };
     return route.fulfill({ json: stored });
   });
+  const [access] = Object.values(paths['/api/v1/installer/rfid'].get.responses['200'].content['application/json'].examples) as
+    { value: object }[];
+  await page.route('/api/v1/installer/rfid', route => route.fulfill(
+    { json: { ...access.value, scan: { waiting: false, left_s: null, result: null } } }));
   await page.route('/api/v1/installer/voltage', route => route.fulfill({ json: { nominal_voltage_mv: 230000 } }));
   await page.route('/api/v1/installer/host-names', route => route.fulfill({ json: { extra_host_names: [] } }));
   await page.route('/api/v1/installer/solar', route => route.fulfill({
@@ -115,8 +119,11 @@ for (const [width, height] of [[360, 640], [1280, 720]] as const) {
 
           await page.goto('/#access');
           await unlock(page, french);
-          await expect(page.getByRole('checkbox')).toHaveCount(10);
-          await page.getByRole('checkbox').nth(9).uncheck();
+          const switches = page.getByRole('group', { name: french ? 'Demander le mot de passe' : 'Ask for the password' })
+            .getByRole('checkbox');
+          await expect(switches).toHaveCount(10);
+          await expect(page.getByRole('heading', { name: 'Badges' })).toBeVisible();
+          await switches.nth(9).uncheck();
           await expect(page.locator('[id="access.firmware"]')).toBeVisible();
           await check(page, `access-${name}`, width);
           await page.goto('/#electrical');

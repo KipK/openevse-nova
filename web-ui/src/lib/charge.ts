@@ -15,6 +15,22 @@ function waitsForSlot(state: State): boolean {
 
 export const warningSymbol = '▲';
 
+/** Whether the lack of a badge, or of anything to read one with, keeps the charger from starting. */
+export function needsBadge({ rfid }: State): boolean {
+  return !!rfid && rfid !== 'off' && rfid !== 'granted';
+}
+
+/** What the Charge screen says of access by badge, or null. A wait is not said of a charger without a car. */
+export function accessKey(state: State): string | null {
+  switch (state.rfid) {
+    case 'waiting': return state.vehicle_connected === false ? null : 'rfid.waiting';
+    case 'unknown_badge': return 'rfid.unknown_badge';
+    case 'reader_error': return 'badge.error.reader_unavailable';
+    case 'settings_error': return 'badge.error.settings_unreadable';
+    default: return null;
+  }
+}
+
 /** The name of a fault state of the controller, with its number. */
 export function faultText(code: number): string {
   const key = `fault.${code}`;
@@ -75,6 +91,12 @@ export function mainAction(state: State | null): { key: string; command?: Comman
     ? { key: 'charge.action.stopping' }
     : { key: 'charge.action.normal', command: { kind: 'mode', mode: 'normal' } };
   if (status.kind === 'fault' || status.kind === 'disabled') return null;
+  // Before the other waits: nothing else starts without a badge, and only a remote start stands for one.
+  if (needsBadge(state)) {
+    return state.remote_start && vehicle_connected && (state.rfid === 'waiting' || state.rfid === 'unknown_badge')
+      ? { key: `charge.action.badge_free${state.session_limit?.reached ? '_unlimited' : ''}`, command: { kind: 'resume' } }
+      : null;
+  }
   if (status.paused_by === 'external' || status.paused_by === 'user_pause') {
     return { key: 'charge.action.resume', command: { kind: 'resume' } };
   }

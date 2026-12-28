@@ -41,6 +41,9 @@ export interface State extends HealthState {
   /** Null without a vehicle topic. */
   vehicle?: Vehicle | null;
   closed_gates: string[];
+  /** Access by badge; absent from a unit without it. */
+  rfid?: 'off' | 'waiting' | 'granted' | 'unknown_badge' | 'reader_error' | 'settings_error';
+  remote_start?: boolean;
   warnings: string[];
   clock: { state: 'unset' | 'synced' };
   status: HealthState['status'] & {

@@ -48,6 +48,7 @@ export class FakeFetch {
   /** Every violation found, in order: overlapping requests and requests nobody scripted. */
   readonly violations: string[] = [];
   private rules: Rule[] = [];
+  private defaults: Rule[] = [];
   private inFlight: string | null = null;
 
   /**
@@ -56,6 +57,12 @@ export class FakeFetch {
    */
   on(method: string, path: string, ...replies: Reply[]): this {
     this.rules.push({ method: method.toUpperCase(), path, replies });
+    return this;
+  }
+
+  /** As `on`, for what a page reads whatever a test is about: used while the test scripts nothing for it. */
+  byDefault(method: string, path: string, reply: Reply): this {
+    this.defaults.push({ method, path, replies: [reply] });
     return this;
   }
 
@@ -88,7 +95,8 @@ export class FakeFetch {
       this.violations.push(`two requests in flight (I13): ${this.inFlight} and ${label}`);
       return Promise.reject(new TypeError('fake API: overlapping requests'));
     }
-    const rule = this.rules.find((r) => r.method === request.method && r.path === request.path);
+    const matches = (r: Rule) => r.method === request.method && r.path === request.path;
+    const rule = this.rules.find(matches) ?? this.defaults.find(matches);
     if (!rule) {
       this.violations.push(`unscripted request ${label}`);
       return Promise.reject(new TypeError(`fake API: unscripted request ${label}`));

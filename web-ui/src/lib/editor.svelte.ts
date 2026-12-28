@@ -16,6 +16,8 @@ export function createEditor<Document, Form>(
   toForm: (document: Document) => Form,
   toUpdate: (form: Form) => unknown,
   confirmed: () => void,
+  /** Whether the document waits for something that a slower refresh would show late. */
+  waiting?: (document: Document) => boolean,
 ) {
   // `saving`, `saved`, `readError` and `saveError` are read by the page as they are.
   const view = $state({
@@ -29,6 +31,7 @@ export function createEditor<Document, Form>(
   // Bumped when a save starts: a read begun before it must not overwrite the saved document.
   let epoch = 0;
   const loaded = $derived(!!view.doc);
+  const every = $derived(view.doc && waiting?.(view.doc) ? 1000 : REFRESH_MS);
   // A primitive, so a new snapshot does not restart the refresh timer.
   const online = $derived(connection.health.installerActions);
   const dirty = $derived(!!view.form && JSON.stringify(view.form) !== filled);
@@ -65,7 +68,7 @@ export function createEditor<Document, Form>(
   });
   $effect(() => {
     if (!loaded || !visible || !online || !allowed()) return;
-    const timer = setInterval(() => void read(), REFRESH_MS);
+    const timer = setInterval(() => void read(), every);
     return () => clearInterval(timer);
   });
   $effect(() => {
@@ -77,30 +80,40 @@ export function createEditor<Document, Form>(
     return () => document.removeEventListener('visibilitychange', changed);
   });
 
+  /** One write whose answer is the document. */
+  async function send(method: 'POST' | 'PUT', to: string, body: unknown): Promise<boolean> {
+    if (!online || view.saving) return false;
+    epoch++;
+    reading = false;
+    view.saving = true;
+    view.saved = false;
+    view.saveError = undefined;
+    try {
+      view.doc = await connection.api.installer<Document>(method, to, body);
+      view.docAtMs = Date.now();
+      fill(view.doc as Document, true);
+      return true;
+    } catch (error) {
+      view.saveError = installerError(error);
+    } finally {
+      view.saving = false;
+    }
+    if (view.saveError && uncertain(view.saveError)) await read(true);
+    return false;
+  }
+
   return {
     view,
     get dirty() { return dirty; },
     get online() { return online; },
     get disabled() { return !online || view.saving || !view.form; },
     async submit() {
-      if (!online || view.saving || !view.form) return;
-      epoch++;
-      reading = false;
-      view.saving = true;
-      view.saved = false;
-      view.saveError = undefined;
-      try {
-        view.doc = await connection.api.installer<Document>('PUT', path, toUpdate(view.form as Form));
-        view.docAtMs = Date.now();
-        fill(view.doc as Document, true);
+      if (!view.form) return;
+      if (await send('PUT', path, toUpdate(view.form as Form))) {
         view.saved = true;
         confirmed();
-      } catch (error) {
-        view.saveError = installerError(error);
-      } finally {
-        view.saving = false;
       }
-      if (view.saveError && uncertain(view.saveError)) await read(true);
     },
+    send,
   };
 }

@@ -32,7 +32,7 @@
   const encoder = new TextEncoder();
   const refusalReasons: readonly string[] = [
     'invalid', 'forbidden', 'managed', 'unmanaged', 'unsupported', 'above_installer_max',
-    'fault', 'charging', 'stale', 'capacity_mismatch', 'too_soon',
+    'fault', 'charging', 'stale', 'capacity_mismatch', 'too_soon', 'rfid',
   ];
   let entries = $state.raw<Entry[]>([]);
   let filter = $state<Filter>('all');

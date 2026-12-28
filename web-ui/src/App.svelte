@@ -4,6 +4,7 @@
   import ChargeWarnings from './ChargeWarnings.svelte';
   import Settings from './Settings.svelte';
   import Access from './Access.svelte';
+  import Badges from './Badges.svelte';
   import ControllerRows from './ControllerRows.svelte';
   import Electrical from './Electrical.svelte';
   import Firmware from './Firmware.svelte';
@@ -224,6 +225,7 @@
           {:else if page === 'firmware'}
             <Firmware {connection} {now} />
           {:else}
+            <Badges {connection} />
             <Access {connection} {now} />
           {/if}
         </Gate>
