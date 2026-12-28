@@ -33,7 +33,7 @@ Example: in the evening Anna plugs in her car in **Scheduled** mode and presents
 3. Present the badge to the reader within a minute. **Badge added.** appears.
 4. Tick **Require a badge to charge**.
 
-You can store up to 16 badges. To delete one, press **Remove**. If this badge started the current charge, the charge stops.
+You can store up to 16 badges. To delete one, press **Remove**. If this badge started the current charge, the charge stops. While a badge is required, at least one must remain.
 
 **Ticking the box stops the current charge.** Then present a badge to resume it.
 

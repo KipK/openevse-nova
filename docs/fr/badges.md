@@ -33,7 +33,7 @@ Exemple : le soir, Anna branche sa voiture en mode **Programmé** et présente s
 3. Présentez le badge au lecteur dans la minute. **Badge ajouté.** s’affiche.
 4. Cochez **Exiger un badge pour charger**.
 
-Vous pouvez enregistrer jusqu’à 16 badges. Pour en supprimer un, appuyez sur **Retirer**. Si ce badge a démarré la charge en cours, elle s’arrête.
+Vous pouvez enregistrer jusqu’à 16 badges. Pour en supprimer un, appuyez sur **Retirer**. Si ce badge a démarré la charge en cours, elle s’arrête. Tant qu’un badge est exigé, il doit en rester au moins un.
 
 **Cocher la case arrête la charge en cours.** Présentez ensuite un badge pour la reprendre.
 
