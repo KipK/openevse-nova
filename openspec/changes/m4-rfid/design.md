@@ -11,7 +11,7 @@ Source inspection only. Decisions of the owner on 2026-12-28: a passing failure 
 | LAN commands are open, Access has no open bit | `api-auth`, `config/src/pages.rs:4`, `api/src/mqtt/command.rs:88` |
 | 560 B per record, 4,088 B per page | `config/src/codec.rs:14`, `nvs-map/src/map.rs:216` |
 | Free classic pins, separate control executor, tight RAM | firmware `board.rs:3–17`, `main.rs:137–150`, `heap.rs:75–83` |
-| Reader unknown, PN532 likely. Budget estimates after history are 2,000 compressed UI bytes and 118 KB of image | Owner estimates, unverified until probe and size reports |
+| The reader is a PN532, firmware 1.6. Left on `main` 745a00e8: 2,313 compressed UI bytes, 107,872 B of `release esp32` image | Probe 0.1 on the test charger, size reports |
 
 ## Goals / Non-Goals
 

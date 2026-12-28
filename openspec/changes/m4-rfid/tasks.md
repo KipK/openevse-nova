@@ -2,11 +2,13 @@
 
 ## 0. Identify the reader on the bench
 
-- [ ] 0.1 [L3] Prepare a read-only probe image for owner OTA on the test charger without a vehicle. Report only a validated PN532 or RC522 version reply or unknown. Record the owner's result here and adjust the reader choice if needed. No card writes, bus scan or second driver on a guess.
+- [x] 0.1 [L3] Prepare a read-only probe image for owner OTA on the test charger without a vehicle. Report only a validated PN532 or RC522 version reply or unknown. Record the owner's result here and adjust the reader choice if needed. No card writes, bus scan or second driver on a guess.
+  **Result (2026-12-28, test charger .147, installed with the owner's agreement):** PN532, IC 0x32, firmware 1.6, support 0x07. It answered `GetFirmwareVersion` at address 0x24 on SDA21/SCL22 at the first attempt, twice, in about 11 ms, with no earlier `SAMConfiguration`. Both lines are pulled up by hardware, also on the 4 MB board without a reader, which answered unknown. The probe was a throwaway build of `main` (not merged); both units are back on `745a00e8`.
 
 ## 1. Before feature code
 
-- [ ] 1.0 [L1] Start once `m4-session-history` is archived. Compare each MODIFIED block with the main specs of that day.
+- [x] 1.0 [L1] Start once `m4-session-history` is archived. Compare each MODIFIED block with the main specs of that day.
+  **Done (2026-12-28, `main` 745a00e8):** every MODIFIED block starts from the current text of its requirement and only adds what RFID needs; every ADDED name is new.
 - [ ] 1.1 [L1] Have a fresh architect review the design and deltas against the probe, current main, RAM, UI budget and history. Record the verdict and resolve high findings.
 - [ ] 1.2 [L1] Then have the safety reviewer check loss of permission, remote Resume, boot lock, console, rollback and power cuts. Record the verdict and resolve high findings.
 
