@@ -307,6 +307,11 @@ async fn write_due(map: &mut Option<Records>) {
     {
         let completion = match step {
             Step::Report(c) => Some(c),
+            // Not given before `restore_history` is called (m4-session-history 1.6).
+            Step::History(_) => {
+                with_config(|c| c.done_history(now_ms(), config::HistoryResult::Failed));
+                None
+            }
             Step::Run(op) => {
                 // m2-mqtt-client D7 "Keys before the mark": every record kind keeps an item
                 // once the image is marked (`validity.rs` confirms it from this task), never

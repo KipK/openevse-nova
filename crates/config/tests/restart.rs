@@ -850,6 +850,7 @@ impl Sim {
         loop {
             if self.in_flight.is_none() {
                 match self.m.poll_write(self.now) {
+                    Some(Step::History(op)) => panic!("no history here: {op:?}"),
                     None => break,
                     Some(Step::Report(c)) => {
                         self.deliver(c, allowed);

@@ -390,6 +390,7 @@ impl Rig {
             return false;
         }
         match self.config.poll_write(self.now()) {
+            Some(Step::History(op)) => panic!("no history here: {op:?}"),
             Some(Step::Run(op)) => {
                 self.in_flash = Some(op);
                 true

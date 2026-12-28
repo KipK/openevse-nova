@@ -71,6 +71,7 @@ fn drain(m: &mut ConfigManager, now: u64) -> (Vec<Op>, Vec<Completion>) {
     let (mut ops, mut completions) = (Vec::new(), Vec::new());
     for _ in 0..20 {
         match m.poll_write(now) {
+            Some(Step::History(op)) => panic!("no history here: {op:?}"),
             None => return (ops, completions),
             Some(Step::Report(c)) => completions.push(c),
             Some(Step::Run(op)) => {

@@ -108,6 +108,7 @@ impl Unit {
     fn flush(&mut self) {
         for _ in 0..100 {
             match self.m.poll_write(self.now) {
+                Some(Step::History(op)) => panic!("no history here: {op:?}"),
                 None => return,
                 Some(Step::Report(c)) => self.completions.push(c),
                 Some(Step::Run(op)) => self.complete(op),
@@ -851,6 +852,7 @@ proptest! {
                     if in_flight.is_none() {
                         loop {
                             match u.m.poll_write(u.now) {
+Some(Step::History(op)) => panic!("no history here: {op:?}"),
                                 Some(Step::Report(c)) => u.completions.push(c),
                                 Some(Step::Run(op)) => {
                                     in_flight = Some(op);

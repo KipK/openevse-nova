@@ -376,6 +376,7 @@ impl Unit {
         for _ in 0..20 {
             let now = self.now();
             match self.config.poll_write(now) {
+                Some(Step::History(op)) => panic!("no history here: {op:?}"),
                 Some(Step::Run(op)) => {
                     if self.flash_ok {
                         match &op {

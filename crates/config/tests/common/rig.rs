@@ -85,6 +85,7 @@ impl Rig {
     pub fn flush(&mut self) {
         for _ in 0..100 {
             match self.m.poll_write(self.now) {
+                Some(Step::History(op)) => panic!("no history here: {op:?}"),
                 None => return,
                 Some(Step::Report(c)) => self.completions.push(c),
                 Some(Step::Run(op)) => self.complete(&op),

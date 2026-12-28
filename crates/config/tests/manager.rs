@@ -139,6 +139,7 @@ impl Nova {
         for _ in 0..100 {
             let now = self.h.now;
             let op = match self.m.poll_write(now) {
+                Some(Step::History(op)) => panic!("no history here: {op:?}"),
                 None => return,
                 Some(Step::Report(c)) => {
                     self.completions.push((now, c));

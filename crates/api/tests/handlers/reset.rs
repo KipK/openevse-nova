@@ -86,6 +86,7 @@ impl Rig {
                 PinPoll::Idle | PinPoll::Yield => {}
             }
             match self.config.poll_write(0) {
+                Some(Step::History(op)) => panic!("no history here: {op:?}"),
                 Some(Step::Run(op)) => {
                     if let Some(c) = self.config.done(0, op.key(), true) {
                         self.auth.completed(c);
@@ -173,6 +174,7 @@ impl Rig {
             self.config.factory_reset(now_ms);
         }
         match self.config.poll_write(now_ms) {
+            Some(Step::History(op)) => panic!("no history here: {op:?}"),
             Some(Step::Run(op)) => {
                 let _ = self.config.done(now_ms, op.key(), true);
             }
@@ -1580,4 +1582,223 @@ fn scenario_restart_right_after_the_limit_is_reached() {
     );
     config.done(140, op.key(), true);
     assert!(!waits(&mut config, Some((&normal, Some(view(true)))), 150));
+}
+
+// ---- the sessions that wait, before a restart (m4-session-history D4) ----
+
+/// A session of 1 kWh that closed at 100 s: neither the meter nor the session is stored.
+fn unit_with_a_closed_session() -> ConfigManager {
+    use evse_core::charger::EnergyCounters;
+    let mut config = unit_with_unsaved_energy();
+    config.restore_history(config::HistoryStorage::Usable, []);
+    let mut counters = EnergyCounters {
+        energy_nj: 10_000_000_000_000,
+        charge_ms: 10,
+        presence: Some(true),
+        settled: true,
+        reading_at_ms: Some(11),
+        ..EnergyCounters::default()
+    };
+    let _ = config.observe_energy(11, 11, &counters, None);
+    counters.energy_nj += 3_600_000_000_000_000;
+    counters.presence = Some(false);
+    counters.reading_at_ms = Some(100_010);
+    let _ = config.observe_energy(100_010, 100_010, &counters, None);
+    assert_eq!(config.history().len(), 1);
+    config
+}
+
+/// The restart asked at `T_REQ_MS`, checked every 10 ms by a loop like the one of `restart.rs`, and
+/// the `config` task: the store of the meter takes `meter_ms`, the other operations `op_ms`.
+struct LastWrites {
+    config: ConfigManager,
+    flush: api::reset::EnergyFlush,
+    meter_ms: u64,
+    op_ms: u64,
+    row: config::HistoryResult,
+    /// An Off commanded this long after the first row starts.
+    off_after_ms: Option<u64>,
+}
+
+/// 10 s after the session closed.
+const T_REQ_MS: u64 = 110_010;
+
+impl LastWrites {
+    fn new(meter_ms: u64, op_ms: u64) -> Self {
+        LastWrites {
+            config: unit_with_a_closed_session(),
+            flush: Default::default(),
+            meter_ms,
+            op_ms,
+            row: config::HistoryResult::Done,
+            off_after_ms: None,
+        }
+    }
+
+    /// The starts of the operations, after the request, and the time of the reset.
+    fn run(&mut self) -> (Vec<(u64, &'static str)>, u64) {
+        let mut started = Vec::new();
+        let mut in_flight: Option<(u64, Step)> = None;
+        let mut off_at_ms = u64::MAX;
+        for waited_ms in (0..=2_000).step_by(10) {
+            let now = T_REQ_MS + waited_ms;
+            if let Some((_, step)) = in_flight.take_if(|(end, _)| *end <= now) {
+                match step {
+                    Step::Run(op) => {
+                        self.config.done(now, op.key(), true);
+                    }
+                    Step::History(_) => self.config.done_history(now, self.row),
+                    Step::Report(_) => {}
+                }
+            }
+            if now >= off_at_ms {
+                let off = UserSettings {
+                    mode: Mode::Off,
+                    ..self.config.boot_settings()
+                };
+                self.config.observe_user(now, &off, None);
+                off_at_ms = u64::MAX;
+            }
+            // The restart's check, then the turn of the `config` task that it wakes.
+            let user_write = self.config.user_write_pending();
+            let inputs = api::reset::FlushInputs {
+                others_clear: in_flight.is_none(),
+                ..flush_inputs(2_000 - waited_ms)
+            };
+            let flush = self.flush.holds(&mut self.config, T_REQ_MS, inputs);
+            let rows =
+                self.flush
+                    .history_holds(&mut self.config, T_REQ_MS, now, inputs.remaining_ms);
+            if !(user_write || flush || rows || in_flight.is_some()) {
+                return (started, waited_ms);
+            }
+            if let Some(step) = self.config.poll_write(now) {
+                let name = match &step {
+                    Step::Run(op) if op.key() == RecordKey::Energy => "meter",
+                    Step::Run(op) if op.key() == RecordKey::User => "user",
+                    Step::History(_) => "row",
+                    other => panic!("not expected here: {other:?}"),
+                };
+                if name == "row" {
+                    if let Some(after_ms) = self.off_after_ms.take() {
+                        off_at_ms = now + after_ms;
+                    }
+                }
+                started.push((waited_ms, name));
+                let took_ms = if name == "meter" {
+                    self.meter_ms
+                } else {
+                    self.op_ms
+                };
+                in_flight = Some((now + took_ms, step));
+            }
+        }
+        (started, 2_000)
+    }
+}
+
+/// The meter goes first, then the session, one flash call at a time.
+#[test]
+fn scenario_restart_asked_after_an_unplug() {
+    let mut unit = LastWrites::new(50, 50);
+    assert_eq!(unit.run(), (vec![(0, "meter"), (50, "row")], 100));
+    assert!(!unit.config.energy_save_pending());
+
+    // The sector is erased first: the row needs a second permission.
+    let mut unit = LastWrites::new(50, 50);
+    unit.row = config::HistoryResult::RowLeft;
+    let (started, waited_ms) = unit.run();
+    assert_eq!(started[..3], [(0, "meter"), (50, "row"), (100, "row")]);
+    let last = started.last().unwrap();
+    assert_eq!(*last, (600, "row"), "a call that never writes the row");
+    assert_eq!(waited_ms, 650);
+}
+
+#[test]
+fn a_session_that_cannot_be_stored_does_not_hold_the_restart() {
+    let mut unit = LastWrites::new(50, 50);
+    unit.row = config::HistoryResult::Failed;
+    assert_eq!(unit.run(), (vec![(0, "meter"), (50, "row")], 100));
+}
+
+/// The flush takes 600 ms, or a little more: 1400 ms are left, or less.
+#[test]
+fn scenario_restart_with_little_time_left() {
+    let mut unit = LastWrites::new(600, 600);
+    assert_eq!(unit.run(), (vec![(0, "meter"), (600, "row")], 1_200));
+    let mut unit = LastWrites::new(610, 600);
+    assert_eq!(unit.run(), (vec![(0, "meter")], 610));
+}
+
+/// At the slowest durations for which the flush is asked, 700 ms, the Off is stored just in time.
+#[test]
+fn scenario_off_during_the_last_write_before_a_restart() {
+    for off_after_ms in [10, 350, 700] {
+        let mut unit = LastWrites::new(600, 700);
+        unit.off_after_ms = Some(off_after_ms);
+        let started = vec![(0, "meter"), (600, "row"), (1_300, "user")];
+        assert_eq!(unit.run(), (started, 2_000), "{off_after_ms}");
+        assert!(!unit.config.user_write_pending());
+    }
+}
+
+/// `scenario_restart_with_little_time_left`, to the millisecond, and a permission used too late.
+#[test]
+fn the_permission_of_a_restart_ends_1400_ms_before_its_limit() {
+    use api::reset::EnergyFlush;
+    let due = || {
+        let mut config = unit_with_a_closed_session();
+        let op = energy_store_starts(&mut config, 400_000);
+        config.done(400_000, op.key(), true);
+        config
+    };
+    let now = 400_010;
+    for (remaining_ms, start_ms, allowed) in [
+        (1_399, now, false),
+        (1_400, now, true),
+        (1_400, now + 1, false),
+        (2_000, now + 600, true),
+        (2_000, now + 601, false),
+    ] {
+        let mut config = due();
+        let holds = EnergyFlush::Skipped.history_holds(&mut config, now, now, remaining_ms);
+        assert_eq!(holds, remaining_ms >= 1_400);
+        let step = config.poll_write(start_ms);
+        assert_eq!(step.is_some(), allowed, "{remaining_ms} {start_ms}");
+        if !allowed {
+            assert!(config.next_deadline_ms().is_none_or(|t| t > start_ms));
+        }
+    }
+    // Not before the flush is decided, nor while it is waited for.
+    let mut config = due();
+    assert!(!EnergyFlush::Undecided.history_holds(&mut config, now, now, 2_000));
+    assert!(config.poll_write(now).is_none());
+}
+
+/// `config` spec: a history that cannot be erased does not let a restart cut the reset.
+#[test]
+fn scenario_history_that_cannot_be_erased() {
+    use api::reset::{restart_waits_for_reset, EnergyFlush};
+    let mut config = unit_with_a_closed_session();
+    config.factory_reset(T_REQ_MS);
+    let mut now = T_REQ_MS;
+    while !config.reset_complete() {
+        let stalled = config.warnings().reset_stalled;
+        assert!(restart_waits_for_reset(Latch::Erasing, false, stalled));
+        // The gate of the restart is for rows only.
+        let mut flush = EnergyFlush::Skipped;
+        assert!(!flush.holds(&mut config, T_REQ_MS, flush_inputs(0)));
+        assert!(!flush.history_holds(&mut config, T_REQ_MS, now, 0));
+        while let Some(step) = config.poll_write(now) {
+            match step {
+                Step::Run(op) => {
+                    config.done(now, op.key(), true);
+                }
+                Step::History(_) => config.done_history(now, config::HistoryResult::Failed),
+                Step::Report(_) => {}
+            }
+        }
+        now += 100;
+        assert!(now < T_REQ_MS + 10_000, "the reset goes on");
+    }
 }

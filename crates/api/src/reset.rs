@@ -323,10 +323,35 @@ impl EnergyFlush {
                 };
             }
         }
-        *self == EnergyFlush::Asked
+        self.waits(config, t_req_ms)
+    }
+
+    /// The flush was asked and its attempt has not ended.
+    fn waits(self, config: &ConfigManager, t_req_ms: u64) -> bool {
+        self == EnergyFlush::Asked
             && !config.is_resetting()
             && !config.energy_attempt_ended_since(t_req_ms)
             && config.energy_save_pending()
+    }
+
+    /// Condition (6), the sessions that wait to be stored (`m4-session-history` D4): whether they
+    /// hold the restart now. Call it at every check, right after [`EnergyFlush::holds`] and under the
+    /// same lock: from the first one on, the manager starts a row only with the permission given here.
+    /// It is given once the flush is skipped or over, for one step that starts while
+    /// [`ENERGY_FLUSH_MIN_LEFT_MS`] are left: the step, then an Off that arrives during it.
+    pub fn history_holds(
+        self,
+        config: &mut ConfigManager,
+        t_req_ms: u64,
+        now_ms: u64,
+        remaining_ms: u64,
+    ) -> bool {
+        let over = self != EnergyFlush::Undecided && !self.waits(config, t_req_ms);
+        let until_ms = remaining_ms
+            .checked_sub(ENERGY_FLUSH_MIN_LEFT_MS)
+            .filter(|_| over)
+            .map(|spare_ms| now_ms.saturating_add(spare_ms));
+        config.restart_allows_history(until_ms)
     }
 }
 

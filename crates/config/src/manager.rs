@@ -45,13 +45,16 @@
 //! with an [`EnergyTicket`], applied when its store completes. Energy writes wait for the image
 //! mark, whether a record exists or not (D4).
 //!
+//! The last sessions ([`ConfigManager::history`], m4-session-history) are listed when the meter
+//! closes them, and stored one [`Step::History`] at a time, after every other operation due.
+//!
 //! The MQTT settings and the vehicle topics share one job (m3-vehicle-data D5): no topic may be in
 //! both records nor under the base topic, and one store at a time makes that check sure, against
 //! topics that no other store is about to replace.
 use evse_core::charger::{
     ChargerConfig, EnergyCounters, Mode, SessionLimit, UserSettings, MIN_LIMIT_MA,
 };
-use evse_core::energy::{self, Meter, Observation, Saved};
+use evse_core::energy::{self, ClosedSession, Meter, Observation, Saved};
 use evse_core::schedule::Schedule;
 use evse_core::shedding::Settings as Shedding;
 use evse_core::solar::Settings as Solar;
@@ -60,6 +63,7 @@ use heapless::Deque;
 use crate::codec::{RecordBytes, MAX_RECORD_LEN};
 use crate::error::{DecodeError, FieldError};
 use crate::formats::{holds_current, RecordFormat, ROLLBACK_SAFE};
+use crate::history::{History, HistoryOp, HistoryResult, HistoryStorage, HISTORY_SECTORS};
 use crate::record::{
     charger_config, decode_credentials, decode_energy, decode_installer, decode_mqtt,
     decode_provisioning, decode_system, decode_user_record, decode_vehicle, encode,
@@ -93,7 +97,8 @@ pub const ENERGY_CLOSE_SAVE_MIN_SPACING_MS: u64 = 60_000;
 /// unclaimed.
 ///
 /// The energy meter goes first (m2-phases-energy-meter D5): it is not configuration, so a cut
-/// after it only loses an old total, and no later prefix keeps the old meter.
+/// after it only loses an old total, and no later prefix keeps the old meter. The session history,
+/// which is not a record, goes even before it (m4-session-history D5).
 ///
 /// The `provisioning` record goes just before the credentials: a reset unit comes back with
 /// the default AP password and stays reachable (m1-firmware-integration D8, owner Q1), and
@@ -160,6 +165,8 @@ pub enum Step {
     /// A job ended without a flash operation (dropped by a factory reset, or a record
     /// that failed to encode): deliver it like a `done` result.
     Report(Completion),
+    /// Perform on the flash of the session history, then call [`ConfigManager::done_history`].
+    History(HistoryOp),
 }
 
 /// Identifies one staged installer job; its completion echoes it back.
@@ -469,12 +476,18 @@ enum InFlight {
         record: Saved,
         ticket: Option<EnergyTicket>,
         started_ms: u64,
+        /// The sessions listed when `record` was built.
+        listed: u32,
     },
+    /// The row of this number, as [`History`] counts them.
+    HistoryRow(u32),
+    HistoryErase,
 }
 
 impl InFlight {
-    fn key(&self) -> RecordKey {
-        match self {
+    /// `None` for the session history, which is not a record.
+    fn key(&self) -> Option<RecordKey> {
+        Some(match self {
             InFlight::User { .. } | InFlight::ResetOff => RecordKey::User,
             InFlight::Installer { .. } | InFlight::Settings { .. } => RecordKey::Installer,
             InFlight::System(_) => RecordKey::System,
@@ -483,7 +496,8 @@ impl InFlight {
             InFlight::Mqtt(job) => job.key(),
             InFlight::Energy { .. } => RecordKey::Energy,
             InFlight::Erase(k) => *k,
-        }
+            InFlight::HistoryRow(_) | InFlight::HistoryErase => return None,
+        })
     }
 }
 
@@ -698,6 +712,8 @@ struct EnergyWriter {
     unreadable: bool,
     /// The staged reset or import, queued or in flight; the meter holds its record.
     job: Option<EnergyTicket>,
+    /// The sessions listed when it was staged.
+    job_listed: u32,
     next_ticket: u32,
     /// A restart flushes: the next save of the values is due at once. Cleared when such a save
     /// starts, never by a staged job.
@@ -726,6 +742,7 @@ impl EnergyWriter {
             meter: Meter::restore(saved_of(boot.record)),
             unreadable: boot.unreadable,
             job: None,
+            job_listed: 0,
             next_ticket: 0,
             due_now: false,
             close_due: false,
@@ -755,11 +772,13 @@ impl EnergyWriter {
         close.into_iter().chain(periodic).min()
     }
 
-    /// The meter just staged a reset or import: it becomes the job, under a new ticket.
-    fn job_staged(&mut self) -> EnergyTicket {
+    /// The meter just staged a reset or import, with `listed` sessions listed: it becomes the job,
+    /// under a new ticket.
+    fn job_staged(&mut self, listed: u32) -> EnergyTicket {
         let ticket = EnergyTicket(self.next_ticket);
         self.next_ticket = self.next_ticket.wrapping_add(1);
         self.job = Some(ticket);
+        self.job_listed = listed;
         ticket
     }
 }
@@ -790,6 +809,8 @@ fn record_of(s: Saved) -> EnergyRecord {
 struct Reset {
     /// The user record to store first (mode Off); `None` once stored.
     off: Option<UserSettings>,
+    /// The sector of the session history to erase next; [`HISTORY_SECTORS`] once done.
+    sector: u8,
     /// Index into [`RESET_ORDER`] of the next erase.
     next: usize,
     not_before_ms: u64,
@@ -811,6 +832,16 @@ impl Reset {
             self.not_before_ms = now_ms.saturating_add(RETRY_MS);
         }
     }
+
+    /// The history never blocks a reset: a sector that fails as often as a stalled step is given up
+    /// in the same call, so the reset never reads as stalled for it (m4-session-history D5).
+    fn sector_done(&mut self, now_ms: u64, ok: bool) {
+        self.step_done(now_ms, ok);
+        if ok || self.failures >= RESET_STALLED_FAILURES {
+            self.sector = self.sector.saturating_add(1);
+            self.step_done(now_ms, true);
+        }
+    }
 }
 
 /// See the module documentation. `Debug` shows no secret (`SystemConfig` and `Credentials`
@@ -821,6 +852,7 @@ pub struct ConfigManager {
     /// The saved meter at boot (D4).
     energy_boot: EnergyBoot,
     energy: EnergyWriter,
+    history: History,
     installer: InstallerState,
     user: UserWriter,
     system: SystemConfig,
@@ -964,6 +996,7 @@ impl ConfigManager {
             statuses,
             energy_boot,
             energy: EnergyWriter::boot(energy_boot),
+            history: History::new(),
             installer: InstallerState {
                 present,
                 accepted_ma,
@@ -1012,6 +1045,20 @@ impl ConfigManager {
             reports: Deque::new(),
             confirmed: false,
             rollback_safe: ROLLBACK_SAFE,
+        }
+    }
+
+    /// Boot, right after [`ConfigManager::load`]: what the flash of the session history allows, and
+    /// its rows, from the oldest to the newest. Apart from `load`, which would hold the list on the
+    /// stack a second time. Without it the list lives in RAM only.
+    pub fn restore_history(
+        &mut self,
+        storage: HistoryStorage,
+        rows: impl IntoIterator<Item = ClosedSession>,
+    ) {
+        self.history.storage = storage;
+        for row in rows {
+            self.history.restore(row);
         }
     }
 
@@ -1275,6 +1322,11 @@ impl ConfigManager {
         &self.energy.meter
     }
 
+    /// The last sessions, newest first (m4-session-history D1).
+    pub fn history(&self) -> &[ClosedSession] {
+        self.history.rows()
+    }
+
     /// A user-settings write is in flight or pending, whether due or not (a change of limits
     /// inside its 30 s window counts), or the Off of a factory reset is not stored yet. The
     /// restart flush (m2-phases-energy-meter D5) is skipped while this holds, so a meter store
@@ -1343,7 +1395,8 @@ impl ConfigManager {
     /// Core 1's energy counters of a snapshot read at `read_at_ms` (charger clock), each turn
     /// (m2-phases-energy-meter D1), with the wall clock once it is set. A session close makes the
     /// next save due at once, or [`ENERGY_CLOSE_SAVE_MIN_SPACING_MS`] after the last save attempt if
-    /// that is later; the first call of the boot starts the [`ENERGY_SAVE_PERIOD_MS`] spacing. Ignored from
+    /// that is later; the first call of the boot starts the [`ENERGY_SAVE_PERIOD_MS`] spacing. The
+    /// session that closes enters [`ConfigManager::history`]. Ignored from
     /// [`ConfigManager::factory_reset`] on (D5): it returns a default observation then. The
     /// caller logs `rebaselined`. Poll again after it.
     pub fn observe_energy(
@@ -1359,7 +1412,10 @@ impl ConfigManager {
         let e = &mut self.energy;
         let observation = e.meter.observe(read_at_ms, counters, utc_s);
         e.period_from_ms.get_or_insert(now_ms);
-        e.close_due |= observation.closed.is_some();
+        if let Some(closed) = observation.closed {
+            e.close_due = true;
+            self.history.closed(closed);
+        }
         observation
     }
 
@@ -1388,6 +1444,14 @@ impl ConfigManager {
         true
     }
 
+    /// Once a restart is asked, a row of the history starts only with this permission, which the
+    /// restart gives again at each of its checks (m4-session-history D4): one step, started at
+    /// `until_ms` at the latest, or none. Returns whether a row will use it: the restart then waits
+    /// for it. Poll again after a true.
+    pub fn restart_allows_history(&mut self, until_ms: Option<u64>) -> bool {
+        self.history.restart_allows(until_ms)
+    }
+
     /// Stage an installer meter reset (D7): zeros, importable, whether a session is open
     /// kept. It applies when its store completes, plus the energy counted meanwhile; the
     /// returned ticket comes back in [`Completion::EnergyStored`] or
@@ -1398,7 +1462,7 @@ impl ConfigManager {
             .meter
             .stage_reset()
             .map_err(energy_stage_error)?;
-        Ok(self.energy.job_staged())
+        Ok(self.energy.job_staged(self.history.listed))
     }
 
     /// Stage an import of the controller's lifetime total (D7): the `$GU` value `read_wh`,
@@ -1430,7 +1494,7 @@ impl ConfigManager {
         meter
             .stage_import(read_wh, self.installer.phases, gu_answered_at_ms)
             .map_err(energy_stage_error)?;
-        Ok(self.energy.job_staged())
+        Ok(self.energy.job_staged(self.history.listed))
     }
 
     fn energy_stage_allowed(&self) -> Result<(), EnergyStageError> {
@@ -1669,8 +1733,9 @@ impl ConfigManager {
 
     /// Start a factory reset (design D8). The caller has applied mode Off (and refuses user
     /// commands while [`ConfigManager::is_resetting`]); the manager stores the user record
-    /// with mode Off, then erases the records in [`RESET_ORDER`], each step retried until it
-    /// succeeds, never skipped. Queued jobs end with a refused completion (a
+    /// with mode Off, then erases the session history, whose sectors are given up after
+    /// [`RESET_STALLED_FAILURES`] tries, then the records in [`RESET_ORDER`], each step retried until
+    /// it succeeds, never skipped. Queued jobs end with a refused completion (a
     /// [`Step::Report`]); later inputs are ignored. The caller restarts Nova once
     /// [`ConfigManager::reset_complete`] holds.
     pub fn factory_reset(&mut self, now_ms: u64) {
@@ -1708,11 +1773,16 @@ impl ConfigManager {
         self.user.schedule = Schedule::default();
         self.user.dirty_since_ms = None;
         self.user.retry_at_ms = None;
+        self.history.clear();
         self.reset = Some(Reset {
             off: Some(UserSettings {
                 mode: Mode::Off,
                 ..live
             }),
+            sector: match self.history.storage {
+                HistoryStorage::Absent => HISTORY_SECTORS,
+                HistoryStorage::EraseOnly | HistoryStorage::Usable => 0,
+            },
             next: 0,
             not_before_ms: now_ms,
             failures: 0,
@@ -1751,7 +1821,8 @@ impl ConfigManager {
 
     /// The next step, if one is due. Reports first; then, when nothing is in flight, by
     /// priority: reset steps, a change to Off, installer, credentials, system, other user
-    /// settings (rate-limited by class), and last the energy meter (after the image mark).
+    /// settings (rate-limited by class), the energy meter (after the image mark), and last the
+    /// session history.
     // One caller: out of line for the image size only (change `shared-locks`).
     #[inline(never)]
     pub fn poll_write(&mut self, now_ms: u64) -> Option<Step> {
@@ -1761,13 +1832,44 @@ impl ConfigManager {
         if self.in_flight.is_some() {
             return None;
         }
-        match self.next_op(now_ms)? {
-            Ok((in_flight, op)) => {
-                self.in_flight = Some(in_flight);
-                Some(Step::Run(op))
+        let (in_flight, step) = match self.next_op(now_ms) {
+            Some(Ok((in_flight, op))) => (in_flight, Step::Run(op)),
+            Some(Err(c)) => return Some(Step::Report(c)),
+            None => {
+                let (in_flight, op) = self.history_step(now_ms)?;
+                (in_flight, Step::History(op))
             }
-            Err(c) => Some(Step::Report(c)),
+        };
+        self.in_flight = Some(in_flight);
+        Some(step)
+    }
+
+    /// Called when no operation is due: the erase of the history in a factory reset, else the oldest
+    /// row that may be stored.
+    fn history_step(&mut self, now_ms: u64) -> Option<(InFlight, HistoryOp)> {
+        if let Some(r) = self.reset {
+            let due = r.off.is_none() && r.sector < HISTORY_SECTORS && r.not_before_ms <= now_ms;
+            return due.then_some((
+                InFlight::HistoryErase,
+                HistoryOp::Erase { sector: r.sector },
+            ));
         }
+        let (number, row) = self.history.next_row(now_ms)?;
+        Some((InFlight::HistoryRow(number), HistoryOp::Store(row)))
+    }
+
+    /// The result of the [`Step::History`] in flight; ignored when there is none. Poll again after it.
+    pub fn done_history(&mut self, now_ms: u64, result: HistoryResult) {
+        match self.in_flight {
+            Some(InFlight::HistoryRow(number)) => self.history.row_done(number, result),
+            Some(InFlight::HistoryErase) => {
+                if let Some(r) = &mut self.reset {
+                    r.sector_done(now_ms, result != HistoryResult::Failed);
+                }
+            }
+            _ => return,
+        }
+        self.in_flight = None;
     }
 
     /// When `poll_write` must be called next, absent other input (`None` while an
@@ -1798,7 +1900,8 @@ impl ConfigManager {
             .job
             .filter(|_| self.may_write(RecordKey::Installer))
             .map(|j| j.not_before_ms);
-        [installer, self.user.due_ms(), self.energy_due_ms()]
+        let history = self.history.may_start().then_some(0);
+        [installer, self.user.due_ms(), self.energy_due_ms(), history]
             .into_iter()
             .flatten()
             .min()
@@ -1821,7 +1924,7 @@ impl ConfigManager {
     // One caller: out of line for the image size only (change `shared-locks`).
     #[inline(never)]
     pub fn done(&mut self, now_ms: u64, key: RecordKey, ok: bool) -> Option<Completion> {
-        if self.in_flight.as_ref().map(InFlight::key) != Some(key) {
+        if self.in_flight.as_ref().and_then(InFlight::key) != Some(key) {
             return None;
         }
         match self.in_flight.take()? {
@@ -1900,7 +2003,15 @@ impl ConfigManager {
                 record,
                 ticket,
                 started_ms,
-            } => self.energy_done(started_ms, record, ticket, ok),
+                listed,
+            } => {
+                if ok {
+                    self.history.meter_stored(listed);
+                }
+                self.energy_done(started_ms, record, ticket, ok)
+            }
+            // Unreachable: no key.
+            InFlight::HistoryRow(_) | InFlight::HistoryErase => None,
         }
     }
 
@@ -1960,6 +2071,10 @@ impl ConfigManager {
                     .user_write(off.into())
                     .or_else(|| self.user_write(fail_safe_user(Mode::Off).into()))?;
                 return Some(Ok((InFlight::ResetOff, op)));
+            }
+            // The history first, see `history_step`.
+            if r.sector < HISTORY_SECTORS {
+                return None;
             }
             let key = *RESET_ORDER.get(r.next)?;
             return Some(Ok((InFlight::Erase(key), Op::Erase { key })));
@@ -2030,9 +2145,9 @@ impl ConfigManager {
             return None;
         }
         let e = &mut self.energy;
-        let (record, ticket) = match e.job {
-            Some(ticket) => (e.meter.staged(), Some(ticket)),
-            None => (e.meter.save_record(), None),
+        let (record, ticket, listed) = match e.job {
+            Some(ticket) => (e.meter.staged(), Some(ticket), e.job_listed),
+            None => (e.meter.save_record(), None, self.history.listed),
         };
         // Unreachable: a job is staged in the meter, and a due save has a record.
         let record = record?;
@@ -2052,6 +2167,7 @@ impl ConfigManager {
             record,
             ticket,
             started_ms: now_ms,
+            listed,
         };
         Some(Ok((in_flight, op)))
     }

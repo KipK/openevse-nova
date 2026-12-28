@@ -12,6 +12,7 @@ mod codec;
 mod crc;
 mod error;
 mod formats;
+mod history;
 mod manager;
 mod nvs;
 mod pages;
@@ -24,6 +25,7 @@ pub mod wifi;
 pub use codec::{max_record_len, RecordBytes, MAX_RECORD_LEN};
 pub use error::{Bounds, DecodeError, FieldError};
 pub use formats::{storage_not_converted, RecordFormat, ROLLBACK_KINDS, ROLLBACK_SAFE};
+pub use history::{HistoryOp, HistoryResult, HistoryStorage, HISTORY_MIN_WH, HISTORY_ROWS};
 pub use manager::{
     Completion, ConfigManager, EnergyStageError, EnergyTicket, InstallerTicket, Op, PinStatus,
     RecordStatus, ScheduleError, StageError, Step, Warnings, DEFAULT_AP_PSK,

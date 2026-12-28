@@ -28,6 +28,7 @@ fn follow(m: &mut ConfigManager, writes: &mut (usize, usize, usize), house: &Hou
     let _ = m.observe_energy(now, now, &state.energy, None);
     for _ in 0..20 {
         let key = match m.poll_write(now) {
+            Some(Step::History(op)) => panic!("no history here: {op:?}"),
             None => return,
             Some(Step::Report(_)) => continue,
             Some(Step::Run(op)) => match op {

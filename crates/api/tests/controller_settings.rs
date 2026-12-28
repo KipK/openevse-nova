@@ -71,6 +71,7 @@ fn logged_in(now_ms: u64) -> (InstallerAuth, Vec<u8>) {
         }
         while let Some(step) = config.poll_write(now_ms) {
             let done = match step {
+                Step::History(op) => panic!("no history here: {op:?}"),
                 Step::Run(op) => config.done(now_ms, op.key(), true),
                 Step::Report(completion) => Some(completion),
             };

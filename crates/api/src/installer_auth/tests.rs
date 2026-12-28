@@ -218,6 +218,7 @@ impl Rig {
     /// One turn of the flash writer: the next operation succeeds or fails on flash.
     fn flash(&mut self, ok: bool) {
         match self.config.poll_write(self.now_ms) {
+            Some(config::Step::History(op)) => panic!("no history here: {op:?}"),
             Some(WriterStep::Run(op)) => {
                 if let Some(c) = self.config.done(self.now_ms, op.key(), ok) {
                     self.auth.completed(c);

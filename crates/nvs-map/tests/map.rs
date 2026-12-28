@@ -2207,6 +2207,7 @@ fn factory_reset(map: &mut Map) -> u32 {
     let (mut now, mut calls, mut steps) = (0, 0, Vec::new());
     while !config.reset_complete() {
         match config.poll_write(now) {
+            Some(Step::History(op)) => panic!("no history here: {op:?}"),
             Some(Step::Run(op)) => {
                 let before = stats(map);
                 let ok = block_on(map.perform(&op)).is_ok();
