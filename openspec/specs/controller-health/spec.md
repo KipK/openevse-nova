@@ -29,6 +29,10 @@ Nova SHALL report each safety check of the controller (diode, ventilation, groun
 - **WHEN** Nova has not read the settings since it started
 - **THEN** every check is not reported
 
+#### Scenario: Temperature check off on a v9 controller
+- **WHEN** a v9 controller reports the temperature check disabled and nothing else
+- **THEN** the temperature check and the over-current check are off: some controllers keep both in this one flag
+
 ### Requirement: A disabled check gives a lasting warning, except the GFCI self-test
 While at least one check other than the GFCI self-test is off, Nova SHALL keep the warning `safety_check_disabled` active. A disabled GFCI self-test SHALL be reported as off and SHALL NOT raise a warning.
 

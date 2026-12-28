@@ -307,7 +307,8 @@ An item is ticked once it is done and verified at least on host tests (L1). Deta
 - [x] The status block of the Charge screen is a gauge: it fills with the car's battery or the progress of the limit, with the icon and the colour of the state; checked in browsers, not yet with a real vehicle
 - [x] Detection of the maximum current of a removable cable (optional, controller 9.0 or later) ([guide](docs/en/charger-settings.md)); checked on a test charger without a vehicle
 - [x] Settings grouped by subject, and the installer chooses which pages ask for the password ([guide](docs/en/installation.md)); checked on a test charger
-- [ ] Installer area and session history
+- [x] Settings of the controller for the installer: maximum current, safety checks, calibration of the current sensor, restart of the controller ([guide](docs/en/charger-settings.md)); checked on a test charger without a vehicle
+- [ ] Session history
 
 **M5: hardening**
 - [x] Smaller firmware image: log records and crash locations that nobody could see are left out (38 KB); checked by host tests and in the emulator
