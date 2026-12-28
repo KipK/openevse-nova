@@ -73,7 +73,7 @@ use crate::record::{
     mqtt_record_len, Credentials, EnergyBoot, EnergyRecord, Installer, MqttMeasurements,
     MqttSettings, Provisioning, Record, RecordKey, SystemConfig, UserRecord, VehicleSettings,
 };
-use crate::rfid::{Badge, RfidError, RfidJob, RfidSettings, BADGES};
+use crate::rfid::{Badge, RfidError, RfidJob, RfidSettings};
 use crate::secret::Secret;
 use crate::validate::{
     check_mqtt_beside, check_vehicle_beside, validate_badge_name, validate_installer,
@@ -1301,13 +1301,7 @@ impl ConfigManager {
             return Err(RfidError::Damaged);
         }
         validate_badge_name(name).map_err(RfidError::Invalid)?;
-        if self.rfid.slot_named(name).is_some() {
-            return Err(RfidError::NameTaken);
-        }
-        if self.rfid.badges().count() == BADGES {
-            return Err(RfidError::Full);
-        }
-        Ok(())
+        self.rfid.place_for(name, None).map(|_| ())
     }
 
     /// Stage a badge under `name`: stored, then in force on [`Completion::RfidStored`].

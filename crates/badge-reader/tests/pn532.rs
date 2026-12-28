@@ -9,7 +9,7 @@ use std::task::{Context, Poll, Waker};
 
 use badge_reader::{
     BadgeNumber, BadgeReader, FrameError, Pn532, Pn532Error, PresentationFilter, ADDRESS,
-    READY_CHECKS, READY_INTERVAL_MS,
+    READY_CHECKS, READY_INTERVAL_MS, WRITE_TRIES,
 };
 use embedded_hal_async::delay::DelayNs;
 use embedded_hal_async::i2c::{Error, ErrorKind, ErrorType, I2c, NoAcknowledgeSource, Operation};
@@ -74,6 +74,9 @@ struct Chip {
     refuses_while_busy: bool,
     /// Transfer number, counted from 0, that fails with a timeout.
     fail_at: Option<usize>,
+    /// Writes of each command that are refused before one is taken, and those refused so far.
+    refused_writes: u32,
+    refused: u32,
     pending: Vec<Vec<u8>>,
     busy_left: u32,
     commands: Vec<u8>,
@@ -170,7 +173,12 @@ impl I2c for Fake {
             panic!("one operation per transaction")
         };
         match operation {
+            Operation::Write(_) if chip.refused < chip.refused_writes => {
+                chip.refused += 1;
+                Err(BusError::Nack)
+            }
             Operation::Write(bytes) => {
+                chip.refused = 0;
                 chip.bytes += bytes.len();
                 chip.command(bytes);
                 Ok(())
@@ -352,16 +360,36 @@ fn a_missing_ack_and_another_chip_are_errors() {
 }
 
 #[test]
-fn an_address_nak_stops_at_the_first_transfer() {
+fn no_reader_at_all_fails_the_poll_after_a_bounded_number_of_writes() {
     let (fake, mut driver) = reader(vec![0]);
     fake.0.borrow_mut().powered_off = true;
     assert_eq!(poll(&mut driver), Err(Pn532Error::Bus(BusError::Nack)));
-    assert_eq!(fake.0.borrow().transfers, 1);
+    let chip = fake.0.borrow();
+    assert_eq!(chip.transfers, WRITE_TRIES as usize);
+    assert_eq!(
+        chip.waited_ms,
+        u64::from((WRITE_TRIES - 1) * READY_INTERVAL_MS)
+    );
+}
+
+#[test]
+fn a_write_refused_right_after_an_exchange_is_tried_again() {
+    for refused in [1, WRITE_TRIES - 1] {
+        let (fake, mut driver) = reader(card(&UID4, &[]));
+        fake.0.borrow_mut().refused_writes = refused;
+        assert_eq!(poll(&mut driver), Ok(number(&UID4)));
+        assert_eq!(fake.0.borrow().commands, [0x02, 0x14, 0x32, 0x4A, 0x32]);
+    }
+    let (fake, mut driver) = reader(card(&UID4, &[]));
+    fake.0.borrow_mut().refused_writes = WRITE_TRIES;
+    assert_eq!(poll(&mut driver), Err(Pn532Error::Bus(BusError::Nack)));
+    assert!(fake.0.borrow().commands.is_empty());
 }
 
 #[test]
 fn every_failed_transfer_ends_the_poll_and_the_next_one_sets_up_again() {
-    for at in 0..25 {
+    // Up to the switching off of the field, the last five transfers.
+    for at in 0..20 {
         let (fake, mut driver) = reader(card(&UID4, &[]));
         fake.0.borrow_mut().fail_at = Some(at);
         assert_eq!(poll(&mut driver), Err(Pn532Error::Bus(BusError::Timeout)));
@@ -369,6 +397,38 @@ fn every_failed_transfer_ends_the_poll_and_the_next_one_sets_up_again() {
         fake.0.borrow_mut().commands.clear();
         assert_eq!(poll(&mut driver), Ok(number(&UID4)));
         assert_eq!(fake.0.borrow().commands, [0x02, 0x14, 0x32, 0x4A, 0x32]);
+    }
+}
+
+/// A badge that was read is a presentation, maybe a stop: not lost with the field off command.
+#[test]
+fn a_badge_read_is_given_when_the_field_stays_on() {
+    for at in 20..25 {
+        let (fake, mut driver) = reader(card(&UID4, &[]));
+        fake.0.borrow_mut().fail_at = Some(at);
+        assert_eq!(poll(&mut driver), Ok(number(&UID4)), "transfer {at}");
+        fake.0.borrow_mut().commands.clear();
+        assert_eq!(poll(&mut driver), Ok(number(&UID4)));
+        assert_eq!(fake.0.borrow().commands, [0x02, 0x14, 0x32, 0x4A, 0x32]);
+        // With an empty field there is nothing to keep.
+        let (fake, mut driver) = reader(vec![0]);
+        fake.0.borrow_mut().fail_at = Some(at);
+        assert_eq!(poll(&mut driver), Err(Pn532Error::Bus(BusError::Timeout)));
+    }
+}
+
+#[test]
+fn only_a_failed_transfer_is_a_bus_error() {
+    let is_bus = <Pn532<Fake, Fake> as BadgeReader>::is_bus_error;
+    assert!(is_bus(&Pn532Error::Bus(BusError::Nack)));
+    for error in [
+        Pn532Error::NotReady,
+        Pn532Error::Ack,
+        Pn532Error::Frame(FrameError::Checksum),
+        Pn532Error::WrongChip,
+        Pn532Error::Reply,
+    ] {
+        assert!(!is_bus(&error), "{error:?}");
     }
 }
 

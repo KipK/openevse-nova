@@ -128,7 +128,7 @@ After the installer gives a valid unused name, Nova SHALL wait 60 s for a badge 
 - **THEN** the page reports it already known and the charge continues
 
 ### Requirement: Reader failure prevents new starts only
-With access required, a missing or failed reader SHALL be reported and SHALL prevent any new permission, a remote one included. It SHALL NOT end a permission already given. Nova SHALL report a failure after 10 s without a completed poll and retry every 5 s without delaying control or networking. An installer SHALL still be able to turn the requirement off.
+With access required, a missing or failed reader SHALL be reported and SHALL prevent any new permission, a remote one included. It SHALL NOT end a permission already given. Nova SHALL report a failure after 10 s without a completed poll and retry at least every 5 s without delaying control or networking. An installer SHALL still be able to turn the requirement off.
 
 #### Scenario: No reader
 - **WHEN** Nova starts with access required and no reader, and a car is plugged in

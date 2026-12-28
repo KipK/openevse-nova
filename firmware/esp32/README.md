@@ -15,6 +15,12 @@ cross-core statics of design D3 live in `src/shared.rs`. Before core 1 starts it
 supervision tasks (`src/watchdog.rs`, `src/validity.rs`, `src/restart.rs`), and the `mqtt` task (below). No TLS or build-time credentials. `test` and `emu`
 images add the `/debug/...` hook routes (`src/hooks.rs`, design D13); a release image answers 404 there.
 
+Badge reader (`src/rfid.rs`, change `m4-rfid`): the `rfid` task polls about every 250 ms, 5 s after a bus error.
+Every classic ESP32 image for hardware (release and bench test) owns I2C0 and the PN532 on SDA GPIO21 / SCL GPIO22
+(`cfg(rfid_driver)`, `build.rs`; 100 kHz, 50 ms per transaction); `esp32s3` and `emu` test images have a simulated
+reader (`POST /debug/rfid`), an `esp32s3` release image none. The console says `rfid: badge presented, known: B`
+(never a number), `rfid: the reader failed: ...` after 10 s without a completed poll and `rfid: the reader answers`.
+
 Status LEDs (`src/status_led.rs`, change `m4-status-led`): every image runs the `led` task (what it shows is
 `evse_core::status_led`); only the hardware release image drives the 14 WS2812 on GPIO17 through the RMT
 (`cfg(led_driver)`, `build.rs`), since `esp32s3` and `emu` images have RAPI on that pin. Test images log

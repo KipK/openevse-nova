@@ -12,7 +12,7 @@ mod pn532;
 
 pub use filter::{PresentationFilter, CLEAR_EMPTY_POLLS, CLEAR_SPAN_MS, FAILED_AFTER_MS};
 pub use frame::FrameError;
-pub use pn532::{Pn532, Pn532Error, ADDRESS, READY_CHECKS, READY_INTERVAL_MS};
+pub use pn532::{Pn532, Pn532Error, ADDRESS, READY_CHECKS, READY_INTERVAL_MS, WRITE_TRIES};
 
 /// Longest ISO 14443-A number.
 pub const MAX_NUMBER_BYTES: usize = 10;
@@ -55,6 +55,10 @@ impl core::fmt::Debug for BadgeNumber {
 #[allow(async_fn_in_trait)]
 pub trait BadgeReader {
     type Error: core::fmt::Debug;
+
+    /// Whether the bus itself failed, rather than what the reader answered: the recovery of a
+    /// failed transfer may block its caller, so the next try waits longer.
+    fn is_bus_error(error: &Self::Error) -> bool;
 
     /// One completed look at the field: the badge in it, or `None` when it is empty.
     async fn poll(&mut self) -> Result<Option<BadgeNumber>, Self::Error>;

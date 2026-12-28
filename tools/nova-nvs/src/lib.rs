@@ -23,8 +23,8 @@ use config::{
     encode, validate_ap_psk, validate_installer, validate_mqtt, validate_schedule,
     validate_session_limit, validate_shedding, validate_solar, validate_system, validate_user,
     validate_vehicle, Credentials, EnergyRecord, Installer, MqttInput, MqttMeasurementsInput,
-    Pages, Provisioning, Record, RecordKey, Secret, SheddingInput, SolarInput, SystemInput,
-    UserRecord, VehicleInput, DEFAULT_NOMINAL_VOLTAGE_MV,
+    Pages, Provisioning, Record, RecordKey, RfidSettings, Secret, SheddingInput, SolarInput,
+    SystemInput, UserRecord, VehicleInput, DEFAULT_NOMINAL_VOLTAGE_MV,
 };
 use evse_core::charger::{LimitValue, Mode, SessionLimit, UserSettings};
 use evse_core::schedule::Schedule;
@@ -168,6 +168,24 @@ impl Default for SolarSpec {
     }
 }
 
+/// The options of the access record (`m4-rfid` D5) over [`RFID_FIXTURE_BADGES`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RfidFixture {
+    /// The badges are stored, access is free.
+    Free,
+    /// A badge is needed; remote start off.
+    Required,
+    /// A badge is needed; a remote Resume may stand for one.
+    Remote,
+}
+
+/// The badges of a test image, by name and number: made up, for L2 only. A unit's own badges are
+/// added on the unit, never through this tool.
+pub const RFID_FIXTURE_BADGES: [(&str, &[u8]); 2] = [
+    ("Test A", &[0x04, 0xA1, 0xB2, 0xC3, 0xD4, 0xE5, 0xF6]),
+    ("Test B", &[0x5A, 0x6B, 0x7C, 0x8D]),
+];
+
 /// What to put in the image. Every record is optional. No `Debug`: it holds secrets.
 #[derive(Default)]
 pub struct Spec {
@@ -185,6 +203,8 @@ pub struct Spec {
     pub shedding: Option<SheddingSpec>,
     /// Solar settings of the installer record. `None`: never set.
     pub solar: Option<SolarSpec>,
+    /// The access record, with the badges of the fixture (the ninth key of the map).
+    pub rfid: Option<RfidFixture>,
     pub user_off: bool,
     /// Mode Solar in the user record, whatever `solar` says; exclusive with `user_off`.
     pub user_solar: bool,
@@ -444,6 +464,15 @@ fn records(spec: &Spec) -> Result<Vec<Record>, String> {
         })
         .map_err(|e| format!("vehicle: {e:?}"))?;
         out.push(Record::Vehicle(vehicle));
+    }
+    if let Some(rfid) = spec.rfid {
+        let settings = RfidSettings::with_badges(
+            rfid != RfidFixture::Free,
+            rfid == RfidFixture::Remote,
+            &RFID_FIXTURE_BADGES,
+        )
+        .map_err(|e| format!("rfid: {e:?}"))?;
+        out.push(Record::Rfid(settings));
     }
     if let Some(psk) = &spec.ap_psk {
         validate_ap_psk(psk).map_err(|e| format!("ap_psk: {e:?}"))?;

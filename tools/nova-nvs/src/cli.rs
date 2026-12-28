@@ -8,8 +8,8 @@ use evse_core::charger::{LimitValue, SessionLimit};
 use evse_core::schedule::{Change, Schedule, Slot, Slots, Summer, Zone, ZoneName};
 
 use crate::{
-    ap_psk_matches, build_image, inspect_image, table, MqttSpec, SheddingSpec, SolarSpec, Spec,
-    SystemSpec, VehicleSpec,
+    ap_psk_matches, build_image, inspect_image, table, MqttSpec, RfidFixture, SheddingSpec,
+    SolarSpec, Spec, SystemSpec, VehicleSpec,
 };
 
 const USAGE: &str = "usage:
@@ -36,6 +36,8 @@ options:
   --user-off | --user-solar | --user-scheduled
                               user record in mode Off, Solar or Scheduled (else Normal)
   --user-limit-ma N           permanent limit of the user record
+  --rfid free|required|remote the access record, with the two made-up test badges (L2 only):
+                              access free, a badge needed, or also a remote start without one
   --session-limit-s N | --session-limit-wh N
                               session limit of the user record: 300 to 86400 s of charging
                               or 1000 to 200000 Wh
@@ -213,6 +215,16 @@ fn provision(args: &[String], stdin: &mut dyn Read) -> Result<String, String> {
             "--session-limit-range-mi" => limit.push(LimitValue::RangeMi(number(&value()?)?)),
             "--session-limit-from" => from = Some(number(&value()?)?),
             "--session-limit-reached" => reached = true,
+            "--rfid" => {
+                spec.rfid = Some(match value()?.as_str() {
+                    "free" => RfidFixture::Free,
+                    "required" => RfidFixture::Required,
+                    "remote" => RfidFixture::Remote,
+                    other => {
+                        return Err(format!("unknown --rfid {other:?} (free|required|remote)"))
+                    }
+                });
+            }
             "--with-energy" => spec.with_energy = true,
             "--aged-for-energy" => spec.aged_for_energy = true,
             "--open-pages" => spec.open_pages = Some(pages(&value()?)?),

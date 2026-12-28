@@ -13,7 +13,7 @@
 //! restart starts from the stored configuration.
 
 use core::cell::{Cell, RefCell};
-use core::sync::atomic::{AtomicBool, AtomicU32};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use api::energy::GuAnswer;
 use api::installer::{Applier, Doorbell};
@@ -35,6 +35,7 @@ use rapi::link::{
 
 use crate::config_task::read_config;
 use crate::raw_lock::CriticalSectionRawMutex as CS;
+use crate::status_led;
 
 /// The command reply slots, the factory-reset latch and the one installer command (both cores; its
 /// own critical sections).
@@ -230,29 +231,40 @@ pub fn take_rfid() -> RfidInput {
     with_rfid(RfidShare::take)
 }
 
+/// When a badge that no stored one matches was last presented, ms of the common clock: what the
+/// display and the page say for a while (`m4-rfid` 3.4, 3.6).
+pub static UNKNOWN_BADGE_AT: Mutex<CS, Cell<Option<u64>>> = Mutex::new(Cell::new(None));
+
 /// Core 0, the reader task: a poll of the reader completed, with a badge or not.
-#[expect(dead_code, reason = "called by the reader task, m4-rfid 3.2")]
 pub fn rfid_polled() {
     let now = Instant::now().as_millis();
     with_rfid(|share| share.polled(now));
 }
 
 /// Core 0, the reader task: a badge was presented, outside a scan. `false`: no stored badge has this
-/// number, nothing is shared. Matched and shared with no `.await` in between, so the place is that
-/// of the list in force.
-#[expect(dead_code, reason = "called by the reader task, m4-rfid 3.2")]
+/// number, nothing is shared with core 1. Matched and shared with no `.await` in between, so the
+/// place is that of the list in force. With access required, any badge wakes the lights.
 pub fn rfid_tap(number: &[u8]) -> bool {
-    let Some(slot) = read_config(|c| c.rfid().slot_of(number)).flatten() else {
+    let Some((slot, required)) = read_config(|c| (c.rfid().slot_of(number), c.rfid().required()))
+    else {
         return false;
     };
     let now = Instant::now().as_millis();
+    if required {
+        status_led::WAKE.store(true, Ordering::Relaxed);
+    }
+    let Some(slot) = slot else {
+        UNKNOWN_BADGE_AT.lock(|at| at.set(Some(now)));
+        return false;
+    };
     with_rfid(|share| share.tap(slot, now));
     CORE1_WAKE.signal(());
     true
 }
 
-/// Core 0: a scan for a new badge starts.
-#[expect(dead_code, reason = "called by the reader task, m4-rfid 3.2")]
+/// Core 0: a scan for a new badge starts. The caller sets the scan's state and calls this with no
+/// `.await` in between, so that no tap of the scan reaches core 1.
+#[expect(dead_code, reason = "called by the scan's route, m4-rfid 3.3")]
 pub fn rfid_scan_started() {
     with_rfid(RfidShare::scan_started);
 }
