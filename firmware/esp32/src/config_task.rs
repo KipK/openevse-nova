@@ -17,7 +17,9 @@
 //!    `done`, a `Step::Report` is delivered as is. A `Step::History`, given when no operation is
 //!    due, is one flash call ([`history_step`]), then back to step 1 at once: the latest snapshot
 //!    and every operation due (an Off commanded during it) go before the next one and before what
-//!    follows here (`m4-session-history` D4). Each completion is delivered, in the order
+//!    follows here (`m4-session-history` D4). A snapshot published during a store sends the task
+//!    back to step 1 too, so an Off applied then goes before a row that the store made due. Each
+//!    completion is delivered, in the order
 //!    the manager produced it and before the next `poll_write`, to `InstallerAuth::completed`,
 //!    `Applier::completed` (then `SUBMIT_WAKE` while an apply is pending), the system, AP
 //!    password, shedding and solar PUT waiters ([`SYSTEM_RESULT`], [`AP_PASSWORD_RESULT`],
@@ -332,8 +334,8 @@ async fn history_step(
     }
 }
 
-/// Step 3: every step due now, up to one step of the session history: `true` after one, and the
-/// caller goes back to step 1.
+/// Step 3: every step due now. `true`: the caller goes back to step 1, after a step of the session
+/// history or when a new snapshot waits.
 async fn write_due(map: &mut Option<Records>, history: &mut Option<HistoryStore>) -> bool {
     while let Some(step) = with_config(|c| {
         let step = c.poll_write(now_ms());
@@ -384,6 +386,11 @@ async fn write_due(map: &mut Option<Records>, history: &mut Option<HistoryStore>
         if let Some(c) = completion {
             deliver(c);
         }
+        // An Off applied during this step goes before a row that it made due
+        // (m4-session-history D4).
+        if SNAPSHOT_TO_CONFIG.signaled() {
+            return true;
+        }
     }
     false
 }
@@ -425,7 +432,7 @@ pub async fn config_task(
             crate::mqtt::factory_reset_began();
         }
         if write_due(&mut map, &mut history).await {
-            // A step of the history ran (module doc, step 3). A `request` taken stays for later.
+            // Module doc, step 3. A `request` taken stays for later.
             fresh = false;
             continue;
         }
