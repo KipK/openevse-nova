@@ -236,14 +236,14 @@ The Wi-Fi password, the MQTT password and the installer PIN hash SHALL NOT appea
 - **THEN** the password field is rendered as "<redacted>"
 
 ### Requirement: Factory reset erases in a safe order
-A factory reset SHALL store mode Off, then erase the energy meter, installer, user, system, MQTT, vehicle, access-point password and credentials records in that order, retrying a failed step until it succeeds, then restart Nova. An interrupted reset SHALL never leave a unit commissioned and unclaimed, nor charge once mode Off is stored. User commands SHALL be refused while it runs, and a step that keeps failing SHALL be reported.
+A factory reset SHALL store mode Off, then erase the session history, then the energy meter, installer, user, system, MQTT, vehicle, access-point password and credentials records in that order, retrying a failed step until it succeeds (the history: 3 times at most), then restart Nova. An interrupted reset SHALL never leave a unit commissioned and unclaimed, nor charge once mode Off is stored. User commands SHALL be refused meanwhile, and a step that keeps failing SHALL be reported.
 
 #### Scenario: Reset interrupted after mode Off is stored
 - **WHEN** power is lost after the Off user record is stored and before the installer record is erased
 - **THEN** after restart the unit is commissioned and claimed, in mode Off, and no charge is requested
 
 #### Scenario: Reset step keeps failing
-- **WHEN** a step of a factory reset fails 3 times in a row
+- **WHEN** the store of mode Off or the erase of a record fails 3 times in a row during a factory reset
 - **THEN** the warning "reset stalled" is exposed, the step is retried every 1000 ms, and no later step runs before it succeeds
 
 #### Scenario: Reset interrupted after the installer record
@@ -261,6 +261,10 @@ A factory reset SHALL store mode Off, then erase the energy meter, installer, us
 #### Scenario: MQTT password erased by the reset
 - **WHEN** a factory reset completes on a unit with an MQTT password stored
 - **THEN** after the restart `password_set` is false and no MQTT connection is attempted
+
+#### Scenario: History that cannot be erased
+- **WHEN** the erase of a history sector fails 3 times in a row during a factory reset
+- **THEN** the reset goes on with the next step, and the warning "reset stalled" is not exposed
 
 ### Requirement: A Wi-Fi join stores the station network only after it joined
 The station SHALL try the network of a Wi-Fi join before it is written. Nova SHALL adopt that network, without a restart, only once its `system` record is written. A failed join or a refused write SHALL leave the stored network unchanged and the station back on it.

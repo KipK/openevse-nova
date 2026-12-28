@@ -268,7 +268,7 @@ The Charge screen SHALL fit without vertical scrolling on portrait viewports fro
 - **THEN** its document height does not exceed the viewport
 
 ### Requirement: Settings are split into sections with planned placeholders
-Settings SHALL show Charger status, language and theme first, then Charge (Schedule, Solar, Load shedding, Vehicle), Connections (Network, MQTT, Measurements) and Charger (Electrical installation, Safety once it has a setting, Energy counter, Light and screen, Firmware, Access), then Developer, and Home Assistant as a placeholder. The History tab is a placeholder too. A placeholder SHALL show only that it is planned, with no control and no sample data.
+Settings SHALL show Charger status, language and theme first, then Charge (Schedule, Solar, Load shedding, Vehicle), Connections (Network, MQTT, Measurements) and Charger (Electrical installation, Safety once it has a setting, Energy counter, Light and screen, Firmware, Access), then Developer, and Home Assistant as a placeholder. A placeholder SHALL show only that it is planned, with no control and no sample data.
 
 #### Scenario: Open a planned section
 - **WHEN** the user opens Home Assistant
@@ -2402,3 +2402,30 @@ The maximum current of the circuit, the controller maximum and the hardware maxi
 #### Scenario: First commissioning
 - **WHEN** no installer maximum was ever stored
 - **THEN** the slider of the circuit stands at 6 A, and nothing is sent before commissioning is confirmed
+
+### Requirement: The History tab lists the last sessions
+The History tab SHALL show the listed sessions, newest first, each with its plug-in date and time in the time zone of the browser, its energy in kWh and its charging time. It SHALL read them when it opens, after a reconnection and when a session ends while it is shown, and never on a timer. It SHALL say that sessions under 0.1 kWh are left out and that the time leaves out the pauses.
+
+#### Scenario: Narrow phone in French
+- **WHEN** the tab shows at 320 px wide a session without a date of 12400 Wh and 90000 s
+- **THEN** « Date inconnue », « 12,4 kWh » and « 25:00:00 » are shown without horizontal scrolling
+
+#### Scenario: Date in the zone of the browser
+- **WHEN** a session started on 3 May at 23:30 UTC and the browser is at UTC+2
+- **THEN** its date is 4 May at 01:30
+
+#### Scenario: No session yet
+- **WHEN** the history is empty
+- **THEN** the tab says that there is no charge yet
+
+#### Scenario: Failed read
+- **WHEN** the history cannot be read
+- **THEN** the tab says so, and never says that there is no charge
+
+#### Scenario: Session that ends while the tab is shown
+- **WHEN** the vehicle is unplugged after 5000 Wh while the tab is open
+- **THEN** the session appears at the top without an action of the user
+
+#### Scenario: Next vehicle at once
+- **WHEN** the page never saw the session closed, and `session_wh` goes from 5000 to 0
+- **THEN** the list is read again

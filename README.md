@@ -77,7 +77,7 @@ Nova takes another route. It is one `no_std` Rust program running directly on th
 - **Small and reproducible images.** The release image is about 1.25 MB today. That covers Wi-Fi
   with access-point fallback, DHCP, mDNS, SNTP, MQTT, power-cut-safe storage, the HTTP and
   WebSocket API, the web UI, over-the-air updates, load shedding, solar and
-  scheduled charging, and session limits.
+  scheduled charging, session limits, and the history of the last charges.
   Two builds of the same commit are byte-identical on any machine.
 - **The same code on a PC and on the chip.** The domain crates are plain `no_std` libraries:
   - the RAPI codec;
@@ -312,7 +312,7 @@ An item is ticked once it is done and verified at least on host tests (L1). Deta
 - [x] Detection of the maximum current of a removable cable (optional, controller 9.0 or later) ([guide](docs/en/charger-settings.md)); checked on a test charger without a vehicle
 - [x] Settings grouped by subject, and the installer chooses which pages ask for the password ([guide](docs/en/installation.md)); checked on a test charger
 - [x] Settings of the controller for the installer: maximum current, safety checks, calibration of the current sensor, restart of the controller ([guide](docs/en/charger-settings.md)); checked on a test charger without a vehicle
-- [ ] Session history
+- [x] History of the last 50 charges: date, energy and charging time, kept over restarts, updates and power cuts ([guide](docs/en/user-guide.md#history)); checked on a dev board with a simulated car, not yet with a real vehicle
 
 **M5: hardening**
 - [x] Smaller firmware image: log records and crash locations that nobody could see are left out (38 KB); checked by host tests and in the emulator

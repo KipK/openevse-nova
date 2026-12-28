@@ -39,5 +39,5 @@
 
 ## 5. End
 
-- [ ] 5.1 Add to `v1-real-charger-validation`: a real charge with a pause compared with the Charge screen before the unplug, and a session with a restart of Nova in the middle. Check: the items are in that change
-- [ ] 5.2 Archive with `README.md` in the same commit (roadmap line "Session history")
+- [x] 5.1 Add to `v1-real-charger-validation`: a real charge with a pause compared with the Charge screen before the unplug, and a session with a restart of Nova in the middle. Check: the items are in that change. Done 2026-12-28: 3.6 and 3.7 of that change
+- [x] 5.2 Archive with `README.md` in the same commit (roadmap line "Session history"). Done 2026-12-28
