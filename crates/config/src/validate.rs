@@ -610,12 +610,13 @@ pub fn validate_mqtt_measurements(
 }
 
 /// A badge number of 4, 7 or 10 bytes. A 4-byte one starting with 0x08 changes at each
-/// presentation (ISO 14443-3, most phones): it is not stored.
+/// presentation (ISO 14443-3, most phones), and one starting with 0x88 (the cascade tag) is only a
+/// part of a longer number: neither is stored.
 pub fn validate_badge_number(number: &[u8]) -> Result<(), FieldError> {
     match number {
-        [0x08, _, _, _] => Err(FieldError::format(
+        [0x08 | 0x88, _, _, _] => Err(FieldError::format(
             "number",
-            "not a number that changes at each presentation",
+            "a number of its own, the same at each presentation",
         )),
         _ if matches!(number.len(), 4 | 7 | 10) => Ok(()),
         _ => Err(FieldError::one_of("number", &[4, 7, 10])),

@@ -69,7 +69,7 @@ A badge number can be copied. This is home access control, unsuitable for strong
 
 ### 6. Management and feedback
 
-Reuse Access and installer sessions in `api`. The installer types the name, then has 60 s to present the badge. The first new badge is stored at once under that name. Presenting first and naming after would need a draft, a private handle per tab and a Save step, and typing would eat the 60 s. Nova holds one scan. A second page gets 409, and either page may cancel. Consume every tap of a scan locally. A 4-byte number starting with 0x08 is random at each presentation (most phones, ISO 14443-3): it is not stored and the addition fails. Poll GET during Add for the seconds left and the result. Delete by unique name. If a stranger's badge was stored by mistake, the name in the list shows it and Remove undoes it.
+Reuse Access and installer sessions in `api`. The installer types the name, then has 60 s to present the badge. The first new badge is stored at once under that name. Presenting first and naming after would need a draft, a private handle per tab and a Save step, and typing would eat the 60 s. Nova holds one scan. A second page gets 409, and either page may cancel. Consume every tap of a scan locally. A 4-byte number starting with 0x08 is random at each presentation (most phones, ISO 14443-3): it is not stored and the addition fails. A 4-byte number starting with 0x88 is refused the same way: it is the cascade tag, so only a part of a longer number. Poll GET during Add for the seconds left and the result. Delete by unique name. If a stranger's badge was stored by mistake, the name in the list shows it and Remove undoes it.
 
 Reuse existing controls and translations. Use “Add badge / Ajouter un badge” and “Start without badge / Démarrer sans badge”. Confirm with “Anyone on this network can start without a badge. This includes MQTT if commands are enabled. / Toute personne sur ce réseau pourra démarrer sans badge, y compris via MQTT si les commandes sont activées.” Show “Tap badge / Badge SVP” or “RFID error / Erreur RFID” on line one, after a user or external pause and before a reached limit: one tap ends both. A tap wakes LEDs and backlight. Keep line two, violet pause and fault red. Show “Unknown badge / Badge inconnu” for 5 s on Charge and in place of the LCD prompt.
 
@@ -111,6 +111,8 @@ Exact bounds: a tap grants for ages under 60,000 ms, judged before binding, and 
 `m3-disable-while-paused`, still in progress, adds a state where presence is unknown. The change that lands second adds that case.
 
 A vehicle swap missed between controller observations, or during a link cut, is invisible. Accepted: it needs a known badge just before.
+
+Accepted storage residuals. A trailer byte 0x00 of the last written item read as 0xFF (8 bits) looks like a cut store: the previous RFID record is used, or none. Damage during a migration to a record not yet copied leaves no RFID record, a double fault. A collection that loses the record altogether (flash fault) latches the map and the next boot finds none. No record means free access.
 
 ## Migration Plan
 

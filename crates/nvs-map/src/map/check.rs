@@ -195,6 +195,8 @@ pub(super) struct Survey {
     pub(super) suspects: Keys,
     /// Keys with an intact item somewhere (a record, a tombstone or a poison).
     pub(super) present: Keys,
+    /// A key byte of a damaged or erased item is the RFID record's code.
+    pub(super) rfid_named: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -328,7 +330,9 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
             torn: None,
             suspects: Keys::NONE,
             present: Keys::NONE,
+            rfid_named: false,
         };
+        self.rfid_named = false;
         // Keys with an intact item outside the source page; whether that page is intact and
         // closed; whether the copies on the partially open page were cut while erased;
         // whether that page holds more than copies (the newest page).
@@ -452,6 +456,7 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
             (Some(_), _) => return Err(MapError::Corrupted),
         };
         survey.present = survey.present.union(present);
+        survey.rfid_named = self.rfid_named;
         Ok(survey)
     }
 
@@ -731,13 +736,21 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
     async fn suspects_of(&mut self, at: u32, length: u16) -> Result<Keys, MapError<F::Error>> {
         let known = self.known;
         let data = self.data(at, length).await?;
-        Ok(suspects(data, known))
+        let named = names_exactly(data, map_code(RecordKey::Rfid));
+        let keys = suspects(data, known);
+        self.rfid_named |= named && known.contains(RecordKey::Rfid);
+        Ok(keys)
     }
 
     /// The record kind of `code`, among the kinds the check reads (`RecordMap::known`).
     fn key_of(&self, code: u8) -> Option<RecordKey> {
         key_of(code).filter(|k| self.known.contains(*k))
     }
+}
+
+/// Whether a key byte of a damaged item with `data` is `code`; never for a torn one.
+fn names_exactly(data: &[u8], code: u8) -> bool {
+    matches!(data, [b0, b1, .., last] if *last != 0xFF && (*b0 == code || *b1 == code))
 }
 
 /// The keys an item with `data` makes unreadable (module doc of `map`). None if its last byte
