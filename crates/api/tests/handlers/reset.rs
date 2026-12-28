@@ -1231,7 +1231,7 @@ fn unit_with_unsaved_energy() -> ConfigManager {
         charge_ms: 10,
         ..EnergyCounters::default()
     };
-    let _ = config.observe_energy(10, 10, &counters);
+    let _ = config.observe_energy(10, 10, &counters, None);
     assert!(config.energy_save_pending(), "the meter is dirty");
     config
 }
@@ -1292,7 +1292,7 @@ fn a_meter_store_started_before_the_request_does_not_serve_the_flush() {
         charge_ms: 30,
         ..EnergyCounters::default()
     };
-    let _ = config.observe_energy(30, 30, &more);
+    let _ = config.observe_energy(30, 30, &more, None);
     let t_req = 40;
     let mut flush = EnergyFlush::default();
     assert!(flush.holds(&mut config, t_req, flush_inputs(2_000)));

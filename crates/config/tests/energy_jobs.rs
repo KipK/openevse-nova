@@ -100,7 +100,7 @@ impl Unit {
     fn turn(&mut self) {
         let obs = self
             .m
-            .observe_energy(self.now, self.now, &self.core1.c.clone());
+            .observe_energy(self.now, self.now, &self.core1.c.clone(), None);
         assert!(!obs.rebaselined, "the simulated counters are plausible");
         self.flush();
     }
@@ -446,7 +446,7 @@ fn an_attempt_started_before_the_request_does_not_count_for_the_restart() {
     u.run_for(299_500);
     u.now += 500;
     u.core1.count(500, P16_UW);
-    let _ = u.m.observe_energy(u.now, u.now, &u.core1.c.clone());
+    let _ = u.m.observe_energy(u.now, u.now, &u.core1.c.clone(), None);
     let op = match u.m.poll_write(u.now) {
         Some(Step::Run(op)) => op,
         other => panic!("expected the periodic store, got {other:?}"),
@@ -454,7 +454,7 @@ fn an_attempt_started_before_the_request_does_not_count_for_the_restart() {
     let t_req = u.now + 100;
     u.now = t_req;
     u.core1.count(100, P16_UW);
-    let _ = u.m.observe_energy(u.now, u.now, &u.core1.c.clone());
+    let _ = u.m.observe_energy(u.now, u.now, &u.core1.c.clone(), None);
     assert!(u.m.flush_energy(u.now));
     u.now += 300;
     u.complete(op);
@@ -475,7 +475,7 @@ fn a_flush_during_a_store_in_flight_is_served_after_it() {
     u.run_for(299_500);
     u.now += 500;
     u.core1.count(500, P16_UW);
-    let _ = u.m.observe_energy(u.now, u.now, &u.core1.c.clone());
+    let _ = u.m.observe_energy(u.now, u.now, &u.core1.c.clone(), None);
     let op = match u.m.poll_write(u.now) {
         Some(Step::Run(op)) => op,
         other => panic!("expected the periodic store, got {other:?}"),
@@ -631,7 +631,7 @@ fn scenario_off_during_a_meter_save() {
     u.run_for(299_500);
     u.now += 500;
     u.core1.count(500, P16_UW);
-    let _ = u.m.observe_energy(u.now, u.now, &u.core1.c.clone());
+    let _ = u.m.observe_energy(u.now, u.now, &u.core1.c.clone(), None);
     let op = match u.m.poll_write(u.now) {
         Some(Step::Run(op)) => op,
         other => panic!("expected the periodic store, got {other:?}"),
@@ -644,7 +644,7 @@ fn scenario_off_during_a_meter_save() {
     u.core1.reading(u.now, false);
     u.now += 1;
     u.core1.reading(u.now, false);
-    let _ = u.m.observe_energy(u.now, u.now, &u.core1.c.clone());
+    let _ = u.m.observe_energy(u.now, u.now, &u.core1.c.clone(), None);
     assert!(u.m.poll_write(u.now).is_none(), "one operation at a time");
     u.now += 650;
     u.complete(op);
@@ -686,7 +686,7 @@ fn a_reset_job_is_never_replaced_by_a_periodic_save() {
     let ticket = u.m.stage_energy_reset().expect("reset staged");
     u.now += ENERGY_SAVE_PERIOD_MS;
     u.core1.count(ENERGY_SAVE_PERIOD_MS, P16_UW);
-    let _ = u.m.observe_energy(u.now, u.now, &u.core1.c.clone());
+    let _ = u.m.observe_energy(u.now, u.now, &u.core1.c.clone(), None);
     u.complete(user);
     u.flush();
     let saves = u.energy_attempts();
@@ -716,13 +716,13 @@ fn a_session_close_behind_a_queued_reset_is_saved_right_after_the_apply() {
         }
     };
     let ticket = u.m.stage_energy_reset().expect("reset staged");
-    // The vehicle leaves while the reset waits behind the Off: `save_now` comes now, once.
+    // The vehicle leaves while the reset waits behind the Off: the close comes now, once.
     u.now += 1;
     u.core1.reading(u.now, false);
     u.now += 1;
     u.core1.reading(u.now, false);
-    let obs = u.m.observe_energy(u.now, u.now, &u.core1.c.clone());
-    assert!(obs.save_now);
+    let obs = u.m.observe_energy(u.now, u.now, &u.core1.c.clone(), None);
+    assert!(obs.closed.is_some());
     u.now += 10;
     u.complete(user_op);
     u.flush();
@@ -792,13 +792,13 @@ proptest! {
                         if u.core1.c.presence == Some(true) {
                             u.core1.count(dt, P16_UW);
                         }
-                        let _ = u.m.observe_energy(u.now, u.now, &u.core1.c.clone());
+                        let _ = u.m.observe_energy(u.now, u.now, &u.core1.c.clone(), None);
                     }
                 }
                 Act::Plug(on) => {
                     u.now += 1;
                     u.core1.reading(u.now, on);
-                    let _ = u.m.observe_energy(u.now, u.now, &u.core1.c.clone());
+                    let _ = u.m.observe_energy(u.now, u.now, &u.core1.c.clone(), None);
                 }
                 Act::Reset => {
                     if let Ok(t) = u.m.stage_energy_reset() {
@@ -1035,7 +1035,7 @@ proptest! {
         u.core1.reading(reading_at, plugged);
         u.core1.reading(reading_at, plugged);
         u.now = reading_at;
-        let _ = u.m.observe_energy(u.now, u.now, &u.core1.c.clone());
+        let _ = u.m.observe_energy(u.now, u.now, &u.core1.c.clone(), None);
         let r = u.m.stage_energy_import(1_000, 1_000, gu_at);
         if reading_at <= gu_at {
             prop_assert_eq!(r, Err(EnergyStageError::AwaitingReading));
@@ -1217,7 +1217,7 @@ fn a_factory_reset_does_not_reschedule_a_meter_store_in_flight() {
     u.run_for(299_500);
     u.now += 500;
     u.core1.count(500, P16_UW);
-    let _ = u.m.observe_energy(u.now, u.now, &u.core1.c.clone());
+    let _ = u.m.observe_energy(u.now, u.now, &u.core1.c.clone(), None);
     let op = match u.m.poll_write(u.now) {
         Some(Step::Run(op)) => op,
         other => panic!("expected the periodic store, got {other:?}"),

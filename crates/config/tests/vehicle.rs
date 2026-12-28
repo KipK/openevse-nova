@@ -647,7 +647,7 @@ impl Nova {
             &state.settings,
             self.h.ch.session_limit().map(|v| v.limit),
         );
-        let _ = m.observe_energy(now, now, &state.energy);
+        let _ = m.observe_energy(now, now, &state.energy, None);
         self.rig.now = now;
         let before = self.rig.ops.len();
         self.rig.flush();

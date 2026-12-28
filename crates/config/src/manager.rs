@@ -771,6 +771,7 @@ fn saved_of(r: EnergyRecord) -> Saved {
         session_time_s: r.session_time_s,
         session_open: r.session_open,
         importable: r.importable,
+        session_started_at_s: 0,
     }
 }
 
@@ -1339,9 +1340,9 @@ impl ConfigManager {
     }
 
     /// Core 1's energy counters of a snapshot read at `read_at_ms` (charger clock), each turn
-    /// (m2-phases-energy-meter D1). A session close makes the next save due at once, or
-    /// [`ENERGY_CLOSE_SAVE_MIN_SPACING_MS`] after the last save attempt if that is later; the
-    /// first call of the boot starts the [`ENERGY_SAVE_PERIOD_MS`] spacing. Ignored from
+    /// (m2-phases-energy-meter D1), with the wall clock once it is set. A session close makes the
+    /// next save due at once, or [`ENERGY_CLOSE_SAVE_MIN_SPACING_MS`] after the last save attempt if
+    /// that is later; the first call of the boot starts the [`ENERGY_SAVE_PERIOD_MS`] spacing. Ignored from
     /// [`ConfigManager::factory_reset`] on (D5): it returns a default observation then. The
     /// caller logs `rebaselined`. Poll again after it.
     pub fn observe_energy(
@@ -1349,14 +1350,15 @@ impl ConfigManager {
         now_ms: u64,
         read_at_ms: u64,
         counters: &EnergyCounters,
+        utc_s: Option<u32>,
     ) -> Observation {
         if self.reset.is_some() {
             return Observation::default();
         }
         let e = &mut self.energy;
-        let observation = e.meter.observe(read_at_ms, counters);
+        let observation = e.meter.observe(read_at_ms, counters, utc_s);
         e.period_from_ms.get_or_insert(now_ms);
-        e.close_due |= observation.save_now;
+        e.close_due |= observation.closed.is_some();
         observation
     }
 

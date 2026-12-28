@@ -285,7 +285,7 @@ impl Nova {
         let limit = self.limit();
         self.m.observe_user(self.h.now, &settings, limit);
         let energy = self.h.ch.state(self.h.now).energy;
-        let _ = self.m.observe_energy(self.h.now, self.h.now, &energy);
+        let _ = self.m.observe_energy(self.h.now, self.h.now, &energy, None);
     }
 
     fn flush(&mut self) {

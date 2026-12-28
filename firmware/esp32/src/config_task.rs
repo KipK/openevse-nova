@@ -270,12 +270,13 @@ fn observe() {
     CONFIG_OBSERVED_AT.store(snapshot.read_at_ms as u32, Ordering::Release);
     #[cfg(feature = "test-hooks")]
     crate::hooks::note_observed_mode(&snapshot);
+    let utc_s = crate::sntp::unix_s().and_then(|s| u32::try_from(s).ok());
     let observation = with_config(|c| {
         let now = now_ms();
         c.observe_user(now, &snapshot.state.settings, limit.map(|view| view.limit));
         // Core 1's counters (m2-phases-energy-meter D1): a snapshot not later than the last
         // one is ignored by the meter, so observing one twice is harmless here too.
-        c.observe_energy(now, snapshot.read_at_ms, &snapshot.state.energy)
+        c.observe_energy(now, snapshot.read_at_ms, &snapshot.state.energy, utc_s)
     });
     if observation.is_some_and(|o| o.rebaselined) {
         warn!(

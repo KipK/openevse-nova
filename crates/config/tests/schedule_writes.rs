@@ -25,7 +25,7 @@ fn follow(m: &mut ConfigManager, writes: &mut (usize, usize, usize), house: &Hou
     let state = house.h.ch.state(now);
     let limit = house.h.ch.session_limit().map(|v| v.limit);
     m.observe_user(now, &state.settings, limit);
-    let _ = m.observe_energy(now, now, &state.energy);
+    let _ = m.observe_energy(now, now, &state.energy, None);
     for _ in 0..20 {
         let key = match m.poll_write(now) {
             None => return,

@@ -7,7 +7,7 @@ mod link_support;
 
 use charger_support::ChargerHarness;
 use evse_core::charger::EnergyCounters;
-use evse_core::energy::{Meter, Observation, Saved, StageError, NJ_PER_MWH};
+use evse_core::energy::{ClosedSession, Meter, Observation, Saved, StageError, NJ_PER_MWH};
 use link_support::FakeController;
 use proptest::prelude::*;
 
@@ -79,7 +79,11 @@ impl Core1 {
     }
 
     fn observe(&self, m: &mut Meter) -> Observation {
-        m.observe(self.now, &self.c)
+        self.observe_at(m, None)
+    }
+
+    fn observe_at(&self, m: &mut Meter, utc_s: Option<u32>) -> Observation {
+        m.observe(self.now, &self.c, utc_s)
     }
 }
 
@@ -95,6 +99,7 @@ fn saved(total_wh: u64, session_wh: u64, session_open: bool) -> Saved {
         session_time_s: 3600,
         session_open,
         importable: false,
+        session_started_at_s: 0,
     }
 }
 
@@ -103,7 +108,7 @@ fn plugged(s: Saved) -> (Meter, Core1) {
     let mut m = Meter::restore(s);
     let mut c1 = Core1::default();
     c1.plug_in();
-    assert!(!c1.observe(&mut m).save_now);
+    assert!(!c1.observe(&mut m).closed.is_some());
     (m, c1)
 }
 
@@ -115,7 +120,7 @@ fn scenario_one_hour_at_16_a_single_phase_through_the_meter() {
     let feed = |h: &mut ChargerHarness, m: &mut Meter, ms: u64| {
         for _ in 0..ms / 500 {
             h.advance(500);
-            let _ = m.observe(h.now, &h.ch.state(h.now).energy);
+            let _ = m.observe(h.now, &h.ch.state(h.now).energy, None);
         }
     };
     feed(&mut h, &mut m, 12_000);
@@ -171,7 +176,7 @@ fn scenario_nova_restarts_during_a_charge() {
     c1.plug_in();
     c1.charge(3_600_000, P16_UW);
     let out = c1.observe(&mut m);
-    assert!(!out.save_now);
+    assert!(!out.closed.is_some());
     let counted = c1.c.energy_nj / NJ_WH;
     assert_eq!(m.session_wh(), 10_000 + counted);
     assert_eq!(m.total_wh(), 50_000 + counted);
@@ -186,13 +191,13 @@ fn scenario_unplugged_while_nova_was_down() {
     c1.reading(Some(false));
     let out = c1.observe(&mut m);
     assert!(
-        m.session_open() && !out.save_now,
+        m.session_open() && !out.closed.is_some(),
         "one reading never closes"
     );
     c1.reading(Some(false));
     let out = c1.observe(&mut m);
     assert!(!m.session_open());
-    assert!(out.save_now && m.dirty());
+    assert!(out.closed.is_some() && m.dirty());
     assert_eq!(m.session_wh(), 12_400);
     assert_eq!(rec(&m).session_mwh, 12_400_000);
     assert_eq!(rec(&m).session_time_s, 3600);
@@ -211,7 +216,7 @@ fn scenario_power_cut_restarts_nova_and_the_controller_together() {
     c1.reading(Some(true));
     c1.charge(3_600_000, P16_UW);
     let out = c1.observe(&mut m);
-    assert!(!out.save_now);
+    assert!(!out.closed.is_some());
     assert!(m.session_open());
     assert_eq!(m.session_wh(), 5_000 + c1.c.energy_nj / NJ_WH);
 }
@@ -239,14 +244,14 @@ fn scenario_plugged_in_while_nova_was_down() {
 fn scenario_unplug() {
     let (mut m, mut c1) = plugged(saved(50_000, 12_400, true));
     c1.reading(Some(false));
-    assert!(!c1.observe(&mut m).save_now);
+    assert!(!c1.observe(&mut m).closed.is_some());
     assert!(m.session_open());
     c1.reading(Some(false));
-    assert!(c1.observe(&mut m).save_now);
+    assert!(c1.observe(&mut m).closed.is_some());
     assert!(!m.session_open());
     assert_eq!(m.session_wh(), 12_400);
     c1.idle(600_000);
-    assert!(!c1.observe(&mut m).save_now, "the close saves once");
+    assert!(!c1.observe(&mut m).closed.is_some(), "the close saves once");
     assert_eq!(m.session_wh(), 12_400);
 }
 
@@ -269,7 +274,7 @@ fn scenario_plug_in_after_a_previous_session() {
     let _ = c1.observe(&mut m);
     c1.plug_in();
     let out = c1.observe(&mut m);
-    assert!(!out.save_now);
+    assert!(!out.closed.is_some());
     assert!(m.session_open());
     assert_eq!((m.session_wh(), m.session_charge_time_s()), (0, 0));
 }
@@ -286,7 +291,7 @@ fn plug_in_then_unplug_in_one_window() {
     c1.charge(3_600_000, P16_UW);
     c1.unplug();
     let out = c1.observe(&mut m);
-    assert!(out.save_now, "the close saves");
+    assert!(out.closed.is_some(), "the close saves");
     assert!(!m.session_open());
     assert_eq!(m.session_wh(), (c1.c.energy_nj - at) / NJ_WH);
     assert_eq!(m.session_charge_time_s(), 3600);
@@ -302,7 +307,7 @@ fn unplug_then_plug_in_in_one_window() {
     let at = c1.c.energy_nj;
     c1.charge(60_000, P16_UW);
     let out = c1.observe(&mut m);
-    assert!(out.save_now, "the plug-in closes the open session");
+    assert!(out.closed.is_some(), "the plug-in closes the open session");
     assert!(m.session_open());
     assert_eq!(m.session_wh(), (c1.c.energy_nj - at) / NJ_WH);
     assert_eq!(m.session_charge_time_s(), 60);
@@ -316,7 +321,7 @@ fn a_plug_in_while_a_session_is_open_saves_the_close() {
     c1.unplug();
     c1.plug_in();
     let out = c1.observe(&mut m);
-    assert!(out.save_now);
+    assert!(out.closed.is_some());
     assert!(m.session_open());
     assert_eq!(m.session_wh(), 0);
 }
@@ -396,7 +401,7 @@ fn a_plug_in_without_its_point_opens_at_zero_and_is_flagged() {
     c1.c.at_plug_in = None;
     c1.charge(60_000, P16_UW);
     let out = c1.observe(&mut m);
-    assert!(out.rebaselined && out.save_now);
+    assert!(out.rebaselined && out.closed.is_some());
     assert!(m.session_open());
     assert_eq!((m.session_wh(), m.session_charge_time_s()), (0, 0));
 }
@@ -425,7 +430,7 @@ fn scenario_idle_charger_is_never_dirty() {
     for _ in 0..2880 {
         c1.idle(30_000);
         c1.reading(Some(true));
-        assert!(!c1.observe(&mut m).save_now);
+        assert!(!c1.observe(&mut m).closed.is_some());
     }
     assert!(!m.dirty());
     c1.charge(4000, P16_UW);
@@ -504,7 +509,7 @@ fn nothing_can_be_saved_while_a_reset_or_import_is_staged() {
     assert!(!m.dirty());
     // Still none after a session close while staged; the close save waits for the job.
     c1.unplug();
-    assert!(c1.observe(&mut m).save_now);
+    assert!(c1.observe(&mut m).closed.is_some());
     assert_eq!(m.save_record(), None);
     assert!(m.apply_staged());
     let after = rec(&m);
@@ -654,6 +659,216 @@ fn import_refused_before_any_reading_and_on_a_boot_reading() {
     assert_eq!(m.stage_import(1, 1, 0), Err(StageError::SessionChanging));
 }
 
+// ---- the session that closes and its date (m4-session-history 1.1) ----
+
+/// 2027-01-01 10:00:00 UTC.
+const TEN: u32 = 1_798_797_600;
+
+/// A meter that has just seen a vehicle arrive at `utc_s`.
+fn opened(utc_s: Option<u32>) -> (Meter, Core1) {
+    let mut m = Meter::default();
+    let mut c1 = Core1::default();
+    c1.unplug();
+    let _ = c1.observe(&mut m);
+    c1.plug_in();
+    assert_eq!(c1.observe_at(&mut m, utc_s).closed, None);
+    (m, c1)
+}
+
+/// `wh` counted over `s` seconds.
+fn take(c1: &mut Core1, s: u64, wh: u64) {
+    c1.charge(s * 1000, wh * NJ_WH / (s * 1000));
+}
+
+#[test]
+fn scenario_charge_with_a_pause() {
+    let (mut m, mut c1) = opened(Some(TEN));
+    take(&mut c1, 1800, 4000);
+    let _ = c1.observe(&mut m);
+    c1.idle(600_000);
+    let _ = c1.observe(&mut m);
+    take(&mut c1, 1200, 2500);
+    c1.unplug();
+    assert_eq!(
+        c1.observe(&mut m).closed,
+        Some(ClosedSession {
+            started_at_s: TEN,
+            charge_time_s: 3000,
+            energy_wh: 6500,
+        })
+    );
+    c1.idle(500);
+    assert_eq!(c1.observe(&mut m).closed, None, "returned once");
+}
+
+#[test]
+fn scenario_next_vehicle_in_the_same_snapshot() {
+    let (mut m, mut c1) = opened(Some(TEN));
+    take(&mut c1, 3600, 5000);
+    let _ = c1.observe(&mut m);
+    c1.unplug();
+    c1.plug_in();
+    let closed = c1.observe_at(&mut m, Some(TEN + 3600)).closed;
+    assert_eq!(
+        closed.map(|s| (s.started_at_s, s.energy_wh)),
+        Some((TEN, 5000))
+    );
+    assert!(m.session_open());
+    assert_eq!(m.session_wh(), 0);
+    assert_eq!(rec(&m).session_started_at_s, TEN + 3600);
+}
+
+#[test]
+fn one_snapshot_that_closes_two_sessions_returns_the_older_one() {
+    let (mut m, mut c1) = opened(Some(TEN));
+    take(&mut c1, 3600, 5000);
+    let _ = c1.observe(&mut m);
+    c1.unplug();
+    c1.plug_in();
+    take(&mut c1, 60, 200);
+    c1.unplug();
+    let closed = c1.observe_at(&mut m, Some(TEN + 3700)).closed;
+    assert_eq!(
+        closed.map(|s| (s.started_at_s, s.energy_wh)),
+        Some((TEN, 5000))
+    );
+    assert!(!m.session_open());
+    assert_eq!(m.session_wh(), 200);
+}
+
+#[test]
+fn a_session_opened_and_closed_in_one_snapshot_has_its_date() {
+    let mut m = Meter::default();
+    let mut c1 = Core1::default();
+    c1.unplug();
+    let _ = c1.observe(&mut m);
+    c1.plug_in();
+    take(&mut c1, 60, 200);
+    c1.unplug();
+    let closed = c1.observe_at(&mut m, Some(TEN)).closed;
+    assert_eq!(
+        closed.map(|s| (s.started_at_s, s.energy_wh)),
+        Some((TEN, 200))
+    );
+}
+
+#[test]
+fn scenario_clock_set_after_the_plug_in() {
+    let (mut m, mut c1) = opened(None);
+    m.mark_saved(rec(&m));
+    c1.idle(300_000);
+    let _ = c1.observe_at(&mut m, Some(TEN + 300));
+    assert_eq!(rec(&m).session_started_at_s, TEN);
+    assert!(!m.dirty(), "a date alone never causes a save");
+    // Set once: later clocks change nothing.
+    c1.idle(1000);
+    let _ = c1.observe_at(&mut m, Some(TEN + 9000));
+    assert_eq!(rec(&m).session_started_at_s, TEN);
+}
+
+#[test]
+fn the_clock_set_in_the_snapshot_of_the_unplug_dates_the_session() {
+    let (mut m, mut c1) = opened(None);
+    c1.idle(300_000 - 2);
+    c1.unplug();
+    let closed = c1.observe_at(&mut m, Some(TEN + 300)).closed;
+    assert_eq!(closed.map(|s| s.started_at_s), Some(TEN));
+}
+
+#[test]
+fn scenario_clock_never_set_before_a_restart() {
+    let (mut m, mut c1) = opened(None);
+    take(&mut c1, 60, 200);
+    let _ = c1.observe(&mut m);
+    let mut m = Meter::restore(rec(&m));
+    let mut c1 = Core1::default();
+    c1.plug_in();
+    // The clock of the new boot does not say when the session opened.
+    let _ = c1.observe_at(&mut m, Some(TEN));
+    c1.unplug();
+    let closed = c1.observe_at(&mut m, Some(TEN + 1)).closed;
+    assert_eq!(
+        closed.map(|s| (s.started_at_s, s.energy_wh)),
+        Some((0, 200))
+    );
+}
+
+#[test]
+fn scenario_restart_during_a_session() {
+    let (mut m, mut c1) = opened(Some(TEN));
+    take(&mut c1, 60, 200);
+    let _ = c1.observe(&mut m);
+    let mut m = Meter::restore(rec(&m));
+    let mut c1 = Core1::default();
+    c1.plug_in();
+    let _ = c1.observe_at(&mut m, Some(TEN + 600));
+    take(&mut c1, 60, 300);
+    c1.unplug();
+    let closed = c1.observe_at(&mut m, Some(TEN + 700)).closed;
+    assert_eq!(
+        closed,
+        Some(ClosedSession {
+            started_at_s: TEN,
+            charge_time_s: 120,
+            energy_wh: 500,
+        })
+    );
+}
+
+#[test]
+fn a_vehicle_seen_at_boot_without_an_open_session_gets_that_moment() {
+    let mut m = Meter::restore(saved(50_000, 1_000, false));
+    let mut c1 = Core1::default();
+    c1.plug_in();
+    let _ = c1.observe_at(&mut m, Some(TEN));
+    assert_eq!(rec(&m).session_started_at_s, TEN);
+}
+
+#[test]
+fn a_reset_and_an_import_keep_the_date() {
+    let (mut m, mut c1) = opened(Some(TEN));
+    take(&mut c1, 3600, 7000);
+    let _ = c1.observe(&mut m);
+    assert_eq!(m.stage_reset().unwrap().session_started_at_s, TEN);
+    assert!(m.apply_staged() && !m.dirty());
+    let imported = m.stage_import(400_000, 1, 0).unwrap();
+    assert_eq!(imported.session_started_at_s, TEN);
+    assert!(m.apply_staged() && !m.dirty());
+    take(&mut c1, 1200, 2000);
+    c1.unplug();
+    assert_eq!(
+        c1.observe(&mut m).closed,
+        Some(ClosedSession {
+            started_at_s: TEN,
+            charge_time_s: 1200,
+            energy_wh: 2000,
+        })
+    );
+}
+
+#[test]
+fn a_date_that_comes_while_a_reset_is_staged_is_kept() {
+    let (mut m, mut c1) = opened(None);
+    take(&mut c1, 60, 200);
+    let _ = c1.observe(&mut m);
+    assert_eq!(m.stage_reset().unwrap().session_started_at_s, 0);
+    c1.idle(240_000);
+    let _ = c1.observe_at(&mut m, Some(TEN + 300));
+    assert!(m.apply_staged());
+    assert!(!m.dirty(), "the date waits for the next save");
+    assert_eq!(rec(&m).session_started_at_s, TEN);
+}
+
+#[test]
+fn a_session_that_ends_while_a_reset_is_staged_has_what_it_held() {
+    let (mut m, mut c1) = opened(Some(TEN));
+    take(&mut c1, 3600, 7000);
+    let _ = c1.observe(&mut m);
+    let _ = m.stage_reset().unwrap();
+    c1.unplug();
+    assert_eq!(c1.observe(&mut m).closed.map(|s| s.energy_wh), Some(7000));
+}
+
 // ---- Property tests (task 1.5) ----
 
 /// One core-1 step of the generated run.
@@ -694,6 +909,7 @@ fn restored() -> impl Strategy<Value = Saved> {
                 session_time_s,
                 session_open,
                 importable,
+                session_started_at_s: 0,
             },
         )
 }
@@ -767,7 +983,7 @@ proptest! {
         let mut seen: Vec<usize> = Vec::new();
         let mut last_total = start.total_mwh;
         for (i, (at, c)) in snaps.iter().enumerate() {
-            let out = all.observe(*at, c);
+            let out = all.observe(*at, c, None);
             prop_assert!(!out.stale && !out.rebaselined);
             let total = rec(&all).total_mwh;
             prop_assert!(total >= last_total);
@@ -781,7 +997,7 @@ proptest! {
                 continue; // missed
             }
             let before = rec(&some).total_mwh;
-            let _ = some.observe(*at, c);
+            let _ = some.observe(*at, c, None);
             prop_assert!(rec(&some).total_mwh >= before);
             seen.push(i);
             if choice >= 2 {
@@ -789,7 +1005,7 @@ proptest! {
                 let j = seen[replay.index(seen.len())];
                 let (old_at, old) = &snaps[j];
                 let r = rec(&some);
-                prop_assert!(some.observe(*old_at, old).stale);
+                prop_assert!(some.observe(*old_at, old, None).stale);
                 prop_assert_eq!(rec(&some), r);
             }
         }
@@ -798,6 +1014,38 @@ proptest! {
         if last.plug_ins > 0 {
             prop_assert_eq!(rec(&some), rec(&all));
             session_since_plug_in(&some, last)?;
+        }
+    }
+
+    /// The clock changes the dates and nothing else: same values, same saves due, same closes. A
+    /// session keeps the first date it gets.
+    #[test]
+    fn the_clock_changes_only_the_dates(
+        start in restored(),
+        steps in proptest::collection::vec(step(), 1..80),
+        clocks in proptest::collection::vec(proptest::option::of(1u32..=u32::MAX), 81),
+        saves in proptest::collection::vec(any::<bool>(), 81),
+    ) {
+        let undated = |r: Saved| Saved { session_started_at_s: 0, ..r };
+        let mut dated = Meter::restore(start);
+        let mut plain = Meter::restore(start);
+        let mut last = (false, 0);
+        for (i, (at, c)) in run(&steps).iter().enumerate() {
+            let a = dated.observe(*at, c, clocks[i]);
+            let b = plain.observe(*at, c, None);
+            prop_assert_eq!(b.closed.map(|s| s.started_at_s).unwrap_or(0), 0);
+            prop_assert_eq!(a.closed.map(|s| ClosedSession { started_at_s: 0, ..s }), b.closed);
+            prop_assert_eq!(undated(rec(&dated)), rec(&plain));
+            prop_assert_eq!(dated.dirty(), plain.dirty());
+            let now = (dated.session_open(), rec(&dated).session_started_at_s);
+            if last.0 && last.1 != 0 {
+                prop_assert_eq!(a.closed.map_or(now.1, |s| s.started_at_s), last.1);
+            }
+            last = now;
+            if saves[i] {
+                dated.mark_saved(rec(&dated));
+                plain.mark_saved(rec(&plain));
+            }
         }
     }
 
@@ -817,7 +1065,7 @@ proptest! {
         // The staged record and the counters of the snapshot it was staged on.
         let mut staged: Option<(Saved, EnergyCounters)> = None;
         for (i, (at, c)) in snaps.iter().enumerate() {
-            let _ = m.observe(*at, c);
+            let _ = m.observe(*at, c, None);
             prop_assert!(m.total_wh() >= last_wh, "decreased without a reset or import");
             last_wh = m.total_wh();
             prop_assert_eq!(m.save_record().is_none(), staged.is_some());

@@ -99,6 +99,7 @@ fn saved(session_wh: u64, session_open: bool) -> Saved {
         session_time_s: 1_800,
         session_open,
         importable: false,
+        session_started_at_s: 0,
     }
 }
 

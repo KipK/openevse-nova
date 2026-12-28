@@ -704,6 +704,7 @@ fn scenario_after_unplug() {
             session_time_s: 7_380,
             session_open: false,
             importable: true,
+            session_started_at_s: 0,
         }),
         ..context()
     };

@@ -120,7 +120,10 @@ impl Bench {
         self.counters.presence = Some(present);
         self.counters.settled = settled;
         self.counters.reading_at_ms = Some(now);
-        let _ = self.rig.config.observe_energy(now, now, &self.counters);
+        let _ = self
+            .rig
+            .config
+            .observe_energy(now, now, &self.counters, None);
     }
 
     fn total_wh(&self) -> u64 {

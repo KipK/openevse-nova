@@ -910,7 +910,7 @@ fn the_off_goes_first_and_the_meter_last() {
     let mut core1 = Core1::default();
     core1.reading(1, true);
     core1.count(60_000, 230_000 * 16_000);
-    let _ = r.m.observe_energy(60_000, 60_000, &core1.c.clone());
+    let _ = r.m.observe_energy(60_000, 60_000, &core1.c.clone(), None);
     assert!(r.m.flush_energy(60_000));
     r.m.stage_mqtt_connection(basic()).expect("staged");
     r.now = 60_000;

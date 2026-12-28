@@ -68,7 +68,7 @@ impl Flash {
 
     /// After every call into the charger.
     pub fn follow(&mut self, ch: &Charger, now: u64) {
-        let _ = self.meter.observe(now, &ch.state(now).energy);
+        let _ = self.meter.observe(now, &ch.state(now).energy, None);
         let saved = self.meter.save_record().expect("nothing staged");
         self.meters.note(now, saved);
         self.limits.note(now, ch.session_limit().map(|v| v.limit));

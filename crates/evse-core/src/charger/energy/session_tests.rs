@@ -160,7 +160,7 @@ impl Both {
     fn publish(&mut self) -> Result<(), TestCaseError> {
         let counters = self.tracker.counters();
         let was_open = self.meter.session_open();
-        let _ = self.meter.observe(self.now_ms, &counters);
+        let _ = self.meter.observe(self.now_ms, &counters, None);
         let session = self.tracker.session();
         prop_assert_eq!(session.is_some(), self.meter.session_open());
         if counters.plug_ins != self.plug_ins {

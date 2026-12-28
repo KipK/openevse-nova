@@ -749,7 +749,7 @@ impl Sim {
         // Ignored while a factory reset runs; a snapshot seen twice is stale, also harmless.
         let _ = self
             .m
-            .observe_energy(self.now, self.now, &self.core1.c.clone());
+            .observe_energy(self.now, self.now, &self.core1.c.clone(), None);
     }
 
     /// Oracle on an operation when it starts.

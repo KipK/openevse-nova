@@ -3,7 +3,8 @@
 //! Core 1's `Charger` integrates and publishes [`EnergyCounters`]: wrapping, RAM only, zero at
 //! boot. The [`Meter`] takes deltas from the snapshots it is given and turns them into the
 //! total and the session, which outlive a restart through [`Saved`]. It reads no clock: each
-//! snapshot comes with `read_at_ms`, the charger clock at which it was read.
+//! snapshot comes with `read_at_ms`, the charger clock at which it was read, and with the wall
+//! clock once it is set, which dates the session (`m4-session-history` D2).
 //!
 //! Ownership: one owner (the `ConfigManager`, under its lock) feeds it snapshots, stores its
 //! [`Meter::save_record`] and stages reset and import. Every call completes synchronously, so
@@ -33,6 +34,8 @@ pub struct Saved {
     pub session_open: bool,
     /// An import is allowed: never saved, or reset since the last import (D4).
     pub importable: bool,
+    /// When the session opened, UTC; 0 when unknown.
+    pub session_started_at_s: u32,
 }
 
 impl Saved {
@@ -43,6 +46,7 @@ impl Saved {
         session_time_s: 0,
         session_open: false,
         importable: true,
+        session_started_at_s: 0,
     };
 }
 
@@ -50,6 +54,16 @@ impl Default for Saved {
     fn default() -> Self {
         Self::FRESH
     }
+}
+
+/// A session that ended, as the history lists it (`m4-session-history` D1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClosedSession {
+    /// When it opened, UTC; 0 when unknown.
+    pub started_at_s: u32,
+    /// Without the pauses.
+    pub charge_time_s: u32,
+    pub energy_wh: u32,
 }
 
 /// What one [`Meter::observe`] did.
@@ -61,8 +75,9 @@ pub struct Observation {
     /// The deltas were implausible: discarded, and the snapshot is the new baseline. The
     /// owner logs it (D1 step 2).
     pub rebaselined: bool,
-    /// A session closed (an unplug, or a plug-in while one was open): save at once (D5).
-    pub save_now: bool,
+    /// The session that closed (an unplug, or a plug-in while one was open): save at once (D5).
+    /// The older one when the snapshot closed two.
+    pub closed: Option<ClosedSession>,
 }
 
 /// Why a reset or an import was not staged.
@@ -101,6 +116,11 @@ pub struct Meter {
     session_nj: u128,
     session_ms: u64,
     session_open: bool,
+    /// When the session opened, UTC; 0 when unknown.
+    started_at_s: u32,
+    /// When it opened on the clock of `read_at_ms`, while it is open and waits for its date. `None`
+    /// for a restored session: it opened in an earlier boot.
+    undated_since_ms: Option<u64>,
     importable: bool,
     /// The baseline: the counters of the last snapshot taken. Zero at boot, as on core 1.
     last: EnergyCounters,
@@ -128,6 +148,8 @@ impl Meter {
             session_nj: u128::from(saved.session_mwh) * NJ_PER_MWH,
             session_ms: u64::from(saved.session_time_s) * 1000,
             session_open: saved.session_open,
+            started_at_s: saved.session_started_at_s,
+            undated_since_ms: None,
             importable: saved.importable,
             last: EnergyCounters::default(),
             last_read_at_ms: None,
@@ -138,8 +160,13 @@ impl Meter {
     }
 
     /// Take one snapshot of core 1's counters, read at `read_at_ms` on the charger clock
-    /// (D1 steps 1–5).
-    pub fn observe(&mut self, read_at_ms: u64, counters: &EnergyCounters) -> Observation {
+    /// (D1 steps 1–5). `utc_s` is the wall clock at that moment, `None` until it is set.
+    pub fn observe(
+        &mut self,
+        read_at_ms: u64,
+        counters: &EnergyCounters,
+        utc_s: Option<u32>,
+    ) -> Observation {
         let mut out = Observation::default();
         if self.last_read_at_ms.is_some_and(|last| read_at_ms <= last) {
             out.stale = true;
@@ -157,12 +184,17 @@ impl Meter {
         let plugged_in = counters.plug_ins != self.last.plug_ins;
         self.last = *counters;
         self.last_read_at_ms = Some(read_at_ms);
+        if let (Some(opened_ms), Some(utc_s)) = (self.undated_since_ms, utc_s) {
+            let age_s = u32::try_from((read_at_ms - opened_ms) / 1000).unwrap_or(u32::MAX);
+            self.started_at_s = utc_s.saturating_sub(age_s);
+            self.undated_since_ms = None;
+        }
 
         self.total_nj = self.total_nj.saturating_add(u128::from(d_nj));
         if plugged_in {
             // A plug-in implies the close of an open session.
-            out.save_now = self.session_open;
-            self.start_session();
+            out.closed = self.session_open.then(|| self.close_session());
+            self.start_session(read_at_ms, utc_s);
             // Exactly the energy since the plug-in, whatever else the window held; a missing
             // or implausible plug-in point opens the session at 0 instead.
             let since = counters.at_plug_in.and_then(|(at_nj, at_ms)| {
@@ -184,22 +216,36 @@ impl Meter {
 
         match counters.presence {
             Some(false) if self.session_open => {
-                self.session_open = false;
-                out.save_now = true;
+                let closed = self.close_session();
+                out.closed.get_or_insert(closed);
             }
             // Only after a Nova boot with a closed saved session: a vehicle seen before any
             // plug-in of this boot. The session starts at this snapshot, so the energy between
             // core 1's first reading and it goes to the total only (accepted, D3 scoping).
-            Some(true) if !self.session_open && !plugged_in => self.start_session(),
+            Some(true) if !self.session_open && !plugged_in => {
+                self.start_session(read_at_ms, utc_s)
+            }
             _ => {}
         }
         out
     }
 
-    fn start_session(&mut self) {
+    fn close_session(&mut self) -> ClosedSession {
+        self.session_open = false;
+        self.undated_since_ms = None;
+        ClosedSession {
+            started_at_s: self.started_at_s,
+            charge_time_s: self.session_charge_time_s(),
+            energy_wh: u32::try_from(self.session_wh()).unwrap_or(u32::MAX),
+        }
+    }
+
+    fn start_session(&mut self, read_at_ms: u64, utc_s: Option<u32>) {
         self.session_nj = 0;
         self.session_ms = 0;
         self.session_open = true;
+        self.started_at_s = utc_s.unwrap_or(0);
+        self.undated_since_ms = utc_s.is_none().then_some(read_at_ms);
         self.session_starts = self.session_starts.wrapping_add(1);
     }
 
@@ -242,6 +288,7 @@ impl Meter {
             session_time_s: self.session_charge_time_s(),
             session_open: self.session_open,
             importable: self.importable,
+            session_started_at_s: self.started_at_s,
         }
     }
 
@@ -252,9 +299,14 @@ impl Meter {
         self.staged.is_none().then(|| self.values())
     }
 
-    /// A save is due: nothing staged, and the record differs from the one last stored.
+    /// A save is due: nothing staged, and the record differs from the one last stored in more than
+    /// the date of the session, which goes with the next save (`m4-session-history` D2).
     pub fn dirty(&self) -> bool {
-        self.save_record().is_some_and(|r| r != self.stored)
+        let stored = Saved {
+            session_started_at_s: self.started_at_s,
+            ..self.stored
+        };
+        self.save_record().is_some_and(|r| r != stored)
     }
 
     /// The store of `record` (from [`Meter::save_record`]) succeeded.
@@ -278,6 +330,7 @@ impl Meter {
             session_time_s: 0,
             session_open: self.session_open,
             importable: true,
+            session_started_at_s: self.started_at_s,
         };
         Ok(self.stage(Job::Reset, record))
     }
