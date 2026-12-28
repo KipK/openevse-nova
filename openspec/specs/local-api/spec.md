@@ -845,7 +845,7 @@ The state SHALL carry `session_limit`: `null`, or an object with `reached` and e
 - **THEN** every field it knew has the same name and meaning
 
 ### Requirement: Schedule resource
-`GET` and `PUT /api/v1/schedule` SHALL read and store the whole schedule: `enabled`, `slots` (each `days`, a bit per day with Monday as 1, `start_minute`, `end_minute`), `sun_outside`, `goal_wh` or null, and `time_zone` or null. `GET` SHALL need no session, `PUT` only while Schedule is not an open page. A `PUT` SHALL apply at once and answer 200 with what is stored; an invalid field SHALL answer 422 `invalid_field` with its name, and change nothing.
+`GET` and `PUT /api/v1/schedule` SHALL read and store the whole schedule: `enabled`, `slots` (each `days`, a bit per day with Monday as 1, `start_minute`, `end_minute`), `sun_outside`, `goal_wh` or null, `random_start_min`, and `time_zone` or null. `GET` SHALL need no session, `PUT` only while Schedule is not an open page. A `PUT` SHALL apply at once and answer 200 with what is stored; an invalid field SHALL answer 422 `invalid_field` with its name, and change nothing.
 
 #### Scenario: Two slots
 - **WHEN** a client puts two slots, a goal of 15000 Wh and the zone of Paris
@@ -864,11 +864,11 @@ The state SHALL carry `session_limit`: `null`, or an object with `reached` and e
 - **THEN** the response is 409 with code "schedule_mode_active" and nothing changes
 
 #### Scenario: Cleared
-- **WHEN** a client puts `enabled` false, no slot, `sun_outside` false, `goal_wh` null and `time_zone` null in mode Off
+- **WHEN** a client puts `enabled` false, no slot, `sun_outside` false, `goal_wh` null, `random_start_min` 0 and `time_zone` null in mode Off
 - **THEN** the response is 200 and `GET` returns the same document
 
 #### Scenario: Largest body
-- **WHEN** a client puts 6 slots, a goal and a zone with a name of 40 characters
+- **WHEN** a client puts 6 slots, a goal, a random start window and a zone with a name of 40 characters
 - **THEN** the body fits in the 1024 bytes of a request
 
 ### Requirement: Mode Scheduled in the API
@@ -1125,3 +1125,29 @@ While a restart of the controller waits for its start, the restart of Nova, the 
 #### Scenario: Update or factory reset meanwhile
 - **WHEN** the restart of the controller was sent 3 s ago, its start is not reported yet, and a firmware upload or a factory reset is asked
 - **THEN** the response is 503 "busy", nothing is erased or written, and the same request is accepted once the controller has started
+
+### Requirement: Random start window in the schedule resource
+`random_start_min` SHALL be 0 to 60 and, like every member of the document, required: without it a `PUT` SHALL answer 400 `invalid_body` and change nothing.
+
+#### Scenario: Random start stored
+- **WHEN** a client puts a schedule with `random_start_min` 30
+- **THEN** the response is 200, `GET` returns 30, and `schedule.rev` in the state has increased
+
+#### Scenario: Random start too long
+- **WHEN** a client puts `random_start_min` 61
+- **THEN** the response is 422 with field "random_start_min" and the schedule is unchanged
+
+#### Scenario: Random start left out
+- **WHEN** a client puts a schedule without `random_start_min`
+- **THEN** the response is 400 and the schedule, its window included, is unchanged
+
+### Requirement: The state counts a random delay as outside the slot
+During the random delay of a start, `schedule.in_slot` SHALL be false. Before the slot and during the delay, `schedule.next_minute` SHALL be the end of the delay.
+
+#### Scenario: Waiting for a delayed start
+- **WHEN** it is Tuesday 21:00 local time, the slot is every day 22:00 to 06:00 and the delay of this start is 17 min
+- **THEN** `in_slot` is false and `next_minute` is 2777
+
+#### Scenario: During the delay
+- **WHEN** it is 22:05 the same evening, then 22:17
+- **THEN** `in_slot` is false and `next_minute` 2777, then `in_slot` is true and `next_minute` 3240

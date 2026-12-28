@@ -522,11 +522,11 @@ A session limit that becomes reached SHALL be stored at once, and a planned rest
 - **THEN** the limit is stored as reached before the restart, and the charge does not start after it
 
 ### Requirement: The schedule is stored with the user settings
-Whether the schedule is on, its slots, the sun option, the goal and the time zone SHALL be part of the user record. A change SHALL apply at once and be stored within 30000 ms, latest value first. It SHALL never delay or prevent a change to mode Off. An unreadable user record SHALL yield no schedule, no time zone, and mode Off.
+Whether the schedule is on, its slots, the sun option, the goal, the time zone and the random start window SHALL be part of the user record. A change SHALL apply at once and be stored within 30000 ms, latest value first. It SHALL never delay or prevent a change to mode Off. An unreadable user record SHALL yield no schedule, no time zone, and mode Off.
 
 #### Scenario: Schedule stored
 - **WHEN** a schedule is saved and Nova restarts 31000 ms later
-- **THEN** its slots, options and time zone are unchanged
+- **THEN** its slots, options, time zone and random start window are unchanged
 
 #### Scenario: Schedule saved every second
 - **WHEN** a client saves a different schedule every 1000 ms for 600000 ms
@@ -543,6 +543,14 @@ Whether the schedule is on, its slots, the sun option, the goal and the time zon
 #### Scenario: Damaged slot
 - **WHEN** the stored record holds a slot or a time zone that the API would refuse
 - **THEN** the record is unreadable and Nova starts by the rules of "Unreadable or missing records fail safe"
+
+#### Scenario: Schedule stored by an earlier image
+- **WHEN** Nova starts with a user record written before the random start window existed
+- **THEN** the schedule is as stored and the window is 0
+
+#### Scenario: Older image after a rollback
+- **WHEN** a window of 30 min is stored and an image that does not know it runs
+- **THEN** the schedule applies as stored and each charge starts at the planned time of its slot
 
 ### Requirement: No record pairs mode Scheduled with a missing schedule
 A user record SHALL never hold mode Scheduled with a schedule that is off, or that has no slot or no time zone: mode Off SHALL be written in its place, at once, with the latest schedule. A stored record that holds such a pair SHALL be unreadable.
@@ -619,7 +627,7 @@ When an image writes a record that holds options it does not know, it SHALL writ
 - **THEN** the new limit applies, and the option has its default
 
 ### Requirement: Safety settings are never optional entries
-An optional entry SHALL never carry, lower, or change the meaning of: Off, the installer maximum, the phase count, a load shedding limit, fallback or input (topic, unit, sign), a permission gate, or access. Two are not such settings and MAY be entries: the list of open pages, whose loss closes every page but Schedule, and a comfort limit on a session (time, energy, state of charge, range), with whether it was reached. An image SHALL find a record of a format version above its own unreadable.
+An optional entry SHALL never carry, lower, or change the meaning of: Off, the installer maximum, the phase count, a load shedding limit, fallback or input (topic, unit, sign), a permission gate, or access. Three MAY be entries: the list of open pages, whose loss closes all but Schedule; a comfort limit on a session, with whether it was reached; the random start window, whose loss starts a charge at the planned time. An image SHALL find a record of a format version above its own unreadable.
 
 #### Scenario: Installer record of a newer format
 - **WHEN** an image reads an installer record of a format version above its own

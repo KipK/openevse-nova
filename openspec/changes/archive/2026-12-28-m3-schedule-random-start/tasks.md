@@ -19,4 +19,4 @@ One agent per task, in this order; 1.5, 1.6 and 1.7 can run side by side once 1.
 
 - [x] 2.1 One code review by a read-only `senior-dev`, and `safety-reviewer` on 1.1 to 1.3 (they decide a permission gate). Check: no open finding. Done 2026-12-28: no high finding; tests strengthened, bodies of five more L2 files corrected. The wear floors of the largest schedule are lowered to 11.8 and 0.98 year with the owner's agreement (2026-12-28, design D4)
   - On the test charger, no vehicle, build 9b684aa (L3, seen through the API and a browser): schedule kept by the update with the window at 0; window of 30 min, start delayed by 4 min, as computed apart from the identifier; the same end after a restart of Nova during the delay; the gate `schedule` opened within 2 s of the delayed minute; 61, 256 and a missing member refused; page checked at 390x844; schedule and mode put back
-- [ ] 2.2 `tools/check.sh` on the final tree. Check: every job passes [L1, L2]
+- [x] 2.2 `tools/check.sh` on the final tree. Check: every job passes [L1, L2]. Done 2026-12-28 on b46260d0: soak, host, api, ui with the browser tests, help, firmware and the L2 push smokes pass

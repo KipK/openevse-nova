@@ -302,6 +302,10 @@ Nova SHALL publish `solar_state`, `solar_reason`, `solar_hold_left_s`, `solar_cu
 - **WHEN** the schedule is on, no slot runs, and the next one starts in 2 h
 - **THEN** `schedule_in_slot` publishes `OFF` and `schedule_next_change_s` publishes `7200`
 
+#### Scenario: Random delay of a start
+- **WHEN** it is 22:05 in a slot from 22:00 whose start is delayed to 22:17
+- **THEN** `schedule_in_slot` publishes `OFF` and `schedule_next_change_s` publishes `720`
+
 ### Requirement: The schedule slots are published as one line
 `schedule_slots` SHALL hold the stored slots in their order, separated by commas, or `none`. A slot SHALL be the days it starts, as digits from 1 (Monday) to 7 (Sunday), one space, then its local start and end as `HH:MM-HH:MM`. As in the HTTP API, an end that is not after the start is on the next day.
 

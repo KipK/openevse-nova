@@ -287,6 +287,7 @@ An item is ticked once it is done and verified at least on host tests (L1). Deta
 - [x] Solar charging (optional): charges with the power your panels would send to the grid, home battery included ([guide](docs/en/solar-charging.md)); checked on a charger without a vehicle, not yet in a home with panels
 - [x] Session limits: stop a charge after a time or an energy, kept across a restart ([guide](docs/en/user-guide.md)); checked on a dev board with a simulated car, not yet with a real vehicle
 - [x] Scheduled charging (optional): weekly slots, an energy goal, the sun outside the slots; and Boost, to charge now ([guide](docs/en/scheduled-charging.md)); checked on a dev board with a simulated car, not yet with a real vehicle
+- [x] Random start (optional): each slot starts a few minutes later, so that all chargers do not start together ([guide](docs/en/scheduled-charging.md)); checked on a test charger without a vehicle
 
 **M3: Home Assistant and MQTT**
 - [x] MQTT topics and device discovery (optional): Nova appears in Home Assistant by itself, and can be controlled from it ([guide](docs/en/home-assistant.md)); checked with a real Home Assistant, on a charger without a vehicle
