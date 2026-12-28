@@ -25,6 +25,7 @@ type Who = Option<&'static [&'static str]>;
 const WHO: &[(&str, &str, Who)] = &[
     ("GET", "/api/v1/state", None),
     ("GET", "/api/v1/info", None),
+    ("GET", "/api/v1/history", None),
     ("GET", "/api/v1/events", None),
     ("POST", "/api/v1/commands/mode", None),
     ("POST", "/api/v1/commands/permanent-limit", None),
@@ -155,9 +156,12 @@ fn answer(rig: &mut Rig, call: Call<'_>, authorization: Option<&[u8]>) -> Result
     let now_ms = rig.now_ms;
     let auth = &mut rig.auth;
     match call {
-        Call::GetState | Call::GetInfo | Call::GetSchedule | Call::Events | Call::Command(_) => {
-            Ok(())
-        }
+        Call::GetState
+        | Call::GetInfo
+        | Call::GetHistory
+        | Call::GetSchedule
+        | Call::Events
+        | Call::Command(_) => Ok(()),
         Call::PutSchedule(gated) => {
             let body = auth.open(gated, authorization, now_ms)?;
             assert_eq!(body, GARBAGE);
@@ -313,7 +317,9 @@ fn without_a_known_password_no_page_but_schedule_is_open() {
 /// Whether the call only reads. No default arm, as in [`answer`].
 fn only_reads(call: &Call<'_>) -> bool {
     match call {
-        Call::GetState | Call::GetInfo | Call::GetSchedule | Call::Events => true,
+        Call::GetState | Call::GetInfo | Call::GetHistory | Call::GetSchedule | Call::Events => {
+            true
+        }
         Call::Installer(call, _) => match call {
             // `$GU`, which reads.
             InstallerCall::GetEnergy(_)

@@ -14,6 +14,7 @@ mod contract_doc;
 mod controller;
 mod energy;
 mod health;
+mod history;
 mod installer;
 mod installer_ap_password;
 mod installer_measurements;

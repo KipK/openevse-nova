@@ -64,6 +64,7 @@ const BODY: Option<Fault> = Some(MalformedBody);
 const ROUTES: &[Row] = &[
     ("GET", "/api/v1/state", "", None, "GetState"),
     ("GET", "/api/v1/info", "", None, "GetInfo"),
+    ("GET", "/api/v1/history", "", None, "GetHistory"),
     ("GET", "/api/v1/events", "", Some(NoUpgrade), "Events"),
     ("GET", "/api/v1/schedule", "", None, "GetSchedule"),
     ("PUT", "/api/v1/schedule", "{}", None, "PutSchedule"),

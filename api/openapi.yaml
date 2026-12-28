@@ -361,6 +361,33 @@ paths:
                     phases: 1
         "403":
           $ref: "#/components/responses/OriginRejected"
+  /api/v1/history:
+    get:
+      tags: [state]
+      operationId: getHistory
+      summary: Read the last charging sessions
+      description: |
+        Up to 50 sessions of 100 Wh or more, newest first, in three lists of the same length. A
+        session is listed when it ends. No installer session, and no route changes the list; only
+        a factory reset clears it. Read it again when `energy.session_open` in the state becomes
+        false or `energy.session_wh` goes down.
+      security: []
+      responses:
+        "200":
+          description: The sessions.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionHistory"
+              examples:
+                two_sessions:
+                  summary: "Scenario: Two sessions"
+                  value: {started_at_s: [null, 1798459608], charge_time_s: [75, 7510], energy_wh: [120, 12400]}
+                no_session:
+                  summary: "Scenario: No session"
+                  value: {started_at_s: [], charge_time_s: [], energy_wh: []}
+        "403":
+          $ref: "#/components/responses/OriginRejected"
   /api/v1/commands/mode:
     post:
       tags: [commands]
@@ -8133,6 +8160,35 @@ components:
         foreign:
           type: boolean
           description: The image does not name Nova (confirmed with `confirm=foreign-image`).
+    SessionHistory:
+      type: object
+      additionalProperties: false
+      required: [started_at_s, charge_time_s, energy_wh]
+      description: The same place in the three lists is one session; newest first.
+      properties:
+        started_at_s:
+          type: array
+          maxItems: 50
+          items:
+            type: [integer, "null"]
+            minimum: 1
+            maximum: 4294967295
+          description: When the vehicle was plugged in, UTC in seconds; null when unknown.
+        charge_time_s:
+          type: array
+          maxItems: 50
+          items:
+            type: integer
+            minimum: 0
+            maximum: 4294967295
+          description: Charging time, without the pauses.
+        energy_wh:
+          type: array
+          maxItems: 50
+          items:
+            type: integer
+            minimum: 100
+            maximum: 4294967295
     Info:
       type: object
       additionalProperties: false

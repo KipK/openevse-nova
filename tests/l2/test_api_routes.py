@@ -50,6 +50,7 @@ PAGES = ("schedule", "solar", "shedding", "vehicle", "network", "mqtt", "measure
 READS = {
     "state": "closed_gates",
     "info": "api_version",
+    "history": "charge_time_s",
     "schedule": "slots",
     "installer/limits": "phases_defaulted",
     "installer/energy": "import_allowed",

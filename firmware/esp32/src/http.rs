@@ -76,8 +76,8 @@ use api::state::{
     state_doc,
 };
 use api::ws::{self, Hub, Interface};
-use config::Pages;
 use config::clock::ClockStatus;
+use config::{HISTORY_ROWS, Pages};
 use embassy_net::{Stack, tcp::TcpSocket};
 use embassy_time::{Duration, Instant};
 use evse_core::charger::SessionLimitView;
@@ -100,6 +100,7 @@ use crate::shared::{APPLIER, published_state};
 use crate::{assets, auth, command_path, console_path, events, installer_path, join, revision};
 use crate::{ota, schedule_path, sntp, storage, wifi};
 use evse_core::charger::ControllerHealth;
+use evse_core::energy::ClosedSession;
 
 mod upload;
 
@@ -788,6 +789,7 @@ impl Api {
         let reply = match routed? {
             Call::GetState => state(buf),
             Call::GetInfo => self.info(buf),
+            Call::GetHistory => history(buf),
             Call::GetSchedule => schedule_path::get(buf),
             Call::PutSchedule(gated) => schedule_path::put(gated, authorization, buf),
             // Waits for core 1 (≤ `REPLY_TIMEOUT_MS`), rendered from its `Outcome` only (design D5).
@@ -855,6 +857,16 @@ impl Api {
         let mut scratch = InfoScratch::default();
         render::json(200, &self.shared.info(&mut scratch), buf).map_err(|_| ApiError::Busy)
     }
+}
+
+/// The rows are copied under the lock and rendered outside it (`m4-session-history` D6). Not
+/// inlined: the copy is on the stack for this call only, never in a task's state.
+#[inline(never)]
+fn history(buf: &mut [u8]) -> Result<Reply, ApiError> {
+    let rows = read_config(|c| Vec::<ClosedSession, HISTORY_ROWS>::from_slice(c.history()))
+        .and_then(Result::ok)
+        .ok_or(ApiError::Busy)?;
+    api::history::render(&rows, buf).map_err(|_| ApiError::Busy)
 }
 
 fn state(buf: &mut [u8]) -> Result<Reply, ApiError> {

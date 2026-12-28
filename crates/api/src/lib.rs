@@ -21,6 +21,7 @@ pub mod error;
 pub mod firmware_update;
 pub mod guard;
 pub mod handover;
+pub mod history;
 pub mod installer;
 pub mod installer_auth;
 mod json;

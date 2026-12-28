@@ -121,6 +121,7 @@ impl<T, W> fmt::Debug for Gated<'_, T, W> {
 pub enum Call<'a> {
     GetState,
     GetInfo,
+    GetHistory,
     GetSchedule,
     /// Opens to the raw body, for `schedule::put`. Not to the parsed schedule: it must not live
     /// across an await, where it grew the pools of the HTTP tasks until the firmware no longer
@@ -222,6 +223,7 @@ const ENDPOINTS: &[Endpoint] = &[
     // Open on the LAN: no constructor. The write of the schedule is not (its page can be closed).
     get(b"/api/v1/state", OPEN, |_, _| Ok(Call::GetState)),
     get(b"/api/v1/info", OPEN, |_, _| Ok(Call::GetInfo)),
+    get(b"/api/v1/history", OPEN, |_, _| Ok(Call::GetHistory)),
     get(EVENTS_PATH, OPEN, |r, _| events(r)),
     get(b"/api/v1/schedule", OPEN, |_, _| Ok(Call::GetSchedule)),
     put(b"/api/v1/schedule", needs(Pages::SCHEDULE), |r, access| {

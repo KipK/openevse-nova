@@ -421,6 +421,14 @@ fn scenario_response_matches_the_contract_for_every_route() {
         )
     });
     done("GET", "/api/v1/info", "Info", "route_info", &ex);
+    let ex = exchange(|b| api::history::render(&[], b));
+    done(
+        "GET",
+        "/api/v1/history",
+        "SessionHistory",
+        "route_history",
+        &ex,
+    );
 
     let commands = [
         ("/api/v1/commands/mode", r#"{"mode":"normal"}"#),
