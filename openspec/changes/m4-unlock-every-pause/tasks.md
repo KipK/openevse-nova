@@ -17,13 +17,13 @@
 
 ## 3. Emulated chain
 
-- [ ] 3.1 The tests that assert the old rules: `paused_by == "external"` (`test_ota_handover.py`, `test_ota_rollback.py`, `test_shedding.py`, `test_restart_without_button.py`, `test_vehicle.py`, `test_session_limit.py`, `test_vehicle_wake.py`), the lock kept (`test_shedding.py`, `test_controller_faults.py`, `test_smoke_chain.py`), the text of a user pause (`test_display.py`, `test_mqtt_state.py`), the README. Check: these files pass on `esp32s3` [L2]
-- [ ] 3.2 A setting is written after the restart of the controller, then of Nova, without a vehicle. Check: a test in `test_controller_faults.py` [L2]
+- [x] 3.1 The tests that assert the old rules: `paused_by == "external"` (`test_ota_handover.py`, `test_ota_rollback.py`, `test_shedding.py`, `test_restart_without_button.py`, `test_vehicle.py`, `test_session_limit.py`, `test_vehicle_wake.py`), the lock kept (`test_shedding.py`, `test_controller_faults.py`, `test_smoke_chain.py`), the text of a user pause (`test_display.py`, `test_mqtt_state.py`), the README. Check: these files pass on `esp32s3` [L2] Result (2026-12-29): these files pass on `esp32s3`. In `test_ota_handover.py` a pause held on a sleeping controller may send one `$FS` (`charge-control`: "at most one `$FS` and no `$FE`"). Also run and passing: `test_ota_hold.py`, `test_reset.py`, `test_console_chain.py`, `test_controller_restart.py`, `test_schedule.py`
+- [x] 3.2 A setting is written after the restart of the controller, then of Nova, without a vehicle. Check: a test in `test_controller_faults.py` [L2] Result (2026-12-29): `test_scenario_setting_saved_after_both_restarts_in_off` passes: `$SB` sent, no `$FE`, the setting written
 
 ## 4. End
 
 - [x] 4.1 One code review by a read-only `senior-dev` and one by the `safety-reviewer`. Check: no open high or medium finding. Result (2026-12-29): no high finding. One medium, the minimum off time after a first reading of 0x00: not corrected, decided by the owner (R4b). The low ones are corrected
-- [ ] 4.2 `tools/check.sh` on the final tree, `release esp32` size reported. Check: every job passes [L1, L2]
+- [x] 4.2 `tools/check.sh` on the final tree, `release esp32` size reported. Check: every job passes [L1, L2] Result (2026-12-29): every job passes; `release esp32` 1,364,272 B, 1,408 B less than `main`
 
 ## 5. Hardware
 
