@@ -9,7 +9,7 @@ use config::clock::ClockStatus;
 use config::{PinStatus, Warnings};
 use evse_core::charger::{
     BoostView, ChargeStatus, ChargerState, Command, EnergyCounters, LinkStatus, Mode, PauseCause,
-    PausedBy, UserSettings, Value, VehicleStatus, VehicleValue, VehicleWake, MIN_OFF_MS,
+    UserSettings, Value, VehicleStatus, VehicleValue, VehicleWake, MIN_OFF_MS,
 };
 use evse_core::charger::{ChargerConfig, ControllerHealth, TemporarySetting, UpdateHold};
 use evse_core::charger::{LimitValue, ScheduleStatus, SessionLimit, SessionLimitView};
@@ -254,7 +254,7 @@ pub fn full_state() -> ChargerState {
         seq: u32::MAX,
         link: LinkStatus::Unsupported,
         status: ChargeStatus::Paused {
-            by: PausedBy::Nova(PauseCause::MinOffTime),
+            cause: PauseCause::MinOffTime,
         },
         settings: UserSettings {
             mode: Mode::Scheduled,

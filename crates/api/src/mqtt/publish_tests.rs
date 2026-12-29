@@ -6,7 +6,7 @@ use std::vec::Vec;
 use config::clock::ClockStatus;
 use config::{PinStatus, Warnings};
 use evse_core::charger::{
-    BoostView, ChargeStatus, Charger, ChargerConfig, LimitValue, LinkStatus, PauseCause, PausedBy,
+    BoostView, ChargeStatus, Charger, ChargerConfig, LimitValue, LinkStatus, PauseCause,
     ScheduleStatus, SessionLimit, SessionLimitView, TemporarySetting, UserSettings, Value,
     VehicleStatus, VehicleValue,
 };
@@ -240,7 +240,7 @@ fn scenario_value_known_again() {
 fn scenario_paused_by_the_user() {
     let mut rig = Rig::new();
     rig.snapshot.state.status = ChargeStatus::Paused {
-        by: PausedBy::Nova(PauseCause::UserPause),
+        cause: PauseCause::UserPause,
     };
     let out = rig.drain(0);
     assert_eq!(get(&out, Topic::Status), Some("paused"));

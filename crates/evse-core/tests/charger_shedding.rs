@@ -7,8 +7,7 @@ mod link_support;
 
 use charger_support::{by_nova, config, normal, ChargerHarness, Grid, BY_USER};
 use evse_core::charger::{
-    ChargeStatus, Command, Mode, PauseCause, PausedBy, Rejected, DEFAULT_RESUME_DWELL_MS,
-    MIN_OFF_MS,
+    ChargeStatus, Command, Mode, PauseCause, Rejected, DEFAULT_RESUME_DWELL_MS, MIN_OFF_MS,
 };
 use evse_core::constraints::{CapSource, CapState, ControllerTarget, Gate, Gates};
 use evse_core::measurement::{PayloadError, Quantity, RawReading};
@@ -521,12 +520,7 @@ fn scenario_update_during_a_shedding_pause() {
     h.restart_nova_handover(settings, h.now);
     let from = h.sent.len();
     assert_eq!(h.shedding_cap_ma(), Some(0));
-    assert!(matches!(
-        h.status(),
-        ChargeStatus::Paused {
-            by: PausedBy::Nova(_)
-        }
-    ));
+    assert!(matches!(h.status(), ChargeStatus::Paused { cause: _ }));
     feed(&mut h, GridPower, 3_000, 5_000);
     let live = h.now;
     feed(&mut h, GridPower, 3_000, 120_000);

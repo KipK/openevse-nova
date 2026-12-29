@@ -6,8 +6,8 @@ use config::clock::ClockStatus;
 use config::{Pages, PinStatus, Warnings};
 use evse_core::charger::{
     BoostView, ChargeStatus, Charger, ChargerState, ControllerHealth, LimitValue, LinkStatus, Mode,
-    PauseCause, PausedBy, RfidAccess, ScheduleStatus, SessionLimitView, Value, VehicleStatus,
-    VehicleValue, VehicleWake,
+    PauseCause, RfidAccess, ScheduleStatus, SessionLimitView, Value, VehicleStatus, VehicleValue,
+    VehicleWake,
 };
 use evse_core::constraints::{CapSource, CapStatus, ControllerTarget};
 use evse_core::energy::Meter;
@@ -706,7 +706,7 @@ pub(crate) fn status(s: ChargeStatus) -> StatusDoc {
         ChargeStatus::Disconnected => ("disconnected", None, None),
         ChargeStatus::Connected => ("connected", None, None),
         ChargeStatus::Charging => ("charging", None, None),
-        ChargeStatus::Paused { by } => ("paused", Some(paused_by(by)), None),
+        ChargeStatus::Paused { cause } => ("paused", Some(paused_by(cause)), None),
         ChargeStatus::Disabled => ("disabled", None, None),
         ChargeStatus::Fault { state } => ("fault", None, Some(state)),
     };
@@ -719,13 +719,13 @@ pub(crate) fn status(s: ChargeStatus) -> StatusDoc {
 
 /// `gate` covers a closed gate and the dwell after it reopened; the minimum off time and a
 /// resume waiting for the controller's answer have their own values (contract `Status`).
-fn paused_by(by: PausedBy) -> &'static str {
-    match by {
-        PausedBy::Nova(PauseCause::ModeOff) => "mode_off",
-        PausedBy::Nova(PauseCause::UserPause) => "user_pause",
-        PausedBy::Nova(PauseCause::Gate) => "gate",
-        PausedBy::Nova(PauseCause::MinOffTime) => "min_off_time",
-        PausedBy::Nova(PauseCause::Resuming) => "resuming",
+fn paused_by(cause: PauseCause) -> &'static str {
+    match cause {
+        PauseCause::ModeOff => "mode_off",
+        PauseCause::UserPause => "user_pause",
+        PauseCause::Gate => "gate",
+        PauseCause::MinOffTime => "min_off_time",
+        PauseCause::Resuming => "resuming",
     }
 }
 

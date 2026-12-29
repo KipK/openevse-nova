@@ -42,7 +42,7 @@ use std::time::{Duration, Instant};
 
 use evse_core::charger::{
     ButtonAction, ChargeStatus, Charger, ChargerConfig, Command, EventKind, Mode, PauseCause,
-    PausedBy, RfidPolicy, UserSettings, MIN_OFF_MS,
+    RfidPolicy, UserSettings, MIN_OFF_MS,
 };
 use evse_core::constraints::Gate;
 use rapi::link::Health;
@@ -578,7 +578,5 @@ fn fail_closed(h: &mut Host) -> Res<()> {
 }
 
 fn nova(cause: PauseCause) -> ChargeStatus {
-    ChargeStatus::Paused {
-        by: PausedBy::Nova(cause),
-    }
+    ChargeStatus::Paused { cause }
 }

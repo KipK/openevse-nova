@@ -87,8 +87,8 @@ use crate::link_support::display::DisplayWatch;
 use crate::link_support::{is_installer_body, parse_frame, Cause, FakeController, FrontButton};
 use evse_core::charger::{
     ButtonAction, ChargeStatus, Charger, ChargerConfig, Command, Event, EventKind, Mode,
-    PauseCause, PausedBy, Rejected, RfidPolicy, StartHint, UserSettings, HANDOVER_MAX_MS,
-    HOLD_MAX_MS, MIN_LIMIT_MA, MIN_OFF_MS, PLAUSIBLE_UNIX_S, TEMPORARY_MAX_S,
+    PauseCause, Rejected, RfidPolicy, StartHint, UserSettings, HANDOVER_MAX_MS, HOLD_MAX_MS,
+    MIN_LIMIT_MA, MIN_OFF_MS, PLAUSIBLE_UNIX_S, TEMPORARY_MAX_S,
 };
 use evse_core::constraints::{CapSource, ControllerTarget, Gate, Gates};
 use evse_core::measurement::{Quantity, RawReading};
@@ -401,9 +401,7 @@ pub fn normal(permanent_ma: u32) -> UserSettings {
 }
 
 pub const fn by_nova(cause: PauseCause) -> ChargeStatus {
-    ChargeStatus::Paused {
-        by: PausedBy::Nova(cause),
-    }
+    ChargeStatus::Paused { cause }
 }
 
 /// Also the status of a sleep that Nova cannot explain.
@@ -1352,9 +1350,7 @@ impl ChargerHarness {
         let nova_pause = matches!(
             status,
             ChargeStatus::Paused {
-                by: PausedBy::Nova(
-                    PauseCause::Gate | PauseCause::MinOffTime | PauseCause::Resuming
-                )
+                cause: PauseCause::Gate | PauseCause::MinOffTime | PauseCause::Resuming
             }
         );
         if reading.value == 0xFE {

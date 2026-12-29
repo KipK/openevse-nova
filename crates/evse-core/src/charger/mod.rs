@@ -42,11 +42,11 @@ pub use rfid::{
 };
 pub use types::{
     Accepted, BoostView, ButtonAction, ChargeStatus, ChargerConfig, ChargerState, Command,
-    ControllerFault, Event, EventKind, LimitValue, LinkStatus, Mode, PauseCause, PausedBy,
-    Rejected, ScheduleStatus, SessionLimit, SessionLimitView, StartHint, TemporarySetting,
-    UpdateHold, UserSettings, Value, VehicleStatus, VehicleValue, Warning, BOOST_MAX_S,
-    BOOST_MIN_S, DEFAULT_RESUME_DWELL_MS, EVENT_QUEUE_CAP, HANDOVER_MAX_MS, HOLD_MAX_MS,
-    MIN_LIMIT_MA, MIN_OFF_MS, PLAUSIBLE_UNIX_S, SESSION_LIMIT_MAX_RANGE, SESSION_LIMIT_MAX_S,
+    ControllerFault, Event, EventKind, LimitValue, LinkStatus, Mode, PauseCause, Rejected,
+    ScheduleStatus, SessionLimit, SessionLimitView, StartHint, TemporarySetting, UpdateHold,
+    UserSettings, Value, VehicleStatus, VehicleValue, Warning, BOOST_MAX_S, BOOST_MIN_S,
+    DEFAULT_RESUME_DWELL_MS, EVENT_QUEUE_CAP, HANDOVER_MAX_MS, HOLD_MAX_MS, MIN_LIMIT_MA,
+    MIN_OFF_MS, PLAUSIBLE_UNIX_S, SESSION_LIMIT_MAX_RANGE, SESSION_LIMIT_MAX_S,
     SESSION_LIMIT_MAX_SOC_PCT, SESSION_LIMIT_MAX_WH, SESSION_LIMIT_MIN_RANGE, SESSION_LIMIT_MIN_S,
     SESSION_LIMIT_MIN_SOC_PCT, SESSION_LIMIT_MIN_WH, TEMPORARY_MAX_S, TEMPORARY_MIN_S,
     VEHICLE_MAX_AGE_S,
@@ -349,7 +349,7 @@ impl Charger {
         let gate_pause = self.link.health() == Health::Up
             && self.status(self.now_ms)
                 == ChargeStatus::Paused {
-                    by: PausedBy::Nova(PauseCause::Gate),
+                    cause: PauseCause::Gate,
                 };
         let offered = gate_pause
             // 2. A press cannot have put the controller to sleep.
@@ -2143,9 +2143,9 @@ impl Charger {
     /// - mode Off, a user pause, a closed gate: as named;
     /// - Nova's pause waiting for the dwell or the minimum off time: whichever ends later;
     /// - otherwise a resume is under way (`$FE` not answered yet, or its outcome not read).
-    fn paused_by(&self, now_ms: u64) -> PausedBy {
+    fn pause_cause(&self, now_ms: u64) -> PauseCause {
         let r = &self.run;
-        let cause = if self.user.settings.mode == Mode::Off {
+        if self.user.settings.mode == Mode::Off {
             PauseCause::ModeOff
         } else if r.user_pause() {
             PauseCause::UserPause
@@ -2163,8 +2163,7 @@ impl Charger {
             } else {
                 PauseCause::Resuming
             }
-        };
-        PausedBy::Nova(cause)
+        }
     }
 
     fn link_status(&self) -> LinkStatus {
@@ -2195,14 +2194,14 @@ impl Charger {
         let held = self.start == Start::Hold || self.requested == ControllerTarget::Pause;
         match run_state_of(snap, o.value) {
             STATE_BOOT if held => ChargeStatus::Paused {
-                by: self.paused_by(now_ms),
+                cause: self.pause_cause(now_ms),
             },
             0x01 => ChargeStatus::Disconnected,
             0x02 => ChargeStatus::Connected,
             0x03 => ChargeStatus::Charging,
             s if is_fault_state(s) => ChargeStatus::Fault { state: s },
             STATE_SLEEPING => ChargeStatus::Paused {
-                by: self.paused_by(now_ms),
+                cause: self.pause_cause(now_ms),
             },
             STATE_DISABLED => ChargeStatus::Disabled,
             // 0x00 with the boot lock about to be released, or an unknown state.

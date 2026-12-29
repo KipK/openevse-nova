@@ -356,11 +356,6 @@ pub enum PauseCause {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PausedBy {
-    Nova(PauseCause),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChargeStatus {
     /// Before the first resync, link down, or state reading too old.
     Unknown,
@@ -368,7 +363,7 @@ pub enum ChargeStatus {
     Connected,
     Charging,
     Paused {
-        by: PausedBy,
+        cause: PauseCause,
     },
     /// State 0xFF (`$FD` by someone else).
     Disabled,

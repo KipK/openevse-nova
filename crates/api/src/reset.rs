@@ -38,7 +38,7 @@ use core::fmt;
 
 use config::ConfigManager;
 use evse_core::charger::{
-    ChargeStatus, Command, LinkStatus, Mode, PauseCause, PausedBy, SessionLimitView, UserSettings,
+    ChargeStatus, Command, LinkStatus, Mode, PauseCause, SessionLimitView, UserSettings,
 };
 
 use crate::auth::Authorized;
@@ -606,7 +606,7 @@ fn stopped(snapshot: &Snapshot, since_ms: u64, now_ms: u64) -> bool {
     }
     let asleep = matches!(
         s.status,
-        ChargeStatus::Paused { by } if by != PausedBy::Nova(PauseCause::Resuming)
+        ChargeStatus::Paused { cause } if cause != PauseCause::Resuming
     );
     asleep && s.pause_confirmed_at_ms.is_some_and(|t| t >= since_ms)
 }

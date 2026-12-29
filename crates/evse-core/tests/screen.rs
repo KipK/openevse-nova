@@ -4,7 +4,7 @@
 use core::net::Ipv4Addr;
 
 use evse_core::charger::{
-    ChargeStatus, Charger, ChargerConfig, Mode, PauseCause, PausedBy, RfidAccess, ScheduleStatus,
+    ChargeStatus, Charger, ChargerConfig, Mode, PauseCause, RfidAccess, ScheduleStatus,
     UserSettings,
 };
 use evse_core::constraints::{CapSource, Gate, Gates};
@@ -24,9 +24,7 @@ const TEAL: u8 = 6;
 const WHITE: u8 = 7;
 
 const fn nova(cause: PauseCause) -> ChargeStatus {
-    ChargeStatus::Paused {
-        by: PausedBy::Nova(cause),
-    }
+    ChargeStatus::Paused { cause }
 }
 
 fn gates(closed: &[Gate]) -> Gates {

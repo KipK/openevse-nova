@@ -278,12 +278,7 @@ fn scenario_sleeping_controller_after_an_update_hand_over() {
     let (start, from) = (h.nova_start_ms, h.sent.len());
     assert_eq!(h.health(), Health::Up);
     assert!(
-        matches!(
-            h.status(),
-            ChargeStatus::Paused {
-                by: evse_core::charger::PausedBy::Nova(_)
-            }
-        ),
+        matches!(h.status(), ChargeStatus::Paused { .. }),
         "{:?}",
         h.status()
     );

@@ -13,7 +13,7 @@ use api::route::{dispatch, Call, FactoryReset, Gated};
 use api::state::Snapshot;
 use config::{encode, validate_installer, ConfigManager, Record, RecordKey, Step};
 use evse_core::charger::{
-    Accepted, ChargeStatus, Command, LinkStatus, Mode, PauseCause, PausedBy, Rejected, UserSettings,
+    Accepted, ChargeStatus, Command, LinkStatus, Mode, PauseCause, Rejected, UserSettings,
 };
 
 use crate::charger_support::{by_nova, ChargerHarness};
@@ -647,7 +647,7 @@ fn only_a_fresh_snapshot_after_off_proves_the_pause() {
             "resuming",
             Box::new(|s| {
                 s.state.status = ChargeStatus::Paused {
-                    by: PausedBy::Nova(PauseCause::Resuming),
+                    cause: PauseCause::Resuming,
                 }
             }),
             now,

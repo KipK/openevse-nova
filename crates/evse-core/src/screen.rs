@@ -13,8 +13,7 @@ use heapless::String;
 use rapi::link::{Screen, ScreenText};
 
 use crate::charger::{
-    ChargeStatus, ChargerState, Mode, PauseCause, PausedBy, RfidAccess, ScheduleStatus,
-    MAX_CURRENT_MA,
+    ChargeStatus, ChargerState, Mode, PauseCause, RfidAccess, ScheduleStatus, MAX_CURRENT_MA,
 };
 use crate::constraints::{CapSource, Gate, Gates};
 use crate::schedule::DAY_MINUTES;
@@ -254,7 +253,7 @@ impl First {
                     .map(|ma| ma / 100);
                 (State::Charging, tenths)
             }
-            ChargeStatus::Paused { by } => (pause(by, inputs), None),
+            ChargeStatus::Paused { cause } => (pause(cause, inputs), None),
             ChargeStatus::Disabled => (State::Disabled, None),
             // A fault never reaches here: it gives the controller its display.
             ChargeStatus::Unknown | ChargeStatus::Fault { .. } => (State::Unknown, None),
@@ -287,13 +286,12 @@ impl First {
 }
 
 /// The cause of a pause: the first of the table that holds it.
-fn pause(by: PausedBy, inputs: &Inputs) -> State {
+fn pause(cause: PauseCause, inputs: &Inputs) -> State {
     let facts = &inputs.facts;
     let closed = |gate| facts.closed.contains(gate);
-    let nova = |cause| by == PausedBy::Nova(cause);
-    if closed(Gate::ModeOff) || nova(PauseCause::ModeOff) {
+    if closed(Gate::ModeOff) || cause == PauseCause::ModeOff {
         State::Off
-    } else if nova(PauseCause::UserPause) {
+    } else if cause == PauseCause::UserPause {
         State::UserPause
     } else if closed(Gate::FirmwareUpdate) {
         State::Updating
@@ -382,7 +380,7 @@ fn change_line(inputs: &Inputs, french: bool) -> Option<Line> {
         facts.status,
         ChargeStatus::Disabled
             | ChargeStatus::Paused {
-                by: PausedBy::Nova(PauseCause::UserPause)
+                cause: PauseCause::UserPause
             }
     ) || facts.closed.contains(Gate::SessionLimit)
         || (schedule.goal_reached && facts.status != ChargeStatus::Disconnected);

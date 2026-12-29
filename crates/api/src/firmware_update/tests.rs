@@ -1633,7 +1633,7 @@ mod update_hold {
 
     // ---- m2-ota-not-while-charging 2.1: the charge check ------------------------------------------
 
-    use evse_core::charger::{ChargeStatus, LinkStatus, PauseCause, PausedBy, UpdateHold};
+    use evse_core::charger::{ChargeStatus, LinkStatus, PauseCause, UpdateHold};
 
     /// A snapshot of an idle charger with `status` and `link` forced, read at `read_at_ms`.
     fn seen(status: ChargeStatus, link: LinkStatus, read_at_ms: u64) -> Snapshot {
@@ -1768,7 +1768,7 @@ mod update_hold {
         let st = Statics::new();
         let snap = seen(
             ChargeStatus::Paused {
-                by: PausedBy::Nova(PauseCause::UserPause),
+                cause: PauseCause::UserPause,
             },
             LinkStatus::Up,
             SEEN_AT,
@@ -1840,8 +1840,8 @@ mod update_hold {
                 Just(ChargeStatus::Disconnected),
                 Just(ChargeStatus::Connected),
                 Just(ChargeStatus::Charging),
-                Just(ChargeStatus::Paused { by: PausedBy::Nova(PauseCause::UserPause) }),
-                Just(ChargeStatus::Paused { by: PausedBy::Nova(PauseCause::Gate) }),
+                Just(ChargeStatus::Paused { cause: PauseCause::UserPause }),
+                Just(ChargeStatus::Paused { cause: PauseCause::Gate }),
                 Just(ChargeStatus::Disabled),
                 Just(ChargeStatus::Fault { state: 4 }),
             ],

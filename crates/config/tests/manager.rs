@@ -20,7 +20,7 @@ use config::{
     PinStatus, RecordKey, RecordStatus, StageError, Step, SystemConfig, SystemInput, RESET_ORDER,
     RETRY_MS,
 };
-use evse_core::charger::{ChargeStatus, Command, Mode, PauseCause, PausedBy, UserSettings};
+use evse_core::charger::{ChargeStatus, Command, Mode, PauseCause, UserSettings};
 use evse_core::constraints::{ControllerTarget, Gate};
 use link_support::FakeController;
 
@@ -351,7 +351,7 @@ fn scenario_unreadable_installer_record_while_charging() {
     assert_eq!(
         n.h.ch.state(n.now()).status,
         ChargeStatus::Paused {
-            by: PausedBy::Nova(PauseCause::Gate)
+            cause: PauseCause::Gate
         }
     );
     assert!(n.m.warnings().installer_unreadable);

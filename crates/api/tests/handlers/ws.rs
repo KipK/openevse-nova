@@ -26,7 +26,7 @@ use config::clock::ClockStatus;
 use config::{Pages, PinStatus, Warnings};
 use evse_core::charger::{
     BoostView, ButtonAction, ChargeStatus, ControllerFault, Event, EventKind, LinkStatus, Mode,
-    PauseCause, PausedBy, UserSettings, Value, Warning,
+    PauseCause, UserSettings, Value, Warning,
 };
 use evse_core::charger::{ChargerState, ControllerHealth, TemporarySetting};
 use evse_core::charger::{LimitValue, SessionLimit, SessionLimitView, VehicleValue, VehicleWake};
@@ -599,7 +599,7 @@ fn all_event_kinds() -> Vec<(&'static str, EventKind)> {
         (
             "status",
             EventKind::Status(ChargeStatus::Paused {
-                by: PausedBy::Nova(PauseCause::UserPause),
+                cause: PauseCause::UserPause,
             }),
         ),
         (

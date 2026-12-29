@@ -15,7 +15,7 @@ use charger_support::limit::Restarts;
 use charger_support::{by_nova, config, BY_USER};
 use evse_core::charger::{
     ButtonAction, ChargeStatus, ChargerConfig, Command, EventKind, LimitValue, Mode, PauseCause,
-    PausedBy, Rejected,
+    Rejected,
 };
 use link_support::{without_boot_notice, Override};
 use proptest::prelude::*;
@@ -533,7 +533,7 @@ fn next_car(house: &mut House, met: &mut NextCar) -> Result<(), TestCaseError> {
     house.plug(false);
     house.run(150_000);
     let held = match house.h.status() {
-        ChargeStatus::Paused { by } => by != PausedBy::Nova(PauseCause::Gate),
+        ChargeStatus::Paused { cause } => cause != PauseCause::Gate,
         _ => false,
     };
     if house.h.ctl.boot_locked {
