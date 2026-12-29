@@ -10,6 +10,10 @@
 
 - [x] 2.1 `tests/l2/test_mqtt_discovery.py`: a badge required, then free again: the entities and the topics come and go. Check: the file passes [L2]. Done 2026-12-29 on `test esp32s3`
 
+## 3. Hardware
+
+- [ ] 3.1 Test charger and the owner's Home Assistant, a badge required and the start without a badge allowed: both entities appear, and the card shows **Start without badge** once a car is plugged in; one press starts the charge [L3]
+
 ## Workflow follow-up
 
 - Archive with `README.md` in the same commit.
