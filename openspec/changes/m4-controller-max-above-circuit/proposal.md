@@ -4,7 +4,7 @@ With the controller and the circuit both at 16 A, lowering the circuit to 10 A l
 
 ## What Changes
 
-- A controller maximum above its bound: the slider and its figure stand at the bound, Save is enabled, and a line says "Currently 16 A in the controller."
+- A controller maximum above its bound: the slider and its figure stand at the bound, Save is enabled, and an amber notice above it says in large "The controller is still at 16 A. Save to lower it to 10 A." The first version, a plain line, was too discreet: the owner thought that the controller had followed (test charger, 2026-12-29).
 - The sentence of the setting becomes "The charge never goes above this current, even without Nova."
 
 ## Out of scope

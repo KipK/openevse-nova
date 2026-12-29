@@ -127,7 +127,10 @@
       {@const chosen = Math.min(Number(draft[name] ?? (hardware ? currents[0] : value)), highest)}
       {@render amount(label(name), currents, 1000, chosen, amps, next => draft[name] = next, disabled)}
       <p>{t(hardware ? 'ctl.hardware_hint' : 'ctl.circuit_hint')}</p>
-      {#if above}<p>{t('ctl.stored', { current: amps(Number(value)) })}</p>{/if}
+      {#if above}
+        <p data-notice role="status"><strong class="stored">{t('ctl.stored', { current: amps(Number(value)) })}</strong>
+          {t('ctl.stored_save', { current: amps(chosen) })}</p>
+      {/if}
       {@render save(name, chosen, above || name in draft, hardware)}
     {:else}
       <p>{label(name)} : <strong>{value == null ? t('charge.missing') : amps(Number(value))}</strong></p>
@@ -243,5 +246,6 @@
   .row { display: grid; gap: 6px; }
   .row + .row { padding-top: 8px; border-top: 1px solid var(--line); }
   a { color: inherit; font-weight: 750; }
+  .stored { display: block; font-size: 1.15rem; }
   [tabindex]:focus { outline: none; }
 </style>

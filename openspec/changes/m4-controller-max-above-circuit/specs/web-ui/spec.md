@@ -17,7 +17,7 @@ The maximum current of the circuit, the controller maximum and the hardware maxi
 
 #### Scenario: Controller above its bound
 - **WHEN** the controller maximum is 32 A and the installer maximum 16 A
-- **THEN** the slider and its figure show 16 A, the page says that the controller holds 32 A, nothing is sent, and Save sends 16 A
+- **THEN** the slider and its figure show 16 A, a notice as visible as the other warnings says that the controller is still at 32 A until Save, nothing is sent, and Save sends 16 A
 
 #### Scenario: Hardware slider
 - **WHEN** the hardware maximum was never set and the installer maximum is 32 A

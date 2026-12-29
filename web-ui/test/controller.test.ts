@@ -198,12 +198,12 @@ it.each([[32000, 2, 32], [80000, 2, 80], [null, 1, 24]])(
 it('offers its bound for a controller maximum above it, and sends nothing before Save', async () => {
   await start({ page: 'electrical', limits: { installer_max_ma: 16000 }, script: answer(controller, json(200, settings({ max_current_ma: { value: 16000 } }))) });
   expect(shownAt('Controller maximum')).toBe('16 A');
-  expect(has('Currently 32 A in the controller.')).toBe(true);
+  expect(screen.getByText('The controller is still at 32 A.').closest('[data-notice]')?.textContent).toContain('Save to lower it to 16 A.');
   expect(button('Increase: Controller maximum').disabled).toBe(true);
   expect(puts()).toEqual([]);
   await click(button('Save – Controller maximum'));
   expect(puts()).toEqual([{ max_current_ma: 16000 }]);
-  expect(has('Currently 32 A in the controller.')).toBe(false);
+  expect(has('The controller is still at 32 A.')).toBe(false);
   expect(button('Save – Controller maximum').disabled).toBe(true);
 });
 
