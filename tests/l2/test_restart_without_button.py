@@ -102,7 +102,7 @@ def test_scenario_restart_during_a_shedding_stop_without_a_button(unit):
 
 
 def test_scenario_restart_during_a_user_pause_without_a_button(unit):
-    """The user pauses, an installer restarts the unit: paused externally, no wake in the first 60 s, then a Resume works."""
+    """The user pauses, an installer restarts the unit: still a user pause, no wake in the first 60 s, then a Resume works."""
     emu, relay = ChainEmu(unit), unit["relay"]
     assert post_json(emu, "/api/v1/commands/pause", {})[0] == 200
     wait_for(unit, lambda s: s["status"].get("paused_by") == "user_pause" and sim_state(emu) == ASLEEP, "the user pause", 30)
@@ -110,7 +110,7 @@ def test_scenario_restart_during_a_user_pause_without_a_button(unit):
     _installer_restart(unit)
     wait_uptime(unit, 60_000, step_s=1.0)
     assert _note_at_boot(unit) == "none"
-    assert state_doc(emu)["status"]["paused_by"] == "external"
+    assert state_doc(emu)["status"]["paused_by"] == "user_pause"
     assert not {"FE", "SB"} & {b for _, b in relay.run_frames(mark)}, relay.run_frames(mark)
     assert post_json(emu, "/api/v1/commands/resume", {})[0] == 200
     relay.wait("FE", mark, 10)

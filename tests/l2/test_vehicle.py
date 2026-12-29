@@ -261,7 +261,7 @@ def test_scenario_limit_reached_repeated_and_kept_by_a_restart(chain):
     first = _first_state_after_boot(unit, banners)
     assert first["session_limit"] == REACHED, first["session_limit"]
     boot = emu_log(unit).rfind(BANNER)
-    _wait_paused_by_the_limit(unit, ("gate", "external"))
+    _wait_paused_by_the_limit(unit, ("gate", "user_pause"))
     _wait_subscribed(unit, subscriptions, 60)
     assert state(unit)["vehicle"]["soc_pct"] is None
     mark = _ask_soc_limit(unit, 80)

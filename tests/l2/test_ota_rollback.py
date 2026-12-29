@@ -113,7 +113,7 @@ def test_scenario_crash_during_the_first_30_s(unit, images):
     reports the failed update (`last_update_failed`), and accepts a new upload (B, 202), after which the warning is gone.
     Since `m2-ota-not-while-charging` the upload is held: the vehicle waits in B (no charge: a charge refuses the upload).
     The failed image takes the pause over through the note (m2-pause-across-restart D5); the previous image, which boots
-    from another entry, does not accept that note: it finds the controller asleep (an external stop, no `$FE`, the user
+    from another entry, does not accept that note: it finds the controller asleep (a user pause, no `$FE`, the user
     resumes)."""
     park_vehicle(unit)
     wait_lock_released(unit)  # a boot-locked controller would give no note
@@ -143,7 +143,7 @@ def test_scenario_crash_during_the_first_30_s(unit, images):
     print(f"5.4 rollback: words {words}, failed image {taken.group(2)}, previous image {refused.group(2)}")
     assert taken.group(2) == "valid" and refused.group(2) in ("stale", "none"), (words, taken.group(0), refused.group(0))
     assert not {"FE", "SB"} & {b for _, b in control_frames(previous)}, control_frames(previous)
-    assert state_doc(unit)["status"]["paused_by"] == "external" and sim_state(unit) == 254
+    assert state_doc(unit)["status"]["paused_by"] == "user_pause" and sim_state(unit) == 254
     entries = _otadata(unit, WORKDIR)
     print(f"3.6 otadata: the failed entry reads {entries[SECTOR:SECTOR + 32].hex()}, the active one "
           f"{entries[:32].hex()} (was {otadata[:32].hex()})")

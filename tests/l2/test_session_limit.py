@@ -256,7 +256,7 @@ def test_scenario_reached_limit_is_stored_before_a_restart(unit):
     `asked_before_store` (the delay is counted from a publish the test does not choose).
 
     A restart that lands before a state reading has shown the sleep sets no hand-over note: the new boot then shows the
-    pause as external, its gate closed all the same (figure `paused_by`)."""
+    pause as a user pause, its gate closed all the same (figure `paused_by`)."""
     _fresh_limit(unit, {"energy_wh": 1000})
     started = time.monotonic()
     _wait_used(unit, "used_wh", 940, 600)
@@ -282,7 +282,7 @@ def test_scenario_reached_limit_is_stored_before_a_restart(unit):
 
     assert first["session_limit"] == REACHED_WH, first["session_limit"]
     boot = offset + console.rfind(BANNER)
-    _figures("reached, after the restart", {"paused_by": _wait_paused_by_the_limit(unit, ("gate", "external"))})
+    _figures("reached, after the restart", {"paused_by": _wait_paused_by_the_limit(unit, ("gate", "user_pause"))})
     _assert_stays_paused(unit, boot, 45)
 
 

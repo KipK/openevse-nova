@@ -325,7 +325,7 @@ NOVA_PAUSE = ("gate", "min_off_time", "resuming")
 
 def nova_pause_until(emu: ChainEmu, done, what: str, timeout_s: float = 150) -> list[tuple[float, dict]]:
     """Every state read until `done()` is true: each shows a pause of Nova's, or `unknown` before a boot's first
-    reading; never an external stop. Returns (host time asked, document) of each."""
+    reading; never a user pause. Returns (host time asked, document) of each."""
     seen: list[tuple[float, dict]] = []
 
     def read() -> bool:
@@ -444,7 +444,7 @@ def baseline_images() -> dict:
 
 
 def wake_controller(emu: ChainEmu, timeout_s: float = 180) -> None:
-    """The controller awake: a sleeping one (an external stop, a user pause, the hand-over's wait) is resumed through the
+    """The controller awake: a sleeping one (a user pause, the hand-over's wait) is resumed through the
     API as soon as Nova allows it, retried every 5 s."""
     def resumed() -> bool:
         if sim_state(emu) != 254:

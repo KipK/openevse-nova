@@ -263,6 +263,27 @@ def test_scenario_boot_lock(unit):
     assert "SB" in after_fr and "FE" not in after_fr[:after_fr.index("SB")], after_fr
 
 
+def test_scenario_setting_saved_after_both_restarts_in_off(unit):
+    """`charge-control` "Nova releases the boot lock during every pause", the case of the owner's charger (2026-12-29): in
+    mode Off without a vehicle, the controller restarts, then Nova. The lock is released, nothing wakes the controller,
+    and a setting can be saved."""
+    resume(unit)
+    unit.mode("off")
+    unit.wait_controller("fe")
+    start = unit.mark()
+    reboot(unit, "fe")
+    banners = unit.console().count(BANNER)
+    assert unit.call("POST", NOVA_RESTART, {})[0] == 202
+    _wait_reboot(unit.raw, banners)
+    unit.wait_lock_released()
+    unit.wait_controller("fe")
+    unit.auth = _login(unit.port, unit.host)
+    written(unit, {"max_current_ma": 24_000}, ["SC 24"])
+    frames = unit.frames(start)
+    assert "SB" in frames and "FE" not in frames, frames
+    assert unit.state()["mode"] == "off"
+
+
 def test_scenario_restart_loop_after_a_write(unit):
     """A controller that restarts again and again after a write: a new setting is refused, and an upload is accepted
     12 s later all the same. Last: the upload restarts Nova."""

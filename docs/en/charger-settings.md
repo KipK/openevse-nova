@@ -83,7 +83,7 @@ Under **Settings** > **Light and screen**, **Screen type**: choose **Colour** or
 
 Under **Settings** > **Firmware**, press **Restart the controller**, then **Confirm restart**. Allow up to 25 seconds.
 
-It is useful after a failed GFCI self-test, or after a check was turned off. It does not restart Nova, changes no setting and repairs nothing: if the cause is still there, the fault comes back. Unless the **Start-up lock** is on, a charge stopped with the charger's button can start again.
+It is useful after a failed GFCI self-test, or after a check was turned off. It does not restart Nova, changes no setting and repairs nothing: if the cause is still there, the fault comes back. A charge that was paused stays paused.
 
 | Message | What to do |
 |---|---|

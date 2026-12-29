@@ -160,7 +160,7 @@ def _wait_boot_ms(emu: ChainEmu, ms: int) -> None:
 def test_scenario_update_with_the_controller_held_by_the_update_only(unit, images):
     """The vehicle waits in B, then asks for charge during the upload; the held update completes and the unit restarts: the
     old image's control loop leaves a note (its sequence is the switch's), the new image finds it and logs `boot: hand-over note valid`, reports
-    "paused by Nova" (not external), sends no `$FE` before 30000 ms of its start, then exactly one `$FE`, and the vehicle
+    "paused by Nova" (not a user pause), sends no `$FE` before 30000 ms of its start, then exactly one `$FE`, and the vehicle
     charges. Spec "Update with the controller held by the update only"."""
     _ready(unit)
     body, suffix = _other(unit, images)
@@ -193,7 +193,7 @@ def test_scenario_update_with_the_controller_held_by_the_update_only(unit, image
 
 def test_scenario_note_used_by_one_boot_only(unit, images):
     """A hand-over that was used, then the new image restarts (an installer restart after the new image's resume, before any new
-    switch, after the image's mark and the user's pause): the second boot logs `boot: hand-over note none` and reports the sleeping controller as "paused externally",
+    switch, after the image's mark and the user's pause): the second boot logs `boot: hand-over note none` and holds the sleeping controller as a user pause,
     since a note is read and cleared by every boot."""
     _ready(unit)
     body, suffix = _other(unit, images)
@@ -216,7 +216,7 @@ def test_scenario_note_used_by_one_boot_only(unit, images):
     assert NOTE_BOOT.search(_boot_text(unit)).group(2) == "none", NOTE_BOOT.search(_boot_text(unit)).group(0)
     assert NOTE_WORDS.findall(_log(unit)[start:]) == ["none"], NOTE_WORDS.findall(_log(unit)[start:])
     wait_status(unit, ("paused",), "the sleeping controller reported", 120)
-    assert state_doc(unit)["status"]["paused_by"] == "external"
+    assert state_doc(unit)["status"]["paused_by"] == "user_pause"
     wait_confirmed(unit)
     assert not control_frames(_boot_text(unit)), control_frames(_boot_text(unit))
 
@@ -239,7 +239,7 @@ def test_scenario_update_with_no_vehicle(unit, images):
 
 
 def test_scenario_user_paused_during_the_upload(unit, images):
-    """The user pauses during a held upload that then completes: the note is left clear, the new image logs `boot: hand-over note none`, reports "paused externally" and sends no `$FE` for 60 s of
+    """The user pauses during a held upload that then completes: the note is left clear, the new image logs `boot: hand-over note none`, reports a user pause and sends no `$FE` for 60 s of
     its life."""
     _ready(unit)
     body, suffix = _other(unit, images)
@@ -262,7 +262,7 @@ def test_scenario_user_paused_during_the_upload(unit, images):
     wait_until(lambda: NOTE_BOOT.search(_boot_text(unit)), timeout_s=60, what="the boot's note line", step_s=0.5)
     assert NOTE_BOOT.search(_boot_text(unit)).group(2) == "none"
     wait_status(unit, ("paused",), "the sleeping controller reported", 120)
-    assert state_doc(unit)["status"]["paused_by"] == "external"
+    assert state_doc(unit)["status"]["paused_by"] == "user_pause"
     _wait_boot_ms(unit, 60_000)
     assert not control_frames(_boot_text(unit)), control_frames(_boot_text(unit))
     assert sim_state(unit) == ASLEEP
@@ -271,7 +271,7 @@ def test_scenario_user_paused_during_the_upload(unit, images):
 def test_scenario_link_down_at_the_restart(unit, images):
     """The link is cut in the middle of a held upload (the hold proven first) and stays cut through the restart: the control
     loop clears the note when the link goes down and does not set it again, the new image logs `none`, and the
-    sleeping controller is an external stop: no `$FE` within 45 s of the link's return."""
+    sleeping controller is held as a user pause: no `$FE` within 45 s of the link's return."""
     _ready(unit)
     body, suffix = _other(unit, images)
 
@@ -290,7 +290,7 @@ def test_scenario_link_down_at_the_restart(unit, images):
     wait_until(lambda: NOTE_BOOT.search(_boot_text(unit)), timeout_s=60, what="the boot's note line", step_s=0.5)
     assert NOTE_BOOT.search(_boot_text(unit)).group(2) == "none"
     wait_status(unit, ("paused",), "the sleeping controller reported", 120)
-    assert state_doc(unit)["status"]["paused_by"] == "external"
+    assert state_doc(unit)["status"]["paused_by"] == "user_pause"
     up = int(LINK_UP.search(_boot_text(unit)).group(1))
     wait_until(lambda: uptime_ms(unit) >= up + 45_000, timeout_s=120, what="45 s after the link", step_s=1.0)
     assert not control_frames(_boot_text(unit)), control_frames(_boot_text(unit))
@@ -299,7 +299,7 @@ def test_scenario_link_down_at_the_restart(unit, images):
 def test_scenario_hand_over_hint_expires(unit, images):
     """The relay is cut from the control loop's note for the new entry until 22 s after it, so that the new image boots with a valid note but
     its first state observation comes after `HANDOVER_MAX_MS` (15 s from its charger's creation): the hint is discarded,
-    the sleeping controller is an external stop, no `$FE` follows."""
+    the sleeping controller is held as a user pause, no `$FE` follows."""
     _ready(unit)
     body, suffix = _other(unit, images)
     count, start = banners(unit), len(_log(unit))
@@ -328,7 +328,7 @@ def test_scenario_hand_over_hint_expires(unit, images):
     print(f"6.6 hint expiry: link back at {up} ms after a boot at {banner} ms")
     assert up - banner > HANDOVER_MAX_MS, f"the link came back {up - banner} ms after the boot: the cut was too short"
     wait_status(unit, ("paused",), "the sleeping controller reported", 60)
-    assert state_doc(unit)["status"]["paused_by"] == "external"
+    assert state_doc(unit)["status"]["paused_by"] == "user_pause"
     wait_until(lambda: uptime_ms(unit) >= up + 45_000, timeout_s=120, what="45 s after the link", step_s=1.0)
     assert not control_frames(_boot_text(unit)), control_frames(_boot_text(unit))
 
@@ -364,7 +364,7 @@ def test_scenario_stale_note_after_a_downgrade(older, unit, images):
     (`--features no-handover-note`: it behaves as an image from before this change): X leaves a note naming the switch's
     sequence, M boots and neither reads nor clears it (no `boot: hand-over` line in M's boot) and never writes one.
     The user then pauses through M's API (resume, then pause: a user pause); M uploads the other image of this change, with
-    no emulator power cycle. That image logs `boot: hand-over note stale`, reports `paused_by: external` and sends no
+    no emulator power cycle. That image logs `boot: hand-over note stale`, reports `paused_by: user_pause` and sends no
     `$FE` within 60 s of its life."""
     _ready(unit)
     count, start = banners(unit), len(_log(unit))
@@ -378,7 +378,7 @@ def test_scenario_stale_note_after_a_downgrade(older, unit, images):
     seq = SWITCHING.search(first).group(3)
     assert last_note(first) == seq, NOTE_CHANGE.findall(first)
     print(f"6.6 downgrade: X left the note for entry {seq}")
-    # M neither reads nor clears the note, and it sees the sleeping controller as an external stop. Wait for its own mark
+    # M neither reads nor clears the note, and it holds the sleeping controller as a user pause. Wait for its own mark
     # (30 s), then the user resumes (the controller wakes) and pauses again: a user pause, which M loses at its restart.
     wait_until(lambda: MARKED.search(_boot_text(unit)), timeout_s=120, what="the older image's mark")
     m_boot = _log(unit)[start:]
@@ -400,7 +400,7 @@ def test_scenario_stale_note_after_a_downgrade(older, unit, images):
     print(f"6.6 downgrade and back: {boot.group(0).strip()}")
     assert boot.group(2) == "stale", boot.group(0)
     wait_status(unit, ("paused",), "the sleeping controller reported", 120)
-    assert state_doc(unit)["status"]["paused_by"] == "external"
+    assert state_doc(unit)["status"]["paused_by"] == "user_pause"
     _wait_boot_ms(unit, 60_000)
     assert not control_frames(_boot_text(unit)), control_frames(_boot_text(unit))
     assert sim_state(unit) == ASLEEP

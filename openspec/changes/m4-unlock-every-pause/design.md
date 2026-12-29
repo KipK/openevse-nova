@@ -41,6 +41,8 @@ The present judgement is too narrow in three cases, harmless when they were rare
 
 A user pause already held stays in all three.
 
+One case is left, on the safe side: a reboot whose every notice is lost, found only by the meter reading after Nova paused again. The sleep is then a user pause.
+
 The 0xFF of Nova's own `$FD` keeps its rules (`vehicle-wake`): read at the start of Nova, or left by a refused `$FE`, it is held as a user pause.
 
 - The user pause already has the right rules: held across reboots, cuts and gates, ended by every resume decision, released from its lock, never handed over.
@@ -94,7 +96,7 @@ The release is not a resume: it clears no pause, no mode, no undo of the button,
 - **R1. A reset that Nova does not see, in the last second before `$SB`.** `$SB` then starts a charge (F2). It needs all of these: a full controller boot within 1000 ms of the last `$GS`, Nova stalled for more than 400 ms at that moment, and both boot notices lost. A reset after the `$SC` that goes right before loses the `$SB`: the controller opens its serial port only after 400 ms. Accepted for the waits in `m2-session-limits` D4b; it now exists for every pause. Bounds: the cap of the pause, 6 A at least (in Off that can be the user's limit), but the stored maximum of the controller if the reset falls between the answer to `$SC` and a stalled `$SB`; `$FS` at the first awake reading, 5 s at most, about 7 s if a `$GS` is lost; the relay opens up to 3 s later. The pause itself is kept.
 - **R2. Looser on purpose.** (a) A user resumes, a gate closes before the start: the charge now starts when the gate opens. The user asked for it. (b) Off, Nova restarts, then Normal behind a closed gate: same. Before, both needed a second Resume. Normal chosen before the first reading after a restart is the exception: the sleep read next needs a Resume.
 - **R3. The delay timer of an old controller:** during its window it wakes the controller about once per second, Nova pauses it each time, and the relay can close on each pass. Off and user pauses do so today. It needs a clock chip and a build option that is off by default. Owner (2026-12-29): nobody uses it, no code for it. The guides say to turn it off before installing Nova.
-- **R3b. A button that Nova does not control:** a press to start is undone when a reading falls on the 0x00 in between, or during a link cut. Known today for a commanded pause; it now concerns every stop made there. From 8.2.3 on, the minimum version, `$FF B 0` gives Nova the button or there is none: this remains only when that write failed, and the page offers Resume.
+- **R3b. A button that Nova does not control:** a press to start is undone when a reading falls on the 0x00 in between, during a link cut, or just after an installer command. Known today for a commanded pause; it now concerns every stop made there. From 8.2.3 on, the minimum version, `$FF B 0` gives Nova the button or there is none: this remains only when that write failed, and the page offers Resume.
 - **R4. What still keeps the lock:** the delay timer on, a foreign button, a `$SB` refused with `$NK`, a controller disabled (0xFF) by something else than Nova. Same as today.
 - **R5. A large part of the tests names the external stop.** Each one is judged: its check of the `$FE` stays, only the name of the pause or the rule of D2 changes.
 

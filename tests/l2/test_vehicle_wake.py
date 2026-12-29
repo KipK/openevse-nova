@@ -120,7 +120,7 @@ def test_scenario_crash_during_switch_off(unit):
     assert _control(unit["emu_ctl"], "reset") == "ok"
     _first_state_after_boot(unit, banners)
     s = wait_kind(unit, "paused", 60)
-    assert s["status"]["paused_by"] == "external" and s["vehicle_wake"] is None, s
+    assert s["status"]["paused_by"] == "user_pause" and s["vehicle_wake"] is None, s
     _wait_guest_ms(unit, 40_000)  # past the new boot's minimum off time
     assert sim_state(ChainEmu(unit)) == ASLEEP
     assert _run_frames(unit, mark) == ["FE", "FS", "FD", "FS"]

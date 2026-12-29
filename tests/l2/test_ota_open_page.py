@@ -6,7 +6,7 @@ the other test_ota*.py files run.
 
 The module starts once Nova has released the controller's boot lock (`$SB`, about 30 s after the boot): without it an
 update leaves no hand-over note (tests/l2/README.md, "Oracles of the note"), so the new image would leave the
-controller asleep, "paused externally".
+controller asleep, held as a user pause.
 
 L2 evidence only. Switched on by NOVA_L2_HTTP=1, NOVA_L2_CONTROL=1, NOVA_L2_AUGMENT=1. Logs in `artifacts/ota-open-page/`.
 """

@@ -83,7 +83,7 @@ Dans **Réglages** > **Voyant et écran**, **Type d’écran** : choisissez **Co
 
 Dans **Réglages** > **Firmware**, appuyez sur **Redémarrer le contrôleur**, puis **Confirmer le redémarrage**. Comptez jusqu’à 25 secondes.
 
-Utile après un test du différentiel échoué, ou après la désactivation d’un contrôle. Il ne redémarre pas Nova, ne change aucun réglage et ne répare pas une panne : si la cause est toujours là, le défaut revient. Si le **Verrou au démarrage** n’est pas actif, une charge arrêtée avec le bouton de la borne peut reprendre.
+Utile après un test du différentiel échoué, ou après la désactivation d’un contrôle. Il ne redémarre pas Nova, ne change aucun réglage et ne répare pas une panne : si la cause est toujours là, le défaut revient. Une charge en pause reste en pause.
 
 | Message | Que faire |
 |---|---|

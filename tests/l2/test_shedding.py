@@ -716,7 +716,7 @@ def test_scenario_reset_during_a_shedding_stop(unit, request, reset, cause):
     _after_boot(unit, banners)
     pace = Pace(unit)
     _, first = wait_for(unit, lambda s: s["status"]["kind"] != "unknown", "the first status", 60)
-    assert first["status"]["kind"] == "paused" and first["status"]["paused_by"] != "external", first["status"]
+    assert first["status"]["kind"] == "paused" and first["status"]["paused_by"] != "user_pause", first["status"]
     assert first["shedding"]["state"] == "fallback" and cap_of(first) == 0, brief(first)
     _run_plant(unit, 6240)
     seen = nova_pause_until(ChainEmu(unit), lambda: any(b == "FE" for _, b in relay.commands(mark)), "Nova's `$FE`")
@@ -741,14 +741,12 @@ def test_scenario_reset_during_a_shedding_stop(unit, request, reset, cause):
     assert plant.running
 
 
-@pytest.mark.parametrize("case", ["pause_then_panic", "hung_then_off", "stop_before_sb"])
+@pytest.mark.parametrize("case", ["pause_then_panic", "hung_then_off"])
 def test_scenario_reset_without_a_note(unit, case):
-    """5.2: the same stop, but no note at the reset: the sleeping controller is an external stop, no `$FE` within 60 s of
+    """5.2: the same stop, but no note at the reset: the sleeping controller is held as a user pause, no `$FE` within 60 s of
     the start although the readings are live, and a Resume ends it.
     - `pause_then_panic`: a pause command answered 200, then a panic;
-    - `hung_then_off`: the control loop hung, then mode Off (504), then the watchdog: only the network side can clear;
-    - `stop_before_sb`: the controller reboots during the stop (notice lost) and comes back awake: Nova pauses it again,
-      its boot lock shown and no `$SB` sent while the gate is closed, so there is no note; then a panic."""
+    - `hung_then_off`: the control loop hung, then mode Off (504), then the watchdog: only the network side can clear."""
     relay, emu = unit["relay"], ChainEmu(unit)
     _noted_stop(unit)
     start, banners, mark = len(emu_log(unit)), _banners(unit), relay.ms(time.monotonic())
@@ -757,24 +755,12 @@ def test_scenario_reset_without_a_note(unit, case):
         status, _, doc = post_json(emu, "/api/v1/commands/pause", {})
         assert status == 200, (status, doc)
         _hook(unit, "/debug/panic")
-    elif case == "hung_then_off":
+    else:
         cause = "7"
         _hook(unit, "/debug/hang")
         wait_until(lambda: "control: test hook, hanging" in emu_log(unit)[start:], timeout_s=20, what="the hang")
         status, _, doc = post_json(emu, "/api/v1/commands/mode", {"mode": "off"})
         assert status == 504, (status, doc)
-    else:
-        # The controller comes back awake and boot-locked, its `$AB` lost: with the notice Nova would read a
-        # sleeping controller after a reboot, an external stop, and the lock would decide nothing.
-        assert _control(unit["relay_ctl"], "reboot lock no-ab") == "ok"
-        sim_post(unit, "/api/evse/enable")
-        relay.wait("FS", mark, 20)  # Nova's next status read finds it awake: the stop again, under the lock
-        wait_for(unit, lambda s: s["status"].get("paused_by") == "gate" and sim_state(emu) == ASLEEP,
-                 "Nova's stop under the boot lock", 30)
-        samples(unit, 8)  # more than a status poll: the note does not come back
-        assert last_note(emu_log(unit)[start:]) == "clear" and relay_state(emu)["locked"] == "1"
-        assert "SB" not in [b for _, b in relay.commands(mark)]
-        _hook(unit, "/debug/panic")
     _after_boot(unit, banners)
     before = emu_log(unit)[start:]
     before = before[:before.find(BANNER)]
@@ -788,8 +774,8 @@ def test_scenario_reset_without_a_note(unit, case):
     assert not {"FE", "SB"} & {b for _, b in control_frames(boot)}, control_frames(boot)
     assert not {"FE", "SB"} & {b for _, b in relay.run_frames(mark)}, relay.run_frames(mark)
     s = try_state(unit)
-    # Every gate open: only the external stop holds the charge.
-    assert s["status"]["paused_by"] == "external" and s["closed_gates"] == [], brief(s)
+    # Every gate open: only the user pause holds the charge.
+    assert s["status"]["paused_by"] == "user_pause" and s["closed_gates"] == [], brief(s)
     assert s["shedding"]["state"] == "active" and sim_state(emu) == ASLEEP, brief(s)
     _figures(f"m2-pause 5.2 {case}",
              {"words": words, "frames": control_frames(boot), "mode": s["mode"],
@@ -799,6 +785,23 @@ def test_scenario_reset_without_a_note(unit, case):
     assert status == 200, (status, doc)
     wait_for(unit, lambda s: s["status"]["kind"] == "charging" and s["limits"]["permitted_ma"] == _cap(6240),
              "12 A after the Resume", 60)
+
+
+def test_scenario_boot_lock_released_during_a_shedding_stop(unit):
+    """`charge-control` "Nova releases the boot lock during every pause": the controller reboots during the stop and comes
+    back awake and locked. Nova pauses it again, then releases the lock with the gate still closed, wakes nothing, and
+    notes its pause again. The `$AB` is lost: Nova only sees the lock flag."""
+    relay, emu = unit["relay"], ChainEmu(unit)
+    _noted_stop(unit)
+    start, mark = len(emu_log(unit)), relay.ms(time.monotonic())
+    assert _control(unit["relay_ctl"], "reboot lock no-ab") == "ok"
+    sim_post(unit, "/api/evse/enable")
+    relay.wait("FS", mark, 20)
+    wait_lock_released(emu)
+    wait_until(lambda: last_note(emu_log(unit)[start:]) == "1", timeout_s=20, what="the note set again", step_s=0.5)
+    s, frames = try_state(unit), [b for _, b in relay.commands(mark)]
+    assert s["status"]["paused_by"] == "gate" and cap_of(s) == 0 and sim_state(emu) == ASLEEP, brief(s)
+    assert "FE" not in frames and frames.index("FS") < frames.index("SB"), frames
 
 
 def test_scenario_update_during_a_shedding_stop(unit):
@@ -825,7 +828,7 @@ def test_scenario_update_during_a_shedding_stop(unit):
     # The note names the entry the switch wrote.
     console = emu_log(unit)[start:]
     assert NOTE_WORDS.findall(console) == [SWITCHING.search(console).group(3)], NOTE_WORDS.findall(console)
-    assert s["status"]["kind"] == "paused" and s["status"]["paused_by"] != "external", s["status"]
+    assert s["status"]["kind"] == "paused" and s["status"]["paused_by"] != "user_pause", s["status"]
     assert s["shedding"]["state"] == "fallback" and cap_of(s) == 0, brief(s)
 
     _run_plant(unit, 6240)

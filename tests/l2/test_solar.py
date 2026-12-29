@@ -374,7 +374,7 @@ def test_scenario_bad_value_then_a_dead_feed(unit):
 # --- restarts -------------------------------------------------------------------------------------------------------
 
 def test_scenario_restart_during_a_solar_pause(unit):
-    """"Restart in the night": after the installer restart the pause is still Nova's (never "paused externally"), and
+    """"Restart in the night": after the installer restart the pause is still Nova's (never a user pause), and
     the sun starts the charge."""
     mark = _now(unit)
     _restart(unit)

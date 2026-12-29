@@ -491,9 +491,8 @@ def test_scenario_login_keeps_the_rapi_link_on_time(chain):
 
 @control_only
 def test_scenario_boot_lock_released_only_after_a_current_generation_target(chain):
-    """Every `$SB` follows, in its own generation (from the `$GV` that started it), the resync's `$GS`, a run
-    state (`$FE` the last of `$FS`/`$FE` since the `$GS`, if any) and, as the last target frame before it, the
-    run current applied with `$SC n V` (the link's `boot_lock_release_due`). A unit that never ran (no `$FE`
+    """Every `$SB` follows, in its own generation (from the `$GV` that started it), the resync's `$GS` and, as the last
+    target frame before it but `$FS`, a current applied with `$SC n V`; after a `$FS`, a status read too (the sleep). A unit that never ran (no `$FE`
     in the whole log: a fresh unit) sends no `$SB` at all; the comms-loss `$SC 6 V` after a pause does not
     count as a run target."""
     def generations(events) -> list[list[str]]:
@@ -522,10 +521,12 @@ def test_scenario_boot_lock_released_only_after_a_current_generation_target(chai
             before_sb = generation[:i]
             assert "GS" in before_sb, f"$SB before the resync completed: {generation}"
             since_sync = before_sb[before_sb.index("GS") + 1:]
-            assert _run_state(since_sync) != "FS", f"$SB under a pause target: {generation}"
-            targets = [b for b in since_sync if _is_target_frame(b)]
+            if _run_state(since_sync) == "FS":
+                asleep = since_sync[len(since_sync) - since_sync[::-1].index("FS"):]
+                assert "GS" in asleep, f"$SB after `$FS` without a status read: {generation}"
+            targets = [b for b in since_sync if _is_target_frame(b) and b != "FS"]
             assert targets and re.fullmatch(r"SC \d+ V", targets[-1]), \
-                f"$SB without the run current applied in this generation: {generation}"
+                f"$SB without a current applied in this generation: {generation}"
     print(f"boot-lock check: {sb_count} $SB over {synced_with_target(events)} synced generations with a target")
     log = _read(chain["emu_log"])
     # No received byte was lost between the UART reader and the control turn during the whole run (a loss

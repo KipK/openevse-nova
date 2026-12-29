@@ -18,7 +18,7 @@
 ## 3. Emulated chain
 
 - [ ] 3.1 The tests that assert the old rules: `paused_by == "external"` (`test_ota_handover.py`, `test_ota_rollback.py`, `test_shedding.py`, `test_restart_without_button.py`, `test_vehicle.py`, `test_session_limit.py`, `test_vehicle_wake.py`), the lock kept (`test_shedding.py`, `test_controller_faults.py`, `test_smoke_chain.py`), the text of a user pause (`test_display.py`, `test_mqtt_state.py`), the README. Check: these files pass on `esp32s3` [L2]
-- [ ] 3.2 A setting is written after the restart of the controller, then of Nova, without a vehicle. Check: a test in `test_controller_settings.py` [L2]
+- [ ] 3.2 A setting is written after the restart of the controller, then of Nova, without a vehicle. Check: a test in `test_controller_faults.py` [L2]
 
 ## 4. End
 
