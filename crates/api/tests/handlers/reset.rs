@@ -1828,3 +1828,140 @@ fn scenario_history_that_cannot_be_erased() {
         assert!(now < T_REQ_MS + 10_000, "the reset goes on");
     }
 }
+
+// ---- the settings that wait for their delay, before a restart (m4-restart-saves-settings) ----
+
+/// The flash of a unit: the records written, the latest one last.
+type Flash = Vec<(RecordKey, Vec<u8>)>;
+
+fn boot(flash: &Flash) -> ConfigManager {
+    let stored: Vec<_> = flash.iter().map(|(k, b)| (*k, b.as_slice())).collect();
+    ConfigManager::load(&stored, [1, 2, 3])
+}
+
+/// A unit at 14 A, everything stored, takes `change` at 100 s and has a restart of `kind` asked
+/// 12 s later. The checks are those of `restart.rs`; each store takes 250 ms. Returns the next boot
+/// and how long the restart waited.
+fn boot_after_a_restart(
+    kind: api::reset::RestartKind,
+    energy: bool,
+    change: impl FnOnce(&mut ConfigManager, &mut UserSettings, u64),
+) -> (ConfigManager, u64) {
+    use api::reset::{restart_waits_for_user_write as waits, EnergyFlush, SettleCheck, SettleWait};
+    use config::Op;
+    use evse_core::charger::EnergyCounters;
+    const CHANGE_MS: u64 = 100_000;
+    const ASKED_MS: u64 = CHANGE_MS + 12_000;
+
+    let installer = Record::Installer(validate_installer(32_000, 1).expect("valid"));
+    let bytes = encode(&installer).expect("encodes").to_vec();
+    let mut flash: Flash = vec![(RecordKey::Installer, bytes)];
+    let mut config = boot(&flash);
+    config.image_confirmed();
+    let mut live = config.boot_settings();
+    live.permanent_ma = 14_000;
+    let mut in_flight: Option<(u64, RecordKey, Vec<u8>)> = None;
+    let mut change = Some(change);
+    let mut wait = SettleWait::new(kind, ASKED_MS);
+    let mut check_at_ms = ASKED_MS;
+    let mut flush = EnergyFlush::default();
+    for now in (0..).step_by(10) {
+        if let Some((_, key, bytes)) = in_flight.take_if(|(end, ..)| *end <= now) {
+            config.done(now, key, true);
+            flash.push((key, bytes));
+        }
+        if now == CHANGE_MS {
+            assert_eq!(boot(&flash).boot_settings().permanent_ma, 14_000);
+            change.take().expect("once")(&mut config, &mut live, now);
+            if energy {
+                let counters = EnergyCounters {
+                    energy_nj: 3_600_000_000_000_000,
+                    charge_ms: 10,
+                    ..EnergyCounters::default()
+                };
+                let _ = config.observe_energy(now, now, &counters, None);
+            }
+        }
+        config.observe_user(now, &live, None);
+        if now == check_at_ms {
+            let remaining_ms = wait.remaining_ms(now);
+            let check = wait.check(now, false, || {
+                let store = in_flight.is_some();
+                let user_write = waits(&mut config, Some((&live, None)), now);
+                let inputs = api::reset::FlushInputs {
+                    others_clear: !store,
+                    ..flush_inputs(remaining_ms)
+                };
+                let energy = flush.holds(&mut config, ASKED_MS, inputs);
+                !(store || user_write || energy)
+            });
+            match check {
+                SettleCheck::CheckAgainIn(ms) => check_at_ms += ms,
+                SettleCheck::Settled | SettleCheck::GaveUp => {
+                    return (boot(&flash), now - ASKED_MS)
+                }
+            }
+        }
+        if in_flight.is_none() {
+            if let Some(Step::Run(Op::Write { key, bytes })) = config.poll_write(now) {
+                in_flight = Some((now + 250, key, bytes.to_vec()));
+            }
+        }
+    }
+    unreachable!("the wait ends")
+}
+
+const KINDS: [api::reset::RestartKind; 2] = [
+    api::reset::RestartKind::Requested,
+    // The one of an update that has switched.
+    api::reset::RestartKind::Unattended,
+];
+
+/// The current stored after a restart of each kind, `new_ma` set 12 s before it.
+fn currents_after_a_restart(new_ma: u32) -> [u32; 2] {
+    KINDS.map(|kind| {
+        let (next, _) = boot_after_a_restart(kind, false, |_, live, _| live.permanent_ma = new_ma);
+        next.boot_settings().permanent_ma
+    })
+}
+
+/// Test charger, 2026-12-29: 16 A set 12 s before a restart came back as 14 A.
+#[test]
+fn scenario_restart_right_after_a_new_current() {
+    assert_eq!(currents_after_a_restart(16_000), [16_000; 2]);
+}
+
+/// The higher current must not come back.
+#[test]
+fn scenario_restart_right_after_a_lower_current() {
+    assert_eq!(currents_after_a_restart(8_000), [8_000; 2]);
+}
+
+#[test]
+fn scenario_restart_right_after_a_new_schedule() {
+    use evse_core::schedule::Schedule;
+    let new = Schedule {
+        goal_wh: Some(5_000),
+        ..Schedule::default()
+    };
+    let goals = KINDS.map(|kind| {
+        let (next, _) = boot_after_a_restart(kind, false, |config, _, now| {
+            config.set_schedule(now, &new).expect("valid");
+        });
+        next.schedule().goal_wh
+    });
+    assert_eq!(goals, [Some(5_000); 2]);
+}
+
+/// The meter is saved before a restart, also when a setting still waits for its delay.
+#[test]
+fn scenario_restart_during_a_charge_right_after_a_new_current() {
+    for new_ma in [14_000, 16_000] {
+        let totals = KINDS.map(|kind| {
+            let (next, _) =
+                boot_after_a_restart(kind, true, |_, live, _| live.permanent_ma = new_ma);
+            next.boot_session().total_mwh
+        });
+        assert_eq!(totals, [1_000_000; 2], "14000 mA, then {new_ma}");
+    }
+}
