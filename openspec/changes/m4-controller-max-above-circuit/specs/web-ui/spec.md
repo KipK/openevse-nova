@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: The maximum currents are set with a slider
-The maximum current of the circuit, the controller maximum and the hardware maximum SHALL be set with the control of the other currents, with one position per ampere: the circuit from 6 A to the hardware maximum, the controller from 6 A to the lower of the installer maximum and the hardware maximum, the hardware from the installer maximum to 79 A. A stored value outside these bounds or between two amperes SHALL be shown as it is, except a controller maximum above its bound, shown at the bound. Moving a slider SHALL send nothing before Save.
+The maximum current of the circuit, the controller maximum and the hardware maximum SHALL be set with the usual slider, one position per ampere: the circuit from 6 A to the hardware maximum, the controller from 6 A to the lower of the installer maximum and the hardware maximum, the hardware from the installer maximum to 79 A. A stored value outside these bounds or between two amperes SHALL be shown as it is, but a controller maximum above them at the bound. Nothing SHALL be sent before Save.
 
 #### Scenario: Circuit slider
 - **WHEN** the hardware maximum is 32 A
