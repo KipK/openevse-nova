@@ -106,7 +106,7 @@
   /* A label or a heading with its help button. */
   form :global(.with-help) { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
   form :global(.check) { display: flex; align-items: center; gap: 10px; min-height: var(--target); }
-  form :global(.check input) { width: 22px; height: 22px; }
+  form :global(.check input) { flex: none; width: 22px; height: 22px; }
   form :global(select), form :global(input:not([type=checkbox]):not([type=radio])), form :global(textarea), form :global(button) {
     box-sizing: border-box; border: 1px solid var(--linestrong); border-radius: var(--radius);
     background: var(--paper); color: var(--ink); min-height: var(--target); padding: 6px 12px; font: inherit;

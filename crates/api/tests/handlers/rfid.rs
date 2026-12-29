@@ -6,6 +6,7 @@ use api::route::{Call, InstallerCall};
 use api::state::{RfidView, StateContext, UNKNOWN_BADGE_MS};
 use config::{ConfigManager, Op, RecordKey, Step};
 use evse_core::charger::{Command, RfidAccess};
+use evse_core::screen::BadgeAddition;
 
 use crate::charger_support::{normal, ChargerHarness};
 use crate::contract::assert_declared;
@@ -67,7 +68,7 @@ impl Page {
                 other => panic!("no such write here: {other:?}"),
             };
             if let Some(completion) = completion {
-                if !self.scan.completed(&completion) {
+                if !self.scan.completed(&completion, self.now_ms) {
                     answer = rfid::stored_result(&completion).or(answer);
                 }
             }
@@ -117,7 +118,7 @@ impl Page {
                     }
                     InstallerCall::CancelScan(g) => {
                         g.open(authorized)?;
-                        scan.cancel();
+                        scan.cancel(now);
                         Ok(false)
                     }
                     other => panic!("not an RFID route: {other:?}"),
@@ -286,6 +287,57 @@ fn cancel_and_reader_failure_store_nothing() {
     p.scan.tick(1, false);
     assert_scan(&p.get(), false, "null", r#""failed""#);
     assert_eq!(p.present(&OTHER), Presented::NotScanning);
+}
+
+/// Spec `controller-display` "The addition of a badge is followed at the charger": what the display
+/// is told, for 5 s after the end.
+#[test]
+fn the_display_follows_the_addition() {
+    use BadgeAddition::{Added, AlreadyStored, NotAdded, Waiting};
+    let mut p = page();
+    assert_eq!(p.scan.shown(0), None);
+    p.now_ms = 1_000;
+    p.scan_for("Anna");
+    assert_eq!(p.scan.shown(1_000), Some(Waiting));
+    // Added once it is stored, not before.
+    p.present(&NUMBER);
+    assert_eq!(p.scan.shown(3_000), Some(Waiting));
+    p.now_ms = 3_000;
+    p.write(true);
+    assert_eq!(p.scan.shown(3_000 + UNKNOWN_BADGE_MS - 1), Some(Added));
+    assert_eq!(p.scan.shown(3_000 + UNKNOWN_BADGE_MS), None);
+    // A new wait takes the place of the last result.
+    p.scan_for("Ben");
+    assert_eq!(p.scan.shown(3_000), Some(Waiting));
+    p.present(&NUMBER);
+    assert_eq!(p.scan.shown(3_000), Some(AlreadyStored));
+    // A store that fails, a phone, a reader that fails, nobody.
+    p.scan_for("Ben");
+    p.present(&OTHER);
+    p.write(false);
+    assert_eq!(p.scan.shown(3_000), Some(NotAdded));
+    p.scan_for("Ben");
+    p.present(&[0x08, 1, 2, 3]);
+    assert_eq!(p.scan.shown(3_000), Some(NotAdded));
+    p.scan_for("Ben");
+    p.scan.tick(4_000, false);
+    assert_eq!(p.scan.shown(4_000), Some(NotAdded));
+    p.scan_for("Ben");
+    let end = 3_000 + SCAN_MS;
+    p.scan.tick(end, true);
+    assert_eq!(p.scan.shown(end), Some(NotAdded));
+    assert_eq!(p.scan.shown(end + UNKNOWN_BADGE_MS), None);
+    // Added, then tried at once: the display answers the tap.
+    p.now_ms = 100_000;
+    p.add("Ben", &OTHER);
+    assert_eq!(p.scan.shown(100_000), Some(Added));
+    assert_eq!(p.present(&OTHER), Presented::NotScanning);
+    assert_eq!(p.scan.shown(100_000), None);
+    assert_scan(&p.get(), false, "null", r#""added""#);
+    // Cancelled from a page: nothing to say at the charger.
+    p.scan_for("Chloe");
+    p.call("POST", CANCEL, "{}");
+    assert_eq!(p.scan.shown(p.now_ms), None);
 }
 
 /// The writer is busy with another page's change when the badge comes: reported, not lost.

@@ -60,17 +60,17 @@ async function check(page: Page, name: string) {
 
 for (const [locale, text] of [
   ['en-GB', {
-    password: 'Installer password', unlock: 'Unlock', remote: 'Allow start without badge', cancel: 'Cancel', allow: 'Allow',
-    warning: 'Anyone on this network can start without a badge. This includes MQTT if commands are enabled.',
+    password: 'Installer password', unlock: 'Unlock', remote: 'Allow start without badge from the web page or MQTT', cancel: 'Cancel', allow: 'Allow',
+    warning: 'Anyone on this network can start without a badge from the web page, and through MQTT if commands are enabled. At the charger, a badge is always needed.',
     name: 'Badge name', add: 'Add badge', left: '47 s left', known: 'This badge already exists.', required: 'Require a badge to charge',
     reader: 'The badge reader does not respond.', wait: 'Present your badge to charge.', start: 'Start without badge',
     unlimited: 'Start without badge or limit', reached: 'Stopped after', unknown: 'Unknown badge.',
     damaged: 'Badge settings are damaged: turn protection off.',
   }],
   ['fr-FR', {
-    password: 'Mot de passe installateur', unlock: 'Déverrouiller', remote: 'Autoriser le démarrage sans badge', cancel: 'Annuler',
+    password: 'Mot de passe installateur', unlock: 'Déverrouiller', remote: 'Autoriser le démarrage sans badge depuis la page web ou MQTT', cancel: 'Annuler',
     allow: 'Autoriser',
-    warning: 'Toute personne sur ce réseau pourra démarrer sans badge, y compris via MQTT si les commandes sont activées.',
+    warning: 'Toute personne sur ce réseau pourra démarrer sans badge depuis la page web, et via MQTT si les commandes sont activées. Sur la borne, il faut toujours un badge.',
     name: 'Nom du badge', add: 'Ajouter un badge', left: 'encore 47 s', known: 'Ce badge existe déjà.',
     required: 'Exiger un badge pour charger', reader: 'Le lecteur de badge ne répond pas.',
     wait: 'Présentez votre badge pour charger.', start: 'Démarrer sans badge', unlimited: 'Démarrer sans badge ni limite',
@@ -94,6 +94,7 @@ for (const [locale, text] of [
     test('confirm the scope of remote start', async ({ page }) => {
       const fake = await access(page);
       await check(page, `access-list-${lang}`);
+      await expect(page.getByRole('button', { name: lang === 'fr' ? 'Aide : Badges' : 'Help: Badges', exact: true })).toBeVisible();
       const remote = page.getByRole('checkbox', { name: text.remote });
       await remote.click();
       await expect(page.getByRole('alert')).toHaveText(text.warning);

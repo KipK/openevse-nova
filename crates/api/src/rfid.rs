@@ -16,7 +16,8 @@
 //!   presentation, before any tap is shared;
 //! - the writer: every completion, as `ConfigManager::complete` or `next_op` gives it, to
 //!   [`Enrollment::completed`], and only one it did not take to the page waiting for
-//!   [`stored_result`].
+//!   [`stored_result`];
+//! - the display: [`Enrollment::tick`], then [`Enrollment::shown`].
 //!
 //! A completion has no ticket. What keeps one change from answering for another: the manager
 //! refuses a change while one is staged, so the glue must reset the page's result signal and stage
@@ -26,6 +27,7 @@
 use core::fmt;
 
 use config::{Completion, ConfigManager, RfidError, RfidSettings, BADGE_NAME_MAX};
+use evse_core::screen::{BadgeAddition, UNKNOWN_BADGE_MS};
 use heapless::String;
 use serde::{Serialize, Serializer};
 
@@ -75,6 +77,8 @@ struct Wait {
 pub struct Enrollment {
     wait: Option<Wait>,
     result: Option<ScanResult>,
+    /// The display says until then how it ended.
+    shown_until_ms: u64,
 }
 
 /// No name.
@@ -100,6 +104,7 @@ impl Enrollment {
         Enrollment {
             wait: None,
             result: None,
+            shown_until_ms: 0,
         }
     }
 
@@ -135,9 +140,9 @@ impl Enrollment {
     }
 
     /// `/cancel`, from any page. A badge already presented is being stored: too late.
-    pub fn cancel(&mut self) {
+    pub fn cancel(&mut self, now_ms: u64) {
         if self.wait.as_ref().is_some_and(|w| !w.storing) {
-            self.end(ScanResult::Cancelled);
+            self.end(ScanResult::Cancelled, now_ms);
         }
     }
 
@@ -147,9 +152,9 @@ impl Enrollment {
             return;
         };
         if now_ms >= wait.until_ms {
-            self.end(ScanResult::Expired);
+            self.end(ScanResult::Expired, now_ms);
         } else if !reader_ready {
-            self.end(ScanResult::Failed);
+            self.end(ScanResult::Failed, now_ms);
         }
     }
 
@@ -163,6 +168,8 @@ impl Enrollment {
     ) -> Presented {
         self.tick(now_ms, true);
         let Some(wait) = self.wait.as_mut() else {
+            // The display is this tap's from now on.
+            self.shown_until_ms = 0;
             return Presented::NotScanning;
         };
         if wait.storing {
@@ -178,14 +185,14 @@ impl Enrollment {
         } else {
             ScanResult::Failed
         };
-        self.end(result);
+        self.end(result, now_ms);
         Presented::Taken
     }
 
     /// Every completion of the config manager, in order. While this wait is storing no other
     /// change can be staged, so the next RFID completion is its own. Whether it was: a page's
     /// change must not be answered with it.
-    pub fn completed(&mut self, completion: &Completion) -> bool {
+    pub fn completed(&mut self, completion: &Completion, now_ms: u64) -> bool {
         if !self.wait.as_ref().is_some_and(|w| w.storing) {
             return false;
         }
@@ -194,7 +201,7 @@ impl Enrollment {
             Completion::RfidRefused => ScanResult::Failed,
             _ => return false,
         };
-        self.end(result);
+        self.end(result, now_ms);
         true
     }
 
@@ -209,9 +216,27 @@ impl Enrollment {
         }
     }
 
-    fn end(&mut self, result: ScanResult) {
+    /// What the charger's display says of it: the wait, then how it ended, for a while or until the
+    /// next tap. Nothing of a cancelled one: whoever cancelled knows.
+    pub fn shown(&self, now_ms: u64) -> Option<BadgeAddition> {
+        if self.wait.is_some() {
+            return Some(BadgeAddition::Waiting);
+        }
+        if now_ms >= self.shown_until_ms {
+            return None;
+        }
+        match self.result? {
+            ScanResult::Added => Some(BadgeAddition::Added),
+            ScanResult::AlreadyKnown => Some(BadgeAddition::AlreadyStored),
+            ScanResult::Expired | ScanResult::Failed => Some(BadgeAddition::NotAdded),
+            ScanResult::Cancelled => None,
+        }
+    }
+
+    fn end(&mut self, result: ScanResult, now_ms: u64) {
         self.wait = None;
         self.result = Some(result);
+        self.shown_until_ms = now_ms.saturating_add(UNKNOWN_BADGE_MS);
     }
 }
 

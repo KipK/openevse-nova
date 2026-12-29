@@ -30,7 +30,7 @@ Exemple : le soir, Anna branche sa voiture en mode **Programmé** et présente s
 
 1. Ouvrez **Réglages** > **Accès** et saisissez le [mot de passe installateur](installation.md#le-mot-de-passe-installateur).
 2. Sous **Badges**, écrivez un nom, par exemple « Anna », puis appuyez sur **Ajouter un badge**.
-3. Présentez le badge au lecteur dans la minute. **Badge ajouté.** s’affiche.
+3. L’écran de la borne affiche `Badge a ajouter`. Présentez le badge au lecteur dans la minute : `Badge ajoute` s’affiche, et **Badge ajouté.** sur la page.
 4. Cochez **Exiger un badge pour charger**.
 
 Vous pouvez enregistrer jusqu’à 16 badges. Pour en supprimer un, appuyez sur **Retirer**. Si ce badge a démarré la charge en cours, elle s’arrête. Tant qu’un badge est exigé, il doit en rester au moins un.
@@ -41,7 +41,7 @@ Un téléphone ne peut en général pas servir de badge : il donne un numéro di
 
 ## Démarrer sans badge
 
-Badge oublié ? Avec **Autoriser le démarrage sans badge**, l’écran **Charge** propose **Démarrer sans badge** quand une voiture est branchée. L’option est désactivée au départ.
+Badge oublié ? Avec **Autoriser le démarrage sans badge depuis la page web ou MQTT**, l’écran **Charge** propose **Démarrer sans badge** quand une voiture est branchée. L’option est désactivée au départ.
 
 **Toute personne sur votre réseau peut alors démarrer la charge**, y compris depuis le Wi-Fi de la borne. Home Assistant le peut aussi, si vous avez coché [**Accepter les commandes**](home-assistant.md#accepter-les-commandes).
 
@@ -56,6 +56,8 @@ Sans cette option, on peut toujours mettre en pause depuis la page, et reprendre
 | **Présentez votre badge pour charger.** | `Badge SVP` | Présentez votre badge |
 | **Badge inconnu.** | `Badge inconnu` | Ce badge n’est pas enregistré : ajoutez-le |
 | **Le lecteur de badge ne répond pas.** | `Erreur RFID` | Voyez ci-dessous |
+
+Pendant un ajout, l’écran de la borne peut aussi dire `Deja enregistre` (ce badge est déjà dans la liste) ou `Badge non ajoute` (recommencez l’ajout).
 
 L’écran de la borne n’affiche ces textes que si [Nova y écrit](user-guide.md#lécran-de-la-borne).
 

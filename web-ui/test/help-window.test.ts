@@ -62,6 +62,9 @@ async function start(hash: string, { build = 'main', phases = 3, state = stateFi
     .on('GET', '/api/v1/installer/solar', json(200, sun))
     .on('GET', '/api/v1/installer/host-names', json(200, { extra_host_names: [] }))
     .on('GET', '/api/v1/installer/system', json(200, { hostname: 'nova', wifi_ssid: 'home', wifi_psk_set: true, sntp_server: 'pool.ntp.org' }))
+    .on('GET', '/api/v1/installer/rfid', json(200, {
+      required: true, remote_start: false, reader_ok: true, record_ok: true, badges: ['Anna'], scan: { waiting: false, left_s: null, result: null },
+    }))
     .on('GET', '/api/v1/installer/vehicle', json(200, {
       soc_topic: '', range_topic: '', range_unit: 'km', charge_time_left_topic: '', charge_limit_topic: '',
       mqtt_state: 'connected', readings: { soc: null, range: null, charge_time_left: null, charge_limit: null }, refused: [],
@@ -119,6 +122,7 @@ const pages: Record<string, [string, Topic][]> = {
   '#vehicle': [['Help: Vehicle', 'vehicle']],
   '#network': [['Help: Extra host names', 'extra_host_names']],
   '#schedule': [['Help: Schedule charging', 'schedule'], ['Help: Stop at a goal', 'goal'], ['Help: Time zone', 'time_zone']],
+  '#access': [['Help: Badges', 'badge']],
   '#charge': [['Help: This charge', 'session_limit'], ['Help: Boost', 'boost']],
 };
 

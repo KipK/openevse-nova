@@ -36,6 +36,7 @@ use rapi::link::Screen;
 
 use crate::config_task::read_config;
 use crate::net::{AP_ADDRESS, station_address_seen};
+use crate::rfid_path;
 use crate::shared::{SCREEN, UNKNOWN_BADGE_AT, published_facts};
 use crate::wifi;
 
@@ -214,6 +215,7 @@ fn inputs() -> (Inputs, screen::Inputs) {
         address: station_address_seen().or_else(|| wifi::ap_running().then_some(AP_ADDRESS)),
         access,
         unknown_badge_at_ms: UNKNOWN_BADGE_AT.lock(core::cell::Cell::get),
+        addition: rfid_path::shown(),
     };
     (light, screen)
 }

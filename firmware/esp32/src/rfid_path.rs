@@ -18,6 +18,7 @@ use config::Completion;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::signal::Signal;
 use embassy_time::Instant;
+use evse_core::screen::BadgeAddition;
 
 use crate::config_task::{CONFIG_WAKE, read_config, with_config};
 use crate::raw_lock::CriticalSectionRawMutex as CS;
@@ -60,7 +61,7 @@ pub fn taken(number: &[u8]) -> bool {
 
 /// The `config` task, for every completion: a page is given only what the addition did not take.
 pub fn completed(completion: &Completion) {
-    if !enrollment(|e| e.completed(completion))
+    if !enrollment(|e| e.completed(completion, now_ms()))
         && let Some(result) = rfid::stored_result(completion)
     {
         RESULT.signal(result);
@@ -92,7 +93,17 @@ pub fn start_scan(name: &str) -> Result<(), ApiError> {
 
 /// `POST installer/rfid/cancel`.
 pub fn cancel_scan() {
-    enrollment(Enrollment::cancel);
+    enrollment(|e| e.cancel(now_ms()));
+}
+
+/// The `led` task: what the charger's display says of the addition, also with a stalled reader.
+pub fn shown() -> Option<BadgeAddition> {
+    let now = now_ms();
+    let reader_ready = rfid_reader_ready(now);
+    enrollment(|e| {
+        e.tick(now, reader_ready);
+        e.shown(now)
+    })
 }
 
 /// The `installer/rfid` document as things are now, or the refusal in `result`. Rendered outside

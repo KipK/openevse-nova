@@ -30,7 +30,7 @@ Example: in the evening Anna plugs in her car in **Scheduled** mode and presents
 
 1. Open **Settings** > **Access** and type the [installer password](installation.md#the-installer-password).
 2. Under **Badges**, type a name, for example “Anna”, then press **Add badge**.
-3. Present the badge to the reader within a minute. **Badge added.** appears.
+3. The charger's screen shows `Tap new badge`. Present the badge to the reader within a minute: `Badge added` appears there, and **Badge added.** on the page.
 4. Tick **Require a badge to charge**.
 
 You can store up to 16 badges. To delete one, press **Remove**. If this badge started the current charge, the charge stops. While a badge is required, at least one must remain.
@@ -41,7 +41,7 @@ A phone usually cannot serve as a badge: it gives a different number each time.
 
 ## Start without a badge
 
-Forgot your badge? With **Allow start without badge**, the **Charging** screen offers **Start without badge** when a car is plugged in. The option is off at first.
+Forgot your badge? With **Allow start without badge from the web page or MQTT**, the **Charging** screen offers **Start without badge** when a car is plugged in. The option is off at first.
 
 **Anyone on your network can then start charging**, also from the charger's own Wi-Fi. So can Home Assistant, if you ticked [**Accept commands**](home-assistant.md#accept-commands).
 
@@ -56,6 +56,8 @@ Without this option, anyone can still pause from the page, and resume a charge t
 | **Present your badge to charge.** | `Tap badge` | Present your badge |
 | **Unknown badge.** | `Unknown badge` | This badge is not stored: add it |
 | **The badge reader does not respond.** | `RFID error` | See below |
+
+While you add a badge, the charger's screen can also say `Already stored` (this badge is already in the list) or `Badge not added` (add it again).
 
 The charger's screen shows these texts only if [Nova writes on it](user-guide.md#the-chargers-screen).
 

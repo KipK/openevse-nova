@@ -85,6 +85,10 @@ Settings SHALL show Charger status, language and theme first, then Charge (Sched
 ### Requirement: Badge settings on Access
 Access SHALL show reader status, the two switches and the badge names with Add and Remove in English and French. Add SHALL ask for a name, then for the badge, show the remaining time and allow cancelling. Enabling remote start SHALL require confirmation that anyone on the local network can start without a badge, and that accepted MQTT commands can do so too.
 
+#### Scenario: Where a start without a badge is possible
+- **WHEN** the installer reads the switch of the remote start
+- **THEN** its label says that it concerns the web page and MQTT, and a "?" beside it opens a short help on the badges
+
 #### Scenario: Confirm the scope
 - **WHEN** the installer turns on remote start and dismisses the warning
 - **THEN** the page sends no change

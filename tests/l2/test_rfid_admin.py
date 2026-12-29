@@ -142,8 +142,9 @@ def test_scenario_the_routes_are_guarded_and_keep_a_badge(request):
 
 
 def test_scenario_an_unknown_badge_shows_and_wakes(request):
-    """The prompt on the controller's display, an unknown badge for 5 s on the state and the display, then the prompt
-    again; a presentation brings the resting LEDs back to their brightness, once for a badge held there."""
+    """The prompt on the controller's display, an addition followed on it, an unknown badge for 5 s on the state and
+    the display, then the prompt; a presentation brings the resting LEDs back to their brightness, once for a badge
+    held there."""
     with rfid_unit(request.node.name, "required") as unit:
         body = {"display_text": "en", "off_at_rest": False}
         assert api(unit, "PUT", DISPLAY, body, session=True, timeout=30) == (200, body)
@@ -156,6 +157,19 @@ def test_scenario_an_unknown_badge_shows_and_wakes(request):
         wait_until(lambda: screens() and "Tap badge" in screens()[-1][1], timeout_s=60, what="the prompt", step_s=0.3)
         wait_until(lambda: console_lines(unit, r"led: colour=.* brightness=0\b"), timeout_s=120,
                    what="the LEDs at rest", step_s=0.5)
+
+        # An addition while they rest: the display follows it, then the prompt again.
+        def last_screen(text):
+            return lambda: f'"{text}"' in screens()[-1][1]
+
+        assert _scan(unit, "Cy")[0] == 200
+        wait_until(last_screen("Tap new badge"), timeout_s=10, what="the wait for the badge", step_s=0.2)
+        present(unit, BADGE_A, ADDITION_LINE)
+        wait_until(last_screen("Already stored"), timeout_s=10, what="a badge stored before", step_s=0.2)
+        assert _scan(unit, "Cy")[0] == 200
+        present(unit, NEW, ADDITION_LINE)
+        wait_until(last_screen("Badge added"), timeout_s=10, what="the badge added", step_s=0.2)
+        wait_until(last_screen("Tap badge"), timeout_s=20, what="the prompt after the addition", step_s=0.2)
 
         reader(unit)
         guest_sleep(unit, 1500)
@@ -208,4 +222,4 @@ def test_scenario_an_unknown_badge_shows_and_wakes(request):
         present(unit, BADGE_A)
         guest_sleep(unit, 3000)
         assert not woken(), woken()
-        assert_console_private(unit)
+        assert_console_private(unit, (*NAMES, "Cy"))

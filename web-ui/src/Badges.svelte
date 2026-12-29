@@ -1,5 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
+  import Help from './Help.svelte';
   import InstallerForm, { resourceLoading } from './InstallerForm.svelte';
   import type { createConnection } from './lib/connection.svelte';
   import { createEditor } from './lib/editor.svelte';
@@ -62,8 +63,11 @@
           disabled={editor.disabled || !doc.required && (!doc.reader_ok || !doc.badges.length)}
           onchange={event => turn(event.currentTarget, on => flags(on, false))} />{t('badge.required')}</label>
         {#if !doc.required && !doc.badges.length}<small>{t('badge.first')}</small>{/if}
-        <label class="check"><input type="checkbox" checked={doc.remote_start} disabled={editor.disabled || !doc.required}
-          onchange={event => turn(event.currentTarget, on => on ? asking = true : flags(true, false))} />{t('badge.remote')}</label>
+        <div class="with-help">
+          <label class="check"><input type="checkbox" checked={doc.remote_start} disabled={editor.disabled || !doc.required}
+            onchange={event => turn(event.currentTarget, on => on ? asking = true : flags(true, false))} />{t('badge.remote')}</label>
+          <Help topic="badge" label={t('badge.title')} />
+        </div>
         {#if asking && doc.required}
           <p data-notice role="alert">{t('badge.warning')}</p>
           <div class="buttons">

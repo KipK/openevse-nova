@@ -23,7 +23,7 @@ use crate::status_led::{self, Colour, STATE_MAX_AGE_MS};
 
 /// A figure of the first line and the detail of the second change at most this often.
 pub const ROTATION_MS: u64 = 4_000;
-/// How long a refused unknown badge shows.
+/// How long a refused unknown badge shows, and how the addition of a badge ended.
 pub const UNKNOWN_BADGE_MS: u64 = 5_000;
 /// A screen made longer ago than this is no longer written (D7).
 pub const SCREEN_MAX_AGE_MS: u64 = 10_000;
@@ -121,6 +121,17 @@ impl Facts {
     }
 }
 
+/// The addition of a badge, as the person at the reader has to follow it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BadgeAddition {
+    /// The reader waits for the badge to add.
+    Waiting,
+    Added,
+    /// The badge was stored before, under whatever name.
+    AlreadyStored,
+    NotAdded,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Inputs {
     pub text: DisplayText,
@@ -140,6 +151,8 @@ pub struct Inputs {
     pub access: RfidAccess,
     /// When the reader last refused an unknown badge; `None` once a known one was presented.
     pub unknown_badge_at_ms: Option<u64>,
+    /// The addition of a badge that waits, or just ended.
+    pub addition: Option<BadgeAddition>,
 }
 
 /// The state of the first line; the table of the design.
@@ -157,6 +170,10 @@ enum State {
     TapBadge,
     UnknownBadge,
     RfidError,
+    AddBadge,
+    BadgeAdded,
+    BadgeAlreadyStored,
+    BadgeNotAdded,
     LimitReached,
     Scheduled,
     WaitingSun,
@@ -182,6 +199,10 @@ static WORDS: [[&str; 2]; State::Disabled as usize + 1] = [
     ["Tap badge", "Badge SVP"],
     ["Unknown badge", "Badge inconnu"],
     ["RFID error", "Erreur RFID"],
+    ["Tap new badge", "Badge a ajouter"],
+    ["Badge added", "Badge ajoute"],
+    ["Already stored", "Deja enregistre"],
+    ["Badge not added", "Badge non ajoute"],
     ["Limit reached", "Limite atteinte"],
     ["Scheduled later", "Attend l'heure"],
     ["Waiting for sun", "Attend le soleil"],
@@ -205,6 +226,19 @@ impl First {
         let permitted = Some(facts.permitted_ma)
             .filter(|ma| *ma <= MAX_MA)
             .map(|ma| ma / 1000);
+        // Somebody at the charger adds a badge: ahead of any state of the charge.
+        if let Some(addition) = inputs.addition.filter(|_| !stale) {
+            let state = match addition {
+                BadgeAddition::Waiting => State::AddBadge,
+                BadgeAddition::Added => State::BadgeAdded,
+                BadgeAddition::AlreadyStored => State::BadgeAlreadyStored,
+                BadgeAddition::NotAdded => State::BadgeNotAdded,
+            };
+            return First {
+                state,
+                figure: None,
+            };
+        }
         let (state, figure) = match facts.status {
             _ if stale => (State::Unknown, None),
             ChargeStatus::Connected | ChargeStatus::Charging
@@ -414,7 +448,7 @@ impl ScreenMaker {
         let stale = inputs.state_age_ms > STATE_MAX_AGE_MS;
         let charging = !stale && facts.status == ChargeStatus::Charging;
         // A dark display cannot be read, and the button that wakes it also pauses the charge.
-        let dark = inputs.off_at_rest && led.at_rest && !charging;
+        let dark = inputs.off_at_rest && led.at_rest && !charging && inputs.addition.is_none();
 
         let mut new = First::of(inputs, stale);
         self.refusal(now_ms, inputs.unknown_badge_at_ms, &mut new);

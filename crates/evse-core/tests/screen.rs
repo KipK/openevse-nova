@@ -9,8 +9,8 @@ use evse_core::charger::{
 };
 use evse_core::constraints::{CapSource, Gate, Gates};
 use evse_core::screen::{
-    in_force, DisplayText, Facts, Inputs, ScreenMaker, ROTATION_MS, SCREEN_MAX_AGE_MS,
-    UNKNOWN_BADGE_MS,
+    in_force, BadgeAddition, DisplayText, Facts, Inputs, ScreenMaker, ROTATION_MS,
+    SCREEN_MAX_AGE_MS, UNKNOWN_BADGE_MS,
 };
 use evse_core::status_led::{self, Network, Settings, StatusLed};
 use proptest::prelude::*;
@@ -61,6 +61,7 @@ fn inputs(status: ChargeStatus) -> Inputs {
         address: None,
         access: RfidAccess::Free,
         unknown_badge_at_ms: None,
+        addition: None,
     }
 }
 
@@ -657,6 +658,12 @@ fn any_inputs() -> impl Strategy<Value = Inputs> {
             RfidAccess::SettingsError,
         ]),
         prop::option::of(prop_oneof![0..=200_000u64, any::<u64>()]),
+        prop::option::of(prop::sample::select(vec![
+            BadgeAddition::Waiting,
+            BadgeAddition::Added,
+            BadgeAddition::AlreadyStored,
+            BadgeAddition::NotAdded,
+        ])),
     )
         .prop_map(|i| Inputs {
             text: i.0,
@@ -669,6 +676,7 @@ fn any_inputs() -> impl Strategy<Value = Inputs> {
             off_at_rest: i.7,
             access: i.8,
             unknown_badge_at_ms: i.9,
+            addition: i.10,
         })
 }
 
@@ -876,6 +884,80 @@ fn an_unknown_badge_ends_early_at_a_new_tap_or_a_higher_state() {
         assert_ne!(rig.lines(250, &higher)[0], "Unknown badge");
         assert_eq!(rig.lines(500, &unknown_at(0))[0], "Tap badge");
     }
+}
+
+fn adding(mut inputs: Inputs, addition: BadgeAddition) -> Inputs {
+    inputs.addition = Some(addition);
+    inputs
+}
+
+/// Spec `controller-display` "The addition of a badge is followed at the charger".
+#[test]
+fn scenario_a_badge_added_at_the_charger() {
+    let ready = inputs(ChargeStatus::Disconnected);
+    for (addition, en, fr) in [
+        (BadgeAddition::Waiting, "Tap new badge", "Badge a ajouter"),
+        (BadgeAddition::Added, "Badge added", "Badge ajoute"),
+        (
+            BadgeAddition::AlreadyStored,
+            "Already stored",
+            "Deja enregistre",
+        ),
+        (
+            BadgeAddition::NotAdded,
+            "Badge not added",
+            "Badge non ajoute",
+        ),
+    ] {
+        // Whatever the charge does, an unknown badge just refused included.
+        for i in [
+            ready,
+            charging(Some(16_000)),
+            unknown_at(0),
+            paused(nova(PauseCause::UserPause), &[Gate::ModeOff]),
+        ] {
+            assert_both(&adding(i, addition), en, fr);
+        }
+    }
+    // The second line goes on, and the state is back at once.
+    let mut i = ready;
+    i.session_wh = 12_400;
+    let mut rig = Rig::default();
+    let lines = rig.lines(0, &adding(i, BadgeAddition::Waiting));
+    assert_eq!(lines, ["Tap new badge", "Session 12.4 kWh"]);
+    assert_eq!(rig.lines(250, &i)[0], "Ready       16 A");
+}
+
+/// It hides neither a fault nor that the state is unknown.
+#[test]
+fn an_addition_hides_no_fault() {
+    let fault = inputs(ChargeStatus::Fault { state: 6 });
+    let i = adding(fault, BadgeAddition::Waiting);
+    assert_eq!(Rig::default().turn(0, &i).0, Screen::Controller);
+    let mut old = adding(charging(None), BadgeAddition::Waiting);
+    old.state_age_ms = 1_001;
+    assert_eq!(first(&old), "State unknown");
+}
+
+/// Spec "The backlight rests with the LEDs".
+#[test]
+fn scenario_a_badge_added_at_night() {
+    let mut rig = Rig::default();
+    let i = inputs(ChargeStatus::Disconnected);
+    let ready = "Ready       16 A";
+    rig.turn(0, &i);
+    let dark = Screen::Nova(ScreenText::new([ready, ""], OFF));
+    assert_eq!(rig.turn(100_000, &i).0, dark);
+    // Lit for the whole wait and its end, longer than the delay of the LEDs.
+    let waiting = adding(i, BadgeAddition::Waiting);
+    for now in [100_250, 170_000] {
+        let text = ScreenText::new(["Tap new badge", ""], GREEN);
+        assert_eq!(rig.turn(now, &waiting).0, Screen::Nova(text), "{now}");
+    }
+    let added = ScreenText::new(["Badge added", ""], GREEN);
+    let i_added = adding(i, BadgeAddition::Added);
+    assert_eq!(rig.turn(170_250, &i_added).0, Screen::Nova(added));
+    assert_eq!(rig.turn(175_250, &i).0, dark);
 }
 
 fn light(inputs: &Inputs) -> status_led::Inputs {

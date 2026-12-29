@@ -51,7 +51,7 @@ async function open(...reads: Reply[]) {
 }
 const box = (name: string) => screen.getByRole<HTMLInputElement>('checkbox', { name });
 const required = () => box('Require a badge to charge');
-const remote = () => box('Allow start without badge');
+const remote = () => box('Allow start without badge from the web page or MQTT');
 const sent = (suffix = '', method = 'PUT') => fake.http.sent(method as 'PUT', path + suffix).map(request => JSON.parse(request.body!));
 async function press(element: HTMLElement) {
   // fireEvent reaches a disabled control too.
@@ -74,7 +74,7 @@ it('asks before remote start, and sends nothing when dismissed', async () => {
   await press(remote());
   expect(remote().checked).toBe(false);
   expect(screen.getByRole('alert').textContent).toBe(
-    'Anyone on this network can start without a badge. This includes MQTT if commands are enabled.');
+    'Anyone on this network can start without a badge from the web page, and through MQTT if commands are enabled. At the charger, a badge is always needed.');
   await press(button('Cancel'));
   expect(screen.queryByRole('alert')).toBeNull();
   expect(sent()).toEqual([]);
